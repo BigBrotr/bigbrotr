@@ -32,9 +32,7 @@
       "Bash(git commit *--no-verify*)",
       "Bash(gh repo delete*)",
       "Edit(/work/archive/**)",
-      "Write(/work/archive/**)",
-      "Edit(/data/**)",
-      "Write(/data/**)"
+      "Edit(/data/**)"
     ]
   }
 }
