@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Documentation</title>
+<link rel="icon" href="../brand/svg/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+.gh { background: var(--surface); border: var(--hair) solid var(--line-strong); border-radius: var(--radius-lg); padding: var(--space-6); margin: var(--space-4) 0; }
+.gh .center { text-align: center; }
+.gh img.logo { width: 112px; height: 112px; border-radius: 6px; }
+.gh h1 { font-family: -apple-system, "Segoe UI", sans-serif; font-weight: 600; font-size: 32px; letter-spacing: 0; margin: var(--space-3) 0 var(--space-1); }
+.gh .tag { font-family: -apple-system, "Segoe UI", sans-serif; color: var(--ink-2); }
+.badges { display: flex; justify-content: center; gap: 6px; margin: var(--space-3) 0; flex-wrap: wrap; }
+.badges span { font: 11px/1 -apple-system, "Segoe UI", sans-serif; display: inline-flex; border-radius: 3px; overflow: hidden; }
+.badges b { background: #555; color: #fff; padding: 4px 6px; font-weight: 400; } .badges i { font-style: normal; background: #5B2391; color: #fff; padding: 4px 6px; }
+.gh .body { font-family: -apple-system, "Segoe UI", sans-serif; font-size: 15px; max-width: 70ch; margin: var(--space-5) auto 0; }
+.docsite { display: grid; grid-template-columns: 210px minmax(0, 1fr) 180px; background: var(--paper); min-height: 460px; }
+.docsite nav { border-right: var(--hair) solid var(--line); padding: var(--space-4); font-size: 13.5px; background: var(--surface); }
+.docsite nav .b { display: flex; align-items: center; gap: 8px; font-family: var(--font-display); font-weight: 750; font-size: 17px; margin-bottom: var(--space-4); }
+.docsite nav .b img { width: 24px; height: 24px; border-radius: 3px; }
+.docsite nav .g { font-family: var(--font-mono); font-size: 10px; letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--muted); margin: var(--space-4) 0 var(--space-1); }
+.docsite nav a { display: block; padding: 4px 8px; color: var(--ink-2); text-decoration: none; border-radius: var(--radius-sm); }
+.docsite nav a.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.docsite article { padding: var(--space-5) var(--space-6); min-width: 0; }
+.docsite article h2 { font-size: 30px; }
+.docsite aside { padding: var(--space-5) var(--space-3); font-size: 12.5px; border-left: var(--hair) solid var(--line); }
+.docsite aside a { display: block; color: var(--muted); text-decoration: none; padding: 3px 0; }
+.share { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--space-5); align-items: start; }
+.share img { width: 100%; border-radius: var(--radius); border: var(--hair) solid var(--line); display: block; }
+@media (max-width: 900px) { .docsite { grid-template-columns: minmax(0, 1fr); } .docsite nav, .docsite aside { display: none; } .share { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Index"></aside>
+<main class="page">
+<div class="crumb"><a href="index.html">Viewfinder</a> · 06</div>
+<h1>Documentation and sharing</h1>
+<p class="lead">Where the brand meets people who have not installed anything yet: the README on GitHub, the documentation site, the image that appears when someone shares a link.</p>
+
+<section class="s" id="readme">
+  <h2>The README</h2>
+  <p>GitHub does not load our typefaces or colors. The brand comes in with the logo and the first sentence. Logo centered at 112 px (<code>mark.svg</code>), name, tagline, a few badges, one sentence that says what it does. Then, right away, how to install it.</p>
+  <div class="gh">
+    <div class="center">
+      <img class="logo" src="../brand/svg/mark.svg" alt="">
+      <h1>BigBrotr</h1>
+      <div class="tag">Nostr Network Observatory</div>
+      <div class="badges"><span><b>license</b><i>MIT</i></span><span><b>status</b><i>in design</i></span><span><b>rust</b><i>1.85+</i></span></div>
+    </div>
+    <div class="body">
+      <p>BigBrotr discovers Nostr relays, monitors them and archives their public events, remembering which relay served which event and when. It runs on your own machine, from a laptop with twenty relays to a server with thousands.</p>
+      <p><b>Quick start</b> · <code>bigbrotr init --profile small</code> · <code>docker compose up -d</code> · open <code>http://127.0.0.1:7070</code></p>
+    </div>
+  </div>
+  <pre class="code"><span class="c">&lt;!-- README.md, top --&gt;</span>
+&lt;p align="center"&gt;
+  &lt;img src="assets/logo.svg" width="112" alt="BigBrotr"&gt;
+&lt;/p&gt;
+&lt;h1 align="center"&gt;BigBrotr&lt;/h1&gt;
+&lt;p align="center"&gt;Nostr Network Observatory&lt;/p&gt;</pre>
+</section>
+
+<section class="s" id="documentation-site">
+  <h2>The documentation site</h2>
+  <p>The same tokens as the web interface: paper, ink, violet, Martian Mono for commands. Three columns: chapters, page, page contents. Code to copy is always a block with the full command.</p>
+  <div class="screen" data-theme="light">
+    <div class="bar"><i></i><i></i><i></i><span class="url">bigbrotr.github.io/docs/configure</span></div>
+    <div class="docsite" data-theme="light">
+      <nav>
+        <div class="b"><img src="../brand/svg/mark.svg" alt="">BigBrotr</div>
+        <div class="g">Start</div><a href="#documentation-site">Install</a><a href="#documentation-site">First run</a>
+        <div class="g">Use</div><a class="on" href="#documentation-site">Configure</a><a href="#documentation-site">Command line</a><a href="#documentation-site">SQL and API</a><a href="#documentation-site">Export</a>
+        <div class="g">Operate</div><a href="#documentation-site">Upgrade</a><a href="#documentation-site">Backup</a>
+      </nav>
+      <article>
+        <div class="eyebrow">Use · 03</div>
+        <h2>Configure</h2>
+        <p>One file, two questions: <b>what to collect</b> and <b>how many resources to use</b>. Everything else has a value derived from the resources and printed by <code>bigbrotr config check</code>.</p>
+        <pre class="code"><span class="c"># /etc/bigbrotr/bigbrotr.toml</span>
+[collect]
+relays = <span class="s">"discovered"</span>
+provenance = <span class="s">"all"</span>
+
+[resources]
+memory = <span class="s">"8GB"</span></pre>
+        <div class="note">A secret never goes in the file: passwords and keys go in the <code>BIGBROTR_*</code> variables.</div>
+      </article>
+      <aside><div class="stamp" style="margin-bottom:6px">On this page</div><a href="#documentation-site">The two questions</a><a href="#documentation-site">What to collect</a><a href="#documentation-site">Resources</a><a href="#documentation-site">Check</a></aside>
+    </div>
+  </div>
+</section>
+
+<section class="s" id="share-image">
+  <h2>Share image</h2>
+  <div class="share">
+    <img src="../brand/png/social-card.png" alt="BigBrotr share image: logo, name, tagline, viewfinder corners" width="1200" height="630">
+    <div>
+      <p><code>brand/png/social-card.png</code>, 1200 × 630, for <code>og:image</code> and for the repository preview on GitHub.</p>
+      <p>It is generated again from <code>brand/social/card.html</code> with the repository typefaces, so the text and logo always stay the real ones.</p>
+      <p class="small muted">It replaces <code>banner.webp</code> and <code>og-image.webp</code> of the old site.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+</div>
+<script src="assets/frame.js"></script>
+</body>
+</html>
