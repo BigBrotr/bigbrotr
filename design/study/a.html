@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Style study A · Viewfinder</title><link rel="icon" href="../brand/svg/favicon.svg">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650;12..96,800&family=Instrument+Sans:wght@400;500;600&family=Martian+Mono:wght@400;500&display=swap"><style>
+:root{--bg:#F8F5EF;--sf:#FFFFFF;--sf2:#F1ECE4;--ink:#1A1424;--ink2:#463D52;--mut:#6B6276;--ln:#E2DBD2;--ln2:#CFC5B9;--ac:#5B2391;--acs:#EDE4F7;--brand:#5B2391;--on:#F7F3EC;--rec:#F2A93B;--ok:#177A52;--okf:#2FAE7A;--warn:#9A5800;
+--fd:'Bricolage Grotesque',sans-serif;--ft:'Instrument Sans',sans-serif;--fm:'Martian Mono',monospace;--r:8px}
+@media(prefers-color-scheme:dark){:root{--bg:#140D1F;--sf:#1C1429;--sf2:#241A33;--ink:#F2EDF7;--ink2:#CFC6DA;--mut:#A094AE;--ln:#342A47;--ln2:#4A3E60;--ac:#B994F5;--acs:#2C2045;--ok:#4FD1A0;--okf:#3FC890;--warn:#F2A93B}}
+h1,h2,h3{font-family:var(--fd);font-weight:800;letter-spacing:-.025em}
+.hero{background:var(--brand);color:var(--on)} .hero h1{color:var(--on)} .hero .top{color:var(--on);opacity:.75} .hero .mark img{box-shadow:0 18px 50px rgba(10,4,20,.45);outline:1px solid rgba(247,243,236,.25)}
+.stamp{font-family:var(--fm);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.frame{position:relative;padding:22px;background:
+linear-gradient(var(--ac),var(--ac)) top left/14px 2px no-repeat,linear-gradient(var(--ac),var(--ac)) top left/2px 14px no-repeat,
+linear-gradient(var(--ac),var(--ac)) top right/14px 2px no-repeat,linear-gradient(var(--ac),var(--ac)) top right/2px 14px no-repeat,
+linear-gradient(var(--ac),var(--ac)) bottom left/14px 2px no-repeat,linear-gradient(var(--ac),var(--ac)) bottom left/2px 14px no-repeat,
+linear-gradient(var(--ac),var(--ac)) bottom right/14px 2px no-repeat,linear-gradient(var(--ac),var(--ac)) bottom right/2px 14px no-repeat,var(--sf)}
+.card{background:var(--sf);border:1px solid var(--ln);border-radius:var(--r)}
+.live::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--rec);margin-right:7px;box-shadow:0 0 0 3px color-mix(in srgb,var(--rec) 25%,transparent)}
+.kpi b{font-family:var(--fd);font-weight:800;font-size:30px;letter-spacing:-.02em}
+.screen{border-radius:14px;border:1px solid var(--ln2);box-shadow:0 10px 30px rgba(26,20,36,.08)}
+.choice{border-left:3px solid var(--rec)} .rec-opt{background:color-mix(in srgb,var(--okf) 14%,var(--sf))}
+
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background-color:var(--bg);color:var(--ink);font-family:var(--ft);font-size:16px;line-height:1.6}
+a{color:var(--ac)} code,.m{font-family:var(--fm);font-size:.84em}
+.wrap{max-width:1180px;margin:0 auto;padding:0 max(20px,env(safe-area-inset-left))}
+.top{display:flex;align-items:center;gap:12px;padding:14px 0;font-family:var(--fm);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.top a{color:inherit;text-decoration:none}.top .sp{margin-left:auto}
+.hero{padding:56px 0 48px}.hero .in{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:48px;align-items:center}
+.hero h1{font-size:clamp(46px,7vw,88px);line-height:.95;margin:6px 0 10px}
+.hero .sub{font-size:21px;opacity:.9;max-width:44ch;margin:0 0 18px}
+.hero p{max-width:60ch;margin:0;opacity:.88}
+.mark{width:min(300px,100%);justify-self:center}.mark img{width:100%;display:block;border-radius:6px}
+section{padding:52px 0;border-top:1px solid var(--ln)}
+h2{font-size:34px;line-height:1.1;margin:0 0 8px}h3{font-size:22px;margin:28px 0 10px}
+.lead{color:var(--ink2);font-size:18px;max-width:64ch;margin:0 0 24px}
+.canons{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:14px}
+.canon{padding:18px 20px}.canon .n{font-family:var(--fm);font-size:11px;color:var(--ac)}.canon h4{margin:4px 0 6px;font-family:var(--fd);font-size:19px}
+.canon p{margin:0;color:var(--ink2);font-size:14.5px}
+.pal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin:10px 0 18px}
+.sw{border-radius:var(--r);overflow:hidden;border:1px solid var(--ln);font-size:11.5px}
+.sw i{display:block;height:58px}.sw span{display:block;padding:6px 8px;background:var(--sf)}.sw code{font-size:10.5px;color:var(--mut)}
+.types{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.ty{padding:18px 20px}.ty .big{font-size:40px;line-height:1.05;margin:6px 0}
+.screens{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;align-items:start}
+.screen{background:var(--sf);overflow:hidden}
+.screen .bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--ln);font-family:var(--fm);font-size:11px;color:var(--mut)}
+.screen .bar img{width:20px;height:20px;border-radius:3px}.screen .bar .r{margin-left:auto}
+.screen .body{padding:18px}
+.kpis{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:10px;margin-bottom:12px}
+.kpi{padding:12px 14px}.kpi span{display:block;font-size:12px;color:var(--mut)}
+.kpis .wide{grid-column:span 3}
+.roles{width:100%;border-collapse:collapse;font-size:13.5px}
+.roles td{padding:9px 6px;border-top:1px solid var(--ln)}.roles td:first-child{font-family:var(--fm);font-size:12px}
+.roles .v{text-align:right;font-family:var(--fm);font-size:11.5px;color:var(--mut)}
+.meter{height:6px;background:var(--sf2);border-radius:3px;overflow:hidden}.meter i{display:block;height:100%;background:var(--ac)}.meter.w i{background:var(--warn)}
+.st{font-family:var(--fm);font-size:11px}.st.ok{color:var(--ok)}.st.w{color:var(--warn)}
+.spark{width:100%;height:40px;color:var(--ac);display:block}
+.prov{list-style:none;margin:0;padding:0}.prov li{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--ln);font-size:13px}
+.prov i{width:9px;height:9px;border-radius:50%;background:var(--ac)}.prov i.tor{background:var(--rec)}.prov i.i2p{background:var(--warn)}
+.prov .t{font-family:var(--fm);font-size:11.5px}.prov li.first{background:var(--acs);padding-inline:8px;border-radius:var(--r)}
+.ev{font-size:15px;margin:6px 0 12px}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0;font-size:12.5px}dt{color:var(--mut);font-family:var(--fm);font-size:10.5px;text-transform:uppercase;letter-spacing:.06em}dd{margin:0;font-family:var(--fm)}
+.choice{background:var(--sf);padding:18px 22px;margin:18px 0}
+.choice .q{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;font-family:var(--fd);font-weight:650;font-size:19px}
+.choice .q .id{font-family:var(--fm);font-size:11px;color:var(--mut);font-weight:500}.choice .q .p{margin-left:auto}
+.opt{display:grid;grid-template-columns:34px 1fr;gap:8px;padding:9px 12px;font-size:14px;border-radius:var(--r);margin-top:6px}.opt .k{font-family:var(--fm);color:var(--mut)}
+.pill{font-family:var(--fm);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;background:var(--acs);color:var(--ac)}
+.term{background:#100B19;color:#E9E2F2;border-radius:var(--r);padding:16px 18px;font-family:var(--fm);font-size:12.5px;line-height:1.65;white-space:pre;overflow-x:auto;margin:14px 0}
+.term .d{color:#8C80A0}.term .o{color:#5FD8A6}.term .w{color:#F2B34E}.term .a{color:#C3A3FF}
+.foot{padding:40px 0 70px;color:var(--mut);font-size:13px}
+@media(max-width:900px){.hero .in,.screens,.types{grid-template-columns:1fr}.pal{grid-template-columns:repeat(4,minmax(0,1fr))}.kpis{grid-template-columns:1fr 1fr}.kpis .wide{grid-column:span 2}}
+</style></head>
+<body>
+<header class="hero"><div class="wrap">
+<div class="top"><a href="index.html">BigBrotr · style study</a><span class="sp">Direction A · proposal</span></div>
+<div class="in"><div><div class="stamp" style="color:inherit;opacity:.8">A · Viewfinder</div><h1>BigBrotr</h1><p class="sub">A surveillance monitor that keeps a careful log</p><p>The logo is an ostrich with a camera: the product watches the network. The style borrows three things from surveillance and makes them useful: the viewfinder that frames one thing, the log that stamps every fact with its time and source, and the recording light that marks what is live.</p></div>
+<div class="mark"><img src="../brand/svg/mark.svg" alt="BigBrotr logo"></div></div></div></header>
+<main class="wrap">
+<section><h2>Canons</h2><p class="lead">Six rules that every page, screen and terminal output follows.</p><div class="canons"><div class="canon card"><span class="n">01</span><h4>One frame</h4><p>Four viewfinder corners frame the one figure that matters on a screen. Never two.</p></div><div class="canon card"><span class="n">02</span><h4>Every fact is stamped</h4><p>Source and UTC time in uppercase mono, top left of what they describe.</p></div><div class="canon card"><span class="n">03</span><h4>Amber means live</h4><p>The recording light marks only what changes now. Never decoration, never text on paper.</p></div><div class="canon card"><span class="n">04</span><h4>Violet is the cover</h4><p>The logo violet fills covers, the top bar and primary actions; elsewhere it is the only accent.</p></div><div class="canon card"><span class="n">05</span><h4>Numbers in mono</h4><p>Every count, id and time is monospace and tabular.</p></div><div class="canon card"><span class="n">06</span><h4>Two grounds</h4><p>Warm paper to read on, night to watch on.</p></div></div></section>
+<section><h2>Colour and type</h2>
+<div class="stamp">light</div><div class="pal"><div class="sw"><i style="background:#F8F5EF"></i><span>paper<br><code>#F8F5EF</code></span></div><div class="sw"><i style="background:#FFFFFF"></i><span>surface<br><code>#FFFFFF</code></span></div><div class="sw"><i style="background:#1A1424"></i><span>ink<br><code>#1A1424</code></span></div><div class="sw"><i style="background:#6B6276"></i><span>muted<br><code>#6B6276</code></span></div><div class="sw"><i style="background:#5B2391"></i><span>violet<br><code>#5B2391</code></span></div><div class="sw"><i style="background:#F2A93B"></i><span>rec<br><code>#F2A93B</code></span></div><div class="sw"><i style="background:#177A52"></i><span>live<br><code>#177A52</code></span></div></div>
+<div class="stamp">dark</div><div class="pal"><div class="sw"><i style="background:#140D1F"></i><span>paper<br><code>#140D1F</code></span></div><div class="sw"><i style="background:#1C1429"></i><span>surface<br><code>#1C1429</code></span></div><div class="sw"><i style="background:#F2EDF7"></i><span>ink<br><code>#F2EDF7</code></span></div><div class="sw"><i style="background:#A094AE"></i><span>muted<br><code>#A094AE</code></span></div><div class="sw"><i style="background:#B994F5"></i><span>violet<br><code>#B994F5</code></span></div><div class="sw"><i style="background:#F2A93B"></i><span>rec<br><code>#F2A93B</code></span></div><div class="sw"><i style="background:#4FD1A0"></i><span>live<br><code>#4FD1A0</code></span></div></div>
+<div class="types">
+<div class="ty card"><div class="stamp">display · Bricolage Grotesque</div><div class="big" style="font-family:var(--fd);font-weight:800">Every relay, every event.</div></div>
+<div class="ty card"><div class="stamp">text · Instrument Sans</div><p style="margin:8px 0 0;color:var(--ink2)">BigBrotr finds relays, monitors them and keeps their public events with provenance: which relay had which event, and when it was first seen.</p></div>
+<div class="ty card"><div class="stamp">data · Martian Mono</div><p class="m" style="margin:8px 0 0;font-size:13px">167,425,709 events<br>3,864,316,584 sightings<br>23.1 sightings per event<br>wss://nos.lol · 18:42:07Z</p></div>
+</div></section>
+<section><h2>The product in this style</h2><p class="lead">Two screens of the web interface and a fragment of the plan, with the same invented data in every direction.</p>
+<div class="screens">
+<div class="screen"><div class="bar"><img src="../brand/svg/camera.svg" alt=""><span>STATUS · 127.0.0.1:7070</span><span class="r live">live</span></div><div class="body">
+<div class="kpis"><div class="kpi frame wide"><span class="stamp live">relays live · 18:42:07Z</span><b style="display:block;margin-top:4px">1,482</b><span>of 1,503 up · 19,286 known</span><svg class="spark" viewBox="0 0 220 40" preserveAspectRatio="none"><polyline points="0.0,4.0 14.7,7.8 29.3,5.9 44.0,15.3 58.7,11.6 73.3,19.1 88.0,15.3 102.7,21.0 117.3,17.2 132.0,22.9 146.7,21.0 161.3,24.8 176.0,22.9 190.7,26.7 205.3,24.8 220.0,28.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></div>
+<div class="kpi card"><b>18,400</b><span>sightings / s · epoch 1.9 s</span></div><div class="kpi card"><b>2.1 s</b><span>collection lag · p95 4.0 s</span></div><div class="kpi card"><b>61%</b><span>disk · 3.4 of 5.6 TB · ~212 days</span></div></div>
+<table class="roles"><tr><td>collect</td><td><span class="st ok">running</span></td><td style="width:38%"><div class="meter"><i style="width:82%"></i></div></td><td class="v">1,482 relays</td></tr><tr><td>writer</td><td><span class="st ok">ok</span></td><td style="width:38%"><div class="meter"><i style="width:38%"></i></div></td><td class="v">epoch 1.9 s</td></tr><tr><td>census</td><td><span class="st ok">running</span></td><td style="width:38%"><div class="meter"><i style="width:56%"></i></div></td><td class="v">pass 56% · 12 min</td></tr><tr><td>serve</td><td><span class="st ok">ok</span></td><td style="width:38%"><div class="meter"><i style="width:9%"></i></div></td><td class="v">4 req/s</td></tr><tr><td>disk</td><td><span class="st w">61%</span></td><td style="width:38%"><div class="meter w"><i style="width:61%"></i></div></td><td class="v">3.4 of 5.6 TB</td></tr></table></div></div>
+<div class="screen"><div class="bar"><img src="../brand/svg/camera.svg" alt=""><span>EVENT · 5c8e04b7…e2a91f03</span><span class="r">kind 1</span></div><div class="body">
+<div class="stamp">content · signed 2026-12-09 18:40:12Z</div>
+<p class="ev">Running a relay on a Raspberry Pi for a year: 2.1 M events, 41 GB, zero downtime apart from two power cuts.</p>
+<dl><dt>id</dt><dd>5c8e04b7f1…e2a91f03</dd><dt>author</dt><dd>npub1sg6p…q8wz7</dd><dt>status</dt><dd><span class="st ok">running</span></dd></dl>
+<h3 style="font-size:16px;margin:16px 0 4px">Provenance · 9 relays</h3><ul class="prov"><li class="first"><i class=""></i><span class="m">relay.damus.io</span><span class="t">+0.42 s</span></li><li class=""><i class=""></i><span class="m">nos.lol</span><span class="t">+0.61 s</span></li><li class=""><i class=""></i><span class="m">relay.primal.net</span><span class="t">+0.90 s</span></li><li class=""><i class=""></i><span class="m">nostr.wine</span><span class="t">+2.3 s</span></li><li class=""><i class="tor"></i><span class="m">oxtr…onion</span><span class="t">+11 s</span></li><li class=""><i class="i2p"></i><span class="m">relay.i2p</span><span class="t">+1.6 min</span></li></ul></div></div>
+</div>
+<div class="choice"><div class="q"><span class="id">C-DATA-6</span>Author × relay: which relays an author uses<span class="p pill">recommended</span></div>
+<p style="margin:6px 0;color:var(--ink2);font-size:14px">Decides whether a <code>pk8</code> column goes into <code>sightings</code>. Study B1 measures its cost.</p>
+<div class="opt rec-opt"><span class="k">★ A</span><span><b>Add <code>pk8</code></b> if B1 measures it under 0.5 B per row.</span></div>
+<div class="opt"><span class="k">B</span><span><b>A separate table</b> per author and relay and day.</span></div></div>
+<div class="term"><span class="d">$</span> bigbrotr status
+<span class="a">collect</span>   <span class="o">● running</span>   1,482 relays live   <span class="d">lag 2.1 s</span>
+<span class="a">writer</span>    <span class="o">● ok</span>        18,400 sightings/s  <span class="d">epoch 1.9 s</span>
+<span class="a">disk</span>      <span class="w">▲ 61%</span>       3.4 of 5.6 TB       <span class="d">~212 days left</span></div>
+</section>
+</main>
+<footer class="foot wrap">Style study, direction A. Mockup data. The page follows the light or dark setting of your system.</footer>
+</body></html>

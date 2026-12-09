@@ -6,6 +6,8 @@ This folder holds everything to review before the code: how BigBrotr looks, what
 
 ![Viewfinder, the BigBrotr design system](screens/style-index-cover-light.webp)
 
+**Open now: the style study** — three identities to choose from: [`study/README.md`](study/README.md), or on the site at https://bigbrotr.github.io/bigbrotr/study/.
+
 ## The three parts
 
 | Part | What it settles | Start here |
