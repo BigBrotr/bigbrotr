@@ -153,7 +153,7 @@ validator tries each within 10 minutes.</span>
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> A discovery pass that writes nothing: the user sees how many URLs come from each source and why the rejected ones are rejected.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-1">
     <div class="q"><span class="id">C-CEN-1</span>Where does discovery read from, if the user does not store the kinds it needs?<span class="st pill open">open</span></div>
     <p class="why">A user who collects only kind 1 has no kind 10002 or 30166 in the record, so discovery from events stays empty. A user who sets those kinds to <code>meta</code> loses the tags, and with them the URLs.</p>
     <ol class="opts">
@@ -164,7 +164,7 @@ validator tries each within 10 minutes.</span>
     <div class="dep">Depends on: storage levels per kind (Configuration page) · Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-2">
     <div class="q"><span class="id">C-CEN-2</span>Which relays does the census measure?<span class="st pill open">open</span></div>
     <p class="why">On a laptop with <code>relays = [20 URL]</code>, measuring all 19,000 known relays too wastes bandwidth; on a server with <code>relays = "discovered"</code>, measuring all of them is the purpose.</p>
     <ol class="opts">
@@ -175,7 +175,7 @@ validator tries each within 10 minutes.</span>
     <div class="dep">Depends on: C-CEN-1 · Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-3">
     <div class="q"><span class="id">C-CEN-3</span>External lists (HTTP directory APIs) as a source?<span class="st pill rec">recommended</span></div>
     <p class="why">The predecessor read an HTTP directory once a day. It is a dependency on a third-party service that can change format or disappear.</p>
     <ol class="opts">
@@ -186,7 +186,7 @@ validator tries each within 10 minutes.</span>
     <div class="dep">Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-4">
     <div class="q"><span class="id">C-CEN-4</span>Which seed list does the binary ship?<span class="st pill open">open</span></div>
     <p class="why">At first start the registry is empty. With <code>relays = "discovered"</code> a starting point is necessary.</p>
     <ol class="opts">
@@ -245,7 +245,7 @@ wss://relay.example.com/nostr     <span class="dim">clearnet · R2 R6 R7 R8</spa
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> A read-only command to see what the registry would do with a URL, with the rules applied. It exits with 3 if at least one URL was rejected (exit code convention on the CLI page).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-5">
     <div class="q"><span class="id">C-CEN-5</span><code>ws://h</code> and <code>wss://h</code>: the same relay or two?<span class="st pill done">decided 2026-12-05</span></div>
     <p class="why">Already decided in the plan (<code>DECISIONS.md</code> row "Relay identity" of 2026-12-05, status <i>holds</i>), repeated here because it changes what the user sees: the same host can appear twice in the list.</p>
     <ol class="opts">
@@ -255,7 +255,7 @@ wss://relay.example.com/nostr     <span class="dim">clearnet · R2 R6 R7 R8</spa
     <div class="dep">Decided by: already decided 2026-12-05; reopens only if the v0.3 test vectors find a collision. Freezes with v0.3.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-6">
     <div class="q"><span class="id">C-CEN-6</span>Query string in the identity?<span class="st pill done">decided 2026-12-05</span></div>
     <p class="why">Some paid or private relays use <code>?token=</code>. Keeping it would split identical relays and put secrets in the registry and in exports.</p>
     <ol class="opts">
@@ -352,7 +352,7 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
   <p class="small muted">Proposed DDL, not yet in <code>migrations/</code>; it is the only one on the site for these three tables (<a href="data.html#checks-docs-relay-day">Data model</a> points here). <code>checks</code>: about 600,000 rows per day (calculation in <a href="#how-often">How often</a>); <code>relay_day</code>: about 20,000 rows per day, 7.3 M per year <span class="pill est">est</span>.</p>
   <p>Every read (CLI, API, web) needs the latest measurement per relay and type, and must not scan <code>checks</code>. A derived table keeps it: <b><code>relay_latest</code></b> (<code>ReplacingMergeTree</code> ordered by <code>(relay, type)</code>, updated at each round). SQL users read it from the public view <b><code>bb.relay_check_latest</code></b> (<a href="api.html">SQL and API</a>): two names for two objects, the internal table and the stable view.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-7">
     <div class="q"><span class="id">C-CEN-7</span>Which checks run by default?<span class="st pill open">open</span></div>
     <p class="why">Each check costs connections and rows; some make sense only on clearnet; two require a file that BigBrotr does not ship.</p>
     <ol class="opts">
@@ -363,7 +363,7 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
     <div class="dep">Depends on: C-CEN-8, C-CEN-19 · Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-8">
     <div class="q"><span class="id">C-CEN-8</span>The write probe (<code>rtt-write</code>)?<span class="st pill open">open</span></div>
     <p class="why">It is the only way to know if a relay really accepts writes without AUTH or payment (the <code>R writes</code> tag). But it is an event written to someone else's relay: at each check, on 1,500 relays every 5 minutes, it would be 432,000 events per day.</p>
     <ol class="opts">
@@ -442,7 +442,7 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-9">
     <div class="q"><span class="id">C-CEN-9</span>Default cadence<span class="st pill open">open</span></div>
     <p class="why">It decides how fresh the health that <code>collect</code> and the user see is, and how much traffic each installation makes.</p>
     <ol class="opts">
@@ -524,7 +524,7 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-10">
     <div class="q"><span class="id">C-CEN-10</span>Transition thresholds and who applies them<span class="st pill open">open</span></div>
     <p class="why">Too sensitive: a healthy relay that loses one packet stops being collected. Too slow: <code>collect</code> wastes sockets on dead relays. Also, <code>relay.state</code> needs a single owner. Otherwise two roles write two different rules to the same column.</p>
     <ol class="opts">
@@ -535,7 +535,7 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
     <div class="dep">Depends on: C-CEN-9 · The health rule is also used by <a href="web.html">Web interface</a> (C-WEB-8) and <a href="collect.html">Collection</a> (C-COL-2) · Decided by: owner's choice, then a check on 7 days of data from the first census.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-11">
     <div class="q"><span class="id">C-CEN-11</span>Which relays are the canary?<span class="st pill open">open</span></div>
     <p class="why">If the canary itself is down, every round becomes <code>unknown</code> and the census stops. The DECISIONS row of 2026-12-05 says "3 fixed relays". Option A proposes to change it. Option B confirms it.</p>
     <ol class="opts">
@@ -545,7 +545,7 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
     <div class="dep">Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-21">
     <div class="q"><span class="id">C-CEN-21</span>Words for state and health<span class="st pill later">see C-PRD-14</span></div>
     <p class="why">The words have a single owner: C-PRD-14 in <a href="product.html">Vision, users, principles</a>. The words end up in SQL columns, the API, the CLI and the web interface. This page uses its ★: <code>state</code> = <code>active</code> | <code>dormant</code> | <code>blocked</code>, <code>health</code> = <code>up</code> | <code>flaky</code> | <code>down</code> | <code>unknown</code>. The rule that calculates health stays here, in C-CEN-10.</p>
     <div class="dep">Decided by: C-PRD-14, before v0.5.</div>
@@ -648,7 +648,7 @@ bigbrotr.toml · hash 3e91c0 (census logged 77a2f4 at start: restart census to a
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> Before the restart, the user sees what will go out, at what rate and with which key. 10,800 events per day = 1,800 relays × 6 <span class="pill est">est</span>, plus the ones caused by changes.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-12">
     <div class="q"><span class="id">C-CEN-12</span>How is publication turned on?<span class="st pill open">open</span></div>
     <p class="why">The default is off. The question: what turns it on, and what happens if the user does only half of the work.</p>
     <ol class="opts">
@@ -659,7 +659,7 @@ bigbrotr.toml · hash 3e91c0 (census logged 77a2f4 at start: restart census to a
     <div class="dep">Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-13">
     <div class="q"><span class="id">C-CEN-13</span>How often a 30166?<span class="st pill open">open</span></div>
     <p class="why">Publishing at each check, at 1,500 relays every 5 minutes, would be 432,000 events per day on other people's relays.</p>
     <ol class="opts">
@@ -670,7 +670,7 @@ bigbrotr.toml · hash 3e91c0 (census logged 77a2f4 at start: restart census to a
     <div class="dep">Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-14">
     <div class="q"><span class="id">C-CEN-14</span>A relay is down: what is published?<span class="st pill open">open</span></div>
     <p class="why">The NIP does not say how to show a failure. Feed readers treat the absence of recent 30166 events as "not reachable".</p>
     <ol class="opts">
@@ -680,7 +680,7 @@ bigbrotr.toml · hash 3e91c0 (census logged 77a2f4 at start: restart census to a
     <div class="dep">Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-15">
     <div class="q"><span class="id">C-CEN-15</span>Order of the elements in <code>timeout</code><span class="st pill done">decided 2026-12-05</span></div>
     <p class="why">The NIP-66 text says "index 1 = milliseconds, index 2 = check". The example in the same NIP shows <code>["timeout", "open", "5000"]</code>. The predecessor used the example form. The DECISIONS row chooses the text form.</p>
     <ol class="opts">
@@ -690,7 +690,7 @@ bigbrotr.toml · hash 3e91c0 (census logged 77a2f4 at start: restart census to a
     <div class="dep">Decided by: already decided 2026-12-05 (row "Monitor publication": <code>[timeout, ms, test]</code>). Only experiment S17 before v0.5 reopens it, if all readers read the other form (S17: read the code of the most used NIP-66 readers and see which form they accept).</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-16">
     <div class="q"><span class="id">C-CEN-16</span>Tags beyond the standard (ssl, dns, net, http)?<span class="st pill done">in the release plan</span></div>
     <p class="why">The predecessor published its own tags (<code>ssl-expires</code>, <code>net-asn</code>, <code>dns-ip</code>, …). An extension spec with 76 tags exists. A 30166 with all of them easily goes over the 100 tags that many relays accept.</p>
     <ol class="opts">
@@ -700,7 +700,7 @@ bigbrotr.toml · hash 3e91c0 (census logged 77a2f4 at start: restart census to a
     <div class="dep">Decided by: already decided in the <code>ROADMAP.md</code> train (NIP-66 extension at v0.7, row "Sources of later definitions" of <code>DECISIONS.md</code>).</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-17">
     <div class="q"><span class="id">C-CEN-17</span>Does the monitor also publish its profile (kind 0) and its relay list (kind 10002)?<span class="st pill open">open</span></div>
     <p class="why">The predecessor published them once a day. A monitor without a profile is an anonymous npub in clients. The relay list tells where to find its 30166 events.</p>
     <ol class="opts">
@@ -765,7 +765,7 @@ services:
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> A network asked for in the configuration but without a proxy does not fail silently: <code>doctor</code> reports it and shows the line to run.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-18">
     <div class="q"><span class="id">C-CEN-18</span>Tor on by default?<span class="st pill open">open</span></div>
     <p class="why">Tor needs one more container and has slow connections. Without it, <code>.onion</code> relays stay candidates forever.</p>
     <ol class="opts">
@@ -794,7 +794,7 @@ geohash_precision = <span class="n">4</span>                                 <sp
   </table></div>
   <p>The file is read again when it changes on disk (modification time). The user updates it with their own tool, and the census uses it at the next round. <code>doctor</code> reports a file older than 60 days.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-19">
     <div class="q"><span class="id">C-CEN-19</span>Where does the geo database come from?<span class="st pill rec">recommended</span></div>
     <p class="why">The predecessor downloaded it by itself from a third-party mirror at each cycle, if older than 30 days.</p>
     <ol class="opts">
@@ -804,7 +804,7 @@ geohash_precision = <span class="n">4</span>                                 <sp
     <div class="dep">Decided by: owner's direction for this preview.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CEN-20">
     <div class="q"><span class="id">C-CEN-20</span>How much geographic detail is saved and published?<span class="st pill open">open</span></div>
     <p class="why">An IP database gives country, city and coordinates. Coordinates to the meter look precise but are not.</p>
     <ol class="opts">

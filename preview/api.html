@@ -247,7 +247,7 @@ reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'ws
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> <code>bigbrotr sql</code> reads the address and the password from the Compose environment, connects as <code>reader</code> and prints a table or writes Parquet/CSV/JSONL. The official client works the same way, with the same views.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-API-1">
     <div class="q"><span class="id">C-API-1</span>What SQL users see<span class="st pill open">open</span></div>
     <p class="why">The raw tables have binary ids, the <code>ins</code> column, the version rule of the <code>ReplacingMergeTree</code>: it is easy to count rows that are not merged yet twice, or to treat a <code>lean</code> row as empty content.</p>
     <ol class="opts">
@@ -258,7 +258,7 @@ reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'ws
     <div class="dep">Decided by: measurement (the views must stay within 1.2 times the time of the raw tables on the catalog queries).</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-2">
     <div class="q"><span class="id">C-API-2</span>Name of the views database<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b><code>bb</code></b>: short, you type it a hundred times a day (<code>bb.event</code>, <code>bb.sighting</code>), distinct from raw <code>bigbrotr</code>.</div></li>
@@ -267,7 +267,7 @@ reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'ws
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-3">
     <div class="q"><span class="id">C-API-3</span>A <code>bigbrotr sql</code> command<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>Yes, thin</b>: it connects as <code>reader</code> with the Compose variables, prints a table on a TTY, JSONL off a TTY, writes Parquet or CSV with <code>--out</code>. About 150 lines <span class="pill est">est</span>; it avoids installing <code>clickhouse-client</code> on the laptop.</div></li>
@@ -275,7 +275,7 @@ reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'ws
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-4">
     <div class="q"><span class="id">C-API-4</span>Ids and keys in the views: hex or binary<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>Lowercase hex in the views, binary in the raw tables.</b> You can compare the views by eye with JSON, logs, exports and Nostr clients. The conversion costs little in the lookup views, which convert the parameter once.</div></li>
@@ -461,7 +461,7 @@ reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'ws
     <dt>versions</dt><dd><code>/v1</code> changes only by adding fields; a <code>/v2</code> would live next to v1 for at least two releases.</dd>
   </dl>
 
-  <div class="choice">
+  <div class="choice" id="C-API-5">
     <div class="q"><span class="id">C-API-5</span>API style<span class="st pill open">open</span></div>
     <p class="why">It sets the shape of all integrations, of the UI and of the OpenAPI schema.</p>
     <ol class="opts">
@@ -472,7 +472,7 @@ reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'ws
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-6">
     <div class="q"><span class="id">C-API-6</span>Pagination<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>Stateless keyset cursor</b>: <code>base64url</code> of the sort key of the last row plus the filter hash. Constant cost for each page, no cursor table on the server; a cursor used with another filter is a 400 error.</div></li>
@@ -481,7 +481,7 @@ reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'ws
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-7">
     <div class="q"><span class="id">C-API-7</span>How to write a relay in a URL<span class="st pill open">open</span></div>
     <p class="why">A relay URL contains <code>://</code>, sometimes a port and a path. It must fit in an HTTP path and in the address bar of the UI.</p>
     <ol class="opts">
@@ -491,7 +491,7 @@ reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'ws
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-8">
     <div class="q"><span class="id">C-API-8</span>How an event stored without content looks<span class="st pill open">open</span></div>
     <p class="why">With the <code>lean</code> and <code>meta</code> levels some events have no content, tags or signature. A client that receives <code>"content": ""</code> takes it as true.</p>
     <ol class="opts">
@@ -759,7 +759,7 @@ content-type: application/problem+json
       <tr><td class="mono">store-unavailable</td><td class="num">503</td><td>ClickHouse does not respond</td><td>see <code>/v1/status</code></td></tr>
     </tbody></table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-9">
     <div class="q"><span class="id">C-API-9</span>Error format<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>RFC 9457 <code>problem+json</code></b>, with a relative <code>type</code> that the instance documents, and its own fields <code>fix</code>, <code>budget</code>, <code>errors</code>, <code>request_id</code>. Standard. Existing libraries can read it.</div></li>
@@ -767,7 +767,7 @@ content-type: application/problem+json
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-10">
     <div class="q"><span class="id">C-API-10</span>What the API returns when a filter costs too much<span class="st pill open">open</span></div>
     <p class="why">On a large instance, one request with no authors and no tags can read billions of rows. It can slow down collection, which shares the machine.</p>
     <ol class="opts">
@@ -842,7 +842,7 @@ ratelimit: "rows";r=161204331;t=41
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> Limits count rows read, not requests. A lookup by id costs a few thousand rows, a scan costs millions. The headers follow the IETF RateLimit draft (not an RFC yet).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-API-11">
     <div class="q"><span class="id">C-API-11</span>Default usage limits<span class="st pill open">open</span></div>
     <p class="why">For a private installation, the risk is an agent or a script that uses up the machine, not abuse from outside.</p>
     <ol class="opts">
@@ -958,7 +958,7 @@ D <span class="cmd">SELECT relay_url, count(*) AS events FROM bb.sighting WHERE 
     <p class="small muted">Provenance in a separate file, joined by <code>id</code>. No invented field inside the event.</p></div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-12">
     <div class="q"><span class="id">C-API-12</span>Export formats<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>Parquet (default) and JSONL</b>. Parquet for analysis (DuckDB, Polars, Spark read the partitions directly). JSONL for exchange with the Nostr world (import into a relay, command-line tools). Two writers, one of them trivial.</div></li>
@@ -967,7 +967,7 @@ D <span class="cmd">SELECT relay_url, count(*) AS events FROM bb.sighting WHERE 
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-13">
     <div class="q"><span class="id">C-API-13</span>File partitioning<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>By month of <code>created_at</code></b>, like the store partitions. A closed month does not change again. A later export only adds new files.</div></li>
@@ -976,7 +976,7 @@ D <span class="cmd">SELECT relay_url, count(*) AS events FROM bb.sighting WHERE 
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-14">
     <div class="q"><span class="id">C-API-14</span>Where provenance goes in JSONL<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>Separate file <code>sightings.jsonl</code></b>. <code>events.jsonl</code> stays pure NIP-01. Importable anywhere, verifiable line by line.</div></li>
@@ -984,7 +984,7 @@ D <span class="cmd">SELECT relay_url, count(*) AS events FROM bb.sighting WHERE 
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-15">
     <div class="q"><span class="id">C-API-15</span>Incremental exports<span class="st pill open">open</span></div>
     <p class="why">If you update an analysis every week, you do not want to export everything again. But history adds old events at any time: "after 1 December by <code>created_at</code>" misses the ones found later.</p>
     <ol class="opts">
@@ -1075,7 +1075,7 @@ D <span class="cmd">SELECT relay_url, count(*) AS events FROM bb.sighting WHERE 
   }
 }</pre>
 
-  <div class="choice">
+  <div class="choice" id="C-API-16">
     <div class="q"><span class="id">C-API-16</span>What the relay does after <code>EOSE</code><span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>Live tail from the acknowledged epochs</b>: one query per epoch (2 s) after the watermark. Only written and verified rows go out. Clients and strfry expect a live tail.</div></li>
@@ -1084,7 +1084,7 @@ D <span class="cmd">SELECT relay_url, count(*) AS events FROM bb.sighting WHERE 
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-17">
     <div class="q"><span class="id">C-API-17</span>Relay address<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>Path <code>/relay</code> on the same port</b>: <code>ws://host:7070/relay</code>. One listener, one token, the root stays with the UI. Relay URLs with a path are normal in Nostr.</div></li>
@@ -1093,7 +1093,7 @@ D <span class="cmd">SELECT relay_url, count(*) AS events FROM bb.sighting WHERE 
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-18">
     <div class="q"><span class="id">C-API-18</span>Events deleted by the author (NIP-09)<span class="st pill open">open</span></div>
     <p class="why">The archive keeps everything, including events that the author asked to delete with a kind 5. A relay that serves them behaves differently from almost all other relays.</p>
     <ol class="opts">
@@ -1199,7 +1199,7 @@ mcp: stdio · 9 tools (sql enabled: local caller) · query core ok · clickhouse
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> In stdio the agent runs on the same machine with the same user. It is authenticated by design, and it also sees <code>sql</code>.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-API-19">
     <div class="q"><span class="id">C-API-19</span>The <code>sql</code> tool for agents<span class="st pill open">open</span></div>
     <p class="why">Free SQL is what makes an agent useful for new questions. It is also the easiest way to start a ten-minute scan.</p>
     <ol class="opts">
@@ -1209,7 +1209,7 @@ mcp: stdio · 9 tools (sql enabled: local caller) · query core ok · clickhouse
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-API-20">
     <div class="q"><span class="id">C-API-20</span>How many tools<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>A few typed tools</b>, one per typical question (about nine), with descriptions that state the rules ("unknown is not absent"). Agents choose better among a few clear tools. Each tool has a testable output schema.</div></li>

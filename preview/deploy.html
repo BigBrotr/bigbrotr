@@ -346,7 +346,7 @@ BB_POSTGRES_MEMORY=167m
 <span class="c"># BIGBROTR_BACKUP_URL=s3://my-bucket/bigbrotr   or   file:///backups</span></pre>
   <p class="termcap"><span class="pill mock">mockup</span> The shares (62/28/7/3) are those of the plan; the constants for <code>census</code> and <code>maintain</code> are estimates, to be replaced with the measurement of the side processes <span class="pill est">est</span> (C-DEP-6).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-1">
     <div class="q"><span class="id">C-DEP-1</span>Which install path does the documentation show first?<span class="st pill open">open</span></div>
     <p class="why">The first path is the one that almost everyone follows: it must work the first time and give correct memory limits without the user knowing what a cgroup is. It also decides how the CLI arrives: with Compose it is the <code>cli</code> service (an alias), with the binary it is the binary itself.</p>
     <ol class="opts">
@@ -357,7 +357,7 @@ BB_POSTGRES_MEMORY=167m
     <div class="dep">Depends on: C-DEP-3 (platforms) · The <a href="product.html#first-quarter">Product</a> page follows A · Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-2">
     <div class="q"><span class="id">C-DEP-2</span>Shape of the Compose file, and which services start by themselves<span class="st pill open">open</span></div>
     <p class="why">It is the first file that the installer reads. Four roles, two of which are useful only to some users (<code>census</code>, <code>serve</code>), plus proxies for the overlay networks and an observation profile. The file must stay readable, not hide what runs, and stay replaceable at each release without losing the user's changes. This choice also replaces C-SYS-7 of <a href="system.html#how-they-run-together-compose">System</a>, which points here.</p>
     <ol class="opts">
@@ -369,7 +369,7 @@ BB_POSTGRES_MEMORY=167m
     <div class="dep">Note: the repository can keep the files per lane (C); the release joins them into one file (A). · Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-4">
     <div class="q"><span class="id">C-DEP-4</span>How the first <code>bigbrotr.toml</code> is made<span class="st pill open">open</span></div>
     <p class="why">The first file decides the experience of the first five minutes: correct values for the machine, generated secrets, no forgotten key. This choice is only about <i>who writes</i> the files. The name and meaning of the starting points belong to C-PRD-4 in <a href="product.html#first-quarter">Product</a> (★ presets by goal, the form used on this page); if and when <code>init</code> asks questions is C-CLI-3 in <a href="cli.html#first-install-init">Command line</a> (★ only on a terminal, never with <code>--yes</code>).</p>
     <ol class="opts">
@@ -380,7 +380,7 @@ BB_POSTGRES_MEMORY=167m
     <div class="dep">Depends on: C-PRD-4 (names), C-CLI-3 (questions) · Decided by: owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-5">
     <div class="q"><span class="id">C-DEP-5</span>The <code>memory</code> key: required or detected?<span class="st pill open">open</span></div>
     <p class="why">All service limits come from this number. If it changes by itself (another container, another machine), the shares, the allowed sockets and the dedup map also change.</p>
     <ol class="opts">
@@ -511,7 +511,7 @@ WantedBy=multi-user.target</pre>
       <tr><td>Others (FreeBSD, …)</td><td class="x">no</td><td class="x">no</td><td>—</td></tr>
     </tbody>
   </table></div>
-  <div class="choice">
+  <div class="choice" id="C-DEP-3">
     <div class="q"><span class="id">C-DEP-3</span>Platforms supported from the first installable release (v0.3)<span class="st pill open">open</span></div>
     <p class="why">"Supported" means built and tested in CI on each push, with an image and a binary attached to the release. Each additional platform makes CI longer and adds cases to test.</p>
     <ol class="opts">
@@ -579,7 +579,7 @@ WantedBy=multi-user.target</pre>
   </svg>
   <div class="cap">Values in GB, calculated from the shares of the plan. The bars have the same width: they show proportions, not amounts. The fixed constants are estimates.</div></div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-6">
     <div class="q"><span class="id">C-DEP-6</span>Default memory split<span class="st pill open">open</span></div>
     <p class="why">The current shares (62 + 28 + 7 + 3) make 100% and leave nothing to <code>census</code>, <code>maintain</code> and the side processes (Tor, Prometheus). On 8 GB a mistake here is an OOM.</p>
     <ol class="opts">
@@ -760,7 +760,7 @@ connections        = 100</pre>
   <div class="cap">With <code>disk_free_min = "15%"</code>. When space is freed, collection restarts by itself (load test threshold: within 60 s). No confirmed row is lost: a stopped socket slows the relay down through TCP, it does not drop data.</div></div>
   <p>Under disk or merge pressure, the order of what gives way is always the same: history, audit, rebuilds, epoch length, live reads. The governor applies it every 10 seconds from the ClickHouse system tables. Details in <a href="flow.html">Queues and bottlenecks</a>.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-13">
     <div class="q"><span class="id">C-DEP-13</span>What the <code>home</code> preset keeps, the one for small machines<span class="st pill open">open</span></div>
     <p class="why">The preset for the small machine is the first impression for many users. It must fit in 250 GB and stay useful for common questions (who wrote what, who follows whom, where they publish). The name <code>home</code> comes from C-PRD-4; here we decide the content.</p>
     <ol class="opts">
@@ -770,7 +770,7 @@ connections        = 100</pre>
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-14">
     <div class="q"><span class="id">C-DEP-14</span>Behavior when the disk is almost full<span class="st pill open">open</span></div>
     <p class="why">On a small machine this happens sooner or later. The rule decides if something is lost and if a person must act.</p>
     <ol class="opts">
@@ -780,7 +780,7 @@ connections        = 100</pre>
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-15">
     <div class="q"><span class="id">C-DEP-15</span>A rolling storage window (<code>keep</code>)?<span class="st pill open">open</span></div>
     <p class="why">Today the time window has only a start (<code>since</code>). On a small machine, a limit in months makes the disk bounded by design. The partitions of <code>events</code> and <code>sightings</code> are already by month of <code>created_at</code>, so removing a month is a <code>DROP PARTITION</code>, almost free. But it is the only key that would delete data: removed provenance and arrival times do not come back. This is the owning choice. C-CFG-12 in <a href="config.html#time-window">Configuration</a> is the same question and points here, because C-DEP-13 and the small size depend on the answer.</p>
     <ol class="opts">
@@ -916,7 +916,7 @@ invariants  sightings without event 0 <span class="ok">✓</span>   sessions bey
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> During a heavy migration the other roles stay stopped. Collection resumes after it and fetches the gap.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-7">
     <div class="q"><span class="id">C-DEP-7</span>Do migrations run by themselves at startup?<span class="st pill open">open</span></div>
     <p class="why">For most releases an upgrade must be <code>pull</code> and <code>up -d</code>. But a rewrite that takes hours must not start at night without anyone knowing.</p>
     <ol class="opts">
@@ -926,7 +926,7 @@ invariants  sightings without event 0 <span class="ok">✓</span>   sessions bey
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-8">
     <div class="q"><span class="id">C-DEP-8</span>How to roll back an upgrade<span class="st pill open">open</span></div>
     <p class="why">Reverse migrations look like a safety net. But they are code that almost never runs, on tables with billions of rows.</p>
     <ol class="opts">
@@ -1015,7 +1015,7 @@ id                 kind        new       chain from    verified      tag
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> The 14.2 GB per day is an assumption. ClickHouse merges rewrite the parts of the open months, so an increment can be larger than the new data of the day. Measuring increment size is an exit criterion of v0.3.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-9">
     <div class="q"><span class="id">C-DEP-9</span>Backup method<span class="st pill open">open</span></div>
     <p class="why">The Python system never had a working backup. There must be one method only, verifiable, that works the same on 100 GB and on 10 TB.</p>
     <ol class="opts">
@@ -1026,7 +1026,7 @@ id                 kind        new       chain from    verified      tag
     <div class="dep">Parquet export stays as a separate feature (v0.6), also useful as a readable copy. · Decided by: project choice; increment size is measured in v0.3.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-10">
     <div class="q"><span class="id">C-DEP-10</span>Where the backup destination is configured<span class="st pill open">open</span></div>
     <p class="why">The configuration has only two families (what to collect, how many resources). The backup destination is an address with credentials, closer to the secrets than to the collection choices.</p>
     <ol class="opts">
@@ -1035,7 +1035,7 @@ id                 kind        new       chain from    verified      tag
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-11">
     <div class="q"><span class="id">C-DEP-11</span>What happens if there is no backup destination<span class="st pill open">open</span></div>
     <p class="why">Users who try BigBrotr on a laptop do not want to configure S3. Users who rely on it must not find out after a failure that there was no backup.</p>
     <ol class="opts">
@@ -1242,7 +1242,7 @@ bb_bigbrotr_clock_offset_seconds 0.003
   </div></div>
   <p class="termcap"><span class="pill mock">mockup</span> The web interface comes with v0.11. Until then the same information is in <code>status</code>. See <a href="web.html">Web interface</a>.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DEP-12">
     <div class="q"><span class="id">C-DEP-12</span>What the product brings for monitoring<span class="st pill open">open</span></div>
     <p class="why">A small user only wants to know if it works; a large user wants alerts. A dashboard is work that gets old with each changed metric.</p>
     <ol class="opts">

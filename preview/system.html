@@ -303,7 +303,7 @@ Discover, monitor and archive the Nostr network, with provenance.
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> <b>Extract</b> of the help at v0.6: the same groups and the same commands as the full tree in <a href="cli.html#command-tree">Command line</a>, which is the source; here each group is on one line. <code>health &lt;ROLE&gt;</code> is the command of the Compose healthcheck (C-SYS-9).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-1">
     <div class="q"><span class="id">C-SYS-1</span>One binary with roles, or more binaries?<span class="st pill done">decided 2026-12-05</span></div>
     <p class="why">It decides how many images, versions and artifacts exist, and whether two processes can run with different schema versions.</p>
     <ol class="opts">
@@ -314,7 +314,7 @@ Discover, monitor and archive the Nostr network, with provenance.
     <div class="dep">Decided by: already decided 2026-12-05 (line of <code>DECISIONS.md</code>: "one binary with role subcommands, Compose on one host"). Reopens if: load test L shows a limit caused by the language.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-2">
     <div class="q"><span class="id">C-SYS-2</span>What do we call <code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>?<span class="st pill open">open</span></div>
     <p class="why">The word appears in the help, in the logs, in <code>status</code>, in the documentation and in the names of the Compose services. It must be chosen once.</p>
     <ol class="opts">
@@ -375,7 +375,7 @@ Discover, monitor and archive the Nostr network, with provenance.
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-3">
     <div class="q"><span class="id">C-SYS-3</span>What runs in the same process?<span class="st pill open">open</span></div>
     <p class="why">It decides the memory isolation (one cgroup limit per container), what dies together in a crash, and whether the hot path has queues between processes.</p>
     <ol class="opts">
@@ -386,7 +386,7 @@ Discover, monitor and archive the Nostr network, with provenance.
     <div class="dep">Depends on: C-SYS-1, C-SYS-14. Decided by: choice of the owner; B could be added later without changing A.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-4">
     <div class="q"><span class="id">C-SYS-4</span>On the laptop, who runs the engines?<span class="st pill open">open</span></div>
     <p class="why">The promise is "one architecture for everyone". An embedded engine would make the laptop simpler but would create a second code path.</p>
     <ol class="opts">
@@ -397,7 +397,7 @@ Discover, monitor and archive the Nostr network, with provenance.
     <div class="dep">Depends on: the minimum memory measured by the reduced test on the small size (exit of v0.3, C-RMP-5). Decided by: choice of the owner.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-5">
     <div class="q"><span class="id">C-SYS-5</span>Who can write the record?<span class="st pill open">open</span></div>
     <p class="why">The chain works because there is only one epoch in flight and only one budget of hot months. A second writer breaks both things.</p>
     <ol class="opts">
@@ -407,7 +407,7 @@ Discover, monitor and archive the Nostr network, with provenance.
     <div class="dep">Depends on: C-SYS-6. Decided by: choice of the owner.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-6">
     <div class="q"><span class="id">C-SYS-6</span>Where does the governor run?<span class="st pill open">open</span></div>
     <p class="why">The governor decides how much history work comes in. It must see the same truth for all the roles that load ClickHouse.</p>
     <ol class="opts">
@@ -601,7 +601,7 @@ alarms    none
     <div class="dep">Decided by: C-DEP-2.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-17">
     <div class="q"><span class="id">C-SYS-17</span>What are the overlay network profiles called?<span class="st pill open">open</span></div>
     <p class="why">The name appears in <code>COMPOSE_PROFILES</code>, in the documentation and in the errors of <code>config check</code> ("networks includes tor but the tor profile is off"). The networks arrive in two different releases.</p>
     <ol class="opts">
@@ -612,7 +612,7 @@ alarms    none
     <div class="dep">Depends on: C-DEP-2. Decided by: choice of the owner. Lokinet network name: <code>lokinet</code> in <code>networks</code> and in <code>relay.network</code>; the URL rule stays <code>.loki</code> → <code>lokinet</code>.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-8">
     <div class="q"><span class="id">C-SYS-8</span>When are the migrations applied?<span class="st pill open">open</span></div>
     <p class="why">Up to four roles start together. None of them must find a half-done schema.</p>
     <ol class="opts">
@@ -623,7 +623,7 @@ alarms    none
     <div class="dep">Depends on: nothing. Decided by: choice of the owner.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-9">
     <div class="q"><span class="id">C-SYS-9</span>How does Compose know that a role is healthy?<span class="st pill open">open</span></div>
     <p class="why">A process that is alive but stuck (a chain that does not move) must show as unhealthy, and the restart must be automatic.</p>
     <ol class="opts">
@@ -913,7 +913,7 @@ x-bigbrotr-as-of-ms: 1796825004120
 
   <p>While the chain writes epoch N, epoch N+1 fills. Only one chain is in flight: if N is not done when N+1 closes, N+1 waits. This is why the epoch cannot go below 1 s: with 15 ms per fsync a 1 s chain would be at 100% <span class="pill est">est</span>. "Cold" partitions (events with old dates, outside the hot months) build up and go out at 8,192 rows or 300 s, at most 4 cold parts per epoch. A relay with hostile dates cannot fill the chain for everyone.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-10">
     <div class="q"><span class="id">C-SYS-10</span>How long is an epoch?<span class="st pill open">open</span></div>
     <p class="why">The epoch sets the minimum delay between receipt and read, and how many parts per second reach ClickHouse.</p>
     <ol class="opts">
@@ -980,7 +980,7 @@ x-bigbrotr-as-of-ms: 1796825004120
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-11">
     <div class="q"><span class="id">C-SYS-11</span>Where are the read indexes (<code>id_index</code>, <code>tags</code>) written?<span class="st pill open">open</span></div>
     <p class="why">The read by id must work a few seconds after receipt. But a slow index must never slow down the record.</p>
     <ol class="opts">
@@ -1094,7 +1094,7 @@ sequences    relay id                  set to 19,402 (max in clickhouse 19,401)
 </div>
   <p class="termcap"><span class="pill mock">mockup</span></p>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-12">
     <div class="q"><span class="id">C-SYS-12</span>Which delivery guarantee?<span class="st pill done">decided 2026-12-05</span></div>
     <p class="why">It is the rule that all the rest of the page depends on. Changing it later means rewriting writer, cursors and recovery.</p>
     <ol class="opts">
@@ -1105,7 +1105,7 @@ sequences    relay id                  set to 19,402 (max in clickhouse 19,401)
     <div class="dep">Decided by: already decided 2026-12-05 (line of <code>DECISIONS.md</code>). Reopens if: the v0.2 crash drill (20 cycles at 10 × live with real cache loss) or <a href="roadmap.html#load-test-l">load test L</a>, line 4, loses an acknowledged batch.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-13">
     <div class="q"><span class="id">C-SYS-13</span>What does <code>collect</code> do if ClickHouse does not answer?<span class="st pill open">open</span></div>
     <p class="why">It happens: an update, a full disk, an engine restart. The behavior must be safe and predictable.</p>
     <ol class="opts">
@@ -1116,7 +1116,7 @@ sequences    relay id                  set to 19,402 (max in clickhouse 19,401)
     <div class="dep">Depends on: C-SYS-12. Decided by: choice of the owner; checked with <a href="roadmap.html#load-test-l">load test L</a>, lines 4 (ClickHouse down 60 s) and 7 (8 GiB volume).</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-14">
     <div class="q"><span class="id">C-SYS-14</span>What happens with an internal error (a panic)?<span class="st pill open">open</span></div>
     <p class="why">In tokio a task that panics dies alone. If it is the chain, the process stays alive but writes nothing more.</p>
     <ol class="opts">
@@ -1126,7 +1126,7 @@ sequences    relay id                  set to 19,402 (max in clickhouse 19,401)
     <div class="dep">Depends on: C-SYS-3 (with one role per process the abort stops only one role). Decided by: choice of the owner.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-15">
     <div class="q"><span class="id">C-SYS-15</span>What does <code>collect</code> do when it gets SIGTERM?<span class="st pill open">open</span></div>
     <p class="why">Every <code>docker compose down</code>, every update and every configuration change (applied at restart) goes through here.</p>
     <ol class="opts">
@@ -1159,7 +1159,7 @@ sequences    relay id                  set to 19,402 (max in clickhouse 19,401)
   </table></div>
   <p class="small muted">"Current state" and statistics (v0.8) show their age: a stopped job makes the data old, never empty.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-SYS-16">
     <div class="q"><span class="id">C-SYS-16</span>How do the surfaces read?<span class="st pill open">open</span></div>
     <p class="why">Four adapters (HTTP, archive relay, MCP, then others) answer the same questions. If each writes its own SQL, the answers drift apart.</p>
     <ol class="opts">

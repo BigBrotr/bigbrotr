@@ -18,6 +18,7 @@
   bar.innerHTML = '<a class="brand" href="index.html"><img src="../brand/svg/mark.svg" alt=""><b>BigBrotr</b></a>' +
     '<span class="where">Design system · ' + (cur ? cur.n + " " + cur.t : "") + '</span>' +
     '<a class="xlink" href="../preview/index.html">Product preview →</a>' +
+    '<a class="xlink" style="margin-left:8px" href="../plan/index.html">Plan →</a>' +
     '<span class="live"><span class="recdot blink" aria-hidden="true"></span>Viewfinder · proposal</span>';
   document.body.insertBefore(bar, document.body.firstChild);
   var side = document.querySelector(".side"); if (!side) return;

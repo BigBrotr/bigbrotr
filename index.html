@@ -14,7 +14,7 @@
 .hero h1 { color: var(--bb-cream); margin: 0; font-size: clamp(40px, 6vw, 72px); }
 .hero p { color: var(--bb-cream); opacity: 0.9; margin: var(--space-2) 0 0; font-size: var(--text-lg); max-width: 60ch; }
 .hero .tag { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: var(--track-caps); text-transform: uppercase; opacity: 0.85; margin-bottom: var(--space-3); display: flex; align-items: center; gap: 10px; }
-.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: var(--space-5); margin: var(--space-7) 0 var(--space-5); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--space-5); margin: var(--space-7) 0 var(--space-5); }
 .door { display: block; text-decoration: none; color: var(--ink); background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius-lg); padding: var(--space-6); transition: border-color var(--dur) var(--ease); }
 .door:hover { border-color: var(--accent); }
 .door h2 { margin: var(--space-2) 0 var(--space-2); }
@@ -52,6 +52,13 @@
       <ul><li>15 pages, from the vision to the releases</li><li>all choices collected on one page</li></ul>
       <span class="go">Open the preview →</span>
     </a>
+    <a class="door" href="plan/index.html">
+      <div class="eyebrow">Part 3 · the work</div>
+      <h2>Plan</h2>
+      <p>What happens next: the four owner decision sessions, the corpus studies, wave 1 and the release train in weeks after T0.</p>
+      <ul><li>1 page</li><li>every choice id links to its page</li></ul>
+      <span class="go">Open the plan →</span>
+    </a>
   </div>
 
   <section class="where">
@@ -60,8 +67,8 @@
       <thead><tr><th>Repository</th><th>Content</th><th>Visibility</th></tr></thead>
       <tbody>
         <tr><td class="mono">BigBrotr/bigbrotr</td><td>The product: today README, license, logo; the Rust code comes here.</td><td>public</td></tr>
-        <tr><td class="mono">BigBrotr/design</td><td>These pages: brand (<code>brand/</code>), tokens and components (<code>system/</code>), design system (<code>style/</code>), product preview (<code>preview/</code>).</td><td>private</td></tr>
-        <tr><td class="mono">BigBrotr/bigbrotr-lab</td><td>The work plan, the handoff for the next session and, later, spikes and measurements.</td><td>private</td></tr>
+        <tr><td class="mono">BigBrotr/design</td><td>These pages: brand (<code>brand/</code>), tokens and components (<code>system/</code>), design system (<code>style/</code>), product preview (<code>preview/</code>), plan (<code>plan/</code>).</td><td>private</td></tr>
+        <tr><td class="mono">BigBrotr/bigbrotr-lab</td><td>The handoff for the next session and, later, spikes and measurements.</td><td>private</td></tr>
         <tr><td class="mono">BigBrotr/website</td><td>The current site (documentation of the Python version); to be rebuilt in this style when the product exists.</td><td>public</td></tr>
         <tr><td class="mono">BigBrotr/bigbrotr-python</td><td>The Python implementation, archived with all its history.</td><td>public, archived</td></tr>
       </tbody>

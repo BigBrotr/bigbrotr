@@ -9,7 +9,7 @@ Every open question is a **choice**:
 - It marks the recommendation with ★.
 - It says what it depends on and who decides it.
 
-[`choices.html`](choices.html) lists all of them. Its first section, "What to decide first", gives the choices that freeze with a release. The decision sessions are in `plan/PLAN.md` of BigBrotr/bigbrotr-lab.
+[`choices.html`](choices.html) lists all of them. Its first section, "What to decide first", gives the choices that freeze with a release. The decision sessions are in the [plan](../plan/README.md).
 
 To browse the pages, clone the repository and open `preview/index.html`. Below, each page is shown by its first screen.
 

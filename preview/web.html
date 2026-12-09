@@ -166,7 +166,7 @@ svg .ao { fill: var(--ok-soft); stroke: none; }
   </svg>
   <div class="cap">One process, four surfaces, one core. The interface is a surface like the others: it has no queries of its own. Direct SQL goes past the core but reads the same documented views.</div></div>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-1">
     <div class="q"><span class="id">C-WEB-1</span>Where the web interface lives<span class="st pill open">open</span></div>
     <p class="why">Decides if a new user gets an interface with no extra steps, and how many tools the build needs.</p>
     <ol class="opts">
@@ -177,7 +177,7 @@ svg .ao { fill: var(--ok-soft); stroke: none; }
     <div class="dep">Depends on: C-WEB-2 (technology). Decided by: choice of the owner.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-2">
     <div class="q"><span class="id">C-WEB-2</span>Which technology builds the pages<span class="st pill open">open</span></div>
     <p class="why">The technology decides the cost of each screen and if the UI works without JavaScript, through a slow SSH tunnel, in a terminal browser.</p>
     <ol class="opts">
@@ -188,7 +188,7 @@ svg .ao { fill: var(--ok-soft); stroke: none; }
     <div class="dep">Depends on: C-WEB-1. Decided by: choice of the owner; a prototype of the event page in A measures the necessary lines.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-3">
     <div class="q"><span class="id">C-WEB-3</span>Where the status page reads the role status from<span class="st pill open">open</span></div>
     <p class="why">Lag, permits and governor live in the memory of <code>collect</code>. Something must bring them to <code>serve</code>.</p>
     <ol class="opts">
@@ -224,7 +224,7 @@ svg .ao { fill: var(--ok-soft); stroke: none; }
   </svg>
   <div class="cap">Each box is an HTML route; below it, the API resource that it reads. The v0.3 column applies only with C-WEB-4 A: in the current train <code>serve</code> arrives at v0.6. In v0.6 the relay and event pages are table pages; relay health is there if the census (v0.5) is on. The author page waits for the table of current states (kind 0, 3, 10002) of v0.8.</div></div>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-4">
     <div class="q"><span class="id">C-WEB-4</span>When the interface arrives<span class="st pill open">open</span></div>
     <p class="why">The release train puts the <code>serve</code> role at v0.6 and the full UI at v0.11. But the operator needs to see the status from the first real installation (v0.3). Option A proposes a change to the train; it does not describe the current train.</p>
     <ol class="opts">
@@ -297,7 +297,7 @@ bigbrotr config check</div></div>
   </div></div>
   <p class="termcap"><span class="pill mock">mockup</span> The empty start is a list of checks, not a dashboard full of zeros. The "Authors" item is gray because the author page reads the tables of current states (kind 0, 3, 10002), still empty in the first minutes; it becomes active at the first stored profile. The migration numbers follow the mockup table (0.11.0 → ClickHouse 0016, PostgreSQL 0009).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-5">
     <div class="q"><span class="id">C-WEB-5</span>What the home page shows<span class="st pill open">open</span></div>
     <p class="why">The first thing you see when you open <code>localhost:7070</code>.</p>
     <ol class="opts">
@@ -423,7 +423,7 @@ bigbrotr config check</div></div>
     <dt>Disk</dt><dd>Three marks: at 25% free history stops, at 20% live stops too, at 15% ClickHouse refuses inserts (<code>disk_free_min</code>). The estimate of the remaining days is marked as an estimate.</dd>
   </dl>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-6">
     <div class="q"><span class="id">C-WEB-6</span>How the status page refreshes<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>Polling every 10 s</b> with 20 lines of JS that replace the content; without JS the page stays valid and you reload it by hand. The rate matches the governor tick: refreshing more often would not show new data.</div></li>
@@ -478,7 +478,7 @@ bigbrotr config check</div></div>
   </div></div>
   <p class="termcap"><span class="pill mock">mockup</span> The "only here" column is a value that only provenance can give: how much a relay cannot be replaced. "coverage" summarizes the history sessions, not the presence of events.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-7">
     <div class="q"><span class="id">C-WEB-7</span>Which relays the list shows by default<span class="st pill open">open</span></div>
     <p class="why">A small installation collects from 3 relays and knows thousands (if the census is on). Showing thousands of unrelated rows causes confusion.</p>
     <ol class="opts">
@@ -503,7 +503,7 @@ bigbrotr config check</div></div>
     </tbody></table></div>
   <p class="small muted">The registry state is a different thing: after 7 days of <code>down</code> the census moves the relay to <code>dormant</code> and collect stops connecting to it (C-CEN-10); only the user decides <code>blocked</code>. The words are choice C-PRD-14; the thresholds are C-CEN-10.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-8">
     <div class="q"><span class="id">C-WEB-8</span>Who calculates the health that the UI shows<span class="st pill open">open</span></div>
     <p class="why">The words are decided elsewhere (C-PRD-14). It is still open where the rule lives: if the UI calculates it again in its own way, the same row says <code>flaky</code> in the page and <code>up</code> in <code>bigbrotr relay list</code>.</p>
     <ol class="opts">
@@ -621,7 +621,7 @@ bigbrotr config check</div></div>
   </div></div>
   <p class="termcap"><span class="pill mock">mockup</span> Checks and the NIP-11 document exist only with the census on (v0.5); the "no checks" row in the strip shows the case where the census was stopped: gray, not red.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-9">
     <div class="q"><span class="id">C-WEB-9</span>How history coverage is shown<span class="st pill open">open</span></div>
     <p class="why">It is the difference between "this relay has no events from 2022" and "we never asked it for 2022". If the UI does not show it, the reader confuses the two things.</p>
     <ol class="opts">
@@ -736,7 +736,7 @@ bigbrotr config check</div></div>
 
   <p>What the page never says: that a relay does <em>not</em> have the event only because it is missing from the list. The "coverage" row splits the collected relays into three groups, with the words of C-PRD-11: <code>seen</code> (there is a sighting), <code>not_seen_in_covered_window</code> (an <code>ok</code> history session covered the event's <code>created_at</code> for that relay and access class, and did not find it), <code>unknown</code> (no such session). The link opens the list of the second group with the session that is the proof. It reads <code>GET /v1/events/{id}/sightings?coverage=not_seen_in_covered_window</code>.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-10">
     <div class="q"><span class="id">C-WEB-10</span>Axis of the provenance timeline<span class="st pill open">open</span></div>
     <p class="why">Times go from 0.4 s (live) to days (history). On a linear axis all of live fits in one pixel.</p>
     <ol class="opts">
@@ -746,7 +746,7 @@ bigbrotr config check</div></div>
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-11">
     <div class="q"><span class="id">C-WEB-11</span>How event content is shown<span class="st pill open">open</span></div>
     <p class="why">The content comes from strangers. It can contain HTML, links to images that track who opens them, huge text.</p>
     <ol class="opts">
@@ -809,7 +809,7 @@ bigbrotr config check</div></div>
   </div></div>
   <p class="termcap"><span class="pill mock">mockup</span> "stored as" shows the storage level set for that kind in the configuration. A relay that is not collected gives "unknown" in the outbox check.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-12">
     <div class="q"><span class="id">C-WEB-12</span>The author page in the first full UI<span class="st pill open">open</span></div>
     <p class="why">The read "one author, all kinds, newest first" goes through the key <code>(kind, pubkey, created_at, id)</code> and tries each kind in each partition. The catalog marks it "at risk" until a study measures it.</p>
     <ol class="opts">
@@ -874,7 +874,7 @@ docker compose up -d collect   <span class="c"># restart the role; open sessions
   </div></div>
   <p class="termcap"><span class="pill mock">mockup</span> The derived values follow the proposed rules, the same as <code>bigbrotr config check</code> and the calculator in <a href="deploy.html">Install</a>: first a fixed 1 GiB to census and to maintain, then (memory − 2.15 GB) split 62 / 28 / 7 / 3 (C-DEP-6); a reserve of about 0.94 MiB per socket; a dedupe map of 56 B per id for 2 days; live pool 1/64 of the collect share minus the socket reserve. All <span class="pill est">est</span> until the load test.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-13">
     <div class="q"><span class="id">C-WEB-13</span>Can the UI change the configuration<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>No, read-only.</b> The file stays the only source; you can version and review it. The UI does not need to write, so it needs no write permissions. Actions (add a relay, block it) stay in the CLI.</div></li>
@@ -946,7 +946,7 @@ docker compose up -d collect   <span class="c"># restart the role; open sessions
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> The binary refuses to go on the network without tokens. The browser logs in once with the token and gets a session cookie; scripts use <code>Authorization: Bearer</code>.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-14">
     <div class="q"><span class="id">C-WEB-14</span>Authentication for remote access<span class="st pill open">open</span></div>
     <p class="why">The instance is private to the person who installs it. The risk is not theft of public data. It is a stranger who uses CPU and disk with heavy queries.</p>
     <ol class="opts">
@@ -974,7 +974,7 @@ docker compose up -d collect   <span class="c"># restart the role; open sessions
       <tr><td>Ids and events</td><td>short hex <code>9d2d…f06b</code>, copy gives the full one; npub for authors</td><td>full lowercase hex</td></tr>
     </tbody></table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-15">
     <div class="q"><span class="id">C-WEB-15</span>Time zone of the shown dates<span class="st pill open">open</span></div>
     <ol class="opts">
       <li class="rec"><span class="m">★ A</span><div><b>UTC with the Z</b>, local time in the tooltip. Dates match logs, SQL and API. You can compare two screenshots without conversions.</div></li>
@@ -982,7 +982,7 @@ docker compose up -d collect   <span class="c"># restart the role; open sessions
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-WEB-16">
     <div class="q"><span class="id">C-WEB-16</span>The word for "a relay had this event"<span class="st pill open">open</span></div>
     <p class="why">The same thing shows up in the UI, in the API (<code>/sightings</code>), in SQL (<code>sightings</code>, <code>bb.sighting</code>) and in the documentation.</p>
     <ol class="opts">

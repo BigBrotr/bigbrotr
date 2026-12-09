@@ -174,7 +174,7 @@ tools/                              <span class="c">gate, longrun, status: the p
   </table></div>
   <p class="small muted">Lines from the rev 2 §10 estimate given in <code>p1-repo-shape.md</code>; the UI from the estimate in <a href="web.html">Web interface</a>. The product total is the one in rev 2 §10 and in <a href="roadmap.html">Roadmap</a>: about 24,500 lines up to v0.10, UI excluded <span class="pill est">est</span>. The per-crate column is the same estimate split by crate and rounded: sum 24,300, of which 300 are <code>replay</code>, which rev 2 counts separately; the difference (about 500 lines) comes from rounding per crate, well inside the ×1.5 uncertainty of the estimate. At each milestone close the closing comment gives the real lines per crate: above 1.5 times the estimate, the crate becomes a simplification target with a written reason.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-1">
     <div class="q"><span class="id">C-CODE-1</span>How to split the code into crates<span class="st pill open">open</span></div>
     <p class="why">The split decides compile times, who can work in parallel without conflicts, and how hard it is for a wrong dependency to get in without anyone noticing.</p>
     <ol class="opts">
@@ -255,7 +255,7 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> What an agent sees when, for convenience, it makes <code>net</code> read a cursor directly from PostgreSQL. The test runs in the <code>tools/gate</code> check of each push; the error names the edge, not only the crate.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-2">
     <div class="q"><span class="id">C-CODE-2</span>How to enforce the dependency rules<span class="st pill open">open</span></div>
     <p class="why">Rules R1–R6 hold only if a machine checks them at each push. The choice is which machine.</p>
     <ol class="opts">
@@ -379,7 +379,7 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
   </svg>
   <div class="cap">The byte permit travels with the copy from start to end: it is the flow control mechanism, and also the reason why the <code>Permit</code> type is in <code>core</code>, visible to all three lanes. Details in <a href="flow.html">Queues and bottlenecks</a>.</div></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-3">
     <div class="q"><span class="id">C-CODE-3</span>Where the configuration is read<span class="st pill open">open</span></div>
     <p class="why"><code>bigbrotr.toml</code> has two families of keys, but each crate uses a different part of them. If each crate reads the TOML, the configuration schema spreads over nine places.</p>
     <ol class="opts">
@@ -479,7 +479,7 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
     <span class="c">/* … */</span>
 }</pre>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-4">
     <div class="q"><span class="id">C-CODE-4</span>How to write the error types<span class="st pill open">open</span></div>
     <p class="why">Errors are the least visible interface between crates. They decide if a caller can tell "retry" from "stop", and how many dependencies come in only to write them.</p>
     <ol class="opts">
@@ -489,7 +489,7 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-5">
     <div class="q"><span class="id">C-CODE-5</span>Metrics library<span class="st pill open">open</span></div>
     <p class="why">Metrics are the input of the governor, of <code>status</code> and of the alerts. The shape of registration decides if two lanes collide on the same file.</p>
     <ol class="opts">
@@ -513,7 +513,7 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
 crates/store/src/migrations.rs          <span class="c">-- include_str! of a static list; a test checks the list equals the directory</span>
 crates/jobs/sql/analytics/*.sql         <span class="c">-- job SQL lives next to the crate that runs it</span></pre>
   <p>The image carries the migrations inside the binary (<code>include_str!</code>): the installer does not need the source. Each file declares if it is online or heavy; a test checks that an <code>ALTER</code> that rewrites data is declared heavy (choice C-DEP-7 in <a href="deploy.html#upgrade-and-migrate">Install and operate</a>).</p>
-  <div class="choice">
+  <div class="choice" id="C-CODE-6">
     <div class="q"><span class="id">C-CODE-6</span>Where SQL and migrations live<span class="st pill open">open</span></div>
     <p class="why">A read-only SQL user must be able to read the schema without reading Rust; a code writer must know that the schema changes only under a lock.</p>
     <ol class="opts">
@@ -615,7 +615,7 @@ crates/jobs/sql/analytics/*.sql         <span class="c">-- job SQL lives next to
   <div class="cap">One issue = one branch = one PR = one mechanism, inside the lanes of the issue. Work outside the boxes or the lanes is not done: the agent stops, says so, and a new issue takes it. Nobody merges by hand, writes a commit status by hand or pushes with <code>--no-verify</code>.</div></div>
   <p><b>Critical areas.</b> A PR that touches one of these areas gets the <code>critical</code> label, in any lane. A reviewer who did not write the code reviews it. The areas: the chain and the watermark; id and signature verification and dedupe; no sighting before its body; URL rules and the <code>relays</code> rule; <code>reconcile</code>; walk rules and sessions; NIP-77 and transitions; permits and governor; scrub; every parser of bytes from a relay; the connection guard; a key or a migration.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-7">
     <div class="q"><span class="id">C-CODE-7</span>When the number of lanes grows<span class="st pill open">open</span></div>
     <p class="why">The store lane has work in every release from v0.3 to v0.10. More lanes mean more agents in parallel, but also more interfaces to keep fixed.</p>
     <ol class="opts">
@@ -625,7 +625,7 @@ crates/jobs/sql/analytics/*.sql         <span class="c">-- job SQL lives next to
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-8">
     <div class="q"><span class="id">C-CODE-8</span>How big a PR is<span class="st pill open">open</span></div>
     <p class="why">Size decides how well a reviewer reads the code and how many collisions happen between parallel branches.</p>
     <ol class="opts">
@@ -696,7 +696,7 @@ crates/jobs/sql/analytics/*.sql         <span class="c">-- job SQL lives next to
     <li><div><b>No engine mocks.</b> Tests use the engines of <code>tools/engines.yaml</code>, each with its own <code>t_&lt;unix&gt;_&lt;random&gt;</code> database; the gate deletes those older than 24 hours.</div></li>
   </ol>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-9">
     <div class="q"><span class="id">C-CODE-9</span>Engines in tests: real or fake<span class="st pill open">open</span></div>
     <p class="why">The product value is in the guarantees of the write chain on ClickHouse and PostgreSQL. An engine mock proves only that the code calls the mock.</p>
     <ol class="opts">
@@ -761,7 +761,7 @@ test result: <span class="ok">ok</span>. 3 passed; 0 failed; 0 ignored; 0 measur
   </table></div>
   <p class="small muted">The cargo-fuzz projects are excluded from the workspace (already so in today's <code>Cargo.toml</code>). They build with the nightly toolchain only in the nightly job, 25 minutes per target.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-10">
     <div class="q"><span class="id">C-CODE-10</span>When fuzz runs<span class="st pill open">open</span></div>
     <p class="why">Fuzz finds parser bugs, but only after minutes or hours per target. In the gate of each push it would cost more than everything else together.</p>
     <ol class="opts">
@@ -863,7 +863,7 @@ test result: <span class="ok">ok</span>. 3 passed; 0 failed; 0 ignored; 0 measur
   </table></div>
   <p>Pass value (row 5 of the load test): with the six hostile relays active, the live delay p95 of the other relays changes by less than 10% and their watermark delay stays under 5 s. The gate runs a small version (a few seconds, 1/64 sample) that checks the behaviors; the numbers are measured in the load test.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-11">
     <div class="q"><span class="id">C-CODE-11</span>Does the replay server use the <code>net</code> codec?<span class="st pill open">open</span></div>
     <p class="why">Reusing code is the rule. Here the rule conflicts with the purpose of the test: if the two sides share a framing bug, the test passes.</p>
     <ol class="opts">
@@ -993,7 +993,7 @@ cycle  load      acked epochs  lost unsynced  present after restart  invariants
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> The "lost unsynced" column proves that the drill really threw data away. A drill where nothing is lost proves nothing.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-12">
     <div class="q"><span class="id">C-CODE-12</span>How to prove that a confirmation is durable<span class="st pill rec">decided 2026-12-09, to confirm</span></div>
     <p class="why">This is the central promise of the write chain. A test that would pass even without fsync is worse than no test, because it gives false confidence.</p>
     <ol class="opts">
@@ -1115,7 +1115,7 @@ ok       Unmutated baseline in 96.2s build + 41.0s test
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> Two surviving mutants: no test notices if the chain confirms an epoch one round early, or if the governor never halves the credit. Each one becomes an issue with a test to write, not a percentage to raise.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-13">
     <div class="q"><span class="id">C-CODE-13</span>Who runs the full gate for a PR<span class="st pill open">open</span></div>
     <p class="why">Today's plan runs the full gate on the agents' machine and publishes the <code>gate/full</code> status; hosted CI runs only on <code>dev</code>. An open-source project will get PRs from forks, which cannot publish statuses.</p>
     <ol class="opts">
@@ -1125,7 +1125,7 @@ ok       Unmutated baseline in 96.2s build + 41.0s test
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-14">
     <div class="q"><span class="id">C-CODE-14</span>What blocks a merge<span class="st pill open">open</span></div>
     <p class="why">A merge blocked by a check of hours stops all agents; a check that blocks nothing can get ignored.</p>
     <ol class="opts">
@@ -1135,7 +1135,7 @@ ok       Unmutated baseline in 96.2s build + 41.0s test
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-15">
     <div class="q"><span class="id">C-CODE-15</span>Coverage or mutations<span class="st pill open">open</span></div>
     <p class="why">A coverage threshold measures which lines run, not if a test would notice when they are wrong. Mutations measure the second thing, but they cost hours.</p>
     <ol class="opts">
@@ -1208,7 +1208,7 @@ allow-expect-in-tests = <span class="k">true</span>
 allow-panic-in-tests = <span class="k">true</span></pre>
   <p class="termcap"><span class="pill mock">proposal</span> Dependency versions are placeholders: the first v0.1 issue pins them (the latest non-yanked release of each).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-16">
     <div class="q"><span class="id">C-CODE-16</span>Minimum Rust version (MSRV)<span class="st pill open">open</span></div>
     <p class="why">Installers use the binary or the image. Those who build from source use rustup, which reads <code>rust-toolchain.toml</code>. The question is if the project promises to build also with older compilers.</p>
     <ol class="opts">
@@ -1218,7 +1218,7 @@ allow-panic-in-tests = <span class="k">true</span></pre>
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-17">
     <div class="q"><span class="id">C-CODE-17</span>Which lints<span class="st pill open">open</span></div>
     <p class="why">Lints are the rules nobody has to remember. Too few let <code>unwrap</code> on relay bytes pass; too many turn each PR into an argument with clippy.</p>
     <ol class="opts">
@@ -1228,7 +1228,7 @@ allow-panic-in-tests = <span class="k">true</span></pre>
     </ol>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CODE-18">
     <div class="q"><span class="id">C-CODE-18</span>Dependency policy<span class="st pill rec">decided 2026-12-09, to confirm</span></div>
     <p class="why">Each dependency is other people's code in the hot path, and a shared lockfile is the first collision point between parallel branches.</p>
     <ol class="opts">

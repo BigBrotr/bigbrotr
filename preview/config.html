@@ -113,7 +113,7 @@ table.t.mx th.c { text-align: center; }
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-1">
     <div class="q"><span class="id">C-CFG-1</span>How many families of keys?<span class="st pill open">open</span></div>
     <p class="why">Each extra key is one more combination to validate, document and test. Each missing key is an installation that cannot adapt. The boundary decides how simple the product stays forever.</p>
     <ol class="opts">
@@ -336,7 +336,7 @@ connections = <span class="n">6000</span></pre>
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-6">
     <div class="q"><span class="id">C-CFG-6</span>Required keys and default values<span class="st pill open">open</span></div>
     <p class="why">A wrong default acts silently for months (a start date that is too recent, a bandwidth too high for a home line). Too many required keys make the first file hard to write by hand.</p>
     <ol class="opts">
@@ -480,7 +480,7 @@ bigbrotr.toml  <span class="ok">ok</span>   sha256 5be0…91c2   running: collec
           live sockets close for a few seconds; the gap is fetched again as req</div>
   <p class="termcap"><span class="pill mock">mockup</span> <code>config check</code> compares the file with the hash that the role wrote to the log at start. It prints the effect of each change on the data already written. No level change deletes rows.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-2">
     <div class="q"><span class="id">C-CFG-2</span>Granularity of levels<span class="st pill open">open</span></div>
     <p class="why">The level is part of the version rule of <code>events</code>, so it is part of the merge. It must be fixed before the key freeze at v0.2 (C-DATA-2). More levels give more control over disk; fewer levels mean fewer cases to test.</p>
     <ol class="opts">
@@ -491,7 +491,7 @@ bigbrotr.toml  <span class="ok">ok</span>   sha256 5be0…91c2   running: collec
     <div class="dep">Depends on: study A (tag weight per kind). · Blocks: C-DATA-2. · Decided by: the owner's choice, before v0.2.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-3">
     <div class="q"><span class="id">C-CFG-3</span>Level names<span class="st pill open">open</span></div>
     <p class="why">The names appear in the file, in the <code>config check</code> output, in the API (<code>"level"</code>), in the export manifest and in the web interface. They change only once, before user files exist.</p>
     <ol class="opts">
@@ -502,7 +502,7 @@ bigbrotr.toml  <span class="ok">ok</span>   sha256 5be0…91c2   running: collec
     <div class="dep">If A: a file with <code>"header"</code> gives an error that suggests <code>"lean"</code> (see <a href="#validation-errors-how-they-are">errors</a>). · Decided by: the owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-7">
     <div class="q"><span class="id">C-CFG-7</span>Lower the level of a kind already collected<span class="st pill open">open</span></div>
     <p class="why">The disk fills up and the user moves encrypted messages from <code>full</code> to <code>lean</code>. Must the old rows lose their content? A deletion cannot be undone. No relay gives back arrival times, and many do not give back the body either.</p>
     <ol class="opts">
@@ -531,7 +531,7 @@ bigbrotr.toml  <span class="ok">ok</span>   sha256 5be0…91c2   running: collec
   </table></div>
   <p class="small">Bytes <span class="pill est">est</span>: 32 B of id with no useful compression, plus about 10 B for compressed kind, author, date and <code>content_len</code>; with the signature 32 + 64 + 10. The <code>sig</code> column stays in the schema. At <code>meta</code> it holds zeros, which ZSTD reduces to almost nothing (<a href="data.html#events-the-signed-events">data</a>).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-4">
     <div class="q"><span class="id">C-CFG-4</span>The signature in <code>meta</code> rows?<span class="st pill open">open</span></div>
     <p class="why">It sets the definition of <code>meta</code> that the API, exports, interface and calculators use. It changes the weight of <code>events</code>, so it must be decided before v0.2.</p>
     <ol class="opts">
@@ -598,7 +598,7 @@ and whether they still have it, is unknown.</div>
 
   <div class="note w"><b>What <code>config check</code> writes</b> with <code>provenance = "off"</code>: a warning, the estimate of ids fetched again per audit round, and the queries that the interface will show as "not recorded in this install". No error: it is a valid choice for a person who wants only the bodies.</div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-5">
     <div class="q"><span class="id">C-CFG-5</span>Provenance: values and meaning of "off"<span class="st pill open">open</span></div>
     <p class="why">The decision of 2026-12-05 says "provenance is always on". The product frame puts it among the installer's choices, with two values: <code>all</code> and <code>off</code>. "Off" can mean zero rows or one row per event. The difference decides which internal mechanisms stay true.</p>
     <ol class="opts">
@@ -667,7 +667,7 @@ bigbrotr.toml  <span class="ok">ok</span>   (preset home)
   <h3>What the filters ask for</h3>
   <p>With <code>default = "skip"</code> the program asks relays only for the kept kinds. The <code>REQ</code> filter and the <code>NEG-OPEN</code> filter list them, and the relay spends no bandwidth on the rest. But a NIP-01 filter is a list, not a range: <code>"30000-39999"</code> would be 10,000 values. Proposal: the filter lists the kinds when the kept rules cover at most 64 kinds in total. Otherwise it asks for everything and discards at admission, and <code>config check</code> says so. With a default other than <code>skip</code> the filter always asks for all kinds: NIP-01 has no negation.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-8">
     <div class="q"><span class="id">C-CFG-8</span>Rule syntax and presets<span class="st pill open">open</span></div>
     <p class="why">Installers think in groups ("private messages", "social"); the protocol thinks in numbers. A handy preset today is a list of kinds to maintain forever.</p>
     <ol class="opts">
@@ -678,7 +678,7 @@ bigbrotr.toml  <span class="ok">ok</span>   (preset home)
     <div class="dep">Decided by: a project choice. If B: each preset has its versioned list in the export manifest.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-9">
     <div class="q"><span class="id">C-CFG-9</span><code>skip</code> with an open default and NIP-77<span class="st pill open">open</span></div>
     <p class="why">With <code>default = "full"</code> and <code>"4" = "skip"</code>, relays keep kind 4 events and put them in their NIP-77 sets. NIP-77 gives only ids, not kinds. At each audit those ids look "missing". The program fetches the body, sees kind 4 and discards it. Every round. Kind 4 is one of the heaviest (kinds 4, 1059 and 30078 were 63% of the bytes in a sample of 2026-12-04 <span class="pill est">est</span>).</p>
     <ol class="opts">
@@ -689,7 +689,7 @@ bigbrotr.toml  <span class="ok">ok</span>   (preset home)
     <div class="dep">It does not affect ephemeral events: relays do not store them, so they are not in the sets. · Decided by: a measure of refetches at v0.4 (audit), then a project choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-21">
     <div class="q"><span class="id">C-CFG-21</span>Count <code>skip</code> events before or after the check?<span class="st pill open">open</span></div>
     <p class="why">The count of skipped kinds goes into the session statistics. A signature check costs about 89 µs. At 135,000 copies per second that is 12 cores <span class="pill est">est</span>. Ephemeral events can be many, and anyone can send fake ones.</p>
     <ol class="opts">
@@ -740,7 +740,7 @@ bigbrotr.toml  <span class="ok">ok</span>   (preset home)
 <span class="dim">81 relays (5 shown) · network tor · 1 rotated out of live (least active)</span></div>
   <p class="termcap"><span class="pill mock">mockup</span> Onion addresses are invented and shortened. "rotated": the relay lost its live socket to make room for a more active one. Its last session closed <code>ok</code> and it will return in the next round.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-10">
     <div class="q"><span class="id">C-CFG-10</span>How to choose relays in the file<span class="st pill open">open</span></div>
     <p class="why">The archive preset wants "these 300", home "the 20 seeds", observatory "all". The key must cover the three cases without becoming a language.</p>
     <ol class="opts">
@@ -794,7 +794,7 @@ bigbrotr.toml  <span class="ok">ok</span>   (preset home)
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-11">
     <div class="q"><span class="id">C-CFG-11</span>What <code>since</code> limits<span class="st pill open">open</span></div>
     <p class="why">An event from 2020 can arrive live today: republished by a client, moved from one relay to another, or with a backdated date. With <code>since = "2024-01-01"</code>, should it be kept?</p>
     <ol class="opts">
@@ -804,7 +804,7 @@ bigbrotr.toml  <span class="ok">ok</span>   (preset home)
     <div class="dep">Decided by: the owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-12">
     <div class="q"><span class="id">C-CFG-12</span>Rolling retention window: see C-DEP-15<span class="st pill later">deferred</span></div>
     <p class="why">The choice on <code>keep</code> lives in <a href="deploy.html#small-machine">Install and operate</a> (C-DEP-15), because the small size and C-DEP-13 depend on it. There the ★ is the optional <code>keep</code> key, in whole months, with the "removed" marker. This page fixes only its form in the file: the duration grammar above, the warning for <code>since</code> older than <code>keep</code>, and <code>config check</code> printing the first month to be removed.</p>
     <div class="dep">If C-DEP-15 chooses B (no rolling window), <code>keep</code> leaves the key table, and freeing space stays an explicit command (<code>bigbrotr prune --before 2025-01 --confirm=prune</code>, C-CFG-7).</div>
@@ -902,7 +902,7 @@ postgres       0.90 GB    3%
   </div>
   <p class="termcap"><span class="pill est">est</span> Same constants as the <a href="deploy.html#sizing-calculator">deploy</a> calculator: 2.15 GB fixed, collector quota 28%, 0.94 MiB per socket, 56 B per map entry for 2 days, 0.5 GB of work.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-13">
     <div class="q"><span class="id">C-CFG-13</span>How <code>memory</code> is split<span class="st pill open">open</span></div>
     <p class="why">One number is easy to write. But ClickHouse, the collector and the helper roles have different memory needs, and a collector OOM stops everything.</p>
     <ol class="opts">
@@ -913,7 +913,7 @@ postgres       0.90 GB    3%
     <div class="dep">Depends on: spike S20 (helper role constants), S19 (ClickHouse minimum). · Linked to: C-DEP-5.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-14">
     <div class="q"><span class="id">C-CFG-14</span>What <code>bandwidth</code> limits<span class="st pill open">open</span></div>
     <p class="why">On a home line, total bandwidth matters. But slowing live means not reading the sockets. Events arrive late, and the arrival time, which is the propagation data, becomes false.</p>
     <ol class="opts">
@@ -924,7 +924,7 @@ postgres       0.90 GB    3%
     <div class="dep">Decided by: the owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-15">
     <div class="q"><span class="id">C-CFG-15</span>When the month's traffic runs out<span class="st pill open">open</span></div>
     <p class="why">The limit of a metered line is a fact of the contract. Going over costs money; stopping completely loses live.</p>
     <ol class="opts">
@@ -935,7 +935,7 @@ postgres       0.90 GB    3%
     <div class="dep">A billing day other than the first of the month would be one more key: not proposed until someone asks. · Decided by: the owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-16">
     <div class="q"><span class="id">C-CFG-16</span>More active relays than live sockets<span class="st pill open">open</span></div>
     <p class="why">With <code>"discovered"</code> the number of active relays grows on its own; <code>connections</code> does not. With about 1,800 reachable relays <span class="pill est">est</span> and <code>connections = 2000</code>, live alone takes 90% of the sockets.</p>
     <ol class="opts">
@@ -992,7 +992,7 @@ postgres       0.90 GB    3%
 <span class="warn">!</span> bigbrotr.toml differs from the running configuration. Review: bigbrotr config check</div>
   <p class="termcap"><span class="pill mock">mockup</span> The role writes the file hash at start. <code>status</code> compares the running hash with the one on disk, so a file that was changed and never applied does not stay hidden.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-17">
     <div class="q"><span class="id">C-CFG-17</span>How a change is applied<span class="st pill open">open</span></div>
     <p class="why">On a large installation a restart closes 6,000 sockets and as many sessions. The gap is fetched again, but it is work and noise in the coverage. A hot reload is a second code path for each key it touches.</p>
     <ol class="opts">
@@ -1066,7 +1066,7 @@ collect-1  | {"level":"INFO","msg":"not started; run: bigbrotr config check"}
 collect-1 exited with code 2</div>
   <p class="termcap"><span class="pill mock">mockup</span> A role never starts with a configuration that <code>config check</code> refuses: same code, same messages, in JSON because stderr is not a terminal.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-18">
     <div class="q"><span class="id">C-CFG-18</span>Units in values<span class="st pill open">open</span></div>
     <p class="why">Does <code>"58G"</code> mean 58 × 10<sup>9</sup> or 58 × 2<sup>30</sup>? The difference is 7%: enough for an OOM on a tight machine.</p>
     <ol class="opts">
@@ -1077,7 +1077,7 @@ collect-1 exited with code 2</div>
     <div class="dep">Small variant: <code>"0"</code> or <code>"unlimited"</code> for "no limit". Proposal: <code>"0"</code>, already in the plan. · Decided by: the owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-19">
     <div class="q"><span class="id">C-CFG-19</span>Invalid configuration at start<span class="st pill open">open</span></div>
     <p class="why">A wrong file usually comes with an update or a hasty edit. The rule decides whether collection stops or continues with something the user did not write.</p>
     <ol class="opts">
@@ -1088,7 +1088,7 @@ collect-1 exited with code 2</div>
     <div class="dep">With A, running <code>config check</code> before each restart makes this case rare. · Decided by: the owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-20">
     <div class="q"><span class="id">C-CFG-20</span>Warnings: do they block or not?<span class="st pill open">open</span></div>
     <p class="why">A warning flags a valid but costly combination (<code>skip</code> with an open default, <code>provenance = "off"</code>, memory below the tested minimum). If it blocks, it is an error in disguise. If it does not block, people ignore it.</p>
     <ol class="opts">
@@ -1099,7 +1099,7 @@ collect-1 exited with code 2</div>
     <div class="dep">Exit 3 = "a check found a problem", as in the exit code table of <a href="cli.html">CLI</a>. · Decided by: the owner's choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CFG-22">
     <div class="q"><span class="id">C-CFG-22</span>File format<span class="st pill open">open</span></div>
     <p class="why">The file is written by hand, read in backups, and checked in CI.</p>
     <ol class="opts">

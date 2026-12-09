@@ -77,7 +77,7 @@ bigbrotr 0.6.0 (a41c9e2 2027-04-28) · schema ch 0011 pg 0007 · x86_64-unknown-
     <a href="#when-something-goes-wrong">errors<span>disk full, ClickHouse unreachable, configuration</span></a>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-1">
     <div class="q"><span class="id">C-CLI-1</span>Command grammar<span class="st pill rec">recommended</span></div>
     <p class="why">Decides how each command is written forever: scripts, documentation and habits depend on this form. The interface study (<code>p1-interfaces.md</code> §1, row D12) already recommends C; the owner has not confirmed it yet.</p>
     <ol class="opts">
@@ -232,7 +232,7 @@ The relay registry: one identity per relay, kept in PostgreSQL.
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> Each group has examples in its help: the first example is the most common case, the last shows the form for scripts.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-2">
     <div class="q"><span class="id">C-CLI-2</span>Names of the read commands<span class="st pill open">open</span></div>
     <p class="why">These are the commands a new user tries first after <code>status</code>. The name must say what you get, and must not clash with the API names (<code>/v1/events/{id}</code>, <code>/v1/authors/{pubkey}</code>).</p>
     <ol class="opts">
@@ -381,7 +381,7 @@ connections        = <span class="n">300</span>           <span class="c"># sock
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> With <code>--preset</code> there are no questions, on the terminal or outside it; the other options change only the lines they name. The six presets are those of C-PRD-4. <code>init</code> never overwrites: a second <code>init</code> by mistake does not delete a curated configuration.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-3">
     <div class="q"><span class="id">C-CLI-3</span>Does <code>init</code> ask questions?<span class="st pill open">open</span></div>
     <p class="why">The prompt is the simplest way to let a first-time installer choose the things that matter (goal, history, levels). But a question breaks scripts. The two fit together if the questions exist only on a terminal and only when <code>--preset</code> is missing. This choice is compatible with C-DEP-4 (how the file is created) and with C-PRD-4 (name and axis of the presets).</p>
     <ol class="opts">
@@ -392,7 +392,7 @@ connections        = <span class="n">300</span>           <span class="c"># sock
     <div class="dep">Depends on: C-PRD-4 (the presets), C-DEP-4 (if B is chosen, the first session of this section goes away and the second stays) · Decided by: owner choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-4">
     <div class="q"><span class="id">C-CLI-4</span>What the starting points are called<span class="st pill later">see C-PRD-4</span></div>
     <p class="why">The choice has a single owner, C-PRD-4 in <a href="product.html#first-quarter">Vision</a>: presets by goal (<code>starter</code>, <code>home</code>, <code>relay-watch</code>, <code>archive</code>, <code>observatory</code>, <code>service</code>) or by size. This page uses its ★, so the option is called <code>--preset</code>. It is also the best name for a CLI reason: <code>--profile</code> clashes with Compose profiles (<code>COMPOSE_PROFILES=census,serve</code>, <code>docker compose --profile tor</code>), which the user uses in the same folder. If C-PRD-4 chose size, here only the list of values would change, not the option name.</p>
     <div class="dep">Decided by: C-PRD-4.</div>
@@ -597,7 +597,7 @@ Type the host to confirm: <span class="cy">spam.example.net</span>
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> On a server with <code>relays = "discovered"</code>, where a spam relay gets in by itself. Only the user moves a relay to <code>blocked</code>, and only the user removes it (row "Relay identity" of <code>DECISIONS.md</code>). Past rows stay: blocking is not deleting.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-5">
     <div class="q"><span class="id">C-CLI-5</span><code>relay add</code> when <code>[collect] relays</code> is a list<span class="st pill open">open</span></div>
     <p class="why">With a list in the file, the registry and the file can say different things. A user who types <code>relay add</code> expects the relay to be collected.</p>
     <ol class="opts">
@@ -608,7 +608,7 @@ Type the host to confirm: <span class="cy">spam.example.net</span>
     <div class="dep">Depends on: C-CEN-2 · Decided by: owner choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-6">
     <div class="q"><span class="id">C-CLI-6</span>Confirming actions that change data or collection<span class="st pill rec">recommended</span></div>
     <p class="why">Applies to <code>restore</code>, <code>relay block</code>, a heavy migration, <code>seal</code>. A typo must not be enough. A script must not hang on a question.</p>
     <ol class="opts">
@@ -744,7 +744,7 @@ more: bigbrotr author npub12tez…qsj --limit 8 --cursor c1.MTgxMDE0Njc5ODo3YzBm
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> One NDJSON line per event, then the summary. Signatures are shortened here to save space; the command prints them in full. <code>full</code> events are valid Nostr events inside <code>"event"</code>. <code>lean</code> and <code>meta</code> events have <code>"event"</code> with only the stored fields, and <code>"level"</code> says so.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-13">
     <div class="q"><span class="id">C-CLI-13</span>Identifier format in output for people<span class="st pill open">open</span></div>
     <p class="why">Nostr clients show <code>npub</code> and <code>note</code>. SQL, API and files use hex (choice of <code>p1-interfaces.md</code>). An id copied from the CLI must work where the user pastes it.</p>
     <ol class="opts">
@@ -948,7 +948,7 @@ invariants  sightings without event 0 <span class="ok">✓</span>       events w
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> Exit 3: the check completed and found a problem. The proposed fix never deletes data (rule of <code>reconcile</code> in <code>ARCHITECTURE.md</code>: "Recovery deletes nothing").</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-16">
     <div class="q"><span class="id">C-CLI-16</span>Do <code>doctor</code> warnings change the exit code?<span class="st pill open">open</span></div>
     <p class="why">A new install almost always has a warning (backup not configured). If each warning gave exit 3, a healthcheck or an acceptance test would fail for something that is not a fault.</p>
     <ol class="opts">
@@ -1154,7 +1154,7 @@ Nothing was changed.
 </div>
   <p class="termcap"><span class="pill mock">mockup</span> The message form is the one in <code>p1-interfaces.md</code> §2: place, key, value, rule, one fix. The reserve per socket is about 0.94 MiB (<code>ARCHITECTURE.md</code>): 6,000 sockets ≈ 5.9 GB. The <code>collect</code> share at 8 GB is 1,563 MiB (Install page). The suggested limits are rounded <span class="pill est">est</span>. A role that starts with this file exits with 2 and the same text.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-18">
     <div class="q"><span class="id">C-CLI-18</span>Form of error messages<span class="st pill open">open</span></div>
     <p class="why">Errors are the part of the CLI that the user reads under stress, often pasting it into an issue. A fixed form is learned once.</p>
     <ol class="opts">
@@ -1192,7 +1192,7 @@ Nothing was changed.
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-7">
     <div class="q"><span class="id">C-CLI-7</span>Exit code for "not found"<span class="st pill open">open</span></div>
     <p class="why">The plan fixes 0, 1, 2 (issue a2 of the v0.1 tracer) and row D12 recommends 3. A script that looks for an event must tell "it is not there" apart from "I could not look".</p>
     <ol class="opts">
@@ -1218,7 +1218,7 @@ Nothing was changed.
   </table></div>
   <p class="small">Color goes on the symbol, never on the sentence: the words must say the same thing without color. The command uses only bold, dim and four named colors (green, red, yellow, cyan). Never a background, never an exact color, so the terminal theme decides. ASCII when the encoding is not UTF-8, with <code>TERM=dumb</code> or with <code>--progress=plain</code>.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-12">
     <div class="q"><span class="id">C-CLI-12</span>Colors and symbols<span class="st pill rec">recommended</span></div>
     <p class="why">One look at <code>doctor</code> must be enough to see the problem. A log or a screen reader must not get control characters or noisy symbols.</p>
     <ol class="opts">
@@ -1242,7 +1242,7 @@ Nothing was changed.
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-14">
     <div class="q"><span class="id">C-CLI-14</span>Time zone in output for people<span class="st pill open">open</span></div>
     <p class="why">Nostr times (<code>created_at</code>) and first-sighting times are compared with each other and with those of other tools. An operator thinks in their own time zone.</p>
     <ol class="opts">
@@ -1252,7 +1252,7 @@ Nothing was changed.
     <div class="dep">Decided by: owner choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-15">
     <div class="q"><span class="id">C-CLI-15</span>Output in a pipe without <code>--json</code><span class="st pill open">open</span></div>
     <p class="why"><code>bigbrotr relay list | grep down</code> is almost everyone's first script. Text for people, with space-aligned columns and thousands separators, is hard to cut.</p>
     <ol class="opts">
@@ -1278,7 +1278,7 @@ Nothing was changed.
   </div>
   <p class="termcap"><span class="pill mock">mockup</span> One line per phase; finished phases stay with their measured time. Time left appears only after 5 minutes of stable speed, and it is written "about". Outside a terminal there are no bars: log lines with the raw numbers, which a log system can read.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-9">
     <div class="q"><span class="id">C-CLI-9</span>Progress style<span class="st pill open">open</span></div>
     <p class="why">Import, export, restore, backup verification and heavy migrations take from minutes to hours. The user must know that it is running, how much is left and what is already done.</p>
     <ol class="opts">
@@ -1289,7 +1289,7 @@ Nothing was changed.
     <div class="dep">Decided by: owner choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-8">
     <div class="q"><span class="id">C-CLI-8</span>How much a command says by default<span class="st pill open">open</span></div>
     <p class="why">The first contact with the product is the output of <code>init</code>, <code>status</code> and <code>export</code>. Too little, and the user does not know what happened. Too much, and they cannot find the result.</p>
     <ol class="opts">
@@ -1299,7 +1299,7 @@ Nothing was changed.
     <div class="dep">Decided by: owner choice.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-17">
     <div class="q"><span class="id">C-CLI-17</span>Message language<span class="st pill done">decided: project rule</span></div>
     <p class="why">Each translated message is one more message to keep aligned forever, also in the documentation examples and in tests.</p>
     <ol class="opts">
@@ -1334,7 +1334,7 @@ Nothing was changed.
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-10">
     <div class="q"><span class="id">C-CLI-10</span>Output form for programs<span class="st pill rec">recommended</span></div>
     <p class="why">It freezes with v0.1 for <code>doctor</code> (acceptance tests) and grows with each command. Redoing it later means breaking every script.</p>
     <ol class="opts">
@@ -1345,7 +1345,7 @@ Nothing was changed.
     <div class="dep">Decided by: already recommended in D12; to confirm before the v0.1 test freezes.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-CLI-11">
     <div class="q"><span class="id">C-CLI-11</span>What <code>--json</code> prints when the command fails<span class="st pill open">open</span></div>
     <p class="why">A script that runs <code>bigbrotr status --json | jq .roles</code> must detect the failure without reading stderr, and without a parser that breaks on empty output.</p>
     <ol class="opts">

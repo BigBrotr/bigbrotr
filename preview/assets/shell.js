@@ -30,6 +30,7 @@
   bar.innerHTML = '<a class="brand" href="index.html"><img src="../brand/svg/mark.svg" alt=""><b>BigBrotr</b></a>' +
     '<span class="where">Product preview · ' + (cur ? cur.n + " " + cur.t : "") + '</span>' +
     '<a class="xlink" href="../style/index.html">Design system →</a>' +
+    '<a class="xlink" style="margin-left:8px" href="../plan/index.html">Plan →</a>' +
     '<span class="live"><span class="recdot blink" aria-hidden="true"></span>Design · draft</span>';
   document.body.insertBefore(bar, document.body.firstChild);
 

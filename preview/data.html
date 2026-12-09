@@ -88,7 +88,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
   <p><b>Why PostgreSQL next to it.</b> Two things that ClickHouse does not give: a unique identity per URL with a sequence that is never reused, and a transaction that moves watermark, cursors and pending ids together at the end of each epoch. These are megabytes, not terabytes.</p>
   <p><b>Why Parquet and not a third database.</b> An immutable file with a hash in the manifest can be copied, verified and read with DuckDB without the system running. It is the format of the off-machine backup and of the export, nothing else.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-1">
     <div class="q"><span class="id">C-DATA-1</span>A fourth engine to find ids?<span class="st pill open">open</span></div>
     <p class="why">The lookup by id goes through <code>id_index</code> (8-byte prefix) and then through the key of <code>events</code>. If it were slow, a key-value index would make it constant. But one more engine is one more backup, one more restore and one more failure.</p>
     <ol class="opts">
@@ -142,7 +142,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
 
   <p class="small muted">In today's DDL (<code>migrations/clickhouse/0001_record.sql</code>) the column is <code>full UInt8</code> with two values, that is the levels <code>full</code> and <code>header</code> (= <code>lean</code>). The move to <code>level</code> with three values costs zero extra bytes and must be decided before the v0.2 freeze, because the column enters the computation of <code>ver</code>.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-2">
     <div class="q"><span class="id">C-DATA-2</span>Where do the levels sit on disk?<span class="st pill open">open</span></div>
     <p class="why">The level changes over time (a user moves a kind from <code>meta</code> to <code>full</code>) and the same key can arrive at different levels from different relays. The schema must always give a single answer.</p>
     <ol class="opts">
@@ -232,7 +232,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
 <span class="dim">1 row in set. Elapsed: 0.011 sec. Processed 1.02 thousand rows, 352.10 KB</span></div>
   <p class="termcap"><span class="pill mock">mockup</span> First read: <code>id_index</code> gives kind, date and the first 4 bytes of the author (one granule of 256 rows). Second: a narrow range of the key of <code>events</code>, <code>kind = k AND pubkey BETWEEN pk4‖00… AND pk4‖ff… AND created_at = t</code>, then the comparison with the whole id (one granule of 1,024 rows). Target at v0.6: p95 under 50 ms cold; estimate 5–25 ms <span class="pill est">est</span>. The view <code>bb.event_by_id(id = '…')</code> does the two steps in one call (<a href="api.html">API and SQL</a>).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-3">
     <div class="q"><span class="id">C-DATA-3</span>Physical order of the bodies<span class="st pill open">open</span></div>
     <p class="why">The order of the key decides which reads are contiguous and how much it compresses. After v0.2, changing it means rewriting the whole table.</p>
     <ol class="opts">
@@ -243,7 +243,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
     <div class="dep">Depends on: study B1 (bytes of the two orders). · Decided by: measurement, then sign-off by the owner at the freeze.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-4">
     <div class="q"><span class="id">C-DATA-4</span>"The latest 50 events of kind 1" and "everything since T"<span class="st pill open">open</span></div>
     <p class="why">It is the most common <code>REQ</code> that an archive relay receives (questions 9 and 11). With kind first in the key, inside a kind there is no order by time. It is needed by v0.9.</p>
     <ol class="opts">
@@ -254,7 +254,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
     <div class="dep">Excluded from the start: key of <code>events</code> by time (C-DATA-3 B). · Decided by: measurement of whole pages with bodies, cold.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-5">
     <div class="q"><span class="id">C-DATA-5</span>"Everything of an author, newest first"<span class="st pill open">open</span></div>
     <p class="why">Author pages, <code>REQ {authors}</code> without kind, the MCP tool <code>get_author</code>. Key A probes every kind in every partition.</p>
     <ol class="opts">
@@ -331,7 +331,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
 <span class="dim">8 rows in set (21 total). Elapsed: 0.009 sec.</span></div>
   <p class="termcap"><span class="pill mock">mockup</span> The first five rows are live arrivals. The order between relays is readable because <code>first_seen</code> is in milliseconds. <code>neg</code> and <code>req</code> were found later, from history or from the audit: they say "it was there", not "it arrived then". CLI, API and web interface always name the class.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-6">
     <div class="q"><span class="id">C-DATA-6</span>Author × relay: "which relays does this author use"<span class="st pill open">open</span></div>
     <p class="why"><code>sightings</code> has no author. Without it, questions 40, 41, 80 and 86 are a join on 231 G rows at 10 G events. A 4-byte prefix collides (about 11,600 pairs at 10 M authors); 8 bytes do not (0.0003 pairs at 100 M).</p>
     <ol class="opts">
@@ -342,7 +342,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
     <div class="dep">Depends on: study B1 (bytes of <code>pk4</code> and <code>pk8</code> in <code>sightings</code>, TB at 10 G for A against B). · Decided by: measurement, then sign-off by the owner.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-7">
     <div class="q"><span class="id">C-DATA-7</span>Copies seen with NIP-42 (AUTH) and anonymous copies<span class="st pill open">open</span></div>
     <p class="why">A relay can serve to an authenticated client events that it hides from anonymous ones. If the two copies merge into the same row, "E is not on R for anonymous clients" cannot be proven (question 34). The <code>auth</code> rows exist only from v0.5.</p>
     <ol class="opts">
@@ -353,7 +353,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
     <div class="dep">Decided by: design choice; a 10-minute test on 26.8 confirms the <code>ALTER</code>.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-8">
     <div class="q"><span class="id">C-DATA-8</span>Events imported from a dump (JSONL, export of another BigBrotr)<span class="st pill open">open</span></div>
     <p class="why">A dump says "this event exists", not "a relay gave it to us at T". If the import writes sightings as if they were local observations, the provenance lies. If it writes none, <code>doctor</code> finds events without sightings.</p>
     <ol class="opts">
@@ -364,7 +364,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
     <div class="dep">Touches: the enum of <code>src</code>, frozen at v0.2. · Decided by: design choice, before v0.2.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-9">
     <div class="q"><span class="id">C-DATA-9</span>Precision of <code>first_seen</code><span class="st pill open">open</span></div>
     <p class="why">Propagation (who sees first, questions 65 and 66) depends on differences of hundreds of milliseconds between relays.</p>
     <ol class="opts">
@@ -489,7 +489,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
   </table></div>
   <p class="small muted">The form is the one of the Python system: the URLs of the archive and the old NIP-66 <code>d</code> tags stay valid. The test vectors come from real data (IDN, IPv6, onion).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-10">
     <div class="q"><span class="id">C-DATA-10</span>When and from where we learned about a relay<span class="st pill open">open</span></div>
     <p class="why">"New relays per day" (question 49) and "where we found it" are census facts that no later job can rebuild.</p>
     <ol class="opts">
@@ -558,7 +558,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
   until job 8812 ends. Follow it with: bigbrotr status</div>
   <p class="termcap"><span class="pill mock">mockup</span> Two days of <code>tags</code> skipped during a history peak. The record is intact. The derived table rebuilds itself when the governor allows it.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-11">
     <div class="q"><span class="id">C-DATA-11</span><code>tags</code>: <code>ins</code> column and third element of the tag<span class="st pill open">open</span></div>
     <p class="why">The incremental derivers and the scrub select by insertion day; <code>tags</code> cannot do this today. The third element (NIP-10 marker, relay hint) is needed for threads.</p>
     <ol class="opts">
@@ -584,7 +584,7 @@ a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
   </table></div>
   <p class="small">One name for the latest check: the derived table is called <code>relay_latest</code>, and the documented view that shows it is called <code>bb.relay_check_latest</code> (<a href="api.html">API and SQL</a>). The rows per day come from the Discovery count: about 1,800 reachable relays at the <code>standard</code> cadence plus the dormant ones once a day.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-12">
     <div class="q"><span class="id">C-DATA-12</span>Shape of <code>checks</code><span class="st pill open">open</span></div>
     <p class="why">Seven types of measurement with different fields. The shape decides if "history of read times of relay R" is a narrow scan or a JSON parse. The Discovery DDL already has shape A; this choice confirms it from the data model side.</p>
     <ol class="opts">
@@ -663,7 +663,7 @@ COMMIT;</div>
   <p><b>Exact counts on a table that merges by itself.</b> Before the merge, <code>count()</code> on a <code>ReplacingMergeTree</code> also counts repeated rows. Exact reads use <code>FINAL</code> or <code>GROUP BY id</code>. Statistics are computed per insertion day and become final when the month is sealed (C-DATA-14).</p>
   <p><b>The seal.</b> A month older than 60 days gets <code>OPTIMIZE … PARTITION … FINAL</code>, a new base backup and its Parquet export. A 345 GB month is a merge of about 2.1 h and needs 380 GB free <span class="pill est">est</span>. Sealed files no longer change; rows that arrive later go into the daily deltas.</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-13">
     <div class="q"><span class="id">C-DATA-13</span>Partition granularity<span class="st pill open">open</span></div>
     <p class="why">Small partitions: lighter merges, but more parts per epoch. Large ones: the opposite. ClickHouse slows down inserts from 1,000 parts per partition and rejects them at 3,000.</p>
     <ol class="opts">
@@ -769,7 +769,7 @@ COMMIT;</div>
     </tbody>
   </table></div>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-14">
     <div class="q"><span class="id">C-DATA-14</span>Exact counts on an "at least once" chain<span class="st pill open">open</span></div>
     <p class="why">Every number shown must say if it is exact or estimated. A row rewritten after a crash, or not yet merged, inflates a <code>count()</code>.</p>
     <ol class="opts">
@@ -780,7 +780,7 @@ COMMIT;</div>
     <div class="dep">Decided by: design choice, before v0.8 (the statistics).</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-15">
     <div class="q"><span class="id">C-DATA-15</span>The <code>current</code> table (latest profile, latest follows, latest relay list)<span class="st pill open">open</span></div>
     <p class="why">Followers, graph, outbox correctness and profile search all go through here. The rule: <code>(created_at, inverted id)</code> wins. But an event with <code>created_at</code> more than one day after its <code>first_seen</code> does not win; otherwise a date in the future wins forever.</p>
     <ol class="opts">
@@ -874,7 +874,7 @@ derived      id_index, tags: maintain rebuilds them after start
 }</pre>
   <p class="termcap"><span class="pill mock">mockup</span> The manifest is written last: if it is there, the export is complete. It says with which configuration the data was collected (<code>collect.stored</code>), because an event missing in a kind at <code>skip</code> is not an absent event. The <code>meta</code> rows of kind 4 are in Parquet with <code>content</code>, <code>tags</code> and <code>sig</code> null. Two exports of the same month have equal hashes (exit criterion of v0.6).</p>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-16">
     <div class="q"><span class="id">C-DATA-16</span>Backup format<span class="st pill open">open</span></div>
     <p class="why">The record contains arrival times and provenance that no relay can give back: losing them is final.</p>
     <ol class="opts">
@@ -885,7 +885,7 @@ derived      id_index, tags: maintain rebuilds them after start
     <div class="dep">Decided by: choice of the owner; the increment is measured at v0.3.</div>
   </div>
 
-  <div class="choice">
+  <div class="choice" id="C-DATA-17">
     <div class="q"><span class="id">C-DATA-17</span>JSONL export of <code>lean</code> and <code>meta</code> events<span class="st pill open">open</span></div>
     <p class="why">An event without <code>content</code> is no longer a valid Nostr event: the id does not match. A JSONL reader expects events that verify.</p>
     <ol class="opts">
