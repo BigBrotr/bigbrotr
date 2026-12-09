@@ -1,0 +1,989 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Modello dati e archiviazione</title>
+<link rel="stylesheet" href="assets/site.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in site.css */
+.tcard { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px 6px; margin: 22px 0; }
+.tcard > header { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
+.tcard > header h3 { margin: 0; font-family: var(--font-mono); font-size: 20px; font-weight: 500; }
+.tcard > header .fam { font-size: 12px; color: var(--muted); }
+.tcard > header .pill { margin-left: auto; }
+.tcard dl.kv { margin-top: 4px; }
+.tcard .tablewrap { margin: 10px 0 14px; }
+.eng { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-2); background: var(--surface-2); }
+.eng.ch { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+.eng.pg { color: var(--info); background: var(--info-soft); border-color: transparent; }
+.eng.dv { color: var(--accent-ink); background: var(--accent-soft); border-color: transparent; }
+.eng.cs { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.q { display: inline-block; font-family: var(--font-mono); font-size: 12px; padding: 0 6px; margin: 1px 2px 1px 0; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); }
+.q.g { color: var(--err); border-color: var(--err); background: var(--err-soft); }
+.q.j { color: var(--accent-ink); border-color: transparent; background: var(--accent-soft); }
+.means { border-left: 3px solid var(--ok); padding: 4px 12px; margin: 10px 0; font-size: 15px; max-width: 76ch; }
+table.t td.k { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
+table.t td.k.key { color: var(--accent-ink); font-weight: 500; }
+table.t tr.prop td { background: var(--warn-soft); }
+table.t tfoot td { font-weight: 600; border-top: 2px solid var(--line); }
+.calc { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin: 16px 0; }
+.calc .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 16px; }
+.calc label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.calc input, .calc select { font: inherit; font-size: 14px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); min-width: 0; }
+.calc output { display: block; margin-top: 12px; }
+.matrix td { font-size: 13px; }
+.matrix td:first-child { white-space: nowrap; font-weight: 500; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.split > div { min-width: 0; }
+a.q { text-decoration: none; }
+a.q:hover, a.q:focus-visible { border-color: var(--accent); color: var(--ink); }
+.qcat { columns: 2 380px; column-gap: 28px; margin: 12px 0; }
+.qcat > div { break-inside: avoid; margin: 0 0 14px; }
+.qcat h4 { margin: 0 0 4px; font-size: 13.5px; }
+.qcat ol { margin: 0; padding-left: 3.2em; font-size: 13.5px; line-height: 1.45; }
+.qcat li { padding: 1px 0; }
+.qcat li::marker { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.qcat li:target { background: var(--accent-soft); }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Indice"></aside>
+<main class="page">
+
+<div class="crumb"><a href="index.html">BigBrotr</a> · Il cuore tecnico</div>
+<h1>Modello dati e archiviazione</h1>
+<p class="lead">Dove finisce ogni byte che BigBrotr accetta: quattro motori con un compito ciascuno, ogni tabella con colonne, chiavi e domande a cui risponde, quanto pesa da 0,17 a 30 miliardi di eventi, cosa si congela a v0.2 e come si salva e si ripristina.</p>
+
+<div class="stats">
+  <div class="stat"><b>167,425,709</b><span>eventi nell'archivio Python <span class="pill meas">meas</span></span></div>
+  <div class="stat"><b>3,864,316,584</b><span>avvistamenti (evento × relay) <span class="pill meas">meas</span></span></div>
+  <div class="stat"><b>23.08</b><span>avvistamenti per evento, limite inferiore <span class="pill meas">meas</span></span></div>
+  <div class="stat"><b>111 GB</b><span>dello stesso archivio in Parquet, cioè 663 B per evento <span class="pill meas">meas</span></span></div>
+  <div class="stat"><b>1,375 B</b><span>per evento nel nuovo schema, tutto compreso <span class="pill est">est</span></span></div>
+</div>
+<p class="small muted">Archivio Python: raccolto dal 2026-03-15 al 2026-06-15, 19,286 relay noti. È il banco di prova di tutte le misure di questa pagina. La stima di 1,375 B (rev 2 a r = 23.08) è probabilmente alta: lo stesso archivio in Parquet ne usa 663, avvistamenti compresi. La soglia di passaggio dello studio B1 è 1,292 B; lo studio sostituisce le stime con misure prima del congelamento.</p>
+
+<!-- ============================================================ -->
+<section class="s" id="motori">
+  <h2>Quattro motori, un compito ciascuno</h2>
+  <p>Ogni motore fa una cosa sola. Una domanda ha quindi un solo posto in cui cercare la risposta, e un guasto ha un solo posto in cui cercare la causa. È la stessa architettura sul portatile con 20 relay e sul server con migliaia: cambiano solo i numeri in <a href="config.html"><code>bigbrotr.toml</code></a>.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 290" role="img" aria-label="Motori: collect scrive in ClickHouse e PostgreSQL; Parquet per backup ed export; RocksDB senza compiti"><defs><marker id="ae1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker><marker id="ae2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs><rect x="10" y="112" width="120" height="56" rx="8" class="b2" /><text x="70" y="136" font-size="13" text-anchor="middle" font-weight="600">relay Nostr</text><text x="70" y="154" font-size="11.5" text-anchor="middle" class="tm">WebSocket</text><rect x="175" y="100" width="175" height="80" rx="8" class="ba" /><text x="262" y="128" font-size="14" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">bigbrotr collect</text><text x="262" y="148" font-size="11.5" text-anchor="middle" class="tm">verifica · deduplica</text><text x="262" y="164" font-size="11.5" text-anchor="middle" class="tm">catena ogni ~2 s</text><rect x="420" y="14" width="290" height="150" rx="8" class="bo" /><text x="436" y="38" font-size="14" font-weight="600">ClickHouse 26.8 · tutti i dati</text><text x="436" y="62" font-size="12" class="tok" font-weight="600">record (fsync)</text><text x="436" y="80" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">events · sightings · sessions</text><text x="436" y="97" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">transitions · relays · checks · docs</text><text x="436" y="121" font-size="12" class="ta" font-weight="600">derivate (ricostruibili)</text><text x="436" y="139" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">id_index · tags · statistiche</text><rect x="420" y="196" width="290" height="84" rx="8" class="bi" /><text x="436" y="220" font-size="14" font-weight="600">PostgreSQL 18 · coordinazione</text><text x="436" y="242" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">relay · cursor · batch · wanted</text><text x="436" y="260" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">job · outbox · candidate</text><rect x="780" y="14" width="210" height="70" rx="8" class="bw" /><text x="796" y="38" font-size="13.5" font-weight="600">Parquet · file immutabili</text><text x="796" y="58" font-size="12" class="tm">backup fuori macchina</text><text x="796" y="74" font-size="12" class="tm">export</text><rect x="780" y="104" width="210" height="70" rx="8" class="b" /><text x="796" y="128" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">bigbrotr serve</text><text x="796" y="148" font-size="12" class="tm">SQL · HTTP · relay · MCP</text><text x="796" y="164" font-size="12" class="tm">solo letture</text><rect x="780" y="206" width="210" height="64" rx="8" class="b2" stroke-dasharray="5 4"/><text x="796" y="230" font-size="13.5" class="tm" font-weight="600">RocksDB · nessun compito</text><text x="796" y="250" font-size="12" class="tm">entra solo su misura</text><line x1="130" y1="140" x2="173" y2="140" class="ea" marker-end="url(#ae1)" /><path d="M350,122 L385,122 L385,90 L418,90" class="ea" marker-end="url(#ae1)" /><text x="388" y="84" font-size="11" text-anchor="middle" class="tm">INSERT</text><path d="M350,160 L385,160 L385,236 L418,236" class="e" marker-end="url(#ae2)" /><text x="378" y="252" font-size="11" text-anchor="end" class="tm">1 transazione</text><text x="378" y="266" font-size="11" text-anchor="end" class="tm">per epoca</text><line x1="710" y1="50" x2="778" y2="50" class="e" marker-end="url(#ae2)" /><text x="744" y="44" font-size="10.5" text-anchor="middle" class="tm">BACKUP</text><line x1="710" y1="132" x2="778" y2="140" class="e" marker-end="url(#ae2)" /><text x="744" y="126" font-size="10.5" text-anchor="middle" class="tm">SELECT</text><line x1="710" y1="236" x2="778" y2="236" class="ed" /></svg>
+  <div class="cap">Il binario <code>bigbrotr</code> scrive in ClickHouse tutti i dati e in PostgreSQL solo la coordinazione. Parquet è l'uscita: copia fuori macchina ed export. RocksDB è tratteggiato: oggi non ha compiti.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Motore</th><th>Il suo unico compito</th><th>Cosa contiene</th><th>Cosa non fa mai</th><th class="num">Taglia a 10 G eventi</th></tr></thead>
+    <tbody>
+      <tr><td><span class="eng ch">ClickHouse 26.8 LTS</span><br><span class="small muted">un nodo</span></td><td>Conservare e servire tutti i dati</td><td>Il record (<code>events</code>, <code>sightings</code>, <code>sessions</code>, <code>transitions</code>, <code>relays</code>; <code>checks</code> e <code>docs</code> da v0.5), le tabelle derivate (<code>id_index</code>, <code>tags</code>, poi le statistiche)</td><td>Coordinare: niente cursori, niente lock, niente transazioni su più tabelle</td><td class="num">13.7 TB <span class="pill est">est</span></td></tr>
+      <tr><td><span class="eng pg">PostgreSQL 18</span></td><td>Coordinare</td><td>Registro dei relay (<code>UNIQUE(url)</code>), cursori, watermark dell'epoca, job, id annunciati senza corpo (<code>wanted</code>), outbox degli eventi da pubblicare</td><td>Tenere eventi o rispondere a domande di analisi</td><td class="num">sotto 1 GB <span class="pill est">est</span></td></tr>
+      <tr><td><span class="eng cs">Parquet</span></td><td>File immutabili</td><td>Delta giornalieri per giorno d'inserimento, mesi sigillati, export su richiesta</td><td>Essere interrogato dal programma in esercizio</td><td class="num">circa come il record</td></tr>
+      <tr><td><span class="eng">RocksDB</span></td><td>Nessuno, oggi</td><td>—</td><td>Entra solo se una misura lo chiede: lookup per id con p95 sopra 200 ms con <code>id_index</code></td><td class="num">0</td></tr>
+    </tbody>
+  </table></div>
+
+  <p><b>Perché ClickHouse per tutto.</b> Un solo archivio indicizzato serve sia le letture puntuali sia le scansioni. Nel vecchio repository Rust il lookup per id costava 2.5 ms in ClickHouse e 93 ms in DuckLake <span class="pill meas">meas</span>. Tre copie dei corpi (una per motore) sarebbero costate 3 × 1.86 TB già a 1.5 G eventi <span class="pill est">est</span>.</p>
+  <p><b>Perché PostgreSQL accanto.</b> Due cose che ClickHouse non dà: un'identità unica per URL con una sequenza che non si riusa mai, e una transazione che sposta insieme watermark, cursori e id in attesa alla fine di ogni epoca. Sono megabyte, non terabyte.</p>
+  <p><b>Perché Parquet e non un terzo database.</b> Un file immutabile con hash nel manifest si copia, si verifica e si legge con DuckDB senza il sistema acceso. È il formato del backup fuori macchina e dell'export, nient'altro.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-1</span>Un quarto motore per trovare gli id?<span class="st pill open">da decidere</span></div>
+    <p class="why">Il lookup per id passa da <code>id_index</code> (8 byte di prefisso) e poi dalla chiave di <code>events</code>. Se fosse lento, un indice chiave-valore lo renderebbe costante. Ma un motore in più è un backup, un ripristino e un guasto in più.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Nessuno finché una misura non lo chiede.</b> Soglia scritta: p95 sopra 200 ms con <code>id_index</code> sul disco veloce, nello studio B2 o a v0.6. Pro: tre motori, un solo percorso di lettura. Contro: se la soglia scatta tardi, si aggiunge con dati già raccolti.</div></li>
+      <li><span class="m">B</span><div><b>Un insieme di id <code>EmbeddedRocksDB</code> dentro ClickHouse da subito.</b> Pro: lookup costante, nessun processo in più. Contro: 32+ B per evento in più (0.3 TB a 10 G) prima di sapere se serve.</div></li>
+      <li><span class="m">C</span><div><b>RocksDB come archivio della deduplica</b> al posto della mappa in RAM. Pro: nessun limite di RAM. Contro: un secondo archivio di verità sugli id, da tenere coerente con ClickHouse a ogni crash.</div></li>
+    </ol>
+    <div class="dep">Dipende da: studio B2 (latenze a freddo). · Si decide con: misura.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="mappa">
+  <h2>Le tabelle in un colpo d'occhio</h2>
+  <p>Tre famiglie. Il <b>record</b> è ciò che nessun'altra fonte può ridare: se lo perdi, gli orari di arrivo e la provenienza sono persi per sempre. Le <b>derivate</b> si ricostruiscono dal record con SQL. La <b>coordinazione</b> dice al programma dove è arrivato; dopo un ripristino si ricalcola dal record con <code>bigbrotr reconcile</code>.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 636" role="img" aria-label="Diagramma delle tabelle: record, derivate, censimento e coordinazione con le loro relazioni"><defs><marker id="er1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker><marker id="er2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs><text x="20" y="30" font-size="12.5" class="tok" font-weight="600">ClickHouse · record</text><rect x="20" y="42" width="210" height="196" rx="8" class="bo" /><line x1="20" y1="68" x2="230" y2="68" class="grid" /><text x="30" y="60" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">events</text><text x="32" y="83" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● kind</text><text x="32" y="99" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● pubkey</text><text x="32" y="115" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● created_at</text><text x="32" y="131" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● id</text><text x="32" y="147" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  sig</text><text x="32" y="163" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  tags</text><text x="32" y="179" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  content</text><text x="32" y="195" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  content_len</text><text x="32" y="211" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  level</text><text x="32" y="227" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  ins</text><rect x="290" y="42" width="200" height="148" rx="8" class="bo" /><line x1="290" y1="68" x2="490" y2="68" class="grid" /><text x="300" y="60" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">sightings</text><text x="302" y="83" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● created_at</text><text x="302" y="99" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● id</text><text x="302" y="115" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● relay</text><text x="302" y="131" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● src</text><text x="302" y="147" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  first_seen  min</text><text x="302" y="163" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  ins         min</text><text x="302" y="179" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  kind        any</text><rect x="550" y="42" width="190" height="132" rx="8" class="bo" /><line x1="550" y1="68" x2="740" y2="68" class="grid" /><text x="560" y="60" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">transitions</text><text x="562" y="83" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● created_at</text><text x="562" y="99" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● id</text><text x="562" y="115" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● relay</text><text x="562" y="131" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● at</text><text x="562" y="147" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  state</text><text x="562" y="163" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  session</text><rect x="790" y="42" width="190" height="180" rx="8" class="bo" /><line x1="790" y1="68" x2="980" y2="68" class="grid" /><text x="800" y="60" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">sessions</text><text x="802" y="83" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● relay</text><text x="802" y="99" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● method</text><text x="802" y="115" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● id</text><text x="802" y="131" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  access</text><text x="802" y="147" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  filter</text><text x="802" y="163" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  t_from · t_to</text><text x="802" y="179" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  started · ended</text><text x="802" y="195" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  found · missing</text><text x="802" y="211" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  status</text><rect x="550" y="222" width="190" height="84" rx="8" class="bo" /><line x1="550" y1="248" x2="740" y2="248" class="grid" /><text x="560" y="240" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">relays</text><text x="562" y="263" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● id</text><text x="562" y="279" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  url</text><text x="562" y="295" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  norm_version</text><text x="20" y="352" font-size="12.5" class="ta" font-weight="600">ClickHouse · derivate</text><rect x="20" y="364" width="210" height="100" rx="8" class="ba" /><line x1="20" y1="390" x2="230" y2="390" class="grid" /><text x="30" y="382" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">id_index</text><text x="32" y="405" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● id8</text><text x="32" y="421" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● created_at</text><text x="32" y="437" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● kind</text><text x="32" y="453" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● pk4</text><rect x="290" y="364" width="200" height="132" rx="8" class="ba" /><line x1="290" y1="390" x2="490" y2="390" class="grid" /><text x="300" y="382" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">tags</text><text x="302" y="405" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● name</text><text x="302" y="421" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● value</text><text x="302" y="437" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● created_at</text><text x="302" y="453" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● kind</text><text x="302" y="469" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● pk4 · id4</text><text x="302" y="485" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  ins (proposta)</text><text x="550" y="352" font-size="12.5" class="twarn" font-weight="600">censimento · v0.5</text><rect x="550" y="364" width="190" height="100" rx="8" class="bw" /><line x1="550" y1="390" x2="740" y2="390" class="grid" /><text x="560" y="382" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">checks</text><text x="562" y="405" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● relay</text><text x="562" y="421" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● type</text><text x="562" y="437" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● at</text><text x="562" y="453" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  ok · reason · rtt_*</text><rect x="790" y="364" width="190" height="84" rx="8" class="bw" /><line x1="790" y1="390" x2="980" y2="390" class="grid" /><text x="800" y="382" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">docs</text><text x="802" y="405" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● relay</text><text x="802" y="421" font-size="12" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">● sha256</text><text x="802" y="437" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">  at · body</text><text x="20" y="556" font-size="12.5" font-weight="600" style="fill:var(--info)">PostgreSQL · coordinazione</text><rect x="20" y="566" width="210" height="56" rx="8" class="bi" /><text x="30" y="586" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">relay</text><text x="30" y="608" font-size="11.5" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">id · url UNIQUE · state</text><rect x="290" y="566" width="200" height="56" rx="8" class="bi" /><text x="300" y="586" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">cursor · batch</text><text x="300" y="608" font-size="11.5" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">relay · stream · pos · W</text><rect x="550" y="566" width="190" height="56" rx="8" class="bi" /><text x="560" y="586" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">wanted</text><text x="560" y="608" font-size="11.5" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">id · relay · attempts</text><rect x="790" y="566" width="190" height="56" rx="8" class="bi" /><text x="800" y="586" font-size="13.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">job · outbox</text><text x="800" y="608" font-size="11.5" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">candidate · session_id</text><line x1="290" y1="95" x2="232" y2="95" class="e" marker-end="url(#er1)" /><text x="261" y="89" font-size="11" text-anchor="middle" class="tm">id</text><line x1="550" y1="95" x2="492" y2="95" class="e" marker-end="url(#er1)" /><text x="521" y="89" font-size="10" text-anchor="middle" class="tm">id, relay</text><line x1="740" y1="159" x2="788" y2="159" class="e" marker-end="url(#er1)" /><text x="764" y="153" font-size="10" text-anchor="middle" class="tm">session</text><path d="M390,190 L390,259 L548,259" class="e" marker-end="url(#er1)" /><text x="400" y="253" font-size="11" class="tm">relay</text><path d="M790,279 L742,279" class="e" marker-end="url(#er1)" /><text x="766" y="273" font-size="10" text-anchor="middle" class="tm">relay</text><line x1="110" y1="364" x2="110" y2="240" class="ea" marker-end="url(#er2)" /><text x="118" y="300" font-size="11" class="ta">id8 → kind, pk4, created_at</text><path d="M340,364 L340,326 L190,326 L190,240" class="ea" marker-end="url(#er2)" /><text x="200" y="342" font-size="11" class="ta">kind, pk4, created_at, id4</text><line x1="645" y1="364" x2="645" y2="308" class="e" marker-end="url(#er1)" /><text x="653" y="328" font-size="11" class="tm">relay</text><path d="M790,400 L765,400 L765,299 L742,299" class="e" marker-end="url(#er1)" /><path d="M550,289 L515,289 L515,544 L120,544 L120,564" class="ed" marker-end="url(#er1)" /><text x="300" y="538" font-size="11" text-anchor="middle" class="tm">stessa id · copia sincrona</text><line x1="290" y1="594" x2="232" y2="594" class="e" marker-end="url(#er1)" /></svg>
+  <div class="legend"><span><i style="background:var(--ok-soft);border:1px solid var(--ok)"></i>record (ClickHouse, fsync)</span><span><i style="background:var(--accent-soft);border:1px solid var(--accent)"></i>derivate (ClickHouse, ricostruibili)</span><span><i style="background:var(--warn-soft);border:1px solid var(--warn)"></i>censimento, da v0.5</span><span><i style="background:var(--info-soft);border:1px solid var(--info)"></i>coordinazione (PostgreSQL)</span><span>● colonna della chiave</span></div>
+  <div class="cap">Le frecce vanno dalla riga che cita alla riga citata. Non ci sono chiavi esterne vere: ClickHouse non le ha. Le regole al loro posto sono l'ordine della catena di scrittura (<a href="#catena">più sotto</a>) e i controlli di <code>bigbrotr doctor</code>.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Tabella</th><th>Motore</th><th>Una riga è</th><th class="num">Righe per evento</th><th class="num">Byte per evento</th><th>Da</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><a href="#events">events</a></td><td><span class="eng ch">CH record</span></td><td>un evento firmato, al livello di conservazione scelto per il suo kind</td><td class="num">1</td><td class="num">1,150 <span class="pill est">est</span></td><td>v0.1</td></tr>
+      <tr><td class="k"><a href="#sightings">sightings</a></td><td><span class="eng ch">CH record</span></td><td>il relay R ha dato (o annunciato) l'evento E; la prima volta alle T</td><td class="num">23.08 <span class="pill meas">meas</span></td><td class="num">127 <span class="pill est">est</span></td><td>v0.1</td></tr>
+      <tr><td class="k"><a href="#sessions">sessions</a></td><td><span class="eng ch">CH record</span></td><td>una richiesta a un relay: metodo, accesso, finestra, esito</td><td class="num">≪ 1</td><td class="num" rowspan="3">15 in tutto <span class="pill est">est</span></td><td>v0.1</td></tr>
+      <tr><td class="k"><a href="#sessions">transitions</a></td><td><span class="eng ch">CH record</span></td><td>un relay ha smesso (<code>gone</code>) o ha ripreso (<code>back</code>) a servire E</td><td class="num">da misurare in v0.4</td><td>v0.4</td></tr>
+      <tr><td class="k"><a href="#relays">relays</a></td><td><span class="eng ch">CH record</span></td><td>copia dell'identità di un relay di PostgreSQL</td><td class="num">—</td><td>v0.1</td></tr>
+      <tr><td class="k"><a href="#census">checks</a>, <a href="#census">docs</a></td><td><span class="eng cs">CH record</span></td><td>una misura su un relay; un documento NIP-11 quando cambia</td><td class="num">—</td><td class="num">—</td><td>v0.5</td></tr>
+      <tr><td class="k"><a href="#indici">id_index</a></td><td><span class="eng dv">CH derivata</span></td><td>prefisso dell'id → chiave di <code>events</code></td><td class="num">1</td><td class="num">18 <span class="pill est">est</span></td><td>v0.1</td></tr>
+      <tr><td class="k"><a href="#indici">tags</a></td><td><span class="eng dv">CH derivata</span></td><td>un tag a una lettera → chiave di <code>events</code></td><td class="num">un tag per riga</td><td class="num">65 <span class="pill est">est</span></td><td>v0.1</td></tr>
+      <tr><td class="k"><a href="#postgres">relay</a>, <a href="#postgres">candidate</a></td><td><span class="eng pg">PG</span></td><td>un relay noto con il suo stato; un URL trovato, non ancora provato</td><td class="num">—</td><td class="num">—</td><td>v0.1, v0.5</td></tr>
+      <tr><td class="k"><a href="#postgres">cursor</a>, <a href="#postgres">batch</a></td><td><span class="eng pg">PG</span></td><td>dove è arrivata una corrente di un relay; un'epoca confermata</td><td class="num">—</td><td class="num">—</td><td>v0.1</td></tr>
+      <tr><td class="k"><a href="#postgres">wanted</a></td><td><span class="eng pg">PG</span></td><td>un id annunciato via NIP-77 di cui manca il corpo</td><td class="num">transitorio</td><td class="num">—</td><td>v0.2</td></tr>
+      <tr><td class="k"><a href="#postgres">job</a>, <a href="#postgres">outbox</a></td><td><span class="eng pg">PG</span></td><td>un lavoro periodico o a mano; un evento firmato da consegnare</td><td class="num">—</td><td class="num">—</td><td>v0.3, v0.5</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="livelli">
+  <h2>Un evento, quattro livelli, una sola tabella</h2>
+  <p>Chi installa sceglie per ogni kind quanto conservare: <code>full</code>, <code>lean</code> (senza <code>content</code>), <code>meta</code> (solo id, autore, kind e data; niente firma, C-CFG-4) o <code>skip</code>. La matrice completa delle conseguenze è nella <a href="config.html#livelli">pagina della configurazione</a>. Qui conta come i livelli stanno nel disco.</p>
+  <p>Tutti i livelli vivono nella stessa tabella <code>events</code>. Le colonne che un livello non conserva restano vuote (<code>content = ''</code>, <code>tags = []</code>, <code>sig</code> a zeri), e la colonna <code>level</code> dice quale livello ha la riga. La verifica di id e firma avviene sempre all'ingresso, sull'evento intero: il livello decide cosa si scrive <em>dopo</em>.</p>
+  <p><b>La regola della versione.</b> <code>events</code> è un <code>ReplacingMergeTree(ver)</code>: quando due righe hanno la stessa chiave, il merge tiene quella con <code>ver</code> più alto. La colonna <code>ver</code> è calcolata, mai scritta dal programma:</p>
+  <pre class="code">ver = 65536 × level + (65535 − ins)        <span class="c">-- level: meta = 1, lean = 2, full = 3; ins = giorno del primo inserimento</span></pre>
+  <p>Il livello più ricco vince sempre; a parità di livello vince la riga inserita prima. Così un kind passato da <code>meta</code> a <code>full</code> riceve davvero il suo contenuto quando l'audit lo riscarica, e un evento riscaricato due volte tiene la data di arrivo più vecchia.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 228" role="img" aria-label="Regola della versione: il livello più ricco vince, a parità vince la riga più vecchia"><defs><marker id="av1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs><rect x="20" y="72" width="150" height="56" rx="8" class="b2" /><text x="95" y="105" font-size="13" text-anchor="middle" font-weight="600">nessuna riga</text><rect x="240" y="60" width="190" height="80" rx="8" class="bo" /><text x="335.0" y="84" font-size="13.5" text-anchor="middle" font-weight="600">meta · level 1</text><text x="335.0" y="104" font-size="12" text-anchor="middle" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">65,536 + 44,739</text><text x="335.0" y="124" font-size="13" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">= 110,275</text><rect x="490" y="60" width="190" height="80" rx="8" class="bo" /><text x="585.0" y="84" font-size="13.5" text-anchor="middle" font-weight="600">lean · level 2</text><text x="585.0" y="104" font-size="12" text-anchor="middle" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">131,072 + 44,739</text><text x="585.0" y="124" font-size="13" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">= 175,811</text><rect x="740" y="60" width="220" height="80" rx="8" class="bo" /><text x="850.0" y="84" font-size="13.5" text-anchor="middle" font-weight="600">full · level 3</text><text x="850.0" y="104" font-size="12" text-anchor="middle" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">196,608 + 44,739</text><text x="850.0" y="124" font-size="13" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">= 241,347</text><line x1="170" y1="100" x2="238" y2="100" class="ea" marker-end="url(#av1)" /><text x="204" y="48" font-size="11.5" text-anchor="middle" class="tm">prima copia</text><line x1="430" y1="100" x2="488" y2="100" class="ea" marker-end="url(#av1)" /><text x="459" y="48" font-size="11.5" text-anchor="middle" class="tm">arriva una lean: vince</text><line x1="680" y1="100" x2="738" y2="100" class="ea" marker-end="url(#av1)" /><text x="709" y="48" font-size="11.5" text-anchor="middle" class="tm">arriva una full: vince</text><path d="M335,140 C335,200 850,200 850,142" class="ea" marker-end="url(#av1)" /><text x="592" y="214" font-size="11.5" text-anchor="middle" class="tm">una full sostituisce anche una meta</text><text x="980" y="166" font-size="11.5" text-anchor="end" class="tm">seconda full il giorno 20830:</text><text x="980" y="182" font-size="11.5" text-anchor="end" class="tm">241,313 &lt; 241,347 → resta la prima</text><text x="20" y="166" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">ver = 65536 × level + (65535 − ins)</text><text x="20" y="184" font-size="11.5" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">ins = 20796 (2026-12-09)</text></svg>
+  <div class="cap">Esempio con giorni veri: 20796 è il 2026-12-09. Una riga <code>full</code> arrivata 34 giorni dopo una <code>lean</code> la sostituisce comunque (241,313 &gt; 175,811). Due righe <code>full</code>: resta la prima (241,347 &gt; 241,313).</div></div>
+
+  <p class="small muted">Nel DDL di oggi (<code>migrations/clickhouse/0001_record.sql</code>) la colonna è <code>full UInt8</code> con due valori, cioè i livelli <code>full</code> e <code>header</code> (= <code>lean</code>). Il passaggio a <code>level</code> con tre valori costa zero byte in più e va deciso prima del congelamento di v0.2, perché la colonna entra nel calcolo di <code>ver</code>.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-2</span>Dove stanno i livelli nel disco?<span class="st pill open">da decidere</span></div>
+    <p class="why">Il livello cambia nel tempo (un utente passa un kind da <code>meta</code> a <code>full</code>) e la stessa chiave può arrivare a livelli diversi da relay diversi. Lo schema deve dare sempre una sola risposta.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Una tabella <code>events</code> con colonna <code>level</code> e la regola della versione.</b> Pro: una lettura per servire un evento; il merge risolve i conflitti da solo; già verificato su ClickHouse 26.8.56.12 con due livelli. Contro: le colonne vuote costano qualche byte per riga.</div></li>
+      <li><span class="m">B</span><div><b>Una tabella per livello</b> (<code>events_full</code>, <code>events_meta</code>). Pro: ogni tabella ha solo colonne piene. Contro: ogni lettura guarda due o tre tabelle; il passaggio di livello è una cancellazione più un inserimento, fuori dalla catena.</div></li>
+      <li><span class="m">C</span><div><b><code>content</code> in una tabella a parte</b> per id. Pro: <code>lean</code> è "nessuna riga di contenuto". Contro: servire un evento intero diventa un join su 10 G righe; un passo in più nella catena.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-CFG-2 (quanti livelli). · Si decide con: scelta del proprietario, prima di v0.2.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="events">
+  <h2>events: gli eventi firmati</h2>
+
+  <div class="tcard">
+    <header><h3>events</h3><span class="eng ch">ClickHouse · record</span><span class="fam">ReplacingMergeTree(ver) · fsync a ogni inserimento</span><span class="pill later">chiave congelata a v0.2</span></header>
+    <div class="means"><b>Una riga</b> = un evento Nostr con id ricalcolato e firma verificata all'ingresso, conservato al livello scelto per il suo kind. Dopo i merge resta una riga per id: la più ricca, e a parità la più vecchia.</div>
+
+    <pre class="code"><span class="k">CREATE TABLE</span> events (
+  kind        UInt16               <span class="k">CODEC</span>(ZSTD(3)),
+  pubkey      FixedString(32)      <span class="k">CODEC</span>(ZSTD(3)),
+  created_at  UInt64               <span class="k">CODEC</span>(Delta, ZSTD(3)),
+  id          FixedString(32)      <span class="k">CODEC</span>(NONE),      <span class="c">-- sha256: non si comprime</span>
+  sig         FixedString(64)      <span class="k">CODEC</span>(ZSTD(1)),   <span class="c">-- Schnorr; zeri a meta: ZSTD li riduce a quasi niente</span>
+  tags        Array(Array(String)) <span class="k">CODEC</span>(ZSTD(6)),   <span class="c">-- [] al livello meta</span>
+  content     String               <span class="k">CODEC</span>(ZSTD(6)),   <span class="c">-- '' ai livelli lean e meta</span>
+  content_len UInt32               <span class="k">CODEC</span>(ZSTD(3)),   <span class="c">-- byte di content come ricevuto, anche se non conservato</span>
+  level       Enum8(<span class="s">'meta'</span> = 1, <span class="s">'lean'</span> = 2, <span class="s">'full'</span> = 3) <span class="k">CODEC</span>(ZSTD(1)),   <span class="c">-- proposta: oggi `full UInt8`</span>
+  ins         UInt16               <span class="k">CODEC</span>(ZSTD(3)),   <span class="c">-- giorno del primo inserimento (giorni dal 1970)</span>
+  ver         UInt32 <span class="k">MATERIALIZED</span> 65536 * toUInt8(level) + (65535 - ins) <span class="k">CODEC</span>(ZSTD(1)),
+  <span class="k">INDEX</span> ins_mm ins <span class="k">TYPE</span> minmax <span class="k">GRANULARITY</span> 1
+) <span class="k">ENGINE</span> = ReplacingMergeTree(ver)
+<span class="k">PARTITION BY</span> (kind <span class="k">IN</span> (4, 1059, 30078),                         <span class="c">-- cls(kind): la lista la fissa lo studio A</span>
+              if(created_at &lt; 1577836800, 0,                       <span class="c">-- prima del 2020: una partizione</span>
+              if(created_at &gt;= 2208988800, 1,                      <span class="c">-- dal 2040: una partizione</span>
+                 toYYYYMM(toDateTime(created_at)))))
+<span class="k">ORDER BY</span> (kind, pubkey, created_at, id)
+<span class="k">SETTINGS</span> index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+         min_free_disk_ratio_to_perform_insert = 0.15, storage_policy = <span class="s">'record'</span>;</pre>
+
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>Colonna</th><th>Tipo</th><th>Codec</th><th>Perché così</th></tr></thead>
+      <tbody>
+        <tr><td class="k key">kind</td><td class="k">UInt16</td><td class="k">ZSTD(3)</td><td>Primo nella chiave: le letture per kind e mese (la lettura tipica della ricerca) sono contigue.</td></tr>
+        <tr><td class="k key">pubkey</td><td class="k">FixedString(32)</td><td class="k">ZSTD(3)</td><td>Binario, non esadecimale: 32 byte invece di 64. Ordinato dentro il kind, si comprime bene.</td></tr>
+        <tr><td class="k key">created_at</td><td class="k">UInt64</td><td class="k">Delta, ZSTD(3)</td><td>64 bit: un relay può mandare <code>created_at = 2^64−1</code> e deve entrare senza errori. Delta perché dentro un autore cresce.</td></tr>
+        <tr><td class="k key">id</td><td class="k">FixedString(32)</td><td class="k">NONE</td><td>L'id intero è la chiave dell'evento: nessun numero progressivo. Uno sha256 non si comprime: comprimerlo è solo CPU.</td></tr>
+        <tr><td class="k">sig</td><td class="k">FixedString(64)</td><td class="k">ZSTD(1)</td><td>Tenuta a <code>full</code> e <code>lean</code>; a <code>meta</code> zeri (<a href="config.html#firma">C-CFG-4</a>). Una firma vera non si comprime: ZSTD(1) non guadagna e non perde, ma rende quasi gratis gli zeri delle righe <code>meta</code>. Le superfici mostrano <code>sig</code> null.</td></tr>
+        <tr><td class="k">tags</td><td class="k">Array(Array(String))</td><td class="k">ZSTD(6)</td><td>La forma esatta di NIP-01, così l'id si ricalcola dai campi. Lo studio D lo verifica sul giro completo in Parquet.</td></tr>
+        <tr><td class="k">content</td><td class="k">String</td><td class="k">ZSTD(6)</td><td>La colonna più pesante. I kind 4, 1059 e 30078 (testo cifrato o opaco) erano il 63% dei byte in un campione del 2026-12-04 <span class="pill est">est</span>.</td></tr>
+        <tr><td class="k">content_len</td><td class="k">UInt32</td><td class="k">ZSTD(3)</td><td>Quanto pesava il contenuto anche quando non lo teniamo: le statistiche di byte per kind restano esatte.</td></tr>
+        <tr class="prop"><td class="k">level</td><td class="k">Enum8</td><td class="k">ZSTD(1)</td><td>Proposta di questa pagina (C-DATA-2). Sostituisce <code>full UInt8</code>.</td></tr>
+        <tr><td class="k">ins</td><td class="k">UInt16</td><td class="k">ZSTD(3)</td><td>Giorno del primo inserimento: export, ricostruzioni e scrub scelgono per <code>ins</code>, mai per <code>created_at</code>. Basta fino al 2149.</td></tr>
+        <tr><td class="k">ver</td><td class="k">UInt32</td><td class="k">ZSTD(1)</td><td>Calcolata. Decide quale riga sopravvive al merge.</td></tr>
+      </tbody>
+    </table></div>
+
+    <dl class="kv">
+      <dt>chiave</dt><dd><code>(kind, pubkey, created_at, id)</code>: le letture per autore e kind sono contigue; il lookup per id passa da <code>id_index</code>.</dd>
+      <dt>partizione</dt><dd>classe (cifrato o no) × mese di <code>created_at</code>, con due partizioni di trabocco: al massimo 242 per classe. La classe permette di spostare i corpi cifrati su un volume lento con <code>MOVE PARTITION</code>, senza riscrivere.</dd>
+      <dt>granularità</dt><dd>1024 righe per granulo (invece di 8192): un lookup legge meno byte inutili.</dd>
+      <dt>durabilità</dt><dd><code>fsync_after_insert</code> e <code>fsync_part_directory</code>: una parte confermata è sul disco.</dd>
+      <dt>domande servite</dt><dd><a class="q" href="#q-1" title="1 · Evento per id">1</a><a class="q" href="#q-2" title="2 · Lotto da 1 a 10 k id">2</a><a class="q" href="#q-4" title="4 · Evento per naddr (coordinata)">4</a><a class="q" href="#q-5" title="5 · Timeline di un autore, tutti i kind, dal più recente">5</a><a class="q" href="#q-6" title="6 · Autore e kind">6</a><a class="q" href="#q-7" title="7 · Riassunto di un autore: conteggio, primo, ultimo, kind">7</a><a class="q" href="#q-8" title="8 · Attività di un autore negli ultimi 90 giorni">8</a><a class="q" href="#q-10" title="10 · Tutti gli eventi del kind K nel mese M (ricerca)">10</a><a class="q" href="#q-12" title="12 · Byte di contenuto per kind e mese">12</a><a class="q" href="#q-23" title="23 · Ultimo kind 0 / 3 / 10002 di P">23</a><a class="q" href="#q-24" title="24 · Ultimo kind 0 / 3 / 10002 per 10 k–100 k pubkey">24</a><a class="q" href="#q-25" title="25 · Ultimo indirizzabile (kind, P, d)">25</a><a class="q" href="#q-26" title="26 · Tutti i kind 3 / 10002 / 0 correnti (grafo, mappa outbox, profili)">26</a><a class="q" href="#q-28" title="28 · Storia delle versioni del profilo di P">28</a><a class="q" href="#q-29" title="29 · X è cancellato (kind 5), scaduto, sparito (kind 62)?">29</a><a class="q" href="#q-57" title="57 · URL candidati dagli eventi conservati (tag r, kind 3, d dei 30166, suggerimenti)">57</a><a class="q" href="#q-62" title="62 · Quota di righe lean e meta per kind">62</a><a class="q" href="#q-76" title="76 · Kind nuovi e sconosciuti per mese">76</a><a class="q" href="#q-79" title="79 · Quota di byte di ogni kind (quota della classe 1)">79</a><a class="q" href="#q-88" title="88 · Ricerca di sottostringhe per la ricerca (nsec1, un URL, una frase)">88</a><a class="q" href="#q-93" title="93 · Delta giornaliero per giorno d&#x27;inserimento">93</a><a class="q" href="#q-94" title="94 · Fetta su misura: kind, intervallo di tempo, JSONL">94</a> · lacune: <a class="q g" href="#q-9" title="9 · Feed globale del kind K, dal più recente">9</a><a class="q g" href="#q-11" title="11 · Tutto da T, tutti i kind (firehose, sync, passaggio al live)">11</a> (feed per tempo), <a class="q g" href="#q-18" title="18 · Tag a più lettere: bolt11, expiration, client, alt, nsec1 in qualsiasi tag">18</a> (tag a più lettere)</dd>
+    </dl>
+  </div>
+
+  <h3>Un evento per id, in due letture</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">clickhouse client --user reader -d bigbrotr -q "</span>
+<span class="cmd">  SELECT kind, created_at, hex(pk4) AS pk4 FROM id_index</span>
+<span class="cmd">  WHERE id8 = unhex('4ffe721dc8989234')"</span>
+┌─kind─┬─created_at─┬─pk4──────┐
+│    1 │ 1796739667 │ 2BCF76C7 │
+└──────┴────────────┴──────────┘
+<span class="dim">1 row in set. Elapsed: 0.004 sec. Processed 256 rows, 4.86 KB</span>
+<span class="p">$</span> <span class="cmd">clickhouse client --user reader -d bigbrotr -q "</span>
+<span class="cmd">  SELECT kind, hex(pubkey) AS pubkey, created_at, level, content_len, left(content, 48) AS content</span>
+<span class="cmd">  FROM events FINAL</span>
+<span class="cmd">  WHERE kind = 1</span>
+<span class="cmd">    AND pubkey BETWEEN unhex(concat('2BCF76C7', repeat('00', 28)))</span>
+<span class="cmd">                   AND unhex(concat('2BCF76C7', repeat('FF', 28)))</span>
+<span class="cmd">    AND created_at = 1796739667</span>
+<span class="cmd">    AND id = unhex('4ffe721dc898923456305b9b9ec36c34234af0cf80fa38bc954d1ac6afa51afd')"</span>
+┌─kind─┬─pubkey──────────────────────────────────────────────────────────┬─created_at─┬─level─┬─content_len─┬─content──────────────────────────────────────────┐
+│    1 │ 2BCF76C7290BF7915ED68A4D29BD928FAC465FD28D2239BB95F8AC62D690FC31 │ 1796739667 │ full  │         212 │ GM. Relay census for December is out, 4 new Tor… │
+└──────┴─────────────────────────────────────────────────────────────────┴────────────┴───────┴─────────────┴──────────────────────────────────────────────────┘
+<span class="dim">1 row in set. Elapsed: 0.011 sec. Processed 1.02 thousand rows, 352.10 KB</span></div>
+  <p class="termcap"><span class="pill mock">mockup</span> Prima lettura: <code>id_index</code> dà kind, data e i primi 4 byte dell'autore (un granulo da 256 righe). Seconda: un intervallo stretto della chiave di <code>events</code>, <code>kind = k AND pubkey BETWEEN pk4‖00… AND pk4‖ff… AND created_at = t</code>, poi il confronto con l'id intero (un granulo da 1,024 righe). Obiettivo a v0.6: p95 sotto 50 ms a freddo; stima 5–25 ms <span class="pill est">est</span>. La vista <code>bb.event_by_id(id = '…')</code> fa i due passi in una chiamata (<a href="api.html">API e SQL</a>).</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-3</span>Ordine fisico dei corpi<span class="st pill open">da decidere</span></div>
+    <p class="why">L'ordine della chiave decide quali letture sono contigue e quanto si comprime. Dopo v0.2 cambiarlo vuol dire riscrivere tutta la tabella.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>(kind, pubkey, created_at, id)</code>.</b> Pro: autore + kind contigui (profili, follow, timeline per kind); scansioni per kind e mese veloci. Contro: "autore su tutti i kind" sonda ogni kind (C-DATA-5); "ultimi eventi di un kind" non ha ordine per tempo (C-DATA-4).</div></li>
+      <li><span class="m">B</span><div><b><code>(created_at, kind, …)</code></b>, ordine per tempo. Pro: feed globale e "tutto da T" diretti. Contro: le letture per autore, le più frequenti, diventano sparse; lo studio B1 la misura come confronto (soglia: A non più del 3% sopra B in byte).</div></li>
+      <li><span class="m">C</span><div><b><code>(pubkey, kind, created_at, id)</code></b>. Pro: autore su tutti i kind contiguo. Contro: le scansioni per kind e mese (la lettura principale della ricerca) e la partizione per classe perdono.</div></li>
+    </ol>
+    <div class="dep">Dipende da: studio B1 (byte dei due ordini). · Si decide con: misura, poi firma del proprietario al congelamento.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-4</span>"Gli ultimi 50 eventi di kind 1" e "tutto da T"<span class="st pill open">da decidere</span></div>
+    <p class="why">È il <code>REQ</code> più comune che un relay d'archivio riceve (domande 9 e 11). Con il kind primo nella chiave, dentro un kind non c'è ordine per tempo. Serve entro v0.9.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Ibrido misurato:</b> i kind rari leggono <code>events</code> direttamente; quelli densi leggono prima <code>sightings</code> (già in ordine di tempo, ha <code>kind</code>) con <code>DISTINCT id</code>; se il localizzatore non regge, una derivata <code>by_time (created_at, kind, id8, pk4)</code>. Pro: costa zero finché basta. Contro: due percorsi, la soglia per kind va misurata.</div></li>
+      <li><span class="m">B</span><div><b>Subito la derivata <code>by_time</code></b>, circa 30 B per evento (0.3 TB a 10 G) <span class="pill est">est</span>. Pro: un percorso solo. Contro: spazio e scrittura prima di sapere se servono.</div></li>
+      <li><span class="m">C</span><div><b>Proiezione leggera con <code>_part_offset</code> su <code>events</code>.</b> Contro: non verificata su <code>ReplacingMergeTree</code>; lavoro di merge in più sul percorso del record; niente cancellazioni leggere con le proiezioni.</div></li>
+    </ol>
+    <div class="dep">Esclusa da subito: chiave di <code>events</code> per tempo (C-DATA-3 B). · Si decide con: misura delle pagine intere con corpi, a freddo.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-5</span>"Tutto di un autore, dal più recente"<span class="st pill open">da decidere</span></div>
+    <p class="why">Pagine autore, <code>REQ {authors}</code> senza kind, lo strumento MCP <code>get_author</code>. La chiave A sonda ogni kind in ogni partizione.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Una piccola derivata <code>author_kinds (pk8, kind)</code></b>: prima i kind dell'autore, poi un intervallo per kind. Pro: piccola, ricostruibile. Contro: una lettura in più.</div></li>
+      <li><span class="m">B</span><div><b>Una derivata <code>by_author (pk8, created_at, kind, id8)</code></b>. Pro: una sola scansione ordinata. Contro: una riga per evento in più.</div></li>
+      <li><span class="m">C</span><div><b>Cambiare la chiave</b> (C-DATA-3 C). Solo se A e B falliscono e la misura mostra un guadagno di 10 volte.</div></li>
+    </ol>
+    <div class="dep">Soglia: p95 ≤ 100 ms a freddo su 1,000 autori scelti per attività. · Si decide con: misura.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="sightings">
+  <h2>sightings: chi aveva cosa, e da quando</h2>
+  <p>La provenienza è il bene che nessun altro archivio ha: v0l non tiene il relay, altri archivi tengono una stringa per evento. È anche la tabella più grande in righe: 23 righe per evento nell'archivio Python <span class="pill meas">meas</span>, 34.6 in uno studio del 2023 sui post. Per questo ogni byte per riga conta.</p>
+
+  <div class="tcard">
+    <header><h3>sightings</h3><span class="eng ch">ClickHouse · record</span><span class="fam">AggregatingMergeTree · fsync</span><span class="pill later">chiave congelata a v0.2</span></header>
+    <div class="means"><b>Una riga</b> = il relay R ci ha restituito byte il cui id ricalcolato è E (<code>live</code>, <code>req</code>), oppure ha annunciato E in un insieme NIP-77 (<code>neg</code>); <code>first_seen</code> è la prima volta, in millisecondi. Mai un avvistamento prima del suo corpo in <code>events</code>.</div>
+
+    <pre class="code"><span class="k">CREATE TABLE</span> sightings (
+  created_at UInt64          <span class="k">CODEC</span>(Delta, ZSTD(3)),
+  id         FixedString(32) <span class="k">CODEC</span>(ZSTD(3)),     <span class="c">-- qui si comprime: le ~23 righe di un id sono vicine</span>
+  relay      UInt32          <span class="k">CODEC</span>(ZSTD(3)),     <span class="c">-- id del registro; all'import, per numero di avvistamenti decrescente</span>
+  src        Enum8(<span class="s">'live'</span> = 1, <span class="s">'req'</span> = 2, <span class="s">'neg'</span> = 3, <span class="s">'py'</span> = 4) <span class="k">CODEC</span>(ZSTD(1)),   <span class="c">-- 'py' ⇒ 'import' a v0.2 (C-DATA-8)</span>
+  first_seen SimpleAggregateFunction(min, DateTime64(3)) <span class="k">CODEC</span>(ZSTD(3)),
+  ins        SimpleAggregateFunction(min, UInt16)        <span class="k">CODEC</span>(ZSTD(1)),
+  kind       SimpleAggregateFunction(any, UInt16)        <span class="k">CODEC</span>(ZSTD(1)),
+  <span class="k">INDEX</span> ins_mm ins <span class="k">TYPE</span> minmax <span class="k">GRANULARITY</span> 1
+) <span class="k">ENGINE</span> = AggregatingMergeTree
+<span class="k">PARTITION BY</span> mon(created_at)
+<span class="k">ORDER BY</span> (created_at, id, relay, src)
+<span class="k">PRIMARY KEY</span> (created_at, id)
+<span class="k">SETTINGS</span> fsync_after_insert = 1, fsync_part_directory = 1,
+         min_free_disk_ratio_to_perform_insert = 0.15, storage_policy = <span class="s">'record'</span>;</pre>
+
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>Colonna</th><th>Tipo</th><th>Perché così</th></tr></thead>
+      <tbody>
+        <tr><td class="k key">created_at</td><td class="k">UInt64</td><td>Prima nella chiave: un mese o una finestra NIP-77 è un intervallo contiguo. Una sola scansione costruisce gli insiemi locali di tutti i relay di una finestra.</td></tr>
+        <tr><td class="k key">id</td><td class="k">FixedString(32)</td><td>Le righe dello stesso id sono adiacenti: "quali relay avevano E" legge un granulo.</td></tr>
+        <tr><td class="k key">relay</td><td class="k">UInt32</td><td>Numero del registro, non URL: 4 byte. Mai riusato, anche dopo un ripristino.</td></tr>
+        <tr><td class="k key">src</td><td class="k">Enum8</td><td>Classe di prova, nella chiave: resta la prima ora di ogni classe. <code>live</code>: arrivato in diretta. <code>req</code>: servito su richiesta. <code>neg</code>: solo annunciato via NIP-77. <code>py</code>, oggi nel DDL: ora di passaggio del vecchio sistema; a v0.2 diventa <code>import</code> (C-DATA-8). Le superfici (viste <code>bb.*</code>, API, MCP, <code>--json</code> della CLI) chiamano questa colonna <code>method</code>.</td></tr>
+        <tr><td class="k">first_seen</td><td class="k">min(DateTime64(3))</td><td>Il merge tiene il minimo. Millisecondi: i secondi perdono l'ordine tra relay; i microsecondi costano byte senza un utente.</td></tr>
+        <tr><td class="k">ins</td><td class="k">min(UInt16)</td><td>Giorno del primo inserimento, per i delta giornalieri.</td></tr>
+        <tr><td class="k">kind</td><td class="k">any(UInt16)</td><td>Copiato dall'evento: conti per kind e relay senza join.</td></tr>
+      </tbody>
+    </table></div>
+
+    <dl class="kv">
+      <dt>chiave</dt><dd>ordine <code>(created_at, id, relay, src)</code>, chiave primaria <code>(created_at, id)</code>: l'indice sparso è piccolo, l'unicità è sull'ordine intero.</dd>
+      <dt>byte per riga</dt><dd>5.5 B <span class="pill est">est</span>, tra 4.3 e 7.2. Soglia dello studio B1: sopra 8.0 B per riga si riapre l'id progressivo.</dd>
+      <dt>domande servite</dt><dd><a class="q" href="#q-3" title="3 · Hai X, da quando, su quanti relay (senza corpo)">3</a><a class="q" href="#q-31" title="31 · Quali relay avevano E, visto per la prima volta quando">31</a><a class="q" href="#q-32" title="32 · Primo avvistamento ovunque; first_seen − created_at">32</a><a class="q" href="#q-33" title="33 · E è su R all&#x27;istante T?">33</a><a class="q" href="#q-35" title="35 · Diffusione tra relay di un insieme di eventi">35</a><a class="q" href="#q-37" title="37 · Cosa tieni del mio relay R (un giorno, un mese)">37</a><a class="q" href="#q-38" title="38 · Eventi esclusivi di R nel mese M">38</a><a class="q" href="#q-39" title="39 · Conteggi per kind e relay">39</a><a class="q" href="#q-64" title="64 · Distribuzione del fattore di replica per kind e mese">64</a><a class="q" href="#q-65" title="65 · Diffusione per evento (max − min first_seen, solo live); p50/p95/max">65</a><a class="q" href="#q-66" title="66 · Quali relay vedono prima gli eventi (classifica del vantaggio)">66</a><a class="q" href="#q-67" title="67 · Ritardo di pubblicazione, eventi retrodatati e futuri">67</a><a class="q" href="#q-69" title="69 · Eventi che tutti i relay hanno perso (li ha solo questa installazione)">69</a><a class="q" href="#q-70" title="70 · Prove di censura: E su k relay, assente su R dentro una finestra ok, kind non saltato">70</a><a class="q" href="#q-71" title="71 · Sovrapposizione tra coppie per mese; Jaccard; cluster; numero di relay corretto">71</a><a class="q" href="#q-93" title="93 · Delta giornaliero per giorno d&#x27;inserimento">93</a><a class="q" href="#q-95" title="95 · Provenienza di un relay in un file">95</a> · lacune: <a class="q g" href="#q-34" title="34 · Assenza provata di E su R, per classe di accesso">34</a> (assenza per classe di accesso), <a class="q g" href="#q-40" title="40 · Autori per relay; su quali relay pubblica un autore">40</a><a class="q g" href="#q-41" title="41 · Riassunto di un relay: eventi, primo e ultimo, autori e kind distinti">41</a><a class="q g" href="#q-80" title="80 · Concentrazione degli autori per relay o kind">80</a><a class="q g" href="#q-86" title="86 · Relay consigliati: dove pubblicano i miei follow">86</a> (autore × relay)</dd>
+    </dl>
+  </div>
+
+  <h3>Quali relay avevano questo evento</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">clickhouse client --user reader -d bigbrotr -q "</span>
+<span class="cmd">  SELECT r.url, s.src, min(s.first_seen) AS first_seen,</span>
+<span class="cmd">         dateDiff('ms', toDateTime64(1796739667, 3), min(s.first_seen)) AS delay_ms</span>
+<span class="cmd">  FROM sightings s JOIN relays r ON r.id = s.relay</span>
+<span class="cmd">  WHERE (s.created_at, s.id) = (1796739667, unhex('4ffe721d…51afd'))</span>
+<span class="cmd">  GROUP BY r.url, s.src ORDER BY first_seen LIMIT 8"</span>
+┌─url──────────────────────────┬─src──┬──────────────first_seen─┬─delay_ms─┐
+│ wss://nos.lol                │ live │ 2026-12-08 14:21:07.412 │      412 │
+│ wss://relay.damus.io         │ live │ 2026-12-08 14:21:07.455 │      455 │
+│ wss://relay.primal.net       │ live │ 2026-12-08 14:21:07.981 │      981 │
+│ wss://nostr.wine             │ live │ 2026-12-08 14:21:09.130 │     2130 │
+│ wss://relay.nostr.band       │ live │ 2026-12-08 14:21:11.604 │     4604 │
+│ wss://nostr.oxtr.dev         │ neg  │ 2026-12-08 15:02:44.019 │  2497019 │
+│ wss://relay.snort.social     │ req  │ 2026-12-08 18:40:02.337 │ 15595337 │
+│ wss://purplepag.es           │ req  │ 2026-12-09 02:11:58.090 │ 42711090 │
+└──────────────────────────────┴──────┴─────────────────────────┴──────────┘
+<span class="dim">8 rows in set (21 total). Elapsed: 0.009 sec.</span></div>
+  <p class="termcap"><span class="pill mock">mockup</span> Le prime cinque righe sono arrivi in diretta: l'ordine tra relay è leggibile perché <code>first_seen</code> è in millisecondi. <code>neg</code> e <code>req</code> sono trovati dopo, dalla storia o dall'audit: dicono "c'era", non "è arrivato allora". CLI, API e interfaccia web nominano sempre la classe.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-6</span>Autore × relay: "quali relay usa questo autore"<span class="st pill open">da decidere</span></div>
+    <p class="why"><code>sightings</code> non ha l'autore. Senza, le domande 40, 41, 80 e 86 sono un join su 231 G righe a 10 G eventi. Un prefisso di 4 byte collide (circa 11,600 coppie a 10 M autori); 8 byte no (0.0003 coppie a 100 M).</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>pk8</code> in <code>sightings</code></b>, se lo studio B1 la misura sotto 0.5 B per riga (le ~23 righe di un id sono adiacenti, ZSTD vede un valore per id) <span class="pill est">est</span>. Pro: ogni domanda autore × relay è una scansione. Contro: tocca la chiave congelata, quindi va decisa prima di v0.2.</div></li>
+      <li><span class="m">B</span><div><b>Il writer scrive <code>relay_author_day (day, relay, pk8, n)</code></b> mentre scrive. Pro: il record non cambia. Contro: codice in più sul percorso critico; la mappa di deduplica cresce di 8 B per voce (circa 160 MB a 48 h) <span class="pill est">est</span>; l'import storico va fatto a parte.</div></li>
+      <li><span class="m">C</span><div><b>Un job mensile</b> che unisce i mesi sigillati. Pro: zero codice sul percorso di scrittura. Contro: ore per mese a 10 G, il mese corrente manca.</div></li>
+    </ol>
+    <div class="dep">Dipende da: studio B1 (byte di <code>pk4</code> e <code>pk8</code> in <code>sightings</code>, TB a 10 G per A contro B). · Si decide con: misura, poi firma del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-7</span>Copie viste con NIP-42 (AUTH) e copie anonime<span class="st pill open">da decidere</span></div>
+    <p class="why">Un relay può servire a un client autenticato eventi che nasconde agli anonimi. Se le due copie si fondono nella stessa riga, "E non è su R per gli anonimi" diventa indimostrabile (domanda 34). Le righe <code>auth</code> esistono solo da v0.5.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Allargare <code>src</code></b> con <code>live_auth</code>, <code>req_auth</code>, <code>neg_auth</code>. Aggiungere valori a un <code>Enum</code> nella chiave è permesso senza riscrivere, quindi si riservano a v0.2 e si usano a v0.5. Pro: nessuna colonna nuova. Contro: sette valori in un enum.</div></li>
+      <li><span class="m">B</span><div><b>Colonna <code>access</code> nella chiave.</b> Pro: esplicita. Contro: una colonna di chiave in più su 231 G righe.</div></li>
+      <li><span class="m">C</span><div><b>Ricavarla da <code>sessions</code> per tempo.</b> Contro: dopo un merge la riga non dice più da quale sessione viene: sbagliato.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta di progetto; 10 minuti di prova su 26.8 confermano l'<code>ALTER</code>.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-8</span>Eventi importati da un dump (JSONL, export di un altro BigBrotr)<span class="st pill open">da decidere</span></div>
+    <p class="why">Un dump dice "questo evento esiste", non "un relay ce l'ha dato alle T". Se l'import scrive avvistamenti come se fossero osservazioni locali, la provenienza mente; se non ne scrive, <code>doctor</code> trova eventi senza avvistamenti.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>src = 'import'</code> con un relay fittizio per sorgente</b> (rete <code>import</code>, URL <code>import:v0l-2026-03</code>); le viste di provenienza e i conti di copertura filtrano <code>network &lt;&gt; 'import'</code>. Valore riservato a v0.2; sostituisce <code>py</code>, e le righe dell'archivio Python si importano così. Pro: l'invariante resta; la provenienza non mente. Contro: un relay fittizio per sorgente nel registro.</div></li>
+      <li><span class="m">B</span><div><b>Solo <code>events</code>, nessun avvistamento.</b> Contro: rompe l'invariante "almeno un avvistamento per evento".</div></li>
+      <li><span class="m">C</span><div><b>Una tabella <code>claims</code> a parte.</b> Contro: ogni domanda di provenienza legge due tabelle.</div></li>
+    </ol>
+    <div class="dep">Tocca: l'enum di <code>src</code>, congelato a v0.2. · Si decide con: scelta di progetto, prima di v0.2.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-9</span>Precisione di <code>first_seen</code><span class="st pill open">da decidere</span></div>
+    <p class="why">La propagazione (chi vede prima, domande 65 e 66) vive di differenze di centinaia di millisecondi tra relay.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Millisecondi.</b> Pro: l'ordine tra relay resta. Contro: circa 1.25 B in più per riga <code>live</code> <span class="pill est">est</span>; soglia dello studio B1: al massimo 2 B.</div></li>
+      <li><span class="m">B</span><div><b>Secondi.</b> Pro: il più compatto. Contro: metà dei confronti tra relay diventano pari.</div></li>
+      <li><span class="m">C</span><div><b>Microsecondi.</b> Contro: byte in più per una precisione che la rete non ha.</div></li>
+    </ol>
+    <div class="dep">Si decide con: misura (studio B1, soglia 2 B per riga), prima di v0.2.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="sessions">
+  <h2>sessions e transitions: copertura e presenza</h2>
+  <p>"Non l'abbiamo" e "non l'abbiamo chiesto" sono due risposte diverse. <code>sessions</code> è l'unica prova di copertura: cosa abbiamo chiesto a quale relay, con quale filtro, su quale finestra, e com'è finita. <code>transitions</code> registra quando un relay smette di servire un evento o lo serve di nuovo. Sconosciuto non è zero.</p>
+
+  <div class="tcard">
+    <header><h3>sessions</h3><span class="eng ch">ClickHouse · record</span><span class="fam">ReplacingMergeTree(ended) · una riga all'apertura, quella finale alla chiusura</span></header>
+    <div class="means"><b>Una riga</b> = un relay, un metodo (<code>live</code>, <code>req</code>, <code>neg</code>), una classe di accesso, una finestra. <code>id</code> viene dalla sequenza PostgreSQL <code>session_id</code>, presa a blocchi di 1,000 e mai riusata: due sessioni non si fondono mai.</div>
+    <pre class="code"><span class="k">CREATE TABLE</span> sessions (
+  id      UInt64,                                   <span class="c">-- sequenza PostgreSQL session_id</span>
+  relay   UInt32,
+  access  Enum8(<span class="s">'anon'</span> = 1, <span class="s">'auth'</span> = 2),
+  method  Enum8(<span class="s">'live'</span> = 1, <span class="s">'req'</span> = 2, <span class="s">'neg'</span> = 3),
+  filter  String <span class="k">CODEC</span>(ZSTD(3)),                     <span class="c">-- il filtro come JSON, con i kind che la config salta</span>
+  t_from  UInt64,  t_to  UInt64,                    <span class="c">-- finestra di created_at (req, neg)</span>
+  started DateTime64(3),  ended DateTime64(3),      <span class="c">-- finestra di arrivo (live)</span>
+  found   UInt64,  missing UInt64,
+  status  Enum8(<span class="s">'open'</span> = 0, <span class="s">'ok'</span> = 1, <span class="s">'interrupted'</span> = 2, <span class="s">'saturated'</span> = 3, <span class="s">'refused_auth'</span> = 4,
+                <span class="s">'refused_size'</span> = 5, <span class="s">'refused_age'</span> = 6, <span class="s">'rate_limited'</span> = 7, <span class="s">'violation'</span> = 8, <span class="s">'budget'</span> = 9)
+) <span class="k">ENGINE</span> = ReplacingMergeTree(ended)
+<span class="k">ORDER BY</span> (relay, method, id);</pre>
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>status</th><th>Cosa è successo</th><th>Copre la finestra?</th></tr></thead>
+      <tbody>
+        <tr><td class="k">open</td><td>La sessione è in corso (riga scritta all'apertura)</td><td>non ancora: la riga finale la sostituisce</td></tr>
+        <tr><td class="k">ok</td><td>Finita bene: per <code>req</code> l'ultima pagina era vuota; per <code>neg</code> <code>missing = 0</code></td><td class="y">sì, tutta</td></tr>
+        <tr><td class="k">interrupted</td><td>Socket caduto, crash, <code>CLOSED</code> generico, id annunciati e mai serviti</td><td class="h">fino al punto raggiunto</td></tr>
+        <tr><td class="k">saturated</td><td>In un secondo c'erano più eventi del limite di pagina, anche divisi per kind (marcatore di buco)</td><td class="h">tutta tranne quel secondo</td></tr>
+        <tr><td class="k">refused_auth</td><td><code>CLOSED</code> con <code>auth-required</code> o <code>restricted</code></td><td class="x">no</td></tr>
+        <tr><td class="k">refused_size</td><td>NIP-77 rifiutato per troppi risultati anche a finestra minima</td><td class="x">no</td></tr>
+        <tr><td class="k">refused_age</td><td>NIP-77 rifiutato per età della finestra</td><td class="x">no</td></tr>
+        <tr><td class="k">rate_limited</td><td><code>CLOSED</code> con <code>rate-limited</code></td><td class="h">fino al punto raggiunto</td></tr>
+        <tr><td class="k">violation</td><td>Il relay ha mandato eventi fuori filtro, firme false sopra l'1%, o non serve oltre l'1% di ciò che annuncia</td><td class="x">no</td></tr>
+        <tr><td class="k">budget</td><td>Fermata dal regolatore (permessi, banda, trasferimento mensile)</td><td class="h">fino al punto raggiunto</td></tr>
+      </tbody>
+    </table></div>
+    <p class="small">"Fino al punto raggiunto": la camminata va dal più recente al più vecchio, quindi alla chiusura la riga finale scrive <code>t_from</code> = il <code>created_at</code> più vecchio coperto da una pagina completa; la finestra della sessione è solo la parte percorsa, e la prossima visita riparte da lì. Per <code>neg</code> la parte percorsa è l'insieme delle sotto-finestre chiuse con <code>missing = 0</code>. È la stessa regola della tabella degli stati di <a href="collect.html">Raccolta</a>.</p>
+    <dl class="kv"><dt>domande servite</dt><dd><a class="q" href="#q-34" title="34 · Assenza provata di E su R, per classe di accesso">34</a><a class="q" href="#q-36" title="36 · Pagina di un evento: avvistamenti, gone/back, stati delle sessioni">36</a><a class="q" href="#q-51" title="51 · Relay che chiedono AUTH, pagamento, o limitano le scritture">51</a><a class="q" href="#q-53" title="53 · Comportamento di R verso la raccolta: limiti di frequenza, età rifiutate, violazioni, saturazione">53</a><a class="q" href="#q-58" title="58 · Copertura di R: finestre ok, buchi, kind saltati">58</a><a class="q" href="#q-59" title="59 · Matrice di copertura: quota di relay attivi con una finestra ok per mese">59</a><a class="q" href="#q-60" title="60 · Un conteggio con un denominatore onesto (solo i relay che coprono la finestra)">60</a><a class="q" href="#q-61" title="61 · Completezza rispetto ad altri insiemi (differenza NIP-77 con grandi relay, id di v0l)">61</a></dd></dl>
+  </div>
+
+  <div class="tcard">
+    <header><h3>transitions</h3><span class="eng ch">ClickHouse · record</span><span class="fam">ReplacingMergeTree · scritta da v0.4 (audit)</span></header>
+    <div class="means"><b>Una riga</b> = alla data <code>at</code>, durante la sessione <code>session</code>, il relay ha smesso di servire E (<code>gone</code>) o lo serve di nuovo (<code>back</code>). L'insieme locale NIP-77 di un relay esclude i suoi id <code>gone</code>, così il prossimo audit vede un ritorno.</div>
+    <pre class="code"><span class="k">CREATE TABLE</span> transitions (
+  created_at UInt64, id FixedString(32), relay UInt32,
+  at DateTime, state Enum8(<span class="s">'gone'</span> = 1, <span class="s">'back'</span> = 2), session UInt64
+) <span class="k">ENGINE</span> = ReplacingMergeTree <span class="k">PARTITION BY</span> mon(created_at)
+<span class="k">ORDER BY</span> (created_at, id, relay, at);       <span class="c">-- stessa testa di sightings: si leggono insieme</span></pre>
+    <dl class="kv"><dt>domande servite</dt><dd><a class="q" href="#q-30" title="30 · Rispetto delle cancellazioni: relay che servono ancora eventi cancellati">30</a> (relay che servono ancora eventi cancellati) <a class="q" href="#q-33" title="33 · E è su R all&#x27;istante T?">33</a><a class="q" href="#q-36" title="36 · Pagina di un evento: avvistamenti, gone/back, stati delle sessioni">36</a><a class="q" href="#q-69" title="69 · Eventi che tutti i relay hanno perso (li ha solo questa installazione)">69</a> (eventi che tutti i relay hanno perso)</dd></dl>
+  </div>
+
+  <h3>La regola della presenza</h3>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 220" role="img" aria-label="Regola della presenza: presente, assente o sconosciuto"><defs><marker id="ap1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs><rect x="20" y="50" width="340" height="84" rx="8" class="b" /><text x="36" y="76" font-size="12.5" font-weight="600">1. C&#x27;è un avvistamento con first_seen ≤ T</text><text x="36" y="96" font-size="12.5">e nessuna transizione &#x27;gone&#x27; più recente</text><text x="36" y="116" font-size="12.5">prima di T?</text><rect x="430" y="14" width="160" height="46" rx="8" class="bo" /><text x="510" y="42" font-size="14" text-anchor="middle" font-weight="600">presente</text><rect x="430" y="96" width="380" height="104" rx="8" class="b" /><text x="446" y="120" font-size="12.5" font-weight="600">2. L&#x27;ultima transizione è &#x27;gone&#x27;, oppure una</text><text x="446" y="140" font-size="12.5">sessione req/neg ha coperto created_at(E)</text><text x="446" y="160" font-size="12.5">(ok, o la parte percorsa) entro T senza E,</text><text x="446" y="180" font-size="12.5">stessa classe di accesso, kind non saltato?</text><rect x="850" y="80" width="130" height="46" rx="8" class="bw" /><text x="915" y="108" font-size="14" text-anchor="middle" font-weight="600">assente</text><rect x="850" y="160" width="130" height="46" rx="8" class="b2" /><text x="915" y="188" font-size="14" text-anchor="middle" font-weight="600">sconosciuto</text><path d="M360,74 L395,74 L395,37 L428,37" class="e" marker-end="url(#ap1)" /><text x="400" y="66" font-size="12" class="tok" font-weight="600">sì</text><path d="M360,112 L395,112 L395,148 L428,148" class="e" marker-end="url(#ap1)" /><text x="400" y="134" font-size="12" class="tm" font-weight="600">no</text><path d="M810,130 L830,130 L830,103 L848,103" class="e" marker-end="url(#ap1)" /><text x="834" y="96" font-size="12" class="tok" font-weight="600">sì</text><path d="M810,170 L830,170 L830,183 L848,183" class="e" marker-end="url(#ap1)" /><text x="834" y="200" font-size="12" class="tm" font-weight="600">no</text></svg>
+  <div class="cap">Per una coppia (E, R) e un istante T ci sono tre risposte, mai due. L'assenza vale per una sola classe di accesso, e mai per un kind cifrato in una sessione anonima.</div></div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">clickhouse client --user reader -d bigbrotr -q "</span>
+<span class="cmd">  SELECT method, status, count() AS sessions,</span>
+<span class="cmd">         formatReadableTimeDelta(sum(t_to - t_from)) AS window_covered</span>
+<span class="cmd">  FROM sessions FINAL</span>
+<span class="cmd">  WHERE relay = 412 AND method IN ('req', 'neg')</span>
+<span class="cmd">  GROUP BY method, status ORDER BY method, sessions DESC"</span>
+┌─method─┬─status───────┬─sessions─┬─window_covered──────────────┐
+│ req    │ ok           │      318 │ 5 years, 7 months, 2 days   │
+│ req    │ saturated    │        4 │ 4 seconds                   │
+│ req    │ rate_limited │       27 │ 9 days, 3 hours             │
+│ neg    │ ok           │    1,904 │ 5 years, 7 months, 12 days  │
+│ neg    │ refused_size │        2 │ 1 hour, 0 minutes           │
+└────────┴──────────────┴──────────┴─────────────────────────────┘</div>
+  <p class="termcap"><span class="pill mock">mockup</span> La copertura del relay 412: le sessioni <code>saturated</code> coprono la loro finestra tranne quattro secondi dichiarati come buchi; le 27 <code>rate_limited</code> hanno coperto nove giorni prima del limite, e il resto delle loro finestre si rifà alla prossima visita.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="relays">
+  <h2>relays: l'identità di ogni relay</h2>
+  <p>L'identità vive in PostgreSQL (<code>relay</code>, con <code>UNIQUE(url)</code> e una sequenza). ClickHouse ne tiene una copia (<code>relays</code>) per i join; la catena scrive la riga di un relay nuovo, sincrona, prima del suo primo avvistamento. Un id non si riusa mai, nemmeno dopo un ripristino: <code>reconcile</code> porta la sequenza sopra il massimo id presente in ClickHouse.</p>
+
+  <div class="split">
+  <div class="tcard">
+    <header><h3>relays</h3><span class="eng ch">ClickHouse · record</span></header>
+    <pre class="code"><span class="k">CREATE TABLE</span> relays (
+  id           UInt32,
+  url          String,
+  norm_version UInt8       <span class="c">-- versione delle regole URL</span>
+) <span class="k">ENGINE</span> = ReplacingMergeTree <span class="k">ORDER BY</span> id;</pre>
+    <p class="small">Domande: ogni risposta che stampa un URL (<a class="q" href="#q-31" title="31 · Quali relay avevano E, visto per la prima volta quando">31</a><a class="q" href="#q-43" title="43 · Elenco dei relay: rete, stato, nome NIP-11, software, NIP, ultimo stato, RTT">43</a><a class="q" href="#q-48" title="48 · Relay ed eventi per rete (clearnet, Tor, I2P, Lokinet)">48</a>).</p>
+  </div>
+  <div class="tcard">
+    <header><h3>relay</h3><span class="eng pg">PostgreSQL · coordinazione</span></header>
+    <pre class="code"><span class="k">CREATE TABLE</span> relay (
+  id            integer <span class="k">GENERATED ALWAYS AS IDENTITY</span>,
+  url           text <span class="k">NOT NULL UNIQUE</span>,
+  norm_version  smallint <span class="k">NOT NULL</span>,
+  network       text <span class="k">NOT NULL</span>,  <span class="c">-- clearnet | tor | i2p | loki (= tag n di NIP-66) | import</span>
+  state         text <span class="k">NOT NULL</span>,  <span class="c">-- active | dormant | blocked</span>
+  discovered_at timestamptz,    <span class="c">-- proposta (C-DATA-10)</span>
+  source        text            <span class="c">-- proposta: seed | event | nip66 | directory:&lt;name&gt; | user</span>
+);</pre>
+  </div>
+  </div>
+
+  <h3>Regole URL v1 (congelate a v0.3)</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Ricevuto</th><th>Forma canonica</th><th>Regola</th></tr></thead>
+    <tbody>
+      <tr><td class="k">wss://Relay.Damus.io/</td><td class="k">wss://relay.damus.io</td><td>host minuscolo, barra finale tolta</td></tr>
+      <tr><td class="k">wss://nos.lol/?ref=x#top</td><td class="k">wss://nos.lol</td><td>query e frammento tolti: nessun token finisce in una query</td></tr>
+      <tr><td class="k">ws://relay.example.com</td><td class="k">ws://relay.example.com</td><td>lo schema resta: <code>ws://h</code> e <code>wss://h</code> sono due relay</td></tr>
+      <tr><td class="k">wss://user:pw@relay.example.com</td><td class="x">rifiutato</td><td>credenziali nell'URL: mai</td></tr>
+      <tr><td class="k">wss://xyz…onion</td><td class="k">wss://xyz…onion</td><td>rete <code>tor</code>; il nome non va mai al DNS pubblico</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">La forma è quella del sistema Python: gli URL dell'archivio e i vecchi tag <code>d</code> NIP-66 continuano a valere. I vettori di test vengono dai dati reali (IDN, IPv6, onion).</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-10</span>Quando e da dove abbiamo saputo di un relay<span class="st pill open">da decidere</span></div>
+    <p class="why">"Relay nuovi al giorno" (domanda 49) e "dove l'abbiamo trovato" sono fatti del censimento che nessun job successivo può ricostruire.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Aggiungere <code>discovered_at</code> e <code>source</code></b> a <code>relay</code>, con <code>source</code> tra <code>seed</code>, <code>event</code> (visto in un 10002, 3 o tag <code>r</code>), <code>nip66</code> (30166 di un altro monitor), <code>directory:&lt;name&gt;</code>, <code>user</code>. Pro: due colonne in una tabella da 20 k righe. Contro: nessuno vero.</div></li>
+      <li><span class="m">B</span><div><b>Ricavarlo dai log o da <code>candidate</code>.</b> Pro: nessuna colonna. Contro: <code>candidate</code> scade; i log non sono dati.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta di progetto, prima di v0.3.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="indici">
+  <h2>id_index e tags: localizzatori, non copie</h2>
+  <p>Le due derivate non contengono eventi: contengono le coordinate per trovarli in <code>events</code>. Prefissi corti (8 byte dell'id, 4 dell'autore) bastano perché la risposta la decide sempre il confronto con l'id intero in <code>events</code>. Stanno sul pool <code>derived</code>, senza fsync, e si ricostruiscono con un <code>INSERT … SELECT</code>.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 196" role="img" aria-label="Localizzatori: id_index e tags portano a un intervallo della chiave di events"><defs><marker id="al1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs><rect x="20" y="24" width="190" height="50" rx="8" class="b2" /><text x="36" y="46" font-size="12.5" font-weight="600">lookup per id</text><text x="36" y="64" font-size="11.5" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">4ffe721d…51afd</text><rect x="20" y="124" width="190" height="50" rx="8" class="b2" /><text x="36" y="146" font-size="12.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">REQ {&quot;#p&quot;: [P]}</text><text x="36" y="164" font-size="11.5" class="tm">menzioni di un autore</text><rect x="270" y="16" width="300" height="66" rx="8" class="ba" /><text x="286" y="38" font-size="13" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">id_index</text><text x="286" y="56" font-size="11.5" font-family="IBM Plex Mono, ui-monospace, monospace">id8 = 4ffe721dc8989234 →</text><text x="286" y="72" font-size="11.5" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">kind 1 · 1796739667 · pk4 2bcf76c7</text><rect x="270" y="116" width="300" height="66" rx="8" class="ba" /><text x="286" y="138" font-size="13" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">tags</text><text x="286" y="156" font-size="11.5" font-family="IBM Plex Mono, ui-monospace, monospace">(&#x27;p&#x27;, P) → created_at, kind,</text><text x="286" y="172" font-size="11.5" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">pk4, id4 (una riga per menzione)</text><rect x="640" y="50" width="340" height="100" rx="8" class="bo" /><text x="656" y="74" font-size="13" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">events</text><text x="656" y="94" font-size="11.5" font-family="IBM Plex Mono, ui-monospace, monospace">kind = k AND pubkey BETWEEN</text><text x="656" y="110" font-size="11.5" font-family="IBM Plex Mono, ui-monospace, monospace">pk4‖00… AND pk4‖ff… AND created_at = t</text><text x="656" y="132" font-size="11.5" class="tok" font-family="IBM Plex Mono, ui-monospace, monospace">poi: id intero uguale? → risposta</text><line x1="210" y1="49" x2="268" y2="49" class="ea" marker-end="url(#al1)" /><line x1="210" y1="149" x2="268" y2="149" class="ea" marker-end="url(#al1)" /><path d="M570,49 L605,49 L605,90 L638,90" class="ea" marker-end="url(#al1)" /><path d="M570,149 L605,149 L605,112 L638,112" class="ea" marker-end="url(#al1)" /></svg>
+  <div class="cap">Un tag <code>#p</code> o un id portano alla stessa tupla (<code>kind</code>, prefisso dell'autore, <code>created_at</code>), che è un intervallo stretto della chiave di <code>events</code>.</div></div>
+
+  <div class="split">
+  <div class="tcard">
+    <header><h3>id_index</h3><span class="eng dv">ClickHouse · derivata</span></header>
+    <pre class="code"><span class="k">CREATE TABLE</span> id_index (
+  id8        FixedString(8),   <span class="c">-- primi 8 byte dell'id</span>
+  created_at UInt64,
+  kind       UInt16,
+  pk4        FixedString(4)    <span class="c">-- primi 4 byte di pubkey</span>
+) <span class="k">ENGINE</span> = ReplacingMergeTree
+<span class="k">ORDER BY</span> (id8, created_at, kind, pk4)
+<span class="k">SETTINGS</span> index_granularity = 256,
+         storage_policy = <span class="s">'derived'</span>;</pre>
+    <p class="small">18 B per evento <span class="pill est">est</span>. Granuli da 256 righe: un lookup legge poco. Domande <a class="q" href="#q-1" title="1 · Evento per id">1</a><a class="q" href="#q-2" title="2 · Lotto da 1 a 10 k id">2</a><a class="q" href="#q-3" title="3 · Hai X, da quando, su quanti relay (senza corpo)">3</a><a class="q" href="#q-61" title="61 · Completezza rispetto ad altri insiemi (differenza NIP-77 con grandi relay, id di v0l)">61</a>.</p>
+  </div>
+  <div class="tcard">
+    <header><h3>tags</h3><span class="eng dv">ClickHouse · derivata</span></header>
+    <pre class="code"><span class="k">CREATE TABLE</span> tags (
+  name       FixedString(1),   <span class="c">-- solo tag a una lettera (NIP-01)</span>
+  value      String,
+  created_at UInt64,
+  kind       UInt16,
+  pk4        FixedString(4),
+  id4        FixedString(4),
+  ins        UInt16            <span class="c">-- proposta (C-DATA-11)</span>
+) <span class="k">ENGINE</span> = ReplacingMergeTree
+<span class="k">ORDER BY</span> (name, value, created_at, kind, pk4, id4)
+<span class="k">SETTINGS</span> storage_policy = <span class="s">'derived'</span>;</pre>
+    <p class="small">65 B per evento <span class="pill est">est</span>. Domande <a class="q" href="#q-13" title="13 · Eventi che citano la pubkey P (menzioni, notifiche)">13</a><a class="q" href="#q-14" title="14 · Risposte, reazioni, repost, zap dell&#x27;evento X">14</a><a class="q" href="#q-15" title="15 · Ricerca per hashtag; andamento giornaliero">15</a><a class="q" href="#q-16" title="16 · Riferimenti a una coordinata (#a), radici NIP-22 (#A, #E, #I)">16</a><a class="q" href="#q-17" title="17 · Ricerche per #d: 30166 di un URL di relay; 30382 di una pubkey">17</a><a class="q" href="#q-19" title="19 · Tag più kind più autore">19</a><a class="q" href="#q-20" title="20 · Thread completo della radice X (marcatori NIP-10)">20</a><a class="q" href="#q-21" title="21 · Conteggi di interazione di un evento; eventi più seguiti al giorno">21</a><a class="q" href="#q-22" title="22 · Segnalazioni e mute contro P (kind 1984, 10000)">22</a><a class="q" href="#q-27" title="27 · Follower di P (numero e lista)">27</a><a class="q" href="#q-29" title="29 · X è cancellato (kind 5), scaduto, sparito (kind 62)?">29</a><a class="q" href="#q-55" title="55 · I 30166 di altri monitor per R; accordo tra monitor">55</a><a class="q" href="#q-84" title="84 · Zap ricevuti e inviati per pubkey o evento; msat al giorno">84</a><a class="q" href="#q-87" title="87 · Esiste un&#x27;attestazione di chiave compromessa per P?">87</a>. Vuota per i kind a livello <code>meta</code>.</p>
+  </div>
+  </div>
+
+  <p><b>Scritte nella catena, ma senza bloccarla.</b> Un inserimento derivato ha 2 s di tempo e salta se la tabella ha più di 300 parti: il giorno d'inserimento viene marcato e ricostruito da <code>events</code>. Finché un segno è aperto, un id non trovato in <code>id_index</code> risponde <code>index incomplete</code>, mai <code>not found</code>. Ricostruzione a 1.4 G eventi: <code>id_index</code> 5–12 min, <code>tags</code> 1–2 h <span class="pill est">est</span>.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr doctor</span>
+<b>record</b>
+  events          1,204,118,377 rows   ok
+  sightings      27,790,551,092 rows   23.08 per event
+  sessions            4,118,902 rows   0 open beyond watermark   <span class="ok">ok</span>
+<b>invariants</b>
+  sighting without event        0   <span class="ok">ok</span>
+  session beyond data           0   <span class="ok">ok</span>
+  cursor beyond data            0   <span class="ok">ok</span>
+  relay id in ClickHouse only   0   <span class="ok">ok</span>
+<b>derived</b>
+  id_index    lag 1.8 s                        <span class="ok">ok</span>
+  tags        <span class="warn">2 insert days marked</span> (20794, 20795)   rebuild queued, job 8812
+<span class="warn">!</span> lookups by id answer "index incomplete" for events inserted on those days
+  until job 8812 ends. Follow it with: bigbrotr status</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Due giorni di <code>tags</code> saltati durante un picco di storia. Il record è intatto; la derivata si ricostruisce da sola quando il regolatore lo permette.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-11</span><code>tags</code>: colonna <code>ins</code> e terzo elemento del tag<span class="st pill open">da decidere</span></div>
+    <p class="why">I derivatori incrementali e lo scrub scelgono per giorno d'inserimento; <code>tags</code> oggi non lo sa fare. Il terzo elemento (marcatore NIP-10, suggerimento di relay) serve ai thread.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Aggiungere <code>ins</code>; i marcatori restano nel corpo.</b> 2 B per riga prima della compressione <span class="pill est">est</span>. I thread sono letture a più salti comunque, e il corpo è a una lettura di distanza.</div></li>
+      <li><span class="m">B</span><div><b>Aggiungere anche <code>marker</code>.</b> Pro: thread in una sola tabella. Contro: righe più larghe per una domanda rara.</div></li>
+      <li><span class="m">C</span><div><b>Lasciare com'è.</b> Contro: ogni ricostruzione parziale di <code>tags</code> rilegge tutto <code>events</code>.</div></li>
+    </ol>
+    <div class="dep">La derivata non è congelata: si può cambiare dopo v0.2 con una ricostruzione. · Si decide con: scelta di progetto, v0.3.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="census">
+  <h2>checks, docs, relay_day: il censimento (v0.5)</h2>
+  <p>Il monitor misura ogni relay con sette controlli: <code>nip11</code>, <code>rtt</code> (apertura, lettura, scrittura), <code>ssl</code>, <code>dns</code>, <code>http</code>, <code>net</code> (ASN) e <code>geo</code> (paese). I fatti non scadono mai e non si ridatano mai: una misura vecchia resta della sua data. <b>Il DDL proposto è in <a href="census.html#controlli">Scoperta e monitoraggio</a></b>, legato ai sette controlli e ai tag NIP-66; qui solo il posto delle tre tabelle nel modello dati.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Tabella</th><th>Una riga è</th><th>Chiave</th><th class="num">Righe</th><th>Domande</th></tr></thead>
+    <tbody>
+      <tr><td class="k">checks</td><td>un controllo di un tipo su un relay, a un istante (<code>DateTime64(3)</code>); colonne tipate per famiglia, un enum di motivi, il resto in <code>detail</code></td><td><code>(relay, type, at)</code>, partizione per mese</td><td class="num">≈ 600,000 al giorno <span class="pill est">est</span></td><td><a class="q" href="#q-44" title="44 · Storia della salute di R: vivo, RTT di apertura, lettura e scrittura, per giorno">44</a><a class="q" href="#q-50" title="50 · Scadenza TLS, DNS, concentrazione per paese e ASN">50</a><a class="q" href="#q-51" title="51 · Relay che chiedono AUTH, pagamento, o limitano le scritture">51</a><a class="q" href="#q-52" title="52 · Disponibilità, latenza e qualità per relay e giorno">52</a><a class="q" href="#q-106" title="106 · Distribuzione degli RTT, clearnet contro Tor">106</a></td></tr>
+      <tr><td class="k">docs</td><td>un documento NIP-11, solo quando cambia (sha256)</td><td><code>(relay, sha256)</code></td><td class="num">poche migliaia al giorno <span class="pill est">est</span></td><td><a class="q" href="#q-43" title="43 · Elenco dei relay: rete, stato, nome NIP-11, software, NIP, ultimo stato, RTT">43</a><a class="q" href="#q-45" title="45 · Storia dei documenti NIP-11; conformità alla specifica">45</a><a class="q" href="#q-46" title="46 · Distribuzione di software e versioni nel tempo">46</a><a class="q" href="#q-47" title="47 · Distribuzione del supporto dei NIP">47</a></td></tr>
+      <tr><td class="k">relay_day</td><td>lo stato di un relay in un giorno: stato, software, NIP, quota di tempo su</td><td><code>(day, relay)</code></td><td class="num">≈ 20,000 al giorno <span class="pill est">est</span></td><td><a class="q" href="#q-46" title="46 · Distribuzione di software e versioni nel tempo">46</a><a class="q" href="#q-47" title="47 · Distribuzione del supporto dei NIP">47</a><a class="q" href="#q-49" title="49 · Relay online, nuovi, morti al giorno">49</a><a class="q" href="#q-54" title="54 · Costruire il 30166 di R (età dei campi al massimo 28,800 s)">54</a></td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Un nome per l'ultimo controllo: la tabella derivata si chiama <code>relay_latest</code>, la vista documentata che la mostra si chiama <code>bb.relay_check_latest</code> (<a href="api.html">API e SQL</a>). Le righe al giorno vengono dal conto di Scoperta: circa 1,800 relay raggiungibili alla cadenza <code>standard</code> più i dormienti una volta al giorno.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-12</span>Forma di <code>checks</code><span class="st pill open">da decidere</span></div>
+    <p class="why">Sette tipi di misura con campi diversi. La forma decide se "storia dei tempi di lettura del relay R" è una scansione stretta o un parse di JSON. Il DDL di Scoperta è già la forma A; questa scelta la conferma dal lato del modello dati.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Una tabella, colonne tipate per famiglia, un enum di motivi, una colonna <code>detail</code> per i campi rari.</b> Pro: un ordine <code>(relay, type, at)</code> serve storia e "ultimo valore"; colonne vuote quasi gratis in ClickHouse. Contro: aggiungere una famiglia è una migrazione.</div></li>
+      <li><span class="m">B</span><div><b>Una tabella per tipo.</b> Pro: colonne sempre piene. Contro: sette tabelle da migrare, unire e esportare.</div></li>
+      <li><span class="m">C</span><div><b>Solo JSON per i dettagli.</b> Pro: nessuna migrazione. Contro: tipi persi, ogni lettura fa il parse.</div></li>
+    </ol>
+    <div class="dep">Collegata a: C-CEN-7 (quali controlli girano). Dipende da: lo studio sui documenti NIP-11 reali (regole di conformità v1). · Si decide con: scelta di progetto, v0.5.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="postgres">
+  <h2>PostgreSQL: registro, cursori, lavori</h2>
+  <p>Tutto ciò che deve cambiare insieme, in una transazione, e che pesa poco. Una sola transazione per epoca chiude la catena di scrittura: watermark, cursori mossi e id risolti diventano veri insieme o per niente. Questa è la DDL di riferimento: <a href="flow.html">Code e colli di bottiglia</a> e <a href="system.html">Architettura</a> mostrano la stessa transazione con le stesse colonne (una riga di <code>batch</code> per epoca, con <code>INSERT</code>: è la storia di W).</p>
+
+  <pre class="code"><span class="k">CREATE TABLE</span> candidate (url text <span class="k">PRIMARY KEY</span>, source text, first_seen timestamptz, attempts int, expires timestamptz);
+<span class="c">-- al massimo 100 candidati per evento sorgente; un candidato fallito scade: una menzione non è un invito a collegarsi</span>
+
+<span class="k">CREATE TABLE</span> cursor (
+  relay   integer <span class="k">REFERENCES</span> relay(id),
+  stream  text,          <span class="c">-- live | history:&lt;band&gt; | audit</span>
+  pos     bigint,        <span class="c">-- created_at raggiunto (storia) o ora di ricezione (live)</span>
+  pinned  bigint,        <span class="c">-- più vecchia ricezione non ancora confermata di una partizione fredda</span>
+  <span class="k">PRIMARY KEY</span> (relay, stream));
+
+<span class="k">CREATE TABLE</span> batch (epoch bigint <span class="k">PRIMARY KEY</span>, w timestamptz <span class="k">NOT NULL</span>, rows bigint, chain_ms int);
+<span class="c">-- W: il watermark di tutti i relay; dopo un arresto sporco le sessioni aperte si chiudono 'interrupted' a W</span>
+
+<span class="k">CREATE TABLE</span> wanted (id bytea, relay integer, at timestamptz, attempts smallint, <span class="k">PRIMARY KEY</span> (id, relay));
+<span class="c">-- al massimo 1 M per relay; dopo 3 tentativi l'id va in sessions.missing ed esce</span>
+
+<span class="k">CREATE TABLE</span> job (id bigserial <span class="k">PRIMARY KEY</span>, kind text, args jsonb, state text, started timestamptz, ended timestamptz, checkpoint jsonb);
+<span class="k">CREATE TABLE</span> outbox (id bigserial <span class="k">PRIMARY KEY</span>, event jsonb, relays text[], state text, attempts int);
+<span class="k">CREATE SEQUENCE</span> session_id;     <span class="c">-- presa a blocchi di 1,000 per processo</span></pre>
+
+  <div class="term"><span class="p">--</span> <span class="dim">la transazione di fine epoca, come la vede PostgreSQL (log con log_statement = 'mod')</span>
+BEGIN;
+INSERT INTO batch (epoch, w, rows, chain_ms) VALUES (918204, '2026-12-09 10:14:22.000+00', 41877, 352);
+UPDATE cursor SET pos = 1796812800 WHERE relay = 412 AND stream = 'history:0';
+UPDATE cursor SET pos = 1796805310, pinned = NULL WHERE relay = 977 AND stream = 'live';
+DELETE FROM wanted WHERE (id, relay) IN (('\x9c1e…', 412), ('\x9c1e…', 1033), ('\x07ab…', 412));
+COMMIT;</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Se il commit fallisce, l'epoca non è confermata: i cursori restano indietro e il prossimo giro riscarica la stessa finestra. I dati già in ClickHouse non si duplicano perché ogni riga ha una chiave di contenuto.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="catena">
+  <h2>La catena di scrittura: l'unica regola di durabilità</h2>
+  <p>Ogni ~2 s il writer chiude un'epoca e la scrive in un ordine fisso. Ogni passo aspetta il precedente; un passo fallito non conferma niente. Al massimo un'epoca di righe in RAM si perde in un crash, e poiché i cursori sono indietro, quella finestra si riscarica: almeno una volta, sempre idempotente.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 290" role="img" aria-label="Catena di scrittura su un&#x27;epoca di 2 secondi"><text x="20" y="45" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">events</text><rect x="190.0" y="30" width="49.4" height="22" rx="4" class="bo" /><text x="247.4" y="45" font-size="11.5" class="tm">2 parti · fsync · sempre primo</text><text x="20" y="77" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">sightings</text><rect x="239.4" y="62" width="24.7" height="22" rx="4" class="bo" /><text x="272.1" y="77" font-size="11.5" class="tm">in parallelo</text><text x="20" y="109" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">transitions</text><rect x="239.4" y="94" width="24.7" height="22" rx="4" class="bo" /><text x="272.1" y="109" font-size="11.5" class="tm">in parallelo (da v0.4)</text><text x="20" y="141" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">id_index</text><rect x="239.4" y="126" width="24.7" height="22" rx="4" class="ba" /><text x="272.1" y="141" font-size="11.5" class="tm">scadenza 2 s, salta sopra 300 parti</text><text x="20" y="173" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">tags</text><rect x="239.4" y="158" width="24.7" height="22" rx="4" class="ba" /><text x="272.1" y="173" font-size="11.5" class="tm">scadenza 2 s, salta sopra 300 parti</text><text x="20" y="205" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">sessions</text><rect x="264.1" y="190" width="24.7" height="22" rx="4" class="bo" /><text x="296.8" y="205" font-size="11.5" class="tm">dopo sightings: è prova di copertura</text><text x="20" y="237" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">PostgreSQL</text><rect x="288.8" y="222" width="11.39999999999999" height="22" rx="4" class="bi" /><text x="308.2" y="237" font-size="11.5" class="tm">batch W · cursori · wanted, una transazione</text><line x1="190" y1="254" x2="190" y2="260" class="e" /><text x="190" y="276" font-size="11" text-anchor="middle" class="tm">0.0 s</text><line x1="380.0" y1="254" x2="380.0" y2="260" class="e" /><text x="380.0" y="276" font-size="11" text-anchor="middle" class="tm">0.5 s</text><line x1="570.0" y1="254" x2="570.0" y2="260" class="e" /><text x="570.0" y="276" font-size="11" text-anchor="middle" class="tm">1.0 s</text><line x1="760.0" y1="254" x2="760.0" y2="260" class="e" /><text x="760.0" y="276" font-size="11" text-anchor="middle" class="tm">1.5 s</text><line x1="950.0" y1="254" x2="950.0" y2="260" class="e" /><text x="950.0" y="276" font-size="11" text-anchor="middle" class="tm">2.0 s</text><line x1="190" y1="254" x2="950.0" y2="254" class="e" /><line x1="190" y1="20" x2="190" y2="254" class="ed" /><line x1="950.0" y1="20" x2="950.0" y2="254" class="ed" /><text x="944.0" y="16" font-size="11.5" text-anchor="end" class="tm">epoca successiva</text><text x="196" y="16" font-size="11.5" class="tm">chiusura dell&#x27;epoca</text><path d="M190,244 L190,248 L323.0,248 L323.0,244" class="ea" /><text x="331.0" y="250" font-size="11.5" class="ta">≈ 0.35 s = 18% dell&#x27;epoca (est)</text></svg>
+  <div class="cap">Stima per l'arrivo in diretta: 5 parti sincronizzate × 65 ms + 30 ms ≈ 0.35 s per epoca da 2 s, il 18% <span class="pill est">est</span> (fra 7% e 50% a seconda del disco). La catena è limitata dal numero di parti sincronizzate, non dalle righe.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Invariante</th><th>Chi la garantisce</th><th>Chi la controlla</th></tr></thead>
+    <tbody>
+      <tr><td>Nessun avvistamento prima del suo corpo</td><td><code>events</code> è il primo passo; gli id NIP-77 senza corpo aspettano in <code>wanted</code></td><td><code>doctor</code>: <code>sighting without event</code> = 0</td></tr>
+      <tr><td>Nessuna sessione oltre i dati</td><td><code>sessions</code> dopo <code>sightings</code>: una sessione è prova di copertura</td><td><code>doctor</code>: <code>session beyond data</code> = 0</td></tr>
+      <tr><td>Il progresso non è mai più nuovo dei dati</td><td>Cursori e W si muovono solo nell'ultima transazione</td><td><code>doctor</code>: <code>cursor beyond data</code> = 0</td></tr>
+      <tr><td>Un relay ha la sua riga prima del primo avvistamento</td><td><code>relays</code> sincrona prima del primo inserimento che la cita</td><td><code>doctor</code>; <code>reconcile</code> copia le righe mancanti nei due sensi</td></tr>
+      <tr><td>Un id di relay o di sessione non si riusa mai</td><td>Sequenze PostgreSQL; dopo un ripristino <code>reconcile</code> le porta sopra il massimo in ClickHouse</td><td>Prova di ripristino con i due archivi a tempi diversi</td></tr>
+      <tr><td>Un id entra nella mappa di deduplica quando la sua riga ha passato la firma ed è in un'epoca; un'epoca fallita toglie i suoi id</td><td>Le copie dei 2 s successivi trovano già l'id (la strada economica di 22 copie su 23); una prima copia falsa non entra mai, e un'epoca persa non lascia id orfani nella mappa</td><td>Revisione indipendente obbligatoria; fuzz</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="partizioni">
+  <h2>Partizioni, parti calde e fredde</h2>
+  <p>Una partizione per mese di <code>created_at</code>, con due partizioni di trabocco per le date assurde, e per <code>events</code> una divisione in più tra kind cifrati e no. Il mese è anche l'unità di sigillo, di export e di spostamento su un disco lento.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1100 204" role="img" aria-label="Partizioni di events per classe e mese, calde e fredde"><text x="20" y="56" font-size="12.5" font-weight="500" font-family="IBM Plex Mono, ui-monospace, monospace">cls = 0</text><text x="20" y="72" font-size="11" class="tm">tutti gli altri kind</text><rect x="196" y="40" width="26" height="36" rx="3" class="b2" /><text x="209" y="63" font-size="11" text-anchor="middle" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">0</text><rect x="226" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="236" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="246" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="256" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="266" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="276" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="286" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="296" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="306" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="316" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="326" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="336" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="346" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="356" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="366" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="376" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="386" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="396" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="406" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="416" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="426" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="436" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="446" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="456" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="466" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="476" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="486" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="496" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="506" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="516" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="526" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="536" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="546" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="556" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="566" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="576" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="586" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="596" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="606" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="616" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="626" y="40" width="8.5" height="36" rx="1.5" class="bi" /><rect x="636" y="40" width="8.5" height="36" rx="1.5" class="bi" /><rect x="646" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="656" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="666" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="676" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="686" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="696" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="706" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="716" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="726" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="736" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="746" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="756" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="766" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="776" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="786" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="796" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="806" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="816" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="826" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="836" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="846" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="856" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="866" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="876" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="886" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="896" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="906" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="916" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="926" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="936" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="946" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="956" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="966" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="976" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="986" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="996" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="1006" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="1016" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="1026" y="40" width="8.5" height="36" rx="1.5" class="b2" /><rect x="1036" y="40" width="8.5" height="36" rx="1.5" class="b" /><rect x="1046" y="40" width="8.5" height="36" rx="1.5" class="bo" /><rect x="1056" y="40" width="8.5" height="36" rx="1.5" class="bo" /><rect x="1070" y="40" width="26" height="36" rx="3" class="b2" /><text x="1083" y="63" font-size="11" text-anchor="middle" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">1</text><text x="20" y="108" font-size="12.5" font-weight="500" font-family="IBM Plex Mono, ui-monospace, monospace">cls = 1</text><text x="20" y="124" font-size="11" class="tm">4 · 1059 · 30078</text><rect x="196" y="92" width="26" height="36" rx="3" class="b2" /><text x="209" y="115" font-size="11" text-anchor="middle" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">0</text><rect x="226" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="236" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="246" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="256" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="266" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="276" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="286" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="296" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="306" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="316" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="326" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="336" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="346" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="356" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="366" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="376" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="386" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="396" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="406" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="416" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="426" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="436" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="446" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="456" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="466" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="476" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="486" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="496" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="506" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="516" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="526" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="536" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="546" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="556" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="566" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="576" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="586" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="596" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="606" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="616" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="626" y="92" width="8.5" height="36" rx="1.5" class="bi" /><rect x="636" y="92" width="8.5" height="36" rx="1.5" class="bi" /><rect x="646" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="656" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="666" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="676" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="686" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="696" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="706" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="716" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="726" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="736" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="746" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="756" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="766" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="776" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="786" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="796" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="806" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="816" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="826" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="836" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="846" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="856" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="866" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="876" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="886" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="896" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="906" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="916" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="926" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="936" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="946" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="956" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="966" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="976" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="986" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="996" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="1006" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="1016" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="1026" y="92" width="8.5" height="36" rx="1.5" class="b2" /><rect x="1036" y="92" width="8.5" height="36" rx="1.5" class="b" /><rect x="1046" y="92" width="8.5" height="36" rx="1.5" class="bo" /><rect x="1056" y="92" width="8.5" height="36" rx="1.5" class="bo" /><rect x="1070" y="92" width="26" height="36" rx="3" class="b2" /><text x="1083" y="115" font-size="11" text-anchor="middle" class="tm" font-family="IBM Plex Mono, ui-monospace, monospace">1</text><line x1="226" y1="140" x2="226" y2="146" class="e" /><text x="228" y="160" font-size="11" class="tm">2020</text><line x1="346" y1="140" x2="346" y2="146" class="e" /><text x="348" y="160" font-size="11" class="tm">2021</text><line x1="466" y1="140" x2="466" y2="146" class="e" /><text x="468" y="160" font-size="11" class="tm">2022</text><line x1="586" y1="140" x2="586" y2="146" class="e" /><text x="588" y="160" font-size="11" class="tm">2023</text><line x1="706" y1="140" x2="706" y2="146" class="e" /><text x="708" y="160" font-size="11" class="tm">2024</text><line x1="826" y1="140" x2="826" y2="146" class="e" /><text x="828" y="160" font-size="11" class="tm">2025</text><line x1="946" y1="140" x2="946" y2="146" class="e" /><text x="948" y="160" font-size="11" class="tm">2026</text><text x="209" y="160" font-size="10.5" text-anchor="middle" class="tm">&lt; 2020</text><text x="1083" y="160" font-size="10.5" text-anchor="middle" class="tm">≥ 2040</text><rect x="196" y="178" width="14" height="14" rx="2" class="bo" /><text x="216" y="190" font-size="11.5" class="tm">calda: i due mesi correnti</text><rect x="409.44000000000005" y="178" width="14" height="14" rx="2" class="bi" /><text x="429.44000000000005" y="190" font-size="11.5" class="tm">calda: storia in corso (max 2)</text><rect x="648.6400000000001" y="178" width="14" height="14" rx="2" class="b" /><text x="668.6400000000001" y="190" font-size="11.5" class="tm">fredda, non sigillata</text><rect x="829.8800000000001" y="178" width="14" height="14" rx="2" class="b2" /><text x="849.8800000000001" y="190" font-size="11.5" class="tm">fredda, sigillata (&gt; 60 giorni)</text></svg>
+  <div class="cap">Al massimo 4 mesi sono caldi: i due correnti e al massimo due della storia in corso. Le altre partizioni sono fredde: scrivono a 8,192 righe o 300 s, al massimo 4 parti fredde per epoca. Senza questo limite un relay con date ostili su 242 mesi farebbe 726 parti per epoca, 47 s di sync ogni 30 s <span class="pill est">est</span>.</div></div>
+
+  <p><b>Conti esatti su una tabella che si fonde da sola.</b> Prima del merge, <code>count()</code> su un <code>ReplacingMergeTree</code> conta anche le righe ripetute. Le letture esatte usano <code>FINAL</code> o <code>GROUP BY id</code>; le statistiche si calcolano per giorno d'inserimento e diventano definitive al sigillo del mese (C-DATA-14).</p>
+  <p><b>Il sigillo.</b> Un mese più vecchio di 60 giorni riceve <code>OPTIMIZE … PARTITION … FINAL</code>, un backup di base nuovo e il suo export Parquet. Un mese da 345 GB è un merge di circa 2.1 h e chiede 380 GB liberi <span class="pill est">est</span>. I file sigillati non cambiano più; le righe arrivate dopo vanno nei delta giornalieri.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-13</span>Granularità delle partizioni<span class="st pill open">da decidere</span></div>
+    <p class="why">Partizioni piccole: merge più leggeri, ma più parti per epoca. Grandi: il contrario. ClickHouse rallenta gli inserimenti da 1,000 parti per partizione e li rifiuta a 3,000.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Mese, più due di trabocco, più la classe per <code>events</code>.</b> Pro: al massimo 242 per classe; unità naturale di sigillo. Contro: un mese denso a 10 G eventi è un merge di ore.</div></li>
+      <li><span class="m">B</span><div><b>Mezzo mese</b>, riservato: entra se lo studio C misura meno di 300,000 avvistamenti/s per flusso o più di 300 parti alla densità di un archivio completo.</div></li>
+      <li><span class="m">C</span><div><b>Giorno.</b> Contro: 30 volte le partizioni; con la storia aperta su molti mesi, le parti fredde esplodono.</div></li>
+    </ol>
+    <div class="dep">Si decide con: studio C (scrittura sul disco reale), prima del congelamento.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="dimensioni">
+  <h2>Quanto spazio, da 0,17 a 30 miliardi di eventi</h2>
+  <p>Ogni numero qui sotto è una stima con la sua aritmetica, tranne le righe dell'archivio Python. Ipotesi su <b>r</b>, gli avvistamenti per evento: 23.08 è misurato sull'archivio Python ed è un limite inferiore (il vecchio sistema era 24 h in ritardo e vedeva 40 relay alla volta); 35 è lo scenario alto, vicino ai 34.6 di uno studio del 2023 sui post. Un utente che raccoglie da 20 relay avrà un r molto più basso.</p>
+
+  <div class="figure"><svg viewBox="0 0 1000 136" role="img" aria-label="Composizione dei 1,375 byte di un evento medio"><rect x="20.0" y="20" width="800.9" height="30" rx="3" class="fa"/><rect x="822.9" y="20" width="86.7" height="30" rx="3" class="fo"/><rect x="911.6" y="20" width="55.9" height="30" rx="3" class="fi"/><rect x="969.5" y="20" width="8.5" height="30" rx="3" class="fw"/><text x="24" y="74" font-size="12.5" font-weight="600">events  1,150 B · 84%</text><line x1="867.2436363636364" y1="52" x2="867.2436363636364" y2="62" class="e" /><text x="867.2436363636364" y="76" font-size="12" text-anchor="middle">sightings 127 B</text><line x1="940.5527272727272" y1="52" x2="940.5527272727272" y2="90" class="e" /><text x="936.5527272727272" y="104" font-size="12" text-anchor="end">derivate 83 B</text><line x1="974.7636363636364" y1="52" x2="974.7636363636364" y2="112" class="e" /><text x="980" y="126" font-size="12" text-anchor="end">altro 15 B</text></svg>
+  <div class="cap">I 1,375 B di un evento medio a r = 23.08, con tutti i kind a <code>full</code> e provenienza completa. <code>events</code> è l'84%; la provenienza, con 23 righe per evento, pesa il 9%.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th class="num">Eventi</th><th class="num">events<br><span class="muted">× 1,150 B</span></th><th class="num">Righe sightings<br><span class="muted">r = 23.08</span></th><th class="num">sightings<br><span class="muted">× 5.5 B</span></th><th class="num">altro record<br><span class="muted">× 15 B</span></th><th class="num">derivate<br><span class="muted">× 83 B</span></th><th class="num">Totale<br>r = 23.08</th><th class="num">Totale<br>r = 35</th></tr></thead>
+    <tbody>
+      <tr><td class="num">0.167 G <span class="pill meas">meas</span><br><span class="small muted">archivio Python</span></td><td class="num">0.19 TB</td><td class="num">3.86 G <span class="pill meas">meas</span></td><td class="num">0.02 TB</td><td class="num">0.003 TB</td><td class="num">0.014 TB</td><td class="num"><b>0.23 TB</b></td><td class="num">0.24 TB</td></tr>
+      <tr><td class="num">1.4 G</td><td class="num">1.61 TB</td><td class="num">32.3 G</td><td class="num">0.18 TB</td><td class="num">0.02 TB</td><td class="num">0.12 TB</td><td class="num"><b>1.93 TB</b></td><td class="num">2.02 TB</td></tr>
+      <tr><td class="num">10 G</td><td class="num">11.5 TB</td><td class="num">231 G</td><td class="num">1.27 TB</td><td class="num">0.15 TB</td><td class="num">0.83 TB</td><td class="num"><b>13.7 TB</b></td><td class="num">14.4 TB</td></tr>
+      <tr><td class="num">30 G</td><td class="num">34.5 TB</td><td class="num">692 G</td><td class="num">3.81 TB</td><td class="num">0.45 TB</td><td class="num">2.49 TB</td><td class="num"><b>41.2 TB</b></td><td class="num">43.2 TB</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Tutte le colonne di byte sono <span class="pill est">est</span>. Aritmetica per riga: totale = eventi × (1,150 + r × 5.5 + 15 + 83). A r = 23.08: 1,375 B per evento; a r = 35: 1,441 B. Esempio a 10 G: 10<sup>10</sup> × 1,375 B = 13.75 TB. Da dove vengono i fattori: 1,150 B per corpo (v0l in JSONL zstd ne usa 1,243; i campioni di fine 2026 arrivano a 1,750); 5.5 B per avvistamento (fra 4.3 e 7.2); <code>id_index</code> 18 + <code>tags</code> 65 = 83 B; sessioni, transizioni e relay 15 B.</p>
+
+  <div class="note w"><b>Probabilmente alte.</b> I 1,375 B sono la stima rev 2 a r = 23.08; la soglia di passaggio dello studio B1 è 1,292 B per evento nelle tabelle principali. L'archivio Python in Parquet occupa 111 GB per 167 M eventi con i loro 3.86 G avvistamenti: 663 B per evento <span class="pill meas">meas</span>, meno della metà dei 1,375 stimati. Lo studio B1 misura un mese reale nello schema vero e sostituisce questa tabella prima di v0.2.</div>
+
+  <h3>Cosa cambia con i livelli e la provenienza</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Scelta per un kind</th><th class="num">events per evento</th><th class="num">sightings per evento</th><th class="num">derivate</th><th>Da dove viene la stima</th></tr></thead>
+    <tbody>
+      <tr><td><code>full</code>, provenienza <code>all</code></td><td class="num">1,150 B</td><td class="num">r × 5.5 B</td><td class="num">83 B</td><td>media di tutti i kind <span class="pill est">est</span></td></tr>
+      <tr><td><code>lean</code></td><td class="num">≈ 106 B + tag</td><td class="num">r × 5.5 B</td><td class="num">83 B</td><td>32 B id + 64 B firma non si comprimono; kind, autore e data compressi ≈ 10 B; i tag dipendono dal kind (studio A) <span class="pill est">est</span></td></tr>
+      <tr><td><code>meta</code></td><td class="num">≈ 42 B</td><td class="num">r × 5.5 B</td><td class="num">18 B</td><td>32 B id; niente firma (C-CFG-4), niente tag; kind, autore, data e <code>content_len</code> compressi ≈ 10 B; niente righe in <code>tags</code> <span class="pill est">est</span></td></tr>
+      <tr><td><code>skip</code></td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td>contato nella sessione, non scritto</td></tr>
+      <tr><td>provenienza <code>off</code> (C-CFG-5)</td><td class="num">—</td><td class="num">≈ 8 B</td><td class="num">—</td><td>una riga per evento, con il primo relay e la prima ora; un id solo per riga si comprime peggio <span class="pill est">est</span></td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="calc" id="calc">
+    <div class="row">
+      <label>Eventi conservati (miliardi)<input type="number" id="c-n" value="1.4" min="0" step="0.1"></label>
+      <label>r, avvistamenti per evento<input type="number" id="c-r" value="23.08" min="1" step="0.5"></label>
+      <label>Provenienza<select id="c-p"><option value="all">all</option><option value="off">off</option></select></label>
+      <label>% eventi full<input type="number" id="c-f" value="60" min="0" max="100"></label>
+      <label>% eventi lean<input type="number" id="c-l" value="10" min="0" max="100"></label>
+      <label>% eventi meta<input type="number" id="c-m" value="30" min="0" max="100"></label>
+      <label>Byte di tag per evento lean<input type="number" id="c-t" value="250" min="0" step="10"></label>
+    </div>
+    <output id="c-out"><span class="muted small">Con JavaScript attivo qui compare la stima. Senza, vale la tabella sopra.</span></output>
+  </div>
+  <p class="termcap"><span class="pill est">est</span> Calcolatore con gli stessi fattori della tabella. Il byte di tag per un evento <code>lean</code> è un'ipotesi: 250 B è un valore di partenza, non una misura.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="congelamento">
+  <h2>Cosa si congela a v0.2, e perché</h2>
+  <p>I dati di v0.1 e v0.2 sono usa e getta; i dati da tenere iniziano a v0.3. Prima di allora le chiavi si possono cambiare gratis. Dopo, cambiare la chiave di <code>sightings</code> a 10 G eventi vuol dire riscrivere 231 G righe. Il proprietario firma il congelamento in una sola PR di v0.2, dopo gli studi A–D.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Cosa</th><th>Da</th><th>Perché adesso</th><th>Decide</th></tr></thead>
+    <tbody>
+      <tr><td>Chiavi, partizioni, tipi e codec di <code>events</code> e <code>sightings</code></td><td>v0.2</td><td>Una modifica dopo è una riscrittura completa</td><td>studi A, B1, B2, C, D</td></tr>
+      <tr><td>Lista dei kind di classe 1 (cifrati o opachi)</td><td>v0.2</td><td>È nell'espressione di partizione</td><td>studio A: kind con almeno lo 0.5% dei byte di contenuto</td></tr>
+      <tr><td>Colonna <code>level</code> e regola della versione</td><td>v0.2</td><td>Entra in <code>ver</code>, quindi nel merge</td><td>C-DATA-2, C-CFG-2</td></tr>
+      <tr><td><code>pk8</code> in <code>sightings</code>, o no</td><td>v0.2</td><td>Tocca il layout congelato</td><td>C-DATA-6</td></tr>
+      <tr><td>Valori riservati di <code>src</code> (<code>*_auth</code>, <code>import</code>)</td><td>v0.2 (riservati), v0.5 (usati)</td><td>Aggiungere valori a un enum costa zero; cambiarne il significato no</td><td>C-DATA-7, C-DATA-8</td></tr>
+      <tr><td>Significato di sessioni e presenza</td><td>v0.2</td><td>Ogni conteggio di copertura ne dipende</td><td>questa pagina</td></tr>
+      <tr><td>Regole URL v1</td><td>v0.3</td><td>Gli id dei relay sono nella chiave di ogni avvistamento</td><td>vettori di test v0.3</td></tr>
+      <tr><td>L'insieme dei motori; la superficie di configurazione</td><td>già</td><td>Ogni altra cosa ci si appoggia</td><td>deciso 2026-12-05</td></tr>
+    </tbody>
+  </table></div>
+  <p>Resta libero dopo v0.2: ogni tabella derivata (si ricostruisce), i codec delle tabelle piccole, le tabelle del censimento fino a v0.5, le viste <code>bb.*</code>.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="derivate">
+  <h2>Tabelle derivate, release per release</h2>
+  <p>Python aveva 13 viste materializzate con un ricalcolo completo che passò da ogni ora a ogni 24 ore. Qui ogni tabella derivata ha un file SQL, una cadenza, un checkpoint, e si ricostruisce dal record. Nessuna rallenta la catena: girano solo quando il regolatore dà credito.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Release</th><th>Tabella</th><th>Chiave → valore</th><th>Cadenza</th><th>Domande</th></tr></thead>
+    <tbody>
+      <tr><td>v0.1</td><td class="k">id_index, tags</td><td>vedi sopra</td><td>nella catena, con scadenza</td><td><a class="q" href="#q-1" title="1 · Evento per id">1</a>–<a class="q" href="#q-3" title="3 · Hai X, da quando, su quanti relay (senza corpo)">3</a> <a class="q" href="#q-13" title="13 · Eventi che citano la pubkey P (menzioni, notifiche)">13</a>–<a class="q" href="#q-22" title="22 · Segnalazioni e mute contro P (kind 1984, 10000)">22</a></td></tr>
+      <tr><td>v0.5</td><td class="k">relay_latest (vista <code>bb.relay_check_latest</code>), relay_day</td><td><code>(relay)</code>; <code>(day, relay)</code></td><td>a ogni giro; giornaliera</td><td><a class="q" href="#q-43" title="43 · Elenco dei relay: rete, stato, nome NIP-11, software, NIP, ultimo stato, RTT">43</a><a class="q" href="#q-46" title="46 · Distribuzione di software e versioni nel tempo">46</a><a class="q" href="#q-47" title="47 · Distribuzione del supporto dei NIP">47</a><a class="q" href="#q-54" title="54 · Costruire il 30166 di R (età dei campi al massimo 28,800 s)">54</a></td></tr>
+      <tr><td rowspan="12">v0.8</td><td class="k">current</td><td><code>(kind, pubkey, d)</code> → vincitore</td><td>per giorno d'inserimento</td><td><a class="q" href="#q-23" title="23 · Ultimo kind 0 / 3 / 10002 di P">23</a><a class="q" href="#q-26" title="26 · Tutti i kind 3 / 10002 / 0 correnti (grafo, mappa outbox, profili)">26</a><a class="q" href="#q-27" title="27 · Follower di P (numero e lista)">27</a><a class="q" href="#q-42" title="42 · Correttezza outbox: i relay di scrittura del 10002 di P hanno gli eventi di P?">42</a><a class="q" href="#q-55" title="55 · I 30166 di altri monitor per R; accordo tra monitor">55</a></td></tr>
+      <tr><td class="k">daily_kind</td><td><code>(day, kind, cls)</code> → eventi, byte</td><td>giornaliera, definitiva al sigillo</td><td><a class="q" href="#q-73" title="73 · Eventi al giorno per kind e classe NIP-01; finestre mobili 1 h / 24 h / 7 d / 30 d">73</a><a class="q" href="#q-79" title="79 · Quota di byte di ogni kind (quota della classe 1)">79</a><a class="q" href="#q-107" title="107 · Quota mensile di eventi per kind (mappa di calore)">107</a></td></tr>
+      <tr><td class="k">relay_kind_day</td><td><code>(day, relay, kind)</code> → n</td><td>giornaliera</td><td><a class="q" href="#q-39" title="39 · Conteggi per kind e relay">39</a></td></tr>
+      <tr><td class="k">relay_author_day</td><td><code>(day, relay, pk8)</code> → n</td><td>alla scrittura o giornaliera (C-DATA-6)</td><td><a class="q" href="#q-40" title="40 · Autori per relay; su quali relay pubblica un autore">40</a><a class="q" href="#q-80" title="80 · Concentrazione degli autori per relay o kind">80</a><a class="q" href="#q-86" title="86 · Relay consigliati: dove pubblicano i miei follow">86</a></td></tr>
+      <tr><td class="k">relay_stats</td><td><code>(relay)</code> → primo, ultimo, eventi, autori, kind</td><td>giornaliera</td><td><a class="q" href="#q-41" title="41 · Riassunto di un relay: eventi, primo e ultimo, autori e kind distinti">41</a></td></tr>
+      <tr><td class="k">author_day, authors, author_kinds</td><td><code>(day, pk8)</code>; <code>(pk8)</code>; <code>(pk8, kind)</code></td><td>giornaliera; WAU e MAU al sigillo</td><td><a class="q" href="#q-5" title="5 · Timeline di un autore, tutti i kind, dal più recente">5</a><a class="q" href="#q-74" title="74 · Utenti attivi al giorno, settimana, mese">74</a><a class="q" href="#q-75" title="75 · Pubkey nuove per periodo; coorti di permanenza settimanali">75</a><a class="q" href="#q-102" title="102 · Classi di durata delle pubkey (dal primo all&#x27;ultimo evento)">102</a><a class="q" href="#q-103" title="103 · Distribuzione degli eventi per pubkey; pubkey usate una volta">103</a><a class="q" href="#q-105" title="105 · Intersezioni di insiemi di pubkey per kind (0, 3, 1/6/7)">105</a></td></tr>
+      <tr><td class="k">daily_topics, interactions</td><td><code>(day, value)</code>; <code>(day, target id8, kind)</code></td><td>giornaliera</td><td><a class="q" href="#q-15" title="15 · Ricerca per hashtag; andamento giornaliero">15</a><a class="q" href="#q-21" title="21 · Conteggi di interazione di un evento; eventi più seguiti al giorno">21</a></td></tr>
+      <tr><td class="k">replication_month, propagation_month</td><td><code>(month, kind, k)</code>; <code>(month, kind, bucket)</code></td><td>al sigillo</td><td><a class="q" href="#q-64" title="64 · Distribuzione del fattore di replica per kind e mese">64</a><a class="q" href="#q-65" title="65 · Diffusione per evento (max − min first_seen, solo live); p50/p95/max">65</a><a class="q" href="#q-66" title="66 · Quali relay vedono prima gli eventi (classifica del vantaggio)">66</a><a class="q" href="#q-67" title="67 · Ritardo di pubblicazione, eventi retrodatati e futuri">67</a></td></tr>
+      <tr><td class="k">overlap, exclusive_month, coverage_topn</td><td><code>(month, r1, r2)</code>; <code>(month, relay)</code>; <code>(month, n)</code></td><td>al sigillo; sotto 1 h per mese</td><td><a class="q" href="#q-38" title="38 · Eventi esclusivi di R nel mese M">38</a><a class="q" href="#q-71" title="71 · Sovrapposizione tra coppie per mese; Jaccard; cluster; numero di relay corretto">71</a><a class="q" href="#q-72" title="72 · Chi fa da specchio al mio relay R">72</a><a class="q" href="#q-104" title="104 · Copertura dei primi N relay: quota di eventi e di pubkey">104</a></td></tr>
+      <tr><td class="k">coverage_month, deletion_compliance, dropped</td><td><code>(month, relay)</code>; <code>(month, relay)</code>; <code>(id)</code></td><td>al sigillo; settimanale</td><td><a class="q" href="#q-30" title="30 · Rispetto delle cancellazioni: relay che servono ancora eventi cancellati">30</a><a class="q" href="#q-59" title="59 · Matrice di copertura: quota di relay attivi con una finestra ok per mese">59</a><a class="q" href="#q-60" title="60 · Un conteggio con un denominatore onesto (solo i relay che coprono la finestra)">60</a><a class="q" href="#q-69" title="69 · Eventi che tutti i relay hanno perso (li ha solo questa installazione)">69</a></td></tr>
+      <tr><td class="k">relay_uptime, event_probe</td><td><code>(day, relay)</code>; campioni riletti</td><td>giornaliera; censimento</td><td><a class="q" href="#q-52" title="52 · Disponibilità, latenza e qualità per relay e giorno">52</a><a class="q" href="#q-68" title="68 · Disponibilità selettiva: id campione richiesti di nuovo; servito / no / sconosciuto per relay">68</a><a class="q" href="#q-106" title="106 · Distribuzione degli RTT, clearnet contro Tor">106</a></td></tr>
+      <tr><td class="k">clients</td><td><code>(month, client)</code> → n</td><td>al sigillo</td><td><a class="q" href="#q-77" title="77 · Uso dei client (tag client), handler NIP-89">77</a></td></tr>
+      <tr><td>v0.9</td><td class="k">indice di testo; by_time se serve</td><td>su <code>content</code>; vedi C-DATA-4</td><td>alla scrittura</td><td><a class="q" href="#q-88" title="88 · Ricerca di sottostringhe per la ricerca (nsec1, un URL, una frase)">88</a><a class="q" href="#q-89" title="89 · Ricerca a testo pieno NIP-50 con rilevanza">89</a><a class="q" href="#q-90" title="90 · Ricerca di profili per nome o NIP-05">90</a><a class="q" href="#q-9" title="9 · Feed globale del kind K, dal più recente">9</a><a class="q" href="#q-11" title="11 · Tutto da T, tutti i kind (firehose, sync, passaggio al live)">11</a></td></tr>
+      <tr><td>v0.10</td><td class="k">graph, zaps</td><td><code>(src, dst)</code> e inverso; <code>(day, receipt id)</code></td><td>dopo ogni ricostruzione di <code>current</code>; giornaliera</td><td><a class="q" href="#q-81" title="81 · Lista degli archi di follow (kind 3 correnti); follower e seguiti">81</a><a class="q" href="#q-82" title="82 · Mutui, insieme a 2 salti, sottografo limitato da radici">82</a><a class="q" href="#q-83" title="83 · PageRank con semi per pubkey; kind 30382 di NIP-85">83</a><a class="q" href="#q-84" title="84 · Zap ricevuti e inviati per pubkey o evento; msat al giorno">84</a></td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-14</span>Conti esatti su una catena "almeno una volta"<span class="st pill open">da decidere</span></div>
+    <p class="why">Ogni numero mostrato deve dire se è esatto o stimato. Una riga riscritta dopo un crash, o non ancora fusa, gonfia un <code>count()</code>.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Job per giorno d'inserimento con <code>GROUP BY id</code>, definitivi al sigillo; il periodo aperto con <code>uniq</code> marcato "estimated".</b> Gli autori distinti: <code>author_day</code> esatto per giorno, WAU e MAU con <code>uniqExact</code> al sigillo. Pro: esatto dove conta, economico. Contro: "oggi" è una stima.</div></li>
+      <li><span class="m">B</span><div><b>Viste incrementali con <code>uniqExactState(id)</code>.</b> Contro: memoria che cresce con i dati.</div></li>
+      <li><span class="m">C</span><div><b><code>FINAL</code> a ogni lettura.</b> Contro: su intervalli grandi è una fusione completa a ogni domanda.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta di progetto, prima di v0.8 (le statistiche).</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-15</span>La tabella <code>current</code> (ultimo profilo, ultimi follow, ultima lista relay)<span class="st pill open">da decidere</span></div>
+    <p class="why">Follower, grafo, correttezza dell'outbox e ricerca dei profili passano tutti da qui. La regola: vince <code>(created_at, id invertito)</code>, ma un evento con <code>created_at</code> più di un giorno dopo il suo <code>first_seen</code> non vince, altrimenti una data nel futuro vince per sempre.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>ReplacingMergeTree</code> per coordinata, versione da <code>(created_at, −id)</code>, regola del futuro applicata prima di scrivere</b>, alimentata dal job per giorno d'inserimento (che conosce <code>first_seen</code>). Pro: lettura a una chiave; ricostruibile. Contro: un job in più.</div></li>
+      <li><span class="m">B</span><div><b><code>argMax</code> a ogni lettura</b> con una lettura di <code>sightings</code> per versione. Contro: la regola del futuro costa un join per domanda.</div></li>
+    </ol>
+    <div class="dep">Soglia di v0.8: ultimo kind 0 sotto 20 ms; costruzione completa ≤ 2 h. · Si decide con: misura.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="backup">
+  <h2>Backup, ripristino, export</h2>
+  <p>Una regola sola, due formati. Il backup nativo di ClickHouse ripristina in fretta sulla stessa versione. Parquet sopravvive a tutto: un'altra versione, un'altra macchina, DuckDB senza BigBrotr. La copia fuori macchina è dove l'utente vuole: un secondo disco o un bucket S3 suo. Il delta Parquet di un giorno è un export con lo stesso formato di <a href="api.html#export">API e SQL</a>: <code>bigbrotr export --after</code> il manifest del giorno prima, cioè tutto ciò che è entrato dopo quel taglio, qualunque sia il <code>created_at</code>.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 236" role="img" aria-label="Calendario dei backup: nativo giornaliero, delta Parquet, mesi sigillati, pg_dump"><text x="20" y="38" font-size="12.5" font-weight="600">BACKUP nativo</text><text x="20" y="54" font-size="11" class="tm">locale</text><text x="20" y="88" font-size="12.5" font-weight="600">delta Parquet per ins</text><text x="20" y="104" font-size="11" class="tm">fuori macchina</text><text x="20" y="138" font-size="12.5" font-weight="600">mese sigillato</text><text x="20" y="154" font-size="11" class="tm">fuori macchina</text><text x="20" y="188" font-size="12.5" font-weight="600">pg_dump ogni ora</text><text x="20" y="204" font-size="11" class="tm">fuori macchina</text><rect x="197.0" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="197.5" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="215.57142857142858" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="216.07142857142858" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="234.14285714285714" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="234.64285714285714" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="252.71428571428572" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="253.21428571428572" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="271.2857142857143" y="14" width="6" height="32" rx="1.5" class="bo" /><rect x="271.7857142857143" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="289.8571428571429" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="290.3571428571429" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="308.42857142857144" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="308.92857142857144" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="327.0" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="327.5" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="345.57142857142856" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="346.07142857142856" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="364.1428571428571" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="364.6428571428571" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="382.7142857142857" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="383.2142857142857" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="401.2857142857143" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="401.7857142857143" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="419.8571428571429" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="420.3571428571429" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="438.42857142857144" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="438.92857142857144" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="457.0" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="457.5" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="475.57142857142856" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="476.07142857142856" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="494.14285714285717" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="494.64285714285717" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="512.7142857142858" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="513.2142857142858" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="531.2857142857142" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="531.7857142857142" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="549.8571428571429" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="550.3571428571429" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="568.4285714285714" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="568.9285714285714" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="587.0" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="587.5" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="605.5714285714286" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="606.0714285714286" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="624.1428571428571" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="624.6428571428571" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="642.7142857142858" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="643.2142857142858" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="661.2857142857142" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="661.7857142857142" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="679.8571428571429" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="680.3571428571429" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="698.4285714285714" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="698.9285714285714" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="717.0" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="717.5" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="735.5714285714286" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="736.0714285714286" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="754.1428571428571" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="754.6428571428571" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="772.7142857142857" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="773.2142857142857" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="791.2857142857143" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="791.7857142857143" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="809.8571428571429" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="810.3571428571429" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="828.4285714285714" y="14" width="6" height="32" rx="1.5" class="bo" /><rect x="828.9285714285714" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="847.0" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="847.5" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="865.5714285714286" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="866.0714285714286" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="884.1428571428571" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="884.6428571428571" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="902.7142857142857" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="903.2142857142857" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="921.2857142857143" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="921.7857142857143" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="939.8571428571429" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="940.3571428571429" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="958.4285714285714" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="958.9285714285714" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="977.0" y="26" width="6" height="20" rx="1.5" class="b" /><rect x="977.5" y="72" width="5" height="20" rx="1.5" class="bi" /><rect x="267.2857142857143" y="120" width="14" height="28" rx="2" class="bw" /><text x="286.2857142857143" y="139" font-size="11.5" class="tm">2026-08 · base</text><rect x="824.4285714285714" y="120" width="14" height="28" rx="2" class="bw" /><text x="843.4285714285714" y="139" font-size="11.5" class="tm">2026-09 · base</text><rect x="200" y="178" width="780" height="14" rx="2" class="b2" /><line x1="274.2857142857143" y1="206" x2="274.2857142857143" y2="212" class="e" /><text x="274.2857142857143" y="226" font-size="11" text-anchor="middle" class="tm">2026-11-01</text><line x1="534.2857142857142" y1="206" x2="534.2857142857142" y2="212" class="e" /><text x="534.2857142857142" y="226" font-size="11" text-anchor="middle" class="tm">2026-11-15</text><line x1="831.4285714285714" y1="206" x2="831.4285714285714" y2="212" class="e" /><text x="831.4285714285714" y="226" font-size="11" text-anchor="middle" class="tm">2026-12-01</text><line x1="980.0" y1="206" x2="980.0" y2="212" class="e" /><text x="980.0" y="226" font-size="11" text-anchor="end" class="tm">2026-12-09</text><line x1="200" y1="206" x2="980" y2="206" class="e" /><path d="M831.4285714285714,8 L831.4285714285714,4 L980.0,4 L980.0,8" class="ea" /><text x="825.4285714285714" y="10" font-size="11.5" text-anchor="end" class="ta">ripristino al 2026-12-09 = base + 8 incrementi</text></svg>
+  <div class="cap">Punto di ripristino: 24 h per il record, 1 h per PostgreSQL. Il delta giornaliero sceglie per <code>ins</code>, il giorno d'inserimento: contiene anche gli eventi vecchi arrivati oggi.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Cosa</th><th>Formato</th><th>Quando</th><th>Dove</th><th>Serve a</th></tr></thead>
+    <tbody>
+      <tr><td>Partizioni cambiate di ogni tabella del record</td><td><code>BACKUP</code> nativo incrementale (<code>base_backup</code> = l'ultimo)</td><td>ogni giorno</td><td>secondo disco locale</td><td>ripristino veloce: un incremento salta i file uguali per nome, dimensione e checksum</td></tr>
+      <tr><td><code>events</code> e <code>sightings</code> del giorno</td><td>Parquet ZSTD, per <code>ins</code></td><td>ogni giorno</td><td>fuori macchina</td><td>sopravvivere alla perdita della macchina; 13 GB al giorno a 10 M eventi/giorno <span class="pill est">est</span></td></tr>
+      <tr><td>Mese sigillato</td><td>Parquet con manifest</td><td>a 60 giorni</td><td>fuori macchina</td><td>base immutabile; export</td></tr>
+      <tr><td>PostgreSQL</td><td><code>pg_dump</code></td><td>ogni ora</td><td>fuori macchina</td><td>cursori e registro; comunque ricalcolabili con <code>reconcile</code></td></tr>
+      <tr><td><code>bigbrotr.toml</code> e chiavi del monitor</td><td>file</td><td>a ogni modifica</td><td>fuori macchina</td><td>ricreare la stessa installazione</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr backup list</span>
+<b>native</b>   (local: /srv/bigbrotr/backup)
+  2026-12-09 03:00   incremental   events 31 parts · sightings 44 parts   18.2 GB   <span class="ok">verified</span>
+  2026-12-08 03:00   incremental   events 29 parts · sightings 41 parts   17.6 GB   <span class="ok">verified</span>
+  2026-12-01 03:00   base          all partitions                         1.87 TB   <span class="ok">verified</span>
+<b>parquet</b>  (offsite: s3://my-bucket/bigbrotr)
+  delta ins=20796    events 9,882,104 rows · sightings 231,407,550 rows      12.4 GB   <span class="ok">blake3 ok</span>
+  delta ins=20795    events 10,114,882 rows · sightings 236,019,211 rows     12.7 GB   <span class="ok">blake3 ok</span>
+  sealed 2026-09     events 301,224,017 rows · sightings 6.9 G rows          341 GB    <span class="ok">blake3 ok</span>
+<b>postgres</b> last dump 2026-12-09 10:00 (14 min ago)                            61 MB
+
+<span class="p">newhost $</span> <span class="cmd">bigbrotr restore 2026-12-09 --from file:///srv/bigbrotr/backup --confirm=2026-12-09</span>
+  schema       backup ch 0011 · pg 0007 · this binary (0.6.0) knows both <span class="ok">✓</span>
+  postgres     pg_dump 2026-12-09T10:00Z                           61 MB        4 s
+  events       base 2026-12-01 + 8 increments                    1.62 TB   1 h 31 min
+  sightings    base 2026-12-01 + 8 increments                    0.33 TB     19 min
+  others       sessions, transitions, relays, checks, docs        41 GB      2 min
+reconcile
+  relays       19,409 in clickhouse · 19,412 in postgres → 3 rows copied to clickhouse
+  identity     next relay id 19,413 · next session id 4,119,001
+  cursors      41,288 rebuilt from sessions · 6,112 moved back
+scrub        sample of 100,000 events: id <span class="ok">✓</span> signature <span class="ok">✓</span>
+derived      id_index, tags: maintain rebuilds them after start
+<span class="ok">✓</span> restored in 1 h 58 min · nothing deleted · start the roles: docker compose up -d
+  Events after 2026-12-09 03:00 are fetched again from the relays; their first_seen will be the new arrival time.</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Stessa forma di <a href="cli.html">CLI</a>: <code>restore</code> scrive solo in motori vuoti, chiede l'id del backup come conferma (<code>--confirm=&lt;id&gt;</code> fuori da un terminale) e fa da solo <code>reconcile</code> e uno <code>scrub</code> a campione. Un ripristino non cancella mai dati e non riusa mai un id. I cursori tornano indietro dove i dati mancano: il collettore riscarica quella finestra. A 10 G eventi, ripristino dai file nativi circa 13 h a 300 MB/s, da solo Parquet circa 49 h <span class="pill est">est</span>.</p>
+
+  <h3>Il formato dei file</h3>
+  <p>Lo stesso formato dell'export di v0.6 (<a href="api.html#export">API e SQL</a>, <code>"format": "bigbrotr.export/1"</code>). Un mese sigillato è un export con il filtro di quel mese; un delta giornaliero è un export <code>--after</code> il manifest precedente, in una cartella sua.</p>
+  <pre class="code">s3://my-bucket/bigbrotr/
+  sealed-2026-09/                                    <span class="c"># un mese sigillato: non cambia più</span>
+    MANIFEST.json  SHA256SUMS  SCHEMA.md  views.sql  <span class="c"># views.sql: le viste bb.* in forma DuckDB</span>
+    relays/part-0000.parquet
+    sessions/part-0000.parquet                       <span class="c"># transitions, checks, docs allo stesso modo</span>
+    events/month=2026-09/part-0000.parquet … part-0311.parquet
+    sightings/month=2026-09/part-0000.parquet …
+  delta-20796/                                       <span class="c"># --after delta-20795/MANIFEST.json</span>
+    MANIFEST.json  SHA256SUMS  SCHEMA.md  views.sql
+    events/month=2026-12/part-0000.parquet
+    events/month=2023-05/part-0000.parquet           <span class="c"># un evento del 2023 arrivato oggi</span>
+    sightings/month=2026-12/part-0000.parquet …</pre>
+  <pre class="code">{
+  <span class="k">"format"</span>: <span class="s">"bigbrotr.export/1"</span>,
+  <span class="k">"created"</span>: <span class="s">"2026-12-01T04:12:55Z"</span>,
+  <span class="k">"software"</span>: { <span class="k">"version"</span>: <span class="s">"0.6.0"</span>, <span class="k">"commit"</span>: <span class="s">"3f9c2ab"</span> },
+  <span class="k">"schema_version"</span>: 4,
+  <span class="k">"cut"</span>: { <span class="k">"ins_max_day"</span>: 20788, <span class="k">"as_of_ms"</span>: 1796098375000 },
+  <span class="k">"filter"</span>: { <span class="k">"since"</span>: 1788220800, <span class="k">"until"</span>: 1790812800 },
+  <span class="k">"collect"</span>: { <span class="k">"config_hash"</span>: <span class="s">"e67d23e7820c"</span>, <span class="k">"provenance"</span>: <span class="s">"all"</span>,
+               <span class="k">"stored"</span>: { <span class="k">"default"</span>: <span class="s">"full"</span>, <span class="k">"4"</span>: <span class="s">"meta"</span>, <span class="k">"20000-29999"</span>: <span class="s">"skip"</span> } },
+  <span class="k">"after"</span>: null,
+  <span class="k">"tables"</span>: {
+    <span class="k">"events"</span>:    { <span class="k">"rows"</span>: 301224017,  <span class="k">"files"</span>: 312 },
+    <span class="k">"sightings"</span>: { <span class="k">"rows"</span>: 6904118220, <span class="k">"files"</span>: 455 },
+    <span class="k">"sessions"</span>:  { <span class="k">"rows"</span>: 4118902,    <span class="k">"files"</span>: 1 },
+    <span class="k">"relays"</span>:    { <span class="k">"rows"</span>: 19412,      <span class="k">"files"</span>: 1 }
+  },
+  <span class="k">"files"</span>: [
+    { <span class="k">"path"</span>: <span class="s">"events/month=2026-09/part-0000.parquet"</span>, <span class="k">"bytes"</span>: 912338110, <span class="k">"rows"</span>: 1048576,
+      <span class="k">"created_at"</span>: [1788220800, 1788229410], <span class="k">"blake3"</span>: <span class="s">"9f2c…"</span>, <span class="k">"sha256"</span>: <span class="s">"c01e…"</span> }
+  ]
+}</pre>
+  <p class="termcap"><span class="pill mock">mockup</span> Il manifest si scrive per ultimo: se c'è, l'export è completo. Dice con quale configurazione i dati sono stati raccolti (<code>collect.stored</code>), perché un evento mancante in un kind a <code>skip</code> non è un evento assente. Le righe <code>meta</code> del kind 4 sono in Parquet con <code>content</code>, <code>tags</code> e <code>sig</code> null. Due export dello stesso mese hanno hash uguali (criterio d'uscita di v0.6).</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-16</span>Formato del backup<span class="st pill open">da decidere</span></div>
+    <p class="why">Il record contiene orari di arrivo e provenienza che nessun relay può ridare: perderli è definitivo.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Nativo incrementale in locale + delta Parquet giornalieri fuori macchina.</b> Pro: ripristino veloce in casa, sopravvivenza fuori. Contro: due formati da provare nel drill di ripristino.</div></li>
+      <li><span class="m">B</span><div><b>Solo Parquet.</b> Pro: un formato. Contro: il ripristino reinserisce tutto (circa 49 h a 10 G <span class="pill est">est</span>).</div></li>
+      <li><span class="m">C</span><div><b>Solo nativo, copiato fuori.</b> Pro: un formato veloce. Contro: legato alla versione di ClickHouse; illeggibile senza ClickHouse.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario; l'incremento si misura a v0.3.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-DATA-17</span>Export JSONL di eventi <code>lean</code> e <code>meta</code><span class="st pill open">da decidere</span></div>
+    <p class="why">Un evento senza <code>content</code> non è più un evento Nostr valido: l'id non torna. Chi legge un JSONL si aspetta eventi che verificano.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>JSONL contiene solo righe <code>full</code></b>, eventi che verificano; <code>lean</code> e <code>meta</code> vanno solo in Parquet, con la colonna <code>level</code>. <code>bigbrotr export</code> stampa quante righe ha lasciato fuori e perché.</div></li>
+      <li><span class="m">B</span><div><b>JSONL con un campo <code>"bigbrotr_level"</code></b> in più. Contro: strumenti Nostr che leggono il file trovano eventi falsi.</div></li>
+      <li><span class="m">C</span><div><b>Rifiutare l'export</b> se il filtro contiene kind non <code>full</code>. Contro: l'utente non ottiene niente.</div></li>
+    </ol>
+    <div class="dep">Come in <a href="api.html#export">API e SQL</a>, che fa già così. · Si decide con: scelta di progetto, v0.6.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="domande">
+  <h2>Quali domande serve ogni tabella</h2>
+  <p>Il catalogo delle domande (<a href="#catalogo">testo completo più sotto</a>; ogni numero porta lì e mostra la domanda al passaggio del mouse), raggruppato. Grigio: servita direttamente. <span class="q j">viola</span>: serve una tabella derivata o un job. <span class="q g">rosso</span>: lacuna aperta, con la scelta che la chiude.</p>
+  <div class="tablewrap"><table class="t matrix">
+    <thead><tr><th>Gruppo</th><th>events</th><th>sightings</th><th>sessions / transitions</th><th>id_index / tags</th><th>censimento</th><th>derivate e job</th></tr></thead>
+    <tbody>
+      <tr><td>Evento per id</td><td><a class="q" href="#q-1" title="1 · Evento per id">1</a><a class="q" href="#q-2" title="2 · Lotto da 1 a 10 k id">2</a><a class="q" href="#q-4" title="4 · Evento per naddr (coordinata)">4</a></td><td><a class="q" href="#q-3" title="3 · Hai X, da quando, su quanti relay (senza corpo)">3</a></td><td></td><td><a class="q" href="#q-1" title="1 · Evento per id">1</a><a class="q" href="#q-2" title="2 · Lotto da 1 a 10 k id">2</a><a class="q" href="#q-3" title="3 · Hai X, da quando, su quanti relay (senza corpo)">3</a></td><td></td><td></td></tr>
+      <tr><td>Autore e kind</td><td><a class="q" href="#q-5" title="5 · Timeline di un autore, tutti i kind, dal più recente">5</a><a class="q" href="#q-6" title="6 · Autore e kind">6</a><a class="q" href="#q-7" title="7 · Riassunto di un autore: conteggio, primo, ultimo, kind">7</a><a class="q" href="#q-8" title="8 · Attività di un autore negli ultimi 90 giorni">8</a><a class="q" href="#q-10" title="10 · Tutti gli eventi del kind K nel mese M (ricerca)">10</a><a class="q" href="#q-12" title="12 · Byte di contenuto per kind e mese">12</a></td><td></td><td></td><td></td><td></td><td><a class="q j" href="#q-5" title="5 · Timeline di un autore, tutti i kind, dal più recente">5</a> author_kinds · <a class="q g" href="#q-9" title="9 · Feed globale del kind K, dal più recente">9</a><a class="q g" href="#q-11" title="11 · Tutto da T, tutti i kind (firehose, sync, passaggio al live)">11</a> C-DATA-4</td></tr>
+      <tr><td>Tag e thread</td><td><a class="q" href="#q-20" title="20 · Thread completo della radice X (marcatori NIP-10)">20</a></td><td></td><td></td><td><a class="q" href="#q-13" title="13 · Eventi che citano la pubkey P (menzioni, notifiche)">13</a>–<a class="q" href="#q-17" title="17 · Ricerche per #d: 30166 di un URL di relay; 30382 di una pubkey">17</a><a class="q" href="#q-19" title="19 · Tag più kind più autore">19</a><a class="q" href="#q-21" title="21 · Conteggi di interazione di un evento; eventi più seguiti al giorno">21</a><a class="q" href="#q-22" title="22 · Segnalazioni e mute contro P (kind 1984, 10000)">22</a></td><td></td><td><a class="q j" href="#q-15" title="15 · Ricerca per hashtag; andamento giornaliero">15</a><a class="q j" href="#q-21" title="21 · Conteggi di interazione di un evento; eventi più seguiti al giorno">21</a> · <a class="q g" href="#q-18" title="18 · Tag a più lettere: bolt11, expiration, client, alt, nsec1 in qualsiasi tag">18</a> tag a più lettere: job</td></tr>
+      <tr><td>Stato corrente</td><td><a class="q" href="#q-23" title="23 · Ultimo kind 0 / 3 / 10002 di P">23</a><a class="q" href="#q-24" title="24 · Ultimo kind 0 / 3 / 10002 per 10 k–100 k pubkey">24</a><a class="q" href="#q-25" title="25 · Ultimo indirizzabile (kind, P, d)">25</a><a class="q" href="#q-28" title="28 · Storia delle versioni del profilo di P">28</a><a class="q" href="#q-29" title="29 · X è cancellato (kind 5), scaduto, sparito (kind 62)?">29</a></td><td></td><td><a class="q j" href="#q-30" title="30 · Rispetto delle cancellazioni: relay che servono ancora eventi cancellati">30</a></td><td><a class="q" href="#q-27" title="27 · Follower di P (numero e lista)">27</a><a class="q" href="#q-29" title="29 · X è cancellato (kind 5), scaduto, sparito (kind 62)?">29</a></td><td></td><td><a class="q j" href="#q-26" title="26 · Tutti i kind 3 / 10002 / 0 correnti (grafo, mappa outbox, profili)">26</a><a class="q j" href="#q-27" title="27 · Follower di P (numero e lista)">27</a> current</td></tr>
+      <tr><td>Evento → relay</td><td></td><td><a class="q" href="#q-31" title="31 · Quali relay avevano E, visto per la prima volta quando">31</a><a class="q" href="#q-32" title="32 · Primo avvistamento ovunque; first_seen − created_at">32</a><a class="q" href="#q-33" title="33 · E è su R all&#x27;istante T?">33</a><a class="q" href="#q-35" title="35 · Diffusione tra relay di un insieme di eventi">35</a><a class="q" href="#q-36" title="36 · Pagina di un evento: avvistamenti, gone/back, stati delle sessioni">36</a></td><td><a class="q" href="#q-33" title="33 · E è su R all&#x27;istante T?">33</a><a class="q" href="#q-36" title="36 · Pagina di un evento: avvistamenti, gone/back, stati delle sessioni">36</a> · <a class="q g" href="#q-34" title="34 · Assenza provata di E su R, per classe di accesso">34</a> C-DATA-7</td><td></td><td></td><td></td></tr>
+      <tr><td>Relay → eventi</td><td></td><td><a class="q" href="#q-37" title="37 · Cosa tieni del mio relay R (un giorno, un mese)">37</a><a class="q j" href="#q-38" title="38 · Eventi esclusivi di R nel mese M">38</a><a class="q j" href="#q-39" title="39 · Conteggi per kind e relay">39</a></td><td></td><td></td><td></td><td><a class="q j" href="#q-42" title="42 · Correttezza outbox: i relay di scrittura del 10002 di P hanno gli eventi di P?">42</a> · <a class="q g" href="#q-40" title="40 · Autori per relay; su quali relay pubblica un autore">40</a><a class="q g" href="#q-41" title="41 · Riassunto di un relay: eventi, primo e ultimo, autori e kind distinti">41</a> C-DATA-6</td></tr>
+      <tr><td>Censimento e salute</td><td></td><td></td><td><a class="q" href="#q-51" title="51 · Relay che chiedono AUTH, pagamento, o limitano le scritture">51</a><a class="q" href="#q-53" title="53 · Comportamento di R verso la raccolta: limiti di frequenza, età rifiutate, violazioni, saturazione">53</a></td><td></td><td><a class="q" href="#q-43" title="43 · Elenco dei relay: rete, stato, nome NIP-11, software, NIP, ultimo stato, RTT">43</a>–<a class="q" href="#q-50" title="50 · Scadenza TLS, DNS, concentrazione per paese e ASN">50</a><a class="q" href="#q-52" title="52 · Disponibilità, latenza e qualità per relay e giorno">52</a><a class="q" href="#q-106" title="106 · Distribuzione degli RTT, clearnet contro Tor">106</a></td><td><a class="q j" href="#q-46" title="46 · Distribuzione di software e versioni nel tempo">46</a><a class="q j" href="#q-47" title="47 · Distribuzione del supporto dei NIP">47</a><a class="q j" href="#q-52" title="52 · Disponibilità, latenza e qualità per relay e giorno">52</a> relay_day, relay_uptime</td></tr>
+      <tr><td>NIP-66</td><td><a class="q" href="#q-56" title="56 · Censimento dei monitor: attivi, cadenza, relay coperti">56</a><a class="q" href="#q-57" title="57 · URL candidati dagli eventi conservati (tag r, kind 3, d dei 30166, suggerimenti)">57</a></td><td></td><td></td><td><a class="q" href="#q-55" title="55 · I 30166 di altri monitor per R; accordo tra monitor">55</a></td><td><a class="q" href="#q-54" title="54 · Costruire il 30166 di R (età dei campi al massimo 28,800 s)">54</a></td><td></td></tr>
+      <tr><td>Copertura</td><td><a class="q" href="#q-62" title="62 · Quota di righe lean e meta per kind">62</a></td><td></td><td><a class="q" href="#q-58" title="58 · Copertura di R: finestre ok, buchi, kind saltati">58</a><a class="q j" href="#q-59" title="59 · Matrice di copertura: quota di relay attivi con una finestra ok per mese">59</a><a class="q j" href="#q-60" title="60 · Un conteggio con un denominatore onesto (solo i relay che coprono la finestra)">60</a></td><td><a class="q" href="#q-61" title="61 · Completezza rispetto ad altri insiemi (differenza NIP-77 con grandi relay, id di v0l)">61</a></td><td></td><td><a class="q" href="#q-63" title="63 · Ritardo: ammesso → interrogabile, ritardo delle derivate, watermark per relay">63</a> metriche · <a class="q g" href="#q-61" title="61 · Completezza rispetto ad altri insiemi (differenza NIP-77 con grandi relay, id di v0l)">61</a> import: C-DATA-8</td></tr>
+      <tr><td>Propagazione</td><td></td><td><a class="q j" href="#q-64" title="64 · Distribuzione del fattore di replica per kind e mese">64</a><a class="q j" href="#q-65" title="65 · Diffusione per evento (max − min first_seen, solo live); p50/p95/max">65</a><a class="q j" href="#q-66" title="66 · Quali relay vedono prima gli eventi (classifica del vantaggio)">66</a><a class="q j" href="#q-67" title="67 · Ritardo di pubblicazione, eventi retrodatati e futuri">67</a></td><td><a class="q j" href="#q-69" title="69 · Eventi che tutti i relay hanno perso (li ha solo questa installazione)">69</a><a class="q j" href="#q-70" title="70 · Prove di censura: E su k relay, assente su R dentro una finestra ok, kind non saltato">70</a></td><td></td><td><a class="q j" href="#q-68" title="68 · Disponibilità selettiva: id campione richiesti di nuovo; servito / no / sconosciuto per relay">68</a></td><td>replication_month, propagation_month, event_probe</td></tr>
+      <tr><td>Sovrapposizione</td><td></td><td><a class="q j" href="#q-71" title="71 · Sovrapposizione tra coppie per mese; Jaccard; cluster; numero di relay corretto">71</a></td><td></td><td></td><td></td><td><a class="q j" href="#q-72" title="72 · Chi fa da specchio al mio relay R">72</a> overlap</td></tr>
+      <tr><td>Statistiche</td><td><a class="q" href="#q-76" title="76 · Kind nuovi e sconosciuti per mese">76</a><a class="q" href="#q-79" title="79 · Quota di byte di ogni kind (quota della classe 1)">79</a></td><td></td><td></td><td></td><td></td><td><a class="q j" href="#q-73" title="73 · Eventi al giorno per kind e classe NIP-01; finestre mobili 1 h / 24 h / 7 d / 30 d">73</a><a class="q j" href="#q-74" title="74 · Utenti attivi al giorno, settimana, mese">74</a><a class="q j" href="#q-75" title="75 · Pubkey nuove per periodo; coorti di permanenza settimanali">75</a><a class="q j" href="#q-77" title="77 · Uso dei client (tag client), handler NIP-89">77</a><a class="q j" href="#q-78" title="78 · Numeri riproducibili di un istante: eventi, relay, relay con eventi, ora">78</a><a class="q j" href="#q-102" title="102 · Classi di durata delle pubkey (dal primo all&#x27;ultimo evento)">102</a>–<a class="q j" href="#q-105" title="105 · Intersezioni di insiemi di pubkey per kind (0, 3, 1/6/7)">105</a><a class="q j" href="#q-107" title="107 · Quota mensile di eventi per kind (mappa di calore)">107</a> · <a class="q g" href="#q-80" title="80 · Concentrazione degli autori per relay o kind">80</a> C-DATA-6</td></tr>
+      <tr><td>Grafo e zap</td><td></td><td></td><td></td><td><a class="q" href="#q-84" title="84 · Zap ricevuti e inviati per pubkey o evento; msat al giorno">84</a><a class="q" href="#q-87" title="87 · Esiste un&#x27;attestazione di chiave compromessa per P?">87</a></td><td><a class="q j" href="#q-85" title="85 · Punteggio di qualità e classifica dei relay">85</a></td><td><a class="q j" href="#q-81" title="81 · Lista degli archi di follow (kind 3 correnti); follower e seguiti">81</a><a class="q j" href="#q-82" title="82 · Mutui, insieme a 2 salti, sottografo limitato da radici">82</a><a class="q j" href="#q-83" title="83 · PageRank con semi per pubkey; kind 30382 di NIP-85">83</a><a class="q j" href="#q-84" title="84 · Zap ricevuti e inviati per pubkey o evento; msat al giorno">84</a> · <a class="q g" href="#q-86" title="86 · Relay consigliati: dove pubblicano i miei follow">86</a> C-DATA-6</td></tr>
+      <tr><td>Ricerca</td><td><a class="q" href="#q-88" title="88 · Ricerca di sottostringhe per la ricerca (nsec1, un URL, una frase)">88</a></td><td></td><td></td><td></td><td></td><td><a class="q g" href="#q-89" title="89 · Ricerca a testo pieno NIP-50 con rilevanza">89</a><a class="q g" href="#q-90" title="90 · Ricerca di profili per nome o NIP-05">90</a> indice di testo, v0.9</td></tr>
+      <tr><td>Export</td><td><a class="q" href="#q-93" title="93 · Delta giornaliero per giorno d&#x27;inserimento">93</a><a class="q" href="#q-94" title="94 · Fetta su misura: kind, intervallo di tempo, JSONL">94</a></td><td><a class="q" href="#q-93" title="93 · Delta giornaliero per giorno d&#x27;inserimento">93</a><a class="q" href="#q-95" title="95 · Provenienza di un relay in un file">95</a></td><td>sessioni nell'export</td><td></td><td></td><td><a class="q" href="#q-92" title="92 · Export di un mese sigillato: eventi per mese e classe, avvistamenti, relay, sessioni, manifest">92</a> mese sigillato</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="catalogo">
+  <h2>Il catalogo delle domande</h2>
+  <p>Le domande che il prodotto deve saper rispondere, dal catalogo di progettazione (<code>p1-queries.md</code>, più le domande 102–107 venute dalle vecchie analisi). Ogni domanda lì ha una query d'esempio, chi la fa, la superficie, la latenza obiettivo e la tabella che la serve; qui il testo breve, perché i numeri delle pagine si possano leggere. Mancano i numeri 96 e 98–101: non riguardano questo prodotto.</p>
+  <div class="qcat">
+    <div><h4>Evento per id</h4><ol><li id="q-1" value="1">Evento per id</li><li id="q-2" value="2">Lotto da 1 a 10 k id</li><li id="q-3" value="3">Hai X, da quando, su quanti relay (senza corpo)</li><li id="q-4" value="4">Evento per naddr (coordinata)</li></ol></div>
+    <div><h4>Autore e kind</h4><ol><li id="q-5" value="5">Timeline di un autore, tutti i kind, dal più recente</li><li id="q-6" value="6">Autore e kind</li><li id="q-7" value="7">Riassunto di un autore: conteggio, primo, ultimo, kind</li><li id="q-8" value="8">Attività di un autore negli ultimi 90 giorni</li><li id="q-9" value="9">Feed globale del kind K, dal più recente</li><li id="q-10" value="10">Tutti gli eventi del kind K nel mese M (ricerca)</li><li id="q-11" value="11">Tutto da T, tutti i kind (firehose, sync, passaggio al live)</li><li id="q-12" value="12">Byte di contenuto per kind e mese</li></ol></div>
+    <div><h4>Tag</h4><ol><li id="q-13" value="13">Eventi che citano la pubkey P (menzioni, notifiche)</li><li id="q-14" value="14">Risposte, reazioni, repost, zap dell'evento X</li><li id="q-15" value="15">Ricerca per hashtag; andamento giornaliero</li><li id="q-16" value="16">Riferimenti a una coordinata (#a), radici NIP-22 (#A, #E, #I)</li><li id="q-17" value="17">Ricerche per #d: 30166 di un URL di relay; 30382 di una pubkey</li><li id="q-18" value="18">Tag a più lettere: bolt11, expiration, client, alt, nsec1 in qualsiasi tag</li><li id="q-19" value="19">Tag più kind più autore</li></ol></div>
+    <div><h4>Thread e interazioni</h4><ol><li id="q-20" value="20">Thread completo della radice X (marcatori NIP-10)</li><li id="q-21" value="21">Conteggi di interazione di un evento; eventi più seguiti al giorno</li><li id="q-22" value="22">Segnalazioni e mute contro P (kind 1984, 10000)</li></ol></div>
+    <div><h4>Stato corrente</h4><ol><li id="q-23" value="23">Ultimo kind 0 / 3 / 10002 di P</li><li id="q-24" value="24">Ultimo kind 0 / 3 / 10002 per 10 k–100 k pubkey</li><li id="q-25" value="25">Ultimo indirizzabile (kind, P, d)</li><li id="q-26" value="26">Tutti i kind 3 / 10002 / 0 correnti (grafo, mappa outbox, profili)</li><li id="q-27" value="27">Follower di P (numero e lista)</li><li id="q-28" value="28">Storia delle versioni del profilo di P</li><li id="q-29" value="29">X è cancellato (kind 5), scaduto, sparito (kind 62)?</li><li id="q-30" value="30">Rispetto delle cancellazioni: relay che servono ancora eventi cancellati</li></ol></div>
+    <div><h4>Provenienza: evento → relay</h4><ol><li id="q-31" value="31">Quali relay avevano E, visto per la prima volta quando</li><li id="q-32" value="32">Primo avvistamento ovunque; first_seen − created_at</li><li id="q-33" value="33">E è su R all'istante T?</li><li id="q-34" value="34">Assenza provata di E su R, per classe di accesso</li><li id="q-35" value="35">Diffusione tra relay di un insieme di eventi</li><li id="q-36" value="36">Pagina di un evento: avvistamenti, gone/back, stati delle sessioni</li></ol></div>
+    <div><h4>Relay → eventi</h4><ol><li id="q-37" value="37">Cosa tieni del mio relay R (un giorno, un mese)</li><li id="q-38" value="38">Eventi esclusivi di R nel mese M</li><li id="q-39" value="39">Conteggi per kind e relay</li><li id="q-40" value="40">Autori per relay; su quali relay pubblica un autore</li><li id="q-41" value="41">Riassunto di un relay: eventi, primo e ultimo, autori e kind distinti</li><li id="q-42" value="42">Correttezza outbox: i relay di scrittura del 10002 di P hanno gli eventi di P?</li></ol></div>
+    <div><h4>Censimento e salute (v0.5)</h4><ol><li id="q-43" value="43">Elenco dei relay: rete, stato, nome NIP-11, software, NIP, ultimo stato, RTT</li><li id="q-44" value="44">Storia della salute di R: vivo, RTT di apertura, lettura e scrittura, per giorno</li><li id="q-45" value="45">Storia dei documenti NIP-11; conformità alla specifica</li><li id="q-46" value="46">Distribuzione di software e versioni nel tempo</li><li id="q-47" value="47">Distribuzione del supporto dei NIP</li><li id="q-48" value="48">Relay ed eventi per rete (clearnet, Tor, I2P, Lokinet)</li><li id="q-49" value="49">Relay online, nuovi, morti al giorno</li><li id="q-50" value="50">Scadenza TLS, DNS, concentrazione per paese e ASN</li><li id="q-51" value="51">Relay che chiedono AUTH, pagamento, o limitano le scritture</li><li id="q-52" value="52">Disponibilità, latenza e qualità per relay e giorno</li><li id="q-53" value="53">Comportamento di R verso la raccolta: limiti di frequenza, età rifiutate, violazioni, saturazione</li></ol></div>
+    <div><h4>NIP-66</h4><ol><li id="q-54" value="54">Costruire il 30166 di R (età dei campi al massimo 28,800 s)</li><li id="q-55" value="55">I 30166 di altri monitor per R; accordo tra monitor</li><li id="q-56" value="56">Censimento dei monitor: attivi, cadenza, relay coperti</li><li id="q-57" value="57">URL candidati dagli eventi conservati (tag r, kind 3, d dei 30166, suggerimenti)</li></ol></div>
+    <div><h4>Copertura e completezza</h4><ol><li id="q-58" value="58">Copertura di R: finestre ok, buchi, kind saltati</li><li id="q-59" value="59">Matrice di copertura: quota di relay attivi con una finestra ok per mese</li><li id="q-60" value="60">Un conteggio con un denominatore onesto (solo i relay che coprono la finestra)</li><li id="q-61" value="61">Completezza rispetto ad altri insiemi (differenza NIP-77 con grandi relay, id di v0l)</li><li id="q-62" value="62">Quota di righe lean e meta per kind</li><li id="q-63" value="63">Ritardo: ammesso → interrogabile, ritardo delle derivate, watermark per relay</li></ol></div>
+    <div><h4>Propagazione e replica</h4><ol><li id="q-64" value="64">Distribuzione del fattore di replica per kind e mese</li><li id="q-65" value="65">Diffusione per evento (max − min first_seen, solo live); p50/p95/max</li><li id="q-66" value="66">Quali relay vedono prima gli eventi (classifica del vantaggio)</li><li id="q-67" value="67">Ritardo di pubblicazione, eventi retrodatati e futuri</li><li id="q-68" value="68">Disponibilità selettiva: id campione richiesti di nuovo; servito / no / sconosciuto per relay</li><li id="q-69" value="69">Eventi che tutti i relay hanno perso (li ha solo questa installazione)</li><li id="q-70" value="70">Prove di censura: E su k relay, assente su R dentro una finestra ok, kind non saltato</li></ol></div>
+    <div><h4>Sovrapposizione</h4><ol><li id="q-71" value="71">Sovrapposizione tra coppie per mese; Jaccard; cluster; numero di relay corretto</li><li id="q-72" value="72">Chi fa da specchio al mio relay R</li></ol></div>
+    <div><h4>Statistiche nel tempo</h4><ol><li id="q-73" value="73">Eventi al giorno per kind e classe NIP-01; finestre mobili 1 h / 24 h / 7 d / 30 d</li><li id="q-74" value="74">Utenti attivi al giorno, settimana, mese</li><li id="q-75" value="75">Pubkey nuove per periodo; coorti di permanenza settimanali</li><li id="q-76" value="76">Kind nuovi e sconosciuti per mese</li><li id="q-77" value="77">Uso dei client (tag client), handler NIP-89</li><li id="q-78" value="78">Numeri riproducibili di un istante: eventi, relay, relay con eventi, ora</li><li id="q-79" value="79">Quota di byte di ogni kind (quota della classe 1)</li><li id="q-80" value="80">Concentrazione degli autori per relay o kind</li><li id="q-102" value="102">Classi di durata delle pubkey (dal primo all'ultimo evento)</li><li id="q-103" value="103">Distribuzione degli eventi per pubkey; pubkey usate una volta</li><li id="q-104" value="104">Copertura dei primi N relay: quota di eventi e di pubkey</li><li id="q-105" value="105">Intersezioni di insiemi di pubkey per kind (0, 3, 1/6/7)</li><li id="q-106" value="106">Distribuzione degli RTT, clearnet contro Tor</li><li id="q-107" value="107">Quota mensile di eventi per kind (mappa di calore)</li></ol></div>
+    <div><h4>Grafo, zap, ranking</h4><ol><li id="q-81" value="81">Lista degli archi di follow (kind 3 correnti); follower e seguiti</li><li id="q-82" value="82">Mutui, insieme a 2 salti, sottografo limitato da radici</li><li id="q-83" value="83">PageRank con semi per pubkey; kind 30382 di NIP-85</li><li id="q-84" value="84">Zap ricevuti e inviati per pubkey o evento; msat al giorno</li><li id="q-85" value="85">Punteggio di qualità e classifica dei relay</li><li id="q-86" value="86">Relay consigliati: dove pubblicano i miei follow</li><li id="q-87" value="87">Esiste un'attestazione di chiave compromessa per P?</li></ol></div>
+    <div><h4>Ricerca</h4><ol><li id="q-88" value="88">Ricerca di sottostringhe per la ricerca (nsec1, un URL, una frase)</li><li id="q-89" value="89">Ricerca a testo pieno NIP-50 con rilevanza</li><li id="q-90" value="90">Ricerca di profili per nome o NIP-05</li><li id="q-91" value="91">Ricostruzione giornaliera di un'analisi: eventi nuovi con nsec1, poi follower e profili</li></ol></div>
+    <div><h4>Export</h4><ol><li id="q-92" value="92">Export di un mese sigillato: eventi per mese e classe, avvistamenti, relay, sessioni, manifest</li><li id="q-93" value="93">Delta giornaliero per giorno d'inserimento</li><li id="q-94" value="94">Fetta su misura: kind, intervallo di tempo, JSONL</li><li id="q-95" value="95">Provenienza di un relay in un file</li><li id="q-97" value="97">Grafo e ranking in Parquet</li></ol></div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="aperto">
+  <h2>Cosa non è verificato</h2>
+  <ul>
+    <li>Ogni dimensione, velocità e latenza di questa pagina, tranne le righe dell'archivio Python. Lo studio B1 misura byte per evento e per avvistamento su un mese reale.</li>
+    <li>Il comportamento di <code>IN</code> su tuple della chiave primaria di <code>sightings</code> (la lettura di ripiego della deduplica); un indice minmax e un codec su una colonna <code>SimpleAggregateFunction</code>.</li>
+    <li>La colonna <code>level</code> a tre valori: la regola della versione è verificata su ClickHouse 26.8.56.12 con due valori; tre valori sono la stessa aritmetica, non ancora eseguita.</li>
+    <li>I byte di un evento <code>lean</code> per kind: dipendono dal peso dei tag, che lo studio A misura.</li>
+    <li>La coerenza di un singolo <code>BACKUP</code> su più tabelle; la dimensione di un incremento (si misura a v0.3).</li>
+    <li>Che un campione di 1 copia su 64 per relay basti per la verifica di firma delle copie già note.</li>
+  </ul>
+</section>
+
+</main>
+</div>
+<script src="assets/shell.js"></script>
+<script>
+// Sizing calculator: same factors as the size table. The page is complete without it.
+(function () {
+  var out = document.getElementById("c-out"); if (!out) return;
+  var ids = ["c-n", "c-r", "c-p", "c-f", "c-l", "c-m", "c-t"];
+  function v(id) { var e = document.getElementById(id); return e.tagName === "SELECT" ? e.value : parseFloat(e.value) || 0; }
+  function tb(b) { return b >= 1e12 ? (b / 1e12).toFixed(2) + " TB" : (b / 1e9).toFixed(1) + " GB"; }
+  function run() {
+    var n = v("c-n") * 1e9, r = v("c-r"), f = v("c-f") / 100, l = v("c-l") / 100, m = v("c-m") / 100, t = v("c-t");
+    var sum = f + l + m; if (sum <= 0) { out.textContent = "Le tre percentuali sono tutte zero."; return; }
+    f /= sum; l /= sum; m /= sum;
+    var ev = n * (f * 1150 + l * (106 + t) + m * 42);
+    var si = n * (v("c-p") === "all" ? r * 5.5 : 8);
+    var ot = n * 15, de = n * (f * 83 + l * 83 + m * 18);
+    var tot = ev + si + ot + de;
+    out.innerHTML = '<div class="tablewrap"><table class="t"><thead><tr><th>events</th><th>sightings</th><th>altro record</th><th>derivate</th><th>Totale</th><th>Byte per evento</th></tr></thead><tbody><tr>' +
+      '<td class="num">' + tb(ev) + '</td><td class="num">' + tb(si) + '</td><td class="num">' + tb(ot) + '</td><td class="num">' + tb(de) + '</td><td class="num"><b>' + tb(tot) + '</b></td><td class="num">' + Math.round(tot / Math.max(n, 1)) + ' B</td></tr></tbody></table></div>' +
+      (Math.abs(sum - 1) > 0.001 ? '<p class="small muted">Le percentuali sommavano a ' + Math.round(sum * 100) + '%: riportate a 100%.</p>' : '');
+  }
+  ids.forEach(function (id) { document.getElementById(id).addEventListener("input", run); });
+  run();
+})();
+</script>
+</body>
+</html>

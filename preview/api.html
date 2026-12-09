@@ -1,0 +1,1242 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · SQL, API, export, relay, MCP</title>
+<link rel="stylesheet" href="assets/site.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in site.css */
+.qq { margin: 26px 0 0; }
+.qq h3 { margin-top: 0; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.qq h3 .cat { font-family: var(--font-mono); font-size: 12px; color: var(--muted); font-weight: 500; }
+.res { font-size: 12.5px; color: var(--muted); margin: -6px 0 10px; font-family: var(--font-mono); }
+table.t.r td { font-family: var(--font-mono); font-size: 12.5px; }
+.ep { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin: 28px 0 4px; }
+.ep .verb { font-family: var(--font-mono); font-weight: 600; font-size: 13px; padding: 1px 8px; border-radius: 6px; background: var(--ok-soft); color: var(--ok); }
+.ep .verb.post { background: var(--info-soft); color: var(--info); }
+.ep .path { font-family: var(--font-mono); font-size: 15px; font-weight: 500; }
+.ep .rel { margin-left: auto; }
+.wire { font-family: var(--font-mono); font-size: 12.5px; }
+.wire td:first-child { white-space: nowrap; color: var(--muted); }
+.dir-in { color: var(--info); font-weight: 600; } .dir-out { color: var(--ok); font-weight: 600; }
+.choice ol.opts > li { grid-template-columns: 38px minmax(0, 1fr); }
+.choice ol.opts > li > .m { white-space: nowrap; }
+svg .fe { fill: var(--err); }
+svg.seq text { paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
+.tree { font-family: var(--font-mono); font-size: 13px; line-height: 1.6; white-space: pre; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; margin: 12px 0; }
+.tree .c { color: var(--muted); }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+@media (max-width: 940px) { .split { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Indice"></aside>
+<main class="page">
+
+<div class="crumb"><a href="index.html">BigBrotr</a> · Usarlo</div>
+<h1>SQL, API, export, relay, MCP</h1>
+<p class="lead">Tutti i modi di leggere i dati di un'installazione: SQL in sola lettura su ClickHouse, l'API HTTP, l'export in Parquet e JSONL, il relay d'archivio e il server MCP. Le superfici di protocollo poggiano su un solo nucleo di query, così danno la stessa risposta alla stessa domanda.</p>
+
+<div class="note">Richieste, risposte, risultati di query e output di terminale sono <span class="pill mock">mockup</span>: forma e nomi sono la proposta, i valori sono inventati. Le latenze attese vengono dall'architettura (rev 2, cache fredda, mirror SATA) e sono <span class="pill est">est</span> finché lo studio B non le misura. Lo schema SQL citato è quello pianificato e verificato su ClickHouse 26.8; dove serve una colonna che non esiste ancora (livelli di archiviazione, verifiche dei relay) è detto.</div>
+
+<!-- ============================================================ -->
+<section class="s" id="nucleo">
+  <h2>Un nucleo, molte superfici</h2>
+  <p>HTTP, relay d'archivio, MCP, interfaccia web e il comando <code>bigbrotr query</code> traducono la domanda in un solo tipo, il <code>Filter</code> del crate <code>query</code>, e ricevono un solo tipo di risultato. Il nucleo sceglie il percorso di lettura, applica un budget per richiesta e restituisce una pagina con il cursore, il marchio "esatto o stimato" e il momento dei dati. SQL ed export passano accanto al nucleo, ma leggono le stesse viste documentate.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 350" role="img" aria-label="Cinque adattatori traducono le richieste in un filtro per il query core, che sceglie un percorso di lettura in ClickHouse; SQL ed export leggono le viste bb.">
+    <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <text x="20" y="20" font-size="12" class="tm">adattatori (crate serve)</text>
+    <rect x="20" y="30" width="160" height="36" rx="7" class="b"/><text x="100" y="53" font-size="12.5" text-anchor="middle">web UI  /</text>
+    <rect x="20" y="78" width="160" height="36" rx="7" class="b"/><text x="100" y="101" font-size="12.5" text-anchor="middle">HTTP  /v1</text>
+    <rect x="20" y="126" width="160" height="36" rx="7" class="b"/><text x="100" y="149" font-size="12.5" text-anchor="middle">archive relay  /relay</text>
+    <rect x="20" y="174" width="160" height="36" rx="7" class="b"/><text x="100" y="197" font-size="12.5" text-anchor="middle">MCP  /mcp, --stdio</text>
+    <rect x="20" y="222" width="160" height="36" rx="7" class="b"/><text x="100" y="245" font-size="12.5" text-anchor="middle">CLI  bigbrotr query</text>
+    <path d="M180 48 L246 120" class="e" marker-end="url(#ah)"/><path d="M180 96 L246 130" class="e" marker-end="url(#ah)"/><path d="M180 144 H246" class="e" marker-end="url(#ah)"/><path d="M180 192 L246 158" class="e" marker-end="url(#ah)"/><path d="M180 240 L246 168" class="e" marker-end="url(#ah)"/>
+
+    <rect x="250" y="30" width="210" height="228" rx="12" class="ba"/>
+    <text x="355" y="54" font-size="14" font-weight="600" text-anchor="middle" class="ta">query core (crate query)</text>
+    <text x="268" y="88" font-size="12.5">1  Filter</text><text x="300" y="104" font-size="11" class="tm">NIP-01 fields + relay, search</text>
+    <text x="268" y="132" font-size="12.5">2  Budget</text><text x="300" y="148" font-size="11" class="tm">rows to read, 10 s</text>
+    <text x="268" y="176" font-size="12.5">3  Plan</text><text x="300" y="192" font-size="11" class="tm">pick one read path</text>
+    <text x="268" y="220" font-size="12.5">4  Page</text><text x="300" y="236" font-size="11" class="tm">items, cursor, exact, as_of</text>
+
+    <text x="510" y="20" font-size="12" class="tm">percorsi di lettura</text>
+    <rect x="510" y="30" width="190" height="36" rx="7" class="bo"/><text x="605" y="53" font-size="12" text-anchor="middle">id_index → events</text>
+    <rect x="510" y="78" width="190" height="36" rx="7" class="bo"/><text x="605" y="101" font-size="12" text-anchor="middle">events key (kind, pubkey, t)</text>
+    <rect x="510" y="126" width="190" height="36" rx="7" class="bo"/><text x="605" y="149" font-size="12" text-anchor="middle">tags → events</text>
+    <rect x="510" y="174" width="190" height="36" rx="7" class="bo"/><text x="605" y="197" font-size="12" text-anchor="middle">sightings (t, id)</text>
+    <rect x="510" y="222" width="190" height="36" rx="7" class="bo"/><text x="605" y="245" font-size="12" text-anchor="middle">sessions, relays, checks</text>
+    <path d="M460 144 L506 48" class="e" marker-end="url(#ah)"/><path d="M460 144 L506 96" class="e" marker-end="url(#ah)"/><path d="M460 144 H506" class="e" marker-end="url(#ah)"/><path d="M460 144 L506 192" class="e" marker-end="url(#ah)"/><path d="M460 144 L506 240" class="e" marker-end="url(#ah)"/>
+
+    <rect x="770" y="90" width="210" height="110" rx="10" class="bi"/>
+    <text x="875" y="122" font-size="14" font-weight="600" text-anchor="middle">ClickHouse</text>
+    <text x="875" y="142" font-size="11.5" text-anchor="middle" class="tm">user reader · readonly = 2</text>
+    <text x="875" y="158" font-size="11.5" text-anchor="middle" class="tm">quotas, max_execution_time</text>
+    <text x="875" y="174" font-size="11.5" text-anchor="middle" class="tm">databases bigbrotr, bb</text>
+    <path d="M700 48 L766 120" class="e" marker-end="url(#ah)"/><path d="M700 96 L766 132" class="e" marker-end="url(#ah)"/><path d="M700 144 H766" class="e" marker-end="url(#ah)"/><path d="M700 192 L766 156" class="e" marker-end="url(#ah)"/><path d="M700 240 L766 168" class="e" marker-end="url(#ah)"/>
+
+    <rect x="20" y="292" width="160" height="36" rx="7" class="b2"/><text x="100" y="315" font-size="12.5" text-anchor="middle">clickhouse client, BI</text>
+    <rect x="250" y="292" width="210" height="36" rx="7" class="b2"/><text x="355" y="315" font-size="12.5" text-anchor="middle">bigbrotr export</text>
+    <rect x="510" y="292" width="190" height="36" rx="7" class="bw"/><text x="605" y="315" font-size="12.5" text-anchor="middle">views bb.* (documented)</text>
+    <path d="M460 310 H506" class="ed" marker-end="url(#ah)"/>
+    <path d="M180 318 C 330 345, 430 345, 506 318" class="ed" marker-end="url(#ah)"/>
+    <path d="M700 310 H875 V204" class="ed" marker-end="url(#ah)"/>
+    <text x="866" y="284" font-size="11" text-anchor="end" class="tm">fuori dal nucleo: SQL libero, scansioni</text>
+  </svg>
+  <div class="cap">Gli adattatori non contengono query: traducono e formattano. Ogni percorso di lettura vive una volta sola nel nucleo. La prova è il test di uscita di v0.9: ogni adattatore restituisce gli stessi eventi dell'HTTP su 1.000 filtri.</div></div>
+
+  <pre class="code"><span class="c">// crates/query/src/lib.rs — the one input and the one output of every read surface (proposal)</span>
+<span class="k">pub struct</span> Filter {
+    <span class="k">pub</span> ids: Vec&lt;EventId&gt;,                      <span class="c">// hex, note1 or nevent1 at the edge; at most 1,000</span>
+    <span class="k">pub</span> authors: Vec&lt;PubKey&gt;,                   <span class="c">// at most 1,000</span>
+    <span class="k">pub</span> kinds: Vec&lt;u16&gt;,
+    <span class="k">pub</span> tags: BTreeMap&lt;char, Vec&lt;String&gt;&gt;,      <span class="c">// single-letter tags only, as NIP-01</span>
+    <span class="k">pub</span> since: Option&lt;u64&gt;,                     <span class="c">// created_at, seconds</span>
+    <span class="k">pub</span> until: Option&lt;u64&gt;,
+    <span class="k">pub</span> relay: Option&lt;RelayUrl&gt;,                <span class="c">// BigBrotr extension: only events seen on this relay</span>
+    <span class="k">pub</span> search: Option&lt;String&gt;,                 <span class="c">// NIP-50, from v0.9</span>
+    <span class="k">pub</span> limit: u16,                             <span class="c">// default 100, at most 500</span>
+}
+
+<span class="k">pub struct</span> Budget { <span class="k">pub</span> max_rows_to_read: u64, <span class="k">pub</span> max_time: Duration }  <span class="c">// per request</span>
+
+<span class="k">pub struct</span> Page&lt;T&gt; {
+    <span class="k">pub</span> items: Vec&lt;T&gt;,
+    <span class="k">pub</span> next: Option&lt;Cursor&gt;,                   <span class="c">// stateless keyset cursor, bound to the filter hash</span>
+    <span class="k">pub</span> exact: bool,                            <span class="c">// false while unmerged rows may repeat</span>
+    <span class="k">pub</span> as_of: Watermark,                       <span class="c">// last acknowledged epoch: data is complete up to here</span>
+}
+
+<span class="k">pub async fn</span> events(core: &amp;Core, f: &amp;Filter, after: Option&lt;Cursor&gt;, b: Budget) -&gt; Result&lt;Page&lt;Event&gt;, ReadError&gt;;</pre>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Superficie</th><th>Per chi</th><th>Passa dal nucleo</th><th>Release</th><th>Forma</th></tr></thead>
+    <tbody>
+      <tr><td><b>SQL</b></td><td>analisi ad hoc, strumenti BI, notebook</td><td>no (viste <code>bb.*</code>)</td><td>v0.3</td><td>ClickHouse, utente <code>reader</code></td></tr>
+      <tr><td><b>Export</b></td><td>analisi offline (DuckDB, Polars), scambio tra installazioni</td><td>no (viste <code>bb.*</code>)</td><td>v0.6</td><td>Parquet, JSONL, manifest</td></tr>
+      <tr><td><b>API HTTP</b></td><td>script, servizi, la UI</td><td>sì</td><td>v0.6</td><td>REST JSON, OpenAPI 3.1</td></tr>
+      <tr><td><b>Relay d'archivio</b></td><td>client Nostr, strfry, altre installazioni</td><td>sì</td><td>v0.9</td><td>NIP-01, NIP-11, NIP-45, NIP-77</td></tr>
+      <tr><td><b>MCP</b></td><td>agenti</td><td>sì</td><td>v0.9</td><td>strumenti tipizzati, Streamable HTTP e stdio</td></tr>
+      <tr><td><b>Interfaccia web</b></td><td>chi guarda</td><td>sì</td><td>v0.11 (pagina di stato v0.3 se C-WEB-4 A, altrimenti v0.6)</td><td>vedi <a href="web.html">Interfaccia web</a></td></tr>
+    </tbody></table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="percorsi">
+  <h2>Come il nucleo legge</h2>
+  <p>Il nucleo conosce pochi percorsi, uno per forma di filtro. Il piano sceglie il primo che il filtro permette, nell'ordine della tabella. Un filtro che non ne permette nessuno entro il budget riceve un errore che dice cosa aggiungere, non una scansione lenta.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Il filtro ha</th><th>Percorso</th><th>Atteso, cache fredda</th><th>Stato nel modello</th></tr></thead>
+    <tbody>
+      <tr><td><code>ids</code></td><td><code>id_index</code> (granuli da 256 righe) → chiave di <code>events</code></td><td>5–25 ms <span class="pill est">est</span>; obiettivo v0.6: p95 ≤ 50 ms</td><td class="y">servito</td></tr>
+      <tr><td><code>authors</code> + <code>kinds</code></td><td>chiave <code>(kind, pubkey, created_at, id)</code></td><td>10–50 ms <span class="pill est">est</span></td><td class="y">servito</td></tr>
+      <tr><td>un tag a una lettera (<code>#e</code>, <code>#p</code>, <code>#t</code> …)</td><td><code>tags (name, value, created_at, …)</code> → <code>events</code></td><td>10–100 ms <span class="pill est">est</span></td><td class="y">servito</td></tr>
+      <tr><td><code>relay</code> (estensione)</td><td><code>sightings</code> per intervallo di tempo, <code>PREWHERE relay</code></td><td>0,5–2 s per giorno <span class="pill est">est</span></td><td class="h">servito, lento su mesi</td></tr>
+      <tr><td><code>authors</code> senza <code>kinds</code></td><td>prima i kind dell'autore (<code>author_kinds</code>), poi un intervallo per kind</td><td>da misurare: p95 ≤ 100 ms</td><td class="h">a rischio</td></tr>
+      <tr><td>solo <code>kinds</code> + tempo (feed globale)</td><td>nessuna chiave temporale dentro un kind: <code>sightings</code> con <code>DISTINCT id</code>, o tabella derivata</td><td>da misurare</td><td class="x">lacuna, decisione a v0.9</td></tr>
+      <tr><td>solo <code>since</code> (tutto da T)</td><td>come sopra</td><td>da misurare</td><td class="x">lacuna, decisione a v0.9</td></tr>
+    </tbody></table></div>
+  <p class="small muted">Fonte: architettura rev 2 §6 (latenze attese), catalogo delle 107 domande (righe 1, 5, 6, 9, 11, 13, 37). Le due lacune riguardano soprattutto il relay d'archivio, dove <code>REQ {kinds, limit}</code> è la richiesta più comune.</p>
+
+  <div class="figure"><svg class="wide seq" viewBox="0 0 1000 366" role="img" aria-label="Sequenza di GET /v1/events/id: id_index, poi events, poi sightings, poi risposta">
+    <defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <g font-size="12.5" font-weight="600" text-anchor="middle">
+      <rect x="20" y="16" width="110" height="32" rx="7" class="b"/><text x="75" y="37">client</text>
+      <rect x="175" y="16" width="110" height="32" rx="7" class="ba"/><text x="230" y="37">serve /v1</text>
+      <rect x="330" y="16" width="130" height="32" rx="7" class="bo"/><text x="395" y="37">query core</text>
+      <rect x="510" y="16" width="130" height="32" rx="7" class="bi"/><text x="575" y="37">id_index</text>
+      <rect x="680" y="16" width="130" height="32" rx="7" class="bi"/><text x="745" y="37">events</text>
+      <rect x="850" y="16" width="130" height="32" rx="7" class="bi"/><text x="915" y="37">sightings</text>
+    </g>
+    <path d="M75 48 V360" class="ed"/><path d="M230 48 V360" class="ed"/><path d="M395 48 V360" class="ed"/><path d="M575 48 V360" class="ed"/><path d="M745 48 V360" class="ed"/><path d="M915 48 V360" class="ed"/>
+    <path d="M75 80 H226" class="e" marker-end="url(#ah2)"/><text x="152" y="74" font-size="11.5" text-anchor="middle">GET /v1/events/9d2d…</text>
+    <path d="M230 112 H391" class="e" marker-end="url(#ah2)"/><text x="312" y="106" font-size="11.5" text-anchor="middle">Filter { ids: [9d2d…] }</text>
+    <path d="M395 144 H571" class="ea" marker-end="url(#ah2)"/><text x="485" y="138" font-size="11.5" text-anchor="middle">id8 = 9d2dc522bf353675</text>
+    <path d="M575 172 H399" class="e" marker-end="url(#ah2)"/><text x="485" y="166" font-size="11.5" text-anchor="middle" class="tm">created_at, kind, pk4 · 1 row</text>
+    <path d="M395 204 H741" class="ea" marker-end="url(#ah2)"/><text x="570" y="198" font-size="11.5" text-anchor="middle">kind = 1 AND pubkey in pk4 range AND created_at = t AND id = X</text>
+    <path d="M745 232 H399" class="e" marker-end="url(#ah2)"/><text x="570" y="226" font-size="11.5" text-anchor="middle" class="tm">the signed event, stored level</text>
+    <path d="M395 264 H911" class="ea" marker-end="url(#ah2)"/><text x="655" y="258" font-size="11.5" text-anchor="middle">(created_at, id) = (t, X): uniqExact(relay), min(first_seen)</text>
+    <path d="M915 292 H399" class="e" marker-end="url(#ah2)"/><text x="655" y="286" font-size="11.5" text-anchor="middle" class="tm">27 relays, first seen 14:03:11.412Z</text>
+    <path d="M395 320 H234" class="e" marker-end="url(#ah2)"/><text x="312" y="314" font-size="11.5" text-anchor="middle" class="tm">Page, exact, as_of</text>
+    <path d="M230 348 H79" class="e" marker-end="url(#ah2)"/><text x="152" y="342" font-size="11.5" text-anchor="middle" class="tm">200 application/json</text>
+  </svg>
+  <div class="cap">Tre letture per chiave, tutte su pochi granuli. Il budget della richiesta si applica a ciascuna (<code>max_rows_to_read</code>, tempo). Se <code>id_index</code> non ha l'id e un giorno di insert è marcato per ricostruzione, la risposta è 503 <code>index-incomplete</code>, mai 404.</div></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="sql">
+  <h2>SQL in sola lettura</h2>
+  <p>La superficie più potente e la prima ad arrivare (v0.3). La migrazione crea un utente <code>reader</code> con un profilo di limiti e due database leggibili: <code>bigbrotr</code> con le tabelle grezze (id binari, colonne interne) e <code>bb</code> con le viste documentate (id in hex, regole di lettura applicate). Chi ha installato BigBrotr ha già il proprio ClickHouse; l'utente <code>reader</code> esiste perché strumenti, notebook e agenti non debbano mai usare le credenziali di scrittura.</p>
+
+  <pre class="code"><span class="c">-- migrations/clickhouse/0005_reader.sql (proposal). The password comes from BIGBROTR_READER_PASSWORD at migrate time.</span>
+<span class="k">CREATE SETTINGS PROFILE</span> bb_reader <span class="k">SETTINGS</span>
+    readonly = 2,                                  <span class="c">-- SELECT, SET within these constraints, temporary tables</span>
+    max_execution_time = 600 <span class="k">MAX</span> 3600,            <span class="c">-- a session may raise it, up to one hour</span>
+    max_memory_usage = 8000000000 <span class="k">CONST</span>,
+    max_threads = 8 <span class="k">MAX</span> 8,
+    max_result_bytes = 1000000000 <span class="k">CONST</span>;
+
+<span class="k">CREATE USER</span> reader <span class="k">IDENTIFIED WITH</span> sha256_password <span class="k">BY</span> <span class="s">'…'</span> <span class="k">SETTINGS PROFILE</span> bb_reader;
+<span class="k">GRANT SELECT ON</span> bigbrotr.* <span class="k">TO</span> reader;
+<span class="k">GRANT SELECT ON</span> bb.* <span class="k">TO</span> reader;
+
+<span class="k">CREATE QUOTA</span> bb_reader_daily <span class="k">FOR INTERVAL</span> 1 day <span class="k">MAX</span> read_rows = 2000000000000 <span class="k">TO</span> reader;   <span class="c">-- value from a measurement</span></pre>
+
+  <h3>Le viste documentate</h3>
+  <p>Due famiglie. Le <b>viste di scansione</b> servono a contare e raggruppare; mostrano id in hex e colonne leggibili. Le <b>viste di ricerca</b> sono viste parametriche: prendono un id, un autore o un tag in hex, li convertono e colpiscono la chiave. Un filtro <code>WHERE id = '…'</code> su una vista di scansione funziona, ma legge tutto: la documentazione lo dice in testa a ogni vista.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Vista</th><th>Tipo</th><th>Colonne principali</th><th>Regole applicate</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">bb.event</td><td>scansione</td><td class="mono">id, pubkey, kind, created_at, tags, content, stored, content_len, first_insert</td><td>una riga per id (<code>FINAL</code>); <code>content</code> NULL se <code>stored</code> ≠ full; a <code>meta</code> <code>tags</code> è <code>[]</code>, perché ClickHouse non ha array nullable: leggere sempre <code>stored</code></td></tr>
+      <tr><td class="mono">bb.sighting</td><td>scansione</td><td class="mono">id, relay_url, method, first_seen, kind, created_at</td><td>min di <code>first_seen</code> per relay e metodo; <code>method</code> è la colonna grezza <code>src</code> con il nome delle superfici, e il vecchio valore <code>py</code> esce come <code>import</code> (C-DATA-8)</td></tr>
+      <tr><td class="mono">bb.session</td><td>scansione</td><td class="mono">id, relay_url, method, access, t_from, t_to, started, ended, found, missing, status, skipped_kinds</td><td>riga finale di ogni sessione</td></tr>
+      <tr><td class="mono">bb.relay</td><td>scansione</td><td class="mono">relay_id, url, network, state, health, discovered_at</td><td>rete derivata dall'URL; <code>state</code> dal registro, <code>health</code> da <code>relay_latest</code> (parole di C-PRD-14)</td></tr>
+      <tr><td class="mono">bb.relay_check_latest</td><td>scansione</td><td class="mono">relay_url, type, at, ok, reason, health, rtt_open, rtt_read, …</td><td>ultimo controllo per relay e tipo (sette tipi, dalla v0.5); vista sulla tabella derivata <code>relay_latest</code>, DDL in <a href="census.html#controlli">Scoperta e monitoraggio</a></td></tr>
+      <tr><td class="mono">bb.event_by_id(id)</td><td>ricerca</td><td>come <code>bb.event</code></td><td>passa da <code>id_index</code></td></tr>
+      <tr><td class="mono">bb.sightings_of(id)</td><td>ricerca</td><td>come <code>bb.sighting</code>, più <code>delay_ms</code></td><td>passa da <code>id_index</code>, poi chiave di <code>sightings</code></td></tr>
+      <tr><td class="mono">bb.events_of(author, kinds)</td><td>ricerca</td><td>come <code>bb.event</code></td><td>chiave di <code>events</code>; <code>kinds = []</code> legge tutti i kind dell'autore</td></tr>
+      <tr><td class="mono">bb.tagged(name, value)</td><td>ricerca</td><td class="mono">id, kind, pubkey, created_at</td><td>chiave di <code>tags</code></td></tr>
+      <tr><td class="mono">bb.presence(relay_url, at)</td><td>ricerca</td><td class="mono">id, state</td><td>regola di presenza: sighting prima di <code>at</code> e nessun <code>gone</code> dopo</td></tr>
+      <tr><td class="mono">bb.current_profile, bb.current_follows, bb.current_relay_list</td><td>scansione</td><td class="mono">pubkey, created_at, …</td><td>versione vincente per autore (dalla v0.8)</td></tr>
+    </tbody></table></div>
+
+  <pre class="code"><span class="c">-- migrations/clickhouse/0006_views.sql (excerpt, proposal). `stored` is the per-kind storage level (see Data model);</span>
+<span class="c">-- today's DDL has `full UInt8`, which the storage-level proposal widens to full / lean / meta.</span>
+<span class="k">CREATE VIEW</span> bb.event <span class="k">AS</span>
+<span class="k">SELECT</span> lower(hex(id)) <span class="k">AS</span> id, lower(hex(pubkey)) <span class="k">AS</span> pubkey, kind, created_at,
+       tags, <span class="k">if</span>(stored = <span class="s">'full'</span>, content, <span class="k">NULL</span>) <span class="k">AS</span> content, content_len, stored,
+       toDate(ins) <span class="k">AS</span> first_insert
+<span class="k">FROM</span> bigbrotr.events <span class="k">FINAL</span>;
+
+<span class="k">CREATE VIEW</span> bb.sightings_of <span class="k">AS</span>
+<span class="k">WITH</span> loc <span class="k">AS</span> (<span class="k">SELECT</span> created_at <span class="k">FROM</span> bigbrotr.id_index
+             <span class="k">WHERE</span> id8 = substring(unhex({id:String}), 1, 8) <span class="k">LIMIT</span> 1)
+<span class="k">SELECT</span> {id:String} <span class="k">AS</span> id, r.url <span class="k">AS</span> relay_url, toString(s.src) <span class="k">AS</span> method,
+       min(s.first_seen) <span class="k">AS</span> first_seen,
+       toUnixTimestamp64Milli(min(s.first_seen)) - any(s.created_at) * 1000 <span class="k">AS</span> delay_ms
+<span class="k">FROM</span> bigbrotr.sightings <span class="k">AS</span> s <span class="k">INNER JOIN</span> bigbrotr.relays <span class="k">AS</span> r <span class="k">ON</span> r.id = s.relay
+<span class="k">WHERE</span> s.created_at = (<span class="k">SELECT</span> created_at <span class="k">FROM</span> loc) <span class="k">AND</span> s.id = unhex({id:String})
+<span class="k">GROUP BY</span> relay_url, method
+<span class="k">COMMENT</span> <span class="s">'Which relays had event {id}, by evidence method, first seen when. Reads about 23 rows.'</span>;
+<span class="c">-- View and column comments are the only schema text: `bigbrotr schema docs` renders them into the reference and SCHEMA.md.</span></pre>
+
+  <h3>Collegarsi</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr sql "SELECT kind, count() AS events FROM bb.event GROUP BY kind ORDER BY events DESC LIMIT 5"</span>
+<span class="dim">connected as reader to clickhouse:8123 · profile bb_reader · data as of 10:42:17Z</span>
+┌─kind─┬────events─┐
+│    7 │ 412804117 │
+│    1 │ 318662090 │
+│    6 │  71430228 │
+│ 9735 │  48112963 │
+│    0 │  21704118 │
+└──────┴───────────┘
+<span class="dim">5 rows · 2.41 s · read 1.28 G rows, 2.57 GB · exact: rows merged with FINAL</span>
+
+<span class="p">$</span> <span class="cmd">bigbrotr sql --format parquet --out kinds.parquet "SELECT kind, created_at, content_len FROM bb.event WHERE kind IN (1, 30023)"</span>
+<span class="dim">wrote kinds.parquet · 318,708,402 rows · 1.9 GB · 38 s</span>
+
+<span class="p">$</span> <span class="cmd">clickhouse client --host localhost --user reader --password "$BIGBROTR_READER_PASSWORD"</span>
+<span class="dim">ClickHouse client version 26.8.2.</span>
+<span class="dim">Connected to ClickHouse server version 26.8.2.</span>
+reader@localhost :) <span class="cmd">INSERT INTO bigbrotr.relays VALUES (1, 'wss://x', 1);</span>
+<span class="err">Code: 164. DB::Exception: reader: Cannot execute query in readonly mode. (READONLY)</span>
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>bigbrotr sql</code> legge l'indirizzo e la password dall'ambiente del Compose, si collega come <code>reader</code> e stampa una tabella o scrive Parquet/CSV/JSONL. Il client ufficiale funziona uguale, con le stesse viste.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-1</span>Cosa vede chi usa SQL<span class="st pill open">da decidere</span></div>
+    <p class="why">Le tabelle grezze hanno id binari, la colonna <code>ins</code>, la regola di versione dei <code>ReplacingMergeTree</code>: facile contare due volte righe non ancora fuse o trattare una riga <code>lean</code> come contenuto vuoto.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Tabelle grezze più il database di viste <code>bb</code></b>. Le viste sono corrette per default e documentate; le tabelle restano per chi cerca la velocità e sa cosa fa. Contro: due livelli da spiegare.</div></li>
+      <li><span class="m">B</span><div><b>Solo viste.</b> Una sola superficie stabile. Contro: dove una vista blocca la pushdown sulla chiave, la query diventa lenta senza alternative.</div></li>
+      <li><span class="m">C</span><div><b>Solo tabelle grezze.</b> Zero codice. Contro: lo schema interno diventa interfaccia pubblica e ogni cambio rompe le query degli utenti.</div></li>
+    </ol>
+    <div class="dep">Si decide con: misura (le viste devono restare entro 1,2 volte il tempo delle tabelle grezze sulle query del catalogo).</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-2</span>Nome del database delle viste<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>bb</code></b>: corto, si scrive cento volte al giorno (<code>bb.event</code>, <code>bb.sighting</code>), distinto da <code>bigbrotr</code> grezzo.</div></li>
+      <li><span class="m">B</span><div><b><code>research</code></b>: dice lo scopo. Contro: anche dashboard e servizi le usano; lungo.</div></li>
+      <li><span class="m">C</span><div><b>Nello stesso database</b>, viste al singolare e tabelle al plurale (<code>event</code> e <code>events</code>). Contro: una lettera di differenza tra una lettura corretta e una sbagliata.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-3</span>Un comando <code>bigbrotr sql</code><span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Sì, sottile</b>: si collega come <code>reader</code> con le variabili del Compose, stampa una tabella su TTY, JSONL fuori da TTY, scrive Parquet o CSV con <code>--out</code>. Circa 150 righe <span class="pill est">est</span>; evita di installare <code>clickhouse-client</code> sul portatile.</div></li>
+      <li><span class="m">B</span><div><b>No</b>: si documenta <code>docker compose exec clickhouse clickhouse-client --user reader</code>. Zero codice. Contro: un comando lungo da ricordare e nessun Parquet diretto.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-4</span>Id e chiavi nelle viste: hex o binario<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Hex minuscolo nelle viste, binario nelle tabelle grezze.</b> Le viste si confrontano a occhio con JSON, log, export e client Nostr. La conversione costa poco nelle viste di ricerca, che convertono il parametro una volta.</div></li>
+      <li><span class="m">B</span><div><b>Binario ovunque</b>, con funzioni di aiuto. Più veloce nei join enormi. Contro: ogni query degli utenti piena di <code>unhex</code> e <code>hex</code>.</div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="query">
+  <h2>Dieci domande in SQL</h2>
+  <p>Dieci domande dal catalogo delle 107, scritte come le scriverebbe chi usa l'installazione, con il risultato. Il numero tra parentesi è la riga del catalogo. I risultati sono inventati; i tempi sono quelli attesi dall'architettura dove esistono.</p>
+
+  <div class="qq"><h3>1 · Un evento per id <span class="cat">catalogo #1</span></h3>
+<pre class="code"><span class="k">SELECT</span> id, pubkey, kind, created_at, stored, substring(content, 1, 48) <span class="k">AS</span> content
+<span class="k">FROM</span> bb.event_by_id(id = <span class="s">'9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'</span>);</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th>id</th><th>pubkey</th><th class="num">kind</th><th class="num">created_at</th><th>stored</th><th>content</th></tr></thead><tbody>
+    <tr><td>9d2dc522…ca8bf06b</td><td>74b5e5ee…d46e9742</td><td class="num">1</td><td class="num">1795874591</td><td>full</td><td>Ran the relay overlap numbers again on last mon</td></tr></tbody></table></div>
+  <p class="res">1 row · 0.012 s · read 1,280 rows <span class="pill est">est</span> (two granules: id_index, events)</p></div>
+
+  <div class="qq"><h3>2 · Quali relay l'avevano, visto quando <span class="cat">catalogo #31, #32</span></h3>
+<pre class="code"><span class="k">SELECT</span> relay_url, method, first_seen, round(delay_ms / 1000, 2) <span class="k">AS</span> delay_s
+<span class="k">FROM</span> bb.sightings_of(id = <span class="s">'9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'</span>)
+<span class="k">ORDER BY</span> first_seen
+<span class="k">LIMIT</span> 6;</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th>relay_url</th><th>method</th><th>first_seen</th><th class="num">delay_s</th></tr></thead><tbody>
+    <tr><td>wss://relay.damus.io</td><td>live</td><td>2026-11-28 14:03:11.412</td><td class="num">0.41</td></tr>
+    <tr><td>wss://nos.lol</td><td>live</td><td>2026-11-28 14:03:11.470</td><td class="num">0.47</td></tr>
+    <tr><td>wss://relay.primal.net</td><td>live</td><td>2026-11-28 14:03:11.519</td><td class="num">0.52</td></tr>
+    <tr><td>wss://relay.snort.social</td><td>live</td><td>2026-11-28 14:03:11.902</td><td class="num">0.9</td></tr>
+    <tr><td>wss://nostr.wine</td><td>live</td><td>2026-11-28 14:03:12.301</td><td class="num">1.3</td></tr>
+    <tr><td>wss://offchain.pub</td><td>live</td><td>2026-11-28 14:03:13.088</td><td class="num">2.09</td></tr></tbody></table></div>
+  <p class="res">6 rows · 0.019 s · read about 23 rows of sightings per event <span class="pill est">est</span></p></div>
+
+  <div class="qq"><h3>3 · L'ultimo profilo di un autore <span class="cat">catalogo #23</span></h3>
+<pre class="code"><span class="k">SELECT</span> created_at,
+       JSONExtractString(content, <span class="s">'name'</span>)  <span class="k">AS</span> name,
+       JSONExtractString(content, <span class="s">'nip05'</span>) <span class="k">AS</span> nip05
+<span class="k">FROM</span> bb.events_of(author = <span class="s">'74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'</span>, kinds = [0])
+<span class="k">ORDER BY</span> created_at <span class="k">DESC</span>, id <span class="k">ASC</span>
+<span class="k">LIMIT</span> 1;</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th class="num">created_at</th><th>name</th><th>nip05</th></tr></thead><tbody>
+    <tr><td class="num">1790935332</td><td>mara</td><td>mara@example.org</td></tr></tbody></table></div>
+  <p class="res">1 row · 0.021 s · 5 versions read <span class="pill est">est</span> · the rule "ignore versions dated over a day after they were first seen" arrives with bb.current_profile (v0.8)</p></div>
+
+  <div class="qq"><h3>4 · Riassunto di un autore <span class="cat">catalogo #7</span></h3>
+<pre class="code"><span class="k">SELECT</span> count() <span class="k">AS</span> events,
+       toDate(toDateTime(min(created_at))) <span class="k">AS</span> first,
+       toDate(toDateTime(max(created_at))) <span class="k">AS</span> last,
+       arraySort(groupUniqArray(kind)) <span class="k">AS</span> kinds
+<span class="k">FROM</span> bb.events_of(author = <span class="s">'74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'</span>, kinds = []);</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th class="num">events</th><th>first</th><th>last</th><th>kinds</th></tr></thead><tbody>
+    <tr><td class="num">4812</td><td>2022-02-14</td><td>2026-12-08</td><td>[0,1,3,5,6,7,1984,9735,10002,30023,31990]</td></tr></tbody></table></div>
+  <p class="res">1 row · 0.084 s <span class="pill est">est</span> · with kinds = [] the view reads the author's kinds from author_kinds first, then one range per kind</p></div>
+
+  <div class="qq"><h3>5 · Chi menziona una pubkey, per kind, negli ultimi 30 giorni <span class="cat">catalogo #13</span></h3>
+<pre class="code"><span class="k">SELECT</span> kind, count() <span class="k">AS</span> events, uniqExact(pubkey) <span class="k">AS</span> authors
+<span class="k">FROM</span> bb.tagged(name = <span class="s">'p'</span>, value = <span class="s">'74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'</span>)
+<span class="k">WHERE</span> created_at &gt;= toUnixTimestamp(now() - <span class="k">INTERVAL</span> 30 <span class="k">DAY</span>)
+<span class="k">GROUP BY</span> kind <span class="k">ORDER BY</span> events <span class="k">DESC</span>;</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th class="num">kind</th><th class="num">events</th><th class="num">authors</th></tr></thead><tbody>
+    <tr><td class="num">7</td><td class="num">1204</td><td class="num">388</td></tr>
+    <tr><td class="num">1</td><td class="num">311</td><td class="num">142</td></tr>
+    <tr><td class="num">9735</td><td class="num">58</td><td class="num">31</td></tr>
+    <tr><td class="num">6</td><td class="num">44</td><td class="num">29</td></tr>
+    <tr><td class="num">3</td><td class="num">17</td><td class="num">17</td></tr></tbody></table></div>
+  <p class="res">5 rows · 0.047 s <span class="pill est">est</span></p></div>
+
+  <div class="qq"><h3>6 · Andamento di un hashtag, giorno per giorno <span class="cat">catalogo #15</span></h3>
+<pre class="code"><span class="c">-- raw table: (name, value, created_at, …) is the key, so this reads one contiguous range</span>
+<span class="k">SELECT</span> toDate(toDateTime(created_at)) <span class="k">AS</span> day, count() <span class="k">AS</span> events
+<span class="k">FROM</span> bigbrotr.tags
+<span class="k">WHERE</span> name = <span class="s">'t'</span> <span class="k">AND</span> value = <span class="s">'bitcoin'</span>
+  <span class="k">AND</span> created_at &gt;= 1796083200 <span class="k">AND</span> created_at &lt; 1796774400   <span class="c">-- 2026-12-01 .. 2026-12-09</span>
+<span class="k">GROUP BY</span> day <span class="k">ORDER BY</span> day;</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th>day</th><th class="num">events</th></tr></thead><tbody>
+    <tr><td>2026-12-01</td><td class="num">18402</td></tr><tr><td>2026-12-02</td><td class="num">17911</td></tr><tr><td>2026-12-03</td><td class="num">21388</td></tr><tr><td>2026-12-04</td><td class="num">19044</td></tr><tr><td>…</td><td class="num">…</td></tr><tr><td>2026-12-08</td><td class="num">16720</td></tr></tbody></table></div>
+  <p class="res">8 rows · 0.06 s <span class="pill est">est</span> · counts rows of the derived tags table: may repeat until merged, so mark them estimated, or add FINAL</p></div>
+
+  <div class="qq"><h3>7 · Su quanti relay sta un evento, per kind, in un mese <span class="cat">catalogo #64</span></h3>
+<pre class="code"><span class="k">SELECT</span> kind,
+       quantileExact(0.5)(copies)  <span class="k">AS</span> p50,
+       quantileExact(0.9)(copies)  <span class="k">AS</span> p90,
+       round(avg(copies), 1)       <span class="k">AS</span> mean,
+       countIf(copies = 1)         <span class="k">AS</span> on_one_relay,
+       count()                     <span class="k">AS</span> events
+<span class="k">FROM</span> (
+  <span class="k">SELECT</span> id, any(kind) <span class="k">AS</span> kind, uniqExact(relay) <span class="k">AS</span> copies
+  <span class="k">FROM</span> bigbrotr.sightings
+  <span class="k">WHERE</span> created_at &gt;= 1793491200 <span class="k">AND</span> created_at &lt; 1796083200   <span class="c">-- November 2026</span>
+  <span class="k">GROUP BY</span> id
+)
+<span class="k">WHERE</span> kind <span class="k">IN</span> (0, 1, 3, 7, 10002)
+<span class="k">GROUP BY</span> kind <span class="k">ORDER BY</span> kind;</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th class="num">kind</th><th class="num">p50</th><th class="num">p90</th><th class="num">mean</th><th class="num">on_one_relay</th><th class="num">events</th></tr></thead><tbody>
+    <tr><td class="num">0</td><td class="num">31</td><td class="num">58</td><td class="num">33.4</td><td class="num">41102</td><td class="num">2911044</td></tr>
+    <tr><td class="num">1</td><td class="num">19</td><td class="num">44</td><td class="num">22.8</td><td class="num">3811920</td><td class="num">61228311</td></tr>
+    <tr><td class="num">3</td><td class="num">27</td><td class="num">51</td><td class="num">29.1</td><td class="num">60117</td><td class="num">3102288</td></tr>
+    <tr><td class="num">7</td><td class="num">9</td><td class="num">23</td><td class="num">11.6</td><td class="num">9204431</td><td class="num">88140902</td></tr>
+    <tr><td class="num">10002</td><td class="num">36</td><td class="num">61</td><td class="num">37.9</td><td class="num">8840</td><td class="num">811302</td></tr></tbody></table></div>
+  <p class="res">5 rows · about 6 min <span class="pill est">est</span> · reads one month of sightings · for reference, the Python archive measured 23.1 sightings per event overall <span class="pill meas">meas</span></p></div>
+
+  <div class="qq"><h3>8 · Ritardo di pubblicazione, solo arrivi live <span class="cat">catalogo #67</span></h3>
+<pre class="code"><span class="k">SELECT</span> kind,
+       round(quantile(0.5)(d), 2)  <span class="k">AS</span> p50_s,
+       round(quantile(0.95)(d), 1) <span class="k">AS</span> p95_s,
+       countIf(d &lt; -60)            <span class="k">AS</span> future_dated,
+       count()                     <span class="k">AS</span> events
+<span class="k">FROM</span> (
+  <span class="k">SELECT</span> id, any(kind) <span class="k">AS</span> kind,
+         (toUnixTimestamp64Milli(min(first_seen)) - any(created_at) * 1000) / 1000 <span class="k">AS</span> d
+  <span class="k">FROM</span> bigbrotr.sightings
+  <span class="k">WHERE</span> src = <span class="s">'live'</span> <span class="k">AND</span> created_at &gt;= 1796083200 <span class="k">AND</span> created_at &lt; 1796774400
+  <span class="k">GROUP BY</span> id
+)
+<span class="k">GROUP BY</span> kind <span class="k">ORDER BY</span> events <span class="k">DESC</span> <span class="k">LIMIT</span> 5;</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th class="num">kind</th><th class="num">p50_s</th><th class="num">p95_s</th><th class="num">future_dated</th><th class="num">events</th></tr></thead><tbody>
+    <tr><td class="num">7</td><td class="num">0.38</td><td class="num">2.9</td><td class="num">812</td><td class="num">21402117</td></tr>
+    <tr><td class="num">1</td><td class="num">0.44</td><td class="num">4.1</td><td class="num">2210</td><td class="num">15880402</td></tr>
+    <tr><td class="num">9735</td><td class="num">0.61</td><td class="num">3.3</td><td class="num">14</td><td class="num">2504118</td></tr>
+    <tr><td class="num">6</td><td class="num">0.47</td><td class="num">5.2</td><td class="num">96</td><td class="num">1840221</td></tr>
+    <tr><td class="num">1111</td><td class="num">0.52</td><td class="num">3.8</td><td class="num">31</td><td class="num">1102774</td></tr></tbody></table></div>
+  <p class="res">5 rows · 41 s <span class="pill est">est</span> · live first_seen is local receive time: the clock offset (alarm above 100 ms) bounds the error</p></div>
+
+  <div class="qq"><h3>9 · Copertura della storia di un relay <span class="cat">catalogo #58, #53</span></h3>
+<pre class="code"><span class="k">SELECT</span> method, status, count() <span class="k">AS</span> sessions, sum(found) <span class="k">AS</span> found,
+       toDate(toDateTime(min(t_from))) <span class="k">AS</span> from_day, toDate(toDateTime(max(t_to))) <span class="k">AS</span> to_day
+<span class="k">FROM</span> bb.session
+<span class="k">WHERE</span> relay_url = <span class="s">'wss://relay.primal.net'</span> <span class="k">AND</span> method <span class="k">IN</span> (<span class="s">'req'</span>, <span class="s">'neg'</span>)
+<span class="k">GROUP BY</span> method, status <span class="k">ORDER BY</span> method, sessions <span class="k">DESC</span>;</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th>method</th><th>status</th><th class="num">sessions</th><th class="num">found</th><th>from_day</th><th>to_day</th></tr></thead><tbody>
+    <tr><td>neg</td><td>ok</td><td class="num">1288</td><td class="num">402118330</td><td>2024-01-01</td><td>2026-12-09</td></tr>
+    <tr><td>neg</td><td>refused_size</td><td class="num">3</td><td class="num">0</td><td>2021-01-01</td><td>2021-02-01</td></tr>
+    <tr><td>req</td><td>ok</td><td class="num">4120</td><td class="num">96402291</td><td>2021-01-01</td><td>2024-01-01</td></tr>
+    <tr><td>req</td><td>interrupted</td><td class="num">27</td><td class="num">1820114</td><td>2023-01-01</td><td>2023-07-01</td></tr></tbody></table></div>
+  <p class="res">4 rows · 0.03 s <span class="pill est">est</span> · sessions are the only coverage evidence: a window without an ok session is unknown, not empty</p></div>
+
+  <div class="qq"><h3>10 · Una ricerca di sottostringa nel contenuto <span class="cat">catalogo #88</span></h3>
+<pre class="code"><span class="k">SELECT</span> count() <span class="k">AS</span> hits, uniqExact(pubkey) <span class="k">AS</span> authors
+<span class="k">FROM</span> bigbrotr.events
+<span class="k">WHERE</span> kind = 1 <span class="k">AND</span> created_at &gt;= 1790812800   <span class="c">-- since 2026-10-01</span>
+  <span class="k">AND</span> positionCaseInsensitive(content, <span class="s">'negentropy'</span>) &gt; 0;</pre>
+  <div class="tablewrap"><table class="t r"><thead><tr><th class="num">hits</th><th class="num">authors</th></tr></thead><tbody>
+    <tr><td class="num">4118</td><td class="num">1206</td></tr></tbody></table></div>
+  <p class="res">1 row · 24 s · read 41.3 M rows, 19.6 GB <span class="pill est">est</span> · all kind 1 content of an archive of 1.4 G events: 3 to 6 min (architecture rev 2) <span class="pill est">est</span></p>
+  <div class="term">reader@localhost :) <span class="cmd">SELECT count() FROM bigbrotr.events WHERE positionCaseInsensitive(content, 'negentropy') &gt; 0;</span>
+<span class="err">Code: 159. DB::Exception: Timeout exceeded: elapsed 600.000312 seconds, maximum: 600. (TIMEOUT_EXCEEDED)</span>
+<span class="dim">hint: add kind and a created_at range, or raise max_execution_time for this session (SET max_execution_time = 3600)</span>
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> La stessa ricerca su tutto l'archivio, senza kind né intervallo, colpisce il limite del profilo. Con <code>readonly = 2</code> l'utente può alzarlo per la sessione, ma solo fino al massimo del profilo (3600 s); memoria e risultato restano fissi.</p></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="http">
+  <h2>API HTTP</h2>
+  <p>Risorse REST con i campi dei filtri NIP-01 come parametri di query, più un endpoint <code>POST</code> per i filtri lunghi. Arriva in v0.6. Tutte le risposte sono JSON; gli id sono hex minuscoli; ogni pagina porta il cursore, <code>exact</code> e <code>as_of</code>.</p>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Metodo e percorso</th><th>Cosa restituisce</th><th>Percorso del nucleo</th><th>Release</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">GET /v1/events/{id}</td><td>evento firmato, livello di archiviazione, riassunto dei sighting</td><td>id_index</td><td>v0.6</td></tr>
+      <tr><td class="mono">GET /v1/events/{id}/sightings</td><td>relay, metodo, first seen, transizioni gone/back; <code>coverage</code> in tre stati</td><td>id_index, sightings</td><td>v0.6</td></tr>
+      <tr><td class="mono">GET /v1/events?authors=&amp;kinds=&amp;%23t=&amp;since=&amp;until=&amp;relay=</td><td>pagina di eventi, più recenti prima</td><td>secondo il filtro</td><td>v0.6 (per autore e kind, per tag)</td></tr>
+      <tr><td class="mono">POST /v1/events/query</td><td>stessa cosa con un filtro NIP-01 nel corpo</td><td>secondo il filtro</td><td>v0.6</td></tr>
+      <tr><td class="mono">GET /v1/count?&lt;filter&gt;</td><td><code>{"count", "exact", "basis"}</code></td><td>secondo il filtro</td><td>v0.6</td></tr>
+      <tr><td class="mono">GET /v1/relays?scope=&amp;state=&amp;health=&amp;network=&amp;nip=</td><td>elenco dei relay con filtri; <code>state</code> del registro, <code>health</code> dei controlli</td><td>relays, PostgreSQL</td><td>v0.6</td></tr>
+      <tr><td class="mono">GET /v1/relays/{scheme}/{host}[/path]</td><td>un relay; sotto: <code>/checks</code>, <code>/sessions</code>, <code>/docs</code></td><td>relays, checks, sessions</td><td>v0.6</td></tr>
+      <tr><td class="mono">GET /v1/authors/{pubkey}</td><td>profilo corrente, conteggi per kind, relay dichiarati</td><td>events, current</td><td>v0.8</td></tr>
+      <tr><td class="mono">GET /v1/stats/kinds?period=day</td><td>eventi per giorno e kind</td><td>tabelle analitiche</td><td>v0.8</td></tr>
+      <tr><td class="mono">GET /v1/status, /v1/config</td><td>stato dei ruoli, configurazione caricata</td><td>PostgreSQL</td><td>v0.3 se C-WEB-4 A, altrimenti v0.6</td></tr>
+      <tr><td class="mono">GET /openapi.json, /docs</td><td>schema OpenAPI 3.1, riferimento leggibile</td><td>—</td><td>v0.6</td></tr>
+    </tbody></table></div>
+
+  <h3>Convenzioni</h3>
+  <dl class="kv">
+    <dt>id</dt><dd>In risposta sempre hex minuscolo a 64 caratteri. In ingresso anche <code>note1…</code>, <code>nevent1…</code>, <code>npub1…</code>, <code>nprofile1…</code>.</dd>
+    <dt>tempo</dt><dd><code>created_at</code> in secondi (come Nostr); i tempi locali in millisecondi con suffisso: <code>first_seen_ms</code>, <code>at_ms</code>. Tutti interi sotto 2⁵³.</dd>
+    <dt>pagine</dt><dd><code>{"items": [...], "next": "…" | null, "exact": bool, "as_of_ms": …}</code>. Ordine fisso per risorsa: eventi per <code>(created_at DESC, id ASC)</code>, relay per il parametro <code>sort</code> poi URL.</dd>
+    <dt>limiti</dt><dd><code>limit</code> di default 100, massimo 500; al massimo 1.000 valori per lista (<code>ids</code>, <code>authors</code>, tag).</dd>
+    <dt>livelli</dt><dd>Un evento salvato <code>lean</code> ha <code>"content": null</code> e tiene tag e firma. Uno <code>meta</code> ha anche <code>"tags": null</code> e <code>"sig": null</code>: meta è <code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code> (C-CFG-4 ★). La firma è stata verificata all'ammissione sull'evento completo in ogni caso (<code>verified.at = "admission"</code>), ma solo un evento <code>full</code> si può restituire come evento Nostr. Il campo <code>stored</code> lo dice sempre.</dd>
+    <dt>relay</dt><dd>Nel percorso come schema, host e percorso: <code>/v1/relays/wss/relay.primal.net</code> (C-API-7). Due campi distinti con le parole di C-PRD-14: <code>state</code> (<code>active</code>, <code>dormant</code>, <code>blocked</code>: cosa fa BigBrotr con il relay) e <code>health</code> (<code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>: cosa dicono gli ultimi controlli, calcolata dal census con le soglie di C-CEN-10).</dd>
+    <dt>metodo</dt><dd>Ogni superficie chiama <code>method</code> la prova di un sighting: <code>live</code>, <code>req</code>, <code>neg</code>, <code>import</code>. La colonna grezza di <code>bigbrotr.sightings</code> si chiama <code>src</code>.</dd>
+    <dt>versioni</dt><dd><code>/v1</code> cambia solo aggiungendo campi; una <code>/v2</code> conviverebbe con la v1 per almeno due release.</dd>
+  </dl>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-5</span>Stile dell'API<span class="st pill open">da decidere</span></div>
+    <p class="why">Decide la forma di tutte le integrazioni, della UI e dello schema OpenAPI.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Risorse REST con i campi NIP-01 come parametri, più <code>POST /v1/events/query</code></b> per i filtri lunghi. Leggibile con <code>curl</code>, OpenAPI chiaro, stessi nomi dei filtri Nostr, un solo parser nel nucleo.</div></li>
+      <li><span class="m">B</span><div><b>Un solo endpoint di query</b> che riceve un filtro NIP-01. Uguale al relay. Contro: la provenienza e i relay non stanno in un filtro; nessuna risorsa da linkare.</div></li>
+      <li><span class="m">C</span><div><b>Specchio delle tabelle</b> (come l'API Python). Nessun progetto. Contro: lo schema interno diventa contratto; la paginazione a offset del predecessore si fermava a 100.000 righe.</div></li>
+      <li><span class="m">D</span><div><b>GraphQL.</b> Join flessibili. Contro: controllo dei costi difficile, un secondo schema da mantenere.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-6</span>Paginazione<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Cursore keyset senza stato</b>: <code>base64url</code> della chiave di ordinamento dell'ultima riga più l'hash del filtro. Costo costante a ogni pagina, nessuna tabella di cursori sul server; un cursore usato con un altro filtro è un errore 400.</div></li>
+      <li><span class="m">B</span><div><b>Offset e limit.</b> Semplice da capire. Contro: ogni pagina rilegge le precedenti; il predecessore doveva fermarsi a 100.000.</div></li>
+      <li><span class="m">C</span><div><b>Cursori sul server</b> con scadenza. Pagine coerenti. Contro: stato da pulire, e un riavvio li invalida tutti.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-7</span>Come si scrive un relay in un URL<span class="st pill open">da decidere</span></div>
+    <p class="why">Un URL di relay contiene <code>://</code>, a volte una porta e un percorso. Deve stare in un percorso HTTP e nella barra degli indirizzi della UI.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Schema come primo segmento, poi host e percorso così come sono</b>: <code>/v1/relays/wss/relay.primal.net</code>, <code>/v1/relays/ws/abc….onion</code>, <code>/v1/relays/wss/example.com:4443/nostr</code>. Leggibile, uguale tra installazioni diverse, nessuna codifica.</div></li>
+      <li><span class="m">B</span><div><b>URL codificato</b>: <code>/v1/relays/wss%3A%2F%2Frelay.primal.net</code>. Standard. Contro: illeggibile e fragile nei proxy.</div></li>
+      <li><span class="m">C</span><div><b>Id numerico interno</b>: <code>/v1/relays/7</code>. Corto. Contro: diverso in ogni installazione, inutile da condividere.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-8</span>Come appare un evento salvato senza contenuto<span class="st pill open">da decidere</span></div>
+    <p class="why">Con i livelli <code>lean</code> e <code>meta</code> alcuni eventi non hanno contenuto, tag o firma. Un client che riceve <code>"content": ""</code> lo crede vero.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Stessa forma, campi mancanti a <code>null</code>, più <code>"stored"</code></b>. Un parser NIP-01 rigido rifiuta l'oggetto invece di accettare un falso; chi legge l'API vede subito il livello.</div></li>
+      <li><span class="m">B</span><div><b>Campi omessi.</b> Più compatto. Contro: un campo assente si confonde con un bug.</div></li>
+      <li><span class="m">C</span><div><b>Stringa vuota</b> per il contenuto. Compatibile con ogni client. Contro: è esattamente l'errore da evitare.</div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="http-esempi">
+  <h2>Richieste e risposte</h2>
+  <p>Nove chiamate complete, come le vedrebbe chi scrive uno script contro la propria installazione. Gli header mostrati sono quelli che contano.</p>
+
+  <div class="ep"><span class="verb">GET</span><span class="path">/v1/events/{id}</span><span class="rel pill later">v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -si http://localhost:7070/v1/events/note1n5ku2g4lx5m8twwn5sx9cwfzsmsyg4pfdyel6tkej994tj5t7p4sp9yzg7</span>
+HTTP/1.1 200 OK
+content-type: application/json
+cache-control: private, max-age=60
+x-request-id: 01JEZ6Q4T8M2V9K3R7C5N1B0XA
+x-bigbrotr-as-of-ms: 1796812937104
+
+{
+  "event": {
+    "id": "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b",
+    "pubkey": "74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742",
+    "created_at": 1795874591,
+    "kind": 1,
+    "tags": [["t", "nostr"], ["t", "relays"]],
+    "content": "Ran the relay overlap numbers again on last month. Three of the big relays are near mirrors of each other, Jaccard above 0.95. The long tail is where the unique stuff lives. #nostr #relays",
+    "sig": "1a26f3c041b7a011147fba838553109abe0a91ed7c90ba3374454e60f3d34d709403798fd869f4d46ed28e05c176e5c9c1de94e302e8d83086d0e638faeb2107"
+  },
+  "stored": "full",
+  "verified": { "id": true, "sig": true, "at": "admission" },
+  "first_insert_day": "2026-11-28",
+  "sightings": { "relays": 27, "first_seen_ms": 1795874591412, "by_method": { "live": 10, "req": 15, "neg": 2 }, "gone": 1 },
+  "marks": { "deleted": false, "expired": false },
+  "links": { "sightings": "/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings" }
+}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> In ingresso un <code>note1</code>, in uscita hex. <code>verified.at = "admission"</code>: la firma è stata controllata sull'evento completo quando è entrato.</p>
+
+  <div class="ep"><span class="verb">GET</span><span class="path">/v1/events/{id}/sightings</span><span class="rel pill later">v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings?limit=3'</span>
+{
+  "items": [
+    { "relay": "wss://relay.damus.io",     "method": "live", "first_seen_ms": 1795874591412, "delay_ms": 412,
+      "session": 81204331, "transitions": [] },
+    { "relay": "wss://nos.lol",            "method": "live", "first_seen_ms": 1795874591470, "delay_ms": 470,
+      "session": 81204877, "transitions": [] },
+    { "relay": "wss://relay.primal.net",   "method": "live", "first_seen_ms": 1795874591519, "delay_ms": 519,
+      "session": 81204102, "transitions": [] }
+  ],
+  "provenance": "all",
+  "coverage": { "seen": 27, "not_seen_in_covered_window": 1203, "unknown": 252 },
+  "next": "eyJrIjpbMTc5NTg3NDU5MTUxOSwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiYzhhMSJ9",
+  "exact": true,
+  "as_of_ms": 1796812937104
+}
+<span class="p">$</span> <span class="cmd">curl -s '…/sightings?limit=3&amp;cursor=eyJrIjpbMTc5NTg3NDU5MTUxOSwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiYzhhMSJ9' | jq -c '.items[] | [.relay, .method, .delay_ms, .transitions]'</span>
+["wss://relay.snort.social","live",902,[{"state":"gone","at_ms":1796224200000,"session":81630044}]]
+["wss://nostr.wine","live",1301,[]]
+["wss://offchain.pub","live",2088,[]]
+<span class="p">$</span> <span class="cmd">curl -s '…/sightings?coverage=not_seen_in_covered_window&amp;limit=2' | jq -c '.items[]'</span>
+{"relay":"wss://nostr.einundzwanzig.space","coverage":"not_seen_in_covered_window","proof":{"session":81388120,"method":"neg","access":"anon","t_from":1795824000,"t_to":1795910400,"status":"ok","ended_ms":1796302818004}}
+{"relay":"wss://relay.current.fyi","coverage":"not_seen_in_covered_window","proof":{"session":81266019,"method":"req","access":"anon","t_from":1795867200,"t_to":1795878000,"status":"ok","ended_ms":1795889702118}}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il cursore è opaco ma senza stato: contiene l'ultima chiave e l'hash del filtro. Le transizioni <code>gone</code>/<code>back</code> vengono dalle verifiche successive. <code>coverage</code> divide i relay raccolti in tre stati con le parole di C-PRD-11: <code>seen</code> (un sighting), <code>not_seen_in_covered_window</code> (una sessione <code>ok</code> copriva il <code>created_at</code> dell'evento per quel relay e quella classe di accesso, senza trovarlo), <code>unknown</code> (nessuna sessione così). Per default <code>items</code> elenca solo i <code>seen</code>; il parametro <code>coverage</code> chiede gli altri, ognuno con la sessione che fa da prova. Con <code>"provenance": "off"</code> (C-CFG-5) <code>items</code> ha una sola riga, il primo avvistamento, e <code>coverage</code> è <code>null</code>: senza le righe per relay non si può dire chi non l'aveva.</p>
+
+  <div class="ep"><span class="verb">GET</span><span class="path">/v1/events?authors=…&amp;kinds=…</span><span class="rel pill later">v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -s 'http://localhost:7070/v1/events?authors=npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6&amp;kinds=1,30023&amp;since=1793491200&amp;limit=2'</span>
+{
+  "items": [
+    { "id": "c25bcd77f57d7ededf123ff56bb58423973e8a83f09203e1309ae558b615ea93", "pubkey": "74b5e5ee…9742",
+      "created_at": 1796724012, "kind": 1, "tags": [], "content": "gm. backfill of 2023 done on my box, 41% of one relay still refuses old windows", "sig": "…",
+      "stored": "full" },
+    { "id": "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b", "pubkey": "74b5e5ee…9742",
+      "created_at": 1795874591, "kind": 1, "tags": [["t","nostr"],["t","relays"]], "content": "Ran the relay overlap numbers…", "sig": "…",
+      "stored": "full" }
+  ],
+  "next": "eyJrIjpbMTc5NTg3NDU5MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ",
+  "exact": true,
+  "as_of_ms": 1796812937104,
+  "plan": "events_key"
+}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Gli id e le firme sono abbreviati qui solo per spazio; l'API li restituisce sempre completi. <code>plan</code> dice quale percorso ha scelto il nucleo, utile quando una query è lenta.</p>
+
+  <div class="ep"><span class="verb post">POST</span><span class="path">/v1/events/query</span><span class="rel pill later">v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -s http://localhost:7070/v1/events/query -H 'content-type: application/json' -d @- &lt;&lt;'EOF'</span>
+{ "filter": { "kinds": [1], "#t": ["relays"], "since": 1796083200, "limit": 2 },
+  "relay": "wss://relay.nostr.bg" }
+EOF
+{
+  "items": [
+    { "id": "1b11c4048c765090578645697979ef9a6aa73c40a65490a1a0cdac4175f8de15", "kind": 1, "created_at": 1796690841,
+      "pubkey": "39a21d59b794ce3bc016329b17ea63d9ef3826c27207bf7c719c4631134afe26", "tags": [["t","relays"]],
+      "content": "which relays keep old notes? asking for a research project", "sig": "…", "stored": "full" },
+    { "id": "c49f6cc40db8f5135e961df1a746d0e2a2eb6f7ce904e1d38fdd38287f9540d5", "kind": 1, "created_at": 1796311207,
+      "pubkey": "a58317461b2f35a49e23d7196c374adcaa907bd487130172244e29f6f13eea1d", "tags": [["t","relays"],["t","nostr"]],
+      "content": "running my own relay since 2023, AMA", "sig": "…", "stored": "full" }
+  ],
+  "next": null,
+  "exact": true,
+  "as_of_ms": 1796812937104,
+  "plan": "tags"
+}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il corpo accetta un filtro NIP-01 così com'è (incluso <code>"#t"</code>, scomodo nei parametri di query) più il campo esteso <code>relay</code>: solo eventi visti su quel relay.</p>
+
+  <div class="ep"><span class="verb">GET</span><span class="path">/v1/count</span><span class="rel pill later">v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -s 'http://localhost:7070/v1/count?kinds=7&amp;%23e=9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'</span>
+{ "count": 412, "exact": false, "basis": "tags rows, not yet merged for insert day 2026-12-09", "as_of_ms": 1796812937104 }
+
+<span class="p">$</span> <span class="cmd">curl -s 'http://localhost:7070/v1/count?kinds=7&amp;%23e=9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b&amp;exact=true'</span>
+{ "count": 409, "exact": true, "basis": "distinct ids", "as_of_ms": 1796812937104 }
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Un conteggio dice sempre se è esatto e su cosa si basa. La scrittura è at-least-once: finché ClickHouse non fonde le righe ripetute, un conteggio veloce può superare quello esatto.</p>
+
+  <div class="ep"><span class="verb">GET</span><span class="path">/v1/relays?health=up&amp;network=tor&amp;nip=77</span><span class="rel pill later">v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -s 'http://localhost:7070/v1/relays?scope=known&amp;health=up&amp;network=tor&amp;nip=77&amp;limit=2'</span>
+{
+  "items": [
+    { "url": "ws://b4voatfewepxnoe6mmscu24mc63btre4r4n6ygdvxnjqaghpbct52c63.onion", "network": "tor",
+      "state": "active", "health": "up", "collected": true, "software": "strfry", "version": "1.0.4",
+      "supported_nips": [1, 11, 40, 77], "rtt_open_ms": 1904, "last_check_ms": 1796812800000,
+      "events_30d": 410204, "only_here_30d": 0.072,
+      "links": { "self": "/v1/relays/ws/b4voatfewepxnoe6mmscu24mc63btre4r4n6ygdvxnjqaghpbct52c63.onion" } },
+    { "url": "ws://mlzqqphwnt5o6abswfrafsxjfnkq726ebu7gptmp4mglwshyte63hyzr.onion", "network": "tor",
+      "state": "active", "health": "up", "collected": false, "software": "nostr-rs-relay", "version": "0.9.0",
+      "supported_nips": [1, 11, 42, 77], "rtt_open_ms": 2610, "last_check_ms": 1796812740000,
+      "events_30d": null, "only_here_30d": null,
+      "links": { "self": "/v1/relays/ws/mlzqqphwnt5o6abswfrafsxjfnkq726ebu7gptmp4mglwshyte63hyzr.onion" } }
+  ],
+  "next": "eyJrIjpbIndzOi8vbWx6cXFwaHdudDVvNmFic3dmcmFmc3hqZm5rcTcyNmVidTdncHRtcDRtZ2x3c2h5dGU2M2h5enIub25pb24iXX0",
+  "exact": true,
+  "as_of_ms": 1796812937104
+}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il secondo relay è conosciuto ma non raccolto: <code>events_30d</code> è <code>null</code>, non 0. <code>state</code> e <code>health</code> sono due campi: un relay <code>active</code> può essere <code>down</code> da un'ora senza diventare <code>dormant</code> (C-PRD-14, C-CEN-10).</p>
+
+  <div class="ep"><span class="verb">GET</span><span class="path">/v1/relays/{scheme}/{host}[/path]</span><span class="rel pill later">v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -si http://localhost:7070/v1/relays/wss/relay.example.com</span>
+HTTP/1.1 200 OK
+content-type: application/json
+cache-control: private, max-age=60
+
+{
+  "url": "wss://relay.example.com", "network": "clearnet", "state": "active", "health": "up",
+  "collected": true,
+  "discovered": { "at_ms": 1710144171000, "source": "event" },
+  "latest": {
+    "rtt":   { "at_ms": 1796825112000, "ok": true, "open_ms": 187, "read_ms": 243, "write_ms": null },
+    "nip11": { "at_ms": 1796824803000, "ok": true, "software": "strfry", "version": "1.0.4",
+               "supported_nips": [1, 2, 4, 9, 11, 22, 28, 40, 70, 77], "conformance_errors": [], "rule_version": 1 },
+    "ssl":   { "at_ms": 1796817641000, "ok": true, "valid": true, "expires_ms": 1801180799000, "issuer": "Let's Encrypt" },
+    "dns":   { "at_ms": 1796817641000, "ok": true, "ips": ["203.0.113.45"], "ttl": 300 },
+    "http":  { "at_ms": 1796817641000, "ok": true, "status": 101, "server": "nginx/1.26.2" },
+    "net":   null,
+    "geo":   null
+  },
+  "uptime": { "7d": 0.991, "30d": 0.984, "basis": "rtt rounds, unknown rounds excluded" },
+  "collection": { "events_30d": 38204117, "only_here_30d": 0.004, "history_from": 1609459200 },
+  "links": {
+    "checks":   "/v1/relays/wss/relay.example.com/checks",
+    "docs":     "/v1/relays/wss/relay.example.com/docs",
+    "sessions": "/v1/relays/wss/relay.example.com/sessions"
+  },
+  "as_of_ms": 1796825190104
+}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Una sola risorsa, non una pagina: niente <code>items</code> né cursore, ma sempre <code>as_of_ms</code>. <code>latest</code> ha una voce per ognuno dei sette controlli del census; <code>net</code> e <code>geo</code> sono <code>null</code>, non assenti, perché qui non c'è un database ASN o geo: il client distingue "non misurato" da "nessun valore". Gli indirizzi sono di documentazione (203.0.113.0/24).</p>
+
+  <div class="ep"><span class="verb">GET</span><span class="path">/v1/relays/{scheme}/{host}/checks</span><span class="rel pill later">v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/checks?type=rtt&amp;since=1796688000&amp;limit=3'</span>
+{
+  "relay": "wss://relay.primal.net",
+  "items": [
+    { "type": "rtt", "round": 1748, "ok": true,  "open_ms": 71, "read_ms": 97, "write_ms": null, "at_ms": 1796812803000 },
+    { "type": "rtt", "round": 1747, "ok": true,  "open_ms": 69, "read_ms": 94, "write_ms": null, "at_ms": 1796812503000 },
+    { "type": "rtt", "round": 1746, "ok": false, "reason": "timeout", "detail": "no TCP connect in 10 s",
+      "open_ms": null, "read_ms": null, "write_ms": null, "at_ms": 1796812203000 }
+  ],
+  "next": "eyJrIjpbMTc5NjgxMjQwMzAwMF19",
+  "exact": true,
+  "as_of_ms": 1796812937104
+}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Un fallimento dice il motivo con le parole della colonna <code>reason</code> del census (<code>dns</code>, <code>tls</code>, <code>timeout</code>, <code>refused</code>, <code>auth</code>, <code>invalid_nip11</code>, <code>proxy</code>), mai solo "down", e una fase non raggiunta è <code>null</code>, mai 0 ms. Il round 1746 fallito ha portato il relay in <code>flaky</code>; il 1747 riuscito lo ha riportato in <code>up</code>. I controlli esistono dalla v0.5, con il census attivo.</p>
+
+  <div class="ep"><span class="verb">GET</span><span class="path">/v1/status</span><span class="rel pill later">v0.3 se C-WEB-4 A · altrimenti v0.6</span></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -s http://localhost:7070/v1/status | jq '{roles: [.roles[] | {role, state, heartbeat_age_s}], lag: .lag_p95_s, alarms}'</span>
+{
+  "roles": [
+    { "role": "collect",  "state": "running", "heartbeat_age_s": 4 },
+    { "role": "census",   "state": "running", "heartbeat_age_s": 7 },
+    { "role": "serve",    "state": "running", "heartbeat_age_s": 0 },
+    { "role": "maintain", "state": "running", "heartbeat_age_s": 9 }
+  ],
+  "lag": { "admit": 0.03, "epoch": 2.0, "chain": 0.41, "derived": 0.9, "queryable": 3.3 },
+  "alarms": []
+}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> La risorsa che la pagina di stato e un controllo esterno (cron, Uptime Kuma) leggono. Funziona anche con ClickHouse fermo: viene da PostgreSQL.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="errori">
+  <h2>Errori e budget</h2>
+  <p>Tutti gli errori usano <code>application/problem+json</code> (RFC 9457): <code>type</code>, <code>title</code>, <code>status</code>, <code>detail</code>, più campi propri. Il <code>type</code> è un percorso relativo che l'istanza stessa documenta in <code>/docs/problems</code>. Ogni errore ha l'id di richiesta che si ritrova nei log.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">curl -si 'http://localhost:7070/v1/events?kinds=1&amp;limit=500&amp;since=1577836800'</span>
+HTTP/1.1 422 Unprocessable Content
+content-type: application/problem+json
+x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
+
+{
+  "type": "/docs/problems#query-too-broad",
+  "title": "The filter needs more than one request budget",
+  "status": 422,
+  "detail": "kinds=[1] since 2020-01-01 has no read path inside a kind ordered by time; the plan would read about 1.9 G rows, the budget is 200 M rows or 10 s.",
+  "budget": { "max_rows_to_read": 200000000, "max_time_ms": 10000 },
+  "fix": ["add authors", "add a single-letter tag such as #t", "narrow since/until to one day", "use SQL for scans"],
+  "request_id": "01JEZ7B1Q0D5F8T2W6H4Y9M3KC"
+}
+
+<span class="p">$</span> <span class="cmd">curl -si 'http://localhost:7070/v1/events/c25bcd77f57d7ededf123ff56bb58423973e8a83f09203e1309ae558b615ea94'</span>
+HTTP/1.1 503 Service Unavailable
+content-type: application/problem+json
+retry-after: 120
+
+{
+  "type": "/docs/problems#index-incomplete",
+  "title": "Not found in the id index, which is being rebuilt",
+  "status": 503,
+  "detail": "insert day 2026-12-08 is marked for rebuild (73% done); the event may be stored. Ask again later or use bb.event in SQL.",
+  "request_id": "01JEZ7C9N4A1S6E0K8P2G5V7RD"
+}
+
+<span class="p">$</span> <span class="cmd">curl -si 'http://localhost:7070/v1/events?kinds=1&amp;authors=74b5…9742&amp;cursor=eyJrIjpbMTc5NTg3NDU5MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ'</span>
+HTTP/1.1 400 Bad Request
+content-type: application/problem+json
+
+{
+  "type": "/docs/problems#cursor-filter-mismatch",
+  "title": "This cursor belongs to another filter",
+  "status": 400,
+  "detail": "the cursor was made for filter hash 44e0, this request has hash 9b17 (kinds changed from 1,30023 to 1). Drop the cursor to start again.",
+  "request_id": "01JEZ7D2H8B3Q5R1M6T0X4W9ZN"
+}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il 422 non dice solo "no": dice perché, quanto sarebbe costato, e quali campi aggiungere. Il 503 con <code>retry-after</code> evita che un id temporaneamente non indicizzato sembri inesistente.</p>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>type</th><th class="num">status</th><th>Quando</th><th>Cosa fare</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">invalid-filter</td><td class="num">400</td><td>campo sconosciuto, id non valido, troppi valori in una lista; <code>errors[]</code> elenca ogni campo</td><td>correggere i campi indicati</td></tr>
+      <tr><td class="mono">cursor-filter-mismatch</td><td class="num">400</td><td>cursore di un altro filtro</td><td>ripartire senza cursore</td></tr>
+      <tr><td class="mono">token-required</td><td class="num">401</td><td>istanza esposta in rete, nessun token</td><td><code>Authorization: Bearer …</code></td></tr>
+      <tr><td class="mono">not-found</td><td class="num">404</td><td>id o relay non presenti, indice completo</td><td>—</td></tr>
+      <tr><td class="mono">query-too-broad</td><td class="num">422</td><td>il piano supera il budget della richiesta</td><td>restringere, o usare SQL</td></tr>
+      <tr><td class="mono">rate-limited</td><td class="num">429</td><td>quota del token finita (solo con limiti attivi)</td><td>attendere <code>retry-after</code></td></tr>
+      <tr><td class="mono">index-incomplete</td><td class="num">503</td><td>indice derivato in ricostruzione</td><td>attendere <code>retry-after</code></td></tr>
+      <tr><td class="mono">store-unavailable</td><td class="num">503</td><td>ClickHouse non risponde</td><td>vedere <code>/v1/status</code></td></tr>
+    </tbody></table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-9</span>Formato degli errori<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>RFC 9457 <code>problem+json</code></b>, con <code>type</code> relativo documentato dall'istanza e i campi propri <code>fix</code>, <code>budget</code>, <code>errors</code>, <code>request_id</code>. Standard, leggibile da librerie esistenti.</div></li>
+      <li><span class="m">B</span><div><b>Formato proprio</b> <code>{"error": {"code", "message"}}</code>. Familiare. Contro: un formato in più da documentare, nessun vantaggio.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-10</span>Cosa risponde l'API quando un filtro è troppo costoso<span class="st pill open">da decidere</span></div>
+    <p class="why">Su un'istanza grande una sola richiesta senza autori né tag può leggere miliardi di righe e rallentare la raccolta, che divide la macchina.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Budget per richiesta</b> (righe da leggere e 10 s), stimato dal piano prima di eseguire; oltre il budget un 422 con i campi da aggiungere. Prevedibile; la collezione non soffre mai per una lettura.</div></li>
+      <li><span class="m">B</span><div><b>Eseguire e tagliare a tempo</b>, restituendo i risultati parziali. Dà sempre qualcosa. Contro: risultati incompleti che sembrano completi, e il lavoro è già stato speso.</div></li>
+      <li><span class="m">C</span><div><b>Nessun limite</b>: è la propria istanza. Contro: un errore in uno script ferma la raccolta.</div></li>
+    </ol>
+    <div class="dep">Si decide con: misura (il budget di default viene dal test di carico con letture attive).</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="openapi">
+  <h2>OpenAPI</h2>
+  <p>Lo schema si genera dal codice (utoipa, OpenAPI 3.1), si committa in <code>docs/openapi.json</code> e la CI fallisce se il file committato differisce da quello generato. <code>/openapi.json</code> lo serve; <code>/docs</code> mostra un riferimento HTML generato in build, senza script esterni.</p>
+  <pre class="code"><span class="k">openapi:</span> 3.1.0
+<span class="k">info:</span> { <span class="k">title:</span> BigBrotr, <span class="k">version:</span> 0.6.0 }
+<span class="k">paths:</span>
+  <span class="s">/v1/events/{id}:</span>
+    <span class="k">get:</span>
+      <span class="k">operationId:</span> getEvent
+      <span class="k">summary:</span> One event, its storage level and a summary of its sightings
+      <span class="k">parameters:</span>
+        - { <span class="k">name:</span> id, <span class="k">in:</span> path, <span class="k">required:</span> true,
+            <span class="k">schema:</span> { <span class="k">type:</span> string, <span class="k">pattern:</span> <span class="s">'^([0-9a-f]{64}|note1[02-9ac-hj-np-z]+|nevent1[02-9ac-hj-np-z]+)$'</span> } }
+      <span class="k">responses:</span>
+        <span class="s">'200':</span> { <span class="k">content:</span> { application/json: { <span class="k">schema:</span> { <span class="k">$ref:</span> <span class="s">'#/components/schemas/EventView'</span> } } } }
+        <span class="s">'404':</span> { <span class="k">$ref:</span> <span class="s">'#/components/responses/Problem'</span> }
+        <span class="s">'503':</span> { <span class="k">$ref:</span> <span class="s">'#/components/responses/Problem'</span> }
+<span class="k">components:</span>
+  <span class="k">schemas:</span>
+    <span class="k">Event:</span>
+      <span class="k">type:</span> object
+      <span class="k">required:</span> [id, pubkey, created_at, kind, tags, content, sig]
+      <span class="k">properties:</span>
+        <span class="k">id:</span>         { <span class="k">type:</span> string, <span class="k">pattern:</span> <span class="s">'^[0-9a-f]{64}$'</span> }
+        <span class="k">pubkey:</span>     { <span class="k">type:</span> string, <span class="k">pattern:</span> <span class="s">'^[0-9a-f]{64}$'</span> }
+        <span class="k">created_at:</span> { <span class="k">type:</span> integer, <span class="k">format:</span> int64, <span class="k">description:</span> <span class="s">seconds, as signed</span> }
+        <span class="k">kind:</span>       { <span class="k">type:</span> integer, <span class="k">minimum:</span> 0, <span class="k">maximum:</span> 65535 }
+        <span class="k">tags:</span>       { <span class="k">type:</span> [array, <span class="s">'null'</span>], <span class="k">items:</span> { <span class="k">type:</span> array, <span class="k">items:</span> { <span class="k">type:</span> string } }, <span class="k">description:</span> <span class="s">null when stored = meta</span> }
+        <span class="k">content:</span>    { <span class="k">type:</span> [string, <span class="s">'null'</span>], <span class="k">description:</span> <span class="s">null when stored is lean or meta</span> }
+        <span class="k">sig:</span>        { <span class="k">type:</span> [string, <span class="s">'null'</span>], <span class="k">pattern:</span> <span class="s">'^[0-9a-f]{128}$'</span>, <span class="k">description:</span> <span class="s">null when stored = meta (C-CFG-4)</span> }
+    <span class="k">EventView:</span>
+      <span class="k">type:</span> object
+      <span class="k">properties:</span>
+        <span class="k">event:</span>     { <span class="k">$ref:</span> <span class="s">'#/components/schemas/Event'</span> }
+        <span class="k">stored:</span>    { <span class="k">type:</span> string, <span class="k">enum:</span> [full, lean, meta] }
+        <span class="k">verified:</span>  { <span class="k">type:</span> object, <span class="k">properties:</span> { <span class="k">id:</span> {<span class="k">type:</span> boolean}, <span class="k">sig:</span> {<span class="k">type:</span> boolean}, <span class="k">at:</span> {<span class="k">const:</span> admission} } }
+        <span class="k">sightings:</span> { <span class="k">$ref:</span> <span class="s">'#/components/schemas/SightingSummary'</span> }
+    <span class="k">Page:</span>
+      <span class="k">type:</span> object
+      <span class="k">required:</span> [items, next, exact, as_of_ms]
+      <span class="k">properties:</span>
+        <span class="k">next:</span>     { <span class="k">type:</span> [string, <span class="s">'null'</span>], <span class="k">description:</span> <span class="s">opaque keyset cursor bound to the filter</span> }
+        <span class="k">exact:</span>    { <span class="k">type:</span> boolean }
+        <span class="k">as_of_ms:</span> { <span class="k">type:</span> integer, <span class="k">description:</span> <span class="s">last acknowledged write epoch</span> }</pre>
+  <p class="termcap"><span class="pill mock">mockup</span> Estratto. Lo schema completo nasce dal codice, non si scrive a mano.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="accesso">
+  <h2>Accesso, token e limiti</h2>
+  <p>Le regole sono quelle della <a href="web.html#accesso">UI</a>, perché è lo stesso processo: per default solo loopback e nessun token; fuori dal loopback il binario rifiuta di partire senza un file di token. Lo stesso token vale per API, relay (con NIP-42 o header), MCP e UI.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">cat /etc/bigbrotr/tokens</span>
+<span class="dim"># name  secret                                             reads per minute (rows)</span>
+ops     9f2c…e1a7                                           unlimited
+laptop  41bd…07c3                                           2G
+agent   c0ff…3b19                                           200M
+<span class="p">$</span> <span class="cmd">curl -si -H "authorization: Bearer $AGENT_TOKEN" 'https://archive.example.net/v1/events?kinds=1&amp;%23t=nostr&amp;limit=100' | grep -i ratelimit</span>
+ratelimit-policy: "rows";q=200000000;w=60
+ratelimit: "rows";r=161204331;t=41
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> I limiti si contano in righe lette, non in richieste: una ricerca per id costa poche migliaia di righe, una scansione milioni. Gli header seguono la bozza IETF RateLimit (non ancora RFC).</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-11</span>Limiti d'uso per default<span class="st pill open">da decidere</span></div>
+    <p class="why">Per un'installazione privata il rischio è un agente o uno script che consumano la macchina, non un abuso dall'esterno.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Budget per richiesta sempre</b> (C-API-10); <b>quota per token in righe al minuto solo se scritta nel file dei token</b>; nessuna quota sul loopback. Chi è solo non vede limiti; chi dà accesso a un agente gli dà un tetto.</div></li>
+      <li><span class="m">B</span><div><b>Quota per IP sempre attiva</b>, come un servizio pubblico. Contro: irrita l'unico utente vero per proteggerlo da nessuno.</div></li>
+      <li><span class="m">C</span><div><b>Nessuna quota</b>, solo il budget per richiesta. Contro: mille richieste piccole di uno script sbagliato restano possibili.</div></li>
+    </ol>
+    <div class="dep">L'autenticazione stessa è la scelta C-WEB-14 (loopback per default, token fuori).</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="export">
+  <h2>Export: Parquet e JSONL</h2>
+  <p>Un comando scrive una cartella autosufficiente: dati partizionati, un manifest scritto per ultimo (se c'è, la cartella è completa), checksum, lo schema e le viste nella forma DuckDB. Serve per analisi fuori da ClickHouse, per una copia leggibile senza il sistema, per passare dati da un'installazione a un'altra. Arriva in v0.6; il backup vero resta <code>BACKUP</code> di ClickHouse più <code>pg_dump</code>.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr export --kinds 1,7 --since 2026-11-01 --until 2026-12-01 --out ./exports/2026-11</span>
+export → ./exports/2026-11 · parquet, zstd
+
+  filter    kinds 1, 7 · created_at 2026-11-01 → 2026-12-01 (UTC)
+  tables    events, sightings, sessions, relays
+  cut       first insert day ≤ 2026-12-09 · data as of 10:58:12Z
+  levels    kind 1 full · kind 7 lean (content not stored, column null)
+  needs     about 98 GB in ./exports <span class="dim">(estimate)</span> · 212 GB free
+
+  events      <span class="ok">████████████████</span>  149,369,213 rows    38 files   36.4 GB    6 min 02 s
+  sightings   <span class="ok">████████████████</span>  3,441,903,112 rows  61 files   58.9 GB   14 min 31 s
+  sessions    <span class="ok">████████████████</span>  2,113,904 rows       1 file     0.2 GB        9 s
+  relays      <span class="ok">████████████████</span>  21,604 rows          1 file     1.1 MB        1 s
+  checksums   <span class="ok">████████████████</span>  101 files · BLAKE3 and SHA-256                   1 min 12 s
+
+<span class="ok">✓</span> ./exports/2026-11 · 95.5 GB · MANIFEST.json written last · 21 min 55 s
+  read it:    duckdb -init ./exports/2026-11/views.sql
+  next time:  bigbrotr export --after ./exports/2026-11/MANIFEST.json --out ./exports/2026-11-d1
+
+<span class="p">$</span> <span class="cmd">bigbrotr export --kinds 30023 --format jsonl --out ./longform</span>
+export → ./longform · jsonl, zstd
+  events      <span class="ok">████████████████</span>  1,904,221 rows       1 file     2.1 GB       41 s
+  sightings   <span class="ok">████████████████</span>  21,882,904 rows      1 file     0.4 GB       12 s
+<span class="ok">✓</span> ./longform · 2.5 GB · 1 min 03 s
+  as a relay import:  zstd -dc ./longform/events.jsonl.zst | strfry import
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il piano dice cosa esporta e quanto spazio serve prima di iniziare; la stima dello spazio è marcata come tale. Come riferimento misurato: l'archivio Python, 167 M eventi con 3,86 G sighting, occupa 111 GB in Parquet <span class="pill meas">meas</span>.</p>
+
+  <h3>La cartella</h3>
+  <div class="tree">exports/2026-11/
+├── MANIFEST.json                         <span class="c"># written last: present = complete</span>
+├── SHA256SUMS                            <span class="c"># sha256sum -c SHA256SUMS works everywhere</span>
+├── SCHEMA.md                             <span class="c"># from the column comments, same text as the SQL reference</span>
+├── views.sql                             <span class="c"># bb.* views in DuckDB form, over the files</span>
+├── relays/part-0000.parquet
+├── sessions/part-0000.parquet            <span class="c"># sessions whose window overlaps the filter</span>
+├── events/month=2026-11/part-0000.parquet … part-0037.parquet
+└── sightings/month=2026-11/part-0000.parquet … part-0060.parquet</div>
+  <dl class="kv">
+    <dt>partizioni</dt><dd>Mese di <code>created_at</code> in stile Hive (<code>month=2026-11</code>), lo stesso taglio delle partizioni di ClickHouse: un mese si legge da solo.</dd>
+    <dt>file</dt><dd>Da 256 MB a 1 GB, ZSTD, ordinati come la chiave dello store, row group di circa 1 M righe <span class="pill est">est</span> (lo studio D li misura).</dd>
+    <dt>colonne</dt><dd>Come le viste <code>bb.*</code>: id in hex, <code>stored</code>, <code>content</code> null se non conservato. <code>schema_version</code> è il numero dell'ultima migrazione ClickHouse applicata (0.6.0 → 0011, come nei mockup di <a href="deploy.html">Installare</a> e <a href="cli.html">CLI</a>); i metadati di ogni file Parquet lo ripetono come <code>bigbrotr.schema_version</code>.</dd>
+    <dt>riproducibile</dt><dd>Selezione per giorno di primo insert (<code>ins</code>), mai per <code>created_at</code> soltanto: due export con lo stesso taglio danno file identici, byte per byte.</dd>
+  </dl>
+
+  <h3>Il manifest</h3>
+  <pre class="code">{
+  <span class="k">"format"</span>: <span class="s">"bigbrotr.export/1"</span>,
+  <span class="k">"created"</span>: <span class="s">"2026-12-09T11:20:07Z"</span>,
+  <span class="k">"software"</span>: { <span class="k">"version"</span>: <span class="s">"0.6.0"</span>, <span class="k">"commit"</span>: <span class="s">"3f9c2ab"</span> },
+  <span class="k">"schema_version"</span>: <span class="n">11</span>,
+  <span class="k">"cut"</span>: { <span class="k">"ins_max_day"</span>: <span class="n">20796</span>, <span class="k">"as_of_ms"</span>: <span class="n">1796813892000</span> },
+  <span class="k">"filter"</span>: { <span class="k">"kinds"</span>: [<span class="n">1</span>, <span class="n">7</span>], <span class="k">"since"</span>: <span class="n">1793491200</span>, <span class="k">"until"</span>: <span class="n">1796083200</span> },
+  <span class="k">"collect"</span>: { <span class="k">"config_hash"</span>: <span class="s">"e67d23e7820c"</span>, <span class="k">"provenance"</span>: <span class="s">"all"</span>, <span class="k">"stored"</span>: { <span class="k">"1"</span>: <span class="s">"full"</span>, <span class="k">"7"</span>: <span class="s">"lean"</span> } },
+  <span class="k">"after"</span>: <span class="n">null</span>,
+  <span class="k">"tables"</span>: {
+    <span class="k">"events"</span>:    { <span class="k">"rows"</span>: <span class="n">149369213</span>,  <span class="k">"files"</span>: <span class="n">38</span> },
+    <span class="k">"sightings"</span>: { <span class="k">"rows"</span>: <span class="n">3441903112</span>, <span class="k">"files"</span>: <span class="n">61</span> },
+    <span class="k">"sessions"</span>:  { <span class="k">"rows"</span>: <span class="n">2113904</span>,    <span class="k">"files"</span>: <span class="n">1</span> },
+    <span class="k">"relays"</span>:    { <span class="k">"rows"</span>: <span class="n">21604</span>,      <span class="k">"files"</span>: <span class="n">1</span> }
+  },
+  <span class="k">"files"</span>: [
+    { <span class="k">"path"</span>: <span class="s">"events/month=2026-11/part-0000.parquet"</span>, <span class="k">"bytes"</span>: <span class="n">981402331</span>, <span class="k">"rows"</span>: <span class="n">4021118</span>,
+      <span class="k">"created_at"</span>: [<span class="n">1793491200</span>, <span class="n">1793563911</span>],
+      <span class="k">"blake3"</span>: <span class="s">"6b1e0c…d40f"</span>, <span class="k">"sha256"</span>: <span class="s">"e3a7f1…90c2"</span> }
+  ]
+}</pre>
+
+  <h3>Leggerlo</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">duckdb -init ./exports/2026-11/views.sql</span>
+<span class="dim">-- Loading resources from ./exports/2026-11/views.sql</span>
+D <span class="cmd">SELECT kind, stored, count(*) AS events, count(content) AS with_content FROM bb.event GROUP BY ALL ORDER BY kind;</span>
+┌───────┬─────────┬───────────┬──────────────┐
+│ kind  │ stored  │  events   │ with_content │
+│ int32 │ varchar │   int64   │    int64     │
+├───────┼─────────┼───────────┼──────────────┤
+│     1 │ full    │  61228311 │     61228311 │
+│     7 │ lean    │  88140902 │            0 │
+└───────┴─────────┴───────────┴──────────────┘
+D <span class="cmd">SELECT relay_url, count(*) AS events FROM bb.sighting WHERE method = 'live' GROUP BY 1 ORDER BY 2 DESC LIMIT 3;</span>
+┌──────────────────────────┬──────────┐
+│        relay_url         │  events  │
+├──────────────────────────┼──────────┤
+│ wss://relay.damus.io     │ 92114877 │
+│ wss://nos.lol            │ 84021166 │
+│ wss://relay.primal.net   │ 71880432 │
+└──────────────────────────┴──────────┘
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Le stesse viste dell'SQL, sui file: una query scritta contro l'istanza gira sull'export senza modifiche.</p>
+
+  <div class="split">
+    <div><h4>Una riga di <code>events.jsonl</code></h4>
+<pre class="code">{<span class="k">"id"</span>:<span class="s">"9d2dc522…ca8bf06b"</span>,<span class="k">"pubkey"</span>:<span class="s">"74b5e5ee…d46e9742"</span>,<span class="k">"created_at"</span>:<span class="n">1795874591</span>,<span class="k">"kind"</span>:<span class="n">1</span>,<span class="k">"tags"</span>:[[<span class="s">"t"</span>,<span class="s">"nostr"</span>],[<span class="s">"t"</span>,<span class="s">"relays"</span>]],<span class="k">"content"</span>:<span class="s">"Ran the relay…"</span>,<span class="k">"sig"</span>:<span class="s">"1a26f3c0…faeb2107"</span>}</pre>
+    <p class="small muted">Esattamente l'evento firmato, niente di più: qualunque relay o strumento lo importa e lo verifica. Gli eventi <code>lean</code> e <code>meta</code> non finiscono in JSONL, perché non sono eventi Nostr validi; il comando lo dice e li conta.</p></div>
+    <div><h4>Una riga di <code>sightings.jsonl</code></h4>
+<pre class="code">{<span class="k">"id"</span>:<span class="s">"9d2dc522…ca8bf06b"</span>,<span class="k">"relay"</span>:<span class="s">"wss://relay.damus.io"</span>,<span class="k">"method"</span>:<span class="s">"live"</span>,<span class="k">"first_seen_ms"</span>:<span class="n">1795874591412</span>}</pre>
+    <p class="small muted">La provenienza in un file a parte, unita per <code>id</code>. Nessun campo inventato dentro l'evento.</p></div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-12</span>Formati di export<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Parquet (default) e JSONL</b>. Parquet per l'analisi (DuckDB, Polars, Spark leggono le partizioni direttamente); JSONL per lo scambio con il mondo Nostr (import in un relay, strumenti a riga di comando). Due scrittori, uno banale.</div></li>
+      <li><span class="m">B</span><div><b>Solo Parquet.</b> Meno codice. Contro: per reimportare in un relay serve una conversione.</div></li>
+      <li><span class="m">C</span><div><b>Anche CSV e Arrow IPC.</b> Più scelta. Contro: CSV perde i tipi e i tag annidati; Arrow IPC non aggiunge nulla a Parquet per file a riposo. CSV resta disponibile in <code>bigbrotr sql --out x.csv</code>.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-13</span>Partizionamento dei file<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Per mese di <code>created_at</code></b>, come le partizioni dello store. Un mese chiuso non cambia più; un export successivo aggiunge solo file nuovi.</div></li>
+      <li><span class="m">B</span><div><b>Per kind e mese.</b> Leggere un solo kind è più veloce. Contro: migliaia di cartelle piccole per i kind rari; i row group filtrano già per kind perché i file sono ordinati per kind.</div></li>
+      <li><span class="m">C</span><div><b>Per giorno.</b> Grana fine. Contro: 30 volte i file, molti sotto la dimensione utile.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-14</span>Dove va la provenienza nel JSONL<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>File separato <code>sightings.jsonl</code></b>; <code>events.jsonl</code> resta puro NIP-01. Importabile ovunque, verificabile riga per riga.</div></li>
+      <li><span class="m">B</span><div><b>Campo extra nell'evento</b> (<code>"_seen": [...]</code>). Un file solo. Contro: molti relay rifiutano campi sconosciuti; l'oggetto non è più l'evento firmato.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-15</span>Export incrementali<span class="st pill open">da decidere</span></div>
+    <p class="why">Chi aggiorna un'analisi ogni settimana non vuole riesportare tutto. Ma la storia aggiunge eventi vecchi in ogni momento: "dopo il 1° dicembre per <code>created_at</code>" perde quelli scoperti dopo.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>--after MANIFEST.json</code>: tutto ciò che è entrato dopo il taglio di quell'export</b> (giorno di primo insert), qualunque sia il <code>created_at</code>. Corretto anche con la storia che arriva tardi; le cartelle si leggono insieme con un glob.</div></li>
+      <li><span class="m">B</span><div><b>Per intervallo di <code>created_at</code>.</b> Intuitivo. Contro: perde in silenzio gli eventi vecchi trovati dopo.</div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="relay">
+  <h2>Relay d'archivio</h2>
+  <p>Un relay Nostr in sola lettura servito da <code>serve</code> su <code>ws://localhost:7070/relay</code>. Qualunque client lo aggiunge come relay di lettura per eventi vecchi; strfry e altre installazioni si sincronizzano con NIP-77. Arriva in v0.9. Serve solo eventi salvati <code>full</code>: un evento senza contenuto non è un evento Nostr valido.</p>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Messaggio</th><th>Comportamento</th><th>Limite</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">REQ</td><td>pagine dallo store in ordine <code>created_at DESC</code>, poi <code>EOSE</code>, poi coda live dalle epoche confermate</td><td><code>max_limit</code> 500, default 100; 20 sottoscrizioni per connessione; filtri senza percorso: <code>CLOSED</code></td></tr>
+      <tr><td class="mono">COUNT</td><td>NIP-45: <code>{"count": n}</code>, con <code>"approximate": true</code> quando non è esatto</td><td>stesso budget di una richiesta HTTP</td></tr>
+      <tr><td class="mono">NEG-OPEN</td><td>NIP-77 sul set del filtro; il client scopre cosa gli manca e lo chiede con <code>REQ {ids}</code></td><td>fino a 1.000.000 di record, oltre: <code>NEG-ERR "blocked: …"</code> con il numero</td></tr>
+      <tr><td class="mono">EVENT</td><td>rifiutato: <code>["OK", id, false, "blocked: read-only archive"]</code></td><td>—</td></tr>
+      <tr><td class="mono">AUTH</td><td>istanza esposta in rete: token nell'header della richiesta di upgrade (<code>Authorization: Bearer</code>), oppure NIP-42 con una pubkey elencata nel file dei token; sul loopback non serve</td><td>8 connessioni per IP</td></tr>
+      <tr><td class="mono">search</td><td>NIP-50 sul contenuto, quando esiste l'indice di testo</td><td>dalla v0.9, dopo lo studio dei costi</td></tr>
+    </tbody></table></div>
+
+  <div class="figure"><svg class="wide seq" viewBox="0 0 1000 388" role="img" aria-label="Sequenza REQ sul relay d'archivio: pagine dallo store, EOSE, poi coda live a ogni epoca confermata">
+    <defs><marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <g font-size="12.5" font-weight="600" text-anchor="middle">
+      <rect x="20" y="16" width="140" height="32" rx="7" class="b"/><text x="90" y="37">client Nostr</text>
+      <rect x="250" y="16" width="150" height="32" rx="7" class="ba"/><text x="325" y="37">serve /relay</text>
+      <rect x="490" y="16" width="140" height="32" rx="7" class="bo"/><text x="560" y="37">query core</text>
+      <rect x="700" y="16" width="130" height="32" rx="7" class="bi"/><text x="765" y="37">ClickHouse</text>
+      <rect x="860" y="16" width="120" height="32" rx="7" class="bw"/><text x="920" y="37">PostgreSQL W</text>
+    </g>
+    <path d="M90 48 V384" class="ed"/><path d="M325 48 V384" class="ed"/><path d="M560 48 V384" class="ed"/><path d="M765 48 V384" class="ed"/><path d="M920 48 V384" class="ed"/>
+    <path d="M90 78 H321" class="e" marker-end="url(#ah3)"/><text x="205" y="72" font-size="11.5" text-anchor="middle">["REQ","a",{"kinds":[1],"authors":[P]}]</text>
+    <path d="M325 104 H556" class="e" marker-end="url(#ah3)"/><text x="440" y="98" font-size="11.5" text-anchor="middle">Filter, limit 100</text>
+    <path d="M560 128 H761" class="ea" marker-end="url(#ah3)"/><text x="660" y="122" font-size="11.5" text-anchor="middle">events key, created_at ≤ W</text>
+    <path d="M765 150 H564" class="e" marker-end="url(#ah3)"/><text x="660" y="164" font-size="11.5" text-anchor="middle" class="tm">100 rows</text>
+    <path d="M325 182 H94" class="e" marker-end="url(#ah3)"/><text x="205" y="176" font-size="11.5" text-anchor="middle">EVENT × 100, then EOSE</text>
+    <rect x="96" y="204" width="884" height="132" rx="8" class="b2" opacity="0.6"/>
+    <text x="110" y="222" font-size="11.5" class="tm">loop, every write epoch (2 s)</text>
+    <path d="M325 244 H916" class="e" marker-end="url(#ah3)"/><text x="620" y="238" font-size="11.5" text-anchor="middle">read the watermark W (last acknowledged epoch)</text>
+    <path d="M325 272 H556" class="e" marker-end="url(#ah3)"/><text x="440" y="266" font-size="11.5" text-anchor="middle">same filter, inserted in (W_old, W]</text>
+    <path d="M560 296 H761" class="ea" marker-end="url(#ah3)"/><text x="660" y="290" font-size="11.5" text-anchor="middle">rows with ins in the new epochs</text>
+    <path d="M325 324 H94" class="e" marker-end="url(#ah3)"/><text x="205" y="318" font-size="11.5" text-anchor="middle">EVENT (new, acknowledged)</text>
+    <path d="M90 364 H321" class="e" marker-end="url(#ah3)"/><text x="205" y="358" font-size="11.5" text-anchor="middle">["CLOSE","a"]</text>
+  </svg>
+  <div class="cap">La coda live non riceve gli eventi dalla raccolta in memoria: interroga lo store a ogni epoca confermata. Esce solo ciò che è già scritto e confermato, quindi nessun evento passa dal relay prima di essere nello store; un evento esce al massimo pochi secondi dopo essere stato scritto.</div></div>
+
+  <h3>Una sessione sul filo</h3>
+  <div class="tablewrap"><table class="t wire">
+    <thead><tr><th>t</th><th>dir</th><th>messaggio</th></tr></thead>
+    <tbody>
+      <tr><td>0.000</td><td class="dir-in">→</td><td>["REQ","old",{"authors":["74b5e5ee…9742"],"kinds":[1],"until":1704067200,"limit":3}]</td></tr>
+      <tr><td>0.031</td><td class="dir-out">←</td><td>["EVENT","old",{"id":"5e0b…","kind":1,"created_at":1703980811,…}]</td></tr>
+      <tr><td>0.031</td><td class="dir-out">←</td><td>["EVENT","old",{"id":"a41f…","kind":1,"created_at":1703811077,…}]</td></tr>
+      <tr><td>0.032</td><td class="dir-out">←</td><td>["EVENT","old",{"id":"07cc…","kind":1,"created_at":1703702290,…}]</td></tr>
+      <tr><td>0.032</td><td class="dir-out">←</td><td>["EOSE","old"]</td></tr>
+      <tr><td>0.410</td><td class="dir-in">→</td><td>["COUNT","c1",{"kinds":[7],"#e":["9d2dc522…f06b"]}]</td></tr>
+      <tr><td>0.433</td><td class="dir-out">←</td><td>["COUNT","c1",{"count":412,"approximate":true}]</td></tr>
+      <tr><td>1.020</td><td class="dir-in">→</td><td>["NEG-OPEN","n1",{"kinds":[1],"since":1793491200,"until":1796083200},"6100…"]</td></tr>
+      <tr><td>1.044</td><td class="dir-out">←</td><td>["NEG-ERR","n1","blocked: 61228311 records, limit 1000000; narrow the filter"]</td></tr>
+      <tr><td>1.300</td><td class="dir-in">→</td><td>["NEG-OPEN","n2",{"kinds":[1],"authors":["74b5e5ee…9742"]},"6100…"]</td></tr>
+      <tr><td>1.322</td><td class="dir-out">←</td><td>["NEG-MSG","n2","6181…"]</td></tr>
+      <tr><td>2.100</td><td class="dir-in">→</td><td>["EVENT",{"id":"ffe0…","kind":1,…}]</td></tr>
+      <tr><td>2.101</td><td class="dir-out">←</td><td>["OK","ffe0…",false,"blocked: read-only archive"]</td></tr>
+      <tr><td>2.400</td><td class="dir-in">→</td><td>["REQ","feed",{"kinds":[1],"limit":50}]</td></tr>
+      <tr><td>2.401</td><td class="dir-out">←</td><td>["CLOSED","feed","blocked: a kind-only feed has no read path here; add authors or a tag"]</td></tr>
+    </tbody></table></div>
+  <p class="termcap"><span class="pill mock">mockup</span> L'ultima riga mostra la lacuna del feed globale finché non è decisa: il relay la dice invece di rallentare, con il prefisso standard <code>blocked:</code> di NIP-01 (gli altri sono <code>duplicate</code>, <code>pow</code>, <code>rate-limited</code>, <code>invalid</code>, <code>restricted</code>, <code>auth-required</code>, <code>error</code>). Se la decisione a v0.9 la chiude, la riga sparisce.</p>
+
+  <h3>Documento NIP-11</h3>
+<pre class="code">$ curl -s -H 'accept: application/nostr+json' http://localhost:7070/relay
+{
+  <span class="k">"name"</span>: <span class="s">"bigbrotr archive"</span>,
+  <span class="k">"description"</span>: <span class="s">"Read-only archive of this BigBrotr install. Events are served unchanged and verifiable."</span>,
+  <span class="k">"software"</span>: <span class="s">"bigbrotr"</span>,
+  <span class="k">"version"</span>: <span class="s">"0.9.0"</span>,
+  <span class="k">"supported_nips"</span>: [<span class="n">1</span>, <span class="n">11</span>, <span class="n">42</span>, <span class="n">45</span>, <span class="n">77</span>],
+  <span class="k">"limitation"</span>: {
+    <span class="k">"max_message_length"</span>: <span class="n">131072</span>,
+    <span class="k">"max_subscriptions"</span>: <span class="n">20</span>,
+    <span class="k">"max_limit"</span>: <span class="n">500</span>,
+    <span class="k">"default_limit"</span>: <span class="n">100</span>,
+    <span class="k">"auth_required"</span>: <span class="n">false</span>,
+    <span class="k">"restricted_writes"</span>: <span class="n">true</span>
+  }
+}</pre>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-16</span>Cosa fa il relay dopo <code>EOSE</code><span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Coda live dalle epoche confermate</b>: un'interrogazione per epoca (2 s) dopo il watermark. Escono solo righe scritte e verificate; i client e strfry si aspettano una coda live.</div></li>
+      <li><span class="m">B</span><div><b>Storia, <code>EOSE</code>, poi silenzio.</b> Il più semplice. Contro: un client che resta collegato non riceve mai nulla di nuovo.</div></li>
+      <li><span class="m">C</span><div><b>Ritrasmettere dalla raccolta in memoria.</b> Latenza minima. Contro: serve eventi non ancora confermati, che dopo un crash potrebbero non esistere nello store.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-17</span>Indirizzo del relay<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Percorso <code>/relay</code> sulla stessa porta</b>: <code>ws://host:7070/relay</code>. Un solo listener, un solo token, la radice resta alla UI. Gli URL di relay con percorso sono normali in Nostr.</div></li>
+      <li><span class="m">B</span><div><b>Radice <code>/</code></b>, distinguendo per header (<code>Upgrade: websocket</code>, <code>Accept: application/nostr+json</code>), come fanno molti relay. URL più corto. Contro: UI e relay si contendono la stessa risorsa.</div></li>
+      <li><span class="m">C</span><div><b>Porta separata.</b> Isolamento. Contro: una porta in più da esporre e da proteggere.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-18</span>Eventi cancellati dall'autore (NIP-09)<span class="st pill open">da decidere</span></div>
+    <p class="why">L'archivio conserva tutto, anche gli eventi che l'autore ha chiesto di cancellare con un kind 5. Un relay che li serve si comporta diversamente da quasi tutti gli altri relay.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Il relay non li serve; HTTP e SQL li mostrano con <code>marks.deleted = true</code></b>. Il relay si comporta come un relay conforme; l'analisi (quali relay rispettano le cancellazioni) resta possibile dalle altre superfici.</div></li>
+      <li><span class="m">B</span><div><b>Li serve come gli altri.</b> L'archivio è un archivio. Contro: un client che lo usa mostra eventi che l'autore ha ritirato.</div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="mcp">
+  <h2>MCP</h2>
+  <p>Un server MCP con strumenti tipizzati sul nucleo, così un agente fa domande all'installazione con le stesse regole dell'API: risultati limitati, sempre un cursore, sempre <code>exact</code> e <code>as_of</code>. Due trasporti: Streamable HTTP su <code>/mcp</code> dentro <code>serve</code>, e <code>bigbrotr mcp --stdio</code> per un agente sulla stessa macchina. Arriva in v0.9.</p>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Strumento</th><th>Ingresso</th><th>Uscita</th><th>Limite</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">get_event</td><td>id (hex o NIP-19)</td><td>evento, livello, riassunto dei sighting</td><td>contenuto tagliato a 4 KB con <code>truncated</code></td></tr>
+      <tr><td class="mono">query_events</td><td>filtro NIP-01, <code>relay</code>, cursore</td><td>pagina di eventi</td><td>50 eventi per chiamata</td></tr>
+      <tr><td class="mono">event_provenance</td><td>id, cursore</td><td>relay, metodo, first seen, gone/back</td><td>100 righe per chiamata</td></tr>
+      <tr><td class="mono">count_events</td><td>filtro</td><td>count, exact, basis</td><td>budget della richiesta</td></tr>
+      <tr><td class="mono">get_relay</td><td>URL</td><td><code>state</code>, <code>health</code>, ultimi controlli, NIP-11, copertura della storia</td><td>—</td></tr>
+      <tr><td class="mono">find_relays</td><td>scope, state, health, network, nip, software</td><td>pagina di relay</td><td>50 per chiamata</td></tr>
+      <tr><td class="mono">get_author</td><td>pubkey o npub</td><td>profilo corrente, conteggi per kind, relay dichiarati</td><td>dalla v0.8</td></tr>
+      <tr><td class="mono">collection_status</td><td>—</td><td>ruoli, lag, allarmi, configurazione caricata</td><td>—</td></tr>
+      <tr><td class="mono">sql</td><td>query SELECT</td><td>righe (al massimo 1.000) e colonne</td><td>utente <code>reader</code> e le sue quote; solo chiamanti autenticati</td></tr>
+    </tbody></table></div>
+
+  <h3>Uno strumento, come lo vede l'agente</h3>
+<pre class="code">{
+  <span class="k">"name"</span>: <span class="s">"event_provenance"</span>,
+  <span class="k">"title"</span>: <span class="s">"Which relays had an event, first seen when"</span>,
+  <span class="k">"description"</span>: <span class="s">"Lists the relays that served or advertised a Nostr event in this install, with evidence method (live, req, neg, import), the first time each relay was seen with it, and later gone/back checks. A relay not listed is unknown, not absent."</span>,
+  <span class="k">"annotations"</span>: { <span class="k">"readOnlyHint"</span>: <span class="n">true</span>, <span class="k">"openWorldHint"</span>: <span class="n">false</span> },
+  <span class="k">"inputSchema"</span>: {
+    <span class="k">"type"</span>: <span class="s">"object"</span>,
+    <span class="k">"required"</span>: [<span class="s">"id"</span>],
+    <span class="k">"properties"</span>: {
+      <span class="k">"id"</span>:     { <span class="k">"type"</span>: <span class="s">"string"</span>, <span class="k">"description"</span>: <span class="s">"event id: 64 hex chars, note1… or nevent1…"</span> },
+      <span class="k">"limit"</span>:  { <span class="k">"type"</span>: <span class="s">"integer"</span>, <span class="k">"minimum"</span>: <span class="n">1</span>, <span class="k">"maximum"</span>: <span class="n">100</span>, <span class="k">"default"</span>: <span class="n">25</span> },
+      <span class="k">"cursor"</span>: { <span class="k">"type"</span>: <span class="s">"string"</span> }
+    }
+  },
+  <span class="k">"outputSchema"</span>: {
+    <span class="k">"type"</span>: <span class="s">"object"</span>,
+    <span class="k">"required"</span>: [<span class="s">"id"</span>, <span class="s">"relays_total"</span>, <span class="s">"items"</span>, <span class="s">"next"</span>, <span class="s">"exact"</span>, <span class="s">"as_of_ms"</span>],
+    <span class="k">"properties"</span>: {
+      <span class="k">"id"</span>: { <span class="k">"type"</span>: <span class="s">"string"</span> },
+      <span class="k">"relays_total"</span>: { <span class="k">"type"</span>: <span class="s">"integer"</span> },
+      <span class="k">"provenance"</span>: { <span class="k">"enum"</span>: [<span class="s">"all"</span>, <span class="s">"off"</span>] },
+      <span class="k">"items"</span>: { <span class="k">"type"</span>: <span class="s">"array"</span>, <span class="k">"items"</span>: {
+        <span class="k">"type"</span>: <span class="s">"object"</span>,
+        <span class="k">"properties"</span>: {
+          <span class="k">"relay"</span>: { <span class="k">"type"</span>: <span class="s">"string"</span> }, <span class="k">"method"</span>: { <span class="k">"enum"</span>: [<span class="s">"live"</span>, <span class="s">"req"</span>, <span class="s">"neg"</span>, <span class="s">"import"</span>] },
+          <span class="k">"first_seen_ms"</span>: { <span class="k">"type"</span>: <span class="s">"integer"</span> }, <span class="k">"delay_ms"</span>: { <span class="k">"type"</span>: <span class="s">"integer"</span> },
+          <span class="k">"gone_at_ms"</span>: { <span class="k">"type"</span>: [<span class="s">"integer"</span>, <span class="s">"null"</span>] } } } },
+      <span class="k">"next"</span>: { <span class="k">"type"</span>: [<span class="s">"string"</span>, <span class="s">"null"</span>] },
+      <span class="k">"exact"</span>: { <span class="k">"type"</span>: <span class="s">"boolean"</span> },
+      <span class="k">"as_of_ms"</span>: { <span class="k">"type"</span>: <span class="s">"integer"</span> }
+    }
+  }
+}</pre>
+
+  <h3>Uno scambio</h3>
+  <div class="split">
+    <div><h4>L'agente chiama</h4>
+<pre class="code">{
+  <span class="k">"jsonrpc"</span>: <span class="s">"2.0"</span>, <span class="k">"id"</span>: <span class="n">7</span>,
+  <span class="k">"method"</span>: <span class="s">"tools/call"</span>,
+  <span class="k">"params"</span>: {
+    <span class="k">"name"</span>: <span class="s">"event_provenance"</span>,
+    <span class="k">"arguments"</span>: {
+      <span class="k">"id"</span>: <span class="s">"note1n5ku2g4lx5m8twwn5sx9cwfzsmsyg4pfdyel6tkej994tj5t7p4sp9yzg7"</span>,
+      <span class="k">"limit"</span>: <span class="n">3</span>
+    }
+  }
+}</pre></div>
+    <div><h4>Il server risponde</h4>
+<pre class="code">{
+  <span class="k">"jsonrpc"</span>: <span class="s">"2.0"</span>, <span class="k">"id"</span>: <span class="n">7</span>,
+  <span class="k">"result"</span>: {
+    <span class="k">"content"</span>: [{ <span class="k">"type"</span>: <span class="s">"text"</span>, <span class="k">"text"</span>:
+      <span class="s">"Seen on 27 relays (live 10, req 15, neg 2). First: wss://relay.damus.io, live, 0.41 s after created_at. 1 relay stopped serving it (relay.snort.social, 4 d later). Showing 3 of 27; more with cursor."</span> }],
+    <span class="k">"structuredContent"</span>: {
+      <span class="k">"id"</span>: <span class="s">"9d2dc522…f06b"</span>, <span class="k">"relays_total"</span>: <span class="n">27</span>, <span class="k">"provenance"</span>: <span class="s">"all"</span>,
+      <span class="k">"items"</span>: [
+        { <span class="k">"relay"</span>: <span class="s">"wss://relay.damus.io"</span>, <span class="k">"method"</span>: <span class="s">"live"</span>, <span class="k">"first_seen_ms"</span>: <span class="n">1795874591412</span>, <span class="k">"delay_ms"</span>: <span class="n">412</span>, <span class="k">"gone_at_ms"</span>: <span class="n">null</span> },
+        { <span class="k">"relay"</span>: <span class="s">"wss://nos.lol"</span>, <span class="k">"method"</span>: <span class="s">"live"</span>, <span class="k">"first_seen_ms"</span>: <span class="n">1795874591470</span>, <span class="k">"delay_ms"</span>: <span class="n">470</span>, <span class="k">"gone_at_ms"</span>: <span class="n">null</span> },
+        { <span class="k">"relay"</span>: <span class="s">"wss://relay.primal.net"</span>, <span class="k">"method"</span>: <span class="s">"live"</span>, <span class="k">"first_seen_ms"</span>: <span class="n">1795874591519</span>, <span class="k">"delay_ms"</span>: <span class="n">519</span>, <span class="k">"gone_at_ms"</span>: <span class="n">null</span> }
+      ],
+      <span class="k">"next"</span>: <span class="s">"eyJrIjpbMTc5NTg3NDU5MTUxOV19"</span>, <span class="k">"exact"</span>: <span class="n">true</span>, <span class="k">"as_of_ms"</span>: <span class="n">1796812937104</span>
+    },
+    <span class="k">"isError"</span>: <span class="n">false</span>
+  }
+}</pre></div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> Ogni risposta ha una frase per il modello e i dati strutturati secondo <code>outputSchema</code>. La frase dice quanto manca ("3 of 27") così l'agente non scambia una pagina per il totale. Non verificato: il supporto di <code>outputSchema</code> e <code>structuredContent</code> nel crate <code>rmcp</code>.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">cat ~/.config/agent/mcp.json</span>
+{ "servers": { "bigbrotr": { "command": "bigbrotr", "args": ["mcp", "--stdio"] } } }
+<span class="p">$</span> <span class="cmd">bigbrotr mcp --stdio --check</span>
+mcp: stdio · 9 tools (sql enabled: local caller) · query core ok · clickhouse ok as reader
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> In stdio l'agente gira sulla stessa macchina e con lo stesso utente: è autenticato per costruzione, e vede anche <code>sql</code>.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-19</span>Lo strumento <code>sql</code> per gli agenti<span class="st pill open">da decidere</span></div>
+    <p class="why">SQL libero è ciò che rende un agente utile per domande nuove; è anche il modo più facile per lanciare una scansione di dieci minuti.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Disponibile per chi è autenticato</b> (stdio, o HTTP con un token), sempre come utente <code>reader</code>, con le sue quote e al massimo 1.000 righe di risultato. Sul loopback senza token: niente <code>sql</code> via HTTP.</div></li>
+      <li><span class="m">B</span><div><b>Solo in stdio.</b> Più prudente. Contro: un agente sul portatile con BigBrotr sul server non lo avrebbe mai.</div></li>
+      <li><span class="m">C</span><div><b>Mai</b>: solo strumenti tipizzati. Costo sempre limitato. Contro: ogni domanda nuova richiede codice nuovo.</div></li>
+    </ol>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-API-20</span>Quanti strumenti<span class="st pill open">da decidere</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Pochi strumenti tipizzati</b>, uno per domanda tipica (circa nove), con descrizioni che dicono le regole ("unknown is not absent"). Gli agenti scelgono meglio tra pochi strumenti chiari; ogni strumento ha uno schema di uscita testabile.</div></li>
+      <li><span class="m">B</span><div><b>Uno strumento per ogni endpoint HTTP</b>, generato dall'OpenAPI. Nessun lavoro a mano. Contro: decine di strumenti con nomi da API, descrizioni povere.</div></li>
+      <li><span class="m">C</span><div><b>Un solo strumento generico</b> <code>query(filter)</code>. Minimo. Contro: provenienza, relay e stato non sono filtri.</div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="rilasci">
+  <h2>Quando arriva cosa</h2>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 140" role="img" aria-label="Linea del tempo delle superfici di lettura per release">
+    <line x1="40" y1="60" x2="960" y2="60" class="e"/>
+    <circle cx="120" cy="60" r="7" class="fa"/><circle cx="360" cy="60" r="7" class="fa"/><circle cx="600" cy="60" r="7" class="fa"/><circle cx="840" cy="60" r="7" class="fa"/>
+    <g font-size="13" font-weight="600" text-anchor="middle"><text x="120" y="40">v0.3 archive</text><text x="360" y="40">v0.6 export, API</text><text x="600" y="40">v0.9 protocols</text><text x="840" y="40">v0.11 web UI</text></g>
+    <g font-size="12" text-anchor="middle" class="tm">
+      <text x="120" y="88">SQL: reader, viste bb.*</text><text x="120" y="106">bigbrotr sql</text><text x="120" y="124">/v1/status, stato (C-WEB-4 A)</text>
+      <text x="360" y="88">bigbrotr export (Parquet, JSONL)</text><text x="360" y="106">API /v1: eventi, sighting, relay</text><text x="360" y="124">OpenAPI, token, budget</text>
+      <text x="600" y="88">relay d'archivio /relay</text><text x="600" y="106">NIP-45, NIP-77, NIP-50</text><text x="600" y="124">MCP /mcp e --stdio</text>
+      <text x="840" y="88">pagine evento, relay, autore</text><text x="840" y="106">grafici, copertura</text><text x="840" y="124">ricerca</text>
+    </g>
+  </svg>
+  <div class="cap">v0.8 aggiunge autori e statistiche all'API (stati correnti, tabelle analitiche); v0.10 il grafo dei follow. La pagina di stato e <code>/v1/status</code> stanno a v0.3 solo con C-WEB-4 A, che anticipa il ruolo <code>serve</code> da v0.6; con B arrivano a v0.6 con il resto dell'API. L'ordine segue il valore: SQL prima (chi analizza ha tutto), poi file e API, poi i protocolli, infine le pagine. Ogni superficie che passa dal nucleo arriva dopo che il nucleo ha i percorsi che le servono.</div></div>
+</section>
+
+</main>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

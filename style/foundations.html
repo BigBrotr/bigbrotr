@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Fondamenti</title>
+<link rel="icon" href="assets/brand/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+.row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-4); margin: var(--space-4) 0; }
+.plate { background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius); padding: var(--space-5); min-width: 0; }
+.plate.dark { background: var(--bb-night); border-color: var(--line-strong); color: var(--bb-cream); }
+.plate.paper { background: var(--bb-cream); border-color: var(--line-strong); color: #1A1424; }
+.plate.paper .stamp { color: #6B6276; }
+.plate.violet { background: var(--bb-violet); border-color: var(--bb-violet); color: var(--bb-cream); }
+.plate .stamp { display: block; margin-bottom: var(--space-3); }
+.plate.dark .stamp, .plate.violet .stamp { color: var(--bb-cream); opacity: 0.75; }
+.sizes { display: flex; align-items: flex-end; gap: var(--space-5); flex-wrap: wrap; }
+.sizes figure { margin: 0; text-align: center; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+.sizes img { display: block; margin: 0 auto 6px; }
+.compare { display: grid; grid-template-columns: repeat(2, minmax(0, 300px)); gap: var(--space-5); }
+.compare figure { margin: 0; }
+.compare img { width: 100%; display: block; border-radius: 4px; }
+.compare figcaption { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); margin-top: 6px; letter-spacing: 0.04em; text-transform: uppercase; }
+.clear { position: relative; width: 220px; height: 220px; margin: var(--space-4) auto; }
+.clear img { position: absolute; inset: 40px; width: 140px; height: 140px; }
+.clear .zone { position: absolute; inset: 0; border: 1px dashed var(--accent); border-radius: 4px; }
+.clear .lbl { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); font-family: var(--font-mono); font-size: 10px; color: var(--accent); }
+.donts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-3); }
+.donts figure { margin: 0; background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius); padding: var(--space-3); text-align: center; font-size: 12.5px; color: var(--ink-2); }
+.donts .img { height: 96px; display: grid; place-items: center; overflow: hidden; margin-bottom: var(--space-2); position: relative; }
+.donts .img::after { content: "✕"; position: absolute; top: 2px; right: 6px; color: var(--alert-ink); font-weight: 700; }
+.lock { display: flex; align-items: center; gap: 18px; }
+.lock img.m { width: 72px; height: 72px; border-radius: 3px; }
+.lock .nm { font-family: var(--font-display); font-weight: 750; font-size: 44px; letter-spacing: -0.02em; line-height: 1; }
+.lock .tg { font-size: 15px; opacity: 0.8; margin-top: 4px; }
+.stack { text-align: center; }
+.stack img { width: 96px; height: 96px; border-radius: 4px; }
+.stack .nm { font-family: var(--font-display); font-weight: 750; font-size: 36px; letter-spacing: -0.02em; margin-top: 12px; }
+.chip { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 6px; border: 1px solid var(--line); }
+.brandsw { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--space-3); }
+.brandsw div { border-radius: var(--radius); padding: var(--space-4); min-height: 130px; display: flex; flex-direction: column; justify-content: flex-end; border: var(--hair) solid var(--line); font-size: 12.5px; }
+.brandsw b { font-family: var(--font-display); font-size: 18px; font-weight: 650; }
+.brandsw code { background: none; border: none; padding: 0; color: inherit; font-size: 11px; opacity: 0.85; }
+.ramp { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin: var(--space-2) 0; }
+.ramp i { height: 44px; border-radius: 4px; display: block; }
+.scale { display: grid; gap: var(--space-3); }
+.scale .ln { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: var(--space-4); align-items: baseline; border-bottom: var(--hair) solid var(--line); padding-bottom: var(--space-3); }
+.scale .ln .meta { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); line-height: 1.5; }
+.space { display: grid; gap: 6px; }
+.space .ln { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: center; gap: var(--space-3); font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.space .ln i { display: block; height: 10px; background: var(--accent); border-radius: 2px; }
+.radii { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.radii div { width: 96px; height: 72px; border: 2px solid var(--accent); display: grid; place-items: end start; padding: 6px; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); background: var(--surface); }
+.vfdemo { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-4); }
+.vfdemo .plate { display: grid; place-items: center; min-height: 190px; }
+.vfdemo .vf { text-align: center; min-width: 200px; }
+.vfdemo .big { font-family: var(--font-display); font-weight: 750; font-size: 38px; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) { .compare { grid-template-columns: 1fr; } .scale .ln { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Indice"></aside>
+<main class="page">
+<div class="crumb"><a href="index.html">Viewfinder</a> · 01</div>
+<h1>Fondamenti</h1>
+<p class="lead">Il logo e come si usa, il nome, il colore con ogni contrasto misurato, i caratteri, gli spazi, il mirino. Tutto il resto si costruisce da qui.</p>
+
+<section class="s" id="logo">
+  <h2>Il logo</h2>
+  <p>Il soggetto è quello di sempre: lo struzzo di Nostr con una telecamera di sorveglianza in testa. Il file vettoriale è il <b>ricalco dell'originale</b>, non un ridisegno: stesse forme, stessa inclinazione della telecamera, stesso occhio, stessi angoli della tessera (80/3160, misurati sul canale alfa del file originale). Cambia solo il viola, più profondo e pulito.</p>
+  <div class="compare">
+    <figure><img src="assets/brand/source-original.png" alt="Il logo originale, raster"><figcaption>Originale · PNG 790 px · #64207E</figcaption></figure>
+    <figure><img src="assets/brand/mark.svg" alt="Il logo ricalcato in vettoriale"><figcaption>Ricalco · SVG · #5B2391</figcaption></figure>
+  </div>
+  <h3>Le tre tessere e il disegno da solo</h3>
+  <div class="row2">
+    <div class="plate paper"><span class="stamp">mark.svg · predefinito</span><div class="sizes"><figure><img src="assets/brand/mark.svg" width="120" height="120" alt="">su carta</figure></div></div>
+    <div class="plate violet"><span class="stamp">mark-cream.svg</span><div class="sizes"><figure style="color:inherit"><img src="assets/brand/mark-cream.svg" width="120" height="120" alt="">su viola o foto</figure></div></div>
+    <div class="plate dark"><span class="stamp">mark-night.svg</span><div class="sizes"><figure style="color:inherit"><img src="assets/brand/mark-night.svg" width="120" height="120" alt="" style="outline:1px solid rgba(247,243,236,.15)">interfacce scure</figure></div></div>
+    <div class="plate"><span class="stamp">glyph.svg · senza tessera</span><div class="sizes"><figure><img src="assets/brand/glyph-ink.svg" height="120" alt="">un colore, nel testo</figure></div></div>
+  </div>
+  <h3>Taglie e taglio piccolo</h3>
+  <p>Il logo intero regge fino a 32 px. Sotto, lo struzzo si perde: si usa <code>camera.svg</code>, la telecamera dell'originale ingrandita sulla tessera. È anche il favicon.</p>
+  <div class="plate"><div class="sizes">
+    <figure><img src="assets/brand/mark.svg" width="128" height="128" alt="">128</figure>
+    <figure><img src="assets/brand/mark.svg" width="64" height="64" alt="">64</figure>
+    <figure><img src="assets/brand/mark.svg" width="32" height="32" alt="">32 · minimo</figure>
+    <figure style="margin-left:var(--space-6)"><img src="assets/brand/camera.svg" width="32" height="32" alt="">32</figure>
+    <figure><img src="assets/brand/camera.svg" width="24" height="24" alt="">24</figure>
+    <figure><img src="assets/brand/camera.svg" width="16" height="16" alt="">16 · favicon</figure>
+  </div></div>
+  <h3>Spazio libero e usi sbagliati</h3>
+  <div class="row2">
+    <div class="plate"><div class="clear"><div class="zone"></div><span class="lbl">¼ del lato</span><img src="assets/brand/mark.svg" alt=""></div><p class="small muted" style="text-align:center;margin:0">Attorno alla tessera, almeno un quarto del suo lato libero da testo e immagini.</p></div>
+    <div class="donts">
+      <figure><div class="img"><img src="assets/brand/mark.svg" width="96" height="60" alt="" style="width:96px;height:60px"></div>Non deformarlo</figure>
+      <figure><div class="img"><img src="assets/brand/mark.svg" width="70" height="70" alt="" style="transform:rotate(-12deg)"></div>Non ruotarlo</figure>
+      <figure><div class="img"><img src="assets/brand/mark.svg" width="70" height="70" alt="" style="filter:hue-rotate(140deg)"></div>Non cambiarne i colori</figure>
+      <figure><div class="img"><img src="assets/brand/mark.svg" width="70" height="70" alt="" style="filter:drop-shadow(0 6px 6px rgba(0,0,0,.6)) blur(.4px)"></div>Niente ombre o effetti</figure>
+    </div>
+  </div>
+</section>
+
+<section class="s" id="nome">
+  <h2>Il nome e gli accostamenti</h2>
+  <p>Il nome si scrive <b>BigBrotr</b>, due maiuscole, come sul banner di oggi (scelta <a href="index.html#scelte">C-STY-2</a>). Nel logo affiancato è Bricolage Grotesque 750, convertito in tracciati. Il motto resta "Nostr Network Observatory".</p>
+  <div class="row2">
+    <div class="plate paper"><span class="stamp">orizzontale · su carta</span><div class="lock"><img class="m" src="assets/brand/mark.svg" alt=""><div><div class="nm">BigBrotr</div><div class="tg">Nostr Network Observatory</div></div></div></div>
+    <div class="plate violet"><span class="stamp">orizzontale · su viola</span><div class="lock"><img class="m" src="assets/brand/mark-cream.svg" alt=""><div><div class="nm" style="color:var(--bb-cream)">BigBrotr</div><div class="tg">Nostr Network Observatory</div></div></div></div>
+    <div class="plate dark"><span class="stamp">verticale · notte</span><div class="stack"><img src="assets/brand/mark.svg" alt=""><div class="nm" style="color:var(--bb-cream)">BigBrotr</div><div class="tg" style="opacity:.8">Nostr Network Observatory</div></div></div>
+    <div class="plate"><span class="stamp">nel testo e nel codice</span><p style="margin:0">Nel testo: <b>BigBrotr</b>. Comando, crate, pacchetto, immagine: <code>bigbrotr</code>. Mai "Bigbrother", mai "Big Brotr".</p></div>
+  </div>
+</section>
+
+<section class="s" id="colore">
+  <h2>Colore</h2>
+  <h3>I quattro colori del marchio</h3>
+  <div class="brandsw">
+    <div style="background:var(--bb-violet);color:var(--bb-cream);border-color:var(--bb-violet)"><b>Viola</b><code>--bb-violet #5B2391</code>Logo, copertine, azioni primarie</div>
+    <div style="background:var(--bb-cream);color:var(--bb-violet)"><b>Crema</b><code>--bb-cream #F7F3EC</code>Il disegno; testo sul viola (9,07:1)</div>
+    <div style="background:var(--bb-night);color:var(--bb-cream);border-color:var(--line-strong)"><b>Notte</b><code>--bb-night #140D1F</code>Fondo del tema scuro e del terminale</div>
+    <div style="background:var(--bb-rec);color:var(--bb-night);border-color:var(--bb-rec)"><b>Spia</b><code>--bb-rec #F2A93B</code>Ciò che è vivo; solo riempimenti</div>
+  </div>
+  <h3>Testo e stati, misurati</h3>
+  <p>Rapporto di contrasto WCAG 2.x di ogni colore di testo sulla carta e sulla superficie, nei due temi. La soglia è 4,5:1; nessun valore scende sotto 4,9.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Token</th><th>Chiaro</th><th class="num">su carta</th><th class="num">su superficie</th><th>Scuro</th><th class="num">su carta</th><th class="num">su superficie</th></tr></thead>
+    <tbody>
+<tr><td class="mono">--ink</td><td><span class="chip" style="background:#1A1424"></span><code>#1A1424</code></td><td class="num">16.50</td><td class="num">17.96</td><td><span class="chip" style="background:#F2EDF7"></span><code>#F2EDF7</code></td><td class="num">16.47</td><td class="num">15.43</td></tr>
+<tr><td class="mono">--ink-2</td><td><span class="chip" style="background:#463D52"></span><code>#463D52</code></td><td class="num">9.42</td><td class="num">10.25</td><td><span class="chip" style="background:#CFC6DA"></span><code>#CFC6DA</code></td><td class="num">11.51</td><td class="num">10.79</td></tr>
+<tr><td class="mono">--muted</td><td><span class="chip" style="background:#6B6276"></span><code>#6B6276</code></td><td class="num">5.31</td><td class="num">5.78</td><td><span class="chip" style="background:#A094AE"></span><code>#A094AE</code></td><td class="num">6.63</td><td class="num">6.21</td></tr>
+<tr><td class="mono">--accent</td><td><span class="chip" style="background:#5B2391"></span><code>#5B2391</code></td><td class="num">9.22</td><td class="num">10.03</td><td><span class="chip" style="background:#B994F5"></span><code>#B994F5</code></td><td class="num">7.78</td><td class="num">7.29</td></tr>
+<tr><td class="mono">--live-ink</td><td><span class="chip" style="background:#177A52"></span><code>#177A52</code></td><td class="num">4.90</td><td class="num">5.33</td><td><span class="chip" style="background:#4FD1A0"></span><code>#4FD1A0</code></td><td class="num">9.90</td><td class="num">9.28</td></tr>
+<tr><td class="mono">--rec-ink</td><td><span class="chip" style="background:#9A5800"></span><code>#9A5800</code></td><td class="num">5.12</td><td class="num">5.57</td><td><span class="chip" style="background:#F2A93B"></span><code>#F2A93B</code></td><td class="num">9.50</td><td class="num">8.90</td></tr>
+<tr><td class="mono">--alert-ink</td><td><span class="chip" style="background:#B62E43"></span><code>#B62E43</code></td><td class="num">5.58</td><td class="num">6.07</td><td><span class="chip" style="background:#FF7A8B"></span><code>#FF7A8B</code></td><td class="num">7.60</td><td class="num">7.12</td></tr>
+<tr><td class="mono">--info-ink</td><td><span class="chip" style="background:#2A62A8"></span><code>#2A62A8</code></td><td class="num">5.66</td><td class="num">6.16</td><td><span class="chip" style="background:#7EB4F2"></span><code>#7EB4F2</code></td><td class="num">8.76</td><td class="num">8.21</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Carta <code>#F8F5EF</code> e superficie <code>#FFFFFF</code> nel tema chiaro; <code>#140D1F</code> e <code>#1C1429</code> nello scuro. Gli stati hanno un colore di testo (<code>-ink</code>), uno di riempimento e uno tenue (<code>-soft</code>); lo stato non è mai detto solo dal colore: c'è sempre una parola o una forma.</p>
+  <h3>Rampe</h3>
+  <div class="stamp">sequenziale · latenza, salute, densità</div>
+  <div class="ramp"><i style="background:var(--s1)"></i><i style="background:var(--s2)"></i><i style="background:var(--s3)"></i><i style="background:var(--s4)"></i><i style="background:var(--s5)"></i><i style="background:var(--s6)"></i><i style="background:var(--bb-night)"></i></div>
+  <div class="stamp" style="margin-top:var(--space-3)">categorica · reti, classi di relay, fonti</div>
+  <div class="ramp"><i style="background:var(--d1)"></i><i style="background:var(--d2)"></i><i style="background:var(--d3)"></i><i style="background:var(--d4)"></i><i style="background:var(--d5)"></i><i style="background:var(--d6)"></i><i style="background:var(--d-other)"></i></div>
+  <p class="small muted">L'uso nei grafici è nella pagina <a href="data.html">Dati e grafici</a>.</p>
+</section>
+
+<section class="s" id="caratteri">
+  <h2>Caratteri</h2>
+  <p>Tre famiglie, tutte con licenza SIL Open Font License, incluse nel repository (<code>brand/fonts/</code>).</p>
+  <div class="scale">
+    <div class="ln"><div class="meta">DISPLAY 60<br>Bricolage 750<br>−0.025em</div><div style="font-family:var(--font-display);font-weight:750;font-size:60px;letter-spacing:-0.025em;line-height:1">Osserva la rete</div></div>
+    <div class="ln"><div class="meta">H1 44<br>Bricolage 750</div><div style="font-family:var(--font-display);font-weight:750;font-size:44px;letter-spacing:-0.02em;line-height:1.05">Relay census</div></div>
+    <div class="ln"><div class="meta">H2 32<br>Bricolage 750</div><div style="font-family:var(--font-display);font-weight:750;font-size:32px;letter-spacing:-0.02em">Provenienza di un evento</div></div>
+    <div class="ln"><div class="meta">H3 24<br>Bricolage 650</div><div style="font-family:var(--font-display);font-weight:650;font-size:24px">Sessioni e copertura</div></div>
+    <div class="ln"><div class="meta">LEAD 19<br>Instrument 400</div><div style="font-size:19px;color:var(--ink-2)">BigBrotr scopre i relay, li sorveglia e archivia gli eventi con la loro provenienza.</div></div>
+    <div class="ln"><div class="meta">BODY 16<br>Instrument 400<br>interlinea 1.6</div><div>Ogni evento è salvato una volta sola; ogni relay che l'ha servito è un avvistamento, con l'istante del primo arrivo. Una riga per relay, un corpo per evento.</div></div>
+    <div class="ln"><div class="meta">SMALL 14<br>Instrument 400</div><div style="font-size:14px;color:var(--ink-2)">Valori misurati sull'archivio Python del 2026: 167.425.709 eventi.</div></div>
+    <div class="ln"><div class="meta">MONO 12.5<br>Martian 400</div><div style="font-family:var(--font-mono);font-size:12.5px">wss://relay.damus.io · 5c8e04…a91f · 2026-12-09T18:42:07Z</div></div>
+    <div class="ln"><div class="meta">LABEL 11<br>Martian 500 caps<br>+0.08em</div><div class="stamp" style="color:var(--ink-2)">CAM 01 · SESSIONE 48,211 · LIVE</div></div>
+  </div>
+</section>
+
+<section class="s" id="spazi">
+  <h2>Spazi, forme, movimento</h2>
+  <div class="row2">
+    <div class="plate"><span class="stamp">spazio · scala da 4 px</span>
+      <div class="space">
+        <div class="ln">space-1 · 4<i style="width:4px"></i></div><div class="ln">space-2 · 8<i style="width:8px"></i></div><div class="ln">space-3 · 12<i style="width:12px"></i></div>
+        <div class="ln">space-4 · 16<i style="width:16px"></i></div><div class="ln">space-5 · 24<i style="width:24px"></i></div><div class="ln">space-6 · 32<i style="width:32px"></i></div>
+        <div class="ln">space-7 · 48<i style="width:48px"></i></div><div class="ln">space-8 · 64<i style="width:64px"></i></div><div class="ln">space-9 · 96<i style="width:96px"></i></div>
+      </div></div>
+    <div class="plate"><span class="stamp">raggi · linee · ombra</span>
+      <div class="radii"><div style="border-radius:4px">sm · 4</div><div style="border-radius:8px">base · 8</div><div style="border-radius:14px">lg · 14</div></div>
+      <p class="small" style="margin:var(--space-4) 0 0">Le linee sono sottili (1 px) invece dei riquadri pesanti. L'ombra c'è solo sulle schermate e sulle finestre sovrapposte. Movimento: 160 ms, una curva sola; la spia lampeggia solo se il sistema non chiede movimento ridotto.</p></div>
+  </div>
+</section>
+
+<section class="s" id="mirino">
+  <h2>Il mirino e il registro</h2>
+  <p>Il segno distintivo dello stile. Regole:</p>
+  <ul>
+    <li><b>Un mirino per schermata</b>, attorno alla cosa che conta: il numero principale, l'immagine del prodotto, la risposta a una domanda. Se tutto è inquadrato, niente lo è.</li>
+    <li><b>Il timbro</b> sta nell'angolo in alto: fonte e ora, in Martian Mono maiuscolo. L'ora è sempre UTC con la Z.</li>
+    <li><b>La spia</b> accanto al timbro solo se il dato è vivo adesso.</li>
+    <li>Colore degli angoli: linea forte a riposo, viola quando l'elemento è selezionato o in primo piano.</li>
+  </ul>
+  <div class="vfdemo">
+    <div class="plate"><div class="vf"><span class="stamp">EVENTI · TOTALE</span><div class="big">167,425,709</div><div class="small muted" style="margin-top:6px">archivio importato · 2026-06-15</div></div></div>
+    <div class="plate"><div class="vf on"><span class="stamp"><span class="recdot blink" aria-hidden="true"></span> LIVE · 18:42:07Z</span><div class="big">18,400</div><div class="small muted" style="margin-top:6px">avvistamenti al secondo</div></div></div>
+    <div class="plate dark"><div class="vf" style="--c:rgba(247,243,236,.55)"><span class="stamp" style="color:var(--bb-cream);opacity:.8">RELAY · WSS://NOS.LOL</span><div class="big" style="color:var(--bb-cream)">99.2%</div><div class="small" style="margin-top:6px;opacity:.75">disponibilità · 30 giorni</div></div></div>
+  </div>
+</section>
+
+</main>
+</div>
+<script src="assets/frame.js"></script>
+</body>
+</html>

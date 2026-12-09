@@ -1,0 +1,1302 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Come funziona</title>
+<link rel="stylesheet" href="assets/site.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in site.css */
+svg .halo { paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
+svg .nt { fill: var(--surface); font-weight: 700; font-size: 11px; }
+svg .life { stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 3 4; }
+svg .act { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; }
+svg .sep { stroke: var(--accent); stroke-width: 1.2; stroke-dasharray: 6 5; }
+svg .eok { stroke: var(--ok); stroke-width: 2; fill: none; }
+svg .ewarn { stroke: var(--warn); stroke-width: 1.6; fill: none; stroke-dasharray: 5 4; }
+svg .bar-rec { fill: var(--ok); }
+svg .bar-der { fill: var(--info); }
+svg .bar-job { fill: var(--accent); }
+svg .bar-ext { fill: none; stroke: var(--info); stroke-width: 1.5; stroke-dasharray: 4 3; }
+svg .m1 { fill: var(--d1); } svg .m2 { fill: var(--d2); } svg .m3 { fill: var(--d3); }
+svg .m4 { fill: var(--d4); } svg .m5 { fill: var(--d5); } svg .m6 { fill: var(--d6); }
+svg .tw { fill: var(--surface); font-weight: 600; }
+.flows td:first-child { font-family: var(--font-mono); white-space: nowrap; color: var(--accent-ink); font-weight: 600; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; margin: 14px 0; }
+.two > div { min-width: 0; }
+.two pre.code { margin: 0; }
+.label { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 600; margin: 16px 0 4px; }
+.http .req { color: var(--accent-ink); font-weight: 500; }
+.legend i.l1 { background: var(--accent-soft); border: 1px solid var(--accent); }
+.legend i.l2 { background: var(--info-soft); border: 1px solid var(--info); }
+.legend i.l3 { background: var(--ok-soft); border: 1px solid var(--ok); }
+.legend i.l4 { background: var(--warn-soft); border: 1px solid var(--warn); }
+.legend i.l5 { background: var(--surface-2); border: 1px solid var(--line); }
+.legend i.d1 { background: var(--d1); } .legend i.d2 { background: var(--d2); } .legend i.d3 { background: var(--d3); }
+.legend i.d4 { background: var(--d4); } .legend i.d5 { background: var(--d5); } .legend i.d6 { background: var(--d6); }
+table.t td.c, table.t th.c { text-align: center; }
+/* decided choices: until site.css carries .pill.done, the page defines it with the tokens */
+.pill.done { background: var(--surface-2); color: var(--ok); border: 1px solid var(--ok); }
+.choice.merged { opacity: 0.92; }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Indice"></aside>
+<main class="page">
+
+<div class="crumb"><a href="index.html">BigBrotr</a> · Il prodotto</div>
+<h1>Come funziona</h1>
+<p class="lead">L'architettura da un capo all'altro: quali processi girano, dove passano i dati, la vita di un evento dal frame WebSocket alla risposta di una query, cosa succede quando qualcosa muore. È la stessa architettura sul laptop con 20 relay e sul server con migliaia: cambiano solo i numeri nel file di configurazione.</p>
+
+<!-- ============================================================ -->
+<section class="s" id="sintesi">
+  <h2>In breve</h2>
+  <p>BigBrotr è un solo binario Rust, <code>bigbrotr</code>, più due database. Il binario ha quattro <b>ruoli</b> che girano come processi separati: <code>collect</code> raccoglie gli eventi, <code>census</code> scopre e misura i relay, <code>serve</code> risponde alle letture, <code>maintain</code> fa il lavoro periodico. <code>collect</code> e <code>maintain</code> girano sempre; <code>census</code> e <code>serve</code> si accendono come profili di Compose. Il comando <code>migrate</code> non è un ruolo: gira una volta all'avvio, prepara gli schemi ed esce.</p>
+  <p>Ogni motore ha un solo compito. ClickHouse tiene <b>tutti i dati</b> e serve <b>tutte le letture</b>. PostgreSQL tiene solo il <b>coordinamento</b>: quali relay esistono, fin dove è arrivata la raccolta, quali lavori sono in corso. È piccolo: megabyte, non terabyte. Parquet e JSONL sono file che escono, per export e backup. RocksDB non c'è: entra solo se una misura lo chiede.</p>
+  <p>Una sola regola tiene insieme tutto: <b>ogni riga ha una chiave di contenuto</b> (id dell'evento, relay, classe di evidenza). Per questo un crash, un retry o una doppia raccolta producono lavoro ripetuto, mai una riga sbagliata. Il resto della pagina mostra come.</p>
+
+  <div class="cards">
+    <div class="card"><h4>ClickHouse 26.8</h4><p>Lo store di record. Eventi, sightings, sessioni, misure dei relay, indici di lettura. Tutte le query, anche l'SQL dell'utente.</p></div>
+    <div class="card"><h4>PostgreSQL 18</h4><p>Coordinamento: registro dei relay, cursori, watermark di raccolta, lavori, id in attesa di corpo, outbox delle pubblicazioni.</p></div>
+    <div class="card"><h4>Parquet · JSONL</h4><p>File immutabili scritti da ClickHouse: export filtrati e copia di backup. Si leggono con DuckDB o Polars senza BigBrotr.</p></div>
+    <div class="card"><h4>bigbrotr</h4><p>Un binario, un'immagine, una versione. Ruoli <code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code> e il <code>migrate</code> una tantum.</p></div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b>241/s</b><span>eventi al secondo del collector Python <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>23.1</b><span>copie per evento nell'archivio Python <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>2 s</b><span>un'epoca della catena di scrittura <span class="pill est">est</span></span></div>
+    <div class="stat"><b>≤ 5 s</b><span>dal frame alla riga leggibile, p95 (obiettivo della prova di carico L)</span></div>
+    <div class="stat"><b>≈ 0.35 s</b><span>tempo della catena per epoca, 18% dell'epoca <span class="pill est">est</span></span></div>
+  </div>
+  <p class="small muted">Il collector Python faceva 241 eventi/s con 24 ore di ritardo: 40 relay in parallelo, 3.4 eventi scaricati per ogni evento tenuto, un solo writer seriale con 9 inserimenti di indice per riga <span class="pill meas">meas</span>. L'architettura qui sotto toglie ognuna di queste cause.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="mappa">
+  <h2>La mappa: processi e flussi</h2>
+  <p>Dall'alto in basso: la rete, i processi che le parlano, i due database, le superfici di lettura. I riquadri viola sono ruoli dello stesso binario. Le frecce numerate sono spiegate nella tabella sotto il disegno. La release accanto a ogni ruolo è quella in cui arriva.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1120 760" role="img" aria-label="Architettura: relay Nostr in alto; collect e census sotto; PostgreSQL in mezzo; ClickHouse come fascia larga; maintain, file, serve, CLI e utenti in basso.">
+    <defs>
+      <marker id="map-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
+    </defs>
+    <!-- relays band -->
+    <rect x="16" y="16" width="1088" height="64" rx="10" class="b2"/>
+    <text x="36" y="43" font-size="15" font-weight="600">Nostr relays</text>
+    <text x="36" y="64" font-size="12" class="tm">clearnet · Tor · I2P · Lokinet — 19,286 URLs known in the Python corpus (meas), about 1,800 reachable (est)</text>
+
+    <!-- collect -->
+    <rect x="16" y="120" width="584" height="290" rx="12" class="ba"/>
+    <text x="32" y="144" font-size="15" font-weight="600" class="ta">bigbrotr collect</text>
+    <text x="584" y="144" font-size="12" class="tm" text-anchor="end">v0.1 → · the hot path, one process</text>
+    <rect x="32" y="160" width="164" height="62" rx="8" class="b"/>
+    <text x="114" y="185" font-size="13" font-weight="600" text-anchor="middle">actor per relay</text>
+    <text x="114" y="204" font-size="11.5" class="tm" text-anchor="middle">live · NIP-77 · paged REQ</text>
+    <rect x="216" y="160" width="164" height="62" rx="8" class="b"/>
+    <text x="298" y="185" font-size="13" font-weight="600" text-anchor="middle">admission</text>
+    <text x="298" y="204" font-size="11.5" class="tm" text-anchor="middle">filters · id · signature</text>
+    <rect x="400" y="160" width="184" height="62" rx="8" class="b"/>
+    <text x="492" y="185" font-size="13" font-weight="600" text-anchor="middle">dedupe map</text>
+    <text x="492" y="204" font-size="11.5" class="tm" text-anchor="middle">id → created_at, in RAM</text>
+    <rect x="32" y="246" width="164" height="62" rx="8" class="b"/>
+    <text x="114" y="271" font-size="13" font-weight="600" text-anchor="middle">scheduler</text>
+    <text x="114" y="290" font-size="11.5" class="tm" text-anchor="middle">windows · cursors</text>
+    <rect x="216" y="246" width="368" height="62" rx="8" class="b"/>
+    <text x="400" y="271" font-size="13" font-weight="600" text-anchor="middle">writer</text>
+    <text x="400" y="290" font-size="11.5" class="tm" text-anchor="middle">buffers per table and partition · epoch every 2 s</text>
+    <rect x="32" y="326" width="164" height="60" rx="8" class="b"/>
+    <text x="114" y="351" font-size="13" font-weight="600" text-anchor="middle">governor</text>
+    <text x="114" y="370" font-size="11.5" class="tm" text-anchor="middle">every 10 s → credit</text>
+    <rect x="216" y="326" width="368" height="60" rx="8" class="bo"/>
+    <text x="400" y="351" font-size="13" font-weight="600" text-anchor="middle">write chain · fsync · one in flight</text>
+    <text x="400" y="370" font-size="11.5" class="tm" text-anchor="middle">events → sightings ∥ id_index, tags → sessions → PG</text>
+    <text x="216" y="402" font-size="11.5" class="tm">byte permits: every byte from socket to acknowledged epoch</text>
+    <line x1="196" y1="191" x2="214" y2="191" class="e" marker-end="url(#map-a)"/>
+    <line x1="380" y1="184" x2="398" y2="184" class="e" marker-end="url(#map-a)"/>
+    <line x1="400" y1="200" x2="382" y2="200" class="ed" marker-end="url(#map-a)"/>
+    <line x1="298" y1="222" x2="298" y2="244" class="e" marker-end="url(#map-a)"/>
+    <line x1="400" y1="308" x2="400" y2="324" class="e" marker-end="url(#map-a)"/>
+    <line x1="114" y1="246" x2="114" y2="224" class="e" marker-end="url(#map-a)"/>
+    <line x1="114" y1="326" x2="114" y2="310" class="e" marker-end="url(#map-a)"/>
+
+    <!-- sidecars -->
+    <rect x="626" y="100" width="180" height="64" rx="8" class="bw"/>
+    <text x="716" y="127" font-size="12.5" font-weight="600" text-anchor="middle">tor · i2p · lokinet</text>
+    <text x="716" y="146" font-size="11.5" class="tm" text-anchor="middle">SOCKS5 · one profile each</text>
+    <line x1="716" y1="80" x2="716" y2="100" class="ed"/>
+
+    <!-- postgres -->
+    <rect x="626" y="196" width="180" height="190" rx="10" class="bi"/>
+    <text x="716" y="221" font-size="14" font-weight="600" text-anchor="middle">PostgreSQL 18</text>
+    <text x="716" y="239" font-size="11.5" class="tm" text-anchor="middle">coordination only</text>
+    <text x="716" y="263" font-size="12" text-anchor="middle">relay registry</text>
+    <text x="716" y="283" font-size="12" text-anchor="middle">cursors · batch W</text>
+    <text x="716" y="303" font-size="12" text-anchor="middle">jobs · governor row</text>
+    <text x="716" y="323" font-size="12" text-anchor="middle">wanted ids</text>
+    <text x="716" y="343" font-size="12" text-anchor="middle">outbox</text>
+    <text x="716" y="369" font-size="11.5" class="tm" text-anchor="middle">megabytes</text>
+
+    <!-- census -->
+    <rect x="832" y="120" width="272" height="290" rx="12" class="ba"/>
+    <text x="848" y="144" font-size="15" font-weight="600" class="ta">bigbrotr census</text>
+    <text x="1088" y="144" font-size="12" class="tm" text-anchor="end">v0.5 →</text>
+    <rect x="848" y="160" width="240" height="62" rx="8" class="b"/>
+    <text x="968" y="185" font-size="13" font-weight="600" text-anchor="middle">discovery</text>
+    <text x="968" y="204" font-size="11.5" class="tm" text-anchor="middle">relay lists · tags · NIP-66 of others</text>
+    <rect x="848" y="242" width="240" height="62" rx="8" class="b"/>
+    <text x="968" y="267" font-size="13" font-weight="600" text-anchor="middle">monitor</text>
+    <text x="968" y="286" font-size="11.5" class="tm" text-anchor="middle">NIP-11 · NIP-66 checks</text>
+    <rect x="848" y="324" width="240" height="62" rx="8" class="b"/>
+    <text x="968" y="349" font-size="13" font-weight="600" text-anchor="middle">publisher (optional)</text>
+    <text x="968" y="368" font-size="11.5" class="tm" text-anchor="middle">kinds 30166 · 10166, your key</text>
+    <line x1="968" y1="222" x2="968" y2="240" class="e" marker-end="url(#map-a)"/>
+    <line x1="968" y1="304" x2="968" y2="322" class="e" marker-end="url(#map-a)"/>
+
+    <!-- clickhouse band -->
+    <rect x="16" y="440" width="1088" height="110" rx="12" class="bi"/>
+    <text x="32" y="464" font-size="14" font-weight="600">ClickHouse 26.8 · all data, all reads</text>
+    <rect x="32" y="476" width="520" height="60" rx="8" class="b"/>
+    <text x="48" y="500" font-size="12.5" font-weight="600" class="ta">record · synced to disk before it is acknowledged</text>
+    <text x="48" y="521" font-size="12" class="tm">events · sightings · transitions · sessions · relays · checks · docs</text>
+    <rect x="568" y="476" width="520" height="60" rx="8" class="b"/>
+    <text x="584" y="500" font-size="12.5" font-weight="600" class="ta">derived · always rebuildable from the record</text>
+    <text x="584" y="521" font-size="12" class="tm">id_index · tags (in the chain) · current · stats · overlap · graph (jobs)</text>
+
+    <!-- maintain -->
+    <rect x="16" y="590" width="300" height="150" rx="12" class="ba"/>
+    <text x="32" y="614" font-size="15" font-weight="600" class="ta">bigbrotr maintain</text>
+    <text x="300" y="614" font-size="12" class="tm" text-anchor="end">v0.3 →</text>
+    <text x="32" y="641" font-size="12.5">derived jobs, by insert day</text>
+    <text x="32" y="661" font-size="12.5">export · Parquet, JSONL</text>
+    <text x="32" y="681" font-size="12.5">backup · restore drill</text>
+    <text x="32" y="701" font-size="12.5">scrub · id and signature again</text>
+    <text x="32" y="721" font-size="12.5">seal a month · rebuild</text>
+
+    <!-- files -->
+    <rect x="346" y="630" width="160" height="70" rx="8" class="b2"/>
+    <text x="426" y="659" font-size="12.5" font-weight="600" text-anchor="middle">Parquet · JSONL</text>
+    <text x="426" y="679" font-size="11.5" class="tm" text-anchor="middle">files you keep</text>
+
+    <!-- serve -->
+    <rect x="526" y="590" width="320" height="150" rx="12" class="ba"/>
+    <text x="542" y="614" font-size="15" font-weight="600" class="ta">bigbrotr serve</text>
+    <text x="830" y="614" font-size="12" class="tm" text-anchor="end">v0.6 → (C-WEB-4)</text>
+    <rect x="542" y="626" width="145" height="32" rx="6" class="b"/>
+    <text x="614" y="647" font-size="12" text-anchor="middle">HTTP API · v0.6</text>
+    <rect x="697" y="626" width="133" height="32" rx="6" class="b"/>
+    <text x="763" y="647" font-size="12" text-anchor="middle">archive relay · v0.9</text>
+    <rect x="542" y="664" width="145" height="32" rx="6" class="b"/>
+    <text x="614" y="685" font-size="12" text-anchor="middle">MCP · v0.9</text>
+    <rect x="697" y="664" width="133" height="32" rx="6" class="b"/>
+    <text x="763" y="685" font-size="12" text-anchor="middle">web UI · v0.11</text>
+    <rect x="542" y="702" width="288" height="28" rx="6" class="bo"/>
+    <text x="686" y="721" font-size="12" font-weight="600" text-anchor="middle">one query module</text>
+
+    <!-- cli, users -->
+    <rect x="876" y="590" width="190" height="74" rx="8" class="b2"/>
+    <text x="971" y="614" font-size="13" font-weight="600" text-anchor="middle">bigbrotr CLI</text>
+    <text x="971" y="634" font-size="12" class="tm" text-anchor="middle">status · doctor · config</text>
+    <text x="971" y="652" font-size="12" class="tm" text-anchor="middle">relay · query · export</text>
+    <rect x="876" y="684" width="228" height="56" rx="8" class="b"/>
+    <text x="990" y="708" font-size="13" font-weight="600" text-anchor="middle">users · scripts · agents</text>
+    <text x="990" y="726" font-size="11.5" class="tm" text-anchor="middle">browser · HTTP · Nostr · MCP</text>
+
+    <!-- numbered flows -->
+    <line x1="176" y1="82" x2="176" y2="158" class="ea" marker-start="url(#map-a)" marker-end="url(#map-a)"/>
+    <line x1="400" y1="386" x2="400" y2="438" class="eok" marker-end="url(#map-a)"/>
+    <line x1="584" y1="356" x2="624" y2="356" class="eok" marker-end="url(#map-a)"/>
+    <line x1="114" y1="440" x2="114" y2="388" class="ed" marker-end="url(#map-a)"/>
+    <line x1="166" y1="552" x2="166" y2="588" class="e" marker-start="url(#map-a)" marker-end="url(#map-a)"/>
+    <line x1="1040" y1="82" x2="1040" y2="158" class="ea" marker-start="url(#map-a)" marker-end="url(#map-a)"/>
+    <line x1="968" y1="410" x2="968" y2="438" class="e" marker-end="url(#map-a)"/>
+    <line x1="832" y1="300" x2="808" y2="300" class="e" marker-end="url(#map-a)"/>
+    <line x1="316" y1="665" x2="344" y2="665" class="e" marker-end="url(#map-a)"/>
+    <line x1="686" y1="588" x2="686" y2="552" class="e" marker-end="url(#map-a)"/>
+    <line x1="971" y1="588" x2="971" y2="552" class="ed" marker-end="url(#map-a)"/>
+    <line x1="876" y1="712" x2="848" y2="712" class="e" marker-end="url(#map-a)"/>
+    <line x1="1086" y1="684" x2="1086" y2="552" class="e" marker-end="url(#map-a)"/>
+    <g>
+      <circle cx="176" cy="100" r="9" class="fa"/><text x="176" y="104" class="nt" text-anchor="middle">1</text>
+      <circle cx="400" cy="424" r="9" class="fa"/><text x="400" y="428" class="nt" text-anchor="middle">2</text>
+      <circle cx="613" cy="356" r="9" class="fa"/><text x="613" y="360" class="nt" text-anchor="middle">3</text>
+      <circle cx="114" cy="424" r="9" class="fa"/><text x="114" y="428" class="nt" text-anchor="middle">4</text>
+      <circle cx="166" cy="570" r="9" class="fa"/><text x="166" y="574" class="nt" text-anchor="middle">5</text>
+      <circle cx="1040" cy="100" r="9" class="fa"/><text x="1040" y="104" class="nt" text-anchor="middle">6</text>
+      <circle cx="968" cy="424" r="9" class="fa"/><text x="968" y="428" class="nt" text-anchor="middle">7</text>
+      <circle cx="819" cy="300" r="9" class="fa"/><text x="819" y="304" class="nt" text-anchor="middle">8</text>
+      <circle cx="331" cy="665" r="9" class="fa"/><text x="331" y="669" class="nt" text-anchor="middle">9</text>
+      <circle cx="686" cy="570" r="9" class="fa"/><text x="686" y="574" class="nt" text-anchor="middle">10</text>
+      <circle cx="971" cy="570" r="9" class="fa"/><text x="971" y="574" class="nt" text-anchor="middle">11</text>
+      <circle cx="862" cy="712" r="9" class="fa"/><text x="862" y="716" class="nt" text-anchor="middle">12</text>
+      <circle cx="1086" cy="620" r="9" class="fa"/><text x="1086" y="624" class="nt" text-anchor="middle">13</text>
+    </g>
+  </svg>
+  <div class="legend"><span><i class="l1"></i>ruolo del binario</span><span><i class="l2"></i>motore</span><span><i class="l3"></i>regola di durabilità / modulo di query</span><span><i class="l4"></i>sidecar opzionale</span><span><i class="l5"></i>file e strumenti</span><span>linea tratteggiata: lettura di controllo</span></div>
+  <div class="cap">Solo <code>collect</code> scrive eventi, provenienza e sessioni. <code>census</code> scrive due sole tabelle del record, <code>checks</code> e <code>docs</code>, con lo stesso modulo writer; <code>maintain</code> lavora dentro ClickHouse con SQL; <code>serve</code>, la CLI e l'SQL dell'utente leggono soltanto.</div></div>
+
+  <div class="tablewrap"><table class="t flows">
+    <thead><tr><th>#</th><th>Flusso</th><th>Cosa passa</th><th>Ritmo</th><th>Da</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>relay ↔ actor</td><td>Una socket per relay con un abbonamento live <code>{"limit":0}</code>; la storia con NIP-77 (solo id) dove c'è, altrimenti <code>REQ</code> a pagine all'indietro fino a <code>EOSE</code>. Ogni richiesta storica parte solo con un permesso per la risposta attesa.</td><td>continuo</td><td>v0.1 live, v0.2 storia</td></tr>
+      <tr><td>2</td><td>catena → ClickHouse</td><td>Un <code>INSERT</code> per tabella e partizione per epoca, in ordine: <code>events</code>, poi <code>sightings</code> con <code>transitions</code>, <code>id_index</code>, <code>tags</code> in parallelo, poi <code>sessions</code>. Ogni passo aspetta l'ack del precedente.</td><td>ogni 2 s</td><td>v0.1</td></tr>
+      <tr><td>3</td><td>catena → PostgreSQL</td><td>Una transazione per epoca: la riga <code>batch</code> con il watermark W di tutti i relay live, i cursori storici che si sono mossi, gli id <code>wanted</code> risolti.</td><td>ogni 2 s</td><td>v0.1</td></tr>
+      <tr><td>4</td><td>ClickHouse ⇢ regolatore</td><td>Il regolatore (nel codice <code>governor</code>) legge le tabelle di sistema: parti per partizione, uso del pool di merge, tempo di catena, insert ritardati; più il conteggio <code>wanted</code> da PostgreSQL. Esce il credito storico.</td><td>ogni 10 s</td><td>v0.2</td></tr>
+      <tr><td>5</td><td>maintain ↔ ClickHouse</td><td>Solo SQL dentro il motore: <code>INSERT … SELECT</code> per i derivati, <code>OPTIMIZE</code>, <code>BACKUP</code>, export. Parte solo quando la riga <code>governor</code> in PostgreSQL dice che c'è margine.</td><td>a cadenza</td><td>v0.3</td></tr>
+      <tr><td>6</td><td>relay ↔ census</td><td>Connessioni brevi di misura (apertura, lettura, scrittura, NIP-11) e, solo se l'utente ha dato una chiave, pubblicazione degli eventi NIP-66.</td><td>a giri</td><td>v0.5</td></tr>
+      <tr><td>7</td><td>census → ClickHouse</td><td>Righe <code>checks</code> e documenti NIP-11 (<code>docs</code>) con lo stesso modulo writer, epoche da 10 s.</td><td>ogni 10 s</td><td>v0.5</td></tr>
+      <tr><td>8</td><td>census → PostgreSQL</td><td>Candidati scoperti, stato dei relay, eventi firmati da consegnare (<code>outbox</code>).</td><td>a giri</td><td>v0.5</td></tr>
+      <tr><td>9</td><td>maintain → file</td><td>Export Parquet o JSONL selezionati per giorno di inserimento; backup.</td><td>giornaliero o a richiesta</td><td>v0.3 backup, v0.6 export</td></tr>
+      <tr><td>10</td><td>serve → ClickHouse</td><td>Letture con l'utente <code>reader</code> attraverso un unico modulo di query: per id, per autore, per tag, provenienza, presenza.</td><td>per richiesta</td><td>v0.6 (v0.3 se C-WEB-4 A)</td></tr>
+      <tr><td>11</td><td>CLI ⇢ entrambi</td><td>Comandi brevi: <code>status</code>, <code>doctor</code>, <code>config check</code>, <code>relay add</code>, <code>query</code>.</td><td>a mano</td><td>v0.1</td></tr>
+      <tr><td>12</td><td>utenti → serve</td><td>HTTP, Nostr (archive relay), MCP, browser.</td><td>per richiesta</td><td>v0.6 → v0.11 (pagina di stato v0.3 se C-WEB-4 A)</td></tr>
+      <tr><td>13</td><td>utenti → ClickHouse</td><td>SQL in sola lettura come utente <code>reader</code> (profilo <code>bb_reader</code>, con quote), sulle viste documentate <code>bb.*</code> e sulle tabelle: la superficie più potente e più semplice.</td><td>per query</td><td>v0.3</td></tr>
+    </tbody>
+  </table></div>
+  <p>Due cose non hanno freccia apposta. Lo <b>scheduler</b> legge i cursori da PostgreSQL all'avvio e poi li tiene in RAM; li riscrive solo attraverso la catena (freccia 3), così il progresso salvato non è mai più avanti dei dati. E <b>nessun dato passa da PostgreSQL a ClickHouse</b> o viceversa: l'unica copia tra i due è la riga <code>relays</code>, scritta in ClickHouse prima del primo sighting di un relay nuovo.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="ruoli">
+  <h2>Un binario, quattro ruoli</h2>
+  <p>Ogni ruolo è un sottocomando dello stesso binario. Stessa immagine, stessa versione, stesso file di configurazione letto da tutti. Il ruolo decide quale lavoro parte e con quali permessi sul database.</p>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Ruolo</th><th>Fa</th><th>Scrive</th><th>Legge</th><th>Utente ClickHouse</th><th>Da</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">migrate</td><td>Applica le migrazioni numerate di entrambi i motori, poi esce con 0. Rifiuta uno schema più nuovo di quello che conosce.</td><td>schemi, utenti, grant</td><td>versioni applicate</td><td class="mono">admin</td><td>v0.1</td></tr>
+      <tr><td class="mono">collect</td><td>Actor per relay, ammissione, deduplica, writer e catena, scheduler, regolatore. L'unico che scrive il record.</td><td>record, derivati della catena; PG: <code>batch</code>, <code>cursor</code>, <code>wanted</code>, riga <code>governor</code></td><td>tabelle di sistema, <code>sightings</code> per la deduplica</td><td class="mono">collect</td><td>v0.1</td></tr>
+      <tr><td class="mono">census</td><td>Scoperta di relay, controlli NIP-11 e NIP-66, pubblicazione opzionale con la chiave dell'utente.</td><td><code>checks</code>, <code>docs</code>; PG: <code>candidate</code>, <code>outbox</code></td><td>registro dei relay</td><td class="mono">census</td><td>v0.5</td></tr>
+      <tr><td class="mono">serve</td><td>HTTP API, poi archive relay, MCP e web UI, tutti sopra un solo modulo di query.</td><td>niente</td><td>tutto il record e i derivati, viste <code>bb.*</code></td><td class="mono">reader</td><td>v0.6 (v0.3 se C-WEB-4 A)</td></tr>
+      <tr><td class="mono">maintain</td><td>Lavori periodici: derivati per giorno di inserimento, backup, export, scrub (id e firma ricalcolati), sigillo dei mesi, rebuild.</td><td>derivati (SQL interno), file</td><td>record per <code>ins</code></td><td class="mono">admin</td><td>v0.3</td></tr>
+      <tr><td class="mono">CLI</td><td>Comandi brevi: lettura, stato, gestione dei relay, backup. <code>sql</code>, <code>event</code>, <code>author</code>, <code>coverage</code> girano come <code>reader</code>; <code>relay add | block</code> scrive solo il registro PostgreSQL.</td><td>registro (PG); <code>job</code> per import, backup, restore</td><td>tutto</td><td><code>reader</code>; <code>admin</code> per <code>restore</code>, <code>scrub</code>, <code>reconcile</code></td><td>v0.1</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Quattro utenti ClickHouse, uno per mestiere: <code>admin</code> (migrazioni, <code>maintain</code>), <code>collect</code>, <code>census</code> (solo <code>checks</code> e <code>docs</code>), <code>reader</code> (profilo <code>bb_reader</code>, quote, <code>SELECT</code> su <code>bigbrotr.*</code> e <code>bb.*</code>). Stessi nomi in <a href="deploy.html#compose">Installare</a>, in <code>doctor</code> e nelle migrazioni di <a href="api.html#sql">SQL e API</a>. Il C-WEB-4 di <a href="web.html">Interfaccia web</a> propone una pagina di stato a v0.3: se passa, <code>serve</code> anticipa da v0.6 a v0.3 con quel solo compito, e il treno della <a href="roadmap.html">Release</a> cambia di conseguenza.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr --help</span>
+Discover, monitor and archive the Nostr network, with provenance.
+
+<b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
+
+<b>Roles</b> (long-running, one per Compose service):
+  <span class="ac">collect</span>      Connect to relays, admit events, write the record
+  <span class="ac">census</span>       Discover relays, run the checks, publish NIP-66 when enabled
+  <span class="ac">serve</span>        HTTP API on 127.0.0.1:7070
+  <span class="ac">maintain</span>     Backups, scrub, seal and rebuilds on a fixed schedule
+  migrate      Apply pending schema migrations, then exit
+
+<b>Set up:</b>      init · config check | env | grants | clickhouse · completions
+<b>Health:</b>      status · doctor · health &lt;ROLE&gt; · alerts
+<b>Relays:</b>      relay list | show | add | block | unblock | normalize | probe | sync | check
+             census status | discover
+<b>Read</b> (read-only ClickHouse user):
+             event · author · coverage · sql · query
+<b>Data in and out:</b>
+             import corpus | jsonl | export · export
+<b>Maintenance:</b> backup run | list | verify · restore &lt;ID&gt; --confirm=&lt;ID&gt;
+             reconcile · scrub · seal · schema docs
+
+<b>Exit codes:</b> 0 ok · 1 runtime error · 2 usage or configuration · 3 a check found a problem · 4 not found
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> <b>Estratto</b> dell'aiuto a v0.6: gli stessi gruppi e gli stessi comandi dell'albero completo in <a href="cli.html#albero">Riga di comando</a>, che è la fonte; qui ogni gruppo sta su una riga. <code>health &lt;ROLE&gt;</code> è il comando dell'healthcheck di Compose (C-SYS-9).</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-1</span>Un binario con ruoli, o più binari?<span class="st pill done">deciso 2026-12-05</span></div>
+    <p class="why">Decide quante immagini, versioni e artefatti esistono, e se due processi possono girare con versioni diverse dello schema.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Un binario <code>bigbrotr</code>, ruoli come sottocomandi.</b> Un'immagine, una versione, un artefatto di release; impossibile mescolare un <code>collect</code> 0.6 con un <code>serve</code> 0.5. Contro: il binario contiene anche il codice dei ruoli che non usi (qualche MB in più).</div></li>
+      <li><span class="m">B</span><div><b>Un binario per ruolo</b> (<code>bigbrotr-collect</code>, <code>bigbrotr-serve</code>, …). Immagini più piccole. Contro: quattro immagini, rischio di versioni sfasate, una matrice di build.</div></li>
+      <li><span class="m">C</span><div><b>Un binario con i ruoli scelti a compile time</b> (cargo features). Nessun codice inutile. Contro: chi installa deve compilare o scegliere tra varianti; i test devono coprire ogni combinazione.</div></li>
+    </ol>
+    <div class="dep">Si decide con: già deciso 2026-12-05 (riga di <code>DECISIONS.md</code>: "one binary with role subcommands, Compose on one host"). Si riapre se: la prova di carico L mostra un limite causato dal linguaggio.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-2</span>Come si chiamano <code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>?<span class="st pill open">da decidere</span></div>
+    <p class="why">La parola compare nell'help, nei log, in <code>status</code>, nella documentazione e nei nomi dei servizi Compose. Va scelta una volta.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>"role"</b> (ruolo). Dice che è lo stesso programma in un altro mestiere. Non si confonde con il "service" di Compose, che è il contenitore.</div></li>
+      <li><span class="m">B</span><div><b>"service"</b>. È la parola del Python precedente e di Compose. Contro: un servizio Compose e un ruolo diventano la stessa parola, e <code>clickhouse</code> è anche un servizio.</div></li>
+      <li><span class="m">C</span><div><b>"mode"</b>. Breve. Contro: fa pensare a un processo che cambia modo, non a quattro processi insieme.</div></li>
+    </ol>
+    <div class="dep">Dipende da: niente. Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <h3>Come si parlano i ruoli</h3>
+  <p>I ruoli non si chiamano mai: nessuna RPC, nessuna coda, nessuna porta interna tra loro. Si parlano con <b>righe in PostgreSQL</b>, e ognuna ha un solo ruolo che la scrive. Così ogni ruolo si può fermare, riavviare o aggiornare da solo, e lo stato condiviso si legge con un <code>SELECT</code>.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Riga o tabella PostgreSQL</th><th>La scrive</th><th>La legge</th><th>A cosa serve</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">relay, candidate</td><td><code>census</code>; CLI <code>relay add | block</code></td><td><code>collect</code>, a ogni giro dello scheduler</td><td>Quali relay esistono e con quale stato: un relay nuovo o bloccato cambia le socket senza riavvii</td></tr>
+      <tr><td class="mono">batch, cursor</td><td><code>collect</code>, nella transazione dell'epoca</td><td><code>collect</code> all'avvio; <code>status</code>; <code>reconcile</code></td><td>Watermark live W e progresso storico; mai più avanti dei dati</td></tr>
+      <tr><td class="mono">wanted</td><td><code>collect</code></td><td><code>collect</code>; il regolatore (conteggio <code>wanted</code>)</td><td>Id annunciati con NIP-77 senza corpo</td></tr>
+      <tr><td class="mono">governor</td><td><code>collect</code>, ogni 10 s</td><td><code>maintain</code>, CLI <code>import</code></td><td>Margine del motore: import e rebuild partono solo con margine (C-SYS-6)</td></tr>
+      <tr><td class="mono">job</td><td><code>collect</code> (giorni marcati), CLI, <code>maintain</code></td><td><code>maintain</code>; <code>serve</code> (rebuild aperti)</td><td>Lavori da fare e in corso; un giorno marcato fa rispondere <code>index incomplete</code></td></tr>
+      <tr><td class="mono">outbox</td><td><code>census</code></td><td><code>census</code></td><td>Eventi NIP-66 firmati in attesa di consegna; sopravvivono a un riavvio</td></tr>
+      <tr><td class="mono">session_id</td><td>sequenza, blocchi da 1,000 per processo</td><td><code>collect</code>, <code>census</code></td><td>Id di sessione mai riusati, anche dopo un ripristino</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Tabelle e sequenza dal design (<code>docs/ARCHITECTURE.md</code>); la riga <code>governor</code> e chi legge cosa sono la proposta di questa pagina.</p>
+
+  <h3>Quale codice usa ciascun ruolo</h3>
+  <p>Il binario contiene tutti i crate; ogni ruolo ne usa una parte. Le frecce tra crate vanno solo verso il basso, e <code>net</code> e <code>store</code> non dipendono mai l'uno dall'altro: li unisce solo <code>bigbrotr::collect</code>. Dettagli nella pagina <a href="code.html">Codice, moduli e test</a>.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Ruolo</th><th class="c">core</th><th class="c">net</th><th class="c">store</th><th class="c">query</th><th class="c">census</th><th class="c">serve</th><th class="c">jobs</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">collect</td><td class="c y">●</td><td class="c y">●</td><td class="c y">●</td><td class="c"></td><td class="c"></td><td class="c"></td><td class="c"></td></tr>
+      <tr><td class="mono">census</td><td class="c y">●</td><td class="c y">●</td><td class="c y">●</td><td class="c"></td><td class="c y">●</td><td class="c"></td><td class="c"></td></tr>
+      <tr><td class="mono">serve</td><td class="c y">●</td><td class="c y">●</td><td class="c y">●</td><td class="c y">●</td><td class="c"></td><td class="c y">●</td><td class="c"></td></tr>
+      <tr><td class="mono">maintain</td><td class="c y">●</td><td class="c"></td><td class="c y">●</td><td class="c"></td><td class="c"></td><td class="c"></td><td class="c y">●</td></tr>
+      <tr><td class="mono">migrate, CLI</td><td class="c y">●</td><td class="c"></td><td class="c y">●</td><td class="c y">●</td><td class="c"></td><td class="c"></td><td class="c"></td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted"><code>serve</code> usa <code>net</code> per il codec dei messaggi Nostr e il lato server di NIP-77 dell'archive relay (v0.9). <code>replay</code> è solo per i test: un finto relay che serve un archivio attraverso socket vere.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="processo">
+  <h2>Cosa gira in un processo</h2>
+  <p>La regola: <b>tutto il percorso caldo sta in un processo</b>, tutto il resto in processi separati. Il percorso caldo è <code>collect</code>: actor, ammissione, mappa di deduplica, writer, catena, scheduler, regolatore. Stanno insieme perché condividono due cose che non si possono passare bene tra processi: la <b>mappa di deduplica in RAM</b> (decine di milioni di id) e i <b>permessi in byte</b> (un contatore che ferma la lettura di una socket nel momento in cui la memoria è piena). Una coda tra due processi nasconderebbe proprio il collo di bottiglia che il regolatore deve vedere.</p>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Task dentro <code>collect</code></th><th class="num">Quanti</th><th>Cosa tiene</th><th>Limite</th></tr></thead>
+    <tbody>
+      <tr><td>actor</td><td class="num">1 per relay</td><td>Una socket live, fino a 2 socket storiche; stato della sessione</td><td>Riserva fissa per socket ≈ 0.94 MiB <span class="pill est">est</span>; messaggio max 512 KiB (2 MiB in NIP-77)</td></tr>
+      <tr><td>pool di verifica</td><td class="num">1 per core</td><td>Ricalcolo dell'id (SHA-256), verifica Schnorr dei corpi nuovi</td><td>58–89 µs per firma, benchmark libsecp256k1, non su questo hardware <span class="pill est">est</span></td></tr>
+      <tr><td>mappa di deduplica</td><td class="num">1</td><td><code>id → created_at</code>, 56 B per voce: ultime 48 h, finestre aperte, randagi dell'ultima ora</td><td>1.1 GB a 10 M eventi/giorno <span class="pill est">est</span></td></tr>
+      <tr><td>writer</td><td class="num">1</td><td>Buffer per tabella e partizione; al massimo 4 mesi caldi</td><td>2 s, 128 MB di <code>events</code> o 1 M righe in un buffer</td></tr>
+      <tr><td>catena</td><td class="num">1 in volo</td><td>L'epoca sigillata mentre la scrive; la successiva si riempie intanto</td><td>Timeout PostgreSQL 5 s</td></tr>
+      <tr><td>scheduler</td><td class="num">1</td><td>Finestre storiche aperte, cursori, chi riceve il credito</td><td>Una finestra chiude 10 min dopo l'ultimo relay attivo</td></tr>
+      <tr><td>regolatore (<code>governor</code>)</td><td class="num">1</td><td>Il credito storico (0–1 GB), scrive la riga <code>governor</code></td><td>Un giro ogni 10 s</td></tr>
+      <tr><td>metriche e salute</td><td class="num">1</td><td><code>/metrics</code>, <code>/healthz</code>, <code>/readyz</code> su 127.0.0.1</td><td>—</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-3</span>Cosa gira nello stesso processo?<span class="st pill open">da decidere</span></div>
+    <p class="why">Decide l'isolamento della memoria (un limite cgroup per contenitore), cosa muore insieme in un crash, e se il percorso caldo ha code tra processi.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Un ruolo per processo, un processo per contenitore; il percorso caldo tutto dentro <code>collect</code>.</b> Ogni ruolo ha il suo limite di memoria; un panic in <code>serve</code> non ferma la raccolta; <code>serve</code> si riavvia senza toccare le socket. I ruoli si parlano solo via PostgreSQL (righe <code>job</code>, <code>governor</code>, <code>outbox</code>). Contro: cinque contenitori anche sul laptop più piccolo (due motori, <code>migrate</code> che esce, <code>collect</code>, <code>maintain</code>), sette con i profili <code>census</code> e <code>serve</code>.</div></li>
+      <li><span class="m">B</span><div><b>Un comando <code>bigbrotr run</code> che lancia tutti i ruoli come task in un processo.</b> Un contenitore in meno da capire su un laptop. Contro: un solo limite di memoria per tutto, una query pesante di <code>serve</code> può sottrarre RAM al collector; un panic (con <code>panic = "abort"</code>) ferma tutto; due modi di girare da testare.</div></li>
+      <li><span class="m">C</span><div><b>Spezzare il percorso caldo</b> in un processo che scarica e uno che scrive, con una coda in mezzo (NATS, Kafka o un file). Scala su più macchine. Contro: la mappa di deduplica e i permessi andrebbero ricostruiti attraverso la coda; la coda diventa un posto dove il ritardo si accumula senza che il regolatore lo veda; un motore in più.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-SYS-1, C-SYS-14. Si decide con: scelta del proprietario; B si potrebbe aggiungere dopo senza cambiare A.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-4</span>Sul laptop, chi fa girare i motori?<span class="st pill open">da decidere</span></div>
+    <p class="why">La promessa è "un'architettura per tutti". Un motore incorporato renderebbe il laptop più semplice ma creerebbe un secondo percorso di codice.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Sempre Compose con ClickHouse e PostgreSQL veri</b>, anche su un laptop. Un solo percorso di codice e di test; il laptop prova esattamente quello che girerà sul server. Contro: serve Docker; ClickHouse a vuoto occupa qualche centinaio di MB <span class="pill est">est</span>.</div></li>
+      <li><span class="m">B</span><div><b>Una modalità piccola con motori incorporati</b> (chDB al posto di ClickHouse, SQLite al posto di PostgreSQL). Un binario e basta. Contro: due store da mantenere, due set di migrazioni, bug che compaiono solo in uno dei due.</div></li>
+      <li><span class="m">C</span><div><b>Motori forniti dall'utente</b>, BigBrotr si collega e basta. Utile a chi ha già ClickHouse. Contro: versioni e impostazioni (fsync, politiche di storage) fuori controllo. Resta comunque possibile con A, cambiando due URL.</div></li>
+    </ol>
+    <div class="dep">Dipende da: la memoria minima misurata dalla prova ridotta sulla taglia piccola (uscita di v0.3, C-RMP-5). Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-5</span>Chi può scrivere il record?<span class="st pill open">da decidere</span></div>
+    <p class="why">La catena funziona perché c'è una sola epoca in volo e un solo budget di mesi caldi. Un secondo writer rompe entrambe le cose.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Solo <code>collect</code>.</b> Import e rebuild sono SQL dentro ClickHouse lanciato da <code>maintain</code> o dalla CLI, solo quando la riga <code>governor</code> dice che c'è margine; <code>census</code> scrive solo <code>checks</code> e <code>docs</code>. Contro: un import aspetta il regolatore anche quando sembra che il disco sia libero.</div></li>
+      <li><span class="m">B</span><div><b>Ogni ruolo ha il suo writer.</b> Più semplice da scrivere all'inizio. Contro: due catene che contano parti e fsync indipendentemente; il regolatore non sa più chi rallentare.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-SYS-6. Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-6</span>Dove gira il regolatore?<span class="st pill open">da decidere</span></div>
+    <p class="why">Il regolatore decide quanto lavoro storico entra. Deve vedere la stessa verità per tutti i ruoli che caricano ClickHouse.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Dentro <code>collect</code>, con una riga <code>governor</code> in PostgreSQL ogni 10 s</b> che <code>maintain</code> legge prima di ogni import o rebuild. Il credito arriva agli actor senza rete in mezzo. Contro: se <code>collect</code> è fermo la riga invecchia, e <code>maintain</code> deve trattare una riga vecchia come "nessun margine".</div></li>
+      <li><span class="m">B</span><div><b>Un processo a sé.</b> Indipendente dalla raccolta. Contro: il credito deve tornare a <code>collect</code> attraverso PostgreSQL ogni 10 s; un contenitore in più.</div></li>
+      <li><span class="m">C</span><div><b>Ogni ruolo legge le tabelle di sistema da solo.</b> Niente riga condivisa. Contro: tre controllori con soglie uguali che reagiscono insieme e oscillano.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-SYS-5. Si decide con: scelta del proprietario; si verifica con la <a href="roadmap.html#prova">prova di carico L</a>, riga 6 (rebuild di <code>id_index</code> a 10 × live con live p95 ≤ 5 s).</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="compose">
+  <h2>Come girano insieme: Compose</h2>
+  <p>Un solo <code>compose.yaml</code> per tutto lo stack, su un host. È il file della release, uguale per tutti, mostrato per intero nella pagina <a href="deploy.html#compose">Installare</a>; qui ne servono solo i pezzi che spiegano l'architettura. I limiti di memoria non si scrivono a mano: <code>bigbrotr config env</code> li calcola da <code>[resources]</code> e li scrive in <code>.env</code>. L'ordine di avvio è fisso: prima i due motori sani, poi <code>migrate</code> che finisce con 0, poi i ruoli.</p>
+  <p>Non tutto è sempre acceso. <code>collect</code> e <code>maintain</code> girano in ogni installazione. <code>census</code> e <code>serve</code> sono <b>profili</b> di Compose: si accendono con <code>COMPOSE_PROFILES</code> in <code>.env</code> (scelta C-DEP-2). Ogni rete overlay ha il suo profilo, con lo stesso nome del valore in <code>networks</code>: <code>tor</code> a v0.5, <code>i2p</code> e <code>lokinet</code> a v0.7 (C-SYS-17). L'osservabilità è il profilo <code>observe</code>; il servizio <code>cli</code> esiste solo per <code>docker compose run --rm cli …</code>.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 300" role="img" aria-label="Ordine di avvio: postgres e clickhouse sani, poi migrate, poi collect e maintain sempre accesi e census e serve come profili; a destra i sidecar tor, i2p, lokinet, il profilo observe e il servizio cli.">
+    <defs><marker id="cmp-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <rect x="20" y="40" width="180" height="52" rx="8" class="bi"/><text x="110" y="63" font-size="13" font-weight="600" text-anchor="middle">postgres:18</text><text x="110" y="81" font-size="11.5" class="tm" text-anchor="middle">healthy: pg_isready</text>
+    <rect x="20" y="150" width="180" height="52" rx="8" class="bi"/><text x="110" y="173" font-size="13" font-weight="600" text-anchor="middle">clickhouse-server:26.8</text><text x="110" y="191" font-size="11.5" class="tm" text-anchor="middle">healthy: SELECT 1</text>
+    <rect x="250" y="95" width="160" height="52" rx="8" class="b2"/><text x="330" y="118" font-size="13" font-weight="600" text-anchor="middle">migrate</text><text x="330" y="136" font-size="11.5" class="tm" text-anchor="middle">one-shot · exit 0</text>
+    <line x1="200" y1="66" x2="248" y2="110" class="e" marker-end="url(#cmp-a)"/>
+    <line x1="200" y1="176" x2="248" y2="132" class="e" marker-end="url(#cmp-a)"/>
+    <text x="330" y="170" font-size="11" class="tm" text-anchor="middle">waits: engines service_healthy</text>
+    <text x="330" y="186" font-size="11" class="tm" text-anchor="middle">roles wait: migrate exit 0</text>
+
+    <rect x="460" y="8" width="220" height="128" rx="12" class="ed"/>
+    <text x="472" y="27" font-size="11.5" font-weight="600" class="ta">ALWAYS ON</text>
+    <rect x="476" y="38" width="188" height="38" rx="8" class="ba"/><text x="570" y="62" font-size="13" font-weight="600" text-anchor="middle">collect</text>
+    <rect x="476" y="86" width="188" height="38" rx="8" class="ba"/><text x="570" y="110" font-size="13" font-weight="600" text-anchor="middle">maintain</text>
+    <rect x="460" y="156" width="220" height="128" rx="12" class="ed"/>
+    <text x="472" y="175" font-size="11.5" font-weight="600" class="ta">PROFILES census · serve</text>
+    <rect x="476" y="186" width="188" height="38" rx="8" class="ba"/><text x="570" y="210" font-size="13" font-weight="600" text-anchor="middle">census</text>
+    <rect x="476" y="234" width="188" height="38" rx="8" class="ba"/><text x="570" y="258" font-size="13" font-weight="600" text-anchor="middle">serve · 127.0.0.1:7070</text>
+    <line x1="410" y1="114" x2="458" y2="72" class="e" marker-end="url(#cmp-a)"/>
+    <line x1="410" y1="128" x2="458" y2="220" class="e" marker-end="url(#cmp-a)"/>
+
+    <rect x="740" y="8" width="240" height="44" rx="8" class="bw"/><text x="860" y="27" font-size="12.5" font-weight="600" text-anchor="middle">tor · SOCKS5 tor:9050</text><text x="860" y="44" font-size="11" class="tm" text-anchor="middle">profile tor · v0.5</text>
+    <rect x="740" y="60" width="240" height="44" rx="8" class="bw"/><text x="860" y="79" font-size="12.5" font-weight="600" text-anchor="middle">i2pd · SOCKS5 i2pd:4447</text><text x="860" y="96" font-size="11" class="tm" text-anchor="middle">profile i2p · v0.7</text>
+    <rect x="740" y="112" width="240" height="44" rx="8" class="bw"/><text x="860" y="131" font-size="12.5" font-weight="600" text-anchor="middle">lokinet · SOCKS5 lokinet:1080</text><text x="860" y="148" font-size="11" class="tm" text-anchor="middle">profile lokinet · v0.7</text>
+    <rect x="740" y="176" width="240" height="44" rx="8" class="b2"/><text x="860" y="195" font-size="12.5" font-weight="600" text-anchor="middle">prometheus · alertmanager</text><text x="860" y="212" font-size="11" class="tm" text-anchor="middle">profile observe · scrapes /metrics</text>
+    <rect x="740" y="232" width="240" height="44" rx="8" class="b"/><text x="860" y="251" font-size="12.5" font-weight="600" text-anchor="middle">cli · compose run --rm</text><text x="860" y="268" font-size="11" class="tm" text-anchor="middle">profile cli · never started by up</text>
+    <line x1="722" y1="30" x2="722" y2="134" class="ed"/>
+    <line x1="740" y1="30" x2="722" y2="30" class="ed"/><line x1="740" y1="82" x2="722" y2="82" class="ed"/><line x1="740" y1="134" x2="722" y2="134" class="ed"/>
+    <line x1="722" y1="66" x2="682" y2="57" class="ed" marker-end="url(#cmp-a)"/>
+    <line x1="722" y1="110" x2="682" y2="200" class="ed" marker-end="url(#cmp-a)"/>
+    <line x1="740" y1="212" x2="682" y2="246" class="ed" marker-end="url(#cmp-a)"/>
+  </svg>
+  <div class="cap">Le linee tratteggiate sono connessioni facoltative: i sidecar SOCKS5 servono a <code>collect</code> e <code>census</code> solo per le reti scritte in <code>networks</code>; Prometheus legge <code>/metrics</code> di ogni ruolo sulla rete interna di Compose. Indirizzi dei proxy come nella pagina <a href="census.html#overlay">Scoperta</a>.</div></div>
+
+  <div class="label">compose.yaml · estratto</div>
+<pre class="code"><span class="c"># compose.yaml · BigBrotr 0.6.0 · attached to the release; do not edit, override in compose.override.yaml.
+# Excerpt: the full file is on the page "Installare". Limits and image come from .env (bigbrotr config env).</span>
+<span class="k">name:</span> bigbrotr
+
+<span class="k">x-bigbrotr:</span> <span class="n">&amp;bb</span>
+  <span class="k">image:</span> ${BIGBROTR_IMAGE:?run bigbrotr config env}
+  <span class="k">volumes:</span> [<span class="s">"./bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro"</span>]
+  <span class="k">environment:</span>
+    <span class="k">BIGBROTR_CLICKHOUSE_URL:</span> <span class="s">http://clickhouse:8123/bigbrotr</span>
+    <span class="k">BIGBROTR_POSTGRES_URL:</span> <span class="s">postgres://postgres:5432/bigbrotr</span>
+  <span class="k">secrets:</span> [ch_admin, ch_collect, ch_census, ch_reader, pg_bigbrotr]   <span class="c"># each role reads only its own</span>
+  <span class="k">stop_grace_period:</span> 30s          <span class="c"># collect closes its sessions and acknowledges the last epoch</span>
+  <span class="k">restart:</span> unless-stopped
+  <span class="k">depends_on:</span>
+    <span class="k">migrate:</span> {<span class="k">condition:</span> service_completed_successfully}
+
+<span class="k">services:</span>
+  <span class="k">clickhouse:</span>   <span class="c"># clickhouse/clickhouse-server:26.8 · mem_limit ${BB_CLICKHOUSE_MEMORY} · healthcheck SELECT 1</span>
+  <span class="k">postgres:</span>     <span class="c"># postgres:18 · mem_limit ${BB_POSTGRES_MEMORY} · healthcheck pg_isready</span>
+  <span class="k">migrate:</span>
+    <span class="k">&lt;&lt;:</span> <span class="n">*bb</span>
+    <span class="k">command:</span> migrate
+    <span class="k">restart:</span> <span class="s">"no"</span>
+    <span class="k">depends_on:</span> {<span class="k">clickhouse:</span> {<span class="k">condition:</span> service_healthy}, <span class="k">postgres:</span> {<span class="k">condition:</span> service_healthy}}
+  <span class="k">collect:</span>
+    <span class="k">&lt;&lt;:</span> <span class="n">*bb</span>
+    <span class="k">command:</span> collect
+    <span class="k">mem_limit:</span> ${BB_COLLECT_MEMORY}
+    <span class="k">ulimits:</span> {<span class="k">nofile:</span> {<span class="k">soft:</span> 65536, <span class="k">hard:</span> 65536}}
+    <span class="k">healthcheck:</span> {<span class="k">test:</span> [<span class="s">"CMD"</span>, <span class="s">"bigbrotr"</span>, <span class="s">"health"</span>, <span class="s">"collect"</span>], <span class="k">interval:</span> 15s}
+  <span class="k">census:</span>
+    <span class="k">&lt;&lt;:</span> <span class="n">*bb</span>
+    <span class="k">command:</span> census
+    <span class="k">profiles:</span> [census]
+    <span class="k">mem_limit:</span> ${BB_CENSUS_MEMORY}
+  <span class="k">serve:</span>
+    <span class="k">&lt;&lt;:</span> <span class="n">*bb</span>
+    <span class="k">command:</span> serve
+    <span class="k">profiles:</span> [serve]
+    <span class="k">mem_limit:</span> ${BB_SERVE_MEMORY}
+    <span class="k">ports:</span> [<span class="s">"127.0.0.1:7070:7070"</span>]   <span class="c"># this computer only; expose it in compose.override.yaml</span>
+  <span class="k">maintain:</span>
+    <span class="k">&lt;&lt;:</span> <span class="n">*bb</span>
+    <span class="k">command:</span> maintain
+    <span class="k">mem_limit:</span> ${BB_MAINTAIN_MEMORY}
+  <span class="k">cli:</span>
+    <span class="k">&lt;&lt;:</span> <span class="n">*bb</span>
+    <span class="k">profiles:</span> [cli]                <span class="c"># only for docker compose run --rm cli ...</span>
+    <span class="k">restart:</span> <span class="s">"no"</span>
+    <span class="k">depends_on:</span> {}
+  <span class="k">tor:</span>                           <span class="c"># v0.5; i2pd (profile i2p) and lokinet (profile lokinet) follow at v0.7</span>
+    <span class="k">image:</span> ${BIGBROTR_TOR_IMAGE}    <span class="c"># pinned by digest in the release</span>
+    <span class="k">profiles:</span> [tor]
+    <span class="k">mem_limit:</span> ${BB_TOR_MEMORY}
+  <span class="c"># prometheus, alertmanager: profile observe (full file on "Installare")</span>
+
+<span class="k">secrets:</span>
+  <span class="k">ch_admin:</span>    {<span class="k">file:</span> ./secrets/ch_admin}
+  <span class="k">ch_collect:</span>  {<span class="k">file:</span> ./secrets/ch_collect}
+  <span class="k">ch_census:</span>   {<span class="k">file:</span> ./secrets/ch_census}
+  <span class="k">ch_reader:</span>   {<span class="k">file:</span> ./secrets/ch_reader}
+  <span class="k">pg_bigbrotr:</span> {<span class="k">file:</span> ./secrets/pg_bigbrotr}
+<span class="k">volumes:</span> {<span class="k">clickhouse:</span> {}, <span class="k">postgres:</span> {}}</pre>
+  <p class="termcap"><span class="pill mock">mockup</span> Stessi nomi del file completo in <a href="deploy.html#compose">Installare</a>: <code>BIGBROTR_IMAGE</code>, <code>BB_&lt;SERVICE&gt;_MEMORY</code>, cinque segreti (uno per utente ClickHouse più PostgreSQL), profili <code>census</code>, <code>serve</code>, <code>cli</code>, <code>observe</code>, <code>tor</code>. <code>ch_census</code> è il segreto dell'utente <code>census</code> della tabella dei ruoli sopra. Le righe di <code>clickhouse</code> e <code>postgres</code> sono riassunte in un commento.</p>
+
+  <p>La chiave NIP-66 <b>non</b> è nel file della release: Compose esige che ogni file di segreto esista, e chi non pubblica non deve crearne uno vuoto. Chi pubblica la aggiunge in <code>compose.override.yaml</code>, solo al servizio <code>census</code>, e accende <code>[census.publish]</code> nel file di configurazione (le due condizioni di C-CEN-12 in <a href="census.html#nip66">Scoperta</a>).</p>
+<pre class="code"><span class="c"># compose.override.yaml · only if census publishes NIP-66 with your key</span>
+<span class="k">services:</span>
+  <span class="k">census:</span>
+    <span class="k">secrets:</span> [{<span class="k">source:</span> monitor_key, <span class="k">target:</span> monitor.key}]
+    <span class="k">environment:</span> {<span class="k">BIGBROTR_MONITOR_KEY_FILE:</span> /run/secrets/monitor.key}
+<span class="k">secrets:</span>
+  <span class="k">monitor_key:</span> {<span class="k">file:</span> ./secrets/monitor.key}</pre>
+  <p class="termcap"><span class="pill mock">mockup</span> Il nome della variabile è quello di <a href="census.html#nip66">Scoperta</a>. Senza questo file <code>census</code> misura e scrive, ma non pubblica niente.</p>
+
+  <h3>Un'installazione dall'inizio: il laptop di <a href="#scala">Dal laptop al server</a></h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config env &gt; .env &amp;&amp; cat .env</span>
+<span class="dim"># written by: bigbrotr config env · bigbrotr.toml 7f3a9c21 · memory = "16GB" (15,258 MiB)</span>
+<span class="dim"># Rerun after any change of [resources] or networks; then: docker compose up -d</span>
+BIGBROTR_IMAGE=ghcr.io/bigbrotr/bigbrotr:0.6.0@sha256:9a1e…7c42
+COMPOSE_PROFILES=census,serve
+<span class="dim"># fixed first (2,048 MiB): census and maintain, 1,024 MiB each</span>
+BB_CENSUS_MEMORY=1024m
+BB_MAINTAIN_MEMORY=1024m
+<span class="dim"># the rest (13,210 MiB) by shares: clickhouse 62 %, collect 28 %, serve 7 %, postgres 3 %</span>
+BB_CLICKHOUSE_MEMORY=8190m
+BB_COLLECT_MEMORY=3699m      <span class="dim"># socket reserve 188 MiB = 200 connections × 0.94 MiB</span>
+BB_SERVE_MEMORY=925m
+BB_POSTGRES_MEMORY=396m
+<span class="dim"># networks = ["clearnet"]: no tor, i2p or lokinet profile</span>
+<span class="dim"># BIGBROTR_BACKUP_URL=s3://my-bucket/bigbrotr   or   file:///backups</span>
+
+<span class="p">$</span> <span class="cmd">docker compose up -d</span>
+[+] Running 8/8
+ <span class="ok">✔</span> Network bigbrotr_default         Created                                  0.1s
+ <span class="ok">✔</span> Container bigbrotr-postgres-1    Healthy                                  4.1s
+ <span class="ok">✔</span> Container bigbrotr-clickhouse-1  Healthy                                  6.7s
+ <span class="ok">✔</span> Container bigbrotr-migrate-1     Exited                                   8.3s
+ <span class="ok">✔</span> Container bigbrotr-collect-1     Started                                  8.6s
+ <span class="ok">✔</span> Container bigbrotr-census-1      Started                                  8.6s
+ <span class="ok">✔</span> Container bigbrotr-serve-1       Started                                  8.6s
+ <span class="ok">✔</span> Container bigbrotr-maintain-1    Started                                  8.6s
+
+<span class="p">$</span> <span class="cmd">docker compose ps -a --format "table {{.Service}}\t{{.Status}}"</span>
+SERVICE      STATUS
+clickhouse   Up 2 minutes (healthy)
+postgres     Up 2 minutes (healthy)
+migrate      Exited (0) About a minute ago
+collect      Up About a minute (healthy)
+census       Up About a minute (healthy)
+serve        Up About a minute (healthy)
+maintain     Up About a minute (healthy)
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Stesso calcolo della pagina <a href="deploy.html#compose">Installare</a>: memoria in GB decimali convertita in MiB, quote fisse prima, poi 62/28/7/3. Le quote fisse di <code>census</code> e <code>maintain</code> sono una stima da sostituire con una misura <span class="pill est">est</span>. Otto righe in <code>up</code>: la rete e sette contenitori.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">alias bigbrotr='docker compose run --rm cli'</span>
+<span class="p">$</span> <span class="cmd">bigbrotr status</span>
+bigbrotr 0.6.0 · config 7f3a9c21 · up 6 d 03 h · schema ch 0011 pg 0007
+
+<b>collect</b>   <span class="ok">running</span>   20 relays live · 0 connecting · 0 backoff
+          ingest    6.1 events/s new · 41.9 copies/s · repeated bodies 0.02 %
+          lag       live p95 1.7 s · chain 0.08 s of the 2 s epoch (4 %)
+          history   since 2025-01-01 · 18 of 20 relays done · open windows 2025-03, 2025-02
+          governor  credit 100 % · parts max 9 · merges 0.04 · wanted 312
+<b>census</b>    <span class="ok">running</span>   round 1,754 done 1 min ago · 20 relays · up 19 · flaky 1 · down 0
+<b>maintain</b>  <span class="ok">idle</span>      next: backup in 17 h 02 min · scrub in 17 h 02 min
+<b>serve</b>     <span class="ok">running</span>   http://127.0.0.1:7070 · 38 requests/min · p95 21 ms
+
+disk      clickhouse 6.8 GB used · 409 GB free (89 %) · guard at 15 %
+memory    collect 0.7 / 3.88 GB · clickhouse 3.1 / 8.59 GB · postgres 0.1 / 0.42 GB
+backup    last 2026-12-09 03:00 <span class="ok">✓</span> · file:///backups
+alarms    none
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> La forma è quella di <a href="cli.html#avvio">Riga di comando</a>: per ogni ruolo uno stato e le cifre che dicono se sta bene, poi disco, memoria, backup, allarmi. Legge le tabelle di sistema di ClickHouse e PostgreSQL, quindi funziona anche se un ruolo è fermo. I limiti in GB sono i MiB di <code>.env</code> (3,699 MiB = 3.88 GB).</p>
+
+  <div class="choice merged">
+    <div class="q"><span class="id">C-SYS-7</span>Come è fatto il Compose?<span class="st pill later">unita a C-DEP-2</span></div>
+    <p class="why">La forma del file e quali ruoli partono di default si decidono una volta sola, in <a href="deploy.html#compose">Installare</a>, C-DEP-2: un solo <code>compose.yaml</code> con i profili <code>census</code>, <code>serve</code>, <code>observe</code>, <code>cli</code> (★ A). La vecchia ★ di questa pagina ("i quattro ruoli sempre accesi") è ritirata: costava memoria a chi non usa <code>serve</code>, e contraddiceva C-DEP-2. Questa pagina usa la forma di C-DEP-2 ovunque.</p>
+    <div class="dep">Si decide con: C-DEP-2.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-17</span>Come si chiamano i profili delle reti overlay?<span class="st pill open">da decidere</span></div>
+    <p class="why">Il nome compare in <code>COMPOSE_PROFILES</code>, nella documentazione e negli errori di <code>config check</code> ("networks includes tor but the tor profile is off"). Le reti arrivano in due release diverse.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Un profilo per rete, con il nome del valore di <code>networks</code>: <code>tor</code>, <code>i2p</code>, <code>lokinet</code>.</b> <code>config env</code> li scrive in <code>COMPOSE_PROFILES</code> leggendo <code>networks</code>, quindi l'utente non li digita mai. Si accende solo la rete che si usa (Tor a v0.5, le altre a v0.7). Contro: tre profili invece di uno.</div></li>
+      <li><span class="m">B</span><div><b>Un profilo unico <code>overlays</code></b> con i tre sidecar. Una parola sola. Contro: chi vuole solo Tor avvia anche I2P e Lokinet, con memoria e connessioni in più; a v0.5 il profilo conterrebbe un solo servizio.</div></li>
+      <li><span class="m">C</span><div><b>Nessun profilo: i sidecar sempre definiti, avviati da <code>collect</code> quando servono.</b> Niente da configurare. Contro: un processo che avvia contenitori ha bisogno del socket Docker, cioè di permessi da root.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-DEP-2. Si decide con: scelta del proprietario. Nome della rete Lokinet: <code>lokinet</code> in <code>networks</code> e in <code>relay.network</code>; la regola degli URL resta <code>.loki</code> → <code>lokinet</code>.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-8</span>Quando si applicano le migrazioni?<span class="st pill open">da decidere</span></div>
+    <p class="why">Fino a quattro ruoli partono insieme; nessuno deve trovare uno schema a metà.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Un servizio <code>migrate</code> una tantum</b> prima dei ruoli; i ruoli partono solo se esce con 0, e rifiutano uno schema più nuovo di quello che conoscono. Contro: un contenitore in più che resta "Exited" nella lista.</div></li>
+      <li><span class="m">B</span><div><b>Ogni ruolo migra all'avvio</b> con un lock. Niente servizio in più. Contro: quattro processi in corsa per lo stesso lock; un errore di migrazione appare in quattro log.</div></li>
+      <li><span class="m">C</span><div><b>Solo a mano</b>, <code>bigbrotr migrate</code>. Massimo controllo. Contro: un aggiornamento dimenticato e i ruoli girano su uno schema vecchio fino al primo errore.</div></li>
+    </ol>
+    <div class="dep">Dipende da: niente. Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-9</span>Come sa Compose che un ruolo è sano?<span class="st pill open">da decidere</span></div>
+    <p class="why">Un processo vivo ma bloccato (una catena che non avanza) deve risultare malato, e il riavvio deve essere automatico.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>bigbrotr health &lt;ROLE&gt;</code> come healthcheck</b> (per esempio <code>bigbrotr health collect</code>), che interroga <code>/readyz</code> del ruolo su 127.0.0.1. Per <code>collect</code> "pronto" significa: l'ultima epoca è stata confermata negli ultimi 30 s. Nessun <code>curl</code> nell'immagine. Contro: un sottocomando in più.</div></li>
+      <li><span class="m">B</span><div><b><code>curl /healthz</code></b>. Standard. Contro: <code>curl</code> nell'immagine; "processo vivo" non dice se la catena avanza.</div></li>
+      <li><span class="m">C</span><div><b>Nessun healthcheck</b>, solo <code>restart: unless-stopped</code>. Contro: un processo bloccato resta bloccato.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-SYS-14. Il comando è nell'albero di <a href="cli.html#albero">Riga di comando</a> (gruppo Salute). Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="evento">
+  <h2>La vita di un evento</h2>
+  <p>Un evento di tipo 1 arriva da un relay sull'abbonamento live. Il diagramma segue ogni passo fino a quando un utente lo legge con l'HTTP API. Tre fasi: <b>ricezione e ammissione</b> (microsecondi), <b>la catena dell'epoca</b> (al più 2 s di attesa più ≈ 0.35 s di scrittura <span class="pill est">est</span>), <b>la lettura</b> (millisecondi).</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1090 930" role="img" aria-label="Diagramma di sequenza: dal frame EVENT del relay fino alla risposta HTTP all'utente.">
+    <defs>
+      <marker id="seq-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
+    </defs>
+    <!-- heads -->
+    <g font-size="12.5" font-weight="600" text-anchor="middle">
+      <rect x="15" y="14" width="90" height="40" rx="7" class="b2"/><text x="60" y="39">relay A</text>
+      <rect x="128" y="14" width="94" height="40" rx="7" class="ba"/><text x="175" y="39">actor</text>
+      <rect x="243" y="14" width="94" height="40" rx="7" class="ba"/><text x="290" y="39">admission</text>
+      <rect x="358" y="14" width="94" height="40" rx="7" class="ba"/><text x="405" y="39">dedupe map</text>
+      <rect x="470" y="14" width="100" height="40" rx="7" class="ba"/><text x="520" y="39">writer, chain</text>
+      <rect x="595" y="14" width="100" height="40" rx="7" class="bi"/><text x="645" y="39">ClickHouse</text>
+      <rect x="720" y="14" width="100" height="40" rx="7" class="bi"/><text x="770" y="39">PostgreSQL</text>
+      <rect x="848" y="14" width="94" height="40" rx="7" class="ba"/><text x="895" y="39">serve</text>
+      <rect x="975" y="14" width="90" height="40" rx="7" class="b"/><text x="1020" y="39">user</text>
+    </g>
+    <g class="life">
+      <line x1="60" y1="54" x2="60" y2="915"/><line x1="175" y1="54" x2="175" y2="915"/><line x1="290" y1="54" x2="290" y2="915"/>
+      <line x1="405" y1="54" x2="405" y2="915"/><line x1="520" y1="54" x2="520" y2="915"/><line x1="645" y1="54" x2="645" y2="915"/>
+      <line x1="770" y1="54" x2="770" y2="915"/><line x1="895" y1="54" x2="895" y2="915"/><line x1="1020" y1="54" x2="1020" y2="915"/>
+    </g>
+    <text x="8" y="74" font-size="11" class="ta" font-weight="600">A · RECEIVE AND ADMIT · microseconds</text>
+    <g font-size="12">
+      <line x1="60" y1="94" x2="173" y2="94" class="ea" marker-end="url(#seq-a)"/><text x="117" y="88" text-anchor="middle" class="halo">EVENT · 480 B</text>
+      <rect x="169" y="112" width="12" height="26" class="act"/><text x="188" y="129" class="halo">permit taken · parse · id = sha256(…)</text>
+      <line x1="175" y1="160" x2="288" y2="160" class="e" marker-end="url(#seq-a)"/><text x="232" y="154" text-anchor="middle" class="halo">Admitted, src=live</text>
+      <rect x="284" y="178" width="12" height="26" class="act"/><text x="303" y="195" class="halo">kind 1 → full · filters pass</text>
+      <line x1="290" y1="226" x2="403" y2="226" class="e" marker-end="url(#seq-a)"/><text x="347" y="220" text-anchor="middle" class="halo">seen this id?</text>
+      <line x1="405" y1="252" x2="292" y2="252" class="ed" marker-end="url(#seq-a)"/><text x="347" y="246" text-anchor="middle" class="halo">miss</text>
+      <rect x="284" y="266" width="12" height="24" class="act"/><text x="303" y="282" class="halo">Schnorr check ✓ · 58–89 µs (est)</text>
+      <line x1="290" y1="310" x2="403" y2="310" class="e" marker-end="url(#seq-a)"/><text x="347" y="304" text-anchor="middle" class="halo">add id · epoch 48213</text>
+      <line x1="290" y1="338" x2="518" y2="338" class="e" marker-end="url(#seq-a)"/><text x="404" y="332" text-anchor="middle" class="halo">rows into events and sightings buffers</text>
+    </g>
+    <line x1="8" y1="360" x2="1082" y2="360" class="sep"/>
+    <text x="8" y="380" font-size="11" class="ta" font-weight="600">B · THE EPOCH CHAIN · epoch 48213 closes at most 2 s after the frame</text>
+    <g font-size="12">
+      <line x1="520" y1="394" x2="643" y2="394" class="eok" marker-end="url(#seq-a)"/><text x="582" y="388" text-anchor="middle" class="halo">INSERT events</text>
+      <line x1="645" y1="420" x2="522" y2="420" class="ed" marker-end="url(#seq-a)"/><text x="582" y="414" text-anchor="middle" class="halo">ok · part synced</text>
+      <line x1="520" y1="454" x2="643" y2="454" class="eok" marker-end="url(#seq-a)"/><text x="582" y="448" text-anchor="middle" class="halo">sightings ∥ id_index ∥ tags</text>
+      <line x1="645" y1="480" x2="522" y2="480" class="ed" marker-end="url(#seq-a)"/><text x="582" y="474" text-anchor="middle" class="halo">ok</text>
+      <line x1="520" y1="514" x2="643" y2="514" class="eok" marker-end="url(#seq-a)"/><text x="582" y="508" text-anchor="middle" class="halo">INSERT sessions</text>
+      <line x1="645" y1="540" x2="522" y2="540" class="ed" marker-end="url(#seq-a)"/><text x="582" y="534" text-anchor="middle" class="halo">ok</text>
+      <line x1="520" y1="574" x2="768" y2="574" class="eok" marker-end="url(#seq-a)"/><text x="645" y="568" text-anchor="middle" class="halo">BEGIN · batch W · cursors · COMMIT</text>
+      <line x1="770" y1="600" x2="522" y2="600" class="ed" marker-end="url(#seq-a)"/><text x="645" y="594" text-anchor="middle" class="halo">committed = acknowledged</text>
+      <line x1="520" y1="632" x2="407" y2="632" class="e" marker-end="url(#seq-a)"/><text x="462" y="626" text-anchor="middle" class="halo">ids of 48213 kept</text>
+      <line x1="520" y1="660" x2="177" y2="660" class="e" marker-end="url(#seq-a)"/><text x="347" y="654" text-anchor="middle" class="halo">permits released</text>
+    </g>
+    <line x1="8" y1="690" x2="1082" y2="690" class="sep"/>
+    <text x="8" y="710" font-size="11" class="ta" font-weight="600">C · READ · milliseconds</text>
+    <g font-size="12">
+      <line x1="1020" y1="734" x2="897" y2="734" class="ea" marker-end="url(#seq-a)"/><text x="958" y="728" text-anchor="middle" class="halo">GET /v1/events/5c83…</text>
+      <line x1="895" y1="766" x2="772" y2="766" class="e" marker-end="url(#seq-a)"/><text x="833" y="760" text-anchor="middle" class="halo">rebuild marks open?</text>
+      <line x1="770" y1="792" x2="893" y2="792" class="ed" marker-end="url(#seq-a)"/><text x="833" y="786" text-anchor="middle" class="halo">none</text>
+      <line x1="895" y1="826" x2="647" y2="826" class="e" marker-end="url(#seq-a)"/><text x="770" y="820" text-anchor="middle" class="halo">id_index → events, sightings</text>
+      <line x1="645" y1="852" x2="893" y2="852" class="ed" marker-end="url(#seq-a)"/><text x="770" y="846" text-anchor="middle" class="halo">1 row + 23 sightings</text>
+      <line x1="895" y1="886" x2="1018" y2="886" class="ea" marker-end="url(#seq-a)"/><text x="958" y="880" text-anchor="middle" class="halo">200 · event + provenance</text>
+    </g>
+  </svg>
+  <div class="cap">Le frecce verdi sono la catena: ogni passo parte solo dopo l'ack del precedente. Un id entra nella mappa di deduplica quando il suo evento ha passato la firma ed è in un'epoca, marcato con quell'epoca: le copie che arrivano nei 2 s successivi lo trovano già. Se l'epoca fallisce, i suoi id escono dalla mappa, così una prima copia falsa o persa non può nascondere l'evento vero. <span class="pill mock">mockup</span> nei valori; l'ordine dei passi è quello del design.</div></div>
+
+  <h3>A · Ricezione e ammissione</h3>
+  <p>Il frame arriva sulla socket. L'actor prende un permesso in byte <b>dopo</b> aver letto il messaggio e <b>prima</b> di analizzarlo; senza permesso smette di leggere quella socket, e TCP rallenta quel solo relay. Poi ricalcola l'id dai byte ricevuti: <code>sha256</code> della serializzazione di <code>[0, pubkey, created_at, kind, tags, content]</code>. Un id che non torna chiude la richiesta; sopra l'1% di invalidi il relay viene disconnesso con backoff.</p>
+<pre class="code"><span class="c">// relay A → actor, live subscription (abbreviated hex)</span>
+["EVENT","live",{"id":"5c83a1f0…e2d9","pubkey":"7e3f02c4…b10a","created_at":1796825000,
+ "kind":1,"tags":[["t","nostr"],["e","a41c77d2…09f2","","root"]],
+ "content":"Relay census looks healthy today.","sig":"9d1b5e08…44c7"}]</pre>
+  <p>L'ammissione applica il file di configurazione: relay, intervallo di tempo, e il livello di archiviazione del kind (proposti: <code>full</code>, <code>lean</code> senza contenuto, <code>meta</code> solo id, pubkey, kind e created_at, <code>skip</code>). La verifica di id e firma avviene <b>sempre sull'evento completo</b>, prima di togliere qualcosa: dopo, senza contenuto e tag, la firma sull'id resta verificabile ma l'id non si può più legare al contenuto. Dettagli nella pagina <a href="data.html">Modello dati</a>.</p>
+  <p>La mappa di deduplica dice se l'id è nuovo. Nuovo: verifica Schnorr, poi riga in <code>events</code> e riga in <code>sightings</code>, e l'id entra nella mappa marcato con l'epoca che lo porta. Già noto: solo la riga in <code>sightings</code>, e la firma si verifica su un campione di 1 copia su 64 per relay. Un mancato riscontro con il corpo in mano fa una sola lettura a lotti sulla chiave di <code>sightings</code>.</p>
+
+  <h3>B · La catena dell'epoca</h3>
+  <p>Ogni 2 s il writer sigilla l'epoca e la passa alla catena. La catena è <b>l'unica regola di durabilità</b>: <code>events</code>, poi insieme <code>sightings</code>, <code>transitions</code>, <code>id_index</code>, <code>tags</code>, poi <code>sessions</code>, poi una transazione PostgreSQL. Ogni tabella del record ha <code>fsync_after_insert = 1</code>: l'ack di ClickHouse arriva solo quando la parte è su disco. Solo dopo il commit PostgreSQL l'epoca è <b>confermata</b> e i permessi tornano liberi.</p>
+  <p>La mappa di deduplica non aspetta il commit. Un id entra nella mappa quando la sua riga ha passato la firma ed è <b>in un'epoca</b>, anche aperta; se l'epoca fallisce, i suoi id vengono tolti. Così la seconda copia che arriva 0.17 s dopo trova già l'id (sotto), e una prima copia persa in un'epoca fallita non nasconde l'evento alle copie successive. Aspettare il commit costerebbe caro: per un tempo fino a circa 2.35 s (epoca più catena) ogni copia mancherebbe la mappa e la lettura di riserva non troverebbe righe non ancora scritte, quindi lo stesso corpo si verificherebbe e si scriverebbe di nuovo.</p>
+
+  <div class="two">
+    <div>
+      <div class="label">Righe scritte in ClickHouse</div>
+<pre class="code"><span class="c">-- events (one row; key kind, pubkey, created_at, id)</span>
+kind        1
+pubkey      7e3f02c4…b10a
+created_at  1796825000          <span class="c">-- 2026-12-09 14:03:20 UTC</span>
+id          5c83a1f0…e2d9
+sig         9d1b5e08…44c7
+tags        [['t','nostr'],['e','a41c…','','root']]
+content     'Relay census looks healthy today.'
+content_len 33
+full        1                   <span class="c">-- 0 for a lean row (content '')</span>
+ins         20796               <span class="c">-- first insert day</span>
+
+<span class="c">-- sightings (one row per relay and evidence class)</span>
+created_at  1796825000
+id          5c83a1f0…e2d9
+relay       412                 <span class="c">-- wss://relay-a.example.org</span>
+src         'live'              <span class="c">-- raw column; views, API, CLI call it method</span>
+first_seen  2026-12-09 14:03:20.871
+ins         20796
+kind        1</pre>
+    </div>
+    <div>
+      <div class="label">La transazione PostgreSQL dell'epoca</div>
+<pre class="code"><span class="k">BEGIN</span>;
+<span class="c">-- the live watermark of all relays: one row per epoch, not one per relay</span>
+<span class="k">INSERT INTO</span> batch (epoch, w, rows, chain_ms)
+<span class="k">VALUES</span> (48213, <span class="s">'2026-12-09 14:03:22.004+00'</span>, 5771, 312);
+<span class="c">-- history cursors that moved in this epoch</span>
+<span class="k">UPDATE</span> cursor <span class="k">SET</span> pos = 1796700000
+ <span class="k">WHERE</span> relay = 977 <span class="k">AND</span> stream = <span class="s">'history:0'</span>;
+<span class="c">-- a relay whose cold rows were acknowledged: unpin it</span>
+<span class="k">UPDATE</span> cursor <span class="k">SET</span> pos = 1796825001, pinned = <span class="k">NULL</span>
+ <span class="k">WHERE</span> relay = 88 <span class="k">AND</span> stream = <span class="s">'live'</span>;
+<span class="c">-- NIP-77 ids whose body arrived in this epoch</span>
+<span class="k">DELETE FROM</span> wanted
+ <span class="k">WHERE</span> (id, relay) <span class="k">IN</span> ((<span class="s">'\x0b71…'</span>, 88), (<span class="s">'\x0b71…'</span>, 412));
+<span class="k">COMMIT</span>;</pre>
+      <p class="small muted" style="margin-top:8px">Una sola riga <code>batch</code> per epoca fa da watermark live per tutti i relay, e la serie delle righe è la storia di W; con un cursore per relay sarebbero 1,800 aggiornamenti ogni 2 s, 78 M al giorno <span class="pill est">est</span>. <code>rows</code> = 241 eventi + 5,530 sightings.</p>
+    </div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> Valori inventati; colonne di <code>events</code> e <code>sightings</code> dalla migrazione <code>0001_record.sql</code>; tabelle PostgreSQL <code>batch</code>, <code>cursor</code>, <code>wanted</code> con le colonne della DDL in <a href="data.html#postgres">Modello dati</a>, che è la fonte.</p>
+
+  <h3>C · La lettura</h3>
+  <p>L'utente chiede l'evento per id. Il modulo di query controlla prima se c'è un rebuild aperto per un giorno di inserimento: se c'è e l'id non si trova, la risposta è <code>index incomplete</code>, mai <code>not found</code>. Poi <code>id_index</code> (granuli da 256 righe) dà kind e <code>created_at</code>, e la chiave di <code>events</code> porta alla riga. La provenienza viene dalla chiave di <code>sightings</code>, <code>(created_at, id)</code>.</p>
+
+  <div class="two">
+    <div>
+      <div class="label">HTTP</div>
+<div class="term"><span class="p">$</span> <span class="cmd">curl -si http://localhost:7070/v1/events/5c83a1f0…e2d9</span>
+HTTP/1.1 200 OK
+content-type: application/json
+x-bigbrotr-as-of-ms: 1796825004120
+
+{
+  "event": {
+    "id": "5c83a1f0…e2d9", "pubkey": "7e3f02c4…b10a",
+    "created_at": 1796825000, "kind": 1,
+    "tags": [["t","nostr"],["e","a41c77d2…09f2","","root"]],
+    "content": "Relay census looks healthy today.",
+    "sig": "9d1b5e08…44c7"
+  },
+  "stored": "full",
+  "verified": { "id": true, "sig": true, "at": "admission" },
+  "first_insert_day": "2026-12-09",
+  "sightings": { "relays": 23, "first_seen_ms": 1796825000871,
+                 "by_method": { "live": 23 }, "gone": 0 },
+  "marks": { "deleted": false, "expired": false },
+  "links": { "sightings": "/v1/events/5c83a1f0…e2d9/sightings" }
+}
+</div>
+    </div>
+    <div>
+      <div class="label">La stessa domanda in SQL, come utente reader</div>
+<pre class="code"><span class="c">-- bigbrotr sql: user reader, profile bb_reader; the view goes through id_index</span>
+<span class="k">SELECT</span> relay_url, method, first_seen, delay_ms
+<span class="k">FROM</span> bb.sightings_of(id = <span class="s">'5c83a1f0…e2d9'</span>)
+<span class="k">ORDER BY</span> first_seen
+<span class="k">LIMIT</span> 3;</pre>
+<div class="term" style="margin-top:10px">┌─relay_url─────────────────┬─method─┬──────────────first_seen─┬─delay_ms─┐
+│ wss://relay-a.example.org │ live   │ 2026-12-09 14:03:20.871 │      871 │
+│ wss://nos.example.net     │ live   │ 2026-12-09 14:03:21.044 │     1044 │
+│ wss://relay-c.example.com │ live   │ 2026-12-09 14:03:21.310 │     1310 │
+└───────────────────────────┴────────┴─────────────────────────┴──────────┘
+3 rows in set. Elapsed: 0.012 sec.</div>
+      <p class="small muted">Lettura per id stimata 5–25 ms a cache fredda su dischi SATA <span class="pill est">est</span>; obiettivo p95 50 ms alla v0.6 (<a href="roadmap.html#studi">studio B2</a>).</p>
+    </div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> La forma della risposta è quella di <a href="api.html#http-esempi">SQL e API</a>, che è la fonte: <code>EventView</code> con <code>stored</code>, <code>verified</code>, <code>sightings</code>; tempi in millisecondi interi (<code>*_ms</code>); la classe di prova si chiama <code>method</code> in ogni superficie, mentre la colonna grezza di <code>sightings</code> resta <code>src</code>. Gli id sono abbreviati qui per spazio; l'API li restituisce sempre completi. L'elenco per relay è <code>/v1/events/{id}/sightings</code>.</p>
+
+  <h3>La seconda copia, da un altro relay</h3>
+  <p>Lo stesso evento arriva 0.17 s dopo dal relay B. L'archivio Python ha in media 23.1 copie per evento <span class="pill meas">meas</span>: questa è la strada di 22 copie su 23, e deve costare pochissimo.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 780 300" role="img" aria-label="Sequenza della seconda copia: solo un sighting, nessuna riga in events.">
+    <defs><marker id="seq2-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <g font-size="12.5" font-weight="600" text-anchor="middle">
+      <rect x="15" y="14" width="90" height="38" rx="7" class="b2"/><text x="60" y="38">relay B</text>
+      <rect x="140" y="14" width="90" height="38" rx="7" class="ba"/><text x="185" y="38">actor</text>
+      <rect x="265" y="14" width="90" height="38" rx="7" class="ba"/><text x="310" y="38">admission</text>
+      <rect x="390" y="14" width="100" height="38" rx="7" class="ba"/><text x="440" y="38">dedupe map</text>
+      <rect x="525" y="14" width="100" height="38" rx="7" class="ba"/><text x="575" y="38">writer, chain</text>
+      <rect x="660" y="14" width="100" height="38" rx="7" class="bi"/><text x="710" y="38">ClickHouse</text>
+    </g>
+    <g class="life"><line x1="60" y1="52" x2="60" y2="290"/><line x1="185" y1="52" x2="185" y2="290"/><line x1="310" y1="52" x2="310" y2="290"/><line x1="440" y1="52" x2="440" y2="290"/><line x1="575" y1="52" x2="575" y2="290"/><line x1="710" y1="52" x2="710" y2="290"/></g>
+    <g font-size="12">
+      <line x1="60" y1="86" x2="183" y2="86" class="ea" marker-end="url(#seq2-a)"/><text x="122" y="80" text-anchor="middle" class="halo">same EVENT</text>
+      <line x1="185" y1="118" x2="308" y2="118" class="e" marker-end="url(#seq2-a)"/><text x="247" y="112" text-anchor="middle" class="halo">id recomputed</text>
+      <line x1="310" y1="150" x2="438" y2="150" class="e" marker-end="url(#seq2-a)"/><text x="374" y="144" text-anchor="middle" class="halo">seen this id?</text>
+      <line x1="440" y1="176" x2="312" y2="176" class="ed" marker-end="url(#seq2-a)"/><text x="374" y="170" text-anchor="middle" class="halo">hit · created_at</text>
+      <rect x="304" y="190" width="12" height="22" class="act"/><text x="322" y="205" class="halo">signature on 1 copy in 64 only</text>
+      <line x1="310" y1="234" x2="573" y2="234" class="e" marker-end="url(#seq2-a)"/><text x="442" y="228" text-anchor="middle" class="halo">sighting row only · body dropped</text>
+      <line x1="575" y1="270" x2="708" y2="270" class="eok" marker-end="url(#seq2-a)"/><text x="642" y="264" text-anchor="middle" class="halo">sightings, next epoch</text>
+    </g>
+  </svg>
+  <div class="cap">La copia trova l'id nella mappa anche se l'epoca 48213 non è ancora confermata. Costo di una copia nota: analisi, SHA-256 e confronto, circa 10 µs <span class="pill est">est</span>; nessuna scrittura in <code>events</code>. I byte del corpo non vengono mai salvati una seconda volta. In <code>sightings</code> una fusione tiene il <code>first_seen</code> più piccolo per (id, relay, classe).</div></div>
+  <p>Con NIP-77 la copia costa ancora meno: il relay annuncia l'id (circa 66 B sul filo invece di circa 2,500 B per un corpo intero <span class="pill est">est</span>) e nessuna firma da verificare. Se il corpo non c'è ancora, l'id diventa una riga <code>wanted</code> in PostgreSQL: un <code>REQ</code> per id lo prende una volta da un solo relay, e solo allora nascono i sightings. Regola: <b>nessun sighting prima del suo corpo</b>.</p>
+
+  <h3>Un evento dalla storia, con NIP-77</h3>
+  <p>Stessa macchina, altra porta d'ingresso. Per una finestra storica l'actor costruisce l'insieme locale con una sola scansione di <code>sightings</code>, lo riconcilia con il relay C e scopre un id che C ha e noi no. Il corpo arriva dopo, da un solo relay che lo ha; solo allora nascono i sightings di tutti quelli che lo avevano annunciato.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 840 500" role="img" aria-label="Sequenza NIP-77: insieme locale da sightings, riconciliazione con il relay C, id mancante in wanted, corpo preso con REQ per id dal relay D, poi sightings req e neg nella stessa epoca che cancella la riga wanted.">
+    <defs><marker id="seq3-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <g font-size="12.5" font-weight="600" text-anchor="middle">
+      <rect x="10" y="14" width="90" height="38" rx="7" class="b2"/><text x="55" y="38">relay C</text>
+      <rect x="120" y="14" width="90" height="38" rx="7" class="b2"/><text x="165" y="38">relay D</text>
+      <rect x="235" y="14" width="90" height="38" rx="7" class="ba"/><text x="280" y="38">actor</text>
+      <rect x="350" y="14" width="100" height="38" rx="7" class="ba"/><text x="400" y="38">dedupe map</text>
+      <rect x="470" y="14" width="100" height="38" rx="7" class="ba"/><text x="520" y="38">writer, chain</text>
+      <rect x="590" y="14" width="100" height="38" rx="7" class="bi"/><text x="640" y="38">PostgreSQL</text>
+      <rect x="710" y="14" width="100" height="38" rx="7" class="bi"/><text x="760" y="38">ClickHouse</text>
+    </g>
+    <g class="life"><line x1="55" y1="52" x2="55" y2="490"/><line x1="165" y1="52" x2="165" y2="490"/><line x1="280" y1="52" x2="280" y2="490"/><line x1="400" y1="52" x2="400" y2="490"/><line x1="520" y1="52" x2="520" y2="490"/><line x1="640" y1="52" x2="640" y2="490"/><line x1="760" y1="52" x2="760" y2="490"/></g>
+    <g font-size="12">
+      <line x1="280" y1="84" x2="758" y2="84" class="e" marker-end="url(#seq3-a)"/><text x="580" y="78" text-anchor="middle" class="halo">one sightings scan for the window</text>
+      <line x1="760" y1="110" x2="282" y2="110" class="ed" marker-end="url(#seq3-a)"/><text x="580" y="104" text-anchor="middle" class="halo">local set · window of at most 1 M events</text>
+      <line x1="280" y1="144" x2="57" y2="144" class="ea" marker-end="url(#seq3-a)"/><text x="222" y="138" text-anchor="middle" class="halo">NEG-OPEN · NEG-MSG rounds</text>
+      <line x1="55" y1="170" x2="278" y2="170" class="ea" marker-end="url(#seq3-a)"/><text x="222" y="164" text-anchor="middle" class="halo">C has 0b71…, we do not</text>
+      <line x1="280" y1="204" x2="398" y2="204" class="e" marker-end="url(#seq3-a)"/><text x="340" y="198" text-anchor="middle" class="halo">seen 0b71?</text>
+      <line x1="400" y1="228" x2="282" y2="228" class="ed" marker-end="url(#seq3-a)"/><text x="340" y="222" text-anchor="middle" class="halo">miss · no body</text>
+      <line x1="280" y1="262" x2="518" y2="262" class="e" marker-end="url(#seq3-a)"/><text x="400" y="256" text-anchor="middle" class="halo">wanted (0b71, C)</text>
+      <line x1="520" y1="288" x2="638" y2="288" class="eok" marker-end="url(#seq3-a)"/><text x="580" y="282" text-anchor="middle" class="halo">epoch transaction</text>
+    </g>
+    <line x1="8" y1="312" x2="832" y2="312" class="sep"/>
+    <text x="8" y="330" font-size="11" class="ta" font-weight="600">BODY FETCH · one REQ by ids, from one holder</text>
+    <g font-size="12">
+      <line x1="280" y1="352" x2="167" y2="352" class="ea" marker-end="url(#seq3-a)"/><text x="222" y="346" text-anchor="middle" class="halo">REQ {"ids":[…]}</text>
+      <line x1="165" y1="378" x2="278" y2="378" class="ea" marker-end="url(#seq3-a)"/><text x="222" y="372" text-anchor="middle" class="halo">EVENT 0b71…</text>
+      <rect x="274" y="390" width="12" height="22" class="act"/><text x="292" y="405" class="halo">id ✓ · Schnorr ✓</text>
+      <line x1="280" y1="432" x2="518" y2="432" class="e" marker-end="url(#seq3-a)"/><text x="400" y="426" text-anchor="middle" class="halo">body · sightings D req, C neg</text>
+      <line x1="520" y1="458" x2="758" y2="458" class="eok" marker-end="url(#seq3-a)"/><text x="640" y="452" text-anchor="middle" class="halo">events → sightings</text>
+      <line x1="520" y1="482" x2="638" y2="482" class="eok" marker-end="url(#seq3-a)"/><text x="580" y="476" text-anchor="middle" class="halo">DELETE wanted</text>
+    </g>
+  </svg>
+  <div class="cap">La riga <code>wanted</code> è il sighting in attesa, su disco: un crash non perde l'annuncio. Il relay che serve il corpo riceve un sighting <code>req</code>, ogni altro che lo aveva annunciato un sighting <code>neg</code>, nella stessa transazione che cancella le righe <code>wanted</code>. Dopo 3 tentativi l'id esce da <code>wanted</code> e conta nel <code>missing</code> della sessione; una sessione <code>neg</code> chiude <code>ok</code> solo con <code>missing</code> = 0. Al più 1 M righe <code>wanted</code> per relay. <span class="pill mock">mockup</span> nei valori.</div></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="epoca">
+  <h2>Un'epoca della catena, al millisecondo</h2>
+  <p>La catena è limitata dal numero di <b>parti sincronizzate su disco</b>, non dalle righe. Ogni parte compatta costa circa 13 fsync, circa 65 ms su un mirror SATA <span class="pill est">est</span>. Ecco un'epoca live tipica: due parti di <code>events</code> (le due classi di kind del mese corrente), poi i passi paralleli, poi <code>sessions</code> e PostgreSQL.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 300" role="img" aria-label="Diagramma a barre del tempo della catena per un'epoca: circa 290 ms su 2000.">
+    <g class="grid">
+      <line x1="170" y1="30" x2="170" y2="250"/><line x1="350" y1="30" x2="350" y2="250"/><line x1="530" y1="30" x2="530" y2="250"/><line x1="710" y1="30" x2="710" y2="250"/><line x1="890" y1="30" x2="890" y2="250"/>
+    </g>
+    <g font-size="11.5" class="tm" text-anchor="middle">
+      <text x="170" y="268">0 ms</text><text x="350" y="268">100</text><text x="530" y="268">200</text><text x="710" y="268">300</text><text x="890" y="268">400</text>
+    </g>
+    <g font-size="12.5" text-anchor="end">
+      <text x="160" y="52">events, class 0</text>
+      <text x="160" y="82">events, class 1</text>
+      <text x="160" y="112">sightings</text>
+      <text x="160" y="142">transitions</text>
+      <text x="160" y="172">id_index, tags</text>
+      <text x="160" y="202">sessions</text>
+      <text x="160" y="232">PostgreSQL</text>
+    </g>
+    <rect x="170" y="38" width="117" height="20" rx="3" class="bar-rec"/>
+    <rect x="287" y="68" width="117" height="20" rx="3" class="bar-rec"/>
+    <rect x="404" y="98" width="117" height="20" rx="3" class="bar-rec"/>
+    <rect x="404" y="128" width="117" height="20" rx="3" class="bar-ext"/>
+    <rect x="404" y="158" width="36" height="20" rx="3" class="bar-der"/>
+    <rect x="521" y="188" width="117" height="20" rx="3" class="bar-rec"/>
+    <rect x="638" y="218" width="54" height="20" rx="3" class="bar-job"/>
+    <g font-size="11.5">
+      <text x="296" y="52" class="halo">65 ms · 13 fsync</text>
+      <text x="413" y="82" class="halo">65 ms</text>
+      <text x="530" y="112" class="halo">65 ms</text>
+      <text x="530" y="142" class="tm halo">only when rows exist</text>
+      <text x="449" y="172" class="halo">≈ 20 ms, no fsync, 2 s deadline</text>
+      <text x="647" y="202" class="halo">65 ms</text>
+      <text x="701" y="232" class="halo">≈ 30 ms · one transaction</text>
+    </g>
+    <line x1="692" y1="24" x2="692" y2="250" class="sep"/>
+    <text x="700" y="22" font-size="12" font-weight="600" class="ta">≈ 290 ms acknowledged</text>
+  </svg>
+  <div class="cap">Tutti i tempi <span class="pill est">est</span>. L'architettura (rev. 2, §5.1) stima 5 parti × 65 ms + 30 ms = 0.35 s per epoca, il 18% di un'epoca da 2 s (dal 7 al 50%). Il disegno mostra il caso con 4 parti sul percorso critico, circa 0.29 s. Ogni mese caldo in più aggiunge una parte per tabella: con 4 mesi caldi la catena arriva a metà epoca. Lo <a href="roadmap.html#studi">studio C</a> misura il tempo reale di sincronizzazione di una parte (soglia 65 ms).</div></div>
+
+  <p>Mentre la catena scrive l'epoca N, l'epoca N+1 si riempie. Una sola catena è in volo: se la N non è finita quando la N+1 si chiude, la N+1 aspetta. Per questo l'epoca non può scendere sotto 1 s: con 15 ms per fsync una catena da 1 s sarebbe al 100% <span class="pill est">est</span>. Le partizioni "fredde" (eventi con date vecchie, fuori dai mesi caldi) si accumulano e partono a 8,192 righe o 300 s, al massimo 4 parti fredde per epoca: un relay con date ostili non può riempire la catena di tutti.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-10</span>Quanto dura un'epoca?<span class="st pill open">da decidere</span></div>
+    <p class="why">L'epoca fissa il ritardo minimo tra ricezione e lettura e quante parti per secondo arrivano a ClickHouse.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>2 s fissi; solo il regolatore la allunga fino a 10 s</b>, quando il credito storico è già a zero e le parti sono sopra 300. Non è una chiave di configurazione. Contro: chi vuole meno di 5 s p95 non ha una manopola.</div></li>
+      <li><span class="m">B</span><div><b>Una chiave <code>epoch</code> nel file</b>, da 1 a 10 s. Flessibile. Contro: rompe la regola "il file dice solo cosa e quante risorse"; un valore basso su dischi lenti satura la catena.</div></li>
+      <li><span class="m">C</span><div><b>1 s fisso.</b> Lettura più fresca. Contro: catena al 35% stimato su un mirror SATA, al 100% con fsync da 15 ms.</div></li>
+    </ol>
+    <div class="dep">Dipende da: <a href="roadmap.html#studi">studio C</a> (percorso di scrittura: una parte sincronizzata in 65 ms, catena sotto il 50% di un'epoca da 2 s con 4 mesi caldi). Si decide con: misura; ripiego già scritto: epoche da 5 s.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="derivato">
+  <h2>Sincrono e derivato</h2>
+  <p>Una sola cosa è sincrona: il <b>record</b>. Tutto il resto si ricostruisce dal record e quindi può essere in ritardo, saltato o rifatto senza perdere niente. I lavori derivati leggono il record per <b>giorno di inserimento</b> (<code>ins</code>, con un indice minmax), mai per <code>created_at</code>: così un evento vecchio arrivato oggi entra nel lavoro di oggi.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1010 330" role="img" aria-label="Ritardo tipico di ogni tabella o superficie, su una scala da zero a un mese.">
+    <g class="grid">
+      <line x1="230" y1="30" x2="230" y2="280"/><line x1="360" y1="30" x2="360" y2="280"/><line x1="470" y1="30" x2="470" y2="280"/><line x1="600" y1="30" x2="600" y2="280"/><line x1="730" y1="30" x2="730" y2="280"/><line x1="850" y1="30" x2="850" y2="280"/><line x1="970" y1="30" x2="970" y2="280"/>
+    </g>
+    <g font-size="11.5" class="tm" text-anchor="middle">
+      <text x="230" y="298">0</text><text x="360" y="298">1 s</text><text x="470" y="298">5 s</text><text x="600" y="298">1 min</text><text x="730" y="298">1 h</text><text x="850" y="298">1 day</text><text x="992" y="298" text-anchor="end">1 month</text>
+    </g>
+    <text x="600" y="320" font-size="11.5" class="tm" text-anchor="middle">delay from receipt until readable (not to scale between ticks)</text>
+    <g font-size="12.5" text-anchor="end">
+      <text x="220" y="52">record tables</text>
+      <text x="220" y="84">id_index, tags</text>
+      <text x="220" y="116">checks, docs</text>
+      <text x="220" y="148">current state, stats</text>
+      <text x="220" y="180">backup, export deltas</text>
+      <text x="220" y="212">overlap, graph, rank</text>
+      <text x="220" y="244">sealed month files</text>
+    </g>
+    <rect x="230" y="38" width="240" height="20" rx="3" class="bar-rec"/>
+    <rect x="230" y="70" width="240" height="20" rx="3" class="bar-der"/>
+    <rect x="470" y="70" width="380" height="20" rx="3" class="bar-ext"/>
+    <rect x="230" y="102" width="290" height="20" rx="3" class="bar-der"/>
+    <rect x="600" y="134" width="130" height="20" rx="3" class="bar-job"/>
+    <rect x="730" y="166" width="120" height="20" rx="3" class="bar-job"/>
+    <rect x="850" y="198" width="120" height="20" rx="3" class="bar-job"/>
+    <rect x="850" y="230" width="120" height="20" rx="3" class="bar-job"/>
+    <g font-size="11.5">
+      <text x="478" y="52" class="halo">chain · p95 ≤ 5 s target</text>
+      <text x="600" y="84" class="halo tm">if skipped: rebuilt by maintain · alarm over 24 h</text>
+      <text x="528" y="116" class="halo">census writer · 10 s epochs</text>
+      <text x="738" y="148" class="halo">maintain job · v0.8</text>
+      <text x="858" y="180" class="halo">daily</text>
+      <text x="842" y="212" class="halo" text-anchor="end">per sealed month · v0.8–v0.10</text>
+      <text x="842" y="244" class="halo" text-anchor="end">month older than 60 days</text>
+    </g>
+  </svg>
+  <div class="legend"><span><i class="d2"></i>record, nella catena</span><span><i class="d3"></i>scritto accanto alla catena, ricostruibile</span><span><i class="d1"></i>lavoro di <code>maintain</code></span></div>
+  <div class="cap">Gli obiettivi di ritardo sono quelli della <a href="roadmap.html#prova">prova di carico L</a> e degli allarmi; le cadenze dei lavori sono proposte <span class="pill est">est</span>.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Cosa</th><th>Chi lo scrive</th><th>Quando</th><th>Se non riesce</th><th>Si ricostruisce?</th></tr></thead>
+    <tbody>
+      <tr><td><code>events</code>, <code>sightings</code>, <code>transitions</code>, <code>sessions</code>, <code>relays</code></td><td>catena di <code>collect</code></td><td>ogni epoca, sincrono, con fsync</td><td>l'epoca non è confermata; si riprova o si riscarica</td><td class="x">no: è il record</td></tr>
+      <tr><td><code>id_index</code>, <code>tags</code></td><td>catena, passo parallelo</td><td>stessa epoca, scadenza 2 s; saltato se la tabella ha più di 300 parti</td><td>il giorno di inserimento viene marcato; il modulo di query risponde <code>index incomplete</code></td><td class="y">sì, da <code>events</code></td></tr>
+      <tr><td><code>checks</code>, <code>docs</code></td><td>writer di <code>census</code></td><td>epoche da 10 s</td><td>il giro di controlli aspetta</td><td class="x">no: misure del momento</td></tr>
+      <tr><td>stato corrente, statistiche, copertura, propagazione</td><td><code>maintain</code></td><td>a cadenza, per <code>ins</code></td><td>la superficie dice quanto è vecchio, mai "vuoto"</td><td class="y">sì</td></tr>
+      <tr><td>sovrapposizione tra relay, grafo, ranking</td><td><code>maintain</code></td><td>per mese sigillato</td><td>come sopra</td><td class="y">sì</td></tr>
+      <tr><td>export Parquet, JSONL; backup</td><td><code>maintain</code></td><td>giornaliero o a richiesta</td><td>allarme sul ritardo per stadio</td><td class="y">sì</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-11</span>Dove si scrivono gli indici di lettura (<code>id_index</code>, <code>tags</code>)?<span class="st pill open">da decidere</span></div>
+    <p class="why">La lettura per id deve funzionare pochi secondi dopo la ricezione, ma un indice lento non deve mai rallentare il record.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Nella catena, accanto a <code>sightings</code>, con scadenza 2 s e soglia di 300 parti.</b> Freschi come il record nel caso normale; se in ritardo, saltati e ricostruiti da <code>maintain</code>, con il giorno marcato. Contro: un meccanismo di marcatura e rebuild da scrivere e testare.</div></li>
+      <li><span class="m">B</span><div><b>Solo come lavoro asincrono di <code>maintain</code></b>, ogni minuto. Catena più corta. Contro: per un minuto un evento appena scritto non si trova per id.</div></li>
+      <li><span class="m">C</span><div><b>Materialized view di ClickHouse</b> su <code>events</code>. Zero codice. Contro: la vista gira dentro l'<code>INSERT</code> del record: un indice lento rallenta il record e un suo errore fa fallire l'insert; il rebuild resta da scrivere comunque.</div></li>
+    </ol>
+    <div class="dep">Dipende da: <a href="roadmap.html#prova">prova di carico L</a>, riga 6 (rebuild di <code>id_index</code> a 10 × live con live p95 ≤ 5 s). Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="crash">
+  <h2>Crash e ripartenza</h2>
+  <p>La raccolta è <b>at-least-once e idempotente</b>. Si scrive, si aspetta l'ack, e solo dopo si muovono i cursori, in una transazione PostgreSQL. Se qualcosa muore prima, i cursori sono indietro e il pezzo si riscarica; le righe che arrivano due volte hanno la stessa chiave e ClickHouse le fonde. Il progresso salvato non è mai più avanti dei dati. Nessuna ricevuta sincronizzata, nessun log di attesa: il predecessore Rust aveva 133,170 righe solo per quello <span class="pill meas">meas</span>.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1100 300" role="img" aria-label="Macchina a stati di un'epoca: filling, sealed, events synced, record synced, sessions synced, committed; errori portano a not acknowledged.">
+    <defs><marker id="st-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <g font-size="12.5" text-anchor="middle">
+      <rect x="10" y="40" width="140" height="56" rx="28" class="b"/><text x="80" y="64" font-weight="600">filling</text><text x="80" y="82" font-size="11" class="tm">≤ 2 s · RAM</text>
+      <rect x="190" y="40" width="140" height="56" rx="28" class="b"/><text x="260" y="64" font-weight="600">sealed</text><text x="260" y="82" font-size="11" class="tm">waits for chain</text>
+      <rect x="370" y="40" width="150" height="56" rx="28" class="bo"/><text x="445" y="64" font-weight="600">events synced</text><text x="445" y="82" font-size="11" class="tm">bodies on disk</text>
+      <rect x="560" y="40" width="150" height="56" rx="28" class="bo"/><text x="635" y="64" font-weight="600">record synced</text><text x="635" y="82" font-size="11" class="tm">sightings, derived</text>
+      <rect x="750" y="40" width="150" height="56" rx="28" class="bo"/><text x="825" y="64" font-weight="600">sessions synced</text><text x="825" y="82" font-size="11" class="tm">coverage evidence</text>
+      <rect x="940" y="40" width="130" height="56" rx="28" class="ba"/><text x="1005" y="64" font-weight="600">acknowledged</text><text x="1005" y="82" font-size="11" class="tm">PG committed</text>
+    </g>
+    <line x1="150" y1="68" x2="188" y2="68" class="e" marker-end="url(#st-a)"/>
+    <line x1="330" y1="68" x2="368" y2="68" class="eok" marker-end="url(#st-a)"/>
+    <line x1="520" y1="68" x2="558" y2="68" class="eok" marker-end="url(#st-a)"/>
+    <line x1="710" y1="68" x2="748" y2="68" class="eok" marker-end="url(#st-a)"/>
+    <line x1="900" y1="68" x2="938" y2="68" class="eok" marker-end="url(#st-a)"/>
+    <rect x="420" y="180" width="260" height="56" rx="10" class="bw"/>
+    <text x="550" y="204" font-size="12.5" font-weight="600" text-anchor="middle">not acknowledged</text>
+    <text x="550" y="222" font-size="11" class="tm" text-anchor="middle">error or timeout in any step · sockets pause</text>
+    <path d="M260,96 L260,150 L470,150 L470,178" class="ewarn" marker-end="url(#st-a)"/>
+    <path d="M445,96 L445,140 L510,140 L510,178" class="ewarn" marker-end="url(#st-a)"/>
+    <path d="M635,96 L635,140 L590,140 L590,178" class="ewarn" marker-end="url(#st-a)"/>
+    <path d="M825,96 L825,150 L630,150 L630,178" class="ewarn" marker-end="url(#st-a)"/>
+    <path d="M420,214 L240,214 L240,98" class="e" marker-end="url(#st-a)"/>
+    <text x="330" y="208" font-size="11.5" class="halo" text-anchor="middle">retry, same rows, same keys</text>
+    <rect x="760" y="230" width="300" height="56" rx="10" class="b2"/>
+    <text x="910" y="254" font-size="12.5" font-weight="600" text-anchor="middle">process dies → restart</text>
+    <text x="910" y="272" font-size="11" class="tm" text-anchor="middle">cursors behind → fetch the range again</text>
+    <line x1="680" y1="226" x2="758" y2="252" class="ewarn" marker-end="url(#st-a)"/>
+    <path d="M760,282 L80,282 L80,98" class="e" marker-end="url(#st-a)"/>
+  </svg>
+  <div class="cap">Un'epoca è "persa" solo se il processo muore prima del commit PostgreSQL. In quel caso niente di essa è confermato, quindi niente va oltre i cursori, e la raccolta ripassa dallo stesso punto.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Dove si ferma</th><th>Cosa c'è in ClickHouse</th><th>Cosa si ripete dopo</th><th>Cosa si perde</th><th>Perché nessuna riga sbagliata</th></tr></thead>
+    <tbody>
+      <tr><td>durante <i>filling</i> o <i>sealed</i></td><td>niente di questa epoca</td><td>live: recupero con <code>REQ</code> da W − 120 s; storia: dal cursore</td><td>l'ora di arrivo live di quegli eventi (tornano come classe <code>req</code>)</td><td>non è stato scritto niente</td></tr>
+      <tr><td>con righe fredde in attesa (date vecchie, inviate a 8,192 righe o 300 s)</td><td>niente di quelle righe</td><td>il relay che le ha portate riparte da <code>cursor(relay, live).pinned</code>, la sua ora di ricezione più vecchia non confermata</td><td>niente; solo quel relay ripete di più</td><td><code>pinned</code> si scrive nella transazione dell'epoca: una riga fredda ritarda solo il suo relay</td></tr>
+      <tr><td>dopo <code>events</code>, prima di <code>sightings</code></td><td>corpi senza sighting</td><td>il range si riscarica: corpi uguali (stessa chiave), poi i sightings</td><td>niente</td><td><code>events</code> tiene la riga più vecchia; "nessun sighting prima del corpo" resta vero</td></tr>
+      <tr><td>dopo <code>sightings</code>, prima di <code>sessions</code></td><td>corpi e sightings</td><td>le righe arrivano di nuovo e si fondono; <code>first_seen</code> minimo resta</td><td>niente</td><td>senza riga di sessione nessuna copertura viene dichiarata</td></tr>
+      <tr><td>dopo <code>sessions</code>, prima del commit PG</td><td>tutto il record</td><td>il range si riscarica; la sessione aperta chiude <code>interrupted</code> a W</td><td>niente</td><td>i cursori non si sono mossi: il progresso non supera i dati</td></tr>
+      <tr><td>dopo il commit PG</td><td>tutto</td><td>niente</td><td>niente</td><td>—</td></tr>
+      <tr><td>ClickHouse fermo 60 s</td><td>—</td><td>l'epoca resta non confermata; i permessi finiscono; gli actor smettono di leggere; TCP rallenta i relay</td><td>secondi di arrivo live</td><td>obiettivo: ripresa sotto 30 s, nessun lotto confermato perso (<a href="roadmap.html#prova">prova di carico L</a>, riga 4)</td></tr>
+      <tr><td>PostgreSQL fermo</td><td>righe scritte</td><td>commit fallito (timeout 5 s), epoca ripetuta</td><td>secondi di arrivo live</td><td>righe ripetute con la stessa chiave</td></tr>
+      <tr><td>mancanza di corrente</td><td>solo parti sincronizzate</td><td>come sopra</td><td>la cache di pagina, che non era confermata</td><td>fsync prima dell'ack; il crash drill lo verifica perdendo davvero la cache</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">docker compose kill -s KILL collect</span>
+[+] Killing 1/1
+ <span class="ok">✔</span> Container bigbrotr-collect-1  Killed
+<span class="p">$</span> <span class="cmd">docker compose up -d collect &amp;&amp; docker compose logs -f --no-log-prefix collect</span>
+14:21:07.112 <span class="ok">INFO</span>  bigbrotr 0.6.0 · role collect · config 7f3a9c21
+14:21:07.164 <span class="ok">INFO</span>  schema: clickhouse 0011, postgres 0007 · ok
+14:21:07.201 <span class="warn">WARN</span>  unclean stop · last acknowledged epoch 48213 · W 14:20:58.004
+14:21:07.388 <span class="ok">INFO</span>  closed 1,412 open sessions as interrupted at W
+14:21:07.390 <span class="ok">INFO</span>  insert day 2026-12-09 marked for rebuild: id_index, tags
+14:21:10.290 <span class="ok">INFO</span>  dedupe map · last 48 h · 18,204,551 ids · 1.02 GB · 2.9 s
+14:21:10.301 <span class="ok">INFO</span>  dialing 1,412 relays · 4 starts/s per address
+14:21:24.640 <span class="ok">INFO</span>  live on 1,377 relays · catch-up from W − 120 s queued for 1,377
+14:21:26.004 <span class="ok">INFO</span>  epoch 48214 acknowledged · 3,118 events · 61,940 sightings · chain 0.31 s
+^C
+<span class="p">$</span> <span class="cmd">bigbrotr doctor</span>
+bigbrotr 0.6.0 · config /etc/bigbrotr/bigbrotr.toml 7f3a9c21 · 2026-12-09 14:22:40 UTC
+
+engines     clickhouse 26.8.56.12 <span class="ok">✓</span>   postgres 18.1 <span class="ok">✓</span>   users admin, collect, census, reader <span class="ok">✓</span>
+schema      clickhouse 0011 <span class="ok">✓</span>   postgres 0007 <span class="ok">✓</span>   hashes match <span class="ok">✓</span>
+config      valid <span class="ok">✓</span>   running roles use the same hash: collect, census, serve, maintain <span class="ok">✓</span>
+data        events 184,902,117 · sightings 4,212,880,413 · relays with sightings 2,341
+            first seen 2026-06-02 08:14:10 → 2026-12-09 14:22:38 (190 d 6 h)
+invariants  sightings without event 0 <span class="ok">✓</span>       events without sighting 0 <span class="ok">✓</span>
+            sessions beyond data 0 <span class="ok">✓</span>           cursors beyond acknowledged 0 <span class="ok">✓</span>
+            relays missing in clickhouse 0 <span class="ok">✓</span>   identity sequences behind data 0 <span class="ok">✓</span>
+derived     <span class="warn">!</span> id_index, tags: insert day 2026-12-09 marked, rebuild queued (maintain)
+disk        58 % free · history stops at 25 %, collection at 20 %, inserts refused at 15 % <span class="ok">✓</span>
+memory      every role under its limit · oom kills since start 0 <span class="ok">✓</span>
+clock       offset 3 ms <span class="ok">✓</span>
+census      round 51,906 ok · canary 3 of 3 <span class="ok">✓</span>
+backup      last 2026-12-09 03:00 <span class="ok">✓</span>   verified 2026-12-06 <span class="ok">✓</span>
+
+<span class="warn">!</span> 13 ok · 1 warning · 0 problems
+<span class="p">$</span> <span class="cmd">echo $?</span>
+0
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il server di <a href="#scala">Dal laptop al server</a>, dopo un <code>kill -9</code>. Su un terminale il log è testo compatto; in Compose sono righe JSON con gli stessi campi. <code>doctor</code> ha la forma di <a href="cli.html#doctor">Riga di comando</a>: esce con 3 se un invariante è sopra 0; il giorno marcato è un avviso, non un problema, quindi l'uscita resta 0 (C-CLI-16). 22.8 sightings per evento: poco sotto i 23.1 dell'archivio Python <span class="pill meas">meas</span>, con relay diversi.</p>
+
+  <h3>Dopo un ripristino da backup</h3>
+  <p>ClickHouse e PostgreSQL possono tornare a momenti diversi. <code>bigbrotr reconcile</code> rimette in ordine: ricalcola ogni cursore dalle righe <code>sessions</code> (la sola prova di copertura), copia le righe di relay mancanti in entrambe le direzioni, e porta le sequenze di id di relay e sessioni sopra il massimo presente in ClickHouse, così un id non viene mai riusato. Il ripristino non cancella niente.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr reconcile</span>
+cursors      rebuilt from sessions     2,341 relays · 0 ahead of data
+relays       clickhouse → postgres     12 copied
+             postgres → clickhouse     0
+sequences    relay id                  set to 19,402 (max in clickhouse 19,401)
+             session_id                set to 2,115,001 (max 2,114,906)
+<span class="ok">✓</span> nothing deleted · collect can start
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span></p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-12</span>Quale garanzia di consegna?<span class="st pill done">deciso 2026-12-05</span></div>
+    <p class="why">È la regola da cui dipende tutto il resto della pagina. Cambiarla dopo significa riscrivere writer, cursori e recovery.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>At-least-once con chiavi di contenuto.</b> Scrivi, aspetta l'ack con fsync, poi muovi i cursori. Una ripetizione è lavoro, non una riga. Contro: dopo un crash si riscarica fino a un'epoca e il recupero live; l'ora di arrivo live di quei secondi è persa.</div></li>
+      <li><span class="m">B</span><div><b>Exactly-once con ricevute sincronizzate e un log di attesa.</b> Niente riscaricamenti. Contro: nel predecessore Rust questo solo meccanismo era 133,170 righe su 268,896 <span class="pill meas">meas</span>, e un relay può comunque ridare un evento perso.</div></li>
+      <li><span class="m">C</span><div><b><code>async_insert</code> di ClickHouse</b>: il server bufferizza. Meno codice nel writer. Contro: l'ack non significa più "su disco"; non c'è un punto preciso dopo cui muovere i cursori.</div></li>
+    </ol>
+    <div class="dep">Si decide con: già deciso 2026-12-05 (riga di <code>DECISIONS.md</code>). Si riapre se: il crash drill v0.2 (20 cicli a 10 × live con perdita reale della cache) o la <a href="roadmap.html#prova">prova di carico L</a>, riga 4, perde un lotto confermato.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-13</span>Cosa fa <code>collect</code> se ClickHouse non risponde?<span class="st pill open">da decidere</span></div>
+    <p class="why">Succede: un aggiornamento, un disco pieno, un riavvio del motore. Il comportamento deve essere sicuro e prevedibile.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Si ferma da solo e aspetta.</b> L'epoca non confermata tiene i permessi; finiti i permessi gli actor smettono di leggere; quando il motore torna, la catena riprende. Memoria limitata per costruzione. Contro: durante il fermo si perdono le ore di arrivo live (gli eventi tornano come <code>req</code>).</div></li>
+      <li><span class="m">B</span><div><b>Scrive su un file locale</b> e lo riversa dopo. Nessun secondo perso. Contro: un secondo percorso di durabilità, spazio disco da gestire, un altro posto dove i dati possono restare a metà.</div></li>
+      <li><span class="m">C</span><div><b>Esce con errore</b> e lascia a Compose il riavvio. Semplice. Contro: ogni riavvio chiude 1,400 sessioni e riapre 1,400 socket; un motore fermo 5 minuti produce un ciclo di riavvii.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-SYS-12. Si decide con: scelta del proprietario; si verifica con la <a href="roadmap.html#prova">prova di carico L</a>, righe 4 (ClickHouse fermo 60 s) e 7 (volume da 8 GiB).</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-14</span>Cosa succede con un errore interno (un panic)?<span class="st pill open">da decidere</span></div>
+    <p class="why">In tokio un task che va in panic muore da solo: se è la catena, il processo resta vivo ma non scrive più niente.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>panic = "abort"</code> nella build di release</b>: il processo esce, Compose lo riavvia, la recovery è quella della tabella sopra, l'allarme parte. Il crash è il caso progettato. Contro: un bug raro in un task secondario ferma tutto il ruolo.</div></li>
+      <li><span class="m">B</span><div><b>Cattura il panic e continua.</b> Il ruolo resta su. Contro: un processo vivo con la catena morta; serve un watchdog per ogni task.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-SYS-3 (con un ruolo per processo l'abort ferma un solo ruolo). Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-15</span>Cosa fa <code>collect</code> quando riceve SIGTERM?<span class="st pill open">da decidere</span></div>
+    <p class="why">Ogni <code>docker compose down</code>, ogni aggiornamento e ogni cambio di configurazione (si applica al riavvio) passa di qui.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Svuota entro 30 s</b>: smette di leggere, scrive l'ultima epoca, chiude le sessioni a W con stato <code>interrupted</code>, esce con 0. Dopo, niente da riscaricare se non il recupero live. Contro: lo stop dura qualche secondo.</div></li>
+      <li><span class="m">B</span><div><b>Esce subito.</b> È comunque corretto, grazie alla catena. Contro: ogni aggiornamento diventa un "unclean stop" con un'epoca da riscaricare e un giorno di indici marcato per rebuild.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-SYS-12. Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="superfici">
+  <h2>Ogni superficie e lo store</h2>
+  <p>Tutte le superfici leggono ClickHouse; nessuna legge un'altra superficie, tranne la web UI che usa l'HTTP API. Per questo <b>fermare <code>collect</code> non ferma le letture</b>: i dati smettono di crescere ma restano leggibili, e ogni superficie dice quanto sono freschi. Fermare ClickHouse invece ferma tutte le letture, e lo dicono in modo esplicito.</p>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Superficie</th><th>Da</th><th>Legge</th><th>Scrive</th><th>Se <code>collect</code> è fermo</th><th>Se ClickHouse è fermo</th></tr></thead>
+    <tbody>
+      <tr><td>CLI <code>status</code>, <code>doctor</code></td><td>v0.1</td><td>tabelle di sistema di CH, PG</td><td>—</td><td class="y">funziona, mostra il ruolo fermo</td><td class="h">parziale: dice "clickhouse unreachable", esce con 1</td></tr>
+      <tr><td>file <code>bigbrotr.toml</code></td><td>v0.1</td><td>—</td><td>—</td><td class="y"><code>config check</code> funziona</td><td class="y">funziona senza motori</td></tr>
+      <tr><td>SQL in sola lettura (<code>bigbrotr sql</code>, client ClickHouse)</td><td>v0.3</td><td>viste <code>bb.*</code> e tabelle, utente <code>reader</code></td><td>—</td><td class="y">funziona</td><td class="x">fermo</td></tr>
+      <tr><td>export Parquet, JSONL</td><td>v0.6</td><td>record per <code>ins</code></td><td>file</td><td class="y">funziona</td><td class="x">fermo; i file già scritti restano leggibili</td></tr>
+      <tr><td>HTTP API</td><td>v0.6 (v0.3 se C-WEB-4 A)</td><td>CH via modulo di query; PG per i rebuild aperti</td><td>—</td><td class="y">funziona, dati fermi</td><td class="x"><code>503</code> con <code>Retry-After</code></td></tr>
+      <tr><td>archive relay (<code>REQ</code>, <code>COUNT</code>, NIP-77)</td><td>v0.9</td><td>come HTTP</td><td>—</td><td class="y">funziona</td><td class="x"><code>CLOSED</code> con <code>error:</code></td></tr>
+      <tr><td>MCP</td><td>v0.9</td><td>come HTTP</td><td>—</td><td class="y">funziona</td><td class="x">errore dello strumento</td></tr>
+      <tr><td>web UI</td><td>v0.11 (pagina di stato v0.3, C-WEB-4)</td><td>HTTP API</td><td>—</td><td class="y">funziona</td><td class="x">pagina di stato</td></tr>
+      <tr><td>pubblicazione NIP-66</td><td>v0.5</td><td>misure di <code>census</code></td><td>outbox in PG → relay</td><td class="y">indipendente</td><td class="h">i giri aspettano: senza misure salvate non si pubblica</td></tr>
+      <tr><td><code>/metrics</code>, <code>/readyz</code></td><td>v0.2</td><td>stato del processo</td><td>—</td><td class="h">quelli di collect spariscono: allarme <code>up == 0</code></td><td class="h"><code>readyz</code> falso</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">"Stato corrente" e statistiche (v0.8) dicono la loro età: un lavoro fermo rende i dati vecchi, mai vuoti.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-SYS-16</span>Come leggono le superfici?<span class="st pill open">da decidere</span></div>
+    <p class="why">Quattro adattatori (HTTP, archive relay, MCP, poi altri) rispondono alle stesse domande. Se ognuno scrive il suo SQL, le risposte divergono.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Un modulo di query, molti adattatori.</b> Ogni adattatore traduce in un filtro tipizzato e riceve un tipo di risultato; regole come <code>index incomplete</code>, cancellazioni NIP-09 e scadenze NIP-40 (marcate in lettura, v0.8) valgono ovunque. Criterio di uscita v0.9: ogni adattatore uguale a HTTP su 1,000 filtri. Contro: un adattatore non può usare una scorciatoia SQL solo sua.</div></li>
+      <li><span class="m">B</span><div><b>SQL per adattatore.</b> Ognuno ottimizza le sue query. Contro: quattro implementazioni delle stesse regole, che col tempo si separano.</div></li>
+    </ol>
+    <div class="dep">L'SQL dell'utente e gli export saltano il modulo ma usano le stesse viste. Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="scala">
+  <h2>Dal laptop al server</h2>
+  <p>Stesso binario, stesso <code>compose.yaml</code>, stessi processi, stessa catena. Cambiano due blocchi del file: <b>cosa</b> raccogliere e <b>quante risorse</b> usare. Le quote di memoria, la riserva delle socket e il pool live si calcolano da lì.</p>
+
+  <div class="two">
+    <div>
+      <div class="label">laptop · una comunità</div>
+<pre class="code"><span class="k">[collect]</span>
+relays = [<span class="s">"wss://relay-a.example.org"</span>, <span class="c"># … 20 URLs</span>]
+networks = [<span class="s">"clearnet"</span>]
+since = <span class="s">"2025-01-01"</span>
+default = <span class="s">"skip"</span>
+kinds = { <span class="s">"0"</span> = <span class="s">"full"</span>, <span class="s">"1"</span> = <span class="s">"full"</span>, <span class="s">"3"</span> = <span class="s">"full"</span>,
+          <span class="s">"7"</span> = <span class="s">"lean"</span>, <span class="s">"10002"</span> = <span class="s">"full"</span> }
+
+<span class="k">[resources]</span>
+memory = <span class="s">"16GB"</span>
+disk_free_min = <span class="s">"15%"</span>
+bandwidth = <span class="s">"5MB/s"</span>
+connections = 200</pre>
+    </div>
+    <div>
+      <div class="label">server · tutta la rete raggiungibile</div>
+<pre class="code"><span class="k">[collect]</span>
+relays = <span class="s">"discovered"</span>
+networks = [<span class="s">"clearnet"</span>, <span class="s">"tor"</span>]
+since = <span class="s">"2020-01-01"</span>
+default = <span class="s">"full"</span>
+kinds = { <span class="s">"20000-29999"</span> = <span class="s">"skip"</span> }   <span class="c"># ephemeral</span>
+
+
+<span class="k">[resources]</span>
+memory = <span class="s">"58GB"</span>
+disk_free_min = <span class="s">"15%"</span>
+bandwidth = <span class="s">"60MB/s"</span>
+connections = 6000</pre>
+    </div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> Chiavi dal design attuale; <code>lean</code> è il nome proposto per il livello senza contenuto. La forma completa e le scelte sono nella pagina <a href="config.html">Configurazione</a>.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 190" role="img" aria-label="Divisione della memoria a 16 GB e a 58 GB.">
+    <text x="20" y="44" font-size="13" font-weight="600">16 GB</text>
+    <rect x="90" y="26" width="59" height="28" class="m6"/>
+    <rect x="149" y="26" width="59" height="28" class="m5"/>
+    <rect x="208" y="26" width="473" height="28" class="m3"/>
+    <rect x="681" y="26" width="213" height="28" class="m1"/>
+    <rect x="894" y="26" width="53" height="28" class="m2"/>
+    <rect x="947" y="26" width="23" height="28" class="m4"/>
+    <text x="444" y="45" font-size="12" class="tw" text-anchor="middle">ClickHouse 8.59</text>
+    <text x="787" y="45" font-size="12" class="tw" text-anchor="middle">collect 3.88</text>
+    <text x="20" y="114" font-size="13" font-weight="600">58 GB</text>
+    <rect x="90" y="96" width="16" height="28" class="m6"/>
+    <rect x="106" y="96" width="16" height="28" class="m5"/>
+    <rect x="122" y="96" width="526" height="28" class="m3"/>
+    <rect x="648" y="96" width="237" height="28" class="m1"/>
+    <rect x="885" y="96" width="59" height="28" class="m2"/>
+    <rect x="944" y="96" width="26" height="28" class="m4"/>
+    <text x="385" y="115" font-size="12" class="tw" text-anchor="middle">ClickHouse 34.6</text>
+    <text x="766" y="115" font-size="12" class="tw" text-anchor="middle">collect 15.6</text>
+    <text x="90" y="156" font-size="11.5" class="tm">Each bar is the whole budget, in GB. Fixed first: census and maintain, 1,024 MiB each;</text>
+    <text x="90" y="174" font-size="11.5" class="tm">then 62% ClickHouse, 28% collect, 7% serve, 3% PostgreSQL.</text>
+  </svg>
+  <div class="legend"><span><i class="d6"></i>census</span><span><i class="d5"></i>maintain</span><span><i class="d3"></i>ClickHouse</span><span><i class="d1"></i>collect</span><span><i class="d2"></i>serve</span><span><i class="d4"></i>PostgreSQL</span></div>
+  <div class="cap">Le percentuali sono quelle del design; le quote fisse per <code>census</code> e <code>maintain</code> sono una proposta da misurare <span class="pill est">est</span>. Stesso calcolo di <code>config env</code> sopra: 16GB = 15,258 MiB, 58GB = 55,313 MiB. Il sidecar Tor del server ha una quota fissa a parte (<code>BB_TOR_MEMORY</code>), da misurare.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th></th><th>laptop</th><th>server</th><th>Fonte del numero</th></tr></thead>
+    <tbody>
+      <tr><td>relay</td><td>20 da lista</td><td>tutti i raggiungibili, circa 1,800</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>contenitori</td><td>7 (<code>migrate</code> esce; profili <code>census</code>, <code>serve</code>)</td><td>10: anche <code>tor</code>, <code>prometheus</code>, <code>alertmanager</code> (profili <code>tor</code>, <code>observe</code>)</td><td>C-DEP-2, C-SYS-17</td></tr>
+      <tr><td>ClickHouse</td><td>8.59 GB (8,190 MiB)</td><td>34.6 GB (33,024 MiB)</td><td><span class="pill est">est</span></td></tr>
+      <tr><td><code>collect</code></td><td>3.88 GB, di cui 0.2 GB riserva socket (200 connessioni)</td><td>15.6 GB, di cui 5.9 GB riserva socket (6,000 connessioni)</td><td><span class="pill est">est</span>, 0.94 MiB per socket</td></tr>
+      <tr><td>mappa di deduplica</td><td>pochi MB</td><td>1.1 GB (48 h a 10 M eventi/giorno)</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>epoca, catena, fsync</td><td>2 s, uguale</td><td>2 s, uguale</td><td>design</td></tr>
+      <tr><td>NIP-77, paged REQ, live</td><td>uguali</td><td>uguali</td><td>design</td></tr>
+      <tr><td>memoria minima che funziona</td><td colspan="2">non misurata: <code>config check</code> avvisa sotto 16 GB finché la prova ridotta sulla taglia piccola (uscita di v0.3, C-RMP-5) non dà un numero</td><td>da misurare</td></tr>
+    </tbody>
+  </table></div>
+  <p>Una macchina più grande non cambia architettura: alza le quote e il numero di socket. Più di un host non è nel percorso: il design tiene su un nodo ClickHouse fino a circa 10 G eventi, secondo le stime di dimensione <span class="pill est">est</span>.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="numeri">
+  <h2>Numeri di questa pagina</h2>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Numero</th><th>Valore</th><th>Stato</th><th>Fonte</th></tr></thead>
+    <tbody>
+      <tr><td>Eventi nell'archivio Python</td><td class="num">167,425,709</td><td><span class="pill meas">meas</span></td><td>manifest del corpus, 2026-03-15 → 2026-06-15</td></tr>
+      <tr><td>Sightings nell'archivio Python</td><td class="num">3,864,316,584</td><td><span class="pill meas">meas</span></td><td>stesso manifest; 23.08 per evento</td></tr>
+      <tr><td>Parquet dell'archivio Python</td><td class="num">111 GB</td><td><span class="pill meas">meas</span></td><td>stesso manifest</td></tr>
+      <tr><td>Relay noti</td><td class="num">19,286</td><td><span class="pill meas">meas</span></td><td>archivio Python</td></tr>
+      <tr><td>Velocità del collector Python</td><td class="num">241 eventi/s</td><td><span class="pill meas">meas</span></td><td>41,737,894 eventi in 172,800 s</td></tr>
+      <tr><td>Righe del predecessore Rust; di cui per la ricevuta sincronizzata</td><td class="num">268,896; 133,170</td><td><span class="pill meas">meas</span></td><td>conteggio delle righe</td></tr>
+      <tr><td>Relay raggiungibili</td><td class="num">≈ 1,800</td><td><span class="pill est">est</span></td><td>modello di ingest, 2026-12-05</td></tr>
+      <tr><td>Tempo di una parte sincronizzata</td><td class="num">≈ 65 ms</td><td><span class="pill est">est</span></td><td>13 fsync × 5 ms; lo misura lo <a href="roadmap.html#studi">studio C</a></td></tr>
+      <tr><td>Catena per epoca</td><td class="num">≈ 0.35 s (0.14–1.0)</td><td><span class="pill est">est</span></td><td>architettura rev. 2, §5.1</td></tr>
+      <tr><td>Verifica Schnorr</td><td class="num">58–89 µs</td><td><span class="pill est">est</span></td><td>benchmark libsecp256k1, hardware non dichiarato</td></tr>
+      <tr><td>Copia nota</td><td class="num">≈ 10 µs</td><td><span class="pill est">est</span></td><td>modello di ingest</td></tr>
+      <tr><td>Byte per copia: NIP-77 / corpo intero</td><td class="num">≈ 66 B / ≈ 2,500 B</td><td><span class="pill est">est</span></td><td>modello di ingest</td></tr>
+      <tr><td>Mappa di deduplica</td><td class="num">56 B per voce; 1.1 GB per 48 h</td><td><span class="pill est">est</span></td><td>a 10 M eventi al giorno</td></tr>
+      <tr><td>Riserva per socket</td><td class="num">≈ 0.94 MiB</td><td><span class="pill est">est</span></td><td>2 × SO_RCVBUF + 128 KiB + limite messaggio + 64 KiB</td></tr>
+      <tr><td>Lettura per id</td><td class="num">5–25 ms</td><td><span class="pill est">est</span></td><td>architettura rev. 2, §6; soglia nello <a href="roadmap.html#studi">studio B2</a></td></tr>
+      <tr><td>Quote di memoria</td><td class="num">62 / 28 / 7 / 3 %</td><td>design</td><td>ARCHITECTURE; quote fisse dei sidecar da misurare</td></tr>
+      <tr><td>Ricezione → leggibile, p95</td><td class="num">≤ 5 s</td><td>obiettivo</td><td><a href="roadmap.html#prova">prova di carico L</a>, righe 1 e 3</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="aperto">
+  <h2>Non verificato</h2>
+  <ul>
+    <li>Ogni tempo di questa pagina: fsync per parte, durata della catena, lettura per id, tempo di caricamento della mappa di deduplica. Li misurano lo <a href="roadmap.html#studi">studio C</a> e la <a href="roadmap.html#prova">prova di carico L</a>.</li>
+    <li>Che <code>sightings</code> e <code>transitions</code> si possano scrivere davvero in parallelo senza costi nascosti di sincronizzazione su disco.</li>
+    <li>Le quote fisse di memoria per <code>census</code>, <code>maintain</code> e i sidecar: sono proposte, non misure.</li>
+    <li>La memoria minima con cui lo stack gira: nessun numero finché la prova ridotta sulla taglia piccola (uscita di v0.3) non gira con <code>memory</code> più bassa.</li>
+    <li>Il comportamento di <code>collect</code> con ClickHouse fermo per più di 60 s: la <a href="roadmap.html#prova">prova di carico L</a> copre 60 s (riga 4).</li>
+    <li>Nomi di colonne PostgreSQL, endpoint HTTP, output dei comandi: tutti mockup coerenti con il design, non ancora codice.</li>
+    <li>La riga <code>governor</code> in PostgreSQL e la tabella "chi scrive, chi legge" tra i ruoli sono proposte di questa pagina, non righe di DECISIONS.</li>
+    <li>L'utente ClickHouse <code>census</code> (e il suo segreto <code>ch_census</code>), i profili per rete <code>tor</code>, <code>i2p</code>, <code>lokinet</code> (C-SYS-17) e la chiave NIP-66 solo in <code>compose.override.yaml</code>: proposte di questa pagina, da riportare nel file completo di <a href="deploy.html#compose">Installare</a>.</li>
+    <li>Se Compose accetta un file di segreto mancante quando il servizio che lo usa è in un profilo spento. Non provato: per questo la chiave NIP-66 sta nell'override e non nel file della release, che resta valido in ogni caso.</li>
+    <li>Che almeno il 99% delle copie si risolva nella mappa in RAM, senza la lettura di riserva: lo misura la corsa di 72 ore della v0.2 (sotto il 99%, o sopra il 5% di corpi ripetuti, la scelta della mappa si riapre).</li>
+  </ul>
+</section>
+
+</main>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

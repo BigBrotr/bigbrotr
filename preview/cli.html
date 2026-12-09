@@ -1,0 +1,1406 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Riga di comando</title>
+<link rel="stylesheet" href="assets/site.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in site.css */
+.figure svg g.mono text, .figure svg text.mono { font-family: var(--font-mono); }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(560px, 100%), 1fr)); gap: 14px; margin: 14px 0; }
+.pair > div { min-width: 0; }
+.pair .term { margin: 0; }
+.pair .lbl { font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.anat { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 12px 0; font-size: 14.5px; max-width: 86ch; }
+.anat dt { font-family: var(--font-mono); font-size: 12.5px; color: var(--accent-ink); padding-top: 2px; }
+.anat dd { margin: 0; }
+table.t td.code { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
+.flowlist { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin: 14px 0; }
+.flowlist a { display: block; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); text-decoration: none; color: var(--ink); font-size: 14px; }
+.flowlist a:hover { border-color: var(--accent); }
+.flowlist a code { background: none; padding: 0; color: var(--accent-ink); }
+.flowlist a span { display: block; color: var(--muted); font-size: 12.5px; }
+/* choice already decided (until site.css has it) */
+.pill.done { background: var(--ok); color: var(--surface); }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Indice"></aside>
+<main class="page">
+
+<div class="crumb"><a href="index.html">BigBrotr</a> · Usarlo</div>
+<h1>Riga di comando</h1>
+<p class="lead">Tutto quello che un operatore fa con BigBrotr passa da un comando, <code>bigbrotr</code>, prima di qualsiasi interfaccia web. Questa pagina mostra l'albero dei comandi, una sessione completa per ogni flusso dell'operatore, le convenzioni di output e le scelte ancora aperte.</p>
+
+<section class="s" id="sintesi">
+  <h2>In breve</h2>
+  <p>Un solo binario fa due mestieri. I <b>ruoli</b> (<code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>) girano a lungo, uno per servizio di Compose. Tutti gli altri comandi sono <b>comandi d'operatore</b>: partono, fanno una cosa, stampano un risultato ed escono con un codice. Con Compose si usano tramite il servizio <code>cli</code>; con il binario installato, direttamente.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">alias bigbrotr='docker compose run --rm cli'</span>      <span class="dim"># once per shell, inside the install folder</span>
+<span class="p">$</span> <span class="cmd">bigbrotr --version</span>
+bigbrotr 0.6.0 (a41c9e2 2027-04-28) · schema ch 0011 pg 0007 · x86_64-unknown-linux-musl
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il servizio <code>cli</code> del <code>compose.yaml</code> (pagina <a href="deploy.html">Installare</a>) ha la stessa immagine, la stessa configurazione e gli stessi segreti dei ruoli, ma nessun riavvio e nessuna dipendenza.</p>
+
+  <div class="stats">
+    <div class="stat"><b>4 + 1</b><span>ruoli più <code>migrate</code>, che gira una volta ed esce</span></div>
+    <div class="stat"><b>42</b><span>comandi d'operatore a v0.11 nella proposta, contati nell'albero sotto (opzioni come <code>--watch</code> escluse)</span></div>
+    <div class="stat"><b>0 · 1 · 2 · 3 · 4</b><span>exit code: ok, errore, uso o configurazione, problema trovato, non trovato</span></div>
+    <div class="stat"><b>1</b><span>formato JSON versionato per comando: <code>bigbrotr.&lt;command&gt;/1</code></span></div>
+  </div>
+
+  <h3>Le regole, in sei righe</h3>
+  <ol>
+    <li><b>Dati su stdout, log su stderr.</b> Un comando si può sempre mettere in una pipe.</li>
+    <li><b>Per le persone sul terminale, per i programmi con <code>--json</code>.</b> Tabelle allineate e colori su un TTY; un documento JSON versionato con <code>--json</code>; NDJSON per gli elenchi.</li>
+    <li><b>Un exit code per ogni esito</b>, uguale in tutti i comandi (tabella in <a href="#convenzioni">Convenzioni</a>).</li>
+    <li><b>Nessuna domanda fuori da un terminale.</b> Ogni domanda ha un'opzione equivalente; un'azione distruttiva fuori da un TTY chiede <code>--confirm=&lt;nome&gt;</code>.</li>
+    <li><b>Ogni errore dice cosa fare</b>: cosa è successo, con i numeri, poi i comandi per andare avanti, poi lo stato in cui resta il sistema.</li>
+    <li><b>Il comando non modifica mai <code>bigbrotr.toml</code>.</b> Lo legge, lo controlla, lo spiega; a scriverlo è l'utente (unica eccezione: <code>init</code> lo crea).</li>
+  </ol>
+  <p class="small muted">Base: <code>p1-interfaces.md</code> §1 (forma C, exit code 0/1/2/3, <code>"format"</code> nei documenti JSON, niente prompt fuori da un terminale), la riga D12 di <code>DECISIONS-TO-TAKE.md</code> (forma della CLI: raccomandata dallo studio delle interfacce, non ancora decisa dal proprietario), clig.dev. Il codice 4 e il resto dei dettagli sono proposte di questa pagina. Questa pagina è la fonte dell'albero dei comandi: le altre pagine ne mostrano estratti.</p>
+
+  <h3>Le sessioni di questa pagina</h3>
+  <div class="flowlist">
+    <a href="#init"><code>init</code><span>preset, domande, file scritto, equivalente senza domande</span></a>
+    <a href="#avvio"><code>up -d</code> e <code>status</code><span>primo avvio, stato, <code>--json</code></span></a>
+    <a href="#relay"><code>relay list · show · add · block</code><span>il registro dei relay</span></a>
+    <a href="#evento"><code>event</code><span>un evento con la sua provenienza</span></a>
+    <a href="#autore"><code>author</code><span>la timeline di un autore</span></a>
+    <a href="#export"><code>export</code><span>Parquet e JSONL con manifest</span></a>
+    <a href="#import"><code>import</code><span>un archivio esistente</span></a>
+    <a href="#doctor"><code>doctor</code> e <code>--json</code><span>il controllo completo, il documento esatto</span></a>
+    <a href="#backup"><code>backup · restore</code><span>copia, verifica, ripristino</span></a>
+    <a href="#upgrade"><code>migrate</code><span>aggiornare con migrazioni</span></a>
+    <a href="#errori">errori<span>disco pieno, ClickHouse irraggiungibile, configurazione</span></a>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-1</span>Grammatica dei comandi<span class="st pill rec">consigliata</span></div>
+    <p class="why">Decide come si scrive ogni comando per sempre: script, documentazione e abitudini dipendono da questa forma. Lo studio delle interfacce (<code>p1-interfaces.md</code> §1, riga D12) raccomanda già la C; il proprietario non l'ha ancora confermata.</p>
+    <ol class="opts">
+      <li><span class="m">A</span><div><b>Verbi piatti</b>: <code>bigbrotr add-relay</code>, <code>bigbrotr list-relays</code>. Corti. Oltre una quindicina di comandi i nomi delle azioni su oggetti diventano strani e l'aiuto è una lista lunga senza gruppi.</div></li>
+      <li><span class="m">B</span><div><b>Sempre sostantivo-verbo</b>: <code>bigbrotr role collect</code>, <code>bigbrotr health status</code>. Regolare. I comandi più usati diventano i più lunghi.</div></li>
+      <li class="rec"><span class="m">★ C</span><div><b>Ruoli e controlli come verbi, oggetti come sostantivo-verbo</b>: <code>bigbrotr collect</code>, <code>bigbrotr status</code>, <code>bigbrotr doctor</code>, ma <code>bigbrotr relay add</code>, <code>bigbrotr backup run</code>. I ruoli si leggono come demoni, gli oggetti si raggruppano. Due forme, spiegate in una riga di <code>--help</code>.</div></li>
+    </ol>
+    <div class="dep">Si decide con: già raccomandata in D12; la conferma il proprietario prima che l'issue della CLI (v0.1) si chiuda.</div>
+  </div>
+</section>
+
+<section class="s" id="albero">
+  <h2>L'albero dei comandi</h2>
+  <p>Otto gruppi. Accanto a ogni comando la release in cui arriva, secondo il treno di <code>ROADMAP.md</code>: la CLI cresce con il prodotto, e ogni release porta il comando del flusso che rende possibile. Alcuni comandi sono proposti da altre pagine (<code>relay probe</code> e <code>relay sync</code> in <a href="collect.html">Raccolta</a>, <code>relay check</code> e <code>census</code> in <a href="census.html">Scoperta</a>, <code>sql</code> in <a href="api.html">SQL e API</a>).</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 600" role="img" aria-label="Albero dei comandi di bigbrotr: otto gruppi, ogni comando con la release in cui arriva">
+    <rect x="420" y="10" width="160" height="40" rx="8" class="ba"/>
+    <text x="500" y="36" font-size="16" font-weight="600" text-anchor="middle" class="mono">bigbrotr</text>
+    <path d="M500 50 V66 M125 66 H875 M125 66 V88 M375 66 V88 M625 66 V88 M875 66 V88" class="e"/>
+    <path d="M125 340 V364 M375 340 V364 M625 340 V364 M875 340 V364" class="e"/>
+
+    <rect x="10" y="88" width="230" height="252" rx="10" class="ba"/>
+    <text x="24" y="112" font-size="13.5" font-weight="600">Ruoli · girano a lungo</text>
+    <g font-size="12.5" class="mono"><text x="24" y="138">collect</text><text x="24" y="158">census</text><text x="24" y="178">serve</text><text x="24" y="198">maintain</text><text x="24" y="226">migrate</text></g>
+    <g font-size="12" class="tm" text-anchor="end"><text x="226" y="138">v0.1</text><text x="226" y="158">v0.5</text><text x="226" y="178">v0.6</text><text x="226" y="198">v0.3</text><text x="226" y="226">v0.1</text></g>
+    <text x="24" y="246" font-size="11.5" class="tm">una volta, poi esce</text>
+    <text x="24" y="294" font-size="11.5" class="tm">uno per servizio di Compose;</text>
+    <text x="24" y="310" font-size="11.5" class="tm">SIGTERM: ultima epoca, poi exit 0</text>
+
+    <rect x="260" y="88" width="230" height="252" rx="10" class="b"/>
+    <text x="274" y="112" font-size="13.5" font-weight="600">Salute</text>
+    <g font-size="12.5" class="mono"><text x="274" y="138">status</text><text x="274" y="158">status --watch</text><text x="274" y="178">status --why INPUT</text><text x="274" y="198">status relay URL</text><text x="274" y="218">doctor</text><text x="274" y="238">health ROLE</text><text x="274" y="258">alerts</text></g>
+    <g font-size="12" class="tm" text-anchor="end"><text x="476" y="138">v0.2</text><text x="476" y="158">v0.2</text><text x="476" y="178">v0.2</text><text x="476" y="198">v0.2</text><text x="476" y="218">v0.1</text><text x="476" y="238">v0.2</text><text x="476" y="258">v0.5</text></g>
+
+    <rect x="510" y="88" width="230" height="252" rx="10" class="b"/>
+    <text x="524" y="112" font-size="13.5" font-weight="600">Relay e censimento</text>
+    <g font-size="12.5" class="mono"><text x="524" y="138">relay list</text><text x="524" y="158">relay show URL</text><text x="524" y="178">relay add URL…</text><text x="524" y="198">relay block|unblock</text><text x="524" y="218">relay normalize</text><text x="524" y="238">relay probe URL</text><text x="524" y="258">relay sync URL</text><text x="524" y="278">relay check URL</text><text x="524" y="298">census status</text><text x="524" y="318">census discover</text></g>
+    <g font-size="12" class="tm" text-anchor="end"><text x="726" y="138">v0.1</text><text x="726" y="158">v0.1</text><text x="726" y="178">v0.1</text><text x="726" y="198">v0.3</text><text x="726" y="218">v0.3</text><text x="726" y="238">v0.4</text><text x="726" y="258">v0.4</text><text x="726" y="278">v0.5</text><text x="726" y="298">v0.5</text><text x="726" y="318">v0.5</text></g>
+
+    <rect x="760" y="88" width="230" height="252" rx="10" class="b"/>
+    <text x="774" y="112" font-size="13.5" font-weight="600">Leggere</text>
+    <g font-size="12.5" class="mono"><text x="774" y="138">event ID</text><text x="774" y="158">author PUBKEY</text><text x="774" y="178">coverage</text><text x="774" y="198">sql [QUERY]</text><text x="774" y="218">query FILTER</text><text x="774" y="238">stats</text></g>
+    <g font-size="12" class="tm" text-anchor="end"><text x="976" y="138">v0.3</text><text x="976" y="158">v0.3</text><text x="976" y="178">v0.3</text><text x="976" y="198">v0.3</text><text x="976" y="218">v0.6</text><text x="976" y="238">v0.8</text></g>
+    <text x="774" y="294" font-size="11.5" class="tm">sola lettura: utente reader</text>
+    <text x="774" y="310" font-size="11.5" class="tm">di ClickHouse, mai scritture</text>
+
+    <rect x="10" y="364" width="230" height="188" rx="10" class="b"/>
+    <text x="24" y="388" font-size="13.5" font-weight="600">Preparare</text>
+    <g font-size="12.5" class="mono"><text x="24" y="414">init</text><text x="24" y="434">config check</text><text x="24" y="454">config env</text><text x="24" y="474">config grants</text><text x="24" y="494">config clickhouse</text><text x="24" y="514">completions SHELL</text></g>
+    <g font-size="12" class="tm" text-anchor="end"><text x="226" y="414">v0.3</text><text x="226" y="434">v0.2</text><text x="226" y="454">v0.3</text><text x="226" y="474">v0.3</text><text x="226" y="494">v0.3</text><text x="226" y="514">v0.1</text></g>
+
+    <rect x="260" y="364" width="230" height="188" rx="10" class="b"/>
+    <text x="274" y="388" font-size="13.5" font-weight="600">Manutenzione</text>
+    <g font-size="12.5" class="mono"><text x="274" y="414">backup run|list</text><text x="274" y="434">backup verify</text><text x="274" y="454">restore ID</text><text x="274" y="474">reconcile</text><text x="274" y="494">scrub</text><text x="274" y="514">seal YYYY-MM</text><text x="274" y="534">schema docs</text></g>
+    <g font-size="12" class="tm" text-anchor="end"><text x="476" y="414">v0.3</text><text x="476" y="434">v0.3</text><text x="476" y="454">v0.3</text><text x="476" y="474">v0.2</text><text x="476" y="494">v0.1</text><text x="476" y="514">v0.6</text><text x="476" y="534">v0.3</text></g>
+
+    <rect x="510" y="364" width="230" height="188" rx="10" class="b"/>
+    <text x="524" y="388" font-size="13.5" font-weight="600">Dati dentro e fuori</text>
+    <g font-size="12.5" class="mono"><text x="524" y="414">import corpus DIR</text><text x="524" y="434">import jsonl FILE</text><text x="524" y="454">import export DIR</text><text x="524" y="474">export</text></g>
+    <g font-size="12" class="tm" text-anchor="end"><text x="726" y="414">v0.3</text><text x="726" y="434">v0.6</text><text x="726" y="454">v0.6</text><text x="726" y="474">v0.6</text></g>
+    <text x="524" y="530" font-size="11.5" class="tm">import passa dal regolatore</text>
+
+    <rect x="760" y="364" width="230" height="188" rx="10" class="b2"/>
+    <text x="774" y="388" font-size="13.5" font-weight="600">Protocolli e aiuto</text>
+    <g font-size="12.5" class="mono"><text x="774" y="414">mcp --stdio</text><text x="774" y="434">help COMMAND</text><text x="774" y="454">--version</text></g>
+    <g font-size="12" class="tm" text-anchor="end"><text x="976" y="414">v0.9</text><text x="976" y="434">v0.1</text><text x="976" y="454">v0.1</text></g>
+
+    <text x="10" y="590" font-size="12" class="tm">vX.Y = release in cui il comando arriva (proposta). In viola i ruoli: gli unici processi che restano accesi.</text>
+  </svg>
+  <div class="cap">L'albero completo a v0.11. Le release dei comandi seguono le righe di <code>ROADMAP.md</code>: <code>doctor</code>, <code>scrub</code>, <code>migrate</code> e <code>relay add</code> sono nel tracer v0.1; <code>status</code> e <code>reconcile</code> in v0.2; import, backup, restore e SQL in v0.3; export e seal in v0.6. Le release di <code>event</code>, <code>author</code> e <code>coverage</code> sono una proposta di questa pagina.</div></div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr --help</span>
+Discover, monitor and archive the Nostr network, with provenance.
+
+<b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
+
+<b>Roles</b> (long-running, one per Compose service):
+  collect      Connect to relays, admit events, write the record
+  census       Discover relays, run the checks, publish NIP-66 when enabled
+  serve        HTTP API on 127.0.0.1:7070
+  maintain     Backups, scrub, seal and rebuilds on a fixed schedule
+  migrate      Apply pending schema migrations, then exit
+
+<b>Set up:</b>
+  init         Write bigbrotr.toml, secrets/ and .env (--preset &lt;goal&gt;; questions only on a terminal)
+  config       check | env | grants | clickhouse
+  completions  Print shell completions (bash, zsh, fish)
+
+<b>Health:</b>
+  status       What each role is doing now (--watch, --why &lt;input&gt;, relay &lt;url&gt; for its sockets)
+  doctor       Check engines, schema, invariants, disk, memory, clock, backup
+  health       Exit 0 when a role is ready: the Compose healthcheck (health &lt;role&gt; [--metrics])
+  alerts       Alarms that fired, newest first
+
+<b>Relays:</b>
+  relay        list | show | add | block | unblock | normalize | probe | sync | check
+  census       status | discover
+
+<b>Read</b> (read-only ClickHouse user):
+  event        One event with its provenance (hex id, note, nevent)
+  author       An author's events, newest first (hex, npub, nprofile)
+  coverage     What was collected per relay and month, and what is unknown
+  sql          Run SQL, or open the ClickHouse client, as the reader user
+  query        Run a NIP-01 filter through the query core
+
+<b>Data in and out:</b>
+  import       corpus | jsonl | export
+  export       Write Parquet or JSONL into a folder, with a manifest
+               (--kinds --since --until --relay --format --out &lt;dir&gt; --after &lt;manifest&gt;)
+
+<b>Maintenance:</b>
+  backup       run | list | verify
+  restore      Restore a backup into empty engines (&lt;id&gt; --confirm=&lt;id&gt; · --list · --drill)
+  reconcile    Rebuild cursors and identities from the record
+  scrub        Recompute ids and signatures of stored events
+  seal         Close a month: merge, base backup, Parquet export
+  schema       docs
+
+<b>Options:</b>
+  -c, --config &lt;FILE&gt;   bigbrotr.toml [env: BIGBROTR_CONFIG] [default: /etc/bigbrotr/bigbrotr.toml]
+      --json            One JSON document on stdout; NDJSON for lists
+  -q, --quiet           Only results and errors
+  -v, --verbose...      More detail; -vv adds the engine queries
+      --color &lt;WHEN&gt;    auto | always | never [default: auto] (NO_COLOR is respected)
+  -h, --help            Print help ('--help' shows more than '-h')
+  -V, --version         Print version
+
+<b>Exit codes:</b> 0 ok · 1 runtime error · 2 usage or configuration · 3 a check found a problem · 4 not found
+Docs: https://github.com/BigBrotr/bigbrotr/tree/v0.6.0/docs
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> L'aiuto come apparirà a v0.6 (niente <code>stats</code> né <code>mcp</code>, che arrivano dopo). L'ordine dei gruppi segue la frequenza d'uso dell'operatore, non l'alfabeto. Il testo viene dalle doc comment di clap derive, quindi non può divergere dal codice. <code>status relay &lt;url&gt;</code> mostra solo cosa fanno ora i socket di quel relay; <code>relay show &lt;url&gt;</code> è la vista completa (registro, raccolta, censimento). <code>health</code> è il comando dell'healthcheck nel <code>compose.yaml</code> di <a href="deploy.html#monitoraggio">Installare</a>: interroga il ruolo su 127.0.0.1 e non richiede <code>curl</code> nell'immagine.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay --help</span>
+The relay registry: one identity per relay, kept in PostgreSQL.
+
+<b>Usage:</b> bigbrotr relay &lt;COMMAND&gt;
+
+<b>Commands:</b>
+  list       Relays in the registry (--state, --health, --network, --nip, --class; --candidates)
+  show       One relay: identity, collection, sessions, last checks
+  add        Add URLs as candidates (--file for one URL per line, - for stdin)
+  block      Stop collecting and checking a relay; its past rows stay
+  unblock    Make a blocked relay a candidate again
+  normalize  Print the canonical form of URLs (URL rules v1); writes nothing
+  probe      Find the history method of a relay (nip77, paged, live)
+  sync       Fetch one history window of one relay now
+  check      Run the census checks on one relay now (--store to keep the result)
+
+<b>Examples:</b>
+  bigbrotr relay list --health down --network tor
+  bigbrotr relay add --file my-relays.txt
+  bigbrotr relay block wss://spam.example.net --confirm=spam.example.net
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Ogni gruppo ha esempi nel suo aiuto: il primo esempio è il caso più comune, l'ultimo mostra la forma per gli script.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-2</span>Nomi dei comandi di lettura<span class="st pill open">da decidere</span></div>
+    <p class="why">Sono i comandi che un utente nuovo prova per primi dopo <code>status</code>. Il nome deve dire cosa si ottiene, e non scontrarsi con i nomi dell'API (<code>/v1/events/{id}</code>, <code>/v1/authors/{pubkey}</code>).</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Il sostantivo è il comando</b>: <code>bigbrotr event ID</code>, <code>bigbrotr author NPUB</code>, <code>bigbrotr coverage</code>. Corti, si leggono come una domanda; stessi nomi delle risorse HTTP al singolare. Rompe un poco la forma sostantivo-verbo, ma un solo verbo implicito ("mostra") non merita una parola.</div></li>
+      <li><span class="m">B</span><div><b>Un verbo generico</b>: <code>bigbrotr get event ID</code>, <code>bigbrotr get author NPUB</code>. Regolare come kubectl; una parola in più a ogni uso, e "get" non dice nulla.</div></li>
+      <li><span class="m">C</span><div><b>Sotto un gruppo</b>: <code>bigbrotr read event ID</code>. Separa le letture dalla gestione; nessun guadagno pratico e un livello in più nell'aiuto.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-CLI-1 · Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<section class="s" id="init">
+  <h2>Prima installazione: <code>init</code></h2>
+  <p><code>init</code> scrive i tre file che servono in una cartella vuota: <code>bigbrotr.toml</code>, <code>secrets/</code> e <code>.env</code>. Parte sempre da un <b>preset</b>, cioè un file d'esempio commentato scelto per obiettivo (C-PRD-4): il preset risponde a "cosa raccogliere", la macchina a "quante risorse" (memoria letta e scritta nel file, C-DEP-5). Su un terminale <code>init</code> chiede il preset e poche altre cose, ognuna con un default già scritto. Con <code>--preset</code> non chiede nulla. Alla fine stampa sempre la riga che rifà la stessa cosa senza domande, così la seconda installazione si scrive in uno script.</p>
+  <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.6.0/compose.yaml</span>
+<span class="p">~/bigbrotr $</span> <span class="cmd">docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init</span>
+<b>bigbrotr init</b> · writes bigbrotr.toml, secrets/ and .env in /work
+this machine: 8 cores · 16.0 GB RAM · 431 GB free on /work (SSD)
+Every answer has a flag; the command that repeats this without questions is printed at the end.
+
+<span class="ac">?</span> <b>What is this installation for?</b> a preset: a commented file you can change later
+  <span class="ac">›</span> 1  starter       try it: 20 seed relays, live + 7 days of history, every kind full
+    2  home          a small always-on machine: the relays you choose, light storage levels
+    3  relay-watch   one relay: every event it serves, its health, its sessions
+    4  archive       the full history of a few relays you name
+    5  observatory   the whole network: every discovered relay, clearnet and Tor, since 2020
+    6  service       data for an app: many relays and the HTTP API
+  <span class="cy">1</span>
+
+<span class="ac">?</span> <b>How far back should history go?</b> a date, an age like 90d, or none for live only
+  [7d] <span class="cy">30d</span>
+
+<span class="ac">?</span> <b>What should it keep of each kind?</b>
+  <span class="ac">›</span> 1  as the preset   every kind full: every event can be served back as it was
+    2  as home         profiles, notes, follows, relay lists full · reactions meta
+                       ephemeral kinds skipped · every other kind lean (no content)
+  <span class="cy">2</span>
+
+<span class="ac">?</span> <b>Provenance:</b> keep every relay that had each event?
+    all   one row per relay and event: which relay had it, first seen when
+    off   one row per event, with the first relay and time only
+  [all] <span class="cy">all</span>
+
+<span class="ac">?</span> <b>How much memory may BigBrotr use in total?</b> half of the RAM here; --dedicated allows 75 %
+  [8GB] <span class="cy">8GB</span>
+
+<span class="ac">?</span> <b>Keep at least this much disk free</b> (ClickHouse refuses inserts below it)
+  [15%] <span class="cy">15%</span>
+
+<span class="ac">?</span> <b>Limit history downloads?</b> live events are never limited
+  per second [5MB/s] <span class="cy">5MB/s</span>   per month, 0 = none [0] <span class="cy">500GB</span>
+
+<span class="ac">?</span> <b>Publish the checks as NIP-66 events signed with your key?</b> [y/N] <span class="cy">n</span>
+<span class="ac">?</span> <b>Reach .onion relays through Tor</b> (adds the tor profile of compose.yaml)? [y/N] <span class="cy">n</span>
+
+<b>summary</b>
+  preset     starter, storage levels of home
+  collect    20 relays · clearnet · history from 30 days ago · provenance all
+  kinds      full 0, 1, 3, 10002 · meta 7 · skip 20000-29999 · every other kind lean
+  census     the 20 collected relays · cadence standard · publish off
+  resources  memory 8GB · keep 15% disk free · history 5MB/s, 500GB a month · 300 connections
+  roles      collect, census, serve, maintain (COMPOSE_PROFILES=census,serve)
+  disk       about 8.6 GB a month at 20 relays <span class="dim">(estimate, not measured)</span>
+
+<span class="ok">✓</span> wrote bigbrotr.toml   41 lines · hash 3c1f9a02
+<span class="ok">✓</span> wrote secrets/        5 passwords, mode 600
+<span class="ok">✓</span> wrote .env            image, limits of 7 services, COMPOSE_PROFILES=census,serve
+
+  same result without questions:
+    bigbrotr init --preset starter --since 30d --levels home --transfer-per-month 500GB
+  next:
+    alias bigbrotr='docker compose run --rm cli'
+    bigbrotr config check
+    docker compose up -d
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Nove domande, tutte con un default tra parentesi quadre: premere Invio nove volte dà il preset <code>starter</code> così com'è. I preset <code>relay-watch</code> e <code>archive</code> chiedono in più gli URL dei relay. I valori di default sono quelli del preset <code>starter</code> in <a href="product.html#installazione">Visione</a> (memoria a metà della RAM, 300 connessioni, 5 MB/s); i livelli "as home" sono quelli che <a href="deploy.html#piccola">Installare</a> propone per una macchina piccola, con la sua stima di 8.6 GB al mese a 20 relay <span class="pill est">est</span>. Le risposte in ciano sono dell'utente.</p>
+
+  <h3>Il file scritto</h3>
+  <pre class="code"><span class="c"># bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-05-12 · preset starter, levels of home</span>
+<span class="c"># this machine: 8 cores · 16.0 GB RAM · 431 GB free (SSD)</span>
+<span class="c"># Two questions only: what to collect, and how much of this machine to use.</span>
+<span class="c"># Every key: docs/config.md · an unknown key is an error · check a change: bigbrotr config check</span>
+
+<span class="k">[collect]</span>
+relays = [                           <span class="c"># the 20 seed relays of this release; or "discovered"</span>
+  <span class="s">"wss://relay.damus.io"</span>,
+  <span class="s">"wss://nos.lol"</span>,
+  <span class="s">"wss://relay.primal.net"</span>,
+  <span class="s">"wss://relay.snort.social"</span>,
+  <span class="s">"wss://nostr.mom"</span>,
+  <span class="s">"wss://nostr.wine"</span>,
+  <span class="c"># … 14 more: the largest reachable relays of the seed list of this release</span>
+]
+networks   = [<span class="s">"clearnet"</span>]            <span class="c"># add "tor" and the tor profile (COMPOSE_PROFILES in .env)</span>
+since      = <span class="s">"30d"</span>                   <span class="c"># oldest created_at that history asks for: a date, an age, or "none"</span>
+provenance = <span class="s">"all"</span>                   <span class="c"># "all": one sighting per relay and event · "off": first relay and time only</span>
+default    = <span class="s">"lean"</span>                  <span class="c"># a kind not listed: "full", "lean" (no content), "meta" or "skip"</span>
+
+<span class="k">[collect.kinds]</span>
+<span class="s">"0"</span>           = <span class="s">"full"</span>               <span class="c"># profiles</span>
+<span class="s">"1"</span>           = <span class="s">"full"</span>               <span class="c"># notes</span>
+<span class="s">"3"</span>           = <span class="s">"full"</span>               <span class="c"># follow lists</span>
+<span class="s">"10002"</span>       = <span class="s">"full"</span>               <span class="c"># relay lists</span>
+<span class="s">"7"</span>           = <span class="s">"meta"</span>               <span class="c"># reactions: who, when, which kind</span>
+<span class="s">"20000-29999"</span> = <span class="s">"skip"</span>               <span class="c"># ephemeral: counted, never stored</span>
+
+<span class="k">[census]</span>                             <span class="c"># read only by the census role (COMPOSE_PROFILES=census)</span>
+cadence = <span class="s">"standard"</span>                 <span class="c"># "standard" or "light" (rtt every 30 min, the rest daily)</span>
+<span class="c"># geo_database = "/var/lib/bigbrotr/geo/country.mmdb"   # your own MaxMind DB file; unset = no geo check</span>
+<span class="c"># asn_database = "/var/lib/bigbrotr/geo/asn.mmdb"       # unset = no net check</span>
+
+<span class="k">[census.publish]</span>
+enabled = <span class="n">false</span>                      <span class="c"># NIP-66 needs this and BIGBROTR_MONITOR_KEY_FILE</span>
+<span class="c"># relays = ["wss://relay.example.com"]</span>
+
+<span class="k">[resources]</span>                          <span class="c"># sized from this machine: 8 cores, 16.0 GB RAM, 431 GB free</span>
+memory             = <span class="s">"8GB"</span>         <span class="c"># the whole installation; bigbrotr config check shows the split</span>
+disk_free_min      = <span class="s">"15%"</span>         <span class="c"># inserts stop here; collection at 20 %, history at 25 %</span>
+bandwidth          = <span class="s">"5MB/s"</span>       <span class="c"># history download ceiling; live is never limited</span>
+transfer_per_month = <span class="s">"500GB"</span>       <span class="c"># 0 = no limit; else history is spread over the month</span>
+connections        = <span class="n">300</span>           <span class="c"># sockets at one time: live first, history and audit at least 10 %</span></pre>
+  <p class="termcap"><span class="pill mock">mockup</span> I commenti spiegano ogni chiave dove si legge. È il file di <code>starter</code> in <a href="product.html#installazione">Visione</a>, con tre righe cambiate dalle risposte (<code>since</code>, i livelli, <code>transfer_per_month</code>). Ogni chiave è spiegata in <a href="config.html">Configurazione</a>; i blocchi <code>[census]</code> vengono da <a href="census.html">Scoperta e monitoraggio</a>. <code>provenance</code> segue C-CFG-5: <code>"all"</code> oppure <code>"off"</code>, che tiene comunque una riga per evento con il primo relay e il primo istante.</p>
+
+  <h3>Senza terminale</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init</span>
+<span class="err">error:</span> init asks questions only on a terminal, and stdin is not one.
+       Give a preset instead:  bigbrotr init --preset starter
+       presets  starter       20 seed relays · live + 7 days · every kind full
+                home          your relays (--relay, repeatable) · light storage levels
+                relay-watch   one relay (--relay) · every kind
+                archive       your relays (--relay) · full history
+                observatory   every discovered relay · clearnet and Tor · since 2020
+                service       many relays · HTTP API on 127.0.0.1:7070
+       memory is read from this machine in every preset: half of the RAM, 75 % with --dedicated
+<span class="p">$</span> <span class="cmd">echo $?</span>
+2
+<span class="p">$</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init --preset starter --since 30d --levels home --transfer-per-month 500GB</span>
+<span class="ok">✓</span> wrote bigbrotr.toml   preset starter, levels of home · 20 relays · memory = "8GB" <span class="dim">(this machine: 16 GB RAM)</span>
+<span class="ok">✓</span> wrote secrets/        5 passwords, mode 600
+<span class="ok">✓</span> wrote .env            image, limits of 7 services, COMPOSE_PROFILES=census,serve
+<span class="p">$</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init --preset starter</span>
+<span class="err">error:</span> bigbrotr.toml already exists (hash 3c1f9a02). init never overwrites a file.
+       To start again, move it away first:  mv bigbrotr.toml bigbrotr.toml.old
+<span class="p">$</span> <span class="cmd">echo $?</span>
+2
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Con <code>--preset</code> nessuna domanda, sul terminale o fuori; le altre opzioni cambiano solo le righe che nominano. I sei preset sono quelli di C-PRD-4. <code>init</code> non sovrascrive mai: un secondo <code>init</code> per sbaglio non cancella una configurazione curata.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-3</span><code>init</code> fa domande?<span class="st pill open">da decidere</span></div>
+    <p class="why">Il prompt è il modo più semplice di far scegliere a chi installa per la prima volta le cose che contano (obiettivo, storico, livelli). Ma una domanda rompe gli script. Le due cose si conciliano se le domande esistono solo su un terminale e solo quando manca <code>--preset</code>. Questa scelta è compatibile con C-DEP-4 (come nasce il file) e con C-PRD-4 (nome e asse dei preset).</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Domande solo su un TTY e solo senza <code>--preset</code>; ogni domanda ha un'opzione; senza TTY e senza preset, exit 2 con l'elenco dei preset.</b> La sessione stampa alla fine il comando equivalente. Prima installazione guidata, seconda installazione in uno script. Contro: dieci opzioni di <code>init</code> da tenere allineate alle nove domande (<code>--preset</code>, <code>--since</code>, <code>--levels</code>, <code>--provenance</code>, <code>--memory</code>, <code>--disk-free-min</code>, <code>--bandwidth</code>, <code>--transfer-per-month</code>, <code>--publish</code>, <code>--tor</code>; un test lo verifica).</div></li>
+      <li><span class="m">B</span><div><b>Solo <code>--preset</code>, nessuna domanda.</b> Meno codice. Contro: l'utente deve aprire il file per cambiare storico e livelli, e scopre i livelli di storage solo leggendo i commenti.</div></li>
+      <li><span class="m">C</span><div><b>Solo un file d'esempio da copiare.</b> Zero codice. Contro: memoria e connessioni sbagliate per la macchina, segreti scritti a mano.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-PRD-4 (i preset), C-DEP-4 (se si sceglie B, la prima sessione di questa sezione sparisce e resta la seconda) · Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-4</span>Come si chiamano i punti di partenza<span class="st pill later">vedi C-PRD-4</span></div>
+    <p class="why">La scelta ha un solo proprietario, C-PRD-4 in <a href="product.html#installazione">Visione</a>: preset per obiettivo (<code>starter</code>, <code>home</code>, <code>relay-watch</code>, <code>archive</code>, <code>observatory</code>, <code>service</code>) o per taglia. Questa pagina usa la sua ★, quindi l'opzione si chiama <code>--preset</code>. È anche il nome migliore per un motivo della CLI: <code>--profile</code> collide con i profili di Compose (<code>COMPOSE_PROFILES=census,serve</code>, <code>docker compose --profile tor</code>), che l'utente usa nella stessa cartella. Se C-PRD-4 scegliesse la taglia, qui cambierebbe solo l'elenco dei valori, non il nome dell'opzione.</p>
+    <div class="dep">Si decide con: C-PRD-4.</div>
+  </div>
+</section>
+
+<section class="s" id="avvio">
+  <h2>Primo avvio e <code>status</code></h2>
+  <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">docker compose up -d</span>
+[+] Running 8/8
+ <span class="ok">✔</span> Network bigbrotr_default         Created                                  0.1s
+ <span class="ok">✔</span> Container bigbrotr-postgres-1    Healthy                                  4.0s
+ <span class="ok">✔</span> Container bigbrotr-clickhouse-1  Healthy                                  6.9s
+ <span class="ok">✔</span> Container bigbrotr-migrate-1     Exited                                   8.6s
+ <span class="ok">✔</span> Container bigbrotr-collect-1     Started                                  8.9s
+ <span class="ok">✔</span> Container bigbrotr-census-1      Started                                  8.9s
+ <span class="ok">✔</span> Container bigbrotr-serve-1       Started                                  8.9s
+ <span class="ok">✔</span> Container bigbrotr-maintain-1    Started                                  8.9s
+<span class="p">~/bigbrotr $</span> <span class="cmd">alias bigbrotr='docker compose run --rm cli'</span>
+<span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr status</span>
+bigbrotr 0.6.0 · config 3c1f9a02 · up 3 min · schema ch 0011 pg 0007
+
+<b>collect</b>   <span class="ok">running</span>   18 relays live · 1 connecting · 1 backoff <span class="dim">(relay.example.net: tls expired)</span>
+          ingest    6.4 events/s new · 43.1 copies/s · repeated bodies 0.00 %
+          lag       live p95 1.8 s · chain 0.07 s of the 2 s epoch (4 %)
+          history   from 2027-04-12 (since = 30d) · 0 of 19 relays done · open windows 2027-05, 2027-04
+          governor  credit 100 % · parts max 7 · merges 0.03 · wanted 1,204
+<b>census</b>    <span class="ok">running</span>   round 1 done 2 min ago · 20 relays · up 19 · down 1
+<b>serve</b>     <span class="ok">running</span>   HTTP on 127.0.0.1:7070 · 0 requests
+<b>maintain</b>  <span class="ok">idle</span>      next: backup in 23 h 57 min · scrub in 23 h 57 min
+
+disk      clickhouse 0.3 GB used · 427 GB free (92 %) · guard at 15 %
+memory    collect 0.4 / 1.64 GB · clickhouse 1.1 / 3.63 GB · serve 0.1 / 0.41 GB · postgres 0.1 / 0.18 GB
+backup    <span class="warn">!</span> no target: set BIGBROTR_BACKUP_URL in .env, then docker compose up -d
+alarms    <span class="warn">1</span>  BackupTargetMissing since 09:11
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Tre minuti dopo l'avvio. La forma è la stessa della pagina <a href="deploy.html#monitoraggio">Installare</a>: per ogni ruolo uno stato e le tre o quattro cifre che dicono se sta bene, poi disco, memoria, backup, allarmi. I limiti di memoria sono quelli scritti in <code>.env</code> per <code>memory = "8GB"</code>.</p>
+
+  <div class="pair">
+    <div><div class="lbl">Cosa vuol dire ogni riga</div>
+    <dl class="kv">
+      <dt>live</dt><dd>socket con una sottoscrizione live aperta e un <code>EOSE</code> ricevuto</dd>
+      <dt>backoff</dt><dd>il relay ha fallito; il motivo tra parentesi viene dall'ultima sessione o dal censimento</dd>
+      <dt>new · copies</dt><dd>eventi nuovi al secondo e copie (avvistamenti) al secondo, media di 1 minuto</dd>
+      <dt>repeated bodies</dt><dd>corpi già scritti che la mappa di deduplica non ha riconosciuto; sopra 1% è un allarme</dd>
+      <dt>live p95</dt><dd>dalla ricezione alla conferma della catena di scrittura; obiettivo 5 s</dd>
+      <dt>chain</dt><dd>durata dell'ultima catena di scrittura rispetto all'epoca di 2 s; oltre il 50% il disco non regge</dd>
+      <dt>credit</dt><dd>credito dello storico deciso dal regolatore ogni 10 s</dd>
+      <dt>wanted</dt><dd>id annunciati via NIP-77 di cui manca ancora il corpo</dd>
+    </dl></div>
+    <div><div class="lbl">Varianti</div>
+    <dl class="kv">
+      <dt>--watch</dt><dd>ridisegna la stessa schermata ogni 2 s, finché non si preme Ctrl-C</dd>
+      <dt>--why credit</dt><dd>spiega un numero: quali ingressi del regolatore lo tengono basso (esempio in <a href="deploy.html#guasti">Installare</a>)</dd>
+      <dt>--why disk</dt><dd>soglie, crescita, tabelle più grandi, strade possibili (sotto, in <a href="#errori">Errori</a>)</dd>
+      <dt>relay URL</dt><dd>lo stato di un solo relay: socket, sessioni aperte, ultimo motivo di chiusura</dd>
+      <dt>--json</dt><dd>lo stesso contenuto come documento <code>bigbrotr.status/1</code></dd>
+    </dl></div>
+  </div>
+
+  <h3><code>status --json</code></h3>
+  <pre class="code">{
+  <span class="k">"format"</span>: <span class="s">"bigbrotr.status/1"</span>,
+  <span class="k">"ok"</span>: <span class="n">true</span>,
+  <span class="k">"bigbrotr"</span>: <span class="s">"0.6.0"</span>,
+  <span class="k">"at"</span>: <span class="s">"2027-05-12T09:14:03Z"</span>,
+  <span class="k">"config_hash"</span>: <span class="s">"3c1f9a02"</span>,
+  <span class="k">"schema"</span>: { <span class="k">"clickhouse"</span>: <span class="n">11</span>, <span class="k">"postgres"</span>: <span class="n">7</span> },
+  <span class="k">"roles"</span>: {
+    <span class="k">"collect"</span>: {
+      <span class="k">"state"</span>: <span class="s">"running"</span>, <span class="k">"since"</span>: <span class="s">"2027-05-12T09:11:02Z"</span>,
+      <span class="k">"relays"</span>: { <span class="k">"live"</span>: <span class="n">18</span>, <span class="k">"connecting"</span>: <span class="n">1</span>, <span class="k">"backoff"</span>: <span class="n">1</span>, <span class="k">"history"</span>: <span class="n">19</span>, <span class="k">"history_done"</span>: <span class="n">0</span> },
+      <span class="k">"ingest"</span>: { <span class="k">"events_per_s"</span>: <span class="n">6.4</span>, <span class="k">"copies_per_s"</span>: <span class="n">43.1</span>, <span class="k">"repeated_bodies_ratio"</span>: <span class="n">0.0</span> },
+      <span class="k">"lag"</span>: { <span class="k">"live_p95_s"</span>: <span class="n">1.8</span>, <span class="k">"chain_s"</span>: <span class="n">0.07</span>, <span class="k">"epoch_s"</span>: <span class="n">2.0</span> },
+      <span class="k">"history"</span>: { <span class="k">"since"</span>: <span class="s">"30d"</span>, <span class="k">"from"</span>: <span class="s">"2027-04-12T09:11:02Z"</span>, <span class="k">"open_windows"</span>: [<span class="s">"2027-05"</span>, <span class="s">"2027-04"</span>] },
+      <span class="k">"governor"</span>: { <span class="k">"credit_ratio"</span>: <span class="n">1.0</span>, <span class="k">"parts_max"</span>: <span class="n">7</span>, <span class="k">"merge_pool_ratio"</span>: <span class="n">0.03</span>, <span class="k">"wanted"</span>: <span class="n">1204</span> }
+    },
+    <span class="k">"census"</span>: { <span class="k">"state"</span>: <span class="s">"running"</span>, <span class="k">"round"</span>: <span class="n">1</span>, <span class="k">"last_round_at"</span>: <span class="s">"2027-05-12T09:12:01Z"</span>,
+                <span class="k">"relays"</span>: { <span class="k">"up"</span>: <span class="n">19</span>, <span class="k">"flaky"</span>: <span class="n">0</span>, <span class="k">"down"</span>: <span class="n">1</span> } },
+    <span class="k">"maintain"</span>: { <span class="k">"state"</span>: <span class="s">"idle"</span>, <span class="k">"next"</span>: [ { <span class="k">"job"</span>: <span class="s">"backup"</span>, <span class="k">"at"</span>: <span class="s">"2027-05-13T09:11:00Z"</span> },
+                                    { <span class="k">"job"</span>: <span class="s">"scrub"</span>, <span class="k">"at"</span>: <span class="s">"2027-05-13T09:11:00Z"</span> } ] },
+    <span class="k">"serve"</span>: { <span class="k">"state"</span>: <span class="s">"running"</span>, <span class="k">"listen"</span>: <span class="s">"127.0.0.1:7070"</span>, <span class="k">"requests"</span>: <span class="n">0</span> }
+  },
+  <span class="k">"disk"</span>: { <span class="k">"used_bytes"</span>: <span class="n">312004118</span>, <span class="k">"free_bytes"</span>: <span class="n">427118002176</span>, <span class="k">"free_ratio"</span>: <span class="n">0.92</span>, <span class="k">"guard_ratio"</span>: <span class="n">0.15</span> },
+  <span class="k">"memory"</span>: { <span class="k">"collect"</span>:    { <span class="k">"used_bytes"</span>: <span class="n">402653184</span>,  <span class="k">"limit_bytes"</span>: <span class="n">1638924288</span> },
+              <span class="k">"clickhouse"</span>: { <span class="k">"used_bytes"</span>: <span class="n">1181116006</span>, <span class="k">"limit_bytes"</span>: <span class="n">3628072960</span> },
+              <span class="k">"serve"</span>:      { <span class="k">"used_bytes"</span>: <span class="n">88080384</span>,   <span class="k">"limit_bytes"</span>: <span class="n">409993216</span> },
+              <span class="k">"postgres"</span>:   { <span class="k">"used_bytes"</span>: <span class="n">104857600</span>,  <span class="k">"limit_bytes"</span>: <span class="n">175112192</span> } },
+  <span class="k">"backup"</span>: { <span class="k">"target"</span>: <span class="n">null</span>, <span class="k">"last_ok_at"</span>: <span class="n">null</span> },
+  <span class="k">"alarms"</span>: [ { <span class="k">"name"</span>: <span class="s">"BackupTargetMissing"</span>, <span class="k">"since"</span>: <span class="s">"2027-05-12T09:11:02Z"</span>,
+                <span class="k">"message"</span>: <span class="s">"no backup target: set BIGBROTR_BACKUP_URL in .env"</span> } ]
+}</pre>
+  <p class="termcap"><span class="pill mock">mockup</span> Le stesse cifre della schermata, ma senza arrotondamenti dove contano: byte interi, rapporti tra 0 e 1, tempi in RFC 3339 UTC. <code>null</code> vuol dire "non c'è" o "non misurato", mai zero. I limiti in byte corrispondono ai MiB di <code>.env</code> (1563, 3460, 391, 167 MiB).</p>
+</section>
+
+<section class="s" id="relay">
+  <h2>Il registro dei relay</h2>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay list</span>
+<b>URL                          STATE   HEALTH  CLASS  RTT     COPIES 24H  FIRST HERE  SINCE</b>
+wss://relay.damus.io         active  <span class="ok">up</span>      nip77  121 ms     612,004      22.5 %  2027-05-12
+wss://nos.lol                active  <span class="ok">up</span>      nip77  143 ms     544,918      14.9 %  2027-05-12
+wss://relay.primal.net       active  <span class="ok">up</span>      paged  188 ms     498,113      12.2 %  2027-05-12
+wss://relay.snort.social     active  <span class="ok">up</span>      nip77  204 ms     301,442       6.1 %  2027-05-12
+wss://nostr.mom              active  <span class="ok">up</span>      nip77  167 ms     288,170       4.8 %  2027-05-12
+wss://nostr.wine             active  <span class="ok">up</span>      paged  231 ms     102,388       5.3 %  2027-05-12
+wss://offchain.pub           active  <span class="ok">up</span>      nip77  198 ms     240,016       3.9 %  2027-05-12
+wss://purplepag.es           active  <span class="ok">up</span>      nip77  152 ms      88,412       2.2 %  2027-05-12
+wss://relay.nostr.net        active  <span class="ok">up</span>      nip77  176 ms     201,977       3.4 %  2027-05-12
+wss://nostr.bitcoiner.social active  <span class="ok">up</span>      paged  244 ms     156,320       2.8 %  2027-05-12
+wss://relay.mostr.pub        active  <span class="ok">up</span>      paged  310 ms     133,804       6.7 %  2027-05-12
+wss://nostr.oxtr.dev         active  <span class="ok">up</span>      nip77  221 ms     119,551       1.9 %  2027-05-12
+wss://relay.nos.social       active  <span class="ok">up</span>      nip77  139 ms     108,773       2.6 %  2027-05-12
+wss://relay.nostr.bg         active  <span class="warn">flaky</span>   paged  402 ms      97,005       1.7 %  2027-05-12
+wss://relay.0xchat.com       active  <span class="ok">up</span>      nip77  288 ms      91,226       3.1 %  2027-05-12
+wss://relay.coinos.io        active  <span class="ok">up</span>      nip77  412 ms      64,118       2.0 %  2027-05-12
+wss://nostr21.com            active  <span class="ok">up</span>      paged  263 ms      40,207       1.4 %  2027-05-12
+wss://eden.nostr.land        active  <span class="ok">up</span>      paged  259 ms      38,991       0.9 %  2027-05-12
+wss://relay.noswhere.com     active  <span class="ok">up</span>      live   347 ms      22,410       1.6 %  2027-05-12
+wss://relay.example.net      active  <span class="err">down</span>    —      —                0           —  2027-05-12
+20 collected · 18 up · 1 flaky · 1 down · 1,184 candidates found by discovery, not checked
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Le cifre sono inventate. <code>FIRST HERE</code> è la quota degli eventi nuovi delle ultime 24 h visti per primi su quel relay (somma 100%). <code>CLASS</code> è il metodo di storico trovato da <code>relay probe</code> (<a href="collect.html">Raccolta</a>); <code>live</code> vuol dire che il relay non dà storico. I 1,184 candidati vengono dalla scoperta e stanno nella tabella <code>candidate</code>, non nel registro: con una lista in <code>[collect] relays</code> il censimento non li valida (C-CEN-2); <code>relay list --candidates</code> li mostra.</p>
+
+  <div class="pair">
+    <div><div class="lbl">Filtri e forma per gli script</div>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay list --health down,flaky -q</span>
+wss://relay.nostr.bg
+wss://relay.example.net
+<span class="p">$</span> <span class="cmd">bigbrotr relay list --json | head -2</span>
+{"type":"relay","id":3,"url":"wss://relay.damus.io","network":"clearnet","state":"active","health":"up","class":"nip77","rtt_open_ms":121,"copies_24h":612004,"first_here_ratio":0.225,"collected_since":"2027-05-12T09:11:40Z"}
+{"type":"relay","id":17,"url":"wss://nos.lol","network":"clearnet","state":"active","health":"up","class":"nip77","rtt_open_ms":143,"copies_24h":544918,"first_here_ratio":0.149,"collected_since":"2027-05-12T09:11:41Z"}
+<span class="p">$</span> <span class="cmd">bigbrotr relay list --json | tail -1</span>
+{"type":"summary","format":"bigbrotr.relay.list/1","count":20,"next_cursor":null}
+</div></div>
+    <div><div class="lbl">Fuori da un terminale, senza <code>--json</code></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay list | grep -w down</span>
+wss://relay.example.net	active	down	-	-	0	-	2027-05-12
+<span class="p">$</span> <span class="cmd">bigbrotr relay list | awk -F'\t' '$6 &gt; 300000 {print $1}'</span>
+wss://relay.damus.io
+wss://nos.lol
+wss://relay.primal.net
+wss://relay.snort.social
+</div></div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> Con <code>-q</code> solo le URL, una per riga: si passano a un altro comando con <code>xargs</code>. Senza terminale la tabella diventa testo separato da tabulazioni, senza intestazione, colori né separatori delle migliaia (C-CLI-15). L'ultima riga NDJSON è un riepilogo, così uno script sa che l'elenco è completo.</p>
+
+  <h3>Un relay</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay show wss://nos.lol</span>
+<b>wss://nos.lol</b> · relay 17 · clearnet · state active · health <span class="ok">up</span>
+discovered 2026-12-09 from the seed list · collected since 2027-05-12 09:11:41 UTC
+
+<b>collection</b>
+  class      nip77 · probed 2027-05-12 09:11 · access anon · page 500
+  sockets    live 1 · history 1
+  live       session 4,118,022 open since 09:11:41 (ok so far)
+  history    neg 2027-05 ok · neg 2027-04-12 → 2027-04-30 running 61 %
+  copies     544,918 in 24 h · 1,733,207 since start · 81,302 events first seen here
+  coverage   live since 2027-05-12 09:11 · history 2027-04-23 → now · 2027-04-12 → 04-23: unknown (running)
+             before 2027-04-12: not asked (since = 30d)
+<b>census</b>     last round 09:15
+  rtt        open 143 ms · read 201 ms · write not run (write_probe off)
+  nip11      strfry 1.2.0 · NIPs 1 2 4 9 11 22 28 40 42 45 70 77 · max_limit 500 · auth no
+  ssl        valid · Let's Encrypt · expires 2027-07-02 (51 days)
+  uptime     since start 100 % <span class="dim">(51 rounds; 7-day figure after 7 days)</span>
+<b>last closes</b> none
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Tutto quello che si sa di un relay in una schermata: identità (registro in PostgreSQL), raccolta (sessioni, avvistamenti) e salute (censimento). La riga <code>coverage</code> dice dove l'assenza di un evento è una prova e dove è solo "sconosciuto".</p>
+
+  <h3>Aggiungere relay</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay add 'wss://Relay.Example.org/' wss://nos.lol https://relay.example.com</span>
+<span class="ok">✓</span> wss://relay.example.org      added as candidate (1,185 candidates now)
+<span class="dim">·</span> wss://nos.lol                already known: relay 17, active
+<span class="err">✗</span> https://relay.example.com    rejected: scheme must be ws or wss (URL rules v1, R2)
+
+1 added · 1 known · 1 rejected
+<span class="warn">!</span> collect reads [collect] relays in bigbrotr.toml, a list of 20 URLs. To collect the new relay,
+  add this line to that list and restart collect:
+      "wss://relay.example.org",
+  bigbrotr config check shows the change before the restart.
+<span class="p">$</span> <span class="cmd">echo $?</span>
+3
+<span class="p">$</span> <span class="cmd">bigbrotr relay add --file community-relays.txt</span>
+community-relays.txt · 64 lines · 61 URLs · 3 comments or empty lines
+<span class="ok">✓</span> 52 added as candidates · <span class="dim">·</span> 7 already known · <span class="err">✗</span> 2 rejected
+  <span class="err">✗</span> line 18  wss://192.168.1.20:4848   rejected: private address (R10)
+  <span class="err">✗</span> line 41  ws://abc.onion            rejected: onion name must be 56 base32 characters (R9)
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>relay add</code> scrive solo nel registro. Con <code>relays = "discovered"</code> il nuovo relay viene validato e collegato da solo; con una lista, il comando stampa la riga da aggiungere al file (C-CLI-5). Exit 3: il comando ha funzionato, ma almeno una URL è stata scartata (stessa regola di <code>relay normalize</code> in <a href="census.html#url">Scoperta</a>).</p>
+
+  <h3>Bloccare un relay</h3>
+  <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr relay block wss://spam.example.net</span>
+Block wss://spam.example.net (relay 9,114, active, up)?
+  collect closes its 2 sockets now; census stops checking it; nothing new is stored from it.
+  Its 12,881 past sightings and 4 sessions stay in the record.
+Type the host to confirm: <span class="cy">spam.example.net</span>
+<span class="ok">✓</span> blocked · collect closed 2 sockets · undo: bigbrotr relay unblock wss://spam.example.net
+<span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr relay block wss://spam2.example.net &lt; /dev/null</span>
+<span class="err">error:</span> relay block changes what is collected and needs a confirmation.
+       Not on a terminal, so add:  --confirm=spam2.example.net
+<span class="p">$</span> <span class="cmd">echo $?</span>
+2
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Su un server con <code>relays = "discovered"</code>, dove un relay di spam entra da solo. Solo l'utente porta un relay in <code>blocked</code> e solo l'utente lo toglie (riga "Relay identity" di <code>DECISIONS.md</code>). Le righe passate restano: bloccare non è cancellare.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-5</span><code>relay add</code> quando <code>[collect] relays</code> è una lista<span class="st pill open">da decidere</span></div>
+    <p class="why">Con una lista nel file, il registro e il file possono dire cose diverse. Chi digita <code>relay add</code> si aspetta che il relay venga raccolto.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Il comando scrive solo nel registro e stampa la riga da aggiungere al file.</b> Una sola fonte per "cosa raccogliere": il file, versionabile e leggibile. Contro: un passo a mano in più.</div></li>
+      <li><span class="m">B</span><div><b>Il comando modifica <code>bigbrotr.toml</code></b>. Un passo in meno; un programma che riscrive un file curato a mano rischia di perdere commenti e ordine, e rompe la regola "il comando non scrive la configurazione".</div></li>
+      <li><span class="m">C</span><div><b>La lista nel file è solo un punto di partenza</b> e il registro decide. Comodo per chi usa solo la CLI; il file non dice più cosa si raccoglie, e <code>config check</code> non può mostrarlo.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-CEN-2 · Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-6</span>Conferma delle azioni che cambiano dati o raccolta<span class="st pill rec">consigliata</span></div>
+    <p class="why">Riguarda <code>restore</code>, <code>relay block</code>, una migrazione pesante, <code>seal</code>. Un errore di battitura non deve bastare; uno script non deve restare appeso a una domanda.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Su un TTY si digita il nome dell'oggetto; fuori da un TTY <code>--confirm=&lt;nome&gt;</code></b> (raccomandazione di <code>p1-interfaces.md</code>, da clig.dev). Il nome è sempre l'oggetto toccato: l'host per <code>relay block</code>, l'id del backup per <code>restore</code> (<code>--confirm=2027-05-16</code>), il nome della migrazione per una migrazione pesante (<code>--confirm=0014_events_codec</code>), il mese per <code>seal</code>. Lo script dichiara cosa intende toccare; un <code>--confirm</code> con il nome sbagliato fallisce. Contro: script un po' più lunghi.</div></li>
+      <li><span class="m">B</span><div><b><code>--yes</code></b> per tutto. Corto; un <code>--yes</code> copiato da un altro comando conferma qualsiasi cosa.</div></li>
+      <li><span class="m">C</span><div><b>Nessuna conferma.</b> Il più semplice; un <code>restore</code> sul database sbagliato non si annulla.</div></li>
+    </ol>
+    <div class="dep">Si decide con: già raccomandata in D12.</div>
+  </div>
+</section>
+
+<section class="s" id="evento">
+  <h2>Un evento e la sua provenienza</h2>
+  <p>La domanda più comune su un archivio con provenienza: "hai questo evento? Da quali relay, da quando?" (domande 1, 31 e 34 del catalogo). Il comando accetta l'id esadecimale, <code>note1…</code> o <code>nevent1…</code>, e risponde in tre blocchi: l'evento, chi l'aveva, e dove la sua assenza è provata.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18</span>
+<b>kind 1</b> · created 2027-05-14 08:58:21 UTC · stored full · id <span class="ok">✓</span> signature <span class="ok">✓</span> <span class="dim">(checked at admission)</span>
+id       a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
+author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj  <span class="dim">"attic-relay"</span>
+content  first light from the relay in the attic. bigbrotr on an old laptop, 20 relays, 8GB
+tags     t attic · client nostrudel
+
+<b>seen on 5 of 20 collected relays</b>
+  relay                      method  first seen (UTC)          after created_at
+  wss://relay.damus.io       live    2027-05-14 08:58:22.104   +0.9 s   <span class="ac">first</span>
+  wss://nos.lol              live    2027-05-14 08:58:22.231   +1.0 s
+  wss://relay.primal.net     live    2027-05-14 08:58:22.617   +1.4 s
+  wss://nostr.mom            live    2027-05-14 08:58:25.080   +3.9 s
+  wss://relay.snort.social   neg     2027-05-14 09:31:07.112  +32 min   history, NIP-77
+
+<b>not seen</b>
+  absent on 9 relays    an ok history session covered 08:58:21 without it <span class="dim">(anonymous access)</span>
+  <span class="warn">unknown</span> on 6 relays   no ok session covers that time yet, or the relay gives no history
+                        <span class="dim">--absence lists them</span>
+<b>references</b>  replies 2 · reactions 14 · reposts 1 <span class="dim">(bigbrotr query '{"#e":["a095f20f…"]}')</span>
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> "Non visto" ha due significati diversi, e il comando li separa: <code>absent</code> è una prova (una sessione di storico riuscita copriva quel momento e non l'aveva), <code>unknown</code> no. È la regola di presenza di <code>ARCHITECTURE.md</code>. <code>method</code> è la classe di evidenza (C-PRD-13): <code>live</code> e <code>req</code> hanno servito i byte, <code>neg</code> ha annunciato l'id in un insieme NIP-77, <code>import</code> viene da un archivio importato. Nello schema la colonna grezza si chiama <code>src</code>; ogni superficie (CLI, viste <code>bb.*</code>, API, MCP) la mostra come <code>method</code>. L'id è intero perché è la cosa che si copia.</p>
+
+  <div class="pair">
+    <div><div class="lbl"><code>--raw</code>: l'evento firmato, esattamente com'era</div>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event note15z2lyrunj4jse7fcpw8dkgj2dvjg585jf68apt3wr22f9gestuvqg6apf4 --raw</span>
+{"id":"a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18","pubkey":"52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1","created_at":1810285101,"kind":1,"tags":[["t","attic"],["client","nostrudel"]],"content":"first light from the relay in the attic. bigbrotr on an old laptop, 20 relays, 8GB","sig":"2b9c1d7e0f37c44921bd3f6564eadf7f142a72668c47e223d16edd8c47b46afc5baee261f53b26152d263ba83b037cd4962e434801256b885e9c9051f320b0db"}
+</div></div>
+    <div><div class="lbl">Un evento conservato <code>lean</code></div>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event 8cb610900f9e347fae886dc6507795ec745c4c3fcb2eb2c73e14934c867ee057</span>
+<b>kind 30078</b> · created 2027-05-13 19:02:44 UTC · stored <span class="warn">lean</span> · id <span class="ok">✓</span> signature <span class="ok">✓</span> <span class="dim">(at admission)</span>
+author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
+content  <span class="dim">not stored: kind 30078 is lean in [collect] kinds (2,904 bytes)</span>
+tags     d nostrudel/settings
+<span class="warn">!</span> this row cannot be served back as an event: without content
+  its id no longer matches it. --raw refuses; --json gives the row.
+
+<b>seen on 1 of 20 collected relays</b>
+  wss://nos.lol              live    2027-05-13 19:02:44.910   +0.9 s
+</div></div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>--raw</code> stampa una riga JSON che un qualsiasi strumento Nostr verifica da solo. Per un evento <code>lean</code> o <code>meta</code> la verifica c'è stata all'ammissione, sull'evento intero; dopo, la riga conservata non basta più a rifarla, e il comando lo dice invece di stampare un evento che non verifica.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f</span>
+<span class="err">✗</span> not found: no event with this id in the record.
+  the record holds 20 relays, history from 2027-04-12 (since = 30d) · kinds per [collect] kinds
+  id index complete to 09:41:12 (lag 3 s)
+  an event of a skipped kind, or older than since, is never stored.
+<span class="p">$</span> <span class="cmd">echo $?</span>
+4
+<span class="p">$</span> <span class="cmd">bigbrotr event ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f</span>   <span class="dim"># during an index rebuild</span>
+<span class="err">error:</span> cannot answer now: the id index is being rebuilt after a restore (62 %, about 40 min left).
+       The record may hold this event. Retry later, or search the record directly (slow):
+         bigbrotr event ba72499b… --scan --since 2027-01-01
+<span class="p">$</span> <span class="cmd">echo $?</span>
+1
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> "Non trovato" (exit 4) e "non posso rispondere" (exit 1) sono esiti diversi: con l'indice derivato incompleto il comando non dice mai "not found" (stessa regola dell'allarme <code>DerivedLag</code> in <a href="deploy.html#guasti">Installare</a>).</p>
+
+  <h3><code>event --json</code></h3>
+  <pre class="code">{
+  <span class="k">"format"</span>: <span class="s">"bigbrotr.event/1"</span>,
+  <span class="k">"ok"</span>: <span class="n">true</span>,
+  <span class="k">"as_of"</span>: <span class="s">"2027-05-14T09:41:15Z"</span>,
+  <span class="k">"level"</span>: <span class="s">"full"</span>,
+  <span class="k">"event"</span>: { <span class="k">"id"</span>: <span class="s">"a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18"</span>,
+             <span class="k">"pubkey"</span>: <span class="s">"52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1"</span>,
+             <span class="k">"created_at"</span>: <span class="n">1810285101</span>, <span class="k">"kind"</span>: <span class="n">1</span>, <span class="k">"tags"</span>: [[<span class="s">"t"</span>, <span class="s">"attic"</span>], [<span class="s">"client"</span>, <span class="s">"nostrudel"</span>]],
+             <span class="k">"content"</span>: <span class="s">"first light from the relay in the attic. bigbrotr on an old laptop, 20 relays, 8GB"</span>,
+             <span class="k">"sig"</span>: <span class="s">"2b9c1d7e0f37c44921bd3f6564eadf7f142a72668c47e223d16edd8c47b46afc5baee261f53b26152d263ba83b037cd4962e434801256b885e9c9051f320b0db"</span> },
+  <span class="k">"sightings"</span>: [
+    { <span class="k">"relay"</span>: <span class="s">"wss://relay.damus.io"</span>,     <span class="k">"method"</span>: <span class="s">"live"</span>, <span class="k">"first_seen_ms"</span>: <span class="n">1810285102104</span> },
+    { <span class="k">"relay"</span>: <span class="s">"wss://nos.lol"</span>,            <span class="k">"method"</span>: <span class="s">"live"</span>, <span class="k">"first_seen_ms"</span>: <span class="n">1810285102231</span> },
+    { <span class="k">"relay"</span>: <span class="s">"wss://relay.primal.net"</span>,   <span class="k">"method"</span>: <span class="s">"live"</span>, <span class="k">"first_seen_ms"</span>: <span class="n">1810285102617</span> },
+    { <span class="k">"relay"</span>: <span class="s">"wss://nostr.mom"</span>,          <span class="k">"method"</span>: <span class="s">"live"</span>, <span class="k">"first_seen_ms"</span>: <span class="n">1810285105080</span> },
+    { <span class="k">"relay"</span>: <span class="s">"wss://relay.snort.social"</span>, <span class="k">"method"</span>: <span class="s">"neg"</span>, <span class="k">"first_seen_ms"</span>: <span class="n">1810287067112</span> }
+  ],
+  <span class="k">"absence"</span>: {
+    <span class="k">"access"</span>: <span class="s">"anon"</span>,
+    <span class="k">"absent"</span>: [<span class="s">"wss://nostr.wine"</span>, <span class="s">"wss://offchain.pub"</span>, <span class="s">"wss://purplepag.es"</span>, <span class="s">"wss://relay.nostr.net"</span>,
+               <span class="s">"wss://nostr.bitcoiner.social"</span>, <span class="s">"wss://nostr.oxtr.dev"</span>, <span class="s">"wss://relay.nos.social"</span>,
+               <span class="s">"wss://relay.0xchat.com"</span>, <span class="s">"wss://relay.coinos.io"</span>],
+    <span class="k">"unknown"</span>: [<span class="s">"wss://relay.mostr.pub"</span>, <span class="s">"wss://relay.nostr.bg"</span>, <span class="s">"wss://nostr21.com"</span>, <span class="s">"wss://eden.nostr.land"</span>,
+                <span class="s">"wss://relay.noswhere.com"</span>, <span class="s">"wss://relay.example.net"</span>]
+  },
+  <span class="k">"references"</span>: { <span class="k">"replies"</span>: <span class="n">2</span>, <span class="k">"reactions"</span>: <span class="n">14</span>, <span class="k">"reposts"</span>: <span class="n">1</span>, <span class="k">"exact"</span>: <span class="n">true</span> }
+}</pre>
+  <p class="termcap"><span class="pill mock">mockup</span> I tempi di avvistamento in millisecondi interi (sotto 2^53, sicuri in JavaScript), l'evento firmato intatto dentro <code>"event"</code>. La stessa forma della risorsa HTTP <code>/v1/events/{id}</code> della pagina <a href="api.html">SQL e API</a>, così chi passa dalla CLI all'API non riscrive il parser.</p>
+</section>
+
+<section class="s" id="autore">
+  <h2>La timeline di un autore</h2>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr author npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj --limit 8</span>
+<b>npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj</b>
+hex       52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1
+profile   attic-relay · "small relay and archive in an attic" · kind 0 of 2027-05-11
+events    184 stored · kind 1: 142 · 7: 31 · 6: 5 · 30078: 2 · 3: 2 · 0: 1 · 10002: 1
+span      2027-04-12 → 2027-05-14 (history from since = 30d) · on 17 of 20 collected relays
+writes to wss://relay.damus.io, wss://nos.lol, wss://relay.primal.net <span class="dim">(its kind 10002)</span>
+
+  <b>created (UTC)        kind  level  relays  content</b>
+  2027-05-14 08:58:21      1  full        5  first light from the relay in the attic. bigbrotr on an o…
+  2027-05-14 07:12:09      7  meta        3  <span class="dim">reaction · target not stored (meta keeps id, author, kind, time)</span>
+  2027-05-13 22:41:03      6  lean        2  <span class="dim">repost of 5d1e40aa…a77c · content not stored</span>
+  2027-05-13 22:40:51      1  full        4  does anyone know a relay that keeps long-form older than 2024?
+  2027-05-13 19:02:44  30078  lean        1  <span class="dim">app data · d nostrudel/settings · content not stored</span>
+  2027-05-12 18:20:10      1  full        6  running a census on 20 relays: 19 up, one with an expired certi…
+  2027-05-11 09:00:00      0  full        7  <span class="dim">profile · name attic-relay</span>
+  2027-05-10 15:33:27      1  full        5  gm
+
+more: bigbrotr author npub12tez…qsj --limit 8 --cursor c1.MTgxMDE0Njc5ODo3YzBm
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Una riga per evento, la più recente in alto (domanda 5 del catalogo). La colonna <code>level</code> rende visibili i livelli di storage: una reazione a <code>meta</code> non ha più neanche il bersaglio, un repost a <code>lean</code> tiene i tag ma non il testo. Gli eventi prima del 2027-05-12 (data d'installazione) arrivano dallo storico. Il cursore è opaco e lega pagina e filtro, come nell'API.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr author 52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1 --kinds 1 --since 2027-05-13 --json</span>
+{"type":"event","level":"full","relays":5,"event":{"id":"a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18","pubkey":"52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1","created_at":1810285101,"kind":1,"tags":[["t","attic"],["client","nostrudel"]],"content":"first light from the relay in the attic. bigbrotr on an old laptop, 20 relays, 8GB","sig":"2b9c1d7e…b0db"}}
+{"type":"event","level":"full","relays":4,"event":{"id":"7c0f…","pubkey":"52f22665…39a1","created_at":1810248051,"kind":1,"tags":[],"content":"does anyone know a relay that keeps long-form older than 2024?","sig":"…"}}
+{"type":"summary","format":"bigbrotr.author/1","count":2,"next_cursor":null,"as_of":"2027-05-14T09:42:01Z"}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Una riga NDJSON per evento, poi il riepilogo. Le firme sono abbreviate qui per lo spazio; il comando le stampa intere. Gli eventi <code>full</code> sono eventi Nostr validi dentro <code>"event"</code>; quelli <code>lean</code> e <code>meta</code> hanno <code>"event"</code> con i soli campi conservati e <code>"level"</code> lo dice.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-13</span>Formato degli identificativi nell'output per le persone<span class="st pill open">da decidere</span></div>
+    <p class="why">I client Nostr mostrano <code>npub</code> e <code>note</code>; SQL, API e i file usano l'esadecimale (scelta di <code>p1-interfaces.md</code>). Un id copiato dalla CLI deve funzionare dove l'utente lo incolla.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>In ingresso tutti i formati; in uscita id evento in esadecimale e autori come <code>npub</code></b>, con l'esadecimale una volta nell'intestazione di <code>author</code>; in JSON sempre esadecimale. Id interi nelle viste di un oggetto, abbreviati (<code>5d1e40aa…a77c</code>) solo nelle colonne strette. L'id evento si incolla in SQL; l'npub si riconosce a occhio.</div></li>
+      <li><span class="m">B</span><div><b>Tutto in bech32</b> (<code>note1…</code>, <code>npub1…</code>). Familiare a chi usa Nostr; ogni passaggio verso SQL chiede una conversione.</div></li>
+      <li><span class="m">C</span><div><b>Tutto in esadecimale.</b> Uniforme; gli autori non si riconoscono più rispetto a come appaiono nei client.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<section class="s" id="export">
+  <h2>Esportare</h2>
+  <p><code>export</code> scrive un sottoinsieme del record in una cartella: Parquet (con avvistamenti, sessioni e relay) o JSONL (solo eventi firmati), sempre con un <code>MANIFEST.json</code> scritto per ultimo. Le opzioni sono le stesse in ogni pagina e nell'API: <code>--kinds</code>, <code>--since</code>, <code>--until</code>, <code>--relay</code>, <code>--format</code>, <code>--out &lt;cartella&gt;</code>, più <code>--after &lt;manifest&gt;</code> per continuare un export precedente. Il formato dei file è quello di <a href="data.html">Modello dati</a> e <a href="api.html">SQL e API</a>; qui c'è cosa vede l'utente, sulla stessa installazione di <code>init</code>.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-06-01 --out ./exports/notes-2027-05</span>
+<b>plan</b>
+  filter    kinds 1, 6, 7 · created_at 2027-05-01 → 2027-06-01 · all authors · all relays
+  levels    kind 1 full · kind 6 lean · kind 7 meta <span class="dim">(as stored; an export never adds content)</span>
+  tables    events, sightings, sessions, relays · format parquet
+  cut       rows inserted up to 2027-06-20 (ins 20989)
+  size      about 10 M events, 68 M sightings, 3 GB <span class="dim">(from part statistics)</span>
+  disk      ./exports has 391 GB free <span class="ok">✓</span>
+
+  events      ████████████████  10,088,104 rows · 1 month                 1 min 04 s
+  sightings   ████████████████  67,590,297 rows                            1 min 49 s
+  sessions    ████████████████  4,212 rows                                        1 s
+  relays      ████████████████  20 rows                                           0 s
+  manifest    <span class="ok">✓</span> MANIFEST.json · BLAKE3 and SHA-256 of 31 files
+
+<span class="ok">✓</span> ./exports/notes-2027-05 · 2.8 GB · 31 files · 2 min 58 s
+  config hash 3c1f9a02 recorded: a kind at skip is absent by choice, not by the network
+  next time:  bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json --out ./exports/notes-2027-06
+  check it:   duckdb -c "SELECT level, count(*) FROM 'exports/notes-2027-05/events/**/*.parquet' GROUP BY level"
+<span class="p">$</span> <span class="cmd">duckdb -c "SELECT level, count(*) FROM 'exports/notes-2027-05/events/**/*.parquet' GROUP BY level"</span>
+┌─────────┬──────────────┐
+│  level  │ count_star() │
+│ varchar │    int64     │
+├─────────┼──────────────┤
+│ full    │      7102551 │
+│ lean    │       504320 │
+│ meta    │      2481233 │
+└─────────┴──────────────┘
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Numeri inventati, coerenti tra loro: 7,102,551 + 504,320 + 2,481,233 = 10,088,104, e 6.7 avvistamenti per evento come le 43.1 copie al secondo contro 6.4 eventi nuovi di <code>status</code>. Il piano si stampa prima di leggere qualsiasi riga; <code>--dry-run</code> si ferma lì. Il tempo non viene previsto: compare solo misurato, durante e dopo.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-06-01 --format jsonl --out ./exports/notes-2027-05-jsonl</span>
+  events      ████████████████  7,102,551 written · 2,985,553 left out       52 s
+<span class="ok">✓</span> ./exports/notes-2027-05-jsonl · 1.5 GB · events-2027-05.jsonl.zst + MANIFEST.json
+  <span class="warn">!</span> left out: kind 6 lean 504,320 · kind 7 meta 2,481,233
+    JSONL holds only events that verify. Parquet keeps them, with the level column.
+<span class="p">$</span> <span class="cmd">bigbrotr export --relay wss://nos.lol --format jsonl --out ./exports/nos-lol</span>
+  filter    every kind · created_at 2027-04-12 → now · sightings on wss://nos.lol
+  events      ████████████████  3,412,077 written · 1,208,334 left out (lean, meta)   31 s
+<span class="ok">✓</span> ./exports/nos-lol · 0.7 GB · events-*.jsonl.zst + MANIFEST.json
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> La prima scelta di C-DATA-17 (solo righe <code>full</code> in JSONL) vista dall'utente: il comando dice quante righe ha lasciato fuori e perché. <code>--relay</code> esporta gli eventi visti su un relay: è la copia di un relay in una cartella, come in <a href="product.html">Visione</a> e <a href="api.html">SQL e API</a>. Anche il JSONL va sempre in una cartella, con il suo manifest.</p>
+</section>
+
+<section class="s" id="import">
+  <h2>Importare un archivio esistente</h2>
+  <p>Tre sottocomandi, sempre questi nomi: <code>import corpus</code>, <code>import jsonl</code>, <code>import export</code>. Qui i due casi tipici, su un server (<code>/srv/bigbrotr</code>), non sul portatile delle sezioni sopra. <b>Un archivio del predecessore Python</b> (<code>import corpus</code>, v0.3): dice quale relay aveva ogni evento, quindi gli avvistamenti vanno ai relay veri, con metodo <code>import</code> (il valore che sostituisce il vecchio <code>py</code> da v0.2, C-DATA-8 e C-PRD-13). <b>Un file JSONL qualsiasi</b> (<code>import jsonl</code>, v0.6): dice solo che un evento esiste, quindi gli avvistamenti vanno a un relay fittizio della sorgente, sempre con metodo <code>import</code> (C-DATA-8). <code>import export</code> rilegge una cartella scritta da <code>export</code> di un'altra installazione. In entrambi i casi ogni evento passa dalla stessa ammissione della raccolta: id ricalcolato, firma verificata, livelli di <code>[collect] kinds</code>, deduplica. E l'import parte solo quando il regolatore ha credito: la raccolta live non rallenta mai.</p>
+  <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr import corpus /srv/old-bigbrotr/parquet</span>
+<b>source</b>    BigBrotr (Python) Parquet archive · manifest found · 111 GB
+          events 167,425,709 · sightings 3,864,316,584 · relays 19,286
+          collected 2026-03-15 → 2026-06-15
+<b>mapping</b>   sightings get method import on the relay the Python crawl named (crawl time, whole seconds)
+          relay URLs through URL rules v1: 19,286 → 19,286, no collisions
+          no sessions: the Python crawl left no coverage evidence, so absence stays unknown
+<b>checks</b>    every event: id recomputed, signature verified · failures go to rejects/, never to the record
+<b>pace</b>      import streams start only when governor credit is high; live collection is never slowed
+<b>disk</b>      needs about 0.23 TB in ClickHouse · free 2.31 TB <span class="ok">✓</span>
+
+  relays      ████████████████  19,286 rows                                         3 s
+  events      ███████░░░░░░░░░  71,204,118 / 167,425,709 · 42 % · 3,912 events/s
+              <span class="dim">credit 61 % · live p95 2.2 s · about 6 h 50 min left</span>
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> I conteggi della sorgente sono quelli <span class="pill meas">meas</span> dell'archivio Python (manifest del corpus); 0.23 TB è la stima di <code>ARCHITECTURE.md</code> per il corpus <span class="pill est">est</span>. Velocità e tempi sono inventati, dell'ordine dei valori minimi della <a href="flow.html#prova">prova di carico</a> (3,858 eventi/s e 135,000 avvistamenti/s, riga 2). "No collisions" è il criterio d'uscita di v0.3, non ancora verificato.</p>
+
+  <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr import corpus /srv/old-bigbrotr/parquet</span>   <span class="dim"># the same command, 11 h later, after it finished</span>
+<span class="ok">✓</span> nothing to do: this archive (manifest blake3 7d1e…09c2) was imported on 2027-05-13 in 11 h 42 min.
+  in the record: events 167,425,709 = manifest <span class="ok">✓</span> · sightings method=import 3,864,316,584 = manifest <span class="ok">✓</span> · rejected 0
+  --again reads it all and writes only missing rows (content keys: a replay repeats work, never a row)
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il secondo import non cambia nulla: è un criterio d'uscita di v0.3. "rejected 0" è inventato; il criterio chiede conteggi esatti.</p>
+
+  <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr import jsonl ./archive-2024.jsonl.zst --source archive-2024</span>
+<b>source</b>    archive-2024.jsonl.zst · 2.1 GB compressed · one NIP-01 event per line
+<b>evidence</b>  sightings go to the pseudo-relay import:archive-2024 (network import), method import
+          relay counts, coverage and every public view leave network import out
+  events      ████████████████  9,882,410 lines read                          14 min 2 s
+
+<span class="ok">✓</span> archive-2024 imported
+  new       3,103,208 stored · full 2,211,090 · lean 640,118 · meta 252,000 (per [collect] kinds)
+  skipped   1,018 of a skip kind: counted, not stored
+  known     6,776,751 already in the record: one import sighting each, bodies untouched
+  invalid   1,433 · id mismatch 1,201 · bad signature 232 → rejects/archive-2024.jsonl
+<span class="p">$</span> <span class="cmd">echo $?</span>
+3
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> 3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410: ogni riga letta finisce in esattamente un contatore. Exit 3 perché ci sono righe scartate: il lavoro è fatto, ma c'è qualcosa da guardare.</p>
+</section>
+
+<section class="s" id="doctor">
+  <h2>Il controllo completo: <code>doctor</code></h2>
+  <p><code>status</code> dice cosa sta succedendo; <code>doctor</code> dice se l'installazione è sana. Legge motori, schema, configurazione, invarianti del record, disco, memoria, orologio, censimento e backup, e non cambia nulla. È anche il comando che i test di accettazione leggono da v0.1, quindi il suo JSON è un contratto.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr doctor</span>
+bigbrotr 0.6.0 · config /etc/bigbrotr/bigbrotr.toml 3c1f9a02 · 2027-05-15 07:40:12 UTC
+
+engines     clickhouse 26.8.56.12 <span class="ok">✓</span>   postgres 18.1 <span class="ok">✓</span>   users collect, reader, admin <span class="ok">✓</span>
+schema      clickhouse 0011 <span class="ok">✓</span>   postgres 0007 <span class="ok">✓</span>   hashes match <span class="ok">✓</span>
+config      valid <span class="ok">✓</span>   running roles use the same hash: collect, census, maintain <span class="ok">✓</span>
+data        events 1,712,408 · sightings 11,203,557 · relays with sightings 20
+            first seen 2027-05-12 09:11:41 → 2027-05-15 07:40:09 (2 d 22 h)
+invariants  sightings without event 0 <span class="ok">✓</span>       events without sighting 0 <span class="ok">✓</span>
+            sessions beyond data 0 <span class="ok">✓</span>           cursors beyond acknowledged 0 <span class="ok">✓</span>
+            relays missing in clickhouse 0 <span class="ok">✓</span>   identity sequences behind data 0 <span class="ok">✓</span>
+derived     id_index, tags complete to 07:40:06 (lag 6 s) <span class="ok">✓</span>
+disk        91 % free · history stops at 25 %, collection at 20 %, inserts refused at 15 % <span class="ok">✓</span>
+memory      every role under its limit · oom kills since start 0 <span class="ok">✓</span>
+clock       offset 4 ms <span class="ok">✓</span>
+census      round 846 ok · canary 3 of 3 <span class="ok">✓</span> · geo and net skipped: no database <span class="dim">(optional)</span>
+backup      <span class="warn">!</span> no target: set BIGBROTR_BACKUP_URL in .env, then docker compose up -d
+
+<span class="warn">!</span> 13 ok · 1 warning · 0 problems
+<span class="p">$</span> <span class="cmd">echo $?</span>
+0
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Gli invarianti sono quelli del piano: nessun avvistamento prima del suo corpo, almeno un avvistamento per evento, nessuna sessione o cursore oltre i dati confermati, ogni relay presente in entrambi i motori, sequenze di identità sopra il massimo usato. Un avviso non cambia l'exit code (C-CLI-16).</p>
+
+  <h3>Il documento esatto</h3>
+  <pre class="code"><span class="p">$</span> bigbrotr doctor --json
+{
+  <span class="k">"format"</span>: <span class="s">"bigbrotr.doctor/1"</span>,
+  <span class="k">"ok"</span>: <span class="n">true</span>,
+  <span class="k">"bigbrotr"</span>: <span class="s">"0.6.0"</span>,
+  <span class="k">"at"</span>: <span class="s">"2027-05-15T07:40:12Z"</span>,
+  <span class="k">"config"</span>: { <span class="k">"path"</span>: <span class="s">"/etc/bigbrotr/bigbrotr.toml"</span>, <span class="k">"hash"</span>: <span class="s">"3c1f9a02"</span>, <span class="k">"valid"</span>: <span class="n">true</span>, <span class="k">"roles_same_hash"</span>: <span class="n">true</span> },
+  <span class="k">"engines"</span>: {
+    <span class="k">"clickhouse"</span>: { <span class="k">"reachable"</span>: <span class="n">true</span>, <span class="k">"version"</span>: <span class="s">"26.8.56.12"</span>, <span class="k">"users_ok"</span>: [<span class="s">"collect"</span>, <span class="s">"reader"</span>, <span class="s">"admin"</span>] },
+    <span class="k">"postgres"</span>:   { <span class="k">"reachable"</span>: <span class="n">true</span>, <span class="k">"version"</span>: <span class="s">"18.1"</span> }
+  },
+  <span class="k">"schema"</span>: {
+    <span class="k">"clickhouse"</span>: { <span class="k">"applied"</span>: <span class="n">11</span>, <span class="k">"expected"</span>: <span class="n">11</span>, <span class="k">"hashes_match"</span>: <span class="n">true</span> },
+    <span class="k">"postgres"</span>:   { <span class="k">"applied"</span>: <span class="n">7</span>,  <span class="k">"expected"</span>: <span class="n">7</span>,  <span class="k">"hashes_match"</span>: <span class="n">true</span> }
+  },
+  <span class="k">"data"</span>: {
+    <span class="k">"events"</span>: <span class="n">1712408</span>,
+    <span class="k">"sightings"</span>: <span class="n">11203557</span>,
+    <span class="k">"relays_with_sightings"</span>: <span class="n">20</span>,
+    <span class="k">"first_seen_min"</span>: <span class="s">"2027-05-12T09:11:41Z"</span>,
+    <span class="k">"first_seen_max"</span>: <span class="s">"2027-05-15T07:40:09Z"</span>,
+    <span class="k">"span_s"</span>: <span class="n">253708</span>
+  },
+  <span class="k">"invariants"</span>: {
+    <span class="k">"sightings_without_event"</span>: <span class="n">0</span>,
+    <span class="k">"events_without_sighting"</span>: <span class="n">0</span>,
+    <span class="k">"sessions_beyond_data"</span>: <span class="n">0</span>,
+    <span class="k">"cursors_beyond_acknowledged"</span>: <span class="n">0</span>,
+    <span class="k">"relays_missing_in_clickhouse"</span>: <span class="n">0</span>,
+    <span class="k">"identity_sequences_behind_data"</span>: <span class="n">0</span>
+  },
+  <span class="k">"derived"</span>: { <span class="k">"complete_to"</span>: <span class="s">"2027-05-15T07:40:06Z"</span>, <span class="k">"lag_s"</span>: <span class="n">6</span> },
+  <span class="k">"disk"</span>: { <span class="k">"free_ratio"</span>: <span class="n">0.91</span>, <span class="k">"history_stop_ratio"</span>: <span class="n">0.25</span>, <span class="k">"collect_stop_ratio"</span>: <span class="n">0.20</span>, <span class="k">"refuse_ratio"</span>: <span class="n">0.15</span> },
+  <span class="k">"memory"</span>: { <span class="k">"oom_kills"</span>: <span class="n">0</span>, <span class="k">"over_limit"</span>: [] },
+  <span class="k">"clock"</span>: { <span class="k">"offset_ms"</span>: <span class="n">4</span> },
+  <span class="k">"census"</span>: { <span class="k">"round"</span>: <span class="n">846</span>, <span class="k">"canary_ok"</span>: <span class="n">3</span>, <span class="k">"canary_total"</span>: <span class="n">3</span>, <span class="k">"skipped_checks"</span>: [<span class="s">"geo"</span>, <span class="s">"net"</span>] },
+  <span class="k">"backup"</span>: { <span class="k">"target"</span>: <span class="n">null</span>, <span class="k">"last_ok_at"</span>: <span class="n">null</span>, <span class="k">"last_verified_at"</span>: <span class="n">null</span> },
+  <span class="k">"findings"</span>: [
+    { <span class="k">"id"</span>: <span class="s">"backup.target_missing"</span>, <span class="k">"status"</span>: <span class="s">"warn"</span>,
+      <span class="k">"message"</span>: <span class="s">"no backup target"</span>,
+      <span class="k">"fix"</span>: <span class="s">"set BIGBROTR_BACKUP_URL in .env, then docker compose up -d"</span> }
+  ],
+  <span class="k">"summary"</span>: { <span class="k">"ok"</span>: <span class="n">13</span>, <span class="k">"warn"</span>: <span class="n">1</span>, <span class="k">"fail"</span>: <span class="n">0</span> }
+}</pre>
+  <p class="termcap"><span class="pill mock">mockup</span> Ogni blocco della schermata è una chiave; <code>findings</code> elenca solo avvisi e problemi, ognuno con un id stabile e la correzione. <code>span_s</code> = 253,708 s = 2 d 22 h 28 min, la differenza tra i due tempi sopra.</p>
+
+  <h3>Come lo legge un test di accettazione</h3>
+  <pre class="code"><span class="c"># tests/acceptance/v0.1-collect.sh (shape): after 65 min of collect on the 20 tracer relays</span>
+BB doctor --json | jq -e <span class="s">'
+  .format == "bigbrotr.doctor/1"
+  and .data.sightings &gt;= .data.events
+  and .data.relays_with_sightings &gt;= 10
+  and .data.span_s &gt;= 3600
+  and ([.invariants[]] | add) == 0'</span></pre>
+  <p class="termcap">I criteri sono quelli d'uscita di v0.1 in <code>ROADMAP.md</code> (eventi, avvistamenti almeno quanti gli eventi, 10 o più relay con avvistamenti, 3,600 s di intervallo, 0 in ogni invariante). Per questo il nome e il tipo di queste chiavi si congelano con v0.1.</p>
+
+  <h3>Quando trova un problema</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr doctor</span>
+<span class="dim">…</span>
+invariants  sightings without event 0 <span class="ok">✓</span>       events without sighting 0 <span class="ok">✓</span>
+            sessions beyond data 0 <span class="ok">✓</span>           cursors beyond acknowledged 41 <span class="err">✗</span>
+<span class="dim">…</span>
+<span class="err">✗</span> 12 ok · 1 warning · 1 problem
+  cursors beyond acknowledged: 41 cursors claim history the record does not hold.
+  This follows an unclean stop of the host or a partial restore. Fix it without deleting anything:
+    bigbrotr reconcile      rebuilds cursors from sessions: 41 move back, the gap is fetched again
+    bigbrotr doctor         should then show 0
+  If it comes back after reconcile, open an issue and attach: bigbrotr doctor --json
+<span class="p">$</span> <span class="cmd">echo $?</span>
+3
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Exit 3: il controllo è andato a buon fine e ha trovato un problema. La correzione proposta non cancella mai dati (regola di <code>reconcile</code> in <code>ARCHITECTURE.md</code>: "Recovery deletes nothing").</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-16</span>Gli avvisi di <code>doctor</code> cambiano l'exit code?<span class="st pill open">da decidere</span></div>
+    <p class="why">Un'installazione nuova ha quasi sempre un avviso (backup non configurato). Se ogni avviso desse exit 3, un healthcheck o un test di accettazione fallirebbe per una cosa che non è un guasto.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>No: exit 0 con avvisi, 3 solo con problemi; <code>--strict</code> conta anche gli avvisi.</b> Il test v0.1 resta verde su una macchina di sviluppo senza backup; chi vuole rigore lo chiede.</div></li>
+      <li><span class="m">B</span><div><b>Sì, sempre.</b> Nessun avviso ignorato; ogni script deve elencare le eccezioni.</div></li>
+      <li><span class="m">C</span><div><b>Un codice proprio per gli avvisi</b> (per esempio 5). Preciso; un codice in più che quasi nessuno script controlla.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-CLI-7 (tabella degli exit code) · Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<section class="s" id="backup">
+  <h2>Backup e ripristino</h2>
+  <p>Il meccanismo (backup nativo incrementale per partizione, <code>pg_dump</code>, delta Parquet fuori macchina) è nella pagina <a href="deploy.html#backup">Installare</a>. Qui i comandi su una macchina piccola, con un disco esterno come destinazione.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr backup run</span>
+backup 2027-05-16T09:11:03Z → file:///backups
+  postgres     pg_dump                                         1.2 MB        1 s
+  events       base: no earlier backup · 6 partitions          2.1 GB       48 s
+  sightings    base · 6 partitions                             0.6 GB       12 s
+  sessions     whole table                                     4.1 MB        1 s
+  transitions  relays, checks, docs                             38 MB        2 s
+  config       bigbrotr.toml, .env (no secrets)                 4 KB
+  derived      skipped: rebuilt by SQL after a restore
+<span class="ok">✓</span> backup 2027-05-16 · base · 2.7 GB · 1 min 4 s
+<span class="p">$</span> <span class="cmd">bigbrotr backup verify 2027-05-16</span>
+  restore into a scratch database   bigbrotr_verify_1810458000
+  events      rows 2,281,903 = source at backup time <span class="ok">✓</span>   sample 10,000: id <span class="ok">✓</span> signature <span class="ok">✓</span>
+  sightings   rows 14,906,022 = source <span class="ok">✓</span>
+  postgres    relays 20 · candidates 1,185 · cursors 58 <span class="ok">✓</span>
+<span class="ok">✓</span> 2027-05-16 restorable · scratch database dropped · 2 min 31 s
+<span class="p">$</span> <span class="cmd">bigbrotr backup list --json</span>
+{"type":"backup","id":"2027-05-16","kind":"base","bytes":2712004118,"base":null,"verified_at":"2027-05-16T09:15:40Z","tag":null}
+{"type":"summary","format":"bigbrotr.backup.list/1","count":1,"target":"file:///backups"}
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> La prima volta il backup è una base; i giorni dopo, incrementi sulle partizioni cambiate. Nel registro 20 relay, quelli raccolti; i 1,185 candidati (1,184 della scoperta e quello aggiunto a mano più sopra) sono in una tabella a parte e vanno anche loro nel backup.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr restore 2027-05-16 --from file:///backups</span>
+<span class="err">error:</span> clickhouse database bigbrotr is not empty (2,604,118 events).
+       restore writes only into empty engines; it never merges into a running record.
+       On a new machine: install, run docker compose up -d clickhouse postgres, then restore.
+       On this machine, after a loss you want to undo: see docs/operate.md#restore-in-place
+<span class="p">$</span> <span class="cmd">echo $?</span>
+2
+<span class="p">newhost ~/bigbrotr $</span> <span class="cmd">bigbrotr restore 2027-05-16 --from file:///backups</span>
+Restore backup 2027-05-16 (base, 2.7 GB, verified 2027-05-16 09:15) into
+clickhouse 26.8.56.12 and postgres 18.1? Both are empty <span class="ok">✓</span>
+Type the backup id to confirm: <span class="cy">2027-05-16</span>
+  schema       backup ch 0011 · pg 0007 · this binary (0.6.0) knows both <span class="ok">✓</span>
+  postgres     pg_dump 2027-05-16T09:11Z                       1.2 MB        1 s
+  events       base · 6 partitions                             2.1 GB       41 s
+  sightings    base · 6 partitions                             0.6 GB       10 s
+  others       sessions, transitions, relays, checks, docs      42 MB        2 s
+reconcile
+  relays       20 in postgres · 20 in clickhouse <span class="ok">✓</span> · candidates 1,185
+  identity     next relay id 21 · next session id 4,121,000
+  cursors      58 rebuilt from sessions · newest acknowledged 2027-05-16T09:11:01Z
+scrub        sample of 100,000 events: id <span class="ok">✓</span> signature <span class="ok">✓</span>
+derived      id_index, tags: maintain rebuilds them after start (about 4 min)
+<span class="ok">✓</span> restored in 1 min 58 s · start the roles: docker compose up -d
+  Events after 2027-05-16 09:11 are fetched again from the relays; their first_seen will be the new arrival time.
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Stessa sequenza della pagina <a href="deploy.html#ripristino">Installare</a>: dump di PostgreSQL, record di ClickHouse, <code>reconcile</code>, scrub a campione, indici derivati ricostruiti dopo. Fuori da un terminale la conferma è <code>--confirm=2027-05-16</code>. L'ultima riga dice l'unica cosa che un ripristino non può ridare: i tempi di primo avvistamento persi.</p>
+</section>
+
+<section class="s" id="upgrade">
+  <h2>Aggiornare con migrazioni</h2>
+  <p>Regole della pagina <a href="deploy.html#aggiornare">Installare</a>: migrazioni solo in avanti, numerate in entrambi i motori; ogni binario conosce esattamente l'ultima che si aspetta e rifiuta uno schema più nuovo. Il comando che l'utente usa è <code>migrate --plan</code> prima e <code>doctor</code> dopo.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr backup run --tag pre-0.7.0</span>
+<span class="ok">✓</span> backup 2027-06-30T10:02Z · increment · 0.4 GB new · 22 s · tag pre-0.7.0
+<span class="p">$</span> <span class="cmd">sed -i 's|bigbrotr:0.6.0@sha256:[0-9a-f]*|bigbrotr:0.7.0|' .env</span>
+<span class="p">$</span> <span class="cmd">curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.7.0/compose.yaml</span>
+<span class="p">$</span> <span class="cmd">docker compose pull -q</span>
+<span class="p">$</span> <span class="cmd">bigbrotr migrate --plan</span>
+schema      clickhouse 0011 → 0012 · postgres 0007 → 0008
+  ch 0012_checks_overlay     add column to checks              online   &lt; 1 s
+  pg 0008_relay_overlay      allow networks i2p, lokinet       online   &lt; 1 s   (20 rows)
+config      new keys: none · [collect] networks now accepts "i2p" and "lokinet"
+heavy       none · docker compose up -d applies them at start
+<span class="p">$</span> <span class="cmd">docker compose up -d</span>
+[+] Running 5/5
+ <span class="ok">✔</span> Container bigbrotr-collect-1    Recreated                               29.8s
+ <span class="ok">✔</span> Container bigbrotr-census-1     Recreated                                1.2s
+ <span class="ok">✔</span> Container bigbrotr-maintain-1   Recreated                                1.1s
+ <span class="ok">✔</span> Container bigbrotr-migrate-1    Exited                                   2.0s
+ <span class="ok">✔</span> Container bigbrotr-collect-1    Started                                 31.9s
+<span class="p">$</span> <span class="cmd">bigbrotr doctor -q</span>
+<span class="warn">!</span> 13 ok · 1 warning · 0 problems
+<span class="p">$</span> <span class="cmd">bigbrotr status | head -1</span>
+bigbrotr 0.7.0 · config 3c1f9a02 · up 1 min · schema ch 0012 pg 0008
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> I numeri delle migrazioni seguono la tabella di riferimento dei mockup (0.3.0 → ch 0006 pg 0004; 0.4.0 → 0008/0005; 0.6.0 → 0011/0007; 0.7.0 → 0012/0008; 0.11.0 → 0016/0009); i loro nomi sono inventati. Con <code>-q</code>, <code>doctor</code> stampa solo la riga finale e gli eventuali problemi.</p>
+
+  <h3>Tornare indietro con il binario vecchio</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">sed -i 's|bigbrotr:0.7.0|bigbrotr:0.6.0|' .env &amp;&amp; docker compose up -d</span>
+ <span class="err">✘</span> Container bigbrotr-collect-1    Exited (2)
+<span class="p">$</span> <span class="cmd">docker compose logs collect --no-log-prefix | tail -1</span>
+{"ts":"2027-06-30T10:20:02.114Z","level":"ERROR","target":"bigbrotr::startup","msg":"schema is newer than this binary","clickhouse":12,"postgres":8,"known_clickhouse":11,"known_postgres":7,"fix":"use bigbrotr 0.7.0 or newer in BIGBROTR_IMAGE, or restore the backup tagged pre-0.7.0 into empty engines","exit":2}
+<span class="p">$</span> <span class="cmd">bigbrotr status</span>
+<span class="err">error:</span> schema is newer than this binary: clickhouse 0012, postgres 0008
+       bigbrotr 0.6.0 knows up to clickhouse 0011 and postgres 0007, and never runs on a schema it does not know.
+       go forward:  BIGBROTR_IMAGE=ghcr.io/bigbrotr/bigbrotr:0.7.0 in .env, then docker compose up -d
+       go back:     bigbrotr restore pre-0.7.0 on empty engines (Backup and restore, docs/operate.md)
+<span class="p">$</span> <span class="cmd">echo $?</span>
+2
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Nei log di Compose (stderr non è un terminale) l'errore è una riga JSON; dalla CLI su un terminale è testo. Stesso contenuto, stesso exit code. Lo stato "database più nuovo" è uno dei quattro del diagramma di compatibilità in <a href="deploy.html#aggiornare">Installare</a>.</p>
+</section>
+
+<section class="s" id="errori">
+  <h2>Quando qualcosa va storto</h2>
+  <p>Ogni messaggio d'errore ha la stessa forma, così si legge senza pensarci e si cerca nei log:</p>
+  <dl class="anat">
+    <dt>error: · ✗</dt><dd><b>Cosa</b>, in una frase, con l'oggetto preciso (quale motore, quale chiave, quale riga del file).</dd>
+    <dt>numeri</dt><dd><b>Perché</b>, con i numeri che l'hanno deciso: soglia, valore attuale, quanto manca.</dd>
+    <dt>ways forward</dt><dd><b>Cosa fare</b>: comandi da copiare, il primo è il più probabile. Mai "contact your administrator".</dd>
+    <dt>stato</dt><dd><b>In che stato resta il sistema</b>: "Nothing was changed.", "nothing was deleted", "collection resumes by itself".</dd>
+    <dt>exit</dt><dd>Il codice della <a href="#convenzioni">tabella</a>: 1 ambiente, 2 uso o configurazione, 3 problema trovato.</dd>
+  </dl>
+
+  <h3>Il disco arriva alla soglia</h3>
+  <p>Le soglie vengono da <code>disk_free_min</code> (<code>ARCHITECTURE.md</code>): a 15% ClickHouse rifiuta gli insert, a +5 punti la raccolta si ferma, a +10 si ferma lo storico. Il disco qui è condiviso: non è stato BigBrotr a riempirlo.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr status</span>
+bigbrotr 0.7.0 · config 3c1f9a02 · up 12 d 3 h · schema ch 0012 pg 0008
+
+<b>collect</b>   <span class="warn">paused</span>    since 09:12 · disk 19.6 % free, collection stops below 20 %
+          sockets   20 open, not reading · the live gap is fetched again when collection resumes
+<b>census</b>    <span class="ok">running</span>   round 3,488 ok · checks write a few MB a day and stop at 15 %
+<b>maintain</b>  <span class="ok">idle</span>      next: backup in 2 h 10 min
+
+disk      clickhouse 61 GB used · 91 GB free of 465 GB (19.6 %) · guard at 15 %
+alarms    <span class="warn">2</span>  DiskLow since 2027-07-09 · CollectionPaused since 09:12
+          <span class="dim">bigbrotr status --why disk</span>
+<span class="p">$</span> <span class="cmd">bigbrotr status --why disk</span>
+disk      91 GB free of 465 GB (19.6 %), the volume that holds clickhouse
+  guards    history stops below 25 % · collection below 20 % · ClickHouse refuses inserts below 15 %
+  who       clickhouse 61 GB (13 %) · other files on this volume 313 GB (67 %)
+  growth    clickhouse +0.29 GB/day over 7 days · free space −4.1 GB/day: something else is growing
+  ways forward
+    1  free space on this volume, or grow it. Collection resumes within 60 s; nothing to restart.
+    2  move ClickHouse to another disk: docs/operate.md#move-clickhouse
+    3  keep less from now on: a lower level in [collect] kinds, then restart collect
+    4  lower disk_free_min: not below 10 %, ClickHouse needs room to merge
+  nothing was deleted; no acknowledged epoch was lost.
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>status</code> esce con 0 anche quando un allarme è attivo: ha funzionato e riporta lo stato. Chi vuole un esito da script usa <code>doctor</code> (exit 3 con un problema). La ripresa entro 60 s è il criterio della riga 7 della <a href="flow.html#prova">prova di carico</a> (dati di ClickHouse su un volume piccolo).</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr import corpus /mnt/usb/old-bigbrotr</span>
+<span class="err">✗</span> Not enough disk for this import.
+
+  The archive needs about 0.23 TB in ClickHouse. The volume has 0.21 TB free,
+  and collection stops when free space falls below 20 % (93 GB here):
+  room for the import is 0.12 TB.
+
+  Ways forward:
+    grow the ClickHouse volume until at least 0.33 TB is free
+    or move ClickHouse to a larger disk first: docs/operate.md#move-clickhouse
+
+Nothing was changed.
+<span class="p">$</span> <span class="cmd">echo $?</span>
+1
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Un comando che non può finire non comincia: il conto si fa prima di scrivere la prima riga. 0.23 TB è la stima del corpus <span class="pill est">est</span>.</p>
+
+  <h3>ClickHouse non risponde</h3>
+  <div class="pair">
+    <div><div class="lbl">Dalla CLI</div>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr status</span>
+<span class="err">error:</span> cannot reach ClickHouse at http://clickhouse:8123
+       connection refused, 3 tries in 6 s. PostgreSQL answers.
+       status reads ClickHouse for every number it shows.
+  ways forward:
+    docker compose ps clickhouse              running? restarting?
+    docker compose logs clickhouse --tail 50  the last error
+    bigbrotr doctor                           engines and users
+<span class="p">$</span> <span class="cmd">echo $?</span>
+1
+<span class="p">$</span> <span class="cmd">bigbrotr status --json</span>
+{"format":"bigbrotr.status/1","ok":false,"error":{"code":"engine_unreachable","engine":"clickhouse","url":"http://clickhouse:8123","message":"connection refused, 3 tries in 6 s","fix":["docker compose ps clickhouse","docker compose logs clickhouse --tail 50","bigbrotr doctor"]}}
+</div></div>
+    <div><div class="lbl">Cosa fa intanto <code>collect</code> (log su un terminale)</div>
+  <div class="term"><span class="dim">10:04:12.551</span> <span class="warn">WARN</span>  store   insert failed: connection refused
+                      epoch 918231 not acknowledged, retry in 1 s
+<span class="dim">10:04:17.602</span> <span class="warn">WARN</span>  collect chain blocked 5 s · byte permits used up
+                      20 sockets paused reading (TCP slows the relays)
+<span class="dim">10:04:42.610</span> <span class="warn">WARN</span>  store   still unreachable after 30 s · retry every 5 s
+<span class="dim">10:04:59.877</span> <span class="ok">INFO</span>  store   clickhouse reachable again after 47 s
+<span class="dim">10:05:00.312</span> <span class="ok">INFO</span>  store   epoch 918231 acknowledged (retry 9)
+<span class="dim">10:05:00.315</span> <span class="ok">INFO</span>  collect 20 sockets reading · no acknowledged epoch lost
+</div></div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> È il comportamento della riga 4 della <a href="flow.html#prova">prova di carico</a> (ClickHouse fermo 60 s: i socket si fermano, la memoria resta sotto il limite, ripresa entro 30 s, nessuna epoca confermata persa). Con <code>--json</code> anche l'errore è un documento su stdout (C-CLI-11); il testo per la persona va su stderr.</p>
+
+  <h3>Un errore nel file di configurazione</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config check</span>
+<span class="err">error:</span> bigbrotr.toml:21:1: unknown key `kind` in [collect]; did you mean `kinds`?
+<span class="err">error:</span> bigbrotr.toml:21:30: level "header" for kind 7: unknown level; use "full", "lean", "meta" or "skip"
+<span class="err">error:</span> bigbrotr.toml:24:22: memory = "8G": unknown unit "G"; write "8GB" or "7.45GiB"
+<span class="err">error:</span> connections = 6000 needs 5.9 GB of socket reserve; the collect share at memory = "8GB" is 1.6 GB;
+       use connections &lt;= 1600 or memory &gt;= "24GB"
+4 errors · nothing was started
+<span class="p">$</span> <span class="cmd">echo $?</span>
+2
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> La forma dei messaggi è quella di <code>p1-interfaces.md</code> §2: posto, chiave, valore, regola, una correzione. La riserva per socket è circa 0.94 MiB (<code>ARCHITECTURE.md</code>): 6,000 socket ≈ 5.9 GB; la quota di <code>collect</code> a 8 GB è 1,563 MiB (pagina Installare); i limiti suggeriti sono arrotondati <span class="pill est">est</span>. Un ruolo che parte con questo file esce con 2 e lo stesso testo.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-18</span>Forma dei messaggi d'errore<span class="st pill open">da decidere</span></div>
+    <p class="why">Gli errori sono la parte della CLI che l'utente legge sotto stress, spesso incollandola in una issue. Una forma fissa si impara una volta.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Cosa · perché con i numeri · ways forward con comandi · stato finale</b>, come sopra, con un id stabile (<code>engine_unreachable</code>) nel JSON. Contro: ogni errore costa qualche riga di codice in più, e i messaggi vanno testati come output.</div></li>
+      <li><span class="m">B</span><div><b>Una riga sola</b> (<code>error: connection refused</code>) e i dettagli con <code>-v</code>. Compatto; l'utente deve rilanciare il comando per sapere cosa fare.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<section class="s" id="convenzioni">
+  <h2>Convenzioni di output</h2>
+  <h3>Chi legge l'output</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Situazione</th><th>stdout</th><th>stderr</th><th>Colori, simboli, barre</th></tr></thead>
+    <tbody>
+      <tr><td>Terminale</td><td>Testo per le persone: tabelle allineate, separatori delle migliaia, unità</td><td>Log compatti in testo, solo avvisi ed errori (<code>-v</code> per info)</td><td>Sì, se il terminale li supporta e <code>NO_COLOR</code> non è impostata</td></tr>
+      <tr><td>Pipe o file, senza <code>--json</code></td><td>Testo semplice: tabelle separate da tabulazioni, senza intestazione, numeri senza separatori</td><td>Log in JSON, una riga per evento</td><td>No; i simboli diventano parole (<code>ok</code>, <code>error:</code>, <code>warning:</code>)</td></tr>
+      <tr><td><code>--json</code></td><td>Un documento JSON; NDJSON per gli elenchi, con una riga finale <code>"type": "summary"</code></td><td>Come sopra</td><td>Mai</td></tr>
+      <tr><td><code>-q</code></td><td>Solo il risultato (per <code>relay list</code>: le URL; per <code>doctor</code>: la riga finale e i problemi)</td><td>Solo errori</td><td>Come la situazione di partenza</td></tr>
+      <tr><td>Ruoli in Compose</td><td>Niente</td><td>Log JSON (stderr non è un terminale)</td><td>No</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Exit code</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th class="num">Codice</th><th>Significato</th><th>Esempi</th></tr></thead>
+    <tbody>
+      <tr><td class="num code">0</td><td>Fatto, eventualmente con avvisi</td><td><code>doctor</code> con un avviso; <code>status</code> anche con allarmi attivi; un ruolo fermato con SIGTERM dopo l'ultima epoca</td></tr>
+      <tr><td class="num code">1</td><td>Errore dell'ambiente durante l'esecuzione</td><td>ClickHouse o PostgreSQL irraggiungibili; disco insufficiente per un import; indice derivato in ricostruzione; rete assente</td></tr>
+      <tr><td class="num code">2</td><td>Uso o configurazione</td><td>opzione sconosciuta; <code>bigbrotr.toml</code> non valido; <code>--confirm</code> mancante fuori da un TTY; schema più nuovo del binario; <code>init</code> senza TTY e senza <code>--preset</code></td></tr>
+      <tr><td class="num code">3</td><td>Il controllo è andato a buon fine e ha trovato un problema</td><td><code>doctor</code> con un invariante sopra 0; <code>scrub</code> con righe sbagliate; <code>backup verify</code> con conteggi diversi; <code>relay add</code> o <code>import</code> con righe scartate</td></tr>
+      <tr><td class="num code">4</td><td>Non trovato</td><td><code>event</code>, <code>author</code>, <code>relay show</code>, <code>restore</code> con un id che non esiste</td></tr>
+      <tr><td class="num code">130</td><td>Interrotto con Ctrl-C</td><td>convenzione delle shell (128 + SIGINT); un comando interrotto dice cosa ha già scritto</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-7</span>Exit code per "non trovato"<span class="st pill open">da decidere</span></div>
+    <p class="why">Il piano fissa 0, 1, 2 (issue a2 del tracer v0.1) e la riga D12 raccomanda 3. Uno script che cerca un evento deve distinguere "non c'è" da "non ho potuto guardare".</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Un codice proprio, 4.</b> <code>if bigbrotr event $ID -q; then …</code> funziona, e un errore di rete (1) non viene scambiato per un'assenza. Contro: un codice in più da documentare.</div></li>
+      <li><span class="m">B</span><div><b>0 con risultato vuoto.</b> Come una query SQL senza righe. Lo script deve leggere l'output per sapere l'esito.</div></li>
+      <li><span class="m">C</span><div><b>1, come <code>grep</code>.</b> Familiare; confonde "non trovato" con "ClickHouse è giù", che è esattamente il caso da evitare.</div></li>
+    </ol>
+    <div class="dep">Dipende da: D12 (codice 3) · Si decide con: scelta del proprietario prima di v0.3, quando arriva <code>event</code>.</div>
+  </div>
+
+  <h3>Simboli e colori</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Unicode</th><th>ASCII</th><th>Significato</th><th>Colore</th></tr></thead>
+    <tbody>
+      <tr><td class="code">✓</td><td class="code">ok</td><td>fatto; controllo superato</td><td>verde, solo il simbolo</td></tr>
+      <tr><td class="code">✗</td><td class="code">error:</td><td>rifiutato o fallito; sempre seguito da una frase</td><td>rosso, solo il simbolo</td></tr>
+      <tr><td class="code">!</td><td class="code">warning:</td><td>continua, ma c'è qualcosa da sapere</td><td>giallo, solo il simbolo</td></tr>
+      <tr><td class="code">·</td><td class="code">-</td><td>separatore tra fatti sulla stessa riga</td><td>nessuno</td></tr>
+      <tr><td class="code">→</td><td class="code">-&gt;</td><td>da … a (intervalli, migrazioni)</td><td>nessuno</td></tr>
+      <tr><td class="code">█ ░</td><td class="code"># -</td><td>barra di avanzamento, pieno e vuoto</td><td>nessuno; grigia a fase finita</td></tr>
+      <tr><td class="code">…</td><td class="code">...</td><td>testo o id abbreviato</td><td>nessuno</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Il colore va sul simbolo, mai sulla frase: le parole devono dire lo stesso senza colore. Il comando usa solo grassetto, attenuato e quattro colori con nome (verde, rosso, giallo, ciano); mai uno sfondo, mai un colore esatto, così decide il tema del terminale. ASCII quando la codifica non è UTF-8, con <code>TERM=dumb</code> o con <code>--progress=plain</code>.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-12</span>Colori e simboli<span class="st pill rec">consigliata</span></div>
+    <p class="why">Un'occhiata a <code>doctor</code> deve bastare per vedere il problema; un log o uno screen reader non devono ricevere caratteri di controllo o simboli rumorosi.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Colori sobri sui soli simboli, ripiego ASCII automatico, <code>NO_COLOR</code> e <code>--color</code> rispettati.</b> La stessa regola dell'anteprima di everygraph. Contro: tre rese da testare (colore, senza colore, ASCII).</div></li>
+      <li><span class="m">B</span><div><b>Niente colori, solo ASCII, sempre.</b> Una sola resa; <code>doctor</code> con 14 righe si legge peggio.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <h3>Numeri, unità, tempi</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Cosa</th><th>Per le persone</th><th>In JSON</th></tr></thead>
+    <tbody>
+      <tr><td>Conteggi</td><td>esatti con separatori nei risultati (<code>167,425,709</code>), arrotondati nel testo (<code>about 21 M events</code>)</td><td>interi</td></tr>
+      <tr><td>Dimensioni</td><td><code>GB</code> = 10^9, <code>GiB</code> = 2^30, le stesse unità del file di configurazione</td><td>byte interi (<code>_bytes</code>)</td></tr>
+      <tr><td>Rapporti</td><td>percentuali con una cifra decimale (<code>19.6 %</code>)</td><td>tra 0 e 1 (<code>_ratio</code>)</td></tr>
+      <tr><td>Tempi</td><td>sempre UTC e sempre con "UTC" o "Z" scritto; i dati di Nostr sono in UTC</td><td>RFC 3339 con <code>Z</code>; <code>created_at</code> in secondi interi come in Nostr; avvistamenti in ms interi</td></tr>
+      <tr><td>Durate</td><td><code>2 h 21 min</code>, <code>41 s</code>, <code>1.8 s</code></td><td>secondi (<code>_s</code>), anche decimali</td></tr>
+      <tr><td>Id</td><td>vedi C-CLI-13</td><td>esadecimale minuscolo</td></tr>
+      <tr><td>Non misurato</td><td><code>—</code> o una frase ("7-day figure after 7 days")</td><td><code>null</code>, mai 0 e mai chiave assente</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-14</span>Fuso orario nell'output per le persone<span class="st pill open">da decidere</span></div>
+    <p class="why">I tempi di Nostr (<code>created_at</code>) e i tempi di primo avvistamento si confrontano tra loro e con quelli di altri strumenti; un operatore pensa nel suo fuso.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Sempre UTC, sempre scritto.</b> Un tempo copiato da <code>event</code> si incolla in SQL o in una issue senza conversioni; due operatori in paesi diversi vedono gli stessi numeri. Contro: chi è a UTC+9 converte a mente.</div></li>
+      <li><span class="m">B</span><div><b>Fuso locale, con <code>--utc</code>.</b> Naturale per l'operatore; ogni copia verso SQL o verso un collega rischia uno sfasamento di ore.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-15</span>Output in una pipe senza <code>--json</code><span class="st pill open">da decidere</span></div>
+    <p class="why"><code>bigbrotr relay list | grep down</code> è il primo script di quasi tutti. Il testo per le persone, con colonne allineate a spazi e separatori delle migliaia, è scomodo da tagliare.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Testo semplice: tabulazioni, niente intestazione, numeri nudi, niente colori.</b> <code>cut</code>, <code>awk</code> e <code>sort -n</code> funzionano; il JSON resta per i programmi veri. Contro: due rese di ogni tabella.</div></li>
+      <li><span class="m">B</span><div><b>Lo stesso testo del terminale senza colori.</b> Una resa sola; numeri con virgole e colonne a spazi da ripulire in ogni script.</div></li>
+      <li><span class="m">C</span><div><b>JSON automatico fuori da un terminale.</b> Comodo per i programmi; sorprendente per chi fa <code>| less</code> o <code>&gt; file.txt</code>.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <h3>Avanzamento</h3>
+  <div class="pair">
+    <div><div class="lbl">Su un terminale</div>
+  <div class="term">  relays      ████████████████  19,286 rows                     3 s
+  events      ███████░░░░░░░░░  71,204,118 / 167,425,709 · 42 %
+              3,912 events/s · about 6 h 50 min left
+  sightings   ░░░░░░░░░░░░░░░░  waiting for events
+</div></div>
+    <div><div class="lbl">In una pipe o in un log (una riga ogni 10 s)</div>
+  <div class="term">{"ts":"2027-05-13T04:12:10Z","level":"INFO","msg":"progress","phase":"events","done":71204118,"total":167425709,"rate_per_s":3912}
+{"ts":"2027-05-13T04:12:20Z","level":"INFO","msg":"progress","phase":"events","done":71243250,"total":167425709,"rate_per_s":3913}
+</div></div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> Una riga per fase; le fasi finite restano con il loro tempo misurato. Il tempo rimanente compare solo dopo 5 minuti di velocità stabile, ed è scritto "about". Fuori da un terminale niente barre: righe di log con i numeri grezzi, che un sistema di log sa leggere.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-9</span>Stile dell'avanzamento<span class="st pill open">da decidere</span></div>
+    <p class="why">Import, export, restore, verifica di un backup e migrazioni pesanti durano da minuti a ore. L'utente deve sapere che sta andando, quanto manca e cosa ha già finito.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Una barra per fase con conteggio, velocità misurata e tempo trascorso; il tempo rimanente solo dopo 5 min stabili; righe di log ogni 10 s fuori dal terminale.</b> Mai una stima prima di cominciare: il piano dice le dimensioni, non la durata. Contro: la stima "about" può oscillare.</div></li>
+      <li><span class="m">B</span><div><b>Uno spinner con la fase corrente.</b> Semplice; nessuna idea di quanto manca in un import di 12 ore.</div></li>
+      <li><span class="m">C</span><div><b>Niente fino alla fine.</b> Pulito negli script; sul terminale sembra bloccato.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-8</span>Quanto dice un comando per default<span class="st pill open">da decidere</span></div>
+    <p class="why">Il primo contatto con il prodotto è l'output di <code>init</code>, <code>status</code> e <code>export</code>. Troppo poco e l'utente non sa cosa è successo; troppo e non trova il risultato.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Cosa ha capito, il piano con le dimensioni, una riga per fase, una riga di risultato, il prossimo comando</b> (come in <code>export</code> sopra). <code>-q</code> per il solo risultato, <code>-v</code> e <code>-vv</code> per i dettagli e le query ai motori. Contro: output più lungo negli esempi della documentazione.</div></li>
+      <li><span class="m">B</span><div><b>Silenzioso per default</b>, una riga di risultato; il resto con <code>-v</code>. Unix classico; chi impara non vede il piano né il suggerimento.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-17</span>Lingua dei messaggi<span class="st pill done">deciso: regola del progetto</span></div>
+    <p class="why">Ogni messaggio tradotto è un messaggio in più da tenere allineato per sempre, anche negli esempi della documentazione e nei test.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Solo inglese</b>, in Simple Technical English (frasi brevi, una parola per un concetto). Gli errori si cercano in rete e nelle issue con lo stesso testo.</div></li>
+      <li><span class="m">B</span><div><b>Messaggi traducibili da subito.</b> Più accessibile; più lavoro in ogni messaggio, e l'output di <code>--json</code> resta comunque in inglese.</div></li>
+    </ol>
+    <div class="dep">Si decide con: già deciso, regola del proprietario per tutti i progetti (codice, testi del prodotto e documentazione in inglese).</div>
+  </div>
+</section>
+
+<section class="s" id="json">
+  <h2>Il contratto JSON</h2>
+  <p>Script, test di accettazione e strumenti dell'operatore leggono <code>--json</code>. Le regole:</p>
+  <ol>
+    <li><b>Ogni documento comincia con <code>"format": "bigbrotr.&lt;command&gt;/&lt;major&gt;"</code> e <code>"ok"</code></b>. Il nome è quello del comando con i punti (<code>bigbrotr.relay.list/1</code>).</li>
+    <li><b>Gli elenchi sono NDJSON</b>: una riga per elemento con <code>"type"</code>, e un'ultima riga <code>"type": "summary"</code> con <code>format</code>, <code>count</code> e il cursore. Senza la riga finale l'elenco è incompleto (comando interrotto).</li>
+    <li><b>Dentro una versione maggiore solo aggiunte.</b> Chiavi nuove sì; togliere, rinominare o cambiare tipo vuol dire <code>/2</code>. Chi legge ignora le chiavi che non conosce.</li>
+    <li><b>Per due release minori dopo un <code>/2</code></b>, <code>--json-format bigbrotr.doctor/1</code> stampa ancora la forma vecchia.</li>
+    <li><b>Tipi stabili</b>: interi per conteggi, byte e tempi Nostr; decimali solo per rapporti e velocità; <code>null</code> per "non misurato".</li>
+    <li><b>Gli errori sono documenti</b>: <code>"ok": false</code> e un oggetto <code>"error"</code> con <code>code</code>, <code>message</code>, <code>fix</code>; l'exit code resta quello della tabella.</li>
+    <li><b>Lo schema è nel repository</b>: <code>bigbrotr schema json doctor</code> stampa lo JSON Schema; la CI fallisce se lo schema generato differisce da quello salvato, come per <code>openapi.json</code>.</li>
+  </ol>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Cambiamento</th><th>Versione</th><th>Esempio</th></tr></thead>
+    <tbody>
+      <tr><td>Chiave nuova</td><td><code>/1</code> resta</td><td><code>doctor</code> aggiunge <code>"census"</code> a v0.5</td></tr>
+      <tr><td>Valore nuovo di un enum</td><td><code>/1</code> resta, se documentato come aperto</td><td><code>"health": "unknown"</code>; <code>"method": "import"</code></td></tr>
+      <tr><td>Chiave rinominata o tolta</td><td><code>/2</code></td><td><code>span_s</code> diventa <code>span</code> in ms</td></tr>
+      <tr><td>Tipo cambiato</td><td><code>/2</code></td><td>un conteggio da intero a stringa</td></tr>
+      <tr><td>Significato cambiato</td><td><code>/2</code></td><td><code>events</code> che inizia a contare anche le righe <code>meta</code> dopo averle escluse</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-10</span>Forma dell'output per i programmi<span class="st pill rec">consigliata</span></div>
+    <p class="why">Si congela con v0.1 per <code>doctor</code> (test di accettazione) e cresce con ogni comando. Rifarlo dopo vuol dire rompere ogni script.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Un documento con <code>"format"</code> versionato, NDJSON per gli elenchi, solo aggiunte dentro una versione</b> (D12, sul modello di <code>cargo --message-format json</code> e <code>ripgrep --json</code>). Niente <code>--jq</code>: <code>jq</code> esiste. Contro: ogni comando ha uno schema da mantenere.</div></li>
+      <li><span class="m">B</span><div><b>Selezione dei campi alla <code>gh</code></b> (<code>--json url,state</code>). Output piccoli; ogni combinazione di campi è un caso da testare, e manca la versione.</div></li>
+      <li><span class="m">C</span><div><b><code>--format table|json|yaml|csv</code></b>. Più formati; YAML e CSV non aggiungono nulla che <code>jq</code> e la resa in pipe non diano già.</div></li>
+    </ol>
+    <div class="dep">Si decide con: già raccomandata in D12; da confermare prima che il test v0.1 si congeli.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CLI-11</span>Cosa stampa <code>--json</code> quando il comando fallisce<span class="st pill open">da decidere</span></div>
+    <p class="why">Uno script che fa <code>bigbrotr status --json | jq .roles</code> deve capire il fallimento senza leggere stderr, e senza un parser che si rompe su un output vuoto.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Un documento con <code>"ok": false</code> e <code>"error"</code> su stdout, il testo per la persona su stderr, l'exit code della tabella.</b> Il programma legge sempre un JSON valido; la persona vede sempre il messaggio. Contro: due rese dell'errore da tenere uguali.</div></li>
+      <li><span class="m">B</span><div><b>Niente su stdout, solo stderr ed exit code.</b> Classico; <code>jq</code> riceve un input vuoto e lo script deve controllare il codice prima di ogni lettura.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-CLI-10 · Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<section class="s" id="stato">
+  <h2>Cosa è misurato e cosa no</h2>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Affermazione</th><th>Stato</th><th>Fonte o modo di verificarla</th></tr></thead>
+    <tbody>
+      <tr><td>Archivio del predecessore: 167,425,709 eventi, 3,864,316,584 avvistamenti, 19,286 relay, 111 GB di Parquet, raccolto 2026-03-15 → 2026-06-15</td><td><span class="pill meas">meas</span></td><td>manifest del corpus (<code>ARCHITECTURE.md</code>, "Size budget")</td></tr>
+      <tr><td>Criteri che <code>doctor --json</code> deve soddisfare a v0.1</td><td>criterio</td><td><code>ROADMAP.md</code>, "Exit criteria of v0.1"</td></tr>
+      <tr><td>Exit code 0/1/2 e JSON log su stderr</td><td>nel piano</td><td>issue a2, <code>p1-interfaces.md</code> §1</td></tr>
+      <tr><td>Exit 3, <code>"format"</code> versionato, <code>--confirm</code>, forma dei comandi</td><td>raccomandato</td><td>D12 in <code>DECISIONS-TO-TAKE.md</code></td></tr>
+      <tr><td>Exit 4, domande di <code>init</code>, resa in pipe, forma degli errori, avanzamento</td><td>proposta</td><td>questa pagina, scelte C-CLI-3, -7, -9, -15, -18</td></tr>
+      <tr><td>Dimensione del corpus in ClickHouse (0.23 TB), riserva per socket (0.94 MiB), 8.6 GB al mese a 20 relay</td><td><span class="pill est">est</span></td><td>studio B1 (byte per evento e per avvistamento misurati su ClickHouse con dati reali) e prova di carico, prima del congelamento di v0.2</td></tr>
+      <tr><td>Velocità e durate di import, export, backup, restore in tutti i terminali</td><td><span class="pill mock">mockup</span></td><td>si misurano con la prova di carico (v0.2) e il drill di ripristino (v0.3)</td></tr>
+      <tr><td>Testi di errore di <code>toml</code> e di clap</td><td>non verificato</td><td>nessun compilatore Rust usato per questa anteprima; i testi reali vanno ripresi dal primo prototipo</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="s" id="scelte">
+  <h2>Le scelte di questa pagina</h2>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Id</th><th>Domanda</th><th>★ Consigliata</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">C-CLI-1</td><td>Grammatica dei comandi</td><td>Ruoli e controlli come verbi, oggetti come sostantivo-verbo</td></tr>
+      <tr><td class="mono">C-CLI-2</td><td>Nomi dei comandi di lettura</td><td><code>event</code>, <code>author</code>, <code>coverage</code> come comandi</td></tr>
+      <tr><td class="mono">C-CLI-3</td><td><code>init</code> fa domande?</td><td>Solo su un TTY e senza <code>--preset</code>; ogni domanda ha un'opzione; stampa il comando equivalente</td></tr>
+      <tr><td class="mono">C-CLI-4</td><td>Nome dei punti di partenza</td><td>vedi C-PRD-4; qui <code>--preset</code> per obiettivo</td></tr>
+      <tr><td class="mono">C-CLI-5</td><td><code>relay add</code> con una lista nel file</td><td>Scrive solo nel registro e stampa la riga da aggiungere</td></tr>
+      <tr><td class="mono">C-CLI-6</td><td>Conferma delle azioni distruttive</td><td>Nome digitato su TTY, <code>--confirm=&lt;nome&gt;</code> fuori</td></tr>
+      <tr><td class="mono">C-CLI-7</td><td>Exit code per "non trovato"</td><td>4</td></tr>
+      <tr><td class="mono">C-CLI-8</td><td>Quanto dice un comando per default</td><td>Capito, piano, fasi, risultato, prossimo comando</td></tr>
+      <tr><td class="mono">C-CLI-9</td><td>Stile dell'avanzamento</td><td>Barre per fase, velocità misurata, tempo rimanente solo dopo 5 min</td></tr>
+      <tr><td class="mono">C-CLI-10</td><td>Forma dell'output per i programmi</td><td>Documento con <code>"format"</code> versionato, NDJSON per gli elenchi</td></tr>
+      <tr><td class="mono">C-CLI-11</td><td><code>--json</code> in caso di errore</td><td>Documento <code>"ok": false</code> su stdout, testo su stderr</td></tr>
+      <tr><td class="mono">C-CLI-12</td><td>Colori e simboli</td><td>Sobri, sui soli simboli, ripiego ASCII, <code>NO_COLOR</code></td></tr>
+      <tr><td class="mono">C-CLI-13</td><td>Formato degli id per le persone</td><td>Eventi in esadecimale, autori come <code>npub</code>; JSON in esadecimale</td></tr>
+      <tr><td class="mono">C-CLI-14</td><td>Fuso orario</td><td>Sempre UTC, sempre scritto</td></tr>
+      <tr><td class="mono">C-CLI-15</td><td>Output in una pipe senza <code>--json</code></td><td>Tabulazioni, niente intestazione, numeri nudi</td></tr>
+      <tr><td class="mono">C-CLI-16</td><td>Avvisi di <code>doctor</code> ed exit code</td><td>0 con avvisi, 3 con problemi, <code>--strict</code> per contare gli avvisi</td></tr>
+      <tr><td class="mono">C-CLI-17</td><td>Lingua dei messaggi</td><td><span class="pill done">deciso</span> Solo inglese</td></tr>
+      <tr><td class="mono">C-CLI-18</td><td>Forma dei messaggi d'errore</td><td>Cosa, perché con i numeri, comandi per andare avanti, stato finale</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

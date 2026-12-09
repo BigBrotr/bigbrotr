@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Componenti</title>
+<link rel="icon" href="assets/brand/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+.demo { background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius); padding: var(--space-5); margin: var(--space-4) 0; display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.demo.col { display: grid; gap: var(--space-4); }
+.spec { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: calc(-1 * var(--space-2)); }
+.empty { text-align: center; padding: var(--space-7) var(--space-5); }
+.empty img { width: 56px; height: 56px; opacity: 0.9; border-radius: 4px; }
+.empty h4 { margin: var(--space-3) 0 var(--space-1); }
+.empty p { margin: 0 auto var(--space-4); color: var(--muted); font-size: var(--text-sm); }
+.btn.danger { color: var(--alert-ink); border-color: var(--alert); background: transparent; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.seg { display: inline-flex; border: var(--hair) solid var(--line-strong); border-radius: var(--radius); overflow: hidden; }
+.seg button { font: 500 13px var(--font-text); padding: 7px 14px; border: none; background: var(--surface); color: var(--ink-2); cursor: pointer; }
+.seg button + button { border-left: var(--hair) solid var(--line-strong); }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.health { display: inline-flex; gap: 2px; }
+.health i { width: 6px; height: 18px; border-radius: 1px; background: var(--live); display: block; }
+.health i.w { background: var(--rec); } .health i.x { background: var(--alert); } .health i.n { background: var(--line); }
+.relayid { font-family: var(--font-mono); font-size: 12.5px; }
+.relayid .sch { color: var(--muted); }
+.hex { font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.02em; }
+.hex .mid { color: var(--muted); }
+.toast { display: flex; gap: var(--space-3); align-items: flex-start; background: var(--surface); border: var(--hair) solid var(--line-strong); border-radius: var(--radius); padding: var(--space-3) var(--space-4); box-shadow: var(--shadow); max-width: 440px; font-size: var(--text-sm); }
+.toast .ic { font-family: var(--font-mono); font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Indice"></aside>
+<main class="page">
+<div class="crumb"><a href="index.html">Viewfinder</a> · 02</div>
+<h1>Componenti</h1>
+<p class="lead">I pezzi da cui sono fatte l'interfaccia web, la documentazione e l'anteprima del prodotto. Tutti leggono i token: cambiano tema da soli e non contengono colori scritti a mano.</p>
+
+<section class="s" id="azioni">
+  <h2>Azioni e campi</h2>
+  <div class="demo">
+    <button class="btn primary">Avvia raccolta</button>
+    <button class="btn">Esporta Parquet</button>
+    <button class="btn ghost">Annulla</button>
+    <button class="btn danger">Blocca relay</button>
+    <button class="btn" disabled>In corso…</button>
+  </div>
+  <p class="spec">primary = viola del marchio, una per schermata · secondaria = bordo · ghost = testo · pericolo = solo bordo e testo</p>
+  <div class="demo">
+    <label class="field">Relay<input value="wss://relay.damus.io"></label>
+    <label class="field">Kind<select><option>1 · nota</option><option>0 · profilo</option><option>3 · contatti</option></select></label>
+    <div class="field">Intervallo<div class="seg"><button aria-pressed="false">24 h</button><button aria-pressed="true">7 g</button><button aria-pressed="false">30 g</button></div></div>
+  </div>
+</section>
+
+<section class="s" id="stato">
+  <h2>Stato, etichette, identificativi</h2>
+  <p>Lo stato si dice sempre con una parola e una forma, il colore aiuta soltanto. Gli identificativi lunghi (id evento, chiavi) si accorciano al centro e si copiano interi.</p>
+  <div class="demo">
+    <span class="pill rec">consigliata</span><span class="pill open">da decidere</span><span class="pill meas">misurato</span><span class="pill est">stima</span><span class="pill mock">mockup</span><span class="pill later">dopo</span>
+  </div>
+  <div class="demo">
+    <span class="stamp" style="color:var(--live-ink)">● live</span>
+    <span class="stamp" style="color:var(--rec-ink)">▲ lento</span>
+    <span class="stamp" style="color:var(--alert-ink)">✕ giù</span>
+    <span class="stamp">○ mai visto</span>
+    <span class="health" title="ultimi 12 controlli"><i></i><i></i><i></i><i class="w"></i><i></i><i></i><i></i><i class="x"></i><i></i><i></i><i></i><i class="n"></i></span>
+    <span class="relayid"><span class="sch">wss://</span>nos.lol</span>
+    <span class="hex">5c8e04b7<span class="mid">…</span>e2a91f03</span>
+    <span class="hex">npub1sg6p<span class="mid">…</span>q8wz7</span>
+  </div>
+</section>
+
+<section class="s" id="numeri">
+  <h2>Numeri e tabelle</h2>
+  <p>Numeri tabulari, allineati a destra, separatore delle migliaia sempre presente. Le intestazioni sono etichette in monospazio. Le stime hanno il segno ≈, le misure no.</p>
+  <div class="stats">
+    <div class="stat"><b>167,425,709</b><span>eventi · misurato</span></div>
+    <div class="stat"><b>23.1</b><span>avvistamenti per evento</span></div>
+    <div class="stat"><b>19,286</b><span>relay conosciuti</span></div>
+    <div class="stat"><b>≈ 1.4 TB</b><span>disco a un anno · stima</span></div>
+  </div>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Relay</th><th>Stato</th><th class="num">Eventi</th><th class="num">Latenza p50</th><th>Ultimi controlli</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">wss://relay.damus.io</td><td><span class="stamp" style="color:var(--live-ink)">● live</span></td><td class="num">41,208,113</td><td class="num">84 ms</td><td><span class="health"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></td></tr>
+      <tr><td class="mono">wss://nos.lol</td><td><span class="stamp" style="color:var(--live-ink)">● live</span></td><td class="num">29,775,402</td><td class="num">121 ms</td><td><span class="health"><i></i><i></i><i class="w"></i><i></i><i></i><i></i><i></i><i></i></span></td></tr>
+      <tr><td class="mono">wss://relay.nostr.band</td><td><span class="stamp" style="color:var(--rec-ink)">▲ lento</span></td><td class="num">18,002,946</td><td class="num">912 ms</td><td><span class="health"><i class="w"></i><i class="w"></i><i></i><i class="w"></i><i class="x"></i><i class="w"></i><i></i><i class="w"></i></span></td></tr>
+      <tr><td class="mono">wss://relay.example.org</td><td><span class="stamp" style="color:var(--alert-ink)">✕ giù</span></td><td class="num">402,117</td><td class="num">—</td><td><span class="health"><i></i><i class="x"></i><i class="x"></i><i class="x"></i><i class="x"></i><i class="x"></i><i class="x"></i><i class="x"></i></span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Dati di esempio <span class="pill mock">mockup</span>.</p>
+</section>
+
+<section class="s" id="blocchi">
+  <h2>Schede, avvisi, codice</h2>
+  <div class="cards">
+    <div class="card"><h4>collect</h4><p>Un attore per relay, REQ in tempo reale, NIP-77 dove c'è, REQ a pagine dove manca.</p></div>
+    <div class="card"><h4>census</h4><p>Scopre i relay, li misura (NIP-11, NIP-66), decide chi raccogliere.</p></div>
+    <div class="card"><h4>serve</h4><p>Pagine di stato, API, SQL in sola lettura, export.</p></div>
+  </div>
+  <div class="note">Una nota: informazione utile che non blocca.</div>
+  <div class="note w">Attenzione: il disco finisce tra circa 40 giorni al ritmo attuale.</div>
+  <div class="note o">Fatto: export completato, 12 file Parquet, 3,2 GB.</div>
+  <div class="demo col">
+    <div class="toast"><span class="ic" style="color:var(--alert-ink)">✕</span><div><b>Relay non raggiungibile</b><br><span class="muted">wss://relay.example.org · 8 tentativi falliti · riprova tra 15 min</span></div></div>
+  </div>
+  <pre class="code"><span class="c"># bigbrotr.toml · che cosa raccogliere</span>
+[collect]
+relays = <span class="s">"discovered"</span>
+provenance = <span class="s">"all"</span>
+
+[resources]
+memory = <span class="s">"8GB"</span>
+disk_free_min = <span class="s">"50GB"</span></pre>
+</section>
+
+<section class="s" id="scelte">
+  <h2>La scelta</h2>
+  <p>Il componente più usato dell'anteprima del prodotto: una domanda con un identificativo, le opzioni, la stella sulla raccomandazione, da cosa dipende.</p>
+  <div class="choice">
+    <div class="q"><span class="id">C-DAT-3</span>Dove vivono gli avvistamenti<span class="st pill rec">consigliata</span></div>
+    <p class="why">3,86 miliardi di righe oggi; crescono di circa 23 per evento.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>ClickHouse, ordinati per evento.</b> Compressione alta, letture per evento e per relay veloci.</div></li>
+      <li><span class="m">B</span><div><b>PostgreSQL partizionato.</b> Un sistema in meno, ma dieci volte il disco.</div></li>
+    </ol>
+    <div class="dep">Dipende da: spike S-2 (carico di scrittura). Si decide: prima di v0.2.</div>
+  </div>
+</section>
+
+<section class="s" id="vuoti">
+  <h2>Stati vuoti e attese</h2>
+  <div class="demo" style="display:block">
+    <div class="empty">
+      <img src="assets/brand/camera.svg" alt="">
+      <h4>Nessun relay ancora</h4>
+      <p>La telecamera è accesa ma non guarda niente. Aggiungi un relay o lascia lavorare il censimento.</p>
+      <button class="btn primary">Aggiungi un relay</button>
+    </div>
+  </div>
+  <p class="small muted">Lo stato vuoto usa la sola telecamera del logo e dice cosa fare. Le attese mostrano il dato che sta arrivando, non una rotella: "1,204 di 19,286 relay controllati".</p>
+</section>
+
+</main>
+</div>
+<script src="assets/frame.js"></script>
+</body>
+</html>

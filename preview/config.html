@@ -1,0 +1,1203 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Configurazione</title>
+<link rel="stylesheet" href="assets/site.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in site.css */
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.three > div { min-width: 0; display: flex; flex-direction: column; }
+.three .label { font-size: 12.5px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+.three .label b { color: var(--ink); font-family: var(--font-display); font-size: 15px; margin-right: 6px; }
+.three pre.code { font-size: 12px; line-height: 1.5; padding: 12px; margin: 0; flex: 1; }
+@media (max-width: 1100px) { .three { grid-template-columns: minmax(0, 1fr); } }
+.lv { display: inline-block; font-family: var(--font-mono); font-size: 12px; font-weight: 500; padding: 1px 7px; border-radius: 5px; border: 1px solid transparent; }
+.lv.full { color: var(--ok); background: var(--ok-soft); border-color: var(--ok); }
+.lv.lean { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent); }
+.lv.meta { color: var(--info); background: var(--info-soft); border-color: var(--info); }
+.lv.skip { color: var(--muted); background: var(--surface-2); border-color: var(--line); }
+table.t td.k { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
+table.t.mx td { font-size: 13.5px; }
+table.t.mx td:first-child { font-weight: 500; min-width: 190px; }
+table.t.mx td.c { text-align: center; }
+table.t.mx th.c { text-align: center; }
+.calc { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin: 16px 0; }
+.calc .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; }
+.calc label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.calc input { font: inherit; font-size: 14px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); min-width: 0; }
+.calc output { display: block; margin-top: 12px; }
+.calc pre { margin: 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; white-space: pre; overflow-x: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.calc .bad { color: var(--err); font-weight: 600; } .calc .good { color: var(--ok); font-weight: 600; }
+.keyhead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin: 26px 0 6px; }
+.keyhead h3 { margin: 0; font-family: var(--font-mono); font-weight: 500; font-size: 18px; }
+.keyhead .fam { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Indice"></aside>
+<main class="page">
+
+<div class="crumb"><a href="index.html">BigBrotr</a> · Il cuore tecnico</div>
+<h1>Configurazione</h1>
+<p class="lead">Un file, due famiglie di chiavi: <b>cosa</b> raccogliere, conservare e misurare, <b>quante</b> risorse usare. Tutto il resto è una costante del programma. Qui c'è il file intero per tre installazioni, ogni chiave con le sue conseguenze, i livelli di conservazione per kind, la provenienza, come il programma si adatta alle risorse, cosa cambia senza riavvio e come si leggono gli errori.</p>
+
+<div class="stats">
+  <div class="stat"><b>2</b><span>famiglie: cosa (<code>[collect]</code>, <code>[census]</code>) e quanto (<code>[resources]</code>)</span></div>
+  <div class="stat"><b>12 + 10</b><span>chiavi: 12 di raccolta e risorse, 10 di <code>[census]</code> da v0.5; nessuna nascosta</span></div>
+  <div class="stat"><b>4</b><span>livelli per kind: full · lean · meta · skip <span class="pill open">proposta</span></span></div>
+  <div class="stat"><b>983</b><span>righe TOML del vecchio piano Rust, con un resolver di 1,379 righe <span class="pill meas">meas</span></span></div>
+  <div class="stat"><b>1</b><span>comando che verifica tutto: <code>bigbrotr config check</code></span></div>
+</div>
+<p class="small muted">Base di partenza: la superficie di configurazione decisa il 2026-12-05 (due famiglie, chiavi <code>relays</code>, <code>networks</code>, <code>since</code>, <code>default</code>, <code>kinds</code>, <code>memory</code>, <code>disk_free_min</code>, <code>bandwidth</code>, <code>transfer_per_month</code>, <code>connections</code>). Questa pagina propone le aggiunte: il quarto livello (<code>meta</code>, e <code>header</code> rinominato <code>lean</code>), la chiave <code>provenance</code>, la chiave <code>keep</code> (scelta in C-DEP-15) e la tabella <code>[census]</code> (scelte in <a href="census.html">Scoperta e monitoraggio</a>). Sono scelte aperte, segnate come tali.</p>
+
+<!-- ============================================================ -->
+<section class="s" id="famiglie">
+  <h2>Due famiglie, nient'altro</h2>
+  <p>Chi installa BigBrotr decide due cose. <b>Cosa</b>: quali relay, quali reti, da quale data, quanto conservare di ogni kind, se tenere la provenienza; da v0.5 anche cosa misura e pubblica il censimento. <b>Quanto</b>: memoria, disco, banda, traffico mensile, socket. Le famiglie sono due tipi di impostazione, non due tabelle: la famiglia "cosa" ha la tabella <code>[collect]</code> e, da v0.5, <code>[census]</code> (cadenza, pubblicazione NIP-66, database geo dell'utente: descritta in <a href="census.html">Scoperta e monitoraggio</a>); la famiglia "quanto" ha solo <code>[resources]</code>. Il programma ricava da queste chiavi ogni limite interno: quote di memoria, riserva dei socket, pool dei permessi, soglie del regolatore. Lo stesso binario gira su un portatile con 20 relay e su un server con migliaia: cambiano solo i numeri.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 440" role="img" aria-label="Le due famiglie di chiavi e i meccanismi che ciascuna chiave regola">
+    <defs><marker id="fa1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker><marker id="fa2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fi"/></marker></defs>
+    <rect x="20" y="14" width="250" height="150" rx="8" class="ba"/>
+    <text x="36" y="40" font-size="14" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">[collect]</text><text x="128" y="40" font-size="12.5" class="ta">cosa</text>
+    <text x="36" y="66" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">relays · networks</text>
+    <text x="36" y="88" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">since · keep</text>
+    <text x="36" y="110" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">default · kinds</text>
+    <text x="36" y="132" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">provenance</text>
+    <text x="36" y="154" font-size="11" class="tm">filtri e piani dello storico</text>
+    <rect x="20" y="186" width="250" height="140" rx="8" class="bi"/>
+    <text x="36" y="212" font-size="14" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">[resources]</text><text x="148" y="212" font-size="12.5" style="fill:var(--info)">quanto</text>
+    <text x="36" y="238" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">memory · connections</text>
+    <text x="36" y="262" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">disk_free_min</text>
+    <text x="36" y="286" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">bandwidth</text>
+    <text x="36" y="308" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">transfer_per_month</text>
+    <rect x="560" y="14" width="420" height="40" rx="7" class="b"/><text x="576" y="39" font-size="12.5">registro → quali relay hanno un attore</text>
+    <rect x="560" y="58" width="420" height="40" rx="7" class="b"/><text x="576" y="83" font-size="12.5">pianificatore dello storico: finestre da <tspan font-family="IBM Plex Mono, ui-monospace, monospace">since</tspan> a oggi</text>
+    <rect x="560" y="102" width="420" height="40" rx="7" class="b"/><text x="576" y="127" font-size="12.5">filtri REQ e NEG, ammissione: livello per kind</text>
+    <rect x="560" y="146" width="420" height="40" rx="7" class="b"/><text x="576" y="171" font-size="12.5">catena di scrittura: righe di <tspan font-family="IBM Plex Mono, ui-monospace, monospace">sightings</tspan></text>
+    <rect x="560" y="196" width="420" height="40" rx="7" class="b"/><text x="576" y="221" font-size="12.5"><tspan font-family="IBM Plex Mono, ui-monospace, monospace">config env</tspan> → limiti di Compose, quote di memoria</text>
+    <rect x="560" y="240" width="420" height="40" rx="7" class="b"/><text x="576" y="265" font-size="12.5">riserva dei socket, pool live, rotazione</text>
+    <rect x="560" y="284" width="420" height="40" rx="7" class="b"/><text x="576" y="309" font-size="12.5">regolatore: guardie del disco, credito dello storico</text>
+    <line x1="270" y1="62" x2="557" y2="34" class="ea" marker-end="url(#fa1)"/>
+    <line x1="270" y1="84" x2="557" y2="78" class="ea" marker-end="url(#fa1)"/>
+    <line x1="270" y1="106" x2="557" y2="122" class="ea" marker-end="url(#fa1)"/>
+    <line x1="270" y1="128" x2="557" y2="166" class="ea" marker-end="url(#fa1)"/>
+    <line x1="270" y1="232" x2="557" y2="216" class="e" marker-end="url(#fa2)"/>
+    <line x1="270" y1="236" x2="557" y2="260" class="e" marker-end="url(#fa2)"/>
+    <line x1="270" y1="258" x2="557" y2="300" class="e" marker-end="url(#fa2)"/>
+    <line x1="270" y1="282" x2="557" y2="304" class="e" marker-end="url(#fa2)"/>
+    <line x1="270" y1="304" x2="557" y2="308" class="e" marker-end="url(#fa2)"/>
+    <rect x="20" y="346" width="250" height="84" rx="8" class="bw"/>
+    <text x="36" y="370" font-size="14" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">[census]</text><text x="118" y="370" font-size="12.5" class="tm">cosa · da v0.5</text>
+    <text x="36" y="394" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">cadence · canary · …</text>
+    <text x="36" y="416" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">[census.publish]</text>
+    <rect x="560" y="348" width="420" height="40" rx="7" class="b"/><text x="576" y="373" font-size="12.5">censimento: controlli, cadenza, database geo</text>
+    <rect x="560" y="392" width="420" height="40" rx="7" class="b"/><text x="576" y="417" font-size="12.5">pubblicazione NIP-66 (con la chiave del monitor)</text>
+    <line x1="270" y1="390" x2="557" y2="368" class="ea" marker-end="url(#fa1)"/>
+    <line x1="270" y1="412" x2="557" y2="412" class="ea" marker-end="url(#fa1)"/>
+  </svg>
+  <div class="cap">Ogni chiave regola uno o due meccanismi, e ogni meccanismo legge solo chiavi della sua famiglia. <code>[collect]</code> agisce sui dati (cosa entra e in che forma), <code>[census]</code> su cosa si misura e si pubblica, <code>[resources]</code> agisce sui limiti (quanto in fretta e con quanta memoria). Nessuna chiave cambia il significato di una riga già scritta.</div></div>
+
+  <h3>Cosa non è configurazione</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Cosa</th><th>Dove vive</th><th>Perché non nel file</th></tr></thead>
+    <tbody>
+      <tr><td>Password di ClickHouse e PostgreSQL, chiave del monitor NIP-66</td><td>variabili <code>BIGBROTR_*</code> (o <code>*_FILE</code>) nel <code>.env</code></td><td>Un segreto non entra mai in un file che si copia, si fa vedere o si mette in un backup insieme al resto. La pubblicazione NIP-66 è accesa solo con <code>[census.publish] enabled = true</code> <b>e</b> <code>BIGBROTR_MONITOR_KEY_FILE</code> (C-CEN-12): una senza l'altra è un errore.</td></tr>
+      <tr><td>Porte, volumi, indirizzi dei motori</td><td><code>compose.yaml</code> (o le unità systemd)</td><td>Sono fatti della macchina, non del prodotto; Compose li gestisce già.</td></tr>
+      <tr><td>Relay aggiunti o bloccati a mano</td><td>registro in PostgreSQL: <code>bigbrotr relay add | block | unblock</code></td><td>È stato, non configurazione: si applica senza riavvio e resta dopo un cambio di file.</td></tr>
+      <tr><td>Epoca, limiti per relay, soglie del regolatore, quote di memoria, cadenze dei lavori</td><td>costanti del codice (<a href="#costanti">tabella più sotto</a>)</td><td>Il vecchio piano Rust aveva 7 ricette, 983 righe di TOML e un resolver di 1,379 righe per un solo deployment <span class="pill meas">meas</span>. Una costante diventa chiave solo quando due installazioni reali hanno bisogno di valori diversi.</td></tr>
+      <tr><td>Export programmati</td><td>timer dell'host che chiama <code>bigbrotr export</code></td><td>Un export è un comando con un filtro, non uno stato del sistema.</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-1</span>Quante famiglie di chiavi?<span class="st pill open">da decidere</span></div>
+    <p class="why">Ogni chiave in più è una combinazione in più da validare, documentare e provare. Ogni chiave in meno è un'installazione che non si può adattare. Il confine decide quanto resta semplice il prodotto per sempre.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Due famiglie in tre tabelle: "cosa" (<code>[collect]</code>, da v0.5 <code>[census]</code>) e "quanto" (<code>[resources]</code>); una chiave sconosciuta è un errore.</b> Pro: 12 chiavi di raccolta e risorse, 10 del censimento, tutte con un default tranne <code>relays</code> e <code>memory</code>; un manuale di una pagina; ogni valore interno ricavato e stampato da <code>config check</code>. Contro: chi vuole cambiare un limite interno (per esempio l'epoca) deve aprire una issue e mostrare due casi reali.</div></li>
+      <li><span class="m">B</span><div><b>Tre famiglie: <code>[census]</code> come famiglia a sé.</b> Pro: il censimento ha un ruolo e un servizio suoi; una famiglia per ruolo. Contro: le chiavi del censimento dicono comunque <em>cosa</em> misurare e pubblicare; una famiglia in più non cambia nessuna regola, solo il manuale.</div></li>
+      <li><span class="m">C</span><div><b>Tre, con <code>[serve]</code></b> (porte, quote SQL, limiti HTTP). Pro: chi espone l'API regola i limiti senza ricompilare. Contro: le porte sono già in Compose; le quote hanno valori sensati che nessuno ha ancora chiesto di cambiare.</div></li>
+      <li><span class="m">D</span><div><b>Un blocco <code>[advanced]</code></b> con le costanti esposte. Pro: massima libertà. Contro: è la strada del vecchio piano; ogni costante esposta diventa un contratto e una combinazione non provata.</div></li>
+    </ol>
+    <div class="dep">Base: decisione del 2026-12-05 ("configuration has two kinds only"); <code>[census]</code> dentro "cosa" è la proposta di questa pagina. · Si decide con: scelta del proprietario. · Si riapre se: due installazioni reali chiedono valori diversi di una costante.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="tre">
+  <h2>Tre installazioni, lo stesso file</h2>
+  <p>Tre file completi, scritti da <code>bigbrotr init --preset &lt;obiettivo&gt;</code> su tre macchine. Il preset risponde alla prima domanda (cosa raccogliere), la macchina alla seconda: <code>init</code> legge RAM e disco e scrive <code>[resources]</code> (C-PRD-4 ★, C-DEP-5). I nomi dei preset sono quelli di <a href="product.html#installazione">Il prodotto</a>: starter, home, archive, observatory, relay-watch, service; qui tre di loro. Le macchine sono le taglie piccola, media e grande di <a href="deploy.html#taglie">Installare e gestire</a>, e le stime di disco e banda vengono dal suo calcolatore. I commenti nel file sono quelli che <code>init</code> scrive davvero: brevi, in inglese, uno per chiave.</p>
+
+  <div class="three">
+    <div>
+      <div class="label"><b>home</b>mini PC · 8 GB · 250 GB · 20 relay</div>
+<pre class="code"><span class="c"># bigbrotr.toml · preset home</span>
+<span class="c"># written by: bigbrotr init --preset home</span>
+<span class="c">#   --dedicated, 2027-02-12</span>
+
+<span class="k">[collect]</span>
+<span class="c"># the 20 seed relays of this release;</span>
+<span class="c"># edit freely</span>
+relays = [
+  <span class="s">"wss://relay.damus.io"</span>,
+  <span class="s">"wss://nos.lol"</span>,
+  <span class="s">"wss://relay.primal.net"</span>,
+  <span class="s">"wss://relay.snort.social"</span>,
+  <span class="s">"wss://purplepag.es"</span>,
+  <span class="c"># … 15 more</span>
+]
+networks = [<span class="s">"clearnet"</span>]
+<span class="c"># oldest created_at history asks for:</span>
+<span class="c"># a date or an age</span>
+since = <span class="s">"12 months"</span>
+<span class="c"># whole months older than this are</span>
+<span class="c"># dropped by maintain</span>
+keep = <span class="s">"12 months"</span>
+<span class="c"># "all": every relay that had it</span>
+<span class="c"># "off": first relay and time only</span>
+provenance = <span class="s">"all"</span>
+<span class="c"># level of a kind not listed below</span>
+default = <span class="s">"lean"</span>
+
+<span class="k">[collect.kinds]</span>
+<span class="s">"0"</span> = <span class="s">"full"</span>       <span class="c"># profiles</span>
+<span class="s">"1"</span> = <span class="s">"full"</span>       <span class="c"># notes</span>
+<span class="s">"3"</span> = <span class="s">"full"</span>       <span class="c"># follow lists</span>
+<span class="s">"10002"</span> = <span class="s">"full"</span>   <span class="c"># relay lists</span>
+<span class="s">"7"</span> = <span class="s">"meta"</span>       <span class="c"># reactions</span>
+ephemeral = <span class="s">"skip"</span> <span class="c"># 20000-29999</span>
+
+<span class="k">[census]</span>
+<span class="c"># fewer checks, for small machines</span>
+cadence = <span class="s">"light"</span>
+
+<span class="k">[census.publish]</span>
+<span class="c"># NIP-66 needs this and</span>
+<span class="c"># BIGBROTR_MONITOR_KEY_FILE</span>
+enabled = <span class="n">false</span>
+
+<span class="k">[resources]</span>
+<span class="c"># 75% of 8 GB RAM (--dedicated)</span>
+memory = <span class="s">"6GB"</span>
+<span class="c"># inserts refused below this</span>
+disk_free_min = <span class="s">"15%"</span>
+<span class="c"># history ceiling; live not limited</span>
+bandwidth = <span class="s">"2MB/s"</span>
+<span class="c"># "0" = no monthly limit</span>
+transfer_per_month = <span class="s">"500GB"</span>
+<span class="c"># sockets open at one time</span>
+connections = <span class="n">100</span></pre>
+    </div>
+    <div>
+      <div class="label"><b>archive</b>workstation · 32 GB · 2 TB · 300 relay</div>
+<pre class="code"><span class="c"># bigbrotr.toml · preset archive</span>
+<span class="c"># written by: bigbrotr init --preset</span>
+<span class="c">#   archive, 2027-02-12; edited after</span>
+
+<span class="k">[collect]</span>
+<span class="c"># edited: 300 relays pasted from our</span>
+<span class="c"># own list (init writes the 20 seeds)</span>
+relays = [
+  <span class="s">"wss://relay.damus.io"</span>,
+  <span class="s">"wss://nos.lol"</span>,
+  <span class="c"># … 298 more</span>
+]
+networks = [<span class="s">"clearnet"</span>]
+since = <span class="s">"2024-01-01"</span>
+provenance = <span class="s">"all"</span>
+<span class="c"># the archive must serve events back</span>
+default = <span class="s">"full"</span>
+
+<span class="k">[collect.kinds]</span>
+ephemeral = <span class="s">"skip"</span>
+<span class="c"># edited: encrypted or opaque</span>
+<span class="c"># payloads keep who, when and tags,</span>
+<span class="c"># not the content</span>
+<span class="s">"4"</span> = <span class="s">"lean"</span>       <span class="c"># NIP-04 DM</span>
+<span class="s">"1059"</span> = <span class="s">"lean"</span>    <span class="c"># gift wrap</span>
+<span class="s">"30078"</span> = <span class="s">"lean"</span>   <span class="c"># app data</span>
+
+<span class="k">[census]</span>
+<span class="c"># checks the 300 relays above</span>
+cadence = <span class="s">"standard"</span>
+
+<span class="k">[census.publish]</span>
+enabled = <span class="n">false</span>
+
+<span class="k">[resources]</span>
+<span class="c"># half of 32 GB RAM</span>
+memory = <span class="s">"16GB"</span>
+disk_free_min = <span class="s">"15%"</span>
+bandwidth = <span class="s">"20MB/s"</span>
+<span class="c"># live alone is about 3.4TB a month</span>
+<span class="c"># here (est); history gets the rest</span>
+transfer_per_month = <span class="s">"5TB"</span>
+<span class="c"># 300 relays x (1 live + 2 history)</span>
+connections = <span class="n">900</span></pre>
+    </div>
+    <div>
+      <div class="label"><b>observatory</b>server · 64 GB · 8 TB+ · tutta la rete</div>
+<pre class="code"><span class="c"># bigbrotr.toml · preset observatory</span>
+<span class="c"># written by: bigbrotr init --preset</span>
+<span class="c">#   observatory, 2027-02-12</span>
+
+<span class="k">[collect]</span>
+<span class="c"># every active relay of the registry;</span>
+<span class="c"># census adds new ones (from v0.5)</span>
+relays = <span class="s">"discovered"</span>
+networks = [<span class="s">"clearnet"</span>, <span class="s">"tor"</span>]
+since = <span class="s">"2020-01-01"</span>
+provenance = <span class="s">"all"</span>
+default = <span class="s">"full"</span>
+
+<span class="k">[collect.kinds]</span>
+<span class="c"># relays do not store them either</span>
+ephemeral = <span class="s">"skip"</span>
+<span class="s">"4"</span> = <span class="s">"lean"</span>       <span class="c"># NIP-04 DM</span>
+<span class="s">"1059"</span> = <span class="s">"lean"</span>    <span class="c"># gift wrap</span>
+
+<span class="k">[census]</span>
+<span class="c"># checks every discovered relay</span>
+cadence = <span class="s">"standard"</span>
+geo_database = <span class="s">"/var/lib/bigbrotr/geo/country.mmdb"</span>
+asn_database = <span class="s">"/var/lib/bigbrotr/geo/asn.mmdb"</span>
+
+<span class="k">[census.publish]</span>
+<span class="c"># turned on after init; also needs</span>
+<span class="c"># BIGBROTR_MONITOR_KEY_FILE in .env</span>
+enabled = <span class="n">true</span>
+relays = [<span class="s">"wss://relay.damus.io"</span>, <span class="s">"wss://nos.lol"</span>]
+
+<span class="k">[resources]</span>
+<span class="c"># half of 64 GB RAM; computed</span>
+<span class="c"># minimum for 6000 sockets: 29GB</span>
+memory = <span class="s">"32GB"</span>
+disk_free_min = <span class="s">"15%"</span>
+bandwidth = <span class="s">"60MB/s"</span>
+transfer_per_month = <span class="s">"0"</span>
+<span class="c"># live first; history and audit get</span>
+<span class="c"># at least 10%</span>
+connections = <span class="n">6000</span></pre>
+    </div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> URL e date sono esempi. <code>[collect.kinds]</code> è una sotto-tabella TOML normale: equivale a <code>kinds = { … }</code> su una riga, ma tiene un commento per kind. Le chiavi numeriche vanno tra virgolette (in TOML una chiave nuda non può iniziare con una cifra e restare un numero). <code>init</code> scrive <code>memory</code> come metà della RAM, o tre quarti con <code>--dedicated</code> (C-DEP-5). Il file di archive mostra la cosa normale: <code>init</code> dà un punto di partenza, l'utente lo modifica.</p>
+
+  <h3>Chiave per chiave</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Chiave</th><th>home</th><th>archive</th><th>observatory</th><th>Cosa regola</th><th>Se manca (C-CFG-6)</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><a href="#relay">relays</a></td><td>20 URL</td><td>300 URL</td><td><code>"discovered"</code></td><td>Quali relay ricevono un attore</td><td class="x">obbligatoria</td></tr>
+      <tr><td class="k"><a href="#relay">networks</a></td><td>clearnet</td><td>clearnet</td><td>clearnet, tor</td><td>Quali reti si contattano: <code>clearnet</code>, <code>tor</code>, da v0.7 <code>i2p</code> e <code>loki</code> (lo stesso valore del tag <code>n</code> di NIP-66); ogni rete overlay accende il suo proxy in Compose</td><td><code>["clearnet"]</code></td></tr>
+      <tr><td class="k"><a href="#finestra">since</a></td><td class="k">"12 months"</td><td class="k">2024-01-01</td><td class="k">2020-01-01</td><td>Il <code>created_at</code> più vecchio che lo storico chiede: una data o una durata</td><td><code>"2020-01-01"</code></td></tr>
+      <tr><td class="k"><a href="#finestra">keep</a></td><td class="k">"12 months"</td><td>—</td><td>—</td><td>Mesi interi più vecchi di così: <code>maintain</code> li toglie e lascia un marcatore, così una domanda su quel periodo risponde "removed", mai "absent" (C-DEP-15)</td><td>nessuna: si tiene tutto</td></tr>
+      <tr><td class="k"><a href="#provenienza">provenance</a></td><td>all</td><td>all</td><td>all</td><td><code>"all"</code>: una riga di <code>sightings</code> per relay. <code>"off"</code>: una riga per evento, con il primo relay e la prima ora (C-CFG-5)</td><td><code>"all"</code></td></tr>
+      <tr><td class="k"><a href="#livelli">default</a></td><td><span class="lv lean">lean</span></td><td><span class="lv full">full</span></td><td><span class="lv full">full</span></td><td>Il livello dei kind non elencati</td><td><code>"full"</code></td></tr>
+      <tr><td class="k"><a href="#kind">kinds</a></td><td>6 regole</td><td>4 regole</td><td>3 regole</td><td>Livello per kind, intervallo o classe NIP-01</td><td>nessuna regola</td></tr>
+      <tr><td class="k"><a href="#risorse">memory</a></td><td>6GB</td><td>16GB</td><td>32GB</td><td>Tutto lo stack; da qui le quote e i limiti di Compose</td><td class="x">obbligatoria (C-DEP-5)</td></tr>
+      <tr><td class="k"><a href="#risorse">disk_free_min</a></td><td>15%</td><td>15%</td><td>15%</td><td>Tre soglie: storico fermo a 25%, live in pausa a 20%, ClickHouse rifiuta a 15%</td><td><code>"15%"</code></td></tr>
+      <tr><td class="k"><a href="#risorse">bandwidth</a></td><td>2MB/s</td><td>20MB/s</td><td>60MB/s</td><td>Tetto della banda in download dello storico; il live non ha tetto</td><td><code>"5MB/s"</code></td></tr>
+      <tr><td class="k"><a href="#risorse">transfer_per_month</a></td><td>500GB</td><td>5TB</td><td>0 (nessuno)</td><td>Il regolatore distribuisce lo storico sul mese</td><td><code>"0"</code></td></tr>
+      <tr><td class="k"><a href="#risorse">connections</a></td><td>100</td><td>900</td><td>6000</td><td>Socket aperti insieme; da qui la riserva di memoria</td><td>3 × relay elencati, almeno 100; obbligatoria con <code>"discovered"</code></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="census-keys">[census] (da v0.5)</h3>
+  <p>Il censimento ha la sua tabella nella famiglia "cosa". Quali relay misura non è una chiave: segue <code>[collect] relays</code> (C-CEN-2 A; con una lista misura solo quella lista, con <code>"discovered"</code> tutto il registro). Una chiave <code>scope</code> esisterebbe solo con C-CEN-2 B. Ogni chiave qui sotto ha un default, quindi un file senza <code>[census]</code> è valido. Il meccanismo è in <a href="census.html">Scoperta e monitoraggio</a>.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Chiave</th><th>Default</th><th>Valori</th><th>Cosa regola</th><th>Scelta</th></tr></thead>
+    <tbody>
+      <tr><td class="k">cadence</td><td class="k">"standard"</td><td><code>"standard"</code> · <code>"light"</code></td><td>Ogni quanto gira ogni controllo; <code>light</code> per macchine piccole: rtt 30 min, NIP-11 6 h, il resto 24 h</td><td><a href="census.html">C-CEN-9</a></td></tr>
+      <tr><td class="k">canary</td><td class="k">[]</td><td>lista di URL</td><td>I relay che dicono se è giù la rete di questa macchina, non il relay; vuota: i 3 con più giri riusciti negli ultimi 7 giorni</td><td>C-CEN-11</td></tr>
+      <tr><td class="k">directories</td><td class="k">[]</td><td><code>[{ name, url, path }]</code></td><td>Elenchi HTTP esterni come fonte di URL; spenti finché l'utente non li scrive</td><td>C-CEN-3</td></tr>
+      <tr><td class="k">write_probe</td><td class="k">false</td><td><code>true</code> · <code>false</code></td><td>Sonda di scrittura: al massimo una per relay all'ora, kind 22456 effimero, chiave usa e getta</td><td>C-CEN-8</td></tr>
+      <tr><td class="k">geo_database</td><td class="k">""</td><td>percorso di un file <code>.mmdb</code></td><td>Controllo <code>geo</code> (paese); vuoto: il controllo è <code>skipped</code></td><td>C-CEN-19</td></tr>
+      <tr><td class="k">asn_database</td><td class="k">""</td><td>percorso di un file <code>.mmdb</code></td><td>Controllo <code>net</code> (ASN); vuoto: <code>skipped</code></td><td>C-CEN-19</td></tr>
+      <tr><td class="k">geohash_precision</td><td class="k">4</td><td>0–9</td><td>Precisione del tag <code>g</code> nel 30166; 0: nessun tag <code>g</code></td><td>C-CEN-20</td></tr>
+      <tr><td class="k">[census.publish] enabled</td><td class="k">false</td><td><code>true</code> · <code>false</code></td><td>Pubblicazione NIP-66. Accesa solo con <code>enabled = true</code> <b>e</b> <code>BIGBROTR_MONITOR_KEY_FILE</code>; una senza l'altra è un errore di configurazione (uscita 2)</td><td>C-CEN-12</td></tr>
+      <tr><td class="k">[census.publish] relays</td><td class="k">[]</td><td>lista di URL</td><td>Dove vanno 10166, 30166 e la lista 10002 del monitor; obbligatoria con <code>enabled = true</code></td><td>C-CEN-17</td></tr>
+      <tr><td class="k">[census.publish.profile]</td><td>assente</td><td><code>name</code>, <code>about</code></td><td>Il kind 0 del monitor, solo se l'utente lo scrive: nessun nome inventato</td><td>C-CEN-17</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Cosa ne esce</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th></th><th class="num">home</th><th class="num">archive</th><th class="num">observatory</th><th>Da dove</th></tr></thead>
+    <tbody>
+      <tr><td>Eventi nuovi al giorno</td><td class="num">400,000</td><td class="num">3,000,000</td><td class="num">10,000,000</td><td>ipotesi delle taglie piccola, media e grande di <a href="deploy.html#taglie">deploy</a> <span class="pill est">est</span></td></tr>
+      <tr><td>Disco al mese</td><td class="num">8.6 GB</td><td class="num">106 GB</td><td class="num">392 GB</td><td>calcolatore di deploy, fattori di <a href="data.html#dimensioni">data</a> <span class="pill est">est</span>; per observatory conta tutto <code>full</code>: con 4 e 1059 <code>lean</code> scende (studio A)</td></tr>
+      <tr><td>Quota di memoria del collector</td><td class="num">1.08 GB</td><td class="num">3.88 GB</td><td class="num">8.36 GB</td><td>(memory − 2.15 GB fissi) × 28% <span class="pill est">est</span></td></tr>
+      <tr><td>Riserva dei socket</td><td class="num">0.10 GB</td><td class="num">0.89 GB</td><td class="num">5.91 GB</td><td>connections × 0.94 MiB</td></tr>
+      <tr><td>Mappa di deduplica (48 h)</td><td class="num">0.04 GB</td><td class="num">0.34 GB</td><td class="num">1.12 GB</td><td>2 giorni × eventi al giorno × 56 B</td></tr>
+      <tr><td>Traffico live al mese</td><td class="num">0.24 TB</td><td class="num">3.4 TB</td><td class="num">17.3 TB</td><td>eventi × copie × 2,500 B <span class="pill est">est</span></td></tr>
+      <tr><td>Storico, media possibile</td><td class="num">0.10 MB/s</td><td class="num">0.62 MB/s</td><td class="num">60 MB/s</td><td>(transfer − live) ÷ 30 giorni, al massimo <code>bandwidth</code></td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-6</span>Chiavi obbligatorie e valori di default<span class="st pill open">da decidere</span></div>
+    <p class="why">Un default sbagliato agisce in silenzio per mesi (una data di inizio troppo recente, una banda troppo alta per la linea di casa). Troppe chiavi obbligatorie rendono il primo file difficile da scrivere a mano.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Obbligatorie solo <code>relays</code> e <code>memory</code></b> (più <code>connections</code> con <code>"discovered"</code>); le altre hanno i default della tabella, e <code>config check</code> stampa ogni valore usato, scritto o di default. Pro: un file di due righe funziona; nessun default è invisibile. Contro: <code>since = "2020-01-01"</code> per default chiede tutta la storia di Nostr; su una linea lenta lo frena solo <code>bandwidth</code>.</div></li>
+      <li><span class="m">B</span><div><b>Tutte obbligatorie.</b> Pro: nessuna sorpresa. Contro: dodici righe da scrivere anche per provare; in pratica tutti copiano il file di <code>init</code>, che è già A.</div></li>
+      <li><span class="m">C</span><div><b>Tutte con default, <code>memory</code> rilevata.</b> Pro: zero configurazione. Contro: due avvii sulla stessa macchina possono dare limiti diversi (C-DEP-5 B); <code>relays</code> senza valore non ha un significato onesto.</div></li>
+    </ol>
+    <div class="dep">Collegata a: C-PRD-4 (preset), C-DEP-4 e C-CLI-3 (come <code>init</code> scrive il file), C-DEP-5 (<code>memory</code>). · Si decide con: scelta del proprietario.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="evento">
+  <h2>Cosa firma un evento, e cosa resta verificabile</h2>
+  <p>I livelli di conservazione hanno senso solo se si guarda cosa protegge la crittografia di Nostr. L'id è lo sha256 di sei campi; la firma Schnorr firma l'id, non i campi. Quindi chi ha id, pubkey e firma può sempre verificare che quella chiave ha firmato quell'id. Ma solo chi ha anche tag e contenuto può ricalcolare l'id e dimostrare che quell'id corrisponde a quei campi.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 320" role="img" aria-label="Struttura di un evento Nostr: l'id è lo sha256 di sei campi, la firma firma l'id">
+    <defs><marker id="ev1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker><marker id="ev2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fo"/></marker></defs>
+    <rect x="20" y="14" width="300" height="296" rx="8" class="b"/>
+    <text x="36" y="38" font-size="13" font-weight="600">evento Nostr (NIP-01)</text>
+    <rect x="30" y="56" width="280" height="30" rx="5" class="b2"/><text x="42" y="76" font-size="12.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">id</text><text x="300" y="76" font-size="11" text-anchor="end" class="tm">32 B · sha256</text>
+    <rect x="30" y="92" width="280" height="30" rx="5" class="b2"/><text x="42" y="112" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">pubkey</text><text x="300" y="112" font-size="11" text-anchor="end" class="tm">32 B · chiave x-only</text>
+    <rect x="30" y="128" width="280" height="30" rx="5" class="b2"/><text x="42" y="148" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">created_at</text><text x="300" y="148" font-size="11" text-anchor="end" class="tm">secondi, dichiarati</text>
+    <rect x="30" y="164" width="280" height="30" rx="5" class="b2"/><text x="42" y="184" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">kind</text><text x="300" y="184" font-size="11" text-anchor="end" class="tm">0–65535</text>
+    <rect x="30" y="200" width="280" height="30" rx="5" class="b2"/><text x="42" y="220" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">tags</text><text x="300" y="220" font-size="11" text-anchor="end" class="tm">[["p", …], ["e", …], …]</text>
+    <rect x="30" y="236" width="280" height="30" rx="5" class="b2"/><text x="42" y="256" font-size="12.5" font-family="IBM Plex Mono, ui-monospace, monospace">content</text><text x="300" y="256" font-size="11" text-anchor="end" class="tm">testo, anche cifrato</text>
+    <rect x="30" y="272" width="280" height="30" rx="5" class="b2"/><text x="42" y="292" font-size="12.5" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">sig</text><text x="300" y="292" font-size="11" text-anchor="end" class="tm">64 B · Schnorr</text>
+    <line x1="310" y1="107" x2="378" y2="132" class="ea" marker-end="url(#ev1)"/>
+    <line x1="310" y1="143" x2="378" y2="146" class="ea" marker-end="url(#ev1)"/>
+    <line x1="310" y1="179" x2="378" y2="160" class="ea" marker-end="url(#ev1)"/>
+    <line x1="310" y1="215" x2="378" y2="174" class="ea" marker-end="url(#ev1)"/>
+    <line x1="310" y1="251" x2="378" y2="188" class="ea" marker-end="url(#ev1)"/>
+    <rect x="380" y="118" width="232" height="84" rx="8" class="ba"/>
+    <text x="396" y="142" font-size="12.5" font-weight="600">sha256 dell'array JSON</text>
+    <text x="396" y="164" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">[0, pubkey, created_at,</text>
+    <text x="396" y="182" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace"> kind, tags, content]</text>
+    <line x1="612" y1="160" x2="648" y2="160" class="ea" marker-end="url(#ev1)"/>
+    <rect x="650" y="140" width="100" height="40" rx="7" class="b"/>
+    <text x="700" y="160" font-size="13" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">id</text>
+    <text x="700" y="174" font-size="10.5" text-anchor="middle" class="tm">= il campo id</text>
+    <line x1="750" y1="160" x2="786" y2="160" class="e" marker-end="url(#ev2)"/>
+    <rect x="788" y="118" width="192" height="84" rx="8" class="bo"/>
+    <text x="804" y="142" font-size="12.5" font-weight="600">Schnorr (BIP-340)</text>
+    <text x="804" y="164" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">sig = sign(key, id)</text>
+    <text x="804" y="184" font-size="11.5" class="tm">verifica: id · pubkey · sig</text>
+    <path d="M310,100 L884,100 L884,116" class="ed" marker-end="url(#ev2)"/>
+    <text x="700" y="94" font-size="11" text-anchor="middle" class="tm">pubkey</text>
+    <path d="M310,287 L884,287 L884,204" class="ed" marker-end="url(#ev2)"/>
+    <text x="700" y="281" font-size="11" text-anchor="middle" class="tm">sig</text>
+    <text x="496" y="232" font-size="11.5" text-anchor="middle" class="ta">ricalcolare l'id richiede tutti e sei i campi</text>
+    <text x="874" y="258" font-size="11.5" text-anchor="end" class="tok">verificare la firma richiede tre campi</text>
+  </svg>
+  <div class="cap">L'id lega i sei campi; la firma lega l'id alla chiave. Senza <code>content</code> (o senza <code>tags</code>) la firma resta verificabile, ma l'id non si ricalcola più: non si può dimostrare quale contenuto avesse l'evento, e non lo si può restituire come evento Nostr valido.</div></div>
+
+  <div class="tablewrap"><table class="t mx">
+    <thead><tr><th>Campo</th><th class="c"><span class="lv full">full</span></th><th class="c"><span class="lv lean">lean</span></th><th class="c"><span class="lv meta">meta</span></th><th class="c"><span class="lv skip">skip</span></th><th>Colonna in <a href="data.html#events"><code>events</code></a></th></tr></thead>
+    <tbody>
+      <tr><td><code>id</code>, <code>pubkey</code>, <code>created_at</code>, <code>kind</code></td><td class="c y">sì</td><td class="c y">sì</td><td class="c y">sì</td><td class="c x">—</td><td>32 + 32 B senza compressione utile; kind e data si comprimono bene</td></tr>
+      <tr><td><code>sig</code></td><td class="c y">sì</td><td class="c y">sì</td><td class="c x">no <span class="small muted">(C-CFG-4)</span></td><td class="c x">—</td><td>64 B, non si comprime; zeri a <code>meta</code></td></tr>
+      <tr><td><code>tags</code></td><td class="c y">sì</td><td class="c y">sì</td><td class="c x">vuoto</td><td class="c x">—</td><td><code>Array(Array(String))</code>, <code>[]</code> a <code>meta</code></td></tr>
+      <tr><td><code>content</code></td><td class="c y">sì</td><td class="c x">vuoto</td><td class="c x">vuoto</td><td class="c x">—</td><td><code>''</code> a <code>lean</code> e <code>meta</code></td></tr>
+      <tr><td><code>content_len</code> (non firmato)</td><td class="c y">sì</td><td class="c y">sì</td><td class="c y">sì</td><td class="c x">—</td><td>byte del contenuto ricevuto: le statistiche di byte restano esatte</td></tr>
+      <tr><td>avvistamenti in <code>sightings</code></td><td class="c y">sì</td><td class="c y">sì</td><td class="c y">sì</td><td class="c x">—</td><td>secondo <code>provenance</code></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="livelli">
+  <h2>Livelli di conservazione per kind</h2>
+  <p>Per ogni kind chi installa sceglie quanto tenere. La verifica di id e firma avviene <b>sempre all'ingresso, sull'evento intero</b>: il livello decide solo cosa si scrive dopo. Un evento <code>lean</code> o <code>meta</code> è stato verificato quanto uno <code>full</code>; semplicemente non lo si può più restituire così com'era.</p>
+
+  <div class="cards">
+    <div class="card"><h4><span class="lv full">full</span></h4><p>L'evento intero. Si restituisce firmato, si ricalcola l'id, si cerca nel testo. ≈ 1,150 B in <code>events</code> <span class="pill est">est</span>.</p></div>
+    <div class="card"><h4><span class="lv lean">lean</span></h4><p>Tutto tranne <code>content</code>; tiene <code>content_len</code>. Chi, quando, quale kind, a chi risponde (tag). ≈ 106 B + tag <span class="pill est">est</span>.</p></div>
+    <div class="card"><h4><span class="lv meta">meta</span></h4><p>id, pubkey, kind, created_at, più <code>content_len</code> (non firmato). Conta e data gli eventi, nient'altro. ≈ 42 B <span class="pill est">est</span>.</p></div>
+    <div class="card"><h4><span class="lv skip">skip</span></h4><p>Contato per kind nella sessione, poi scartato. Il kind entra nel filtro della sessione: la sua assenza resta "sconosciuta", mai "zero".</p></div>
+  </div>
+
+  <h3>La matrice delle conseguenze</h3>
+  <div class="tablewrap"><table class="t mx">
+    <thead><tr><th>Conseguenza</th><th><span class="lv full">full</span></th><th><span class="lv lean">lean</span></th><th><span class="lv meta">meta</span></th><th><span class="lv skip">skip</span></th></tr></thead>
+    <tbody>
+      <tr><td>Verifica all'ingresso (id ricalcolato, firma)</td><td class="y">sì, sull'evento intero</td><td class="y">sì, prima di togliere <code>content</code></td><td class="y">sì, prima di togliere tag e contenuto</td><td class="h">no: contato e scartato prima della verifica (C-CFG-21)</td></tr>
+      <tr><td>Riverificare la firma più tardi (id · pubkey · sig)</td><td class="y">sì</td><td class="y">sì</td><td class="x">no: la firma non si tiene (C-CFG-4)</td><td>—</td></tr>
+      <tr><td>Dimostrare che l'id corrisponde al contenuto</td><td class="y">sì: l'id si ricalcola dai campi</td><td class="x">no</td><td class="x">no; anche kind e data restano una nostra dichiarazione</td><td>—</td></tr>
+      <tr><td>Deduplica (mappa in RAM id → created_at, livello)</td><td class="y">sì</td><td class="y">sì; una copia arrivata quando il kind è diventato <code>full</code> si riscrive</td><td class="y">sì, come <code>lean</code></td><td class="h">no: ogni copia si riconta</td></tr>
+      <tr><td>Storico e audit con NIP-77 (servono id e <code>created_at</code>)</td><td class="y">sì</td><td class="y">sì</td><td class="y">sì</td><td class="h">con <code>default = "skip"</code> il filtro elenca solo i kind conservati; con un default aperto vedi C-CFG-9</td></tr>
+      <tr><td>Provenienza (righe di <code>sightings</code>)</td><td class="y">secondo <code>provenance</code></td><td class="y">come full</td><td class="y">come full</td><td class="x">nessuna riga; solo il conteggio nella sessione</td></tr>
+      <tr><td>Domande per tag (<code>#p</code>, <code>#e</code>, <code>#t</code>, <code>#d</code>)</td><td class="y">sì</td><td class="y">sì: <code>tags</code> e la derivata <code>tags</code> restano</td><td class="x">no: <code>tags = []</code></td><td class="x">no</td></tr>
+      <tr><td>Stato corrente (ultimo profilo, ultimi follow, indirizzabili)</td><td class="y">sì</td><td class="h">il vincitore sì; ma un kind 0 <code>lean</code> non ha i campi del profilo</td><td class="h">replaceable sì (kind, pubkey, data bastano); addressable no: manca il tag <code>d</code></td><td class="x">no</td></tr>
+      <tr><td>Ricerca nel testo (v0.9)</td><td class="y">sì</td><td class="x">no</td><td class="x">no</td><td class="x">no</td></tr>
+      <tr><td>Restituire l'evento (HTTP, relay d'archivio, MCP)</td><td class="y">sì, evento firmato valido</td><td class="h">HTTP: oggetto parziale con <code>"stored": "lean"</code> e <code>content</code> null; mai dal relay d'archivio</td><td class="h">come <code>lean</code>, con <code>"stored": "meta"</code>, <code>tags</code> e <code>sig</code> null</td><td class="x">no</td></tr>
+      <tr><td>Export</td><td class="y">Parquet e JSONL</td><td class="h">solo Parquet, colonna <code>level</code> (C-DATA-17)</td><td class="h">solo Parquet</td><td class="x">—; il manifest dice che il kind era <code>skip</code></td></tr>
+      <tr><td>Statistiche: eventi, autori, byte per kind</td><td class="y">esatte</td><td class="y">esatte (<code>content_len</code>)</td><td class="y">esatte (<code>content_len</code>)</td><td class="h">solo copie viste per sessione</td></tr>
+      <tr><td>Byte per evento: <code>events</code> + derivate</td><td>1,150 + 83 B</td><td>≈ 106 B + tag + 83 B</td><td>≈ 42 + 18 B</td><td>0</td></tr>
+      <tr><td>Disco a 10 G eventi tutti a questo livello, <code>provenance = "all"</code>, r = 23.08</td><td><b>13.7 TB</b></td><td><b>5.8 TB</b> (tag 250 B)</td><td><b>2.0 TB</b></td><td>0</td></tr>
+      <tr><td>Passare dopo a un livello più ricco</td><td>—</td><td class="y">la riga full sostituisce la lean al primo arrivo o audit</td><td class="y">come <code>lean</code></td><td class="h">le sessioni passate hanno <code>skip</code> nel filtro: l'assenza passata resta sconosciuta; l'audit (v0.4) riempie</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Tutti i byte sono <span class="pill est">est</span>, con i fattori della <a href="data.html#dimensioni">tabella delle dimensioni</a>. Aritmetica per evento: full 1,150 + 127 (sightings, 23.08 × 5.5) + 15 (altro record) + 83 = 1,375 B; lean 106 + 250 + 127 + 15 + 83 = 581 B; meta 42 + 127 + 15 + 18 = 202 B. A <code>meta</code> la provenienza è quasi due terzi del disco: il livello e <code>provenance</code> vanno letti insieme. I 250 B di tag di un evento <code>lean</code> sono un'ipotesi; lo studio A misura il peso dei tag per kind.</p>
+
+  <h3>Cambiare livello a un kind</h3>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="Passaggi tra livelli: verso il più ricco le righe si sostituiscono, verso il più povero le righe restano">
+    <defs><marker id="lv1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker><marker id="lv2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <text x="500" y="24" font-size="12" text-anchor="middle" class="ta">verso destra: le copie nuove si scrivono al livello nuovo, l'audit riscarica la storia,</text>
+    <text x="500" y="42" font-size="12" text-anchor="middle" class="ta">e la riga più ricca vince il merge (regola della versione di events)</text>
+    <rect x="30" y="86" width="180" height="70" rx="8" class="b2"/><text x="120" y="114" font-size="15" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">skip</text><text x="120" y="136" font-size="11.5" text-anchor="middle" class="tm">0 B · contato</text>
+    <rect x="280" y="86" width="180" height="70" rx="8" class="bi"/><text x="370" y="114" font-size="15" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">meta</text><text x="370" y="136" font-size="11.5" text-anchor="middle" class="tm">level 1 · ≈ 60 B</text>
+    <rect x="530" y="86" width="180" height="70" rx="8" class="ba"/><text x="620" y="114" font-size="15" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">lean</text><text x="620" y="136" font-size="11.5" text-anchor="middle" class="tm">level 2 · ≈ 439 B</text>
+    <rect x="780" y="86" width="180" height="70" rx="8" class="bo"/><text x="870" y="114" font-size="15" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">full</text><text x="870" y="136" font-size="11.5" text-anchor="middle" class="tm">level 3 · ≈ 1,233 B</text>
+    <line x1="212" y1="106" x2="277" y2="106" class="ea" marker-end="url(#lv1)"/>
+    <line x1="462" y1="106" x2="527" y2="106" class="ea" marker-end="url(#lv1)"/>
+    <line x1="712" y1="106" x2="777" y2="106" class="ea" marker-end="url(#lv1)"/>
+    <line x1="277" y1="138" x2="213" y2="138" class="ed" marker-end="url(#lv2)"/>
+    <line x1="527" y1="138" x2="463" y2="138" class="ed" marker-end="url(#lv2)"/>
+    <line x1="777" y1="138" x2="713" y2="138" class="ed" marker-end="url(#lv2)"/>
+    <text x="500" y="196" font-size="12" text-anchor="middle" class="tm">verso sinistra: le righe già scritte restano come sono; solo le copie nuove si scrivono più povere;</text>
+    <text x="500" y="214" font-size="12" text-anchor="middle" class="tm">lo spazio si libera solo con un comando esplicito (C-CFG-7). Da skip in su: il passato resta "sconosciuto"</text>
+    <text x="500" y="236" font-size="11" text-anchor="middle" class="tm">byte nei nodi: events + derivate, senza provenienza (est)</text>
+  </svg>
+  <div class="cap">I livelli sono ordinati: è ciò che permette alla regola <code>ver = 65536 × level + (65535 − ins)</code> di <a href="data.html#livelli">events</a> di scegliere sempre una sola riga. Un ordine totale è anche il motivo per cui non si propongono interruttori liberi per campo (C-CFG-2 C).</div></div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config check</span>
+bigbrotr.toml  <span class="ok">ok</span>   sha256 5be0…91c2   running: collect 3f9a…07d1 (since 2027-03-02 08:14)
+
+<b>changes against the running configuration</b>
+  [collect.kinds] "30023"  lean <span class="dim">→</span> full
+      new copies of kind 30023 are stored full
+      481,220 stored lean rows become full when a copy arrives again (live or audit)
+      audit refetch of kind 30023 since 2024-01-01: about 1.2 GB of bodies <span class="dim">(est)</span>
+  [collect.kinds] "4"      full <span class="dim">→</span> lean
+      new copies of kind 4 are stored without content
+      <span class="warn">12,804,117 stored full rows stay full</span>: nothing is deleted
+      to free their content (about 9.8 GB): bigbrotr prune --kind 4 --to lean
+  [collect.kinds] "7"      <span class="dim">(new)</span> skip
+      kind 7 is counted and dropped; sessions name it in their filter
+      past absence of kind 7 stays unknown, never zero
+
+<b>apply</b>   restart collect: docker compose restart collect
+          live sockets close for a few seconds; the gap is fetched again as req</div>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>config check</code> confronta il file con l'hash che il ruolo ha scritto nel log all'avvio e stampa l'effetto di ogni modifica sui dati già scritti. Nessuna modifica di livello cancella righe.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-2</span>Granularità dei livelli<span class="st pill open">da decidere</span></div>
+    <p class="why">Il livello entra nella regola della versione di <code>events</code>, quindi nel merge: va fissato prima del congelamento delle chiavi a v0.2 (C-DATA-2). Più livelli danno più controllo sul disco; meno livelli sono meno casi da provare.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Quattro livelli ordinati: <code>full</code>, <code>lean</code>, <code>meta</code>, <code>skip</code>.</b> Pro: <code>meta</code> dà conteggi, date e autori esatti di un kind a circa 60 B per evento invece di 439 (<code>lean</code>) o 1,233 (<code>full</code>) <span class="pill est">est</span>; la colonna <code>level</code> a tre valori costa zero byte in più di oggi. Contro: un caso in più in ogni test di lettura e di export.</div></li>
+      <li><span class="m">B</span><div><b>Tre livelli: <code>full</code>, <code>header</code>, <code>skip</code></b> (la decisione del 2026-12-05, già verificata su ClickHouse 26.8.56.12). Pro: già provata; meno codice. Contro: per contare un kind voluminoso bisogna tenerne i tag, che per alcuni kind pesano quanto il contenuto.</div></li>
+      <li><span class="m">C</span><div><b>Interruttori per campo</b> (<code>content</code>, <code>tags</code>, <code>sig</code> per kind). Pro: massimo controllo. Contro: otto combinazioni senza un ordine totale: la regola della versione non sa più quale riga è "più ricca"; ogni lettura deve sapere quali campi esistono.</div></li>
+    </ol>
+    <div class="dep">Dipende da: studio A (peso dei tag per kind). · Blocca: C-DATA-2. · Si decide con: scelta del proprietario, prima di v0.2.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-3</span>Nomi dei livelli<span class="st pill open">da decidere</span></div>
+    <p class="why">I nomi compaiono nel file, nell'output di <code>config check</code>, nell'API (<code>"level"</code>), nel manifest degli export e nell'interfaccia web. Si cambiano una volta sola, prima che esistano file di utenti.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>full</code> · <code>lean</code> · <code>meta</code> · <code>skip</code>.</b> Pro: quattro parole corte, ordinate dal più ricco; <code>meta</code> dice "solo metadati". Contro: <code>lean</code> non dice da solo che manca il contenuto (lo dice il commento di <code>init</code>).</div></li>
+      <li><span class="m">B</span><div><b><code>full</code> · <code>header</code> · <code>ids</code> · <code>skip</code>.</b> Pro: <code>header</code> è il nome di oggi nel DDL e in DECISIONS. Contro: "header" fa pensare ai soli campi d'intestazione, cioè proprio a <code>meta</code>; altri documenti del progetto lo usano già in quel senso.</div></li>
+      <li><span class="m">C</span><div><b><code>full</code> · <code>no-content</code> · <code>index</code> · <code>drop</code>.</b> Pro: descrittivi. Contro: lunghi; <code>drop</code> fa pensare a una cancellazione di dati già scritti.</div></li>
+    </ol>
+    <div class="dep">Se A: un file con <code>"header"</code> dà un errore che suggerisce <code>"lean"</code> (vedi <a href="#errori">errori</a>). · Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-7</span>Abbassare il livello di un kind già raccolto<span class="st pill open">da decidere</span></div>
+    <p class="why">Il disco si riempie e l'utente passa i messaggi cifrati da <code>full</code> a <code>lean</code>. Le righe vecchie devono perdere il contenuto? Una cancellazione è irreversibile: nessun relay ridà gli orari di arrivo, e molti non ridanno nemmeno il corpo.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Le righe restano; un comando esplicito libera lo spazio:</b> <code>bigbrotr prune --kind 4 --to lean [--before 2026-11]</code> riscrive le partizioni interessate, una alla volta, quando il regolatore dà credito, e chiede <code>--confirm=prune</code> fuori da un terminale. Pro: un errore di battitura nel file non cancella mai niente. Contro: due passi per liberare spazio.</div></li>
+      <li><span class="m">B</span><div><b>Riscrittura automatica</b> appena il livello scende. Pro: il file dice sempre la verità sul disco. Contro: un <code>default = "meta"</code> scritto per sbaglio svuota l'archivio in background.</div></li>
+      <li><span class="m">C</span><div><b>Mai.</b> Pro: nessun codice di riscrittura. Contro: l'unica via per liberare spazio è un nuovo archivio.</div></li>
+    </ol>
+    <div class="dep">Release: <code>prune</code> con <code>maintain</code>, non prima di v0.6. · Si decide con: scelta di progetto.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="firma">
+  <h2>La firma nelle righe meta: tenerla o no?</h2>
+  <p>La firma è 64 byte che non si comprimono: in una riga <code>meta</code> sarebbe più della metà. Che cosa compra? Senza tag e contenuto l'id non si ricalcola più, quindi la firma dimostra solo che la chiave P ha firmato <em>un</em> hash E. Non dimostra kind, data o contenuto. A <code>full</code> e <code>lean</code> la firma resta in ogni caso: a <code>full</code> fa parte dell'evento restituibile, a <code>lean</code> lega l'autore all'id e ai tag tenuti.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Con la riga <code>meta</code> …</th><th>senza la firma (★)</th><th>con la firma</th></tr></thead>
+    <tbody>
+      <tr><td>"la chiave P ha firmato l'hash E"</td><td class="h">nostra dichiarazione (verificata all'ingresso, sull'evento intero)</td><td class="y">dimostrabile da chiunque</td></tr>
+      <tr><td>kind, <code>created_at</code> e contenuto di E</td><td class="h">nostra dichiarazione</td><td class="h">nostra dichiarazione: la firma non li copre senza i campi</td></tr>
+      <tr><td>Una copia completa trovata altrove corrisponde a E?</td><td class="y">sì: si ricalcola l'id; la firma arriva con la copia</td><td class="y">sì</td></tr>
+      <tr><td>Byte per evento in <code>events</code></td><td>≈ 42 B</td><td>≈ 106 B</td></tr>
+      <tr><td>A 10 G eventi <code>meta</code></td><td>0.42 TB</td><td>1.06 TB (+0.64 TB)</td></tr>
+      <tr><td>API, export, MCP</td><td class="y"><code>sig</code> null, come la definizione di <code>meta</code> usata in tutto il sito</td><td class="h">un campo in più da spiegare in ogni superficie</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Byte <span class="pill est">est</span>: 32 B di id senza compressione utile, più circa 10 B per kind, autore, data e <code>content_len</code> compressi; con la firma 32 + 64 + 10. La colonna <code>sig</code> resta nello schema: a <code>meta</code> contiene zeri, che ZSTD riduce quasi a niente (<a href="data.html#events">data</a>).</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-4</span>La firma nelle righe <code>meta</code>?<span class="st pill open">da decidere</span></div>
+    <p class="why">Decide la definizione di <code>meta</code> che API, export, interfaccia e calcolatori usano. Cambia il peso di <code>events</code>, quindi va deciso prima di v0.2.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>No: <code>meta</code> è id, pubkey, kind, <code>created_at</code></b> (più <code>content_len</code>, non firmato). Pro: ≈ 42 B invece di 106 (−60%) <span class="pill est">est</span>; la definizione resta quella del quadro del prodotto; <code>meta</code> serve a contare, e una firma su un id senza campi prova poco. Contro: "P ha pubblicato E" è la nostra parola; per una prova serve <code>lean</code> o <code>full</code>.</div></li>
+      <li><span class="m">B</span><div><b>Sì, a ogni livello conservato.</b> Pro: ogni riga si riverifica da sola, anche fra dieci anni; una regola sola per la colonna. Contro: 64 B per evento (0.64 TB a 10 G) per una prova che non copre kind, data e contenuto; tutte le pagine che descrivono <code>meta</code> cambiano.</div></li>
+      <li><span class="m">C</span><div><b>Facoltativa per installazione</b> (<code>signatures = "keep" | "drop-meta"</code> in <code>[collect]</code>). Pro: chi vuole la prova la tiene. Contro: una chiave in più; due export della stessa versione hanno forme diverse.</div></li>
+    </ol>
+    <div class="dep">Dipende da: C-CFG-2. · Si decide con: scelta del proprietario, prima di v0.2.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="provenienza">
+  <h2>Provenienza: tutta, o spenta?</h2>
+  <p>La provenienza dice quale relay aveva quale evento, e da quando. È il dato che nessun altro archivio tiene, ed è anche la tabella più grande in righe: 23.08 avvistamenti per evento nell'archivio Python <span class="pill meas">meas</span>. Chi raccoglie da pochi relay paga poco; chi conserva quasi tutto a <code>meta</code> paga soprattutto questa. I valori sono due, <code>"all"</code> e <code>"off"</code>; <code>"off"</code> tiene una riga per evento, con il primo relay e la prima ora (C-CFG-5).</p>
+
+  <div class="split" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px">
+  <div>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event 4ffe721d…51afd --provenance</span>
+<b>kind 1</b> · 2bcf76c7…fc31 · created 2026-12-08 14:21:07
+stored <span class="ok">full</span> · provenance <b>all</b> · 21 relays
+
+  first_seen               src   relay
+  2026-12-08 14:21:07.412  live  wss://nos.lol
+  2026-12-08 14:21:07.455  live  wss://relay.damus.io
+  2026-12-08 14:21:07.981  live  wss://relay.primal.net
+  2026-12-08 14:21:09.130  live  wss://nostr.wine
+  2026-12-08 15:02:44.019  neg   wss://nostr.oxtr.dev
+  2026-12-08 18:40:02.337  req   wss://relay.snort.social
+  <span class="dim">… 15 more (--all)</span>
+<span class="dim">live: arrived · neg: in a NIP-77 set · req: on request</span></div>
+  </div>
+  <div>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event 4ffe721d…51afd --provenance</span>
+<b>kind 1</b> · 2bcf76c7…fc31 · created 2026-12-08 14:21:07
+stored <span class="ok">full</span> · provenance <b>off</b>
+
+  first_seen               src   relay
+  2026-12-08 14:21:07.412  live  wss://nos.lol
+
+<span class="warn">provenance = "off"</span> in this install: only the first
+copy is recorded. Which other relays had this event,
+and whether they still have it, is unknown.</div>
+  </div>
+  </div>
+  <p class="termcap"><span class="pill mock">mockup</span> Lo stesso evento nelle due modalità. Con <code>off</code> resta l'ora del primo arrivo (utile per la regola "una data nel futuro non vince", per la deduplica e per gli export per giorno d'inserimento), ma non chi altro lo aveva.</p>
+
+  <h3>Cosa costa e cosa si perde</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th></th><th><code>provenance = "all"</code></th><th><code>provenance = "off"</code></th></tr></thead>
+    <tbody>
+      <tr><td>Righe di <code>sightings</code> per evento</td><td>r (23.08 misurato su tutta la rete <span class="pill meas">meas</span>; circa 8 con 20 relay <span class="pill est">est</span>)</td><td>1</td></tr>
+      <tr><td>Byte per evento</td><td>r × 5.5 B: 44 B a r = 8, 127 B a r = 23.08, 193 B a r = 35 <span class="pill est">est</span></td><td>≈ 8 B: un id solo per riga si comprime peggio <span class="pill est">est</span></td></tr>
+      <tr><td>Risparmio, taglia piccola (718 B per evento ricevuto)</td><td>—</td><td>0.9 × (44 − 8) = 32 B, il 4.5% <span class="pill est">est</span></td></tr>
+      <tr><td>Risparmio, taglia grande (1,306 B per evento ricevuto)</td><td>—</td><td>0.95 × (127 − 8) = 113 B, l'8.7% <span class="pill est">est</span></td></tr>
+      <tr><td>Risparmio con tutto a <code>meta</code> (202 B)</td><td>—</td><td>119 B, il 59% <span class="pill est">est</span></td></tr>
+      <tr><td>Domande del catalogo</td><td class="y">tutte</td><td class="x">perse: quali relay hanno E (31–36), relay → eventi (37–41), presenza e assenza (33, 34, 36), rispetto delle cancellazioni (30), replica e propagazione (64–67), sovrapposizione (71, 72)</td></tr>
+      <tr><td>Storico e audit con NIP-77</td><td class="y">insieme locale per relay: si scambiano solo le differenze, circa 66 B per copia una volta</td><td class="x">nessun insieme per relay: o insieme vuoto (ogni giro di audit riscarica tutti gli id del relay) o insieme globale (la differenza è tutto ciò che il relay non ha)</td></tr>
+      <tr><td>Transizioni <code>gone</code> / <code>back</code></td><td class="y">sì (da v0.4)</td><td class="x">no</td></tr>
+      <tr><td>Accenderla dopo</td><td>—</td><td class="h">da quel momento tutte le righe; per il passato l'audit ricostruisce la presenza come <code>neg</code> e <code>req</code>, mai gli orari di arrivo</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">Rete <span class="pill est">est</span>, per 1.4 G eventi a 35 copie: il metodo Python 416 TB, <code>REQ</code> con i corpi interi 122.5 TB, NIP-77 circa 6.7 TB (gli id di ogni copia, 1.4 G × 35 × 66 B = 3.2 TB, più ogni corpo una volta, 1.4 G × 2,500 B = 3.5 TB). Con <code>off</code> e insiemi vuoti i 3.2 TB di id si ripagano a ogni giro completo di audit, invece di una volta sola.</p>
+
+  <div class="note w"><b>Cosa scrive <code>config check</code></b> con <code>provenance = "off"</code>: un avviso, la stima degli id riscaricati per giro di audit, e le domande che l'interfaccia mostrerà come "not recorded in this install". Nessun errore: è una scelta legittima per chi vuole solo i corpi.</div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-5</span>Provenienza: valori e significato di "off"<span class="st pill open">da decidere</span></div>
+    <p class="why">La decisione del 2026-12-05 dice "provenance is always on". Il quadro del prodotto la mette tra le scelte di chi installa, con due valori: <code>all</code> e <code>off</code>. "Spenta" può voler dire zero righe o una riga per evento: la differenza decide quali meccanismi interni restano veri.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>"all"</code> (default) o <code>"off"</code>; <code>off</code> scrive una riga per evento, con il primo relay e la prima ora.</b> Pro: restano veri l'invariante "nessun evento senza avvistamento", la lettura di ripiego della deduplica sulla chiave di <code>sightings</code>, la regola del futuro di <code>current</code>, gli export per <code>ins</code>; nessun ramo di codice senza <code>sightings</code>. Contro: circa 8 B per evento anche "spenta"; la parola <code>off</code> va spiegata in una riga del commento.</div></li>
+      <li><span class="m">B</span><div><b><code>"all"</code> o <code>"off"</code> con zero righe.</b> Pro: il risparmio massimo; la parola dice esattamente cosa succede. Contro: la deduplica perde la lettura di ripiego, <code>current</code> perde <code>first_seen</code>, <code>doctor</code> perde un invariante: tre percorsi da scrivere e provare due volte, per 8 B.</div></li>
+      <li><span class="m">C</span><div><b>Sempre <code>"all"</code></b> (la decisione di oggi). Pro: un solo percorso; l'archivio ha sempre il suo dato più prezioso. Contro: chi vuole solo i corpi paga dal 4.5% al 59% di disco in più senza poterlo evitare.</div></li>
+    </ol>
+    <div class="dep">Con A o B: una riga nuova in DECISIONS che sostituisce "provenance is always on". Le pagine <a href="collect.html#conservazione">Raccolta</a>, <a href="web.html">Interfaccia web</a> e <a href="deploy.html">Installare</a> descrivono <code>off</code> secondo questa scelta. · Si decide con: scelta del proprietario, prima di v0.2.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="kind">
+  <h2>Kind, intervalli e classi</h2>
+  <p>Una regola di <code>kinds</code> ha a sinistra un kind, un intervallo o una classe di NIP-01, a destra un livello. I kind vanno da 0 a 65535; NIP-01 ne divide una parte in quattro classi con comportamenti diversi nei relay. I nomi delle classi sono gli unici "preset" proposti: li definisce il protocollo, non il progetto.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 176" role="img" aria-label="Classi di kind di NIP-01 sulla retta dei kind, non in scala">
+    <text x="20" y="28" font-size="12.5" font-weight="600">kind 0 → 65535 · non in scala</text>
+    <rect x="20" y="42" width="50" height="40" rx="3" class="bi"/><text x="45" y="66" font-size="11" text-anchor="middle">0</text>
+    <rect x="70" y="42" width="50" height="40" rx="3" class="bo"/><text x="95" y="66" font-size="11" text-anchor="middle">1–2</text>
+    <rect x="120" y="42" width="40" height="40" rx="3" class="bi"/><text x="140" y="66" font-size="11" text-anchor="middle">3</text>
+    <rect x="160" y="42" width="90" height="40" rx="3" class="bo"/><text x="205" y="66" font-size="11" text-anchor="middle">4–44</text>
+    <rect x="250" y="42" width="90" height="40" rx="3" class="b2"/><text x="295" y="66" font-size="11" text-anchor="middle">45–999</text>
+    <rect x="340" y="42" width="150" height="40" rx="3" class="bo"/><text x="415" y="66" font-size="11" text-anchor="middle">1000–9999</text>
+    <rect x="490" y="42" width="140" height="40" rx="3" class="bi"/><text x="560" y="66" font-size="11" text-anchor="middle">10000–19999</text>
+    <rect x="630" y="42" width="140" height="40" rx="3" class="bw"/><text x="700" y="66" font-size="11" text-anchor="middle">20000–29999</text>
+    <rect x="770" y="42" width="140" height="40" rx="3" class="ba"/><text x="840" y="66" font-size="11" text-anchor="middle">30000–39999</text>
+    <rect x="910" y="42" width="70" height="40" rx="3" class="b2"/><text x="945" y="66" font-size="11" text-anchor="middle">40000+</text>
+    <rect x="20" y="104" width="12" height="12" class="bo"/><text x="38" y="114" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">regular</text><text x="104" y="114" font-size="11.5" class="tm">si tiene ogni evento</text>
+    <rect x="250" y="104" width="12" height="12" class="bi"/><text x="268" y="114" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">replaceable</text><text x="364" y="114" font-size="11.5" class="tm">vale l'ultimo per (kind, pubkey)</text>
+    <rect x="570" y="104" width="12" height="12" class="bw"/><text x="588" y="114" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">ephemeral</text><text x="668" y="114" font-size="11.5" class="tm">i relay non li conservano</text>
+    <rect x="20" y="132" width="12" height="12" class="ba"/><text x="38" y="142" font-size="12" font-family="IBM Plex Mono, ui-monospace, monospace">addressable</text><text x="134" y="142" font-size="11.5" class="tm">vale l'ultimo per (kind, pubkey, tag d)</text>
+    <rect x="450" y="132" width="12" height="12" class="b2"/><text x="468" y="142" font-size="11.5" class="tm">nessuna classe in NIP-01: solo numeri e intervalli</text>
+    <text x="20" y="168" font-size="11.5" class="tm">precedenza: "7"  &gt;  "1000-1999"  &gt;  "1000-9999"  &gt;  regular  &gt;  default</text>
+  </svg>
+  <div class="cap">Le quattro classi di NIP-01. Gli intervalli 45–999 e da 40000 in su non hanno classe: si raggiungono solo con numeri e intervalli. Un evento con kind fuori da 0–65535 non entra: la colonna <code>kind</code> è <code>UInt16</code>.</div></div>
+
+  <h3>Sintassi e precedenza</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Chiave</th><th>Significa</th><th>Esempio</th></tr></thead>
+    <tbody>
+      <tr><td class="k">"7"</td><td>un kind; tra virgolette, senza zeri iniziali</td><td><code>"7" = "meta"</code></td></tr>
+      <tr><td class="k">"1000-1999"</td><td>un intervallo chiuso, estremi compresi</td><td><code>"30000-30099" = "lean"</code></td></tr>
+      <tr><td class="k">regular · replaceable · ephemeral · addressable</td><td>una classe di NIP-01</td><td><code>ephemeral = "skip"</code></td></tr>
+      <tr><td class="k">default (fuori dalla tabella)</td><td>ogni kind che nessuna regola copre</td><td><code>default = "full"</code></td></tr>
+    </tbody>
+  </table></div>
+  <p>Vince sempre la regola più specifica: un kind singolo batte un intervallo, un intervallo più stretto batte uno più largo, ogni intervallo batte una classe, ogni regola batte <code>default</code>. Due intervalli che si sovrappongono senza che uno contenga l'altro sono un errore, perché nessuno dei due è più specifico. Così il livello di un kind non dipende mai dall'ordine delle righe nel file.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config check --kind 1 --kind 4 --kind 7 --kind 1059 --kind 30023 --kind 20001 --kind 45000</span>
+bigbrotr.toml  <span class="ok">ok</span>   (preset home)
+
+  kind   level   rule                     NIP-01 class
+     1   <span class="ok">full</span>    "1" = "full"             regular
+     4   <span class="ac">lean</span>    default = "lean"         regular
+     7   <span class="cy">meta</span>    "7" = "meta"             regular
+  1059   <span class="ac">lean</span>    default = "lean"         regular
+ 30023   <span class="ac">lean</span>    default = "lean"         addressable
+ 20001   <span class="dim">skip</span>    ephemeral = "skip"       ephemeral
+ 45000   <span class="ac">lean</span>    default = "lean"         (none)
+
+<b>live filter</b>      {"limit":0}  <span class="dim">all kinds; skipped kinds dropped at admission</span>
+<b>history filter</b>   all kinds  <span class="dim">relays do not store ephemeral events, so none arrive</span></div>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>--kind</code> spiega quale regola decide un kind. È la risposta alla domanda "perché questo evento non ha il contenuto?" senza leggere il file a mente.</p>
+
+  <h3>Cosa chiedono i filtri</h3>
+  <p>Con <code>default = "skip"</code> il programma chiede ai relay solo i kind conservati: il filtro <code>REQ</code> e il filtro di <code>NEG-OPEN</code> li elencano, e il relay non spende banda per il resto. Un filtro NIP-01 però è una lista, non un intervallo: <code>"30000-39999"</code> sarebbero 10,000 valori. Proposta: il filtro elenca i kind quando le regole conservate sono al massimo 64 kind in tutto; altrimenti chiede tutto e scarta all'ammissione, e <code>config check</code> lo dice. Con un default diverso da <code>skip</code> il filtro chiede sempre tutti i kind: NIP-01 non ha la negazione.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-8</span>Sintassi delle regole e preset<span class="st pill open">da decidere</span></div>
+    <p class="why">Chi installa ragiona per gruppi ("i messaggi privati", "i social"), il protocollo per numeri. Un preset comodo oggi è una lista di kind da mantenere per sempre.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Numeri, intervalli chiusi e le quattro classi di NIP-01; vince la regola più specifica; sovrapposizioni parziali vietate.</b> Pro: nessuna lista mantenuta dal progetto; il significato non cambia tra versioni. Contro: "i messaggi privati" vanno scritti come <code>"4"</code>, <code>"1059"</code>, … (i commenti di <code>init</code> aiutano).</div></li>
+      <li><span class="m">B</span><div><b>Anche preset tematici</b> (<code>dm</code>, <code>social</code>, <code>zaps</code>, <code>long-form</code>, <code>lists</code>). Pro: file più corti, intenzione leggibile. Contro: quando nasce un nuovo kind di messaggi privati, un aggiornamento cambia cosa conserva un archivio senza che l'utente tocchi il file.</div></li>
+      <li><span class="m">C</span><div><b>Solo numeri e intervalli.</b> Pro: la regola più semplice. Contro: <code>"20000-29999"</code> invece di <code>ephemeral</code> è più facile da sbagliare.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta di progetto. Se B: ogni preset con la sua lista versionata nel manifest degli export.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-9</span><code>skip</code> con un default aperto e NIP-77<span class="st pill open">da decidere</span></div>
+    <p class="why">Con <code>default = "full"</code> e <code>"4" = "skip"</code>, i relay conservano i kind 4 e li mettono nei loro insiemi NIP-77. NIP-77 dà solo id, non kind: a ogni audit quegli id risultano "mancanti", il programma scarica il corpo, vede kind 4 e lo scarta. A ogni giro. Il kind 4 è tra i più pesanti (i kind 4, 1059 e 30078 erano il 63% dei byte in un campione del 2026-12-04 <span class="pill est">est</span>).</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>config check</code> avvisa e propone <code>meta</code>; gli id scartati restano nella mappa di deduplica per 48 h come "skipped".</b> Pro: nessuna tabella nuova; dentro le 48 h niente si riscarica; <code>meta</code> (≈ 60 B per evento) ferma i riscarichi per sempre. Contro: chi ignora l'avviso riscarica i corpi saltati a ogni audit.</div></li>
+      <li><span class="m">B</span><div><b>Una derivata <code>skipped (created_at, id)</code></b> usata solo per costruire gli insiemi NIP-77. Pro: <code>skip</code> resta vero e non costa banda. Contro: circa 40 B per evento saltato: quasi il prezzo di <code>meta</code> (≈ 60 B), senza i suoi benefici.</div></li>
+      <li><span class="m">C</span><div><b>Trasformare in silenzio <code>skip</code> in <code>meta</code></b> per i kind che i relay conservano. Pro: nessun riscarico. Contro: il file dice una cosa e il disco un'altra.</div></li>
+    </ol>
+    <div class="dep">Non riguarda gli effimeri: i relay non li conservano, quindi non sono negli insiemi. · Si decide con: misura del riscarico a v0.4 (audit), poi scelta di progetto.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-21</span>Contare gli eventi <code>skip</code> prima o dopo la verifica?<span class="st pill open">da decidere</span></div>
+    <p class="why">Il conteggio dei kind saltati finisce nelle statistiche della sessione. Una firma costa circa 89 µs: a 135,000 copie al secondo sarebbero 12 core <span class="pill est">est</span>. Gli effimeri possono essere molti, e chiunque può mandarne di falsi.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Contare prima, senza verifica, con l'etichetta <code>unverified</code></b> in sessione e nell'interfaccia. Pro: costo quasi zero; il numero dice quello che è. Contro: un relay ostile può gonfiare il conteggio di un kind saltato.</div></li>
+      <li><span class="m">B</span><div><b>Verificare e poi contare.</b> Pro: conteggi affidabili. Contro: si spende CPU per eventi che non si conservano.</div></li>
+      <li><span class="m">C</span><div><b>Non contare.</b> Pro: nessun lavoro. Contro: "quanti eventi di quel kind ci sono?" non ha più nemmeno una risposta approssimata.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta di progetto; la prova di carico misura il costo di B sugli effimeri.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="relay">
+  <h2>Quali relay</h2>
+  <p>Due chiavi decidono i relay: <code>relays</code> (una lista di URL, oppure <code>"discovered"</code>) e <code>networks</code>. Tutto il resto è stato del registro in PostgreSQL, che si cambia con la riga di comando e vale subito: <code>bigbrotr relay add</code>, <code>block</code>, <code>unblock</code>.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 196" role="img" aria-label="Selezione dei relay: registro, chiave relays, reti, stato, connessioni">
+    <defs><marker id="rs1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
+    <rect x="20" y="40" width="172" height="110" rx="8" class="bi"/><text x="36" y="64" font-size="13" font-weight="600">registro</text><text x="36" y="84" font-size="11.5" class="tm">PostgreSQL <tspan font-family="IBM Plex Mono, ui-monospace, monospace">relay</tspan></text><text x="36" y="112" font-size="16" font-weight="600">19,286</text><text x="36" y="132" font-size="11" class="tm">noti all'archivio Python</text>
+    <rect x="217" y="40" width="172" height="110" rx="8" class="b"/><text x="233" y="64" font-size="13" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">relays</text><text x="233" y="84" font-size="11.5" class="tm">lista: solo quegli URL</text><text x="233" y="100" font-size="11.5" class="tm">discovered: gli active</text><text x="233" y="128" font-size="16" font-weight="600">1,604</text>
+    <rect x="414" y="40" width="172" height="110" rx="8" class="b"/><text x="430" y="64" font-size="13" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">networks</text><text x="430" y="84" font-size="11.5" class="tm">clearnet · tor</text><text x="430" y="100" font-size="11.5" class="tm">(i2p, loki da v0.7)</text><text x="430" y="128" font-size="16" font-weight="600">1,512</text>
+    <rect x="611" y="40" width="172" height="110" rx="8" class="b"/><text x="627" y="64" font-size="13" font-weight="600">stato</text><text x="627" y="84" font-size="11.5" class="tm">blocked: mai contattato</text><text x="627" y="100" font-size="11.5" class="tm">relay block / unblock</text><text x="627" y="128" font-size="16" font-weight="600">1,509</text>
+    <rect x="808" y="40" width="172" height="110" rx="8" class="bo"/><text x="824" y="64" font-size="13" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">connections</text><text x="824" y="84" font-size="11.5" class="tm">live prima: max 90%</text><text x="824" y="100" font-size="11.5" class="tm">storico e audit ≥ 10%</text><text x="824" y="128" font-size="16" font-weight="600">1,509 live</text>
+    <line x1="192" y1="95" x2="215" y2="95" class="ea" marker-end="url(#rs1)"/>
+    <line x1="389" y1="95" x2="412" y2="95" class="ea" marker-end="url(#rs1)"/>
+    <line x1="586" y1="95" x2="609" y2="95" class="ea" marker-end="url(#rs1)"/>
+    <line x1="783" y1="95" x2="806" y2="95" class="ea" marker-end="url(#rs1)"/>
+    <text x="20" y="182" font-size="11.5" class="tm">Esempio con il preset observatory e connections = 6000: restano 4,491 socket per storico e audit. 19,286: misurato (meas); i numeri dopo il registro: mockup.</text>
+  </svg>
+  <div class="cap">Un relay ha un attore solo se passa tutti e quattro i filtri. Con più relay che socket live (oltre il 90% di <code>connections</code>), il live ruota i relay meno attivi; ogni rotazione chiude una sessione, quindi la copertura resta onesta.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Valore di <code>relays</code></th><th>Quali relay</th><th>Da quando</th><th>Cosa succede a un relay nuovo</th></tr></thead>
+    <tbody>
+      <tr><td class="k">["wss://…", …]</td><td>solo quelli elencati, dopo la forma canonica (regole URL v1); un doppione dopo la normalizzazione è un avviso</td><td>v0.1</td><td>niente: va aggiunto al file</td></tr>
+      <tr><td class="k">"discovered"</td><td>ogni relay <code>active</code> del registro nelle reti di <code>networks</code></td><td>v0.3 (registro dall'archivio Python); v0.5 con il censimento</td><td>il censimento lo trova (liste NIP-65, tag <code>r</code>, eventi NIP-66 di altri monitor), lo prova, e dopo un controllo riuscito diventa <code>active</code></td></tr>
+      <tr><td><code>bigbrotr relay add &lt;url&gt;</code></td><td>entra nel registro come <code>active</code>; con una lista conta solo se è anche nel file</td><td>v0.1</td><td>attore entro un minuto, senza riavvio</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay list --network tor --state active --limit 5</span>
+  id  url                         state   live     last session
+ 412  <span class="dim">ws://</span>k3f7v2…aaaq2ad.onion   active  <span class="ok">open</span>     live since 08:14:02
+ 977  <span class="dim">ws://</span>p9xw4m…aaab7qd.onion   active  <span class="ok">open</span>     live since 08:14:05
+1033  <span class="dim">ws://</span>t2bq8e…aaacr4d.onion   active  <span class="warn">rotated</span>  ok 07:52:40
+1180  <span class="dim">ws://</span>m6hd3r…aaadx2d.onion   active  <span class="ok">open</span>     live since 08:14:09
+1402  <span class="dim">ws://</span>c4ny7k…aaaez6d.onion   active  <span class="ok">open</span>     live since 08:14:11
+<span class="dim">81 relays (5 shown) · network tor · 1 rotated out of live (least active)</span></div>
+  <p class="termcap"><span class="pill mock">mockup</span> Indirizzi onion inventati e accorciati. "rotated": il relay ha perso il socket live per far posto a uno più attivo; la sua ultima sessione è chiusa <code>ok</code> e tornerà nel giro successivo.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-10</span>Come si scelgono i relay nel file<span class="st pill open">da decidere</span></div>
+    <p class="why">Il preset archive vuole "questi 300", home "i 20 di partenza", observatory "tutti". La chiave deve coprire i tre casi senza diventare un linguaggio.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b><code>"discovered"</code> oppure una lista di URL; blocchi e aggiunte nel registro con la CLI.</b> <code>init</code> scrive la lista dei relay di partenza della release; observatory scrive <code>"discovered"</code>. Pro: due forme, nessuna regola nascosta; la lista dice esattamente cosa si raccoglie. Contro: una lista lunga invecchia; va aggiornata a mano (<code>bigbrotr relay list --state active</code> aiuta a sceglierla).</div></li>
+      <li><span class="m">B</span><div><b>Anche <code>"top:300"</code></b>: i 300 relay con più eventi unici negli ultimi 30 giorni, ricalcolati ogni settimana. Pro: un preset come archive segue la rete da solo. Contro: l'insieme cambia senza che l'utente lo sappia; la copertura di un relay inizia e finisce in silenzio; servono le statistiche del censimento (v0.5 e v0.8).</div></li>
+      <li><span class="m">C</span><div><b>Liste <code>include</code> / <code>exclude</code> con pattern</b> (<code>"*.onion"</code>, <code>"wss://*.example.com"</code>). Pro: flessibile. Contro: un pattern è una regola da spiegare; il blocco duplica lo stato <code>blocked</code> del registro.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario. B si può aggiungere dopo v0.8 senza rompere A.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="finestra">
+  <h2>La finestra di tempo</h2>
+  <p>Due chiavi. <code>since</code> è il <code>created_at</code> più vecchio che lo storico chiede ai relay: dice cosa chiedere. <code>keep</code>, facoltativa, è quanto tenere: i mesi interi più vecchi escono dal disco (C-DEP-15). Il live non ha finestra: comincia all'<code>EOSE</code> della sottoscrizione e continua finché il programma gira.</p>
+  <p><b>Una sola grammatica per le durate</b>, in tutte e due le chiavi: un numero, uno spazio, un'unità tra <code>days</code>, <code>months</code>, <code>years</code> (<code>"7 days"</code>, <code>"12 months"</code>, <code>"2 years"</code>); oppure, solo per <code>since</code>, una data <code>"2024-01-01"</code>. <code>keep</code> accetta solo mesi o anni, perché toglie partizioni intere. Le durate si risolvono all'avvio del ruolo, e <code>config check</code> stampa la data che ne esce. Abbreviazioni come <code>"7d"</code> danno un errore che propone la forma lunga.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 200" role="img" aria-label="Finestra di tempo: since, storico all'indietro fino a since, live da oggi">
+    <defs><marker id="tw1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker><marker id="tw2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fo"/></marker></defs>
+    <rect x="60" y="80" width="525" height="24" rx="3" class="b2"/>
+    <text x="322" y="97" font-size="11.5" text-anchor="middle" class="tm">lo storico non chiede</text>
+    <rect x="585" y="80" width="309" height="24" rx="3" class="ba"/>
+    <line x1="890" y1="92" x2="592" y2="92" class="ea" marker-end="url(#tw1)"/>
+    <text x="740" y="70" font-size="12" text-anchor="middle" class="ta">storico: [since, oggi), all'indietro, per relay</text>
+    <line x1="896" y1="92" x2="975" y2="92" class="e" style="stroke:var(--ok);stroke-width:2" marker-end="url(#tw2)"/>
+    <text x="936" y="70" font-size="12" text-anchor="middle" class="tok">live</text>
+    <line x1="60" y1="116" x2="980" y2="116" class="e"/>
+    <line x1="60" y1="112" x2="60" y2="120" class="e"/><text x="60" y="134" font-size="11" text-anchor="middle" class="tm">2019</text>
+    <line x1="165" y1="112" x2="165" y2="120" class="e"/><text x="165" y="134" font-size="11" text-anchor="middle" class="tm">2020</text>
+    <line x1="270" y1="112" x2="270" y2="120" class="e"/><text x="270" y="134" font-size="11" text-anchor="middle" class="tm">2021</text>
+    <line x1="375" y1="112" x2="375" y2="120" class="e"/><text x="375" y="134" font-size="11" text-anchor="middle" class="tm">2022</text>
+    <line x1="480" y1="112" x2="480" y2="120" class="e"/><text x="480" y="134" font-size="11" text-anchor="middle" class="tm">2023</text>
+    <line x1="690" y1="112" x2="690" y2="120" class="e"/><text x="690" y="134" font-size="11" text-anchor="middle" class="tm">2025</text>
+    <line x1="795" y1="112" x2="795" y2="120" class="e"/><text x="795" y="134" font-size="11" text-anchor="middle" class="tm">2026</text>
+    <line x1="585" y1="74" x2="585" y2="142" class="ea"/><text x="585" y="158" font-size="12" text-anchor="middle" class="ta" font-family="IBM Plex Mono, ui-monospace, monospace">since = "2024-01-01"</text>
+    <line x1="894" y1="74" x2="894" y2="142" class="e"/><text x="894" y="158" font-size="12" text-anchor="middle">oggi</text>
+    <circle cx="200" cy="92" r="5" class="fa"/>
+    <text x="60" y="186" font-size="11.5" class="tm">● un evento con created_at 2020 che arriva oggi in live (ripubblicato, o con data all'indietro): si tiene (C-CFG-11 A). Preset archive.</text>
+  </svg>
+  <div class="cap">Lo storico chiede per ogni relay la finestra da <code>since</code> a oggi, dal più recente al più vecchio (NIP-77 a finestre, oppure <code>REQ</code> a pagine fino a <code>EOSE</code>). La parte prima di <code>since</code> non si chiede; ciò che ne arriva da solo si tiene.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Modifica</th><th>Cosa succede</th><th>Cosa non succede</th></tr></thead>
+    <tbody>
+      <tr><td><code>since</code> più indietro</td><td>Il pianificatore apre le finestre nuove; i relay le ricevono quando il regolatore dà credito</td><td>Nessuna finestra già coperta (sessione <code>ok</code>) si ripete</td></tr>
+      <tr><td><code>since</code> più avanti</td><td>Lo storico smette di chiedere i mesi più vecchi</td><td>Nessuna riga si cancella; gli eventi vecchi restano interrogabili</td></tr>
+      <tr><td><code>since</code> nel futuro</td><td>Errore: lo storico non chiederebbe niente</td><td>—</td></tr>
+      <tr><td>Evento con <code>created_at</code> prima del 2020 o dopo il 2040</td><td>Si tiene, in una delle due partizioni di trabocco</td><td>Non apre centinaia di partizioni</td></tr>
+      <tr><td><code>keep = "12 months"</code></td><td><code>maintain</code>, una volta al giorno, toglie i mesi di <code>created_at</code> più vecchi di 12 mesi interi (<code>DROP PARTITION</code> su <code>events</code>, <code>sightings</code>, <code>transitions</code>) e scrive un marcatore: una domanda su quel periodo risponde "removed"</td><td>Non tocca le partizioni di trabocco né <code>sessions</code>: la copertura passata resta leggibile</td></tr>
+      <tr><td><code>since</code> più vecchio di <code>keep</code></td><td>Avviso: lo storico scaricherebbe mesi che <code>maintain</code> poi toglie</td><td>Nessun errore: un import o un evento ripubblicato può comunque arrivare</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-11</span>Cosa limita <code>since</code><span class="st pill open">da decidere</span></div>
+    <p class="why">Un evento del 2020 può arrivare oggi in diretta: ripubblicato da un client, migrato da un relay all'altro, o con una data scritta all'indietro. Con <code>since = "2024-01-01"</code>, va tenuto?</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Solo lo storico: <code>since</code> dice cosa chiedere, non cosa scartare.</b> Pro: un arrivo è un fatto osservato (con il suo <code>first_seen</code>); costa poco, perché non lo si è chiesto. Contro: un archivio "dal 2024" contiene anche qualche evento più vecchio.</div></li>
+      <li><span class="m">B</span><div><b>Anche l'ammissione: sotto <code>since</code> si scarta.</b> Pro: l'archivio rispetta la data alla lettera. Contro: la ripubblicazione di eventi vecchi, un fenomeno da studiare, sparisce; serve un conteggio a parte per non mentire sulla copertura.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-12</span>Finestra mobile di conservazione: vedi C-DEP-15<span class="st pill later">rimando</span></div>
+    <p class="why">La scelta su <code>keep</code> vive in <a href="deploy.html#piccola">Installare e gestire</a> (C-DEP-15), perché la taglia piccola e C-DEP-13 ne dipendono. Lì la ★ è la chiave facoltativa <code>keep</code>, a mesi interi, con il marcatore "removed". Questa pagina ne fissa solo la forma nel file: la grammatica delle durate qui sopra, l'avviso <code>since</code> più vecchio di <code>keep</code>, e <code>config check</code> che stampa il primo mese che verrà tolto.</p>
+    <div class="dep">Se C-DEP-15 sceglie B (nessuna finestra mobile), <code>keep</code> esce dalla tabella delle chiavi e liberare spazio resta un comando esplicito (<code>bigbrotr prune --before 2025-01 --confirm=prune</code>, C-CFG-7).</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="risorse">
+  <h2>Budget delle risorse, e come il programma si adatta</h2>
+  <p>Le cinque chiavi di <code>[resources]</code> sono limiti, non obiettivi: il programma non li supera mai e, quando uno morde, rinuncia sempre nello stesso ordine. <b>Storico, audit, ricostruzioni, lunghezza dell'epoca, letture live.</b> Il live è l'ultimo perché è l'unico dato che non si può riscaricare con lo stesso orario di arrivo. Il regolatore gira ogni 10 s e legge le tabelle di sistema di ClickHouse (parti, merge, tempo della catena), il disco libero e un conteggio di PostgreSQL; i dettagli sono in <a href="flow.html">Code e colli di bottiglia</a>.</p>
+
+  <div class="keyhead"><h3>memory</h3><span class="fam">[resources] · obbligatoria</span></div>
+  <p>Tutto lo stack, non solo il binario. Prima si tolgono le costanti dei ruoli accessori (<code>census</code>, <code>maintain</code>: 1 GiB ciascuno, stima da confermare con lo spike S20), poi il resto va per quote fisse: ClickHouse 62%, collector 28%, serve 7%, PostgreSQL 3%. <code>bigbrotr config env</code> scrive i limiti che Compose applica a ogni servizio; il collector misura la sua memoria sul cgroup, mai sull'RSS.</p>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config env</span>
+<span class="dim"># from bigbrotr.toml: memory = "32GB" (32.00 GB = 29.80 GiB), preset observatory</span>
+service      mem_limit   rule
+census         1.07 GB   fixed 1 GiB
+maintain       1.07 GB   fixed 1 GiB
+clickhouse    18.51 GB   62% of 29.85 GB
+collect        8.36 GB   28%
+serve          2.09 GB    7%
+postgres       0.90 GB    3%
+<b>total         32.00 GB</b>
+<span class="ok">wrote</span> .env.limits   <span class="dim">(read by compose.yaml; apply with: docker compose up -d)</span>
+<span class="ok">wrote</span> deploy/clickhouse/bigbrotr-memory.xml   <span class="dim">(caches and merge threads for 18.51 GB)</span></div>
+  <p class="termcap"><span class="pill mock">mockup</span> Stesse quote della tabella di <a href="deploy.html#taglie">deploy</a>. Le quote fisse sono una costante: se un servizio ne vuole di più, è un bug o una misura che riapre la costante, non una chiave.</p>
+
+  <h4>Dentro la quota del collector</h4>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 262" role="img" aria-label="Come si divide la quota di memoria del collector nelle tre installazioni">
+    <rect x="170" y="8" width="12" height="12" class="bw"/><text x="188" y="18" font-size="11.5">riserva dei socket</text>
+    <rect x="330" y="8" width="12" height="12" class="bi"/><text x="348" y="18" font-size="11.5">mappa di deduplica (48 h)</text>
+    <rect x="530" y="8" width="12" height="12" class="b2"/><text x="548" y="18" font-size="11.5">lavoro fisso 0.5 GB</text>
+    <rect x="700" y="8" width="12" height="12" class="bo"/><text x="718" y="18" font-size="11.5">permessi e buffer</text>
+    <text x="20" y="56" font-size="13" font-weight="600">home</text><text x="20" y="72" font-size="11.5" class="tm">1.08 GB</text>
+    <rect x="170" y="40" width="64.0" height="30" class="bw"/><rect x="234.0" y="40" width="29.1" height="30" class="bi"/><rect x="263.1" y="40" width="324.7" height="30" class="b2"/><rect x="587.8" y="40" width="282.2" height="30" class="bo"/>
+    <text x="170" y="90" font-size="11.5" class="tm">socket 100 × 0.94 MiB = 0.10 · mappa 0.04 · lavoro 0.50 · permessi e buffer 0.44 GB · pool live 15 MB</text>
+    <text x="20" y="136" font-size="13" font-weight="600">archive</text><text x="20" y="152" font-size="11.5" class="tm">3.88 GB</text>
+    <rect x="170" y="120" width="160.1" height="30" class="bw"/><rect x="330.1" y="120" width="60.6" height="30" class="bi"/><rect x="390.7" y="120" width="90.2" height="30" class="b2"/><rect x="480.9" y="120" width="389.1" height="30" class="bo"/>
+    <text x="170" y="170" font-size="11.5" class="tm">socket 900 × 0.94 MiB = 0.89 · mappa 0.34 · lavoro 0.50 · permessi e buffer 2.16 GB · pool live 47 MB</text>
+    <text x="20" y="216" font-size="13" font-weight="600">observatory</text><text x="20" y="232" font-size="11.5" class="tm">8.36 GB</text>
+    <rect x="170" y="200" width="495.3" height="30" class="bw"/><rect x="665.3" y="200" width="93.8" height="30" class="bi"/><rect x="759.1" y="200" width="41.9" height="30" class="b2"/><rect x="801.0" y="200" width="69.0" height="30" class="bo"/>
+    <text x="170" y="250" font-size="11.5" class="tm">socket 6,000 × 0.94 MiB = 5.91 · mappa 1.12 · lavoro 0.50 · permessi e buffer 0.82 GB · pool live 38 MB</text>
+    <text x="880" y="60" font-size="11" class="tm">100%</text><text x="880" y="140" font-size="11" class="tm">100%</text><text x="880" y="220" font-size="11" class="tm">100%</text>
+  </svg>
+  <div class="cap">Ogni barra è il 100% della quota del collector della sua installazione. Con 6,000 socket a <code>memory = "32GB"</code> resta poco per permessi e buffer: è il motivo del minimo calcolato di 29 GB, e chi può dà di più (con <code>--dedicated</code> su 64 GB, 48 GB). Socket e mappa crescono con <code>connections</code> e con gli eventi al giorno; ciò che resta va ai permessi a byte e ai buffer delle partizioni fredde. Il pool live è 1/64 della quota meno la riserva dei socket. Tutto <span class="pill est">est</span>: i 0.94 MiB per socket sono 2 × <code>SO_RCVBUF</code> (128 KiB) + 128 KiB di lettura + 512 KiB di messaggio + 64 KiB.</div></div>
+
+  <div class="keyhead"><h3>connections</h3><span class="fam">[resources] · socket aperti insieme</span></div>
+  <p>Ogni socket prende una riserva fissa dalla quota del collector all'avvio. Il live passa prima, fino al 90%; storico e audit hanno sempre almeno il 10%. Per relay: 1 socket live e 2 di storico; per indirizzo risolto: 4 aperture al secondo, live senza tetto, storico e audit al massimo 16 (tante istanze condividono un indirizzo). Se i relay attivi sono più dei socket live, il live ruota i meno attivi. La regola che <code>config check</code> controlla: <b>quota del collector ≥ riserva dei socket + mappa di deduplica + 0.5 GB</b>.</p>
+
+  <div class="keyhead"><h3>disk_free_min</h3><span class="fam">[resources] · percentuale del volume di ClickHouse</span></div>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Disco libero</th><th>Cosa fa il programma</th><th class="num">small, 250 GB</th><th class="num">medium, 2 TB</th><th class="num">large, 8 TB</th></tr></thead>
+    <tbody>
+      <tr><td>sotto <code>disk_free_min</code> + 10 (25%)</td><td>credito dello storico a 0: storico, audit e ricostruzioni si fermano</td><td class="num">62.5 GB</td><td class="num">500 GB</td><td class="num">2.0 TB</td></tr>
+      <tr><td>sotto <code>disk_free_min</code> + 5 (20%)</td><td>anche il live smette di leggere i socket; TCP rallenta i relay; nessun dato confermato si perde</td><td class="num">50 GB</td><td class="num">400 GB</td><td class="num">1.6 TB</td></tr>
+      <tr><td>sotto <code>disk_free_min</code> (15%)</td><td>ClickHouse rifiuta gli inserimenti (<code>min_free_disk_ratio_to_perform_insert</code>): l'ultima difesa</td><td class="num">37.5 GB</td><td class="num">300 GB</td><td class="num">1.2 TB</td></tr>
+      <tr><td>spazio liberato</td><td>tutto riprende da solo; obiettivo della prova di carico: entro 60 s</td><td colspan="3">—</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Un mese sigillato chiede spazio libero per il merge finale: un mese da 345 GB circa 380 GB <span class="pill est">est</span>. Il sigillo aspetta se lo spazio non basta, e <code>status</code> lo dice.</p>
+
+  <div class="keyhead"><h3>bandwidth</h3><span class="fam">[resources] · tetto del download dello storico</span></div>
+  <p>Limita i byte ricevuti per lo storico e l'audit, misurati sui socket. Il live non ha tetto: a regime su observatory vale circa 6.7 MB/s (2,671 copie al secondo × 2,500 B) <span class="pill est">est</span>. Lo storico non manda una pagina <code>REQ</code> o un messaggio NIP-77 senza un permesso per la risposta attesa, quindi il tetto si rispetta senza scartare niente: un relay frenato riceve semplicemente meno richieste.</p>
+
+  <div class="keyhead"><h3>transfer_per_month</h3><span class="fam">[resources] · traffico del mese, live compreso</span></div>
+  <p>Per chi ha una linea a consumo. Il regolatore conta i byte del mese (mese di calendario, UTC) e distribuisce lo storico sui giorni che restano: <i>credito del giorno = (limite − usato − live previsto) ÷ giorni rimasti</i>. Il live si conta ma non si ferma mai: se da solo supera il limite, <code>config check</code> e <code>status</code> lo dicono.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 262" role="img" aria-label="Traffico cumulato nel mese con transfer_per_month = 5TB: live e storico">
+    <line x1="80" y1="220" x2="940" y2="220" class="e"/>
+    <line x1="80" y1="40" x2="80" y2="220" class="e"/>
+    <line x1="80" y1="184" x2="940" y2="184" class="grid"/><line x1="80" y1="148" x2="940" y2="148" class="grid"/><line x1="80" y1="112" x2="940" y2="112" class="grid"/><line x1="80" y1="76" x2="940" y2="76" class="grid"/>
+    <text x="70" y="224" font-size="11" text-anchor="end" class="tm">0</text><text x="70" y="188" font-size="11" text-anchor="end" class="tm">1 TB</text><text x="70" y="152" font-size="11" text-anchor="end" class="tm">2 TB</text><text x="70" y="116" font-size="11" text-anchor="end" class="tm">3 TB</text><text x="70" y="80" font-size="11" text-anchor="end" class="tm">4 TB</text><text x="70" y="44" font-size="11" text-anchor="end" class="tm">5 TB</text>
+    <text x="80" y="240" font-size="11" text-anchor="middle" class="tm">giorno 0</text><text x="366.7" y="240" font-size="11" text-anchor="middle" class="tm">10</text><text x="653.3" y="240" font-size="11" text-anchor="middle" class="tm">20</text><text x="940" y="240" font-size="11" text-anchor="middle" class="tm">30</text>
+    <line x1="80" y1="40" x2="940" y2="40" class="ed" style="stroke:var(--err)"/>
+    <text x="90" y="33" font-size="11.5" style="fill:var(--err)" font-family="IBM Plex Mono, ui-monospace, monospace">transfer_per_month = "5TB"</text>
+    <line x1="80" y1="220" x2="940" y2="97.6" class="e" style="stroke:var(--ok);stroke-width:2"/>
+    <text x="930" y="140" font-size="11.5" text-anchor="end" class="tok">solo live, 3.4 TB al mese (est)</text>
+    <polyline points="80,220 366.7,159.9 481.3,143.7 940,40" class="ea"/>
+    <text x="700" y="68" font-size="11.5" text-anchor="end" class="ta">live + storico</text>
+    <text x="424" y="128" font-size="11" text-anchor="middle" class="tm">giorni 10–14: credito 0</text>
+    <text x="80" y="258" font-size="11" class="tm">Preset archive. Dopo la pausa il regolatore ridistribuisce i 2.9 TB rimasti sui 16 giorni che restano. Mockup.</text>
+  </svg>
+  <div class="cap">Lo storico usa solo il margine tra il live e il limite: su archive circa 1.6 TB al mese, in media 0.62 MB/s, molto sotto <code>bandwidth = "20MB/s"</code> <span class="pill est">est</span>. Una pausa (qui quattro giorni di merge pesanti) non brucia il budget: si recupera dopo.</div></div>
+
+  <h3>Calcolatore: memoria e socket</h3>
+  <div class="calc" id="calc">
+    <div class="row">
+      <label><span><code>memory</code> (GB)</span><input type="number" id="m-mem" value="16" min="1" step="1"></label>
+      <label><span><code>connections</code></span><input type="number" id="m-conn" value="900" min="1" step="50"></label>
+      <label>Eventi nuovi al giorno (milioni)<input type="number" id="m-ev" value="3" min="0" step="0.5"></label>
+      <label>Volume di ClickHouse (GB)<input type="number" id="m-disk" value="2000" min="1" step="50"></label>
+      <label><span><code>disk_free_min</code> (%)</span><input type="number" id="m-free" value="15" min="1" max="60" step="1"></label>
+    </div>
+    <output id="m-out"><span class="muted small">Con JavaScript attivo qui compare lo stesso conto che fa <code>config check</code>. Senza, valgono le tabelle sopra.</span></output>
+  </div>
+  <p class="termcap"><span class="pill est">est</span> Stesse costanti del calcolatore di <a href="deploy.html#calcolatore">deploy</a>: 2.15 GB fissi, quota del collector 28%, 0.94 MiB per socket, 56 B per voce della mappa per 2 giorni, 0.5 GB di lavoro.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-13</span>Come si divide <code>memory</code><span class="st pill open">da decidere</span></div>
+    <p class="why">Un numero solo è facile da scrivere; ma la memoria di ClickHouse, del collector e dei ruoli accessori ha bisogni diversi, e un OOM del collector ferma tutto.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Costanti per i ruoli accessori, poi quote fisse</b> (62 / 28 / 7 / 3), stampate da <code>config env</code>. Pro: una chiave; limiti prevedibili; la prova di carico misura memoria piatta sotto ogni quota. Contro: su una macchina da 8 GB i 2.15 GB fissi sono il 27%.</div></li>
+      <li><span class="m">B</span><div><b>Una chiave per servizio</b> (<code>clickhouse_memory</code>, <code>collect_memory</code>, …). Pro: controllo pieno. Contro: cinque numeri da tenere coerenti; quasi tutte le combinazioni non sono mai state provate.</div></li>
+      <li><span class="m">C</span><div><b>Quote che si spostano</b> secondo la pressione misurata. Pro: usa meglio la memoria. Contro: il comportamento cambia nel tempo; un picco di query può togliere memoria alla raccolta.</div></li>
+    </ol>
+    <div class="dep">Dipende da: spike S20 (costanti dei ruoli accessori), S19 (minimo di ClickHouse). · Collegata a: C-DEP-5.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-14</span>Cosa limita <code>bandwidth</code><span class="st pill open">da decidere</span></div>
+    <p class="why">Su una linea di casa conta la banda totale. Ma frenare il live vuol dire smettere di leggere i socket: gli eventi arrivano in ritardo e l'orario di arrivo, il dato della propagazione, diventa falso.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Solo storico e audit; il live non ha tetto.</b> Pro: gli orari di arrivo restano veri; lo storico si recupera sempre. Contro: chi ha una linea piccola deve scegliere meno relay per tenere basso il live.</div></li>
+      <li><span class="m">B</span><div><b>Tetto totale, live con precedenza.</b> Pro: un numero che corrisponde alla linea. Contro: quando il live supera il tetto, o lo si frena (orari falsi) o si sfora: la chiave mente in uno dei due modi.</div></li>
+      <li><span class="m">C</span><div><b>Due chiavi, live e storico.</b> Pro: esplicito. Contro: un tetto sul live ha lo stesso problema di B.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-15</span>Quando il traffico del mese finisce<span class="st pill open">da decidere</span></div>
+    <p class="why">Il limite di una linea a consumo è un fatto del contratto. Superarlo costa soldi; fermarsi del tutto perde il live.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Lo storico si distribuisce sul mese e si ferma al limite; il live continua</b>, e <code>status</code> avvisa dal giorno in cui il live previsto da solo supera il limite. Mese di calendario, UTC. Pro: il live non si perde mai. Contro: con un live troppo grande il limite si sfora, con un avviso.</div></li>
+      <li><span class="m">B</span><div><b>Al limite si ferma tutto</b>, live compreso, fino al mese dopo. Pro: il contratto è rispettato alla lettera. Contro: giorni di buco nel live, che nessun audit riempie con gli orari veri.</div></li>
+      <li><span class="m">C</span><div><b>Contare solo lo storico.</b> Pro: semplice. Contro: la chiave non corrisponde più alla bolletta.</div></li>
+    </ol>
+    <div class="dep">Un giorno di fatturazione diverso dal primo del mese sarebbe una chiave in più: non proposto finché nessuno lo chiede. · Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-16</span>Più relay attivi che socket live<span class="st pill open">da decidere</span></div>
+    <p class="why">Con <code>"discovered"</code> il numero di relay attivi cresce da solo; <code>connections</code> no. Con circa 1,800 relay raggiungibili <span class="pill est">est</span> e <code>connections = 2000</code>, il solo live prende il 90% dei socket.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Il live ruota i relay meno attivi</b>; ogni rotazione chiude la sessione, che resta <code>ok</code> per la finestra coperta; <code>status</code> mostra quanti relay sono fuori dal live. Pro: copertura onesta, nessun errore che ferma la raccolta. Contro: i relay piccoli hanno buchi nel live (non nello storico).</div></li>
+      <li><span class="m">B</span><div><b>Errore all'avvio</b> se i relay attivi superano il 90% di <code>connections</code>. Pro: nessuna sorpresa. Contro: il censimento trova un relay in più e la raccolta non riparte al prossimo riavvio.</div></li>
+      <li><span class="m">C</span><div><b>Priorità fissa</b> (ordine della lista, o eventi serviti). Pro: prevedibile. Contro: i relay in fondo non entrano mai nel live.</div></li>
+    </ol>
+    <div class="dep">Si decide con: scelta di progetto; la prova di carico misura quanti relay ruotano a 6,000 socket.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="modifiche">
+  <h2>Cosa cambia da solo e cosa chiede un riavvio</h2>
+  <p>La proposta di base: una modifica del file si applica riavviando il ruolo che la legge. Le quote di memoria e la riserva dei socket si calcolano all'avvio; un solo percorso di codice è più facile da provare di due. Il costo è noto: i socket live si chiudono per qualche secondo, le sessioni aperte finiscono <code>interrupted</code> e il buco si riscarica come <code>req</code> dal watermark meno 120 s. Lo stato del registro (relay aggiunti o bloccati con la CLI) invece vale subito, senza riavvio.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 132" role="img" aria-label="Sequenza di applicazione di una modifica della configurazione">
+    <defs><marker id="ap1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
+    <rect x="20" y="30" width="170" height="64" rx="8" class="b"/><text x="105" y="56" font-size="12.5" text-anchor="middle" font-weight="600">modifica</text><text x="105" y="76" font-size="12" text-anchor="middle" font-family="IBM Plex Mono, ui-monospace, monospace">bigbrotr.toml</text>
+    <rect x="217.5" y="30" width="170" height="64" rx="8" class="ba"/><text x="302.5" y="56" font-size="12.5" text-anchor="middle" font-weight="600" font-family="IBM Plex Mono, ui-monospace, monospace">config check</text><text x="302.5" y="76" font-size="12" text-anchor="middle" class="tm">diff ed effetti</text>
+    <rect x="415" y="30" width="170" height="64" rx="8" class="b"/><text x="500" y="56" font-size="12.5" text-anchor="middle" font-weight="600">restart collect</text><text x="500" y="76" font-size="12" text-anchor="middle" class="tm">(memory: compose up -d)</text>
+    <rect x="612.5" y="30" width="170" height="64" rx="8" class="bw"/><text x="697.5" y="56" font-size="12.5" text-anchor="middle" font-weight="600">sessioni chiuse</text><text x="697.5" y="76" font-size="12" text-anchor="middle" class="tm">interrupted, al tempo W</text>
+    <rect x="810" y="30" width="170" height="64" rx="8" class="bo"/><text x="895" y="56" font-size="12.5" text-anchor="middle" font-weight="600">riconnessione</text><text x="895" y="76" font-size="12" text-anchor="middle" class="tm">buco: req da W − 120 s</text>
+    <line x1="190" y1="62" x2="215" y2="62" class="ea" marker-end="url(#ap1)"/>
+    <line x1="387.5" y1="62" x2="412" y2="62" class="ea" marker-end="url(#ap1)"/>
+    <line x1="585" y1="62" x2="610" y2="62" class="ea" marker-end="url(#ap1)"/>
+    <line x1="782.5" y1="62" x2="807" y2="62" class="ea" marker-end="url(#ap1)"/>
+    <text x="20" y="122" font-size="11.5" class="tm">Se config check trova un errore la sequenza si ferma al secondo passo: il ruolo in esecuzione non viene toccato.</text>
+  </svg>
+  <div class="cap">Nessun dato si perde in un riavvio: la catena di scrittura è "almeno una volta" e i cursori si muovono solo dopo che i dati sono scritti. Si perde solo la continuità delle sessioni live, che il <code>req</code> del buco ricopre.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Chiave</th><th>Effetto della modifica</th><th>★ A: cosa si riavvia</th><th>B: con ricarica (SIGHUP)</th></tr></thead>
+    <tbody>
+      <tr><td class="k">relays</td><td>Relay nuovi: attore e storico da <code>since</code>. Relay tolti: socket chiusi, righe già scritte restano</td><td>collect</td><td class="y">vivo: attori aggiunti e tolti</td></tr>
+      <tr><td class="k">networks</td><td>Accende o spegne una rete; Tor, I2P e Lokinet hanno il loro servizio in Compose</td><td>collect, census, il servizio della rete</td><td class="x">riavvio comunque</td></tr>
+      <tr><td class="k">since</td><td>Più indietro: finestre nuove. Più avanti: lo storico smette di chiedere i mesi vecchi</td><td>collect</td><td class="y">vivo al prossimo giro del pianificatore</td></tr>
+      <tr><td class="k">keep</td><td>Più corta: al prossimo giro <code>maintain</code> toglie i mesi usciti (<code>config check</code> li elenca prima). Più lunga o tolta: niente si recupera, si smette solo di togliere</td><td>maintain</td><td class="y">viva al prossimo giro di <code>maintain</code></td></tr>
+      <tr><td class="k">provenance</td><td>Da ora in poi; le righe già scritte restano</td><td>collect</td><td class="y">viva dall'epoca successiva</td></tr>
+      <tr><td class="k">default, kinds</td><td>Nuovi filtri; vedi <a href="#livelli">cambiare livello</a></td><td>collect</td><td class="y">viva: ogni sottoscrizione si chiude (<code>ok</code>) e si riapre con il filtro nuovo sullo stesso socket</td></tr>
+      <tr><td class="k">memory</td><td>Nuove quote per ogni servizio</td><td><code>config env</code>, poi <code>docker compose up -d</code>: tutti i servizi</td><td class="x">riavvio comunque</td></tr>
+      <tr><td class="k">connections</td><td>Nuova riserva dei socket</td><td>collect</td><td class="x">riavvio comunque (la riserva si calcola all'avvio)</td></tr>
+      <tr><td class="k">[census] (v0.5)</td><td>Cadenza, pubblicazione, database geo: vedi <a href="#census-keys">la tabella sopra</a> e <a href="census.html">Scoperta</a></td><td>census</td><td class="y">vivo per il database geo (riletto quando cambia sul disco)</td></tr>
+      <tr><td class="k">disk_free_min, bandwidth, transfer_per_month</td><td>Nuove soglie del regolatore</td><td>collect</td><td class="y">vive al prossimo giro del regolatore (10 s)</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr status</span>
+<b>bigbrotr 0.5.2</b> · config 5be0…91c2 <span class="warn">(file changed: 7a1d…e04b, not applied)</span>
+<b>collect</b>   <span class="ok">running</span> 6 d 2 h · 1,509 relays live · lag p95 1.8 s · chain 19% of epoch
+<b>census</b>    <span class="ok">running</span> round 18,204 · 1,604 active · publishes: yes
+<b>history</b>   credit 62% · 41 MB/s of 60 · transfer this month: no limit
+<b>disk</b>      58% free on /var/lib/clickhouse · history stops at 25%
+<span class="warn">!</span> bigbrotr.toml differs from the running configuration. Review: bigbrotr config check</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il ruolo scrive l'hash del file all'avvio; <code>status</code> confronta quello in esecuzione con quello sul disco, così un file modificato e mai applicato non resta un segreto.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-17</span>Come si applica una modifica<span class="st pill open">da decidere</span></div>
+    <p class="why">Su un'installazione grande un riavvio chiude 6,000 socket e altrettante sessioni; il buco si riscarica, ma è lavoro e rumore nella copertura. Una ricarica a caldo è un secondo percorso di codice per ogni chiave che tocca.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Riavvio del ruolo, sempre.</b> <code>config check</code> dice quali ruoli riavviare; <code>status</code> segnala un file cambiato e non applicato. Pro: un solo percorso; quote e riserve calcolate in un punto. Contro: ogni modifica di <code>kinds</code> su un'installazione grande è un giro di riconnessioni.</div></li>
+      <li><span class="m">B</span><div><b>SIGHUP per le chiavi della colonna B</b> (<code>relays</code>, <code>since</code>, <code>provenance</code>, <code>default</code>, <code>kinds</code> e le tre soglie del regolatore); riavvio per <code>networks</code>, <code>memory</code>, <code>connections</code>. Pro: cambiare cosa si conserva non tocca i socket. Contro: due percorsi per otto chiavi; una ricarica a metà (file valido, effetto parziale) è un caso nuovo da provare.</div></li>
+      <li><span class="m">C</span><div><b>Il programma osserva il file</b> e applica da solo. Pro: nessun comando. Contro: un salvataggio a metà di un editor diventa una configurazione; nessun momento di revisione.</div></li>
+    </ol>
+    <div class="dep">Base: D09 raccomanda il riavvio. · Si riapre se: il riavvio di collect su 6,000 socket supera un minuto nella prova di carico, o la copertura mostra buchi da riavvio.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="errori">
+  <h2>Errori di validazione, come si stampano</h2>
+  <p>Ogni errore dice <b>dove</b> (file, riga, colonna), <b>quale chiave</b>, <b>quale valore</b>, <b>quale regola</b> e <b>una correzione</b>. Il controllo gira in due fasi: prima sintassi, chiavi, tipi e unità; poi, solo se la prima è pulita, i controlli derivati che guardano più chiavi insieme (memoria contro socket, traffico contro live). Tutti gli errori di una fase escono insieme, non uno alla volta. Codice d'uscita 2: errore di uso o di configurazione.</p>
+
+  <h3>Prima fase: chiavi, tipi, unità</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config check</span>
+<span class="err">error</span>: bigbrotr.toml:4:1: unknown key `relay` in [collect]; did you mean `relays`?
+<span class="err">error</span>: bigbrotr.toml:7:3: relays[3] = "wss://user:pw@relay.example.com": credentials in a
+       relay URL are refused; remove "user:pw@"
+<span class="err">error</span>: bigbrotr.toml:10:9: since = "2027-03-01" is in the future (today is 2026-12-09);
+       history would ask for nothing; write a past date or a duration such as "12 months"
+<span class="err">error</span>: bigbrotr.toml:15:7: kinds."7" = "header": unknown level "header"; levels are
+       "full", "lean", "meta", "skip" ("header" is now called "lean")
+<span class="err">error</span>: bigbrotr.toml:16:1: kinds."1000-2000" overlaps kinds."1500-2500" (line 17) and
+       neither contains the other; split them, for example "1000-1499" and "1500-2500"
+<span class="err">error</span>: bigbrotr.toml:18:1: kinds."70000": kind out of range; kinds are 0 to 65535
+<span class="err">error</span>: bigbrotr.toml:22:10: memory = "32G": unknown unit "G"; write "32GB" or "29GiB"
+<span class="err">error</span>: bigbrotr.toml:25:13: bandwidth = 60: a bare number has no unit; write "60MB/s"
+<span class="warn">warning</span>: bigbrotr.toml:14:1: kinds."4" = "skip" with default = "full": relays keep kind 4,
+       so every audit downloads those bodies again to drop them; consider "meta"
+       (about 60 B per event)
+
+8 errors, 1 warning in bigbrotr.toml. Derived checks did not run. Nothing was started.
+<span class="p">$</span> <span class="cmd">echo $?</span>
+2</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Il testo segue la forma proposta in <code>p1-interfaces.md</code>. Il testo esatto degli errori di sintassi TOML viene dal crate <code>toml</code> e non è ancora verificato.</p>
+
+  <h3>Seconda fase: controlli tra chiavi</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config check</span>
+<span class="err">error</span>: connections = 6000 needs 5.91 GB of socket reserve, plus 1.12 GB of dedupe map
+       (10 M events a day, measured over the last 7 days) and 0.50 GB of working memory;
+       the collect share at memory = "16GB" is 3.88 GB.
+       Use connections &lt;= 2290, or memory &gt;= "30GB"
+<span class="warn">warning</span>: provenance = "off": no per-relay NIP-77 sets; each full audit cycle downloads
+       the ids of every relay again (about 3.2 TB per cycle at 1.4 G events, est);
+       relay presence, overlap and propagation will show "not recorded in this install"
+<span class="warn">warning</span>: transfer_per_month = "10TB": live alone is about 17.3 TB a month for 1,509
+       relays (est); history gets no transfer, and live is never limited
+<span class="warn">warning</span>: since = "2020-01-01" is older than keep = "12 months" (first kept month: 2026-03);
+       history would fetch months that maintain then drops
+
+1 error, 3 warnings. Nothing was started.
+<span class="p">$</span> <span class="cmd">bigbrotr config check --json | jq '.errors[0]'</span>
+{
+  "key": "resources.connections",
+  "value": 6000,
+  "rule": "collect-share",
+  "needs_bytes": 7534000000,
+  "has_bytes": 3879000000,
+  "fix": ["connections &lt;= 2290", "memory &gt;= \"30GB\""]
+}</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Conti: quota del collector (16 − 2.15) × 0.28 = 3.88 GB; servono 6,000 × 0.94 MiB + 2 × 10 M × 56 B + 0.5 GB = 7.53 GB. Massimo con 16 GB: (3.88 − 1.12 − 0.50) GB ÷ 0.94 MiB = 2,290 socket. Minimo per 6,000: 7.53 ÷ 0.28 + 2.15 = 29.1 GB, arrotondato a 30. <code>--json</code> stampa un documento <code>"format": "bigbrotr.config-check/1"</code>: un contratto versionato, come <code>doctor --json</code>.</p>
+
+  <h3>All'avvio</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">docker compose logs collect --tail 4</span>
+collect-1  | {"level":"ERROR","msg":"configuration invalid","errors":1,"file":"/etc/bigbrotr/bigbrotr.toml"}
+collect-1  | {"level":"ERROR","msg":"connections = 6000 needs 5.91 GB …; use connections &lt;= 2290 or memory &gt;= \"30GB\""}
+collect-1  | {"level":"INFO","msg":"not started; run: bigbrotr config check"}
+collect-1 exited with code 2</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Un ruolo non parte mai con una configurazione che <code>config check</code> rifiuta: stesso codice, stessi messaggi, in JSON perché stderr non è un terminale.</p>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-18</span>Unità nei valori<span class="st pill open">da decidere</span></div>
+    <p class="why"><code>"58G"</code> vuol dire 58 × 10<sup>9</sup> o 58 × 2<sup>30</sup>? La differenza è il 7%: abbastanza per un OOM su una macchina tirata.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Unità obbligatorie ed esatte</b>: <code>GB</code> = 10<sup>9</sup>, <code>GiB</code> = 2<sup>30</sup>, <code>MB/s</code>, <code>TB</code>, <code>%</code>; un numero nudo è un errore (tranne <code>connections</code>, che conta socket); <code>"0"</code> vuol dire "nessun limite"; le durate hanno la forma lunga (<code>"12 months"</code>, <a href="#finestra">finestra</a>). Pro: nessuna ambiguità; l'errore propone le due scritture giuste. Contro: <code>memory = 16</code> non funziona.</div></li>
+      <li><span class="m">B</span><div><b>Numeri nudi in byte.</b> Pro: nessun parser di unità. Contro: <code>58000000000</code> è illeggibile e facile da sbagliare di uno zero.</div></li>
+      <li><span class="m">C</span><div><b>Lettura tollerante</b> (<code>"58G"</code>, <code>"58 gb"</code> accettati come GiB). Pro: perdona. Contro: ogni strumento intende <code>G</code> a modo suo; il file non dice più un numero preciso.</div></li>
+    </ol>
+    <div class="dep">Piccola variante: <code>"0"</code> o <code>"unlimited"</code> per "nessun limite". Proposta: <code>"0"</code>, già nel piano. · Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-19</span>Configurazione non valida all'avvio<span class="st pill open">da decidere</span></div>
+    <p class="why">Il file sbagliato arriva di solito con un aggiornamento o una modifica fatta di fretta. La regola decide se la raccolta si ferma o continua con qualcosa che l'utente non ha scritto.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Il ruolo non parte; tutti gli errori in una volta; uscita 2.</b> Pro: il programma fa sempre e solo ciò che il file dice. Contro: un errore di battitura ferma la raccolta finché qualcuno non guarda (il live di quelle ore è perso).</div></li>
+      <li><span class="m">B</span><div><b>Parte con l'ultima configurazione valida</b> (salvata accanto al file) e accende un allarme. Pro: la raccolta non si ferma. Contro: il file dice una cosa e il programma ne fa un'altra; <code>status</code> deve spiegarlo ogni volta.</div></li>
+      <li><span class="m">C</span><div><b>Parte ignorando le chiavi sbagliate</b> con un avviso. Contro: <code>memry = "8GB"</code> scritto male diventa un default.</div></li>
+    </ol>
+    <div class="dep">Con A, <code>config check</code> prima di ogni riavvio rende il caso raro. · Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-20</span>Avvisi: bloccano o no?<span class="st pill open">da decidere</span></div>
+    <p class="why">Un avviso segnala una combinazione legittima ma costosa (<code>skip</code> con default aperto, <code>provenance = "off"</code>, memoria sotto il minimo provato). Se blocca, è un errore travestito; se non blocca, si ignora.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Non bloccano; <code>config check --strict</code> li tratta come errori</b> (uscita 3), per chi controlla il file in CI. Pro: scelte legittime restano possibili; chi vuole rigore lo ha. Contro: un avviso letto una volta si dimentica (<code>status</code> lo ripete finché vale).</div></li>
+      <li><span class="m">B</span><div><b>Bloccano finché non si aggiunge <code>--accept-warnings</code></b>. Pro: nessuno li ignora. Contro: ogni riavvio automatico deve portarsi il flag.</div></li>
+      <li><span class="m">C</span><div><b>Solo errori.</b> Pro: due stati. Contro: si perde il posto dove dire "costa 3.2 TB a giro".</div></li>
+    </ol>
+    <div class="dep">Uscita 3 = "un controllo ha trovato un problema", come nella tabella degli exit code di <a href="cli.html">CLI</a>. · Si decide con: scelta del proprietario.</div>
+  </div>
+
+  <div class="choice">
+    <div class="q"><span class="id">C-CFG-22</span>Formato del file<span class="st pill open">da decidere</span></div>
+    <p class="why">Il file si scrive a mano, si legge nei backup, si controlla in CI.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>TOML</b> (TOML 1.0, sotto-tabelle invece di tabelle inline lunghe). Pro: tipi chiari, commenti, standard in Rust (crate <code>toml</code>); errori con riga e colonna. Contro: le chiavi numeriche vanno tra virgolette.</div></li>
+      <li><span class="m">B</span><div><b>YAML.</b> Pro: diffuso in Compose. Contro: tipi impliciti (<code>no</code> diventa falso, <code>0755</code> un ottale); indentazione che rompe in silenzio.</div></li>
+      <li><span class="m">C</span><div><b>Solo variabili d'ambiente.</b> Pro: nessun file. Contro: niente liste né tabelle: <code>kinds</code> diventa una stringa da analizzare.</div></li>
+    </ol>
+    <div class="dep">Base: D09 raccomanda TOML, senza una chiave <code>version</code>: una chiave sconosciuta o rinominata dà già un errore che spiega.</div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="costanti">
+  <h2>Le costanti: ciò che non si configura</h2>
+  <p>Ogni numero qui sotto è nel codice, uguale per tutti, e ha un motivo. Una costante diventa chiave solo con una riga in DECISIONS che mostra due installazioni reali che hanno bisogno di valori diversi.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Costante</th><th>Valore</th><th>Perché fissa</th></tr></thead>
+    <tbody>
+      <tr><td>Epoca della catena di scrittura</td><td>2 s, 128 MB di <code>events</code> o 1 M righe; fino a 10 s solo con credito 0 e più di 300 parti</td><td>È la durabilità: al massimo un'epoca in RAM si perde in un crash e si riscarica</td></tr>
+      <tr><td>Socket per relay</td><td>1 live, 2 di storico</td><td>Rispetto dei relay; il live non ha bisogno di più</td></tr>
+      <tr><td>Aperture per indirizzo</td><td>4 al secondo; storico e audit al massimo 16 socket</td><td>Molti relay condividono un indirizzo: senza tetto, migliaia di socket su un solo fornitore</td></tr>
+      <tr><td>Live per relay</td><td>500 eventi/s, raffica 5,000; oltre l'1% di firme false: disconnessione; 30 s di silenzio dentro una richiesta: marcatore di buco</td><td>Un relay ostile non rallenta gli altri (riga 5 della prova di carico)</td></tr>
+      <tr><td>Buffer del socket, messaggio massimo</td><td><code>SO_RCVBUF</code> 128 KiB; 512 KiB (2 MiB in NIP-77)</td><td>Ricavano la riserva di 0.94 MiB per socket</td></tr>
+      <tr><td>Id senza corpo (<code>wanted</code>)</td><td>1 M per relay; sopra 5 M in tutto il credito si dimezza; 3 tentativi</td><td>Un relay che annuncia id che non serve non deve fermare gli altri</td></tr>
+      <tr><td>Regolatore</td><td>ogni 10 s; parti &gt; 300, merge &gt; 0.9, catena &gt; 50% dell'epoca: credito a metà; parti &gt; 600: credito 0</td><td>Soglie misurate dalla prova di carico, non gusti dell'utente</td></tr>
+      <tr><td>Mesi caldi</td><td>4: i 2 correnti e al massimo 2 dello storico</td><td>Ogni mese caldo è una parte sincronizzata in più per epoca</td></tr>
+      <tr><td>Quote di memoria</td><td>ClickHouse 62%, collector 28%, serve 7%, PostgreSQL 3%, dopo le costanti dei ruoli accessori</td><td>Una chiave sola (<code>memory</code>); C-CFG-13</td></tr>
+      <tr><td>Verifica delle copie note</td><td>1 su 64 per relay</td><td>Tutte: 12 core a 135,000 copie/s; il campione: 0.19 core <span class="pill est">est</span></td></tr>
+      <tr><td>Sigillo dei mesi, backup</td><td>60 giorni; backup nativo giornaliero; delta Parquet giornalieri</td><td>Una regola di backup sola (<a href="data.html#backup">data</a>)</td></tr>
+      <tr><td>Pagina di <code>REQ</code></td><td>min(500, <code>max_limit</code> del NIP-11)</td><td>Il limite di strfry; il relay dice il suo</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="aperto">
+  <h2>Cosa non è verificato</h2>
+  <ul>
+    <li>Tutti i byte per evento di questa pagina: sono stime con i fattori di <a href="data.html#dimensioni">data</a>. In particolare i 250 B di tag di un evento <code>lean</code> (studio A) e gli 8 B per evento di <code>provenance = "off"</code> (studio B1).</li>
+    <li>Le costanti di memoria: 1 GiB per <code>census</code> e <code>maintain</code> (spike S20), il minimo di ClickHouse (spike S19), 0.5 GB di lavoro del collector. Fino alla prova di carico <code>config check</code> avvisa sotto 16 GB: il file home (6 GB) riceve quell'avviso.</li>
+    <li>I nomi dei preset e il loro contenuto dipendono da C-PRD-4; le sole chiavi di questa pagina non cambiano con quella scelta.</li>
+    <li>La riserva di 0.94 MiB per socket: è la formula, non una misura; la memoria di socket dei kernel reali può essere più alta.</li>
+    <li>Il comportamento dei filtri: il tetto di 64 kind per elencarli in un <code>REQ</code> è una proposta; i limiti reali dei relay sulla lunghezza dei filtri non sono misurati.</li>
+    <li>Il costo dei riscarichi di C-CFG-9 dipende dalla cadenza dell'audit (v0.4) e dai kind che gli utenti mettono a <code>skip</code>.</li>
+    <li>Il tempo di riconnessione di 6,000 socket dopo un riavvio di collect (C-CFG-17): da misurare nella prova di carico.</li>
+    <li>Il testo esatto degli errori di sintassi del crate <code>toml</code>; TOML 1.1 (tabelle inline su più righe) non è usato di proposito.</li>
+    <li>Le stime di traffico live (2,500 B per copia, copie per evento per taglia) e il traffico NIP-77 (66 B per copia) vengono dal modello di ingestione, non da una misura del nuovo sistema.</li>
+  </ul>
+</section>
+
+</main>
+</div>
+<script src="assets/shell.js"></script>
+<script>
+// Memory and socket check: the same arithmetic as config check and the deploy calculator. The page is complete without it.
+(function () {
+  var out = document.getElementById("m-out"); if (!out) return;
+  var K = { fixed: 2 * 1073741824, share: 0.28, sock: 0.94 * 1048576, map: 56, work: 0.5e9 };
+  var ids = ["m-mem", "m-conn", "m-ev", "m-disk", "m-free"];
+  function v(id) { return parseFloat(document.getElementById(id).value) || 0; }
+  function gb(b) { return (b / 1e9).toFixed(2) + " GB"; }
+  function pad(s, n) { s = String(s); while (s.length < n) s += " "; return s; }
+  function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function run() {
+    var mem = v("m-mem") * 1e9, conn = Math.max(0, Math.round(v("m-conn"))), ev = v("m-ev") * 1e6;
+    var disk = v("m-disk") * 1e9, free = v("m-free");
+    var rest = mem - K.fixed;
+    if (rest <= 0) { out.innerHTML = '<pre><span class="bad">memory is below the fixed part (2.15 GB)</span></pre>'; return; }
+    var ch = rest * 0.62, co = rest * K.share, se = rest * 0.07, pg = rest * 0.03;
+    var sock = conn * K.sock, map = 2 * ev * K.map, need = sock + map + K.work;
+    var ok = co >= need;
+    var maxc = Math.max(0, Math.floor((co - map - K.work) / K.sock));
+    var minmem = Math.ceil((need / K.share + K.fixed) / 1e9);
+    var live = Math.max(0, co - sock) / 64;
+    var L = [];
+    L.push(pad("clickhouse", 13) + gb(ch) + "   62% of " + gb(rest));
+    L.push(pad("collect", 13) + gb(co) + "   28%");
+    L.push(pad("serve", 13) + gb(se) + "    7%");
+    L.push(pad("postgres", 13) + gb(pg) + "    3%");
+    L.push(pad("fixed", 13) + gb(K.fixed) + "   census + maintain, 1 GiB each");
+    L.push("");
+    L.push(pad("sockets", 13) + conn.toLocaleString("en-US") + " x 0.94 MiB = " + gb(sock));
+    L.push(pad("dedupe map", 13) + "2 x " + Math.round(ev).toLocaleString("en-US") + " x 56 B = " + gb(map));
+    L.push(pad("needed", 13) + gb(sock) + " + " + gb(map) + " + 0.50 GB = " + gb(need));
+    L.push(pad("live pool", 13) + (live / 1e6).toFixed(0) + " MB  (collect share minus sockets, / 64)");
+    L.push("");
+    var t = (disk / 1e9) / 100;
+    L.push(pad("disk guards", 13) + "history stops below " + (t * (free + 10)).toFixed(0) + " GB free (" + (free + 10) + "%)");
+    L.push(pad("", 13) + "live pauses below " + (t * (free + 5)).toFixed(0) + " GB free (" + (free + 5) + "%)");
+    L.push(pad("", 13) + "inserts refused below " + (t * free).toFixed(0) + " GB free (" + free + "%)");
+    var head = ok
+      ? '<span class="good">ok</span>: the collect share holds sockets, dedupe map and working memory. Up to ' + maxc.toLocaleString("en-US") + ' connections fit.'
+      : '<span class="bad">error</span>: connections = ' + conn + ' needs ' + gb(need) + '; the collect share is ' + gb(co) + '. Use connections &lt;= ' + maxc.toLocaleString("en-US") + ', or memory &gt;= "' + minmem + 'GB"';
+    if (v("m-mem") < 16) head += '<br><span class="bad">warning</span>: memory below 16 GB is below the tested minimum until the small-machine test passes';
+    out.innerHTML = '<p class="small" style="margin:0 0 8px">' + head + '</p><pre>' + esc(L.join("\n")) + '</pre>';
+  }
+  ids.forEach(function (id) { document.getElementById(id).addEventListener("input", run); });
+  run();
+})();
+</script>
+</body>
+</html>

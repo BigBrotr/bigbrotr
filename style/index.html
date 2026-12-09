@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Viewfinder</title>
+<link rel="icon" href="assets/brand/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+.cover { margin: calc(-1 * var(--space-7)) calc(-1 * max(32px, env(safe-area-inset-right, 0px))) 0; padding: var(--space-8) max(32px, env(safe-area-inset-right, 0px)) var(--space-7);
+  background: var(--bb-violet); color: var(--bb-cream); display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-7); align-items: center; }
+.cover h1 { color: var(--bb-cream); font-size: clamp(44px, 6vw, 84px); margin: 0; }
+.cover .tag { font-family: var(--font-mono); font-size: 12px; letter-spacing: var(--track-caps); text-transform: uppercase; opacity: 0.85; margin-bottom: var(--space-4); }
+.cover p { color: var(--bb-cream); opacity: 0.92; font-size: var(--text-lg); max-width: 50ch; }
+.cover .mark { justify-self: center; width: min(320px, 100%); }
+.cover .mark img { width: 100%; display: block; border-radius: 6px; box-shadow: 0 20px 60px rgba(10, 4, 20, 0.45); }
+.cover .vf { --c: rgba(247, 243, 236, 0.75); padding: 26px; }
+.cover .vf .stamp { color: var(--bb-cream); opacity: 0.85; }
+.cover .vf .stamp.r { top: auto; bottom: 6px; }
+.glance { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--space-4); margin-top: var(--space-6); }
+.glance > * { min-width: 0; }
+.g-marks { grid-column: span 5; } .g-colour { grid-column: span 7; } .g-type { grid-column: span 7; } .g-motif { grid-column: span 5; }
+.g-term { grid-column: span 6; } .g-ui { grid-column: span 6; }
+.marks { display: flex; align-items: flex-end; gap: var(--space-4); flex-wrap: wrap; }
+.marks figure { margin: 0; text-align: center; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+.marks img { display: block; margin-bottom: 6px; }
+.swatches { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+.sw { border-radius: var(--radius); padding: var(--space-3); min-height: 104px; display: flex; flex-direction: column; justify-content: flex-end; font-size: 12px; border: var(--hair) solid var(--line); }
+.sw b { font-family: var(--font-display); font-size: 15px; font-weight: 650; }
+.sw code { background: none; border: none; padding: 0; color: inherit; opacity: 0.85; font-size: 10.5px; }
+.sw.violet { background: var(--bb-violet); color: var(--bb-cream); border-color: var(--bb-violet); }
+.sw.cream { background: var(--bb-cream); color: var(--bb-violet); }
+.sw.night { background: var(--bb-night); color: var(--bb-cream); border-color: var(--line-strong); }
+.sw.rec { background: var(--bb-rec); color: var(--bb-night); border-color: var(--bb-rec); }
+.spec-display { font-family: var(--font-display); font-weight: 750; font-size: 48px; line-height: 1; letter-spacing: -0.025em; }
+.spec-text { font-size: var(--text-md); color: var(--ink-2); margin-top: var(--space-3); }
+.spec-mono { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); margin-top: var(--space-3); }
+.spec-row { display: flex; gap: var(--space-5); flex-wrap: wrap; align-items: baseline; margin-top: var(--space-4); font-size: 13px; color: var(--muted); }
+.spec-row b { color: var(--ink); font-weight: 600; }
+.motif-demo { display: grid; place-items: center; padding: var(--space-6); background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius); }
+.motif-demo .vf { --c: var(--accent); text-align: center; padding: var(--space-6) var(--space-7); }
+.motif-demo .big { font-family: var(--font-display); font-weight: 750; font-size: 40px; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+.statusui { background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius-lg); overflow: hidden; height: 100%; }
+.statusui .hd { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: var(--hair) solid var(--line); font-family: var(--font-mono); font-size: 11px; letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--muted); }
+.statusui .hd img { width: 18px; height: 18px; border-radius: 2px; }
+.statusui .rows { display: grid; }
+.statusui .r { display: grid; grid-template-columns: 92px 86px minmax(0, 1fr) 70px; align-items: center; gap: 10px; padding: 11px 14px; border-bottom: var(--hair) solid var(--line); font-size: 13.5px; }
+.statusui .r:last-child { border-bottom: none; }
+.statusui .r .k { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-2); }
+.meter { height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--accent); }
+.meter.warn i { background: var(--rec); }
+.st { font-family: var(--font-mono); font-size: 11px; display: inline-flex; align-items: center; gap: 6px; }
+.st.ok { color: var(--live-ink); } .st.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--live); }
+.st.wn { color: var(--rec-ink); } .st.wn::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--rec); }
+.statusui .v { text-align: right; font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pages { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-3); }
+.pages a.card .n { font-family: var(--font-mono); font-size: 11px; color: var(--muted); display: block; margin-bottom: 4px; }
+@media (max-width: 1000px) {
+  .cover { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 960px) {
+  .cover { margin-left: calc(-1 * max(16px, env(safe-area-inset-left, 0px))); margin-right: calc(-1 * max(16px, env(safe-area-inset-right, 0px))); padding-inline: max(16px, env(safe-area-inset-left, 0px)); }
+}
+@media (max-width: 1000px) {
+  .g-marks, .g-colour, .g-type, .g-motif, .g-term, .g-ui { grid-column: 1 / -1; }
+  .swatches { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Indice"></aside>
+<main class="page">
+
+<div class="cover">
+  <div>
+    <div class="tag">Sistema di design · Viewfinder · proposta 2026-12</div>
+    <h1>BigBrotr</h1>
+    <p style="font-family:var(--font-display);font-weight:650;font-size:26px;margin:var(--space-2) 0 var(--space-4)">Nostr Network Observatory</p>
+    <p>Un monitor di sorveglianza che tiene un registro preciso. Carta calda dove si legge, notte dove si sorveglia, il viola del logo per le copertine e come unico accento, una spia ambra per ciò che è vivo, ogni numero e ogni orario in monospazio, e gli angoli del mirino a inquadrare ciò che conta.</p>
+  </div>
+  <div class="mark"><div class="vf"><span class="stamp">CAM 01 · REC</span><span class="stamp r">2026-12-09 18:42:07Z</span><img src="assets/brand/mark.svg" alt="Il logo di BigBrotr: lo struzzo di Nostr con una telecamera di sorveglianza in testa"></div></div>
+</div>
+
+<section class="s" id="idea">
+  <h2>L'idea</h2>
+  <p class="lead">Il logo è uno struzzo con una telecamera in testa: il prodotto guarda la rete. Lo stile prende tre cose dal mondo della sorveglianza e le rende utili, senza fare costume.</p>
+  <div class="cards">
+    <div class="card"><h4>Il mirino</h4><p>Quattro angoli inquadrano il numero o l'immagine che conta in una pagina. Uno per schermata, non di più: è un'indicazione, non una cornice.</p></div>
+    <div class="card"><h4>Il registro</h4><p>Etichette, orari e identificativi in Martian Mono maiuscolo: "CAM 01 · 18:42:07Z". Ogni dato ha la sua ora e la sua fonte, come in un log.</p></div>
+    <div class="card"><h4>La spia</h4><p>L'ambra della registrazione segna ciò che è vivo adesso: una raccolta in corso, un relay in tempo reale. Mai per decorare, mai come testo su carta.</p></div>
+    <div class="card"><h4>Due ambienti</h4><p>Carta calda per leggere (documentazione, analisi); notte per sorvegliare (stato, terminale). Il viola resta lo stesso nei due.</p></div>
+  </div>
+</section>
+
+<section class="s" id="sguardo">
+  <h2>Tutto in uno sguardo</h2>
+  <div class="glance">
+    <div class="card g-marks">
+      <div class="stamp" style="margin-bottom:var(--space-3)">Logo · tagli</div>
+      <div class="marks">
+        <figure><img src="assets/brand/mark.svg" width="104" height="104" alt="">logo</figure>
+        <figure><img src="assets/brand/mark-night.svg" width="64" height="64" alt="">notte</figure>
+        <figure><img src="assets/brand/mark-cream.svg" width="64" height="64" alt="" style="outline:1px solid var(--line)">crema</figure>
+        <figure><img src="assets/brand/camera.svg" width="32" height="32" alt="">32</figure>
+        <figure><img src="assets/brand/camera.svg" width="16" height="16" alt="">16</figure>
+      </div>
+      <p class="small muted" style="margin:var(--space-3) 0 0">Il disegno originale, ricalcato in vettoriale. Sotto i 32 px resta la sola telecamera.</p>
+    </div>
+    <div class="card g-colour">
+      <div class="stamp" style="margin-bottom:var(--space-3)">Colore · marchio</div>
+      <div class="swatches">
+        <div class="sw violet"><b>Viola</b><code>#5B2391</code>logo, copertine, azioni</div>
+        <div class="sw cream"><b>Crema</b><code>#F7F3EC</code>disegno, testo sul viola · 9,07:1</div>
+        <div class="sw night"><b>Notte</b><code>#140D1F</code>fondo scuro</div>
+        <div class="sw rec"><b>Spia</b><code>#F2A93B</code>ciò che è vivo</div>
+      </div>
+      <p class="small muted" style="margin:var(--space-3) 0 0">Ogni colore di testo supera 4,5:1 su carta e su superficie, nei due temi. <a href="foundations.html#colore">Tutti i valori misurati</a>.</p>
+    </div>
+    <div class="card g-type">
+      <div class="stamp" style="margin-bottom:var(--space-3)">Caratteri</div>
+      <div class="spec-display">Ogni relay, ogni evento.</div>
+      <div class="spec-text">Instrument Sans per il testo: aperto, leggibile a lungo, neutro accanto al titolo.</div>
+      <div class="spec-mono">MARTIAN MONO · 3,864,316,584 SIGHTINGS · 23.1 / EVENT</div>
+      <div class="spec-row"><span><b>Bricolage Grotesque</b> titoli, 650–750</span><span><b>Instrument Sans</b> testo, 400–600</span><span><b>Martian Mono</b> numeri, orari, codice</span></div>
+    </div>
+    <div class="g-motif motif-demo">
+      <div class="vf"><span class="stamp">RELAYS UP · LIVE</span><div class="big">1,503</div><div class="small muted" style="margin-top:6px">di 19,286 conosciuti</div></div>
+    </div>
+    <div class="g-term"><div class="term" style="margin:0;height:100%"><span class="p">$</span> <span class="cmd">bigbrotr status</span>
+<span class="ac">collect</span>   <span class="ok">● running</span>   1,482 relays live · lag 2.1 s
+<span class="ac">writer</span>    <span class="ok">● ok</span>        epoch 1.9 s · 18,400 sightings/s
+<span class="ac">census</span>    <span class="ok">● running</span>   19,286 known · 1,503 up
+<span class="ac">disk</span>      <span class="warn">● 61%</span>       3.4 of 5.6 TB · ~212 days left</div></div>
+    <div class="g-ui"><div class="statusui">
+      <div class="hd"><img src="assets/brand/camera.svg" alt="">Stato · localhost:7070<span style="margin-left:auto"><span class="recdot blink" aria-hidden="true"></span></span></div>
+      <div class="rows">
+        <div class="r"><span class="k">collect</span><span class="st ok">live</span><span class="meter"><i style="width:82%"></i></span><span class="v">1,482</span></div>
+        <div class="r"><span class="k">writer</span><span class="st ok">ok</span><span class="meter"><i style="width:38%"></i></span><span class="v">1.9 s</span></div>
+        <div class="r"><span class="k">census</span><span class="st ok">running</span><span class="meter"><i style="width:56%"></i></span><span class="v">1,503 up</span></div>
+        <div class="r"><span class="k">disk</span><span class="st wn">61%</span><span class="meter warn"><i style="width:61%"></i></span><span class="v">212 d</span></div>
+      </div>
+    </div></div>
+  </div>
+  <p class="small muted">Numeri e schermate di esempio <span class="pill mock">mockup</span>.</p>
+</section>
+
+<section class="s" id="pagine">
+  <h2>Le pagine del sistema</h2>
+  <div class="pages">
+    <a class="card" href="foundations.html"><span class="n">01</span><h4>Fondamenti</h4><p>Logo e costruzione, nome e accostamenti, colore con i contrasti misurati, caratteri, spazi, il mirino.</p></a>
+    <a class="card" href="components.html"><span class="n">02</span><h4>Componenti</h4><p>Pulsanti, campi, etichette di stato, tabelle, schede, avvisi, scelte, stati vuoti.</p></a>
+    <a class="card" href="data.html"><span class="n">03</span><h4>Dati e grafici</h4><p>Colori per reti e classi di relay, rampe per latenza e salute, la cronologia della provenienza.</p></a>
+    <a class="card" href="terminal.html"><span class="n">04</span><h4>Terminale</h4><p>Come parla la CLI: colori, avanzamento, errori, tabelle, senza colori.</p></a>
+    <a class="card" href="web.html"><span class="n">05</span><h4>Interfaccia web</h4><p>Stato, relay, evento con la provenienza: le schermate del prodotto nello stile.</p></a>
+    <a class="card" href="docs.html"><span class="n">06</span><h4>Documentazione e condivisione</h4><p>Pagina di documentazione, intestazione del README, immagine di condivisione.</p></a>
+  </div>
+</section>
+
+<section class="s" id="scelte">
+  <h2>Scelte di stile</h2>
+  <div class="choice">
+    <div class="q"><span class="id">C-STY-1</span>Il logo<span class="st pill rec">consigliata</span></div>
+    <p class="why">Il soggetto resta quello originale; cambia solo la resa.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Il disegno originale ricalcato in vettoriale</b> (stesse forme), angoli della tessera come l'originale, viola ripulito <code>#5B2391</code>; la sola telecamera sotto i 32 px.</div></li>
+      <li><span class="m">B</span><div><b>L'originale con il suo viola</b> <code>#64207E</code>: identico al file di oggi, meno profondo sugli schermi scuri.</div></li>
+    </ol>
+  </div>
+  <div class="choice">
+    <div class="q"><span class="id">C-STY-2</span>Come si scrive il nome<span class="st pill open">da decidere</span></div>
+    <p class="why">Compare nel logo affiancato, nei titoli, nel testo. Il comando e i pacchetti restano comunque <code>bigbrotr</code>.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>BigBrotr</b>, due maiuscole, come sul banner di oggi. Si legge "Big Brother" a colpo d'occhio, che è il gioco di parole del nome.</div></li>
+      <li><span class="m">B</span><div><b>Bigbrotr</b>: una parola sola, più calma; il gioco di parole si perde un po'.</div></li>
+      <li><span class="m">C</span><div><b>bigbrotr</b> tutto minuscolo, come il comando: coerente con la CLI, debole come marchio.</div></li>
+    </ol>
+  </div>
+  <div class="choice">
+    <div class="q"><span class="id">C-STY-3</span>Tema di partenza dell'interfaccia web<span class="st pill rec">consigliata</span></div>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Segue il sistema</b> (chiaro o scuro), con un interruttore. La pagina di stato pensata prima per lo scuro.</div></li>
+      <li><span class="m">B</span><div><b>Sempre scuro</b>: perfetto per un monitor, peggiore per leggere tabelle lunghe di giorno.</div></li>
+    </ol>
+  </div>
+</section>
+
+</main>
+</div>
+<script src="assets/frame.js"></script>
+</body>
+</html>

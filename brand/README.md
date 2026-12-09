@@ -22,6 +22,7 @@ uv run --with fonttools brand/tools/build.py
 | `svg/camera-cream.svg`, `svg/camera-night.svg` | The small cut on the other grounds |
 | `svg/wordmark.svg`, `-cream`, `-violet` | The name, Bricolage Grotesque 750, outlined |
 | `svg/lockup.svg`, `svg/lockup-cream.svg` | Logo and name side by side, for light and dark grounds |
+| `png/social-card.png` | 1200 × 630 share image (`og:image`, GitHub social preview), rendered from `social/card.html` |
 
 ## Values
 
