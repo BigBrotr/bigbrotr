@@ -274,7 +274,7 @@ details.more summary { cursor: pointer; font-family: var(--font-display); font-w
 <h3>Rules for this project</h3>
 <ol class="steps">
 <li><b>Large blocks.</b> An issue is one complete mechanism, end to end: code, tests and docs together. One issue, one branch, one PR.</li>
-<li><b>Parallel lanes.</b> Issues whose paths do not overlap run at the same time, one worker per lane, up to the worker ceiling.</li>
+<li><b>Parallel as far as the work allows.</b> The number of workers follows the work, not the budget: one worker per lane whose paths do not overlap, limited by the dependencies between issues, by conflicts on GitHub and by what the VM can build and test at the same time.</li>
 <li><b>Review until it is good.</b> A reviewer with a fresh context reads each PR. Fix rounds continue until it passes; after the third failed round the issue goes back to the plan.</li>
 <li><b>Proof on the real system.</b> Tests run against real engines, never only mocks. Each milestone also runs on a staging instance on the VM (Docker Compose in <code>/work/staging</code>): real relays, the imported Python corpus, real fetching.</li>
 <li><b>Stress at scale.</b> Before a tag, the load test and the stress runs use the planning rate (10 M events a day) and the synthetic corpus at density ×10. A number that misses its threshold blocks the tag.</li>
@@ -290,13 +290,20 @@ details.more summary { cursor: pointer; font-family: var(--font-display); font-w
 <div class="dep">Decided by: the owner, before wave 1.</div>
 </div>
 <div class="choice" id="C-PLN-2">
-<div class="q"><span class="id">C-PLN-2</span>Playbook parameters<span class="st pill open">open</span></div>
-<p class="why">Three values set models, worker count, review depth and wave length (playbook, "The parameters").</p>
+<div class="q"><span class="id">C-PLN-2</span>Playbook parameters and models<span class="st pill rec">decided</span></div>
+<p class="why">The owner has an Ultra plan dedicated to this project and wants to work around the clock while the credits last as long as possible.</p>
 <ol class="opts">
-<li class="rec"><span class="m">★ A</span><div><b><code>scale</code> medium, <code>stakes</code> high, <code>budget</code> from the owner's plan.</b> Medium: with large blocks, the train to v0.6 is about 100 to 150 issues. High: arrival times and provenance cannot be fetched again, and Parquet and the API are published formats. Budget: mid with a Max plan (up to 3 Opus workers), high with Ultra (up to 6).</div></li>
-<li><span class="m">B</span><div><b><code>scale</code> large, <code>stakes</code> high.</b> For the whole train to v0.11 at once. Con: it plans far ahead, against the rolling waves.</div></li>
+<li class="rec"><span class="m">★ A</span><div><b><code>scale</code> medium, <code>stakes</code> high, <code>budget</code> high, with this model policy.</b> Medium: with large blocks, the train to v0.6 is about 100 to 150 issues. High stakes: arrival times and provenance cannot be fetched again, and Parquet and the API are published formats.</div></li>
 </ol>
-<div class="dep">Decided by: the owner (budget is the owner's plan).</div>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Role</th><th>Model</th></tr></thead>
+<tbody>
+<tr><td>Implementer, most issues</td><td class="mono">opus/medium</td></tr>
+<tr><td>Implementer, hard or critical issues; reviewer of every PR; planner; coordinator</td><td class="mono">opus/high</td></tr>
+<tr><td>Escalation: a defect that resists two rounds, a critical decision, a re-plan of the whole project, the audit at each milestone close</td><td class="mono">fable/high or fable/medium</td></tr>
+<tr><td>Never by default</td><td class="mono">xhigh</td></tr>
+</tbody></table></div>
+<div class="dep">Decided by the owner on 2026-12-09. The kit's model table and worker ceiling follow this policy; tokens per merged PR are watched (<code>tools/signs --tokens</code>).</div>
 </div>
 </section>
 
