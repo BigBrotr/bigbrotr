@@ -2,23 +2,23 @@
 (function () {
   var PAGES = [
     { g: "Viewfinder" },
-    { f: "index.html", n: "00", t: "In breve" },
-    { f: "foundations.html", n: "01", t: "Fondamenti" },
-    { f: "components.html", n: "02", t: "Componenti" },
-    { f: "data.html", n: "03", t: "Dati e grafici" },
-    { g: "Dove si usa" },
-    { f: "terminal.html", n: "04", t: "Terminale" },
-    { f: "web.html", n: "05", t: "Interfaccia web" },
-    { f: "docs.html", n: "06", t: "Documentazione e condivisione" }
+    { f: "index.html", n: "00", t: "Overview" },
+    { f: "foundations.html", n: "01", t: "Foundations" },
+    { f: "components.html", n: "02", t: "Components" },
+    { f: "data.html", n: "03", t: "Data and charts" },
+    { g: "Where it is used" },
+    { f: "terminal.html", n: "04", t: "Terminal" },
+    { f: "web.html", n: "05", t: "Web interface" },
+    { f: "docs.html", n: "06", t: "Docs and sharing" }
   ];
   var here = location.pathname.split("/").pop() || "index.html";
   if (!PAGES.some(function (p) { return p.f === here; })) here = "index.html";
   var cur = PAGES.filter(function (p) { return p.f === here; })[0];
   var bar = document.createElement("header"); bar.className = "topbar";
   bar.innerHTML = '<a class="brand" href="index.html"><img src="assets/brand/mark.svg" alt=""><b>BigBrotr</b></a>' +
-    '<span class="where">Sistema di design · ' + (cur ? cur.n + " " + cur.t : "") + '</span>' +
-    '<a class="xlink" href="../preview/index.html">Anteprima del prodotto →</a>' +
-    '<span class="live"><span class="recdot blink" aria-hidden="true"></span>Viewfinder · proposta</span>';
+    '<span class="where">Design system · ' + (cur ? cur.n + " " + cur.t : "") + '</span>' +
+    '<a class="xlink" href="../preview/index.html">Product preview →</a>' +
+    '<span class="live"><span class="recdot blink" aria-hidden="true"></span>Viewfinder · proposal</span>';
   document.body.insertBefore(bar, document.body.firstChild);
   var side = document.querySelector(".side"); if (!side) return;
   var html = "<nav>";

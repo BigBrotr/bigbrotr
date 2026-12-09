@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr · Interfaccia web</title>
+<title>BigBrotr · Web interface</title>
 <link rel="stylesheet" href="assets/site.css">
 <style>
 /* page-specific rules only; every colour comes from the tokens in site.css */
@@ -104,22 +104,22 @@ svg .ao { fill: var(--ok-soft); stroke: none; }
 </head>
 <body>
 <div class="shell">
-<aside class="side" aria-label="Indice"></aside>
+<aside class="side" aria-label="Contents"></aside>
 <main class="page">
 
-<div class="crumb"><a href="index.html">BigBrotr</a> · Usarlo</div>
-<h1>Interfaccia web</h1>
-<p class="lead">L'interfaccia che il binario stesso serve su <code>http://localhost:7070</code>: stato della raccolta, relay, eventi con la loro provenienza, autori, configurazione. Questa pagina la mostra schermata per schermata, con dati inventati ma realistici, e mette in fila le scelte da prendere prima di scrivere una riga.</p>
+<div class="crumb"><a href="index.html">BigBrotr</a> · Use it</div>
+<h1>Web interface</h1>
+<p class="lead">The interface that the binary itself serves on <code>http://localhost:7070</code>: collection status, relays, events with their provenance, authors, configuration. This page shows it screen by screen, with invented but realistic data. It also lists the choices to make before we write a line of code.</p>
 
-<div class="note">Ogni schermata qui sotto è una <span class="pill mock">mockup</span> costruita in HTML: numeri, nomi di relay e chiavi sono inventati per mostrare forma e tono. I soli numeri misurati citati nel testo vengono dall'archivio del predecessore Python e sono marcati <span class="pill meas">meas</span>. Le soglie (allarmi, guardie del disco, quote di memoria) sono quelle proposte nell'architettura; diventano definitive solo dopo il test di carico.</div>
+<div class="note">Each screen below is a <span class="pill mock">mockup</span> built in HTML: numbers, relay names and keys are invented to show shape and tone. The only measured numbers in the text come from the archive of the Python predecessor and are marked <span class="pill meas">meas</span>. The thresholds (alarms, disk guards, memory shares) are the ones proposed in the architecture; they become final only after the load test.</div>
 
 <!-- ============================================================ -->
-<section class="s" id="dove">
-  <h2>Dove vive e da dove legge</h2>
-  <p>L'interfaccia non è un'applicazione separata. È un insieme di pagine servite dal ruolo <code>serve</code> dello stesso binario <code>bigbrotr</code>, sulla stessa porta dell'API HTTP. Ogni pagina legge dallo stesso nucleo di query che usano API, relay d'archivio e MCP (vedi <a href="api.html#nucleo">SQL, API, export, relay, MCP</a>): quello che la pagina mostra, l'API lo restituisce identico. Per questo ogni schermata ha in fondo il link <code>JSON</code> alla risorsa <code>/v1/…</code> equivalente.</p>
-  <p>Lo stato dei ruoli (lag, permessi, regolatore, disco) non sta in ClickHouse: ogni ruolo scrive una riga di stato in PostgreSQL a ogni ciclo del regolatore (nel codice <code>governor</code>), ogni 10 s. <code>serve</code> la legge. Così la pagina di stato funziona anche quando ClickHouse è fermo, che è proprio il caso in cui serve di più.</p>
+<section class="s" id="where-it-lives-and-where">
+  <h2>Where it lives and where it reads from</h2>
+  <p>The interface is not a separate application. It is a set of pages served by the <code>serve</code> role of the same <code>bigbrotr</code> binary, on the same port as the HTTP API. Each page reads from the same query core as the API, the archive relay and MCP (see <a href="api.html#one-core-many-surfaces">SQL, API, export, relay, MCP</a>). What the page shows, the API returns identically. So each screen has a <code>JSON</code> link at the bottom to the equivalent <code>/v1/…</code> resource.</p>
+  <p>The role status (lag, permits, governor, disk) is not in ClickHouse. Each role writes a status row in PostgreSQL at each governor tick (<code>governor</code> in the code), every 10 s. <code>serve</code> reads it. So the status page also works when ClickHouse is down, which is when you need it most.</p>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 300" role="img" aria-label="Il ruolo serve espone interfaccia web, API, relay e MCP su un nucleo di query; legge ClickHouse con l'utente reader e PostgreSQL per registro e stato.">
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 300" role="img" aria-label="The serve role exposes the web interface, API, relay and MCP on one query core. It reads ClickHouse with the reader user and PostgreSQL for registry and status.">
     <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
     <rect x="20" y="60" width="150" height="34" rx="7" class="b"/><text x="95" y="82" font-size="13" text-anchor="middle">Browser</text>
     <rect x="20" y="104" width="150" height="34" rx="7" class="b"/><text x="95" y="126" font-size="13" text-anchor="middle">curl, script</text>
@@ -129,15 +129,15 @@ svg .ao { fill: var(--ok-soft); stroke: none; }
 
     <rect x="250" y="20" width="330" height="216" rx="12" class="ba"/>
     <text x="266" y="44" font-size="14" font-weight="600" class="ta">bigbrotr serve · :7070</text>
-    <rect x="270" y="60" width="140" height="34" rx="6" class="b"/><text x="340" y="82" font-size="12.5" text-anchor="middle">/  interfaccia web</text>
+    <rect x="270" y="60" width="140" height="34" rx="6" class="b"/><text x="340" y="82" font-size="12.5" text-anchor="middle">/  web interface</text>
     <rect x="270" y="104" width="140" height="34" rx="6" class="b"/><text x="340" y="126" font-size="12.5" text-anchor="middle">/v1  API HTTP</text>
     <rect x="270" y="148" width="140" height="34" rx="6" class="b"/><text x="340" y="170" font-size="12.5" text-anchor="middle">/relay  WebSocket</text>
     <rect x="270" y="192" width="140" height="34" rx="6" class="b"/><text x="340" y="214" font-size="12.5" text-anchor="middle">/mcp</text>
     <rect x="440" y="70" width="122" height="146" rx="8" class="bo"/>
     <text x="501" y="122" font-size="13.5" font-weight="600" text-anchor="middle">query core</text>
-    <text x="501" y="142" font-size="11.5" text-anchor="middle" class="tm">filtro tipizzato</text>
-    <text x="501" y="158" font-size="11.5" text-anchor="middle" class="tm">piano, budget</text>
-    <text x="501" y="174" font-size="11.5" text-anchor="middle" class="tm">risultato unico</text>
+    <text x="501" y="142" font-size="11.5" text-anchor="middle" class="tm">typed filter</text>
+    <text x="501" y="158" font-size="11.5" text-anchor="middle" class="tm">plan, budget</text>
+    <text x="501" y="174" font-size="11.5" text-anchor="middle" class="tm">single result</text>
     <path d="M170 77 H266" class="e" marker-end="url(#ah)"/>
     <path d="M170 121 H266" class="e" marker-end="url(#ah)"/>
     <path d="M170 165 H266" class="e" marker-end="url(#ah)"/>
@@ -147,98 +147,98 @@ svg .ao { fill: var(--ok-soft); stroke: none; }
     <path d="M410 165 H436" class="e" marker-end="url(#ah)"/>
     <path d="M410 209 H436" class="e" marker-end="url(#ah)"/>
 
-    <rect x="660" y="60" width="160" height="60" rx="8" class="bi"/><text x="740" y="85" font-size="13.5" font-weight="600" text-anchor="middle">ClickHouse</text><text x="740" y="103" font-size="11.5" text-anchor="middle" class="tm">utente reader, sola lettura</text>
-    <rect x="660" y="160" width="160" height="60" rx="8" class="bw"/><text x="740" y="185" font-size="13.5" font-weight="600" text-anchor="middle">PostgreSQL</text><text x="740" y="203" font-size="11.5" text-anchor="middle" class="tm">registro relay, stato ruoli</text>
+    <rect x="660" y="60" width="160" height="60" rx="8" class="bi"/><text x="740" y="85" font-size="13.5" font-weight="600" text-anchor="middle">ClickHouse</text><text x="740" y="103" font-size="11.5" text-anchor="middle" class="tm">reader user, read-only</text>
+    <rect x="660" y="160" width="160" height="60" rx="8" class="bw"/><text x="740" y="185" font-size="13.5" font-weight="600" text-anchor="middle">PostgreSQL</text><text x="740" y="203" font-size="11.5" text-anchor="middle" class="tm">relay registry, role status</text>
     <path d="M562 110 H656" class="ea" marker-end="url(#ah)"/>
     <path d="M562 180 H656" class="e" marker-end="url(#ah)"/>
     <path d="M170 263 H630 V100 H656" class="ed" marker-end="url(#ah)"/>
-    <text x="400" y="257" font-size="11.5" class="tm">SQL diretto, fuori dal nucleo (viste bb.*)</text>
+    <text x="400" y="257" font-size="11.5" class="tm">direct SQL, outside the core (bb.* views)</text>
 
     <rect x="856" y="100" width="130" height="80" rx="8" class="b"/>
     <text x="921" y="128" font-size="12.5" font-weight="600" text-anchor="middle">collect · census</text>
     <text x="921" y="146" font-size="12.5" font-weight="600" text-anchor="middle">maintain</text>
-    <text x="921" y="164" font-size="11" text-anchor="middle" class="tm">scrivono i dati</text>
+    <text x="921" y="164" font-size="11" text-anchor="middle" class="tm">write the data</text>
     <path d="M856 120 H824" class="e" marker-end="url(#ah)"/>
     <path d="M856 165 H824" class="ed" marker-end="url(#ah)"/>
-    <text x="921" y="198" font-size="11" text-anchor="middle" class="tm">tratteggio: riga di stato</text>
-    <text x="921" y="213" font-size="11" text-anchor="middle" class="tm">ogni 10 s</text>
+    <text x="921" y="198" font-size="11" text-anchor="middle" class="tm">dashed: status row</text>
+    <text x="921" y="213" font-size="11" text-anchor="middle" class="tm">every 10 s</text>
   </svg>
-  <div class="cap">Un processo, quattro superfici, un nucleo. L'interfaccia è una superficie come le altre: non ha query sue. Il SQL diretto passa accanto al nucleo ma legge le stesse viste documentate.</div></div>
+  <div class="cap">One process, four surfaces, one core. The interface is a surface like the others: it has no queries of its own. Direct SQL goes past the core but reads the same documented views.</div></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-1</span>Dove vive l'interfaccia web<span class="st pill open">da decidere</span></div>
-    <p class="why">Decide se chi installa BigBrotr ha un'interfaccia senza fare nulla, e quanti strumenti servono per costruire il progetto.</p>
+    <div class="q"><span class="id">C-WEB-1</span>Where the web interface lives<span class="st pill open">open</span></div>
+    <p class="why">Decides if a new user gets an interface with no extra steps, and how many tools the build needs.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Dentro il binario, nel ruolo <code>serve</code>.</b> Stessa porta dell'API, stessa autenticazione, stesso rilascio. Nessun servizio in più nel Compose. Contro: il binario cresce di qualche centinaio di KB di template e CSS.</div></li>
-      <li><span class="m">B</span><div><b>App separata in <code>web/</code></b> (per esempio Astro) che chiama l'API. Libertà di stack front-end. Contro: un secondo artefatto da versionare, Node nella CI, un container in più, e l'interfaccia può divergere dall'API.</div></li>
-      <li><span class="m">C</span><div><b>Nessuna interfaccia nel prodotto</b>: CLI, SQL e API, e chi vuole pagine le costruisce. Zero codice. Contro: la provenienza di un evento è la cosa che il prodotto sa fare e nessun altro mostra; senza pagina resta invisibile.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Inside the binary, in the <code>serve</code> role.</b> Same port as the API, same authentication, same release. No additional service in Compose. Con: the binary grows by a few hundred KB of templates and CSS.</div></li>
+      <li><span class="m">B</span><div><b>Separate app in <code>web/</code></b> (for example Astro) that calls the API. Freedom of front-end stack. Con: a second artifact to version, Node in CI, one more container, and the interface can diverge from the API.</div></li>
+      <li><span class="m">C</span><div><b>No interface in the product</b>: CLI, SQL and API, and people who want pages build them. Zero code. Con: the provenance of an event is the thing the product can do and nobody else shows; without a page it stays invisible.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-WEB-2 (tecnologia). Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-WEB-2 (technology). Decided by: choice of the owner.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-2</span>Con che tecnologia si costruiscono le pagine<span class="st pill open">da decidere</span></div>
-    <p class="why">La tecnologia decide il costo di ogni schermata e se la UI funziona senza JavaScript, attraverso un tunnel SSH lento, in un terminale-browser.</p>
+    <div class="q"><span class="id">C-WEB-2</span>Which technology builds the pages<span class="st pill open">open</span></div>
+    <p class="why">The technology decides the cost of each screen and if the UI works without JavaScript, through a slow SSH tunnel, in a terminal browser.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>HTML generato dal server in Rust</b> (template compilati, per esempio <code>askama</code> o <code>maud</code>), grafici disegnati come SVG lato server, CSS unico incorporato, poche righe di JS solo per l'aggiornamento automatico. Ogni stato è un URL; nessun toolchain Node. Contro: grafici interattivi (zoom, hover ricco) costano di più.</div></li>
-      <li><span class="m">B</span><div><b>SPA (Svelte o React) compilata e incorporata nel binario</b>, che parla con <code>/v1</code>. Interazioni ricche. Contro: Node nella build, un secondo linguaggio, stato duplicato nel browser. Il vecchio piano Rust scrisse 3.912 righe di Svelte e TypeScript prima del primo relay collegato.</div></li>
-      <li><span class="m">C</span><div><b>Pagine statiche più isole client</b> (Astro e Observable Plot). Buone per un sito pubblico. Contro: pensate per un servizio ospitato, non per un'istanza privata che cambia ogni 2 secondi.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>HTML generated by the server in Rust</b> (compiled templates, for example <code>askama</code> or <code>maud</code>), charts drawn as SVG on the server side, one embedded CSS file, a few lines of JS only for automatic refresh. Each state is a URL; no Node toolchain. Con: interactive charts (zoom, rich hover) cost more.</div></li>
+      <li><span class="m">B</span><div><b>SPA (Svelte or React) compiled and embedded in the binary</b>, which talks to <code>/v1</code>. Rich interactions. Con: Node in the build, a second language, duplicated state in the browser. The old Rust plan wrote 3,912 lines of Svelte and TypeScript before the first relay was connected.</div></li>
+      <li><span class="m">C</span><div><b>Static pages plus client islands</b> (Astro and Observable Plot). Good for a public site. Con: designed for a hosted service, not for a private instance that changes every 2 seconds.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-WEB-1. Si decide con: scelta del proprietario; un prototipo della pagina evento in A misura le righe necessarie.</div>
+    <div class="dep">Depends on: C-WEB-1. Decided by: choice of the owner; a prototype of the event page in A measures the necessary lines.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-3</span>Da dove la pagina di stato legge lo stato dei ruoli<span class="st pill open">da decidere</span></div>
-    <p class="why">Lag, permessi e regolatore vivono nella memoria di <code>collect</code>. Qualcuno deve portarli a <code>serve</code>.</p>
+    <div class="q"><span class="id">C-WEB-3</span>Where the status page reads the role status from<span class="st pill open">open</span></div>
+    <p class="why">Lag, permits and governor live in the memory of <code>collect</code>. Something must bring them to <code>serve</code>.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Una riga di stato per ruolo in PostgreSQL</b>, scritta a ogni ciclo del regolatore (10 s), JSON con versione. Funziona tra container senza porte in più, sopravvive a ClickHouse fermo, dà anche "ultimo segno di vita". Contro: una scrittura ogni 10 s per ruolo.</div></li>
-      <li><span class="m">B</span><div><b><code>serve</code> legge l'endpoint <code>/metrics</code> di ogni ruolo.</b> Nessuna tabella. Contro: <code>serve</code> deve conoscere gli indirizzi degli altri ruoli; un ruolo fermo non lascia traccia dell'ultimo stato.</div></li>
-      <li><span class="m">C</span><div><b>Prometheus e Grafana come unica vista di stato.</b> Standard. Contro: due servizi in più per chi ha un portatile e cinque relay.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>One status row per role in PostgreSQL</b>, written at each governor tick (10 s), versioned JSON. Works between containers without more ports, survives a stopped ClickHouse, also gives "last sign of life". Con: one write every 10 s per role.</div></li>
+      <li><span class="m">B</span><div><b><code>serve</code> reads the <code>/metrics</code> endpoint of each role.</b> No table. Con: <code>serve</code> must know the addresses of the other roles; a stopped role leaves no trace of its last status.</div></li>
+      <li><span class="m">C</span><div><b>Prometheus and Grafana as the only status view.</b> Standard. Con: two more services for a person with a laptop and five relays.</div></li>
     </ol>
-    <div class="dep">Dipende da: nulla. <code>/metrics</code> in formato Prometheus resta comunque, per chi usa Grafana.</div>
+    <div class="dep">Depends on: nothing. <code>/metrics</code> in Prometheus format stays in any case, for people who use Grafana.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="mappa">
-  <h2>Mappa delle schermate e quando arrivano</h2>
-  <p>Otto percorsi, ognuno con il suo gemello nell'API. La pagina di stato arriva presto, perché l'operatore è l'utente più frequente; il resto arriva quando esistono i dati che mostra.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="Percorsi dell'interfaccia e release in cui arrivano.">
+<section class="s" id="map-of-the-screens">
+  <h2>Map of the screens and when they arrive</h2>
+  <p>Eight routes, each with its twin in the API. The status page arrives early, because the operator is the most frequent user; the rest arrives when the data it shows exists.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="Interface routes and the release in which they arrive.">
     <line x1="20" y1="40" x2="980" y2="40" class="grid"/>
     <text x="20" y="28" font-size="12" class="tm">release</text>
     <text x="230" y="28" font-size="12.5" font-weight="600" text-anchor="middle">v0.3 archive (C-WEB-4 A)</text>
     <text x="520" y="28" font-size="12.5" font-weight="600" text-anchor="middle">v0.6 export, API</text>
     <text x="810" y="28" font-size="12.5" font-weight="600" text-anchor="middle">v0.11 web UI</text>
     <rect x="70" y="56" width="150" height="50" rx="8" class="bo"/><text x="145" y="78" font-size="13" font-weight="600" text-anchor="middle">/status</text><text x="145" y="95" font-size="11" text-anchor="middle" class="tm">GET /v1/status</text>
-    <rect x="240" y="56" width="150" height="50" rx="8" class="bo"/><text x="315" y="78" font-size="13" font-weight="600" text-anchor="middle">/ (vuoto o stato)</text><text x="315" y="95" font-size="11" text-anchor="middle" class="tm">primo avvio</text>
+    <rect x="240" y="56" width="150" height="50" rx="8" class="bo"/><text x="315" y="78" font-size="13" font-weight="600" text-anchor="middle">/ (empty or status)</text><text x="315" y="95" font-size="11" text-anchor="middle" class="tm">first start</text>
     <rect x="155" y="120" width="150" height="50" rx="8" class="bo"/><text x="230" y="142" font-size="13" font-weight="600" text-anchor="middle">/config</text><text x="230" y="159" font-size="11" text-anchor="middle" class="tm">GET /v1/config</text>
     <rect x="440" y="56" width="160" height="50" rx="8" class="b"/><text x="520" y="78" font-size="13" font-weight="600" text-anchor="middle">/relays</text><text x="520" y="95" font-size="11" text-anchor="middle" class="tm">GET /v1/relays</text>
     <rect x="440" y="120" width="160" height="50" rx="8" class="b"/><text x="520" y="142" font-size="13" font-weight="600" text-anchor="middle">/relays/wss/…</text><text x="520" y="159" font-size="11" text-anchor="middle" class="tm">/v1/relays/…/checks</text>
     <rect x="440" y="184" width="160" height="50" rx="8" class="b"/><text x="520" y="206" font-size="13" font-weight="600" text-anchor="middle">/events/{id}</text><text x="520" y="223" font-size="11" text-anchor="middle" class="tm">/v1/events/{id}/sightings</text>
     <rect x="730" y="56" width="160" height="50" rx="8" class="ba"/><text x="810" y="78" font-size="13" font-weight="600" text-anchor="middle">/authors/{npub}</text><text x="810" y="95" font-size="11" text-anchor="middle" class="tm">GET /v1/authors/{pk}</text>
-    <rect x="730" y="120" width="160" height="50" rx="8" class="ba"/><text x="810" y="142" font-size="13" font-weight="600" text-anchor="middle">/search, /coverage</text><text x="810" y="159" font-size="11" text-anchor="middle" class="tm">NIP-50, copertura</text>
-    <text x="730" y="196" font-size="11.5" class="tm">+ grafici, timeline di provenienza</text>
-    <text x="730" y="212" font-size="11.5" class="tm">e banda di copertura sulle</text>
-    <text x="730" y="228" font-size="11.5" class="tm">pagine di v0.6</text>
+    <rect x="730" y="120" width="160" height="50" rx="8" class="ba"/><text x="810" y="142" font-size="13" font-weight="600" text-anchor="middle">/search, /coverage</text><text x="810" y="159" font-size="11" text-anchor="middle" class="tm">NIP-50, coverage</text>
+    <text x="730" y="196" font-size="11.5" class="tm">+ charts, provenance timeline</text>
+    <text x="730" y="212" font-size="11.5" class="tm">and coverage band on the</text>
+    <text x="730" y="228" font-size="11.5" class="tm">v0.6 pages</text>
   </svg>
-  <div class="cap">Ogni riquadro è un percorso HTML; sotto, la risorsa API che legge. La colonna v0.3 vale solo con C-WEB-4 A: nel treno attuale <code>serve</code> arriva a v0.6. In v0.6 relay ed evento sono pagine a tabelle; la salute dei relay c'è se il census (v0.5) è attivo. La pagina autore aspetta la tabella degli stati correnti (kind 0, 3, 10002) di v0.8.</div></div>
+  <div class="cap">Each box is an HTML route; below it, the API resource that it reads. The v0.3 column applies only with C-WEB-4 A: in the current train <code>serve</code> arrives at v0.6. In v0.6 the relay and event pages are table pages; relay health is there if the census (v0.5) is on. The author page waits for the table of current states (kind 0, 3, 10002) of v0.8.</div></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-4</span>Quando arriva l'interfaccia<span class="st pill open">da decidere</span></div>
-    <p class="why">Il treno delle release mette il ruolo <code>serve</code> a v0.6 e la UI completa a v0.11. L'operatore però ha bisogno di vedere lo stato dalla prima installazione vera (v0.3). L'opzione A è una proposta di cambio del treno, non una lettura del treno attuale.</p>
+    <div class="q"><span class="id">C-WEB-4</span>When the interface arrives<span class="st pill open">open</span></div>
+    <p class="why">The release train puts the <code>serve</code> role at v0.6 and the full UI at v0.11. But the operator needs to see the status from the first real installation (v0.3). Option A proposes a change to the train; it does not describe the current train.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Pagina di stato e <code>GET /v1/status</code> a v0.3, pagine relay ed evento semplici a v0.6, UI completa a v0.11.</b> Ogni pagina arriva con i dati che mostra; la pagina di stato è la stessa cosa di <code>bigbrotr status</code> in HTML (circa 400 righe, <span class="pill est">est</span>). Contro: <code>serve</code> anticipa da v0.6 a v0.3, con un solo compito; v0.3 cresce di circa 1.000 righe (layout più stato).</div></li>
-      <li><span class="m">B</span><div><b><code>serve</code> a v0.6 come nel treno</b>: stato, relay ed evento insieme all'API, UI completa a v0.11. Nessun cambio di treno. Contro: per tre release (v0.3–v0.5) lo stato si vede solo dal terminale, proprio quando l'archivio cresce per la prima volta.</div></li>
-      <li><span class="m">C</span><div><b>Tutto a v0.11.</b> Il lavoro sulla UI si fa una volta sola, con tutti i dati. Contro: per otto release l'unico modo di vedere lo stato è il terminale.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Status page and <code>GET /v1/status</code> at v0.3, simple relay and event pages at v0.6, full UI at v0.11.</b> Each page arrives with the data it shows; the status page is the same thing as <code>bigbrotr status</code> in HTML (about 400 lines, <span class="pill est">est</span>). Con: <code>serve</code> moves forward from v0.6 to v0.3, with only one task; v0.3 grows by about 1,000 lines (layout plus status).</div></li>
+      <li><span class="m">B</span><div><b><code>serve</code> at v0.6 as in the train</b>: status, relay and event together with the API, full UI at v0.11. No change to the train. Con: for three releases (v0.3–v0.5) the status is visible only from the terminal, exactly when the archive grows for the first time.</div></li>
+      <li><span class="m">C</span><div><b>Everything at v0.11.</b> The UI work is done only once, with all the data. Con: for eight releases the only way to see the status is the terminal.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-WEB-1. Con A cambiano due righe del treno: <code>serve</code> e <code>/v1/status</code> passano da v0.6 a v0.3 (pagine <a href="roadmap.html">Release</a> e <a href="system.html">Come funziona</a>). Si decide con: scelta del proprietario, prima di v0.3.</div>
+    <div class="dep">Depends on: C-WEB-1. With A, two lines of the train change: <code>serve</code> and <code>/v1/status</code> move from v0.6 to v0.3 (pages <a href="roadmap.html">Releases</a> and <a href="system.html">How it works</a>). Decided by: choice of the owner, before v0.3.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="vuoto">
-  <h2>Primo avvio: un'installazione vuota</h2>
-  <p>Il caso più comune per chi prova il prodotto: un portatile, tre relay, appena avviato. La pagina non mostra zeri finti: dice cosa sta succedendo, cosa manca e cosa fare. Lo stesso testo esce da <code>bigbrotr status</code>.</p>
+<section class="s" id="first-start-an-empty-installation">
+  <h2>First start: an empty installation</h2>
+  <p>The most common case for a person who tries the product: a laptop, three relays, just started. The page does not show fake zeros: it tells what is happening, what is missing and what to do. The same text comes out of <code>bigbrotr status</code>.</p>
 
   <div class="term"><span class="p">$</span> <span class="cmd">docker compose up -d</span>
 <span class="dim">[+] Running 5/5</span>
@@ -252,12 +252,12 @@ svg .ao { fill: var(--ok-soft); stroke: none; }
 <span class="dim">2026-12-09T10:41:05Z</span> INFO serve: listening  addr=127.0.0.1:7070 auth=none (loopback only)
 <span class="dim">2026-12-09T10:41:05Z</span> INFO serve: open http://localhost:7070 in a browser
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Il log dice dove guardare e se l'accesso è limitato alla macchina locale.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The log tells where to look and if access is limited to the local machine.</p>
 
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/</span></div><div class="body app-body">
     <div class="app">
       <nav><div class="lg">Big<span>Brotr</span></div>
-        <a class="on" href="#vuoto">Status</a><a href="#relays">Relays</a><a href="#evento">Events</a><a class="off" href="#autore">Authors</a><div class="sep"></div><a href="#config">Config</a>
+        <a class="on" href="#first-start-an-empty-installation">Status</a><a href="#relay-list">Relays</a><a href="#page-of-an-event">Events</a><a class="off" href="#page-of-an-author">Authors</a><div class="sep"></div><a href="#configuration-read-only">Config</a>
         <div class="ft">bigbrotr 0.11.0<br>config e67d23e7820c<br>data as of 10:41:31Z</div></nav>
       <section>
         <div class="hd"><span class="t">Welcome. Collection has started.</span><span class="r">started 26 s ago · refreshes every 10 s</span></div>
@@ -294,27 +294,27 @@ bigbrotr config check</div></div>
       </section>
     </div>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> L'avvio vuoto è una lista di controlli, non una dashboard piena di zeri. La voce "Authors" è grigia perché la pagina autore legge le tabelle degli stati correnti (kind 0, 3, 10002), ancora vuote nei primi minuti; diventa attiva al primo profilo salvato. I numeri delle migrazioni seguono la tabella dei mockup (0.11.0 → ClickHouse 0016, PostgreSQL 0009).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The empty start is a list of checks, not a dashboard full of zeros. The "Authors" item is gray because the author page reads the tables of current states (kind 0, 3, 10002), still empty in the first minutes; it becomes active at the first stored profile. The migration numbers follow the mockup table (0.11.0 → ClickHouse 0016, PostgreSQL 0009).</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-5</span>Cosa mostra la home<span class="st pill open">da decidere</span></div>
-    <p class="why">La prima cosa che si vede quando si apre <code>localhost:7070</code>.</p>
+    <div class="q"><span class="id">C-WEB-5</span>What the home page shows<span class="st pill open">open</span></div>
+    <p class="why">The first thing you see when you open <code>localhost:7070</code>.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>La pagina di stato</b>, che nei primi minuti diventa la lista di controlli qui sopra. Risponde alla domanda di ogni apertura: "funziona?". Contro: chi usa la UI per esplorare deve fare un clic in più.</div></li>
-      <li><span class="m">B</span><div><b>Una ricerca</b> (id, npub, URL di relay) con sotto i numeri principali. Più "prodotto". Contro: nasconde lo stato a chi lo deve controllare.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The status page</b>, which in the first minutes becomes the list of checks above. It answers the question of each visit: "does it work?". Con: people who use the UI to explore must do one more click.</div></li>
+      <li><span class="m">B</span><div><b>A search</b> (id, npub, relay URL) with the main numbers below it. More "product". Con: it hides the status from the person who must check it.</div></li>
     </ol>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="stato">
-  <h2>La pagina di stato</h2>
-  <p>La schermata dell'operatore. Un server, 58 GB di memoria dati allo stack, relay scoperti, Tor attivo: il blocco <code>[collect]</code> e <code>[resources]</code> della <a href="#config">configurazione</a>. In alto i numeri che contano, poi il lag per stadio, il regolatore, le quote di memoria e disco, gli allarmi. Ogni soglia mostrata è quella dell'architettura; la divisione della memoria è quella di C-DEP-6.</p>
+<section class="s" id="status-page">
+  <h2>The status page</h2>
+  <p>The operator screen. One server, 58 GB of data memory for the stack, discovered relays, Tor on: the <code>[collect]</code> and <code>[resources]</code> block of the <a href="#configuration-read-only">configuration</a>. At the top the numbers that matter, then the lag per stage, the governor, the memory and disk shares, the alarms. Each threshold shown is the one from the architecture; the memory split is the one from C-DEP-6.</p>
 
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/status</span></div><div class="body app-body">
     <div class="app">
       <nav><div class="lg">Big<span>Brotr</span></div>
-        <a class="on" href="#stato">Status</a><a href="#relays">Relays</a><a href="#evento">Events</a><a href="#autore">Authors</a><div class="sep"></div><a href="#config">Config</a>
+        <a class="on" href="#status-page">Status</a><a href="#relay-list">Relays</a><a href="#page-of-an-event">Events</a><a href="#page-of-an-author">Authors</a><div class="sep"></div><a href="#configuration-read-only">Config</a>
         <div class="ft">bigbrotr 0.11.0<br>config e67d23e7820c<br>data as of 10:42:17Z</div></nav>
       <section>
         <div class="hd"><span class="t">Status</span><span class="bd ok">all roles running</span><span class="bd m">0 alarms</span><span class="r">updated 10:42:17Z · every 10 s</span></div>
@@ -412,35 +412,35 @@ bigbrotr config check</div></div>
       </section>
     </div>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> Tutti i valori sono inventati; le soglie (5 s, 300/600 parti, 0,5 del tempo di epoca, 5 M id, 30% di disco, 100 ms) sono quelle proposte nell'architettura. Le quote seguono C-DEP-6: (58 − 2.15) GB × 62 / 28 / 7 / 3 = 34.6 / 15.6 / 3.9 / 1.7 GB; riserva dei socket 6,000 × 0.94 MiB = 5.9 GB; mappa di dedupe 2 giorni × 10.2 M eventi × 56 B = 1.1 GB (GB = 10⁹, come nel resto del sito).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> All values are invented; the thresholds (5 s, 300/600 parts, 0.5 of the epoch time, 5 M ids, 30% of disk, 100 ms) are the ones proposed in the architecture. The shares follow C-DEP-6: (58 − 2.15) GB × 62 / 28 / 7 / 3 = 34.6 / 15.6 / 3.9 / 1.7 GB; socket reserve 6,000 × 0.94 MiB = 5.9 GB; dedupe map 2 days × 10.2 M events × 56 B = 1.1 GB (GB = 10⁹, as in the rest of the site).</p>
 
-  <h3>Come si legge</h3>
+  <h3>How to read it</h3>
   <dl class="kv">
-    <dt>Lag per stadio</dt><dd>Cinque tratti, dal socket alla riga interrogabile. Il secondo vale sempre circa la durata dell'epoca (2 s): è il prezzo della scrittura in blocchi con fsync. Se il totale sale, il tratto colpevole è quello che cresce.</dd>
-    <dt>Regolatore</dt><dd>Il pannello "Governor" (il nome nel codice) mostra i quattro ingressi con le due soglie (dimezza, azzera). Il credito di storia è la sola manopola che il sistema gira da solo; la raccolta live non viene mai limitata dal regolatore, salvo la guardia del disco.</dd>
-    <dt>Memoria</dt><dd>Regola di C-DEP-6: prima si tolgono le costanti dei ruoli accessori accesi (census e maintain, 1 GiB ciascuno, cioè 1.07 GB), poi il resto va a ClickHouse, collect, serve e PostgreSQL con quote fisse. La lettura è <code>memory.current</code> del cgroup, non RSS, come nel test di carico.</dd>
-    <dt>Disco</dt><dd>Tre tacche: a 25% libero si ferma la storia, a 20% anche il live, a 15% ClickHouse rifiuta gli insert (<code>disk_free_min</code>). La stima dei giorni rimasti è marcata come stima.</dd>
+    <dt>Lag per stage</dt><dd>Five segments, from the socket to the queryable row. The second is always about the epoch duration (2 s): it is the price of writing in blocks with fsync. If the total goes up, the segment at fault is the one that grows.</dd>
+    <dt>Governor</dt><dd>The "Governor" panel (the name in the code) shows the four inputs with the two thresholds (halve, zero). The history credit is the only knob that the system turns by itself; the governor never limits live collection, except for the disk guard.</dd>
+    <dt>Memory</dt><dd>Rule of C-DEP-6: first remove the constants of the auxiliary roles that are on (census and maintain, 1 GiB each, that is 1.07 GB), then the rest goes to ClickHouse, collect, serve and PostgreSQL with fixed shares. The reading is the cgroup <code>memory.current</code>, not RSS, as in the load test.</dd>
+    <dt>Disk</dt><dd>Three marks: at 25% free history stops, at 20% live stops too, at 15% ClickHouse refuses inserts (<code>disk_free_min</code>). The estimate of the remaining days is marked as an estimate.</dd>
   </dl>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-6</span>Come si aggiorna la pagina di stato<span class="st pill open">da decidere</span></div>
+    <div class="q"><span class="id">C-WEB-6</span>How the status page refreshes<span class="st pill open">open</span></div>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Polling ogni 10 s</b> con 20 righe di JS che sostituiscono il contenuto; senza JS la pagina resta valida e si ricarica a mano. Il ritmo coincide con il ciclo del regolatore: aggiornare più spesso non mostrerebbe dati nuovi.</div></li>
-      <li><span class="m">B</span><div><b>Server-Sent Events</b> da <code>serve</code>. Più immediato. Contro: una connessione aperta per scheda, più codice, nessun dato in più.</div></li>
-      <li><span class="m">C</span><div><b><code>&lt;meta http-equiv="refresh"&gt;</code></b>. Zero JS. Contro: ricarica tutto, perde lo scroll.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Polling every 10 s</b> with 20 lines of JS that replace the content; without JS the page stays valid and you reload it by hand. The rate matches the governor tick: refreshing more often would not show new data.</div></li>
+      <li><span class="m">B</span><div><b>Server-Sent Events</b> from <code>serve</code>. More immediate. Con: one open connection per tab, more code, no additional data.</div></li>
+      <li><span class="m">C</span><div><b><code>&lt;meta http-equiv="refresh"&gt;</code></b>. Zero JS. Con: it reloads everything, loses the scroll position.</div></li>
     </ol>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="relays">
-  <h2>Elenco dei relay</h2>
-  <p>Due insiemi diversi: i relay da cui l'installazione <em>raccoglie</em> e i relay che <em>conosce</em> (scoperti dal census, anche se non vi si collega). Il filtro "scope" li separa. Poi due campi distinti, con le parole di C-PRD-14: <code>state</code> dice cosa fa BigBrotr con il relay (registro: <code>active</code>, <code>dormant</code>, <code>blocked</code>), <code>health</code> dice cosa dicono gli ultimi controlli (<code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>). I filtri sono parametri dell'URL, gli stessi di <code>GET /v1/relays</code>: un filtro della UI si copia in uno script senza tradurlo.</p>
+<section class="s" id="relay-list">
+  <h2>Relay list</h2>
+  <p>Two different sets: the relays from which the installation <em>collects</em> and the relays that it <em>knows</em> (discovered by the census, also if it does not connect to them). The "scope" filter separates them. Then two separate fields, with the words of C-PRD-14: <code>state</code> tells what BigBrotr does with the relay (registry: <code>active</code>, <code>dormant</code>, <code>blocked</code>), <code>health</code> tells what the last checks say (<code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>). The filters are URL parameters, the same as <code>GET /v1/relays</code>: you copy a UI filter into a script without translating it.</p>
 
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/relays?scope=collected&amp;state=active&amp;network=clearnet,tor&amp;nip=77&amp;sort=events_30d</span></div><div class="body app-body">
     <div class="app">
       <nav><div class="lg">Big<span>Brotr</span></div>
-        <a href="#stato">Status</a><a class="on" href="#relays">Relays</a><a href="#evento">Events</a><a href="#autore">Authors</a><div class="sep"></div><a href="#config">Config</a>
+        <a href="#status-page">Status</a><a class="on" href="#relay-list">Relays</a><a href="#page-of-an-event">Events</a><a href="#page-of-an-author">Authors</a><div class="sep"></div><a href="#configuration-read-only">Config</a>
         <div class="ft">bigbrotr 0.11.0<br>data as of 10:42:17Z</div></nav>
       <section>
         <div class="hd"><span class="t">Relays</span><span class="mono">1,482 collected · 21,604 known</span><span class="r">checks every 5 min</span></div>
@@ -459,15 +459,15 @@ bigbrotr config check</div></div>
         <table class="ut">
           <thead><tr><th>relay</th><th>health</th><th class="n">RTT open</th><th>software</th><th>NIPs</th><th class="n">events 30 d</th><th class="n">only here</th><th>coverage</th><th>last check</th></tr></thead>
           <tbody>
-            <tr><td><a href="#relay">wss://relay.damus.io</a></td><td><span class="bd ok">up</span></td><td class="n">88 ms</td><td>strfry 1.0</td><td class="mono">11 42 45 50 77</td><td class="n">31.4 M</td><td class="n">0.4%</td><td><span class="bd ok">since 2021-01</span></td><td class="dim">2 min</td></tr>
-            <tr><td><a href="#relay">wss://nos.lol</a></td><td><span class="bd ok">up</span></td><td class="n">104 ms</td><td>strfry 1.0</td><td class="mono">11 45 77</td><td class="n">27.9 M</td><td class="n">0.6%</td><td><span class="bd ok">since 2022-12</span></td><td class="dim">2 min</td></tr>
-            <tr><td><a href="#relay">wss://relay.primal.net</a></td><td><span class="bd ok">up</span></td><td class="n">71 ms</td><td>strfry 1.0</td><td class="mono">11 42 77</td><td class="n">24.2 M</td><td class="n">1.9%</td><td><span class="bd w">gaps 2024</span></td><td class="dim">1 min</td></tr>
-            <tr><td><a href="#relay">wss://relay.nostr.band</a></td><td><span class="bd w">flaky</span></td><td class="n">612 ms</td><td>strfry 0.9</td><td class="mono">11 45 50 77</td><td class="n">18.6 M</td><td class="n">0.2%</td><td><span class="bd w">history 41%</span></td><td class="dim">3 min · timeout 10:35Z</td></tr>
-            <tr><td><a href="#relay">wss://offchain.pub</a></td><td><span class="bd ok">up</span></td><td class="n">131 ms</td><td>strfry 1.0</td><td class="mono">11 77</td><td class="n">9.8 M</td><td class="n">0.9%</td><td><span class="bd ok">since 2023-02</span></td><td class="dim">4 min</td></tr>
-            <tr><td><a href="#relay">wss://nostr.mom</a></td><td><span class="bd ok">up</span></td><td class="n">143 ms</td><td>strfry 1.0</td><td class="mono">11 77</td><td class="n">8.1 M</td><td class="n">0.3%</td><td><span class="bd ok">since 2023-01</span></td><td class="dim">1 min</td></tr>
-            <tr><td><a href="#relay">wss://relay.nostr.bg</a></td><td><span class="bd ok">up</span></td><td class="n">96 ms</td><td>strfry 0.9</td><td class="mono">11 77</td><td class="n">5.3 M</td><td class="n">0.1%</td><td><span class="bd m">history queued</span></td><td class="dim">2 min</td></tr>
-            <tr><td class="mono"><a href="#relay">ws://b4voatfe…ct52c63.onion</a></td><td><span class="bd ok">up</span></td><td class="n">1.9 s</td><td>strfry 1.0</td><td class="mono">11 77</td><td class="n">0.41 M</td><td class="n">7.2%</td><td><span class="bd ok">since 2024-06</span></td><td class="dim">4 min</td></tr>
-            <tr><td><a href="#relay">wss://nostr.oxtr.dev</a></td><td><span class="bd e">down</span></td><td class="n">—</td><td>strfry 1.0</td><td class="mono">11 77</td><td class="n">0.38 M</td><td class="n">0.0%</td><td><span class="bd w">interrupted</span></td><td class="dim">5 min · dns, 4th round in a row</td></tr>
+            <tr><td><a href="#page-of-a-relay">wss://relay.damus.io</a></td><td><span class="bd ok">up</span></td><td class="n">88 ms</td><td>strfry 1.0</td><td class="mono">11 42 45 50 77</td><td class="n">31.4 M</td><td class="n">0.4%</td><td><span class="bd ok">since 2021-01</span></td><td class="dim">2 min</td></tr>
+            <tr><td><a href="#page-of-a-relay">wss://nos.lol</a></td><td><span class="bd ok">up</span></td><td class="n">104 ms</td><td>strfry 1.0</td><td class="mono">11 45 77</td><td class="n">27.9 M</td><td class="n">0.6%</td><td><span class="bd ok">since 2022-12</span></td><td class="dim">2 min</td></tr>
+            <tr><td><a href="#page-of-a-relay">wss://relay.primal.net</a></td><td><span class="bd ok">up</span></td><td class="n">71 ms</td><td>strfry 1.0</td><td class="mono">11 42 77</td><td class="n">24.2 M</td><td class="n">1.9%</td><td><span class="bd w">gaps 2024</span></td><td class="dim">1 min</td></tr>
+            <tr><td><a href="#page-of-a-relay">wss://relay.nostr.band</a></td><td><span class="bd w">flaky</span></td><td class="n">612 ms</td><td>strfry 0.9</td><td class="mono">11 45 50 77</td><td class="n">18.6 M</td><td class="n">0.2%</td><td><span class="bd w">history 41%</span></td><td class="dim">3 min · timeout 10:35Z</td></tr>
+            <tr><td><a href="#page-of-a-relay">wss://offchain.pub</a></td><td><span class="bd ok">up</span></td><td class="n">131 ms</td><td>strfry 1.0</td><td class="mono">11 77</td><td class="n">9.8 M</td><td class="n">0.9%</td><td><span class="bd ok">since 2023-02</span></td><td class="dim">4 min</td></tr>
+            <tr><td><a href="#page-of-a-relay">wss://nostr.mom</a></td><td><span class="bd ok">up</span></td><td class="n">143 ms</td><td>strfry 1.0</td><td class="mono">11 77</td><td class="n">8.1 M</td><td class="n">0.3%</td><td><span class="bd ok">since 2023-01</span></td><td class="dim">1 min</td></tr>
+            <tr><td><a href="#page-of-a-relay">wss://relay.nostr.bg</a></td><td><span class="bd ok">up</span></td><td class="n">96 ms</td><td>strfry 0.9</td><td class="mono">11 77</td><td class="n">5.3 M</td><td class="n">0.1%</td><td><span class="bd m">history queued</span></td><td class="dim">2 min</td></tr>
+            <tr><td class="mono"><a href="#page-of-a-relay">ws://b4voatfe…ct52c63.onion</a></td><td><span class="bd ok">up</span></td><td class="n">1.9 s</td><td>strfry 1.0</td><td class="mono">11 77</td><td class="n">0.41 M</td><td class="n">7.2%</td><td><span class="bd ok">since 2024-06</span></td><td class="dim">4 min</td></tr>
+            <tr><td><a href="#page-of-a-relay">wss://nostr.oxtr.dev</a></td><td><span class="bd e">down</span></td><td class="n">—</td><td>strfry 1.0</td><td class="mono">11 77</td><td class="n">0.38 M</td><td class="n">0.0%</td><td><span class="bd w">interrupted</span></td><td class="dim">5 min · dns, 4th round in a row</td></tr>
           </tbody>
         </table>
         <div class="flt" style="margin-top:10px"><span class="dim" style="font-size:12px">1–9 of 411 · sorted by events 30 d, then URL</span><span class="btn" style="margin-left:auto">Next page →</span></div>
@@ -475,54 +475,54 @@ bigbrotr config check</div></div>
       </section>
     </div>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> La colonna "only here" è un dato che solo la provenienza può dare: quanto un relay è insostituibile. "coverage" riassume le sessioni di storia, non la presenza degli eventi.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The "only here" column is a value that only provenance can give: how much a relay cannot be replaced. "coverage" summarizes the history sessions, not the presence of events.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-7</span>Quali relay mostra l'elenco per default<span class="st pill open">da decidere</span></div>
-    <p class="why">Un'installazione piccola raccoglie da 3 relay e ne conosce migliaia (se il census è attivo). Mostrare migliaia di righe estranee confonde.</p>
+    <div class="q"><span class="id">C-WEB-7</span>Which relays the list shows by default<span class="st pill open">open</span></div>
+    <p class="why">A small installation collects from 3 relays and knows thousands (if the census is on). Showing thousands of unrelated rows causes confusion.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Scope "collected"</b>, con il conteggio dei "known" accanto e un clic per passare. Si parte da ciò che l'utente ha scelto.</div></li>
-      <li><span class="m">B</span><div><b>Tutti i relay conosciuti.</b> Vista da osservatorio. Contro: in un'installazione piccola sono quasi tutte righe senza eventi.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Scope "collected"</b>, with the count of the "known" ones next to it and one click to switch. You start from what the user chose.</div></li>
+      <li><span class="m">B</span><div><b>All known relays.</b> Observatory view. Con: in a small installation almost all rows have no events.</div></li>
     </ol>
   </div>
 
-  <h3>Da dove viene la parola nella colonna health</h3>
-  <p>La UI non calcola la salute: la legge. La calcola il census una volta per round, con le soglie di C-CEN-10, e la scrive accanto all'ultimo controllo (tabella <code>relay_latest</code>, vista <code>bb.relay_check_latest</code>). API, CLI, SQL e UI mostrano quindi la stessa parola per lo stesso relay nello stesso momento. Conta solo il controllo <code>rtt</code> (apertura e lettura); la latenza non entra mai nella parola, perché un relay Tor è lento per natura e ha la sua colonna.</p>
+  <h3>Where the word in the health column comes from</h3>
+  <p>The UI does not calculate health: it reads it. The census calculates it once per round, with the thresholds of C-CEN-10, and writes it next to the last check (table <code>relay_latest</code>, view <code>bb.relay_check_latest</code>). So API, CLI, SQL and UI show the same word for the same relay at the same moment. Only the <code>rtt</code> check counts (open and read); latency never goes into the word, because a Tor relay is slow by nature and has its own column.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Ultimi round rtt, dal più vecchio</th><th>health</th><th>Perché</th></tr></thead>
+    <thead><tr><th>Last rtt rounds, oldest first</th><th>health</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td class="mono">ok · ok · ok</td><td><span class="bd ok">up</span></td><td>l'ultimo round è riuscito</td></tr>
-      <tr><td class="mono">ok · ok · fail</td><td><span class="bd w">flaky</span></td><td>1 round fallito basta per <code>flaky</code></td></tr>
-      <tr><td class="mono">ok · fail · fail</td><td><span class="bd w">flaky</span></td><td>2 di fila: ancora <code>flaky</code></td></tr>
-      <tr><td class="mono">fail · fail · fail</td><td><span class="bd e">down</span></td><td>3 di fila, 15 min alla cadenza standard</td></tr>
-      <tr><td class="mono">fail · fail · ok</td><td><span class="bd ok">up</span></td><td>un round riuscito riporta a <code>up</code></td></tr>
-      <tr><td class="mono">ok · ok · unknown</td><td><span class="bd ok">up</span></td><td>round annullato perché la rete locale era giù (canary fallito): non sposta nulla</td></tr>
-      <tr><td>nessun round negli ultimi 15 min</td><td><span class="bd m">unknown</span></td><td>census fermo; l'ultimo valore noto e la sua ora stanno nel tooltip</td></tr>
-      <tr><td>nessun controllo mai</td><td><span class="bd m">unknown</span></td><td>census spento, o relay appena aggiunto</td></tr>
+      <tr><td class="mono">ok · ok · ok</td><td><span class="bd ok">up</span></td><td>the last round succeeded</td></tr>
+      <tr><td class="mono">ok · ok · fail</td><td><span class="bd w">flaky</span></td><td>1 failed round is enough for <code>flaky</code></td></tr>
+      <tr><td class="mono">ok · fail · fail</td><td><span class="bd w">flaky</span></td><td>2 in a row: still <code>flaky</code></td></tr>
+      <tr><td class="mono">fail · fail · fail</td><td><span class="bd e">down</span></td><td>3 in a row, 15 min at the standard rate</td></tr>
+      <tr><td class="mono">fail · fail · ok</td><td><span class="bd ok">up</span></td><td>one successful round brings it back to <code>up</code></td></tr>
+      <tr><td class="mono">ok · ok · unknown</td><td><span class="bd ok">up</span></td><td>round cancelled because the local network was down (canary failed): it changes nothing</td></tr>
+      <tr><td>no round in the last 15 min</td><td><span class="bd m">unknown</span></td><td>census stopped; the last known value and its time are in the tooltip</td></tr>
+      <tr><td>never any check</td><td><span class="bd m">unknown</span></td><td>census off, or relay just added</td></tr>
     </tbody></table></div>
-  <p class="small muted">Lo stato del registro è un'altra cosa: dopo 7 giorni di <code>down</code> il census porta il relay in <code>dormant</code> e collect smette di collegarlo (C-CEN-10); <code>blocked</code> lo decide solo l'utente. Le parole sono la scelta C-PRD-14; le soglie sono C-CEN-10.</p>
+  <p class="small muted">The registry state is a different thing: after 7 days of <code>down</code> the census moves the relay to <code>dormant</code> and collect stops connecting to it (C-CEN-10); only the user decides <code>blocked</code>. The words are choice C-PRD-14; the thresholds are C-CEN-10.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-8</span>Chi calcola la salute che la UI mostra<span class="st pill open">da decidere</span></div>
-    <p class="why">Le parole sono decise altrove (C-PRD-14). Resta da decidere dove vive la regola: se la UI la ricalcola a modo suo, la stessa riga dice <code>flaky</code> nella pagina e <code>up</code> in <code>bigbrotr relay list</code>.</p>
+    <div class="q"><span class="id">C-WEB-8</span>Who calculates the health that the UI shows<span class="st pill open">open</span></div>
+    <p class="why">The words are decided elsewhere (C-PRD-14). It is still open where the rule lives: if the UI calculates it again in its own way, the same row says <code>flaky</code> in the page and <code>up</code> in <code>bigbrotr relay list</code>.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Una regola sola, quella di C-CEN-10, calcolata dal census e letta da tutte le superfici.</b> La UI aggiunge solo <code>unknown</code> quando l'ultimo round è più vecchio di 3 cadenze. La regola è nel tooltip della colonna e nella documentazione. Contro: senza census non c'è salute, nemmeno approssimata dalle sessioni di collect.</div></li>
-      <li><span class="m">B</span><div><b>Una regola propria della UI, sulle ultime 3 verifiche di apertura</b> (3 su 3 = up, 1–2 = flaky, 0 = down). Più facile da spiegare in una riga. Contro: due regole per la stessa parola; dopo un solo fallimento il census dice <code>flaky</code> e la UI no.</div></li>
-      <li><span class="m">C</span><div><b>Disponibilità pesata sulle ultime 24 h</b> (soglie 99% e 50%), calcolata a ogni lettura. Più stabile. Contro: un relay appena caduto resta <code>up</code> per ore; una query in più per ogni riga dell'elenco.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>A single rule, the one of C-CEN-10, calculated by the census and read by all surfaces.</b> The UI adds only <code>unknown</code> when the last round is older than 3 intervals. The rule is in the tooltip of the column and in the documentation. Con: without census there is no health, not even approximated from the collect sessions.</div></li>
+      <li><span class="m">B</span><div><b>A rule of the UI itself, on the last 3 open checks</b> (3 of 3 = up, 1–2 = flaky, 0 = down). Easier to explain in one line. Con: two rules for the same word; after one failure the census says <code>flaky</code> and the UI does not.</div></li>
+      <li><span class="m">C</span><div><b>Weighted availability over the last 24 h</b> (thresholds 99% and 50%), calculated at each read. More stable. Con: a relay that just went down stays <code>up</code> for hours; one more query for each row of the list.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-PRD-14 (parole), C-CEN-10 (soglie), C-CEN-21 (rimanda a C-PRD-14). Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-PRD-14 (words), C-CEN-10 (thresholds), C-CEN-21 (refers to C-PRD-14). Decided by: choice of the owner.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="relay">
-  <h2>Pagina di un relay</h2>
-  <p>Tre domande su un relay: è sano (verifiche nel tempo), cosa ne ho (eventi visti e quanti solo lì), quanto ne conosco (copertura della storia, finestra per finestra). La terza è quella che distingue BigBrotr: un relay senza sessioni di storia non è "vuoto", è "non chiesto".</p>
+<section class="s" id="page-of-a-relay">
+  <h2>Page of a relay</h2>
+  <p>Three questions about a relay: is it healthy (checks over time), what do I have from it (events seen and how many only there), how much do I know of it (history coverage, window by window). The third is the one that makes BigBrotr different: a relay without history sessions is not "empty", it is "not asked".</p>
 
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/relays/wss/relay.primal.net</span></div><div class="body app-body">
     <div class="app">
       <nav><div class="lg">Big<span>Brotr</span></div>
-        <a href="#stato">Status</a><a class="on" href="#relays">Relays</a><a href="#evento">Events</a><a href="#autore">Authors</a><div class="sep"></div><a href="#config">Config</a>
+        <a href="#status-page">Status</a><a class="on" href="#relay-list">Relays</a><a href="#page-of-an-event">Events</a><a href="#page-of-an-author">Authors</a><div class="sep"></div><a href="#configuration-read-only">Config</a>
         <div class="ft">bigbrotr 0.11.0<br>data as of 10:42:17Z</div></nav>
       <section>
         <div class="hd"><span class="t">wss://relay.primal.net</span><span class="bd ok">up</span><span class="bd a">active</span><span class="bd m">clearnet</span><span class="bd m">collected</span><span class="r">relay id 7 · known since 2023-03-02 · from registry seed</span></div>
@@ -535,7 +535,7 @@ bigbrotr config check</div></div>
         </div>
 
         <div class="panel"><div class="ph"><b>Health · last 30 days</b><span class="r">rtt open and read: daily median · strip: rtt rounds ok per day</span></div>
-          <svg style="width:100%" viewBox="0 0 900 200" role="img" aria-label="RTT del relay negli ultimi 30 giorni e disponibilità giornaliera">
+          <svg style="width:100%" viewBox="0 0 900 200" role="img" aria-label="Relay RTT over the last 30 days and daily availability">
             <line x1="60" y1="20" x2="880" y2="20" class="grid"/><line x1="60" y1="60" x2="880" y2="60" class="grid"/><line x1="60" y1="100" x2="880" y2="100" class="grid"/><line x1="60" y1="140" x2="880" y2="140" class="grid"/>
             <text x="52" y="24" font-size="13" text-anchor="end" class="tm">300 ms</text><text x="52" y="64" font-size="13" text-anchor="end" class="tm">200</text><text x="52" y="104" font-size="13" text-anchor="end" class="tm">100</text><text x="52" y="144" font-size="13" text-anchor="end" class="tm">0</text>
             <polyline class="ei" points="60,113 88,112 116,113 144,111 172,112 200,114 228,113 256,112 284,110 312,112 340,113 368,112 396,111 424,96 452,84 480,113 508,113 536,112 564,112 592,113 620,111 648,112 676,113 704,112 732,113 760,112 788,111 816,112 844,113 872,112"/>
@@ -578,7 +578,7 @@ bigbrotr config check</div></div>
         </div>
 
         <div class="panel"><div class="ph"><b>Events seen · last 30 days</b><span class="r">by first_seen on this relay · darker: seen only here</span></div>
-          <svg style="width:100%" viewBox="0 0 900 130" role="img" aria-label="Eventi visti al giorno su questo relay, con la quota vista solo qui">
+          <svg style="width:100%" viewBox="0 0 900 130" role="img" aria-label="Events seen per day on this relay, with the share seen only here">
             <line x1="60" y1="16" x2="880" y2="16" class="grid"/><line x1="60" y1="58" x2="880" y2="58" class="grid"/><line x1="60" y1="100" x2="880" y2="100" class="grid"/>
             <text x="52" y="20" font-size="13" text-anchor="end" class="tm">1.0 M</text><text x="52" y="62" font-size="13" text-anchor="end" class="tm">0.5 M</text><text x="52" y="104" font-size="13" text-anchor="end" class="tm">0</text>
             <g class="fi" opacity="0.45">
@@ -592,7 +592,7 @@ bigbrotr config check</div></div>
         </div>
 
         <div class="panel"><div class="ph"><b>History coverage · created_at windows asked of this relay</b><span class="r">sessions method req or neg · access anon</span></div>
-          <svg style="width:100%" viewBox="0 0 900 120" role="img" aria-label="Finestre di storia chieste al relay per anno di created_at, con esito">
+          <svg style="width:100%" viewBox="0 0 900 120" role="img" aria-label="History windows asked of the relay per year of created_at, with result">
             <text x="10" y="34" font-size="13.5">NIP-77</text><text x="10" y="64" font-size="13.5">paged REQ</text><text x="10" y="94" font-size="13.5">live</text>
             <line x1="100" y1="104" x2="880" y2="104" class="grid"/>
             <rect x="100" y="24" width="10" height="14" class="fe"/>
@@ -618,27 +618,27 @@ bigbrotr config check</div></div>
       </section>
     </div>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> Verifiche e documento NIP-11 esistono solo con il census attivo (v0.5); la riga "no checks" nella striscia mostra il caso in cui il census era fermo: grigio, non rosso.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Checks and the NIP-11 document exist only with the census on (v0.5); the "no checks" row in the strip shows the case where the census was stopped: gray, not red.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-9</span>Come si mostra la copertura della storia<span class="st pill open">da decidere</span></div>
-    <p class="why">È la differenza tra "questo relay non ha eventi del 2022" e "non gli abbiamo mai chiesto il 2022". Se la UI non la mostra, chi legge confonde le due cose.</p>
+    <div class="q"><span class="id">C-WEB-9</span>How history coverage is shown<span class="st pill open">open</span></div>
+    <p class="why">It is the difference between "this relay has no events from 2022" and "we never asked it for 2022". If the UI does not show it, the reader confuses the two things.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Una banda per metodo sull'asse di <code>created_at</code></b>, colorata per esito della sessione, con il vuoto lasciato vuoto e la legenda "never asked = unknown". Si vede in un colpo d'occhio dove mancano dati e perché.</div></li>
-      <li><span class="m">B</span><div><b>Una percentuale unica</b> ("86% covered"). Compatta. Contro: nasconde dove sono i buchi e se sono rifiuti del relay o ritardi nostri. La percentuale resta, come numero accanto alla banda.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>One band per method on the <code>created_at</code> axis</b>, colored by session result, with the gap left empty and the legend "never asked = unknown". You see at a glance where data is missing and why.</div></li>
+      <li><span class="m">B</span><div><b>A single percentage</b> ("86% covered"). Compact. Con: it hides where the holes are and if they are refusals by the relay or delays on our side. The percentage stays, as a number next to the band.</div></li>
     </ol>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="evento">
-  <h2>Pagina di un evento: la provenienza</h2>
-  <p>La schermata che nessun altro strumento Nostr offre. Un evento, i relay che l'hanno avuto, quando ciascuno l'ha mostrato per la prima volta, con quale prova (<code>live</code>: arrivato in diretta; <code>req</code>: trovato chiedendo la storia; <code>neg</code>: annunciato in un set NIP-77 senza inviare il corpo), e se un relay ha smesso di servirlo.</p>
+<section class="s" id="page-of-an-event">
+  <h2>Page of an event: the provenance</h2>
+  <p>The screen that no other Nostr tool gives. One event, the relays that had it, when each one first showed it, with which proof (<code>live</code>: arrived live; <code>req</code>: found by asking for history; <code>neg</code>: announced in a NIP-77 set without sending the body), and if a relay stopped serving it.</p>
 
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b</span></div><div class="body app-body">
     <div class="app">
       <nav><div class="lg">Big<span>Brotr</span></div>
-        <a href="#stato">Status</a><a href="#relays">Relays</a><a class="on" href="#evento">Events</a><a href="#autore">Authors</a><div class="sep"></div><a href="#config">Config</a>
+        <a href="#status-page">Status</a><a href="#relay-list">Relays</a><a class="on" href="#page-of-an-event">Events</a><a href="#page-of-an-author">Authors</a><div class="sep"></div><a href="#configuration-read-only">Config</a>
         <div class="ft">bigbrotr 0.11.0<br>data as of 10:42:17Z</div></nav>
       <section>
         <div class="hd"><span class="t">Event · kind 1 (text note)</span><span class="bd ok">id recomputed ✓</span><span class="bd ok">signature ✓</span><span class="bd a">stored: full</span><span class="r mono">note1n5ku2g4lx5m8…p4sp9yzg7</span></div>
@@ -652,7 +652,7 @@ bigbrotr config check</div></div>
         <div class="cols">
           <div class="panel"><div class="ph"><b>Content</b><span class="r">plain text · links not fetched</span></div>
             <div class="who" style="margin-bottom:8px"><svg class="av" viewBox="0 0 5 5" aria-hidden="true"><rect width="5" height="5" class="fl"/><rect x="0" y="0" width="1" height="1" class="fa"/><rect x="4" y="0" width="1" height="1" class="fa"/><rect x="1" y="1" width="3" height="1" class="fa"/><rect x="0" y="2" width="2" height="1" class="fa"/><rect x="3" y="2" width="2" height="1" class="fa"/><rect x="2" y="3" width="1" height="2" class="fa"/><rect x="0" y="4" width="1" height="1" class="fa"/><rect x="4" y="4" width="1" height="1" class="fa"/></svg>
-              <div><a href="#autore" class="nm" style="text-decoration:none;color:var(--ink)">mara</a><div class="mono dim" style="font-size:11.5px">npub1wj67tmnqhygm8…q7gemf6 · mara@example.org (NIP-05 not checked)</div></div></div>
+              <div><a href="#page-of-an-author" class="nm" style="text-decoration:none;color:var(--ink)">mara</a><div class="mono dim" style="font-size:11.5px">npub1wj67tmnqhygm8…q7gemf6 · mara@example.org (NIP-05 not checked)</div></div></div>
             <p style="margin:0 0 8px;font-size:13.5px">Ran the relay overlap numbers again on last month. Three of the big relays are near mirrors of each other, Jaccard above 0.95. The long tail is where the unique stuff lives. #nostr #relays</p>
             <div class="dim" style="font-size:12px">created_at 1795874591 · 2026-11-28 14:03:11Z · tags: t ×2</div>
           </div>
@@ -669,7 +669,7 @@ bigbrotr config check</div></div>
         </div>
 
         <div class="panel"><div class="ph"><b>Provenance timeline</b><span class="r">x: time after created_at, log scale · 14 of 27 relays, ordered by first seen</span></div>
-          <svg viewBox="0 0 784 422" style="width:100%" role="img" aria-label="Timeline di provenienza: per ogni relay, quando l'evento è stato visto la prima volta dopo created_at, con la classe di prova">
+          <svg viewBox="0 0 784 422" style="width:100%" role="img" aria-label="Provenance timeline: for each relay, when the event was first seen after created_at, with the evidence class">
             <line x1="200.0" y1="30" x2="200.0" y2="366" class="grid"/>
             <line x1="274.0" y1="30" x2="274.0" y2="366" class="grid"/>
             <line x1="348.0" y1="30" x2="348.0" y2="366" class="grid"/>
@@ -718,52 +718,52 @@ bigbrotr config check</div></div>
         </div>
 
         <div class="panel"><div class="ph"><b>Sightings</b><span class="r">27 rows · first seen is the earliest time per relay and evidence class</span></div>
-          <div class="ml" style="margin-bottom:6px"><span>coverage over 1,482 collected relays: <b>seen 27</b> · <b>not seen in a covered window 1,203</b> · <b>unknown 252</b></span><span><a href="#evento">list the 1,203 with their sessions</a></span></div>
+          <div class="ml" style="margin-bottom:6px"><span>coverage over 1,482 collected relays: <b>seen 27</b> · <b>not seen in a covered window 1,203</b> · <b>unknown 252</b></span><span><a href="#page-of-an-event">list the 1,203 with their sessions</a></span></div>
           <table class="ut"><thead><tr><th>relay</th><th>class</th><th>first seen</th><th class="n">after created_at</th><th>later</th><th>session</th></tr></thead><tbody>
             <tr><td>wss://relay.damus.io</td><td><span class="bd ok">live</span></td><td class="mono">2026-11-28 14:03:11.412Z</td><td class="n">0.41 s</td><td class="dim">—</td><td class="mono">#81,204,331</td></tr>
             <tr><td>wss://nos.lol</td><td><span class="bd ok">live</span></td><td class="mono">2026-11-28 14:03:11.470Z</td><td class="n">0.47 s</td><td class="dim">—</td><td class="mono">#81,204,877</td></tr>
             <tr><td>wss://relay.snort.social</td><td><span class="bd ok">live</span></td><td class="mono">2026-11-28 14:03:11.902Z</td><td class="n">0.90 s</td><td><span class="bd e">gone</span> <span class="mono">2026-12-02 15:10Z</span></td><td class="mono">#81,203,990</td></tr>
             <tr><td>wss://relay.nostr.bg</td><td><span class="bd a">req</span></td><td class="mono">2026-11-28 17:15:02.118Z</td><td class="n">3 h 12 min</td><td class="dim">—</td><td class="mono">#81,266,012</td></tr>
             <tr><td>wss://nostr.oxtr.dev</td><td><span class="bd i">neg</span></td><td class="mono">2026-11-30 18:01:44.530Z</td><td class="n">2 d 4 h</td><td class="dim">—</td><td class="mono">#81,402,118</td></tr>
-            <tr><td colspan="6" class="dim">… 22 more · <a href="#evento">show all</a></td></tr>
+            <tr><td colspan="6" class="dim">… 22 more · <a href="#page-of-an-event">show all</a></td></tr>
           </tbody></table></div>
         <div class="foot"><span>JSON: <code>/v1/events/9d2d…f06b</code> · <code>/v1/events/9d2d…f06b/sightings</code></span><span>SQL: <code>bb.sighting WHERE id = '9d2d…'</code></span><span>Relay: <code>["REQ","x",{"ids":["9d2d…"]}]</code></span></div>
       </section>
     </div>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> L'asse logaritmico tiene insieme il primo mezzo secondo (raccolta live) e i giorni successivi (storia). "gone" viene da una verifica successiva che non ha trovato l'evento su quel relay.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The log axis shows the first half second (live collection) and the later days (history) together. "gone" comes from a later check that did not find the event on that relay.</p>
 
-  <p>Cosa la pagina non dice mai: che un relay <em>non</em> ha l'evento solo perché manca dalla lista. La riga "coverage" divide i relay raccolti in tre gruppi, con le parole di C-PRD-11: <code>seen</code> (c'è un sighting), <code>not_seen_in_covered_window</code> (una sessione di storia <code>ok</code> copriva il <code>created_at</code> dell'evento, per quel relay e quella classe di accesso, e non l'ha trovato), <code>unknown</code> (nessuna sessione così). Il link apre l'elenco del secondo gruppo con la sessione che fa da prova, letto da <code>GET /v1/events/{id}/sightings?coverage=not_seen_in_covered_window</code>.</p>
+  <p>What the page never says: that a relay does <em>not</em> have the event only because it is missing from the list. The "coverage" row splits the collected relays into three groups, with the words of C-PRD-11: <code>seen</code> (there is a sighting), <code>not_seen_in_covered_window</code> (an <code>ok</code> history session covered the event's <code>created_at</code> for that relay and access class, and did not find it), <code>unknown</code> (no such session). The link opens the list of the second group with the session that is the proof. It reads <code>GET /v1/events/{id}/sightings?coverage=not_seen_in_covered_window</code>.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-10</span>Asse della timeline di provenienza<span class="st pill open">da decidere</span></div>
-    <p class="why">I tempi vanno da 0,4 s (live) a giorni (storia). Su un asse lineare tutto il live finisce in un pixel.</p>
+    <div class="q"><span class="id">C-WEB-10</span>Axis of the provenance timeline<span class="st pill open">open</span></div>
+    <p class="why">Times go from 0.4 s (live) to days (history). On a linear axis all of live fits in one pixel.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Logaritmico, tempo dopo <code>created_at</code></b>, con tacche leggibili (1 s, 1 min, 1 h, 1 d). Mostra insieme la propagazione e la raccolta di storia. Contro: chi non è abituato legge male le distanze; la tabella sotto dà i valori esatti.</div></li>
-      <li><span class="m">B</span><div><b>Lineare, data assoluta.</b> Intuitivo. Contro: il live diventa una sola riga verticale.</div></li>
-      <li><span class="m">C</span><div><b>Due pannelli</b>: i primi 60 s lineari, poi giorni. Preciso. Contro: due grafici per una sola storia.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Logarithmic, time after <code>created_at</code></b>, with clear ticks (1 s, 1 min, 1 h, 1 d). Shows propagation and history collection together. Con: readers who are not used to it misread distances; the table below gives the exact values.</div></li>
+      <li><span class="m">B</span><div><b>Linear, absolute date.</b> Intuitive. Con: live becomes a single vertical line.</div></li>
+      <li><span class="m">C</span><div><b>Two panels</b>: the first 60 s linear, then days. Precise. Con: two charts for one story.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-11</span>Come si mostra il contenuto degli eventi<span class="st pill open">da decidere</span></div>
-    <p class="why">Il contenuto viene da sconosciuti: può contenere HTML, link a immagini che tracciano chi le apre, testo enorme.</p>
+    <div class="q"><span class="id">C-WEB-11</span>How event content is shown<span class="st pill open">open</span></div>
+    <p class="why">The content comes from strangers. It can contain HTML, links to images that track who opens them, huge text.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Testo semplice, sempre escapato</b>; link visibili ma non seguiti; nessuna immagine o avatar remoto; avatar generato dalla pubkey (come sopra); contenuto oltre 4 KB troncato con "show all". La pagina non fa mai una richiesta verso terzi.</div></li>
-      <li><span class="m">B</span><div><b>Anteprime ricche</b> (immagini, link card) dietro un interruttore. Più bello. Contro: ogni apertura rivela l'indirizzo dell'istanza a server esterni.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Plain text, always escaped</b>. Links are visible but not followed. No remote images or avatars; the avatar is generated from the pubkey (as above). Content over 4 KB is cut, with "show all". The page never sends a request to third parties.</div></li>
+      <li><span class="m">B</span><div><b>Rich previews</b> (images, link cards) behind a switch. Nicer. Con: each visit tells external servers the address of the instance.</div></li>
     </ol>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="autore">
-  <h2>Pagina di un autore</h2>
-  <p>Per una pubkey: il profilo corrente, cosa ha pubblicato e dove. Il pannello "outbox" confronta i relay che l'autore dichiara (kind 10002) con quelli dove i suoi eventi si trovano davvero: una domanda che serve a chi sviluppa client e che richiede la provenienza. La pagina dipende dalla tabella degli stati correnti (v0.8) e dalla lettura per autore su tutti i kind, ancora da misurare.</p>
+<section class="s" id="page-of-an-author">
+  <h2>Page of an author</h2>
+  <p>For one pubkey: the current profile, what it published and where. The "outbox" panel compares the relays that the author declares (kind 10002) with the relays where its events really are. Client developers need this answer, and it needs provenance. The page depends on the table of current states (v0.8) and on the per-author read over all kinds, not measured yet.</p>
 
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6</span></div><div class="body app-body">
     <div class="app">
       <nav><div class="lg">Big<span>Brotr</span></div>
-        <a href="#stato">Status</a><a href="#relays">Relays</a><a href="#evento">Events</a><a class="on" href="#autore">Authors</a><div class="sep"></div><a href="#config">Config</a>
+        <a href="#status-page">Status</a><a href="#relay-list">Relays</a><a href="#page-of-an-event">Events</a><a class="on" href="#page-of-an-author">Authors</a><div class="sep"></div><a href="#configuration-read-only">Config</a>
         <div class="ft">bigbrotr 0.11.0<br>data as of 10:42:17Z</div></nav>
       <section>
         <div class="who" style="margin-bottom:12px"><svg class="av" viewBox="0 0 5 5" aria-hidden="true"><rect width="5" height="5" class="fl"/><rect x="0" y="0" width="1" height="1" class="fa"/><rect x="4" y="0" width="1" height="1" class="fa"/><rect x="1" y="1" width="3" height="1" class="fa"/><rect x="0" y="2" width="2" height="1" class="fa"/><rect x="3" y="2" width="2" height="1" class="fa"/><rect x="2" y="3" width="1" height="2" class="fa"/><rect x="0" y="4" width="1" height="1" class="fa"/><rect x="4" y="4" width="1" height="1" class="fa"/></svg>
@@ -795,7 +795,7 @@ bigbrotr config check</div></div>
             <p class="dim" style="font-size:12px;margin:8px 0 0">relay.example.net is not collected by this install, so the share is unknown, not 0%. Not declared but holding 90%+: nostr.wine, offchain.pub.</p></div>
         </div>
         <div class="panel"><div class="ph"><b>Activity · events per month by created_at</b></div>
-          <svg style="width:100%" viewBox="0 0 900 110" role="img" aria-label="Eventi per mese dell'autore">
+          <svg style="width:100%" viewBox="0 0 900 110" role="img" aria-label="Events per month of the author">
             <line x1="40" y1="90" x2="890" y2="90" class="grid"/>
             <g class="fa">
               <rect x="44" y="84" width="13" height="6"/><rect x="61" y="80" width="13" height="10"/><rect x="78" y="76" width="13" height="14"/><rect x="95" y="78" width="13" height="12"/><rect x="112" y="70" width="13" height="20"/><rect x="129" y="66" width="13" height="24"/><rect x="146" y="72" width="13" height="18"/><rect x="163" y="74" width="13" height="16"/><rect x="180" y="69" width="13" height="21"/><rect x="197" y="63" width="13" height="27"/><rect x="214" y="60" width="13" height="30"/><rect x="231" y="64" width="13" height="26"/><rect x="248" y="58" width="13" height="32"/><rect x="265" y="55" width="13" height="35"/><rect x="282" y="61" width="13" height="29"/><rect x="299" y="66" width="13" height="24"/><rect x="316" y="70" width="13" height="20"/><rect x="333" y="72" width="13" height="18"/><rect x="350" y="68" width="13" height="22"/><rect x="367" y="62" width="13" height="28"/><rect x="384" y="57" width="13" height="33"/><rect x="401" y="52" width="13" height="38"/><rect x="418" y="49" width="13" height="41"/><rect x="435" y="54" width="13" height="36"/><rect x="452" y="58" width="13" height="32"/><rect x="469" y="60" width="13" height="30"/><rect x="486" y="56" width="13" height="34"/><rect x="503" y="51" width="13" height="39"/><rect x="520" y="47" width="13" height="43"/><rect x="537" y="44" width="13" height="46"/><rect x="554" y="48" width="13" height="42"/><rect x="571" y="52" width="13" height="38"/><rect x="588" y="46" width="13" height="44"/><rect x="605" y="40" width="13" height="50"/><rect x="622" y="37" width="13" height="53"/><rect x="639" y="35" width="13" height="55"/><rect x="656" y="39" width="13" height="51"/><rect x="673" y="33" width="13" height="57"/><rect x="690" y="30" width="13" height="60"/><rect x="707" y="27" width="13" height="63"/><rect x="724" y="31" width="13" height="59"/><rect x="741" y="26" width="13" height="64"/><rect x="758" y="22" width="13" height="68"/><rect x="775" y="25" width="13" height="65"/><rect x="792" y="19" width="13" height="71"/><rect x="809" y="16" width="13" height="74"/><rect x="826" y="20" width="13" height="70"/><rect x="843" y="14" width="13" height="76"/><rect x="860" y="64" width="13" height="26"/>
@@ -806,28 +806,28 @@ bigbrotr config check</div></div>
       </section>
     </div>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> "stored as" mostra il livello di archiviazione scelto per quel kind nella configurazione; un relay non raccolto dà "unknown" nella verifica outbox.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> "stored as" shows the storage level set for that kind in the configuration. A relay that is not collected gives "unknown" in the outbox check.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-12</span>La pagina autore nella prima UI completa<span class="st pill open">da decidere</span></div>
-    <p class="why">La lettura "un autore, tutti i kind, più recenti prima" passa per la chiave <code>(kind, pubkey, created_at, id)</code> e prova ogni kind in ogni partizione: è marcata "a rischio" nel catalogo finché uno studio non la misura.</p>
+    <div class="q"><span class="id">C-WEB-12</span>The author page in the first full UI<span class="st pill open">open</span></div>
+    <p class="why">The read "one author, all kinds, newest first" goes through the key <code>(kind, pubkey, created_at, id)</code> and tries each kind in each partition. The catalog marks it "at risk" until a study measures it.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Sì, a v0.11, con la tabella derivata <code>author_kinds</code></b> che dice quali kind ha ogni autore, così la pagina legge solo quelli. Contro: una tabella derivata in più.</div></li>
-      <li><span class="m">B</span><div><b>Solo profilo e conteggi</b>, senza timeline. Nessun rischio. Contro: la pagina perde metà del suo uso.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Yes, at v0.11, with the derived table <code>author_kinds</code></b>. It tells which kinds each author has, so the page reads only those. Con: one more derived table.</div></li>
+      <li><span class="m">B</span><div><b>Only profile and counts</b>, no timeline. No risk. Con: the page loses half of its use.</div></li>
     </ol>
-    <div class="dep">Dipende da: misura della lettura per autore (p95 ≤ 100 ms a freddo su 1.000 autori). Si decide con: misura.</div>
+    <div class="dep">Depends on: measurement of the per-author read (p95 ≤ 100 ms cold on 1,000 authors). Decided by: measurement.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="config">
-  <h2>Configurazione, in sola lettura</h2>
-  <p>La UI mostra la configurazione in vigore e i valori che il binario ne ha derivato all'avvio (quote di memoria, riserva dei socket, pool dei permessi). Non la modifica: le scelte di cosa raccogliere e quante risorse usare passano dal file, da <code>bigbrotr config check</code> e da un riavvio del ruolo.</p>
+<section class="s" id="configuration-read-only">
+  <h2>Configuration, read-only</h2>
+  <p>The UI shows the configuration in force and the values that the binary derived from it at start (memory shares, socket reserve, permit pool). It does not change it. What to collect and how many resources to use goes through the file, <code>bigbrotr config check</code> and a restart of the role.</p>
 
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/config</span></div><div class="body app-body">
     <div class="app">
       <nav><div class="lg">Big<span>Brotr</span></div>
-        <a href="#stato">Status</a><a href="#relays">Relays</a><a href="#evento">Events</a><a href="#autore">Authors</a><div class="sep"></div><a class="on" href="#config">Config</a>
+        <a href="#status-page">Status</a><a href="#relay-list">Relays</a><a href="#page-of-an-event">Events</a><a href="#page-of-an-author">Authors</a><div class="sep"></div><a class="on" href="#configuration-read-only">Config</a>
         <div class="ft">bigbrotr 0.11.0<br>data as of 10:42:17Z</div></nav>
       <section>
         <div class="hd"><span class="t">Configuration</span><span class="bd m">read-only</span><span class="mono">hash e67d23e7820c</span><span class="r">loaded by collect 2026-12-03 07:38:51Z · file unchanged since</span></div>
@@ -871,21 +871,21 @@ docker compose up -d collect   <span class="c"># restart the role; open sessions
       </section>
     </div>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> I valori derivati seguono le regole proposte, le stesse di <code>bigbrotr config check</code> e del calcolatore di <a href="deploy.html">Installare</a>: prima 1 GiB fisso a census e a maintain, poi (memory − 2.15 GB) diviso 62 / 28 / 7 / 3 (C-DEP-6); riserva di circa 0.94 MiB per socket; mappa di dedupe di 56 B per id per 2 giorni; pool live 1/64 della quota di collect meno la riserva dei socket. Tutto <span class="pill est">est</span> fino al test di carico.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The derived values follow the proposed rules, the same as <code>bigbrotr config check</code> and the calculator in <a href="deploy.html">Install</a>: first a fixed 1 GiB to census and to maintain, then (memory − 2.15 GB) split 62 / 28 / 7 / 3 (C-DEP-6); a reserve of about 0.94 MiB per socket; a dedupe map of 56 B per id for 2 days; live pool 1/64 of the collect share minus the socket reserve. All <span class="pill est">est</span> until the load test.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-13</span>Si può modificare la configurazione dalla UI<span class="st pill open">da decidere</span></div>
+    <div class="q"><span class="id">C-WEB-13</span>Can the UI change the configuration<span class="st pill open">open</span></div>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>No, sola lettura.</b> Il file resta l'unica fonte, versionabile, revisionabile; la UI non ha bisogno di scrivere e quindi di permessi di scrittura. Le azioni (aggiungere un relay, bloccarlo) restano nella CLI.</div></li>
-      <li><span class="m">B</span><div><b>Sì, con un editor e un pulsante "apply"</b> che esegue <code>config check</code> e riavvia il ruolo. Comodo. Contro: la UI diventa un pannello di amministrazione, con autenticazione forte obbligatoria e un secondo percorso di scrittura del file.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>No, read-only.</b> The file stays the only source; you can version and review it. The UI does not need to write, so it needs no write permissions. Actions (add a relay, block it) stay in the CLI.</div></li>
+      <li><span class="m">B</span><div><b>Yes, with an editor and an "apply" button</b> that runs <code>config check</code> and restarts the role. Convenient. Con: the UI becomes an admin panel. It then must have strong authentication, and there is a second path that writes the file.</div></li>
     </ol>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="senza-dati">
-  <h2>Quando mancano i dati</h2>
-  <p>La regola è una sola: <strong>unknown non è zero</strong>. Ogni pannello conosce il motivo per cui non ha un numero e lo dice. Sei casi, ognuno con il suo frammento di schermata.</p>
+<section class="s" id="when-data-is-missing">
+  <h2>When data is missing</h2>
+  <p>There is one rule: <strong>unknown is not zero</strong>. Each panel knows why it has no number and says it. Six cases, each with its screen fragment.</p>
 
   <div class="states">
     <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">/events/1b11…de15</span></div><div class="body">
@@ -913,25 +913,25 @@ docker compose up -d collect   <span class="c"># restart the role; open sessions
       <div class="empty"><b>Unknown, not zero.</b> No history session has covered 2020-01 → 2023-12 on this relay yet (queued, position 212 of 1,388). 0 sightings in that range means "not asked", not "absent".</div>
     </div></div>
   </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Ogni messaggio dice tre cose: cosa manca, perché, cosa si può fare.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Each message says three things: what is missing, why, what you can do.</p>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Caso</th><th>Come lo sa la UI</th><th>Cosa mostra</th><th>Cosa non mostra mai</th></tr></thead>
+    <thead><tr><th>Case</th><th>How the UI knows</th><th>What it shows</th><th>What it never shows</th></tr></thead>
     <tbody>
-      <tr><td>Provenienza spenta (<code>"off"</code>: resta solo il primo avvistamento)</td><td>configurazione caricata, riportata anche nel manifest degli export</td><td>il primo relay e l'ora, "not recorded in this install" per il resto</td><td>"1 relay" come se fosse il totale</td></tr>
-      <tr><td>Kind in <code>lean</code> o <code>meta</code></td><td>colonna del livello sulla riga</td><td>i campi conservati</td><td>un contenuto vuoto come se fosse vero</td></tr>
-      <tr><td>Indice derivato in ricostruzione</td><td>giorno di insert marcato</td><td>"index incomplete"</td><td>"not found"</td></tr>
-      <tr><td>Census spento</td><td>riga di stato assente</td><td>"no checks", health <code>unknown</code> in grigio</td><td><code>down</code> in rosso</td></tr>
-      <tr><td>ClickHouse fermo</td><td>connessione fallita del nucleo</td><td>ultimo valore noto con l'ora</td><td>numeri a zero</td></tr>
-      <tr><td>Finestra mai chiesta</td><td>nessuna sessione <code>ok</code> che la copre</td><td>"unknown, not zero"</td><td>barre vuote come assenza</td></tr>
-      <tr><td>Conteggio non ancora esatto</td><td>righe non ancora fuse (at-least-once)</td><td>il numero con <span class="pill est">est</span></td><td>un numero senza marca</td></tr>
+      <tr><td>Provenance off (<code>"off"</code>: only the first sighting stays)</td><td>loaded configuration, also written in the export manifest</td><td>the first relay and the time, "not recorded in this install" for the rest</td><td>"1 relay" as if it were the total</td></tr>
+      <tr><td>Kind in <code>lean</code> or <code>meta</code></td><td>level column on the row</td><td>the stored fields</td><td>an empty content as if it were real</td></tr>
+      <tr><td>Derived index being rebuilt</td><td>insert day marked</td><td>"index incomplete"</td><td>"not found"</td></tr>
+      <tr><td>Census off</td><td>status row missing</td><td>"no checks", health <code>unknown</code> in gray</td><td><code>down</code> in red</td></tr>
+      <tr><td>ClickHouse down</td><td>core connection failed</td><td>last known value with its time</td><td>numbers at zero</td></tr>
+      <tr><td>Window never asked</td><td>no <code>ok</code> session covers it</td><td>"unknown, not zero"</td><td>empty bars as absence</td></tr>
+      <tr><td>Count not exact yet</td><td>rows not merged yet (at-least-once)</td><td>the number with <span class="pill est">est</span></td><td>a number without a mark</td></tr>
     </tbody></table></div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="accesso">
-  <h2>Accesso remoto e sicurezza</h2>
-  <p>Per default <code>serve</code> ascolta solo su <code>127.0.0.1:7070</code>: la UI e l'API sono visibili solo dalla macchina che le ospita. Per guardarle da un'altra macchina ci sono due strade, in ordine di semplicità.</p>
+<section class="s" id="remote-access-and-security">
+  <h2>Remote access and security</h2>
+  <p>By default <code>serve</code> listens only on <code>127.0.0.1:7070</code>: the UI and the API are visible only from the host machine. To view them from another machine there are two ways, simplest first.</p>
   <div class="term"><span class="p">laptop$</span> <span class="cmd">ssh -N -L 7070:127.0.0.1:7070 archive-box</span>
 <span class="dim"># then open http://localhost:7070 on the laptop; nothing is exposed on the network</span>
 
@@ -943,69 +943,69 @@ docker compose up -d collect   <span class="c"># restart the role; open sessions
 <span class="err">error</span>: refusing to listen on 0.0.0.0:7070 without tokens
   set BIGBROTR_TOKENS_FILE, or listen on 127.0.0.1 and use an SSH tunnel
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Il binario rifiuta di esporsi in rete senza token. Il browser fa login una volta con il token e riceve un cookie di sessione; gli script usano <code>Authorization: Bearer</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The binary refuses to go on the network without tokens. The browser logs in once with the token and gets a session cookie; scripts use <code>Authorization: Bearer</code>.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-14</span>Autenticazione per l'accesso remoto<span class="st pill open">da decidere</span></div>
-    <p class="why">L'istanza è privata di chi la installa. Il rischio non è il furto di dati pubblici, è un estraneo che consuma CPU e disco con query pesanti.</p>
+    <div class="q"><span class="id">C-WEB-14</span>Authentication for remote access<span class="st pill open">open</span></div>
+    <p class="why">The instance is private to the person who installs it. The risk is not theft of public data. It is a stranger who uses CPU and disk with heavy queries.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Loopback per default; fuori dal loopback solo con token</b> da un file (nome e segreto per riga), stesso token per UI (cookie dopo login), API, relay e MCP. TLS lo fa un reverse proxy. Poco codice, nessun database di utenti, il caso pericoloso è impossibile per errore.</div></li>
-      <li><span class="m">B</span><div><b>Account con password e ruoli</b> nella UI. Familiare. Contro: gestione utenti, reset password, sessioni: un prodotto nel prodotto, per un'istanza che ha quasi sempre un solo utente.</div></li>
-      <li><span class="m">C</span><div><b>Nessuna autenticazione</b>; la documentazione dice "non esporre". Zero codice. Contro: basta un <code>0.0.0.0</code> in un Compose per aprire l'istanza a chiunque.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Loopback by default; outside loopback only with tokens</b> from a file (one name and secret per line). The same token for UI (cookie after login), API, relay and MCP. A reverse proxy does TLS. Little code, no user database, and the dangerous case cannot happen by mistake.</div></li>
+      <li><span class="m">B</span><div><b>Accounts with passwords and roles</b> in the UI. Familiar. Con: user management, password reset, sessions. A product inside the product, for an instance that almost always has one user.</div></li>
+      <li><span class="m">C</span><div><b>No authentication</b>; the documentation says "do not expose". Zero code. Con: one <code>0.0.0.0</code> in a Compose file opens the instance to anyone.</div></li>
     </ol>
-    <div class="dep">Vale anche per API, relay e MCP: vedi <a href="api.html#accesso">accesso nell'API</a> (C-API-11).</div>
+    <div class="dep">This applies also to API, relay and MCP: see <a href="api.html#access-tokens-and-limits">access in the API</a> (C-API-11).</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="convenzioni">
-  <h2>Convenzioni: tempo, numeri, parole</h2>
-  <p>Piccole scelte che, se lasciate al caso, rendono incoerenti le schermate tra loro e con l'API.</p>
+<section class="s" id="conventions-time-numbers-words">
+  <h2>Conventions: time, numbers, words</h2>
+  <p>Small choices. Left to chance, they make the screens inconsistent with each other and with the API.</p>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Cosa</th><th>Nella UI</th><th>Nell'API e in SQL</th></tr></thead>
+    <thead><tr><th>What</th><th>In the UI</th><th>In the API and in SQL</th></tr></thead>
     <tbody>
-      <tr><td>Tempo assoluto</td><td><code>2026-11-28 14:03:11Z</code>, UTC; ora locale nel tooltip</td><td><code>created_at</code> in secondi, <code>first_seen_ms</code> in millisecondi</td></tr>
-      <tr><td>Tempo relativo</td><td><code>2 min</code>, <code>3 h 12 min</code>, <code>6 d 0 h</code></td><td>mai: solo assoluto</td></tr>
-      <tr><td>Grandi numeri</td><td><code>24.2 M</code>, <code>1.28 G</code>; valore esatto nel tooltip</td><td>intero esatto</td></tr>
-      <tr><td>Stime</td><td>marca <span class="pill est">est</span></td><td><code>"exact": false</code></td></tr>
-      <tr><td>Byte</td><td><code>GB</code> = 10⁹, <code>GiB</code> = 2³⁰, come nella configurazione</td><td>intero in byte</td></tr>
-      <tr><td>Id ed eventi</td><td>hex abbreviato <code>9d2d…f06b</code>, copia del completo; npub per gli autori</td><td>hex completo minuscolo</td></tr>
+      <tr><td>Absolute time</td><td><code>2026-11-28 14:03:11Z</code>, UTC; local time in the tooltip</td><td><code>created_at</code> in seconds, <code>first_seen_ms</code> in milliseconds</td></tr>
+      <tr><td>Relative time</td><td><code>2 min</code>, <code>3 h 12 min</code>, <code>6 d 0 h</code></td><td>never: only absolute</td></tr>
+      <tr><td>Large numbers</td><td><code>24.2 M</code>, <code>1.28 G</code>; exact value in the tooltip</td><td>exact integer</td></tr>
+      <tr><td>Estimates</td><td>mark <span class="pill est">est</span></td><td><code>"exact": false</code></td></tr>
+      <tr><td>Byte</td><td><code>GB</code> = 10⁹, <code>GiB</code> = 2³⁰, as in the configuration</td><td>integer in bytes</td></tr>
+      <tr><td>Ids and events</td><td>short hex <code>9d2d…f06b</code>, copy gives the full one; npub for authors</td><td>full lowercase hex</td></tr>
     </tbody></table></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-15</span>Fuso orario delle date mostrate<span class="st pill open">da decidere</span></div>
+    <div class="q"><span class="id">C-WEB-15</span>Time zone of the shown dates<span class="st pill open">open</span></div>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>UTC con la Z</b>, ora locale nel tooltip. Le date coincidono con log, SQL e API; uno screenshot si confronta con un altro senza conversioni.</div></li>
-      <li><span class="m">B</span><div><b>Ora locale del browser.</b> Naturale per chi guarda. Contro: due persone vedono ore diverse per la stessa riga; i confronti con i log diventano errori.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>UTC with the Z</b>, local time in the tooltip. Dates match logs, SQL and API. You can compare two screenshots without conversions.</div></li>
+      <li><span class="m">B</span><div><b>Browser local time.</b> Natural for the viewer. Con: two people see different times for the same row; comparisons with logs become errors.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-WEB-16</span>La parola per "un relay ha avuto questo evento"<span class="st pill open">da decidere</span></div>
-    <p class="why">La stessa cosa compare nella UI, nell'API (<code>/sightings</code>), in SQL (<code>sightings</code>, <code>bb.sighting</code>) e nella documentazione.</p>
+    <div class="q"><span class="id">C-WEB-16</span>The word for "a relay had this event"<span class="st pill open">open</span></div>
+    <p class="why">The same thing shows up in the UI, in the API (<code>/sightings</code>), in SQL (<code>sightings</code>, <code>bb.sighting</code>) and in the documentation.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>"sighting" ovunque</b>, con "first seen" per il tempo. Un solo termine da cercare nella documentazione; la UI lo spiega nel titolo del pannello ("which relays had it").</div></li>
-      <li><span class="m">B</span><div><b>"seen on" nella UI, "sighting" nei dati.</b> Più leggibile per chi passa. Contro: due parole per la stessa cosa.</div></li>
-      <li><span class="m">C</span><div><b>"provenance record"</b>. Preciso. Contro: lungo, e "provenance" indica già l'insieme.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>"sighting" everywhere</b>, with "first seen" for the time. One term to search in the documentation. The UI explains it in the panel title ("which relays had it").</div></li>
+      <li><span class="m">B</span><div><b>"seen on" in the UI, "sighting" in the data.</b> Easier for casual readers. Con: two words for the same thing.</div></li>
+      <li><span class="m">C</span><div><b>"provenance record"</b>. Precise. Con: long, and "provenance" already means the whole set.</div></li>
     </ol>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="costo">
-  <h2>Quanto costa e cosa non c'è</h2>
+<section class="s" id="what-it-costs-and-what">
+  <h2>What it costs and what is not there</h2>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Parte</th><th>Release</th><th class="num">Righe</th><th>Dipende da</th></tr></thead>
+    <thead><tr><th>Part</th><th>Release</th><th class="num">Lines</th><th>Depends on</th></tr></thead>
     <tbody>
-      <tr><td>Layout, CSS, template base, avatar generato</td><td>v0.3 (C-WEB-4 A; con B v0.6)</td><td class="num">≈ 600 <span class="pill est">est</span></td><td>—</td></tr>
-      <tr><td>Pagina di stato e avvio vuoto</td><td>v0.3 (C-WEB-4 A; con B v0.6)</td><td class="num">≈ 400 <span class="pill est">est</span></td><td>riga di stato in PostgreSQL (C-WEB-3)</td></tr>
-      <tr><td>Relay (elenco, pagina) e evento, versione tabelle</td><td>v0.6</td><td class="num">≈ 700 <span class="pill est">est</span></td><td>API <code>/v1</code>, tabelle <code>checks</code> e <code>docs</code> (v0.5)</td></tr>
-      <tr><td>Grafici SVG lato server (linee, barre, bande, timeline)</td><td>v0.11</td><td class="num">≈ 800 <span class="pill est">est</span></td><td>—</td></tr>
-      <tr><td>Autore, ricerca, copertura</td><td>v0.11</td><td class="num">≈ 900 <span class="pill est">est</span></td><td>stati correnti (v0.8), NIP-50 (v0.9)</td></tr>
-      <tr><td>Login con token, cookie</td><td>v0.6</td><td class="num">≈ 150 <span class="pill est">est</span></td><td>C-WEB-14</td></tr>
+      <tr><td>Layout, CSS, base template, generated avatar</td><td>v0.3 (C-WEB-4 A; with B v0.6)</td><td class="num">≈ 600 <span class="pill est">est</span></td><td>—</td></tr>
+      <tr><td>Status page and empty start</td><td>v0.3 (C-WEB-4 A; with B v0.6)</td><td class="num">≈ 400 <span class="pill est">est</span></td><td>status row in PostgreSQL (C-WEB-3)</td></tr>
+      <tr><td>Relay (list, page) and event, table version</td><td>v0.6</td><td class="num">≈ 700 <span class="pill est">est</span></td><td>API <code>/v1</code>, tables <code>checks</code> and <code>docs</code> (v0.5)</td></tr>
+      <tr><td>Server-side SVG charts (lines, bars, bands, timeline)</td><td>v0.11</td><td class="num">≈ 800 <span class="pill est">est</span></td><td>—</td></tr>
+      <tr><td>Author, search, coverage</td><td>v0.11</td><td class="num">≈ 900 <span class="pill est">est</span></td><td>current states (v0.8), NIP-50 (v0.9)</td></tr>
+      <tr><td>Login with token, cookie</td><td>v0.6</td><td class="num">≈ 150 <span class="pill est">est</span></td><td>C-WEB-14</td></tr>
     </tbody></table></div>
-  <p>Totale nell'ordine di 3.500 righe di Rust e template <span class="pill est">est</span>, contro le 3.912 righe di Svelte e TypeScript del vecchio piano scritte prima di ogni dato. Fuori da questa UI, per scelta: modifica della configurazione, gestione utenti, pannelli di amministrazione, grafici configurabili dall'utente (per quelli c'è SQL, e qualunque strumento BI si collega all'utente <code>reader</code>).</p>
+  <p>Total about 3,500 lines of Rust and templates <span class="pill est">est</span>. The old plan wrote 3,912 lines of Svelte and TypeScript before any data. Out of this UI, by choice: configuration editing, user management, admin panels, user-configurable charts (for those there is SQL, and any BI tool connects to the <code>reader</code> user).</p>
 </section>
 
 </main>

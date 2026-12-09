@@ -15,12 +15,25 @@ The pages in `style/` show all of it. This file is the reference.
 | File | Role |
 |---|---|
 | `tokens.css` | All values: brand, light and dark themes, states, data palettes, terminal, type, space, shape, motion. |
-| `components.css` | Shell, type, viewfinder, code, terminal, tables, cards, pills, choices, figures, screens, controls. Only token colours. |
-| `compat.css` | Maps the older names used by `preview/` onto the tokens. |
-| `build.py` | Writes `preview/assets/site.css` and `style/assets/style.css`. Do not edit those two by hand. |
-| `artifact.py` | Writes `.artifact/entry.html` (the root `index.html` without its wrapper) to publish the site as one page. |
+| `components.css` | Shell, type, viewfinder, code, terminal, tables, cards, pills, choices, figures, screens, controls. It uses token colors only. |
+| `compat.css` | Maps the older names used by `preview/` to the tokens. |
+| `fonts/` | The three font families as WOFF2, with their licences. The pages load them from here and work offline. |
+| `tokens.json` | Generated: every token per theme and the measured contrast of each text color. |
+| `build.py` | Writes `tokens.json`, `preview/assets/site.css` and `style/assets/style.css`, then runs the checks. |
+| `screens.py`, `publish-screens.sh` | Render the screenshots that the READMEs show and put them on the `screens` branch. |
 
-Run both scripts from the repository root: `python3 system/build.py`.
+Commands, from the repository root:
+
+```sh
+python3 system/build.py            # write the generated files, then check
+python3 system/build.py --check    # check only; exit 1 on a failure or a stale file
+```
+
+The checks:
+
+- `components.css` and `compat.css` contain no color literal;
+- every text token reaches 4.5:1 on paper and on surface, in both themes;
+- the generated files match the sources.
 
 ## Themes
 

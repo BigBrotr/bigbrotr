@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr · Scoperta e monitoraggio</title>
+<title>BigBrotr · Discovery and monitoring</title>
 <link rel="stylesheet" href="assets/site.css">
 <style>
 /* page-specific rules only; every colour comes from the tokens in site.css */
@@ -48,82 +48,82 @@ td.okv { color: var(--ok); }
 </head>
 <body>
 <div class="shell">
-<aside class="side" aria-label="Indice"></aside>
+<aside class="side" aria-label="Contents"></aside>
 <main class="page">
 
-<div class="crumb"><a href="index.html">BigBrotr</a> · Il cuore tecnico</div>
-<h1>Scoperta e monitoraggio</h1>
-<p class="lead">Come BigBrotr sa quali relay esistono, li riconosce sotto URL diverse, li misura con sette controlli e, solo se l'utente lo chiede, pubblica i risultati come eventi NIP-66 firmati con la sua chiave.</p>
+<div class="crumb"><a href="index.html">BigBrotr</a> · The technical core</div>
+<h1>Discovery and monitoring</h1>
+<p class="lead">How BigBrotr knows which relays exist, recognizes them under different URLs, measures them with seven checks and, only if the user asks, publishes the results as NIP-66 events signed with the user's key.</p>
 
-<section class="s" id="sintesi">
-  <h2>In breve</h2>
-  <p>Il censimento è il ruolo <code>census</code> dello stesso binario (<code>bigbrotr census</code>), crate <code>census</code>, release <b>v0.5</b>. Non scrive mai eventi nel record: scrive solo candidati e stato dei relay in PostgreSQL e misure (<code>checks</code>, <code>docs</code>, <code>relay_day</code> e la tabella derivata <code>relay_latest</code>) in ClickHouse. Il ruolo <code>collect</code> legge il registro che il censimento mantiene e decide chi collegare.</p>
+<section class="s" id="short">
+  <h2>In short</h2>
+  <p>The census is the <code>census</code> role of the same binary (<code>bigbrotr census</code>), crate <code>census</code>, release <b>v0.5</b>. It never writes events to the record: it writes only candidates and relay state to PostgreSQL, and measurements (<code>checks</code>, <code>docs</code>, <code>relay_day</code> and the derived table <code>relay_latest</code>) to ClickHouse. The <code>collect</code> role reads the registry that the census keeps and decides which relays to connect to.</p>
   <div class="stats">
-    <div class="stat"><b>19,286</b><span>relay noti nell'archivio del predecessore Python <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>1,792</b><span>relay nel feed NIP-66 visto da un relay di monitor in 24 h <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>20</b><span>monitor NIP-66 attivi nello stesso feed <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>5 · 0 · 0</b><span>relay Tor · I2P · Lokinet nello stesso feed <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>56.5%</b><span>relay che dichiarano NIP-42; 84 richiedono AUTH <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>~1,800</b><span>relay raggiungibili in un momento qualsiasi <span class="pill est">est</span></span></div>
+    <div class="stat"><b>19,286</b><span>relays known in the archive of the Python predecessor <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>1,792</b><span>relays in the NIP-66 feed seen from one monitor relay in 24 h <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>20</b><span>active NIP-66 monitors in the same feed <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>5 · 0 · 0</b><span>Tor · I2P · Lokinet relays in the same feed <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>56.5%</b><span>relays that declare NIP-42; 84 require AUTH <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>~1,800</b><span>relays reachable at any given moment <span class="pill est">est</span></span></div>
   </div>
-  <p class="small muted">Altri numeri del predecessore: il seeder Python partiva da 8,865 URL e ne teneva 2,006 come relay <span class="pill meas">meas</span>. Uno studio del 2026 conta circa 6,000 relay. Nello stesso feed NIP-66, 641 dei 1,711 relay con tag <code>N</code> dichiarano NIP-77 (37.5%) <span class="pill meas">meas</span>. Resta una stima solo la quota di copie che sta su relay dove NIP-77 funziona davvero (il fattore <i>f</i> del modello di ingestione) <span class="pill est">est</span>.</p>
+  <p class="small muted">Other numbers from the predecessor: the Python seeder started from 8,865 URLs and kept 2,006 as relays <span class="pill meas">meas</span>. A 2026 study counts about 6,000 relays. In the same NIP-66 feed, 641 of the 1,711 relays with an <code>N</code> tag declare NIP-77 (37.5%) <span class="pill meas">meas</span>. Only the share of copies on relays where NIP-77 really works (the factor <i>f</i> of the ingestion model) is still an estimate <span class="pill est">est</span>.</p>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 410" role="img" aria-label="Pipeline del censimento: fonti, normalizzazione, candidati, validazione, registro, round di controlli, tabelle, pubblicazione NIP-66 opzionale">
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 410" role="img" aria-label="Census pipeline: sources, normalization, candidates, validation, registry, round of checks, tables, optional NIP-66 publication">
     <defs><marker id="cA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
     <marker id="cB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
-    <text x="10" y="14" font-size="12" class="tm">FONTI</text>
+    <text x="10" y="14" font-size="12" class="tm">SOURCES</text>
     <rect x="10" y="24" width="180" height="36" rx="7" class="b"/><text x="100" y="47" font-size="13" text-anchor="middle">NIP-65 · kind 10002</text>
-    <rect x="10" y="68" width="180" height="36" rx="7" class="b"/><text x="100" y="91" font-size="13" text-anchor="middle">NIP-66 di altri · 30166</text>
-    <rect x="10" y="112" width="180" height="36" rx="7" class="b"/><text x="100" y="135" font-size="13" text-anchor="middle">link negli eventi</text>
+    <rect x="10" y="68" width="180" height="36" rx="7" class="b"/><text x="100" y="91" font-size="13" text-anchor="middle">NIP-66 from others · 30166</text>
+    <rect x="10" y="112" width="180" height="36" rx="7" class="b"/><text x="100" y="135" font-size="13" text-anchor="middle">links in events</text>
     <rect x="10" y="156" width="180" height="36" rx="7" class="b"/><text x="100" y="179" font-size="13" text-anchor="middle">seed · relay add</text>
     <path d="M190 42 L230 104" class="e" marker-end="url(#cA)"/>
     <path d="M190 86 L230 104" class="e" marker-end="url(#cA)"/>
     <path d="M190 130 L230 108" class="e" marker-end="url(#cA)"/>
     <path d="M190 174 L230 110" class="e" marker-end="url(#cA)"/>
-    <rect x="232" y="80" width="150" height="56" rx="8" class="ba"/><text x="307" y="104" font-size="13.5" text-anchor="middle" font-weight="600">normalizza</text><text x="307" y="122" font-size="12" text-anchor="middle" class="tm">URL rules v1</text>
+    <rect x="232" y="80" width="150" height="56" rx="8" class="ba"/><text x="307" y="104" font-size="13.5" text-anchor="middle" font-weight="600">normalize</text><text x="307" y="122" font-size="12" text-anchor="middle" class="tm">URL rules v1</text>
     <path d="M382 108 L420 108" class="e" marker-end="url(#cA)"/>
     <rect x="422" y="80" width="140" height="56" rx="8" class="b"/><text x="492" y="104" font-size="13.5" text-anchor="middle" font-weight="600">candidate</text><text x="492" y="122" font-size="12" text-anchor="middle" class="tm">PostgreSQL</text>
     <path d="M562 108 L600 108" class="e" marker-end="url(#cA)"/>
-    <rect x="602" y="80" width="150" height="56" rx="8" class="b"/><text x="677" y="104" font-size="13.5" text-anchor="middle" font-weight="600">valida</text><text x="677" y="122" font-size="12" text-anchor="middle" class="tm">open + EOSE</text>
+    <rect x="602" y="80" width="150" height="56" rx="8" class="b"/><text x="677" y="104" font-size="13.5" text-anchor="middle" font-weight="600">validate</text><text x="677" y="122" font-size="12" text-anchor="middle" class="tm">open + EOSE</text>
     <path d="M752 108 L790 108" class="e" marker-end="url(#cA)"/>
-    <rect x="792" y="80" width="198" height="56" rx="8" class="bo"/><text x="891" y="104" font-size="13.5" text-anchor="middle" font-weight="600">registro relay</text><text x="891" y="122" font-size="12" text-anchor="middle" class="tm">PG relay · id mai riusato</text>
+    <rect x="792" y="80" width="198" height="56" rx="8" class="bo"/><text x="891" y="104" font-size="13.5" text-anchor="middle" font-weight="600">relay registry</text><text x="891" y="122" font-size="12" text-anchor="middle" class="tm">PG relay · id never reused</text>
     <path d="M891 136 L891 236" class="e" marker-end="url(#cA)"/>
-    <text x="899" y="190" font-size="12" class="tm">ogni round</text>
-    <rect x="792" y="238" width="198" height="56" rx="8" class="ba"/><text x="891" y="262" font-size="13.5" text-anchor="middle" font-weight="600">round di controlli</text><text x="891" y="280" font-size="12" text-anchor="middle" class="tm">7 controlli · canary prima</text>
+    <text x="899" y="190" font-size="12" class="tm">each round</text>
+    <rect x="792" y="238" width="198" height="56" rx="8" class="ba"/><text x="891" y="262" font-size="13.5" text-anchor="middle" font-weight="600">round of checks</text><text x="891" y="280" font-size="12" text-anchor="middle" class="tm">7 checks · canary first</text>
     <path d="M792 266 L700 266" class="e" marker-end="url(#cA)"/>
-    <rect x="452" y="238" width="246" height="56" rx="8" class="bi"/><text x="575" y="262" font-size="13.5" text-anchor="middle" font-weight="600">checks · docs · relay_day</text><text x="575" y="280" font-size="12" text-anchor="middle" class="tm">ClickHouse · mai scaduti</text>
+    <rect x="452" y="238" width="246" height="56" rx="8" class="bi"/><text x="575" y="262" font-size="13.5" text-anchor="middle" font-weight="600">checks · docs · relay_day</text><text x="575" y="280" font-size="12" text-anchor="middle" class="tm">ClickHouse · never expired</text>
     <path d="M452 266 L392 266" class="e" marker-end="url(#cA)"/>
-    <rect x="182" y="238" width="208" height="56" rx="8" class="b"/><text x="286" y="262" font-size="13.5" text-anchor="middle" font-weight="600">letture</text><text x="286" y="280" font-size="12" text-anchor="middle" class="tm">CLI · SQL · API · web</text>
+    <rect x="182" y="238" width="208" height="56" rx="8" class="b"/><text x="286" y="262" font-size="13.5" text-anchor="middle" font-weight="600">reads</text><text x="286" y="280" font-size="12" text-anchor="middle" class="tm">CLI · SQL · API · web</text>
     <path d="M891 294 L891 334" class="ed" marker-end="url(#cA)"/>
-    <rect x="792" y="336" width="198" height="56" rx="8" class="bw"/><text x="891" y="360" font-size="13.5" text-anchor="middle" font-weight="600">NIP-66: costruisci, firma</text><text x="891" y="378" font-size="12" text-anchor="middle" class="tm">solo con chiave dell'utente</text>
+    <rect x="792" y="336" width="198" height="56" rx="8" class="bw"/><text x="891" y="360" font-size="13.5" text-anchor="middle" font-weight="600">NIP-66: build, sign</text><text x="891" y="378" font-size="12" text-anchor="middle" class="tm">only with the user's key</text>
     <path d="M792 364 L700 364" class="ed" marker-end="url(#cA)"/>
-    <rect x="452" y="336" width="246" height="56" rx="8" class="b2"/><text x="575" y="360" font-size="13.5" text-anchor="middle" font-weight="600">outbox</text><text x="575" y="378" font-size="12" text-anchor="middle" class="tm">PostgreSQL · byte esatti</text>
+    <rect x="452" y="336" width="246" height="56" rx="8" class="b2"/><text x="575" y="360" font-size="13.5" text-anchor="middle" font-weight="600">outbox</text><text x="575" y="378" font-size="12" text-anchor="middle" class="tm">PostgreSQL · exact bytes</text>
     <path d="M452 364 L392 364" class="ed" marker-end="url(#cA)"/>
-    <rect x="182" y="336" width="208" height="56" rx="8" class="b2"/><text x="286" y="360" font-size="13.5" text-anchor="middle" font-weight="600">relay di pubblicazione</text><text x="286" y="378" font-size="12" text-anchor="middle" class="tm">30166 · 10166</text>
-    <rect x="602" y="10" width="150" height="46" rx="8" class="ba"/><text x="677" y="30" font-size="13.5" text-anchor="middle" font-weight="600">collect</text><text x="677" y="47" font-size="11.5" text-anchor="middle" class="tm">collega solo gli active</text>
+    <rect x="182" y="336" width="208" height="56" rx="8" class="b2"/><text x="286" y="360" font-size="13.5" text-anchor="middle" font-weight="600">publish relays</text><text x="286" y="378" font-size="12" text-anchor="middle" class="tm">30166 · 10166</text>
+    <rect x="602" y="10" width="150" height="46" rx="8" class="ba"/><text x="677" y="30" font-size="13.5" text-anchor="middle" font-weight="600">collect</text><text x="677" y="47" font-size="11.5" text-anchor="middle" class="tm">connects only to active</text>
     <path d="M891 80 C 891 45, 820 33, 754 33" class="ea" marker-end="url(#cB)"/>
-    <text x="10" y="232" font-size="12" class="tm">tratteggio = opzionale,</text>
-    <text x="10" y="248" font-size="12" class="tm">spento per default</text>
+    <text x="10" y="232" font-size="12" class="tm">dashed = optional,</text>
+    <text x="10" y="248" font-size="12" class="tm">off by default</text>
   </svg>
-  <div class="cap">Il percorso di una URL: dalla fonte al registro, poi le misure a ogni round. La pubblicazione NIP-66 (in basso, tratteggiata) esiste solo se l'utente fornisce una chiave. L'arco viola: <code>collect</code> legge il registro e collega solo i relay <code>active</code>.</div></div>
+  <div class="cap">The path of a URL: from the source to the registry, then the measurements at each round. NIP-66 publication (bottom, dashed) exists only if the user gives a key. The purple arc: <code>collect</code> reads the registry and connects only to <code>active</code> relays.</div></div>
 </section>
 
-<section class="s" id="fonti">
-  <h2>Da dove arrivano le URL</h2>
-  <p>Una menzione non è un permesso di collegarsi: ogni URL trovata diventa un <b>candidato</b>, che passa da normalizzazione e validazione prima di entrare nel registro. Al massimo 100 candidati per evento sorgente, così un evento con 10,000 tag <code>r</code> non riempie la coda. Ogni relay ricorda <b>quando</b> e <b>da dove</b> è stato scoperto (<code>discovered_at</code>, <code>source</code>): è un fatto che nessun job successivo può ricostruire.</p>
+<section class="s" id="where-the-urls-come">
+  <h2>Where the URLs come from</h2>
+  <p>A mention is not a permission to connect: each URL found becomes a <b>candidate</b>, which goes through normalization and validation before it enters the registry. At most 100 candidates per source event, so an event with 10,000 <code>r</code> tags does not fill the queue. Each relay records <b>when</b> and <b>from where</b> it was discovered (<code>discovered_at</code>, <code>source</code>): no later job can rebuild this fact.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Fonte</th><th><code>source</code></th><th>Cosa legge</th><th>Livello di storage che serve</th><th>Frequenza</th></tr></thead>
+    <thead><tr><th>Source</th><th><code>source</code></th><th>What it reads</th><th>Storage level it needs</th><th>Frequency</th></tr></thead>
     <tbody>
-      <tr><td>NIP-65</td><td class="mono">event</td><td>tag <code>r</code> dei kind 10002 (lista relay di un autore)</td><td><code>full</code> o <code>lean</code> (servono i tag)</td><td>a ogni passaggio di scoperta (10 min), sulle righe inserite dal passaggio precedente</td></tr>
-      <tr><td>Contatti vecchio stile</td><td class="mono">event</td><td>la mappa relay JSON nel <code>content</code> dei kind 3</td><td>solo <code>full</code> (sta nel content)</td><td>come sopra</td></tr>
-      <tr><td>Altri monitor</td><td class="mono">nip66</td><td>tag <code>d</code> dei kind 30166 di qualunque monitor</td><td><code>full</code> o <code>lean</code></td><td>come sopra</td></tr>
-      <tr><td>Link negli eventi</td><td class="mono">event</td><td>ogni valore di tag che è una URL <code>ws://</code> o <code>wss://</code> valida (il predecessore lo faceva su tutti i kind)</td><td><code>full</code> o <code>lean</code></td><td>come sopra</td></tr>
-      <tr><td>Seed</td><td class="mono">seed</td><td>il file <code>seeds.txt</code> distribuito col binario (vedi C-CEN-4)</td><td>nessuno</td><td>al primo avvio e a ogni upgrade</td></tr>
-      <tr><td>Utente</td><td class="mono">operator</td><td><code>bigbrotr relay add URL</code> o <code>--file</code></td><td>nessuno</td><td>a mano</td></tr>
-      <tr><td>Elenchi esterni</td><td class="mono">directory:&lt;name&gt;</td><td>un'API HTTP che restituisce URL (il predecessore leggeva nostr.watch)</td><td>nessuno</td><td>spento per default (C-CEN-3)</td></tr>
+      <tr><td>NIP-65</td><td class="mono">event</td><td><code>r</code> tags of kind 10002 (an author's relay list)</td><td><code>full</code> or <code>lean</code> (the tags are needed)</td><td>at each discovery pass (10 min), on the rows inserted since the previous pass</td></tr>
+      <tr><td>Old-style contacts</td><td class="mono">event</td><td>the JSON relay map in the <code>content</code> of kind 3</td><td>only <code>full</code> (it is in the content)</td><td>same as above</td></tr>
+      <tr><td>Other monitors</td><td class="mono">nip66</td><td><code>d</code> tags of kind 30166 from any monitor</td><td><code>full</code> or <code>lean</code></td><td>same as above</td></tr>
+      <tr><td>Links in events</td><td class="mono">event</td><td>each tag value that is a valid <code>ws://</code> or <code>wss://</code> URL (the predecessor did this on all kinds)</td><td><code>full</code> or <code>lean</code></td><td>same as above</td></tr>
+      <tr><td>Seed</td><td class="mono">seed</td><td>the <code>seeds.txt</code> file shipped with the binary (see C-CEN-4)</td><td>none</td><td>at first start and at each upgrade</td></tr>
+      <tr><td>User</td><td class="mono">operator</td><td><code>bigbrotr relay add URL</code> or <code>--file</code></td><td>none</td><td>by hand</td></tr>
+      <tr><td>External lists</td><td class="mono">directory:&lt;name&gt;</td><td>an HTTP API that returns URLs (the predecessor read nostr.watch)</td><td>none</td><td>off by default (C-CEN-3)</td></tr>
     </tbody>
   </table></div>
-  <p>La scoperta dagli eventi è una query sul record, selezionata per giorno di inserimento (<code>ins</code>), mai per <code>created_at</code>: così un evento vecchio importato oggi viene letto oggi. Il job tiene la sua posizione in una riga <code>job</code> di PostgreSQL.</p>
+  <p>Discovery from events is a query on the record, selected by insertion day (<code>ins</code>), never by <code>created_at</code>: this way an old event imported today is read today. The job keeps its position in a <code>job</code> row in PostgreSQL.</p>
   <pre class="code"><span class="c">-- discovery pass: relay URLs in the r tags of kind 10002, rows inserted since the last pass</span>
 <span class="k">SELECT</span> DISTINCT arrayJoin(arrayFilter(t -&gt; t[1] = <span class="s">'r'</span> <span class="k">AND</span> length(t) &gt;= 2, tags))[2] <span class="k">AS</span> url
 <span class="k">FROM</span> events
@@ -150,153 +150,153 @@ discovery pass over rows inserted 2026-12-08 14:00 → 2026-12-09 14:00 UTC
 <span class="dim">dry run: nothing written. Without --dry-run the 525 go to candidate and the
 validator tries each within 10 minutes.</span>
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Un passaggio di scoperta senza scrivere nulla: l'utente vede quante URL arrivano da ogni fonte e perché quelle scartate sono scartate.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> A discovery pass that writes nothing: the user sees how many URLs come from each source and why the rejected ones are rejected.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-1</span>Da dove legge la scoperta, se l'utente non conserva i kind che servono?<span class="st pill open">da decidere</span></div>
-    <p class="why">Chi raccoglie solo kind 1 non ha kind 10002 né 30166 nel record, quindi la scoperta dagli eventi resta vuota. Chi mette quei kind a <code>meta</code> perde i tag, e con loro le URL.</p>
+    <div class="q"><span class="id">C-CEN-1</span>Where does discovery read from, if the user does not store the kinds it needs?<span class="st pill open">open</span></div>
+    <p class="why">A user who collects only kind 1 has no kind 10002 or 30166 in the record, so discovery from events stays empty. A user who sets those kinds to <code>meta</code> loses the tags, and with them the URLs.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Record se c'è, altrimenti una sottoscrizione propria.</b> Se 10002, 3 e 30166 sono a <code>full</code> o <code>lean</code>, legge il record. Altrimenti <code>census</code> apre su al massimo 20 relay attivi una sottoscrizione live per i kind 10002 e 30166, estrae le URL e butta gli eventi. <code>config check</code> lo dice. Funziona con ogni configurazione; costa poche decine di KB/s <span class="pill est">est</span>.</div></li>
-      <li><span class="m">B</span><div><b>Solo dal record.</b> Più semplice, nessun traffico in più. Una configurazione "solo note" non scopre mai relay nuovi, e l'utente se ne accorge tardi.</div></li>
-      <li><span class="m">C</span><div><b>Solo seed e <code>relay add</code>.</b> Prevedibile, ma il censimento non cresce da solo, mentre il piano chiede che cresca da solo (obiettivo G2 di <code>triage.md</code>: "il censimento trova relay nuovi senza aiuto").</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The record if the data is there, otherwise its own subscription.</b> If 10002, 3 and 30166 are at <code>full</code> or <code>lean</code>, it reads the record. Otherwise <code>census</code> opens a live subscription for kinds 10002 and 30166 on at most 20 active relays, extracts the URLs and discards the events. <code>config check</code> reports it. It works with every configuration; it costs a few tens of KB/s <span class="pill est">est</span>.</div></li>
+      <li><span class="m">B</span><div><b>Only from the record.</b> Simpler, no extra traffic. A "notes only" configuration never discovers new relays, and the user notices late.</div></li>
+      <li><span class="m">C</span><div><b>Only seeds and <code>relay add</code>.</b> Predictable, but the census does not grow by itself, while the plan asks that it grows by itself (goal G2 of <code>triage.md</code>: "the census finds new relays without help").</div></li>
     </ol>
-    <div class="dep">Dipende da: livelli di storage per kind (pagina Configurazione) · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: storage levels per kind (Configuration page) · Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-2</span>Quali relay misura il censimento?<span class="st pill open">da decidere</span></div>
-    <p class="why">Su un portatile con <code>relays = [20 URL]</code>, misurare anche i 19,000 relay noti spreca banda; su un server con <code>relays = "discovered"</code>, misurarli tutti è lo scopo.</p>
+    <div class="q"><span class="id">C-CEN-2</span>Which relays does the census measure?<span class="st pill open">open</span></div>
+    <p class="why">On a laptop with <code>relays = [20 URL]</code>, measuring all 19,000 known relays too wastes bandwidth; on a server with <code>relays = "discovered"</code>, measuring all of them is the purpose.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Segue <code>[collect] relays</code>.</b> Con <code>"discovered"</code> misura tutto il registro. Con una lista misura solo quella lista, e la scoperta scrive comunque i candidati, che restano lì finché l'utente non passa a <code>"discovered"</code>. Nessuna chiave in più.</div></li>
-      <li><span class="m">B</span><div><b>Chiave propria <code>[census] scope = "collected" | "known"</code>.</b> Più libertà (misurare tutti, raccogliere da pochi), una chiave in più da capire.</div></li>
-      <li><span class="m">C</span><div><b>Sempre tutto il registro.</b> Un censimento completo anche sul portatile; migliaia di connessioni che l'utente non ha chiesto.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Follows <code>[collect] relays</code>.</b> With <code>"discovered"</code> it measures the whole registry. With a list it measures only that list, and discovery still writes the candidates, which stay there until the user changes to <code>"discovered"</code>. No extra key.</div></li>
+      <li><span class="m">B</span><div><b>Its own key <code>[census] scope = "collected" | "known"</code>.</b> More freedom (measure all, collect from a few), one more key to understand.</div></li>
+      <li><span class="m">C</span><div><b>Always the whole registry.</b> A complete census on the laptop too; thousands of connections that the user did not ask for.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-CEN-1 · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-CEN-1 · Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-3</span>Elenchi esterni (API HTTP di directory) come fonte?<span class="st pill rec">consigliata</span></div>
-    <p class="why">Il predecessore leggeva una directory HTTP una volta al giorno. È una dipendenza da un servizio di terzi che può cambiare formato o sparire.</p>
+    <div class="q"><span class="id">C-CEN-3</span>External lists (HTTP directory APIs) as a source?<span class="st pill rec">recommended</span></div>
+    <p class="why">The predecessor read an HTTP directory once a day. It is a dependency on a third-party service that can change format or disappear.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Spenti per default, attivabili.</b> <code>[census] directories = [{ name = "...", url = "...", path = "[*]" }]</code>. Le fonti Nostr (NIP-65, NIP-66 di 20 monitor) coprono già quei relay.</div></li>
-      <li><span class="m">B</span><div><b>Una directory nota accesa per default.</b> Più relay al primo avvio; una richiesta HTTP verso terzi che l'utente non ha chiesto.</div></li>
-      <li><span class="m">C</span><div><b>Nessun supporto.</b> Meno codice; chi ha una lista la passa con <code>relay add --file</code>.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Off by default, can be turned on.</b> <code>[census] directories = [{ name = "...", url = "...", path = "[*]" }]</code>. The Nostr sources (NIP-65, NIP-66 from 20 monitors) already cover those relays.</div></li>
+      <li><span class="m">B</span><div><b>One known directory on by default.</b> More relays at first start; an HTTP request to a third party that the user did not ask for.</div></li>
+      <li><span class="m">C</span><div><b>No support.</b> Less code; a user with a list passes it with <code>relay add --file</code>.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-4</span>Quale lista seed distribuisce il binario?<span class="st pill open">da decidere</span></div>
-    <p class="why">Al primo avvio il registro è vuoto. Con <code>relays = "discovered"</code> serve un punto di partenza.</p>
+    <div class="q"><span class="id">C-CEN-4</span>Which seed list does the binary ship?<span class="st pill open">open</span></div>
+    <p class="why">At first start the registry is empty. With <code>relays = "discovered"</code> a starting point is necessary.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>I relay raggiungibili all'ultima release</b> (circa 1,800 <span class="pill est">est</span>), generati da un censimento di prova in CI e versionati in <code>config/seeds.txt</code>. Si parte con un censimento realistico; il file invecchia tra due release, ma la scoperta lo aggiorna.</div></li>
-      <li><span class="m">B</span><div><b>Una cinquantina di relay grandi, scritti a mano.</b> Piccolo e stabile; i primi giorni il censimento è povero.</div></li>
-      <li><span class="m">C</span><div><b>Tutti i 19,286 relay noti.</b> Massima copertura; il validatore passa giorni su URL morte.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The relays reachable at the last release</b> (about 1,800 <span class="pill est">est</span>), made by a test census in CI and versioned in <code>config/seeds.txt</code>. It starts with a realistic census; the file gets old between two releases, but discovery updates it.</div></li>
+      <li><span class="m">B</span><div><b>About fifty large relays, written by hand.</b> Small and stable; in the first days the census is poor.</div></li>
+      <li><span class="m">C</span><div><b>All 19,286 known relays.</b> Maximum coverage; the validator spends days on dead URLs.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 </section>
 
-<section class="s" id="url">
-  <h2>Normalizzazione delle URL</h2>
-  <p>Un relay ha <b>una</b> identità: una URL canonica e un id numerico in PostgreSQL che non viene mai riusato, neanche dopo un restore. Le regole sono le <b>URL rules v1</b>: la forma canonica del predecessore Python, con una differenza (lo schema resta quello dato). Ogni riga del registro porta <code>norm_version</code>, così una v2 futura sa quali righe convertire. Le regole si congelano con v0.3.</p>
+<section class="s" id="url-normalization">
+  <h2>URL normalization</h2>
+  <p>A relay has <b>one</b> identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. The rules are the <b>URL rules v1</b>: the canonical form of the Python predecessor, with one difference (the scheme stays as given). Each registry row carries <code>norm_version</code>, so a future v2 knows which rows to convert. The rules freeze with v0.3.</p>
   <ol class="rules">
-    <li>Spazi iniziali e finali tolti; più di 2,048 caratteri: scartata.</li>
-    <li>Schema e host in minuscolo. Schemi ammessi: <code>ws</code> e <code>wss</code>; tutto il resto scartato.</li>
-    <li><b>Lo schema resta</b>: <code>ws://h</code> e <code>wss://h</code> sono due relay diversi (il predecessore forzava <code>wss</code> sul clearnet; qui no, così i relay solo-<code>ws</code> restano raggiungibili).</li>
-    <li>Host: percent-decoding, punto finale tolto, IDN convertito in punycode, IPv6 compresso e tra parentesi quadre.</li>
-    <li>Userinfo (<code>user:pass@</code>) presente: scartata. Nessuna credenziale entra mai nel registro.</li>
-    <li>Porta di default tolta (443 per <code>wss</code>, 80 per <code>ws</code>); fuori da 1–65535: scartata.</li>
-    <li>Path: segmenti <code>.</code> e <code>..</code> risolti, barre doppie unite, barra finale tolta.</li>
-    <li>Query e frammento tolti: non fanno parte dell'identità di un relay (e spesso contengono token).</li>
-    <li>Rete dedotta dall'host: <code>.onion</code> → <code>tor</code>, <code>.i2p</code> → <code>i2p</code>, <code>.loki</code> → <code>lokinet</code>, altrimenti <code>clearnet</code>. Nomi overlay validati: onion v3 di 56 caratteri base32, i2p <code>.b32</code> di 52, Lokinet di 52. Nel tag <code>n</code> del NIP-66 la stessa rete si scrive <code>loki</code> (valore del NIP): la traduzione avviene solo alla pubblicazione.</li>
-    <li>Indirizzi privati o riservati (registri IANA: <code>10/8</code>, <code>127/8</code>, <code>100.64/10</code>, <code>fc00::/7</code>, …) e <code>localhost</code>: scartati. Al momento della connessione il dial guard ricontrolla l'indirizzo risolto.</li>
+    <li>Leading and trailing spaces removed; more than 2,048 characters: rejected.</li>
+    <li>Scheme and host in lowercase. Allowed schemes: <code>ws</code> and <code>wss</code>; everything else rejected.</li>
+    <li><b>The scheme stays</b>: <code>ws://h</code> and <code>wss://h</code> are two different relays (the predecessor forced <code>wss</code> on clearnet; here it does not, so <code>ws</code>-only relays stay reachable).</li>
+    <li>Host: percent-decoding, trailing dot removed, IDN converted to punycode, IPv6 compressed and in square brackets.</li>
+    <li>Userinfo (<code>user:pass@</code>) present: rejected. No credential ever enters the registry.</li>
+    <li>Default port removed (443 for <code>wss</code>, 80 for <code>ws</code>); outside 1–65535: rejected.</li>
+    <li>Path: <code>.</code> and <code>..</code> segments resolved, double slashes merged, trailing slash removed.</li>
+    <li>Query and fragment removed: they are not part of a relay's identity (and often contain tokens).</li>
+    <li>Network found from the host: <code>.onion</code> → <code>tor</code>, <code>.i2p</code> → <code>i2p</code>, <code>.loki</code> → <code>lokinet</code>, otherwise <code>clearnet</code>. Overlay names validated: onion v3 of 56 base32 characters, i2p <code>.b32</code> of 52, Lokinet of 52. In the NIP-66 <code>n</code> tag the same network is written <code>loki</code> (the NIP's value): the translation happens only at publication.</li>
+    <li>Private or reserved addresses (IANA registries: <code>10/8</code>, <code>127/8</code>, <code>100.64/10</code>, <code>fc00::/7</code>, …) and <code>localhost</code>: rejected. At connection time the dial guard checks the resolved address again.</li>
   </ol>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Input</th><th>Forma canonica</th><th>Regola</th></tr></thead>
+    <thead><tr><th>Input</th><th>Canonical form</th><th>Rule</th></tr></thead>
     <tbody>
       <tr><td class="mono">WSS://Relay.Example.COM</td><td class="mono okv">wss://relay.example.com</td><td>R2</td></tr>
       <tr><td class="mono">wss://relay.example.com/</td><td class="mono okv">wss://relay.example.com</td><td>R7</td></tr>
       <tr><td class="mono">wss://relay.example.com:443</td><td class="mono okv">wss://relay.example.com</td><td>R6</td></tr>
-      <tr><td class="mono">ws://relay.example.com:80/</td><td class="mono okv">ws://relay.example.com</td><td>R3, R6, R7 (un relay diverso dal precedente)</td></tr>
-      <tr><td class="mono">wss://relay.example.com:7777</td><td class="mono okv">wss://relay.example.com:7777</td><td>porta non di default: resta</td></tr>
+      <tr><td class="mono">ws://relay.example.com:80/</td><td class="mono okv">ws://relay.example.com</td><td>R3, R6, R7 (a different relay from the previous one)</td></tr>
+      <tr><td class="mono">wss://relay.example.com:7777</td><td class="mono okv">wss://relay.example.com:7777</td><td>non-default port: stays</td></tr>
       <tr><td class="mono">wss://relay.example.com.</td><td class="mono okv">wss://relay.example.com</td><td>R4</td></tr>
       <tr><td class="mono">wss://relay.example.com/?token=abc#top</td><td class="mono okv">wss://relay.example.com</td><td>R8, R7</td></tr>
       <tr><td class="mono">wss://relay.example.com//nostr/./v1/</td><td class="mono okv">wss://relay.example.com/nostr/v1</td><td>R7</td></tr>
       <tr><td class="mono">wss://bücher.example</td><td class="mono okv">wss://xn--bcher-kva.example</td><td>R4 (IDN)</td></tr>
-      <tr><td class="mono">wss://[2001:0db8:0:0::1]:443</td><td class="mono rej">scartata: indirizzo riservato (documentazione)</td><td>R10</td></tr>
+      <tr><td class="mono">wss://[2001:0db8:0:0::1]:443</td><td class="mono rej">rejected: reserved address (documentation)</td><td>R10</td></tr>
       <tr><td class="mono">wss://[2a01:4f8:0:0::1]</td><td class="mono okv">wss://[2a01:4f8::1]</td><td>R4</td></tr>
-      <tr><td class="mono">ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion</td><td class="mono okv">invariata · rete tor</td><td>R9</td></tr>
-      <tr><td class="mono">ws://abc.onion</td><td class="mono rej">scartata: nome onion non valido</td><td>R9</td></tr>
-      <tr><td class="mono">wss://alice:secret@relay.example.com</td><td class="mono rej">scartata: userinfo</td><td>R5</td></tr>
-      <tr><td class="mono">https://relay.example.com</td><td class="mono rej">scartata: schema non ammesso</td><td>R2</td></tr>
-      <tr><td class="mono">wss://192.168.1.20:4848</td><td class="mono rej">scartata: indirizzo privato</td><td>R10</td></tr>
-      <tr><td class="mono">wss://localhost:7777</td><td class="mono rej">scartata: locale</td><td>R10</td></tr>
-      <tr><td class="mono">wss://relay.example.com:99999</td><td class="mono rej">scartata: porta fuori intervallo</td><td>R6</td></tr>
+      <tr><td class="mono">ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion</td><td class="mono okv">unchanged · tor network</td><td>R9</td></tr>
+      <tr><td class="mono">ws://abc.onion</td><td class="mono rej">rejected: invalid onion name</td><td>R9</td></tr>
+      <tr><td class="mono">wss://alice:secret@relay.example.com</td><td class="mono rej">rejected: userinfo</td><td>R5</td></tr>
+      <tr><td class="mono">https://relay.example.com</td><td class="mono rej">rejected: scheme not allowed</td><td>R2</td></tr>
+      <tr><td class="mono">wss://192.168.1.20:4848</td><td class="mono rej">rejected: private address</td><td>R10</td></tr>
+      <tr><td class="mono">wss://localhost:7777</td><td class="mono rej">rejected: local</td><td>R10</td></tr>
+      <tr><td class="mono">wss://relay.example.com:99999</td><td class="mono rej">rejected: port out of range</td><td>R6</td></tr>
     </tbody>
   </table></div>
-  <p>Ogni riga di questa tabella è anche un vettore di test (<code>core::url</code>). L'uscita di v0.3 chiede che tutti passino e che non ci siano collisioni sulle URL del corpus Python.</p>
+  <p>Each row of this table is also a test vector (<code>core::url</code>). The exit of v0.3 requires that all of them pass and that there are no collisions on the URLs of the Python corpus.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay normalize 'WSS://Relay.Example.COM:443//nostr/?token=abc#x' 'ws://abc.onion'</span>
 wss://relay.example.com/nostr     <span class="dim">clearnet · R2 R6 R7 R8</span>
 <span class="err">✗</span> ws://abc.onion                  <span class="err">rejected: onion name must be 56 base32 characters (v3)</span>
 <span class="p">$</span> <span class="cmd">echo $?</span>
 3
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Un comando di sola lettura per vedere cosa farebbe il registro con una URL, con le regole applicate. Esce con 3 se almeno una URL è stata scartata (convenzione degli exit code nella pagina CLI).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> A read-only command to see what the registry would do with a URL, with the rules applied. It exits with 3 if at least one URL was rejected (exit code convention on the CLI page).</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-5</span><code>ws://h</code> e <code>wss://h</code>: lo stesso relay o due?<span class="st pill done">deciso 2026-12-05</span></div>
-    <p class="why">Già deciso nel piano (riga di <code>DECISIONS.md</code> "Relay identity" del 2026-12-05, stato <i>holds</i>), ripreso qui perché cambia cosa vede l'utente: lo stesso host può comparire due volte nella lista.</p>
+    <div class="q"><span class="id">C-CEN-5</span><code>ws://h</code> and <code>wss://h</code>: the same relay or two?<span class="st pill done">decided 2026-12-05</span></div>
+    <p class="why">Already decided in the plan (<code>DECISIONS.md</code> row "Relay identity" of 2026-12-05, status <i>holds</i>), repeated here because it changes what the user sees: the same host can appear twice in the list.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Due relay.</b> Le URL del corpus e i vecchi tag <code>d</code> NIP-66 restano validi; un relay solo-<code>ws</code> resta raggiungibile. <code>relay show</code> segnala "same host also as wss://…".</div></li>
-      <li><span class="m">B</span><div><b>Uno, sempre <code>wss</code> sul clearnet</b> (come il predecessore). Lista più corta; i relay senza TLS spariscono e le sighting storiche di <code>ws://</code> vanno rimappate.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Two relays.</b> The corpus URLs and the old NIP-66 <code>d</code> tags stay valid; a <code>ws</code>-only relay stays reachable. <code>relay show</code> reports "same host also as wss://…".</div></li>
+      <li><span class="m">B</span><div><b>One, always <code>wss</code> on clearnet</b> (like the predecessor). Shorter list; relays without TLS disappear and the historical sightings of <code>ws://</code> must be remapped.</div></li>
     </ol>
-    <div class="dep">Si decide con: già deciso 2026-12-05; si riapre solo se i vettori di test di v0.3 trovano una collisione. Si congela con v0.3.</div>
+    <div class="dep">Decided by: already decided 2026-12-05; reopens only if the v0.3 test vectors find a collision. Freezes with v0.3.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-6</span>Query string nell'identità?<span class="st pill done">deciso 2026-12-05</span></div>
-    <p class="why">Alcuni relay a pagamento o privati usano <code>?token=</code>. Tenerla separerebbe relay identici e metterebbe segreti nel registro e negli export.</p>
+    <div class="q"><span class="id">C-CEN-6</span>Query string in the identity?<span class="st pill done">decided 2026-12-05</span></div>
+    <p class="why">Some paid or private relays use <code>?token=</code>. Keeping it would split identical relays and put secrets in the registry and in exports.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Tolta sempre.</b> Nessun token salvato; un relay che la richiede davvero fallisce la validazione con motivo <code>auth</code>.</div></li>
-      <li><span class="m">B</span><div><b>Tenuta.</b> Raggiunge quei pochi relay; i token finiscono in SQL, nei log, negli export.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Always removed.</b> No token saved; a relay that really requires it fails validation with reason <code>auth</code>.</div></li>
+      <li><span class="m">B</span><div><b>Kept.</b> Reaches those few relays; the tokens end up in SQL, in logs, in exports.</div></li>
     </ol>
-    <div class="dep">Si decide con: già deciso 2026-12-05 (riga "Relay identity": query, frammento e barra finale tolti).</div>
+    <div class="dep">Decided by: already decided 2026-12-05 (row "Relay identity": query, fragment and trailing slash removed).</div>
   </div>
 </section>
 
-<section class="s" id="controlli">
-  <h2>I sette controlli</h2>
-  <p>Gli stessi sette tipi di misura del predecessore, che ne ha fatto girare tutti e sette in produzione. Ogni risultato è una riga immutabile in <code>checks</code>: mai cancellata, mai ridatata. Un fallimento registra il <b>motivo</b> (<code>dns</code>, <code>tls</code>, <code>timeout</code>, <code>refused</code>, <code>auth</code>, <code>invalid_nip11</code>, <code>proxy</code>), non solo "down", e un fallimento non è mai 0 ms.</p>
+<section class="s" id="seven-checks">
+  <h2>The seven checks</h2>
+  <p>The same seven measurement types as the predecessor, which ran all seven in production. Each result is an immutable row in <code>checks</code>: never deleted, never re-dated. A failure records the <b>reason</b> (<code>dns</code>, <code>tls</code>, <code>timeout</code>, <code>refused</code>, <code>auth</code>, <code>invalid_nip11</code>, <code>proxy</code>), not only "down", and a failure is never 0 ms.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Controllo</th><th>Cosa fa</th><th>Reti</th><th>Default</th><th>Tag NIP-66 standard</th></tr></thead>
+    <thead><tr><th>Check</th><th>What it does</th><th>Networks</th><th>Default</th><th>Standard NIP-66 tags</th></tr></thead>
     <tbody>
-      <tr><td class="mono">nip11</td><td>GET HTTP(S) dell'host con <code>Accept: application/nostr+json</code>, al massimo 1 MiB</td><td>tutte</td><td class="y">acceso</td><td><code>N</code>, <code>R</code>, <code>T</code>, <code>t</code>, <code>l</code> lingua, <code>content</code></td></tr>
-      <tr><td class="mono">rtt</td><td>open: handshake WebSocket; read: <code>REQ</code> con <code>limit 1</code> fino a <code>EVENT</code> o <code>EOSE</code>; write: un evento effimero kind 22456 fino a <code>OK</code></td><td>tutte</td><td class="y">open, read</td><td><code>rtt-open</code>, <code>rtt-read</code>, <code>rtt-write</code></td></tr>
-      <tr><td class="mono">ssl</td><td>handshake TLS, certificato letto senza validare, catena validata a parte</td><td>clearnet <code>wss</code></td><td class="y">acceso</td><td>nessuno (estensione, v0.7)</td></tr>
-      <tr><td class="mono">dns</td><td>A, AAAA, CNAME, NS, PTR, TTL</td><td>clearnet</td><td class="y">acceso</td><td>nessuno nel 30166 (estensione); <code>c dns</code> nel 10166</td></tr>
-      <tr><td class="mono">http</td><td>intestazioni della risposta di upgrade WebSocket: <code>Server</code>, <code>X-Powered-By</code>, status</td><td>tutte</td><td class="y">acceso</td><td>nessuno (estensione)</td></tr>
-      <tr><td class="mono">net</td><td>ASN e rete dell'IP risolto, da un database fornito dall'utente</td><td>clearnet</td><td class="h">solo con database</td><td><code>l</code> con namespace <code>IANA-asn</code> (estensione)</td></tr>
-      <tr><td class="mono">geo</td><td>paese e geohash dell'IP risolto, da un database fornito dall'utente</td><td>clearnet</td><td class="h">solo con database</td><td><code>g</code></td></tr>
+      <tr><td class="mono">nip11</td><td>HTTP(S) GET of the host with <code>Accept: application/nostr+json</code>, at most 1 MiB</td><td>all</td><td class="y">on</td><td><code>N</code>, <code>R</code>, <code>T</code>, <code>t</code>, <code>l</code> language, <code>content</code></td></tr>
+      <tr><td class="mono">rtt</td><td>open: WebSocket handshake; read: <code>REQ</code> with <code>limit 1</code> until <code>EVENT</code> or <code>EOSE</code>; write: an ephemeral kind 22456 event until <code>OK</code></td><td>all</td><td class="y">open, read</td><td><code>rtt-open</code>, <code>rtt-read</code>, <code>rtt-write</code></td></tr>
+      <tr><td class="mono">ssl</td><td>TLS handshake, certificate read without validation, chain validated separately</td><td>clearnet <code>wss</code></td><td class="y">on</td><td>none (extension, v0.7)</td></tr>
+      <tr><td class="mono">dns</td><td>A, AAAA, CNAME, NS, PTR, TTL</td><td>clearnet</td><td class="y">on</td><td>none in 30166 (extension); <code>c dns</code> in 10166</td></tr>
+      <tr><td class="mono">http</td><td>headers of the WebSocket upgrade response: <code>Server</code>, <code>X-Powered-By</code>, status</td><td>all</td><td class="y">on</td><td>none (extension)</td></tr>
+      <tr><td class="mono">net</td><td>ASN and network of the resolved IP, from a database given by the user</td><td>clearnet</td><td class="h">only with database</td><td><code>l</code> with namespace <code>IANA-asn</code> (extension)</td></tr>
+      <tr><td class="mono">geo</td><td>country and geohash of the resolved IP, from a database given by the user</td><td>clearnet</td><td class="h">only with database</td><td><code>g</code></td></tr>
     </tbody>
   </table></div>
 
   <div class="checkgrid">
-    <div class="card"><h4>nip11 <code>docs</code></h4><p>Il documento intero va in <code>docs(relay, at, sha256, body)</code> <b>solo quando cambia</b>; <code>checks</code> tiene hash, esito e campi estratti.</p>
-      <dl><dt>campi</dt><dd>name, software, version, supported_nips, limitation.* (max_message_length, max_limit, auth_required, payment_required, restricted_writes, min_pow_difficulty)</dd><dt>conformità</dt><dd>errori secondo NIP-11 conformance rules v1, con <code>rule_version</code></dd><dt>usato da</dt><dd>collect: dimensione pagina <code>min(500, max_limit)</code>, limite messaggi, socket di history</dd></dl></div>
-    <div class="card"><h4>rtt <code>checks</code></h4><p>Tre fasi; una fase non raggiunta resta vuota, non zero.</p>
-      <dl><dt>campi</dt><dd>rtt_open, rtt_read, rtt_write (ms), esito e motivo per fase</dd><dt>write</dt><dd>spento per default (C-CEN-8); acceso: al massimo 1 per relay per ora, kind 22456 effimero, firmato da una chiave usa-e-getta</dd><dt>R tags</dt><dd>l'esito della scrittura vale più di NIP-11: se scrive senza AUTH, <code>!auth</code></dd></dl></div>
-    <div class="card"><h4>ssl <code>checks</code></h4><p>Un certificato non valido non blocca la raccolta: la sessione viene marcata <code>tls = unverified</code>.</p>
-      <dl><dt>campi</dt><dd>valid, subject_cn, issuer, not_before, expires, san[], fingerprint sha256, protocol, cipher, bits</dd><dt>allarme</dt><dd>scadenza entro 14 giorni, in <code>relay show</code></dd></dl></div>
-    <div class="card"><h4>dns <code>checks</code></h4><p>Risoluzione completa, separata da quella minima che il dial guard fa a ogni connessione.</p>
-      <dl><dt>campi</dt><dd>ips[], ips_v6[], cname, ns[], reverse, ttl</dd><dt>effetto</dt><dd>un IP cambiato fa ripetere net e geo nello stesso round</dd></dl></div>
-    <div class="card"><h4>http <code>checks</code></h4><p>Nessuna richiesta in più: le intestazioni vengono dalla stessa risposta di upgrade della fase open.</p>
-      <dl><dt>campi</dt><dd>status, server, powered_by</dd></dl></div>
-    <div class="card"><h4>net e geo <code>checks</code></h4><p>Solo con un file in formato MaxMind DB (<code>.mmdb</code>) indicato dall'utente. Nessun download automatico.</p>
-      <dl><dt>net</dt><dd>ip, ipv6, asn, asn_org, network (CIDR)</dd><dt>geo</dt><dd>country, continent, accuracy_radius, geohash alla precisione scelta</dd></dl></div>
+    <div class="card"><h4>nip11 <code>docs</code></h4><p>The full document goes to <code>docs(relay, at, sha256, body)</code> <b>only when it changes</b>; <code>checks</code> keeps the hash, the result and the extracted fields.</p>
+      <dl><dt>fields</dt><dd>name, software, version, supported_nips, limitation.* (max_message_length, max_limit, auth_required, payment_required, restricted_writes, min_pow_difficulty)</dd><dt>conformance</dt><dd>errors according to NIP-11 conformance rules v1, with <code>rule_version</code></dd><dt>used by</dt><dd>collect: page size <code>min(500, max_limit)</code>, message limit, history sockets</dd></dl></div>
+    <div class="card"><h4>rtt <code>checks</code></h4><p>Three phases; a phase not reached stays empty, not zero.</p>
+      <dl><dt>fields</dt><dd>rtt_open, rtt_read, rtt_write (ms), result and reason per phase</dd><dt>write</dt><dd>off by default (C-CEN-8); on: at most 1 per relay per hour, ephemeral kind 22456, signed by a throwaway key</dd><dt>R tags</dt><dd>the result of the write counts more than NIP-11: if it writes without AUTH, <code>!auth</code></dd></dl></div>
+    <div class="card"><h4>ssl <code>checks</code></h4><p>An invalid certificate does not block collection: the session is marked <code>tls = unverified</code>.</p>
+      <dl><dt>fields</dt><dd>valid, subject_cn, issuer, not_before, expires, san[], fingerprint sha256, protocol, cipher, bits</dd><dt>alert</dt><dd>expiry within 14 days, in <code>relay show</code></dd></dl></div>
+    <div class="card"><h4>dns <code>checks</code></h4><p>Full resolution, separate from the minimal one that the dial guard does at each connection.</p>
+      <dl><dt>fields</dt><dd>ips[], ips_v6[], cname, ns[], reverse, ttl</dd><dt>effect</dt><dd>a changed IP makes net and geo run again in the same round</dd></dl></div>
+    <div class="card"><h4>http <code>checks</code></h4><p>No extra request: the headers come from the same upgrade response of the open phase.</p>
+      <dl><dt>fields</dt><dd>status, server, powered_by</dd></dl></div>
+    <div class="card"><h4>net and geo <code>checks</code></h4><p>Only with a file in MaxMind DB format (<code>.mmdb</code>) given by the user. No automatic download.</p>
+      <dl><dt>net</dt><dd>ip, ipv6, asn, asn_org, network (CIDR)</dd><dt>geo</dt><dd>country, continent, accuracy_radius, geohash at the chosen precision</dd></dl></div>
   </div>
 
-  <h3>Un controllo a mano</h3>
+  <h3>A check by hand</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay check wss://relay.example.com</span>
 wss://relay.example.com · clearnet · relay id 4127 · state active (up)
 
@@ -314,17 +314,17 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
   canary  <span class="ok">ok</span>  3 of 3 canary relays and DNS reachable: the result counts
 <span class="dim">one-off check: printed, not stored. Add --store to write it to checks like a round.</span>
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> I sette controlli su un relay, con il motivo per cui due non sono girati. Gli indirizzi sono di documentazione (203.0.113.0/24).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The seven checks on one relay, with the reason why two did not run. The addresses are documentation addresses (203.0.113.0/24).</p>
 
-  <h3>Un guasto locale non è un guasto del relay</h3>
-  <p>Prima di salvare un round con fallimenti, il censimento prova 3 relay canary e il resolver DNS. Se il canary fallisce, il round è <code>unknown</code>: niente righe di fallimento, nessuna transizione di stato, niente pubblicato. Così un cavo staccato sul portatile non fa risultare "down" 1,800 relay.</p>
+  <h3>A local fault is not a relay fault</h3>
+  <p>Before it saves a round with failures, the census tries 3 canary relays and the DNS resolver. If the canary fails, the round is <code>unknown</code>: no failure rows, no state transition, nothing published. This way an unplugged cable on the laptop does not make 1,800 relays show as "down".</p>
   <div class="term"><span class="dim">2026-12-09T14:10:02Z</span> <span class="warn">WARN</span> census round 1733 aborted: canary 0/3 reachable, DNS timeout
 <span class="dim">2026-12-09T14:10:02Z</span> <span class="warn">WARN</span> round marked unknown · 1,812 relays not judged · nothing published
 <span class="dim">2026-12-09T14:15:01Z</span> <span class="ok">INFO</span> census round 1734 canary 3/3 ok · resumed
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Log in forma testo su TTY; in JSON quando stderr non è un terminale.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Logs as text on a TTY; as JSON when stderr is not a terminal.</p>
 
-  <h3>Dove finiscono</h3>
+  <h3>Where they go</h3>
   <pre class="code"><span class="c">-- proposal: one typed column set per check family; rows never expire, never re-dated</span>
 <span class="k">CREATE TABLE</span> checks (
   relay      UInt32,
@@ -348,47 +348,47 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
 <span class="k">CREATE TABLE</span> relay_day (day Date, relay UInt32, state LowCardinality(String), software LowCardinality(String),
   version String, nips Array(UInt16), up_share Float32, rule_version UInt8, violations UInt16)
 <span class="k">ENGINE</span> = ReplacingMergeTree <span class="k">ORDER BY</span> (day, relay);              <span class="c">-- "share of relays with NIP-77 on day D" = one GROUP BY</span></pre>
-  <p class="small muted">Proposta di DDL, non ancora in <code>migrations/</code>; è l'unica del sito per queste tre tabelle (<a href="data.html#census">Modello dati</a> rimanda qui). <code>checks</code>: circa 600,000 righe al giorno (conto in <a href="#cadenza">Ogni quanto</a>); <code>relay_day</code>: circa 20,000 righe al giorno, 7.3 M all'anno <span class="pill est">est</span>.</p>
-  <p>L'ultima misura per relay e tipo serve a ogni lettura (CLI, API, web) e non deve scandire <code>checks</code>. La tiene una tabella derivata, <b><code>relay_latest</code></b> (<code>ReplacingMergeTree</code> ordinata per <code>(relay, type)</code>, aggiornata a ogni round). Chi interroga in SQL la legge dalla vista pubblica <b><code>bb.relay_check_latest</code></b> (<a href="api.html">SQL e API</a>): due nomi per due oggetti, la tabella interna e la vista stabile.</p>
+  <p class="small muted">Proposed DDL, not yet in <code>migrations/</code>; it is the only one on the site for these three tables (<a href="data.html#checks-docs-relay-day">Data model</a> points here). <code>checks</code>: about 600,000 rows per day (calculation in <a href="#how-often">How often</a>); <code>relay_day</code>: about 20,000 rows per day, 7.3 M per year <span class="pill est">est</span>.</p>
+  <p>Every read (CLI, API, web) needs the latest measurement per relay and type, and must not scan <code>checks</code>. A derived table keeps it: <b><code>relay_latest</code></b> (<code>ReplacingMergeTree</code> ordered by <code>(relay, type)</code>, updated at each round). SQL users read it from the public view <b><code>bb.relay_check_latest</code></b> (<a href="api.html">SQL and API</a>): two names for two objects, the internal table and the stable view.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-7</span>Quali controlli girano per default?<span class="st pill open">da decidere</span></div>
-    <p class="why">Ogni controllo costa connessioni e righe; alcuni hanno senso solo sul clearnet; due richiedono un file che BigBrotr non distribuisce.</p>
+    <div class="q"><span class="id">C-CEN-7</span>Which checks run by default?<span class="st pill open">open</span></div>
+    <p class="why">Each check costs connections and rows; some make sense only on clearnet; two require a file that BigBrotr does not ship.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>nip11, rtt (open e read), ssl, dns, http.</b> net e geo si accendono da soli quando l'utente indica i database. Tutto quello che serve a capire "è vivo, cosa dichiara, il certificato regge" senza file esterni né scritture.</div></li>
-      <li><span class="m">B</span><div><b>Solo nip11 e rtt.</b> Il minimo per decidere chi collegare; leggero sul portatile. Perde la scadenza TLS e i cambi DNS, che sono le cause di guasto più comuni.</div></li>
-      <li><span class="m">C</span><div><b>Tutti e sette, write compreso.</b> Il censimento più ricco; scrive su relay altrui e chiede database all'installazione.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>nip11, rtt (open and read), ssl, dns, http.</b> net and geo turn on by themselves when the user gives the databases. Everything needed to know "is it alive, what does it declare, is the certificate good" without external files or writes.</div></li>
+      <li><span class="m">B</span><div><b>Only nip11 and rtt.</b> The minimum to decide which relays to connect to; light on the laptop. It loses TLS expiry and DNS changes, which are the most common causes of failure.</div></li>
+      <li><span class="m">C</span><div><b>All seven, write included.</b> The richest census; it writes to other people's relays and asks for databases at installation.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-CEN-8, C-CEN-19 · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-CEN-8, C-CEN-19 · Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-8</span>La sonda di scrittura (<code>rtt-write</code>)?<span class="st pill open">da decidere</span></div>
-    <p class="why">È l'unico modo di sapere se un relay accetta davvero scritture senza AUTH o pagamento (il tag <code>R writes</code>). Ma è un evento scritto su un relay altrui: a ogni controllo, su 1,500 relay ogni 5 minuti, sarebbero 432,000 eventi al giorno.</p>
+    <div class="q"><span class="id">C-CEN-8</span>The write probe (<code>rtt-write</code>)?<span class="st pill open">open</span></div>
+    <p class="why">It is the only way to know if a relay really accepts writes without AUTH or payment (the <code>R writes</code> tag). But it is an event written to someone else's relay: at each check, on 1,500 relays every 5 minutes, it would be 432,000 events per day.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Spenta per default; accesa: al massimo una per relay all'ora</b>, kind 22456 effimero (i relay non lo conservano), firmata da una chiave usa-e-getta generata all'avvio. A 1,500 relay: 36,000 scritture al giorno.</div></li>
-      <li><span class="m">B</span><div><b>Accesa per default, oraria.</b> <code>R writes</code> affidabile per tutti; ogni installazione scrive su migliaia di relay senza che l'utente l'abbia scelto.</div></li>
-      <li><span class="m">C</span><div><b>Mai.</b> <code>R</code> viene solo da NIP-11, che è un'autodichiarazione del relay.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Off by default; when on: at most one per relay per hour</b>, ephemeral kind 22456 (relays do not store it), signed by a throwaway key made at start. At 1,500 relays: 36,000 writes per day.</div></li>
+      <li><span class="m">B</span><div><b>On by default, hourly.</b> Reliable <code>R writes</code> for all; each installation writes to thousands of relays without the user having chosen it.</div></li>
+      <li><span class="m">C</span><div><b>Never.</b> <code>R</code> comes only from NIP-11, which is a self-declaration of the relay.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 </section>
 
-<section class="s" id="cadenza">
-  <h2>Ogni quanto</h2>
-  <p>Non tutto cambia alla stessa velocità. La latenza cambia di minuto in minuto; un certificato cambia ogni 60–90 giorni. Una cadenza a livelli dà la stessa informazione con molte meno connessioni.</p>
+<section class="s" id="how-often">
+  <h2>How often</h2>
+  <p>Not everything changes at the same speed. Latency changes from minute to minute; a certificate changes every 60–90 days. A tiered cadence gives the same information with many fewer connections.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Controllo</th><th>Relay <code>up</code> / <code>flaky</code></th><th>Relay <code>down</code></th><th>Relay <code>dormant</code></th><th>Candidato</th></tr></thead>
+    <thead><tr><th>Check</th><th>Relay <code>up</code> / <code>flaky</code></th><th>Relay <code>down</code></th><th>Relay <code>dormant</code></th><th>Candidate</th></tr></thead>
     <tbody>
-      <tr><td class="mono">rtt open + read</td><td>5 min</td><td>5 min, poi 15 min dopo 1 h</td><td>1 al giorno</td><td>alla validazione, poi 1 h, 6 h, 24 h</td></tr>
-      <tr><td class="mono">nip11</td><td>1 h (salvato solo se cambia)</td><td>al primo open riuscito</td><td>con il controllo giornaliero</td><td>alla validazione</td></tr>
-      <tr><td class="mono">ssl, dns, http</td><td>6 h</td><td>6 h</td><td>1 al giorno</td><td>alla validazione</td></tr>
-      <tr><td class="mono">net, geo</td><td>24 h, o subito se l'IP cambia</td><td>24 h</td><td>—</td><td>—</td></tr>
-      <tr><td class="mono">rtt write</td><td>al massimo 1 h, se accesa</td><td>—</td><td>—</td><td>—</td></tr>
+      <tr><td class="mono">rtt open + read</td><td>5 min</td><td>5 min, then 15 min after 1 h</td><td>1 per day</td><td>at validation, then 1 h, 6 h, 24 h</td></tr>
+      <tr><td class="mono">nip11</td><td>1 h (saved only if it changes)</td><td>at the first successful open</td><td>with the daily check</td><td>at validation</td></tr>
+      <tr><td class="mono">ssl, dns, http</td><td>6 h</td><td>6 h</td><td>1 per day</td><td>at validation</td></tr>
+      <tr><td class="mono">net, geo</td><td>24 h, or at once if the IP changes</td><td>24 h</td><td>—</td><td>—</td></tr>
+      <tr><td class="mono">rtt write</td><td>at most 1 h, if on</td><td>—</td><td>—</td><td>—</td></tr>
     </tbody>
   </table></div>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="Sei ore di un relay up: rtt ogni 5 minuti, nip11 ogni ora, ssl dns http ogni 6 ore, pubblicazione 30166 ogni 4 ore o al cambio">
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="Six hours of an up relay: rtt every 5 minutes, nip11 every hour, ssl dns http every 6 hours, 30166 publication every 4 hours or on change">
     <line x1="190" y1="20" x2="190" y2="210" class="grid"/>
     <line x1="321.7" y1="20" x2="321.7" y2="210" class="grid"/><line x1="453.3" y1="20" x2="453.3" y2="210" class="grid"/>
     <line x1="585" y1="20" x2="585" y2="210" class="grid"/><line x1="716.7" y1="20" x2="716.7" y2="210" class="grid"/>
@@ -397,10 +397,10 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
     <text x="453.3" y="230" font-size="12" class="tm" text-anchor="middle">14:00</text><text x="585" y="230" font-size="12" class="tm" text-anchor="middle">15:00</text>
     <text x="716.7" y="230" font-size="12" class="tm" text-anchor="middle">16:00</text><text x="848.3" y="230" font-size="12" class="tm" text-anchor="middle">17:00</text>
     <text x="980" y="230" font-size="12" class="tm" text-anchor="middle">18:00</text>
-    <text x="10" y="44" font-size="13">rtt open + read</text><text x="10" y="58" font-size="11" class="tm">ogni 5 min · 72 righe</text>
-    <text x="10" y="94" font-size="13">nip11</text><text x="10" y="108" font-size="11" class="tm">ogni ora · docs se cambia</text>
-    <text x="10" y="144" font-size="13">ssl · dns · http</text><text x="10" y="158" font-size="11" class="tm">ogni 6 ore</text>
-    <text x="10" y="194" font-size="13">30166 (se pubblica)</text><text x="10" y="208" font-size="11" class="tm">4 h, o al cambio, max 1/h</text>
+    <text x="10" y="44" font-size="13">rtt open + read</text><text x="10" y="58" font-size="11" class="tm">every 5 min · 72 rows</text>
+    <text x="10" y="94" font-size="13">nip11</text><text x="10" y="108" font-size="11" class="tm">every hour · docs if it changes</text>
+    <text x="10" y="144" font-size="13">ssl · dns · http</text><text x="10" y="158" font-size="11" class="tm">every 6 hours</text>
+    <text x="10" y="194" font-size="13">30166 (if it publishes)</text><text x="10" y="208" font-size="11" class="tm">4 h, or on change, max 1/h</text>
     <g class="fo">
       <rect x="189" y="34" width="3" height="20"/><rect x="200" y="34" width="3" height="20"/><rect x="211" y="34" width="3" height="20"/><rect x="222" y="34" width="3" height="20"/><rect x="233" y="34" width="3" height="20"/><rect x="244" y="34" width="3" height="20"/><rect x="255" y="34" width="3" height="20"/><rect x="266" y="34" width="3" height="20"/><rect x="277" y="34" width="3" height="20"/><rect x="288" y="34" width="3" height="20"/><rect x="299" y="34" width="3" height="20"/><rect x="310" y="34" width="3" height="20"/>
       <rect x="320" y="34" width="3" height="20"/><rect x="331" y="34" width="3" height="20"/><rect x="342" y="34" width="3" height="20"/><rect x="353" y="34" width="3" height="20"/><rect x="364" y="34" width="3" height="20"/><rect x="375" y="34" width="3" height="20"/><rect x="386" y="34" width="3" height="20"/><rect x="397" y="34" width="3" height="20"/><rect x="408" y="34" width="3" height="20"/><rect x="419" y="34" width="3" height="20"/><rect x="430" y="34" width="3" height="20"/><rect x="441" y="34" width="3" height="20"/>
@@ -418,149 +418,149 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
       <rect x="187" y="84" width="7" height="20" rx="2"/><rect x="318" y="84" width="7" height="20" rx="2"/><rect x="450" y="84" width="7" height="20" rx="2"/><rect x="581" y="84" width="7" height="20" rx="2"/><rect x="713" y="84" width="7" height="20" rx="2"/><rect x="845" y="84" width="7" height="20" rx="2"/>
     </g>
     <circle cx="584.5" cy="94" r="10" class="ea"/>
-    <text x="600" y="118" font-size="11" class="ta">NIP-11 cambiato: nuova riga in docs</text>
+    <text x="600" y="118" font-size="11" class="ta">NIP-11 changed: new row in docs</text>
     <g class="fi"><rect x="186" y="134" width="8" height="20" rx="2"/><rect x="976" y="134" width="8" height="20" rx="2"/></g>
     <g class="fm"><rect x="186" y="184" width="8" height="20" rx="2"/></g>
     <rect x="588" y="184" width="8" height="20" rx="2" class="fa"/>
-    <text x="604" y="199" font-size="11" class="ta">cambio di un tag: subito</text>
-    <text x="975" y="199" font-size="11" class="tm" text-anchor="end">prossimo alle 19:00</text>
+    <text x="604" y="199" font-size="11" class="ta">a tag changes: at once</text>
+    <text x="975" y="199" font-size="11" class="tm" text-anchor="end">next at 19:00</text>
   </svg>
-  <div class="cap">Sei ore di un relay <code>up</code> <span class="pill mock">mockup</span>. Il primo timeout porta il relay in <code>flaky</code>, il secondo lo lascia lì; il round successivo riuscito lo riporta in <code>up</code> (verdi = ok, arancio = fallito; un terzo di fila lo avrebbe portato in <code>down</code>). Dopo il 30166 delle 15:00 il prossimo cade alle 19:00, 4 h dopo l'ultimo. Alle 15:00 il documento NIP-11 cambia: una riga in <code>docs</code> e, se la pubblicazione è accesa, un 30166 subito invece che allo scadere delle 4 ore.</div></div>
+  <div class="cap">Six hours of an <code>up</code> relay <span class="pill mock">mockup</span>. The first timeout moves the relay to <code>flaky</code>, the second keeps it there; the next successful round moves it back to <code>up</code> (green = ok, orange = failed; a third in a row would have moved it to <code>down</code>). After the 30166 at 15:00 the next one falls at 19:00, 4 h after the last one. At 15:00 the NIP-11 document changes: one row in <code>docs</code> and, if publication is on, a 30166 at once instead of when the 4 hours run out.</div></div>
 
-  <h3>Quanto costa</h3>
+  <h3>What it costs</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Voce</th><th class="num">Valore</th><th>Stato</th><th>Conto</th></tr></thead>
+    <thead><tr><th>Item</th><th class="num">Value</th><th>Status</th><th>Calculation</th></tr></thead>
     <tbody>
-      <tr><td>Sonde rtt al giorno, relay attivi</td><td class="num">518,400</td><td><span class="pill est">est</span></td><td>1,800 relay × 288 round</td></tr>
-      <tr><td>Altre righe al giorno (nip11, ssl, dns, http, net, geo)</td><td class="num">≈ 86,000</td><td><span class="pill est">est</span></td><td>1,800 × (24 + 3 × 4 + 2 × 1) ≈ 68,400; più circa 17,500 relay dormienti × 1</td></tr>
-      <tr><td>Righe <code>checks</code> al giorno, totale</td><td class="num">≈ 600,000</td><td><span class="pill est">est</span></td><td>somma delle due righe sopra</td></tr>
-      <tr><td>Byte su disco al giorno</td><td class="num">≈ 36 MB</td><td><span class="pill est">est</span></td><td>circa 60 B per riga compressa; da misurare con l'esperimento S28 (un giorno di round reali scritti in ClickHouse, byte su disco divisi per righe)</td></tr>
-      <tr><td>Connessioni in parallelo</td><td class="num">200</td><td><span class="pill est">est</span></td><td>valore proposto per lo esperimento del monitor</td></tr>
-      <tr><td>Durata di un round, 1,800 vivi + 2,000 che non rispondono</td><td class="num">≈ 2 min</td><td><span class="pill est">est</span></td><td>1,800 × 1 s / 200 + 2,000 × 10 s (timeout) / 200 = 9 s + 100 s</td></tr>
-      <tr><td>Timeout di connessione del predecessore</td><td class="num">10 · 30 · 45 · 30 s</td><td>config</td><td>clearnet · tor · i2p · lokinet, valori di default della configurazione Python</td></tr>
+      <tr><td>rtt probes per day, active relays</td><td class="num">518,400</td><td><span class="pill est">est</span></td><td>1,800 relays × 288 rounds</td></tr>
+      <tr><td>Other rows per day (nip11, ssl, dns, http, net, geo)</td><td class="num">≈ 86,000</td><td><span class="pill est">est</span></td><td>1,800 × (24 + 3 × 4 + 2 × 1) ≈ 68,400; plus about 17,500 dormant relays × 1</td></tr>
+      <tr><td><code>checks</code> rows per day, total</td><td class="num">≈ 600,000</td><td><span class="pill est">est</span></td><td>sum of the two rows above</td></tr>
+      <tr><td>Bytes on disk per day</td><td class="num">≈ 36 MB</td><td><span class="pill est">est</span></td><td>about 60 B per compressed row; to measure with experiment S28 (one day of real rounds written to ClickHouse, bytes on disk divided by rows)</td></tr>
+      <tr><td>Parallel connections</td><td class="num">200</td><td><span class="pill est">est</span></td><td>proposed value for the monitor experiment</td></tr>
+      <tr><td>Duration of a round, 1,800 alive + 2,000 that do not answer</td><td class="num">≈ 2 min</td><td><span class="pill est">est</span></td><td>1,800 × 1 s / 200 + 2,000 × 10 s (timeout) / 200 = 9 s + 100 s</td></tr>
+      <tr><td>Connection timeouts of the predecessor</td><td class="num">10 · 30 · 45 · 30 s</td><td>config</td><td>clearnet · tor · i2p · lokinet, default values of the Python configuration</td></tr>
     </tbody>
   </table></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-9</span>Cadenza di default<span class="st pill open">da decidere</span></div>
-    <p class="why">Decide quanto è fresca la salute che <code>collect</code> e l'utente vedono, e quanto traffico genera ogni installazione.</p>
+    <div class="q"><span class="id">C-CEN-9</span>Default cadence<span class="st pill open">open</span></div>
+    <p class="why">It decides how fresh the health that <code>collect</code> and the user see is, and how much traffic each installation makes.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>A livelli, come nella tabella</b> (<code>cadence = "standard"</code>), con un profilo <code>"light"</code> per macchine piccole: rtt 30 min, nip11 6 h, il resto 24 h. La salute è fresca dove serve e le misure lente costano poco.</div></li>
-      <li><span class="m">B</span><div><b>Tutto ogni 5 minuti.</b> Una sola regola, facile da spiegare; certificati e DNS misurati 288 volte al giorno senza motivo.</div></li>
-      <li><span class="m">C</span><div><b>Tutto ogni ora.</b> Leggero; un relay caduto risulta up per un'ora e <code>collect</code> continua a ritentarlo.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Tiered, as in the table</b> (<code>cadence = "standard"</code>), with a <code>"light"</code> profile for small machines: rtt 30 min, nip11 6 h, the rest 24 h. Health is fresh where it is needed and the slow measurements cost little.</div></li>
+      <li><span class="m">B</span><div><b>Everything every 5 minutes.</b> A single rule, easy to explain; certificates and DNS measured 288 times per day for no reason.</div></li>
+      <li><span class="m">C</span><div><b>Everything every hour.</b> Light; a relay that went down shows as up for an hour and <code>collect</code> continues to retry it.</div></li>
     </ol>
-    <div class="dep">Dipende da: lo esperimento del monitor (tempo per round misurato) · Si decide con: misura, poi proprietario.</div>
+    <div class="dep">Depends on: the monitor experiment (measured time per round) · Decided by: measurement, then owner.</div>
   </div>
 </section>
 
-<section class="s" id="stati">
-  <h2>Stato e salute di un relay</h2>
-  <p>Due campi separati, con le parole di C-PRD-14. Lo <b>stato</b> (<code>relay.state</code> in PostgreSQL: <code>active</code>, <code>dormant</code>, <code>blocked</code>) decide chi <code>collect</code> collega. La <b>salute</b> (<code>health</code>: <code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>) dice come sono andati gli ultimi round. Un relay giù da un'ora è <code>active</code> e <code>down</code>, non <code>dormant</code>.</p>
+<section class="s" id="state-and-health">
+  <h2>State and health of a relay</h2>
+  <p>Two separate fields, with the words of C-PRD-14. The <b>state</b> (<code>relay.state</code> in PostgreSQL: <code>active</code>, <code>dormant</code>, <code>blocked</code>) decides which relays <code>collect</code> connects to. The <b>health</b> (<code>health</code>: <code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>) tells how the last rounds went. A relay down for an hour is <code>active</code> and <code>down</code>, not <code>dormant</code>.</p>
   <ul>
-    <li><b>Chi decide.</b> <code>census</code> possiede <code>relay.state</code> e le soglie di C-CEN-10, perché misura anche i relay che <code>collect</code> non collega. <code>collect</code> tiene in RAM solo il proprio backoff per socket. Con <code>census</code> spento, <code>collect</code> applica la stessa soglia ai suoi tentativi di connessione (7 giorni senza una sessione riuscita) e scrive <code>dormant</code>; la salute resta <code>unknown</code>.</li>
-    <li><b>I candidati non sono uno stato.</b> Una URL scoperta sta nella tabella <code>candidate</code> di PostgreSQL (<a href="data.html#postgres">Modello dati</a>), non in <code>relay</code>. Quando la validazione riesce diventa una riga di <code>relay</code>, con un id nuovo e stato <code>active</code>. Dopo 5 tentativi falliti il candidato scade (<code>expired</code>) ed esce dalla coda; una nuova menzione lo riapre.</li>
-    <li><b>Solo l'utente blocca.</b> Solo l'utente porta un relay in <code>blocked</code> e solo l'utente lo toglie: fallimenti e scoperta non lo toccano mai (riga "Relay identity" di <code>DECISIONS.md</code>).</li>
+    <li><b>Who decides.</b> <code>census</code> owns <code>relay.state</code> and the thresholds of C-CEN-10, because it also measures the relays that <code>collect</code> does not connect to. <code>collect</code> keeps in RAM only its own backoff per socket. With <code>census</code> off, <code>collect</code> applies the same threshold to its connection attempts (7 days without a successful session) and writes <code>dormant</code>; health stays <code>unknown</code>.</li>
+    <li><b>Candidates are not a state.</b> A discovered URL is in the <code>candidate</code> table of PostgreSQL (<a href="data.html#postgresql-registry-cursors-jobs">Data model</a>), not in <code>relay</code>. When validation succeeds it becomes a <code>relay</code> row, with a new id and state <code>active</code>. After 5 failed attempts the candidate expires (<code>expired</code>) and leaves the queue; a new mention reopens it.</li>
+    <li><b>Only the user blocks.</b> Only the user moves a relay to <code>blocked</code> and only the user removes it: failures and discovery never touch it (<code>DECISIONS.md</code> row "Relay identity").</li>
   </ul>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 450" role="img" aria-label="Tabella dei candidati a sinistra; a destra lo stato del registro active, dormant, blocked e, dentro active, la salute up, flaky, down, unknown">
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 450" role="img" aria-label="Candidate table on the left; on the right the registry state active, dormant, blocked and, inside active, the health up, flaky, down, unknown">
     <defs><marker id="sA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
-    <text x="10" y="22" font-size="12" class="tm">TABELLA candidate (PG)</text>
-    <text x="215" y="22" font-size="12" class="tm">relay.state (PG) · lo scrive census, soglie C-CEN-10</text>
+    <text x="10" y="22" font-size="12" class="tm">candidate TABLE (PG)</text>
+    <text x="215" y="22" font-size="12" class="tm">relay.state (PG) · written by census, thresholds C-CEN-10</text>
     <rect x="10" y="34" width="170" height="330" rx="10" class="ed"/>
     <rect x="25" y="148" width="140" height="46" rx="23" class="b"/><text x="95" y="176" font-size="14" text-anchor="middle" font-weight="600">candidate</text>
     <rect x="25" y="300" width="140" height="46" rx="23" class="b"/><text x="95" y="328" font-size="14" text-anchor="middle" font-weight="600" class="tm">expired</text>
-    <text x="30" y="118" font-size="11" class="tm">validato:</text><text x="30" y="132" font-size="11" class="tm">open + EOSE</text>
+    <text x="30" y="118" font-size="11" class="tm">validated:</text><text x="30" y="132" font-size="11" class="tm">open + EOSE</text>
     <path d="M95 194 L95 298" class="e" marker-end="url(#sA)"/>
-    <text x="103" y="240" font-size="11.5" class="tm">5 tentativi</text><text x="103" y="254" font-size="11.5" class="tm">≈ 7 giorni</text>
+    <text x="103" y="240" font-size="11.5" class="tm">5 attempts</text><text x="103" y="254" font-size="11.5" class="tm">≈ 7 days</text>
 
     <rect x="215" y="36" width="520" height="294" rx="14" class="b2"/>
-    <text x="232" y="58" font-size="12" class="tm">active · collect collega questi relay · health:</text>
+    <text x="232" y="58" font-size="12" class="tm">active · collect connects to these relays · health:</text>
     <path d="M165 162 C 200 150, 215 125, 243 118" class="e" marker-end="url(#sA)"/>
     <rect x="245" y="92" width="120" height="46" rx="23" class="bo"/><text x="305" y="120" font-size="14" text-anchor="middle" font-weight="600">up</text>
     <rect x="420" y="92" width="120" height="46" rx="23" class="bw"/><text x="480" y="120" font-size="14" text-anchor="middle" font-weight="600">flaky</text>
     <rect x="595" y="92" width="120" height="46" rx="23" class="bw"/><text x="655" y="120" font-size="14" text-anchor="middle" font-weight="600">down</text>
     <path d="M365 108 L418 108" class="e" marker-end="url(#sA)"/>
-    <text x="392" y="100" font-size="11" text-anchor="middle" class="tm">1 fallito</text>
+    <text x="392" y="100" font-size="11" text-anchor="middle" class="tm">1 failed</text>
     <path d="M420 124 L367 124" class="e" marker-end="url(#sA)"/>
     <text x="392" y="140" font-size="11" text-anchor="middle" class="tm">ok</text>
     <path d="M540 115 L593 115" class="e" marker-end="url(#sA)"/>
-    <text x="567" y="106" font-size="11" text-anchor="middle" class="tm">3° di fila</text>
+    <text x="567" y="106" font-size="11" text-anchor="middle" class="tm">3rd in a row</text>
     <path d="M655 92 C 655 70, 305 70, 305 90" class="e" marker-end="url(#sA)"/>
-    <text x="480" y="88" font-size="11" text-anchor="middle" class="tm">un round ok</text>
+    <text x="480" y="88" font-size="11" text-anchor="middle" class="tm">one ok round</text>
     <rect x="245" y="262" width="120" height="40" rx="20" class="b"/><text x="305" y="287" font-size="14" text-anchor="middle" font-weight="600" class="tm">unknown</text>
-    <text x="378" y="278" font-size="11.5" class="tm">nessun round valido: relay appena validato,</text>
-    <text x="378" y="294" font-size="11.5" class="tm">census spento, oppure canary fallito.</text>
-    <text x="378" y="314" font-size="11.5" class="tm">Un round unknown non sposta nessuno stato.</text>
+    <text x="378" y="278" font-size="11.5" class="tm">no valid round: relay just validated,</text>
+    <text x="378" y="294" font-size="11.5" class="tm">census off, or canary failed.</text>
+    <text x="378" y="314" font-size="11.5" class="tm">An unknown round changes no state.</text>
 
     <rect x="815" y="92" width="150" height="46" rx="23" class="b"/><text x="890" y="120" font-size="14" text-anchor="middle" font-weight="600">dormant</text>
     <path d="M715 115 L813 115" class="e" marker-end="url(#sA)"/>
-    <text x="764" y="106" font-size="11" text-anchor="middle" class="tm">down 7 giorni</text>
+    <text x="764" y="106" font-size="11" text-anchor="middle" class="tm">down 7 days</text>
     <path d="M890 138 C 890 240, 330 240, 310 140" class="e" marker-end="url(#sA)"/>
-    <text x="560" y="238" font-size="11.5" text-anchor="middle" class="tm">controllo giornaliero ok → up (collect lo ricollega)</text>
-    <text x="756" y="330" font-size="11.5" class="tm">dormant: collect non lo collega,</text>
-    <text x="756" y="344" font-size="11.5" class="tm">un controllo rtt al giorno</text>
-    <text x="756" y="372" font-size="11.5" class="tm">census spento: collect applica</text>
-    <text x="756" y="386" font-size="11.5" class="tm">la stessa soglia ai suoi tentativi</text>
+    <text x="560" y="238" font-size="11.5" text-anchor="middle" class="tm">daily check ok → up (collect connects again)</text>
+    <text x="756" y="330" font-size="11.5" class="tm">dormant: collect does not connect,</text>
+    <text x="756" y="344" font-size="11.5" class="tm">one rtt check per day</text>
+    <text x="756" y="372" font-size="11.5" class="tm">census off: collect applies</text>
+    <text x="756" y="386" font-size="11.5" class="tm">the same threshold to its attempts</text>
 
     <rect x="405" y="374" width="150" height="46" rx="23" class="ba"/><text x="480" y="402" font-size="14" text-anchor="middle" font-weight="600">blocked</text>
     <path d="M480 330 L480 372" class="ea" marker-end="url(#sA)"/>
-    <text x="490" y="356" font-size="11.5" class="ta">relay block (da qualunque stato)</text>
+    <text x="490" y="356" font-size="11.5" class="ta">relay block (from any state)</text>
     <path d="M405 405 C 220 405, 200 260, 167 188" class="ed" marker-end="url(#sA)"/>
-    <text x="200" y="436" font-size="11.5" class="tm">relay unblock → di nuovo candidato</text>
+    <text x="200" y="436" font-size="11.5" class="tm">relay unblock → candidate again</text>
   </svg>
-  <div class="cap">A sinistra la coda dei candidati, tabella a parte; a destra il registro. La salute vive dentro <code>active</code>: un relay <code>dormant</code> o <code>blocked</code> non ha salute aggiornata. Le soglie (1 fallimento per <code>flaky</code>, 3 di fila per <code>down</code>, 7 giorni di <code>down</code> per <code>dormant</code>, 5 tentativi per <code>expired</code>) sono proposte: C-CEN-10.</div></div>
+  <div class="cap">Left: the candidate queue, a separate table. Right: the registry. Health lives inside <code>active</code>: a <code>dormant</code> or <code>blocked</code> relay has no updated health. The thresholds are proposals (C-CEN-10): 1 failure for <code>flaky</code>, 3 in a row for <code>down</code>, 7 days of <code>down</code> for <code>dormant</code>, 5 attempts for <code>expired</code>.</div></div>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Stato · salute</th><th>Cosa fa collect</th><th>Cosa fa census</th><th>NIP-66 (se pubblica)</th></tr></thead>
+    <thead><tr><th>State · health</th><th>What collect does</th><th>What census does</th><th>NIP-66 (if it publishes)</th></tr></thead>
     <tbody>
-      <tr><td class="mono">candidate <span class="muted">(tabella)</span></td><td>niente</td><td>valida con backoff 1 h, 6 h, 24 h</td><td>niente</td></tr>
-      <tr><td class="mono">active · up</td><td>live, storico, audit</td><td>cadenza piena</td><td>30166 ogni 4 h o al cambio</td></tr>
-      <tr><td class="mono">active · flaky</td><td>come up; i socket riprovano con backoff</td><td>cadenza piena</td><td>l'ultimo 30166 resta; niente di nuovo</td></tr>
-      <tr><td class="mono">active · down</td><td>riconnessione con backoff fino a 15 min; nessuna nuova sessione di storico</td><td>rtt ogni 5 min, poi 15</td><td>niente (C-CEN-14)</td></tr>
-      <tr><td class="mono">active · unknown</td><td>si collega normalmente: nessuna misura dice il contrario</td><td>primo round appena possibile</td><td>niente</td></tr>
-      <tr><td class="mono">dormant</td><td>nessuna connessione</td><td>un controllo al giorno</td><td>niente</td></tr>
-      <tr><td class="mono">blocked</td><td>nessuna connessione; gli avvistamenti passati restano</td><td>nessun controllo</td><td>mai</td></tr>
-      <tr><td class="mono">expired <span class="muted">(tabella)</span></td><td>—</td><td>il candidato esce dalla coda; una nuova menzione lo riapre</td><td>—</td></tr>
+      <tr><td class="mono">candidate <span class="muted">(table)</span></td><td>nothing</td><td>validates with backoff 1 h, 6 h, 24 h</td><td>nothing</td></tr>
+      <tr><td class="mono">active · up</td><td>live, history, audit</td><td>full cadence</td><td>30166 every 4 h or on change</td></tr>
+      <tr><td class="mono">active · flaky</td><td>same as up; sockets retry with backoff</td><td>full cadence</td><td>the last 30166 stays; nothing new</td></tr>
+      <tr><td class="mono">active · down</td><td>reconnects with backoff up to 15 min; no new history session</td><td>rtt every 5 min, then 15</td><td>nothing (C-CEN-14)</td></tr>
+      <tr><td class="mono">active · unknown</td><td>connects normally: no measurement says otherwise</td><td>first round as soon as possible</td><td>nothing</td></tr>
+      <tr><td class="mono">dormant</td><td>no connection</td><td>one check per day</td><td>nothing</td></tr>
+      <tr><td class="mono">blocked</td><td>no connection; past sightings stay</td><td>no check</td><td>never</td></tr>
+      <tr><td class="mono">expired <span class="muted">(table)</span></td><td>—</td><td>the candidate leaves the queue; a new mention reopens it</td><td>—</td></tr>
     </tbody>
   </table></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-10</span>Soglie di passaggio e chi le applica<span class="st pill open">da decidere</span></div>
-    <p class="why">Troppo sensibili: un relay sano che perde un pacchetto smette di essere raccolto. Troppo lente: <code>collect</code> spreca socket su relay morti. E serve un solo proprietario di <code>relay.state</code>, altrimenti due ruoli scrivono due regole diverse sulla stessa colonna.</p>
+    <div class="q"><span class="id">C-CEN-10</span>Transition thresholds and who applies them<span class="st pill open">open</span></div>
+    <p class="why">Too sensitive: a healthy relay that loses one packet stops being collected. Too slow: <code>collect</code> wastes sockets on dead relays. Also, <code>relay.state</code> needs a single owner. Otherwise two roles write two different rules to the same column.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>flaky dopo 1 round fallito, down dopo 3 di fila (15 min a cadenza standard), dormant dopo 7 giorni di down, expired dopo 5 tentativi di validazione; le applica census.</b> Con census spento, <code>collect</code> applica la stessa soglia di 7 giorni ai suoi tentativi di connessione. Reagisce in un quarto d'ora; una settimana di pazienza prima di smettere di collegarsi; una sola regola, scritta in un solo posto (<code>core::relay_state</code>).</div></li>
-      <li><span class="m">B</span><div><b>Basate sulla quota di successo in una finestra</b> (down sotto il 20% nelle ultime 24 h). Più robuste ai relay intermittenti; più lente a reagire e più difficili da spiegare in <code>relay show</code>.</div></li>
-      <li><span class="m">C</span><div><b>dormant deciso da <code>collect</code> dopo 24 h senza una sessione riuscita.</b> Reagisce prima e non dipende dal censimento. Contro: <code>collect</code> non vede i relay che non collega, quindi non può riportarli in <code>active</code>; due ruoli scrivono lo stato.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>flaky after 1 failed round, down after 3 in a row (15 min at standard cadence), dormant after 7 days of down, expired after 5 validation attempts; census applies them.</b> With census off, <code>collect</code> applies the same 7-day threshold to its connection attempts. It reacts in a quarter of an hour. It waits a week before it stops connecting. One rule, written in one place (<code>core::relay_state</code>).</div></li>
+      <li><span class="m">B</span><div><b>Based on the success share in a window</b> (down below 20% in the last 24 h). More robust for intermittent relays. Slower to react and harder to explain in <code>relay show</code>.</div></li>
+      <li><span class="m">C</span><div><b>dormant decided by <code>collect</code> after 24 h without a successful session.</b> It reacts sooner and does not depend on the census. Con: <code>collect</code> does not see the relays it does not connect to, so it cannot move them back to <code>active</code>. Two roles write the state.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-CEN-9 · La regola di salute la usano anche <a href="web.html">Interfaccia web</a> (C-WEB-8) e <a href="collect.html">Raccolta</a> (C-COL-2) · Si decide con: scelta del proprietario, poi verifica sui dati di 7 giorni del primo censimento.</div>
+    <div class="dep">Depends on: C-CEN-9 · The health rule is also used by <a href="web.html">Web interface</a> (C-WEB-8) and <a href="collect.html">Collection</a> (C-COL-2) · Decided by: owner's choice, then a check on 7 days of data from the first census.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-11</span>Quali relay fanno da canary?<span class="st pill open">da decidere</span></div>
-    <p class="why">Se il canary è a sua volta giù, ogni round diventa <code>unknown</code> e il censimento si ferma. La riga di DECISIONS del 2026-12-05 dice "3 fixed relays": l'opzione A propone di cambiarla, la B la conferma.</p>
+    <div class="q"><span class="id">C-CEN-11</span>Which relays are the canary?<span class="st pill open">open</span></div>
+    <p class="why">If the canary itself is down, every round becomes <code>unknown</code> and the census stops. The DECISIONS row of 2026-12-05 says "3 fixed relays". Option A proposes to change it. Option B confirms it.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>I 3 relay con più round <code>up</code> negli ultimi 7 giorni, scelti da soli</b>, più il resolver di sistema; <code>[census] canary = [...]</code> li fissa a mano. Basta che 2 su 3 rispondano. Nessuna lista che invecchia nel binario.</div></li>
-      <li><span class="m">B</span><div><b>3 relay fissi scritti nella configurazione di default.</b> Prevedibile; se uno chiude, tutte le installazioni hanno un canary rotto finché l'utente non se ne accorge.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The 3 relays with the most <code>up</code> rounds in the last 7 days, chosen automatically</b>, plus the system resolver. <code>[census] canary = [...]</code> sets them by hand. 2 of 3 must answer. No list in the binary that gets old.</div></li>
+      <li><span class="m">B</span><div><b>3 fixed relays written in the default configuration.</b> Predictable. If one closes, all installations have a broken canary until the user notices.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-21</span>Parole per lo stato e la salute<span class="st pill later">vedi C-PRD-14</span></div>
-    <p class="why">La scelta delle parole ha un solo proprietario, C-PRD-14 in <a href="product.html">Visione, utenti, principi</a>, perché le parole finiscono nelle colonne SQL, nell'API, nella CLI e nell'interfaccia web. Questa pagina usa la sua ★: <code>state</code> = <code>active</code> | <code>dormant</code> | <code>blocked</code>, <code>health</code> = <code>up</code> | <code>flaky</code> | <code>down</code> | <code>unknown</code>. La regola di calcolo della salute resta qui, in C-CEN-10.</p>
-    <div class="dep">Si decide con: C-PRD-14, prima di v0.5.</div>
+    <div class="q"><span class="id">C-CEN-21</span>Words for state and health<span class="st pill later">see C-PRD-14</span></div>
+    <p class="why">The words have a single owner: C-PRD-14 in <a href="product.html">Vision, users, principles</a>. The words end up in SQL columns, the API, the CLI and the web interface. This page uses its ★: <code>state</code> = <code>active</code> | <code>dormant</code> | <code>blocked</code>, <code>health</code> = <code>up</code> | <code>flaky</code> | <code>down</code> | <code>unknown</code>. The rule that calculates health stays here, in C-CEN-10.</p>
+    <div class="dep">Decided by: C-PRD-14, before v0.5.</div>
   </div>
 </section>
 
-<section class="s" id="nip66">
-  <h2>Pubblicazione NIP-66, solo se l'utente lo chiede</h2>
-  <p>Per default il censimento <b>non pubblica nulla</b>: le misure restano locali, in SQL, nella CLI e nell'API. Chi vuole che le sue misure siano leggibili da ogni client Nostr dà una chiave e una lista di relay; allora <code>census</code> pubblica due kind del NIP-66 (bozza, opzionale):</p>
+<section class="s" id="nip-66-publication-only-if">
+  <h2>NIP-66 publication, only if the user asks</h2>
+  <p>By default the census <b>publishes nothing</b>: the measurements stay local, in SQL, the CLI and the API. To make your measurements readable by every Nostr client, give a key and a list of relays. Then <code>census</code> publishes two NIP-66 kinds (draft, optional):</p>
   <ul>
-    <li><b>30166</b>, uno per relay misurato (evento <i>addressable</i> di NIP-01: il tag <code>d</code> è la URL canonica, un evento nuovo sostituisce il precedente). Solo tag standard in v0.5; il documento NIP-11 nel <code>content</code>.</li>
-    <li><b>10166</b>, uno per monitor (replaceable): ogni quanto pubblica, quali controlli fa davvero, con quali timeout.</li>
+    <li><b>30166</b>, one per measured relay (NIP-01 <i>addressable</i> event: the <code>d</code> tag is the canonical URL, a new event replaces the previous one). Only standard tags in v0.5; the NIP-11 document in the <code>content</code>.</li>
+    <li><b>10166</b>, one per monitor (replaceable): how often it publishes, which checks it really runs, with which timeouts.</li>
   </ul>
-  <p>Regole fisse: mai ridatare una misura vecchia; un campo più vecchio di 28,800 s non si pubblica; un fallimento non è 0 ms; il 10166 elenca solo i controlli eseguiti e la cadenza reale; niente 30166 per i relay <code>blocked</code>; niente pubblicato da un round <code>unknown</code>.</p>
+  <p>Fixed rules: never re-date an old measurement. Do not publish a field older than 28,800 s. A failure is not 0 ms. The 10166 lists only the checks that ran and the real cadence. No 30166 for <code>blocked</code> relays. Nothing published from an <code>unknown</code> round.</p>
 
-  <h3>Esempio: kind 30166</h3>
+  <h3>Example: kind 30166</h3>
   <pre class="code">{
   <span class="k">"id"</span>: <span class="s">"d9cbf884b980e4cd0e1ae0b74ade08672fa2d54adad613d05143e79add8a401f"</span>,
   <span class="k">"pubkey"</span>: <span class="s">"d2bdee4d36c2a70366c4b55727a945ad7c97b5485b8810b7fe709dc8b061e5db"</span>,
@@ -585,9 +585,9 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
   <span class="k">"content"</span>: <span class="s">"{\"name\":\"example relay\",\"software\":\"git+https://github.com/hoytech/strfry.git\",\"version\":\"1.0.4\",\"supported_nips\":[1,2,4,9,11,22,28,40,70,77],\"tags\":[\"bitcoin\"],\"language_tags\":[\"en\"],\"limitation\":{\"max_message_length\":131072,\"max_subscriptions\":20,\"max_limit\":500,\"auth_required\":false,\"payment_required\":false,\"restricted_writes\":false}}"</span>,
   <span class="k">"sig"</span>: <span class="s">"7aaca9681793659fe332f2f5d5a6eab57b8bef3ef76fb763bd212c7a0f4f0b1e4273dd398d802ccf2d1c16938ecadde8fa3919b757ed21b7e19d546e4b0bd23a"</span>
 }</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Id, chiave e firma sono esadecimali inventati. <code>rtt-write</code> manca perché la sonda di scrittura è spenta; i tag <code>R</code> vengono quindi da NIP-11. <code>g</code> c'è solo perché l'utente ha dato un database geo; precisione 4 (C-CEN-20).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Id, key and signature are made-up hex. <code>rtt-write</code> is missing because the write probe is off, so the <code>R</code> tags come from NIP-11. <code>g</code> is there only because the user gave a geo database; precision 4 (C-CEN-20).</p>
 
-  <h3>Esempio: kind 10166</h3>
+  <h3>Example: kind 10166</h3>
   <pre class="code">{
   <span class="k">"id"</span>: <span class="s">"db6ca91476e5b5d64d07127bd86dc876849ff0071d45f91510e116b542f69a25"</span>,
   <span class="k">"pubkey"</span>: <span class="s">"d2bdee4d36c2a70366c4b55727a945ad7c97b5485b8810b7fe709dc8b061e5db"</span>,
@@ -608,30 +608,30 @@ wss://relay.example.com · clearnet · relay id 4127 · state active (up)
   <span class="k">"content"</span>: <span class="s">""</span>,
   <span class="k">"sig"</span>: <span class="s">"5a2d0a12d356da8e65babca9ee0947c56473abdc07cf62c962eaaacf27c32f1fc4ab59316a19e3065899312d65bd83afe0b9f0c5185a1db0e33ad0dc014e4030"</span>
 }</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Solo i controlli che girano davvero e che il NIP conosce. Il testo di NIP-66 dà come esempi di <code>c</code> i valori <code>open</code>, <code>read</code>, <code>write</code>, <code>auth</code>, <code>nip11</code>, <code>dns</code>, <code>geo</code> (verificato sul testo del NIP il 2026-12-09). Quindi niente <code>write</code> (spento), niente <code>ssl</code>, <code>http</code> e <code>net</code>: girano, ma non sono tra quei valori e non producono tag standard; arrivano con l'estensione di v0.7 (C-CEN-16). <code>geo</code> c'è perché l'utente ha dato un database. <code>frequency</code> è la cadenza reale di pubblicazione dei 30166 in secondi. L'ordine dentro <code>timeout</code> è la scelta C-CEN-15.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Only the checks that really run and that the NIP knows. The NIP-66 text gives these example <code>c</code> values: <code>open</code>, <code>read</code>, <code>write</code>, <code>auth</code>, <code>nip11</code>, <code>dns</code>, <code>geo</code> (checked on the NIP text on 2026-12-09). So no <code>write</code> (off). No <code>ssl</code>, <code>http</code> and <code>net</code>: they run, but they are not among those values and make no standard tags. They come with the v0.7 extension (C-CEN-16). <code>geo</code> is there because the user gave a database. <code>frequency</code> is the real publication cadence of the 30166 events, in seconds. The order inside <code>timeout</code> is choice C-CEN-15.</p>
 
-  <h3>Il percorso di un evento pubblicato</h3>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 380" role="img" aria-label="Sequenza di pubblicazione NIP-66 attraverso l'outbox">
+  <h3>The path of a published event</h3>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 380" role="img" aria-label="NIP-66 publication sequence through the outbox">
     <defs><marker id="qA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
     <rect x="30" y="12" width="140" height="34" rx="7" class="ba"/><text x="100" y="34" font-size="13" text-anchor="middle">round</text>
     <rect x="225" y="12" width="150" height="34" rx="7" class="b"/><text x="300" y="34" font-size="13" text-anchor="middle">nip66 builder</text>
     <rect x="430" y="12" width="140" height="34" rx="7" class="b2"/><text x="500" y="34" font-size="13" text-anchor="middle">outbox (PG)</text>
     <rect x="625" y="12" width="140" height="34" rx="7" class="b"/><text x="695" y="34" font-size="13" text-anchor="middle">deliverer</text>
-    <rect x="820" y="12" width="160" height="34" rx="7" class="b"/><text x="900" y="34" font-size="13" text-anchor="middle">relay di pubblicazione</text>
+    <rect x="820" y="12" width="160" height="34" rx="7" class="b"/><text x="900" y="34" font-size="13" text-anchor="middle">publish relays</text>
     <line x1="100" y1="46" x2="100" y2="370" class="ed"/><line x1="300" y1="46" x2="300" y2="370" class="ed"/>
     <line x1="500" y1="46" x2="500" y2="370" class="ed"/><line x1="695" y1="46" x2="695" y2="370" class="ed"/><line x1="900" y1="46" x2="900" y2="370" class="ed"/>
-    <path d="M100 76 L298 76" class="e" marker-end="url(#qA)"/><text x="200" y="70" font-size="12" text-anchor="middle">risultati del relay R</text>
-    <rect x="306" y="88" width="180" height="40" rx="6" class="b2"/><text x="396" y="104" font-size="11.5" text-anchor="middle">cambiato un tag standard,</text><text x="396" y="120" font-size="11.5" text-anchor="middle">o 4 h dall'ultimo? max 1/h</text>
-    <path d="M300 148 L498 148" class="e" marker-end="url(#qA)"/><text x="400" y="142" font-size="11.5" text-anchor="middle">firma · byte esatti · scade a +8 h</text>
+    <path d="M100 76 L298 76" class="e" marker-end="url(#qA)"/><text x="200" y="70" font-size="12" text-anchor="middle">results of relay R</text>
+    <rect x="306" y="88" width="180" height="40" rx="6" class="b2"/><text x="396" y="104" font-size="11.5" text-anchor="middle">a standard tag changed,</text><text x="396" y="120" font-size="11.5" text-anchor="middle">or 4 h since the last? max 1/h</text>
+    <path d="M300 148 L498 148" class="e" marker-end="url(#qA)"/><text x="400" y="142" font-size="11.5" text-anchor="middle">sign · exact bytes · expires at +8 h</text>
     <path d="M500 182 L693 182" class="e" marker-end="url(#qA)"/><text x="597" y="176" font-size="12" text-anchor="middle">LISTEN/NOTIFY · pending</text>
     <path d="M695 214 L898 214" class="e" marker-end="url(#qA)"/><text x="797" y="208" font-size="12" text-anchor="middle">["EVENT", {…}]</text>
     <path d="M900 244 L697 244" class="e" marker-end="url(#qA)"/><text x="797" y="238" font-size="12" text-anchor="middle">["OK", id, true, ""]</text>
     <path d="M695 274 L502 274" class="e" marker-end="url(#qA)"/><text x="597" y="268" font-size="12" text-anchor="middle">sent_at per relay</text>
-    <path d="M900 306 L697 306" class="e" marker-end="url(#qA)"/><text x="797" y="300" font-size="12" text-anchor="middle">timeout o ["OK", id, false, …]</text>
+    <path d="M900 306 L697 306" class="e" marker-end="url(#qA)"/><text x="797" y="300" font-size="12" text-anchor="middle">timeout or ["OK", id, false, …]</text>
     <path d="M695 340 L502 340" class="e" marker-end="url(#qA)"/><text x="597" y="334" font-size="12" text-anchor="middle">retry 1, 5, 30 min</text>
-    <text x="508" y="362" font-size="11.5" class="tm">dopo 8 h: scartato</text>
+    <text x="508" y="362" font-size="11.5" class="tm">after 8 h: discarded</text>
   </svg>
-  <div class="cap">La firma avviene nel ruolo che ha la chiave; i byte esatti vanno nell'outbox, così un retry consegna lo stesso evento (stesso id) e non uno nuovo con dati ridatati. Dopo 8 ore (28,800 s, la regola sull'età dei campi) l'evento scade nell'outbox.</div></div>
+  <div class="cap">The role that has the key signs. The exact bytes go to the outbox, so a retry delivers the same event (same id), not a new one with re-dated data. After 8 hours (28,800 s, the field age rule) the event expires in the outbox.</div></div>
 
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config check</span>
 bigbrotr.toml · hash 3e91c0 (census logged 77a2f4 at start: restart census to apply)
@@ -645,92 +645,92 @@ bigbrotr.toml · hash 3e91c0 (census logged 77a2f4 at start: restart census to a
            g tag     geohash precision 4 (from geo_database)
   <span class="ok">ok</span>  key file mode 0400, owner bigbrotr
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Prima di riavviare, l'utente vede cosa uscirà, a che ritmo e con quale chiave. 10,800 eventi al giorno = 1,800 relay × 6 <span class="pill est">est</span>, più quelli dovuti ai cambi.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Before the restart, the user sees what will go out, at what rate and with which key. 10,800 events per day = 1,800 relays × 6 <span class="pill est">est</span>, plus the ones caused by changes.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-12</span>Come si accende la pubblicazione?<span class="st pill open">da decidere</span></div>
-    <p class="why">Il default è spento. La domanda è che cosa la accende, e cosa succede se l'utente fa metà del lavoro.</p>
+    <div class="q"><span class="id">C-CEN-12</span>How is publication turned on?<span class="st pill open">open</span></div>
+    <p class="why">The default is off. The question: what turns it on, and what happens if the user does only half of the work.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Due condizioni esplicite:</b> <code>[census.publish] enabled = true</code> e la variabile <code>BIGBROTR_MONITOR_KEY_FILE</code>. Una senza l'altra è un errore di configurazione (exit 2) con la riga da aggiungere. Niente pubblicato per sbaglio e niente chiave dimenticata in silenzio.</div></li>
-      <li><span class="m">B</span><div><b>Basta la chiave.</b> Un passo in meno; chi monta un file di chiavi per altri motivi (DVM, test) inizia a pubblicare senza volerlo.</div></li>
-      <li><span class="m">C</span><div><b>Accesa per default con una chiave generata.</b> Più monitor sulla rete; migliaia di monitor anonimi che diluiscono il feed NIP-66.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Two explicit conditions:</b> <code>[census.publish] enabled = true</code> and the <code>BIGBROTR_MONITOR_KEY_FILE</code> variable. One without the other is a configuration error (exit 2) that shows the line to add. Nothing published by mistake, and no key silently forgotten.</div></li>
+      <li><span class="m">B</span><div><b>The key is enough.</b> One step less. A user who mounts a key file for other reasons (DVM, tests) starts to publish without wanting to.</div></li>
+      <li><span class="m">C</span><div><b>On by default with a generated key.</b> More monitors on the network. Thousands of anonymous monitors that dilute the NIP-66 feed.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-13</span>Ogni quanto un 30166?<span class="st pill open">da decidere</span></div>
-    <p class="why">Pubblicare a ogni controllo, a 1,500 relay ogni 5 minuti, sarebbe 432,000 eventi al giorno su relay altrui.</p>
+    <div class="q"><span class="id">C-CEN-13</span>How often a 30166?<span class="st pill open">open</span></div>
+    <p class="why">Publishing at each check, at 1,500 relays every 5 minutes, would be 432,000 events per day on other people's relays.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Ogni 14,400 s per relay (la cadenza del predecessore), più uno subito quando cambia un tag standard, al massimo uno all'ora per relay.</b> Circa 10,800 al giorno a 1,800 relay <span class="pill est">est</span>; un cambio di NIP o di requisiti si vede entro un'ora.</div></li>
-      <li><span class="m">B</span><div><b>A ogni controllo riuscito.</b> Il più fresco; un ordine di grandezza in più di eventi, e alcuni relay li rifiuteranno per rate limit.</div></li>
-      <li><span class="m">C</span><div><b>Una volta al giorno.</b> Leggero; <code>rtt-open</code> vecchio di 24 h dice poco, e la regola delle 8 ore lo vieta.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Every 14,400 s per relay (the predecessor's cadence), plus one at once when a standard tag changes, at most one per hour per relay.</b> About 10,800 per day at 1,800 relays <span class="pill est">est</span>. A change of NIPs or requirements shows within an hour.</div></li>
+      <li><span class="m">B</span><div><b>At each successful check.</b> The freshest. One order of magnitude more events, and some relays will reject them because of rate limits.</div></li>
+      <li><span class="m">C</span><div><b>Once a day.</b> Light. An <code>rtt-open</code> 24 h old says little, and the 8-hour rule forbids it.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-14</span>Un relay giù: cosa si pubblica?<span class="st pill open">da decidere</span></div>
-    <p class="why">Il NIP non dice come rappresentare un fallimento. Chi legge il feed tratta l'assenza di 30166 recenti come "non raggiungibile".</p>
+    <div class="q"><span class="id">C-CEN-14</span>A relay is down: what is published?<span class="st pill open">open</span></div>
+    <p class="why">The NIP does not say how to show a failure. Feed readers treat the absence of recent 30166 events as "not reachable".</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Nessun 30166 nuovo</b>; il dettaglio del fallimento (motivo, ora) resta in SQL, API e CLI. Nessun tag inventato che i lettori non conoscono.</div></li>
-      <li><span class="m">B</span><div><b>Un 30166 con tag di fallimento</b> (per esempio <code>["status","down","timeout"]</code>). Più esplicito; un tag non standard che ogni lettore deve imparare.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>No new 30166</b>. The failure detail (reason, time) stays in SQL, the API and the CLI. No made-up tag that readers do not know.</div></li>
+      <li><span class="m">B</span><div><b>A 30166 with failure tags</b> (for example <code>["status","down","timeout"]</code>). More explicit. A non-standard tag that every reader must learn.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-15</span>Ordine degli elementi in <code>timeout</code><span class="st pill done">deciso 2026-12-05</span></div>
-    <p class="why">Il testo del NIP-66 dice "indice 1 = millisecondi, indice 2 = controllo", l'esempio dello stesso NIP mostra <code>["timeout", "open", "5000"]</code>. Il predecessore usava la forma dell'esempio; la riga di DECISIONS sceglie quella del testo.</p>
+    <div class="q"><span class="id">C-CEN-15</span>Order of the elements in <code>timeout</code><span class="st pill done">decided 2026-12-05</span></div>
+    <p class="why">The NIP-66 text says "index 1 = milliseconds, index 2 = check". The example in the same NIP shows <code>["timeout", "open", "5000"]</code>. The predecessor used the example form. The DECISIONS row chooses the text form.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Forma del testo: <code>["timeout", "10000", "open"]</code></b>, come la riga di DECISIONS. È la parte normativa del NIP; un lettore che segue il testo la capisce. Prima di v0.5 si verifica cosa leggono i lettori principali (esperimento S17); se leggono tutti l'altra, si cambia.</div></li>
-      <li><span class="m">B</span><div><b>Forma dell'esempio: <code>["timeout", "open", "10000"]</code></b>. È quella che i lettori scritti copiando l'esempio si aspettano; contraddice il testo.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Text form: <code>["timeout", "10000", "open"]</code></b>, as in the DECISIONS row. It is the normative part of the NIP; a reader that follows the text understands it. Before v0.5, check what the main readers read (experiment S17). If they all read the other form, change it.</div></li>
+      <li><span class="m">B</span><div><b>Example form: <code>["timeout", "open", "10000"]</code></b>. Readers written by copying the example expect it. It contradicts the text.</div></li>
     </ol>
-    <div class="dep">Si decide con: già deciso 2026-12-05 (riga "Monitor publication": <code>[timeout, ms, test]</code>). Lo riapre solo l'esperimento S17 prima di v0.5 (leggere il codice dei lettori NIP-66 più usati e vedere quale forma accettano), se tutti leggono l'altra.</div>
+    <div class="dep">Decided by: already decided 2026-12-05 (row "Monitor publication": <code>[timeout, ms, test]</code>). Only experiment S17 before v0.5 reopens it, if all readers read the other form (S17: read the code of the most used NIP-66 readers and see which form they accept).</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-16</span>Tag oltre lo standard (ssl, dns, net, http)?<span class="st pill done">nel piano di release</span></div>
-    <p class="why">Il predecessore pubblicava tag propri (<code>ssl-expires</code>, <code>net-asn</code>, <code>dns-ip</code>, …). Esiste una specifica di estensione con 76 tag; un 30166 con tutto supera facilmente i 100 tag che molti relay accettano.</p>
+    <div class="q"><span class="id">C-CEN-16</span>Tags beyond the standard (ssl, dns, net, http)?<span class="st pill done">in the release plan</span></div>
+    <p class="why">The predecessor published its own tags (<code>ssl-expires</code>, <code>net-asn</code>, <code>dns-ip</code>, …). An extension spec with 76 tags exists. A 30166 with all of them easily goes over the 100 tags that many relays accept.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Solo tag standard in v0.5; l'estensione in v0.7</b>, proposta prima come pull request al repository dei NIP, e pubblicata solo dove <code>max_event_tags</code> e <code>max_message_length</code> del relay la lasciano passare.</div></li>
-      <li><span class="m">B</span><div><b>Gli stessi tag del predecessore subito.</b> Continuità con i vecchi lettori; tag non documentati che si congelano per sempre.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Only standard tags in v0.5; the extension in v0.7</b>. It is first proposed as a pull request to the NIPs repository. It is published only where the relay's <code>max_event_tags</code> and <code>max_message_length</code> let it through.</div></li>
+      <li><span class="m">B</span><div><b>The predecessor's tags at once.</b> Continuity with old readers. Undocumented tags that freeze forever.</div></li>
     </ol>
-    <div class="dep">Si decide con: già deciso nel treno di <code>ROADMAP.md</code> (estensione NIP-66 a v0.7, riga "Sources of later definitions" di <code>DECISIONS.md</code>).</div>
+    <div class="dep">Decided by: already decided in the <code>ROADMAP.md</code> train (NIP-66 extension at v0.7, row "Sources of later definitions" of <code>DECISIONS.md</code>).</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-17</span>Il monitor pubblica anche il suo profilo (kind 0) e la sua lista relay (kind 10002)?<span class="st pill open">da decidere</span></div>
-    <p class="why">Il predecessore li pubblicava una volta al giorno. Un monitor senza profilo è un npub anonimo nei client; la lista relay dice dove trovare i suoi 30166.</p>
+    <div class="q"><span class="id">C-CEN-17</span>Does the monitor also publish its profile (kind 0) and its relay list (kind 10002)?<span class="st pill open">open</span></div>
+    <p class="why">The predecessor published them once a day. A monitor without a profile is an anonymous npub in clients. The relay list tells where to find its 30166 events.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>10002 sì</b> (i relay di <code>[census.publish] relays</code>, segnati <code>write</code>), <b>kind 0 solo se l'utente scrive <code>[census.publish.profile]</code></b> (name, about). Nessun nome inventato a nome dell'utente.</div></li>
-      <li><span class="m">B</span><div><b>Entrambi con valori di default</b> ("BigBrotr Monitor"). Tutti i monitor si chiamano uguale.</div></li>
-      <li><span class="m">C</span><div><b>Nessuno dei due.</b> Il minimo; i lettori devono indovinare dove cercare i 30166.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>10002 yes</b> (the relays of <code>[census.publish] relays</code>, marked <code>write</code>), <b>kind 0 only if the user writes <code>[census.publish.profile]</code></b> (name, about). No made-up name on behalf of the user.</div></li>
+      <li><span class="m">B</span><div><b>Both with default values</b> ("BigBrotr Monitor"). All monitors have the same name.</div></li>
+      <li><span class="m">C</span><div><b>Neither.</b> The minimum. Readers must guess where to look for the 30166 events.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 </section>
 
-<section class="s" id="overlay">
-  <h2>Tor, I2P e Lokinet</h2>
-  <p>Le reti overlay passano da un proxy SOCKS5 in un container accanto a BigBrotr. Il dial guard non manda mai un nome <code>.onion</code>, <code>.i2p</code> o <code>.loki</code> al DNS pubblico: il nome va intero al proxy. Tor arriva con il censimento (v0.5), I2P e Lokinet con v0.7. Oggi quasi nessuno misura queste reti: nel feed NIP-66 ci sono 5 relay Tor, 0 I2P, 0 Lokinet <span class="pill meas">meas</span>.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 230" role="img" aria-label="census e collect si collegano direttamente al clearnet e via SOCKS5 a Tor, I2P, Lokinet">
+<section class="s" id="tor-i2p-and-lokinet">
+  <h2>Tor, I2P and Lokinet</h2>
+  <p>Overlay networks go through a SOCKS5 proxy in a container next to BigBrotr. The dial guard never sends a <code>.onion</code>, <code>.i2p</code> or <code>.loki</code> name to public DNS: the full name goes to the proxy. Tor comes with the census (v0.5), I2P and Lokinet with v0.7. Today almost nobody measures these networks: the NIP-66 feed has 5 Tor relays, 0 I2P, 0 Lokinet <span class="pill meas">meas</span>.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 230" role="img" aria-label="census and collect connect directly to clearnet and through SOCKS5 to Tor, I2P, Lokinet">
     <defs><marker id="oA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
     <rect x="20" y="80" width="200" height="66" rx="8" class="ba"/><text x="120" y="108" font-size="14" text-anchor="middle" font-weight="600">census · collect</text><text x="120" y="128" font-size="12" text-anchor="middle" class="tm">dial guard</text>
-    <rect x="330" y="14" width="210" height="40" rx="7" class="b"/><text x="435" y="39" font-size="13" text-anchor="middle">diretto · DNS pubblico</text>
+    <rect x="330" y="14" width="210" height="40" rx="7" class="b"/><text x="435" y="39" font-size="13" text-anchor="middle">direct · public DNS</text>
     <rect x="330" y="68" width="210" height="40" rx="7" class="b2"/><text x="435" y="93" font-size="13" text-anchor="middle">tor · socks5 :9050</text>
     <rect x="330" y="122" width="210" height="40" rx="7" class="b2"/><text x="435" y="147" font-size="13" text-anchor="middle">i2pd · socks5 :4447</text>
     <rect x="330" y="176" width="210" height="40" rx="7" class="b2"/><text x="435" y="201" font-size="13" text-anchor="middle">lokinet · socks5 :1080</text>
     <path d="M220 100 L328 34" class="e" marker-end="url(#oA)"/><path d="M220 108 L328 88" class="e" marker-end="url(#oA)"/>
     <path d="M220 118 L328 142" class="e" marker-end="url(#oA)"/><path d="M220 126 L328 196" class="e" marker-end="url(#oA)"/>
-    <rect x="650" y="14" width="330" height="40" rx="7" class="bo"/><text x="815" y="39" font-size="13" text-anchor="middle">relay clearnet · tutti i 7 controlli</text>
+    <rect x="650" y="14" width="330" height="40" rx="7" class="bo"/><text x="815" y="39" font-size="13" text-anchor="middle">clearnet relays · all 7 checks</text>
     <rect x="650" y="68" width="330" height="40" rx="7" class="bo"/><text x="815" y="93" font-size="13" text-anchor="middle">relay .onion · nip11, rtt, http · v0.5</text>
     <rect x="650" y="122" width="330" height="40" rx="7" class="bw"/><text x="815" y="147" font-size="13" text-anchor="middle">relay .i2p · nip11, rtt, http · v0.7</text>
     <rect x="650" y="176" width="330" height="40" rx="7" class="bw"/><text x="815" y="201" font-size="13" text-anchor="middle">relay .loki · nip11, rtt, http · v0.7</text>
     <path d="M540 34 L648 34" class="e" marker-end="url(#oA)"/><path d="M540 88 L648 88" class="e" marker-end="url(#oA)"/>
     <path d="M540 142 L648 142" class="e" marker-end="url(#oA)"/><path d="M540 196 L648 196" class="e" marker-end="url(#oA)"/>
   </svg>
-  <div class="cap">ssl, dns, net e geo non hanno senso dietro un proxy overlay (non c'è un IP pubblico da risolvere né, di solito, un certificato): girano solo sul clearnet.</div></div>
+  <div class="cap">ssl, dns, net and geo make no sense behind an overlay proxy (there is no public IP to resolve and, usually, no certificate). They run only on clearnet.</div></div>
   <pre class="code"><span class="c"># bigbrotr.toml</span>
 [collect]
 networks = [<span class="s">"clearnet"</span>, <span class="s">"tor"</span>]        <span class="c"># "i2p" and "lokinet" from v0.7</span>
@@ -744,17 +744,17 @@ services:
     mem_limit: <span class="s">256m</span>
   <span class="c"># i2pd:    profiles: ["i2p"]       v0.7</span>
   <span class="c"># lokinet: profiles: ["lokinet"]   v0.7</span></pre>
-  <p class="small muted">Estratto. Il <code>compose.yaml</code> completo e canonico è quello di <a href="deploy.html#compose">Installare e gestire</a>; questa pagina aggiunge solo i servizi delle reti overlay. Un profilo per rete, con lo stesso nome del valore in <code>networks</code> (tranne <code>i2p</code>, il cui servizio si chiama <code>i2pd</code> come il programma): si accende una rete alla volta, e <code>doctor</code> può dire esattamente quale profilo manca.</p>
+  <p class="small muted">Excerpt. The full, canonical <code>compose.yaml</code> is the one in <a href="deploy.html#install-with-compose">Install and operate</a>. This page only adds the overlay network services. One profile per network, with the same name as the value in <code>networks</code> (except <code>i2p</code>: its service is called <code>i2pd</code>, like the program). You turn on one network at a time, and <code>doctor</code> can tell exactly which profile is missing.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Rete</th><th>Proxy</th><th class="num">Timeout di connessione</th><th class="num">Check in parallelo</th><th>Release</th></tr></thead>
+    <thead><tr><th>Network</th><th>Proxy</th><th class="num">Connection timeout</th><th class="num">Parallel checks</th><th>Release</th></tr></thead>
     <tbody>
-      <tr><td>clearnet</td><td>nessuno</td><td class="num">10 s</td><td class="num">200</td><td>v0.5</td></tr>
+      <tr><td>clearnet</td><td>none</td><td class="num">10 s</td><td class="num">200</td><td>v0.5</td></tr>
       <tr><td>tor</td><td><code>socks5://tor:9050</code></td><td class="num">30 s</td><td class="num">20</td><td>v0.5</td></tr>
       <tr><td>i2p</td><td><code>socks5://i2pd:4447</code></td><td class="num">45 s</td><td class="num">10</td><td>v0.7</td></tr>
       <tr><td>lokinet</td><td><code>socks5://lokinet:1080</code></td><td class="num">30 s</td><td class="num">10</td><td>v0.7</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Timeout: i default del predecessore. Parallelismo: proposta <span class="pill est">est</span> (il predecessore usava 30, 10, 5, 5).</p>
+  <p class="small muted">Timeouts: the predecessor's defaults. Parallelism: proposal <span class="pill est">est</span> (the predecessor used 30, 10, 5, 5).</p>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr doctor</span>
   …
   network tor    <span class="err">✗</span>  networks includes "tor" but socks5://tor:9050 refused the connection
@@ -762,62 +762,62 @@ services:
                     or remove "tor" from [collect] networks
   …
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Una rete chiesta in configurazione ma senza proxy non fallisce in silenzio: <code>doctor</code> lo dice con la riga da eseguire.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> A network asked for in the configuration but without a proxy does not fail silently: <code>doctor</code> reports it and shows the line to run.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-18</span>Tor acceso per default?<span class="st pill open">da decidere</span></div>
-    <p class="why">Tor richiede un container in più e connessioni lente; senza, i relay <code>.onion</code> restano candidati per sempre.</p>
+    <div class="q"><span class="id">C-CEN-18</span>Tor on by default?<span class="st pill open">open</span></div>
+    <p class="why">Tor needs one more container and has slow connections. Without it, <code>.onion</code> relays stay candidates forever.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Spento; <code>bigbrotr init</code> lo propone</b> (una domanda su un terminale, l'opzione <code>--tor</code> negli script; C-CLI-3) e il preset <code>observatory</code>, che usa <code>relays = "discovered"</code>, lo accende. I candidati <code>.onion</code> vengono comunque registrati, così accenderlo dopo li valida subito.</div></li>
-      <li><span class="m">B</span><div><b>Acceso per tutti.</b> Censimento completo dal primo giorno; un container e qualche decina di MB in più anche sul portatile che segue 20 relay.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Off; <code>bigbrotr init</code> offers it</b> (a question on a terminal, the <code>--tor</code> option in scripts; C-CLI-3). The <code>observatory</code> preset, which uses <code>relays = "discovered"</code>, turns it on. <code>.onion</code> candidates are recorded anyway, so turning it on later validates them at once.</div></li>
+      <li><span class="m">B</span><div><b>On for everyone.</b> Complete census from day one. One container and a few tens of MB more, also on the laptop that follows 20 relays.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 </section>
 
-<section class="s" id="geo">
-  <h2>Geolocalizzazione e ASN: solo con un database dell'utente</h2>
-  <p>BigBrotr non distribuisce e non scarica database di geolocalizzazione. I controlli <code>geo</code> e <code>net</code> girano solo se l'utente indica un file in formato MaxMind DB (<code>.mmdb</code>, lo stesso formato usato da diversi fornitori). Senza file, i due controlli risultano <code>skipped</code> con il motivo, il 10166 non li elenca e il 30166 non ha <code>g</code>.</p>
+<section class="s" id="geolocation-and-asn-only">
+  <h2>Geolocation and ASN: only with a database from the user</h2>
+  <p>BigBrotr does not ship or download geolocation databases. The <code>geo</code> and <code>net</code> checks run only if the user gives a file in MaxMind DB format (<code>.mmdb</code>, the same format used by several providers). Without a file, the two checks show as <code>skipped</code> with the reason, the 10166 does not list them and the 30166 has no <code>g</code>.</p>
   <pre class="code">[census]
 geo_database = <span class="s">"/var/lib/bigbrotr/geo/country.mmdb"</span>   <span class="c"># country lookup; empty = no geo check</span>
 asn_database = <span class="s">"/var/lib/bigbrotr/geo/asn.mmdb"</span>       <span class="c"># ASN lookup; empty = no net check</span>
 geohash_precision = <span class="n">4</span>                                 <span class="c"># g tag in 30166; 0 = no g tag</span></pre>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Precisione geohash</th><th>Cella (circa)</th><th>Uso</th></tr></thead>
+    <thead><tr><th>Geohash precision</th><th>Cell (about)</th><th>Use</th></tr></thead>
     <tbody>
-      <tr><td class="num">2</td><td>1,250 × 625 km</td><td>regione del mondo</td></tr>
-      <tr><td class="num">3</td><td>156 × 156 km</td><td>area di un paese</td></tr>
-      <tr><td class="num">4</td><td>39 × 20 km</td><td>area metropolitana; già più fine dell'errore tipico di una geolocalizzazione IP</td></tr>
-      <tr><td class="num">9</td><td>5 × 5 m</td><td>il default del predecessore: precisione falsa, il raggio di accuratezza dei database IP è di chilometri</td></tr>
+      <tr><td class="num">2</td><td>1,250 × 625 km</td><td>world region</td></tr>
+      <tr><td class="num">3</td><td>156 × 156 km</td><td>country area</td></tr>
+      <tr><td class="num">4</td><td>39 × 20 km</td><td>metropolitan area; already finer than the typical error of IP geolocation</td></tr>
+      <tr><td class="num">9</td><td>5 × 5 m</td><td>the predecessor's default: false precision, the accuracy radius of IP databases is kilometers</td></tr>
     </tbody>
   </table></div>
-  <p>Il file viene riletto quando cambia sul disco (data di modifica), così l'utente lo aggiorna con il suo strumento e il censimento lo usa al round dopo. <code>doctor</code> segnala un file più vecchio di 60 giorni.</p>
+  <p>The file is read again when it changes on disk (modification time). The user updates it with their own tool, and the census uses it at the next round. <code>doctor</code> reports a file older than 60 days.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-19</span>Da dove viene il database geo?<span class="st pill rec">consigliata</span></div>
-    <p class="why">Il predecessore lo scaricava da solo da un mirror di terzi a ogni ciclo, se più vecchio di 30 giorni.</p>
+    <div class="q"><span class="id">C-CEN-19</span>Where does the geo database come from?<span class="st pill rec">recommended</span></div>
+    <p class="why">The predecessor downloaded it by itself from a third-party mirror at each cycle, if older than 30 days.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Lo fornisce l'utente, sempre.</b> Nessun download nascosto, nessuna dipendenza da un URL che può sparire; geo e net sono semplicemente spenti finché il file non c'è.</div></li>
-      <li><span class="m">B</span><div><b>Download automatico da un URL configurabile.</b> Comodo; una richiesta di rete e un file di terzi che l'utente non ha scelto.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The user always gives it.</b> No hidden download, no dependency on a URL that can disappear. geo and net are simply off until the file is there.</div></li>
+      <li><span class="m">B</span><div><b>Automatic download from a configurable URL.</b> Convenient. A network request and a third-party file that the user did not choose.</div></li>
     </ol>
-    <div class="dep">Si decide con: indicazione del proprietario per questa anteprima.</div>
+    <div class="dep">Decided by: owner's direction for this preview.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CEN-20</span>Quanto dettaglio geografico si salva e si pubblica?<span class="st pill open">da decidere</span></div>
-    <p class="why">Un database IP dà paese, città e coordinate. Coordinate a metri sono un numero che sembra preciso e non lo è.</p>
+    <div class="q"><span class="id">C-CEN-20</span>How much geographic detail is saved and published?<span class="st pill open">open</span></div>
+    <p class="why">An IP database gives country, city and coordinates. Coordinates to the meter look precise but are not.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Paese, continente, raggio di accuratezza, ASN</b> in <code>checks</code>; nel 30166 solo <code>g</code> a precisione 4. Basta per "quanti relay per paese e per provider", che è la domanda reale (concentrazione dell'hosting).</div></li>
-      <li><span class="m">B</span><div><b>Anche città e coordinate</b>, <code>g</code> a precisione 9 come il predecessore. Mappe più dettagliate; dettaglio che il dato non ha.</div></li>
-      <li><span class="m">C</span><div><b>Solo ASN, niente paese.</b> Il minimo; perde la domanda "dove stanno i relay".</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Country, continent, accuracy radius, ASN</b> in <code>checks</code>; in the 30166 only <code>g</code> at precision 4. Enough for "how many relays per country and per provider", which is the real question (hosting concentration).</div></li>
+      <li><span class="m">B</span><div><b>Also city and coordinates</b>, <code>g</code> at precision 9 like the predecessor. More detailed maps; detail that the data does not have.</div></li>
+      <li><span class="m">C</span><div><b>Only ASN, no country.</b> The minimum. It loses the question "where are the relays".</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner's choice.</div>
   </div>
 </section>
 
-<section class="s" id="leggere">
-  <h2>Leggere il censimento</h2>
-  <p>Le stesse misure, da quattro superfici. La CLI per l'operatore, SQL per le analisi, l'API (v0.6) per i programmi, l'interfaccia web (v0.11) per guardare.</p>
+<section class="s" id="reading-the-census">
+  <h2>Reading the census</h2>
+  <p>The same measurements, from four surfaces. The CLI for the operator, SQL for analysis, the API (v0.6) for programs, the web interface (v0.11) for viewing.</p>
 
   <h3>CLI</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr census status</span>
@@ -838,7 +838,7 @@ census · running since 2026-12-02 09:14 UTC · round 1748 every 5 min · last 1
   <b>checks</b>      598,114 rows · 0 rounds unknown · canary wss://nos.lol, wss://relay.damus.io, wss://relay.primal.net
   <b>publish</b>     <span class="dim">off ([census.publish] enabled = false)</span>
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Il riepilogo del censimento per l'operatore. Le stesse cifre stanno in <code>--json</code> con <code>"format": "bigbrotr.census.status/1"</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The census summary for the operator. The same figures are in <code>--json</code> with <code>"format": "bigbrotr.census.status/1"</code>.</p>
 
   <h3>SQL</h3>
   <pre class="code"><span class="c">-- relays with NIP-77 that answered in the last hour, fastest first</span>
@@ -865,7 +865,7 @@ census · running since 2026-12-02 09:14 UTC · round 1748 every 5 min · last 1
 
 <span class="c">-- the latest result of every check of one relay, from the stable view (reader user, v0.6)</span>
 <span class="k">SELECT</span> check, ok, value, at <span class="k">FROM</span> bb.relay_check_latest <span class="k">WHERE</span> relay_url = <span class="s">'wss://relay.example.com'</span>;</pre>
-  <p class="small muted">Le prime quattro query leggono le tabelle interne (utente admin, per analisi); l'ultima la vista <code>bb.*</code> che l'utente <code>reader</code> vede e che resta stabile tra le release (<a href="api.html">SQL e API</a>).</p>
+  <p class="small muted">The first four queries read the internal tables (admin user, for analysis). The last one reads the <code>bb.*</code> view, which the <code>reader</code> user sees and which stays stable between releases (<a href="api.html">SQL and API</a>).</p>
 
   <h3>HTTP (v0.6)</h3>
   <pre class="code"><span class="p">$</span> curl -s http://localhost:7070/v1/relays/wss/relay.example.com
@@ -888,69 +888,69 @@ census · running since 2026-12-02 09:14 UTC · round 1748 every 5 min · last 1
              <span class="k">"docs"</span>: <span class="s">"/v1/relays/wss/relay.example.com/docs"</span>, <span class="k">"sessions"</span>: <span class="s">"/v1/relays/wss/relay.example.com/sessions"</span> },
   <span class="k">"as_of_ms"</span>: <span class="n">1796825200000</span>
 }</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> La forma è quella di <a href="api.html">SQL e API</a>: relay nel percorso come <code>/v1/relays/wss/relay.example.com</code> (C-API-7), tempi in millisecondi interi con il suffisso <code>_ms</code>, <code>state</code> e <code>health</code> come in C-PRD-14. <code>net</code> e <code>geo</code> sono <code>null</code>, non assenti: il client distingue "non misurato" da "nessun valore". La storia dei controlli sta sotto <code>/checks</code>, con la busta <code>{items, next, exact, as_of_ms}</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The shape is the one in <a href="api.html">SQL and API</a>: relay in the path as <code>/v1/relays/wss/relay.example.com</code> (C-API-7), times in integer milliseconds with the <code>_ms</code> suffix, <code>state</code> and <code>health</code> as in C-PRD-14. <code>net</code> and <code>geo</code> are <code>null</code>, not absent: the client can tell "not measured" from "no value". The check history is under <code>/checks</code>, with the envelope <code>{items, next, exact, as_of_ms}</code>.</p>
 
-  <h3>Interfaccia web (v0.11)</h3>
+  <h3>Web interface (v0.11)</h3>
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/relays/wss/relay.example.com</span></div><div class="body ui">
-    <div class="hd"><h3>wss://relay.example.com</h3><span class="badge up">up</span><span class="tagline">clearnet · strfry 1.0.4 · scoperto 2024-03-11 da un kind 10002 · relay id 4127</span></div>
+    <div class="hd"><h3>wss://relay.example.com</h3><span class="badge up">up</span><span class="tagline">clearnet · strfry 1.0.4 · discovered 2024-03-11 from a kind 10002 · relay id 4127</span></div>
     <div class="tabs"><span class="on">Health</span><span>NIP-11</span><span>Collection</span><span>Sessions</span><span>Events</span></div>
-    <div class="tagline">Ultime 4 ore · un riquadro = 5 min · verde ok, arancio fallito, grigio round unknown</div>
+    <div class="tagline">Last 4 hours · one square = 5 min · green ok, orange failed, gray unknown round</div>
     <div class="strip"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="u"></i><i class="u"></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="f"></i><i class="f"></i><i class="f"></i><i class="f"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <div class="axis"><span>10:05</span><span>11:05</span><span>12:05</span><span>13:05</span><span>14:05 UTC</span></div>
     <div class="cols">
-      <div class="panel"><h5>Ultimo round · 14:05</h5><table><tr><td>rtt open</td><td>187 ms</td></tr><tr><td>rtt read</td><td>243 ms</td></tr><tr><td>rtt write</td><td>non misurato</td></tr><tr><td>uptime 7 giorni</td><td>99.1%</td></tr></table></div>
-      <div class="panel"><h5>Certificato e DNS</h5><table><tr><td>TLS</td><td>valido · TLSv1.3</td></tr><tr><td>scade</td><td>2027-01-28 (50 g)</td></tr><tr><td>A</td><td>203.0.113.45</td></tr><tr><td>server</td><td>nginx/1.26.2</td></tr></table></div>
-      <div class="panel"><h5>Dichiara (NIP-11)</h5><table><tr><td>NIP</td><td>1 2 4 9 11 22 28 40 70 77</td></tr><tr><td>max_limit</td><td>500</td></tr><tr><td>auth</td><td>no</td></tr><tr><td>conformità v1</td><td>0 errori</td></tr></table></div>
-      <div class="panel"><h5>Raccolta</h5><table><tr><td>sighting</td><td>38,204,117</td></tr><tr><td>eventi solo qui</td><td>0.4%</td></tr><tr><td>history coperta</td><td>2021-01 → oggi</td></tr><tr><td>metodo</td><td>NIP-77</td></tr></table></div>
+      <div class="panel"><h5>Last round · 14:05</h5><table><tr><td>rtt open</td><td>187 ms</td></tr><tr><td>rtt read</td><td>243 ms</td></tr><tr><td>rtt write</td><td>not measured</td></tr><tr><td>uptime 7 days</td><td>99.1%</td></tr></table></div>
+      <div class="panel"><h5>Certificate and DNS</h5><table><tr><td>TLS</td><td>valid · TLSv1.3</td></tr><tr><td>expires</td><td>2027-01-28 (50 d)</td></tr><tr><td>A</td><td>203.0.113.45</td></tr><tr><td>server</td><td>nginx/1.26.2</td></tr></table></div>
+      <div class="panel"><h5>Declares (NIP-11)</h5><table><tr><td>NIP</td><td>1 2 4 9 11 22 28 40 70 77</td></tr><tr><td>max_limit</td><td>500</td></tr><tr><td>auth</td><td>no</td></tr><tr><td>conformance v1</td><td>0 errors</td></tr></table></div>
+      <div class="panel"><h5>Collection</h5><table><tr><td>sighting</td><td>38,204,117</td></tr><tr><td>events only here</td><td>0.4%</td></tr><tr><td>history covered</td><td>2021-01 → today</td></tr><tr><td>method</td><td>NIP-77</td></tr></table></div>
     </div>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> La pagina di un relay. I dati di raccolta vengono dal record (<code>sightings</code>, <code>sessions</code>), quelli di salute da <code>checks</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The page of a relay. The collection data comes from the record (<code>sightings</code>, <code>sessions</code>), the health data from <code>checks</code>.</p>
 </section>
 
-<section class="s" id="stato">
-  <h2>Cosa è misurato e cosa no</h2>
+<section class="s" id="what-is-measured-and-what">
+  <h2>What is measured and what is not</h2>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Affermazione</th><th>Stato</th><th>Fonte o modo di verificarla</th></tr></thead>
+    <thead><tr><th>Claim</th><th>Status</th><th>Source or how to check it</th></tr></thead>
     <tbody>
-      <tr><td>19,286 relay noti, 1,792 nel feed NIP-66, 20 monitor, 5/0/0 overlay, 56.5% NIP-42, 84 con AUTH obbligatoria</td><td><span class="pill meas">meas</span></td><td>archivio Python e osservazioni del triage (2026-12)</td></tr>
-      <tr><td>Sette tipi di controllo, campi registrati, 30166 ogni 14,400 s, 10166 ogni 86,400 s</td><td><span class="pill meas">meas</span></td><td>codice e configurazione del predecessore Python</td></tr>
-      <tr><td>641 dei 1,711 relay con tag <code>N</code> dichiarano NIP-77 (37.5%)</td><td><span class="pill meas">meas</span></td><td>feed NIP-66 osservato per lo studio dell'ecosistema (<code>bb-ecosystem.md</code>)</td></tr>
-      <tr><td>~1,800 relay raggiungibili; quota di copie su relay dove NIP-77 funziona davvero (<i>f</i>)</td><td><span class="pill est">est</span></td><td>modello di ingestione; si misura con il primo round di v0.5 e con <code>relay probe</code> a v0.4</td></tr>
-      <tr><td>Righe e byte al giorno di <code>checks</code>, durata del round</td><td><span class="pill est">est</span></td><td>esperimento del monitor prima di v0.5: 200 controlli in parallelo, clearnet e Tor, byte per riga (S28)</td></tr>
-      <tr><td>Soglie degli stati, cadenze, parallelismo</td><td>proposta</td><td>C-CEN-9, C-CEN-10; verifica su 7 giorni a v0.5</td></tr>
-      <tr><td>Quale forma di <code>timeout</code> leggono i client</td><td>non verificato</td><td>esperimento S17: lettura del codice dei lettori NIP-66 più usati (C-CEN-15)</td></tr>
-      <tr><td>Valori di <code>c</code> nel 10166: gli esempi del NIP sono <code>open</code>, <code>read</code>, <code>write</code>, <code>auth</code>, <code>nip11</code>, <code>dns</code>, <code>geo</code>; valori di <code>n</code>: <code>clearnet</code>, <code>tor</code>, <code>i2p</code>, <code>loki</code></td><td>verificato</td><td>testo di NIP-66 nel repository dei NIP, letto il 2026-12-09</td></tr>
-      <tr><td>Uscita di v0.5: 5,000 candidati; 1,500 relay ogni 5 min per 7 giorni; 5 relay Tor misurati; un guasto locale simulato non pubblica nulla</td><td>criterio</td><td>ROADMAP, riga v0.5</td></tr>
+      <tr><td>19,286 known relays, 1,792 in the NIP-66 feed, 20 monitors, 5/0/0 overlay, 56.5% NIP-42, 84 with required AUTH</td><td><span class="pill meas">meas</span></td><td>Python archive and triage observations (2026-12)</td></tr>
+      <tr><td>Seven check types, recorded fields, 30166 every 14,400 s, 10166 every 86,400 s</td><td><span class="pill meas">meas</span></td><td>code and configuration of the Python predecessor</td></tr>
+      <tr><td>641 of the 1,711 relays with an <code>N</code> tag declare NIP-77 (37.5%)</td><td><span class="pill meas">meas</span></td><td>NIP-66 feed observed for the ecosystem study (<code>bb-ecosystem.md</code>)</td></tr>
+      <tr><td>~1,800 reachable relays; share of copies on relays where NIP-77 really works (<i>f</i>)</td><td><span class="pill est">est</span></td><td>ingestion model; measured with the first v0.5 round and with <code>relay probe</code> at v0.4</td></tr>
+      <tr><td><code>checks</code> rows and bytes per day, round duration</td><td><span class="pill est">est</span></td><td>monitor experiment before v0.5: 200 parallel checks, clearnet and Tor, bytes per row (S28)</td></tr>
+      <tr><td>State thresholds, cadences, parallelism</td><td>proposal</td><td>C-CEN-9, C-CEN-10; check over 7 days at v0.5</td></tr>
+      <tr><td>Which <code>timeout</code> form clients read</td><td>not verified</td><td>experiment S17: read the code of the most used NIP-66 readers (C-CEN-15)</td></tr>
+      <tr><td><code>c</code> values in 10166: the NIP examples are <code>open</code>, <code>read</code>, <code>write</code>, <code>auth</code>, <code>nip11</code>, <code>dns</code>, <code>geo</code>; <code>n</code> values: <code>clearnet</code>, <code>tor</code>, <code>i2p</code>, <code>loki</code></td><td>verified</td><td>NIP-66 text in the NIPs repository, read on 2026-12-09</td></tr>
+      <tr><td>v0.5 exit: 5,000 candidates; 1,500 relays every 5 min for 7 days; 5 Tor relays measured; a simulated local fault publishes nothing</td><td>criterion</td><td>ROADMAP, v0.5 row</td></tr>
     </tbody>
   </table></div>
 </section>
 
-<section class="s" id="scelte">
-  <h2>Le scelte di questa pagina</h2>
+<section class="s" id="choices-on-this-page">
+  <h2>The choices on this page</h2>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Id</th><th>Domanda</th><th>★ Consigliata</th></tr></thead>
+    <thead><tr><th>Id</th><th>Question</th><th>★ Recommended</th></tr></thead>
     <tbody>
-      <tr><td class="mono">C-CEN-1</td><td>Fonte della scoperta senza i kind necessari</td><td>Record se c'è, altrimenti sottoscrizione propria a 10002 e 30166</td></tr>
-      <tr><td class="mono">C-CEN-2</td><td>Quali relay misura</td><td>Segue <code>[collect] relays</code></td></tr>
-      <tr><td class="mono">C-CEN-3</td><td>Elenchi esterni HTTP</td><td>Spenti, attivabili</td></tr>
-      <tr><td class="mono">C-CEN-4</td><td>Lista seed nel binario</td><td>I relay raggiungibili all'ultima release</td></tr>
-      <tr><td class="mono">C-CEN-5</td><td><code>ws</code> e <code>wss</code></td><td><span class="pill done">deciso</span> Due relay (2026-12-05)</td></tr>
-      <tr><td class="mono">C-CEN-6</td><td>Query string</td><td><span class="pill done">deciso</span> Tolta sempre (2026-12-05)</td></tr>
-      <tr><td class="mono">C-CEN-7</td><td>Controlli di default</td><td>nip11, rtt open/read, ssl, dns, http; net e geo con database</td></tr>
-      <tr><td class="mono">C-CEN-8</td><td>Sonda di scrittura</td><td>Spenta; accesa al massimo 1/h per relay</td></tr>
-      <tr><td class="mono">C-CEN-9</td><td>Cadenza</td><td>A livelli, profilo <code>light</code> per macchine piccole</td></tr>
-      <tr><td class="mono">C-CEN-10</td><td>Soglie degli stati e chi le applica</td><td>1 / 3 round, 7 giorni, 5 tentativi; le applica census (collect se census è spento)</td></tr>
-      <tr><td class="mono">C-CEN-11</td><td>Canary</td><td>I 3 relay più stabili, scelti da soli</td></tr>
-      <tr><td class="mono">C-CEN-12</td><td>Accensione della pubblicazione</td><td><code>enabled = true</code> più file di chiave</td></tr>
-      <tr><td class="mono">C-CEN-13</td><td>Cadenza 30166</td><td>14,400 s più al cambio, max 1/h</td></tr>
-      <tr><td class="mono">C-CEN-14</td><td>Relay giù su Nostr</td><td>Nessun 30166 nuovo</td></tr>
-      <tr><td class="mono">C-CEN-15</td><td>Ordine in <code>timeout</code></td><td><span class="pill done">deciso</span> Forma del testo (2026-12-05); S17 può riaprirla</td></tr>
-      <tr><td class="mono">C-CEN-16</td><td>Tag oltre lo standard</td><td><span class="pill done">nel piano</span> Solo standard in v0.5, estensione in v0.7</td></tr>
-      <tr><td class="mono">C-CEN-17</td><td>Kind 0 e 10002 del monitor</td><td>10002 sì, kind 0 solo se scritto dall'utente</td></tr>
-      <tr><td class="mono">C-CEN-18</td><td>Tor per default</td><td>Spento, proposto da <code>init</code>; acceso nel preset <code>observatory</code></td></tr>
-      <tr><td class="mono">C-CEN-19</td><td>Origine del database geo</td><td>Fornito dall'utente</td></tr>
-      <tr><td class="mono">C-CEN-20</td><td>Dettaglio geografico</td><td>Paese, ASN; <code>g</code> a precisione 4</td></tr>
-      <tr><td class="mono">C-CEN-21</td><td>Parole per stato e salute</td><td>vedi C-PRD-14: <code>active</code>/<code>dormant</code>/<code>blocked</code>, <code>up</code>/<code>flaky</code>/<code>down</code>/<code>unknown</code></td></tr>
+      <tr><td class="mono">C-CEN-1</td><td>Discovery source without the needed kinds</td><td>The record if the data is there, otherwise its own subscription to 10002 and 30166</td></tr>
+      <tr><td class="mono">C-CEN-2</td><td>Which relays it measures</td><td>Follows <code>[collect] relays</code></td></tr>
+      <tr><td class="mono">C-CEN-3</td><td>External HTTP lists</td><td>Off, can be turned on</td></tr>
+      <tr><td class="mono">C-CEN-4</td><td>Seed list in the binary</td><td>The relays reachable at the last release</td></tr>
+      <tr><td class="mono">C-CEN-5</td><td><code>ws</code> and <code>wss</code></td><td><span class="pill done">decided</span> Two relays (2026-12-05)</td></tr>
+      <tr><td class="mono">C-CEN-6</td><td>Query string</td><td><span class="pill done">decided</span> Always removed (2026-12-05)</td></tr>
+      <tr><td class="mono">C-CEN-7</td><td>Default checks</td><td>nip11, rtt open/read, ssl, dns, http; net and geo with database</td></tr>
+      <tr><td class="mono">C-CEN-8</td><td>Write probe</td><td>Off; when on, at most 1/h per relay</td></tr>
+      <tr><td class="mono">C-CEN-9</td><td>Cadence</td><td>Tiered, <code>light</code> profile for small machines</td></tr>
+      <tr><td class="mono">C-CEN-10</td><td>State thresholds and who applies them</td><td>1 / 3 rounds, 7 days, 5 attempts; census applies them (collect if census is off)</td></tr>
+      <tr><td class="mono">C-CEN-11</td><td>Canary</td><td>The 3 most stable relays, chosen automatically</td></tr>
+      <tr><td class="mono">C-CEN-12</td><td>Turning on publication</td><td><code>enabled = true</code> plus key file</td></tr>
+      <tr><td class="mono">C-CEN-13</td><td>30166 cadence</td><td>14,400 s plus on change, max 1/h</td></tr>
+      <tr><td class="mono">C-CEN-14</td><td>Relay down on Nostr</td><td>No new 30166</td></tr>
+      <tr><td class="mono">C-CEN-15</td><td>Order in <code>timeout</code></td><td><span class="pill done">decided</span> Text form (2026-12-05); S17 can reopen it</td></tr>
+      <tr><td class="mono">C-CEN-16</td><td>Tags beyond the standard</td><td><span class="pill done">in the plan</span> Only standard in v0.5, extension in v0.7</td></tr>
+      <tr><td class="mono">C-CEN-17</td><td>Monitor kind 0 and 10002</td><td>10002 yes, kind 0 only if written by the user</td></tr>
+      <tr><td class="mono">C-CEN-18</td><td>Tor by default</td><td>Off, offered by <code>init</code>; on in the <code>observatory</code> preset</td></tr>
+      <tr><td class="mono">C-CEN-19</td><td>Origin of the geo database</td><td>Given by the user</td></tr>
+      <tr><td class="mono">C-CEN-20</td><td>Geographic detail</td><td>Country, ASN; <code>g</code> at precision 4</td></tr>
+      <tr><td class="mono">C-CEN-21</td><td>Words for state and health</td><td>see C-PRD-14: <code>active</code>/<code>dormant</code>/<code>blocked</code>, <code>up</code>/<code>flaky</code>/<code>down</code>/<code>unknown</code></td></tr>
     </tbody>
   </table></div>
 </section>

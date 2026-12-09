@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr · Codice, moduli e test</title>
+<title>BigBrotr · Code, modules and tests</title>
 <link rel="stylesheet" href="assets/site.css">
 <style>
 /* page-specific rules only; every colour comes from the tokens in site.css */
@@ -23,29 +23,29 @@ table.t td.off { color: var(--muted); }
 </head>
 <body>
 <div class="shell">
-<aside class="side" aria-label="Indice"></aside>
+<aside class="side" aria-label="Contents"></aside>
 <main class="page">
 
-<div class="crumb"><a href="index.html">BigBrotr</a> · Costruirlo</div>
-<h1>Codice, moduli e test</h1>
-<p class="lead">Come è fatto il repository: i crate e cosa espone ciascuno, le regole che tengono separate le parti, dove vive ogni funzione del prodotto, come lavorano in parallelo più agenti senza pestarsi i piedi, e come si prova che tutto funziona, dal test di una funzione fino al prodotto intero sotto carico.</p>
+<div class="crumb"><a href="index.html">BigBrotr</a> · Building it</div>
+<h1>Code, modules and tests</h1>
+<p class="lead">How the repository is built: the crates and what each one exposes, the rules that keep the parts separate, where each product function lives, how several agents work in parallel without getting in each other's way, and how we prove that everything works, from the test of one function up to the whole product under load.</p>
 
-<section class="s" id="breve">
-  <h2>In breve</h2>
-  <p>Un solo workspace Cargo, un solo binario <code>bigbrotr</code>, nove crate. Ogni crate è insieme un'unità di compilazione, un'area di revisione e il percorso di una corsia di lavoro. Le dipendenze vanno solo verso il basso, e <code>net</code> (le connessioni ai relay) e <code>store</code> (i due motori) non si conoscono: li unisce solo il ruolo <code>collect</code>. I test usano sempre motori veri e socket vere; i controlli lunghi (prova di carico, crash drill, mutazioni, fuzz) girano a parte e non bloccano nessuno, ma aprono un'issue quando falliscono.</p>
+<section class="s" id="short">
+  <h2>In short</h2>
+  <p>One Cargo workspace, one <code>bigbrotr</code> binary, nine crates. Each crate is at the same time a compilation unit, a review area and the path of a work lane. Dependencies go only downward, and <code>net</code> (the relay connections) and <code>store</code> (the two engines) do not know each other: only the <code>collect</code> role joins them. Tests always use real engines and real sockets. The long checks (load test, crash drill, mutations, fuzz) run separately and block nobody, but they open an issue when they fail.</p>
   <div class="stats">
-    <div class="stat"><b>9</b><span>crate: 8 librerie e il binario</span></div>
-    <div class="stat"><b>~24,500</b><span>righe di Rust del prodotto fino a v0.10, UI esclusa <span class="pill est">est</span></span></div>
-    <div class="stat"><b>268,896</b><span>righe del vecchio repository Rust, fallito sui meccanismi <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>5 → 8</b><span>corsie parallele, da v0.1 a v0.6</span></div>
-    <div class="stat"><b>&lt; 10 min</b><span>CI ospitata su <code>dev</code>: criterio di uscita di v0.1</span></div>
+    <div class="stat"><b>9</b><span>crates: 8 libraries and the binary</span></div>
+    <div class="stat"><b>~24,500</b><span>lines of product Rust up to v0.10, UI excluded <span class="pill est">est</span></span></div>
+    <div class="stat"><b>268,896</b><span>lines of the old Rust repository, which failed on its mechanisms <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>5 → 8</b><span>parallel lanes, from v0.1 to v0.6</span></div>
+    <div class="stat"><b>&lt; 10 min</b><span>hosted CI on <code>dev</code>: exit criterion of v0.1</span></div>
   </div>
-  <p>Due numeri guidano tutta la pagina. Il vecchio repository Rust aveva 268,896 righe, il 49.5% delle quali per una sola regola di durabilità (una ricevuta sincronizzata: 133,170 righe) <span class="pill meas">meas</span>. Il nuovo piano scrive la stessa funzione con una catena at-least-once di poche centinaia di righe e misura il peso del codice crate per crate a ogni chiusura di milestone. La seconda lezione è del sistema Python: un collector che teneva oggetti Rust attraverso l'FFI e arrivava a 27–54 GB di memoria residente <span class="pill meas">meas</span>. Nessun test lo aveva visto, perché nessun test girava sotto carico e con un limite di memoria. Per questo la piramide dei test qui sotto ha in cima la prova di carico e il crash drill, non solo i test unitari.</p>
+  <p>Two numbers drive the whole page. The old Rust repository had 268,896 lines, 49.5% of them for a single durability rule (a synced receipt: 133,170 lines) <span class="pill meas">meas</span>. The new plan writes the same function with an at-least-once chain of a few hundred lines, and measures the code size crate by crate at each milestone close. The second lesson comes from the Python system: a collector that held Rust objects across the FFI and reached 27–54 GB of resident memory <span class="pill meas">meas</span>. No test had seen it, because no test ran under load with a memory limit. This is why the test pyramid below has the load test and the crash drill at the top, not only unit tests.</p>
 </section>
 
 <section class="s" id="workspace">
-  <h2>Il workspace</h2>
-  <p>Oggi il repository ha cinque crate (<code>core</code>, <code>net</code>, <code>store</code>, <code>replay</code>, <code>bigbrotr</code>). La proposta è crescere a nove man mano che arrivano i ruoli, con una corsia per gruppo di crate. Ogni crate di libreria esporta il proprio gruppo di sottocomandi clap, e il binario li unisce: nessun file è condiviso tra due corsie.</p>
+  <h2>The workspace</h2>
+  <p>Today the repository has five crates (<code>core</code>, <code>net</code>, <code>store</code>, <code>replay</code>, <code>bigbrotr</code>). The proposal is to grow to nine as the roles arrive, with one lane per group of crates. Each library crate exports its own group of clap subcommands, and the binary joins them: no file is shared between two lanes.</p>
   <pre class="code tree"><span class="c"># the repository at v0.6 (proposal); the right column is the lane that owns the path</span>
 Cargo.toml, Cargo.lock              <span class="c">lock deps: exact versions, one list</span>
 rust-toolchain.toml                 <span class="c">lock deps: the pinned compiler (1.100.1 today)</span>
@@ -73,26 +73,26 @@ tests/acceptance/                   <span class="k">owner</span>     held-out ch
 gates/                              <span class="k">gates</span>     study probes on the predecessor's archive
 docs/                               <span class="c">lock docs: ARCHITECTURE, CODEMAP, reference/ (generated)</span>
 tools/                              <span class="c">gate, longrun, status: the process tooling</span></pre>
-  <p class="termcap"><span class="pill mock">proposta</span> Forma da <code>p1-repo-shape.md</code> §7, adattata al prodotto da installare. Il sito web separato del vecchio piano non c'è: l'interfaccia vive in <code>serve</code> (vedi C-WEB-1 in <a href="web.html">Interfaccia web</a>).</p>
+  <p class="termcap"><span class="pill mock">proposal</span> Shape from <code>p1-repo-shape.md</code> §7, adapted to the product to install. The separate website of the old plan is gone: the interface lives in <code>serve</code> (see C-WEB-1 in <a href="web.html">Web interface</a>).</p>
 
-  <h3>I crate</h3>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 640" role="img" aria-label="Grafo dei crate a strati, con le dipendenze ammesse">
+  <h3>The crates</h3>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 640" role="img" aria-label="Layered crate graph, with the allowed dependencies">
     <defs><marker id="cA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
     <g font-size="12" class="tm">
-      <text x="16" y="62">binario</text>
-      <text x="16" y="182">ruoli</text>
-      <text x="16" y="296">lettura</text>
+      <text x="16" y="62">binary</text>
+      <text x="16" y="182">roles</text>
+      <text x="16" y="296">read</text>
       <text x="16" y="414">I/O</text>
-      <text x="16" y="542">tipi</text>
+      <text x="16" y="542">types</text>
     </g>
     <line x1="90" y1="122" x2="990" y2="122" class="grid"/>
     <line x1="90" y1="476" x2="990" y2="476" class="grid"/>
 
     <rect x="330" y="20" width="340" height="76" rx="10" class="bi"/>
     <text x="500" y="44" font-size="15" font-weight="600" text-anchor="middle">bigbrotr</text>
-    <text x="500" y="63" font-size="11.5" text-anchor="middle" class="tm">bin + lib · corsia app · main.rs ~100 righe</text>
-    <text x="500" y="82" font-size="11" text-anchor="middle" style="font-family: var(--font-mono)">cli · config · collect · admit · scheduler · status</text>
-    <text x="500" y="114" font-size="11" text-anchor="middle" class="tm">dipende da tutti i crate qui sotto tranne replay: le sue frecce sono omesse</text>
+    <text x="500" y="63" font-size="11.5" text-anchor="middle" class="tm">bin + lib · app lane · main.rs ~100 lines</text>
+    <text x="500" y="82" font-size="9" text-anchor="middle" style="font-family: var(--font-mono)">cli · config · collect · admit · scheduler · status</text>
+    <text x="500" y="114" font-size="11" text-anchor="middle" class="tm">depends on all crates below except replay: its arrows are omitted</text>
 
     <rect x="130" y="140" width="220" height="76" rx="10" class="b2"/>
     <text x="240" y="164" font-size="14" font-weight="600" text-anchor="middle">jobs</text>
@@ -111,7 +111,7 @@ tools/                              <span class="c">gate, longrun, status: the p
 
     <rect x="400" y="262" width="220" height="60" rx="10" class="bw"/>
     <text x="510" y="286" font-size="14" font-weight="600" text-anchor="middle">query</text>
-    <text x="510" y="305" font-size="11" text-anchor="middle" style="font-family: var(--font-mono)">filter · page · presence · count</text>
+    <text x="510" y="305" font-size="9" text-anchor="middle" style="font-family: var(--font-mono)">filter · page · presence · count</text>
 
     <rect x="130" y="372" width="340" height="76" rx="10" class="bo"/>
     <text x="300" y="396" font-size="14" font-weight="600" text-anchor="middle">store</text>
@@ -125,11 +125,11 @@ tools/                              <span class="c">gate, longrun, status: the p
 
     <rect x="880" y="372" width="100" height="76" rx="10" class="b2 dash"/>
     <text x="930" y="400" font-size="13" font-weight="600" text-anchor="middle">replay</text>
-    <text x="930" y="419" font-size="11" text-anchor="middle" class="tm">solo test</text>
+    <text x="930" y="419" font-size="11" text-anchor="middle" class="tm">tests only</text>
     <text x="930" y="435" font-size="11" text-anchor="middle" class="tm">bb-replay</text>
 
     <rect x="330" y="500" width="340" height="76" rx="10" class="ba"/>
-    <text x="500" y="524" font-size="14" font-weight="600" text-anchor="middle">core · nessun I/O, nessun async</text>
+    <text x="500" y="524" font-size="14" font-weight="600" text-anchor="middle">core · no I/O, no async</text>
     <text x="500" y="543" font-size="11" text-anchor="middle" style="font-family: var(--font-mono)">Event · verify · Admitted · permit</text>
     <text x="500" y="561" font-size="11" text-anchor="middle" style="font-family: var(--font-mono)">url · sign · KindPolicy · Filter</text>
 
@@ -142,7 +142,7 @@ tools/                              <span class="c">gate, longrun, status: the p
     <path d="M400,448 V498" class="e" marker-end="url(#cA)"/>
     <path d="M620,448 V498" class="e" marker-end="url(#cA)"/>
     <path d="M930,448 V538 H672" class="e" marker-end="url(#cA)"/>
-    <text x="474" y="466" font-size="11" text-anchor="middle" class="ta">net ✕ store: mai</text>
+    <text x="474" y="466" font-size="11" text-anchor="middle" class="ta">net ✕ store: never</text>
 
     <g font-size="11.5">
       <rect x="130" y="602" width="12" height="12" class="bi"/><text x="148" y="612">app</text>
@@ -151,54 +151,54 @@ tools/                              <span class="c">gate, longrun, status: the p
       <rect x="356" y="602" width="12" height="12" class="bw"/><text x="374" y="612">serve</text>
       <rect x="436" y="602" width="12" height="12" class="b"/><text x="454" y="612">census</text>
       <rect x="524" y="602" width="12" height="12" class="b2"/><text x="542" y="612">data</text>
-      <rect x="600" y="602" width="12" height="12" class="b2 dash"/><text x="618" y="612">measure (non spedito)</text>
-      <text x="780" y="612" class="tm">colore = corsia che possiede il crate</text>
+      <rect x="600" y="602" width="12" height="12" class="b2 dash"/><text x="618" y="612">measure (not shipped)</text>
+      <text x="780" y="612" class="tm">color = lane that owns the crate</text>
     </g>
   </svg>
-  <div class="cap">Frecce = "dipende da". Vanno solo verso il basso. I tre crate di ruolo (<code>jobs</code>, <code>serve</code>, <code>census</code>) non dipendono l'uno dall'altro: si incontrano solo attraverso righe di PostgreSQL (job, outbox, la riga del regolatore). <code>replay</code> usa solo <code>core</code> e una sua codifica dei messaggi.</div></div>
+  <div class="cap">Arrows = "depends on". They go only downward. The three role crates (<code>jobs</code>, <code>serve</code>, <code>census</code>) do not depend on each other: they meet only through PostgreSQL rows (job, outbox, the governor row). <code>replay</code> uses only <code>core</code> and its own message encoding.</div></div>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Crate</th><th>Responsabilità</th><th>Interfaccia pubblica (schizzo)</th><th>Corsia</th><th>Da</th><th class="num">Righe <span class="pill est">est</span></th></tr></thead>
+    <thead><tr><th>Crate</th><th>Responsibility</th><th>Public interface (sketch)</th><th>Lane</th><th>From</th><th class="num">Lines <span class="pill est">est</span></th></tr></thead>
     <tbody>
-      <tr><td class="k">core</td><td>I tipi che attraversano le corsie. Parsing e verifica di un evento, politica per tipo, permessi a byte, URL canonici, firma. Niente rete, niente disco.</td><td class="mono">Event, EventId, Pubkey, Kind, RelayId(u32), SessionId(u64); parse; verify_id; verify_sig; Admitted; Src; KindPolicy; permit::{Pool, Permit, Credit}; url::canonical; sign::Signer; Filter</td><td class="lane">wire</td><td>v0.1</td><td class="num">1,500</td></tr>
-      <tr><td class="k">net</td><td>Tutto ciò che parla con un relay: guardia di connessione, un attore per relay, codec dei messaggi, live, cammino <code>REQ</code>, client NIP-77, SOCKS5, AUTH, invio di eventi firmati (NIP-66).</td><td class="mono">dial::Guard; actor::spawn(relay, url, Limits, Sink) -&gt; Handle; msg::{RelayMsg, ClientMsg}; walk::Walk; neg::Client; neg::ServerSet; publish(url, bytes) -&gt; Ack</td><td class="lane">wire</td><td>v0.1</td><td class="num">3,500</td></tr>
-      <tr><td class="k">store</td><td>ClickHouse e PostgreSQL: migrazioni, la catena di scrittura, la mappa di deduplica, il regolatore (<code>governor</code>), i comandi del database. L'unico crate che scrive il record.</td><td class="mono">Store::connect; StoreCmd {migrate, doctor, scrub, reconcile, user}; writer::Writer; chain::run; dedupe::Map; governor::run; pg::{relay_id, commit_epoch, cursor, wanted, job, outbox}; feature testkit (TempDb)</td><td class="lane">store</td><td>v0.1</td><td class="num">5,500</td></tr>
-      <tr><td class="k">query</td><td>Un solo modulo di lettura per SQL interno, API, archive relay, MCP e UI. Risponde "index incomplete", mai "not found", mentre un indice si ricostruisce.</td><td class="mono">Query::{event, events(Filter, Cursor) -&gt; Page, provenance, presence(id, relay, t), relay, checks, count -&gt; Count{Exact, Estimate}}</td><td class="lane">serve</td><td>v0.6</td><td class="num">1,500</td></tr>
-      <tr><td class="k">serve</td><td>Le superfici di lettura: HTTP con OpenAPI, archive relay, MCP, interfaccia web.</td><td class="mono">ServeCmd {serve}; http (+ openapi.json); relay (REQ, COUNT, NEG); mcp; web</td><td class="lane">serve</td><td>v0.6</td><td class="num">2,500 + UI 3,500</td></tr>
-      <tr><td class="k">census</td><td>Scoperta e validazione dei relay, monitor (NIP-11 e i controlli NIP-66), pubblicazione facoltativa con la chiave dell'utente.</td><td class="mono">CensusCmd {discover, monitor, publish}; monitor::Check; nip66::build; outbox::deliver</td><td class="lane">census</td><td>v0.5</td><td class="num">2,500</td></tr>
-      <tr><td class="k">jobs</td><td>I lavori periodici e pesanti, sempre sotto il credito del regolatore: backup, import, export, analytics, grafo.</td><td class="mono">JobsCmd {maintain, import, export, backup, restore}; analytics (file SQL); graph</td><td class="lane">data</td><td>v0.3 (in store), v0.6</td><td class="num">4,000</td></tr>
-      <tr><td class="k">replay</td><td>Finti relay su socket vere, con modalità ostili, per i test e la prova di carico. Non entra nel binario né nell'immagine.</td><td class="mono">bb-replay CLI; Server::spawn(Config) -&gt; Handle; Hostile</td><td class="lane">measure</td><td>v0.1</td><td class="num">300</td></tr>
-      <tr><td class="k">bigbrotr</td><td>Il binario e la sua libreria: CLI, lettura di <code>bigbrotr.toml</code>, il ruolo <code>collect</code> che unisce <code>net</code> e <code>store</code>, l'ammissione, lo scheduler, <code>status</code>.</td><td class="mono">lib: config::{Config, Derived}, collect::run, admit, scheduler, status; bin: main.rs (CLI e dispatch dei ruoli)</td><td class="lane">app</td><td>v0.1</td><td class="num">3,000</td></tr>
+      <tr><td class="k">core</td><td>The types that cross lanes. Parsing and verification of an event, per-kind policy, byte permits, canonical URLs, signing. No network, no disk.</td><td class="mono">Event, EventId, Pubkey, Kind, RelayId(u32), SessionId(u64); parse; verify_id; verify_sig; Admitted; Src; KindPolicy; permit::{Pool, Permit, Credit}; url::canonical; sign::Signer; Filter</td><td class="lane">wire</td><td>v0.1</td><td class="num">1,500</td></tr>
+      <tr><td class="k">net</td><td>Everything that talks to a relay: connection guard, one actor per relay, message codec, live, <code>REQ</code> walk, NIP-77 client, SOCKS5, AUTH, sending of signed events (NIP-66).</td><td class="mono">dial::Guard; actor::spawn(relay, url, Limits, Sink) -&gt; Handle; msg::{RelayMsg, ClientMsg}; walk::Walk; neg::Client; neg::ServerSet; publish(url, bytes) -&gt; Ack</td><td class="lane">wire</td><td>v0.1</td><td class="num">3,500</td></tr>
+      <tr><td class="k">store</td><td>ClickHouse and PostgreSQL: migrations, the write chain, the dedupe map, the governor (<code>governor</code>), the database commands. The only crate that writes the record.</td><td class="mono">Store::connect; StoreCmd {migrate, doctor, scrub, reconcile, user}; writer::Writer; chain::run; dedupe::Map; governor::run; pg::{relay_id, commit_epoch, cursor, wanted, job, outbox}; feature testkit (TempDb)</td><td class="lane">store</td><td>v0.1</td><td class="num">5,500</td></tr>
+      <tr><td class="k">query</td><td>One read module for internal SQL, API, archive relay, MCP and UI. It answers "index incomplete", never "not found", while an index is being rebuilt.</td><td class="mono">Query::{event, events(Filter, Cursor) -&gt; Page, provenance, presence(id, relay, t), relay, checks, count -&gt; Count{Exact, Estimate}}</td><td class="lane">serve</td><td>v0.6</td><td class="num">1,500</td></tr>
+      <tr><td class="k">serve</td><td>The read surfaces: HTTP with OpenAPI, archive relay, MCP, web interface.</td><td class="mono">ServeCmd {serve}; http (+ openapi.json); relay (REQ, COUNT, NEG); mcp; web</td><td class="lane">serve</td><td>v0.6</td><td class="num">2,500 + UI 3,500</td></tr>
+      <tr><td class="k">census</td><td>Relay discovery and validation, monitor (NIP-11 and the NIP-66 checks), optional publishing with the user's key.</td><td class="mono">CensusCmd {discover, monitor, publish}; monitor::Check; nip66::build; outbox::deliver</td><td class="lane">census</td><td>v0.5</td><td class="num">2,500</td></tr>
+      <tr><td class="k">jobs</td><td>The periodic and heavy jobs, always under the governor's credit: backup, import, export, analytics, graph.</td><td class="mono">JobsCmd {maintain, import, export, backup, restore}; analytics (file SQL); graph</td><td class="lane">data</td><td>v0.3 (in store), v0.6</td><td class="num">4,000</td></tr>
+      <tr><td class="k">replay</td><td>Fake relays on real sockets, with hostile modes, for tests and the load test. It does not go into the binary or the image.</td><td class="mono">bb-replay CLI; Server::spawn(Config) -&gt; Handle; Hostile</td><td class="lane">measure</td><td>v0.1</td><td class="num">300</td></tr>
+      <tr><td class="k">bigbrotr</td><td>The binary and its library: CLI, reading of <code>bigbrotr.toml</code>, the <code>collect</code> role that joins <code>net</code> and <code>store</code>, admission, the scheduler, <code>status</code>.</td><td class="mono">lib: config::{Config, Derived}, collect::run, admit, scheduler, status; bin: main.rs (CLI and role dispatch)</td><td class="lane">app</td><td>v0.1</td><td class="num">3,000</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Righe dalla stima rev 2 §10 riportata in <code>p1-repo-shape.md</code>; la UI dalla stima di <a href="web.html">Interfaccia web</a>. Il totale del prodotto è quello della rev 2 §10 e di <a href="roadmap.html">Roadmap</a>: circa 24,500 righe fino a v0.10, UI esclusa <span class="pill est">est</span>. La colonna per crate è la stessa stima divisa per crate e arrotondata: somma 24,300, di cui 300 di <code>replay</code>, che la rev 2 conta a parte; la differenza (circa 500 righe) viene dall'arrotondamento per crate, ben dentro l'incertezza ×1.5 della stima. A ogni chiusura di milestone il commento di chiusura riporta le righe reali per crate: sopra 1.5 volte la stima, il crate diventa un obiettivo di semplificazione con un motivo scritto.</p>
+  <p class="small muted">Lines from the rev 2 §10 estimate given in <code>p1-repo-shape.md</code>; the UI from the estimate in <a href="web.html">Web interface</a>. The product total is the one in rev 2 §10 and in <a href="roadmap.html">Roadmap</a>: about 24,500 lines up to v0.10, UI excluded <span class="pill est">est</span>. The per-crate column is the same estimate split by crate and rounded: sum 24,300, of which 300 are <code>replay</code>, which rev 2 counts separately; the difference (about 500 lines) comes from rounding per crate, well inside the ×1.5 uncertainty of the estimate. At each milestone close the closing comment gives the real lines per crate: above 1.5 times the estimate, the crate becomes a simplification target with a written reason.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-1</span>Come si divide il codice in crate<span class="st pill open">da decidere</span></div>
-    <p class="why">La divisione decide i tempi di compilazione, chi può lavorare in parallelo senza conflitti, e quanto è difficile che una dipendenza sbagliata entri senza che nessuno se ne accorga.</p>
+    <div class="q"><span class="id">C-CODE-1</span>How to split the code into crates<span class="st pill open">open</span></div>
+    <p class="why">The split decides compile times, who can work in parallel without conflicts, and how hard it is for a wrong dependency to get in without anyone noticing.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Un crate per gruppo di capacità posseduto da una corsia</b> (9 crate da 300 a 5,500 righe). Il crate è insieme unità di compilazione, area di revisione e percorso di corsia; le regole di dipendenza le controlla il compilatore. Contro: un'interfaccia tra crate costa più di una chiamata tra moduli; nove <code>Cargo.toml</code>.</div></li>
-      <li><span class="m">B</span><div><b>Un solo crate con moduli</b> (la forma del vecchio repository: 9 alberi di moduli in un crate). Zero attrito tra moduli. Contro: niente impedisce a <code>net</code> di chiamare <code>store</code>; ogni modifica ricompila tutto; due agenti si scontrano su <code>lib.rs</code>.</div></li>
-      <li><span class="m">C</span><div><b>Un crate per capacità</b> (20 e più: <code>walk</code>, <code>neg</code>, <code>governor</code>…). Confini più stretti. Contro: interfacce pubbliche per cose che hanno un solo utente; il grafo diventa la cosa da mantenere.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>One crate per capability group owned by a lane</b> (9 crates from 300 to 5,500 lines). The crate is at the same time compilation unit, review area and lane path; the compiler checks the dependency rules. Con: an interface between crates costs more than a call between modules; nine <code>Cargo.toml</code> files.</div></li>
+      <li><span class="m">B</span><div><b>One crate with modules</b> (the shape of the old repository: 9 module trees in one crate). Zero friction between modules. Con: nothing stops <code>net</code> from calling <code>store</code>; each change recompiles everything; two agents collide on <code>lib.rs</code>.</div></li>
+      <li><span class="m">C</span><div><b>One crate per capability</b> (20 or more: <code>walk</code>, <code>neg</code>, <code>governor</code>…). Tighter boundaries. Con: public interfaces for things that have one user; the graph becomes the thing to maintain.</div></li>
     </ol>
-    <div class="dep">Deciso nella forma (DECISIONS 2026-12-05: un binario, ruoli come sottocomandi); il numero di crate è la proposta di <code>p1-repo-shape.md</code>. · Si decide con: scelta di progetto.</div>
+    <div class="dep">Decided in shape (DECISIONS 2026-12-05: one binary, roles as subcommands); the number of crates is the proposal of <code>p1-repo-shape.md</code>. · Decided by: design choice.</div>
   </div>
 </section>
 
-<section class="s" id="regole">
-  <h2>Regole di dipendenza</h2>
-  <p>Sei regole, tutte controllabili da una macchina. Una regola che solo un revisore può verificare prima o poi si rompe.</p>
+<section class="s" id="dependency-rules">
+  <h2>Dependency rules</h2>
+  <p>Six rules, all checkable by a machine. A rule that only a reviewer can check breaks sooner or later.</p>
   <ol class="rules">
-    <li><div><b>Le frecce vanno solo verso il basso.</b> Strati: binario → ruoli → lettura → I/O → tipi. Un crate può saltare strati verso il basso, mai risalire.</div></li>
-    <li><div><b><code>net</code> e <code>store</code> non dipendono mai l'uno dall'altro.</b> Li unisce solo <code>bigbrotr::collect</code>. Così un test di <code>net</code> non ha bisogno di un database e un test di <code>store</code> non apre socket.</div></li>
-    <li><div><b><code>core</code> non fa I/O e non è async.</b> Niente tokio, niente rete, niente file. Tutto ciò che c'è dentro si testa con dati in memoria e si fuzza.</div></li>
-    <li><div><b>I crate di ruolo non si chiamano tra loro.</b> <code>census</code>, <code>serve</code> e <code>jobs</code> comunicano solo con righe di PostgreSQL (<code>job</code>, <code>outbox</code>, la riga del regolatore). Un ruolo può fermarsi senza fermare gli altri.</div></li>
-    <li><div><b>Solo <code>store::writer</code> scrive il record.</b> Import e ricostruzioni sono SQL eseguito da ClickHouse sotto il credito del regolatore; <code>census</code> scrive solo le sue tabelle (<code>checks</code>, <code>docs</code>). Il controllo sta nei permessi degli utenti dei motori, non solo nel codice.</div></li>
-    <li><div><b><code>replay</code> non usa il codec di <code>net</code>.</b> Un bug presente su entrambi i lati di una connessione sarebbe invisibile ai test.</div></li>
+    <li><div><b>Arrows go only downward.</b> Layers: binary → roles → read → I/O → types. A crate can skip layers downward, never go up.</div></li>
+    <li><div><b><code>net</code> and <code>store</code> never depend on each other.</b> Only <code>bigbrotr::collect</code> joins them. So a <code>net</code> test does not need a database and a <code>store</code> test does not open sockets.</div></li>
+    <li><div><b><code>core</code> does no I/O and is not async.</b> No tokio, no network, no files. Everything inside it is tested with in-memory data and fuzzed.</div></li>
+    <li><div><b>Role crates do not call each other.</b> <code>census</code>, <code>serve</code> and <code>jobs</code> communicate only with PostgreSQL rows (<code>job</code>, <code>outbox</code>, the governor row). A role can stop without stopping the others.</div></li>
+    <li><div><b>Only <code>store::writer</code> writes the record.</b> Imports and rebuilds are SQL run by ClickHouse under the governor's credit; <code>census</code> writes only its own tables (<code>checks</code>, <code>docs</code>). The check is in the engine user permissions, not only in the code.</div></li>
+    <li><div><b><code>replay</code> does not use the <code>net</code> codec.</b> A bug present on both sides of a connection would be invisible to the tests.</div></li>
   </ol>
 
-  <h3>Il controllo</h3>
-  <p>Un test nel crate del binario legge <code>cargo metadata</code> e confronta ogni arco tra crate del workspace con una tabella scritta a mano. La tabella è la fonte di verità, non i manifesti che controlla: aggiungere un crate o un arco richiede di cambiarla, sotto il lock <code>plan</code>.</p>
+  <h3>The check</h3>
+  <p>A test in the binary crate reads <code>cargo metadata</code> and compares each edge between workspace crates with a hand-written table. The table is the source of truth, not the manifests it checks: adding a crate or an edge requires changing it, under the <code>plan</code> lock.</p>
   <pre class="code"><span class="c">// crates/bigbrotr/tests/layers.rs
 // Property: every edge between workspace crates is in ALLOWED; net and store never meet.
 // Source of truth: this table (lock `plan`), not the manifests it checks.</span>
@@ -252,25 +252,25 @@ failures:
 
 test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Cosa vede un agente che, per comodità, fa leggere un cursore a <code>net</code> direttamente da PostgreSQL. Il test gira nel controllo <code>tools/gate</code> di ogni push; l'errore nomina l'arco, non solo il crate.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> What an agent sees when, for convenience, it makes <code>net</code> read a cursor directly from PostgreSQL. The test runs in the <code>tools/gate</code> check of each push; the error names the edge, not only the crate.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-2</span>Come si fanno rispettare le regole di dipendenza<span class="st pill open">da decidere</span></div>
-    <p class="why">Le regole R1–R6 valgono solo se una macchina le controlla a ogni push. La scelta è quale macchina.</p>
+    <div class="q"><span class="id">C-CODE-2</span>How to enforce the dependency rules<span class="st pill open">open</span></div>
+    <p class="why">Rules R1–R6 hold only if a machine checks them at each push. The choice is which machine.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Un test che legge <code>cargo metadata</code></b> contro una tabella scritta a mano (codice sopra). Nessuna dipendenza nuova (<code>serde_json</code> c'è già), messaggio chiaro, gira in <code>cargo test</code>. Contro: controlla solo gli archi tra crate, non le chiamate dentro un crate.</div></li>
-      <li><span class="m">B</span><div><b>Uno strumento esterno</b> (per esempio le regole <code>bans</code> di <code>cargo-deny</code>, o <code>cargo-modules</code> per i moduli). Più espressivo. Contro: uno strumento in più da fissare in versione e da installare in CI; le regole vivono in un formato diverso dal resto.</div></li>
-      <li><span class="m">C</span><div><b>Solo revisione.</b> Zero codice. Contro: è esattamente come il vecchio repository è arrivato a 268,896 righe.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>A test that reads <code>cargo metadata</code></b> against a hand-written table (code above). No new dependency (<code>serde_json</code> is already there), clear message, runs in <code>cargo test</code>. Con: it checks only edges between crates, not calls inside a crate.</div></li>
+      <li><span class="m">B</span><div><b>An external tool</b> (for example the <code>bans</code> rules of <code>cargo-deny</code>, or <code>cargo-modules</code> for modules). More expressive. Con: one more tool to pin and to install in CI; the rules live in a format different from the rest.</div></li>
+      <li><span class="m">C</span><div><b>Review only.</b> Zero code. Con: this is exactly how the old repository reached 268,896 lines.</div></li>
     </ol>
-    <div class="dep">R5 (un solo scrittore) ha anche un controllo nei motori: l'utente di <code>census</code> non ha <code>INSERT</code> sul record. · Si decide con: scelta di progetto.</div>
+    <div class="dep">R5 (one writer) also has a check in the engines: the <code>census</code> user has no <code>INSERT</code> on the record. · Decided by: design choice.</div>
   </div>
 </section>
 
-<section class="s" id="interfacce">
-  <h2>Le interfacce pubbliche</h2>
-  <p>Schizzi delle firme che attraversano un confine di crate. Non sono il codice finale: servono a vedere che ogni crate ha poche porte, e che la porta tra <code>net</code> e <code>store</code> passa da <code>core</code>.</p>
+<section class="s" id="public-interfaces">
+  <h2>The public interfaces</h2>
+  <p>Sketches of the signatures that cross a crate boundary. They are not the final code: they show that each crate has few doors, and that the door between <code>net</code> and <code>store</code> goes through <code>core</code>.</p>
 
-  <h3><code>core</code>: l'evento, la copia ammessa, i permessi</h3>
+  <h3><code>core</code>: the event, the admitted copy, the permits</h3>
   <pre class="code"><span class="c">// crates/core/src/lib.rs · no I/O, no async; everything here is fuzzed</span>
 <span class="k">pub struct</span> EventId(<span class="k">pub</span> [u8; 32]);
 <span class="k">pub struct</span> Pubkey(<span class="k">pub</span> [u8; 32]);
@@ -298,7 +298,7 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
     <span class="k">pub struct</span> Credit;   <span class="c">// set by the governor every 10 s</span>
 }</pre>
 
-  <h3><code>net</code>: un attore per relay</h3>
+  <h3><code>net</code>: one actor per relay</h3>
   <pre class="code"><span class="c">// crates/net/src/actor.rs · net knows sockets and Nostr messages, never a database</span>
 <span class="k">pub struct</span> Received { <span class="k">pub</span> relay: RelayId, <span class="k">pub</span> src: Src, <span class="k">pub</span> raw: bytes::Bytes,
                       <span class="k">pub</span> recv_ms: i64, <span class="k">pub</span> permit: permit::Permit }
@@ -313,7 +313,7 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
 
 <span class="k">pub struct</span> Handle;   <span class="c">// window(w), stop(), and a watch of the session state (ok, interrupted, refused_auth, …)</span></pre>
 
-  <h3><code>store</code>: un'epoca, una catena</h3>
+  <h3><code>store</code>: one epoch, one chain</h3>
   <pre class="code"><span class="c">// crates/store/src/writer.rs · the only code that writes the record</span>
 <span class="k">pub struct</span> Epoch { <span class="k">pub</span> id: u64, <span class="k">pub</span> events: Vec&lt;EventRow&gt;, <span class="k">pub</span> sightings: Vec&lt;SightingRow&gt;,
                    <span class="k">pub</span> sessions: Vec&lt;SessionRow&gt;, <span class="k">pub</span> cursors: Vec&lt;Cursor&gt; }
@@ -332,7 +332,7 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
 <span class="k">#[derive(clap::Subcommand)]</span>
 <span class="k">pub enum</span> StoreCmd { Migrate(MigrateArgs), Doctor(DoctorArgs), Scrub(ScrubArgs), Reconcile, User(UserArgs) }</pre>
 
-  <h3>Il solo punto in cui <code>net</code> e <code>store</code> si incontrano</h3>
+  <h3>The only point where <code>net</code> and <code>store</code> meet</h3>
   <pre class="code"><span class="c">// crates/bigbrotr/src/collect.rs (sketch)</span>
 <span class="k">pub async fn</span> run(cfg: &amp;Derived, store: Store) -&gt; Result&lt;(), Error&gt; {
     <span class="k">let</span> pool = permit::Pool::new(cfg.collect.live_bytes, cfg.collect.history_bytes);
@@ -343,16 +343,16 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
     <span class="k">let</span> admitted = admit::stage(rx, &amp;cfg.collect.kinds, store.dedupe());  <span class="c">// filters, id, signature, dedupe</span>
     store::chain::run(admitted, store, cfg.store.epoch).<span class="k">await</span>             <span class="c">// epochs of ~2 s, in order</span>
 }</pre>
-  <p class="termcap"><span class="pill mock">schizzo</span> Firme dalla tabella di <code>p1-repo-shape.md</code> §3, completate dove serve per leggerle. La configurazione arriva ai crate come struct tipizzate (<code>Derived</code>), mai come TOML.</p>
+  <p class="termcap"><span class="pill mock">sketch</span> Signatures from the table in <code>p1-repo-shape.md</code> §3, completed where needed to read them. The configuration reaches the crates as typed structs (<code>Derived</code>), never as TOML.</p>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="Percorso di una copia di evento attraverso i crate">
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="Path of an event copy through the crates">
     <defs><marker id="pA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
     <rect x="20" y="70" width="130" height="64" rx="8" class="b"/>
     <text x="85" y="98" font-size="13" font-weight="600" text-anchor="middle">relay</text>
-    <text x="85" y="117" font-size="11" text-anchor="middle" class="tm">byte sul socket</text>
+    <text x="85" y="117" font-size="11" text-anchor="middle" class="tm">bytes on the socket</text>
     <rect x="190" y="70" width="160" height="64" rx="8" class="ba"/>
     <text x="270" y="94" font-size="13" font-weight="600" text-anchor="middle">net::actor</text>
-    <text x="270" y="112" font-size="11" text-anchor="middle" class="tm">permesso, poi lettura</text>
+    <text x="270" y="112" font-size="11" text-anchor="middle" class="tm">permit, then read</text>
     <text x="270" y="126" font-size="11" text-anchor="middle" class="tm" style="font-family: var(--font-mono)">Received</text>
     <rect x="390" y="70" width="170" height="64" rx="8" class="bi"/>
     <text x="475" y="94" font-size="13" font-weight="600" text-anchor="middle">bigbrotr::admit</text>
@@ -360,67 +360,67 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
     <text x="475" y="126" font-size="11" text-anchor="middle" class="tm" style="font-family: var(--font-mono)">Admitted</text>
     <rect x="600" y="70" width="160" height="64" rx="8" class="bo"/>
     <text x="680" y="94" font-size="13" font-weight="600" text-anchor="middle">store::dedupe</text>
-    <text x="680" y="112" font-size="11" text-anchor="middle" class="tm">nuovo: corpo · noto:</text>
-    <text x="680" y="126" font-size="11" text-anchor="middle" class="tm">solo avvistamento</text>
+    <text x="680" y="112" font-size="11" text-anchor="middle" class="tm">new: body · known:</text>
+    <text x="680" y="126" font-size="11" text-anchor="middle" class="tm">sighting only</text>
     <rect x="800" y="70" width="180" height="64" rx="8" class="bo"/>
     <text x="890" y="94" font-size="13" font-weight="600" text-anchor="middle">store::chain</text>
-    <text x="890" y="112" font-size="11" text-anchor="middle" class="tm">epoca ~2 s, fsync</text>
-    <text x="890" y="126" font-size="11" text-anchor="middle" class="tm">→ ClickHouse, cursori</text>
+    <text x="890" y="112" font-size="11" text-anchor="middle" class="tm">epoch ~2 s, fsync</text>
+    <text x="890" y="126" font-size="11" text-anchor="middle" class="tm">→ ClickHouse, cursors</text>
     <path d="M150,102 H188" class="ea" marker-end="url(#pA)"/>
     <path d="M350,102 H388" class="ea" marker-end="url(#pA)"/>
     <path d="M560,102 H598" class="ea" marker-end="url(#pA)"/>
     <path d="M760,102 H798" class="ea" marker-end="url(#pA)"/>
     <path d="M890,134 V200 H270 V136" class="ed" marker-end="url(#pA)"/>
-    <text x="580" y="222" font-size="11.5" text-anchor="middle" class="tm">epoca confermata: il Permit viene rilasciato e torna nel Pool; l'attore riprende a leggere</text>
-    <text x="270" y="40" font-size="11.5" text-anchor="middle" class="ta">corsia wire</text>
-    <text x="475" y="40" font-size="11.5" text-anchor="middle" class="ta">corsia app</text>
-    <text x="785" y="40" font-size="11.5" text-anchor="middle" class="ta">corsia store</text>
+    <text x="580" y="222" font-size="11.5" text-anchor="middle" class="tm">epoch confirmed: the Permit is released and goes back to the Pool; the actor reads again</text>
+    <text x="270" y="40" font-size="11.5" text-anchor="middle" class="ta">wire lane</text>
+    <text x="475" y="40" font-size="11.5" text-anchor="middle" class="ta">app lane</text>
+    <text x="785" y="40" font-size="11.5" text-anchor="middle" class="ta">store lane</text>
   </svg>
-  <div class="cap">Il permesso a byte viaggia con la copia dall'inizio alla fine: è il meccanismo di controllo del flusso, e anche il motivo per cui il tipo <code>Permit</code> sta in <code>core</code>, visibile a tutte e tre le corsie. Dettagli in <a href="flow.html">Code e colli di bottiglia</a>.</div></div>
+  <div class="cap">The byte permit travels with the copy from start to end: it is the flow control mechanism, and also the reason why the <code>Permit</code> type is in <code>core</code>, visible to all three lanes. Details in <a href="flow.html">Queues and bottlenecks</a>.</div></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-3</span>Dove si legge la configurazione<span class="st pill open">da decidere</span></div>
-    <p class="why"><code>bigbrotr.toml</code> ha due famiglie di chiavi, ma ogni crate ne usa una parte diversa. Se ogni crate legge il TOML, lo schema della configurazione si sparge in nove posti.</p>
+    <div class="q"><span class="id">C-CODE-3</span>Where the configuration is read<span class="st pill open">open</span></div>
+    <p class="why"><code>bigbrotr.toml</code> has two families of keys, but each crate uses a different part of them. If each crate reads the TOML, the configuration schema spreads over nine places.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Solo nel crate del binario</b>: serde con <code>deny_unknown_fields</code>, poi <code>Derived::from(&amp;Config)</code> calcola i numeri (quote di memoria, socket, permessi) e ogni crate riceve la sua struct tipizzata. I test costruiscono le struct direttamente. Contro: aggiungere una chiave tocca due crate.</div></li>
-      <li><span class="m">B</span><div><b>In <code>core</code></b>, visibile a tutti. Un tipo solo. Contro: <code>core</code> diventa il crate che cambia più spesso e ogni corsia ci passa.</div></li>
-      <li><span class="m">C</span><div><b>Ogni crate legge la sua sezione.</b> Indipendenza. Contro: le chiavi sconosciute non si possono rifiutare in un posto solo; <code>config check</code> deve interrogare tutti.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Only in the binary crate</b>: serde with <code>deny_unknown_fields</code>, then <code>Derived::from(&amp;Config)</code> computes the numbers (memory shares, sockets, permits) and each crate gets its own typed struct. Tests build the structs directly. Con: adding a key touches two crates.</div></li>
+      <li><span class="m">B</span><div><b>In <code>core</code></b>, visible to all. One type only. Con: <code>core</code> becomes the crate that changes most often and every lane goes through it.</div></li>
+      <li><span class="m">C</span><div><b>Each crate reads its own section.</b> Independence. Con: unknown keys cannot be rejected in one place; <code>config check</code> must query all of them.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="capacita">
-  <h2>Dove vive ogni capacità</h2>
-  <p>Ogni funzione del prodotto ha un modulo con il suo nome, un ruolo che la esegue, una release e una corsia. La tabella diventa <code>docs/CODEMAP.md</code> con i percorsi veri, e un test controlla che ogni percorso esista: una mappa che non si può smentire non invecchia.</p>
+<section class="s" id="where-each-capability-lives">
+  <h2>Where each capability lives</h2>
+  <p>Each product function has a module with its name, a role that runs it, a release and a lane. The table becomes <code>docs/CODEMAP.md</code> with the real paths, and a test checks that each path exists: a map that cannot be proven wrong does not get old.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Capacità</th><th>Modulo</th><th>Ruolo</th><th>Release</th><th>Corsia</th></tr></thead>
+    <thead><tr><th>Capability</th><th>Module</th><th>Role</th><th>Release</th><th>Lane</th></tr></thead>
     <tbody>
-      <tr><td>Attori, live, cammino <code>REQ</code>, NIP-77</td><td class="mono">net::{actor, live, walk, neg} + bigbrotr::collect</td><td>collect</td><td>v0.1–v0.2; NIP-77 ovunque v0.4</td><td class="lane">wire, app</td></tr>
-      <tr><td>Ammissione: filtri, id, firma, livello per tipo</td><td class="mono">bigbrotr::admit, core::{verify, KindPolicy}</td><td>collect</td><td>v0.1; livelli v0.2</td><td class="lane">app, wire</td></tr>
-      <tr><td>Deduplica, ids senza corpo (<code>wanted</code>)</td><td class="mono">store::{dedupe, pg}</td><td>collect</td><td>v0.2</td><td class="lane">store</td></tr>
-      <tr><td>Catena di scrittura, epoca, cursori</td><td class="mono">store::{writer, chain, pg}</td><td>collect</td><td>v0.1</td><td class="lane">store</td></tr>
-      <tr><td>Permessi a byte, regolatore, limiti per relay</td><td class="mono">core::permit, store::governor, net::actor</td><td>collect</td><td>v0.2</td><td class="lane">wire, store</td></tr>
-      <tr><td>Scheduler: finestre, equità, fasce d'età, audit</td><td class="mono">bigbrotr::scheduler</td><td>collect</td><td>v0.2, v0.4</td><td class="lane">app</td></tr>
-      <tr><td><code>migrate</code>, <code>doctor</code>, <code>scrub</code>, <code>reconcile</code></td><td class="mono">store::cmd</td><td>CLI, servizio migrate</td><td>v0.1–v0.2</td><td class="lane">store</td></tr>
-      <tr><td>Regole URL, registro dei relay</td><td class="mono">core::url, store::pg</td><td>CLI <code>relay add</code></td><td>v0.3</td><td class="lane">wire, app</td></tr>
-      <tr><td>SQL in sola lettura (utente, viste)</td><td class="mono">migrations/, store::cmd user</td><td>ClickHouse</td><td>v0.3</td><td class="lane">store</td></tr>
-      <tr><td>Import di Parquet e JSONL (anche l'archivio del predecessore)</td><td class="mono">jobs::import (ClickHouse legge Parquet con file())</td><td>maintain</td><td>v0.3</td><td class="lane">data</td></tr>
-      <tr><td>Backup, restore, prova di ripristino</td><td class="mono">jobs::backup</td><td>maintain, CLI</td><td>v0.3</td><td class="lane">data</td></tr>
-      <tr><td><code>status</code>, metriche, allarmi</td><td class="mono">bigbrotr::status, */metrics.rs, deploy/observe/</td><td>tutti</td><td>v0.2, v0.5</td><td class="lane">app</td></tr>
-      <tr><td>Scoperta, validazione, monitor NIP-11 e NIP-66</td><td class="mono">census::{discover, validate, monitor}</td><td>census</td><td>v0.5</td><td class="lane">census</td></tr>
-      <tr><td>Pubblicazione NIP-66 con la chiave dell'utente</td><td class="mono">core::sign, census::{nip66, outbox}</td><td>census</td><td>v0.5</td><td class="lane">census</td></tr>
-      <tr><td>Tor; poi I2P e Lokinet</td><td class="mono">net::socks</td><td>collect, census</td><td>v0.5; v0.7</td><td class="lane">wire</td></tr>
-      <tr><td>Export Parquet e JSONL</td><td class="mono">jobs::export</td><td>maintain, CLI</td><td>v0.6</td><td class="lane">data</td></tr>
-      <tr><td>API HTTP con OpenAPI</td><td class="mono">serve::http su query</td><td>serve</td><td>v0.6</td><td class="lane">serve</td></tr>
-      <tr><td>Stato corrente, statistiche, sovrapposizione tra relay</td><td class="mono">query::current, jobs::analytics</td><td>serve, maintain</td><td>v0.8</td><td class="lane">serve, data</td></tr>
-      <tr><td>Archive relay (<code>REQ</code>, <code>COUNT</code>, NIP-77 lato server)</td><td class="mono">serve::relay + net::{msg, neg::ServerSet}</td><td>serve</td><td>v0.9</td><td class="lane">serve, wire</td></tr>
-      <tr><td>Ricerca testuale NIP-50</td><td class="mono">migrazione dell'indice + query::search</td><td>serve</td><td>v0.9</td><td class="lane">store, serve</td></tr>
-      <tr><td>MCP</td><td class="mono">serve::mcp sullo stesso query</td><td>serve</td><td>v0.9</td><td class="lane">serve</td></tr>
-      <tr><td>Grafo dei follow, ranking</td><td class="mono">jobs::graph</td><td>maintain</td><td>v0.10</td><td class="lane">data</td></tr>
-      <tr><td>Interfaccia web</td><td class="mono">serve::web (template compilati)</td><td>serve</td><td>v0.11</td><td class="lane">serve</td></tr>
+      <tr><td>Actors, live, <code>REQ</code> walk, NIP-77</td><td class="mono">net::{actor, live, walk, neg} + bigbrotr::collect</td><td>collect</td><td>v0.1–v0.2; NIP-77 everywhere v0.4</td><td class="lane">wire, app</td></tr>
+      <tr><td>Admission: filters, id, signature, level per kind</td><td class="mono">bigbrotr::admit, core::{verify, KindPolicy}</td><td>collect</td><td>v0.1; levels v0.2</td><td class="lane">app, wire</td></tr>
+      <tr><td>Dedupe, ids without body (<code>wanted</code>)</td><td class="mono">store::{dedupe, pg}</td><td>collect</td><td>v0.2</td><td class="lane">store</td></tr>
+      <tr><td>Write chain, epoch, cursors</td><td class="mono">store::{writer, chain, pg}</td><td>collect</td><td>v0.1</td><td class="lane">store</td></tr>
+      <tr><td>Byte permits, governor, per-relay limits</td><td class="mono">core::permit, store::governor, net::actor</td><td>collect</td><td>v0.2</td><td class="lane">wire, store</td></tr>
+      <tr><td>Scheduler: windows, fairness, age bands, audit</td><td class="mono">bigbrotr::scheduler</td><td>collect</td><td>v0.2, v0.4</td><td class="lane">app</td></tr>
+      <tr><td><code>migrate</code>, <code>doctor</code>, <code>scrub</code>, <code>reconcile</code></td><td class="mono">store::cmd</td><td>CLI, migrate service</td><td>v0.1–v0.2</td><td class="lane">store</td></tr>
+      <tr><td>URL rules, relay registry</td><td class="mono">core::url, store::pg</td><td>CLI <code>relay add</code></td><td>v0.3</td><td class="lane">wire, app</td></tr>
+      <tr><td>Read-only SQL (user, views)</td><td class="mono">migrations/, store::cmd user</td><td>ClickHouse</td><td>v0.3</td><td class="lane">store</td></tr>
+      <tr><td>Import of Parquet and JSONL (also the predecessor's archive)</td><td class="mono">jobs::import (ClickHouse reads Parquet with file())</td><td>maintain</td><td>v0.3</td><td class="lane">data</td></tr>
+      <tr><td>Backup, restore, restore test</td><td class="mono">jobs::backup</td><td>maintain, CLI</td><td>v0.3</td><td class="lane">data</td></tr>
+      <tr><td><code>status</code>, metrics, alerts</td><td class="mono">bigbrotr::status, */metrics.rs, deploy/observe/</td><td>all</td><td>v0.2, v0.5</td><td class="lane">app</td></tr>
+      <tr><td>Discovery, validation, NIP-11 and NIP-66 monitor</td><td class="mono">census::{discover, validate, monitor}</td><td>census</td><td>v0.5</td><td class="lane">census</td></tr>
+      <tr><td>NIP-66 publishing with the user's key</td><td class="mono">core::sign, census::{nip66, outbox}</td><td>census</td><td>v0.5</td><td class="lane">census</td></tr>
+      <tr><td>Tor; then I2P and Lokinet</td><td class="mono">net::socks</td><td>collect, census</td><td>v0.5; v0.7</td><td class="lane">wire</td></tr>
+      <tr><td>Parquet and JSONL export</td><td class="mono">jobs::export</td><td>maintain, CLI</td><td>v0.6</td><td class="lane">data</td></tr>
+      <tr><td>HTTP API with OpenAPI</td><td class="mono">serve::http on query</td><td>serve</td><td>v0.6</td><td class="lane">serve</td></tr>
+      <tr><td>Current state, statistics, overlap between relays</td><td class="mono">query::current, jobs::analytics</td><td>serve, maintain</td><td>v0.8</td><td class="lane">serve, data</td></tr>
+      <tr><td>Archive relay (<code>REQ</code>, <code>COUNT</code>, server-side NIP-77)</td><td class="mono">serve::relay + net::{msg, neg::ServerSet}</td><td>serve</td><td>v0.9</td><td class="lane">serve, wire</td></tr>
+      <tr><td>NIP-50 text search</td><td class="mono">index migration + query::search</td><td>serve</td><td>v0.9</td><td class="lane">store, serve</td></tr>
+      <tr><td>MCP</td><td class="mono">serve::mcp on the same query</td><td>serve</td><td>v0.9</td><td class="lane">serve</td></tr>
+      <tr><td>Follow graph, ranking</td><td class="mono">jobs::graph</td><td>maintain</td><td>v0.10</td><td class="lane">data</td></tr>
+      <tr><td>Web interface</td><td class="mono">serve::web (compiled templates)</td><td>serve</td><td>v0.11</td><td class="lane">serve</td></tr>
     </tbody>
   </table></div>
-  <p>Tre convenzioni bastano per trovare qualsiasi cosa senza la mappa: <b>una capacità = un modulo con il suo nome</b> (<code>walk</code>, <code>governor</code>, <code>backup</code>); <b>un ruolo = un <code>*Cmd</code></b> esportato dal suo crate (<code>StoreCmd</code>, <code>CensusCmd</code>, <code>ServeCmd</code>, <code>JobsCmd</code>); <b>un servizio = un <code>deploy/&lt;role&gt;.yaml</code></b> nel repository (la release li unisce nel <code>compose.yaml</code> unico di <a href="deploy.html#compose-yaml">Installare</a>, C-DEP-2).</p>
+  <p>Three conventions are enough to find anything without the map: <b>one capability = one module with its name</b> (<code>walk</code>, <code>governor</code>, <code>backup</code>); <b>one role = one <code>*Cmd</code></b> exported by its crate (<code>StoreCmd</code>, <code>CensusCmd</code>, <code>ServeCmd</code>, <code>JobsCmd</code>); <b>one service = one <code>deploy/&lt;role&gt;.yaml</code></b> in the repository (the release joins them into the single <code>compose.yaml</code> of <a href="deploy.html#compose-yaml">Install</a>, C-DEP-2).</p>
   <pre class="code"><span class="c">// crates/bigbrotr/src/main.rs · the whole binary: parse, dispatch, map errors to exit codes</span>
 <span class="k">#[derive(clap::Parser)]</span>
 <span class="k">enum</span> Cli {
@@ -431,18 +431,18 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
     <span class="k">#[command(flatten)]</span> Jobs(bigbrotr_jobs::JobsCmd),        <span class="c">// maintain, backup, restore, import, export</span>
     Config(ConfigArgs), Status(StatusArgs), Health(HealthArgs), Relay(RelayArgs),
 }</pre>
-  <p class="small muted">Quando una corsia nuova entra, tocca il binario in un solo punto (la riga <code>flatten</code>) e Compose in una sola riga, nella PR di piano della sua milestone.</p>
+  <p class="small muted">When a new lane comes in, it touches the binary in one place only (the <code>flatten</code> line) and Compose in one line only, in the plan PR of its milestone.</p>
 </section>
 
-<section class="s" id="errori">
-  <h2>Errori, log e metriche nel codice</h2>
-  <p>Un archivio parla con migliaia di sconosciuti. Quasi tutto ciò che va storto viene da fuori, e non deve mai diventare un crash. Tre classi di errore, tre comportamenti:</p>
+<section class="s" id="errors-logs-and-metrics">
+  <h2>Errors, logs and metrics in the code</h2>
+  <p>An archive talks with thousands of strangers. Almost everything that goes wrong comes from outside, and it must never become a crash. Three error classes, three behaviors:</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Classe</th><th>Esempi</th><th>Comportamento</th><th>Dove si vede</th></tr></thead>
+    <thead><tr><th>Class</th><th>Examples</th><th>Behavior</th><th>Where you see it</th></tr></thead>
     <tbody>
-      <tr><td><b>Causato dal relay</b></td><td>firma sbagliata, <code>CLOSED</code>, timeout, messaggio oltre 512 KiB, JSON rotto</td><td>Mai un <code>Err</code> al chiamante. Diventa uno stato di sessione, un marcatore di buco e un contatore</td><td><code>status relay &lt;url&gt;</code>, <code>bb_bigbrotr_admitted_total{result="invalid"}</code></td></tr>
-      <tr><td><b>Motore, transitorio</b></td><td>rete, timeout, troppe parti, ClickHouse fermo</td><td>L'epoca non viene confermata; si riprova con attesa crescente; il regolatore riduce il credito; i socket smettono di leggere</td><td>allarmi <code>LiveLagHigh</code>, <code>InsertRejected</code></td></tr>
-      <tr><td><b>Fatale</b></td><td>chiave sconosciuta nel TOML, impronta di una migrazione cambiata, invariante violato</td><td>Log, uscita con codice 1 (2 per lo schema); Compose o systemd riavviano; l'allarme scatta</td><td><code>BigBrotrDown</code>, <code>doctor</code></td></tr>
+      <tr><td><b>Caused by the relay</b></td><td>wrong signature, <code>CLOSED</code>, timeout, message over 512 KiB, broken JSON</td><td>Never an <code>Err</code> to the caller. It becomes a session state, a gap marker and a counter</td><td><code>status relay &lt;url&gt;</code>, <code>bb_bigbrotr_admitted_total{result="invalid"}</code></td></tr>
+      <tr><td><b>Engine, transient</b></td><td>network, timeout, too many parts, ClickHouse down</td><td>The epoch is not confirmed; it retries with growing wait; the governor reduces the credit; the sockets stop reading</td><td>alerts <code>LiveLagHigh</code>, <code>InsertRejected</code></td></tr>
+      <tr><td><b>Fatal</b></td><td>unknown key in the TOML, changed migration fingerprint, violated invariant</td><td>Log, exit with code 1 (2 for the schema); Compose or systemd restart; the alert fires</td><td><code>BigBrotrDown</code>, <code>doctor</code></td></tr>
     </tbody>
   </table></div>
   <pre class="code"><span class="c">// crates/net/src/error.rs · one hand-written enum per library crate; std only</span>
@@ -458,16 +458,16 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
 <span class="c">// a bad signature is not here: it is data about the relay, not a failure of the program</span></pre>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Codice d'uscita</th><th>Significato</th><th>Esempio</th></tr></thead>
+    <thead><tr><th>Exit code</th><th>Meaning</th><th>Example</th></tr></thead>
     <tbody>
-      <tr><td class="k">0</td><td>tutto bene</td><td><code>doctor</code> senza problemi</td></tr>
-      <tr><td class="k">1</td><td>errore del programma o dei motori</td><td>ClickHouse non raggiungibile all'avvio</td></tr>
-      <tr><td class="k">2</td><td>uso sbagliato o schema diverso da quello atteso</td><td>chiave sconosciuta; <code>migrate --check</code> su uno schema più vecchio</td></tr>
-      <tr><td class="k">3</td><td>il controllo è stato eseguito e ha trovato un problema</td><td><code>doctor</code> con un invariante non a zero</td></tr>
+      <tr><td class="k">0</td><td>all good</td><td><code>doctor</code> with no problems</td></tr>
+      <tr><td class="k">1</td><td>error of the program or of the engines</td><td>ClickHouse not reachable at startup</td></tr>
+      <tr><td class="k">2</td><td>wrong usage or schema different from the expected one</td><td>unknown key; <code>migrate --check</code> on an older schema</td></tr>
+      <tr><td class="k">3</td><td>the check ran and found a problem</td><td><code>doctor</code> with an invariant not at zero</td></tr>
     </tbody>
   </table></div>
-  <p><b>Log.</b> Righe JSON su stderr, con span <code>epoch{id}</code>, <code>session{id, relay, method}</code>, <code>job{id}</code>. Un relay appare come numero, mai come URL o contenuto: nessun byte Nostr nei log. Un panic in un task tokio verrebbe catturato e lascerebbe un processo vivo ma bloccato; la proposta è <code>panic = "abort"</code> in release, perché il recupero dopo un crash è progettato e un crash è l'esito sicuro (scelta C-SYS-14 in <a href="system.html">Come funziona</a>).</p>
-  <p><b>Metriche.</b> Ogni crate ha il suo <code>metrics.rs</code> e registra le sue metriche con il prefisso <code>bb_&lt;crate&gt;_</code>: nessun file centrale che due corsie toccano. Un test rigenera <code>docs/reference/metrics.md</code> dalle righe HELP e fallisce se il file nel repository è diverso. Nessuna etichetta per relay: con 20,000 relay sarebbero 20,000 serie per metrica.</p>
+  <p><b>Logs.</b> JSON lines on stderr, with spans <code>epoch{id}</code>, <code>session{id, relay, method}</code>, <code>job{id}</code>. A relay shows as a number, never as URL or content: no Nostr bytes in the logs. A panic in a tokio task would be caught and leave a process alive but stuck; the proposal is <code>panic = "abort"</code> in release, because recovery after a crash is designed and a crash is the safe outcome (choice C-SYS-14 in <a href="system.html">How it works</a>).</p>
+  <p><b>Metrics.</b> Each crate has its own <code>metrics.rs</code> and registers its metrics with the prefix <code>bb_&lt;crate&gt;_</code>: no central file that two lanes touch. A test regenerates <code>docs/reference/metrics.md</code> from the HELP lines and fails if the file in the repository is different. No per-relay label: with 20,000 relays that would be 20,000 series per metric.</p>
   <pre class="code"><span class="c">// crates/store/src/metrics.rs</span>
 <span class="k">pub struct</span> StoreMetrics { <span class="k">pub</span> chain_seconds: Histogram, <span class="k">pub</span> parts_max: Family&lt;TableLabel, Gauge&gt;,
                           <span class="k">pub</span> governor_credit_ratio: Gauge&lt;f64, AtomicU64&gt;, <span class="k">pub</span> inserts_rejected: Counter }
@@ -479,30 +479,30 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
 }</pre>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-4</span>Come si scrivono i tipi di errore<span class="st pill open">da decidere</span></div>
-    <p class="why">Gli errori sono l'interfaccia meno visibile tra crate. Decidono se un chiamante può distinguere "riprova" da "fermati", e quante dipendenze entrano solo per scriverli.</p>
+    <div class="q"><span class="id">C-CODE-4</span>How to write the error types<span class="st pill open">open</span></div>
+    <p class="why">Errors are the least visible interface between crates. They decide if a caller can tell "retry" from "stop", and how many dependencies come in only to write them.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Un <code>enum Error</code> scritto a mano per ogni crate di libreria</b>, solo std; <code>main</code> mappa sui codici d'uscita. Varianti esplicite, nessuna macro. Contro: una trentina di righe di <code>Display</code> per crate.</div></li>
-      <li><span class="m">B</span><div><b><code>thiserror</code></b>. Meno righe, idioma comune. Contro: una dipendenza fuori dalla lista decisa (DECISIONS 2026-12-09); la sua comodità invita a varianti generiche "Other(String)".</div></li>
-      <li><span class="m">C</span><div><b><code>anyhow</code> ovunque.</b> Il più rapido da scrivere. Contro: il chiamante non distingue più un errore transitorio da uno fatale, che è proprio la distinzione su cui si basa la catena.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>One hand-written <code>enum Error</code> for each library crate</b>, std only; <code>main</code> maps to the exit codes. Explicit variants, no macros. Con: about thirty lines of <code>Display</code> per crate.</div></li>
+      <li><span class="m">B</span><div><b><code>thiserror</code></b>. Fewer lines, common idiom. Con: a dependency outside the decided list (DECISIONS 2026-12-09); its convenience invites generic "Other(String)" variants.</div></li>
+      <li><span class="m">C</span><div><b><code>anyhow</code> everywhere.</b> The fastest to write. Con: the caller can no longer tell a transient error from a fatal one, which is exactly the distinction the chain depends on.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-5</span>Libreria delle metriche<span class="st pill open">da decidere</span></div>
-    <p class="why">Le metriche sono l'ingresso del regolatore, di <code>status</code> e degli allarmi. La forma della registrazione decide se due corsie si scontrano sullo stesso file.</p>
+    <div class="q"><span class="id">C-CODE-5</span>Metrics library<span class="st pill open">open</span></div>
+    <p class="why">Metrics are the input of the governor, of <code>status</code> and of the alerts. The shape of registration decides if two lanes collide on the same file.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b><code>prometheus-client</code></b> con un registro esplicito passato a ogni crate. Nessuno stato globale, prefisso per crate, testabile. Contro: il registro va passato a mano fino ai crate.</div></li>
-      <li><span class="m">B</span><div><b>La facciata <code>metrics</code></b> con un recorder globale. Una macro ovunque. Contro: stato globale; nei test in parallelo le metriche di due test si mescolano.</div></li>
-      <li><span class="m">C</span><div><b>Contatori atomici propri</b> e un'esposizione scritta a mano. Zero dipendenze. Contro: istogrammi e formato di esposizione da scrivere e testare.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b><code>prometheus-client</code></b> with an explicit registry passed to each crate. No global state, prefix per crate, testable. Con: the registry must be passed by hand down to the crates.</div></li>
+      <li><span class="m">B</span><div><b>The <code>metrics</code> facade</b> with a global recorder. One macro everywhere. Con: global state; in parallel tests the metrics of two tests mix.</div></li>
+      <li><span class="m">C</span><div><b>Own atomic counters</b> and a hand-written exposition. Zero dependencies. Con: histograms and exposition format to write and test.</div></li>
     </ol>
-    <div class="dep">Decisione D15 di <code>DECISIONS-TO-TAKE.md</code>; entra nella lista delle dipendenze con la PR di piano di v0.2.</div>
+    <div class="dep">Decision D15 of <code>DECISIONS-TO-TAKE.md</code>; it enters the dependency list with the plan PR of v0.2.</div>
   </div>
 </section>
 
-<section class="s" id="sql">
-  <h2>SQL e migrazioni nel repository</h2>
-  <p>Lo schema è la parte del prodotto che dura di più: le chiavi e le partizioni di <code>events</code> e <code>sightings</code> si congelano con la v0.2 e dopo cambiano solo con una riscrittura. Per questo le migrazioni stanno alla radice, visibili a chi usa l'SQL, e non dentro un crate.</p>
+<section class="s" id="sql-and-migrations">
+  <h2>SQL and migrations in the repository</h2>
+  <p>The schema is the part of the product that lasts longest: the keys and partitions of <code>events</code> and <code>sightings</code> freeze with v0.2 and after that change only with a rewrite. For this reason the migrations are at the root, visible to SQL users, and not inside a crate.</p>
   <pre class="code tree">migrations/
   clickhouse/0001_record.sql            <span class="c">-- events, sightings, sessions, transitions, relays (exists today)</span>
   clickhouse/0002_derived.sql           <span class="c">-- id_index, tags (exists today); every column names its codec</span>
@@ -511,95 +511,95 @@ test result: <span class="err">FAILED</span>. 0 passed; 1 failed; 0 ignored; 0 m
   SCHEMA.md                             <span class="c">-- generated: bigbrotr schema --markdown; a test checks it is fresh</span>
 crates/store/src/migrations.rs          <span class="c">-- include_str! of a static list; a test checks the list equals the directory</span>
 crates/jobs/sql/analytics/*.sql         <span class="c">-- job SQL lives next to the crate that runs it</span></pre>
-  <p>L'immagine porta le migrazioni dentro il binario (<code>include_str!</code>): chi installa non ha bisogno del sorgente. Ogni file dichiara se è online o pesante; un test controlla che un <code>ALTER</code> che riscrive dati sia dichiarato pesante (scelta C-DEP-7 in <a href="deploy.html#aggiornare">Installare e gestire</a>).</p>
+  <p>The image carries the migrations inside the binary (<code>include_str!</code>): the installer does not need the source. Each file declares if it is online or heavy; a test checks that an <code>ALTER</code> that rewrites data is declared heavy (choice C-DEP-7 in <a href="deploy.html#upgrade-and-migrate">Install and operate</a>).</p>
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-6</span>Dove vivono SQL e migrazioni<span class="st pill open">da decidere</span></div>
-    <p class="why">Chi usa l'SQL in sola lettura deve poter leggere lo schema senza leggere Rust; chi scrive codice deve sapere che lo schema cambia solo sotto un lock.</p>
+    <div class="q"><span class="id">C-CODE-6</span>Where SQL and migrations live<span class="st pill open">open</span></div>
+    <p class="why">A read-only SQL user must be able to read the schema without reading Rust; a code writer must know that the schema changes only under a lock.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Alla radice in <code>migrations/</code></b>, incorporate con <code>include_str!</code> da una lista statica controllata da un test; <code>SCHEMA.md</code> generato dai <code>COMMENT</code> delle colonne. Visibile, già sotto il lock <code>schema</code>. Contro: un percorso fuori da <code>crates/</code> che appartiene alla corsia store.</div></li>
-      <li><span class="m">B</span><div><b>In <code>crates/store/migrations</code>.</b> Tutto dentro il crate. Contro: nascosto a chi legge il repository per l'SQL.</div></li>
-      <li><span class="m">C</span><div><b>DDL dentro il codice Rust.</b> Un solo linguaggio. Contro: lo schema non si legge né si confronta come testo; i diff delle migrazioni diventano diff di stringhe.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>At the root in <code>migrations/</code></b>, embedded with <code>include_str!</code> from a static list checked by a test; <code>SCHEMA.md</code> generated from the column <code>COMMENT</code>s. Visible, already under the <code>schema</code> lock. Con: a path outside <code>crates/</code> that belongs to the store lane.</div></li>
+      <li><span class="m">B</span><div><b>In <code>crates/store/migrations</code>.</b> Everything inside the crate. Con: hidden from those who read the repository for the SQL.</div></li>
+      <li><span class="m">C</span><div><b>DDL inside the Rust code.</b> One language only. Con: the schema cannot be read or compared as text; migration diffs become string diffs.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="corsie">
-  <h2>Corsie per agenti paralleli</h2>
-  <p>Il codice lo scrivono più agenti insieme. Il modello è semplice: <b>una corsia è un insieme di percorsi</b>, le corsie non condividono file, e in ogni corsia lavora un solo agente alla volta. Un'interfaccia condivisa ha una sola corsia proprietaria; chi la vuole cambiare aspetta la PR aperta di quella corsia. I file fuori da ogni corsia cambiano solo sotto un lock.</p>
+<section class="s" id="lanes-for-parallel-agents">
+  <h2>Lanes for parallel agents</h2>
+  <p>Several agents write the code together. The model is simple: <b>a lane is a set of paths</b>, lanes do not share files, and only one agent at a time works in each lane. A shared interface has only one owner lane; who wants to change it waits for the open PR of that lane. Files outside every lane change only under a lock.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Corsia</th><th>Percorsi</th><th>Possiede l'interfaccia</th><th>Da</th></tr></thead>
+    <thead><tr><th>Lane</th><th>Paths</th><th>Owns the interface</th><th>From</th></tr></thead>
     <tbody>
-      <tr><td class="k">gates</td><td class="mono">gates/</td><td>Gli studi e i loro risultati (righe di DECISIONS)</td><td>v0.1</td></tr>
-      <tr><td class="k">measure</td><td class="mono">crates/replay/, tests/load/</td><td>Il server di replay, il rapporto della prova di carico</td><td>v0.1</td></tr>
-      <tr><td class="k">wire</td><td class="mono">crates/core/, crates/net/</td><td><code>core</code>: l'evento, la copia ammessa, i permessi</td><td>v0.1</td></tr>
-      <tr><td class="k">store</td><td class="mono">crates/store/, migrations/, deploy/clickhouse/</td><td>Lo schema, i comandi del database</td><td>v0.1</td></tr>
-      <tr><td class="k">app</td><td class="mono">crates/bigbrotr/, config/, compose.yaml, Dockerfile, deploy/collect.yaml, deploy/observe/</td><td>La CLI, il file di configurazione</td><td>v0.1</td></tr>
-      <tr><td class="k">census</td><td class="mono">crates/census/, deploy/census.yaml</td><td>Le tabelle <code>checks</code>, <code>docs</code>; il formato NIP-66</td><td>v0.5</td></tr>
-      <tr><td class="k">serve</td><td class="mono">crates/query/, crates/serve/, deploy/serve.yaml</td><td>L'API, <code>openapi.json</code>, la UI</td><td>v0.6</td></tr>
-      <tr><td class="k">data</td><td class="mono">crates/jobs/, deploy/maintain.yaml</td><td>Formati di export e import, SQL dei lavori</td><td>v0.6 (separata da store)</td></tr>
+      <tr><td class="k">gates</td><td class="mono">gates/</td><td>The studies and their results (DECISIONS rows)</td><td>v0.1</td></tr>
+      <tr><td class="k">measure</td><td class="mono">crates/replay/, tests/load/</td><td>The replay server, the load test report</td><td>v0.1</td></tr>
+      <tr><td class="k">wire</td><td class="mono">crates/core/, crates/net/</td><td><code>core</code>: the event, the admitted copy, the permits</td><td>v0.1</td></tr>
+      <tr><td class="k">store</td><td class="mono">crates/store/, migrations/, deploy/clickhouse/</td><td>The schema, the database commands</td><td>v0.1</td></tr>
+      <tr><td class="k">app</td><td class="mono">crates/bigbrotr/, config/, compose.yaml, Dockerfile, deploy/collect.yaml, deploy/observe/</td><td>The CLI, the configuration file</td><td>v0.1</td></tr>
+      <tr><td class="k">census</td><td class="mono">crates/census/, deploy/census.yaml</td><td>The <code>checks</code>, <code>docs</code> tables; the NIP-66 format</td><td>v0.5</td></tr>
+      <tr><td class="k">serve</td><td class="mono">crates/query/, crates/serve/, deploy/serve.yaml</td><td>The API, <code>openapi.json</code>, the UI</td><td>v0.6</td></tr>
+      <tr><td class="k">data</td><td class="mono">crates/jobs/, deploy/maintain.yaml</td><td>Export and import formats, job SQL</td><td>v0.6 (split from store)</td></tr>
     </tbody>
   </table></div>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Lock</th><th>Percorsi</th><th>Perché</th></tr></thead>
+    <thead><tr><th>Lock</th><th>Paths</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td class="k">plan</td><td class="mono">ROADMAP.md, DECISIONS.md, docs/ARCHITECTURE.md, AGENTS.md</td><td>Il piano cambia con una riga di decisione, non per comodità</td></tr>
-      <tr><td class="k">deps</td><td class="mono">Cargo.toml, Cargo.lock, rust-toolchain.toml</td><td>Il lockfile è il punto di collisione classico tra rami paralleli</td></tr>
-      <tr><td class="k">ci</td><td class="mono">.github/workflows/</td><td>Decide cosa significa verde</td></tr>
-      <tr><td class="k">docs</td><td class="mono">README.md, docs/</td><td>I riferimenti generati restano nella corsia che li produce</td></tr>
-      <tr><td class="k">schema</td><td class="mono">migrations/clickhouse/</td><td>Dopo il congelamento: chiavi, partizioni, tipi</td></tr>
+      <tr><td class="k">plan</td><td class="mono">ROADMAP.md, DECISIONS.md, docs/ARCHITECTURE.md, AGENTS.md</td><td>The plan changes with a decision row, not for convenience</td></tr>
+      <tr><td class="k">deps</td><td class="mono">Cargo.toml, Cargo.lock, rust-toolchain.toml</td><td>The lockfile is the classic collision point between parallel branches</td></tr>
+      <tr><td class="k">ci</td><td class="mono">.github/workflows/</td><td>Decides what green means</td></tr>
+      <tr><td class="k">docs</td><td class="mono">README.md, docs/</td><td>Generated references stay in the lane that produces them</td></tr>
+      <tr><td class="k">schema</td><td class="mono">migrations/clickhouse/</td><td>After the freeze: keys, partitions, types</td></tr>
     </tbody>
   </table></div>
 
-  <h3>Cosa fa ogni corsia, release per release</h3>
+  <h3>What each lane does, release by release</h3>
   <div class="tablewrap"><table class="t">
     <thead><tr><th>Release</th><th>gates</th><th>measure</th><th>wire</th><th>store</th><th>app</th><th>census · serve · data</th></tr></thead>
     <tbody>
-      <tr><td><b>v0.1</b> tracer</td><td>Studi A, B1, B2, D</td><td>Server di replay</td><td>Verifica evento, guardia, attore, live</td><td>Migrazioni, stato PG, writer, catena, doctor, scrub</td><td>CLI, config, collect, <code>relay add</code>, immagine</td><td class="off">—</td></tr>
-      <tr><td><b>v0.2</b> skeleton</td><td>Studio C</td><td>Replay NIP-77, driver di carico, crash drill, relay ostili</td><td>Permessi, limiti per relay, cammino <code>REQ</code>, NIP-77</td><td>Congelamento delle chiavi, poi dedupe, <code>wanted</code>, regolatore, <code>reconcile</code></td><td>Scheduler, metriche, <code>status</code>, prova di 72 ore</td><td class="off">—</td></tr>
-      <tr><td><b>v0.3</b> archive</td><td>Letture a freddo</td><td>Prova di carico su un database di prova</td><td>Regole URL v1</td><td>Import, backup, restore, utente in sola lettura</td><td>Registro, Compose di release</td><td class="off">—</td></tr>
-      <tr><td><b>v0.4</b> sync</td><td>Ciclo di audit misurato</td><td></td><td>Audit, transizioni, fasce d'età</td><td>Scrittura delle transizioni</td><td>Scheduler equo</td><td class="off">—</td></tr>
-      <tr><td><b>v0.5</b> census</td><td></td><td></td><td>NIP-42, SOCKS5</td><td>Outbox, <code>checks</code>, <code>docs</code></td><td></td><td><b>census</b>: scoperta, monitor, NIP-66, allarmi</td></tr>
-      <tr><td><b>v0.6</b> export, API</td><td>Latenze di lettura</td><td></td><td></td><td>(passa i lavori a data)</td><td></td><td><b>serve</b>: API HTTP · <b>data</b>: export, import</td></tr>
-      <tr><td><b>v0.7</b> overlays</td><td></td><td></td><td>I2P, Lokinet</td><td></td><td></td><td>census: tag estesi</td></tr>
-      <tr><td><b>v0.8</b> analytics</td><td>Tempo della sovrapposizione</td><td></td><td></td><td></td><td></td><td>serve: stato corrente · data: analytics</td></tr>
-      <tr><td><b>v0.9</b> protocols</td><td></td><td></td><td>Codec, NIP-77 lato server</td><td>Indice testuale</td><td></td><td>serve: archive relay, MCP</td></tr>
-      <tr><td><b>v0.10</b> graph</td><td>Tempo del ranking</td><td></td><td></td><td></td><td></td><td>data: grafo, ranking</td></tr>
-      <tr><td><b>v0.11</b> web UI</td><td></td><td></td><td></td><td></td><td></td><td>serve: interfaccia web</td></tr>
+      <tr><td><b>v0.1</b> tracer</td><td>Studies A, B1, B2, D</td><td>Replay server</td><td>Event verification, guard, actor, live</td><td>Migrations, PG state, writer, chain, doctor, scrub</td><td>CLI, config, collect, <code>relay add</code>, image</td><td class="off">—</td></tr>
+      <tr><td><b>v0.2</b> skeleton</td><td>Study C</td><td>NIP-77 replay, load driver, crash drill, hostile relays</td><td>Permits, per-relay limits, <code>REQ</code> walk, NIP-77</td><td>Key freeze, then dedupe, <code>wanted</code>, governor, <code>reconcile</code></td><td>Scheduler, metrics, <code>status</code>, 72-hour run</td><td class="off">—</td></tr>
+      <tr><td><b>v0.3</b> archive</td><td>Cold reads</td><td>Load test on a test database</td><td>URL rules v1</td><td>Import, backup, restore, read-only user</td><td>Registry, release Compose</td><td class="off">—</td></tr>
+      <tr><td><b>v0.4</b> sync</td><td>Measured audit cycle</td><td></td><td>Audit, transitions, age bands</td><td>Writing of transitions</td><td>Fair scheduler</td><td class="off">—</td></tr>
+      <tr><td><b>v0.5</b> census</td><td></td><td></td><td>NIP-42, SOCKS5</td><td>Outbox, <code>checks</code>, <code>docs</code></td><td></td><td><b>census</b>: discovery, monitor, NIP-66, alerts</td></tr>
+      <tr><td><b>v0.6</b> export, API</td><td>Read latencies</td><td></td><td></td><td>(hands the jobs to data)</td><td></td><td><b>serve</b>: HTTP API · <b>data</b>: export, import</td></tr>
+      <tr><td><b>v0.7</b> overlays</td><td></td><td></td><td>I2P, Lokinet</td><td></td><td></td><td>census: extended tags</td></tr>
+      <tr><td><b>v0.8</b> analytics</td><td>Overlap time</td><td></td><td></td><td></td><td></td><td>serve: current state · data: analytics</td></tr>
+      <tr><td><b>v0.9</b> protocols</td><td></td><td></td><td>Codec, server-side NIP-77</td><td>Text index</td><td></td><td>serve: archive relay, MCP</td></tr>
+      <tr><td><b>v0.10</b> graph</td><td>Ranking time</td><td></td><td></td><td></td><td></td><td>data: graph, ranking</td></tr>
+      <tr><td><b>v0.11</b> web UI</td><td></td><td></td><td></td><td></td><td></td><td>serve: web interface</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Dalla mappa delle corsie del ROADMAP, con due correzioni di <code>p1-repo-shape.md</code> §9: l'archive relay va in <code>serve</code> (ha bisogno di <code>query</code>), e la corsia data si separa da store a v0.6.</p>
+  <p class="small muted">From the ROADMAP lane map, with two corrections from <code>p1-repo-shape.md</code> §9: the archive relay goes into <code>serve</code> (it needs <code>query</code>), and the data lane splits from store at v0.6.</p>
 
-  <h3>Un'issue, un ramo, una PR</h3>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 260" role="img" aria-label="Ciclo di lavoro di un agente su un'issue">
+  <h3>One issue, one branch, one PR</h3>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 260" role="img" aria-label="Work cycle of an agent on an issue">
     <defs><marker id="wA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
     <marker id="wAa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
     <rect x="25" y="30" width="170" height="64" rx="8" class="b"/>
     <text x="110" y="56" font-size="13" font-weight="600" text-anchor="middle">issue #N</text>
-    <text x="110" y="75" font-size="11" text-anchor="middle" class="tm">corsia, caselle, lock</text>
+    <text x="110" y="75" font-size="11" text-anchor="middle" class="tm">lane, boxes, locks</text>
     <rect x="220" y="30" width="170" height="64" rx="8" class="b"/>
-    <text x="305" y="56" font-size="13" font-weight="600" text-anchor="middle">ramo N-slug</text>
-    <text x="305" y="75" font-size="11" text-anchor="middle" class="tm">da dev · un meccanismo</text>
+    <text x="305" y="56" font-size="13" font-weight="600" text-anchor="middle">branch N-slug</text>
+    <text x="305" y="75" font-size="11" text-anchor="middle" class="tm">from dev · one mechanism</text>
     <rect x="415" y="30" width="170" height="64" rx="8" class="b"/>
     <text x="500" y="56" font-size="13" font-weight="600" text-anchor="middle">commit</text>
-    <text x="500" y="75" font-size="11" text-anchor="middle" class="tm">&lt; 400 righe di prodotto</text>
+    <text x="500" y="75" font-size="11" text-anchor="middle" class="tm">&lt; 400 lines of product</text>
     <rect x="610" y="30" width="170" height="64" rx="8" class="bi"/>
     <text x="695" y="56" font-size="13" font-weight="600" text-anchor="middle">gate fast</text>
     <text x="695" y="75" font-size="11" text-anchor="middle" class="tm">pre-push · &lt; 1 min</text>
     <rect x="805" y="30" width="170" height="64" rx="8" class="b"/>
     <text x="890" y="56" font-size="13" font-weight="600" text-anchor="middle">PR</text>
-    <text x="890" y="75" font-size="11" text-anchor="middle" class="tm">Closes #N · prove accanto</text>
+    <text x="890" y="75" font-size="11" text-anchor="middle" class="tm">Closes #N · evidence attached</text>
     <rect x="25" y="160" width="220" height="64" rx="8" class="bw"/>
-    <text x="135" y="186" font-size="13" font-weight="600" text-anchor="middle">revisione</text>
-    <text x="135" y="205" font-size="11" text-anchor="middle" class="tm">critical: un revisore nuovo</text>
+    <text x="135" y="186" font-size="13" font-weight="600" text-anchor="middle">review</text>
+    <text x="135" y="205" font-size="11" text-anchor="middle" class="tm">critical: a fresh reviewer</text>
     <rect x="275" y="160" width="220" height="64" rx="8" class="bi"/>
     <text x="385" y="186" font-size="13" font-weight="600" text-anchor="middle">merge train</text>
-    <text x="385" y="205" font-size="11" text-anchor="middle" class="tm">gate full sul commit unito</text>
+    <text x="385" y="205" font-size="11" text-anchor="middle" class="tm">full gate on the merged commit</text>
     <rect x="525" y="160" width="200" height="64" rx="8" class="bo"/>
     <text x="625" y="186" font-size="13" font-weight="600" text-anchor="middle">dev</text>
-    <text x="625" y="205" font-size="11" text-anchor="middle" class="tm">CI ospitata &lt; 10 min</text>
+    <text x="625" y="205" font-size="11" text-anchor="middle" class="tm">hosted CI &lt; 10 min</text>
     <rect x="755" y="160" width="220" height="64" rx="8" class="bo"/>
     <text x="865" y="186" font-size="13" font-weight="600" text-anchor="middle">main</text>
-    <text x="865" y="205" font-size="11" text-anchor="middle" class="tm">promosso solo se verde</text>
+    <text x="865" y="205" font-size="11" text-anchor="middle" class="tm">promoted only if green</text>
     <path d="M195,62 H218" class="e" marker-end="url(#wA)"/>
     <path d="M390,62 H413" class="e" marker-end="url(#wA)"/>
     <path d="M585,62 H608" class="e" marker-end="url(#wA)"/>
@@ -608,37 +608,37 @@ crates/jobs/sql/analytics/*.sql         <span class="c">-- job SQL lives next to
     <path d="M245,192 H273" class="e" marker-end="url(#wA)"/>
     <path d="M495,192 H523" class="ea" marker-end="url(#wAa)"/>
     <path d="M725,192 H753" class="ea" marker-end="url(#wAa)"/>
-    <text x="135" y="246" font-size="11" text-anchor="middle" class="tm">must-fix → torna all'autore</text>
-    <text x="625" y="246" font-size="11" text-anchor="middle" class="tm">job rosso → issue "ci/JOB failed"</text>
+    <text x="135" y="246" font-size="11" text-anchor="middle" class="tm">must-fix → back to the author</text>
+    <text x="625" y="246" font-size="11" text-anchor="middle" class="tm">red job → issue "ci/JOB failed"</text>
   </svg>
-  <div class="cap">Un'issue = un ramo = una PR = un meccanismo, dentro le corsie dell'issue. Il lavoro che esce dalle caselle o dalle corsie non si fa: l'agente si ferma, lo dice, e un'issue nuova lo prende. Nessuno unisce a mano, scrive uno stato di commit a mano o spinge con <code>--no-verify</code>.</div></div>
-  <p><b>Aree critiche.</b> Una PR che tocca una di queste aree prende l'etichetta <code>critical</code>, in qualunque corsia, e la rivede un revisore che non ha scritto il codice: la catena e il watermark; la verifica di id e firma e la deduplica; nessun avvistamento prima del suo corpo; regole URL e la regola dei <code>relays</code>; <code>reconcile</code>; regole del cammino e sessioni; NIP-77 e transizioni; permessi e regolatore; scrub; ogni parser di byte che arrivano da un relay; la guardia di connessione; una chiave o una migrazione.</p>
+  <div class="cap">One issue = one branch = one PR = one mechanism, inside the lanes of the issue. Work outside the boxes or the lanes is not done: the agent stops, says so, and a new issue takes it. Nobody merges by hand, writes a commit status by hand or pushes with <code>--no-verify</code>.</div></div>
+  <p><b>Critical areas.</b> A PR that touches one of these areas gets the <code>critical</code> label, in any lane. A reviewer who did not write the code reviews it. The areas: the chain and the watermark; id and signature verification and dedupe; no sighting before its body; URL rules and the <code>relays</code> rule; <code>reconcile</code>; walk rules and sessions; NIP-77 and transitions; permits and governor; scrub; every parser of bytes from a relay; the connection guard; a key or a migration.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-7</span>Quando cresce il numero di corsie<span class="st pill open">da decidere</span></div>
-    <p class="why">La corsia store ha lavoro in ogni release da v0.3 a v0.10. Più corsie vogliono dire più agenti in parallelo, ma anche più interfacce da tenere ferme.</p>
+    <div class="q"><span class="id">C-CODE-7</span>When the number of lanes grows<span class="st pill open">open</span></div>
+    <p class="why">The store lane has work in every release from v0.3 to v0.10. More lanes mean more agents in parallel, but also more interfaces to keep fixed.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Cinque corsie a v0.1; census entra a v0.5; serve e data a v0.6</b>, con data separata da store (il percorso critico di scrittura resta a store, export, import e analytics vanno a data). La corsia più carica si divide quando lo diventa. Contro: una migrazione di percorsi a metà strada (<code>jobs</code> nasce dentro store a v0.3).</div></li>
-      <li><span class="m">B</span><div><b>Tenere store intera</b> fino alla fine. Una sola mano sullo schema. Contro: la corsia diventa il collo di bottiglia del treno proprio dove la mappa è più fitta.</div></li>
-      <li><span class="m">C</span><div><b>Tutte le corsie da subito.</b> Massimo parallelismo. Contro: corsie vuote per mesi, e interfacce progettate prima di avere un utente.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Five lanes at v0.1; census joins at v0.5; serve and data at v0.6</b>, with data split from store. The critical write path stays in store; export, import and analytics go to data. The busiest lane splits when it gets too busy. Con: a path migration halfway (<code>jobs</code> starts inside store at v0.3).</div></li>
+      <li><span class="m">B</span><div><b>Keep store whole</b> to the end. One hand on the schema. Con: the lane becomes the bottleneck of the train exactly where the map is densest.</div></li>
+      <li><span class="m">C</span><div><b>All lanes from the start.</b> Maximum parallelism. Con: empty lanes for months, and interfaces designed before they have a user.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-8</span>Quanto è grande una PR<span class="st pill open">da decidere</span></div>
-    <p class="why">La dimensione decide quanto bene un revisore legge il codice e quante collisioni ci sono tra rami paralleli.</p>
+    <div class="q"><span class="id">C-CODE-8</span>How big a PR is<span class="st pill open">open</span></div>
+    <p class="why">Size decides how well a reviewer reads the code and how many collisions happen between parallel branches.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Obiettivo sotto 400 righe di codice di prodotto, test esclusi</b>, misurato con <code>git diff --shortstat</code> che esclude lockfile e cartelle di test. Un meccanismo per PR. Contro: un meccanismo grande va spezzato in passi che compilano da soli.</div></li>
-      <li><span class="m">B</span><div><b>Nessun limite</b>, una PR per issue qualunque sia. Meno coordinazione. Contro: revisioni superficiali proprio sulle aree critiche.</div></li>
-      <li><span class="m">C</span><div><b>Sotto 200 righe.</b> Revisioni rapidissime. Contro: per la catena o il regolatore servono 4–6 PR intermedie che da sole non fanno nulla.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Target under 400 lines of product code, tests excluded</b>, measured with <code>git diff --shortstat</code> without lockfiles and test folders. One mechanism per PR. Con: a large mechanism must be split into steps that compile on their own.</div></li>
+      <li><span class="m">B</span><div><b>No limit</b>, one PR per issue whatever its size. Less coordination. Con: shallow reviews exactly on the critical areas.</div></li>
+      <li><span class="m">C</span><div><b>Under 200 lines.</b> Very fast reviews. Con: the chain or the governor need 4–6 intermediate PRs that do nothing on their own.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="piramide">
-  <h2>La strategia di test</h2>
-  <p>Sei livelli. In basso molti test rapidi senza motori; in alto pochi controlli lenti sul prodotto intero. Ogni livello trova una classe di errori che quello sotto non può vedere: un test unitario non vede un fsync mancante, una prova di carico non vede un caso limite del cammino <code>REQ</code>.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 430" role="img" aria-label="Piramide dei test con dove e quando gira ogni livello">
+<section class="s" id="test-strategy">
+  <h2>The test strategy</h2>
+  <p>Six levels. At the bottom, many fast tests without engines. At the top, few slow checks on the whole product. Each level finds a class of errors that the level below cannot see: a unit test does not see a missing fsync, a load test does not see an edge case of the <code>REQ</code> walk.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 430" role="img" aria-label="Test pyramid with where and when each level runs">
     <polygon points="20,380 620,380 573.3,324 66.7,324" class="bo"/>
     <polygon points="66.7,324 573.3,324 526.7,268 113.3,268" class="bo"/>
     <polygon points="113.3,268 526.7,268 480,212 160,212" class="bi"/>
@@ -648,67 +648,67 @@ crates/jobs/sql/analytics/*.sql         <span class="c">-- job SQL lives next to
     <g font-size="12.5" font-weight="600" text-anchor="middle">
       <text x="320" y="357">unit · property</text>
       <text x="320" y="301">differential · fuzz</text>
-      <text x="320" y="245">integration, motori veri</text>
-      <text x="320" y="189">replay: relay ostili</text>
+      <text x="320" y="245">integration, real engines</text>
+      <text x="320" y="189">replay: hostile relays</text>
       <text x="320" y="133">load L · crash drill</text>
       <text x="320" y="78" font-size="11.5">acceptance</text>
     </g>
     <g class="ed"><line x1="600" y1="352" x2="650" y2="352"/><line x1="553" y1="296" x2="650" y2="296"/><line x1="506" y1="240" x2="650" y2="240"/>
       <line x1="460" y1="184" x2="650" y2="184"/><line x1="413" y1="128" x2="650" y2="128"/><line x1="366" y1="72" x2="650" y2="72"/></g>
     <g font-size="12">
-      <text x="660" y="348">nel file (#[cfg(test)]), proptest · secondi</text>
-      <text x="660" y="364" class="tm">gate full, a ogni PR e nella CI</text>
-      <text x="660" y="292">contro il crate nostr; cargo-fuzz su core e net</text>
-      <text x="660" y="308" class="tm">differential nel gate; fuzz ogni notte, 25 min/target</text>
-      <text x="660" y="236">crates/*/tests, un database t_&lt;unix&gt;_&lt;rand&gt; per test</text>
-      <text x="660" y="252" class="tm">gate full e CI ospitata</text>
-      <text x="660" y="180">replay::Server in processo, socket vere</text>
-      <text x="660" y="196" class="tm">gate full; i casi pesanti nella prova di carico</text>
-      <text x="660" y="124">tests/load/, stack di compose.yaml, memory = "24GB"</text>
-      <text x="660" y="140" class="tm">longrun, ore; uscita di v0.2 e delle release</text>
-      <text x="660" y="68">tests/acceptance/*.sh sullo stack in esecuzione</text>
-      <text x="660" y="84" class="tm">del proprietario, protetti; uscita di ogni release</text>
+      <text x="660" y="348">in the file (#[cfg(test)]), proptest · seconds</text>
+      <text x="660" y="364" class="tm">full gate, at each PR and in CI</text>
+      <text x="660" y="292">against the nostr crate; cargo-fuzz on core and net</text>
+      <text x="660" y="308" class="tm">differential in the gate; fuzz every night, 25 min/target</text>
+      <text x="660" y="236">crates/*/tests, one t_&lt;unix&gt;_&lt;rand&gt; database per test</text>
+      <text x="660" y="252" class="tm">full gate and hosted CI</text>
+      <text x="660" y="180">replay::Server in process, real sockets</text>
+      <text x="660" y="196" class="tm">full gate; the heavy cases in the load test</text>
+      <text x="660" y="124">tests/load/, compose.yaml stack, memory = "24GB"</text>
+      <text x="660" y="140" class="tm">longrun, hours; exit of v0.2 and of the releases</text>
+      <text x="660" y="68">tests/acceptance/*.sh on the running stack</text>
+      <text x="660" y="84" class="tm">owned by the owner, protected; exit of each release</text>
     </g>
-    <text x="20" y="414" font-size="11.5" class="tm">In basso: molti test rapidi, senza motori. In alto: pochi controlli lenti, sul prodotto intero, con limiti reali di memoria e disco.</text>
+    <text x="20" y="414" font-size="11.5" class="tm">Bottom: many fast tests, without engines. Top: few slow checks on the whole product, with real memory and disk limits.</text>
   </svg>
-  <div class="cap">Più le mutazioni (<code>cargo-mutants</code>, ogni giorno sui crate critici cambiati), che non sono un livello ma un controllo dei test stessi: trovano il test che passa anche se il codice è sbagliato.</div></div>
+  <div class="cap">Plus mutations (<code>cargo-mutants</code>, daily on the changed critical crates). They are not a level but a check of the tests themselves: they find the test that passes even when the code is wrong.</div></div>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Livello</th><th>Trova</th><th>Dove</th><th>Motori</th><th>Quando</th><th>Blocca</th></tr></thead>
+    <thead><tr><th>Level</th><th>Finds</th><th>Where</th><th>Engines</th><th>When</th><th>Blocks</th></tr></thead>
     <tbody>
-      <tr><td><b>Unit, property</b></td><td>Casi limite di logica pura: paginazione, URL canonici, livelli per tipo, calcolo delle quote</td><td class="mono">#[cfg(test)] nel file</td><td>nessuno</td><td>gate full</td><td>il merge</td></tr>
-      <tr><td><b>Differential</b></td><td>Una verifica di id o firma diversa dalla libreria di riferimento</td><td class="mono">core/tests/differential.rs</td><td>nessuno; il crate <code>nostr</code> come riferimento</td><td>gate full</td><td>il merge</td></tr>
-      <tr><td><b>Fuzz</b></td><td>Panic o loop su byte ostili nei parser</td><td class="mono">crates/{core,net}/fuzz</td><td>nessuno</td><td>ogni notte, 25 min per target</td><td>apre un'issue</td></tr>
-      <tr><td><b>Integration</b></td><td>Ordine della catena, idempotenza, invarianti, migrazioni, permessi degli utenti</td><td class="mono">crates/*/tests/*.rs</td><td>ClickHouse 26.8 e PostgreSQL 18 veri</td><td>gate full, CI</td><td>il merge</td></tr>
-      <tr><td><b>Replay</b></td><td>Comportamento di un attore con relay lenti, enormi, bugiardi</td><td class="mono">replay::Server::spawn</td><td>socket vere su loopback</td><td>gate full, CI</td><td>il merge</td></tr>
-      <tr><td><b>Conformità (v0.9)</b></td><td>Superfici che rispondono diversamente allo stesso filtro</td><td class="mono">serve/tests/conformance.rs</td><td>motori veri</td><td>gate full</td><td>il merge</td></tr>
-      <tr><td><b>Load test L</b></td><td>Un collo di bottiglia nascosto da una coda; memoria che cresce</td><td class="mono">tests/load/</td><td>lo stack di Compose</td><td>longrun</td><td>la release</td></tr>
-      <tr><td><b>Crash drill</b></td><td>Un'epoca confermata ma non scritta su disco</td><td class="mono">tests/load/crash/</td><td>stack con la page cache che si perde</td><td>longrun, 20 cicli</td><td>la release</td></tr>
-      <tr><td><b>Acceptance</b></td><td>Il prodotto non fa ciò che la release promette</td><td class="mono">tests/acceptance/</td><td>lo stack in esecuzione</td><td>chiusura di release</td><td>il tag</td></tr>
+      <tr><td><b>Unit, property</b></td><td>Edge cases of pure logic: paging, canonical URLs, levels per kind, share computation</td><td class="mono">#[cfg(test)] in the file</td><td>none</td><td>gate full</td><td>the merge</td></tr>
+      <tr><td><b>Differential</b></td><td>An id or signature check that differs from the reference library</td><td class="mono">core/tests/differential.rs</td><td>none; the <code>nostr</code> crate as reference</td><td>gate full</td><td>the merge</td></tr>
+      <tr><td><b>Fuzz</b></td><td>Panic or loop on hostile bytes in the parsers</td><td class="mono">crates/{core,net}/fuzz</td><td>none</td><td>every night, 25 min per target</td><td>opens an issue</td></tr>
+      <tr><td><b>Integration</b></td><td>Chain order, idempotency, invariants, migrations, user permissions</td><td class="mono">crates/*/tests/*.rs</td><td>Real ClickHouse 26.8 and PostgreSQL 18</td><td>gate full, CI</td><td>the merge</td></tr>
+      <tr><td><b>Replay</b></td><td>Behavior of an actor with slow, huge, lying relays</td><td class="mono">replay::Server::spawn</td><td>real sockets on loopback</td><td>gate full, CI</td><td>the merge</td></tr>
+      <tr><td><b>Conformance (v0.9)</b></td><td>Surfaces that answer the same filter differently</td><td class="mono">serve/tests/conformance.rs</td><td>real engines</td><td>gate full</td><td>the merge</td></tr>
+      <tr><td><b>Load test L</b></td><td>A bottleneck hidden by a queue; growing memory</td><td class="mono">tests/load/</td><td>the Compose stack</td><td>longrun</td><td>the release</td></tr>
+      <tr><td><b>Crash drill</b></td><td>An epoch confirmed but not written to disk</td><td class="mono">tests/load/crash/</td><td>stack where the page cache is lost</td><td>longrun, 20 cycles</td><td>the release</td></tr>
+      <tr><td><b>Acceptance</b></td><td>The product does not do what the release promises</td><td class="mono">tests/acceptance/</td><td>the running stack</td><td>release close</td><td>the tag</td></tr>
     </tbody>
   </table></div>
 
-  <h3>Tre regole per ogni test</h3>
+  <h3>Three rules for every test</h3>
   <ol class="rules">
-    <li><div><b>Un test nomina la sua proprietà e la sua fonte di verità indipendente.</b> Un valore atteso copiato dall'output del codice non è un test: ripete il codice.</div></li>
-    <li><div><b>Nessuno <code>sleep</code> e nessuna asserzione sull'orologio</b> nei test che il gate esegue. Il tempo si inietta (un orologio finto in <code>core</code>), le attese si fanno su eventi.</div></li>
-    <li><div><b>Nessun mock dei motori.</b> I test usano i motori di <code>tools/engines.yaml</code>, ognuno con un database proprio <code>t_&lt;unix&gt;_&lt;random&gt;</code>; il gate cancella quelli più vecchi di 24 ore.</div></li>
+    <li><div><b>A test names its property and its independent source of truth.</b> An expected value copied from the code output is not a test: it repeats the code.</div></li>
+    <li><div><b>No <code>sleep</code> and no clock assertions</b> in the tests the gate runs. Time is injected (a fake clock in <code>core</code>), and waits are on events.</div></li>
+    <li><div><b>No engine mocks.</b> Tests use the engines of <code>tools/engines.yaml</code>, each with its own <code>t_&lt;unix&gt;_&lt;random&gt;</code> database; the gate deletes those older than 24 hours.</div></li>
   </ol>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-9</span>Motori nei test: veri o finti<span class="st pill open">da decidere</span></div>
-    <p class="why">Il valore del prodotto sta nelle garanzie della catena di scrittura su ClickHouse e PostgreSQL. Un mock dei motori prova solo che il codice chiama il mock.</p>
+    <div class="q"><span class="id">C-CODE-9</span>Engines in tests: real or fake<span class="st pill open">open</span></div>
+    <p class="why">The product value is in the guarantees of the write chain on ClickHouse and PostgreSQL. An engine mock proves only that the code calls the mock.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Sempre motori veri</b>, avviati una volta (<code>tools/engines.yaml</code>), un database per test, i test in parallelo. Prova ciò che conta (fsync, permessi, merge, tipi). Contro: Docker serve anche per un test di integrazione; il primo avvio costa ~30 s.</div></li>
-      <li><span class="m">B</span><div><b>Mock per i test unitari, motori veri per l'integrazione.</b> Test unitari più rapidi. Contro: due comportamenti da tenere allineati; i mock divergono in silenzio.</div></li>
-      <li><span class="m">C</span><div><b>Un container per test</b> (stile testcontainers). Isolamento totale. Contro: decine di secondi per test; il gate passa i 10 minuti già a v0.2.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Always real engines</b>, started once (<code>tools/engines.yaml</code>), one database per test, tests in parallel. It proves what matters (fsync, permissions, merges, types). Con: an integration test also needs Docker; the first start costs ~30 s.</div></li>
+      <li><span class="m">B</span><div><b>Mocks for unit tests, real engines for integration.</b> Faster unit tests. Con: two behaviors to keep aligned; mocks drift apart silently.</div></li>
+      <li><span class="m">C</span><div><b>One container per test</b> (testcontainers style). Full isolation. Con: tens of seconds per test; the gate goes over 10 minutes already at v0.2.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="unit">
+<section class="s" id="unit-property-differential-fuzz">
   <h2>Unit, property, differential, fuzz</h2>
-  <p>La logica pura sta in moduli senza I/O proprio perché si possa provare a fondo. L'esempio è il cammino <code>REQ</code> all'indietro: le sue regole di paginazione (<code>since</code> e <code>until</code> inclusivi, pagine dalla più nuova, un secondo pieno diventa un buco <code>saturated</code>) sono una riga di DECISIONS con tre test nominati: <code>walk::boundary_second_not_lost</code>, <code>walk::saturated_second</code>, <code>walk::no_infinite_loop</code>.</p>
+  <p>Pure logic is in modules without I/O so that it can be tested in depth. The example is the backward <code>REQ</code> walk. Its paging rules are: <code>since</code> and <code>until</code> inclusive, pages from the newest, a full second becomes a <code>saturated</code> gap. They are one DECISIONS row with three named tests: <code>walk::boundary_second_not_lost</code>, <code>walk::saturated_second</code>, <code>walk::no_infinite_loop</code>.</p>
   <pre class="code"><span class="c">// crates/net/src/walk.rs · Walk is a pure state machine: it emits REQ filters and consumes pages</span>
 <span class="k">#[cfg(test)]</span>
 <span class="k">mod</span> tests {
@@ -742,38 +742,38 @@ test walk::tests::boundary_second_not_lost ... <span class="ok">ok</span>
 
 test result: <span class="ok">ok</span>. 3 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 2.73s
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> 256 casi generati per proprietà (il default di proptest). Un caso che fallisce viene ridotto al più piccolo e salvato in <code>proptest-regressions/</code>, che entra nel repository.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> 256 generated cases per property (the proptest default). A failing case is shrunk to the smallest one and saved in <code>proptest-regressions/</code>, which goes into the repository.</p>
 
-  <h3>Differential: la propria verifica contro la libreria di riferimento</h3>
-  <p><code>core::verify_id</code> e <code>core::verify_sig</code> sono una verifica propria, scritta su <code>secp256k1</code> e <code>sha2</code>: è nel percorso caldo e la sua serializzazione canonica decide cosa è un avvistamento. Un test differenziale la confronta con la verifica del crate <code>nostr</code> (che è già nella lista delle dipendenze, senza feature di default) su eventi generati e sui casi patologici: escape JSON, numeri grandi in <code>created_at</code>, tag vuoti, Unicode non normalizzato. Le due verifiche devono dare la stessa risposta su ogni input.</p>
+  <h3>Differential: our own verification against the reference library</h3>
+  <p><code>core::verify_id</code> and <code>core::verify_sig</code> are our own verification, written on <code>secp256k1</code> and <code>sha2</code>. It is in the hot path, and its canonical serialization decides what a sighting is. A differential test compares it with the verification of the <code>nostr</code> crate (already in the dependency list, without default features). It uses generated events and the pathological cases: JSON escapes, large numbers in <code>created_at</code>, empty tags, non-normalized Unicode. The two verifications must give the same answer on every input.</p>
 
-  <h3>Fuzz: i parser dei byte che arrivano da sconosciuti</h3>
+  <h3>Fuzz: the parsers of bytes from strangers</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Target</th><th>Crate</th><th>Proprietà</th></tr></thead>
+    <thead><tr><th>Target</th><th>Crate</th><th>Property</th></tr></thead>
     <tbody>
-      <tr><td class="k">event_parse</td><td>core</td><td>Nessun panic; se <code>parse</code> accetta, la serializzazione canonica ricalcola lo stesso id</td></tr>
-      <tr><td class="k">relay_msg</td><td>net</td><td>Nessun panic, nessuna allocazione oltre il limite del messaggio</td></tr>
-      <tr><td class="k">neg_msg</td><td>net</td><td>Un messaggio NIP-77 malformato chiude la sessione con un errore, mai un loop</td></tr>
-      <tr><td class="k">url_canonical</td><td>core</td><td><code>canonical(canonical(u)) == canonical(u)</code>; nessun userinfo accettato</td></tr>
-      <tr><td class="k">nip11_doc</td><td>census</td><td>Un documento NIP-11 enorme o strano non fa crescere la memoria oltre il limite (v0.5)</td></tr>
+      <tr><td class="k">event_parse</td><td>core</td><td>No panic; if <code>parse</code> accepts, the canonical serialization recomputes the same id</td></tr>
+      <tr><td class="k">relay_msg</td><td>net</td><td>No panic, no allocation over the message limit</td></tr>
+      <tr><td class="k">neg_msg</td><td>net</td><td>A malformed NIP-77 message closes the session with an error, never a loop</td></tr>
+      <tr><td class="k">url_canonical</td><td>core</td><td><code>canonical(canonical(u)) == canonical(u)</code>; no userinfo accepted</td></tr>
+      <tr><td class="k">nip11_doc</td><td>census</td><td>A huge or strange NIP-11 document does not grow memory over the limit (v0.5)</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">I progetti cargo-fuzz sono esclusi dal workspace (già così nel <code>Cargo.toml</code> di oggi) e si compilano con il toolchain nightly solo nel job notturno, 25 minuti per target.</p>
+  <p class="small muted">The cargo-fuzz projects are excluded from the workspace (already so in today's <code>Cargo.toml</code>). They build with the nightly toolchain only in the nightly job, 25 minutes per target.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-10</span>Quando gira il fuzz<span class="st pill open">da decidere</span></div>
-    <p class="why">Il fuzz trova i bug dei parser, ma solo dopo minuti o ore per target. Nel gate di ogni push costerebbe più di tutto il resto insieme.</p>
+    <div class="q"><span class="id">C-CODE-10</span>When fuzz runs<span class="st pill open">open</span></div>
+    <p class="why">Fuzz finds parser bugs, but only after minutes or hours per target. In the gate of each push it would cost more than everything else together.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Ogni notte nella CI ospitata, 25 minuti per target</b>, con il corpus salvato tra un'esecuzione e l'altra; un crash apre un'issue con l'input minimizzato, che diventa un test unitario. Contro: un bug può restare in <code>dev</code> fino al mattino.</div></li>
-      <li><span class="m">B</span><div><b>60 secondi per target in ogni PR</b> che tocca un parser. Prima del merge. Contro: 60 s trovano poco; allunga il gate senza dare la profondità del job notturno.</div></li>
-      <li><span class="m">C</span><div><b>Una volta alla settimana.</b> Meno minuti. Contro: tra un bug e la sua scoperta passano decine di merge.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Every night in hosted CI, 25 minutes per target</b>, with the corpus saved between runs. A crash opens an issue with the minimized input, which becomes a unit test. Con: a bug can stay in <code>dev</code> until morning.</div></li>
+      <li><span class="m">B</span><div><b>60 seconds per target in each PR</b> that touches a parser. Before the merge. Con: 60 s find little; it makes the gate longer without the depth of the nightly job.</div></li>
+      <li><span class="m">C</span><div><b>Once a week.</b> Fewer minutes. Con: tens of merges pass between a bug and its discovery.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="integrazione">
-  <h2>Integrazione con motori veri</h2>
-  <p>Il crate <code>store</code> ha una feature <code>testkit</code> con <code>TempDb</code>: crea un database <code>t_&lt;unix&gt;_&lt;random&gt;</code> in entrambi i motori, applica le migrazioni, crea gli utenti con i permessi reali. Gli altri crate lo usano come dev-dependency. Un errore dei motori si provoca davvero, non si simula: per esempio togliendo il permesso di <code>INSERT</code> su una tabella all'utente del writer.</p>
+<section class="s" id="integration-with-real-engines">
+  <h2>Integration with real engines</h2>
+  <p>The <code>store</code> crate has a <code>testkit</code> feature with <code>TempDb</code>. It creates a <code>t_&lt;unix&gt;_&lt;random&gt;</code> database in both engines, applies the migrations, and creates the users with the real permissions. The other crates use it as a dev-dependency. An engine error is caused for real, not simulated: for example, by removing the <code>INSERT</code> permission on a table from the writer user.</p>
   <pre class="code"><span class="c">// crates/store/tests/chain.rs</span>
 <span class="k">use</span> bigbrotr_store::testkit::{TempDb, fixtures};
 
@@ -829,12 +829,12 @@ test map_evicts_after_window ... <span class="ok">ok</span>
 
 test result: <span class="ok">ok</span>. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.62s
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Nomi dei test inventati ma presi dalle regole del piano: corpo prima dell'avvistamento, cursore dopo la conferma, una riga <code>lean</code> sostituita da una <code>full</code> dopo il merge (la regola della versione verificata su ClickHouse 26.8.56.12), ogni colonna con il suo codec.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Test names are invented but come from the plan rules: body before sighting, cursor after confirmation, a <code>lean</code> row replaced by a <code>full</code> one after the merge (the version rule checked on ClickHouse 26.8.56.12), each column with its codec.</p>
 </section>
 
-<section class="s" id="replay">
-  <h2>Il server di replay e i relay ostili</h2>
-  <p><code>replay</code> serve un archivio come se fosse una rete di relay: <code>REQ</code> a pagine, NIP-77, live a un ritmo scelto, attraverso socket WebSocket vere su loopback. Si usa in due modi: dentro un test (<code>Server::spawn</code>, in processo) e come immagine separata per la prova di carico (<code>bb-replay</code>). Non usa il codec di <code>net</code>: ha la sua codifica minima, così un errore di framing non può essere uguale ai due lati.</p>
+<section class="s" id="replay-server">
+  <h2>The replay server and the hostile relays</h2>
+  <p><code>replay</code> serves an archive as if it were a network of relays: paged <code>REQ</code>, NIP-77, live at a chosen rate, through real WebSocket sockets on loopback. It is used in two ways: inside a test (<code>Server::spawn</code>, in process) and as a separate image for the load test (<code>bb-replay</code>). It does not use the <code>net</code> codec: it has its own minimal encoding, so a framing error cannot be the same on both sides.</p>
   <pre class="code"><span class="c">// crates/bigbrotr/tests/hostile.rs · six hostile relays among 40 normal ones</span>
 <span class="k">let</span> net = replay::Server::spawn(replay::Config {
     corpus: fixtures::month(<span class="s">"2026-04"</span>, 1.0 / 64.0),     <span class="c">// a sample of a real month of the predecessor's archive</span>
@@ -850,70 +850,70 @@ test result: <span class="ok">ok</span>. 3 passed; 0 failed; 0 ignored; 0 measur
     ],
 }).<span class="k">await</span>;</pre>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Relay ostile</th><th>Cosa fa</th><th>Comportamento atteso del collector</th></tr></thead>
+    <thead><tr><th>Hostile relay</th><th>What it does</th><th>Expected collector behavior</th></tr></thead>
     <tbody>
-      <tr><td class="k">Flood</td><td>242 mesi di storia a 5,000 eventi/s</td><td>Limite per relay (live 500/s, burst 5,000) e credito dello storico: non affama gli altri</td></tr>
-      <tr><td class="k">Huge</td><td>Un messaggio di 64 MiB</td><td>Oltre 512 KiB (2 MiB in NIP-77): richiesta chiusa, marcatore di buco, riconnessione. La memoria non sale</td></tr>
-      <tr><td class="k">BadSigs</td><td>10,000 firme sbagliate al secondo</td><td>Sopra l'1% di invalidi: disconnessione. Le firme sbagliate diventano un contatore, mai un avvistamento</td></tr>
-      <tr><td class="k">Slow</td><td>1 byte al secondo</td><td>30 s di silenzio dentro una richiesta: marcatore di buco; il permesso torna nel pool</td></tr>
-      <tr><td class="k">SameSecond</td><td>600 eventi con lo stesso <code>created_at</code></td><td>Una pagina piena dentro un secondo: buco <code>saturated</code>, poi divisione per tipo</td></tr>
-      <tr><td class="k">Advertise</td><td>Annuncia 1 M id in NIP-77 e non ne serve nessuno</td><td>Al limite di 1 M <code>wanted</code> per relay perde il credito NIP-77; la sessione finisce con <code>missing</code> &gt; 0, mai <code>ok</code></td></tr>
+      <tr><td class="k">Flood</td><td>242 months of history at 5,000 events/s</td><td>Per-relay limit (live 500/s, burst 5,000) and history credit: it does not starve the others</td></tr>
+      <tr><td class="k">Huge</td><td>One 64 MiB message</td><td>Over 512 KiB (2 MiB in NIP-77): request closed, gap marker, reconnect. Memory does not rise</td></tr>
+      <tr><td class="k">BadSigs</td><td>10,000 wrong signatures per second</td><td>Above 1% invalid: disconnect. Wrong signatures become a counter, never a sighting</td></tr>
+      <tr><td class="k">Slow</td><td>1 byte per second</td><td>30 s of silence inside a request: gap marker; the permit goes back to the pool</td></tr>
+      <tr><td class="k">SameSecond</td><td>600 events with the same <code>created_at</code></td><td>A full page inside one second: <code>saturated</code> gap, then split by kind</td></tr>
+      <tr><td class="k">Advertise</td><td>Announces 1 M ids in NIP-77 and serves none</td><td>At the limit of 1 M <code>wanted</code> per relay it loses the NIP-77 credit; the session ends with <code>missing</code> &gt; 0, never <code>ok</code></td></tr>
     </tbody>
   </table></div>
-  <p>Pass value (riga 5 della prova di carico): con i sei ostili attivi, il p95 del ritardo live degli altri relay cambia meno del 10% e il loro ritardo di watermark resta sotto 5 s. Nel gate gira una versione piccola (pochi secondi, campione 1/64) che controlla i comportamenti; i numeri si misurano nella prova di carico.</p>
+  <p>Pass value (row 5 of the load test): with the six hostile relays active, the live delay p95 of the other relays changes by less than 10% and their watermark delay stays under 5 s. The gate runs a small version (a few seconds, 1/64 sample) that checks the behaviors; the numbers are measured in the load test.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-11</span>Il server di replay usa il codec di <code>net</code>?<span class="st pill open">da decidere</span></div>
-    <p class="why">Riusare il codice è la regola. Qui la regola si scontra con lo scopo del test: se i due lati condividono un bug di framing, il test passa.</p>
+    <div class="q"><span class="id">C-CODE-11</span>Does the replay server use the <code>net</code> codec?<span class="st pill open">open</span></div>
+    <p class="why">Reusing code is the rule. Here the rule conflicts with the purpose of the test: if the two sides share a framing bug, the test passes.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>No: una codifica propria e minima in <code>replay</code></b> (~300 righe in tutto), che usa solo i tipi di <code>core</code>. Un bug di framing di <code>net</code> diventa un test rosso. Contro: due codifiche dello stesso protocollo nel repository.</div></li>
-      <li><span class="m">B</span><div><b>Sì, riusa <code>net::msg</code>.</b> Meno codice. Contro: <code>replay</code> dipende da <code>net</code>, e un errore simmetrico passa inosservato fino al primo relay vero.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>No: its own minimal encoding in <code>replay</code></b> (~300 lines in total), using only <code>core</code> types. A framing bug in <code>net</code> becomes a red test. Con: two encodings of the same protocol in the repository.</div></li>
+      <li><span class="m">B</span><div><b>Yes, reuse <code>net::msg</code>.</b> Less code. Con: <code>replay</code> depends on <code>net</code>, and a symmetric error goes unnoticed until the first real relay.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="carico">
-  <h2>La prova di carico L</h2>
-  <p>Risponde a una domanda: <b>una coda tra due stadi sta nascondendo un collo di bottiglia?</b> Il server di replay serve l'archivio del predecessore come relay, attraverso socket vere, dentro lo stack di <code>compose.yaml</code> con <code>memory = "24GB"</code> e le letture attive. Gradini di 20 minuti a 1, 10, 50 e 100 volte il live, fino al primo stadio che satura; il rapporto lo nomina. La memoria passa sul <code>memory.current</code> del cgroup e su <code>oom_kill</code> = 0, mai sulla RSS.</p>
+<section class="s" id="load-test-l">
+  <h2>Load test L</h2>
+  <p>It answers one question: <b>is a queue between two stages hiding a bottleneck?</b> The replay server serves the predecessor's archive as relays, through real sockets, inside the <code>compose.yaml</code> stack with <code>memory = "24GB"</code> and reads active. Steps of 20 minutes at 1, 10, 50 and 100 times live, up to the first stage that saturates; the report names it. Memory passes on the cgroup <code>memory.current</code> and on <code>oom_kill</code> = 0, never on RSS.</p>
   <div class="stats">
-    <div class="stat"><b>10 M/giorno</b><span>1 × live: 115.7 eventi/s, 2,671 copie/s a r = 23.08</span></div>
-    <div class="stat"><b>3,858/s</b><span>eventi, pass della riga 2 (10 G eventi in 30 giorni a r = 35)</span></div>
-    <div class="stat"><b>135,000/s</b><span>avvistamenti, pass della riga 2</span></div>
-    <div class="stat"><b>241/s</b><span>eventi del collector Python, per confronto <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>10 M/day</b><span>1 × live: 115.7 events/s, 2,671 copies/s at r = 23.08</span></div>
+    <div class="stat"><b>3,858/s</b><span>events, pass of row 2 (10 G events in 30 days at r = 35)</span></div>
+    <div class="stat"><b>135,000/s</b><span>sightings, pass of row 2</span></div>
+    <div class="stat"><b>241/s</b><span>events of the Python collector, for comparison <span class="pill meas">meas</span></span></div>
   </div>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Riga</th><th>Condizione</th><th>Pass value (scritto prima di misurare)</th></tr></thead>
+    <thead><tr><th>Row</th><th>Condition</th><th>Pass value (written before measuring)</th></tr></thead>
     <tbody>
-      <tr><td class="k">1</td><td>1 × e 10 × live</td><td>A 1 ×: collector al massimo 1 core, ClickHouse 2. A 10 ×: live p95 ≤ 5 s, catena ≤ 50% dell'epoca, parti ≤ 100, 0 pause di lettura</td></tr>
-      <tr><td class="k">2</td><td>Saturazione</td><td>Almeno 3,858 eventi/s e 135,000 avvistamenti/s; 0 errori di memoria</td></tr>
-      <tr><td class="k">3</td><td>1 × live più storico illimitato, NIP-77 compreso, 1 h, <code>bandwidth = "20MB/s"</code></td><td>Live p95 ≤ 5 s; il credito si assesta entro 5 min dentro il 25%; memoria del collector negli ultimi 10 min ≤ 1.1 × i primi, sotto la quota; ClickHouse sotto la quota; storico ricevuto ≤ 21 MB/s; parti sotto 600; 0 insert ritardati o rifiutati</td></tr>
-      <tr><td class="k">4</td><td>ClickHouse fermo per 60 s</td><td>I socket si fermano; memoria sotto il limite; ripresa sotto 30 s; nessuna epoca confermata persa</td></tr>
-      <tr><td class="k">5</td><td>I sei relay ostili</td><td>Live p95 degli altri cambia meno del 10%; il loro ritardo di watermark sotto 5 s</td></tr>
-      <tr><td class="k">6</td><td>Ricostruzione di <code>id_index</code> a 10 × live</td><td>Live p95 ≤ 5 s</td></tr>
-      <tr><td class="k">7</td><td>Dati di ClickHouse su un volume di 8 GiB</td><td>Guardia dello storico: credito 0 entro 2 tick. Guardia della raccolta: live in pausa, 0 insert rifiutati. Spazio liberato: ripresa sotto 60 s</td></tr>
+      <tr><td class="k">1</td><td>1 × and 10 × live</td><td>At 1 ×: collector at most 1 core, ClickHouse 2. At 10 ×: live p95 ≤ 5 s, chain ≤ 50% of the epoch, parts ≤ 100, 0 read pauses</td></tr>
+      <tr><td class="k">2</td><td>Saturation</td><td>At least 3,858 events/s and 135,000 sightings/s; 0 memory errors</td></tr>
+      <tr><td class="k">3</td><td>1 × live plus unlimited history, NIP-77 included, 1 h, <code>bandwidth = "20MB/s"</code></td><td>Live p95 ≤ 5 s; the credit settles within 5 min inside 25%; collector memory in the last 10 min ≤ 1.1 × the first, under the share; ClickHouse under the share; history received ≤ 21 MB/s; parts under 600; 0 delayed or rejected inserts</td></tr>
+      <tr><td class="k">4</td><td>ClickHouse down for 60 s</td><td>Sockets stop; memory under the limit; recovery under 30 s; no confirmed epoch lost</td></tr>
+      <tr><td class="k">5</td><td>The six hostile relays</td><td>Live p95 of the others changes by less than 10%; their watermark delay under 5 s</td></tr>
+      <tr><td class="k">6</td><td>Rebuild of <code>id_index</code> at 10 × live</td><td>Live p95 ≤ 5 s</td></tr>
+      <tr><td class="k">7</td><td>ClickHouse data on an 8 GiB volume</td><td>History guard: credit 0 within 2 ticks. Collection guard: live paused, 0 rejected inserts. Space freed: recovery under 60 s</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Righe e valori da <code>docs/ARCHITECTURE.md</code>, "Load test L". Ogni release che cambia il percorso di scrittura o aggiunge un lavoro in background ripassa la riga 3 con quel lavoro attivo.</p>
+  <p class="small muted">Rows and values from <code>docs/ARCHITECTURE.md</code>, "Load test L". Each release that changes the write path or adds a background job passes row 3 again with that job active.</p>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 320" role="img" aria-label="Esempio di rapporto: gradini di carico offerto e confermato, scala logaritmica">
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 320" role="img" aria-label="Report example: steps of offered and confirmed load, log scale">
     <g class="grid"><line x1="120" y1="260" x2="920" y2="260"/><line x1="120" y1="205" x2="920" y2="205"/><line x1="120" y1="150" x2="920" y2="150"/><line x1="120" y1="95" x2="920" y2="95"/><line x1="120" y1="40" x2="920" y2="40"/></g>
     <g font-size="11.5" class="tm" text-anchor="end"><text x="110" y="264">10</text><text x="110" y="209">100</text><text x="110" y="154">1k</text><text x="110" y="99">10k</text><text x="110" y="44">100k</text></g>
-    <text x="20" y="150" font-size="11.5" class="tm" transform="rotate(-90 20 150)" text-anchor="middle">eventi/s (log)</text>
+    <text x="20" y="150" font-size="11.5" class="tm" transform="rotate(-90 20 150)" text-anchor="middle">events/s (log)</text>
     <g class="grid"><line x1="320" y1="40" x2="320" y2="260"/><line x1="520" y1="40" x2="520" y2="260"/><line x1="720" y1="40" x2="720" y2="260"/></g>
     <g font-size="12" text-anchor="middle"><text x="220" y="282">1 × live</text><text x="420" y="282">10 ×</text><text x="620" y="282">50 ×</text><text x="820" y="282">100 ×</text></g>
     <g font-size="11" text-anchor="middle" class="tm"><text x="220" y="298">20 min</text><text x="420" y="298">20 min</text><text x="620" y="298">20 min</text><text x="820" y="298">20 min</text></g>
     <path d="M120,117.8 H920" class="ew"/>
-    <text x="126" y="111" font-size="11" class="twarn">pass riga 2: ≥ 3,858 eventi/s</text>
+    <text x="126" y="111" font-size="11" class="twarn">row 2 pass: ≥ 3,858 events/s</text>
     <path d="M120,201.5 H320 V146.5 H520 V108 H720 V91.5 H920" class="ea"/>
     <path d="M120,203.5 H320 V148.5 H520 V110 H720 V100.6 H920" class="eok"/>
-    <text x="820" y="84" font-size="11.5" text-anchor="middle" class="ta">offerto 11,570/s</text>
-    <text x="820" y="138" font-size="11.5" text-anchor="middle" class="tok">confermato 7,900/s</text>
-    <text x="820" y="156" font-size="11" text-anchor="middle" class="tm">primo stadio saturo: store</text>
-    <text x="820" y="171" font-size="11" text-anchor="middle" class="tm">(catena 61% dell'epoca)</text>
-    <rect x="140" y="56" width="12" height="3" class="fa"/><text x="158" y="61" font-size="11.5">offerto dal replay</text>
-    <rect x="290" y="56" width="12" height="3" class="fo"/><text x="308" y="61" font-size="11.5">confermato nelle epoche</text>
+    <text x="820" y="84" font-size="11.5" text-anchor="middle" class="ta">offered 11,570/s</text>
+    <text x="820" y="138" font-size="11.5" text-anchor="middle" class="tok">confirmed 7,900/s</text>
+    <text x="820" y="156" font-size="11" text-anchor="middle" class="tm">first saturated stage: store</text>
+    <text x="820" y="171" font-size="11" text-anchor="middle" class="tm">(chain 61% of the epoch)</text>
+    <rect x="140" y="56" width="12" height="3" class="fa"/><text x="158" y="61" font-size="11.5">offered by replay</text>
+    <rect x="290" y="56" width="12" height="3" class="fo"/><text x="308" y="61" font-size="11.5">confirmed in epochs</text>
   </svg>
-  <div class="cap"><span class="pill mock">mockup</span> Forma del grafico che il rapporto produce. Le linee offerto e confermato sono sovrapposte finché nessuno stadio satura; il primo gradino in cui si separano nomina lo stadio. I valori a 100 × e lo stadio saturo sono inventati.</div></div>
+  <div class="cap"><span class="pill mock">mockup</span> Shape of the chart that the report produces. The offered and confirmed lines overlap while no stage saturates; the first step where they split names the stage. The values at 100 × and the saturated stage are invented.</div></div>
 
   <div class="term"><span class="p">$</span> <span class="cmd">tools/longrun show loadtest --last</span>
 load test L · bigbrotr dev-4e1a9c2 · memory = "24GB" · replay 1,500 relays · 2027-01-14 02:10Z
@@ -940,46 +940,46 @@ row  check                                     pass value               measured
 oom_kill 0 · first saturated stage: store (chain 61 % of the epoch at 100×)
 <span class="err">✗ 1 row failed</span> · issue #212 "loadtest row 6: rebuild starves the chain" opened, label correctness
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Tutti i valori misurati sono inventati. Una riga rossa non blocca il lavoro in corso: apre un'issue <code>correctness</code>, che passa davanti alle altre, e blocca il tag della release.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> All measured values are invented. A red row does not block the work in progress. It opens a <code>correctness</code> issue, which goes ahead of the others, and it blocks the release tag.</p>
 </section>
 
-<section class="s" id="crash">
-  <h2>Il crash drill</h2>
-  <p>La catena promette: un'epoca confermata è su disco. <code>kill -9</code> non lo prova, perché la page cache del kernel sopravvive al processo e i dati non sincronizzati arrivano comunque su disco: il test passerebbe anche senza fsync. Il crash drill fa perdere la page cache davvero.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="Un ciclo del crash drill">
+<section class="s" id="crash-drill">
+  <h2>The crash drill</h2>
+  <p>The chain promises: a confirmed epoch is on disk. <code>kill -9</code> does not prove it, because the kernel page cache survives the process and unsynced data still reaches the disk. The test would pass even without fsync. The crash drill really makes the page cache get lost.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 250" role="img" aria-label="One cycle of the crash drill">
     <defs><marker id="kA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
     <rect x="20" y="50" width="172" height="90" rx="8" class="b"/>
-    <text x="106" y="80" font-size="13" font-weight="600" text-anchor="middle">1 · carico</text>
-    <text x="106" y="100" font-size="11" text-anchor="middle" class="tm">10 × live dal replay</text>
-    <text x="106" y="116" font-size="11" text-anchor="middle" class="tm">per un tempo casuale</text>
+    <text x="106" y="80" font-size="13" font-weight="600" text-anchor="middle">1 · load</text>
+    <text x="106" y="100" font-size="11" text-anchor="middle" class="tm">10 × live from replay</text>
+    <text x="106" y="116" font-size="11" text-anchor="middle" class="tm">for a random time</text>
     <rect x="214" y="50" width="172" height="90" rx="8" class="bi"/>
-    <text x="300" y="80" font-size="13" font-weight="600" text-anchor="middle">2 · registro esterno</text>
-    <text x="300" y="100" font-size="11" text-anchor="middle" class="tm">il writer scrive id e righe</text>
-    <text x="300" y="116" font-size="11" text-anchor="middle" class="tm">di ogni epoca confermata</text>
-    <text x="300" y="131" font-size="11" text-anchor="middle" class="tm">fuori dallo store</text>
+    <text x="300" y="80" font-size="13" font-weight="600" text-anchor="middle">2 · external log</text>
+    <text x="300" y="100" font-size="11" text-anchor="middle" class="tm">the writer writes id and rows</text>
+    <text x="300" y="116" font-size="11" text-anchor="middle" class="tm">of each confirmed epoch</text>
+    <text x="300" y="131" font-size="11" text-anchor="middle" class="tm">outside the store</text>
     <rect x="408" y="50" width="172" height="90" rx="8" class="bw"/>
-    <text x="494" y="80" font-size="13" font-weight="600" text-anchor="middle">3 · perdita</text>
-    <text x="494" y="100" font-size="11" text-anchor="middle" class="tm">LazyFS scarta le scritture</text>
-    <text x="494" y="116" font-size="11" text-anchor="middle" class="tm">non sincronizzate dei</text>
-    <text x="494" y="131" font-size="11" text-anchor="middle" class="tm">dati di ClickHouse</text>
+    <text x="494" y="80" font-size="13" font-weight="600" text-anchor="middle">3 · loss</text>
+    <text x="494" y="100" font-size="11" text-anchor="middle" class="tm">LazyFS drops the writes</text>
+    <text x="494" y="116" font-size="11" text-anchor="middle" class="tm">not synced of the</text>
+    <text x="494" y="131" font-size="11" text-anchor="middle" class="tm">ClickHouse data</text>
     <rect x="602" y="50" width="172" height="90" rx="8" class="b"/>
-    <text x="688" y="80" font-size="13" font-weight="600" text-anchor="middle">4 · riavvio</text>
-    <text x="688" y="100" font-size="11" text-anchor="middle" class="tm">motori e collect</text>
-    <text x="688" y="116" font-size="11" text-anchor="middle" class="tm">ripartono dal watermark</text>
+    <text x="688" y="80" font-size="13" font-weight="600" text-anchor="middle">4 · restart</text>
+    <text x="688" y="100" font-size="11" text-anchor="middle" class="tm">engines and collect</text>
+    <text x="688" y="116" font-size="11" text-anchor="middle" class="tm">restart from the watermark</text>
     <rect x="796" y="50" width="184" height="90" rx="8" class="bo"/>
-    <text x="888" y="80" font-size="13" font-weight="600" text-anchor="middle">5 · verifica</text>
-    <text x="888" y="100" font-size="11" text-anchor="middle" class="tm">ogni epoca del registro</text>
-    <text x="888" y="116" font-size="11" text-anchor="middle" class="tm">è presente · doctor:</text>
-    <text x="888" y="131" font-size="11" text-anchor="middle" class="tm">0 in ogni invariante</text>
+    <text x="888" y="80" font-size="13" font-weight="600" text-anchor="middle">5 · check</text>
+    <text x="888" y="100" font-size="11" text-anchor="middle" class="tm">each epoch of the log</text>
+    <text x="888" y="116" font-size="11" text-anchor="middle" class="tm">is present · doctor:</text>
+    <text x="888" y="131" font-size="11" text-anchor="middle" class="tm">0 in each invariant</text>
     <path d="M192,95 H212" class="e" marker-end="url(#kA)"/>
     <path d="M386,95 H406" class="e" marker-end="url(#kA)"/>
     <path d="M580,95 H600" class="e" marker-end="url(#kA)"/>
     <path d="M774,95 H794" class="e" marker-end="url(#kA)"/>
     <path d="M888,140 V196 H106 V142" class="ed" marker-end="url(#kA)"/>
-    <text x="497" y="216" font-size="11.5" text-anchor="middle" class="tm">ciclo successivo · 20 cicli · un'epoca mancante = fallimento, con il suo id</text>
-    <text x="494" y="36" font-size="11.5" text-anchor="middle" class="ta">la page cache sparisce: solo ciò che è stato sincronizzato resta</text>
+    <text x="497" y="216" font-size="11.5" text-anchor="middle" class="tm">next cycle · 20 cycles · one missing epoch = failure, with its id</text>
+    <text x="494" y="36" font-size="11.5" text-anchor="middle" class="ta">the page cache disappears: only what was synced remains</text>
   </svg>
-  <div class="cap">Job <code>crash</code> di longrun, criterio d'uscita di v0.2. Alternativa a LazyFS: lo spegnimento brusco di una macchina di prova, se LazyFS non può girare senza privilegi.</div></div>
+  <div class="cap">Longrun <code>crash</code> job, exit criterion of v0.2. Alternative to LazyFS: the hard power-off of a test machine, if LazyFS cannot run without privileges.</div></div>
   <div class="term"><span class="p">$</span> <span class="cmd">tools/longrun show crash --last</span>
 crash drill · bigbrotr dev-91c07ab · 20 cycles at 10× live · lazyfs on /var/lib/clickhouse
 cycle  load      acked epochs  lost unsynced  present after restart  invariants
@@ -990,23 +990,23 @@ cycle  load      acked epochs  lost unsynced  present after restart  invariants
 20     5 min 51  176           1.9 MB         176 / 176 <span class="ok">✓</span>             0 <span class="ok">✓</span>
 <span class="ok">✓</span> 20 of 20 cycles · 2,914 acknowledged epochs · 0 lost · 0 invariant violations
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> La colonna "lost unsynced" prova che il drill ha davvero buttato via dati: un drill in cui non si perde niente non prova niente.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The "lost unsynced" column proves that the drill really threw data away. A drill where nothing is lost proves nothing.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-12</span>Come si prova che una conferma è durevole<span class="st pill rec">deciso 2026-12-09, da confermare</span></div>
-    <p class="why">È la promessa centrale della catena di scrittura. Un test che passerebbe anche senza fsync è peggio di nessun test, perché dà fiducia falsa.</p>
+    <div class="q"><span class="id">C-CODE-12</span>How to prove that a confirmation is durable<span class="st pill rec">decided 2026-12-09, to confirm</span></div>
+    <p class="why">This is the central promise of the write chain. A test that would pass even without fsync is worse than no test, because it gives false confidence.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>LazyFS sotto i dati di ClickHouse, 20 cicli a 10 × live</b>, con un registro delle epoche fuori dallo store. Perde davvero la page cache, ripetibile, automatico. Contro: LazyFS usa FUSE; su alcune macchine serve un privilegio.</div></li>
-      <li><span class="m">B</span><div><b><code>kill -9</code> dei processi.</b> Facile ovunque. Contro: la page cache sopravvive, il test passa anche senza fsync.</div></li>
-      <li><span class="m">C</span><div><b>Spegnimento brusco di una macchina di prova.</b> La perdita più realistica. Contro: lento, difficile da automatizzare; resta come ripiego.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>LazyFS under the ClickHouse data, 20 cycles at 10 × live</b>, with a log of epochs outside the store. It really loses the page cache; repeatable, automatic. Con: LazyFS uses FUSE; on some machines it needs a privilege.</div></li>
+      <li><span class="m">B</span><div><b><code>kill -9</code> of the processes.</b> Easy everywhere. Con: the page cache survives, and the test passes even without fsync.</div></li>
+      <li><span class="m">C</span><div><b>Hard power-off of a test machine.</b> The most realistic loss. Con: slow, hard to automate; it stays as a fallback.</div></li>
     </ol>
-    <div class="dep">Riga di DECISIONS 2026-12-09 (crash drill).</div>
+    <div class="dep">DECISIONS row 2026-12-09 (crash drill).</div>
   </div>
 </section>
 
-<section class="s" id="accettazione">
-  <h2>I controlli di accettazione</h2>
-  <p>Ogni criterio d'uscita di una release ha un controllo in <code>tests/acceptance/</code>: uno script che gira contro lo stack in esecuzione e legge solo le uscite <code>--json</code> del prodotto. Li scrive il proprietario, il percorso è protetto (una PR che lo tocca aspetta lui), e gli agenti non possono modificarli: così nessuno può rendere verde una release cambiando il controllo. Questo è il controllo vero di v0.1, già nel repository:</p>
+<section class="s" id="acceptance-checks">
+  <h2>The acceptance checks</h2>
+  <p>Each exit criterion of a release has a check in <code>tests/acceptance/</code>: a script that runs against the running stack and reads only the <code>--json</code> outputs of the product. The owner writes them, and the path is protected (a PR that touches it waits for him). Agents cannot change them, so nobody can make a release green by changing the check. This is the real v0.1 check, already in the repository:</p>
   <pre class="code"><span class="c">#!/bin/sh
 # v0.1 exit: 65 minutes of `collect` (one hour of span plus the start-up) on the 20 relays of config/tracer-relays.txt,
 # in the stack of compose.yaml, leaves a record that breaks no write rule. BB is the binary inside the collect service.</span>
@@ -1019,77 +1019,77 @@ $BB doctor --json | jq -e '
   .sightings_without_event == 0 and .sessions_beyond_data == 0 and .cursors_beyond_data == 0 and
   .relay_rows_missing == 0
 ' &gt; /dev/null</pre>
-  <p class="termcap">Dal repository: <code>tests/acceptance/v0.1-collect.sh</code>. Gli altri due controlli di v0.1 verificano <code>scrub</code> (ogni evento salvato ricontrollato, 0 cattivi) e la CI (sotto 10 minuti, l'artefatto stampa la versione giusta).</p>
+  <p class="termcap">From the repository: <code>tests/acceptance/v0.1-collect.sh</code>. The other two v0.1 checks verify <code>scrub</code> (each stored event checked again, 0 bad) and the CI (under 10 minutes, the artefact prints the right version).</p>
   <div class="term"><span class="p">$</span> <span class="cmd">tests/acceptance/run v0.1</span>
 v0.1-ci.sh        newest green run on dev: 7 min 41 s · artefact prints bigbrotr 0.1.0            <span class="ok">✓</span>
 v0.1-collect.sh   events 412,883 · sightings 3,104,226 · relays 19 · span 3,912 s · invariants 0  <span class="ok">✓</span>
 v0.1-scrub.sh     checked 412,883 = events · bad 0                                                <span class="ok">✓</span>
 <span class="ok">✓</span> 3 of 3 · v0.1 exit criteria met
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Conteggi inventati. Per il prodotto aperto lo stesso script è anche la prova più semplice che un'installazione nuova funziona: chiunque può lanciarlo dopo un'ora di raccolta.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Counts are invented. For the open product the same script is also the simplest proof that a new install works: anyone can run it after one hour of collection.</p>
 </section>
 
-<section class="s" id="ci">
-  <h2>I livelli di CI</h2>
-  <p>Ogni controllo gira una volta per commit, nel posto più economico che lo può fare. Nessun controllo ne ripete uno già passato sullo stesso codice. Quelli sopra i 10 minuti non bloccano nessuno: girano a parte e, se falliscono, aprono un'issue.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 330" role="img" aria-label="Livelli di CI dal commit alla release">
+<section class="s" id="ci-levels">
+  <h2>The CI levels</h2>
+  <p>Each check runs once per commit, in the cheapest place that can run it. No check repeats one that already passed on the same code. Checks over 10 minutes block nobody: they run separately and, if they fail, they open an issue.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 330" role="img" aria-label="CI levels from commit to release">
     <defs><marker id="tA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
     <marker id="tAa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
-    <text x="20" y="28" font-size="12" font-weight="600" class="tm">BLOCCANO</text>
+    <text x="20" y="28" font-size="12" font-weight="600" class="tm">BLOCK</text>
     <rect x="20" y="40" width="170" height="80" rx="8" class="bi"/>
     <text x="105" y="64" font-size="13" font-weight="600" text-anchor="middle">T0 · gate fast</text>
     <text x="105" y="82" font-size="11" text-anchor="middle" class="tm">fmt · clippy -D warnings</text>
     <text x="105" y="97" font-size="11" text-anchor="middle" class="tm">pre-push · &lt; 1 min</text>
-    <text x="105" y="112" font-size="11" text-anchor="middle" class="ta">blocca il push</text>
+    <text x="105" y="112" font-size="11" text-anchor="middle" class="ta">blocks the push</text>
     <rect x="220" y="40" width="200" height="80" rx="8" class="bi"/>
     <text x="320" y="64" font-size="13" font-weight="600" text-anchor="middle">T1 · gate full</text>
-    <text x="320" y="82" font-size="11" text-anchor="middle" class="tm">checkout pulito · motori veri</text>
+    <text x="320" y="82" font-size="11" text-anchor="middle" class="tm">clean checkout · real engines</text>
     <text x="320" y="97" font-size="11" text-anchor="middle" class="tm">cargo test --workspace</text>
-    <text x="320" y="112" font-size="11" text-anchor="middle" class="ta">blocca il merge</text>
+    <text x="320" y="112" font-size="11" text-anchor="middle" class="ta">blocks the merge</text>
     <rect x="450" y="40" width="220" height="80" rx="8" class="bo"/>
-    <text x="560" y="64" font-size="13" font-weight="600" text-anchor="middle">T2 · CI ospitata su dev</text>
-    <text x="560" y="82" font-size="11" text-anchor="middle" class="tm">build a freddo · release · immagine</text>
+    <text x="560" y="64" font-size="13" font-weight="600" text-anchor="middle">T2 · hosted CI on dev</text>
+    <text x="560" y="82" font-size="11" text-anchor="middle" class="tm">cold build · release · image</text>
     <text x="560" y="97" font-size="11" text-anchor="middle" class="tm">cargo audit · &lt; 10 min</text>
-    <text x="560" y="112" font-size="11" text-anchor="middle" class="ta">blocca la promozione a main</text>
+    <text x="560" y="112" font-size="11" text-anchor="middle" class="ta">blocks promotion to main</text>
     <rect x="700" y="40" width="280" height="80" rx="8" class="ba"/>
     <text x="840" y="64" font-size="13" font-weight="600" text-anchor="middle">T6 · acceptance</text>
-    <text x="840" y="82" font-size="11" text-anchor="middle" class="tm">tests/acceptance sullo stack</text>
-    <text x="840" y="97" font-size="11" text-anchor="middle" class="tm">più le righe dei longrun della release</text>
-    <text x="840" y="112" font-size="11" text-anchor="middle" class="ta">blocca il tag</text>
+    <text x="840" y="82" font-size="11" text-anchor="middle" class="tm">tests/acceptance on the stack</text>
+    <text x="840" y="97" font-size="11" text-anchor="middle" class="tm">plus the longrun rows of the release</text>
+    <text x="840" y="112" font-size="11" text-anchor="middle" class="ta">blocks the tag</text>
     <path d="M190,80 H218" class="ea" marker-end="url(#tAa)"/>
     <path d="M420,80 H448" class="ea" marker-end="url(#tAa)"/>
     <path d="M670,80 H698" class="ea" marker-end="url(#tAa)"/>
-    <text x="20" y="168" font-size="12" font-weight="600" class="tm">NON BLOCCANO · aprono un'issue rossa</text>
+    <text x="20" y="168" font-size="12" font-weight="600" class="tm">DO NOT BLOCK · open a red issue</text>
     <rect x="20" y="180" width="300" height="80" rx="8" class="b"/>
-    <text x="170" y="204" font-size="13" font-weight="600" text-anchor="middle">T3 · notturno</text>
-    <text x="170" y="222" font-size="11" text-anchor="middle" class="tm">fuzz, 25 min per target, toolchain nightly</text>
-    <text x="170" y="237" font-size="11" text-anchor="middle" class="tm">il gate notturno salta se la testa di dev</text>
-    <text x="170" y="252" font-size="11" text-anchor="middle" class="tm">ha già un run verde; il fuzz gira sempre</text>
+    <text x="170" y="204" font-size="13" font-weight="600" text-anchor="middle">T3 · nightly</text>
+    <text x="170" y="222" font-size="11" text-anchor="middle" class="tm">fuzz, 25 min per target, nightly toolchain</text>
+    <text x="170" y="237" font-size="11" text-anchor="middle" class="tm">the nightly gate skips if the head of dev</text>
+    <text x="170" y="252" font-size="11" text-anchor="middle" class="tm">already has a green run; fuzz always runs</text>
     <rect x="350" y="180" width="300" height="80" rx="8" class="b"/>
-    <text x="500" y="204" font-size="13" font-weight="600" text-anchor="middle">T4 · giornaliero</text>
-    <text x="500" y="222" font-size="11" text-anchor="middle" class="tm">cargo-mutants sui crate critici cambiati</text>
-    <text x="500" y="237" font-size="11" text-anchor="middle" class="tm">dall'ultimo risultato ok</text>
+    <text x="500" y="204" font-size="13" font-weight="600" text-anchor="middle">T4 · daily</text>
+    <text x="500" y="222" font-size="11" text-anchor="middle" class="tm">cargo-mutants on the changed critical crates</text>
+    <text x="500" y="237" font-size="11" text-anchor="middle" class="tm">since the last ok result</text>
     <text x="500" y="252" font-size="11" text-anchor="middle" class="tm">-j 2 · --timeout 300</text>
     <rect x="680" y="180" width="300" height="80" rx="8" class="bw"/>
-    <text x="830" y="204" font-size="13" font-weight="600" text-anchor="middle">T5 · longrun su cambiamento</text>
-    <text x="830" y="222" font-size="11" text-anchor="middle" class="tm">load test L, crash drill, misure degli studi</text>
-    <text x="830" y="237" font-size="11" text-anchor="middle" class="tm">dovuto quando un suo percorso cambia</text>
-    <text x="830" y="252" font-size="11" text-anchor="middle" class="tm">ore · core riservati alla misura</text>
+    <text x="830" y="204" font-size="13" font-weight="600" text-anchor="middle">T5 · longrun on change</text>
+    <text x="830" y="222" font-size="11" text-anchor="middle" class="tm">load test L, crash drill, study measurements</text>
+    <text x="830" y="237" font-size="11" text-anchor="middle" class="tm">due when one of its paths changes</text>
+    <text x="830" y="252" font-size="11" text-anchor="middle" class="tm">hours · cores reserved for measurement</text>
     <path d="M830,180 V150 H900 V122" class="ed" marker-end="url(#tA)"/>
-    <text x="20" y="300" font-size="11.5" class="tm">Ogni job fallito di T2–T5 apre un'issue "ci/JOB failed" che passa davanti al lavoro nuovo; main resta all'ultimo commit verde.</text>
+    <text x="20" y="300" font-size="11.5" class="tm">Each failed T2–T5 job opens an issue "ci/JOB failed" that goes ahead of new work; main stays at the last green commit.</text>
   </svg>
-  <div class="cap">Un job longrun è dovuto solo quando il percorso che richiede esiste in <code>dev</code> e uno dei suoi percorsi è cambiato dal suo ultimo risultato. Nessun agente aspetta un controllo lungo: il risultato arriva dopo, come issue o come riga verde in <code>tools/status</code>.</div></div>
+  <div class="cap">A longrun job is due only when the path it needs exists in <code>dev</code> and one of its paths changed since its last result. No agent waits for a long check: the result comes later, as an issue or as a green row in <code>tools/status</code>.</div></div>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Livello</th><th>Cosa esegue</th><th>Dove</th><th>Tempo</th><th>Se fallisce</th></tr></thead>
+    <thead><tr><th>Level</th><th>What it runs</th><th>Where</th><th>Time</th><th>If it fails</th></tr></thead>
     <tbody>
-      <tr><td class="k">T0 gate fast</td><td><code>cargo fmt --check</code>, <code>cargo clippy --workspace --all-targets --locked -D warnings</code>, nessun percorso assoluto tracciato</td><td>macchina di chi sviluppa, hook pre-push</td><td>&lt; 1 min, cache calda</td><td>il push non parte</td></tr>
-      <tr><td class="k">T1 gate full</td><td>T0 in un checkout pulito, motori di test, <code>cargo test --workspace --locked</code> (unit, property, differential, integration, replay piccolo, layers, freschezza dei file generati)</td><td>macchina di sviluppo o runner; stato <code>gate/full</code></td><td>obiettivo &lt; 10 min <span class="pill est">est</span></td><td>la PR non si unisce</td></tr>
-      <tr><td class="k">T2 CI ospitata</td><td>gate full da freddo con cache delle dipendenze per <code>Cargo.lock</code>; l'unica build release; immagine <code>dev-&lt;sha&gt;</code>; <code>cargo audit</code></td><td>GitHub Actions, a ogni push su <code>dev</code></td><td>&lt; 10 min (criterio di v0.1)</td><td>issue rossa; main non avanza</td></tr>
-      <tr><td class="k">T3 notturno</td><td>fuzz per target</td><td>GitHub Actions</td><td>25 min per target</td><td>issue con l'input minimizzato</td></tr>
-      <tr><td class="k">T4 giornaliero</td><td><code>cargo mutants</code> sui crate critici cambiati</td><td>longrun</td><td>stimato 10–30 h per una milestone intera, per questo solo il diff</td><td>issue: un mutante sopravvissuto vuol dire un test mancante</td></tr>
-      <tr><td class="k">T5 longrun</td><td>load test L, crash drill, misure</td><td>macchina con core riservati</td><td>ore</td><td>issue <code>correctness</code>; blocca il tag</td></tr>
-      <tr><td class="k">T6 acceptance</td><td><code>tests/acceptance/run vX</code></td><td>lo stack della release</td><td>minuti, più l'ora di raccolta</td><td>niente tag</td></tr>
+      <tr><td class="k">T0 gate fast</td><td><code>cargo fmt --check</code>, <code>cargo clippy --workspace --all-targets --locked -D warnings</code>, no tracked absolute path</td><td>developer machine, pre-push hook</td><td>&lt; 1 min, warm cache</td><td>the push does not start</td></tr>
+      <tr><td class="k">T1 gate full</td><td>T0 in a clean checkout, test engines, <code>cargo test --workspace --locked</code> (unit, property, differential, integration, small replay, layers, freshness of generated files)</td><td>development machine or runner; <code>gate/full</code> status</td><td>target &lt; 10 min <span class="pill est">est</span></td><td>the PR is not merged</td></tr>
+      <tr><td class="k">T2 hosted CI</td><td>full gate from cold with dependency cache keyed on <code>Cargo.lock</code>; the only release build; image <code>dev-&lt;sha&gt;</code>; <code>cargo audit</code></td><td>GitHub Actions, at each push to <code>dev</code></td><td>&lt; 10 min (v0.1 criterion)</td><td>red issue; main does not advance</td></tr>
+      <tr><td class="k">T3 nightly</td><td>fuzz per target</td><td>GitHub Actions</td><td>25 min per target</td><td>issue with the minimized input</td></tr>
+      <tr><td class="k">T4 daily</td><td><code>cargo mutants</code> on the changed critical crates</td><td>longrun</td><td>estimated 10–30 h for a whole milestone, so only the diff</td><td>issue: a surviving mutant means a missing test</td></tr>
+      <tr><td class="k">T5 longrun</td><td>load test L, crash drill, measurements</td><td>machine with reserved cores</td><td>hours</td><td><code>correctness</code> issue; blocks the tag</td></tr>
+      <tr><td class="k">T6 acceptance</td><td><code>tests/acceptance/run vX</code></td><td>the release stack</td><td>minutes, plus the hour of collection</td><td>no tag</td></tr>
     </tbody>
   </table></div>
 
@@ -1102,7 +1102,7 @@ test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 profile check   tools 2,611 lines (cap 3,000) · ROADMAP 1,512 words (cap 1,700) <span class="ok">✓</span>
 self-tests      profile next status merge-train promote tick longrun <span class="ok">✓</span>
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Il gate full gira in un checkout pulito del commit; il log completo resta in <code>.git/gate.log</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The full gate runs in a clean checkout of the commit; the full log stays in <code>.git/gate.log</code>.</p>
 
   <div class="term"><span class="p">$</span> <span class="cmd">cargo mutants -p bigbrotr-store --in-diff last-ok.diff -j 2 --timeout 300</span>
 Found 214 mutants to test
@@ -1112,57 +1112,57 @@ ok       Unmutated baseline in 96.2s build + 41.0s test
 <span class="err">MISSED</span>   crates/store/src/governor.rs:141:12: replace Credit::halve with () in 49.7s build + 21.9s test
 214 mutants tested in 41m 12s: 2 missed, 195 caught, 17 unviable
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Due mutanti sopravvissuti: nessun test si accorge se la catena conferma un'epoca un giro prima, o se il regolatore non dimezza mai il credito. Ognuno diventa un'issue con un test da scrivere, non una percentuale da alzare.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Two surviving mutants: no test notices if the chain confirms an epoch one round early, or if the governor never halves the credit. Each one becomes an issue with a test to write, not a percentage to raise.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-13</span>Chi esegue il gate full per una PR<span class="st pill open">da decidere</span></div>
-    <p class="why">Il piano di oggi fa girare il gate full sulla macchina degli agenti e pubblica lo stato <code>gate/full</code>; la CI ospitata gira solo su <code>dev</code>. Per un progetto open source arriveranno PR da fork, che non possono pubblicare stati.</p>
+    <div class="q"><span class="id">C-CODE-13</span>Who runs the full gate for a PR<span class="st pill open">open</span></div>
+    <p class="why">Today's plan runs the full gate on the agents' machine and publishes the <code>gate/full</code> status; hosted CI runs only on <code>dev</code>. An open-source project will get PRs from forks, which cannot publish statuses.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Gate locale per i rami interni, CI ospitata per le PR da fork</b>, con i motori come service container di GitHub Actions. Nessun controllo ripetuto per il lavoro interno; un contributore esterno ha la stessa verifica senza installare nulla. Contro: due posti in cui il gate full deve comportarsi uguale (stesso script, stessa versione dei motori).</div></li>
-      <li><span class="m">B</span><div><b>Solo gate locale</b> (il piano attuale). Un posto solo. Contro: un contributore esterno non può rendere verde la sua PR; il proprietario deve eseguirla a mano.</div></li>
-      <li><span class="m">C</span><div><b>Solo CI ospitata, per ogni PR.</b> Uniforme. Contro: ogni PR interna paga una build a freddo; con 3 agenti in parallelo la coda dei runner diventa il collo di bottiglia.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Local gate for internal branches, hosted CI for fork PRs</b>, with the engines as GitHub Actions service containers. No repeated check for internal work; an external contributor gets the same check without installing anything. Con: two places where the full gate must behave the same (same script, same engine version).</div></li>
+      <li><span class="m">B</span><div><b>Local gate only</b> (the current plan). One place only. Con: an external contributor cannot make his PR green; the owner must run it by hand.</div></li>
+      <li><span class="m">C</span><div><b>Hosted CI only, for each PR.</b> Uniform. Con: each internal PR pays a cold build; with 3 agents in parallel the runner queue becomes the bottleneck.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-14</span>Cosa blocca un merge<span class="st pill open">da decidere</span></div>
-    <p class="why">Un merge bloccato da un controllo di ore ferma tutti gli agenti; un controllo che non blocca nulla rischia di essere ignorato.</p>
+    <div class="q"><span class="id">C-CODE-14</span>What blocks a merge<span class="st pill open">open</span></div>
+    <p class="why">A merge blocked by a check of hours stops all agents; a check that blocks nothing can get ignored.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Bloccano solo T0 e T1</b> (sotto 10 minuti); T2–T5 non bloccano il merge ma aprono un'issue che passa davanti a tutto, e le righe dei longrun bloccano il tag della release. Contro: <code>dev</code> può restare rosso per qualche ora; per questo <code>main</code> avanza solo su verde.</div></li>
-      <li><span class="m">B</span><div><b>Tutto blocca</b>, prova di carico compresa. Nessun rosso su <code>dev</code>. Contro: una PR aspetta ore; con più agenti il treno si ferma.</div></li>
-      <li><span class="m">C</span><div><b>Blocca solo la CI ospitata.</b> Un posto solo. Contro: nessun controllo prima del push; gli errori di formato arrivano dopo minuti invece che secondi.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Only T0 and T1 block</b> (under 10 minutes). T2–T5 do not block the merge but open an issue that goes ahead of everything, and the longrun rows block the release tag. Con: <code>dev</code> can stay red for a few hours; for this reason <code>main</code> advances only on green.</div></li>
+      <li><span class="m">B</span><div><b>Everything blocks</b>, load test included. No red on <code>dev</code>. Con: a PR waits hours; with more agents the train stops.</div></li>
+      <li><span class="m">C</span><div><b>Only hosted CI blocks.</b> One place only. Con: no check before the push; format errors arrive after minutes instead of seconds.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-15</span>Copertura o mutazioni<span class="st pill open">da decidere</span></div>
-    <p class="why">Una soglia di copertura misura quali righe girano, non se un test se ne accorgerebbe se fossero sbagliate. Le mutazioni misurano la seconda cosa, ma costano ore.</p>
+    <div class="q"><span class="id">C-CODE-15</span>Coverage or mutations<span class="st pill open">open</span></div>
+    <p class="why">A coverage threshold measures which lines run, not if a test would notice when they are wrong. Mutations measure the second thing, but they cost hours.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Nessuna soglia di copertura; mutazioni ogni giorno sui crate critici cambiati.</b> Ogni mutante sopravvissuto è un'issue con un test preciso da scrivere. Contro: nessun numero unico da mostrare.</div></li>
-      <li><span class="m">B</span><div><b>Soglia di copertura (per esempio 80%) nel gate.</b> Semplice da leggere. Contro: invita test che eseguono codice senza controllarlo, proprio ciò che la regola "fonte di verità indipendente" vieta.</div></li>
-      <li><span class="m">C</span><div><b>Né l'una né le altre.</b> Zero costo. Contro: i test della catena e del regolatore non vengono mai messi alla prova.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>No coverage threshold; daily mutations on the changed critical crates.</b> Each surviving mutant is an issue with a precise test to write. Con: no single number to show.</div></li>
+      <li><span class="m">B</span><div><b>Coverage threshold (for example 80%) in the gate.</b> Easy to read. Con: it invites tests that run code without checking it, exactly what the "independent source of truth" rule forbids.</div></li>
+      <li><span class="m">C</span><div><b>Neither.</b> Zero cost. Con: the tests of the chain and of the governor are never put to the test.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="qualita">
-  <h2>Regole di qualità del codice</h2>
-  <p>Poche regole, tutte con un motivo misurato. Ognuna sostituisce una regola vecchia, non si aggiunge.</p>
+<section class="s" id="code-quality-rules">
+  <h2>Code quality rules</h2>
+  <p>Few rules, each with a measured reason. Each one replaces an old rule; it is not added on top.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Regola</th><th>Come si controlla</th><th>Perché</th></tr></thead>
+    <thead><tr><th>Rule</th><th>How it is checked</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td>Nessun <code>unsafe</code></td><td><code>unsafe_code = "forbid"</code> nel workspace (già oggi)</td><td>La crittografia sta in <code>secp256k1</code> e <code>sha2</code>; il resto non ne ha bisogno</td></tr>
-      <tr><td>Nessun warning</td><td><code>clippy -D warnings</code> nel gate fast</td><td>Un warning ignorato oggi è un bug domani</td></tr>
-      <tr><td>Una sola strada per ogni risultato</td><td>Revisione; il sweeper "simplify" a ogni chiusura</td><td>Due strade divergono; il vecchio repository ne aveva molte</td></tr>
-      <tr><td>Niente codice morto, opzioni inutili, strati con un solo utente</td><td>clippy, <code>cargo udeps</code> nel sweep periodico</td><td>Ogni opzione è uno stato in più da provare</td></tr>
-      <tr><td>Un commento dice perché, mai cosa</td><td>Revisione</td><td>Il cosa lo dice il codice; un commento che lo ripete invecchia</td></tr>
-      <tr><td>Nessun byte Nostr nei log, nelle issue, nei commit</td><td>Tipo di log che accetta <code>RelayId</code>, non stringhe del relay; revisione</td><td>I byte vengono da sconosciuti: si citano per id o conteggio</td></tr>
-      <tr><td>Versioni esatte delle dipendenze, una lista sola</td><td><code>[workspace.dependencies]</code> con <code>=x.y.z</code>, lock <code>deps</code>; <code>cargo audit</code> in CI</td><td>Il lockfile smette di essere un punto di collisione; due avvisi di sicurezza (RUSTSEC-2026-0224, -0232) erano in crate Nostr</td></tr>
-      <tr><td>Peso del codice registrato</td><td>Righe per crate a ogni chiusura, contro la stima; sopra 1.5 × diventa un obiettivo di semplificazione</td><td>Le 268,896 righe del vecchio repository sono cresciute senza che nessuno le vedesse</td></tr>
+      <tr><td>No <code>unsafe</code></td><td><code>unsafe_code = "forbid"</code> in the workspace (already today)</td><td>Cryptography is in <code>secp256k1</code> and <code>sha2</code>; the rest does not need it</td></tr>
+      <tr><td>No warnings</td><td><code>clippy -D warnings</code> in the fast gate</td><td>A warning ignored today is a bug tomorrow</td></tr>
+      <tr><td>One way only for each result</td><td>Review; the "simplify" sweeper at each close</td><td>Two ways drift apart; the old repository had many</td></tr>
+      <tr><td>No dead code, useless options, layers with one user</td><td>clippy, <code>cargo udeps</code> in the periodic sweep</td><td>Each option is one more state to test</td></tr>
+      <tr><td>A comment says why, never what</td><td>Review</td><td>The code says what; a comment that repeats it gets old</td></tr>
+      <tr><td>No Nostr bytes in logs, issues, commits</td><td>Log type that accepts <code>RelayId</code>, not relay strings; review</td><td>The bytes come from strangers: refer to them by id or count</td></tr>
+      <tr><td>Exact dependency versions, one list</td><td><code>[workspace.dependencies]</code> with <code>=x.y.z</code>, <code>deps</code> lock; <code>cargo audit</code> in CI</td><td>The lockfile stops being a collision point; two security advisories (RUSTSEC-2026-0224, -0232) were in Nostr crates</td></tr>
+      <tr><td>Code size recorded</td><td>Lines per crate at each close, against the estimate; above 1.5 × it becomes a simplification target</td><td>The 268,896 lines of the old repository grew without anyone seeing them</td></tr>
     </tbody>
   </table></div>
 
-  <h3>Il workspace proposto</h3>
+  <h3>The proposed workspace</h3>
   <pre class="code"><span class="c"># Cargo.toml (proposal for v0.6; today 5 members and only unsafe_code)</span>
 [workspace]
 resolver = <span class="s">"3"</span>
@@ -1205,49 +1205,49 @@ panic = <span class="s">"abort"</span>                   <span class="c"># C-SYS
 allow-unwrap-in-tests = <span class="k">true</span>
 allow-expect-in-tests = <span class="k">true</span>
 allow-panic-in-tests = <span class="k">true</span></pre>
-  <p class="termcap"><span class="pill mock">proposta</span> Le versioni delle dipendenze sono segnaposto: la prima issue di v0.1 le fissa (l'ultima release non ritirata di ciascuna).</p>
+  <p class="termcap"><span class="pill mock">proposal</span> Dependency versions are placeholders: the first v0.1 issue pins them (the latest non-yanked release of each).</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-16</span>Versione minima di Rust (MSRV)<span class="st pill open">da decidere</span></div>
-    <p class="why">Chi installa usa il binario o l'immagine; chi compila dal sorgente usa rustup, che legge <code>rust-toolchain.toml</code>. La domanda è se il progetto promette di compilare anche con compilatori più vecchi.</p>
+    <div class="q"><span class="id">C-CODE-16</span>Minimum Rust version (MSRV)<span class="st pill open">open</span></div>
+    <p class="why">Installers use the binary or the image. Those who build from source use rustup, which reads <code>rust-toolchain.toml</code>. The question is if the project promises to build also with older compilers.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>MSRV = il toolchain fissato</b> (oggi 1.100.1, edizione 2024), scritto anche in <code>rust-version</code>; si alza solo nel sweep periodico delle dipendenze, con un commit apposta. Un compilatore solo da provare. Contro: chi compila con il Rust della propria distribuzione deve installare rustup.</div></li>
-      <li><span class="m">B</span><div><b>MSRV = stable − 2</b>, provato da un job di CI. Comodo per i pacchetti delle distribuzioni. Contro: un secondo compilatore in CI; si rinuncia alle novità degli ultimi tre mesi.</div></li>
-      <li><span class="m">C</span><div><b>Nessun toolchain fissato</b>, sempre l'ultimo stable. Zero manutenzione. Contro: una release di Rust può rompere la build o cambiare un lint senza alcun commit nel repository.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>MSRV = the pinned toolchain</b> (today 1.100.1, edition 2024), also written in <code>rust-version</code>. It goes up only in the periodic dependency sweep, with a dedicated commit. One compiler only to test. Con: those who build with their distribution's Rust must install rustup.</div></li>
+      <li><span class="m">B</span><div><b>MSRV = stable − 2</b>, tested by a CI job. Handy for distribution packages. Con: a second compiler in CI; we give up the features of the last three months.</div></li>
+      <li><span class="m">C</span><div><b>No pinned toolchain</b>, always the latest stable. Zero maintenance. Con: a Rust release can break the build or change a lint without any commit in the repository.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-17</span>Quali lint<span class="st pill open">da decidere</span></div>
-    <p class="why">I lint sono le regole che nessuno deve ricordare. Troppi pochi lasciano passare <code>unwrap</code> su byte di un relay; troppi trasformano ogni PR in una discussione con clippy.</p>
+    <div class="q"><span class="id">C-CODE-17</span>Which lints<span class="st pill open">open</span></div>
+    <p class="why">Lints are the rules nobody has to remember. Too few let <code>unwrap</code> on relay bytes pass; too many turn each PR into an argument with clippy.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Il set di default con <code>-D warnings</code>, più una manciata di lint restrittivi scelti</b> (<code>unwrap_used</code>, <code>expect_used</code>, <code>panic</code>, <code>as_conversions</code>, <code>print_stdout</code>, <code>await_holding_lock</code>), permessi nei test. Ognuno ha un motivo legato al prodotto (vedi il file sopra). Contro: <code>as_conversions</code> costa qualche <code>try_from</code> in più.</div></li>
-      <li><span class="m">B</span><div><b><code>clippy::pedantic</code> intero.</b> Massimo rigore. Contro: molti lint di stile senza legame con i rischi del prodotto; <code>#[allow]</code> sparsi ovunque.</div></li>
-      <li><span class="m">C</span><div><b>Solo il default.</b> Nessun attrito. Contro: un <code>unwrap()</code> su un campo di un evento arrivato da un relay diventa un crash del collector.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The default set with <code>-D warnings</code>, plus a few chosen restrictive lints</b> (<code>unwrap_used</code>, <code>expect_used</code>, <code>panic</code>, <code>as_conversions</code>, <code>print_stdout</code>, <code>await_holding_lock</code>), allowed in tests. Each one has a reason tied to the product (see the file above). Con: <code>as_conversions</code> costs a few more <code>try_from</code>.</div></li>
+      <li><span class="m">B</span><div><b>All of <code>clippy::pedantic</code>.</b> Maximum strictness. Con: many style lints with no link to product risks; <code>#[allow]</code> spread everywhere.</div></li>
+      <li><span class="m">C</span><div><b>Default only.</b> No friction. Con: an <code>unwrap()</code> on a field of an event from a relay becomes a collector crash.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CODE-18</span>Politica delle dipendenze<span class="st pill rec">deciso 2026-12-09, da confermare</span></div>
-    <p class="why">Ogni dipendenza è codice di altri nel percorso caldo, e un lockfile condiviso è il primo punto di collisione tra rami paralleli.</p>
+    <div class="q"><span class="id">C-CODE-18</span>Dependency policy<span class="st pill rec">decided 2026-12-09, to confirm</span></div>
+    <p class="why">Each dependency is other people's code in the hot path, and a shared lockfile is the first collision point between parallel branches.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Versioni esatte in una lista sola nel workspace, decisa in anticipo</b> (22 crate per v0.1 e v0.2, nessun <code>nostr-sdk</code>); una dipendenza nuova richiede una riga di decisione e il lock <code>deps</code>; aggiornamenti solo nel sweep. Contro: un aggiornamento di sicurezza aspetta il sweep, salvo un'issue apposta.</div></li>
-      <li><span class="m">B</span><div><b>Intervalli semver e <code>Cargo.lock</code></b>, ogni crate aggiunge ciò che vuole. Più libertà. Contro: il lockfile cambia in ogni PR; le dipendenze crescono senza decisione.</div></li>
-      <li><span class="m">C</span><div><b>Dipendenze vendorizzate</b> nel repository. Build senza rete. Contro: centinaia di migliaia di righe altrui da rivedere a ogni aggiornamento.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Exact versions in one workspace list, decided in advance</b> (22 crates for v0.1 and v0.2, no <code>nostr-sdk</code>). A new dependency needs a decision row and the <code>deps</code> lock; updates only in the sweep. Con: a security update waits for the sweep, unless there is a dedicated issue.</div></li>
+      <li><span class="m">B</span><div><b>Semver ranges and <code>Cargo.lock</code></b>, each crate adds what it wants. More freedom. Con: the lockfile changes in every PR; dependencies grow without a decision.</div></li>
+      <li><span class="m">C</span><div><b>Vendored dependencies</b> in the repository. Build without network. Con: hundreds of thousands of other people's lines to review at each update.</div></li>
     </ol>
-    <div class="dep">Riga di DECISIONS 2026-12-09 (dipendenze di v0.1 e v0.2). Il pool di <code>nostr-sdk</code> 0.45.7 consegna attraverso anelli broadcast che perdono messaggi sotto carico: per questo l'attore è proprio.</div>
+    <div class="dep">DECISIONS row 2026-12-09 (dependencies of v0.1 and v0.2). The <code>nostr-sdk</code> 0.45.7 pool delivers through broadcast rings that lose messages under load: this is why the actor is our own.</div>
   </div>
 </section>
 
-<section class="s" id="aperto">
-  <h2>Cosa non è verificato</h2>
+<section class="s" id="what-is-not-verified">
+  <h2>What is not verified</h2>
   <ul>
-    <li>Tutte le stime di righe per crate (scalate dalla rev 2 §10) e il totale di circa 24,500 (UI esclusa); la prima misura vera è la chiusura di v0.1.</li>
-    <li>Che il gate full resti sotto 10 minuti con i test di integrazione di v0.2; che i motori come service container di GitHub Actions si comportino come <code>tools/engines.yaml</code>.</li>
-    <li>Che LazyFS giri senza privilegi sulle macchine di prova; altrimenti il ripiego è lo spegnimento brusco di una macchina.</li>
-    <li>Il tempo reale di <code>cargo-mutants</code> sul diff giornaliero dei crate critici (la stima di 10–30 ore è per una milestone intera).</li>
-    <li>Che <code>prometheus-client</code> e un generatore di OpenAPI stiano bene nella lista delle dipendenze (non ci sono ancora).</li>
-    <li>I nomi dei test, dei target di fuzz e tutti i numeri nei terminali di questa pagina: sono mockup. Gli unici dati reali sono quelli marcati <span class="pill meas">meas</span>, le soglie scritte nel piano e lo script di accettazione di v0.1.</li>
+    <li>All line estimates per crate (scaled from rev 2 §10) and the total of about 24,500 (UI excluded); the first real measurement is the v0.1 close.</li>
+    <li>That the full gate stays under 10 minutes with the v0.2 integration tests. That the engines as GitHub Actions service containers behave like <code>tools/engines.yaml</code>.</li>
+    <li>That LazyFS runs without privileges on the test machines; if not, the fallback is the hard power-off of a machine.</li>
+    <li>The real time of <code>cargo-mutants</code> on the daily diff of the critical crates (the 10–30 hour estimate is for a whole milestone).</li>
+    <li>That <code>prometheus-client</code> and an OpenAPI generator fit in the dependency list (they are not there yet).</li>
+    <li>The names of tests, of fuzz targets and all numbers in the terminals of this page are mockups. The only real data are those marked <span class="pill meas">meas</span>, the thresholds written in the plan and the v0.1 acceptance script.</li>
   </ul>
 </section>
 

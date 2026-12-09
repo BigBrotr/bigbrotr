@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr · Dati e grafici</title>
+<title>BigBrotr · Data and charts</title>
 <link rel="icon" href="assets/brand/favicon.svg">
 <link rel="stylesheet" href="assets/style.css">
 <style>
@@ -30,76 +30,76 @@
 </head>
 <body>
 <div class="shell">
-<aside class="side" aria-label="Indice"></aside>
+<aside class="side" aria-label="Index"></aside>
 <main class="page">
 <div class="crumb"><a href="index.html">Viewfinder</a> · 03</div>
-<h1>Dati e grafici</h1>
-<p class="lead">BigBrotr mostra soprattutto quattro cose: quanti relay e di che tipo, come stanno nel tempo, quanto è grande l'archivio, e chi ha servito un evento e quando. Ogni grafico qui sotto è uno di questi casi, con i colori dei token.</p>
+<h1>Data and charts</h1>
+<p class="lead">BigBrotr shows four main things: how many relays there are and of which type, how they do over time, how large the archive is, and who served an event and when. Each chart below shows one of these cases, with the token colors.</p>
 
-<section class="s" id="regole">
-  <h2>Regole</h2>
+<section class="s" id="rules">
+  <h2>Rules</h2>
   <ul>
-    <li><b>Prima la forma, poi il colore.</b> Un numero solo è un riquadro con il mirino, non un grafico.</li>
-    <li><b>Un colore segue la cosa, non la posizione.</b> Tor è sempre lo stesso colore, in ogni grafico e con ogni filtro.</li>
-    <li><b>Sei colori categorici in ordine fisso</b>; dal settimo si raggruppa in "altro", grigio. Mai colori generati.</li>
-    <li><b>Una scala sola per asse.</b> Due misure diverse sono due grafici.</li>
-    <li><b>Stato ≠ serie.</b> Verde, ambra e rosso degli stati non si usano per le serie.</li>
-    <li><b>Testo nei colori del testo</b>; il colore della serie sta nel segno accanto.</li>
-    <li><b>Passa il puntatore</b>: ogni grafico mostra il valore esatto; ogni grafico ha la sua tabella.</li>
+    <li><b>Shape first, then color.</b> A single number is a box with the viewfinder, not a chart.</li>
+    <li><b>A color follows the thing, not the position.</b> Tor is always the same color, in every chart and with every filter.</li>
+    <li><b>Six categorical colors in a fixed order</b>; from the seventh on, group into "other", gray. Never generated colors.</li>
+    <li><b>One scale on each axis.</b> Two different measures need two charts.</li>
+    <li><b>State ≠ series.</b> The green, amber and red of the states are not used for series.</li>
+    <li><b>Text in text colors</b>; the series color is in the mark next to it.</li>
+    <li><b>Hover the pointer</b>: each chart shows the exact value; each chart has its own table.</li>
   </ul>
 </section>
 
-<section class="s" id="palette">
-  <h2>Le palette, validate</h2>
-  <p>Controllate con lo strumento di validazione: luminosità nella banda, croma ≥ 0,10, distanza ΔE ≥ 8 tra vicini con i tre tipi di daltonismo, contrasto ≥ 3:1 su carta e superficie. Nel tema scuro i passi sono scelti a parte, non invertiti.</p>
-  <div class="stamp">categorica · d1–d6 · ordine fisso</div>
+<section class="s" id="palettes-validated">
+  <h2>The palettes, validated</h2>
+  <p>Checked with the validation tool: lightness in the band, chroma ≥ 0.10, distance ΔE ≥ 8 between neighbors for the three types of color blindness, contrast ≥ 3:1 on paper and surface. The dark theme has its own steps. They are not inverted.</p>
+  <div class="stamp">categorical · d1–d6 · fixed order</div>
   <div class="swrow">
     <div><i style="background:var(--d1)"></i>clearnet<br><code>--d1</code></div>
     <div><i style="background:var(--d2)"></i>tor<br><code>--d2</code></div>
     <div><i style="background:var(--d3)"></i>i2p<br><code>--d3</code></div>
     <div><i style="background:var(--d4)"></i>loki<br><code>--d4</code></div>
-    <div><i style="background:var(--d5)"></i>serie 5<br><code>--d5</code></div>
-    <div><i style="background:var(--d6)"></i>serie 6<br><code>--d6</code></div>
-    <div><i style="background:var(--d-other)"></i>altro<br><code>--d-other</code></div>
+    <div><i style="background:var(--d5)"></i>series 5<br><code>--d5</code></div>
+    <div><i style="background:var(--d6)"></i>series 6<br><code>--d6</code></div>
+    <div><i style="background:var(--d-other)"></i>other<br><code>--d-other</code></div>
   </div>
-  <div class="stamp" style="margin-top:var(--space-4)">sequenziale · s1–s6 · un tono, chiaro → scuro</div>
+  <div class="stamp" style="margin-top:var(--space-4)">sequential · s1–s6 · one hue, light → dark</div>
   <div class="swrow">
     <div><i style="background:var(--s1)"></i><code>--s1</code></div><div><i style="background:var(--s2)"></i><code>--s2</code></div><div><i style="background:var(--s3)"></i><code>--s3</code></div>
     <div><i style="background:var(--s4)"></i><code>--s4</code></div><div><i style="background:var(--s5)"></i><code>--s5</code></div><div><i style="background:var(--s6)"></i><code>--s6</code></div>
   </div>
 </section>
 
-<section class="s" id="esempi">
-  <h2>I grafici del prodotto</h2>
+<section class="s" id="product-charts">
+  <h2>The product charts</h2>
 
   <div class="figure">
-    <h4>Relay attivi per rete</h4>
-    <p class="sub">Una barra per rete, valore diretto sulla barra. Ultimo censimento.</p>
+    <h4>Active relays by network</h4>
+    <p class="sub">One bar for each network, with the value on the bar. Last census.</p>
     <div class="chart" id="c-net"></div>
-    <div class="cap">Esempio <span class="pill mock">mockup</span>. Quattro serie: legenda inutile, le etichette sono dirette.</div>
+    <div class="cap">Example <span class="pill mock">mockup</span>. Four series: no legend needed, the labels are direct.</div>
   </div>
 
   <div class="figure">
-    <h4>Avvistamenti al giorno</h4>
-    <p class="sub">Linea da 2 px, griglia leggera, mirino sul punto sotto il puntatore.</p>
+    <h4>Daily sightings</h4>
+    <p class="sub">2 px line, light grid, viewfinder on the point under the pointer.</p>
     <div class="chart" id="c-line"></div>
-    <div class="cap">Esempio <span class="pill mock">mockup</span>.</div>
+    <div class="cap">Example <span class="pill mock">mockup</span>.</div>
   </div>
 
   <div class="figure">
-    <h4>Latenza di risposta, relay × ora</h4>
-    <p class="sub">Rampa sequenziale: più contrasto con il fondo = più lento (nel tema chiaro più scuro, nello scuro più chiaro). Celle con 2 px di spazio.</p>
+    <h4>Response latency, relay × hour</h4>
+    <p class="sub">Sequential ramp: more contrast with the background = slower (darker in the light theme, lighter in the dark theme). Cells with 2 px of space.</p>
     <div class="chart" id="c-heat"></div>
     <div class="legend" id="c-heat-legend"></div>
-    <div class="cap">Esempio <span class="pill mock">mockup</span>.</div>
+    <div class="cap">Example <span class="pill mock">mockup</span>.</div>
   </div>
 
   <div class="figure">
-    <h4>Provenienza di un evento</h4>
-    <p class="sub">Il grafico che solo BigBrotr può fare: quali relay hanno servito l'evento e quando l'hanno servito per la prima volta, dal momento in cui è stato firmato.</p>
+    <h4>Provenance of an event</h4>
+    <p class="sub">The chart that only BigBrotr can make: which relays served the event and when they first served it, from the moment it was signed.</p>
     <div class="chart" id="c-prov"></div>
     <div class="legend"><span><i style="background:var(--d1)"></i>clearnet</span><span><i style="background:var(--d2)"></i>tor</span><span><i style="background:var(--d3)"></i>i2p</span></div>
-    <div class="cap">Evento <span class="mono">5c8e04b7…e2a91f03</span>, esempio <span class="pill mock">mockup</span>. Il primo avvistamento ha il mirino; i punti sono colorati per rete.</div>
+    <div class="cap">Event <span class="mono">5c8e04b7…e2a91f03</span>, example <span class="pill mock">mockup</span>. The first sighting has the viewfinder; the points are colored by network.</div>
   </div>
 </section>
 
@@ -119,14 +119,14 @@
   // 1. bars
   (function () {
     var d = [["clearnet", 1312, "--d1"], ["tor", 141, "--d2"], ["i2p", 38, "--d3"], ["loki", 12, "--d4"]];
-    var W = 720, H = 190, L = 90, max = 1400, s = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Relay attivi per rete" }, document.getElementById("c-net"));
+    var W = 720, H = 190, L = 90, max = 1400, s = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Active relays by network" }, document.getElementById("c-net"));
     d.forEach(function (r, i) {
       var y = 14 + i * 42, w = (W - L - 70) * r[1] / max;
       txt(s, L - 12, y + 19, r[0], "lbl", "end");
       var b = el("rect", { x: L, y: y + 4, width: Math.max(w, 2), height: 22, rx: 4, style: "fill:var(" + r[2] + ")" }, s);
       txt(s, L + w + 8, y + 20, fmt(r[1]), "val");
       var h = el("rect", { x: 0, y: y, width: W, height: 32, "class": "hit" }, s);
-      h.addEventListener("mousemove", function (e) { show(e, '<span class="k">' + r[0].toUpperCase() + "</span><br><b>" + fmt(r[1]) + "</b> relay attivi"); });
+      h.addEventListener("mousemove", function (e) { show(e, '<span class="k">' + r[0].toUpperCase() + "</span><br><b>" + fmt(r[1]) + "</b> active relays"); });
       h.addEventListener("mouseleave", hide);
     });
     el("line", { x1: L, x2: L, y1: 8, y2: H - 8, "class": "base" }, s);
@@ -137,10 +137,10 @@
     var n = 60, v = [], base = 7.4e7;
     for (var i = 0; i < n; i++) v.push(Math.round(base + 9e6 * Math.sin(i / 6) + 4e6 * Math.sin(i / 2.3) + i * 3.5e5));
     var W = 720, H = 240, L = 54, R = 12, T = 12, B = 28, lo = 5e7, hi = 1.1e8;
-    var s = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Avvistamenti al giorno" }, document.getElementById("c-line"));
+    var s = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Daily sightings" }, document.getElementById("c-line"));
     function X(i) { return L + (W - L - R) * i / (n - 1); } function Y(x) { return T + (H - T - B) * (1 - (x - lo) / (hi - lo)); }
     [5e7, 7e7, 9e7, 1.1e8].forEach(function (g) { el("line", { x1: L, x2: W - R, y1: Y(g), y2: Y(g), "class": "gl" }, s); txt(s, L - 8, Y(g) + 3, (g / 1e6) + "M", "ax", "end"); });
-    ["10 ott", "25 ott", "9 nov", "24 nov", "8 dic"].forEach(function (l, k) { txt(s, X(k * 14.75), H - 8, l, "ax", "middle"); });
+    ["Oct 10", "Oct 25", "Nov 9", "Nov 24", "Dec 8"].forEach(function (l, k) { txt(s, X(k * 14.75), H - 8, l, "ax", k === 4 ? "end" : "middle"); });
     el("path", { d: v.map(function (x, i) { return (i ? "L" : "M") + X(i).toFixed(1) + "," + Y(x).toFixed(1); }).join(""), fill: "none", style: "stroke:var(--d1)", "stroke-width": 2, "stroke-linejoin": "round" }, s);
     var cross = el("line", { y1: T, y2: H - B, style: "stroke:var(--line-strong)", "stroke-width": 1, opacity: 0 }, s);
     var dot = el("circle", { r: 5, style: "fill:var(--d1);stroke:var(--surface)", "stroke-width": 2, opacity: 0 }, s);
@@ -150,7 +150,7 @@
       cross.setAttribute("x1", X(i)); cross.setAttribute("x2", X(i)); cross.setAttribute("opacity", 1);
       dot.setAttribute("cx", X(i)); dot.setAttribute("cy", Y(v[i])); dot.setAttribute("opacity", 1);
       var day = new Date(Date.UTC(2026, 9, 10 + i)).toISOString().slice(0, 10);
-      show(e, '<span class="k">' + day + "</span><br><b>" + fmt(v[i]) + "</b> avvistamenti");
+      show(e, '<span class="k">' + day + "</span><br><b>" + fmt(v[i]) + "</b> sightings");
     });
     hit.addEventListener("mouseleave", function () { hide(); cross.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); });
   })();
@@ -159,7 +159,7 @@
   (function () {
     var relays = ["relay.damus.io", "nos.lol", "relay.primal.net", "nostr.wine", "relay.nostr.band", "offchain.pub"], hours = 24;
     var W = 720, L = 130, T = 6, cw = (W - L - 4) / hours, ch = 24, H = T + relays.length * ch + 22;
-    var s = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Latenza per relay e ora" }, document.getElementById("c-heat"));
+    var s = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Latency by relay and hour" }, document.getElementById("c-heat"));
     var steps = [80, 150, 250, 400, 650, 1000];
     relays.forEach(function (r, j) {
       txt(s, L - 10, T + j * ch + 16, r, "ax", "end");
@@ -179,11 +179,11 @@
     var d = [["relay.damus.io", 0.42, "--d1"], ["nos.lol", 0.61, "--d1"], ["relay.primal.net", 0.9, "--d1"], ["nostr.wine", 2.3, "--d1"], ["relay.nostr.band", 4.8, "--d1"],
       ["oxtr…onion", 11.2, "--d2"], ["offchain.pub", 38, "--d1"], ["relay.i2p", 95, "--d3"], ["archive.example", 3600, "--d1"]];
     var W = 720, L = 130, R = 20, T = 30, rh = 26, H = T + d.length * rh + 30;
-    var s = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Provenienza di un evento" }, document.getElementById("c-prov"));
+    var s = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Provenance of one event" }, document.getElementById("c-prov"));
     function X(t) { return L + (W - L - R) * Math.log10(t * 10 + 1) / Math.log10(36001); }
-    [[0, "firma"], [1, "1 s"], [10, "10 s"], [60, "1 min"], [600, "10 min"], [3600, "1 h"]].forEach(function (g) {
+    [[0, "signed"], [1, "1 s"], [10, "10 s"], [60, "1 min"], [600, "10 min"], [3600, "1 h"]].forEach(function (g) {
       el("line", { x1: X(g[0]), x2: X(g[0]), y1: T - 8, y2: H - 22, "class": "gl" }, s); txt(s, X(g[0]), H - 6, g[1], "ax", "middle"); });
-    txt(s, L, 14, "TEMPO DALLA FIRMA (SCALA LOG)", "ax");
+    txt(s, L, 14, "TIME SINCE SIGNING (LOG SCALE)", "ax");
     d.forEach(function (r, i) {
       var y = T + i * rh + 13;
       txt(s, L - 10, y + 4, r[0], "ax", "end");
@@ -193,7 +193,7 @@
           el("path", { d: "M" + (x + q[0] * c) + "," + (y + q[1] * (c - k)) + "V" + (y + q[1] * c) + "H" + (x + q[0] * (c - k)), fill: "none", style: "stroke:var(--accent)", "stroke-width": 1.6 }, s); }); }
       var t = r[1] < 60 ? r[1] + " s" : r[1] < 3600 ? (r[1] / 60).toFixed(1) + " min" : "1 h";
       var h = el("rect", { x: 0, y: y - 12, width: W, height: 24, "class": "hit" }, s);
-      h.addEventListener("mousemove", function (e) { show(e, '<span class="k">' + r[0] + "</span><br>primo avvistamento <b>+" + t + "</b>"); });
+      h.addEventListener("mousemove", function (e) { show(e, '<span class="k">' + r[0] + "</span><br>first sighting <b>+" + t + "</b>"); });
       h.addEventListener("mouseleave", hide);
     });
   })();

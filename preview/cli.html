@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr · Riga di comando</title>
+<title>BigBrotr · Command line</title>
 <link rel="stylesheet" href="assets/site.css">
 <style>
 /* page-specific rules only; every colour comes from the tokens in site.css */
@@ -27,125 +27,125 @@ table.t td.code { font-family: var(--font-mono); font-size: 13px; white-space: n
 </head>
 <body>
 <div class="shell">
-<aside class="side" aria-label="Indice"></aside>
+<aside class="side" aria-label="Contents"></aside>
 <main class="page">
 
-<div class="crumb"><a href="index.html">BigBrotr</a> · Usarlo</div>
-<h1>Riga di comando</h1>
-<p class="lead">Tutto quello che un operatore fa con BigBrotr passa da un comando, <code>bigbrotr</code>, prima di qualsiasi interfaccia web. Questa pagina mostra l'albero dei comandi, una sessione completa per ogni flusso dell'operatore, le convenzioni di output e le scelte ancora aperte.</p>
+<div class="crumb"><a href="index.html">BigBrotr</a> · Use it</div>
+<h1>Command line</h1>
+<p class="lead">Everything an operator does with BigBrotr goes through one command, <code>bigbrotr</code>, before any web interface. This page shows the command tree, a full session for each operator flow, the output conventions and the choices that are still open.</p>
 
-<section class="s" id="sintesi">
-  <h2>In breve</h2>
-  <p>Un solo binario fa due mestieri. I <b>ruoli</b> (<code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>) girano a lungo, uno per servizio di Compose. Tutti gli altri comandi sono <b>comandi d'operatore</b>: partono, fanno una cosa, stampano un risultato ed escono con un codice. Con Compose si usano tramite il servizio <code>cli</code>; con il binario installato, direttamente.</p>
+<section class="s" id="short">
+  <h2>In short</h2>
+  <p>One binary does two jobs. The <b>roles</b> (<code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>) run for a long time, one per Compose service. All other commands are <b>operator commands</b>: they start, do one thing, print a result and exit with a code. With Compose you use them through the <code>cli</code> service; with the installed binary, directly.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">alias bigbrotr='docker compose run --rm cli'</span>      <span class="dim"># once per shell, inside the install folder</span>
 <span class="p">$</span> <span class="cmd">bigbrotr --version</span>
 bigbrotr 0.6.0 (a41c9e2 2027-04-28) · schema ch 0011 pg 0007 · x86_64-unknown-linux-musl
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Il servizio <code>cli</code> del <code>compose.yaml</code> (pagina <a href="deploy.html">Installare</a>) ha la stessa immagine, la stessa configurazione e gli stessi segreti dei ruoli, ma nessun riavvio e nessuna dipendenza.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The <code>cli</code> service in <code>compose.yaml</code> (<a href="deploy.html">Install</a> page) has the same image, the same configuration and the same secrets as the roles, but no restart and no dependencies.</p>
 
   <div class="stats">
-    <div class="stat"><b>4 + 1</b><span>ruoli più <code>migrate</code>, che gira una volta ed esce</span></div>
-    <div class="stat"><b>42</b><span>comandi d'operatore a v0.11 nella proposta, contati nell'albero sotto (opzioni come <code>--watch</code> escluse)</span></div>
-    <div class="stat"><b>0 · 1 · 2 · 3 · 4</b><span>exit code: ok, errore, uso o configurazione, problema trovato, non trovato</span></div>
-    <div class="stat"><b>1</b><span>formato JSON versionato per comando: <code>bigbrotr.&lt;command&gt;/1</code></span></div>
+    <div class="stat"><b>4 + 1</b><span>roles plus <code>migrate</code>, which runs once and exits</span></div>
+    <div class="stat"><b>42</b><span>operator commands at v0.11 in the proposal, counted in the tree below (options such as <code>--watch</code> excluded)</span></div>
+    <div class="stat"><b>0 · 1 · 2 · 3 · 4</b><span>exit codes: ok, error, usage or configuration, problem found, not found</span></div>
+    <div class="stat"><b>1</b><span>versioned JSON format per command: <code>bigbrotr.&lt;command&gt;/1</code></span></div>
   </div>
 
-  <h3>Le regole, in sei righe</h3>
+  <h3>The rules, in six lines</h3>
   <ol>
-    <li><b>Dati su stdout, log su stderr.</b> Un comando si può sempre mettere in una pipe.</li>
-    <li><b>Per le persone sul terminale, per i programmi con <code>--json</code>.</b> Tabelle allineate e colori su un TTY; un documento JSON versionato con <code>--json</code>; NDJSON per gli elenchi.</li>
-    <li><b>Un exit code per ogni esito</b>, uguale in tutti i comandi (tabella in <a href="#convenzioni">Convenzioni</a>).</li>
-    <li><b>Nessuna domanda fuori da un terminale.</b> Ogni domanda ha un'opzione equivalente; un'azione distruttiva fuori da un TTY chiede <code>--confirm=&lt;nome&gt;</code>.</li>
-    <li><b>Ogni errore dice cosa fare</b>: cosa è successo, con i numeri, poi i comandi per andare avanti, poi lo stato in cui resta il sistema.</li>
-    <li><b>Il comando non modifica mai <code>bigbrotr.toml</code>.</b> Lo legge, lo controlla, lo spiega; a scriverlo è l'utente (unica eccezione: <code>init</code> lo crea).</li>
+    <li><b>Data on stdout, logs on stderr.</b> You can always put a command in a pipe.</li>
+    <li><b>For people on the terminal, for programs with <code>--json</code>.</b> Aligned tables and colors on a TTY; a versioned JSON document with <code>--json</code>; NDJSON for lists.</li>
+    <li><b>One exit code for each outcome</b>, the same in all commands (table in <a href="#output-conventions">Conventions</a>).</li>
+    <li><b>No questions outside a terminal.</b> Each question has an equivalent option; a destructive action outside a TTY asks for <code>--confirm=&lt;nome&gt;</code>.</li>
+    <li><b>Each error says what to do</b>: what happened, with the numbers, then the commands to go on, then the state the system stays in.</li>
+    <li><b>The command never changes <code>bigbrotr.toml</code>.</b> It reads it, checks it, explains it; the user writes it (only exception: <code>init</code> creates it).</li>
   </ol>
-  <p class="small muted">Base: <code>p1-interfaces.md</code> §1 (forma C, exit code 0/1/2/3, <code>"format"</code> nei documenti JSON, niente prompt fuori da un terminale), la riga D12 di <code>DECISIONS-TO-TAKE.md</code> (forma della CLI: raccomandata dallo studio delle interfacce, non ancora decisa dal proprietario), clig.dev. Il codice 4 e il resto dei dettagli sono proposte di questa pagina. Questa pagina è la fonte dell'albero dei comandi: le altre pagine ne mostrano estratti.</p>
+  <p class="small muted">Basis: <code>p1-interfaces.md</code> §1 (form C, exit codes 0/1/2/3, <code>"format"</code> in JSON documents, no prompts outside a terminal), row D12 of <code>DECISIONS-TO-TAKE.md</code> (CLI form: recommended by the interface study, not yet decided by the owner), clig.dev. Code 4 and the other details are proposals of this page. This page is the source of the command tree: the other pages show parts of it.</p>
 
-  <h3>Le sessioni di questa pagina</h3>
+  <h3>The sessions on this page</h3>
   <div class="flowlist">
-    <a href="#init"><code>init</code><span>preset, domande, file scritto, equivalente senza domande</span></a>
-    <a href="#avvio"><code>up -d</code> e <code>status</code><span>primo avvio, stato, <code>--json</code></span></a>
-    <a href="#relay"><code>relay list · show · add · block</code><span>il registro dei relay</span></a>
-    <a href="#evento"><code>event</code><span>un evento con la sua provenienza</span></a>
-    <a href="#autore"><code>author</code><span>la timeline di un autore</span></a>
-    <a href="#export"><code>export</code><span>Parquet e JSONL con manifest</span></a>
-    <a href="#import"><code>import</code><span>un archivio esistente</span></a>
-    <a href="#doctor"><code>doctor</code> e <code>--json</code><span>il controllo completo, il documento esatto</span></a>
-    <a href="#backup"><code>backup · restore</code><span>copia, verifica, ripristino</span></a>
-    <a href="#upgrade"><code>migrate</code><span>aggiornare con migrazioni</span></a>
-    <a href="#errori">errori<span>disco pieno, ClickHouse irraggiungibile, configurazione</span></a>
+    <a href="#first-install-init"><code>init</code><span>presets, questions, file written, equivalent without questions</span></a>
+    <a href="#first-start-and-status"><code>up -d</code> and <code>status</code><span>first start, status, <code>--json</code></span></a>
+    <a href="#relay-registry"><code>relay list · show · add · block</code><span>the relay registry</span></a>
+    <a href="#event-and-its-provenance"><code>event</code><span>an event with its provenance</span></a>
+    <a href="#timeline-of-an-author"><code>author</code><span>the timeline of an author</span></a>
+    <a href="#exporting"><code>export</code><span>Parquet and JSONL with manifest</span></a>
+    <a href="#importing-an-existing-archive"><code>import</code><span>an existing archive</span></a>
+    <a href="#full-check-doctor"><code>doctor</code> and <code>--json</code><span>the full check, the exact document</span></a>
+    <a href="#backup-and-restore"><code>backup · restore</code><span>copy, verify, restore</span></a>
+    <a href="#upgrading-with-migrations"><code>migrate</code><span>upgrade with migrations</span></a>
+    <a href="#when-something-goes-wrong">errors<span>disk full, ClickHouse unreachable, configuration</span></a>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-1</span>Grammatica dei comandi<span class="st pill rec">consigliata</span></div>
-    <p class="why">Decide come si scrive ogni comando per sempre: script, documentazione e abitudini dipendono da questa forma. Lo studio delle interfacce (<code>p1-interfaces.md</code> §1, riga D12) raccomanda già la C; il proprietario non l'ha ancora confermata.</p>
+    <div class="q"><span class="id">C-CLI-1</span>Command grammar<span class="st pill rec">recommended</span></div>
+    <p class="why">Decides how each command is written forever: scripts, documentation and habits depend on this form. The interface study (<code>p1-interfaces.md</code> §1, row D12) already recommends C; the owner has not confirmed it yet.</p>
     <ol class="opts">
-      <li><span class="m">A</span><div><b>Verbi piatti</b>: <code>bigbrotr add-relay</code>, <code>bigbrotr list-relays</code>. Corti. Oltre una quindicina di comandi i nomi delle azioni su oggetti diventano strani e l'aiuto è una lista lunga senza gruppi.</div></li>
-      <li><span class="m">B</span><div><b>Sempre sostantivo-verbo</b>: <code>bigbrotr role collect</code>, <code>bigbrotr health status</code>. Regolare. I comandi più usati diventano i più lunghi.</div></li>
-      <li class="rec"><span class="m">★ C</span><div><b>Ruoli e controlli come verbi, oggetti come sostantivo-verbo</b>: <code>bigbrotr collect</code>, <code>bigbrotr status</code>, <code>bigbrotr doctor</code>, ma <code>bigbrotr relay add</code>, <code>bigbrotr backup run</code>. I ruoli si leggono come demoni, gli oggetti si raggruppano. Due forme, spiegate in una riga di <code>--help</code>.</div></li>
+      <li><span class="m">A</span><div><b>Flat verbs</b>: <code>bigbrotr add-relay</code>, <code>bigbrotr list-relays</code>. Short. Above about fifteen commands, the names of actions on objects become odd and the help is a long list with no groups.</div></li>
+      <li><span class="m">B</span><div><b>Always noun-verb</b>: <code>bigbrotr role collect</code>, <code>bigbrotr health status</code>. Regular. The most used commands become the longest.</div></li>
+      <li class="rec"><span class="m">★ C</span><div><b>Roles and checks as verbs, objects as noun-verb</b>: <code>bigbrotr collect</code>, <code>bigbrotr status</code>, <code>bigbrotr doctor</code>, but <code>bigbrotr relay add</code>, <code>bigbrotr backup run</code>. Roles read like daemons, objects are grouped. Two forms, explained in one line of <code>--help</code>.</div></li>
     </ol>
-    <div class="dep">Si decide con: già raccomandata in D12; la conferma il proprietario prima che l'issue della CLI (v0.1) si chiuda.</div>
+    <div class="dep">Decided by: already recommended in D12; the owner confirms it before the CLI issue (v0.1) closes.</div>
   </div>
 </section>
 
-<section class="s" id="albero">
-  <h2>L'albero dei comandi</h2>
-  <p>Otto gruppi. Accanto a ogni comando la release in cui arriva, secondo il treno di <code>ROADMAP.md</code>: la CLI cresce con il prodotto, e ogni release porta il comando del flusso che rende possibile. Alcuni comandi sono proposti da altre pagine (<code>relay probe</code> e <code>relay sync</code> in <a href="collect.html">Raccolta</a>, <code>relay check</code> e <code>census</code> in <a href="census.html">Scoperta</a>, <code>sql</code> in <a href="api.html">SQL e API</a>).</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 600" role="img" aria-label="Albero dei comandi di bigbrotr: otto gruppi, ogni comando con la release in cui arriva">
+<section class="s" id="command-tree">
+  <h2>The command tree</h2>
+  <p>Eight groups. Next to each command is the release in which it arrives, following the <code>ROADMAP.md</code> train: the CLI grows with the product, and each release brings the command for the flow it makes possible. Other pages propose some commands (<code>relay probe</code> and <code>relay sync</code> in <a href="collect.html">Collection</a>, <code>relay check</code> and <code>census</code> in <a href="census.html">Discovery</a>, <code>sql</code> in <a href="api.html">SQL and API</a>).</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 600" role="img" aria-label="bigbrotr command tree: eight groups, each command with the release in which it arrives">
     <rect x="420" y="10" width="160" height="40" rx="8" class="ba"/>
     <text x="500" y="36" font-size="16" font-weight="600" text-anchor="middle" class="mono">bigbrotr</text>
     <path d="M500 50 V66 M125 66 H875 M125 66 V88 M375 66 V88 M625 66 V88 M875 66 V88" class="e"/>
     <path d="M125 340 V364 M375 340 V364 M625 340 V364 M875 340 V364" class="e"/>
 
     <rect x="10" y="88" width="230" height="252" rx="10" class="ba"/>
-    <text x="24" y="112" font-size="13.5" font-weight="600">Ruoli · girano a lungo</text>
+    <text x="24" y="112" font-size="13.5" font-weight="600">Roles · run for a long time</text>
     <g font-size="12.5" class="mono"><text x="24" y="138">collect</text><text x="24" y="158">census</text><text x="24" y="178">serve</text><text x="24" y="198">maintain</text><text x="24" y="226">migrate</text></g>
     <g font-size="12" class="tm" text-anchor="end"><text x="226" y="138">v0.1</text><text x="226" y="158">v0.5</text><text x="226" y="178">v0.6</text><text x="226" y="198">v0.3</text><text x="226" y="226">v0.1</text></g>
-    <text x="24" y="246" font-size="11.5" class="tm">una volta, poi esce</text>
-    <text x="24" y="294" font-size="11.5" class="tm">uno per servizio di Compose;</text>
-    <text x="24" y="310" font-size="11.5" class="tm">SIGTERM: ultima epoca, poi exit 0</text>
+    <text x="24" y="246" font-size="11.5" class="tm">once, then exits</text>
+    <text x="24" y="294" font-size="11.5" class="tm">one per Compose service;</text>
+    <text x="24" y="310" font-size="11.5" class="tm">SIGTERM: last epoch, then exit 0</text>
 
     <rect x="260" y="88" width="230" height="252" rx="10" class="b"/>
-    <text x="274" y="112" font-size="13.5" font-weight="600">Salute</text>
+    <text x="274" y="112" font-size="13.5" font-weight="600">Health</text>
     <g font-size="12.5" class="mono"><text x="274" y="138">status</text><text x="274" y="158">status --watch</text><text x="274" y="178">status --why INPUT</text><text x="274" y="198">status relay URL</text><text x="274" y="218">doctor</text><text x="274" y="238">health ROLE</text><text x="274" y="258">alerts</text></g>
     <g font-size="12" class="tm" text-anchor="end"><text x="476" y="138">v0.2</text><text x="476" y="158">v0.2</text><text x="476" y="178">v0.2</text><text x="476" y="198">v0.2</text><text x="476" y="218">v0.1</text><text x="476" y="238">v0.2</text><text x="476" y="258">v0.5</text></g>
 
     <rect x="510" y="88" width="230" height="252" rx="10" class="b"/>
-    <text x="524" y="112" font-size="13.5" font-weight="600">Relay e censimento</text>
+    <text x="524" y="112" font-size="13.5" font-weight="600">Relays and census</text>
     <g font-size="12.5" class="mono"><text x="524" y="138">relay list</text><text x="524" y="158">relay show URL</text><text x="524" y="178">relay add URL…</text><text x="524" y="198">relay block|unblock</text><text x="524" y="218">relay normalize</text><text x="524" y="238">relay probe URL</text><text x="524" y="258">relay sync URL</text><text x="524" y="278">relay check URL</text><text x="524" y="298">census status</text><text x="524" y="318">census discover</text></g>
     <g font-size="12" class="tm" text-anchor="end"><text x="726" y="138">v0.1</text><text x="726" y="158">v0.1</text><text x="726" y="178">v0.1</text><text x="726" y="198">v0.3</text><text x="726" y="218">v0.3</text><text x="726" y="238">v0.4</text><text x="726" y="258">v0.4</text><text x="726" y="278">v0.5</text><text x="726" y="298">v0.5</text><text x="726" y="318">v0.5</text></g>
 
     <rect x="760" y="88" width="230" height="252" rx="10" class="b"/>
-    <text x="774" y="112" font-size="13.5" font-weight="600">Leggere</text>
+    <text x="774" y="112" font-size="13.5" font-weight="600">Read</text>
     <g font-size="12.5" class="mono"><text x="774" y="138">event ID</text><text x="774" y="158">author PUBKEY</text><text x="774" y="178">coverage</text><text x="774" y="198">sql [QUERY]</text><text x="774" y="218">query FILTER</text><text x="774" y="238">stats</text></g>
     <g font-size="12" class="tm" text-anchor="end"><text x="976" y="138">v0.3</text><text x="976" y="158">v0.3</text><text x="976" y="178">v0.3</text><text x="976" y="198">v0.3</text><text x="976" y="218">v0.6</text><text x="976" y="238">v0.8</text></g>
-    <text x="774" y="294" font-size="11.5" class="tm">sola lettura: utente reader</text>
-    <text x="774" y="310" font-size="11.5" class="tm">di ClickHouse, mai scritture</text>
+    <text x="774" y="294" font-size="11.5" class="tm">read-only: ClickHouse reader</text>
+    <text x="774" y="310" font-size="11.5" class="tm">user, never writes</text>
 
     <rect x="10" y="364" width="230" height="188" rx="10" class="b"/>
-    <text x="24" y="388" font-size="13.5" font-weight="600">Preparare</text>
+    <text x="24" y="388" font-size="13.5" font-weight="600">Set up</text>
     <g font-size="12.5" class="mono"><text x="24" y="414">init</text><text x="24" y="434">config check</text><text x="24" y="454">config env</text><text x="24" y="474">config grants</text><text x="24" y="494">config clickhouse</text><text x="24" y="514">completions SHELL</text></g>
     <g font-size="12" class="tm" text-anchor="end"><text x="226" y="414">v0.3</text><text x="226" y="434">v0.2</text><text x="226" y="454">v0.3</text><text x="226" y="474">v0.3</text><text x="226" y="494">v0.3</text><text x="226" y="514">v0.1</text></g>
 
     <rect x="260" y="364" width="230" height="188" rx="10" class="b"/>
-    <text x="274" y="388" font-size="13.5" font-weight="600">Manutenzione</text>
+    <text x="274" y="388" font-size="13.5" font-weight="600">Maintenance</text>
     <g font-size="12.5" class="mono"><text x="274" y="414">backup run|list</text><text x="274" y="434">backup verify</text><text x="274" y="454">restore ID</text><text x="274" y="474">reconcile</text><text x="274" y="494">scrub</text><text x="274" y="514">seal YYYY-MM</text><text x="274" y="534">schema docs</text></g>
     <g font-size="12" class="tm" text-anchor="end"><text x="476" y="414">v0.3</text><text x="476" y="434">v0.3</text><text x="476" y="454">v0.3</text><text x="476" y="474">v0.2</text><text x="476" y="494">v0.1</text><text x="476" y="514">v0.6</text><text x="476" y="534">v0.3</text></g>
 
     <rect x="510" y="364" width="230" height="188" rx="10" class="b"/>
-    <text x="524" y="388" font-size="13.5" font-weight="600">Dati dentro e fuori</text>
+    <text x="524" y="388" font-size="13.5" font-weight="600">Data in and out</text>
     <g font-size="12.5" class="mono"><text x="524" y="414">import corpus DIR</text><text x="524" y="434">import jsonl FILE</text><text x="524" y="454">import export DIR</text><text x="524" y="474">export</text></g>
     <g font-size="12" class="tm" text-anchor="end"><text x="726" y="414">v0.3</text><text x="726" y="434">v0.6</text><text x="726" y="454">v0.6</text><text x="726" y="474">v0.6</text></g>
-    <text x="524" y="530" font-size="11.5" class="tm">import passa dal regolatore</text>
+    <text x="524" y="530" font-size="11.5" class="tm">import goes through the governor</text>
 
     <rect x="760" y="364" width="230" height="188" rx="10" class="b2"/>
-    <text x="774" y="388" font-size="13.5" font-weight="600">Protocolli e aiuto</text>
+    <text x="774" y="388" font-size="13.5" font-weight="600">Protocols and help</text>
     <g font-size="12.5" class="mono"><text x="774" y="414">mcp --stdio</text><text x="774" y="434">help COMMAND</text><text x="774" y="454">--version</text></g>
     <g font-size="12" class="tm" text-anchor="end"><text x="976" y="414">v0.9</text><text x="976" y="434">v0.1</text><text x="976" y="454">v0.1</text></g>
 
-    <text x="10" y="590" font-size="12" class="tm">vX.Y = release in cui il comando arriva (proposta). In viola i ruoli: gli unici processi che restano accesi.</text>
+    <text x="10" y="590" font-size="12" class="tm">vX.Y = release in which the command arrives (proposal). In purple the roles: the only processes that stay on.</text>
   </svg>
-  <div class="cap">L'albero completo a v0.11. Le release dei comandi seguono le righe di <code>ROADMAP.md</code>: <code>doctor</code>, <code>scrub</code>, <code>migrate</code> e <code>relay add</code> sono nel tracer v0.1; <code>status</code> e <code>reconcile</code> in v0.2; import, backup, restore e SQL in v0.3; export e seal in v0.6. Le release di <code>event</code>, <code>author</code> e <code>coverage</code> sono una proposta di questa pagina.</div></div>
+  <div class="cap">The full tree at v0.11. The command releases follow the rows of <code>ROADMAP.md</code>: <code>doctor</code>, <code>scrub</code>, <code>migrate</code> and <code>relay add</code> are in the v0.1 tracer; <code>status</code> and <code>reconcile</code> in v0.2; import, backup, restore and SQL in v0.3; export and seal in v0.6. The releases of <code>event</code>, <code>author</code> and <code>coverage</code> are a proposal of this page.</div></div>
 
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr --help</span>
 Discover, monitor and archive the Nostr network, with provenance.
@@ -206,7 +206,7 @@ Discover, monitor and archive the Nostr network, with provenance.
 <b>Exit codes:</b> 0 ok · 1 runtime error · 2 usage or configuration · 3 a check found a problem · 4 not found
 Docs: https://github.com/BigBrotr/bigbrotr/tree/v0.6.0/docs
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> L'aiuto come apparirà a v0.6 (niente <code>stats</code> né <code>mcp</code>, che arrivano dopo). L'ordine dei gruppi segue la frequenza d'uso dell'operatore, non l'alfabeto. Il testo viene dalle doc comment di clap derive, quindi non può divergere dal codice. <code>status relay &lt;url&gt;</code> mostra solo cosa fanno ora i socket di quel relay; <code>relay show &lt;url&gt;</code> è la vista completa (registro, raccolta, censimento). <code>health</code> è il comando dell'healthcheck nel <code>compose.yaml</code> di <a href="deploy.html#monitoraggio">Installare</a>: interroga il ruolo su 127.0.0.1 e non richiede <code>curl</code> nell'immagine.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The help as it will look at v0.6 (no <code>stats</code> or <code>mcp</code>, which come later). The group order follows how often the operator uses them, not the alphabet. The text comes from the clap derive doc comments, so it cannot diverge from the code. <code>status relay &lt;url&gt;</code> shows only what the sockets of that relay do now; <code>relay show &lt;url&gt;</code> is the full view (registry, collection, census). <code>health</code> is the healthcheck command in the <code>compose.yaml</code> of <a href="deploy.html#monitoring">Install</a>: it queries the role on 127.0.0.1 and does not need <code>curl</code> in the image.</p>
 
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay --help</span>
 The relay registry: one identity per relay, kept in PostgreSQL.
@@ -229,23 +229,23 @@ The relay registry: one identity per relay, kept in PostgreSQL.
   bigbrotr relay add --file my-relays.txt
   bigbrotr relay block wss://spam.example.net --confirm=spam.example.net
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Ogni gruppo ha esempi nel suo aiuto: il primo esempio è il caso più comune, l'ultimo mostra la forma per gli script.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Each group has examples in its help: the first example is the most common case, the last shows the form for scripts.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-2</span>Nomi dei comandi di lettura<span class="st pill open">da decidere</span></div>
-    <p class="why">Sono i comandi che un utente nuovo prova per primi dopo <code>status</code>. Il nome deve dire cosa si ottiene, e non scontrarsi con i nomi dell'API (<code>/v1/events/{id}</code>, <code>/v1/authors/{pubkey}</code>).</p>
+    <div class="q"><span class="id">C-CLI-2</span>Names of the read commands<span class="st pill open">open</span></div>
+    <p class="why">These are the commands a new user tries first after <code>status</code>. The name must say what you get, and must not clash with the API names (<code>/v1/events/{id}</code>, <code>/v1/authors/{pubkey}</code>).</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Il sostantivo è il comando</b>: <code>bigbrotr event ID</code>, <code>bigbrotr author NPUB</code>, <code>bigbrotr coverage</code>. Corti, si leggono come una domanda; stessi nomi delle risorse HTTP al singolare. Rompe un poco la forma sostantivo-verbo, ma un solo verbo implicito ("mostra") non merita una parola.</div></li>
-      <li><span class="m">B</span><div><b>Un verbo generico</b>: <code>bigbrotr get event ID</code>, <code>bigbrotr get author NPUB</code>. Regolare come kubectl; una parola in più a ogni uso, e "get" non dice nulla.</div></li>
-      <li><span class="m">C</span><div><b>Sotto un gruppo</b>: <code>bigbrotr read event ID</code>. Separa le letture dalla gestione; nessun guadagno pratico e un livello in più nell'aiuto.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The noun is the command</b>: <code>bigbrotr event ID</code>, <code>bigbrotr author NPUB</code>, <code>bigbrotr coverage</code>. Short, they read like a question; same names as the HTTP resources, in the singular. It breaks the noun-verb form a little, but a single implicit verb ("show") does not deserve a word.</div></li>
+      <li><span class="m">B</span><div><b>A generic verb</b>: <code>bigbrotr get event ID</code>, <code>bigbrotr get author NPUB</code>. Regular like kubectl; one more word at each use, and "get" says nothing.</div></li>
+      <li><span class="m">C</span><div><b>Under a group</b>: <code>bigbrotr read event ID</code>. It separates reads from management; no practical gain and one more level in the help.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-CLI-1 · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-CLI-1 · Decided by: owner choice.</div>
   </div>
 </section>
 
-<section class="s" id="init">
-  <h2>Prima installazione: <code>init</code></h2>
-  <p><code>init</code> scrive i tre file che servono in una cartella vuota: <code>bigbrotr.toml</code>, <code>secrets/</code> e <code>.env</code>. Parte sempre da un <b>preset</b>, cioè un file d'esempio commentato scelto per obiettivo (C-PRD-4): il preset risponde a "cosa raccogliere", la macchina a "quante risorse" (memoria letta e scritta nel file, C-DEP-5). Su un terminale <code>init</code> chiede il preset e poche altre cose, ognuna con un default già scritto. Con <code>--preset</code> non chiede nulla. Alla fine stampa sempre la riga che rifà la stessa cosa senza domande, così la seconda installazione si scrive in uno script.</p>
+<section class="s" id="first-install-init">
+  <h2>First install: <code>init</code></h2>
+  <p><code>init</code> writes the three files you need in an empty folder: <code>bigbrotr.toml</code>, <code>secrets/</code> and <code>.env</code>. It always starts from a <b>preset</b>, that is a commented example file chosen by goal (C-PRD-4): the preset answers "what to collect", the machine answers "how many resources" (memory read and written in the file, C-DEP-5). On a terminal <code>init</code> asks for the preset and a few other things, each with a default already written. With <code>--preset</code> it asks nothing. At the end it always prints the line that does the same thing without questions, so you can write the second install in a script.</p>
   <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.6.0/compose.yaml</span>
 <span class="p">~/bigbrotr $</span> <span class="cmd">docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init</span>
 <b>bigbrotr init</b> · writes bigbrotr.toml, secrets/ and .env in /work
@@ -307,9 +307,9 @@ Every answer has a flag; the command that repeats this without questions is prin
     bigbrotr config check
     docker compose up -d
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Nove domande, tutte con un default tra parentesi quadre: premere Invio nove volte dà il preset <code>starter</code> così com'è. I preset <code>relay-watch</code> e <code>archive</code> chiedono in più gli URL dei relay. I valori di default sono quelli del preset <code>starter</code> in <a href="product.html#installazione">Visione</a> (memoria a metà della RAM, 300 connessioni, 5 MB/s); i livelli "as home" sono quelli che <a href="deploy.html#piccola">Installare</a> propone per una macchina piccola, con la sua stima di 8.6 GB al mese a 20 relay <span class="pill est">est</span>. Le risposte in ciano sono dell'utente.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Nine questions, all with a default in square brackets: pressing Enter nine times gives the <code>starter</code> preset as it is. The <code>relay-watch</code> and <code>archive</code> presets also ask for the relay URLs. The default values are those of the <code>starter</code> preset in <a href="product.html#first-quarter">Vision</a> (memory at half of the RAM, 300 connections, 5 MB/s); the "as home" levels are the ones that <a href="deploy.html#small-machine">Install</a> proposes for a small machine, with its estimate of 8.6 GB per month at 20 relays <span class="pill est">est</span>. The answers in cyan are the user's.</p>
 
-  <h3>Il file scritto</h3>
+  <h3>The file written</h3>
   <pre class="code"><span class="c"># bigbrotr.toml · written by bigbrotr init 0.6.0 on 2027-05-12 · preset starter, levels of home</span>
 <span class="c"># this machine: 8 cores · 16.0 GB RAM · 431 GB free (SSD)</span>
 <span class="c"># Two questions only: what to collect, and how much of this machine to use.</span>
@@ -353,9 +353,9 @@ disk_free_min      = <span class="s">"15%"</span>         <span class="c"># inse
 bandwidth          = <span class="s">"5MB/s"</span>       <span class="c"># history download ceiling; live is never limited</span>
 transfer_per_month = <span class="s">"500GB"</span>       <span class="c"># 0 = no limit; else history is spread over the month</span>
 connections        = <span class="n">300</span>           <span class="c"># sockets at one time: live first, history and audit at least 10 %</span></pre>
-  <p class="termcap"><span class="pill mock">mockup</span> I commenti spiegano ogni chiave dove si legge. È il file di <code>starter</code> in <a href="product.html#installazione">Visione</a>, con tre righe cambiate dalle risposte (<code>since</code>, i livelli, <code>transfer_per_month</code>). Ogni chiave è spiegata in <a href="config.html">Configurazione</a>; i blocchi <code>[census]</code> vengono da <a href="census.html">Scoperta e monitoraggio</a>. <code>provenance</code> segue C-CFG-5: <code>"all"</code> oppure <code>"off"</code>, che tiene comunque una riga per evento con il primo relay e il primo istante.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The comments explain each key where you read it. It is the <code>starter</code> file in <a href="product.html#first-quarter">Vision</a>, with three lines changed by the answers (<code>since</code>, the levels, <code>transfer_per_month</code>). Each key is explained in <a href="config.html">Configuration</a>; the <code>[census]</code> blocks come from <a href="census.html">Discovery and monitoring</a>. <code>provenance</code> follows C-CFG-5: <code>"all"</code> or <code>"off"</code>, which still keeps one row per event with the first relay and the first instant.</p>
 
-  <h3>Senza terminale</h3>
+  <h3>Without a terminal</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init</span>
 <span class="err">error:</span> init asks questions only on a terminal, and stdin is not one.
        Give a preset instead:  bigbrotr init --preset starter
@@ -378,28 +378,28 @@ connections        = <span class="n">300</span>           <span class="c"># sock
 <span class="p">$</span> <span class="cmd">echo $?</span>
 2
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Con <code>--preset</code> nessuna domanda, sul terminale o fuori; le altre opzioni cambiano solo le righe che nominano. I sei preset sono quelli di C-PRD-4. <code>init</code> non sovrascrive mai: un secondo <code>init</code> per sbaglio non cancella una configurazione curata.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> With <code>--preset</code> there are no questions, on the terminal or outside it; the other options change only the lines they name. The six presets are those of C-PRD-4. <code>init</code> never overwrites: a second <code>init</code> by mistake does not delete a curated configuration.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-3</span><code>init</code> fa domande?<span class="st pill open">da decidere</span></div>
-    <p class="why">Il prompt è il modo più semplice di far scegliere a chi installa per la prima volta le cose che contano (obiettivo, storico, livelli). Ma una domanda rompe gli script. Le due cose si conciliano se le domande esistono solo su un terminale e solo quando manca <code>--preset</code>. Questa scelta è compatibile con C-DEP-4 (come nasce il file) e con C-PRD-4 (nome e asse dei preset).</p>
+    <div class="q"><span class="id">C-CLI-3</span>Does <code>init</code> ask questions?<span class="st pill open">open</span></div>
+    <p class="why">The prompt is the simplest way to let a first-time installer choose the things that matter (goal, history, levels). But a question breaks scripts. The two fit together if the questions exist only on a terminal and only when <code>--preset</code> is missing. This choice is compatible with C-DEP-4 (how the file is created) and with C-PRD-4 (name and axis of the presets).</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Domande solo su un TTY e solo senza <code>--preset</code>; ogni domanda ha un'opzione; senza TTY e senza preset, exit 2 con l'elenco dei preset.</b> La sessione stampa alla fine il comando equivalente. Prima installazione guidata, seconda installazione in uno script. Contro: dieci opzioni di <code>init</code> da tenere allineate alle nove domande (<code>--preset</code>, <code>--since</code>, <code>--levels</code>, <code>--provenance</code>, <code>--memory</code>, <code>--disk-free-min</code>, <code>--bandwidth</code>, <code>--transfer-per-month</code>, <code>--publish</code>, <code>--tor</code>; un test lo verifica).</div></li>
-      <li><span class="m">B</span><div><b>Solo <code>--preset</code>, nessuna domanda.</b> Meno codice. Contro: l'utente deve aprire il file per cambiare storico e livelli, e scopre i livelli di storage solo leggendo i commenti.</div></li>
-      <li><span class="m">C</span><div><b>Solo un file d'esempio da copiare.</b> Zero codice. Contro: memoria e connessioni sbagliate per la macchina, segreti scritti a mano.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Questions only on a TTY and only without <code>--preset</code>; each question has an option; without a TTY and without a preset, exit 2 with the list of presets.</b> At the end the session prints the equivalent command. Guided first install, second install in a script. Con: ten <code>init</code> options to keep aligned with the nine questions (<code>--preset</code>, <code>--since</code>, <code>--levels</code>, <code>--provenance</code>, <code>--memory</code>, <code>--disk-free-min</code>, <code>--bandwidth</code>, <code>--transfer-per-month</code>, <code>--publish</code>, <code>--tor</code>; a test checks it).</div></li>
+      <li><span class="m">B</span><div><b>Only <code>--preset</code>, no questions.</b> Less code. Con: the user must open the file to change history and levels, and finds out about the storage levels only by reading the comments.</div></li>
+      <li><span class="m">C</span><div><b>Only an example file to copy.</b> Zero code. Con: memory and connections wrong for the machine, secrets written by hand.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-PRD-4 (i preset), C-DEP-4 (se si sceglie B, la prima sessione di questa sezione sparisce e resta la seconda) · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-PRD-4 (the presets), C-DEP-4 (if B is chosen, the first session of this section goes away and the second stays) · Decided by: owner choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-4</span>Come si chiamano i punti di partenza<span class="st pill later">vedi C-PRD-4</span></div>
-    <p class="why">La scelta ha un solo proprietario, C-PRD-4 in <a href="product.html#installazione">Visione</a>: preset per obiettivo (<code>starter</code>, <code>home</code>, <code>relay-watch</code>, <code>archive</code>, <code>observatory</code>, <code>service</code>) o per taglia. Questa pagina usa la sua ★, quindi l'opzione si chiama <code>--preset</code>. È anche il nome migliore per un motivo della CLI: <code>--profile</code> collide con i profili di Compose (<code>COMPOSE_PROFILES=census,serve</code>, <code>docker compose --profile tor</code>), che l'utente usa nella stessa cartella. Se C-PRD-4 scegliesse la taglia, qui cambierebbe solo l'elenco dei valori, non il nome dell'opzione.</p>
-    <div class="dep">Si decide con: C-PRD-4.</div>
+    <div class="q"><span class="id">C-CLI-4</span>What the starting points are called<span class="st pill later">see C-PRD-4</span></div>
+    <p class="why">The choice has a single owner, C-PRD-4 in <a href="product.html#first-quarter">Vision</a>: presets by goal (<code>starter</code>, <code>home</code>, <code>relay-watch</code>, <code>archive</code>, <code>observatory</code>, <code>service</code>) or by size. This page uses its ★, so the option is called <code>--preset</code>. It is also the best name for a CLI reason: <code>--profile</code> clashes with Compose profiles (<code>COMPOSE_PROFILES=census,serve</code>, <code>docker compose --profile tor</code>), which the user uses in the same folder. If C-PRD-4 chose size, here only the list of values would change, not the option name.</p>
+    <div class="dep">Decided by: C-PRD-4.</div>
   </div>
 </section>
 
-<section class="s" id="avvio">
-  <h2>Primo avvio e <code>status</code></h2>
+<section class="s" id="first-start-and-status">
+  <h2>First start and <code>status</code></h2>
   <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">docker compose up -d</span>
 [+] Running 8/8
  <span class="ok">✔</span> Network bigbrotr_default         Created                                  0.1s
@@ -428,27 +428,27 @@ memory    collect 0.4 / 1.64 GB · clickhouse 1.1 / 3.63 GB · serve 0.1 / 0.41 
 backup    <span class="warn">!</span> no target: set BIGBROTR_BACKUP_URL in .env, then docker compose up -d
 alarms    <span class="warn">1</span>  BackupTargetMissing since 09:11
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Tre minuti dopo l'avvio. La forma è la stessa della pagina <a href="deploy.html#monitoraggio">Installare</a>: per ogni ruolo uno stato e le tre o quattro cifre che dicono se sta bene, poi disco, memoria, backup, allarmi. I limiti di memoria sono quelli scritti in <code>.env</code> per <code>memory = "8GB"</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Three minutes after the start. The form is the same as on the <a href="deploy.html#monitoring">Install</a> page: for each role a state and the three or four figures that say if it is healthy, then disk, memory, backup, alarms. The memory limits are the ones written in <code>.env</code> for <code>memory = "8GB"</code>.</p>
 
   <div class="pair">
-    <div><div class="lbl">Cosa vuol dire ogni riga</div>
+    <div><div class="lbl">What each line means</div>
     <dl class="kv">
-      <dt>live</dt><dd>socket con una sottoscrizione live aperta e un <code>EOSE</code> ricevuto</dd>
-      <dt>backoff</dt><dd>il relay ha fallito; il motivo tra parentesi viene dall'ultima sessione o dal censimento</dd>
-      <dt>new · copies</dt><dd>eventi nuovi al secondo e copie (avvistamenti) al secondo, media di 1 minuto</dd>
-      <dt>repeated bodies</dt><dd>corpi già scritti che la mappa di deduplica non ha riconosciuto; sopra 1% è un allarme</dd>
-      <dt>live p95</dt><dd>dalla ricezione alla conferma della catena di scrittura; obiettivo 5 s</dd>
-      <dt>chain</dt><dd>durata dell'ultima catena di scrittura rispetto all'epoca di 2 s; oltre il 50% il disco non regge</dd>
-      <dt>credit</dt><dd>credito dello storico deciso dal regolatore ogni 10 s</dd>
-      <dt>wanted</dt><dd>id annunciati via NIP-77 di cui manca ancora il corpo</dd>
+      <dt>live</dt><dd>socket with an open live subscription and an <code>EOSE</code> received</dd>
+      <dt>backoff</dt><dd>the relay failed; the reason in brackets comes from the last session or from the census</dd>
+      <dt>new · copies</dt><dd>new events per second and copies (sightings) per second, 1-minute average</dd>
+      <dt>repeated bodies</dt><dd>bodies already written that the dedup map did not recognize; above 1% it is an alarm</dd>
+      <dt>live p95</dt><dd>from receipt to confirmation of the write chain; target 5 s</dd>
+      <dt>chain</dt><dd>duration of the last write chain compared with the 2 s epoch; above 50% the disk cannot keep up</dd>
+      <dt>credit</dt><dd>history credit set by the governor every 10 s</dd>
+      <dt>wanted</dt><dd>ids announced via NIP-77 whose body is still missing</dd>
     </dl></div>
-    <div><div class="lbl">Varianti</div>
+    <div><div class="lbl">Variants</div>
     <dl class="kv">
-      <dt>--watch</dt><dd>ridisegna la stessa schermata ogni 2 s, finché non si preme Ctrl-C</dd>
-      <dt>--why credit</dt><dd>spiega un numero: quali ingressi del regolatore lo tengono basso (esempio in <a href="deploy.html#guasti">Installare</a>)</dd>
-      <dt>--why disk</dt><dd>soglie, crescita, tabelle più grandi, strade possibili (sotto, in <a href="#errori">Errori</a>)</dd>
-      <dt>relay URL</dt><dd>lo stato di un solo relay: socket, sessioni aperte, ultimo motivo di chiusura</dd>
-      <dt>--json</dt><dd>lo stesso contenuto come documento <code>bigbrotr.status/1</code></dd>
+      <dt>--watch</dt><dd>redraws the same screen every 2 s, until you press Ctrl-C</dd>
+      <dt>--why credit</dt><dd>explains a number: which governor inputs keep it low (example in <a href="deploy.html#when-something-goes-wrong">Install</a>)</dd>
+      <dt>--why disk</dt><dd>thresholds, growth, largest tables, possible paths (below, in <a href="#when-something-goes-wrong">Errors</a>)</dd>
+      <dt>relay URL</dt><dd>the state of one relay only: sockets, open sessions, last close reason</dd>
+      <dt>--json</dt><dd>the same content as a <code>bigbrotr.status/1</code> document</dd>
     </dl></div>
   </div>
 
@@ -484,11 +484,11 @@ alarms    <span class="warn">1</span>  BackupTargetMissing since 09:11
   <span class="k">"alarms"</span>: [ { <span class="k">"name"</span>: <span class="s">"BackupTargetMissing"</span>, <span class="k">"since"</span>: <span class="s">"2027-05-12T09:11:02Z"</span>,
                 <span class="k">"message"</span>: <span class="s">"no backup target: set BIGBROTR_BACKUP_URL in .env"</span> } ]
 }</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Le stesse cifre della schermata, ma senza arrotondamenti dove contano: byte interi, rapporti tra 0 e 1, tempi in RFC 3339 UTC. <code>null</code> vuol dire "non c'è" o "non misurato", mai zero. I limiti in byte corrispondono ai MiB di <code>.env</code> (1563, 3460, 391, 167 MiB).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The same figures as the screen, but with no rounding where it matters: whole bytes, ratios between 0 and 1, times in RFC 3339 UTC. <code>null</code> means "not there" or "not measured", never zero. The limits in bytes match the MiB in <code>.env</code> (1563, 3460, 391, 167 MiB).</p>
 </section>
 
-<section class="s" id="relay">
-  <h2>Il registro dei relay</h2>
+<section class="s" id="relay-registry">
+  <h2>The relay registry</h2>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay list</span>
 <b>URL                          STATE   HEALTH  CLASS  RTT     COPIES 24H  FIRST HERE  SINCE</b>
 wss://relay.damus.io         active  <span class="ok">up</span>      nip77  121 ms     612,004      22.5 %  2027-05-12
@@ -513,10 +513,10 @@ wss://relay.noswhere.com     active  <span class="ok">up</span>      live   347 
 wss://relay.example.net      active  <span class="err">down</span>    —      —                0           —  2027-05-12
 20 collected · 18 up · 1 flaky · 1 down · 1,184 candidates found by discovery, not checked
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Le cifre sono inventate. <code>FIRST HERE</code> è la quota degli eventi nuovi delle ultime 24 h visti per primi su quel relay (somma 100%). <code>CLASS</code> è il metodo di storico trovato da <code>relay probe</code> (<a href="collect.html">Raccolta</a>); <code>live</code> vuol dire che il relay non dà storico. I 1,184 candidati vengono dalla scoperta e stanno nella tabella <code>candidate</code>, non nel registro: con una lista in <code>[collect] relays</code> il censimento non li valida (C-CEN-2); <code>relay list --candidates</code> li mostra.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The figures are made up. <code>FIRST HERE</code> is the share of new events in the last 24 h seen first on that relay (sum 100%). <code>CLASS</code> is the history method found by <code>relay probe</code> (<a href="collect.html">Collection</a>); <code>live</code> means that the relay gives no history. The 1,184 candidates come from discovery and are in the <code>candidate</code> table, not in the registry: with a list in <code>[collect] relays</code> the census does not validate them (C-CEN-2); <code>relay list --candidates</code> shows them.</p>
 
   <div class="pair">
-    <div><div class="lbl">Filtri e forma per gli script</div>
+    <div><div class="lbl">Filters and form for scripts</div>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay list --health down,flaky -q</span>
 wss://relay.nostr.bg
 wss://relay.example.net
@@ -526,7 +526,7 @@ wss://relay.example.net
 <span class="p">$</span> <span class="cmd">bigbrotr relay list --json | tail -1</span>
 {"type":"summary","format":"bigbrotr.relay.list/1","count":20,"next_cursor":null}
 </div></div>
-    <div><div class="lbl">Fuori da un terminale, senza <code>--json</code></div>
+    <div><div class="lbl">Outside a terminal, without <code>--json</code></div>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay list | grep -w down</span>
 wss://relay.example.net	active	down	-	-	0	-	2027-05-12
 <span class="p">$</span> <span class="cmd">bigbrotr relay list | awk -F'\t' '$6 &gt; 300000 {print $1}'</span>
@@ -536,9 +536,9 @@ wss://relay.primal.net
 wss://relay.snort.social
 </div></div>
   </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Con <code>-q</code> solo le URL, una per riga: si passano a un altro comando con <code>xargs</code>. Senza terminale la tabella diventa testo separato da tabulazioni, senza intestazione, colori né separatori delle migliaia (C-CLI-15). L'ultima riga NDJSON è un riepilogo, così uno script sa che l'elenco è completo.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> With <code>-q</code> only the URLs, one per line: you pass them to another command with <code>xargs</code>. Without a terminal the table becomes tab-separated text, with no header, colors or thousands separators (C-CLI-15). The last NDJSON line is a summary, so a script knows that the list is complete.</p>
 
-  <h3>Un relay</h3>
+  <h3>One relay</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay show wss://nos.lol</span>
 <b>wss://nos.lol</b> · relay 17 · clearnet · state active · health <span class="ok">up</span>
 discovered 2026-12-09 from the seed list · collected since 2027-05-12 09:11:41 UTC
@@ -558,9 +558,9 @@ discovered 2026-12-09 from the seed list · collected since 2027-05-12 09:11:41 
   uptime     since start 100 % <span class="dim">(51 rounds; 7-day figure after 7 days)</span>
 <b>last closes</b> none
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Tutto quello che si sa di un relay in una schermata: identità (registro in PostgreSQL), raccolta (sessioni, avvistamenti) e salute (censimento). La riga <code>coverage</code> dice dove l'assenza di un evento è una prova e dove è solo "sconosciuto".</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Everything known about a relay in one screen: identity (registry in PostgreSQL), collection (sessions, sightings) and health (census). The <code>coverage</code> line says where the absence of an event is proof and where it is only "unknown".</p>
 
-  <h3>Aggiungere relay</h3>
+  <h3>Adding relays</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr relay add 'wss://Relay.Example.org/' wss://nos.lol https://relay.example.com</span>
 <span class="ok">✓</span> wss://relay.example.org      added as candidate (1,185 candidates now)
 <span class="dim">·</span> wss://nos.lol                already known: relay 17, active
@@ -579,9 +579,9 @@ community-relays.txt · 64 lines · 61 URLs · 3 comments or empty lines
   <span class="err">✗</span> line 18  wss://192.168.1.20:4848   rejected: private address (R10)
   <span class="err">✗</span> line 41  ws://abc.onion            rejected: onion name must be 56 base32 characters (R9)
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> <code>relay add</code> scrive solo nel registro. Con <code>relays = "discovered"</code> il nuovo relay viene validato e collegato da solo; con una lista, il comando stampa la riga da aggiungere al file (C-CLI-5). Exit 3: il comando ha funzionato, ma almeno una URL è stata scartata (stessa regola di <code>relay normalize</code> in <a href="census.html#url">Scoperta</a>).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>relay add</code> writes only to the registry. With <code>relays = "discovered"</code> the new relay is validated and connected automatically. With a list, the command prints the line to add to the file (C-CLI-5). Exit 3: the command worked, but at least one URL was rejected (same rule as <code>relay normalize</code> in <a href="census.html#url-normalization">Discovery</a>).</p>
 
-  <h3>Bloccare un relay</h3>
+  <h3>Blocking a relay</h3>
   <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr relay block wss://spam.example.net</span>
 Block wss://spam.example.net (relay 9,114, active, up)?
   collect closes its 2 sockets now; census stops checking it; nothing new is stored from it.
@@ -594,34 +594,34 @@ Type the host to confirm: <span class="cy">spam.example.net</span>
 <span class="p">$</span> <span class="cmd">echo $?</span>
 2
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Su un server con <code>relays = "discovered"</code>, dove un relay di spam entra da solo. Solo l'utente porta un relay in <code>blocked</code> e solo l'utente lo toglie (riga "Relay identity" di <code>DECISIONS.md</code>). Le righe passate restano: bloccare non è cancellare.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> On a server with <code>relays = "discovered"</code>, where a spam relay gets in by itself. Only the user moves a relay to <code>blocked</code>, and only the user removes it (row "Relay identity" of <code>DECISIONS.md</code>). Past rows stay: blocking is not deleting.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-5</span><code>relay add</code> quando <code>[collect] relays</code> è una lista<span class="st pill open">da decidere</span></div>
-    <p class="why">Con una lista nel file, il registro e il file possono dire cose diverse. Chi digita <code>relay add</code> si aspetta che il relay venga raccolto.</p>
+    <div class="q"><span class="id">C-CLI-5</span><code>relay add</code> when <code>[collect] relays</code> is a list<span class="st pill open">open</span></div>
+    <p class="why">With a list in the file, the registry and the file can say different things. A user who types <code>relay add</code> expects the relay to be collected.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Il comando scrive solo nel registro e stampa la riga da aggiungere al file.</b> Una sola fonte per "cosa raccogliere": il file, versionabile e leggibile. Contro: un passo a mano in più.</div></li>
-      <li><span class="m">B</span><div><b>Il comando modifica <code>bigbrotr.toml</code></b>. Un passo in meno; un programma che riscrive un file curato a mano rischia di perdere commenti e ordine, e rompe la regola "il comando non scrive la configurazione".</div></li>
-      <li><span class="m">C</span><div><b>La lista nel file è solo un punto di partenza</b> e il registro decide. Comodo per chi usa solo la CLI; il file non dice più cosa si raccoglie, e <code>config check</code> non può mostrarlo.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The command writes only to the registry and prints the line to add to the file.</b> One source for "what to collect": the file, which you can version and read. Con: one more manual step.</div></li>
+      <li><span class="m">B</span><div><b>The command changes <code>bigbrotr.toml</code></b>. One step less. But a program that rewrites a hand-curated file can lose comments and order, and it breaks the rule "the command does not write the configuration".</div></li>
+      <li><span class="m">C</span><div><b>The list in the file is only a starting point</b> and the registry decides. Easy for CLI-only users. But the file no longer says what is collected, and <code>config check</code> cannot show it.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-CEN-2 · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-CEN-2 · Decided by: owner choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-6</span>Conferma delle azioni che cambiano dati o raccolta<span class="st pill rec">consigliata</span></div>
-    <p class="why">Riguarda <code>restore</code>, <code>relay block</code>, una migrazione pesante, <code>seal</code>. Un errore di battitura non deve bastare; uno script non deve restare appeso a una domanda.</p>
+    <div class="q"><span class="id">C-CLI-6</span>Confirming actions that change data or collection<span class="st pill rec">recommended</span></div>
+    <p class="why">Applies to <code>restore</code>, <code>relay block</code>, a heavy migration, <code>seal</code>. A typo must not be enough. A script must not hang on a question.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Su un TTY si digita il nome dell'oggetto; fuori da un TTY <code>--confirm=&lt;nome&gt;</code></b> (raccomandazione di <code>p1-interfaces.md</code>, da clig.dev). Il nome è sempre l'oggetto toccato: l'host per <code>relay block</code>, l'id del backup per <code>restore</code> (<code>--confirm=2027-05-16</code>), il nome della migrazione per una migrazione pesante (<code>--confirm=0014_events_codec</code>), il mese per <code>seal</code>. Lo script dichiara cosa intende toccare; un <code>--confirm</code> con il nome sbagliato fallisce. Contro: script un po' più lunghi.</div></li>
-      <li><span class="m">B</span><div><b><code>--yes</code></b> per tutto. Corto; un <code>--yes</code> copiato da un altro comando conferma qualsiasi cosa.</div></li>
-      <li><span class="m">C</span><div><b>Nessuna conferma.</b> Il più semplice; un <code>restore</code> sul database sbagliato non si annulla.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>On a TTY you type the object name; outside a TTY <code>--confirm=&lt;nome&gt;</code></b> (recommendation of <code>p1-interfaces.md</code>, from clig.dev). The name is always the affected object: the host for <code>relay block</code>, the backup id for <code>restore</code> (<code>--confirm=2027-05-16</code>), the migration name for a heavy migration (<code>--confirm=0014_events_codec</code>), the month for <code>seal</code>. The script states what it means to touch. A <code>--confirm</code> with the wrong name fails. Con: slightly longer scripts.</div></li>
+      <li><span class="m">B</span><div><b><code>--yes</code></b> for everything. Short. But a <code>--yes</code> copied from another command confirms anything.</div></li>
+      <li><span class="m">C</span><div><b>No confirmation.</b> The simplest. But a <code>restore</code> on the wrong database cannot be undone.</div></li>
     </ol>
-    <div class="dep">Si decide con: già raccomandata in D12.</div>
+    <div class="dep">Decided by: already recommended in D12.</div>
   </div>
 </section>
 
-<section class="s" id="evento">
-  <h2>Un evento e la sua provenienza</h2>
-  <p>La domanda più comune su un archivio con provenienza: "hai questo evento? Da quali relay, da quando?" (domande 1, 31 e 34 del catalogo). Il comando accetta l'id esadecimale, <code>note1…</code> o <code>nevent1…</code>, e risponde in tre blocchi: l'evento, chi l'aveva, e dove la sua assenza è provata.</p>
+<section class="s" id="event-and-its-provenance">
+  <h2>An event and its provenance</h2>
+  <p>The most common question for an archive with provenance: "do you have this event? From which relays, since when?" (questions 1, 31 and 34 of the catalog). The command accepts the hex id, <code>note1…</code> or <code>nevent1…</code>. It answers in three blocks: the event, who had it, and where its absence is proven.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18</span>
 <b>kind 1</b> · created 2027-05-14 08:58:21 UTC · stored full · id <span class="ok">✓</span> signature <span class="ok">✓</span> <span class="dim">(checked at admission)</span>
 id       a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
@@ -643,14 +643,14 @@ tags     t attic · client nostrudel
                         <span class="dim">--absence lists them</span>
 <b>references</b>  replies 2 · reactions 14 · reposts 1 <span class="dim">(bigbrotr query '{"#e":["a095f20f…"]}')</span>
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> "Non visto" ha due significati diversi, e il comando li separa: <code>absent</code> è una prova (una sessione di storico riuscita copriva quel momento e non l'aveva), <code>unknown</code> no. È la regola di presenza di <code>ARCHITECTURE.md</code>. <code>method</code> è la classe di evidenza (C-PRD-13): <code>live</code> e <code>req</code> hanno servito i byte, <code>neg</code> ha annunciato l'id in un insieme NIP-77, <code>import</code> viene da un archivio importato. Nello schema la colonna grezza si chiama <code>src</code>; ogni superficie (CLI, viste <code>bb.*</code>, API, MCP) la mostra come <code>method</code>. L'id è intero perché è la cosa che si copia.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> "Not seen" has two different meanings, and the command keeps them apart. <code>absent</code> is proof: a successful history session covered that moment and did not have it. <code>unknown</code> is not. This is the presence rule of <code>ARCHITECTURE.md</code>. <code>method</code> is the evidence class (C-PRD-13): <code>live</code> and <code>req</code> served the bytes, <code>neg</code> announced the id in a NIP-77 set, <code>import</code> comes from an imported archive. In the schema the raw column is called <code>src</code>; each surface (CLI, <code>bb.*</code> views, API, MCP) shows it as <code>method</code>. The id is shown in full because it is the thing you copy.</p>
 
   <div class="pair">
-    <div><div class="lbl"><code>--raw</code>: l'evento firmato, esattamente com'era</div>
+    <div><div class="lbl"><code>--raw</code>: the signed event, exactly as it was</div>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event note15z2lyrunj4jse7fcpw8dkgj2dvjg585jf68apt3wr22f9gestuvqg6apf4 --raw</span>
 {"id":"a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18","pubkey":"52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1","created_at":1810285101,"kind":1,"tags":[["t","attic"],["client","nostrudel"]],"content":"first light from the relay in the attic. bigbrotr on an old laptop, 20 relays, 8GB","sig":"2b9c1d7e0f37c44921bd3f6564eadf7f142a72668c47e223d16edd8c47b46afc5baee261f53b26152d263ba83b037cd4962e434801256b885e9c9051f320b0db"}
 </div></div>
-    <div><div class="lbl">Un evento conservato <code>lean</code></div>
+    <div><div class="lbl">An event stored <code>lean</code></div>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event 8cb610900f9e347fae886dc6507795ec745c4c3fcb2eb2c73e14934c867ee057</span>
 <b>kind 30078</b> · created 2027-05-13 19:02:44 UTC · stored <span class="warn">lean</span> · id <span class="ok">✓</span> signature <span class="ok">✓</span> <span class="dim">(at admission)</span>
 author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
@@ -663,7 +663,7 @@ tags     d nostrudel/settings
   wss://nos.lol              live    2027-05-13 19:02:44.910   +0.9 s
 </div></div>
   </div>
-  <p class="termcap"><span class="pill mock">mockup</span> <code>--raw</code> stampa una riga JSON che un qualsiasi strumento Nostr verifica da solo. Per un evento <code>lean</code> o <code>meta</code> la verifica c'è stata all'ammissione, sull'evento intero; dopo, la riga conservata non basta più a rifarla, e il comando lo dice invece di stampare un evento che non verifica.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>--raw</code> prints one JSON line that any Nostr tool can verify by itself. For a <code>lean</code> or <code>meta</code> event, verification happened at admission, on the whole event. After that, the stored row is no longer enough to redo it. The command says so instead of printing an event that does not verify.</p>
 
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr event ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f</span>
 <span class="err">✗</span> not found: no event with this id in the record.
@@ -679,7 +679,7 @@ tags     d nostrudel/settings
 <span class="p">$</span> <span class="cmd">echo $?</span>
 1
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> "Non trovato" (exit 4) e "non posso rispondere" (exit 1) sono esiti diversi: con l'indice derivato incompleto il comando non dice mai "not found" (stessa regola dell'allarme <code>DerivedLag</code> in <a href="deploy.html#guasti">Installare</a>).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> "Not found" (exit 4) and "cannot answer" (exit 1) are different outcomes. With an incomplete derived index the command never says "not found" (same rule as the <code>DerivedLag</code> alarm in <a href="deploy.html#when-something-goes-wrong">Install</a>).</p>
 
   <h3><code>event --json</code></h3>
   <pre class="code">{
@@ -709,11 +709,11 @@ tags     d nostrudel/settings
   },
   <span class="k">"references"</span>: { <span class="k">"replies"</span>: <span class="n">2</span>, <span class="k">"reactions"</span>: <span class="n">14</span>, <span class="k">"reposts"</span>: <span class="n">1</span>, <span class="k">"exact"</span>: <span class="n">true</span> }
 }</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> I tempi di avvistamento in millisecondi interi (sotto 2^53, sicuri in JavaScript), l'evento firmato intatto dentro <code>"event"</code>. La stessa forma della risorsa HTTP <code>/v1/events/{id}</code> della pagina <a href="api.html">SQL e API</a>, così chi passa dalla CLI all'API non riscrive il parser.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Sighting times in whole milliseconds (below 2^53, safe in JavaScript), the signed event intact inside <code>"event"</code>. Same form as the HTTP resource <code>/v1/events/{id}</code> on the <a href="api.html">SQL and API</a> page, so moving from the CLI to the API does not mean rewriting the parser.</p>
 </section>
 
-<section class="s" id="autore">
-  <h2>La timeline di un autore</h2>
+<section class="s" id="timeline-of-an-author">
+  <h2>The timeline of an author</h2>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr author npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj --limit 8</span>
 <b>npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj</b>
 hex       52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1
@@ -734,30 +734,30 @@ writes to wss://relay.damus.io, wss://nos.lol, wss://relay.primal.net <span clas
 
 more: bigbrotr author npub12tez…qsj --limit 8 --cursor c1.MTgxMDE0Njc5ODo3YzBm
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Una riga per evento, la più recente in alto (domanda 5 del catalogo). La colonna <code>level</code> rende visibili i livelli di storage: una reazione a <code>meta</code> non ha più neanche il bersaglio, un repost a <code>lean</code> tiene i tag ma non il testo. Gli eventi prima del 2027-05-12 (data d'installazione) arrivano dallo storico. Il cursore è opaco e lega pagina e filtro, come nell'API.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> One line per event, newest at the top (question 5 of the catalog). The <code>level</code> column makes the storage levels visible: a reaction at <code>meta</code> no longer has even its target, a repost at <code>lean</code> keeps the tags but not the text. Events before 2027-05-12 (install date) come from history. The cursor is opaque and binds page and filter, as in the API.</p>
 
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr author 52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1 --kinds 1 --since 2027-05-13 --json</span>
 {"type":"event","level":"full","relays":5,"event":{"id":"a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18","pubkey":"52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1","created_at":1810285101,"kind":1,"tags":[["t","attic"],["client","nostrudel"]],"content":"first light from the relay in the attic. bigbrotr on an old laptop, 20 relays, 8GB","sig":"2b9c1d7e…b0db"}}
 {"type":"event","level":"full","relays":4,"event":{"id":"7c0f…","pubkey":"52f22665…39a1","created_at":1810248051,"kind":1,"tags":[],"content":"does anyone know a relay that keeps long-form older than 2024?","sig":"…"}}
 {"type":"summary","format":"bigbrotr.author/1","count":2,"next_cursor":null,"as_of":"2027-05-14T09:42:01Z"}
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Una riga NDJSON per evento, poi il riepilogo. Le firme sono abbreviate qui per lo spazio; il comando le stampa intere. Gli eventi <code>full</code> sono eventi Nostr validi dentro <code>"event"</code>; quelli <code>lean</code> e <code>meta</code> hanno <code>"event"</code> con i soli campi conservati e <code>"level"</code> lo dice.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> One NDJSON line per event, then the summary. Signatures are shortened here to save space; the command prints them in full. <code>full</code> events are valid Nostr events inside <code>"event"</code>. <code>lean</code> and <code>meta</code> events have <code>"event"</code> with only the stored fields, and <code>"level"</code> says so.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-13</span>Formato degli identificativi nell'output per le persone<span class="st pill open">da decidere</span></div>
-    <p class="why">I client Nostr mostrano <code>npub</code> e <code>note</code>; SQL, API e i file usano l'esadecimale (scelta di <code>p1-interfaces.md</code>). Un id copiato dalla CLI deve funzionare dove l'utente lo incolla.</p>
+    <div class="q"><span class="id">C-CLI-13</span>Identifier format in output for people<span class="st pill open">open</span></div>
+    <p class="why">Nostr clients show <code>npub</code> and <code>note</code>. SQL, API and files use hex (choice of <code>p1-interfaces.md</code>). An id copied from the CLI must work where the user pastes it.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>In ingresso tutti i formati; in uscita id evento in esadecimale e autori come <code>npub</code></b>, con l'esadecimale una volta nell'intestazione di <code>author</code>; in JSON sempre esadecimale. Id interi nelle viste di un oggetto, abbreviati (<code>5d1e40aa…a77c</code>) solo nelle colonne strette. L'id evento si incolla in SQL; l'npub si riconosce a occhio.</div></li>
-      <li><span class="m">B</span><div><b>Tutto in bech32</b> (<code>note1…</code>, <code>npub1…</code>). Familiare a chi usa Nostr; ogni passaggio verso SQL chiede una conversione.</div></li>
-      <li><span class="m">C</span><div><b>Tutto in esadecimale.</b> Uniforme; gli autori non si riconoscono più rispetto a come appaiono nei client.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>All formats as input; as output, event ids in hex and authors as <code>npub</code></b>, with the hex once in the <code>author</code> header; always hex in JSON. Full ids in the views of one object, shortened (<code>5d1e40aa…a77c</code>) only in narrow columns. You paste the event id into SQL; you recognize the npub by eye.</div></li>
+      <li><span class="m">B</span><div><b>All bech32</b> (<code>note1…</code>, <code>npub1…</code>). Familiar to Nostr users. Each step to SQL needs a conversion.</div></li>
+      <li><span class="m">C</span><div><b>All hex.</b> Uniform. Authors no longer look like they do in clients.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner choice.</div>
   </div>
 </section>
 
-<section class="s" id="export">
-  <h2>Esportare</h2>
-  <p><code>export</code> scrive un sottoinsieme del record in una cartella: Parquet (con avvistamenti, sessioni e relay) o JSONL (solo eventi firmati), sempre con un <code>MANIFEST.json</code> scritto per ultimo. Le opzioni sono le stesse in ogni pagina e nell'API: <code>--kinds</code>, <code>--since</code>, <code>--until</code>, <code>--relay</code>, <code>--format</code>, <code>--out &lt;cartella&gt;</code>, più <code>--after &lt;manifest&gt;</code> per continuare un export precedente. Il formato dei file è quello di <a href="data.html">Modello dati</a> e <a href="api.html">SQL e API</a>; qui c'è cosa vede l'utente, sulla stessa installazione di <code>init</code>.</p>
+<section class="s" id="exporting">
+  <h2>Exporting</h2>
+  <p><code>export</code> writes a subset of the record to a folder: Parquet (with sightings, sessions and relays) or JSONL (signed events only), always with a <code>MANIFEST.json</code> written last. The options are the same on every page and in the API: <code>--kinds</code>, <code>--since</code>, <code>--until</code>, <code>--relay</code>, <code>--format</code>, <code>--out &lt;cartella&gt;</code>, plus <code>--after &lt;manifest&gt;</code> to continue an earlier export. The file format is the one in <a href="data.html">Data model</a> and <a href="api.html">SQL and API</a>. Here is what the user sees, on the same install as <code>init</code>.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-06-01 --out ./exports/notes-2027-05</span>
 <b>plan</b>
   filter    kinds 1, 6, 7 · created_at 2027-05-01 → 2027-06-01 · all authors · all relays
@@ -787,7 +787,7 @@ more: bigbrotr author npub12tez…qsj --limit 8 --cursor c1.MTgxMDE0Njc5ODo3YzBm
 │ meta    │      2481233 │
 └─────────┴──────────────┘
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Numeri inventati, coerenti tra loro: 7,102,551 + 504,320 + 2,481,233 = 10,088,104, e 6.7 avvistamenti per evento come le 43.1 copie al secondo contro 6.4 eventi nuovi di <code>status</code>. Il piano si stampa prima di leggere qualsiasi riga; <code>--dry-run</code> si ferma lì. Il tempo non viene previsto: compare solo misurato, durante e dopo.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Made-up numbers that agree with each other: 7,102,551 + 504,320 + 2,481,233 = 10,088,104, and 6.7 sightings per event, like the 43.1 copies per second against 6.4 new events in <code>status</code>. The plan is printed before any row is read; <code>--dry-run</code> stops there. Time is not predicted: it appears only as measured, during and after.</p>
 
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-06-01 --format jsonl --out ./exports/notes-2027-05-jsonl</span>
   events      ████████████████  7,102,551 written · 2,985,553 left out       52 s
@@ -799,12 +799,12 @@ more: bigbrotr author npub12tez…qsj --limit 8 --cursor c1.MTgxMDE0Njc5ODo3YzBm
   events      ████████████████  3,412,077 written · 1,208,334 left out (lean, meta)   31 s
 <span class="ok">✓</span> ./exports/nos-lol · 0.7 GB · events-*.jsonl.zst + MANIFEST.json
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> La prima scelta di C-DATA-17 (solo righe <code>full</code> in JSONL) vista dall'utente: il comando dice quante righe ha lasciato fuori e perché. <code>--relay</code> esporta gli eventi visti su un relay: è la copia di un relay in una cartella, come in <a href="product.html">Visione</a> e <a href="api.html">SQL e API</a>. Anche il JSONL va sempre in una cartella, con il suo manifest.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The first choice of C-DATA-17 (only <code>full</code> rows in JSONL) as the user sees it: the command says how many rows it left out and why. <code>--relay</code> exports the events seen on one relay: a copy of a relay in a folder, as in <a href="product.html">Vision</a> and <a href="api.html">SQL and API</a>. JSONL also always goes into a folder, with its manifest.</p>
 </section>
 
-<section class="s" id="import">
-  <h2>Importare un archivio esistente</h2>
-  <p>Tre sottocomandi, sempre questi nomi: <code>import corpus</code>, <code>import jsonl</code>, <code>import export</code>. Qui i due casi tipici, su un server (<code>/srv/bigbrotr</code>), non sul portatile delle sezioni sopra. <b>Un archivio del predecessore Python</b> (<code>import corpus</code>, v0.3): dice quale relay aveva ogni evento, quindi gli avvistamenti vanno ai relay veri, con metodo <code>import</code> (il valore che sostituisce il vecchio <code>py</code> da v0.2, C-DATA-8 e C-PRD-13). <b>Un file JSONL qualsiasi</b> (<code>import jsonl</code>, v0.6): dice solo che un evento esiste, quindi gli avvistamenti vanno a un relay fittizio della sorgente, sempre con metodo <code>import</code> (C-DATA-8). <code>import export</code> rilegge una cartella scritta da <code>export</code> di un'altra installazione. In entrambi i casi ogni evento passa dalla stessa ammissione della raccolta: id ricalcolato, firma verificata, livelli di <code>[collect] kinds</code>, deduplica. E l'import parte solo quando il regolatore ha credito: la raccolta live non rallenta mai.</p>
+<section class="s" id="importing-an-existing-archive">
+  <h2>Importing an existing archive</h2>
+  <p>Three subcommands, always these names: <code>import corpus</code>, <code>import jsonl</code>, <code>import export</code>. Here are the two typical cases, on a server (<code>/srv/bigbrotr</code>), not on the laptop of the sections above. <b>An archive from the Python predecessor</b> (<code>import corpus</code>, v0.3): it says which relay had each event, so sightings go to the real relays, with method <code>import</code> (the value that replaces the old <code>py</code> from v0.2, C-DATA-8 and C-PRD-13). <b>Any JSONL file</b> (<code>import jsonl</code>, v0.6): it says only that an event exists, so sightings go to a placeholder relay for the source, again with method <code>import</code> (C-DATA-8). <code>import export</code> reads back a folder written by <code>export</code> on another install. In all cases each event goes through the same admission as collection: id recomputed, signature verified, levels from <code>[collect] kinds</code>, dedup. And import starts only when the governor has credit: live collection never slows down.</p>
   <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr import corpus /srv/old-bigbrotr/parquet</span>
 <b>source</b>    BigBrotr (Python) Parquet archive · manifest found · 111 GB
           events 167,425,709 · sightings 3,864,316,584 · relays 19,286
@@ -820,14 +820,14 @@ more: bigbrotr author npub12tez…qsj --limit 8 --cursor c1.MTgxMDE0Njc5ODo3YzBm
   events      ███████░░░░░░░░░  71,204,118 / 167,425,709 · 42 % · 3,912 events/s
               <span class="dim">credit 61 % · live p95 2.2 s · about 6 h 50 min left</span>
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> I conteggi della sorgente sono quelli <span class="pill meas">meas</span> dell'archivio Python (manifest del corpus); 0.23 TB è la stima di <code>ARCHITECTURE.md</code> per il corpus <span class="pill est">est</span>. Velocità e tempi sono inventati, dell'ordine dei valori minimi della <a href="flow.html#prova">prova di carico</a> (3,858 eventi/s e 135,000 avvistamenti/s, riga 2). "No collisions" è il criterio d'uscita di v0.3, non ancora verificato.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The source counts are the <span class="pill meas">meas</span> counts of the Python archive (corpus manifest). 0.23 TB is the <code>ARCHITECTURE.md</code> estimate for the corpus <span class="pill est">est</span>. Speeds and times are made up, in the range of the minimum values of the <a href="flow.html#load-test">load test</a> (3,858 events/s and 135,000 sightings/s, row 2). "No collisions" is the v0.3 exit criterion, not yet verified.</p>
 
   <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr import corpus /srv/old-bigbrotr/parquet</span>   <span class="dim"># the same command, 11 h later, after it finished</span>
 <span class="ok">✓</span> nothing to do: this archive (manifest blake3 7d1e…09c2) was imported on 2027-05-13 in 11 h 42 min.
   in the record: events 167,425,709 = manifest <span class="ok">✓</span> · sightings method=import 3,864,316,584 = manifest <span class="ok">✓</span> · rejected 0
   --again reads it all and writes only missing rows (content keys: a replay repeats work, never a row)
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Il secondo import non cambia nulla: è un criterio d'uscita di v0.3. "rejected 0" è inventato; il criterio chiede conteggi esatti.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The second import changes nothing: this is a v0.3 exit criterion. "rejected 0" is made up; the criterion asks for exact counts.</p>
 
   <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr import jsonl ./archive-2024.jsonl.zst --source archive-2024</span>
 <b>source</b>    archive-2024.jsonl.zst · 2.1 GB compressed · one NIP-01 event per line
@@ -843,12 +843,12 @@ more: bigbrotr author npub12tez…qsj --limit 8 --cursor c1.MTgxMDE0Njc5ODo3YzBm
 <span class="p">$</span> <span class="cmd">echo $?</span>
 3
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> 3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410: ogni riga letta finisce in esattamente un contatore. Exit 3 perché ci sono righe scartate: il lavoro è fatto, ma c'è qualcosa da guardare.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> 3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410: each line read ends up in exactly one counter. Exit 3 because some lines were rejected: the work is done, but there is something to look at.</p>
 </section>
 
-<section class="s" id="doctor">
-  <h2>Il controllo completo: <code>doctor</code></h2>
-  <p><code>status</code> dice cosa sta succedendo; <code>doctor</code> dice se l'installazione è sana. Legge motori, schema, configurazione, invarianti del record, disco, memoria, orologio, censimento e backup, e non cambia nulla. È anche il comando che i test di accettazione leggono da v0.1, quindi il suo JSON è un contratto.</p>
+<section class="s" id="full-check-doctor">
+  <h2>The full check: <code>doctor</code></h2>
+  <p><code>status</code> says what is happening; <code>doctor</code> says if the install is healthy. It reads engines, schema, configuration, record invariants, disk, memory, clock, census and backup, and changes nothing. It is also the command that the acceptance tests read from v0.1, so its JSON is a contract.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr doctor</span>
 bigbrotr 0.6.0 · config /etc/bigbrotr/bigbrotr.toml 3c1f9a02 · 2027-05-15 07:40:12 UTC
 
@@ -871,9 +871,9 @@ backup      <span class="warn">!</span> no target: set BIGBROTR_BACKUP_URL in .e
 <span class="p">$</span> <span class="cmd">echo $?</span>
 0
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Gli invarianti sono quelli del piano: nessun avvistamento prima del suo corpo, almeno un avvistamento per evento, nessuna sessione o cursore oltre i dati confermati, ogni relay presente in entrambi i motori, sequenze di identità sopra il massimo usato. Un avviso non cambia l'exit code (C-CLI-16).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The invariants are those of the plan: no sighting before its body, at least one sighting per event, no session or cursor beyond confirmed data, each relay present in both engines, identity sequences above the highest value used. A warning does not change the exit code (C-CLI-16).</p>
 
-  <h3>Il documento esatto</h3>
+  <h3>The exact document</h3>
   <pre class="code"><span class="p">$</span> bigbrotr doctor --json
 {
   <span class="k">"format"</span>: <span class="s">"bigbrotr.doctor/1"</span>,
@@ -918,9 +918,9 @@ backup      <span class="warn">!</span> no target: set BIGBROTR_BACKUP_URL in .e
   ],
   <span class="k">"summary"</span>: { <span class="k">"ok"</span>: <span class="n">13</span>, <span class="k">"warn"</span>: <span class="n">1</span>, <span class="k">"fail"</span>: <span class="n">0</span> }
 }</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Ogni blocco della schermata è una chiave; <code>findings</code> elenca solo avvisi e problemi, ognuno con un id stabile e la correzione. <code>span_s</code> = 253,708 s = 2 d 22 h 28 min, la differenza tra i due tempi sopra.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Each block of the screen is a key. <code>findings</code> lists only warnings and problems, each with a stable id and the fix. <code>span_s</code> = 253,708 s = 2 d 22 h 28 min, the difference between the two times above.</p>
 
-  <h3>Come lo legge un test di accettazione</h3>
+  <h3>How an acceptance test reads it</h3>
   <pre class="code"><span class="c"># tests/acceptance/v0.1-collect.sh (shape): after 65 min of collect on the 20 tracer relays</span>
 BB doctor --json | jq -e <span class="s">'
   .format == "bigbrotr.doctor/1"
@@ -928,9 +928,9 @@ BB doctor --json | jq -e <span class="s">'
   and .data.relays_with_sightings &gt;= 10
   and .data.span_s &gt;= 3600
   and ([.invariants[]] | add) == 0'</span></pre>
-  <p class="termcap">I criteri sono quelli d'uscita di v0.1 in <code>ROADMAP.md</code> (eventi, avvistamenti almeno quanti gli eventi, 10 o più relay con avvistamenti, 3,600 s di intervallo, 0 in ogni invariante). Per questo il nome e il tipo di queste chiavi si congelano con v0.1.</p>
+  <p class="termcap">The criteria are the v0.1 exit criteria in <code>ROADMAP.md</code> (events, at least as many sightings as events, 10 or more relays with sightings, a 3,600 s span, 0 in each invariant). This is why the name and type of these keys freeze with v0.1.</p>
 
-  <h3>Quando trova un problema</h3>
+  <h3>When it finds a problem</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr doctor</span>
 <span class="dim">…</span>
 invariants  sightings without event 0 <span class="ok">✓</span>       events without sighting 0 <span class="ok">✓</span>
@@ -945,23 +945,23 @@ invariants  sightings without event 0 <span class="ok">✓</span>       events w
 <span class="p">$</span> <span class="cmd">echo $?</span>
 3
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Exit 3: il controllo è andato a buon fine e ha trovato un problema. La correzione proposta non cancella mai dati (regola di <code>reconcile</code> in <code>ARCHITECTURE.md</code>: "Recovery deletes nothing").</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Exit 3: the check completed and found a problem. The proposed fix never deletes data (rule of <code>reconcile</code> in <code>ARCHITECTURE.md</code>: "Recovery deletes nothing").</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-16</span>Gli avvisi di <code>doctor</code> cambiano l'exit code?<span class="st pill open">da decidere</span></div>
-    <p class="why">Un'installazione nuova ha quasi sempre un avviso (backup non configurato). Se ogni avviso desse exit 3, un healthcheck o un test di accettazione fallirebbe per una cosa che non è un guasto.</p>
+    <div class="q"><span class="id">C-CLI-16</span>Do <code>doctor</code> warnings change the exit code?<span class="st pill open">open</span></div>
+    <p class="why">A new install almost always has a warning (backup not configured). If each warning gave exit 3, a healthcheck or an acceptance test would fail for something that is not a fault.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>No: exit 0 con avvisi, 3 solo con problemi; <code>--strict</code> conta anche gli avvisi.</b> Il test v0.1 resta verde su una macchina di sviluppo senza backup; chi vuole rigore lo chiede.</div></li>
-      <li><span class="m">B</span><div><b>Sì, sempre.</b> Nessun avviso ignorato; ogni script deve elencare le eccezioni.</div></li>
-      <li><span class="m">C</span><div><b>Un codice proprio per gli avvisi</b> (per esempio 5). Preciso; un codice in più che quasi nessuno script controlla.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>No: exit 0 with warnings, 3 only with problems; <code>--strict</code> also counts warnings.</b> The v0.1 test stays green on a dev machine without backup. Users who want strictness ask for it.</div></li>
+      <li><span class="m">B</span><div><b>Yes, always.</b> No warning is ignored. Each script must list the exceptions.</div></li>
+      <li><span class="m">C</span><div><b>A separate code for warnings</b> (for example 5). Precise. But it is one more code that almost no script checks.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-CLI-7 (tabella degli exit code) · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-CLI-7 (exit code table) · Decided by: owner choice.</div>
   </div>
 </section>
 
-<section class="s" id="backup">
-  <h2>Backup e ripristino</h2>
-  <p>Il meccanismo (backup nativo incrementale per partizione, <code>pg_dump</code>, delta Parquet fuori macchina) è nella pagina <a href="deploy.html#backup">Installare</a>. Qui i comandi su una macchina piccola, con un disco esterno come destinazione.</p>
+<section class="s" id="backup-and-restore">
+  <h2>Backup and restore</h2>
+  <p>The mechanism (native incremental backup per partition, <code>pg_dump</code>, Parquet deltas off the machine) is on the <a href="deploy.html#backup">Install</a> page. Here are the commands on a small machine, with an external disk as the target.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr backup run</span>
 backup 2027-05-16T09:11:03Z → file:///backups
   postgres     pg_dump                                         1.2 MB        1 s
@@ -982,7 +982,7 @@ backup 2027-05-16T09:11:03Z → file:///backups
 {"type":"backup","id":"2027-05-16","kind":"base","bytes":2712004118,"base":null,"verified_at":"2027-05-16T09:15:40Z","tag":null}
 {"type":"summary","format":"bigbrotr.backup.list/1","count":1,"target":"file:///backups"}
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> La prima volta il backup è una base; i giorni dopo, incrementi sulle partizioni cambiate. Nel registro 20 relay, quelli raccolti; i 1,185 candidati (1,184 della scoperta e quello aggiunto a mano più sopra) sono in una tabella a parte e vanno anche loro nel backup.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The first backup is a base; on the following days, increments on the changed partitions. The registry has 20 relays, the collected ones. The 1,185 candidates (1,184 from discovery plus the one added by hand above) are in a separate table, and they also go into the backup.</p>
 
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr restore 2027-05-16 --from file:///backups</span>
 <span class="err">error:</span> clickhouse database bigbrotr is not empty (2,604,118 events).
@@ -1009,12 +1009,12 @@ derived      id_index, tags: maintain rebuilds them after start (about 4 min)
 <span class="ok">✓</span> restored in 1 min 58 s · start the roles: docker compose up -d
   Events after 2027-05-16 09:11 are fetched again from the relays; their first_seen will be the new arrival time.
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Stessa sequenza della pagina <a href="deploy.html#ripristino">Installare</a>: dump di PostgreSQL, record di ClickHouse, <code>reconcile</code>, scrub a campione, indici derivati ricostruiti dopo. Fuori da un terminale la conferma è <code>--confirm=2027-05-16</code>. L'ultima riga dice l'unica cosa che un ripristino non può ridare: i tempi di primo avvistamento persi.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Same sequence as on the <a href="deploy.html#restore-and-restore-drill">Install</a> page: PostgreSQL dump, ClickHouse record, <code>reconcile</code>, sample scrub, derived indexes rebuilt after. Outside a terminal the confirmation is <code>--confirm=2027-05-16</code>. The last line says the only thing a restore cannot give back: the lost first-sighting times.</p>
 </section>
 
-<section class="s" id="upgrade">
-  <h2>Aggiornare con migrazioni</h2>
-  <p>Regole della pagina <a href="deploy.html#aggiornare">Installare</a>: migrazioni solo in avanti, numerate in entrambi i motori; ogni binario conosce esattamente l'ultima che si aspetta e rifiuta uno schema più nuovo. Il comando che l'utente usa è <code>migrate --plan</code> prima e <code>doctor</code> dopo.</p>
+<section class="s" id="upgrading-with-migrations">
+  <h2>Upgrading with migrations</h2>
+  <p>Rules from the <a href="deploy.html#upgrade-and-migrate">Install</a> page: forward-only migrations, numbered in both engines. Each binary knows exactly the last one it expects and refuses a newer schema. The user runs <code>migrate --plan</code> before and <code>doctor</code> after.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr backup run --tag pre-0.7.0</span>
 <span class="ok">✓</span> backup 2027-06-30T10:02Z · increment · 0.4 GB new · 22 s · tag pre-0.7.0
 <span class="p">$</span> <span class="cmd">sed -i 's|bigbrotr:0.6.0@sha256:[0-9a-f]*|bigbrotr:0.7.0|' .env</span>
@@ -1038,9 +1038,9 @@ heavy       none · docker compose up -d applies them at start
 <span class="p">$</span> <span class="cmd">bigbrotr status | head -1</span>
 bigbrotr 0.7.0 · config 3c1f9a02 · up 1 min · schema ch 0012 pg 0008
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> I numeri delle migrazioni seguono la tabella di riferimento dei mockup (0.3.0 → ch 0006 pg 0004; 0.4.0 → 0008/0005; 0.6.0 → 0011/0007; 0.7.0 → 0012/0008; 0.11.0 → 0016/0009); i loro nomi sono inventati. Con <code>-q</code>, <code>doctor</code> stampa solo la riga finale e gli eventuali problemi.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The migration numbers follow the reference table of the mockups (0.3.0 → ch 0006 pg 0004; 0.4.0 → 0008/0005; 0.6.0 → 0011/0007; 0.7.0 → 0012/0008; 0.11.0 → 0016/0009). Their names are made up. With <code>-q</code>, <code>doctor</code> prints only the final line and any problems.</p>
 
-  <h3>Tornare indietro con il binario vecchio</h3>
+  <h3>Going back with the old binary</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">sed -i 's|bigbrotr:0.7.0|bigbrotr:0.6.0|' .env &amp;&amp; docker compose up -d</span>
  <span class="err">✘</span> Container bigbrotr-collect-1    Exited (2)
 <span class="p">$</span> <span class="cmd">docker compose logs collect --no-log-prefix | tail -1</span>
@@ -1053,22 +1053,22 @@ bigbrotr 0.7.0 · config 3c1f9a02 · up 1 min · schema ch 0012 pg 0008
 <span class="p">$</span> <span class="cmd">echo $?</span>
 2
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Nei log di Compose (stderr non è un terminale) l'errore è una riga JSON; dalla CLI su un terminale è testo. Stesso contenuto, stesso exit code. Lo stato "database più nuovo" è uno dei quattro del diagramma di compatibilità in <a href="deploy.html#aggiornare">Installare</a>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> In the Compose logs (stderr is not a terminal) the error is a JSON line; from the CLI on a terminal it is text. Same content, same exit code. The "newer database" state is one of the four in the compatibility diagram in <a href="deploy.html#upgrade-and-migrate">Install</a>.</p>
 </section>
 
-<section class="s" id="errori">
-  <h2>Quando qualcosa va storto</h2>
-  <p>Ogni messaggio d'errore ha la stessa forma, così si legge senza pensarci e si cerca nei log:</p>
+<section class="s" id="when-something-goes-wrong">
+  <h2>When something goes wrong</h2>
+  <p>Each error message has the same form, so you can read it without thinking and search for it in the logs:</p>
   <dl class="anat">
-    <dt>error: · ✗</dt><dd><b>Cosa</b>, in una frase, con l'oggetto preciso (quale motore, quale chiave, quale riga del file).</dd>
-    <dt>numeri</dt><dd><b>Perché</b>, con i numeri che l'hanno deciso: soglia, valore attuale, quanto manca.</dd>
-    <dt>ways forward</dt><dd><b>Cosa fare</b>: comandi da copiare, il primo è il più probabile. Mai "contact your administrator".</dd>
-    <dt>stato</dt><dd><b>In che stato resta il sistema</b>: "Nothing was changed.", "nothing was deleted", "collection resumes by itself".</dd>
-    <dt>exit</dt><dd>Il codice della <a href="#convenzioni">tabella</a>: 1 ambiente, 2 uso o configurazione, 3 problema trovato.</dd>
+    <dt>error: · ✗</dt><dd><b>What</b>, in one sentence, with the exact object (which engine, which key, which line of the file).</dd>
+    <dt>numbers</dt><dd><b>Why</b>, with the numbers that decided it: threshold, current value, how much is left.</dd>
+    <dt>ways forward</dt><dd><b>What to do</b>: commands to copy, the most likely first. Never "contact your administrator".</dd>
+    <dt>state</dt><dd><b>What state the system stays in</b>: "Nothing was changed.", "nothing was deleted", "collection resumes by itself".</dd>
+    <dt>exit</dt><dd>The code from the <a href="#output-conventions">table</a>: 1 environment, 2 usage or configuration, 3 problem found.</dd>
   </dl>
 
-  <h3>Il disco arriva alla soglia</h3>
-  <p>Le soglie vengono da <code>disk_free_min</code> (<code>ARCHITECTURE.md</code>): a 15% ClickHouse rifiuta gli insert, a +5 punti la raccolta si ferma, a +10 si ferma lo storico. Il disco qui è condiviso: non è stato BigBrotr a riempirlo.</p>
+  <h3>The disk reaches the threshold</h3>
+  <p>The thresholds come from <code>disk_free_min</code> (<code>ARCHITECTURE.md</code>): at 15% ClickHouse refuses inserts, at +5 points collection stops, at +10 history stops. The disk here is shared: BigBrotr did not fill it.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr status</span>
 bigbrotr 0.7.0 · config 3c1f9a02 · up 12 d 3 h · schema ch 0012 pg 0008
 
@@ -1092,7 +1092,7 @@ disk      91 GB free of 465 GB (19.6 %), the volume that holds clickhouse
     4  lower disk_free_min: not below 10 %, ClickHouse needs room to merge
   nothing was deleted; no acknowledged epoch was lost.
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> <code>status</code> esce con 0 anche quando un allarme è attivo: ha funzionato e riporta lo stato. Chi vuole un esito da script usa <code>doctor</code> (exit 3 con un problema). La ripresa entro 60 s è il criterio della riga 7 della <a href="flow.html#prova">prova di carico</a> (dati di ClickHouse su un volume piccolo).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>status</code> exits with 0 even when an alarm is active: it worked and reports the state. For a script result, use <code>doctor</code> (exit 3 with a problem). Recovery within 60 s is the criterion of row 7 of the <a href="flow.html#load-test">load test</a> (ClickHouse data on a small volume).</p>
 
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr import corpus /mnt/usb/old-bigbrotr</span>
 <span class="err">✗</span> Not enough disk for this import.
@@ -1109,11 +1109,11 @@ Nothing was changed.
 <span class="p">$</span> <span class="cmd">echo $?</span>
 1
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Un comando che non può finire non comincia: il conto si fa prima di scrivere la prima riga. 0.23 TB è la stima del corpus <span class="pill est">est</span>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> A command that cannot finish does not start: the calculation happens before the first row is written. 0.23 TB is the corpus estimate <span class="pill est">est</span>.</p>
 
-  <h3>ClickHouse non risponde</h3>
+  <h3>ClickHouse does not respond</h3>
   <div class="pair">
-    <div><div class="lbl">Dalla CLI</div>
+    <div><div class="lbl">From the CLI</div>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr status</span>
 <span class="err">error:</span> cannot reach ClickHouse at http://clickhouse:8123
        connection refused, 3 tries in 6 s. PostgreSQL answers.
@@ -1127,7 +1127,7 @@ Nothing was changed.
 <span class="p">$</span> <span class="cmd">bigbrotr status --json</span>
 {"format":"bigbrotr.status/1","ok":false,"error":{"code":"engine_unreachable","engine":"clickhouse","url":"http://clickhouse:8123","message":"connection refused, 3 tries in 6 s","fix":["docker compose ps clickhouse","docker compose logs clickhouse --tail 50","bigbrotr doctor"]}}
 </div></div>
-    <div><div class="lbl">Cosa fa intanto <code>collect</code> (log su un terminale)</div>
+    <div><div class="lbl">What <code>collect</code> does meanwhile (logs on a terminal)</div>
   <div class="term"><span class="dim">10:04:12.551</span> <span class="warn">WARN</span>  store   insert failed: connection refused
                       epoch 918231 not acknowledged, retry in 1 s
 <span class="dim">10:04:17.602</span> <span class="warn">WARN</span>  collect chain blocked 5 s · byte permits used up
@@ -1138,9 +1138,9 @@ Nothing was changed.
 <span class="dim">10:05:00.315</span> <span class="ok">INFO</span>  collect 20 sockets reading · no acknowledged epoch lost
 </div></div>
   </div>
-  <p class="termcap"><span class="pill mock">mockup</span> È il comportamento della riga 4 della <a href="flow.html#prova">prova di carico</a> (ClickHouse fermo 60 s: i socket si fermano, la memoria resta sotto il limite, ripresa entro 30 s, nessuna epoca confermata persa). Con <code>--json</code> anche l'errore è un documento su stdout (C-CLI-11); il testo per la persona va su stderr.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> This is the behavior of row 4 of the <a href="flow.html#load-test">load test</a> (ClickHouse stopped for 60 s: sockets pause, memory stays below the limit, recovery within 30 s, no confirmed epoch lost). With <code>--json</code> the error is also a document on stdout (C-CLI-11); the text for people goes to stderr.</p>
 
-  <h3>Un errore nel file di configurazione</h3>
+  <h3>An error in the configuration file</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config check</span>
 <span class="err">error:</span> bigbrotr.toml:21:1: unknown key `kind` in [collect]; did you mean `kinds`?
 <span class="err">error:</span> bigbrotr.toml:21:30: level "header" for kind 7: unknown level; use "full", "lean", "meta" or "skip"
@@ -1151,250 +1151,250 @@ Nothing was changed.
 <span class="p">$</span> <span class="cmd">echo $?</span>
 2
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> La forma dei messaggi è quella di <code>p1-interfaces.md</code> §2: posto, chiave, valore, regola, una correzione. La riserva per socket è circa 0.94 MiB (<code>ARCHITECTURE.md</code>): 6,000 socket ≈ 5.9 GB; la quota di <code>collect</code> a 8 GB è 1,563 MiB (pagina Installare); i limiti suggeriti sono arrotondati <span class="pill est">est</span>. Un ruolo che parte con questo file esce con 2 e lo stesso testo.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The message form is the one in <code>p1-interfaces.md</code> §2: place, key, value, rule, one fix. The reserve per socket is about 0.94 MiB (<code>ARCHITECTURE.md</code>): 6,000 sockets ≈ 5.9 GB. The <code>collect</code> share at 8 GB is 1,563 MiB (Install page). The suggested limits are rounded <span class="pill est">est</span>. A role that starts with this file exits with 2 and the same text.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-18</span>Forma dei messaggi d'errore<span class="st pill open">da decidere</span></div>
-    <p class="why">Gli errori sono la parte della CLI che l'utente legge sotto stress, spesso incollandola in una issue. Una forma fissa si impara una volta.</p>
+    <div class="q"><span class="id">C-CLI-18</span>Form of error messages<span class="st pill open">open</span></div>
+    <p class="why">Errors are the part of the CLI that the user reads under stress, often pasting it into an issue. A fixed form is learned once.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Cosa · perché con i numeri · ways forward con comandi · stato finale</b>, come sopra, con un id stabile (<code>engine_unreachable</code>) nel JSON. Contro: ogni errore costa qualche riga di codice in più, e i messaggi vanno testati come output.</div></li>
-      <li><span class="m">B</span><div><b>Una riga sola</b> (<code>error: connection refused</code>) e i dettagli con <code>-v</code>. Compatto; l'utente deve rilanciare il comando per sapere cosa fare.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>What · why with the numbers · ways forward with commands · final state</b>, as above, with a stable id (<code>engine_unreachable</code>) in the JSON. Con: each error costs a few more lines of code, and messages must be tested as output.</div></li>
+      <li><span class="m">B</span><div><b>A single line</b> (<code>error: connection refused</code>) and the details with <code>-v</code>. Compact. The user must run the command again to know what to do.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner choice.</div>
   </div>
 </section>
 
-<section class="s" id="convenzioni">
-  <h2>Convenzioni di output</h2>
-  <h3>Chi legge l'output</h3>
+<section class="s" id="output-conventions">
+  <h2>Output conventions</h2>
+  <h3>Who reads the output</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Situazione</th><th>stdout</th><th>stderr</th><th>Colori, simboli, barre</th></tr></thead>
+    <thead><tr><th>Situation</th><th>stdout</th><th>stderr</th><th>Colors, symbols, bars</th></tr></thead>
     <tbody>
-      <tr><td>Terminale</td><td>Testo per le persone: tabelle allineate, separatori delle migliaia, unità</td><td>Log compatti in testo, solo avvisi ed errori (<code>-v</code> per info)</td><td>Sì, se il terminale li supporta e <code>NO_COLOR</code> non è impostata</td></tr>
-      <tr><td>Pipe o file, senza <code>--json</code></td><td>Testo semplice: tabelle separate da tabulazioni, senza intestazione, numeri senza separatori</td><td>Log in JSON, una riga per evento</td><td>No; i simboli diventano parole (<code>ok</code>, <code>error:</code>, <code>warning:</code>)</td></tr>
-      <tr><td><code>--json</code></td><td>Un documento JSON; NDJSON per gli elenchi, con una riga finale <code>"type": "summary"</code></td><td>Come sopra</td><td>Mai</td></tr>
-      <tr><td><code>-q</code></td><td>Solo il risultato (per <code>relay list</code>: le URL; per <code>doctor</code>: la riga finale e i problemi)</td><td>Solo errori</td><td>Come la situazione di partenza</td></tr>
-      <tr><td>Ruoli in Compose</td><td>Niente</td><td>Log JSON (stderr non è un terminale)</td><td>No</td></tr>
+      <tr><td>Terminal</td><td>Text for people: aligned tables, thousands separators, units</td><td>Compact text logs, only warnings and errors (<code>-v</code> for info)</td><td>Yes, if the terminal supports them and <code>NO_COLOR</code> is not set</td></tr>
+      <tr><td>Pipe or file, without <code>--json</code></td><td>Plain text: tab-separated tables, no header, numbers without separators</td><td>JSON logs, one line per event</td><td>No; symbols become words (<code>ok</code>, <code>error:</code>, <code>warning:</code>)</td></tr>
+      <tr><td><code>--json</code></td><td>One JSON document; NDJSON for lists, with a final <code>"type": "summary"</code> line</td><td>As above</td><td>Never</td></tr>
+      <tr><td><code>-q</code></td><td>Only the result (for <code>relay list</code>: the URLs; for <code>doctor</code>: the final line and the problems)</td><td>Only errors</td><td>As in the base situation</td></tr>
+      <tr><td>Roles in Compose</td><td>Nothing</td><td>JSON logs (stderr is not a terminal)</td><td>No</td></tr>
     </tbody>
   </table></div>
 
   <h3>Exit code</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th class="num">Codice</th><th>Significato</th><th>Esempi</th></tr></thead>
+    <thead><tr><th class="num">Code</th><th>Meaning</th><th>Examples</th></tr></thead>
     <tbody>
-      <tr><td class="num code">0</td><td>Fatto, eventualmente con avvisi</td><td><code>doctor</code> con un avviso; <code>status</code> anche con allarmi attivi; un ruolo fermato con SIGTERM dopo l'ultima epoca</td></tr>
-      <tr><td class="num code">1</td><td>Errore dell'ambiente durante l'esecuzione</td><td>ClickHouse o PostgreSQL irraggiungibili; disco insufficiente per un import; indice derivato in ricostruzione; rete assente</td></tr>
-      <tr><td class="num code">2</td><td>Uso o configurazione</td><td>opzione sconosciuta; <code>bigbrotr.toml</code> non valido; <code>--confirm</code> mancante fuori da un TTY; schema più nuovo del binario; <code>init</code> senza TTY e senza <code>--preset</code></td></tr>
-      <tr><td class="num code">3</td><td>Il controllo è andato a buon fine e ha trovato un problema</td><td><code>doctor</code> con un invariante sopra 0; <code>scrub</code> con righe sbagliate; <code>backup verify</code> con conteggi diversi; <code>relay add</code> o <code>import</code> con righe scartate</td></tr>
-      <tr><td class="num code">4</td><td>Non trovato</td><td><code>event</code>, <code>author</code>, <code>relay show</code>, <code>restore</code> con un id che non esiste</td></tr>
-      <tr><td class="num code">130</td><td>Interrotto con Ctrl-C</td><td>convenzione delle shell (128 + SIGINT); un comando interrotto dice cosa ha già scritto</td></tr>
+      <tr><td class="num code">0</td><td>Done, possibly with warnings</td><td><code>doctor</code> with a warning; <code>status</code> even with active alarms; a role stopped with SIGTERM after the last epoch</td></tr>
+      <tr><td class="num code">1</td><td>Environment error during execution</td><td>ClickHouse or PostgreSQL unreachable; not enough disk for an import; derived index being rebuilt; no network</td></tr>
+      <tr><td class="num code">2</td><td>Usage or configuration</td><td>unknown option; invalid <code>bigbrotr.toml</code>; <code>--confirm</code> missing outside a TTY; schema newer than the binary; <code>init</code> without a TTY and without <code>--preset</code></td></tr>
+      <tr><td class="num code">3</td><td>The check completed and found a problem</td><td><code>doctor</code> with an invariant above 0; <code>scrub</code> with wrong rows; <code>backup verify</code> with different counts; <code>relay add</code> or <code>import</code> with rejected rows</td></tr>
+      <tr><td class="num code">4</td><td>Not found</td><td><code>event</code>, <code>author</code>, <code>relay show</code>, <code>restore</code> with an id that does not exist</td></tr>
+      <tr><td class="num code">130</td><td>Interrupted with Ctrl-C</td><td>shell convention (128 + SIGINT); an interrupted command says what it already wrote</td></tr>
     </tbody>
   </table></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-7</span>Exit code per "non trovato"<span class="st pill open">da decidere</span></div>
-    <p class="why">Il piano fissa 0, 1, 2 (issue a2 del tracer v0.1) e la riga D12 raccomanda 3. Uno script che cerca un evento deve distinguere "non c'è" da "non ho potuto guardare".</p>
+    <div class="q"><span class="id">C-CLI-7</span>Exit code for "not found"<span class="st pill open">open</span></div>
+    <p class="why">The plan fixes 0, 1, 2 (issue a2 of the v0.1 tracer) and row D12 recommends 3. A script that looks for an event must tell "it is not there" apart from "I could not look".</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Un codice proprio, 4.</b> <code>if bigbrotr event $ID -q; then …</code> funziona, e un errore di rete (1) non viene scambiato per un'assenza. Contro: un codice in più da documentare.</div></li>
-      <li><span class="m">B</span><div><b>0 con risultato vuoto.</b> Come una query SQL senza righe. Lo script deve leggere l'output per sapere l'esito.</div></li>
-      <li><span class="m">C</span><div><b>1, come <code>grep</code>.</b> Familiare; confonde "non trovato" con "ClickHouse è giù", che è esattamente il caso da evitare.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>A separate code, 4.</b> <code>if bigbrotr event $ID -q; then …</code> works, and a network error (1) is not mistaken for an absence. Con: one more code to document.</div></li>
+      <li><span class="m">B</span><div><b>0 with an empty result.</b> Like an SQL query with no rows. The script must read the output to know the outcome.</div></li>
+      <li><span class="m">C</span><div><b>1, like <code>grep</code>.</b> Familiar. It confuses "not found" with "ClickHouse is down", which is exactly the case to avoid.</div></li>
     </ol>
-    <div class="dep">Dipende da: D12 (codice 3) · Si decide con: scelta del proprietario prima di v0.3, quando arriva <code>event</code>.</div>
+    <div class="dep">Depends on: D12 (code 3) · Decided by: owner choice before v0.3, when <code>event</code> arrives.</div>
   </div>
 
-  <h3>Simboli e colori</h3>
+  <h3>Symbols and colors</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Unicode</th><th>ASCII</th><th>Significato</th><th>Colore</th></tr></thead>
+    <thead><tr><th>Unicode</th><th>ASCII</th><th>Meaning</th><th>Color</th></tr></thead>
     <tbody>
-      <tr><td class="code">✓</td><td class="code">ok</td><td>fatto; controllo superato</td><td>verde, solo il simbolo</td></tr>
-      <tr><td class="code">✗</td><td class="code">error:</td><td>rifiutato o fallito; sempre seguito da una frase</td><td>rosso, solo il simbolo</td></tr>
-      <tr><td class="code">!</td><td class="code">warning:</td><td>continua, ma c'è qualcosa da sapere</td><td>giallo, solo il simbolo</td></tr>
-      <tr><td class="code">·</td><td class="code">-</td><td>separatore tra fatti sulla stessa riga</td><td>nessuno</td></tr>
-      <tr><td class="code">→</td><td class="code">-&gt;</td><td>da … a (intervalli, migrazioni)</td><td>nessuno</td></tr>
-      <tr><td class="code">█ ░</td><td class="code"># -</td><td>barra di avanzamento, pieno e vuoto</td><td>nessuno; grigia a fase finita</td></tr>
-      <tr><td class="code">…</td><td class="code">...</td><td>testo o id abbreviato</td><td>nessuno</td></tr>
+      <tr><td class="code">✓</td><td class="code">ok</td><td>done; check passed</td><td>green, symbol only</td></tr>
+      <tr><td class="code">✗</td><td class="code">error:</td><td>refused or failed; always followed by a sentence</td><td>red, symbol only</td></tr>
+      <tr><td class="code">!</td><td class="code">warning:</td><td>goes on, but there is something to know</td><td>yellow, symbol only</td></tr>
+      <tr><td class="code">·</td><td class="code">-</td><td>separator between facts on the same line</td><td>none</td></tr>
+      <tr><td class="code">→</td><td class="code">-&gt;</td><td>from … to (ranges, migrations)</td><td>none</td></tr>
+      <tr><td class="code">█ ░</td><td class="code"># -</td><td>progress bar, full and empty</td><td>none; gray when the phase is done</td></tr>
+      <tr><td class="code">…</td><td class="code">...</td><td>shortened text or id</td><td>none</td></tr>
     </tbody>
   </table></div>
-  <p class="small">Il colore va sul simbolo, mai sulla frase: le parole devono dire lo stesso senza colore. Il comando usa solo grassetto, attenuato e quattro colori con nome (verde, rosso, giallo, ciano); mai uno sfondo, mai un colore esatto, così decide il tema del terminale. ASCII quando la codifica non è UTF-8, con <code>TERM=dumb</code> o con <code>--progress=plain</code>.</p>
+  <p class="small">Color goes on the symbol, never on the sentence: the words must say the same thing without color. The command uses only bold, dim and four named colors (green, red, yellow, cyan). Never a background, never an exact color, so the terminal theme decides. ASCII when the encoding is not UTF-8, with <code>TERM=dumb</code> or with <code>--progress=plain</code>.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-12</span>Colori e simboli<span class="st pill rec">consigliata</span></div>
-    <p class="why">Un'occhiata a <code>doctor</code> deve bastare per vedere il problema; un log o uno screen reader non devono ricevere caratteri di controllo o simboli rumorosi.</p>
+    <div class="q"><span class="id">C-CLI-12</span>Colors and symbols<span class="st pill rec">recommended</span></div>
+    <p class="why">One look at <code>doctor</code> must be enough to see the problem. A log or a screen reader must not get control characters or noisy symbols.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Colori sobri sui soli simboli, ripiego ASCII automatico, <code>NO_COLOR</code> e <code>--color</code> rispettati.</b> La stessa regola dell'anteprima di everygraph. Contro: tre rese da testare (colore, senza colore, ASCII).</div></li>
-      <li><span class="m">B</span><div><b>Niente colori, solo ASCII, sempre.</b> Una sola resa; <code>doctor</code> con 14 righe si legge peggio.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Plain colors on symbols only, automatic ASCII fallback, <code>NO_COLOR</code> and <code>--color</code> respected.</b> The same rule as the everygraph preview. Con: three renderings to test (color, no color, ASCII).</div></li>
+      <li><span class="m">B</span><div><b>No colors, ASCII only, always.</b> One rendering. <code>doctor</code> with 14 lines is harder to read.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner choice.</div>
   </div>
 
-  <h3>Numeri, unità, tempi</h3>
+  <h3>Numbers, units, times</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Cosa</th><th>Per le persone</th><th>In JSON</th></tr></thead>
+    <thead><tr><th>What</th><th>For people</th><th>In JSON</th></tr></thead>
     <tbody>
-      <tr><td>Conteggi</td><td>esatti con separatori nei risultati (<code>167,425,709</code>), arrotondati nel testo (<code>about 21 M events</code>)</td><td>interi</td></tr>
-      <tr><td>Dimensioni</td><td><code>GB</code> = 10^9, <code>GiB</code> = 2^30, le stesse unità del file di configurazione</td><td>byte interi (<code>_bytes</code>)</td></tr>
-      <tr><td>Rapporti</td><td>percentuali con una cifra decimale (<code>19.6 %</code>)</td><td>tra 0 e 1 (<code>_ratio</code>)</td></tr>
-      <tr><td>Tempi</td><td>sempre UTC e sempre con "UTC" o "Z" scritto; i dati di Nostr sono in UTC</td><td>RFC 3339 con <code>Z</code>; <code>created_at</code> in secondi interi come in Nostr; avvistamenti in ms interi</td></tr>
-      <tr><td>Durate</td><td><code>2 h 21 min</code>, <code>41 s</code>, <code>1.8 s</code></td><td>secondi (<code>_s</code>), anche decimali</td></tr>
-      <tr><td>Id</td><td>vedi C-CLI-13</td><td>esadecimale minuscolo</td></tr>
-      <tr><td>Non misurato</td><td><code>—</code> o una frase ("7-day figure after 7 days")</td><td><code>null</code>, mai 0 e mai chiave assente</td></tr>
+      <tr><td>Counts</td><td>exact with separators in results (<code>167,425,709</code>), rounded in text (<code>about 21 M events</code>)</td><td>integers</td></tr>
+      <tr><td>Sizes</td><td><code>GB</code> = 10^9, <code>GiB</code> = 2^30, the same units as the configuration file</td><td>whole bytes (<code>_bytes</code>)</td></tr>
+      <tr><td>Ratios</td><td>percentages with one decimal (<code>19.6 %</code>)</td><td>between 0 and 1 (<code>_ratio</code>)</td></tr>
+      <tr><td>Times</td><td>always UTC and always with "UTC" or "Z" written; Nostr data is in UTC</td><td>RFC 3339 with <code>Z</code>; <code>created_at</code> in whole seconds as in Nostr; sightings in whole ms</td></tr>
+      <tr><td>Durations</td><td><code>2 h 21 min</code>, <code>41 s</code>, <code>1.8 s</code></td><td>seconds (<code>_s</code>), decimals allowed</td></tr>
+      <tr><td>Id</td><td>see C-CLI-13</td><td>lowercase hex</td></tr>
+      <tr><td>Not measured</td><td><code>—</code> or a sentence ("7-day figure after 7 days")</td><td><code>null</code>, never 0 and never a missing key</td></tr>
     </tbody>
   </table></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-14</span>Fuso orario nell'output per le persone<span class="st pill open">da decidere</span></div>
-    <p class="why">I tempi di Nostr (<code>created_at</code>) e i tempi di primo avvistamento si confrontano tra loro e con quelli di altri strumenti; un operatore pensa nel suo fuso.</p>
+    <div class="q"><span class="id">C-CLI-14</span>Time zone in output for people<span class="st pill open">open</span></div>
+    <p class="why">Nostr times (<code>created_at</code>) and first-sighting times are compared with each other and with those of other tools. An operator thinks in their own time zone.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Sempre UTC, sempre scritto.</b> Un tempo copiato da <code>event</code> si incolla in SQL o in una issue senza conversioni; due operatori in paesi diversi vedono gli stessi numeri. Contro: chi è a UTC+9 converte a mente.</div></li>
-      <li><span class="m">B</span><div><b>Fuso locale, con <code>--utc</code>.</b> Naturale per l'operatore; ogni copia verso SQL o verso un collega rischia uno sfasamento di ore.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Always UTC, always written.</b> A time copied from <code>event</code> pastes into SQL or an issue with no conversion. Two operators in different countries see the same numbers. Con: a user at UTC+9 converts in their head.</div></li>
+      <li><span class="m">B</span><div><b>Local time zone, with <code>--utc</code>.</b> Natural for the operator. Each copy to SQL or to a colleague can be off by hours.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-15</span>Output in una pipe senza <code>--json</code><span class="st pill open">da decidere</span></div>
-    <p class="why"><code>bigbrotr relay list | grep down</code> è il primo script di quasi tutti. Il testo per le persone, con colonne allineate a spazi e separatori delle migliaia, è scomodo da tagliare.</p>
+    <div class="q"><span class="id">C-CLI-15</span>Output in a pipe without <code>--json</code><span class="st pill open">open</span></div>
+    <p class="why"><code>bigbrotr relay list | grep down</code> is almost everyone's first script. Text for people, with space-aligned columns and thousands separators, is hard to cut.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Testo semplice: tabulazioni, niente intestazione, numeri nudi, niente colori.</b> <code>cut</code>, <code>awk</code> e <code>sort -n</code> funzionano; il JSON resta per i programmi veri. Contro: due rese di ogni tabella.</div></li>
-      <li><span class="m">B</span><div><b>Lo stesso testo del terminale senza colori.</b> Una resa sola; numeri con virgole e colonne a spazi da ripulire in ogni script.</div></li>
-      <li><span class="m">C</span><div><b>JSON automatico fuori da un terminale.</b> Comodo per i programmi; sorprendente per chi fa <code>| less</code> o <code>&gt; file.txt</code>.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Plain text: tabs, no header, bare numbers, no colors.</b> <code>cut</code>, <code>awk</code> and <code>sort -n</code> work. JSON stays for real programs. Con: two renderings of each table.</div></li>
+      <li><span class="m">B</span><div><b>The same text as the terminal, without colors.</b> One rendering. But numbers with commas and space-aligned columns must be cleaned up in each script.</div></li>
+      <li><span class="m">C</span><div><b>Automatic JSON outside a terminal.</b> Easy for programs. Surprising for users who run <code>| less</code> or <code>&gt; file.txt</code>.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner choice.</div>
   </div>
 
-  <h3>Avanzamento</h3>
+  <h3>Progress</h3>
   <div class="pair">
-    <div><div class="lbl">Su un terminale</div>
+    <div><div class="lbl">On a terminal</div>
   <div class="term">  relays      ████████████████  19,286 rows                     3 s
   events      ███████░░░░░░░░░  71,204,118 / 167,425,709 · 42 %
               3,912 events/s · about 6 h 50 min left
   sightings   ░░░░░░░░░░░░░░░░  waiting for events
 </div></div>
-    <div><div class="lbl">In una pipe o in un log (una riga ogni 10 s)</div>
+    <div><div class="lbl">In a pipe or a log (one line every 10 s)</div>
   <div class="term">{"ts":"2027-05-13T04:12:10Z","level":"INFO","msg":"progress","phase":"events","done":71204118,"total":167425709,"rate_per_s":3912}
 {"ts":"2027-05-13T04:12:20Z","level":"INFO","msg":"progress","phase":"events","done":71243250,"total":167425709,"rate_per_s":3913}
 </div></div>
   </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Una riga per fase; le fasi finite restano con il loro tempo misurato. Il tempo rimanente compare solo dopo 5 minuti di velocità stabile, ed è scritto "about". Fuori da un terminale niente barre: righe di log con i numeri grezzi, che un sistema di log sa leggere.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> One line per phase; finished phases stay with their measured time. Time left appears only after 5 minutes of stable speed, and it is written "about". Outside a terminal there are no bars: log lines with the raw numbers, which a log system can read.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-9</span>Stile dell'avanzamento<span class="st pill open">da decidere</span></div>
-    <p class="why">Import, export, restore, verifica di un backup e migrazioni pesanti durano da minuti a ore. L'utente deve sapere che sta andando, quanto manca e cosa ha già finito.</p>
+    <div class="q"><span class="id">C-CLI-9</span>Progress style<span class="st pill open">open</span></div>
+    <p class="why">Import, export, restore, backup verification and heavy migrations take from minutes to hours. The user must know that it is running, how much is left and what is already done.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Una barra per fase con conteggio, velocità misurata e tempo trascorso; il tempo rimanente solo dopo 5 min stabili; righe di log ogni 10 s fuori dal terminale.</b> Mai una stima prima di cominciare: il piano dice le dimensioni, non la durata. Contro: la stima "about" può oscillare.</div></li>
-      <li><span class="m">B</span><div><b>Uno spinner con la fase corrente.</b> Semplice; nessuna idea di quanto manca in un import di 12 ore.</div></li>
-      <li><span class="m">C</span><div><b>Niente fino alla fine.</b> Pulito negli script; sul terminale sembra bloccato.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>One bar per phase with count, measured speed and elapsed time; time left only after 5 stable min; log lines every 10 s outside the terminal.</b> Never an estimate before starting: the plan gives the sizes, not the duration. Con: the "about" estimate can swing.</div></li>
+      <li><span class="m">B</span><div><b>A spinner with the current phase.</b> Simple. No idea of how much is left in a 12-hour import.</div></li>
+      <li><span class="m">C</span><div><b>Nothing until the end.</b> Clean in scripts. On the terminal it looks stuck.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-8</span>Quanto dice un comando per default<span class="st pill open">da decidere</span></div>
-    <p class="why">Il primo contatto con il prodotto è l'output di <code>init</code>, <code>status</code> e <code>export</code>. Troppo poco e l'utente non sa cosa è successo; troppo e non trova il risultato.</p>
+    <div class="q"><span class="id">C-CLI-8</span>How much a command says by default<span class="st pill open">open</span></div>
+    <p class="why">The first contact with the product is the output of <code>init</code>, <code>status</code> and <code>export</code>. Too little, and the user does not know what happened. Too much, and they cannot find the result.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Cosa ha capito, il piano con le dimensioni, una riga per fase, una riga di risultato, il prossimo comando</b> (come in <code>export</code> sopra). <code>-q</code> per il solo risultato, <code>-v</code> e <code>-vv</code> per i dettagli e le query ai motori. Contro: output più lungo negli esempi della documentazione.</div></li>
-      <li><span class="m">B</span><div><b>Silenzioso per default</b>, una riga di risultato; il resto con <code>-v</code>. Unix classico; chi impara non vede il piano né il suggerimento.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>What it understood, the plan with the sizes, one line per phase, one result line, the next command</b> (as in <code>export</code> above). <code>-q</code> for the result only, <code>-v</code> and <code>-vv</code> for details and engine queries. Con: longer output in the documentation examples.</div></li>
+      <li><span class="m">B</span><div><b>Quiet by default</b>, one result line; the rest with <code>-v</code>. Classic Unix. A new user sees neither the plan nor the hint.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: owner choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-17</span>Lingua dei messaggi<span class="st pill done">deciso: regola del progetto</span></div>
-    <p class="why">Ogni messaggio tradotto è un messaggio in più da tenere allineato per sempre, anche negli esempi della documentazione e nei test.</p>
+    <div class="q"><span class="id">C-CLI-17</span>Message language<span class="st pill done">decided: project rule</span></div>
+    <p class="why">Each translated message is one more message to keep aligned forever, also in the documentation examples and in tests.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Solo inglese</b>, in Simple Technical English (frasi brevi, una parola per un concetto). Gli errori si cercano in rete e nelle issue con lo stesso testo.</div></li>
-      <li><span class="m">B</span><div><b>Messaggi traducibili da subito.</b> Più accessibile; più lavoro in ogni messaggio, e l'output di <code>--json</code> resta comunque in inglese.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>English only</b>, in Simple Technical English (short sentences, one word for one concept). Users search for errors on the web and in issues with the same text.</div></li>
+      <li><span class="m">B</span><div><b>Translatable messages from the start.</b> More accessible. More work in each message, and <code>--json</code> output stays in English anyway.</div></li>
     </ol>
-    <div class="dep">Si decide con: già deciso, regola del proprietario per tutti i progetti (codice, testi del prodotto e documentazione in inglese).</div>
+    <div class="dep">Decided by: already decided, owner rule for all projects (code, product text and documentation in English).</div>
   </div>
 </section>
 
-<section class="s" id="json">
-  <h2>Il contratto JSON</h2>
-  <p>Script, test di accettazione e strumenti dell'operatore leggono <code>--json</code>. Le regole:</p>
+<section class="s" id="json-contract">
+  <h2>The JSON contract</h2>
+  <p>Scripts, acceptance tests and operator tools read <code>--json</code>. The rules:</p>
   <ol>
-    <li><b>Ogni documento comincia con <code>"format": "bigbrotr.&lt;command&gt;/&lt;major&gt;"</code> e <code>"ok"</code></b>. Il nome è quello del comando con i punti (<code>bigbrotr.relay.list/1</code>).</li>
-    <li><b>Gli elenchi sono NDJSON</b>: una riga per elemento con <code>"type"</code>, e un'ultima riga <code>"type": "summary"</code> con <code>format</code>, <code>count</code> e il cursore. Senza la riga finale l'elenco è incompleto (comando interrotto).</li>
-    <li><b>Dentro una versione maggiore solo aggiunte.</b> Chiavi nuove sì; togliere, rinominare o cambiare tipo vuol dire <code>/2</code>. Chi legge ignora le chiavi che non conosce.</li>
-    <li><b>Per due release minori dopo un <code>/2</code></b>, <code>--json-format bigbrotr.doctor/1</code> stampa ancora la forma vecchia.</li>
-    <li><b>Tipi stabili</b>: interi per conteggi, byte e tempi Nostr; decimali solo per rapporti e velocità; <code>null</code> per "non misurato".</li>
-    <li><b>Gli errori sono documenti</b>: <code>"ok": false</code> e un oggetto <code>"error"</code> con <code>code</code>, <code>message</code>, <code>fix</code>; l'exit code resta quello della tabella.</li>
-    <li><b>Lo schema è nel repository</b>: <code>bigbrotr schema json doctor</code> stampa lo JSON Schema; la CI fallisce se lo schema generato differisce da quello salvato, come per <code>openapi.json</code>.</li>
+    <li><b>Each document starts with <code>"format": "bigbrotr.&lt;command&gt;/&lt;major&gt;"</code> and <code>"ok"</code></b>. The name is the command name with dots (<code>bigbrotr.relay.list/1</code>).</li>
+    <li><b>Lists are NDJSON</b>: one line per item with <code>"type"</code>, and a last line <code>"type": "summary"</code> with <code>format</code>, <code>count</code> and the cursor. Without the final line the list is incomplete (command interrupted).</li>
+    <li><b>Only additions within a major version.</b> New keys are fine. Removing, renaming or changing a type means <code>/2</code>. Readers ignore keys they do not know.</li>
+    <li><b>For two minor releases after a <code>/2</code></b>, <code>--json-format bigbrotr.doctor/1</code> still prints the old form.</li>
+    <li><b>Stable types</b>: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; <code>null</code> for "not measured".</li>
+    <li><b>Errors are documents</b>: <code>"ok": false</code> and an <code>"error"</code> object with <code>code</code>, <code>message</code>, <code>fix</code>. The exit code stays the one in the table.</li>
+    <li><b>The schema is in the repository</b>: <code>bigbrotr schema json doctor</code> prints the JSON Schema. CI fails if the generated schema differs from the saved one, as for <code>openapi.json</code>.</li>
   </ol>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Cambiamento</th><th>Versione</th><th>Esempio</th></tr></thead>
+    <thead><tr><th>Change</th><th>Version</th><th>Example</th></tr></thead>
     <tbody>
-      <tr><td>Chiave nuova</td><td><code>/1</code> resta</td><td><code>doctor</code> aggiunge <code>"census"</code> a v0.5</td></tr>
-      <tr><td>Valore nuovo di un enum</td><td><code>/1</code> resta, se documentato come aperto</td><td><code>"health": "unknown"</code>; <code>"method": "import"</code></td></tr>
-      <tr><td>Chiave rinominata o tolta</td><td><code>/2</code></td><td><code>span_s</code> diventa <code>span</code> in ms</td></tr>
-      <tr><td>Tipo cambiato</td><td><code>/2</code></td><td>un conteggio da intero a stringa</td></tr>
-      <tr><td>Significato cambiato</td><td><code>/2</code></td><td><code>events</code> che inizia a contare anche le righe <code>meta</code> dopo averle escluse</td></tr>
+      <tr><td>New key</td><td><code>/1</code> stays</td><td><code>doctor</code> adds <code>"census"</code> at v0.5</td></tr>
+      <tr><td>New enum value</td><td><code>/1</code> stays, if documented as open</td><td><code>"health": "unknown"</code>; <code>"method": "import"</code></td></tr>
+      <tr><td>Key renamed or removed</td><td><code>/2</code></td><td><code>span_s</code> becomes <code>span</code> in ms</td></tr>
+      <tr><td>Type changed</td><td><code>/2</code></td><td>a count from integer to string</td></tr>
+      <tr><td>Meaning changed</td><td><code>/2</code></td><td><code>events</code> starts to count <code>meta</code> rows too, after excluding them</td></tr>
     </tbody>
   </table></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-10</span>Forma dell'output per i programmi<span class="st pill rec">consigliata</span></div>
-    <p class="why">Si congela con v0.1 per <code>doctor</code> (test di accettazione) e cresce con ogni comando. Rifarlo dopo vuol dire rompere ogni script.</p>
+    <div class="q"><span class="id">C-CLI-10</span>Output form for programs<span class="st pill rec">recommended</span></div>
+    <p class="why">It freezes with v0.1 for <code>doctor</code> (acceptance tests) and grows with each command. Redoing it later means breaking every script.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Un documento con <code>"format"</code> versionato, NDJSON per gli elenchi, solo aggiunte dentro una versione</b> (D12, sul modello di <code>cargo --message-format json</code> e <code>ripgrep --json</code>). Niente <code>--jq</code>: <code>jq</code> esiste. Contro: ogni comando ha uno schema da mantenere.</div></li>
-      <li><span class="m">B</span><div><b>Selezione dei campi alla <code>gh</code></b> (<code>--json url,state</code>). Output piccoli; ogni combinazione di campi è un caso da testare, e manca la versione.</div></li>
-      <li><span class="m">C</span><div><b><code>--format table|json|yaml|csv</code></b>. Più formati; YAML e CSV non aggiungono nulla che <code>jq</code> e la resa in pipe non diano già.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>A document with a versioned <code>"format"</code>, NDJSON for lists, only additions within a version</b> (D12, modeled on <code>cargo --message-format json</code> and <code>ripgrep --json</code>). No <code>--jq</code>: <code>jq</code> exists. Con: each command has a schema to maintain.</div></li>
+      <li><span class="m">B</span><div><b>Field selection like <code>gh</code></b> (<code>--json url,state</code>). Small outputs. But each field combination is a case to test, and there is no version.</div></li>
+      <li><span class="m">C</span><div><b><code>--format table|json|yaml|csv</code></b>. More formats. YAML and CSV add nothing that <code>jq</code> and the pipe rendering do not already give.</div></li>
     </ol>
-    <div class="dep">Si decide con: già raccomandata in D12; da confermare prima che il test v0.1 si congeli.</div>
+    <div class="dep">Decided by: already recommended in D12; to confirm before the v0.1 test freezes.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-CLI-11</span>Cosa stampa <code>--json</code> quando il comando fallisce<span class="st pill open">da decidere</span></div>
-    <p class="why">Uno script che fa <code>bigbrotr status --json | jq .roles</code> deve capire il fallimento senza leggere stderr, e senza un parser che si rompe su un output vuoto.</p>
+    <div class="q"><span class="id">C-CLI-11</span>What <code>--json</code> prints when the command fails<span class="st pill open">open</span></div>
+    <p class="why">A script that runs <code>bigbrotr status --json | jq .roles</code> must detect the failure without reading stderr, and without a parser that breaks on empty output.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Un documento con <code>"ok": false</code> e <code>"error"</code> su stdout, il testo per la persona su stderr, l'exit code della tabella.</b> Il programma legge sempre un JSON valido; la persona vede sempre il messaggio. Contro: due rese dell'errore da tenere uguali.</div></li>
-      <li><span class="m">B</span><div><b>Niente su stdout, solo stderr ed exit code.</b> Classico; <code>jq</code> riceve un input vuoto e lo script deve controllare il codice prima di ogni lettura.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>A document with <code>"ok": false</code> and <code>"error"</code> on stdout, the text for people on stderr, the exit code from the table.</b> The program always reads valid JSON. The person always sees the message. Con: two renderings of the error to keep the same.</div></li>
+      <li><span class="m">B</span><div><b>Nothing on stdout, only stderr and exit code.</b> Classic. <code>jq</code> gets empty input, and the script must check the code before each read.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-CLI-10 · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-CLI-10 · Decided by: owner choice.</div>
   </div>
 </section>
 
-<section class="s" id="stato">
-  <h2>Cosa è misurato e cosa no</h2>
+<section class="s" id="what-is-measured-and-what">
+  <h2>What is measured and what is not</h2>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Affermazione</th><th>Stato</th><th>Fonte o modo di verificarla</th></tr></thead>
+    <thead><tr><th>Claim</th><th>Status</th><th>Source or how to verify it</th></tr></thead>
     <tbody>
-      <tr><td>Archivio del predecessore: 167,425,709 eventi, 3,864,316,584 avvistamenti, 19,286 relay, 111 GB di Parquet, raccolto 2026-03-15 → 2026-06-15</td><td><span class="pill meas">meas</span></td><td>manifest del corpus (<code>ARCHITECTURE.md</code>, "Size budget")</td></tr>
-      <tr><td>Criteri che <code>doctor --json</code> deve soddisfare a v0.1</td><td>criterio</td><td><code>ROADMAP.md</code>, "Exit criteria of v0.1"</td></tr>
-      <tr><td>Exit code 0/1/2 e JSON log su stderr</td><td>nel piano</td><td>issue a2, <code>p1-interfaces.md</code> §1</td></tr>
-      <tr><td>Exit 3, <code>"format"</code> versionato, <code>--confirm</code>, forma dei comandi</td><td>raccomandato</td><td>D12 in <code>DECISIONS-TO-TAKE.md</code></td></tr>
-      <tr><td>Exit 4, domande di <code>init</code>, resa in pipe, forma degli errori, avanzamento</td><td>proposta</td><td>questa pagina, scelte C-CLI-3, -7, -9, -15, -18</td></tr>
-      <tr><td>Dimensione del corpus in ClickHouse (0.23 TB), riserva per socket (0.94 MiB), 8.6 GB al mese a 20 relay</td><td><span class="pill est">est</span></td><td>studio B1 (byte per evento e per avvistamento misurati su ClickHouse con dati reali) e prova di carico, prima del congelamento di v0.2</td></tr>
-      <tr><td>Velocità e durate di import, export, backup, restore in tutti i terminali</td><td><span class="pill mock">mockup</span></td><td>si misurano con la prova di carico (v0.2) e il drill di ripristino (v0.3)</td></tr>
-      <tr><td>Testi di errore di <code>toml</code> e di clap</td><td>non verificato</td><td>nessun compilatore Rust usato per questa anteprima; i testi reali vanno ripresi dal primo prototipo</td></tr>
+      <tr><td>Predecessor archive: 167,425,709 events, 3,864,316,584 sightings, 19,286 relays, 111 GB of Parquet, collected 2026-03-15 → 2026-06-15</td><td><span class="pill meas">meas</span></td><td>corpus manifest (<code>ARCHITECTURE.md</code>, "Size budget")</td></tr>
+      <tr><td>Criteria that <code>doctor --json</code> must meet at v0.1</td><td>criterion</td><td><code>ROADMAP.md</code>, "Exit criteria of v0.1"</td></tr>
+      <tr><td>Exit codes 0/1/2 and JSON logs on stderr</td><td>in the plan</td><td>issue a2, <code>p1-interfaces.md</code> §1</td></tr>
+      <tr><td>Exit 3, versioned <code>"format"</code>, <code>--confirm</code>, command form</td><td>recommended</td><td>D12 in <code>DECISIONS-TO-TAKE.md</code></td></tr>
+      <tr><td>Exit 4, <code>init</code> questions, pipe rendering, error form, progress</td><td>proposal</td><td>this page, choices C-CLI-3, -7, -9, -15, -18</td></tr>
+      <tr><td>Corpus size in ClickHouse (0.23 TB), reserve per socket (0.94 MiB), 8.6 GB per month at 20 relays</td><td><span class="pill est">est</span></td><td>study B1 (bytes per event and per sighting measured on ClickHouse with real data) and load test, before the v0.2 freeze</td></tr>
+      <tr><td>Speeds and durations of import, export, backup, restore in all terminals</td><td><span class="pill mock">mockup</span></td><td>measured with the load test (v0.2) and the restore drill (v0.3)</td></tr>
+      <tr><td>Error texts of <code>toml</code> and clap</td><td>not verified</td><td>no Rust compiler used for this preview; the real texts must be taken from the first prototype</td></tr>
     </tbody>
   </table></div>
 </section>
 
-<section class="s" id="scelte">
-  <h2>Le scelte di questa pagina</h2>
+<section class="s" id="choices-on-this-page">
+  <h2>The choices on this page</h2>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Id</th><th>Domanda</th><th>★ Consigliata</th></tr></thead>
+    <thead><tr><th>Id</th><th>Question</th><th>★ Recommended</th></tr></thead>
     <tbody>
-      <tr><td class="mono">C-CLI-1</td><td>Grammatica dei comandi</td><td>Ruoli e controlli come verbi, oggetti come sostantivo-verbo</td></tr>
-      <tr><td class="mono">C-CLI-2</td><td>Nomi dei comandi di lettura</td><td><code>event</code>, <code>author</code>, <code>coverage</code> come comandi</td></tr>
-      <tr><td class="mono">C-CLI-3</td><td><code>init</code> fa domande?</td><td>Solo su un TTY e senza <code>--preset</code>; ogni domanda ha un'opzione; stampa il comando equivalente</td></tr>
-      <tr><td class="mono">C-CLI-4</td><td>Nome dei punti di partenza</td><td>vedi C-PRD-4; qui <code>--preset</code> per obiettivo</td></tr>
-      <tr><td class="mono">C-CLI-5</td><td><code>relay add</code> con una lista nel file</td><td>Scrive solo nel registro e stampa la riga da aggiungere</td></tr>
-      <tr><td class="mono">C-CLI-6</td><td>Conferma delle azioni distruttive</td><td>Nome digitato su TTY, <code>--confirm=&lt;nome&gt;</code> fuori</td></tr>
-      <tr><td class="mono">C-CLI-7</td><td>Exit code per "non trovato"</td><td>4</td></tr>
-      <tr><td class="mono">C-CLI-8</td><td>Quanto dice un comando per default</td><td>Capito, piano, fasi, risultato, prossimo comando</td></tr>
-      <tr><td class="mono">C-CLI-9</td><td>Stile dell'avanzamento</td><td>Barre per fase, velocità misurata, tempo rimanente solo dopo 5 min</td></tr>
-      <tr><td class="mono">C-CLI-10</td><td>Forma dell'output per i programmi</td><td>Documento con <code>"format"</code> versionato, NDJSON per gli elenchi</td></tr>
-      <tr><td class="mono">C-CLI-11</td><td><code>--json</code> in caso di errore</td><td>Documento <code>"ok": false</code> su stdout, testo su stderr</td></tr>
-      <tr><td class="mono">C-CLI-12</td><td>Colori e simboli</td><td>Sobri, sui soli simboli, ripiego ASCII, <code>NO_COLOR</code></td></tr>
-      <tr><td class="mono">C-CLI-13</td><td>Formato degli id per le persone</td><td>Eventi in esadecimale, autori come <code>npub</code>; JSON in esadecimale</td></tr>
-      <tr><td class="mono">C-CLI-14</td><td>Fuso orario</td><td>Sempre UTC, sempre scritto</td></tr>
-      <tr><td class="mono">C-CLI-15</td><td>Output in una pipe senza <code>--json</code></td><td>Tabulazioni, niente intestazione, numeri nudi</td></tr>
-      <tr><td class="mono">C-CLI-16</td><td>Avvisi di <code>doctor</code> ed exit code</td><td>0 con avvisi, 3 con problemi, <code>--strict</code> per contare gli avvisi</td></tr>
-      <tr><td class="mono">C-CLI-17</td><td>Lingua dei messaggi</td><td><span class="pill done">deciso</span> Solo inglese</td></tr>
-      <tr><td class="mono">C-CLI-18</td><td>Forma dei messaggi d'errore</td><td>Cosa, perché con i numeri, comandi per andare avanti, stato finale</td></tr>
+      <tr><td class="mono">C-CLI-1</td><td>Command grammar</td><td>Roles and checks as verbs, objects as noun-verb</td></tr>
+      <tr><td class="mono">C-CLI-2</td><td>Names of the read commands</td><td><code>event</code>, <code>author</code>, <code>coverage</code> as commands</td></tr>
+      <tr><td class="mono">C-CLI-3</td><td>Does <code>init</code> ask questions?</td><td>Only on a TTY and without <code>--preset</code>; each question has an option; prints the equivalent command</td></tr>
+      <tr><td class="mono">C-CLI-4</td><td>Name of the starting points</td><td>see C-PRD-4; here <code>--preset</code> by goal</td></tr>
+      <tr><td class="mono">C-CLI-5</td><td><code>relay add</code> with a list in the file</td><td>Writes only to the registry and prints the line to add</td></tr>
+      <tr><td class="mono">C-CLI-6</td><td>Confirming destructive actions</td><td>Name typed on a TTY, <code>--confirm=&lt;nome&gt;</code> outside</td></tr>
+      <tr><td class="mono">C-CLI-7</td><td>Exit code for "not found"</td><td>4</td></tr>
+      <tr><td class="mono">C-CLI-8</td><td>How much a command says by default</td><td>Understood, plan, phases, result, next command</td></tr>
+      <tr><td class="mono">C-CLI-9</td><td>Progress style</td><td>Bars per phase, measured speed, time left only after 5 min</td></tr>
+      <tr><td class="mono">C-CLI-10</td><td>Output form for programs</td><td>Document with versioned <code>"format"</code>, NDJSON for lists</td></tr>
+      <tr><td class="mono">C-CLI-11</td><td><code>--json</code> on error</td><td><code>"ok": false</code> document on stdout, text on stderr</td></tr>
+      <tr><td class="mono">C-CLI-12</td><td>Colors and symbols</td><td>Plain, on symbols only, ASCII fallback, <code>NO_COLOR</code></td></tr>
+      <tr><td class="mono">C-CLI-13</td><td>Id format for people</td><td>Events in hex, authors as <code>npub</code>; JSON in hex</td></tr>
+      <tr><td class="mono">C-CLI-14</td><td>Time zone</td><td>Always UTC, always written</td></tr>
+      <tr><td class="mono">C-CLI-15</td><td>Output in a pipe without <code>--json</code></td><td>Tabs, no header, bare numbers</td></tr>
+      <tr><td class="mono">C-CLI-16</td><td><code>doctor</code> warnings and exit code</td><td>0 with warnings, 3 with problems, <code>--strict</code> to count warnings</td></tr>
+      <tr><td class="mono">C-CLI-17</td><td>Message language</td><td><span class="pill done">decided</span> English only</td></tr>
+      <tr><td class="mono">C-CLI-18</td><td>Form of error messages</td><td>What, why with the numbers, commands to go on, final state</td></tr>
     </tbody>
   </table></div>
 </section>

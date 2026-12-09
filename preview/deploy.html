@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr · Installare e gestire</title>
+<title>BigBrotr · Install and operate</title>
 <link rel="stylesheet" href="assets/site.css">
 <style>
 /* page-specific rules only; every colour comes from the tokens in site.css */
@@ -42,77 +42,77 @@ table.t td.k { font-family: var(--font-mono); font-size: 13px; white-space: nowr
 </head>
 <body>
 <div class="shell">
-<aside class="side" aria-label="Indice"></aside>
+<aside class="side" aria-label="Contents"></aside>
 <main class="page">
 
-<div class="crumb"><a href="index.html">BigBrotr</a> · Usarlo</div>
-<h1>Installare e gestire</h1>
-<p class="lead">Come si installa BigBrotr sulla propria macchina, quanto disco, memoria e banda servono per ciò che si vuole raccogliere, e come si aggiorna, si salva, si ripristina e si sorveglia. Ogni procedura è una sessione di terminale completa; ogni numero dice se è misurato, stimato o inventato.</p>
+<div class="crumb"><a href="index.html">BigBrotr</a> · Using it</div>
+<h1>Install and operate</h1>
+<p class="lead">How to install BigBrotr on your own machine, how much disk, memory and bandwidth you need for what you want to collect, and how to upgrade, back up, restore and watch it. Each procedure is a complete terminal session; each number says if it is measured, estimated or invented.</p>
 
-<section class="s" id="breve">
-  <h2>In breve</h2>
-  <p>BigBrotr è un solo programma, <code>bigbrotr</code>, che gira in quattro ruoli più un passo di migrazione. Accanto servono due motori: ClickHouse per i dati e PostgreSQL per il coordinamento. Le strade per installarlo sono due, e producono lo stesso sistema:</p>
+<section class="s" id="short">
+  <h2>In short</h2>
+  <p>BigBrotr is one program, <code>bigbrotr</code>, that runs in four roles plus a migration step. It needs two engines next to it: ClickHouse for the data and PostgreSQL for coordination. There are two ways to install it, and they give the same system:</p>
   <div class="cards">
-    <div class="card"><h4>Compose (consigliata)</h4><p>Un <code>compose.yaml</code> allegato a ogni release porta i due motori, i ruoli e i limiti di memoria. Tre comandi dall'inizio ai primi eventi.</p></div>
-    <div class="card"><h4>Binario statico</h4><p>Un eseguibile Linux senza dipendenze, per chi ha già ClickHouse e PostgreSQL o vuole systemd. Stessi comandi, stessa configurazione.</p></div>
+    <div class="card"><h4>Compose (recommended)</h4><p>A <code>compose.yaml</code> attached to each release brings the two engines, the roles and the memory limits. Three commands from the start to the first events.</p></div>
+    <div class="card"><h4>Static binary</h4><p>A Linux executable with no dependencies, for users who already have ClickHouse and PostgreSQL or want systemd. Same commands, same configuration.</p></div>
   </div>
   <div class="stats">
-    <div class="stat"><b>1</b><span>binario, ruoli <code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code></span></div>
-    <div class="stat"><b>2</b><span>motori: ClickHouse 26.8, PostgreSQL 18</span></div>
-    <div class="stat"><b>2</b><span>file da scrivere: <code>bigbrotr.toml</code> e i segreti</span></div>
-    <div class="stat"><b>8GB</b><span>obiettivo minimo di <code>memory</code>, <span class="pill est">est</span> da misurare</span></div>
+    <div class="stat"><b>1</b><span>binary, roles <code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code></span></div>
+    <div class="stat"><b>2</b><span>engines: ClickHouse 26.8, PostgreSQL 18</span></div>
+    <div class="stat"><b>2</b><span>files to write: <code>bigbrotr.toml</code> and the secrets</span></div>
+    <div class="stat"><b>8GB</b><span>minimum target for <code>memory</code>, <span class="pill est">est</span> to be measured</span></div>
   </div>
-  <p>Chi installa decide due cose soltanto, e il resto è uguale per tutti: <b>cosa raccogliere e conservare</b> (relay, tipi di evento, livello di conservazione per tipo, provenienza, finestra di tempo) e <b>quante risorse usare</b> (memoria, disco, banda, connessioni). Le stesse due sezioni di <code>bigbrotr.toml</code> funzionano su un portatile con venti relay e su un server con tutti i relay noti. Dettagli delle chiavi: <a href="config.html">Configurazione</a>.</p>
-  <div class="note">BigBrotr diventa installabile da chiunque con la v0.3 (archivio). Le sessioni qui sotto usano la 0.6.0, la prima release con tutti e quattro i ruoli (<code>census</code> da v0.5, <code>serve</code> da v0.6), e l'aggiornamento alla 0.7.0, come la pagina <a href="cli.html">Riga di comando</a>. Versioni, date e uscite sono <b>mockup</b>: mostrano forma e tono, non risultati. I numeri di schema per release sono fissati una volta sola, nella <a href="#schema-release">tabella di riferimento</a>.</div>
-  <p class="small muted">Due parole che qui non si mescolano: un <b>preset</b> è il punto di partenza che <code>init</code> scrive in <code>bigbrotr.toml</code> (<code>home</code>, <code>observatory</code>, <code>archive</code>, …; nome e significato in <a href="product.html#installazione">Prodotto</a>, C-PRD-4); un <b>profilo</b> è solo un profilo di Docker Compose (<code>census</code>, <code>serve</code>, <code>tor</code>, <code>observe</code>, <code>cli</code>).</p>
+  <p>The installer decides only two things, and the rest is the same for everyone: <b>what to collect and keep</b> (relays, event kinds, storage level per kind, provenance, time window) and <b>how many resources to use</b> (memory, disk, bandwidth, connections). The same two sections of <code>bigbrotr.toml</code> work on a laptop with twenty relays and on a server with all known relays. Key details: <a href="config.html">Configuration</a>.</p>
+  <div class="note">Anyone can install BigBrotr from v0.3 (archive). The sessions below use 0.6.0, the first release with all four roles (<code>census</code> from v0.5, <code>serve</code> from v0.6), and the upgrade to 0.7.0, like the <a href="cli.html">Command line</a> page. Versions, dates and outputs are <b>mockups</b>: they show form and tone, not results. The schema numbers per release are set only once, in the <a href="#schema-release">reference table</a>.</div>
+  <p class="small muted">Two words that we do not mix here: a <b>preset</b> is the starting point that <code>init</code> writes into <code>bigbrotr.toml</code> (<code>home</code>, <code>observatory</code>, <code>archive</code>, …; name and meaning in <a href="product.html#first-quarter">Product</a>, C-PRD-4); a <b>profile</b> is only a Docker Compose profile (<code>census</code>, <code>serve</code>, <code>tor</code>, <code>observe</code>, <code>cli</code>).</p>
 </section>
 
-<section class="s" id="cosa">
-  <h2>Cosa gira sulla macchina</h2>
-  <p>Ogni ruolo è un processo separato dello stesso binario, con il suo limite di memoria. Solo <code>collect</code> scrive l'archivio; gli altri ruoli leggono o scrivono solo le proprie tabelle. Se un ruolo muore, gli altri continuano, e Compose o systemd lo riavviano.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 1000 440" role="img" aria-label="Processi sulla macchina e flussi di dati">
+<section class="s" id="what-runs-on-the-machine">
+  <h2>What runs on the machine</h2>
+  <p>Each role is a separate process of the same binary, with its own memory limit. Only <code>collect</code> writes the archive; the other roles read or write only their own tables. If a role dies, the others continue, and Compose or systemd restarts it.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 440" role="img" aria-label="Processes on the machine and data flows">
     <defs><marker id="dA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
     <marker id="dAa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
     <rect x="196" y="16" width="788" height="408" rx="12" class="b2"/>
-    <text x="214" y="40" font-size="12.5" class="tm">una macchina · Docker Compose o systemd</text>
+    <text x="214" y="40" font-size="12.5" class="tm">one machine · Docker Compose or systemd</text>
     <rect x="16" y="120" width="160" height="80" rx="10" class="b"/>
-    <text x="96" y="154" font-size="14" font-weight="600" text-anchor="middle">Relay Nostr</text>
+    <text x="96" y="154" font-size="14" font-weight="600" text-anchor="middle">Nostr relays</text>
     <text x="96" y="174" font-size="11.5" text-anchor="middle" class="tm">clearnet · Tor</text>
     <rect x="16" y="300" width="160" height="64" rx="10" class="b"/>
-    <text x="96" y="327" font-size="14" font-weight="600" text-anchor="middle">Tu</text>
+    <text x="96" y="327" font-size="14" font-weight="600" text-anchor="middle">You</text>
     <text x="96" y="347" font-size="11.5" text-anchor="middle" class="tm">CLI · SQL · browser</text>
     <rect x="226" y="56" width="200" height="60" rx="8" class="ba"/>
     <text x="326" y="81" font-size="14" font-weight="600" text-anchor="middle">collect</text>
-    <text x="326" y="100" font-size="11.5" text-anchor="middle" class="tm">attori, ammissione, scrittura</text>
+    <text x="326" y="100" font-size="11.5" text-anchor="middle" class="tm">actors, admission, writing</text>
     <rect x="226" y="136" width="200" height="50" rx="8" class="b"/>
     <text x="326" y="157" font-size="14" font-weight="600" text-anchor="middle">census</text>
-    <text x="326" y="175" font-size="11.5" text-anchor="middle" class="tm">scoperta, monitor, NIP-66</text>
+    <text x="326" y="175" font-size="11.5" text-anchor="middle" class="tm">discovery, monitor, NIP-66</text>
     <rect x="226" y="206" width="200" height="50" rx="8" class="b"/>
     <text x="326" y="227" font-size="14" font-weight="600" text-anchor="middle">serve</text>
-    <text x="326" y="245" font-size="11.5" text-anchor="middle" class="tm">HTTP, relay archivio, MCP</text>
+    <text x="326" y="245" font-size="11.5" text-anchor="middle" class="tm">HTTP, archive relay, MCP</text>
     <rect x="226" y="276" width="200" height="50" rx="8" class="b"/>
     <text x="326" y="297" font-size="14" font-weight="600" text-anchor="middle">maintain</text>
     <text x="326" y="315" font-size="11.5" text-anchor="middle" class="tm">backup, scrub, export, rebuild</text>
     <rect x="226" y="346" width="200" height="44" rx="8" class="b2"/>
     <text x="326" y="365" font-size="13" font-weight="600" text-anchor="middle">migrate</text>
-    <text x="326" y="381" font-size="11" text-anchor="middle" class="tm">una volta all'avvio, poi esce</text>
+    <text x="326" y="381" font-size="11" text-anchor="middle" class="tm">once at startup, then exits</text>
     <rect x="520" y="56" width="220" height="120" rx="8" class="bo"/>
     <text x="630" y="100" font-size="14" font-weight="600" text-anchor="middle">ClickHouse 26.8</text>
-    <text x="630" y="120" font-size="11.5" text-anchor="middle" class="tm">tutti i dati, tutte le letture</text>
-    <text x="630" y="138" font-size="11.5" text-anchor="middle" class="tm">record + tabelle derivate</text>
+    <text x="630" y="120" font-size="11.5" text-anchor="middle" class="tm">all data, all reads</text>
+    <text x="630" y="138" font-size="11.5" text-anchor="middle" class="tm">record + derived tables</text>
     <rect x="520" y="206" width="220" height="80" rx="8" class="bi"/>
     <text x="630" y="236" font-size="14" font-weight="600" text-anchor="middle">PostgreSQL 18</text>
-    <text x="630" y="256" font-size="11.5" text-anchor="middle" class="tm">registro relay, cursori, job</text>
+    <text x="630" y="256" font-size="11.5" text-anchor="middle" class="tm">relay registry, cursors, jobs</text>
     <rect x="790" y="56" width="174" height="60" rx="8" class="b"/>
     <text x="877" y="81" font-size="13" font-weight="600" text-anchor="middle">Prometheus</text>
-    <text x="877" y="99" font-size="11" text-anchor="middle" class="tm">opzionale · legge /metrics</text>
+    <text x="877" y="99" font-size="11" text-anchor="middle" class="tm">optional · reads /metrics</text>
     <rect x="790" y="286" width="174" height="50" rx="8" class="bw"/>
-    <text x="877" y="307" font-size="13" font-weight="600" text-anchor="middle">destinazione backup</text>
-    <text x="877" y="325" font-size="11" text-anchor="middle" class="tm">secondo disco o S3</text>
+    <text x="877" y="307" font-size="13" font-weight="600" text-anchor="middle">backup destination</text>
+    <text x="877" y="325" font-size="11" text-anchor="middle" class="tm">second disk or S3</text>
     <path d="M176,150 L224,88" class="ea" marker-end="url(#dAa)"/>
     <path d="M176,182 L224,160" class="e" marker-start="url(#dA)" marker-end="url(#dA)"/>
     <path d="M426,80 L518,80" class="ea" marker-end="url(#dAa)"/>
-    <text x="472" y="72" font-size="11" text-anchor="middle" class="ta">epoca ~2 s</text>
+    <text x="472" y="72" font-size="11" text-anchor="middle" class="ta">epoch ~2 s</text>
     <path d="M426,104 L518,222" class="e" marker-end="url(#dA)"/>
     <path d="M426,150 L518,128" class="e" marker-end="url(#dA)"/>
     <path d="M426,172 L518,242" class="e" marker-end="url(#dA)"/>
@@ -120,32 +120,32 @@ table.t td.k { font-family: var(--font-mono); font-size: 13px; white-space: nowr
     <path d="M426,292 L518,170" class="e" marker-end="url(#dA)"/>
     <path d="M426,310 L788,310" class="e" marker-end="url(#dA)"/>
     <path d="M426,368 L600,288" class="ed" marker-end="url(#dA)"/>
-    <text x="560" y="372" font-size="11" class="tm">schema dei due motori, solo in avanti</text>
+    <text x="560" y="372" font-size="11" class="tm">schema of the two engines, forward only</text>
     <path d="M176,326 L224,240" class="e" marker-end="url(#dA)"/>
   </svg>
-  <div class="cap">In viola il percorso caldo: relay → <code>collect</code> → ClickHouse. <code>census</code> scrive solo le sue misure; <code>serve</code> legge con un utente in sola lettura; <code>maintain</code> fa i lavori periodici e salva verso la destinazione di backup. Prometheus è un profilo opzionale (<a href="#monitoraggio">Monitoraggio</a>).</div></div>
+  <div class="cap">In purple, the hot path: relays → <code>collect</code> → ClickHouse. <code>census</code> writes only its own measurements; <code>serve</code> reads with a read-only user; <code>maintain</code> does the periodic jobs and saves to the backup destination. Prometheus is an optional profile (<a href="#monitoring">Monitoring</a>).</div></div>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Servizio</th><th>Comando</th><th>Utente ClickHouse</th><th>Porte</th><th>Profilo Compose</th><th>Da quale release</th></tr></thead>
+    <thead><tr><th>Service</th><th>Command</th><th>ClickHouse user</th><th>Ports</th><th>Compose profile</th><th>From which release</th></tr></thead>
     <tbody>
-      <tr><td><b>clickhouse</b></td><td class="mono">clickhouse/clickhouse-server:26.8</td><td>—</td><td>8123 e 9000 solo nella rete interna</td><td>sempre</td><td>v0.1</td></tr>
-      <tr><td><b>postgres</b></td><td class="mono">postgres:18</td><td>—</td><td>5432 solo nella rete interna</td><td>sempre</td><td>v0.1</td></tr>
-      <tr><td><b>migrate</b></td><td class="mono">bigbrotr migrate</td><td><code>admin</code></td><td>—</td><td>sempre, poi esce</td><td>v0.1</td></tr>
-      <tr><td><b>collect</b></td><td class="mono">bigbrotr collect</td><td><code>collect</code>: l'unico che scrive il record</td><td>metriche 9464</td><td>sempre</td><td>v0.1</td></tr>
-      <tr><td><b>census</b></td><td class="mono">bigbrotr census</td><td><code>census</code>: scrive solo <code>checks</code>, <code>docs</code></td><td>metriche 9465</td><td><code>census</code></td><td>v0.5</td></tr>
-      <tr><td><b>serve</b></td><td class="mono">bigbrotr serve</td><td><code>reader</code> (profilo <code>bb_reader</code>)</td><td>HTTP 127.0.0.1:7070, metriche 9466</td><td><code>serve</code></td><td>v0.6</td></tr>
-      <tr><td><b>maintain</b></td><td class="mono">bigbrotr maintain</td><td><code>admin</code> (<code>OPTIMIZE</code>, <code>BACKUP</code>)</td><td>metriche 9467</td><td>sempre</td><td>v0.3</td></tr>
-      <tr><td><b>tor</b></td><td class="mono">ghcr.io/bigbrotr/tor</td><td>—</td><td>SOCKS 9050 nella rete interna</td><td><code>tor</code></td><td>v0.5</td></tr>
-      <tr><td><b>i2pd</b>, <b>lokinet</b></td><td class="mono">proxy delle due reti</td><td>—</td><td>SOCKS nella rete interna</td><td><code>i2p</code>, <code>lokinet</code></td><td>v0.7</td></tr>
-      <tr><td><b>cli</b></td><td class="mono">bigbrotr …</td><td><code>reader</code> per le letture, <code>admin</code> per backup e restore</td><td>—</td><td><code>cli</code>, solo con <code>run</code></td><td>v0.3</td></tr>
+      <tr><td><b>clickhouse</b></td><td class="mono">clickhouse/clickhouse-server:26.8</td><td>—</td><td>8123 and 9000 only in the internal network</td><td>always</td><td>v0.1</td></tr>
+      <tr><td><b>postgres</b></td><td class="mono">postgres:18</td><td>—</td><td>5432 only in the internal network</td><td>always</td><td>v0.1</td></tr>
+      <tr><td><b>migrate</b></td><td class="mono">bigbrotr migrate</td><td><code>admin</code></td><td>—</td><td>always, then exits</td><td>v0.1</td></tr>
+      <tr><td><b>collect</b></td><td class="mono">bigbrotr collect</td><td><code>collect</code>: the only one that writes the record</td><td>metrics 9464</td><td>always</td><td>v0.1</td></tr>
+      <tr><td><b>census</b></td><td class="mono">bigbrotr census</td><td><code>census</code>: writes only <code>checks</code>, <code>docs</code></td><td>metrics 9465</td><td><code>census</code></td><td>v0.5</td></tr>
+      <tr><td><b>serve</b></td><td class="mono">bigbrotr serve</td><td><code>reader</code> (profile <code>bb_reader</code>)</td><td>HTTP 127.0.0.1:7070, metrics 9466</td><td><code>serve</code></td><td>v0.6</td></tr>
+      <tr><td><b>maintain</b></td><td class="mono">bigbrotr maintain</td><td><code>admin</code> (<code>OPTIMIZE</code>, <code>BACKUP</code>)</td><td>metrics 9467</td><td>always</td><td>v0.3</td></tr>
+      <tr><td><b>tor</b></td><td class="mono">ghcr.io/bigbrotr/tor</td><td>—</td><td>SOCKS 9050 in the internal network</td><td><code>tor</code></td><td>v0.5</td></tr>
+      <tr><td><b>i2pd</b>, <b>lokinet</b></td><td class="mono">proxy for the two networks</td><td>—</td><td>SOCKS in the internal network</td><td><code>i2p</code>, <code>lokinet</code></td><td>v0.7</td></tr>
+      <tr><td><b>cli</b></td><td class="mono">bigbrotr …</td><td><code>reader</code> for reads, <code>admin</code> for backup and restore</td><td>—</td><td><code>cli</code>, only with <code>run</code></td><td>v0.3</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Gli utenti ClickHouse hanno il nome del ruolo: <code>admin</code>, <code>collect</code>, <code>census</code>, <code>reader</code>; il database delle viste documentate è <code>bb</code> (<a href="api.html#sql">SQL in sola lettura</a>). Il servizio <code>cli</code> non resta acceso: esiste per lanciare comandi (<code>status</code>, <code>doctor</code>, <code>backup</code>, <code>restore</code>) anche quando i ruoli sono fermi, cosa necessaria per un ripristino. Con Compose la CLI è sempre nella stessa immagine dei ruoli, quindi versione della CLI e schema coincidono.</p>
+  <p class="small muted">The ClickHouse users have the name of the role: <code>admin</code>, <code>collect</code>, <code>census</code>, <code>reader</code>; the database of the documented views is <code>bb</code> (<a href="api.html#read-only-sql">Read-only SQL</a>). The <code>cli</code> service does not stay on: it exists to run commands (<code>status</code>, <code>doctor</code>, <code>backup</code>, <code>restore</code>) also when the roles are stopped, which a restore needs. With Compose the CLI is always in the same image as the roles, so the CLI version and the schema match.</p>
 </section>
 
-<section class="s" id="compose">
-  <h2>Installare con Compose</h2>
-  <p>Requisiti: Linux con Docker Engine 24 o più recente e il plugin Compose v2, oppure Docker Desktop o Colima su macOS per provare. Una cartella vuota, tre file scaricati o generati, un comando.</p>
+<section class="s" id="install-with-compose">
+  <h2>Install with Compose</h2>
+  <p>Requirements: Linux with Docker Engine 24 or newer and the Compose v2 plugin, or Docker Desktop or Colima on macOS to try it. An empty folder, three files downloaded or generated, one command.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">mkdir bigbrotr &amp;&amp; cd bigbrotr</span>
 <span class="p">$</span> <span class="cmd">curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.6.0/compose.yaml</span>
 <span class="p">$</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init --preset home</span>
@@ -202,20 +202,20 @@ disk      clickhouse 0.2 GB used · 212 GB free (91 %) · guard at 15 %
 memory    collect 0.3 / 1.64 GB · clickhouse 0.9 / 3.63 GB · postgres 0.1 / 0.18 GB
 alarms    <span class="warn">1</span>  backup target not set
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Dall'inizio ai primi eventi. Senza <code>-it</code>, <code>docker run</code> non dà un terminale: <code>init</code> non fa domande e scrive il preset, con la memoria letta dalla macchina (C-DEP-5). Con <code>-it</code> fa le domande della pagina <a href="cli.html#init">Riga di comando</a> (C-CLI-3). Tutto si corregge poi nel file; <code>config check</code> mostra cosa implicano i numeri prima di avviare.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> From the start to the first events. Without <code>-it</code>, <code>docker run</code> gives no terminal: <code>init</code> asks no questions and writes the preset, with the memory read from the machine (C-DEP-5). With <code>-it</code> it asks the questions of the <a href="cli.html#first-install-init">Command line</a> page (C-CLI-3). You can correct everything later in the file; <code>config check</code> shows what the numbers imply before you start.</p>
 
-  <h3>I file nella cartella</h3>
+  <h3>The files in the folder</h3>
   <dl class="files">
-    <dt>compose.yaml</dt><dd>Dalla release, non si modifica: gli aggiornamenti lo sostituiscono. Le personalizzazioni vanno in <code>compose.override.yaml</code>, che Compose legge da solo.</dd>
-    <dt>bigbrotr.toml</dt><dd>Cosa raccogliere e quante risorse. Unica fonte della configurazione, letta da tutti i ruoli in sola lettura.</dd>
-    <dt>.env</dt><dd>Generato da <code>bigbrotr config env</code>: immagine e limiti di memoria di ogni servizio. Nessun segreto. Si rigenera dopo ogni cambio di <code>[resources]</code>.</dd>
-    <dt>secrets/</dt><dd>Cinque password, una per utente dei motori: <code>ch_admin</code>, <code>ch_collect</code>, <code>ch_census</code>, <code>ch_reader</code>, <code>pg_bigbrotr</code>. Montate come Docker secrets (<code>/run/secrets/…</code>), mai in variabili d'ambiente visibili con <code>docker inspect</code>. Ogni servizio riceve solo la sua.</dd>
-    <dt>deploy/</dt><dd>Scritta da <code>init</code> e da <code>config env</code>: per ClickHouse le policy di storage, la sovrascrittura per poca memoria e l'utente <code>admin</code>; per il profilo <code>observe</code> la configurazione di Prometheus e le regole di allarme.</dd>
-    <dt>compose.override.yaml</dt><dd>Facoltativo: percorsi dei volumi, porte esposte, rete, e la chiave NIP-66 quando si pubblica. Compose lo unisce al file della release.</dd>
+    <dt>compose.yaml</dt><dd>From the release, do not edit it: upgrades replace it. Customizations go in <code>compose.override.yaml</code>, which Compose reads by itself.</dd>
+    <dt>bigbrotr.toml</dt><dd>What to collect and how many resources. The single source of the configuration, read by all roles in read-only mode.</dd>
+    <dt>.env</dt><dd>Generated by <code>bigbrotr config env</code>: image and memory limits of each service. No secrets. Generate it again after each change to <code>[resources]</code>.</dd>
+    <dt>secrets/</dt><dd>Five passwords, one per engine user: <code>ch_admin</code>, <code>ch_collect</code>, <code>ch_census</code>, <code>ch_reader</code>, <code>pg_bigbrotr</code>. Mounted as Docker secrets (<code>/run/secrets/…</code>), never in environment variables visible with <code>docker inspect</code>. Each service gets only its own.</dd>
+    <dt>deploy/</dt><dd>Written by <code>init</code> and by <code>config env</code>: for ClickHouse the storage policies, the low-memory override and the <code>admin</code> user; for the <code>observe</code> profile the Prometheus configuration and the alert rules.</dd>
+    <dt>compose.override.yaml</dt><dd>Optional: volume paths, exposed ports, network, and the NIP-66 key when you publish. Compose merges it with the release file.</dd>
   </dl>
 
-  <h3 id="compose-yaml">Il <code>compose.yaml</code> della release</h3>
-  <p>È l'unico <code>compose.yaml</code> del prodotto; le altre pagine ne mostrano estratti. Questo è quello della 0.6.0. Quello della 0.3.0 è lo stesso senza <code>census</code>, <code>serve</code> e <code>tor</code>; la 0.7.0 aggiunge <code>i2pd</code> e <code>lokinet</code> con i profili <code>i2p</code> e <code>lokinet</code>.</p>
+  <h3 id="compose-yaml">The release <code>compose.yaml</code></h3>
+  <p>It is the only <code>compose.yaml</code> of the product; the other pages show parts of it. This is the one for 0.6.0. The one for 0.3.0 is the same without <code>census</code>, <code>serve</code> and <code>tor</code>; 0.7.0 adds <code>i2pd</code> and <code>lokinet</code> with the profiles <code>i2p</code> and <code>lokinet</code>.</p>
   <pre class="code"><span class="c"># compose.yaml · BigBrotr 0.6.0 · attached to the release; do not edit, override in compose.override.yaml.</span>
 <span class="c"># Image, memory limits and COMPOSE_PROFILES come from .env (bigbrotr config env). Secrets are files in ./secrets.</span>
 <span class="c"># Each role logs in to ClickHouse as its own user: collect, census, serve → reader, maintain and migrate → admin.</span>
@@ -316,10 +316,10 @@ alarms    <span class="warn">1</span>  backup target not set
   <span class="k">ch_reader:</span>   {<span class="k">file:</span> ./secrets/ch_reader}
   <span class="k">pg_bigbrotr:</span> {<span class="k">file:</span> ./secrets/pg_bigbrotr}
 <span class="k">volumes:</span> {<span class="k">clickhouse:</span> {}, <span class="k">postgres:</span> {}}</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Le versioni delle immagini di Tor, Prometheus e Alertmanager sono segnaposto: la release le fissa per digest. I profili accesi stanno in <code>COMPOSE_PROFILES</code> nel file <code>.env</code>; <code>init</code> lo scrive dal preset e da <code>networks</code> (<code>"tor"</code> in <code>networks</code> accende il profilo <code>tor</code>). Nella chiave <code>secrets</code> di un servizio, la lista del servizio sostituisce quella dell'ancora: per questo ogni servizio la scrive per intero.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The image versions of Tor, Prometheus and Alertmanager are placeholders: the release pins them by digest. The active profiles are in <code>COMPOSE_PROFILES</code> in the <code>.env</code> file; <code>init</code> writes it from the preset and from <code>networks</code> (<code>"tor"</code> in <code>networks</code> turns on the <code>tor</code> profile). In the <code>secrets</code> key of a service, the service list replaces the list of the anchor: for this reason each service writes it in full.</p>
 
-  <h3>La chiave NIP-66, solo quando si pubblica</h3>
-  <p>La chiave del monitor non è nel <code>compose.yaml</code> della release, così chi non pubblica non ha nessun file di chiave da creare né da proteggere. Chi accende la pubblicazione (<code>[census.publish] enabled = true</code> più la variabile della chiave, C-CEN-12 in <a href="census.html">Censimento</a>) aggiunge un override di poche righe, e solo <code>census</code> la vede.</p>
+  <h3>The NIP-66 key, only when you publish</h3>
+  <p>The monitor key is not in the release <code>compose.yaml</code>, so users who do not publish have no key file to create or protect. Users who turn on publishing (<code>[census.publish] enabled = true</code> plus the key variable, C-CEN-12 in <a href="census.html">Census</a>) add an override of a few lines, and only <code>census</code> sees it.</p>
   <pre class="code"><span class="c"># compose.override.yaml · only with [census.publish] enabled = true</span>
 <span class="k">services:</span>
   <span class="k">census:</span>
@@ -327,9 +327,9 @@ alarms    <span class="warn">1</span>  backup target not set
     <span class="k">secrets:</span> [ch_census, pg_bigbrotr, monitor_key]
 <span class="k">secrets:</span>
   <span class="k">monitor_key:</span> {<span class="k">file:</span> ./secrets/monitor.key}      <span class="c"># nsec or hex, mode 600; never in the backup</span></pre>
-  <p class="termcap"><span class="pill mock">mockup</span> <code>bigbrotr config check</code> stampa questo blocco quando trova <code>enabled = true</code> senza la chiave, ed esce con 2 (regola di C-CEN-12).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> <code>bigbrotr config check</code> prints this block when it finds <code>enabled = true</code> without the key, and exits with 2 (rule of C-CEN-12).</p>
 
-  <h3>Il file <code>.env</code> generato</h3>
+  <h3>The generated <code>.env</code> file</h3>
   <pre class="code"><span class="c"># written by: bigbrotr config env · bigbrotr.toml 3c1f9a02 · memory = "8GB" (7,629 MiB)</span>
 <span class="c"># Rerun after any change of [resources], networks or [census]; then: docker compose up -d</span>
 BIGBROTR_IMAGE=ghcr.io/bigbrotr/bigbrotr:0.6.0@sha256:4be1…c09a
@@ -343,56 +343,56 @@ BB_COLLECT_MEMORY=1563m
 BB_SERVE_MEMORY=391m
 BB_POSTGRES_MEMORY=167m
 <span class="c"># BIGBROTR_BACKUP_URL=s3://my-bucket/bigbrotr   or   file:///backups</span></pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Le quote (62/28/7/3) sono quelle del piano; le costanti per <code>census</code> e <code>maintain</code> sono stime, da sostituire con la misura dei processi accessori <span class="pill est">est</span> (C-DEP-6).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The shares (62/28/7/3) are those of the plan; the constants for <code>census</code> and <code>maintain</code> are estimates, to be replaced with the measurement of the side processes <span class="pill est">est</span> (C-DEP-6).</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-1</span>Quale strada di installazione mostra per prima la documentazione?<span class="st pill open">da decidere</span></div>
-    <p class="why">La prima strada è quella che quasi tutti seguono: deve funzionare al primo colpo e dare limiti di memoria corretti senza che l'utente sappia cosa sia un cgroup. Decide anche come arriva la CLI: con Compose è il servizio <code>cli</code> (un alias), con il binario è il binario stesso.</p>
+    <div class="q"><span class="id">C-DEP-1</span>Which install path does the documentation show first?<span class="st pill open">open</span></div>
+    <p class="why">The first path is the one that almost everyone follows: it must work the first time and give correct memory limits without the user knowing what a cgroup is. It also decides how the CLI arrives: with Compose it is the <code>cli</code> service (an alias), with the binary it is the binary itself.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Compose prima, binario come seconda strada.</b> Motori nelle versioni giuste, limiti per servizio da <code>.env</code>, aggiornamento con <code>pull</code>; la CLI è <code>alias bigbrotr='docker compose run --rm cli'</code>, sempre della stessa versione dei ruoli. Contro: serve Docker; su macOS gira in una VM; ogni comando della CLI avvia un container (circa un secondo in più).</div></li>
-      <li><span class="m">B</span><div><b>Binario prima.</b> Più leggero, nessun Docker, CLI nativa. Contro: l'utente installa e configura da solo due motori, versioni e utenti; più modi di sbagliare.</div></li>
-      <li><span class="m">C</span><div><b>Compose per i motori e i ruoli, binario nativo per la CLI.</b> Comandi istantanei. Contro: due versioni da tenere allineate a mano; una CLI più vecchia dello schema esce con 2 a ogni comando.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Compose first, binary as the second path.</b> Engines in the right versions, limits per service from <code>.env</code>, upgrade with <code>pull</code>; the CLI is <code>alias bigbrotr='docker compose run --rm cli'</code>, always the same version as the roles. Con: needs Docker; on macOS it runs in a VM; each CLI command starts a container (about one second more).</div></li>
+      <li><span class="m">B</span><div><b>Binary first.</b> Lighter, no Docker, native CLI. Con: the user installs and configures two engines, versions and users alone; more ways to make mistakes.</div></li>
+      <li><span class="m">C</span><div><b>Compose for the engines and the roles, native binary for the CLI.</b> Instant commands. Con: two versions to keep aligned by hand; a CLI older than the schema exits with 2 on each command.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-DEP-3 (piattaforme) · La pagina <a href="product.html#installazione">Prodotto</a> segue A · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-DEP-3 (platforms) · The <a href="product.html#first-quarter">Product</a> page follows A · Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-2</span>Forma del file Compose, e quali servizi partono da soli<span class="st pill open">da decidere</span></div>
-    <p class="why">È il primo file che legge chi installa. Quattro ruoli, di cui due utili solo a qualcuno (<code>census</code>, <code>serve</code>), più proxy delle reti overlay e un profilo di osservazione. Il file deve restare leggibile, non nascondere cosa gira, e restare sostituibile a ogni release senza perdere le modifiche dell'utente. Questa scelta sostituisce anche C-SYS-7 di <a href="system.html#compose">Sistema</a>, che rimanda qui.</p>
+    <div class="q"><span class="id">C-DEP-2</span>Shape of the Compose file, and which services start by themselves<span class="st pill open">open</span></div>
+    <p class="why">It is the first file that the installer reads. Four roles, two of which are useful only to some users (<code>census</code>, <code>serve</code>), plus proxies for the overlay networks and an observation profile. The file must stay readable, not hide what runs, and stay replaceable at each release without losing the user's changes. This choice also replaces C-SYS-7 of <a href="system.html#how-they-run-together-compose">System</a>, which points here.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Un solo <code>compose.yaml</code>; <code>collect</code> e <code>maintain</code> sempre accesi; <code>census</code>, <code>serve</code>, <code>tor</code> (e da v0.7 <code>i2p</code>, <code>lokinet</code>), <code>observe</code> e <code>cli</code> come profili</b>, accesi da <code>COMPOSE_PROFILES</code> che <code>init</code> scrive in <code>.env</code> secondo il preset; le modifiche in <code>compose.override.yaml</code>. Un file da scaricare, un comando, nessuna memoria per ruoli che non servono. Contro: il file cresce con le release (stima 150 righe a v0.11); chi vuole <code>serve</code> deve toccare <code>.env</code>.</div></li>
-      <li><span class="m">B</span><div><b>I quattro ruoli sempre accesi</b>, profili solo per proxy e osservazione (la ★ di C-SYS-7 prima dell'unione). Nessun profilo da capire per i ruoli. Contro: un portatile con venti relay paga il limite di <code>serve</code> e di <code>census</code> anche se non li usa; chi non vuole <code>serve</code> deve scalarlo a 0.</div></li>
-      <li><span class="m">C</span><div><b>Un file per ruolo unito con <code>include:</code></b> (<code>deploy/collect.yaml</code>, …). Ogni corsia di sviluppo possiede il suo file. Contro: chi installa scarica una cartella e legge sei file per capire uno stack; <code>include</code> carica ogni file come progetto separato.</div></li>
-      <li><span class="m">D</span><div><b>Un'immagine unica con motori e ruoli dentro</b> e un supervisore. Un <code>docker run</code> e basta. Contro: niente limiti di memoria per ruolo; aggiornare ClickHouse vuol dire una nuova immagine BigBrotr; log mescolati.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>One single <code>compose.yaml</code>; <code>collect</code> and <code>maintain</code> always on; <code>census</code>, <code>serve</code>, <code>tor</code> (and from v0.7 <code>i2p</code>, <code>lokinet</code>), <code>observe</code> and <code>cli</code> as profiles</b>, turned on by <code>COMPOSE_PROFILES</code> that <code>init</code> writes in <code>.env</code> from the preset; changes go in <code>compose.override.yaml</code>. One file to download, one command, no memory for roles that are not needed. Con: the file grows with the releases (estimate 150 lines at v0.11); users who want <code>serve</code> must edit <code>.env</code>.</div></li>
+      <li><span class="m">B</span><div><b>The four roles always on</b>, profiles only for proxies and observation (the ★ of C-SYS-7 before the merge). No profiles to understand for the roles. Con: a laptop with twenty relays pays the limit of <code>serve</code> and <code>census</code> even if it does not use them; users who do not want <code>serve</code> must scale it to 0.</div></li>
+      <li><span class="m">C</span><div><b>One file per role, joined with <code>include:</code></b> (<code>deploy/collect.yaml</code>, …). Each development lane owns its file. Con: the installer downloads a folder and reads six files to understand one stack; <code>include</code> loads each file as a separate project.</div></li>
+      <li><span class="m">D</span><div><b>One single image with engines and roles inside</b> and a supervisor. One <code>docker run</code> and that is all. Con: no memory limits per role; to upgrade ClickHouse you need a new BigBrotr image; mixed logs.</div></li>
     </ol>
-    <div class="dep">Nota: nel repository possono restare i file per corsia (C); la release li unisce in un file solo (A). · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Note: the repository can keep the files per lane (C); the release joins them into one file (A). · Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-4</span>Come nasce il primo <code>bigbrotr.toml</code><span class="st pill open">da decidere</span></div>
-    <p class="why">Il primo file decide l'esperienza dei primi cinque minuti: valori giusti per la macchina, segreti generati, nessuna chiave dimenticata. Questa scelta riguarda solo <i>chi scrive</i> i file. Il nome e il significato dei punti di partenza sono di C-PRD-4 in <a href="product.html#installazione">Prodotto</a> (★ preset per obiettivo, la forma usata in questa pagina); se e quando <code>init</code> fa domande è C-CLI-3 in <a href="cli.html#init">Riga di comando</a> (★ solo su un terminale, mai con <code>--yes</code>).</p>
+    <div class="q"><span class="id">C-DEP-4</span>How the first <code>bigbrotr.toml</code> is made<span class="st pill open">open</span></div>
+    <p class="why">The first file decides the experience of the first five minutes: correct values for the machine, generated secrets, no forgotten key. This choice is only about <i>who writes</i> the files. The name and meaning of the starting points belong to C-PRD-4 in <a href="product.html#first-quarter">Product</a> (★ presets by goal, the form used on this page); if and when <code>init</code> asks questions is C-CLI-3 in <a href="cli.html#first-install-init">Command line</a> (★ only on a terminal, never with <code>--yes</code>).</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b><code>bigbrotr init</code> scrive tutto:</b> <code>bigbrotr.toml</code> commentato dal preset, la memoria dalla macchina (C-DEP-5), i cinque segreti, <code>deploy/</code> e <code>.env</code>; alla fine stampa il comando equivalente senza domande. Un'installazione giusta in un comando, ripetibile in uno script. Contro: un generatore da mantenere e provare in CI per ogni preset.</div></li>
-      <li><span class="m">B</span><div><b>Un file d'esempio da copiare</b> (<code>bigbrotr.example.toml</code>) e uno script per i segreti. Nessun codice nel binario. Contro: memoria e connessioni sbagliate per la macchina; segreti e <code>.env</code> a mano, cioè il passo in cui si sbaglia.</div></li>
-      <li><span class="m">C</span><div><b><code>init</code> scrive solo <code>bigbrotr.toml</code></b>; segreti e <code>.env</code> li scrive <code>config env</code> in un secondo passo. Due comandi piccoli. Contro: un passo in più che si dimentica; <code>docker compose up</code> fallisce senza segreti.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b><code>bigbrotr init</code> writes everything:</b> a commented <code>bigbrotr.toml</code> from the preset, the memory from the machine (C-DEP-5), the five secrets, <code>deploy/</code> and <code>.env</code>; at the end it prints the equivalent command without questions. A correct install in one command, repeatable in a script. Con: a generator to maintain and test in CI for each preset.</div></li>
+      <li><span class="m">B</span><div><b>An example file to copy</b> (<code>bigbrotr.example.toml</code>) and a script for the secrets. No code in the binary. Con: wrong memory and connections for the machine; secrets and <code>.env</code> by hand, which is the step where people make mistakes.</div></li>
+      <li><span class="m">C</span><div><b><code>init</code> writes only <code>bigbrotr.toml</code></b>; <code>config env</code> writes secrets and <code>.env</code> in a second step. Two small commands. Con: one more step that people forget; <code>docker compose up</code> fails without secrets.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-PRD-4 (nomi), C-CLI-3 (domande) · Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-PRD-4 (names), C-CLI-3 (questions) · Decided by: owner's choice.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-5</span>La chiave <code>memory</code>: obbligatoria o rilevata?<span class="st pill open">da decidere</span></div>
-    <p class="why">Tutti i limiti dei servizi derivano da questo numero. Se cambia da solo (un altro container, un'altra macchina), cambiano anche le quote, i socket ammessi e la mappa di deduplica.</p>
+    <div class="q"><span class="id">C-DEP-5</span>The <code>memory</code> key: required or detected?<span class="st pill open">open</span></div>
+    <p class="why">All service limits come from this number. If it changes by itself (another container, another machine), the shares, the allowed sockets and the dedup map also change.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Obbligatoria nel file; <code>init</code> la scrive</b>: metà della RAM rilevata (il limite del container se c'è), tre quarti con <code>--dedicated</code> quando la macchina è solo per BigBrotr, arrotondata in giù a un taglio intero; mai oltre il 75%. Il comportamento non cambia senza che l'utente lo sappia. Contro: dopo un cambio di macchina va corretta a mano (<code>config check</code> avvisa se supera la RAM).</div></li>
-      <li><span class="m">B</span><div><b>Rilevata a ogni avvio</b> se manca. Zero configurazione. Contro: due avvii sulla stessa macchina possono dare limiti diversi; difficile da diagnosticare.</div></li>
-      <li><span class="m">C</span><div><b>Facoltativa con default fisso</b> (8GB). Prevedibile. Contro: sbagliata quasi ovunque.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Required in the file; <code>init</code> writes it</b>: half of the detected RAM (the container limit if there is one), three quarters with <code>--dedicated</code> when the machine is only for BigBrotr, rounded down to a whole size; never above 75%. The behavior does not change without the user knowing. Con: after a machine change you must correct it by hand (<code>config check</code> warns if it is above the RAM).</div></li>
+      <li><span class="m">B</span><div><b>Detected at each start</b> if it is missing. Zero configuration. Con: two starts on the same machine can give different limits; hard to diagnose.</div></li>
+      <li><span class="m">C</span><div><b>Optional with a fixed default</b> (8GB). Predictable. Con: wrong almost everywhere.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="binario">
-  <h2>Binario statico con motori esterni</h2>
-  <p>Per chi ha già ClickHouse e PostgreSQL, vuole systemd, o non vuole Docker. Il binario è statico (musl): un file, nessuna libreria di sistema. Stessi comandi e stessa configurazione di Compose; cambiano solo gli indirizzi dei motori e chi applica i limiti di memoria (systemd invece di Docker).</p>
+<section class="s" id="static-binary-with-external-engines">
+  <h2>Static binary with external engines</h2>
+  <p>For users who already have ClickHouse and PostgreSQL, want systemd, or do not want Docker. The binary is static (musl): one file, no system libraries. Same commands and same configuration as Compose; only the engine addresses change, and who applies the memory limits (systemd instead of Docker).</p>
   <div class="term"><span class="p">$</span> <span class="cmd">V=0.6.0; B=https://github.com/BigBrotr/bigbrotr/releases/download/v$V</span>
 <span class="p">$</span> <span class="cmd">curl -fsSLO $B/bigbrotr-$V-x86_64-linux-musl.tar.gz -O $B/SHA256SUMS</span>
 <span class="p">$</span> <span class="cmd">sha256sum --ignore-missing -c SHA256SUMS</span>
@@ -459,9 +459,9 @@ clock       offset 2 ms <span class="ok">✓</span>   (chrony)
 schema  clickhouse 0000 → 0011 · postgres 0000 → 0007 · 18 migrations · 2.1 s
 <span class="p">$</span> <span class="cmd">sudo systemctl enable --now bigbrotr@collect bigbrotr@census bigbrotr@maintain</span>
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Con motori esterni BigBrotr non può imporre la memoria di ClickHouse e PostgreSQL: la calcola e la dice. <code>doctor --engines</code> esce con 3 quando un controllo trova un problema (codici di uscita di <a href="cli.html#albero">Riga di comando</a>), e scrive sempre il comando che lo risolve. Il profilo <code>bb_reader</code> è lo stesso della migrazione <code>0005_reader.sql</code> in <a href="api.html#sql">SQL in sola lettura</a>: <code>readonly = 2</code> lascia all'utente <code>SET</code>, quindi i limiti sono <code>CONST</code> o hanno un <code>MAX</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> With external engines BigBrotr cannot set the memory of ClickHouse and PostgreSQL: it calculates it and tells you. <code>doctor --engines</code> exits with 3 when a check finds a problem (exit codes in <a href="cli.html#command-tree">Command line</a>), and always writes the command that fixes it. The <code>bb_reader</code> profile is the same as in the migration <code>0005_reader.sql</code> in <a href="api.html#read-only-sql">Read-only SQL</a>: <code>readonly = 2</code> lets the user run <code>SET</code>, so the limits are <code>CONST</code> or have a <code>MAX</code>.</p>
 
-  <h3>Una unità systemd per ruolo</h3>
+  <h3>One systemd unit per role</h3>
   <pre class="code"><span class="c"># /etc/systemd/system/bigbrotr@.service · one template: bigbrotr@collect, @census, @serve, @maintain</span>
 [Unit]
 Description=BigBrotr %i
@@ -484,202 +484,202 @@ PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target</pre>
-  <p class="small muted">I limiti di memoria non sono nel template ma nei file <code>limits.conf</code> scritti da <code>config env --format systemd</code>, perché systemd non espande variabili in <code>MemoryMax</code>. <code>migrate</code> non è un servizio: con il binario lo si lancia a mano dopo ogni aggiornamento, e <code>migrate --check</code> impedisce ai ruoli di partire su uno schema diverso.</p>
+  <p class="small muted">The memory limits are not in the template but in the <code>limits.conf</code> files written by <code>config env --format systemd</code>, because systemd does not expand variables in <code>MemoryMax</code>. <code>migrate</code> is not a service: with the binary you run it by hand after each upgrade, and <code>migrate --check</code> stops the roles from starting on a different schema.</p>
 
-  <h3>Requisiti dei motori esterni</h3>
+  <h3>Requirements of the external engines</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Motore</th><th>Versione</th><th>Cosa serve</th><th>Controllato da</th></tr></thead>
+    <thead><tr><th>Engine</th><th>Version</th><th>What it needs</th><th>Checked by</th></tr></thead>
     <tbody>
-      <tr><td>ClickHouse</td><td>26.8 LTS</td><td>Le policy di storage <code>record</code> e <code>derived</code> (anche due cartelle sullo stesso disco); quattro utenti (<code>admin</code>, <code>collect</code>, <code>census</code>, <code>reader</code>) e il profilo <code>bb_reader</code>; <code>nofile</code> almeno 262,144; disco locale, non di rete</td><td><code>doctor --engines</code></td></tr>
-      <tr><td>PostgreSQL</td><td>18</td><td>Un database e un ruolo proprietario. Pochi megabyte di dati; nessuna regolazione</td><td><code>doctor --engines</code></td></tr>
-      <tr><td>Orologio</td><td>—</td><td>NTP o chrony attivo: i tempi di primo avvistamento sono in millisecondi, l'allarme scatta oltre 100 ms di scarto</td><td><code>doctor</code>, metrica dell'offset</td></tr>
+      <tr><td>ClickHouse</td><td>26.8 LTS</td><td>The storage policies <code>record</code> and <code>derived</code> (also two folders on the same disk); four users (<code>admin</code>, <code>collect</code>, <code>census</code>, <code>reader</code>) and the <code>bb_reader</code> profile; <code>nofile</code> at least 262,144; local disk, not network disk</td><td><code>doctor --engines</code></td></tr>
+      <tr><td>PostgreSQL</td><td>18</td><td>One database and one owner role. A few megabytes of data; no tuning</td><td><code>doctor --engines</code></td></tr>
+      <tr><td>Clock</td><td>—</td><td>NTP or chrony active: first sighting times are in milliseconds, the alarm fires above 100 ms of offset</td><td><code>doctor</code>, offset metric</td></tr>
     </tbody>
   </table></div>
 </section>
 
-<section class="s" id="piattaforme">
-  <h2>Piattaforme</h2>
-  <p>Il piano finora prevede solo Linux amd64 e mette arm64 in "più avanti", perché non era emerso un utente arm64. Con il prodotto pensato per chiunque, su un portatile o una scheda piccola, la domanda cambia: i Mac recenti, i Raspberry Pi 5 e molti VPS economici sono arm64, e ClickHouse e PostgreSQL pubblicano immagini arm64.</p>
+<section class="s" id="platforms">
+  <h2>Platforms</h2>
+  <p>Until now the plan has only Linux amd64 and puts arm64 in "later", because no arm64 user came up. With the product made for anyone, on a laptop or a small board, the question changes: recent Macs, the Raspberry Pi 5 and many cheap VPSs are arm64, and ClickHouse and PostgreSQL publish arm64 images.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Sistema</th><th>Compose</th><th>Binario</th><th>Uso pensato</th></tr></thead>
+    <thead><tr><th>System</th><th>Compose</th><th>Binary</th><th>Intended use</th></tr></thead>
     <tbody>
-      <tr><td>Linux x86_64</td><td class="y">sì, testato in CI</td><td class="y">sì (musl)</td><td>server, mini PC, VPS</td></tr>
-      <tr><td>Linux aarch64</td><td class="h">proposto da v0.3</td><td class="h">proposto da v0.3</td><td>Raspberry Pi 5 con SSD, VPS arm, server Ampere</td></tr>
-      <tr><td>macOS (Apple Silicon)</td><td class="h">con l'immagine arm64, in Docker Desktop o Colima</td><td class="x">no</td><td>provare, sviluppare; non 24 ore su 24</td></tr>
-      <tr><td>Windows</td><td class="h">in WSL2 con Docker</td><td class="x">no</td><td>provare</td></tr>
-      <tr><td>Altri (FreeBSD, …)</td><td class="x">no</td><td class="x">no</td><td>—</td></tr>
+      <tr><td>Linux x86_64</td><td class="y">yes, tested in CI</td><td class="y">yes (musl)</td><td>server, mini PC, VPS</td></tr>
+      <tr><td>Linux aarch64</td><td class="h">proposed from v0.3</td><td class="h">proposed from v0.3</td><td>Raspberry Pi 5 with SSD, arm VPS, Ampere server</td></tr>
+      <tr><td>macOS (Apple Silicon)</td><td class="h">with the arm64 image, in Docker Desktop or Colima</td><td class="x">no</td><td>try, develop; not 24 hours a day</td></tr>
+      <tr><td>Windows</td><td class="h">in WSL2 with Docker</td><td class="x">no</td><td>try</td></tr>
+      <tr><td>Others (FreeBSD, …)</td><td class="x">no</td><td class="x">no</td><td>—</td></tr>
     </tbody>
   </table></div>
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-3</span>Piattaforme supportate dalla prima release installabile (v0.3)<span class="st pill open">da decidere</span></div>
-    <p class="why">"Supportata" significa compilata e testata in CI a ogni push, con un'immagine e un binario allegati alla release. Ogni piattaforma in più allunga la CI e i casi da provare.</p>
+    <div class="q"><span class="id">C-DEP-3</span>Platforms supported from the first installable release (v0.3)<span class="st pill open">open</span></div>
+    <p class="why">"Supported" means built and tested in CI on each push, with an image and a binary attached to the release. Each additional platform makes CI longer and adds cases to test.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Linux amd64 e arm64</b>, immagine multi-architettura e due binari statici; macOS e Windows tramite Docker, documentati come "per provare". Copre Mac, Pi 5 e VPS arm. Contro: un secondo job di CI su runner arm (gratuiti per i repository pubblici su GitHub) e la prova di carico solo su amd64.</div></li>
-      <li><span class="m">B</span><div><b>Solo Linux amd64 fino al primo utente arm64</b> (la riga attuale del piano). CI più corta. Contro: su un Mac l'immagine amd64 gira in emulazione, lenta proprio dove il prodotto deve sembrare leggero.</div></li>
-      <li><span class="m">C</span><div><b>Anche un binario macOS nativo.</b> Comodo per lo sviluppo. Contro: ClickHouse e PostgreSQL vanno comunque installati; un terzo sistema operativo da testare senza un uso 24/7 reale.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Linux amd64 and arm64</b>, multi-architecture image and two static binaries; macOS and Windows through Docker, documented as "to try". Covers Mac, Pi 5 and arm VPS. Con: a second CI job on arm runners (free for public repositories on GitHub) and the load test only on amd64.</div></li>
+      <li><span class="m">B</span><div><b>Only Linux amd64 until the first arm64 user</b> (the current line of the plan). Shorter CI. Con: on a Mac the amd64 image runs in emulation, slow exactly where the product must feel light.</div></li>
+      <li><span class="m">C</span><div><b>Also a native macOS binary.</b> Useful for development. Con: you must install ClickHouse and PostgreSQL anyway; a third operating system to test without real 24/7 use.</div></li>
     </ol>
-    <div class="dep">Cambia: la riga "arm64 · Later" del ROADMAP e la riga CI "Linux amd64 only" di DECISIONS. · Da verificare: build musl di <code>secp256k1</code> su aarch64.</div>
+    <div class="dep">Changes: the line "arm64 · Later" of the ROADMAP and the CI line "Linux amd64 only" of DECISIONS. · To check: musl build of <code>secp256k1</code> on aarch64.</div>
   </div>
 </section>
 
-<section class="s" id="taglie">
-  <h2>Tre taglie di macchina</h2>
-  <p>Una sola architettura; cambiano i numeri in <code>bigbrotr.toml</code>. Le taglie non sono preset: il preset dice cosa raccogliere, la macchina dice quante risorse (C-PRD-4). Qui tre macchine di esempio, ognuna con il preset da cui parte. Le risorse sono stime fatte con il modello del <a href="#calcolatore">calcolatore</a>: nessuna è ancora misurata sul nuovo sistema. Il riferimento misurato è il sistema Python precedente.</p>
+<section class="s" id="three-machine-sizes">
+  <h2>Three machine sizes</h2>
+  <p>One architecture; only the numbers in <code>bigbrotr.toml</code> change. The sizes are not presets: the preset says what to collect, the machine says how many resources (C-PRD-4). Here are three example machines, each with the preset it starts from. The resources are estimates made with the model of the <a href="#sizing-calculator">calculator</a>: none is measured yet on the new system. The measured reference is the previous Python system.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th></th><th>Piccola</th><th>Media</th><th>Grande</th></tr></thead>
+    <thead><tr><th></th><th>Small</th><th>Medium</th><th>Large</th></tr></thead>
     <tbody>
-      <tr><td>Esempio di macchina</td><td>mini PC, Pi 5 da 16 GB, VPS: 4 core, 16 GB, SSD 250 GB</td><td>8 core, 32 GB, NVMe 2 TB</td><td>16+ core, 64 GB, NVMe 8 TB e oltre</td></tr>
-      <tr><td>Preset di partenza</td><td><code>home</code></td><td><code>observatory</code>, con una lista di 300 relay al posto di <code>"discovered"</code></td><td><code>archive</code>, con <code>relays = "discovered"</code></td></tr>
-      <tr><td>Relay</td><td>20, scelti</td><td>300</td><td>tutti quelli raggiungibili (circa 1,800 <span class="pill est">est</span>, su 19,286 noti <span class="pill meas">meas</span>)</td></tr>
-      <tr><td>Eventi nuovi al giorno <span class="pill est">est</span></td><td class="num">400,000</td><td class="num">3,000,000</td><td class="num">10,000,000</td></tr>
-      <tr><td>Copie medie per evento <span class="pill est">est</span></td><td class="num">8</td><td class="num">15</td><td class="num">23.1 <span class="pill meas">meas</span></td></tr>
-      <tr><td>Livelli di conservazione (quota degli eventi) <span class="pill est">est</span></td><td>full 45%, lean 30%, meta 15%, skip 10%</td><td>full 85%, lean 10% (4, 1059), skip 5%</td><td>full 95%, skip 5% (effimeri)</td></tr>
-      <tr><td>Provenienza</td><td>all</td><td>all</td><td>all</td></tr>
-      <tr><td>Byte per evento ricevuto <span class="pill est">est</span></td><td class="num">718 B</td><td class="num">1,174 B</td><td class="num">1,306 B</td></tr>
-      <tr><td>Disco al mese <span class="pill est">est</span></td><td class="num">8.6 GB</td><td class="num">106 GB</td><td class="num">392 GB</td></tr>
-      <tr><td>Disco per un anno, con margine <span class="pill est">est</span></td><td class="num">150 GB</td><td class="num">1.8 TB</td><td class="num">6.7 TB</td></tr>
-      <tr><td><code>memory</code> consigliata <span class="pill est">est</span></td><td class="num">8GB (minimo calcolato 4.4)</td><td class="num">16GB (minimo calcolato 8.3)</td><td class="num">32GB (minimo calcolato 29); 58GB sulla <a href="system.html#scala">macchina di riferimento delle stime</a></td></tr>
+      <tr><td>Example machine</td><td>mini PC, 16 GB Pi 5, VPS: 4 cores, 16 GB, 250 GB SSD</td><td>8 cores, 32 GB, 2 TB NVMe</td><td>16+ cores, 64 GB, 8 TB NVMe and more</td></tr>
+      <tr><td>Starting preset</td><td><code>home</code></td><td><code>observatory</code>, with a list of 300 relays instead of <code>"discovered"</code></td><td><code>archive</code>, with <code>relays = "discovered"</code></td></tr>
+      <tr><td>Relays</td><td>20, chosen</td><td>300</td><td>all reachable ones (about 1,800 <span class="pill est">est</span>, of 19,286 known <span class="pill meas">meas</span>)</td></tr>
+      <tr><td>New events per day <span class="pill est">est</span></td><td class="num">400,000</td><td class="num">3,000,000</td><td class="num">10,000,000</td></tr>
+      <tr><td>Average copies per event <span class="pill est">est</span></td><td class="num">8</td><td class="num">15</td><td class="num">23.1 <span class="pill meas">meas</span></td></tr>
+      <tr><td>Storage levels (share of events) <span class="pill est">est</span></td><td>full 45%, lean 30%, meta 15%, skip 10%</td><td>full 85%, lean 10% (4, 1059), skip 5%</td><td>full 95%, skip 5% (ephemeral)</td></tr>
+      <tr><td>Provenance</td><td>all</td><td>all</td><td>all</td></tr>
+      <tr><td>Bytes per received event <span class="pill est">est</span></td><td class="num">718 B</td><td class="num">1,174 B</td><td class="num">1,306 B</td></tr>
+      <tr><td>Disk per month <span class="pill est">est</span></td><td class="num">8.6 GB</td><td class="num">106 GB</td><td class="num">392 GB</td></tr>
+      <tr><td>Disk for one year, with margin <span class="pill est">est</span></td><td class="num">150 GB</td><td class="num">1.8 TB</td><td class="num">6.7 TB</td></tr>
+      <tr><td>Recommended <code>memory</code> <span class="pill est">est</span></td><td class="num">8GB (calculated minimum 4.4)</td><td class="num">16GB (calculated minimum 8.3)</td><td class="num">32GB (calculated minimum 29); 58GB on the <a href="system.html#laptop-to-server">reference machine of the estimates</a></td></tr>
       <tr><td><code>connections</code></td><td class="num">100</td><td class="num">900</td><td class="num">6,000</td></tr>
-      <tr><td>Banda live media <span class="pill est">est</span></td><td class="num">0.09 MB/s · 0.24 TB/mese</td><td class="num">1.3 MB/s · 3.4 TB/mese</td><td class="num">6.7 MB/s · 17.3 TB/mese</td></tr>
-      <tr><td>CPU a regime <span class="pill est">est</span></td><td>meno di 1 core</td><td>1–2 core</td><td>obiettivo della prova di carico: collect ≤ 1 core, ClickHouse ≤ 2 a 1 × live</td></tr>
+      <tr><td>Average live bandwidth <span class="pill est">est</span></td><td class="num">0.09 MB/s · 0.24 TB/month</td><td class="num">1.3 MB/s · 3.4 TB/month</td><td class="num">6.7 MB/s · 17.3 TB/month</td></tr>
+      <tr><td>Steady-state CPU <span class="pill est">est</span></td><td>less than 1 core</td><td>1–2 cores</td><td>load test target: collect ≤ 1 core, ClickHouse ≤ 2 at 1 × live</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">"Con margine": il disco consigliato è il dato di un anno diviso per 0.70, per lasciare il 15% della guardia e lo spazio dei merge di ClickHouse. "1 × live" nella prova di carico vale 10 M eventi al giorno, 115.7 eventi al secondo, 2,671 copie al secondo.</p>
+  <p class="small muted">"With margin": the recommended disk is the data of one year divided by 0.70, to leave the 15% of the guard and the space for ClickHouse merges. "1 × live" in the load test means 10 M events per day, 115.7 events per second, 2,671 copies per second.</p>
 
-  <h3>Il riferimento misurato</h3>
+  <h3>The measured reference</h3>
   <div class="stats">
-    <div class="stat"><b>167,425,709</b><span>eventi nell'archivio Python, 2026-03-15 → 06-15 <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>3,864,316,584</b><span>avvistamenti, 23.1 per evento <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>111 GB</b><span>di Parquet: 663 B per evento con i suoi avvistamenti <span class="pill meas">meas</span></span></div>
-    <div class="stat"><b>241/s</b><span>eventi del raccoglitore Python, 24 h di ritardo <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>167,425,709</b><span>events in the Python archive, 2026-03-15 → 06-15 <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>3,864,316,584</b><span>sightings, 23.1 per event <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>111 GB</b><span>of Parquet: 663 B per event with its sightings <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>241/s</b><span>events of the Python collector, 24 h of lag <span class="pill meas">meas</span></span></div>
   </div>
-  <p>L'architettura (rev 2) stima 1,375 B per evento <span class="pill est">est</span>, tutto compreso, a r = 23.08 avvistamenti per evento: 1,292 B nel record e il resto nelle tabelle derivate. 1,292 B è anche la soglia di passaggio dello <a href="roadmap.html#studi">studio B1</a> (byte per riga su un mese reale). Il calcolatore di questa pagina dà 1,306 B per la taglia grande, perché toglie il 5% di eventi effimeri. Il Parquet dell'archivio Python ne usa 663 con tutti gli avvistamenti <span class="pill meas">meas</span>: le stime del disco sono quindi probabilmente alte, e lo studio B1 le sostituisce prima del congelamento delle chiavi (v0.2).</p>
+  <p>The architecture (rev 2) estimates 1,375 B per event <span class="pill est">est</span>, all included, at r = 23.08 sightings per event: 1,292 B in the record and the rest in the derived tables. 1,292 B is also the pass threshold of <a href="roadmap.html#measurements-before-the-freeze">study B1</a> (bytes per row on a real month). The calculator on this page gives 1,306 B for the large size, because it removes the 5% of ephemeral events. The Parquet of the Python archive uses 663 with all sightings <span class="pill meas">meas</span>: so the disk estimates are probably high, and study B1 replaces them before the key freeze (v0.2).</p>
 
-  <h3>Come si divide la memoria</h3>
-  <p>Prima si tolgono le costanti dei ruoli accessori accesi (<code>census</code>, <code>maintain</code>: 1 GiB ciascuno, stima), poi il resto va per quote fisse. ClickHouse prende la quota maggiore perché merge, cache e query ne beneficiano; il collector ha bisogno di una quota stabile per i socket e la mappa di deduplica.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 900 290" role="img" aria-label="Divisione della memoria per tre valori di memory">
+  <h3>How memory is divided</h3>
+  <p>First the constants of the active side roles are removed (<code>census</code>, <code>maintain</code>: 1 GiB each, estimate), then the rest goes by fixed shares. ClickHouse takes the largest share because merges, cache and queries benefit from it; the collector needs a stable share for the sockets and the dedup map.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 900 290" role="img" aria-label="Memory split for three memory values">
     <text x="20" y="44" font-size="13" font-weight="600">8GB</text>
     <rect x="110" y="24" width="171.8" height="32" class="b2"/><rect x="281.8" y="24" width="290.3" height="32" class="bo"/><rect x="572.1" y="24" width="131.1" height="32" class="ba"/><rect x="703.2" y="24" width="32.8" height="32" class="bi"/><rect x="736" y="24" width="14" height="32" class="bw"/>
-    <text x="196" y="45" font-size="11.5" text-anchor="middle">fissi 2.1</text><text x="427" y="45" font-size="11.5" text-anchor="middle">ClickHouse 3.63</text><text x="637.6" y="45" font-size="11.5" text-anchor="middle">collect 1.64</text>
-    <text x="110" y="74" font-size="11.5" class="tm">serve 0.41 · postgres 0.18 GB · il 27% va ai ruoli accessori: su una macchina piccola pesano</text>
+    <text x="196" y="45" font-size="11.5" text-anchor="middle">fixed 2.1</text><text x="427" y="45" font-size="11.5" text-anchor="middle">ClickHouse 3.63</text><text x="637.6" y="45" font-size="11.5" text-anchor="middle">collect 1.64</text>
+    <text x="110" y="74" font-size="11.5" class="tm">serve 0.41 · postgres 0.18 GB · 27% goes to the side roles: on a small machine they weigh a lot</text>
     <text x="20" y="134" font-size="13" font-weight="600">24GB</text>
     <rect x="110" y="114" width="57.3" height="32" class="b2"/><rect x="167.3" y="114" width="361.3" height="32" class="bo"/><rect x="528.6" y="114" width="163.2" height="32" class="ba"/><rect x="691.8" y="114" width="40.8" height="32" class="bi"/><rect x="732.6" y="114" width="17.4" height="32" class="bw"/>
     <text x="347.9" y="135" font-size="11.5" text-anchor="middle">ClickHouse 13.5</text><text x="610.2" y="135" font-size="11.5" text-anchor="middle">collect 6.1</text><text x="712.2" y="135" font-size="11" text-anchor="middle">1.5</text>
-    <text x="110" y="164" font-size="11.5" class="tm">fissi 2.1 · serve 1.5 · postgres 0.66 GB · la memoria della prova di carico</text>
+    <text x="110" y="164" font-size="11.5" class="tm">fixed 2.1 · serve 1.5 · postgres 0.66 GB · the memory of the load test</text>
     <text x="20" y="224" font-size="13" font-weight="600">58GB</text>
     <rect x="110" y="204" width="23.7" height="32" class="b2"/><rect x="133.7" y="204" width="382.1" height="32" class="bo"/><rect x="515.8" y="204" width="172.6" height="32" class="ba"/><rect x="688.4" y="204" width="43.1" height="32" class="bi"/><rect x="731.5" y="204" width="18.5" height="32" class="bw"/>
     <text x="324.8" y="225" font-size="11.5" text-anchor="middle">ClickHouse 34.6</text><text x="602.1" y="225" font-size="11.5" text-anchor="middle">collect 15.6</text><text x="710" y="225" font-size="11" text-anchor="middle">3.9</text>
-    <text x="110" y="254" font-size="11.5" class="tm">fissi 2.1 · serve 3.9 · postgres 1.7 GB · la macchina di riferimento delle stime</text>
-    <rect x="770" y="24" width="12" height="12" class="b2"/><text x="788" y="34" font-size="11.5">fissi</text>
+    <text x="110" y="254" font-size="11.5" class="tm">fixed 2.1 · serve 3.9 · postgres 1.7 GB · the reference machine of the estimates</text>
+    <rect x="770" y="24" width="12" height="12" class="b2"/><text x="788" y="34" font-size="11.5">fixed</text>
     <rect x="770" y="46" width="12" height="12" class="bo"/><text x="788" y="56" font-size="11.5">ClickHouse 62%</text>
     <rect x="770" y="68" width="12" height="12" class="ba"/><text x="788" y="78" font-size="11.5">collect 28%</text>
     <rect x="770" y="90" width="12" height="12" class="bi"/><text x="788" y="100" font-size="11.5">serve 7%</text>
     <rect x="770" y="112" width="12" height="12" class="bw"/><text x="788" y="122" font-size="11.5">postgres 3%</text>
   </svg>
-  <div class="cap">Valori in GB, calcolati dalle quote del piano. Le barre hanno la stessa larghezza: mostrano proporzioni, non quantità. Le costanti fisse sono stime.</div></div>
+  <div class="cap">Values in GB, calculated from the shares of the plan. The bars have the same width: they show proportions, not amounts. The fixed constants are estimates.</div></div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-6</span>Divisione di default della memoria<span class="st pill open">da decidere</span></div>
-    <p class="why">Le quote attuali (62 + 28 + 7 + 3) fanno 100% e non lasciano nulla a <code>census</code>, <code>maintain</code> e ai processi accessori (Tor, Prometheus). Su 8 GB un errore qui è un OOM.</p>
+    <div class="q"><span class="id">C-DEP-6</span>Default memory split<span class="st pill open">open</span></div>
+    <p class="why">The current shares (62 + 28 + 7 + 3) make 100% and leave nothing to <code>census</code>, <code>maintain</code> and the side processes (Tor, Prometheus). On 8 GB a mistake here is an OOM.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Costanti per i ruoli accessori accesi, poi le quote.</b> Le costanti vengono da una misura (p99 × 1.25, arrotondato a 64 MiB); <code>config env</code> scrive ogni limite. Contro: sotto 8 GB le costanti pesano più di un quarto.</div></li>
-      <li><span class="m">B</span><div><b>Aggiungere <code>census</code> e <code>maintain</code> alle quote.</b> Una sola regola. Contro: <code>maintain</code> sta fermo quasi sempre, e con <code>memory = "58GB"</code> prenderebbe gigabyte che non usa.</div></li>
-      <li><span class="m">C</span><div><b>Nessun limite per servizio</b>, solo il limite di ClickHouse. Meno configurazione. Contro: una perdita di memoria in un ruolo uccide gli altri; era il problema del sistema Python (54 GB in 11 ore).</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Constants for the active side roles, then the shares.</b> The constants come from a measurement (p99 × 1.25, rounded to 64 MiB); <code>config env</code> writes each limit. Con: below 8 GB the constants weigh more than a quarter.</div></li>
+      <li><span class="m">B</span><div><b>Add <code>census</code> and <code>maintain</code> to the shares.</b> One single rule. Con: <code>maintain</code> is idle almost always, and with <code>memory = "58GB"</code> it would take gigabytes that it does not use.</div></li>
+      <li><span class="m">C</span><div><b>No limit per service</b>, only the ClickHouse limit. Less configuration. Con: a memory leak in one role kills the others; this was the problem of the Python system (54 GB in 11 hours).</div></li>
     </ol>
-    <div class="dep">Si decide con: la regola ora; le costanti con una misura di 24 ore. Lo spike S20 del piano la prevede per i processi accessori (Tor, i2pd, lokinet, Prometheus, Alertmanager): costante = p99 × 1.25, arrotondato a 64 MiB. Per <code>census</code> e <code>maintain</code> la stessa misura va aggiunta: oggi 1 GiB ciascuno è una stima.</div>
+    <div class="dep">Decided by: the rule now; the constants with a 24-hour measurement. Spike S20 of the plan has it for the side processes (Tor, i2pd, lokinet, Prometheus, Alertmanager): constant = p99 × 1.25, rounded to 64 MiB. For <code>census</code> and <code>maintain</code> the same measurement must be added: today 1 GiB each is an estimate.</div>
   </div>
 </section>
 
-<section class="s" id="calcolatore">
-  <h2>Calcolatore di dimensionamento</h2>
-  <p>Disco al mese e memoria seguono da cinque scelte: quanti relay, quanti eventi al giorno, quante copie ha in media un evento sui relay scelti, il livello di conservazione per tipo, e la provenienza. Il calcolo è scritto per intero, così ogni coefficiente si può contestare. Tutti i coefficienti tranne uno sono stime da sostituire con le misure dello <a href="roadmap.html#studi">studio B1</a> (byte per riga su un mese reale) e della <a href="roadmap.html#prova">prova di carico</a>.</p>
+<section class="s" id="sizing-calculator">
+  <h2>Sizing calculator</h2>
+  <p>Disk per month and memory follow from five choices: how many relays, how many events per day, how many copies an event has on average on the chosen relays, the storage level per kind, and the provenance. The calculation is written in full, so you can challenge each coefficient. All coefficients except one are estimates, to be replaced with the measurements of <a href="roadmap.html#measurements-before-the-freeze">study B1</a> (bytes per row on a real month) and of the <a href="roadmap.html#load-test-l">load test</a>.</p>
 
-  <h3>I coefficienti</h3>
+  <h3>The coefficients</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Voce</th><th class="num">Valore</th><th>Da dove viene</th><th>Stato</th></tr></thead>
+    <thead><tr><th>Item</th><th class="num">Value</th><th>Where it comes from</th><th>Status</th></tr></thead>
     <tbody>
-      <tr><td>Corpo <code>full</code> in <code>events</code></td><td class="num">1,150 B</td><td>ARCHITECTURE, campioni v0l 2026 compressi; il Parquet Python suggerisce meno</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>Corpo <code>lean</code> (senza <code>content</code>)</td><td class="num">250 B</td><td>firma 64 + id 32 (non comprimibili) + pubkey e tempo compressi ~12 + tag compressi ~140</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>Corpo <code>meta</code> (id, pubkey, kind, created_at)</td><td class="num">50 B</td><td>id 32 + pubkey ordinata e compressa ~12 + tempo e kind ~6; con la firma (C-CFG-4 A) ≈114 B</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>Avvistamento con <code>provenance = "all"</code> (una riga per relay ed evento)</td><td class="num">5.5 B</td><td>ARCHITECTURE; soglia dello studio B1 ≤ 6.0 B</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>Con <code>provenance = "off"</code>: una riga per evento, primo relay e primo tempo</td><td class="num">8 B</td><td>tempo in millisecondi e id del relay, compressi</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>Altro record (sessioni, transizioni, relay)</td><td class="num">15 B</td><td>ARCHITECTURE</td><td><span class="pill est">est</span></td></tr>
-      <tr><td><code>id_index</code> · <code>tags</code></td><td class="num">18 B · 65 B</td><td>ARCHITECTURE rev 2; <code>tags</code> solo per full e lean</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>Voce della mappa di deduplica</td><td class="num">56 B</td><td>id → created_at, ultime 48 ore</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>Riserva per socket</td><td class="num">0.94 MiB</td><td>2 × 128 KiB + 128 KiB + 512 KiB + 64 KiB</td><td>calcolo</td></tr>
-      <tr><td>Lavoro del collector (permessi, buffer)</td><td class="num">0.5 GB</td><td>ipotesi, da misurare nella prova di 72 ore</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>JSON di una copia sul filo</td><td class="num">2,500 B</td><td>campioni v0l: da 1,477 a 3,056 B</td><td><span class="pill est">est</span></td></tr>
-      <tr><td>Copie per evento, tutti i relay</td><td class="num">23.1</td><td>archivio Python: 3,864,316,584 / 167,425,709; limite inferiore (uno studio 2023: 34.6)</td><td><span class="pill meas">meas</span></td></tr>
+      <tr><td><code>full</code> body in <code>events</code></td><td class="num">1,150 B</td><td>ARCHITECTURE, compressed v0l 2026 samples; the Python Parquet suggests less</td><td><span class="pill est">est</span></td></tr>
+      <tr><td><code>lean</code> body (without <code>content</code>)</td><td class="num">250 B</td><td>signature 64 + id 32 (not compressible) + compressed pubkey and time ~12 + compressed tags ~140</td><td><span class="pill est">est</span></td></tr>
+      <tr><td><code>meta</code> body (id, pubkey, kind, created_at)</td><td class="num">50 B</td><td>id 32 + sorted, compressed pubkey ~12 + time and kind ~6; with the signature (C-CFG-4 A) ≈114 B</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>Sighting with <code>provenance = "all"</code> (one row per relay and event)</td><td class="num">5.5 B</td><td>ARCHITECTURE; study B1 threshold ≤ 6.0 B</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>With <code>provenance = "off"</code>: one row per event, first relay and first time</td><td class="num">8 B</td><td>time in milliseconds and relay id, compressed</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>Other record (sessions, transitions, relays)</td><td class="num">15 B</td><td>ARCHITECTURE</td><td><span class="pill est">est</span></td></tr>
+      <tr><td><code>id_index</code> · <code>tags</code></td><td class="num">18 B · 65 B</td><td>ARCHITECTURE rev 2; <code>tags</code> only for full and lean</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>Dedup map entry</td><td class="num">56 B</td><td>id → created_at, last 48 hours</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>Reserve per socket</td><td class="num">0.94 MiB</td><td>2 × 128 KiB + 128 KiB + 512 KiB + 64 KiB</td><td>calculation</td></tr>
+      <tr><td>Collector work (permits, buffers)</td><td class="num">0.5 GB</td><td>assumption, to measure in the 72-hour run</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>JSON of one copy on the wire</td><td class="num">2,500 B</td><td>v0l samples: 1,477 to 3,056 B</td><td><span class="pill est">est</span></td></tr>
+      <tr><td>Copies per event, all relays</td><td class="num">23.1</td><td>Python archive: 3,864,316,584 / 167,425,709; lower bound (a 2023 study: 34.6)</td><td><span class="pill meas">meas</span></td></tr>
     </tbody>
   </table></div>
 
-  <h3>Le tre taglie, calcolate</h3>
-  <p>Questa tabella è il risultato del calcolatore per le tre macchine di esempio. Resta visibile anche senza JavaScript.</p>
+  <h3>The three sizes, calculated</h3>
+  <p>This table is the calculator result for the three example machines. It stays visible without JavaScript.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Passo</th><th>Piccola</th><th>Media</th><th>Grande</th></tr></thead>
+    <thead><tr><th>Step</th><th>Small</th><th>Medium</th><th>Large</th></tr></thead>
     <tbody>
-      <tr><td>Ingressi</td><td>20 relay · 400k/giorno · r 8</td><td>300 relay · 3M/giorno · r 15</td><td>1,800 relay · 10M/giorno · r 23.1</td></tr>
-      <tr><td>Corpi</td><td class="mono">.45×1150 + .30×250 + .15×50 = 600 B</td><td class="mono">.85×1150 + .10×250 = 1,002.5 B</td><td class="mono">.95×1150 = 1,092.5 B</td></tr>
-      <tr><td>Avvistamenti</td><td class="mono">.90 × 8 × 5.5 = 39.6 B</td><td class="mono">.95 × 15 × 5.5 = 78.4 B</td><td class="mono">.95 × 23.1 × 5.5 = 120.7 B</td></tr>
-      <tr><td>Record e indici</td><td class="mono">.90×33 + .75×65 = 78.5 B</td><td class="mono">.95×33 + .95×65 = 93.1 B</td><td class="mono">.95×33 + .95×65 = 93.1 B</td></tr>
-      <tr><td><b>Per evento ricevuto</b></td><td class="num"><b>718 B</b></td><td class="num"><b>1,174 B</b></td><td class="num"><b>1,306 B</b></td></tr>
-      <tr><td>Al giorno · al mese</td><td class="num">0.29 GB · 8.6 GB</td><td class="num">3.5 GB · 106 GB</td><td class="num">13.1 GB · 392 GB</td></tr>
-      <tr><td>12 mesi · disco consigliato</td><td class="num">103 GB · 148 GB</td><td class="num">1.27 TB · 1.81 TB</td><td class="num">4.70 TB · 6.72 TB</td></tr>
-      <tr><td>Socket (<code>connections</code>)</td><td class="mono">100 × 0.94 MiB = 0.10 GB</td><td class="mono">900 × 0.94 MiB = 0.89 GB</td><td class="mono">6000 × 0.94 MiB = 5.91 GB</td></tr>
-      <tr><td>Mappa di deduplica</td><td class="mono">2 × 400k × 56 B = 0.04 GB</td><td class="mono">2 × 3M × 56 B = 0.34 GB</td><td class="mono">2 × 10M × 56 B = 1.12 GB</td></tr>
+      <tr><td>Inputs</td><td>20 relays · 400k/day · r 8</td><td>300 relays · 3M/day · r 15</td><td>1,800 relays · 10M/day · r 23.1</td></tr>
+      <tr><td>Bodies</td><td class="mono">.45×1150 + .30×250 + .15×50 = 600 B</td><td class="mono">.85×1150 + .10×250 = 1,002.5 B</td><td class="mono">.95×1150 = 1,092.5 B</td></tr>
+      <tr><td>Sightings</td><td class="mono">.90 × 8 × 5.5 = 39.6 B</td><td class="mono">.95 × 15 × 5.5 = 78.4 B</td><td class="mono">.95 × 23.1 × 5.5 = 120.7 B</td></tr>
+      <tr><td>Record and indexes</td><td class="mono">.90×33 + .75×65 = 78.5 B</td><td class="mono">.95×33 + .95×65 = 93.1 B</td><td class="mono">.95×33 + .95×65 = 93.1 B</td></tr>
+      <tr><td><b>Per received event</b></td><td class="num"><b>718 B</b></td><td class="num"><b>1,174 B</b></td><td class="num"><b>1,306 B</b></td></tr>
+      <tr><td>Per day · per month</td><td class="num">0.29 GB · 8.6 GB</td><td class="num">3.5 GB · 106 GB</td><td class="num">13.1 GB · 392 GB</td></tr>
+      <tr><td>12 months · recommended disk</td><td class="num">103 GB · 148 GB</td><td class="num">1.27 TB · 1.81 TB</td><td class="num">4.70 TB · 6.72 TB</td></tr>
+      <tr><td>Sockets (<code>connections</code>)</td><td class="mono">100 × 0.94 MiB = 0.10 GB</td><td class="mono">900 × 0.94 MiB = 0.89 GB</td><td class="mono">6000 × 0.94 MiB = 5.91 GB</td></tr>
+      <tr><td>Dedup map</td><td class="mono">2 × 400k × 56 B = 0.04 GB</td><td class="mono">2 × 3M × 56 B = 0.34 GB</td><td class="mono">2 × 10M × 56 B = 1.12 GB</td></tr>
       <tr><td>Collector</td><td class="mono">0.10 + 0.04 + 0.5 = 0.64 GB</td><td class="mono">0.89 + 0.34 + 0.5 = 1.73 GB</td><td class="mono">5.91 + 1.12 + 0.5 = 7.53 GB</td></tr>
-      <tr><td><b>Memoria minima</b> = collector / 0.28 + 2.15</td><td class="num"><b>4.4 GB → 8GB</b></td><td class="num"><b>8.3 GB → 16GB</b></td><td class="num"><b>29.0 GB → 32GB</b></td></tr>
-      <tr><td>Banda live = eventi × r × 2,500 B</td><td class="num">0.09 MB/s</td><td class="num">1.30 MB/s</td><td class="num">6.68 MB/s</td></tr>
+      <tr><td><b>Minimum memory</b> = collector / 0.28 + 2.15</td><td class="num"><b>4.4 GB → 8GB</b></td><td class="num"><b>8.3 GB → 16GB</b></td><td class="num"><b>29.0 GB → 32GB</b></td></tr>
+      <tr><td>Live bandwidth = events × r × 2,500 B</td><td class="num">0.09 MB/s</td><td class="num">1.30 MB/s</td><td class="num">6.68 MB/s</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Le due decisioni aperte che spostano questi numeri: la firma a livello <code>meta</code> (C-CFG-4 in <a href="config.html#firma">Configurazione</a>; tenerla porta la piccola da 718 a 728 B per evento) e il significato di <code>provenance = "off"</code> (C-CFG-5; qui una riga per evento con il primo relay e il primo tempo, 8 B; con zero righe, 0 B). Le due grandi non usano <code>meta</code> e tengono la provenienza.</p>
+  <p class="small muted">Two open decisions move these numbers. First, the signature at the <code>meta</code> level (C-CFG-4 in <a href="config.html#signature-in-meta-rows">Configuration</a>): keeping it takes the small size from 718 to 728 B per event. Second, the meaning of <code>provenance = "off"</code> (C-CFG-5): here it is one row per event with the first relay and first time, 8 B; with zero rows, 0 B. The two large sizes do not use <code>meta</code> and keep provenance.</p>
 
-  <div class="calc" id="calc" aria-label="Calcolatore">
-    <div class="presets" role="group" aria-label="Macchine di esempio">
-      <button type="button" data-p="small" aria-pressed="true">Piccola</button>
-      <button type="button" data-p="medium" aria-pressed="false">Media</button>
-      <button type="button" data-p="large" aria-pressed="false">Grande</button>
+  <div class="calc" id="calc" aria-label="Calculator">
+    <div class="presets" role="group" aria-label="Example machines">
+      <button type="button" data-p="small" aria-pressed="true">Small</button>
+      <button type="button" data-p="medium" aria-pressed="false">Medium</button>
+      <button type="button" data-p="large" aria-pressed="false">Large</button>
     </div>
     <div class="grid">
-      <label>Relay<input id="c-relays" type="number" min="1" step="1"></label>
-      <label>Eventi nuovi al giorno<input id="c-events" type="number" min="0" step="1000"></label>
-      <label>Copie medie per evento (r)<input id="c-r" type="number" min="1" step="0.1"></label>
-      <label>Connessioni (0 = 3 per relay)<input id="c-conn" type="number" min="0" step="10"></label>
+      <label>Relays<input id="c-relays" type="number" min="1" step="1"></label>
+      <label>New events per day<input id="c-events" type="number" min="0" step="1000"></label>
+      <label>Average copies per event (r)<input id="c-r" type="number" min="1" step="0.1"></label>
+      <label>Connections (0 = 3 per relay)<input id="c-conn" type="number" min="0" step="10"></label>
       <label>% full<input id="c-f" type="number" min="0" max="100" step="1"></label>
       <label>% lean<input id="c-l" type="number" min="0" max="100" step="1"></label>
       <label>% meta<input id="c-m" type="number" min="0" max="100" step="1"></label>
       <label>% skip<input id="c-s" type="number" min="0" max="100" step="1"></label>
-      <label>Provenienza<select id="c-prov"><option value="all">all</option><option value="off">off (una riga per evento)</option></select></label>
-      <label>Mesi da tenere<input id="c-months" type="number" min="1" step="1"></label>
+      <label>Provenance<select id="c-prov"><option value="all">all</option><option value="off">off (one row per event)</option></select></label>
+      <label>Months to keep<input id="c-months" type="number" min="1" step="1"></label>
     </div>
     <div class="sum" id="c-sum"></div>
     <div class="out">
-      <div class="stat"><b id="o-month">—</b><span>disco al mese</span></div>
-      <div class="stat"><b id="o-disk">—</b><span>disco consigliato per il periodo</span></div>
-      <div class="stat"><b id="o-mem">—</b><span><code>memory</code> consigliata</span></div>
-      <div class="stat"><b id="o-net">—</b><span>banda live, media</span></div>
+      <div class="stat"><b id="o-month">—</b><span>disk per month</span></div>
+      <div class="stat"><b id="o-disk">—</b><span>recommended disk for the period</span></div>
+      <div class="stat"><b id="o-mem">—</b><span>recommended <code>memory</code></span></div>
+      <div class="stat"><b id="o-net">—</b><span>live bandwidth, average</span></div>
     </div>
     <pre class="code" id="c-out" aria-live="polite"></pre>
-    <p class="small muted" style="margin-top:8px">Stime, non misure. La banda dello storico non è inclusa: la limita <code>bandwidth</code>. Con meno relay, <code>r</code> non può superare il numero di relay.</p>
+    <p class="small muted" style="margin-top:8px">Estimates, not measurements. History bandwidth is not included: <code>bandwidth</code> limits it. With fewer relays, <code>r</code> cannot be higher than the number of relays.</p>
   </div>
-  <noscript><p class="note">Il calcolatore interattivo richiede JavaScript; la tabella qui sopra contiene gli stessi calcoli per le tre macchine.</p></noscript>
+  <noscript><p class="note">The interactive calculator needs JavaScript. The table above has the same calculations for the three machines.</p></noscript>
 
-  <h3>Lo storico costa banda una volta</h3>
-  <p>La banda live è continua; lo storico si scarica una volta, entro il tetto di <code>bandwidth</code>. Il modo in cui si scarica conta più di tutto il resto. Stima per recuperare 1.4 miliardi di eventi da relay che ne hanno in media 35 copie:</p>
+  <h3>History costs bandwidth once</h3>
+  <p>Live bandwidth is continuous. History downloads once, under the <code>bandwidth</code> ceiling. How it downloads matters more than anything else. Estimate to fetch 1.4 billion events from relays that hold on average 35 copies of each:</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Metodo</th><th class="num">Byte sul filo <span class="pill est">est</span></th><th class="num">A 5 MB/s</th><th class="num">A 20 MB/s</th></tr></thead>
+    <thead><tr><th>Method</th><th class="num">Bytes on the wire <span class="pill est">est</span></th><th class="num">At 5 MB/s</th><th class="num">At 20 MB/s</th></tr></thead>
     <tbody>
-      <tr><td>Metodo Python: finestre divise a metà, 3.4 download per evento tenuto</td><td class="num">416 TB</td><td class="num">963 giorni</td><td class="num">241 giorni</td></tr>
-      <tr><td><code>REQ</code> a pagine, corpo intero da ogni relay</td><td class="num">122.5 TB</td><td class="num">284 giorni</td><td class="num">71 giorni</td></tr>
-      <tr><td>NIP-77: id da ogni relay, ogni corpo una volta</td><td class="num">6.7 TB</td><td class="num">15.5 giorni</td><td class="num">3.9 giorni</td></tr>
+      <tr><td>Python method: windows split in half, 3.4 downloads per kept event</td><td class="num">416 TB</td><td class="num">963 days</td><td class="num">241 days</td></tr>
+      <tr><td>Paged <code>REQ</code>, full body from each relay</td><td class="num">122.5 TB</td><td class="num">284 days</td><td class="num">71 days</td></tr>
+      <tr><td>NIP-77: ids from each relay, each body once</td><td class="num">6.7 TB</td><td class="num">15.5 days</td><td class="num">3.9 days</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Giorni = byte / velocità, senza pause. Per questo NIP-77 è il metodo principale per lo storico e il paging <code>REQ</code> resta solo per i relay che non lo supportano (v0.4: NIP-77 ovunque sia possibile). Con la provenienza <code>off</code> NIP-77 perde il suo vantaggio per relay: non serve sapere quali id ha ciascun relay.</p>
+  <p class="small muted">Days = bytes / speed, with no pauses. So NIP-77 is the main method for history. <code>REQ</code> paging stays only for relays that do not support it (v0.4: NIP-77 wherever possible). With provenance <code>off</code>, NIP-77 loses its per-relay advantage: you do not need to know which ids each relay has.</p>
 </section>
 
-<section class="s" id="piccola">
-  <h2>Su una macchina piccola</h2>
-  <p>Una macchina da 16 GB di RAM (<code>memory = "8GB"</code>, metà della RAM come scrive <code>init</code>) e 250 GB di SSD tiene per sempre gli ultimi 18 mesi di un archivio di relay scelti e di tipi scelti, se si sceglie bene cosa conservare. Il preset <code>home</code> parte così (C-DEP-13 ne decide il contenuto):</p>
+<section class="s" id="small-machine">
+  <h2>On a small machine</h2>
+  <p>A machine with 16 GB of RAM (<code>memory = "8GB"</code>, half the RAM, as <code>init</code> writes) and a 250 GB SSD keeps the last 18 months of an archive of chosen relays and kinds, forever, if you choose well what to keep. The <code>home</code> preset starts like this (C-DEP-13 decides its content):</p>
   <pre class="code"><span class="c"># bigbrotr.toml · written by bigbrotr init --preset home on 2027-05-12</span>
 [collect]
 relays = [
@@ -717,12 +717,12 @@ disk_free_min      = <span class="s">"15%"</span>        <span class="c"># inser
 bandwidth          = <span class="s">"2MB/s"</span>      <span class="c"># history download ceiling; live is never limited</span>
 transfer_per_month = <span class="s">"500GB"</span>      <span class="c"># 0 = no cap; else history is spread over the month</span>
 connections        = 100</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Stessa forma dei file di <a href="product.html#installazione">Prodotto</a> e <a href="config.html#tre">Configurazione</a>: <code>[collect.kinds]</code> come sotto-tabella, chiavi numeriche tra virgolette. <code>keep</code> esiste solo se passa C-DEP-15; <code>meta</code> qui è senza firma, come nella definizione del prodotto, finché C-CFG-4 non decide.</p>
-  <p>Profili, post, follow e liste di relay restano interi; le reazioni (kind 7) restano come traccia (chi, quando, quale tipo); tutto il resto perde il testo ma tiene firma e tag. La verifica di id e firma avviene sempre all'ammissione sull'evento intero, qualunque sia il livello: un evento <code>lean</code> o <code>meta</code> è stato verificato, ma non si può più restituire così com'era. Per i dettagli dei livelli: <a href="data.html">Modello dati</a>.</p>
-  <p>Il conto del disco: 8.6 GB al mese <span class="pill est">est</span> per 18 mesi fanno circa 155 GB; con il margine per la guardia e i merge (÷ 0.70) circa 221 GB, dentro un SSD da 250 GB. Senza <code>keep</code> lo stesso disco basta per circa 20 mesi, poi la guardia ferma lo storico e infine la raccolta.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Same form as the files in <a href="product.html#first-quarter">Product</a> and <a href="config.html#three-installations-the-same-file">Configuration</a>: <code>[collect.kinds]</code> as a sub-table, numeric keys in quotes. <code>keep</code> exists only if C-DEP-15 passes. <code>meta</code> here has no signature, as in the product definition, until C-CFG-4 decides.</p>
+  <p>Profiles, posts, follows and relay lists stay whole. Reactions (kind 7) stay as a trace (who, when, which kind). Everything else loses the text but keeps signature and tags. Id and signature are always checked at admission on the whole event, at any level: a <code>lean</code> or <code>meta</code> event was verified, but it cannot be returned as it was. Level details: <a href="data.html">Data model</a>.</p>
+  <p>Disk math: 8.6 GB per month <span class="pill est">est</span> for 18 months is about 155 GB. With the margin for the guard and merges (÷ 0.70), about 221 GB, inside a 250 GB SSD. Without <code>keep</code> the same disk lasts about 20 months. Then the guard stops history, and finally collection.</p>
 
-  <h3>ClickHouse con poca memoria</h3>
-  <p><code>config env</code> scrive anche una piccola sovrascrittura della configurazione di ClickHouse, scalata su <code>memory</code>. Sotto 16 GB riduce cache e merge in parallelo; sopra lascia i default di ClickHouse.</p>
+  <h3>ClickHouse with little memory</h3>
+  <p><code>config env</code> also writes a small ClickHouse config override, scaled to <code>memory</code>. Below 16 GB it reduces cache and parallel merges. Above, it keeps the ClickHouse defaults.</p>
   <pre class="code">&lt;!-- deploy/clickhouse/config.d/bigbrotr-memory.xml · written by bigbrotr config env for memory = "8GB" --&gt;
 &lt;clickhouse&gt;
   &lt;mark_cache_size&gt;268435456&lt;/mark_cache_size&gt;                 &lt;!-- 256 MiB instead of 5 GiB --&gt;
@@ -733,68 +733,68 @@ connections        = 100</pre>
     &lt;max_bytes_to_merge_at_max_space_in_pool&gt;10737418240&lt;/max_bytes_to_merge_at_max_space_in_pool&gt;
   &lt;/merge_tree&gt;
 &lt;/clickhouse&gt;</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> I valori sono un punto di partenza; lo spike S19 del piano (ClickHouse a 2, 3, 4 e 6 GB per 24 ore, 50 relay, quasi tutti i tipi senza contenuto, più il carico del censimento) dirà il minimo che funziona. Fino ad allora <code>config check</code> avvisa sotto 16 GB.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The values are a starting point. Spike S19 of the plan (ClickHouse at 2, 3, 4 and 6 GB for 24 hours, 50 relays, almost all kinds without content, plus the census load) will give the minimum that works. Until then <code>config check</code> warns below 16 GB.</p>
 
-  <h3>Quando il disco si riempie</h3>
-  <p>Tre soglie, derivate da una sola chiave (<code>disk_free_min</code>). Prima si ferma ciò che si può recuperare dopo, per ultima la raccolta live, e solo alla fine ClickHouse rifiuta le scritture.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 900 200" role="img" aria-label="Soglie di disco libero">
+  <h3>When the disk fills up</h3>
+  <p>Three thresholds, from one key (<code>disk_free_min</code>). First stops what can be fetched later, then live collection, and only at the end ClickHouse refuses writes.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 900 200" role="img" aria-label="Free disk thresholds">
     <rect x="40" y="60" width="600" height="40" class="bo"/>
     <rect x="640" y="60" width="40" height="40" class="bw"/>
     <rect x="680" y="60" width="40" height="40" class="bw"/>
     <rect x="720" y="60" width="120" height="40" class="b2"/>
-    <text x="340" y="85" font-size="12.5" text-anchor="middle">tutto attivo</text>
+    <text x="340" y="85" font-size="12.5" text-anchor="middle">all active</text>
     <line x1="640" y1="44" x2="640" y2="116" class="ea"/><line x1="680" y1="44" x2="680" y2="116" class="ea"/><line x1="720" y1="44" x2="720" y2="116" class="ea"/>
-    <text x="640" y="36" font-size="11.5" text-anchor="middle" class="ta">25% libero</text>
+    <text x="640" y="36" font-size="11.5" text-anchor="middle" class="ta">25% free</text>
     <text x="680" y="22" font-size="11.5" text-anchor="middle" class="ta">20%</text>
     <text x="720" y="36" font-size="11.5" text-anchor="middle" class="ta">15%</text>
-    <text x="640" y="136" font-size="11.5" text-anchor="middle">storico fermo</text>
-    <text x="640" y="152" font-size="11" text-anchor="middle" class="tm">credito 0</text>
-    <text x="700" y="174" font-size="11.5" text-anchor="middle">live in pausa</text>
-    <text x="700" y="190" font-size="11" text-anchor="middle" class="tm">i socket smettono di leggere</text>
-    <text x="780" y="136" font-size="11.5" text-anchor="middle">ClickHouse rifiuta</text>
-    <text x="780" y="152" font-size="11" text-anchor="middle" class="tm">ultima difesa</text>
-    <text x="40" y="52" font-size="11.5" class="tm">disco usato →</text>
-    <text x="840" y="52" font-size="11.5" text-anchor="end" class="tm">pieno</text>
+    <text x="640" y="136" font-size="11.5" text-anchor="middle">history stopped</text>
+    <text x="640" y="152" font-size="11" text-anchor="middle" class="tm">credit 0</text>
+    <text x="700" y="174" font-size="11.5" text-anchor="middle">live paused</text>
+    <text x="700" y="190" font-size="11" text-anchor="middle" class="tm">sockets stop reading</text>
+    <text x="780" y="136" font-size="11.5" text-anchor="middle">ClickHouse refuses</text>
+    <text x="780" y="152" font-size="11" text-anchor="middle" class="tm">last defense</text>
+    <text x="40" y="52" font-size="11.5" class="tm">disk used →</text>
+    <text x="840" y="52" font-size="11.5" text-anchor="end" class="tm">full</text>
   </svg>
-  <div class="cap">Con <code>disk_free_min = "15%"</code>. Liberato spazio, la raccolta riprende da sola (soglia della prova di carico: entro 60 s). Nessuna riga confermata va persa: un socket fermo fa rallentare il relay via TCP, non scarta dati.</div></div>
-  <p>L'ordine di rinuncia sotto pressione, di disco o di merge, è sempre lo stesso: storico, audit, ricostruzioni, lunghezza dell'epoca, letture live. Il regolatore lo applica ogni 10 secondi leggendo le tabelle di sistema di ClickHouse; i dettagli sono in <a href="flow.html">Code e colli di bottiglia</a>.</p>
+  <div class="cap">With <code>disk_free_min = "15%"</code>. When space is freed, collection restarts by itself (load test threshold: within 60 s). No confirmed row is lost: a stopped socket slows the relay down through TCP, it does not drop data.</div></div>
+  <p>Under disk or merge pressure, the order of what gives way is always the same: history, audit, rebuilds, epoch length, live reads. The governor applies it every 10 seconds from the ClickHouse system tables. Details in <a href="flow.html">Queues and bottlenecks</a>.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-13</span>Cosa conserva il preset <code>home</code>, quello delle macchine piccole<span class="st pill open">da decidere</span></div>
-    <p class="why">Il preset per la macchina piccola è la prima impressione di molti utenti. Deve stare in 250 GB e restare utile per le domande comuni (chi ha scritto cosa, chi segue chi, dove pubblica). Il nome <code>home</code> viene da C-PRD-4; qui si decide il contenuto.</p>
+    <div class="q"><span class="id">C-DEP-13</span>What the <code>home</code> preset keeps, the one for small machines<span class="st pill open">open</span></div>
+    <p class="why">The preset for the small machine is the first impression for many users. It must fit in 250 GB and stay useful for common questions (who wrote what, who follows whom, where they publish). The name <code>home</code> comes from C-PRD-4; here we decide the content.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b><code>default = "lean"</code>; full per 0, 1, 3, 10002; meta per 7; skip per gli effimeri.</b> Stima 8.6 GB al mese con 20 relay. Contro: i testi dei tipi meno comuni (articoli lunghi, kind 30023) mancano finché l'utente non li aggiunge.</div></li>
-      <li><span class="m">B</span><div><b><code>default = "full"</code> con meno relay</b> (5). Archivio completo e restituibile. Contro: i tipi cifrati o opachi (4, 1059, 30078: il 63% dei byte nel campione del 2026-12-04 <span class="pill est">est</span>, vedi <a href="data.html#events">Modello dati</a>) riempiono il disco.</div></li>
-      <li><span class="m">C</span><div><b><code>default = "skip"</code> e solo i tipi elencati.</b> Il più piccolo. Contro: chi vuole studiare la rete scopre tardi che non ha i conteggi degli altri tipi; <code>meta</code> costa poco e li dà.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b><code>default = "lean"</code>; full for 0, 1, 3, 10002; meta for 7; skip for ephemeral kinds.</b> Estimate 8.6 GB per month with 20 relays. Con: the text of less common kinds (long articles, kind 30023) is missing until the user adds them.</div></li>
+      <li><span class="m">B</span><div><b><code>default = "full"</code> with fewer relays</b> (5). Complete archive that can return events. Con: encrypted or opaque kinds (4, 1059, 30078: 63% of bytes in the 2026-12-04 sample <span class="pill est">est</span>, see <a href="data.html#events-the-signed-events">Data model</a>) fill the disk.</div></li>
+      <li><span class="m">C</span><div><b><code>default = "skip"</code> and only the listed kinds.</b> The smallest. Con: users who want to study the network find out late that they have no counts of the other kinds; <code>meta</code> costs little and gives them.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-14</span>Comportamento a disco quasi pieno<span class="st pill open">da decidere</span></div>
-    <p class="why">Su una macchina piccola succede prima o poi. La regola decide se si perde qualcosa e se serve un intervento umano.</p>
+    <div class="q"><span class="id">C-DEP-14</span>Behavior when the disk is almost full<span class="st pill open">open</span></div>
+    <p class="why">On a small machine this happens sooner or later. The rule decides if something is lost and if a person must act.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Soglie a scalare</b> (storico a +10, live a +5, ClickHouse a <code>disk_free_min</code>), ripresa automatica, allarme a 30% libero. Nessun dato confermato perso. Contro: in pausa la raccolta live perde i tempi di primo avvistamento, recuperati poi come storico.</div></li>
-      <li><span class="m">B</span><div><b>Cancellare da soli i mesi più vecchi</b> per fare spazio. Raccolta continua. Contro: cancella dati senza una decisione dell'utente; vedi C-DEP-15 per la versione esplicita.</div></li>
-      <li><span class="m">C</span><div><b>Fermare tutto a una soglia sola.</b> Semplice. Contro: si perde anche il live quando bastava fermare lo storico.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Stepped thresholds</b> (history at +10, live at +5, ClickHouse at <code>disk_free_min</code>), automatic restart, alarm at 30% free. No confirmed data lost. Con: while paused, live collection loses first sighting times, which are fetched later as history.</div></li>
+      <li><span class="m">B</span><div><b>Delete the oldest months automatically</b> to make space. Collection continues. Con: deletes data without a user decision; see C-DEP-15 for the explicit version.</div></li>
+      <li><span class="m">C</span><div><b>Stop everything at one threshold.</b> Simple. Con: live is also lost when stopping history was enough.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-15</span>Una finestra mobile di conservazione (<code>keep</code>)?<span class="st pill open">da decidere</span></div>
-    <p class="why">Oggi la finestra di tempo ha solo un inizio (<code>since</code>). Su una macchina piccola un limite in mesi rende il disco limitato per costruzione. Le partizioni di <code>events</code> e <code>sightings</code> sono già per mese di <code>created_at</code>, quindi togliere un mese è un <code>DROP PARTITION</code>, quasi gratis. Ma è l'unica chiave che cancellerebbe dati: provenienza e tempi di arrivo tolti non tornano. Questa è la scelta proprietaria; C-CFG-12 di <a href="config.html#finestra">Configurazione</a> è la stessa domanda e rimanda qui, perché C-DEP-13 e la taglia piccola dipendono dalla risposta.</p>
+    <div class="q"><span class="id">C-DEP-15</span>A rolling storage window (<code>keep</code>)?<span class="st pill open">open</span></div>
+    <p class="why">Today the time window has only a start (<code>since</code>). On a small machine, a limit in months makes the disk bounded by design. The partitions of <code>events</code> and <code>sightings</code> are already by month of <code>created_at</code>, so removing a month is a <code>DROP PARTITION</code>, almost free. But it is the only key that would delete data: removed provenance and arrival times do not come back. This is the owning choice. C-CFG-12 in <a href="config.html#time-window">Configuration</a> is the same question and points here, because C-DEP-13 and the small size depend on the answer.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Chiave facoltativa <code>keep = "18 months"</code>, a mesi interi, con tre protezioni.</b> (1) <code>config check</code> stampa il primo mese tenuto e la data del prossimo taglio; (2) <code>maintain</code> toglie al più un mese per giro e lo annuncia 24 ore prima in <code>status</code>; (3) un valore sotto 3 mesi è un errore di configurazione (exit 2). Ogni mese tolto lascia un marcatore, così una domanda su quel periodo risponde "removed" e non "absent". Pro: un archivio piccolo resta piccolo da solo. Contro: una chiave in più e il marcatore da rispettare in tutte le letture.</div></li>
-      <li><span class="m">B</span><div><b>Nessuna chiave; un comando esplicito</b> (<code>bigbrotr prune --before 2025-12 --confirm=2025-12</code>), la ★ di C-CFG-12 prima dell'unione. Pro: nessuna riga del file cancella dati. Contro: chi vuole una finestra mobile deve programmare il comando da sé; la macchina piccola si riempie se se ne dimentica.</div></li>
-      <li><span class="m">C</span><div><b>Nessuna conservazione mobile</b>: si sceglie <code>since</code> e si compra disco. Il più semplice. Contro: un intervento manuale garantito sulle macchine piccole.</div></li>
-      <li><span class="m">D</span><div><b>TTL per riga in ClickHouse.</b> Granularità fine. Contro: riscrive le parti durante i merge; costa I/O proprio sulle macchine che non ne hanno.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Optional key <code>keep = "18 months"</code>, in whole months, with three protections.</b> (1) <code>config check</code> prints the first kept month and the date of the next cut; (2) <code>maintain</code> removes at most one month per round and announces it 24 hours before in <code>status</code>; (3) a value below 3 months is a config error (exit 2). Each removed month leaves a marker, so a query on that period answers "removed" and not "absent". Pro: a small archive stays small by itself. Con: one more key, and all reads must respect the marker.</div></li>
+      <li><span class="m">B</span><div><b>No key; an explicit command</b> (<code>bigbrotr prune --before 2025-12 --confirm=2025-12</code>), the ★ of C-CFG-12 before the merge. Pro: no line in the file deletes data. Con: users who want a rolling window must schedule the command themselves; the small machine fills up if they forget.</div></li>
+      <li><span class="m">C</span><div><b>No rolling storage</b>: you choose <code>since</code> and buy disk. The simplest. Con: a manual action is certain on small machines.</div></li>
+      <li><span class="m">D</span><div><b>Per-row TTL in ClickHouse.</b> Fine granularity. Con: rewrites parts during merges; costs I/O exactly on the machines that lack it.</div></li>
     </ol>
-    <div class="dep">Con A, una sola grammatica delle durate per <code>since</code> e <code>keep</code>: un numero e un'unità intera (<code>"90 days"</code>, <code>"18 months"</code>, <code>"2 years"</code>), oppure, solo per <code>since</code>, una data. <code>keep</code> accetta solo mesi o anni. La chiave va aggiunta alla tabella "Chiave per chiave" di <a href="config.html">Configurazione</a>. · Tocca: la regola "sconosciuto non è zero" del <a href="data.html">modello dati</a>. · Si decide con: scelta del proprietario.</div>
+    <div class="dep">With A, one duration grammar for <code>since</code> and <code>keep</code>: a number and a whole unit (<code>"90 days"</code>, <code>"18 months"</code>, <code>"2 years"</code>), or, only for <code>since</code>, a date. <code>keep</code> accepts only months or years. The key must be added to the "Key by key" table in <a href="config.html">Configuration</a>. · Touches: the "unknown is not zero" rule of the <a href="data.html">data model</a>. · Decided by: owner's choice.</div>
   </div>
 </section>
 
-<section class="s" id="aggiornare">
-  <h2>Aggiornare e migrare</h2>
-  <p>Regole di versione: <b>0.x.0</b> può contenere migrazioni e nuove chiavi; <b>0.x.y</b> mai. Le migrazioni vanno solo in avanti, sono numerate in entrambi i motori, e ogni binario conosce esattamente l'ultima migrazione che si aspetta. Le note di ogni release dicono cosa cambia per chi ha già un'installazione:</p>
+<section class="s" id="upgrade-and-migrate">
+  <h2>Upgrade and migrate</h2>
+  <p>Version rules: <b>0.x.0</b> can contain migrations and new keys; <b>0.x.y</b> never. Migrations go forward only, are numbered in both engines, and each binary knows exactly the last migration it expects. The notes of each release say what changes for existing installs:</p>
   <pre class="code"><span class="k">bigbrotr 0.7.0</span> · 2027-06-30 · overlays
 
 Migrations   clickhouse 0012_checks_overlay     add column to checks         online, &lt; 1 s
@@ -804,25 +804,25 @@ Compose      new services i2pd and lokinet, profiles i2p and lokinet (off unless
 Engines      ClickHouse 26.8 (unchanged) · PostgreSQL 18 (unchanged)
 Restart      collect, census: yes (open sessions close as interrupted; their gaps are fetched again)
 Downgrade    not possible once 0012 ran: restore the backup taken before the upgrade</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Il blocco "Migrations" è generato dai file di migrazione: ognuno dichiara se è online o pesante e una stima del tempo. Nomi e numeri sono quelli dell'aggiornamento in <a href="cli.html#upgrade">Riga di comando</a>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The "Migrations" block is generated from the migration files: each one declares if it is online or heavy, and a time estimate. Names and numbers match the upgrade in <a href="cli.html#upgrading-with-migrations">Command line</a>.</p>
 
-  <h3 id="schema-release">Schema per release: la tabella di riferimento dei mockup</h3>
-  <p>Ogni sessione del sito che stampa una versione stampa anche l'ultima migrazione dei due motori. Per non avere due numeri per la stessa release, valgono questi. I nomi dopo v0.3 sono inventati; i file di v0.1 sono quelli già scritti nel piano.</p>
+  <h3 id="schema-release">Schema per release: the reference table for the mockups</h3>
+  <p>Each session on the site that prints a version also prints the last migration of the two engines. These values apply, so one release never has two numbers. Names after v0.3 are invented; the v0.1 files are the ones already written in the plan.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Release</th><th>ClickHouse, ultima</th><th>PostgreSQL, ultima</th><th>Cosa aggiunge</th></tr></thead>
+    <thead><tr><th>Release</th><th>ClickHouse, last</th><th>PostgreSQL, last</th><th>What it adds</th></tr></thead>
     <tbody>
-      <tr><td>0.1.0 tracer</td><td class="mono">0002</td><td class="mono">0002</td><td><code>0001_record</code> (<code>events</code>, <code>sightings</code>, <code>transitions</code>, <code>sessions</code>, <code>relays</code>), <code>0002_derived</code> (<code>id_index</code>, <code>tags</code>); registro, cursori</td></tr>
-      <tr><td>0.2.0 skeleton</td><td class="mono">0004</td><td class="mono">0003</td><td>storico, <code>wanted</code>, riga del regolatore; chiavi congelate</td></tr>
-      <tr><td>0.3.0 archive</td><td class="mono">0006</td><td class="mono">0004</td><td><code>0005_reader</code> (utente <code>reader</code>, profilo <code>bb_reader</code>), viste <code>bb</code>; job di import e backup</td></tr>
-      <tr><td>0.4.0 sync</td><td class="mono">0008</td><td class="mono">0005</td><td>stato NIP-77 per relay e sessione</td></tr>
-      <tr><td>0.5.0 census</td><td class="mono">0010</td><td class="mono">0006</td><td><code>checks</code>, <code>docs</code>; outbox NIP-66</td></tr>
-      <tr><td>0.6.0 export · API</td><td class="mono">0011</td><td class="mono">0007</td><td>manifest degli export; job di export</td></tr>
+      <tr><td>0.1.0 tracer</td><td class="mono">0002</td><td class="mono">0002</td><td><code>0001_record</code> (<code>events</code>, <code>sightings</code>, <code>transitions</code>, <code>sessions</code>, <code>relays</code>), <code>0002_derived</code> (<code>id_index</code>, <code>tags</code>); registry, cursors</td></tr>
+      <tr><td>0.2.0 skeleton</td><td class="mono">0004</td><td class="mono">0003</td><td>history, <code>wanted</code>, governor row; keys frozen</td></tr>
+      <tr><td>0.3.0 archive</td><td class="mono">0006</td><td class="mono">0004</td><td><code>0005_reader</code> (user <code>reader</code>, profile <code>bb_reader</code>), <code>bb</code> views; import and backup jobs</td></tr>
+      <tr><td>0.4.0 sync</td><td class="mono">0008</td><td class="mono">0005</td><td>NIP-77 state per relay and session</td></tr>
+      <tr><td>0.5.0 census</td><td class="mono">0010</td><td class="mono">0006</td><td><code>checks</code>, <code>docs</code>; NIP-66 outbox</td></tr>
+      <tr><td>0.6.0 export · API</td><td class="mono">0011</td><td class="mono">0007</td><td>export manifests; export jobs</td></tr>
       <tr><td>0.7.0 overlays</td><td class="mono">0012</td><td class="mono">0008</td><td><code>0012_checks_overlay</code>, <code>0008_relay_overlay</code></td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Dalla 0.8 in poi i numeri non sono fissati. Le installazioni di esempio delle sessioni: la <b>piccola</b> (preset <code>home</code>, 20 relay, 16 GB di RAM, <code>memory = "8GB"</code>, installata il 2027-05-12) e la <b>grande</b> (preset <code>archive</code> con tutti i relay scoperti, <code>memory = "58GB"</code>, circa 1.2 miliardi di eventi a maggio 2027).</p>
+  <p class="small muted">From 0.8 on, the numbers are not set. The example installs in the sessions: the <b>small</b> one (preset <code>home</code>, 20 relays, 16 GB of RAM, <code>memory = "8GB"</code>, installed on 2027-05-12) and the <b>large</b> one (preset <code>archive</code> with all discovered relays, <code>memory = "58GB"</code>, about 1.2 billion events in May 2027).</p>
 
-  <h3>La sessione completa</h3>
+  <h3>The full session</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr backup run --tag pre-0.7.0</span>
 <span class="ok">✓</span> backup 2027-06-30T10:02Z · increment · 3.1 GB new · 1 min 48 s · tag pre-0.7.0
 <span class="p">$</span> <span class="cmd">sed -i 's|bigbrotr:0.6.0@sha256:[0-9a-f]*|bigbrotr:0.7.0|' .env</span>
@@ -857,52 +857,52 @@ invariants  sightings without event 0 <span class="ok">✓</span>   sessions bey
             cursors beyond acknowledged 0 <span class="ok">✓</span>   relays missing in clickhouse 0 <span class="ok">✓</span>
 <span class="ok">✓</span> healthy · bigbrotr 0.7.0
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Lo stop dura fino a 30 secondi: il collector smette di leggere, fa confermare l'ultima epoca, chiude le sessioni come <code>interrupted</code>. Il nuovo collector riparte dal watermark meno 120 s e riprende il buco come <code>req</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The stop takes up to 30 seconds: the collector stops reading, gets the last epoch confirmed, and closes the sessions as <code>interrupted</code>. The new collector restarts from the watermark minus 120 s and fetches the gap as <code>req</code>.</p>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 980 470" role="img" aria-label="Sequenza di un aggiornamento">
+  <div class="figure"><svg class="wide" viewBox="0 0 980 470" role="img" aria-label="Upgrade sequence">
     <defs><marker id="dU" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
     <marker id="dUa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
-    <rect x="20" y="16" width="130" height="36" rx="6" class="b"/><text x="85" y="39" font-size="13" font-weight="600" text-anchor="middle">tu</text>
+    <rect x="20" y="16" width="130" height="36" rx="6" class="b"/><text x="85" y="39" font-size="13" font-weight="600" text-anchor="middle">you</text>
     <rect x="190" y="16" width="130" height="36" rx="6" class="b"/><text x="255" y="39" font-size="13" font-weight="600" text-anchor="middle">Compose</text>
     <rect x="360" y="16" width="150" height="36" rx="6" class="b"/><text x="435" y="39" font-size="13" font-weight="600" text-anchor="middle">collect 0.6.0</text>
     <rect x="550" y="16" width="130" height="36" rx="6" class="ba"/><text x="615" y="39" font-size="13" font-weight="600" text-anchor="middle">migrate 0.7.0</text>
-    <rect x="720" y="16" width="120" height="36" rx="6" class="bo"/><text x="780" y="39" font-size="13" font-weight="600" text-anchor="middle">motori</text>
+    <rect x="720" y="16" width="120" height="36" rx="6" class="bo"/><text x="780" y="39" font-size="13" font-weight="600" text-anchor="middle">engines</text>
     <rect x="860" y="16" width="110" height="36" rx="6" class="ba"/><text x="915" y="39" font-size="13" font-weight="600" text-anchor="middle">collect 0.7.0</text>
     <line x1="85" y1="52" x2="85" y2="456" class="ed"/><line x1="255" y1="52" x2="255" y2="456" class="ed"/><line x1="435" y1="52" x2="435" y2="230" class="ed"/>
     <line x1="615" y1="52" x2="615" y2="456" class="ed"/><line x1="780" y1="52" x2="780" y2="456" class="ed"/><line x1="915" y1="52" x2="915" y2="456" class="ed"/>
     <path d="M85,80 H778" class="e" marker-end="url(#dU)"/><text x="100" y="74" font-size="11.5">1 · backup run --tag pre-0.7.0</text>
-    <path d="M85,112 H253" class="e" marker-end="url(#dU)"/><text x="100" y="106" font-size="11.5">2 · nuova immagine, pull</text>
+    <path d="M85,112 H253" class="e" marker-end="url(#dU)"/><text x="100" y="106" font-size="11.5">2 · new image, pull</text>
     <path d="M85,144 H253" class="e" marker-end="url(#dU)"/><text x="100" y="138" font-size="11.5">3 · up -d</text>
     <path d="M255,166 H433" class="e" marker-end="url(#dU)"/><text x="268" y="160" font-size="11.5">4 · SIGTERM</text>
-    <path d="M435,196 H778" class="ea" marker-end="url(#dUa)"/><text x="450" y="190" font-size="11.5">5 · ultima epoca, sessioni interrupted a W</text>
-    <text x="445" y="244" font-size="11" class="tm">esce entro 30 s</text>
-    <path d="M255,262 H613" class="e" marker-end="url(#dU)"/><text x="268" y="256" font-size="11.5">6 · avvia migrate</text>
+    <path d="M435,196 H778" class="ea" marker-end="url(#dUa)"/><text x="450" y="190" font-size="11.5">5 · last epoch, sessions interrupted at W</text>
+    <text x="445" y="244" font-size="11" class="tm">exits within 30 s</text>
+    <path d="M255,262 H613" class="e" marker-end="url(#dU)"/><text x="268" y="256" font-size="11.5">6 · starts migrate</text>
     <path d="M615,292 H778" class="ea" marker-end="url(#dUa)"/><text x="626" y="286" font-size="11.5">7 · ch 0012, pg 0008</text>
     <path d="M615,316 H257" class="e" marker-end="url(#dU)"/><text x="440" y="310" font-size="11.5">exit 0</text>
-    <path d="M255,346 H913" class="e" marker-end="url(#dU)"/><text x="268" y="340" font-size="11.5">8 · service_completed_successfully → avvia collect</text>
-    <path d="M915,376 H782" class="e" marker-end="url(#dU)"/><text x="800" y="400" font-size="11" class="tm">schema = noto</text>
-    <text x="796" y="370" font-size="11.5">9 · controllo</text>
-    <path d="M915,426 H982" class="ea"/><text x="900" y="448" font-size="11" text-anchor="end" class="tm">10 · riprende: buco dal watermark − 120 s</text>
+    <path d="M255,346 H913" class="e" marker-end="url(#dU)"/><text x="268" y="340" font-size="11.5">8 · service_completed_successfully → starts collect</text>
+    <path d="M915,376 H782" class="e" marker-end="url(#dU)"/><text x="800" y="400" font-size="11" class="tm">schema = known</text>
+    <text x="796" y="370" font-size="11.5">9 · check</text>
+    <path d="M915,426 H982" class="ea"/><text x="900" y="448" font-size="11" text-anchor="end" class="tm">10 · resumes: gap from watermark − 120 s</text>
   </svg>
-  <div class="cap">Nessun momento in cui due versioni scrivono insieme: Compose ferma il vecchio collector prima di avviare <code>migrate</code>, e il nuovo parte solo se <code>migrate</code> esce con 0.</div></div>
+  <div class="cap">Two versions never write at the same time. Compose stops the old collector before it starts <code>migrate</code>, and the new one starts only if <code>migrate</code> exits with 0.</div></div>
 
-  <h3>Compatibilità tra binario e schema</h3>
-  <p>All'avvio ogni ruolo confronta l'ultima migrazione applicata nei due motori con quella che conosce, e l'impronta di ogni migrazione applicata con la propria copia. Quattro stati, nessuna ambiguità:</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 960 300" role="img" aria-label="Stati di compatibilità dello schema">
+  <h3>Binary and schema compatibility</h3>
+  <p>At startup each role compares the last migration applied in the two engines with the one it knows. It also compares the fingerprint of each applied migration with its own copy. Four states, no ambiguity:</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 960 300" role="img" aria-label="Schema compatibility states">
     <defs><marker id="dS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
-    <rect x="370" y="30" width="220" height="64" rx="32" class="bo"/><text x="480" y="58" font-size="14" font-weight="600" text-anchor="middle">uguale</text><text x="480" y="78" font-size="11.5" text-anchor="middle" class="tm">il ruolo parte</text>
-    <rect x="40" y="190" width="240" height="70" rx="35" class="bw"/><text x="160" y="219" font-size="14" font-weight="600" text-anchor="middle">database più vecchio</text><text x="160" y="239" font-size="11.5" text-anchor="middle" class="tm">solo migrate parte; gli altri exit 2</text>
-    <rect x="360" y="190" width="240" height="70" rx="35" class="b2"/><text x="480" y="219" font-size="14" font-weight="600" text-anchor="middle">database più nuovo</text><text x="480" y="239" font-size="11.5" text-anchor="middle" class="tm">rifiuta: serve un binario ≥ x</text>
-    <rect x="680" y="190" width="240" height="70" rx="35" class="b2"/><text x="800" y="219" font-size="14" font-weight="600" text-anchor="middle">impronta diversa</text><text x="800" y="239" font-size="11.5" text-anchor="middle" class="tm">fatale: migrazione modificata</text>
+    <rect x="370" y="30" width="220" height="64" rx="32" class="bo"/><text x="480" y="58" font-size="14" font-weight="600" text-anchor="middle">equal</text><text x="480" y="78" font-size="11.5" text-anchor="middle" class="tm">the role starts</text>
+    <rect x="40" y="190" width="240" height="70" rx="35" class="bw"/><text x="160" y="219" font-size="14" font-weight="600" text-anchor="middle">older database</text><text x="160" y="239" font-size="11.5" text-anchor="middle" class="tm">only migrate starts; the others exit 2</text>
+    <rect x="360" y="190" width="240" height="70" rx="35" class="b2"/><text x="480" y="219" font-size="14" font-weight="600" text-anchor="middle">newer database</text><text x="480" y="239" font-size="11.5" text-anchor="middle" class="tm">refuses: needs a binary ≥ x</text>
+    <rect x="680" y="190" width="240" height="70" rx="35" class="b2"/><text x="800" y="219" font-size="14" font-weight="600" text-anchor="middle">different fingerprint</text><text x="800" y="239" font-size="11.5" text-anchor="middle" class="tm">fatal: migration changed</text>
     <path d="M200,188 C220,120 300,80 368,66" class="e" marker-end="url(#dS)"/><text x="186" y="124" font-size="11.5">bigbrotr migrate</text>
-    <path d="M372,80 C300,110 240,150 230,186" class="e" marker-end="url(#dS)"/><text x="292" y="168" font-size="11.5" class="tm">binario nuovo</text>
-    <path d="M480,96 V186" class="e" marker-end="url(#dS)"/><text x="490" y="146" font-size="11.5" class="tm">binario vecchio, o restore</text>
-    <path d="M590,80 C680,110 760,150 790,186" class="e" marker-end="url(#dS)"/><text x="700" y="124" font-size="11.5" class="tm">file di migrazione cambiato</text>
+    <path d="M372,80 C300,110 240,150 230,186" class="e" marker-end="url(#dS)"/><text x="292" y="168" font-size="11.5" class="tm">new binary</text>
+    <path d="M480,96 V186" class="e" marker-end="url(#dS)"/><text x="490" y="146" font-size="11.5" class="tm">old binary, or restore</text>
+    <path d="M590,80 C680,110 760,150 790,186" class="e" marker-end="url(#dS)"/><text x="700" y="124" font-size="11.5" class="tm">migration file changed</text>
   </svg>
-  <div class="cap">"Database più nuovo" esce con un messaggio che nomina la versione minima: <code>schema is newer than this binary: clickhouse 0012, postgres 0008 … use bigbrotr 0.7.0 or newer</code>, come nella sessione di <a href="cli.html#upgrade">Riga di comando</a>. Un downgrade non è mai silenzioso.</div></div>
+  <div class="cap">"Newer database" exits with a message that names the minimum version: <code>schema is newer than this binary: clickhouse 0012, postgres 0008 … use bigbrotr 0.7.0 or newer</code>, as in the <a href="cli.html#upgrading-with-migrations">Command line</a> session. A downgrade is never silent.</div></div>
 
-  <h3>Una migrazione pesante</h3>
-  <p>Se una release contiene una migrazione che riscrive dati (per esempio un cambio di codec su <code>events</code>), non parte da sola all'avvio. Le chiavi e le partizioni di <code>events</code> e <code>sightings</code> sono congelate dalla v0.2: dopo, un cambio di chiave è una riscrittura completa e richiede una decisione esplicita.</p>
+  <h3>A heavy migration</h3>
+  <p>If a release contains a migration that rewrites data (for example a codec change on <code>events</code>), it does not run by itself at startup. The keys and partitions of <code>events</code> and <code>sightings</code> are frozen from v0.2. After that, a key change is a full rewrite and needs an explicit decision.</p>
   <div class="term"><span class="p">$</span> <span class="cmd">docker compose up -d</span>
  <span class="err">✘</span> Container bigbrotr-migrate-1    Exited (2)
 <span class="p">$</span> <span class="cmd">docker compose logs migrate --no-log-prefix</span>
@@ -913,61 +913,61 @@ invariants  sightings without event 0 <span class="ok">✓</span>   sessions bey
 <span class="p">$</span> <span class="cmd">bigbrotr migrate --confirm=0014_events_codec</span>
   ch 0014_events_codec   ████████████░░░░  partition 66 of 88 · 2 h 21 min
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Durante una migrazione pesante gli altri ruoli restano fermi; la raccolta riprende dopo e recupera il buco.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> During a heavy migration the other roles stay stopped. Collection resumes after it and fetches the gap.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-7</span>Le migrazioni partono da sole all'avvio?<span class="st pill open">da decidere</span></div>
-    <p class="why">Un aggiornamento deve essere <code>pull</code> e <code>up -d</code> per la maggior parte delle release, ma una riscrittura di ore non deve partire di notte senza che qualcuno lo sappia.</p>
+    <div class="q"><span class="id">C-DEP-7</span>Do migrations run by themselves at startup?<span class="st pill open">open</span></div>
+    <p class="why">For most releases an upgrade must be <code>pull</code> and <code>up -d</code>. But a rewrite that takes hours must not start at night without anyone knowing.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Sì per quelle dichiarate online; quelle pesanti chiedono <code>--confirm=&lt;nome&gt;</code>.</b> Ogni file di migrazione dichiara il suo tipo; un test controlla che un <code>ALTER</code> che riscrive sia dichiarato pesante. Contro: una classificazione in più da tenere giusta.</div></li>
-      <li><span class="m">B</span><div><b>Sempre automatiche.</b> Zero passi. Contro: una riscrittura di ore parte quando l'utente non guarda, e il disco libero può non bastare.</div></li>
-      <li><span class="m">C</span><div><b>Sempre a mano</b> (<code>bigbrotr migrate</code>). Esplicito. Contro: un passo dimenticato in ogni aggiornamento; i ruoli restano fermi in exit 2.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Yes for the ones declared online; heavy ones need <code>--confirm=&lt;nome&gt;</code>.</b> Each migration file declares its type; a test checks that a rewriting <code>ALTER</code> is declared heavy. Con: one more classification to keep correct.</div></li>
+      <li><span class="m">B</span><div><b>Always automatic.</b> Zero steps. Con: a rewrite of hours starts when the user is not watching, and free disk may not be enough.</div></li>
+      <li><span class="m">C</span><div><b>Always by hand</b> (<code>bigbrotr migrate</code>). Explicit. Con: a step forgotten in each upgrade; the roles stay stopped in exit 2.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-8</span>Come si torna indietro da un aggiornamento<span class="st pill open">da decidere</span></div>
-    <p class="why">Le migrazioni inverse sembrano una rete di sicurezza ma sono codice che non gira quasi mai, su tabelle di miliardi di righe.</p>
+    <div class="q"><span class="id">C-DEP-8</span>How to roll back an upgrade<span class="st pill open">open</span></div>
+    <p class="why">Reverse migrations look like a safety net. But they are code that almost never runs, on tables with billions of rows.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Solo in avanti; prima dell'aggiornamento un backup con tag.</b> Tornare indietro è un ripristino di quel backup con il binario vecchio. Le note di release lo dicono ("Downgrade: not possible once 0007 ran"). Contro: un ripristino costa tempo (ore per un archivio grande).</div></li>
-      <li><span class="m">B</span><div><b>Migrazioni inverse</b> per ogni migrazione. Downgrade rapido. Contro: il doppio dei file da scrivere e testare; su ClickHouse molte operazioni non hanno un inverso esatto.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Forward only; a tagged backup before the upgrade.</b> Rolling back is a restore of that backup with the old binary. The release notes say so ("Downgrade: not possible once 0007 ran"). Con: a restore takes time (hours for a large archive).</div></li>
+      <li><span class="m">B</span><div><b>Reverse migrations</b> for each migration. Fast downgrade. Con: twice the files to write and test; on ClickHouse many operations have no exact inverse.</div></li>
     </ol>
   </div>
 </section>
 
 <section class="s" id="backup">
   <h2>Backup</h2>
-  <p>Un archivio contiene cose che nessun relay restituisce più: i tempi di primo avvistamento, la provenienza, gli eventi che i relay hanno cancellato. Il backup è parte del prodotto, non un compito lasciato all'utente: <code>maintain</code> lo fa ogni giorno, e <code>status</code> e <code>doctor</code> avvisano se manca.</p>
+  <p>An archive holds things that no relay returns any more: first sighting times, provenance, events that relays deleted. Backup is part of the product, not a task left to the user. <code>maintain</code> runs it every day, and <code>status</code> and <code>doctor</code> warn if it is missing.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Cosa</th><th>Come</th><th>Quando</th><th>Perché</th></tr></thead>
+    <thead><tr><th>What</th><th>How</th><th>When</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td>Record di ClickHouse (<code>events</code>, <code>sightings</code>, <code>sessions</code>, <code>transitions</code>, <code>relays</code>; da v0.5 <code>checks</code>, <code>docs</code>)</td><td><code>BACKUP</code> nativo delle partizioni cambiate, con l'ultimo backup come base</td><td>ogni giorno</td><td>Copia esatta, incrementale: i file uguali per nome, dimensione e checksum non si ricopiano</td></tr>
-      <tr><td>Tabelle derivate (<code>id_index</code>, <code>tags</code>)</td><td>nessuna copia</td><td>—</td><td>Si ricostruiscono con SQL dal record dopo un ripristino</td></tr>
-      <tr><td>PostgreSQL</td><td><code>pg_dump</code></td><td>ogni ora</td><td>Megabyte; registro dei relay, cursori, job</td></tr>
-      <tr><td><code>bigbrotr.toml</code>, <code>.env</code></td><td>copiati nel backup</td><td>ogni backup</td><td>Un ripristino deve sapere cosa si raccoglieva</td></tr>
-      <tr><td>Chiave NIP-66, se usata</td><td>mai nel backup automatico</td><td>una volta, a mano</td><td>Un segreto non va dove va il resto dei dati</td></tr>
+      <tr><td>ClickHouse record (<code>events</code>, <code>sightings</code>, <code>sessions</code>, <code>transitions</code>, <code>relays</code>; from v0.5 <code>checks</code>, <code>docs</code>)</td><td>Native <code>BACKUP</code> of the changed partitions, with the last backup as base</td><td>every day</td><td>Exact, incremental copy: files with the same name, size and checksum are not copied again</td></tr>
+      <tr><td>Derived tables (<code>id_index</code>, <code>tags</code>)</td><td>no copy</td><td>—</td><td>Rebuilt with SQL from the record after a restore</td></tr>
+      <tr><td>PostgreSQL</td><td><code>pg_dump</code></td><td>every hour</td><td>Megabytes; relay registry, cursors, jobs</td></tr>
+      <tr><td><code>bigbrotr.toml</code>, <code>.env</code></td><td>copied into the backup</td><td>every backup</td><td>A restore must know what was being collected</td></tr>
+      <tr><td>NIP-66 key, if used</td><td>never in the automatic backup</td><td>once, by hand</td><td>A secret does not go where the rest of the data goes</td></tr>
     </tbody>
   </table></div>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 960 250" role="img" aria-label="Calendario dei backup in una settimana">
-    <text x="20" y="30" font-size="12" class="tm">giorno</text>
+  <div class="figure"><svg class="wide" viewBox="0 0 960 250" role="img" aria-label="Backup schedule over one week">
+    <text x="20" y="30" font-size="12" class="tm">day</text>
     <g font-size="11.5" text-anchor="middle" class="tm"><text x="230" y="30">1</text><text x="330" y="30">2</text><text x="430" y="30">3</text><text x="530" y="30">4</text><text x="630" y="30">5</text><text x="730" y="30">6</text><text x="830" y="30">7</text></g>
     <line x1="180" y1="40" x2="940" y2="40" class="grid"/>
-    <text x="20" y="74" font-size="12.5">mesi aperti</text><text x="20" y="90" font-size="11" class="tm">cambiano ogni giorno</text>
+    <text x="20" y="74" font-size="12.5">open months</text><text x="20" y="90" font-size="11" class="tm">change every day</text>
     <rect x="200" y="58" width="60" height="30" rx="4" class="ba"/><text x="230" y="78" font-size="11" text-anchor="middle">base</text>
     <rect x="310" y="62" width="40" height="22" rx="4" class="b"/><rect x="410" y="62" width="40" height="22" rx="4" class="b"/><rect x="510" y="62" width="40" height="22" rx="4" class="b"/><rect x="610" y="62" width="40" height="22" rx="4" class="b"/><rect x="710" y="62" width="40" height="22" rx="4" class="b"/><rect x="810" y="62" width="40" height="22" rx="4" class="b"/>
     <path d="M260,73 H308" class="e"/><path d="M350,73 H408" class="e"/><path d="M450,73 H508" class="e"/><path d="M550,73 H608" class="e"/><path d="M650,73 H708" class="e"/><path d="M750,73 H808" class="e"/>
-    <text x="20" y="134" font-size="12.5">mesi chiusi</text><text x="20" y="150" font-size="11" class="tm">quasi mai cambiano</text>
+    <text x="20" y="134" font-size="12.5">closed months</text><text x="20" y="150" font-size="11" class="tm">almost never change</text>
     <rect x="200" y="118" width="60" height="30" rx="4" class="ba"/><text x="230" y="138" font-size="11" text-anchor="middle">base</text>
-    <text x="580" y="138" font-size="11" text-anchor="middle" class="tm">nessuna copia finché non arriva una riga tardiva</text>
-    <text x="20" y="190" font-size="12.5">PostgreSQL</text><text x="20" y="206" font-size="11" class="tm">pg_dump ogni ora</text>
+    <text x="580" y="138" font-size="11" text-anchor="middle" class="tm">no copy until a late row arrives</text>
+    <text x="20" y="190" font-size="12.5">PostgreSQL</text><text x="20" y="206" font-size="11" class="tm">pg_dump every hour</text>
     <g class="fm"><rect x="200" y="180" width="2" height="18"/><rect x="204" y="180" width="2" height="18"/><rect x="208" y="180" width="2" height="18"/><rect x="212" y="180" width="2" height="18"/><rect x="216" y="180" width="2" height="18"/><rect x="220" y="180" width="2" height="18"/><rect x="224" y="180" width="2" height="18"/><rect x="228" y="180" width="2" height="18"/><rect x="232" y="180" width="2" height="18"/><rect x="236" y="180" width="2" height="18"/><rect x="240" y="180" width="2" height="18"/><rect x="244" y="180" width="2" height="18"/><rect x="248" y="180" width="2" height="18"/><rect x="252" y="180" width="2" height="18"/><rect x="256" y="180" width="2" height="18"/><rect x="260" y="180" width="2" height="18"/><rect x="264" y="180" width="2" height="18"/><rect x="268" y="180" width="2" height="18"/><rect x="272" y="180" width="2" height="18"/><rect x="276" y="180" width="2" height="18"/><rect x="280" y="180" width="2" height="18"/><rect x="284" y="180" width="2" height="18"/><rect x="288" y="180" width="2" height="18"/><rect x="292" y="180" width="2" height="18"/></g>
-    <text x="320" y="194" font-size="11" class="tm">24 al giorno, tenuti 7 giorni, poi uno al giorno</text>
-    <text x="20" y="238" font-size="11.5" class="tm">Perdita massima: 24 h di record, 1 h di PostgreSQL. Gli eventi del giorno perso si riscaricano dai relay; i loro tempi di primo avvistamento no.</text>
+    <text x="320" y="194" font-size="11" class="tm">24 per day, kept 7 days, then one per day</text>
+    <text x="20" y="238" font-size="11.5" class="tm">Maximum loss: 24 h of record, 1 h of PostgreSQL. The events of the lost day are downloaded again from the relays; their first sighting times are not.</text>
   </svg>
-  <div class="cap">La base dei mesi aperti si rifà ogni mese, per non allungare troppo la catena di incrementi. I mesi chiusi hanno una base sola. Durata dei backup tenuti: 35 giorni (costante del piano; da confermare).</div></div>
+  <div class="cap">The base of the open months is made again every month, so the chain of increments does not get too long. Closed months have one base only. Retention of backups: 35 days (constant of the plan; to confirm).</div></div>
 
-  <h3>Cosa esegue <code>maintain</code></h3>
+  <h3>What <code>maintain</code> runs</h3>
   <pre class="code"><span class="c">-- one statement per table and changed partition; the base is the last backup of that partition</span>
 <span class="k">BACKUP TABLE</span> bigbrotr.events <span class="k">PARTITIONS</span> <span class="s">'0-202705'</span>, <span class="s">'1-202705'</span>
   <span class="k">TO</span> S3(<span class="s">'https://s3.example.org/my-bucket/bigbrotr/2027-05-08/events'</span>)
@@ -982,9 +982,9 @@ invariants  sightings without event 0 <span class="ok">✓</span>   sessions bey
 <span class="k">FROM</span> system.parts
 <span class="k">WHERE</span> database = <span class="s">'bigbrotr'</span> <span class="k">AND</span> active <span class="k">AND</span> modification_time &gt; {last_backup:DateTime}
 <span class="k">GROUP BY</span> table, partition_id;</pre>
-  <p class="termcap"><span class="pill mock">mockup</span> Le credenziali S3 arrivano dal file segreto, non dall'URL. Con <code>file:///backups</code> la destinazione è un disco <code>backups</code> nella configurazione di ClickHouse, montato dal secondo disco.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The S3 credentials come from the secret file, not from the URL. With <code>file:///backups</code> the destination is a <code>backups</code> disk in the ClickHouse config, mounted from the second disk.</p>
 
-  <h3>Comandi</h3>
+  <h3>Commands</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr backup run</span>
 backup 2027-05-08T03:10:02Z → s3://my-bucket/bigbrotr
   postgres     pg_dump                                        41.2 MB        2 s
@@ -1012,48 +1012,48 @@ id                 kind        new       chain from    verified      tag
   postgres    relays 19,312 · cursors 1,512 <span class="ok">✓</span>
 <span class="ok">✓</span> 2027-05-08 restorable · scratch database dropped · 52 min
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> I 14.2 GB al giorno sono un'ipotesi: i merge di ClickHouse riscrivono le parti dei mesi aperti, quindi un incremento può essere più grande dei dati nuovi del giorno. La misura della dimensione degli incrementi è un criterio di uscita della v0.3.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The 14.2 GB per day is an assumption. ClickHouse merges rewrite the parts of the open months, so an increment can be larger than the new data of the day. Measuring increment size is an exit criterion of v0.3.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-9</span>Metodo di backup<span class="st pill open">da decidere</span></div>
-    <p class="why">Il sistema Python non ha mai avuto un backup funzionante. Il metodo deve essere uno solo, verificabile, e funzionare uguale su 100 GB e su 10 TB.</p>
+    <div class="q"><span class="id">C-DEP-9</span>Backup method<span class="st pill open">open</span></div>
+    <p class="why">The Python system never had a working backup. There must be one method only, verifiable, that works the same on 100 GB and on 10 TB.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b><code>BACKUP</code> nativo incrementale per partizione, più <code>pg_dump</code> orario.</b> Copia esatta, ripristino rapido (stima 13 h per 14.4 TB a 300 MB/s), verificabile con <code>backup verify</code>. Contro: il formato è di ClickHouse; serve la stessa versione maggiore per ripristinare.</div></li>
-      <li><span class="m">B</span><div><b>Export Parquet giornaliero per giorno di inserimento.</b> Formato aperto, leggibile senza ClickHouse. Contro: il ripristino reimporta tutto (stima 49 h a 10 G eventi); l'export per <code>ins</code> può leggere molto di più del giorno dopo i merge.</div></li>
-      <li><span class="m">C</span><div><b>Snapshot del filesystem</b> (ZFS, btrfs, LVM). Istantaneo. Contro: non portabile; serve fermare o congelare entrambi i motori nello stesso istante; non funziona su ogni macchina.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Native incremental <code>BACKUP</code> per partition, plus hourly <code>pg_dump</code>.</b> Exact copy, fast restore (estimate 13 h for 14.4 TB at 300 MB/s), verifiable with <code>backup verify</code>. Con: the format belongs to ClickHouse; a restore needs the same major version.</div></li>
+      <li><span class="m">B</span><div><b>Daily Parquet export per insert day.</b> Open format, readable without ClickHouse. Con: restore imports everything again (estimate 49 h at 10 G events); after merges, the export by <code>ins</code> can read much more than one day.</div></li>
+      <li><span class="m">C</span><div><b>Filesystem snapshot</b> (ZFS, btrfs, LVM). Instant. Con: not portable; both engines must be stopped or frozen at the same instant; does not work on every machine.</div></li>
     </ol>
-    <div class="dep">L'export Parquet resta come funzione separata (v0.6), utile anche come copia leggibile. · Si decide con: scelta di progetto; la dimensione degli incrementi si misura in v0.3.</div>
+    <div class="dep">Parquet export stays as a separate feature (v0.6), also useful as a readable copy. · Decided by: project choice; increment size is measured in v0.3.</div>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-10</span>Dove si configura la destinazione del backup<span class="st pill open">da decidere</span></div>
-    <p class="why">La configurazione ha due famiglie sole (cosa raccogliere, quante risorse). La destinazione del backup è un indirizzo con credenziali, più vicina ai segreti che alle scelte di raccolta.</p>
+    <div class="q"><span class="id">C-DEP-10</span>Where the backup destination is configured<span class="st pill open">open</span></div>
+    <p class="why">The configuration has only two families (what to collect, how many resources). The backup destination is an address with credentials, closer to the secrets than to the collection choices.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Una variabile d'ambiente <code>BIGBROTR_BACKUP_URL</code></b> (<code>s3://…</code> o <code>file:///…</code>) e le credenziali in un file segreto. Lo schema di <code>bigbrotr.toml</code> resta di due sezioni. Contro: una cosa importante vive fuori dal file principale (<code>config check</code> la mostra comunque).</div></li>
-      <li><span class="m">B</span><div><b>Una sezione <code>[backup]</code></b> con destinazione, orario e conservazione. Tutto in un posto. Contro: una terza famiglia di opzioni, e la tentazione di aggiungere orari e politiche configurabili.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>An environment variable <code>BIGBROTR_BACKUP_URL</code></b> (<code>s3://…</code> or <code>file:///…</code>) and the credentials in a secret file. The <code>bigbrotr.toml</code> schema keeps two sections. Con: an important setting lives outside the main file (<code>config check</code> shows it anyway).</div></li>
+      <li><span class="m">B</span><div><b>A <code>[backup]</code> section</b> with destination, schedule and retention. All in one place. Con: a third family of options, and the temptation to add configurable schedules and policies.</div></li>
     </ol>
   </div>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-11</span>Cosa succede se non c'è una destinazione di backup<span class="st pill open">da decidere</span></div>
-    <p class="why">Chi prova BigBrotr su un portatile non vuole configurare S3. Chi lo usa sul serio non deve accorgersi dopo un guasto che il backup non c'era.</p>
+    <div class="q"><span class="id">C-DEP-11</span>What happens if there is no backup destination<span class="st pill open">open</span></div>
+    <p class="why">Users who try BigBrotr on a laptop do not want to configure S3. Users who rely on it must not find out after a failure that there was no backup.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Parte comunque; <code>status</code>, <code>doctor</code> e un allarme lo dicono ogni giorno.</b> Nessun ostacolo alla prova, nessun silenzio. Contro: un avviso che qualcuno impara a ignorare.</div></li>
-      <li><span class="m">B</span><div><b>Rifiuta di partire senza destinazione</b>, salvo <code>BIGBROTR_BACKUP_URL=none</code>. Nessuno resta senza per caso. Contro: un ostacolo nei primi cinque minuti.</div></li>
-      <li><span class="m">C</span><div><b>Default su una cartella locale.</b> Sempre un backup. Contro: sullo stesso disco non protegge dal guasto più comune, e raddoppia il disco usato.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>It starts anyway; <code>status</code>, <code>doctor</code> and an alarm say so every day.</b> No obstacle to trying it, no silence. Con: a warning that people learn to ignore.</div></li>
+      <li><span class="m">B</span><div><b>Refuses to start without a destination</b>, unless <code>BIGBROTR_BACKUP_URL=none</code>. Nobody is left without one by accident. Con: an obstacle in the first five minutes.</div></li>
+      <li><span class="m">C</span><div><b>Default to a local folder.</b> Always a backup. Con: on the same disk it does not protect from the most common failure, and it doubles the disk used.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="ripristino">
-  <h2>Ripristino e prova di ripristino</h2>
-  <p>Un backup vale quanto il suo ripristino provato. La procedura è la stessa per una macchina nuova dopo un guasto, per tornare indietro da un aggiornamento, e per la prova periodica.</p>
+<section class="s" id="restore-and-restore-drill">
+  <h2>Restore and restore drill</h2>
+  <p>A backup is only as good as its tested restore. The procedure is the same for a new machine after a failure, for a rollback from an upgrade, and for the periodic drill.</p>
   <ol class="steps">
-    <li><div>Macchina nuova con la <b>stessa versione</b> di BigBrotr del backup (o più nuova: le migrazioni girano dopo) e i motori vuoti.</div></li>
-    <li><div><code>bigbrotr restore &lt;id&gt;</code>: su un terminale chiede di digitare l'id del backup; in uno script <code>--confirm=&lt;id&gt;</code> (C-CLI-6). PostgreSQL dal dump più recente, poi il record di ClickHouse da base più incrementi. Scrive solo in motori vuoti.</div></li>
-    <li><div><code>reconcile</code> (incluso nel restore): cursori ricostruiti da <code>sessions</code>, relay copiati tra i due motori dove mancano, identificativi di relay e sessioni portati sopra il massimo, così nulla viene mai riusato.</div></li>
-    <li><div>Tabelle derivate ricostruite in background da <code>maintain</code>; fino ad allora una ricerca per id risponde "index incomplete", non "not found".</div></li>
-    <li><div>Avvio dei ruoli: il buco tra il backup e oggi si riscarica dai relay, perché i cursori sono indietro.</div></li>
+    <li><div>A new machine with the <b>same version</b> of BigBrotr as the backup (or newer: migrations run after) and empty engines.</div></li>
+    <li><div><code>bigbrotr restore &lt;id&gt;</code>: on a terminal it asks you to type the backup id; in a script, <code>--confirm=&lt;id&gt;</code> (C-CLI-6). PostgreSQL from the newest dump, then the ClickHouse record from base plus increments. It writes only into empty engines.</div></li>
+    <li><div><code>reconcile</code> (part of restore): cursors rebuilt from <code>sessions</code>, relays copied between the two engines where missing, relay and session ids moved above the maximum, so nothing is ever reused.</div></li>
+    <li><div>Derived tables rebuilt in the background by <code>maintain</code>. Until then a search by id answers "index incomplete", not "not found".</div></li>
+    <li><div>Roles start: the gap between the backup and today is downloaded again from the relays, because the cursors are behind.</div></li>
   </ol>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr restore --list --from s3://my-bucket/bigbrotr</span>
 2027-05-08   increment   base 2027-05-01   verified <span class="ok">✓</span>
@@ -1076,37 +1076,37 @@ derived      id_index, tags: rebuilt by maintain after start (est. 2 h 40 min)
 <span class="ok">✓</span> restored in 1 h 43 min · start the roles: docker compose up -d
   Events that arrive again for the gap get their new arrival time as first_seen.
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Il dump di PostgreSQL (13:00) è più recente del record (03:10): è normale. <code>reconcile</code> porta i cursori allo stato di ClickHouse, così nessun cursore dichiara dati che non ci sono.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The PostgreSQL dump (13:00) is newer than the record (03:10): this is normal. <code>reconcile</code> brings the cursors to the ClickHouse state, so no cursor claims data that is not there.</p>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 960 330" role="img" aria-label="Sequenza del ripristino">
+  <div class="figure"><svg class="wide" viewBox="0 0 960 330" role="img" aria-label="Restore sequence">
     <defs><marker id="dR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
     <marker id="dRa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
     <rect x="20" y="16" width="140" height="36" rx="6" class="ba"/><text x="90" y="39" font-size="13" font-weight="600" text-anchor="middle">bigbrotr restore</text>
     <rect x="230" y="16" width="140" height="36" rx="6" class="bw"/><text x="300" y="39" font-size="13" font-weight="600" text-anchor="middle">backup</text>
     <rect x="440" y="16" width="140" height="36" rx="6" class="bi"/><text x="510" y="39" font-size="13" font-weight="600" text-anchor="middle">PostgreSQL</text>
     <rect x="650" y="16" width="140" height="36" rx="6" class="bo"/><text x="720" y="39" font-size="13" font-weight="600" text-anchor="middle">ClickHouse</text>
-    <rect x="830" y="16" width="110" height="36" rx="6" class="b"/><text x="885" y="39" font-size="13" font-weight="600" text-anchor="middle">relay</text>
+    <rect x="830" y="16" width="110" height="36" rx="6" class="b"/><text x="885" y="39" font-size="13" font-weight="600" text-anchor="middle">relays</text>
     <line x1="90" y1="52" x2="90" y2="316" class="ed"/><line x1="300" y1="52" x2="300" y2="316" class="ed"/><line x1="510" y1="52" x2="510" y2="316" class="ed"/><line x1="720" y1="52" x2="720" y2="316" class="ed"/><line x1="885" y1="52" x2="885" y2="316" class="ed"/>
-    <path d="M300,84 H512" class="e" marker-end="url(#dR)"/><text x="315" y="78" font-size="11.5">1 · pg_dump più recente</text>
-    <path d="M300,116 H718" class="e" marker-end="url(#dR)"/><text x="315" y="110" font-size="11.5">2 · RESTORE base + incrementi, per partizione</text>
-    <path d="M90,152 H718" class="ea" marker-end="url(#dRa)"/><text x="105" y="146" font-size="11.5">3 · leggi sessions, max id relay e sessione</text>
-    <path d="M90,184 H508" class="ea" marker-end="url(#dRa)"/><text x="105" y="178" font-size="11.5">4 · cursori da sessions, identità sopra il massimo</text>
-    <path d="M90,216 H718" class="e" marker-end="url(#dR)"/><text x="105" y="210" font-size="11.5">5 · scrub a campione: id e firma</text>
-    <path d="M90,248 H718" class="ed" marker-end="url(#dR)"/><text x="105" y="242" font-size="11.5" class="tm">6 · maintain: ricostruisce id_index e tags</text>
-    <path d="M885,284 H722" class="e" marker-end="url(#dR)"/><text x="736" y="278" font-size="11.5">7 · collect: il buco di nuovo</text>
-    <text x="736" y="306" font-size="11" class="tm">first_seen = nuovo arrivo</text>
+    <path d="M300,84 H512" class="e" marker-end="url(#dR)"/><text x="315" y="78" font-size="11.5">1 · newest pg_dump</text>
+    <path d="M300,116 H718" class="e" marker-end="url(#dR)"/><text x="315" y="110" font-size="11.5">2 · RESTORE base + increments, per partition</text>
+    <path d="M90,152 H718" class="ea" marker-end="url(#dRa)"/><text x="105" y="146" font-size="11.5">3 · read sessions, max relay and session id</text>
+    <path d="M90,184 H508" class="ea" marker-end="url(#dRa)"/><text x="105" y="178" font-size="11.5">4 · cursors from sessions, ids above the maximum</text>
+    <path d="M90,216 H718" class="e" marker-end="url(#dR)"/><text x="105" y="210" font-size="11.5">5 · sample scrub: id and signature</text>
+    <path d="M90,248 H718" class="ed" marker-end="url(#dR)"/><text x="105" y="242" font-size="11.5" class="tm">6 · maintain: rebuilds id_index and tags</text>
+    <path d="M885,284 H722" class="e" marker-end="url(#dR)"/><text x="736" y="278" font-size="11.5">7 · collect: the gap again</text>
+    <text x="736" y="306" font-size="11" class="tm">first_seen = new arrival</text>
   </svg>
-  <div class="cap">Il ripristino non cancella niente e non riusa mai un identificativo: un relay ha lo stesso id prima e dopo, e una sessione nuova non può fondersi con una vecchia.</div></div>
+  <div class="cap">Restore deletes nothing and never reuses an id. A relay has the same id before and after, and a new session cannot merge with an old one.</div></div>
 
-  <h3>La prova di ripristino</h3>
-  <p><code>bigbrotr restore --drill</code> ripristina in un database temporaneo sulla stessa macchina, con la rete in uscita bloccata per i ruoli (niente raccolta, niente pubblicazione NIP-66 con la tua chiave), confronta i conteggi con l'origine al momento del backup e cancella il database temporaneo. Richiede spazio libero pari al backup. <code>maintain</code> lo propone una volta al mese; <code>status</code> mostra la data dell'ultima prova riuscita.</p>
+  <h3>The restore drill</h3>
+  <p><code>bigbrotr restore --drill</code> restores into a temporary database on the same machine, with outbound network blocked for the roles (no collection, no NIP-66 publishing with your key). It compares the counts with the source at backup time and deletes the temporary database. It needs free space equal to the backup. <code>maintain</code> suggests it once a month; <code>status</code> shows the date of the last successful drill.</p>
 </section>
 
-<section class="s" id="monitoraggio">
-  <h2>Monitoraggio</h2>
-  <p>Tre livelli, dal più semplice al più completo: <code>bigbrotr status</code> per un'occhiata, l'endpoint <code>/metrics</code> di ogni ruolo per Prometheus, e il profilo <code>observe</code> che porta Prometheus e Alertmanager con le regole di allarme già scritte. Un processo morto non può dare l'allarme da solo: per questo gli allarmi stanno fuori dal binario.</p>
+<section class="s" id="monitoring">
+  <h2>Monitoring</h2>
+  <p>Three levels, from the simplest to the most complete: <code>bigbrotr status</code> for a quick look, the <code>/metrics</code> endpoint of each role for Prometheus, and the <code>observe</code> profile, which brings Prometheus and Alertmanager with the alert rules already written. A dead process cannot raise the alarm by itself: so alerts live outside the binary.</p>
 
-  <h3><code>bigbrotr status</code> su una macchina grande</h3>
+  <h3><code>bigbrotr status</code> on a large machine</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr status</span>
 bigbrotr 0.6.0 · config 9f2c41e0 · up 6 d 4 h · schema ch 0011 pg 0007
 
@@ -1125,17 +1125,17 @@ backup    last ok 2027-05-08 03:10 (20 h ago) · 14.2 GB · drill ok 2027-04-30
 clock     offset 3 ms
 alarms    none
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Una schermata per l'operatore: per ogni ruolo lo stato e le tre o quattro cifre che dicono se sta bene. <code>--watch</code> la ridisegna ogni 2 s; <code>--json</code> la stampa come documento <code>bigbrotr.status/1</code>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> One screen for the operator: for each role, the state and the three or four numbers that say if it is healthy. <code>--watch</code> redraws it every 2 s; <code>--json</code> prints it as a <code>bigbrotr.status/1</code> document.</p>
 
-  <h3>Dove si misura il ritardo</h3>
-  <p>Ogni stadio del percorso caldo ha la sua metrica di ritardo, così una coda che cresce si vede nel punto in cui cresce e non solo alla fine.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 960 200" role="img" aria-label="Stadi e metriche di ritardo">
+  <h3>Where lag is measured</h3>
+  <p>Each stage of the hot path has its own lag metric. So a growing queue shows where it grows, not only at the end.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 960 200" role="img" aria-label="Lag stages and metrics">
     <defs><marker id="dL" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
-    <rect x="20" y="40" width="140" height="54" rx="8" class="b"/><text x="90" y="64" font-size="13" font-weight="600" text-anchor="middle">socket</text><text x="90" y="82" font-size="11" text-anchor="middle" class="tm">ricevuto</text>
-    <rect x="210" y="40" width="140" height="54" rx="8" class="b"/><text x="280" y="64" font-size="13" font-weight="600" text-anchor="middle">ammissione</text><text x="280" y="82" font-size="11" text-anchor="middle" class="tm">id, firma, dedupe</text>
-    <rect x="400" y="40" width="140" height="54" rx="8" class="ba"/><text x="470" y="64" font-size="13" font-weight="600" text-anchor="middle">epoca</text><text x="470" y="82" font-size="11" text-anchor="middle" class="tm">buffer ~2 s</text>
-    <rect x="590" y="40" width="140" height="54" rx="8" class="bo"/><text x="660" y="64" font-size="13" font-weight="600" text-anchor="middle">confermato</text><text x="660" y="82" font-size="11" text-anchor="middle" class="tm">catena + cursori</text>
-    <rect x="780" y="40" width="160" height="54" rx="8" class="b2"/><text x="860" y="64" font-size="13" font-weight="600" text-anchor="middle">derivate</text><text x="860" y="82" font-size="11" text-anchor="middle" class="tm">id_index, tags</text>
+    <rect x="20" y="40" width="140" height="54" rx="8" class="b"/><text x="90" y="64" font-size="13" font-weight="600" text-anchor="middle">socket</text><text x="90" y="82" font-size="11" text-anchor="middle" class="tm">received</text>
+    <rect x="210" y="40" width="140" height="54" rx="8" class="b"/><text x="280" y="64" font-size="13" font-weight="600" text-anchor="middle">admission</text><text x="280" y="82" font-size="11" text-anchor="middle" class="tm">id, signature, dedupe</text>
+    <rect x="400" y="40" width="140" height="54" rx="8" class="ba"/><text x="470" y="64" font-size="13" font-weight="600" text-anchor="middle">epoch</text><text x="470" y="82" font-size="11" text-anchor="middle" class="tm">buffer ~2 s</text>
+    <rect x="590" y="40" width="140" height="54" rx="8" class="bo"/><text x="660" y="64" font-size="13" font-weight="600" text-anchor="middle">confirmed</text><text x="660" y="82" font-size="11" text-anchor="middle" class="tm">chain + cursors</text>
+    <rect x="780" y="40" width="160" height="54" rx="8" class="b2"/><text x="860" y="64" font-size="13" font-weight="600" text-anchor="middle">derived</text><text x="860" y="82" font-size="11" text-anchor="middle" class="tm">id_index, tags</text>
     <path d="M160,67 H208" class="ea" marker-end="url(#dL)"/><path d="M350,67 H398" class="ea" marker-end="url(#dL)"/><path d="M540,67 H588" class="ea" marker-end="url(#dL)"/><path d="M730,67 H778" class="ed"/>
     <g font-family="IBM Plex Mono, monospace" font-size="10.5" class="tm">
       <text x="90" y="124" text-anchor="middle">bb_net_read_pause</text><text x="90" y="138" text-anchor="middle">_seconds_total</text>
@@ -1144,11 +1144,11 @@ alarms    none
       <text x="660" y="124" text-anchor="middle">bb_bigbrotr_live_lag</text><text x="660" y="138" text-anchor="middle">_seconds (p95 ≤ 5 s)</text>
       <text x="860" y="124" text-anchor="middle">bb_store_derived_lag</text><text x="860" y="138" text-anchor="middle">_seconds (≤ 24 h)</text>
     </g>
-    <text x="470" y="180" font-size="11.5" text-anchor="middle" class="tm">sotto tutto: bb_store_chain_seconds, bb_store_parts_max, bb_store_merge_pool_ratio, bb_store_governor_credit_ratio</text>
+    <text x="470" y="180" font-size="11.5" text-anchor="middle" class="tm">under all: bb_store_chain_seconds, bb_store_parts_max, bb_store_merge_pool_ratio, bb_store_governor_credit_ratio</text>
   </svg>
-  <div class="cap">Il ritardo live misurato è dalla ricezione alla conferma: obiettivo p95 ≤ 5 s (un'epoca di 2 s più la catena).</div></div>
+  <div class="cap">Measured live lag is from receipt to confirmation: target p95 ≤ 5 s (one 2 s epoch plus the chain).</div></div>
 
-  <h3>L'endpoint <code>/metrics</code></h3>
+  <h3>The <code>/metrics</code> endpoint</h3>
   <div class="term"><span class="p">$</span> <span class="cmd">docker compose exec prometheus wget -qO- http://collect:9464/metrics | grep -v '^#' | head -24</span>
 bb_net_sockets{state="live"} 1482
 bb_net_sockets{state="history"} 64
@@ -1175,21 +1175,21 @@ bb_store_wanted_rows 41220
 bb_store_disk_free_ratio 0.66
 bb_bigbrotr_clock_offset_seconds 0.003
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Nomi con il prefisso del crate che li registra (<code>bb_&lt;crate&gt;_</code>), così ogni corsia del codice possiede le sue metriche. Nessuna etichetta per relay: con 20,000 relay sarebbero 20,000 serie per metrica; il dettaglio per relay è in <code>bigbrotr relay show &lt;url&gt;</code>. L'endpoint ascolta solo nella rete interna: qui lo si legge dal container di Prometheus (profilo <code>observe</code>).</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Names carry the prefix of the crate that registers them (<code>bb_&lt;crate&gt;_</code>), so each code lane owns its metrics. No per-relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in <code>bigbrotr relay show &lt;url&gt;</code>. The endpoint listens only in the internal network: here we read it from the Prometheus container (profile <code>observe</code>).</p>
 
-  <h3>Gli allarmi</h3>
+  <h3>The alerts</h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Allarme</th><th>Condizione</th><th>Cosa significa</th></tr></thead>
+    <thead><tr><th>Alert</th><th>Condition</th><th>What it means</th></tr></thead>
     <tbody>
-      <tr><td class="k">BigBrotrDown</td><td><code>up == 0</code> per 2 min</td><td>Un ruolo non risponde. Il motivo più comune: OOM, controllare <code>docker compose ps</code></td></tr>
-      <tr><td class="k">LiveLagHigh</td><td>p95 del ritardo live &gt; 5 s per 5 min</td><td>La catena o ClickHouse non tengono il passo</td></tr>
-      <tr><td class="k">HistoryCreditZero</td><td>credito 0 per 30 min</td><td>Il regolatore ha fermato lo storico: parti, merge o disco</td></tr>
-      <tr><td class="k">InsertRejected</td><td>qualsiasi insert rifiutato</td><td>ClickHouse ha detto no: disco o troppe parti. Mai normale</td></tr>
-      <tr><td class="k">RepeatedBodies</td><td>&gt; 1% per 15 min</td><td>La mappa di deduplica sbaglia: memoria troppo piccola o bug</td></tr>
-      <tr><td class="k">DerivedLag</td><td>&gt; 24 h</td><td>Indici derivati indietro: le ricerche per id e tag rispondono "index incomplete"</td></tr>
-      <tr><td class="k">DiskLow</td><td>libero &lt; 30% per 10 min</td><td>Mancano le soglie di guardia; aggiungere disco o <code>keep</code></td></tr>
-      <tr><td class="k">ClockOffset</td><td>|offset| &gt; 100 ms per 10 min</td><td>I tempi di primo avvistamento diventano inaffidabili</td></tr>
-      <tr><td class="k">BackupStale</td><td>ultimo backup riuscito &gt; 26 h</td><td>Proposta: il backup non va o non è configurato</td></tr>
+      <tr><td class="k">BigBrotrDown</td><td><code>up == 0</code> for 2 min</td><td>A role does not answer. Most common reason: OOM, check <code>docker compose ps</code></td></tr>
+      <tr><td class="k">LiveLagHigh</td><td>live lag p95 &gt; 5 s for 5 min</td><td>The chain or ClickHouse cannot keep up</td></tr>
+      <tr><td class="k">HistoryCreditZero</td><td>credit 0 for 30 min</td><td>The governor stopped history: parts, merges or disk</td></tr>
+      <tr><td class="k">InsertRejected</td><td>any rejected insert</td><td>ClickHouse said no: disk or too many parts. Never normal</td></tr>
+      <tr><td class="k">RepeatedBodies</td><td>&gt; 1% for 15 min</td><td>The dedup map is wrong: memory too small or a bug</td></tr>
+      <tr><td class="k">DerivedLag</td><td>&gt; 24 h</td><td>Derived indexes behind: searches by id and tag answer "index incomplete"</td></tr>
+      <tr><td class="k">DiskLow</td><td>free &lt; 30% for 10 min</td><td>Close to the guard thresholds; add disk or <code>keep</code></td></tr>
+      <tr><td class="k">ClockOffset</td><td>|offset| &gt; 100 ms for 10 min</td><td>First sighting times become unreliable</td></tr>
+      <tr><td class="k">BackupStale</td><td>last successful backup &gt; 26 h</td><td>Proposed: backup does not work or is not configured</td></tr>
     </tbody>
   </table></div>
   <pre class="code"><span class="c"># deploy/observe/alerts.yml · shipped with the observe profile (excerpt)</span>
@@ -1211,17 +1211,17 @@ bb_bigbrotr_clock_offset_seconds 0.003
       - <span class="k">alert:</span> ClockOffset
         <span class="k">expr:</span> abs(bb_bigbrotr_clock_offset_seconds) &gt; 0.1
         <span class="k">for:</span> 10m</pre>
-  <p class="small muted">Le soglie vengono dal piano (ARCHITECTURE, "Metrics"). Alertmanager manda le notifiche dove l'utente sceglie: email, webhook, ntfy, Matrix; il file d'esempio ha un webhook commentato.</p>
+  <p class="small muted">The thresholds come from the plan (ARCHITECTURE, "Metrics"). Alertmanager sends notifications where the user chooses: email, webhook, ntfy, Matrix. The example file has a commented webhook.</p>
 
-  <h3>Salute dei processi</h3>
+  <h3>Process health</h3>
   <dl class="kv">
-    <dt>/healthz</dt><dd>Il processo è vivo. Sempre 200 finché il processo risponde.</dd>
-    <dt>/readyz</dt><dd>Il ruolo fa il suo lavoro: per <code>collect</code>, motori raggiungibili e un'epoca confermata negli ultimi 30 s. 503 altrimenti, con il motivo nel corpo.</dd>
-    <dt>bigbrotr health ROLE</dt><dd>Lo stesso controllo dall'interno del container, per l'healthcheck di Compose: nessun <code>curl</code> nell'immagine.</dd>
+    <dt>/healthz</dt><dd>The process is alive. Always 200 while the process answers.</dd>
+    <dt>/readyz</dt><dd>The role does its job: for <code>collect</code>, engines reachable and an epoch confirmed in the last 30 s. Otherwise 503, with the reason in the body.</dd>
+    <dt>bigbrotr health ROLE</dt><dd>The same check from inside the container, for the Compose healthcheck: no <code>curl</code> in the image.</dd>
   </dl>
-  <p class="small muted">Gli endpoint ascoltano su 127.0.0.1 con il binario; in Compose sull'indirizzo interno del container, mai pubblicato sull'host.</p>
+  <p class="small muted">With the binary, the endpoints listen on 127.0.0.1. In Compose, on the internal container address, never published on the host.</p>
 
-  <h3>La stessa vista nell'interfaccia web</h3>
+  <h3>The same view in the web interface</h3>
   <div class="screen"><div class="bar"><i></i><i></i><i></i><span class="url">http://localhost:7070/status</span></div><div class="body">
     <div class="tiles">
       <div class="tile"><span>collect</span><b class="ok">running</b><span>1,482 relays live</span></div>
@@ -1239,33 +1239,33 @@ bb_bigbrotr_clock_offset_seconds 0.003
       <tr><td>history, oldest open window</td><td class="num">2025-11</td><td class="num">—</td><td>since 2020-01</td></tr>
     </tbody></table>
   </div></div>
-  <p class="termcap"><span class="pill mock">mockup</span> L'interfaccia web arriva con la v0.11; fino ad allora la stessa informazione è in <code>status</code>. Vedi <a href="web.html">Interfaccia web</a>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The web interface comes with v0.11. Until then the same information is in <code>status</code>. See <a href="web.html">Web interface</a>.</p>
 
   <div class="choice">
-    <div class="q"><span class="id">C-DEP-12</span>Cosa porta il prodotto per il monitoraggio<span class="st pill open">da decidere</span></div>
-    <p class="why">Un utente piccolo vuole sapere solo se funziona; un utente grande vuole allarmi. Mantenere una dashboard è lavoro che invecchia a ogni metrica cambiata.</p>
+    <div class="q"><span class="id">C-DEP-12</span>What the product brings for monitoring<span class="st pill open">open</span></div>
+    <p class="why">A small user only wants to know if it works; a large user wants alerts. A dashboard is work that gets old with each changed metric.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b><code>/metrics</code> su ogni ruolo, <code>status</code>, e un profilo <code>observe</code> con Prometheus, Alertmanager e le regole.</b> Allarmi pronti, niente da disegnare. Contro: chi vuole grafici porta il proprio Grafana.</div></li>
-      <li><span class="m">B</span><div><b>Anche una dashboard Grafana</b> nel profilo. Grafici subito. Contro: un file JSON grande da tenere allineato a ogni metrica; la proposta D15 del piano non spedisce dashboard nel prodotto: <code>status</code> e Alertmanager bastano all'operatore.</div></li>
-      <li><span class="m">C</span><div><b>Solo <code>/metrics</code>.</b> Minimo. Contro: le soglie di allarme, che sono conoscenza del prodotto, finiscono riscritte male da ogni utente.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b><code>/metrics</code> on each role, <code>status</code>, and an <code>observe</code> profile with Prometheus, Alertmanager and the rules.</b> Alerts ready, nothing to draw. Con: users who want graphs bring their own Grafana.</div></li>
+      <li><span class="m">B</span><div><b>Also a Grafana dashboard</b> in the profile. Graphs at once. Con: a large JSON file to keep aligned with each metric; proposal D15 of the plan ships no dashboard in the product: <code>status</code> and Alertmanager are enough for the operator.</div></li>
+      <li><span class="m">C</span><div><b>Only <code>/metrics</code>.</b> Minimal. Con: the alert thresholds, which are product knowledge, end up badly rewritten by each user.</div></li>
     </ol>
   </div>
 </section>
 
-<section class="s" id="guasti">
-  <h2>Quando qualcosa va storto</h2>
-  <p>Ogni sintomo ha una riga di <code>status</code> che lo mostra, una causa probabile e una prima azione. Tutto ciò che viene dai relay (firme sbagliate, relay lenti, relay che chiudono) non è un errore del sistema: diventa uno stato di sessione e un contatore, mai un crash.</p>
+<section class="s" id="when-something-goes-wrong">
+  <h2>When something goes wrong</h2>
+  <p>Each symptom has a <code>status</code> line that shows it, a likely cause and a first action. Everything that comes from relays (bad signatures, slow relays, relays that close) is not a system error. It becomes a session state and a counter, never a crash.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Sintomo</th><th>Dove si vede</th><th>Causa probabile</th><th>Prima azione</th></tr></thead>
+    <thead><tr><th>Symptom</th><th>Where you see it</th><th>Likely cause</th><th>First action</th></tr></thead>
     <tbody>
-      <tr><td>Storico fermo da ore</td><td><code>governor credit 0 %</code></td><td>Parti oltre 300, merge saturi, o disco sotto la guardia dello storico</td><td><code>bigbrotr status --why credit</code> dice quale ingresso; spesso basta aspettare i merge</td></tr>
-      <tr><td>Ritardo live alto</td><td><code>live p95</code> &gt; 5 s</td><td>Catena lenta: disco lento (fsync), troppi mesi caldi</td><td>Controllare <code>chain</code>: oltre il 50% dell'epoca il disco non regge; spostare ClickHouse su SSD</td></tr>
-      <tr><td><code>collect</code> riavviato di continuo</td><td><code>docker compose ps</code>: restarting; allarme Down</td><td>OOM: troppe <code>connections</code> per la quota</td><td><code>bigbrotr config check</code>: segnala socket oltre la quota; ridurre <code>connections</code> o alzare <code>memory</code></td></tr>
-      <tr><td>Corpi ripetuti oltre 1%</td><td><code>repeated bodies</code></td><td>Mappa di deduplica troppo piccola per il ritmo</td><td>Più <code>memory</code>; nessun dato sbagliato, solo lavoro ripetuto</td></tr>
-      <tr><td>Insert rifiutati</td><td>allarme InsertRejected</td><td>Disco sotto <code>disk_free_min</code> o oltre 3,000 parti</td><td>Liberare disco; la raccolta riprende da sola, nessuna epoca confermata è persa</td></tr>
-      <tr><td>Un relay non dà eventi</td><td><code>bigbrotr relay show &lt;url&gt;</code></td><td>Il relay chiede AUTH, limita, o è giù</td><td>Lo stato della sessione lo dice (<code>refused_auth</code>, <code>rate_limited</code>, <code>interrupted</code>)</td></tr>
-      <tr><td>Ricerca per id: "index incomplete"</td><td>allarme DerivedLag</td><td>Indici derivati in ricostruzione dopo un restore o un ritardo</td><td>Aspettare <code>maintain</code>; la risposta non è "not found" apposta</td></tr>
-      <tr><td><code>doctor</code> esce con 3</td><td>riga <code>invariants</code></td><td>Un invariante violato: bug o corruzione</td><td>Non cancellare nulla; <code>bigbrotr reconcile</code>, poi <code>scrub</code>; aprire una issue con <code>doctor --json</code></td></tr>
+      <tr><td>History stopped for hours</td><td><code>governor credit 0 %</code></td><td>Parts above 300, merges saturated, or disk below the history guard</td><td><code>bigbrotr status --why credit</code> says which input; often waiting for the merges is enough</td></tr>
+      <tr><td>High live lag</td><td><code>live p95</code> &gt; 5 s</td><td>Slow chain: slow disk (fsync), too many hot months</td><td>Check <code>chain</code>: above 50% of the epoch the disk cannot keep up; move ClickHouse to SSD</td></tr>
+      <tr><td><code>collect</code> restarts all the time</td><td><code>docker compose ps</code>: restarting; Down alert</td><td>OOM: too many <code>connections</code> for the share</td><td><code>bigbrotr config check</code>: reports sockets above the share; lower <code>connections</code> or raise <code>memory</code></td></tr>
+      <tr><td>Repeated bodies above 1%</td><td><code>repeated bodies</code></td><td>Dedup map too small for the rate</td><td>More <code>memory</code>; no wrong data, only repeated work</td></tr>
+      <tr><td>Rejected inserts</td><td>InsertRejected alert</td><td>Disk below <code>disk_free_min</code> or above 3,000 parts</td><td>Free disk; collection resumes by itself, no confirmed epoch is lost</td></tr>
+      <tr><td>A relay gives no events</td><td><code>bigbrotr relay show &lt;url&gt;</code></td><td>The relay asks for AUTH, rate limits, or is down</td><td>The session state says so (<code>refused_auth</code>, <code>rate_limited</code>, <code>interrupted</code>)</td></tr>
+      <tr><td>Search by id: "index incomplete"</td><td>DerivedLag alert</td><td>Derived indexes rebuilding after a restore or a delay</td><td>Wait for <code>maintain</code>; the answer is not "not found" on purpose</td></tr>
+      <tr><td><code>doctor</code> exits with 3</td><td><code>invariants</code> line</td><td>A violated invariant: bug or corruption</td><td>Delete nothing; <code>bigbrotr reconcile</code>, then <code>scrub</code>; open an issue with <code>doctor --json</code></td></tr>
     </tbody>
   </table></div>
   <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr status --why credit</span>
@@ -1278,20 +1278,20 @@ governor  credit 0 % for 41 min
   → merges are behind the inserts. Credit comes back when parts &lt; 150 and merges &lt; 0.7.
     Usual cause on this machine: an HDD under ClickHouse, or memory below 16GB.
 </div>
-  <p class="termcap"><span class="pill mock">mockup</span> Le soglie sono quelle del regolatore nel piano (ARCHITECTURE, "Governor"; nel codice <code>governor</code>). Il comando non cambia nulla: spiega.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> The thresholds are those of the governor in the plan (ARCHITECTURE, "Governor"; in the code <code>governor</code>). The command changes nothing: it explains.</p>
 </section>
 
-<section class="s" id="aperto">
-  <h2>Cosa non è verificato</h2>
+<section class="s" id="what-is-not-verified">
+  <h2>What is not verified</h2>
   <ul>
-    <li>Tutti i coefficienti del calcolatore tranne le copie per evento: lo studio B1 su un mese del corpus li sostituisce prima della v0.2.</li>
-    <li>Il minimo di memoria (spike S19), la memoria dei processi accessori (spike S20) e quella di <code>census</code> e <code>maintain</code> (misura da aggiungere): fino ad allora 8 GB è un obiettivo, non una promessa.</li>
-    <li>La dimensione reale degli incrementi di backup con i merge attivi; il tempo di ripristino a 300 MB/s.</li>
-    <li>La build statica musl con <code>secp256k1</code> su aarch64; le immagini arm64 di ClickHouse 26.8 su Raspberry Pi 5.</li>
-    <li>Che i profili di Compose si comportino come descritto con <code>COMPOSE_PROFILES</code> in <code>.env</code>, che <code>docker compose run --rm cli</code> funzioni con il profilo <code>cli</code> spento, e che l'override della chiave NIP-66 aggiunga il segreto a <code>census</code> senza togliere gli altri.</li>
-    <li>Che <code>wget</code> sia nell'immagine di ClickHouse 26.8 (healthcheck su <code>/ping</code>) e nell'immagine di Prometheus.</li>
-    <li>I valori della sovrascrittura di ClickHouse per poca memoria.</li>
-    <li>Le versioni di Prometheus e Alertmanager nei mockup.</li>
+    <li>All calculator coefficients except copies per event: study B1 on one month of the corpus replaces them before v0.2.</li>
+    <li>The memory minimum (spike S19), the memory of the side processes (spike S20) and that of <code>census</code> and <code>maintain</code> (measurement to add). Until then 8 GB is a target, not a promise.</li>
+    <li>The real size of backup increments with merges running; the restore time at 300 MB/s.</li>
+    <li>The static musl build with <code>secp256k1</code> on aarch64; the arm64 images of ClickHouse 26.8 on Raspberry Pi 5.</li>
+    <li>That Compose profiles behave as described with <code>COMPOSE_PROFILES</code> in <code>.env</code>; that <code>docker compose run --rm cli</code> works with the <code>cli</code> profile off; and that the NIP-66 key override adds the secret to <code>census</code> without removing the others.</li>
+    <li>That <code>wget</code> is in the ClickHouse 26.8 image (healthcheck on <code>/ping</code>) and in the Prometheus image.</li>
+    <li>The values of the ClickHouse low-memory override.</li>
+    <li>The Prometheus and Alertmanager versions in the mockups.</li>
   </ul>
 </section>
 

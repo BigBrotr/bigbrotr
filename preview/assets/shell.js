@@ -1,25 +1,25 @@
-// The product preview's frame: the violet top bar with the logo, and the chapter index.
+// The product preview frame: the violet top bar with the logo, and the chapter index.
 (function () {
   var PAGES = [
-    { g: "Il prodotto" },
-    { f: "index.html", n: "00", t: "Mappa" },
-    { f: "product.html", n: "01", t: "Visione, utenti, principi" },
-    { f: "system.html", n: "02", t: "Come funziona" },
-    { g: "Il cuore tecnico" },
-    { f: "collect.html", n: "03", t: "Raccolta e sincronizzazione" },
-    { f: "flow.html", n: "04", t: "Code e colli di bottiglia" },
-    { f: "data.html", n: "05", t: "Modello dati e archiviazione" },
-    { f: "config.html", n: "06", t: "Configurazione" },
-    { f: "census.html", n: "07", t: "Scoperta e monitoraggio" },
-    { g: "Usarlo" },
-    { f: "cli.html", n: "08", t: "Riga di comando" },
-    { f: "web.html", n: "09", t: "Interfaccia web" },
+    { g: "The product" },
+    { f: "index.html", n: "00", t: "Map" },
+    { f: "product.html", n: "01", t: "Vision, users, principles" },
+    { f: "system.html", n: "02", t: "How it works" },
+    { g: "The technical core" },
+    { f: "collect.html", n: "03", t: "Collection and sync" },
+    { f: "flow.html", n: "04", t: "Queues and bottlenecks" },
+    { f: "data.html", n: "05", t: "Data model and storage" },
+    { f: "config.html", n: "06", t: "Configuration" },
+    { f: "census.html", n: "07", t: "Discovery and monitoring" },
+    { g: "Using it" },
+    { f: "cli.html", n: "08", t: "Command line" },
+    { f: "web.html", n: "09", t: "Web interface" },
     { f: "api.html", n: "10", t: "SQL, API, export, relay, MCP" },
-    { f: "deploy.html", n: "11", t: "Installare e gestire" },
-    { g: "Costruirlo" },
-    { f: "code.html", n: "12", t: "Codice, moduli e test" },
-    { f: "roadmap.html", n: "13", t: "Release e percorso critico" },
-    { f: "choices.html", n: "14", t: "Tutte le scelte" }
+    { f: "deploy.html", n: "11", t: "Install and operate" },
+    { g: "Building it" },
+    { f: "code.html", n: "12", t: "Code, modules and tests" },
+    { f: "roadmap.html", n: "13", t: "Releases and critical path" },
+    { f: "choices.html", n: "14", t: "All choices" }
   ];
   var here = location.pathname.split("/").pop() || "index.html";
   if (!PAGES.some(function (p) { return p.f === here; })) here = "index.html";
@@ -28,9 +28,9 @@
   var bar = document.createElement("header");
   bar.className = "topbar";
   bar.innerHTML = '<a class="brand" href="index.html"><img src="assets/brand/mark.svg" alt=""><b>BigBrotr</b></a>' +
-    '<span class="where">Anteprima del prodotto · ' + (cur ? cur.n + " " + cur.t : "") + '</span>' +
-    '<a class="xlink" href="../style/index.html">Sistema di design →</a>' +
-    '<span class="live"><span class="recdot blink" aria-hidden="true"></span>Design · bozza</span>';
+    '<span class="where">Product preview · ' + (cur ? cur.n + " " + cur.t : "") + '</span>' +
+    '<a class="xlink" href="../style/index.html">Design system →</a>' +
+    '<span class="live"><span class="recdot blink" aria-hidden="true"></span>Design · draft</span>';
   document.body.insertBefore(bar, document.body.firstChild);
 
   var side = document.querySelector(".side");

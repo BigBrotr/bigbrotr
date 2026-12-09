@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr · Visione, utenti, principi</title>
+<title>BigBrotr · Vision, users, principles</title>
 <link rel="stylesheet" href="assets/site.css">
 <style>
 /* page-specific rules only; every colour comes from the tokens in site.css */
@@ -33,30 +33,30 @@ h3 .pill { vertical-align: 3px; margin-left: 6px; }
 </head>
 <body>
 <div class="shell">
-<aside class="side" aria-label="Indice"></aside>
+<aside class="side" aria-label="Contents"></aside>
 <main class="page">
 
-<div class="crumb"><a href="index.html">BigBrotr</a> · Il prodotto</div>
-<h1>Visione, utenti, principi</h1>
-<p class="lead">Perché BigBrotr esiste, le regole che lo tengono semplice, chi lo installa e cosa ci fa, passo per passo dall'installazione alla prima risposta. In fondo: cosa BigBrotr non è, e le parole che userà.</p>
+<div class="crumb"><a href="index.html">BigBrotr</a> · The product</div>
+<h1>Vision, users, principles</h1>
+<p class="lead">Why BigBrotr exists, the rules that keep it simple, who installs it and what they do with it, step by step from installation to the first answer. At the end: what BigBrotr is not, and the words it will use.</p>
 
 <!-- ============================================================ -->
-<section class="s" id="visione">
-  <h2>La visione</h2>
-  <p>Nostr non ha un centro. Gli eventi stanno sui relay, ogni relay ne ha una parte, lo stesso evento sta su molti relay e nessuno sa quali. Chi vuole capire la rete (quanto si replica un evento, quali relay perdono dati, quali sono raggiungibili, chi vede per primo cosa) oggi deve scriversi un crawler. Chi vuole conservare una parte della rete deve scriversi un archivio.</p>
-  <p><b>BigBrotr è quel crawler e quell'archivio, fatti bene una volta, per chiunque.</b> Un software open source in Rust che installi sulla tua macchina. Scopre i relay, li sorveglia, raccoglie gli eventi pubblici dal vivo e dallo storico, verifica che ogni evento sia autentico, ne tiene un solo corpo e ricorda ogni relay su cui l'ha visto, con il primo istante e il metodo. Poi risponde: da riga di comando, in SQL, con export Parquet e JSONL, con un'API HTTP; più avanti come relay d'archivio, come server MCP e con un'interfaccia web.</p>
+<section class="s" id="vision">
+  <h2>The vision</h2>
+  <p>Nostr has no center. Events live on relays. Each relay has a part of them, the same event is on many relays, and nobody knows which ones. To understand the network today (how much an event replicates, which relays lose data, which ones are reachable, who sees what first), you must write your own crawler. To keep a part of the network, you must write your own archive.</p>
+  <p><b>BigBrotr is that crawler and that archive, done well once, for everyone.</b> It is open-source software in Rust that you install on your own machine. It discovers relays and monitors them. It collects public events, live and from history. It verifies that each event is authentic and keeps one body of it. It remembers every relay where it saw the event, with the first instant and the method. Then it answers: from the command line, in SQL, with Parquet and JSONL export, with an HTTP API; later as an archive relay, as an MCP server and with a web interface.</p>
 
   <div class="promise">
-    <div class="card"><b class="big">Tutta la rete, o la tua parte</b><p>Lo stesso binario raccoglie da un relay o da migliaia. Cambi i valori in un file, non il programma.</p></div>
-    <div class="card"><b class="big">Ogni evento con la sua provenienza</b><p>Quale relay lo aveva, da quando, come lo sappiamo. Gli archivi Nostr noti non lo conservano.</p></div>
-    <div class="card"><b class="big">Mai oltre i tuoi limiti</b><p>RAM, disco, banda e connessioni hanno un tetto. Vicino al tetto rallenta; non cade e non perde dati in silenzio.</p></div>
-    <div class="card"><b class="big">Risposte oneste</b><p>Quello che non ha chiesto a un relay è "sconosciuto", mai "zero". Ogni numero dice su quale copertura poggia.</p></div>
+    <div class="card"><b class="big">The whole network, or your part</b><p>The same binary collects from one relay or from thousands. You change values in a file, not the program.</p></div>
+    <div class="card"><b class="big">Every event with its provenance</b><p>Which relay had it, since when, how we know. The known Nostr archives do not keep this.</p></div>
+    <div class="card"><b class="big">Never past your limits</b><p>RAM, disk, bandwidth and connections have a ceiling. Near the ceiling it slows down; it does not crash and does not lose data silently.</p></div>
+    <div class="card"><b class="big">Honest answers</b><p>What it did not ask a relay is "unknown", never "zero". Every number says which coverage it rests on.</p></div>
   </div>
 
-  <h3>L'idea centrale: un corpo, molti avvistamenti</h3>
-  <p>Lo stesso evento arriva da molti relay. BigBrotr lo verifica e lo conserva una volta sola, e per ogni relay scrive una riga piccola: l'<b>avvistamento</b>. Nell'archivio del predecessore ci sono 23.1 avvistamenti per evento <span class="pill meas">meas</span>. Gli avvistamenti sono la parte che nessun relay ti ridà: se non li registri quando passano, sono persi.</p>
+  <h3>The central idea: one body, many sightings</h3>
+  <p>The same event arrives from many relays. BigBrotr verifies it and stores it only once, and for each relay it writes one small row: the <b>sighting</b>. In the predecessor's archive there are 23.1 sightings per event <span class="pill meas">meas</span>. Sightings are the part that no relay gives you back: if you do not record them when they pass, they are lost.</p>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 960 330" role="img" aria-label="Tre relay mandano lo stesso evento E1; l'ammissione lo verifica; la tabella events tiene un corpo per id, la tabella sightings una riga per ogni coppia evento e relay.">
+  <div class="figure"><svg class="wide" viewBox="0 0 960 330" role="img" aria-label="Three relays send the same event E1; admission verifies it; the events table keeps one body per id, the sightings table one row for each event and relay pair.">
     <defs>
       <marker id="pA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker>
       <marker id="pM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
@@ -74,18 +74,18 @@ h3 .pill { vertical-align: 3px; margin-left: 6px; }
     <text x="34" y="260" font-size="13" style="font-family: var(--font-mono)">wss://relay-c</text>
     <rect x="34" y="272" width="38" height="24" rx="4" class="ba"/><text x="53" y="289" font-size="12" text-anchor="middle">E1</text>
     <rect x="80" y="272" width="38" height="24" rx="4" class="b"/><text x="99" y="289" font-size="12" text-anchor="middle">E4</text>
-    <text x="128" y="289" font-size="11.5" class="tm">solo l'id</text>
+    <text x="128" y="289" font-size="11.5" class="tm">id only</text>
     <rect x="290" y="110" width="180" height="114" rx="8" class="ba"/>
-    <text x="380" y="136" font-size="15" font-weight="600" text-anchor="middle">ammissione</text>
-    <text x="304" y="160" font-size="12.5">id ricalcolato</text>
-    <text x="304" y="178" font-size="12.5">firma verificata</text>
-    <text x="304" y="196" font-size="12.5">nuovo → corpo</text>
-    <text x="304" y="214" font-size="12.5">già noto → avvistamento</text>
+    <text x="380" y="136" font-size="15" font-weight="600" text-anchor="middle">admission</text>
+    <text x="304" y="160" font-size="12.5">id recomputed</text>
+    <text x="304" y="178" font-size="12.5">signature verified</text>
+    <text x="304" y="196" font-size="12.5">new → body</text>
+    <text x="304" y="214" font-size="12.5">already known → sighting</text>
     <path d="M221 60 L288 140" class="e" marker-end="url(#pM)"/>
     <path d="M221 166 H288" class="e" marker-end="url(#pM)"/>
     <path d="M221 272 L288 196" class="e" marker-end="url(#pM)"/>
     <rect x="540" y="18" width="400" height="132" rx="8" class="bo"/>
-    <text x="556" y="42" font-size="14" font-weight="600">events <tspan class="tm" font-weight="400">· un corpo per id</tspan></text>
+    <text x="556" y="42" font-size="14" font-weight="600">events <tspan class="tm" font-weight="400">· one body per id</tspan></text>
     <g font-size="12.5" class="svgmono">
       <text x="556" y="68">E1  kind 1  npub1x0r…  "buongiorno…"</text>
       <text x="556" y="88">E2  kind 7  npub1q8f…  "+"</text>
@@ -93,105 +93,105 @@ h3 .pill { vertical-align: 3px; margin-left: 6px; }
       <text x="556" y="128">E4  kind 0  npub1zz4…  {"name":…}</text>
     </g>
     <rect x="540" y="168" width="400" height="152" rx="8" class="bi"/>
-    <text x="556" y="192" font-size="14" font-weight="600">sightings <tspan class="tm" font-weight="400">· una riga per (evento, relay)</tspan></text>
+    <text x="556" y="192" font-size="14" font-weight="600">sightings <tspan class="tm" font-weight="400">· one row per (event, relay)</tspan></text>
     <g font-size="12.5" class="svgmono">
       <text x="556" y="218">E1  relay-a  live  09:10:01.204</text>
       <text x="556" y="238">E1  relay-b  live  09:10:01.377</text>
       <text x="556" y="258">E1  relay-c  neg   09:31:12.000</text>
       <text x="556" y="278">E2  relay-a  live  09:12:44.019</text>
     </g>
-    <text x="556" y="305" font-size="12" class="tm">in media 23.1 righe per evento (archivio Python)</text>
+    <text x="556" y="305" font-size="12" class="tm">on average 23.1 rows per event (Python archive)</text>
     <path d="M471 146 L538 96" class="ea" marker-end="url(#pA)"/>
     <path d="M471 196 L538 240" class="e" marker-end="url(#pM)"/>
   </svg>
-  <div class="cap">E1 arriva da tre relay: un corpo in <code>events</code>, tre righe in <code>sightings</code>. Da relay-c arriva solo il suo id, per riconciliazione NIP-77 (classe <code>neg</code>): l'avvistamento conta come prova che il relay lo ha, senza riscaricarne il corpo. Dettagli in <a href="data.html">Dati</a> e <a href="collect.html">Raccolta</a>.</div></div>
+  <div class="cap">E1 arrives from three relays: one body in <code>events</code>, three rows in <code>sightings</code>. From relay-c only its id arrives, by NIP-77 reconciliation (class <code>neg</code>): the sighting counts as proof that the relay has it, without downloading the body again. Details in <a href="data.html">Data</a> and <a href="collect.html">Collection</a>.</div></div>
 
   <div class="choice" id="C-PRD-1">
-    <div class="q"><span class="id">C-PRD-1</span>La frase del prodotto (prima riga del README, descrizione del repository)<span class="st pill open">da decidere</span></div>
-    <p class="why">È la prima cosa che legge chi trova il repository. Deve dire cosa fa, cosa lo distingue (la provenienza) e che lo installi tu.</p>
+    <div class="q"><span class="id">C-PRD-1</span>The product sentence (first line of the README, repository description)<span class="st pill open">open</span></div>
+    <p class="why">It is the first thing a person who finds the repository reads. It must say what it does, what makes it different (provenance) and that you install it yourself.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>"Discover, monitor and archive the Nostr network, with provenance, on your own machine."</b> Tre verbi dei quattro lavori, la differenza, il modo d'uso. Contro: "serve" resta implicito.</div></li>
-      <li><span class="m">B</span><div><b>"A self-hosted observatory and archive for Nostr."</b> Breve, chiaro sul tipo di prodotto. Contro: non dice cosa ottieni di diverso.</div></li>
-      <li><span class="m">C</span><div><b>"Every relay, every event, and where it was seen."</b> Memorabile. Contro: promette "every", che dipende dalla configurazione; non dice che si installa.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>"Discover, monitor and archive the Nostr network, with provenance, on your own machine."</b> Three verbs of the four jobs, the difference, the way of use. Con: "serve" stays implicit.</div></li>
+      <li><span class="m">B</span><div><b>"A self-hosted observatory and archive for Nostr."</b> Short, clear on the type of product. Con: it does not say what you get that is different.</div></li>
+      <li><span class="m">C</span><div><b>"Every relay, every event, and where it was seen."</b> Memorable. Con: it promises "every", which depends on the configuration; it does not say that you install it.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario. Vale anche per il sito del progetto.</div>
+    <div class="dep">Decided by: the owner's choice. It also applies to the project website.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="perche">
-  <h2>Perché serve</h2>
-  <h3>Oggi</h3>
+<section class="s" id="why-it-is-needed">
+  <h2>Why it is needed</h2>
+  <h3>Today</h3>
   <ul>
-    <li><b>Ogni studio si scrive il suo crawler.</b> I lavori di misura su Nostr usano da 4 a 712 relay, per finestre brevi, con codice proprio <span class="small muted">(rassegna in <code>p1-users-flows.md</code>; dettagli dei paper non verificati)</span>.</li>
-    <li><b>Gli archivi esistenti non hanno la provenienza.</b> I dump v0l non hanno il campo relay; Pensieve tiene una stringa per evento <span class="small muted">(triage, G7)</span>. Senza provenienza non si misurano replica, sovrapposizione tra relay, rispetto delle cancellazioni.</li>
-    <li><b>I servizi spariscono.</b> Strumenti su cui altri contavano non rispondono più; un'installazione tua non dipende da nessuno.</li>
-    <li><b>I monitor dei relay vedono poco.</b> Il feed NIP-66 elenca 5 relay Tor, 0 I2P e 0 Lokinet <span class="small muted">(triage, G4)</span>.</li>
+    <li><b>Every study writes its own crawler.</b> Measurement work on Nostr uses from 4 to 712 relays, for short windows, with its own code <span class="small muted">(review in <code>p1-users-flows.md</code>; paper details not verified)</span>.</li>
+    <li><b>Existing archives do not have provenance.</b> The v0l dumps do not have the relay field; Pensieve keeps one string per event <span class="small muted">(triage, G7)</span>. Without provenance you cannot measure replication, overlap between relays, or respect for deletions.</li>
+    <li><b>Services disappear.</b> Tools that others relied on no longer answer; your own installation depends on nobody.</li>
+    <li><b>Relay monitors see little.</b> The NIP-66 feed lists 5 Tor relays, 0 I2P and 0 Lokinet <span class="small muted">(triage, G4)</span>.</li>
   </ul>
 
-  <h3>Il predecessore, misurato</h3>
-  <p>BigBrotr esiste già in Python. Ha raccolto un archivio vero, ed è anche la misura di cosa non rifare. I suoi limiti non vengono da Nostr: sono scelte di progetto.</p>
+  <h3>The predecessor, measured</h3>
+  <p>BigBrotr already exists in Python. It collected a real archive, and it is also the measure of what not to do again. Its limits do not come from Nostr: they are design choices.</p>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Fatto</th><th class="num">Valore</th><th>Stato</th><th>Cosa cambia in BigBrotr</th></tr></thead>
+    <thead><tr><th>Fact</th><th class="num">Value</th><th>Status</th><th>What changes in BigBrotr</th></tr></thead>
     <tbody>
-      <tr><td>Eventi raccolti, dal 2026-03-15 al 2026-06-15</td><td class="num">167,425,709</td><td><span class="pill meas">meas</span></td><td>Diventano il primo corpus di prova e il banco di misura</td></tr>
-      <tr><td>Avvistamenti (relay, evento)</td><td class="num">3,864,316,584</td><td><span class="pill meas">meas</span></td><td>Righe di pochi byte in ClickHouse invece di righe con indici in PostgreSQL</td></tr>
-      <tr><td>Relay noti</td><td class="num">19,286</td><td><span class="pill meas">meas</span></td><td>Registro con regole URL fisse e stato</td></tr>
-      <tr><td>Velocità di raccolta</td><td class="num">241 eventi/s</td><td><span class="pill meas">meas</span></td><td>Un attore per relay con connessione persistente, migliaia in parallelo</td></tr>
-      <tr><td>Relay in parallelo</td><td class="num">40</td><td><span class="pill meas">meas</span></td><td>Tutti i relay raggiungibili, entro <code>connections</code></td></tr>
-      <tr><td>Eventi scaricati per evento tenuto (finestre divise in due)</td><td class="num">3.4</td><td><span class="pill meas">meas</span></td><td>REQ paginato all'indietro fino a EOSE; NIP-77 dove c'è: ogni corpo una volta</td></tr>
-      <tr><td>Inserimenti d'indice per riga, scrittore unico in serie</td><td class="num">9</td><td><span class="pill meas">meas</span></td><td>Catena di scrittura a blocchi ogni ~2 s; indici derivati dopo, asincroni</td></tr>
-      <tr><td>Ritardo dell'archivio</td><td class="num">24 h</td><td><span class="pill meas">meas</span></td><td>Live: secondi <span class="pill est">est</span>, obiettivo p95 ≤ 5 s</td></tr>
+      <tr><td>Events collected, from 2026-03-15 to 2026-06-15</td><td class="num">167,425,709</td><td><span class="pill meas">meas</span></td><td>They become the first test corpus and the measurement bench</td></tr>
+      <tr><td>Sightings (relay, event)</td><td class="num">3,864,316,584</td><td><span class="pill meas">meas</span></td><td>Rows of a few bytes in ClickHouse instead of rows with indexes in PostgreSQL</td></tr>
+      <tr><td>Known relays</td><td class="num">19,286</td><td><span class="pill meas">meas</span></td><td>Registry with fixed URL rules and status</td></tr>
+      <tr><td>Collection speed</td><td class="num">241 events/s</td><td><span class="pill meas">meas</span></td><td>One actor per relay with a persistent connection, thousands in parallel</td></tr>
+      <tr><td>Relays in parallel</td><td class="num">40</td><td><span class="pill meas">meas</span></td><td>All reachable relays, within <code>connections</code></td></tr>
+      <tr><td>Events downloaded per event kept (windows split in two)</td><td class="num">3.4</td><td><span class="pill meas">meas</span></td><td>REQ paginated backwards until EOSE; NIP-77 where available: each body once</td></tr>
+      <tr><td>Index inserts per row, single writer in series</td><td class="num">9</td><td><span class="pill meas">meas</span></td><td>Block write chain every ~2 s; derived indexes later, asynchronous</td></tr>
+      <tr><td>Archive delay</td><td class="num">24 h</td><td><span class="pill meas">meas</span></td><td>Live: seconds <span class="pill est">est</span>, target p95 ≤ 5 s</td></tr>
     </tbody>
   </table></div>
 
-  <h3>Il costo di scaricare ogni copia</h3>
-  <p>Per la storia di 1.4 G eventi, con 35 copie per evento, la scelta del metodo vale due ordini di grandezza in byte sul filo. È la decisione tecnica che rende possibile la provenienza completa su una macchina sola.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 960 170" role="img" aria-label="Byte sul filo per 1.4 miliardi di eventi a 35 copie: 416 TB con il metodo Python, 122.5 TB con REQ a corpi interi, circa 6.7 TB con NIP-77.">
-    <text x="20" y="48" font-size="13">Metodo Python</text>
+  <h3>The cost of downloading every copy</h3>
+  <p>For the history of 1.4 G events, with 35 copies per event, the choice of method is worth two orders of magnitude in bytes on the wire. It is the technical decision that makes full provenance possible on a single machine.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 960 170" role="img" aria-label="Bytes on the wire for 1.4 billion events at 35 copies: 416 TB with the Python method, 122.5 TB with full-body REQ, about 6.7 TB with NIP-77.">
+    <text x="20" y="48" font-size="13">Python method</text>
     <rect x="270" y="30" width="600" height="26" rx="4" class="bw"/>
     <text x="880" y="48" font-size="13" font-weight="600">416 TB</text>
-    <text x="20" y="93" font-size="13">REQ, corpo intero per copia</text>
+    <text x="20" y="93" font-size="13">REQ, full body per copy</text>
     <rect x="270" y="75" width="177" height="26" rx="4" class="b2"/>
     <text x="457" y="93" font-size="13" font-weight="600">122.5 TB</text>
-    <text x="20" y="138" font-size="13">NIP-77 (id) + ogni corpo una volta</text>
+    <text x="20" y="138" font-size="13">NIP-77 (id) + each body once</text>
     <rect x="270" y="120" width="10" height="26" rx="2" class="bo"/>
     <text x="290" y="138" font-size="13" font-weight="600">~6.7 TB</text>
   </svg>
-  <div class="cap"><span class="pill est">est</span> Dal modello di ingestione: 1.4 G × 35 copie × ~2,500 B = 122.5 TB; il metodo Python ne scaricava 3.4 volte tanto; NIP-77 manda ~66 B per id e ogni corpo viaggia una volta. Il valore reale dipende da quanti relay servono davvero NIP-77: il 37.5% dei relay lo dichiara nel NIP-11 (triage, G9); quanti lo servono si misura a v0.4.</div></div>
+  <div class="cap"><span class="pill est">est</span> From the ingestion model: 1.4 G × 35 copies × ~2,500 B = 122.5 TB; the Python method downloaded 3.4 times as much; NIP-77 sends ~66 B per id and each body travels once. The real value depends on how many relays really serve NIP-77: 37.5% of relays declare it in NIP-11 (triage, G9); how many serve it is measured at v0.4.</div></div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="principi">
-  <h2>Principi</h2>
-  <p>Dodici regole. Ognuna ha una ragione, quasi sempre un errore già fatto o un numero misurato. Quando due proposte sono in conflitto, decide il principio.</p>
+<section class="s" id="principles">
+  <h2>Principles</h2>
+  <p>Twelve rules. Each one has a reason, almost always a mistake already made or a measured number. When two proposals are in conflict, the principle decides.</p>
   <div class="tablewrap"><table class="t prin">
-    <thead><tr><th>#</th><th>Principio</th><th>Perché</th><th>In pratica</th></tr></thead>
+    <thead><tr><th>#</th><th>Principle</th><th>Why</th><th>In practice</th></tr></thead>
     <tbody>
-      <tr><td>P1</td><td>Il prodotto è il repository</td><td>Il predecessore non ha avuto nessun installatore esterno noto: installarlo voleva dire 32 GB e PostgreSQL da regolare a mano.</td><td>Un <code>compose.yaml</code>, <code>init</code>, <code>docker compose up -d</code>. Funziona da cima a fondo o non è rilasciato.</td></tr>
-      <tr><td>P2</td><td>Una sola architettura a ogni scala</td><td>Una seconda variante "piccola" (LilBrotr) ha voluto dire un secondo schema e due percorsi da tenere vivi.</td><td>Portatile e server usano lo stesso binario, gli stessi motori, lo stesso schema. Cambiano i valori del file.</td></tr>
-      <tr><td>P3</td><td>Due domande soltanto: cosa raccogliere, quante risorse</td><td>Il piano Rust precedente aveva 983 righe di TOML e un risolutore di 1,379 righe.</td><td>Le altre manopole non esistono. Motori, schema, formati e protocolli sono uguali per tutti.</td></tr>
-      <tr><td>P4</td><td>Ogni risorsa ha un tetto rispettato</td><td>Senza limite di memoria, un leak del predecessore è arrivato a 54 GB.</td><td>Permessi di byte, quote di memoria per ruolo, soglie di disco. Vicino al tetto si rallenta lo storico, poi il resto; mai un crash per esaurimento.</td></tr>
-      <tr><td>P5</td><td>Nessuna perdita silenziosa</td><td>Un dato perso senza traccia rende falsa ogni statistica che lo conta.</td><td>Ogni riga ha una chiave di contenuto: un crash o un replay ripetono lavoro, mai una riga sbagliata. Un buco diventa una sessione con il suo esito.</td></tr>
-      <tr><td>P6</td><td>Sconosciuto non è zero</td><td>"Il relay R non ha E" e "non l'abbiamo chiesto a R" sembrano uguali se non si registra cosa si è chiesto.</td><td>Le sessioni sono l'unica prova di copertura. Ogni risposta separa "visto", "non visto in una finestra coperta", "sconosciuto".</td></tr>
-      <tr><td>P7</td><td>Verifica all'ingresso, sull'evento intero</td><td>Una cache di verifica in una libreria Nostr ha lasciato passare eventi falsi (RUSTSEC-2026-0224).</td><td>L'id si ricalcola dai byte ricevuti e la firma si controlla prima di ogni scrittura, anche per i tipi che poi conservi senza contenuto.</td></tr>
-      <tr><td>P8</td><td>Ogni byte scaricato una volta</td><td>Il metodo Python scaricava 3.4 eventi per ognuno tenuto; per la storia completa sarebbero 416 TB <span class="pill est">est</span>.</td><td>Prima gli id (NIP-77), poi solo i corpi mancanti. I tempi distinti (firmato, ricevuto, inserito) non si confondono.</td></tr>
-      <tr><td>P9</td><td>Un motore, un compito</td><td>Un motore che fa tutto fa tutto a metà: il predecessore teneva dati e indici nello stesso PostgreSQL, con 9 inserimenti d'indice per riga e uno scrittore solo.</td><td>ClickHouse dati e letture; PostgreSQL coordinamento (megabyte); Parquet export e backup; RocksDB solo se una misura lo chiede.</td></tr>
-      <tr><td>P10</td><td>Numeri solo se misurati, e con il loro stato</td><td>README, blog e strumenti del predecessore davano tre conteggi diversi dei relay.</td><td>La documentazione non promette numeri non misurati. Il prodotto stesso scrive "estimate" accanto a una stima (vedi <code>config check</code> qui sotto).</td></tr>
-      <tr><td>P11</td><td>Prima la riga di comando, poi l'interfaccia web</td><td>Il piano Rust precedente aveva scritto 3,912 righe di interfaccia prima di collegarsi al primo relay.</td><td>Ogni flusso dell'operatore esiste prima come comando con <code>--json</code>. L'interfaccia web arriva per ultima (v0.11) e usa la stessa API.</td></tr>
-      <tr><td>P12</td><td>Nessuna scrittura su Nostr senza chiave e consenso</td><td>Un'installazione di prova non deve diluire i dati NIP-66 della rete.</td><td>BigBrotr legge. Pubblica (NIP-66) solo con una chiave configurata e una scelta esplicita (<a href="census.html">C-CEN-12</a>).</td></tr>
+      <tr><td>P1</td><td>The product is the repository</td><td>The predecessor had no known external installer: installing it meant 32 GB and PostgreSQL tuned by hand.</td><td>One <code>compose.yaml</code>, <code>init</code>, <code>docker compose up -d</code>. It works from top to bottom or it is not released.</td></tr>
+      <tr><td>P2</td><td>One architecture at every scale</td><td>A second "small" variant (LilBrotr) meant a second schema and two paths to keep alive.</td><td>Laptop and server use the same binary, the same engines, the same schema. The values in the file change.</td></tr>
+      <tr><td>P3</td><td>Only two questions: what to collect, how many resources</td><td>The previous Rust plan had 983 lines of TOML and a resolver of 1,379 lines.</td><td>The other knobs do not exist. Engines, schema, formats and protocols are the same for everyone.</td></tr>
+      <tr><td>P4</td><td>Every resource has a ceiling that is respected</td><td>Without a memory limit, a leak in the predecessor reached 54 GB.</td><td>Byte permits, memory quotas per role, disk thresholds. Near the ceiling, history slows down first, then the rest; never a crash from exhaustion.</td></tr>
+      <tr><td>P5</td><td>No silent loss</td><td>Data lost without a trace makes every statistic that counts it false.</td><td>Every row has a content key: a crash or a replay repeats work, never a wrong row. A gap becomes a session with its outcome.</td></tr>
+      <tr><td>P6</td><td>Unknown is not zero</td><td>"Relay R does not have E" and "we did not ask R" look the same if you do not record what you asked.</td><td>Sessions are the only proof of coverage. Every answer separates "seen", "not seen in a covered window", "unknown".</td></tr>
+      <tr><td>P7</td><td>Verify at entry, on the whole event</td><td>A verification cache in a Nostr library let fake events pass (RUSTSEC-2026-0224).</td><td>The id is recomputed from the received bytes and the signature is checked before every write, also for the kinds that you then store without content.</td></tr>
+      <tr><td>P8</td><td>Every byte downloaded once</td><td>The Python method downloaded 3.4 events for each one kept; for the full history it would be 416 TB <span class="pill est">est</span>.</td><td>First the ids (NIP-77), then only the missing bodies. The distinct times (signed, received, inserted) are not mixed up.</td></tr>
+      <tr><td>P9</td><td>One engine, one job</td><td>An engine that does everything does everything halfway: the predecessor kept data and indexes in the same PostgreSQL, with 9 index inserts per row and a single writer.</td><td>ClickHouse for data and reads; PostgreSQL for coordination (megabytes); Parquet for export and backup; RocksDB only if a measurement asks for it.</td></tr>
+      <tr><td>P10</td><td>Numbers only if measured, and with their status</td><td>README, blog and tools of the predecessor gave three different relay counts.</td><td>The documentation does not promise numbers that are not measured. The product itself writes "estimate" next to an estimate (see <code>config check</code> below).</td></tr>
+      <tr><td>P11</td><td>First the command line, then the web interface</td><td>The previous Rust plan had written 3,912 lines of interface before it connected to the first relay.</td><td>Every operator flow exists first as a command with <code>--json</code>. The web interface comes last (v0.11) and uses the same API.</td></tr>
+      <tr><td>P12</td><td>No writes to Nostr without a key and consent</td><td>A test installation must not dilute the network's NIP-66 data.</td><td>BigBrotr reads. It publishes (NIP-66) only with a configured key and an explicit choice (<a href="census.html">C-CEN-12</a>).</td></tr>
     </tbody>
   </table></div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="due-domande">
-  <h2>Le due domande di chi installa</h2>
-  <p>Chi installa risponde a due domande nel file <code>bigbrotr.toml</code>. Il resto è fisso. Questa è la superficie intera delle scelte dell'utente; il dettaglio di ogni chiave è in <a href="config.html">Configurazione</a>.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 960 300" role="img" aria-label="A sinistra cosa raccogliere, a destra quante risorse; al centro lo stesso binario; in basso cosa è fisso per tutti.">
+<section class="s" id="two-questions">
+  <h2>The two questions of the installer</h2>
+  <p>The person who installs answers two questions in the file <code>bigbrotr.toml</code>. The rest is fixed. This is the whole surface of the user's choices; the detail of each key is in <a href="config.html">Configuration</a>.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 960 300" role="img" aria-label="On the left what to collect, on the right how many resources; in the center the same binary; at the bottom what is fixed for everyone.">
     <defs><marker id="qM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
     <rect x="20" y="16" width="370" height="206" rx="10" class="ba"/>
-    <text x="36" y="42" font-size="15" font-weight="600">Cosa raccogliere</text>
+    <text x="36" y="42" font-size="15" font-weight="600">What to collect</text>
     <g font-size="12.5" class="svgmono">
       <text x="36" y="70">relays     = "discovered" | [urls]</text>
       <text x="36" y="92">networks   = clearnet, tor…</text>
@@ -200,9 +200,9 @@ h3 .pill { vertical-align: 3px; margin-left: 6px; }
       <text x="36" y="158">provenance = all | first</text>
       <text x="36" y="180">[census]   cadence, publish</text>
     </g>
-    <text x="36" y="207" font-size="12" class="ta">decide cosa entra e quanto pesa</text>
+    <text x="36" y="207" font-size="12" class="ta">decides what goes in and how much it weighs</text>
     <rect x="570" y="16" width="370" height="206" rx="10" class="bo"/>
-    <text x="586" y="42" font-size="15" font-weight="600">Quante risorse</text>
+    <text x="586" y="42" font-size="15" font-weight="600">How many resources</text>
     <g font-size="12.5" class="svgmono">
       <text x="586" y="70">memory             = "8GB"</text>
       <text x="586" y="92">disk_free_min      = "15%"</text>
@@ -210,21 +210,21 @@ h3 .pill { vertical-align: 3px; margin-left: 6px; }
       <text x="586" y="136">transfer_per_month = "500GB"</text>
       <text x="586" y="158">connections        = 100</text>
     </g>
-    <text x="586" y="207" font-size="12" class="tok">decide quanto in fretta e fin dove</text>
+    <text x="586" y="207" font-size="12" class="tok">decides how fast and how far</text>
     <rect x="410" y="80" width="140" height="80" rx="10" class="b"/>
     <text x="480" y="108" font-size="15" font-weight="600" text-anchor="middle" style="font-family: var(--font-mono)">bigbrotr</text>
-    <text x="480" y="130" font-size="12" text-anchor="middle" class="tm">stesso binario</text>
-    <text x="480" y="146" font-size="12" text-anchor="middle" class="tm">a ogni scala</text>
+    <text x="480" y="130" font-size="12" text-anchor="middle" class="tm">same binary</text>
+    <text x="480" y="146" font-size="12" text-anchor="middle" class="tm">at every scale</text>
     <path d="M391 120 H408" class="e" marker-end="url(#qM)"/>
     <path d="M569 120 H552" class="e" marker-end="url(#qM)"/>
     <rect x="20" y="244" width="920" height="44" rx="8" class="b2"/>
-    <text x="480" y="271" font-size="13" text-anchor="middle"><tspan font-weight="600">Fisso per tutti:</tspan> motori, schema e chiavi, formati su disco ed export, protocolli, regole di verifica, regole URL</text>
+    <text x="480" y="271" font-size="13" text-anchor="middle"><tspan font-weight="600">Fixed for everyone:</tspan> engines, schema and keys, on-disk and export formats, protocols, verification rules, URL rules</text>
   </svg>
-  <div class="cap">Le chiavi sono la proposta di <a href="config.html">Configurazione</a>; se lì cambiano, cambiano anche negli esempi di questa pagina.</div></div>
+  <div class="cap">The keys are the proposal from <a href="config.html">Configuration</a>; if they change there, they also change in the examples on this page.</div></div>
 
-  <h3>Il fatto tecnico che limita i livelli di conservazione</h3>
-  <p>L'id di un evento è lo sha256 di pubkey, created_at, kind, tags e content; la firma firma l'id. Quindi la verifica si fa sempre all'ingresso, sull'evento intero. Dopo, cosa si può ancora fare dipende da cosa hai tenuto. Con la ★ di C-CFG-4 l'id e la firma restano a ogni livello conservato: <code>meta</code> vuol dire id, pubkey, kind, created_at e firma.</p>
-  <div class="figure"><svg class="wide" viewBox="0 0 960 206" role="img" aria-label="I campi pubkey, created_at, kind, tags e content entrano nello sha256 che dà l'id; la firma Schnorr è fatta sull'id; sotto, per ogni livello, i campi conservati, l'id e la firma.">
+  <h3>The technical fact that limits the storage levels</h3>
+  <p>The id of an event is the sha256 of pubkey, created_at, kind, tags and content; the signature signs the id. So verification is always done at entry, on the whole event. After that, what you can still do depends on what you kept. With the ★ of C-CFG-4 the id and the signature stay at every stored level: <code>meta</code> means id, pubkey, kind, created_at and signature.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 960 206" role="img" aria-label="The fields pubkey, created_at, kind, tags and content go into the sha256 that gives the id; the Schnorr signature is made on the id; below, for each level, the stored fields, the id and the signature.">
     <defs><marker id="sM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
     <g font-size="13" text-anchor="middle" class="svgmono">
       <rect x="20" y="20" width="100" height="44" rx="6" class="b"/><text x="70" y="47">pubkey</text>
@@ -236,7 +236,7 @@ h3 .pill { vertical-align: 3px; margin-left: 6px; }
       <rect x="710" y="20" width="80" height="44" rx="6" class="ba"/><text x="750" y="47">id</text>
       <rect x="830" y="20" width="110" height="44" rx="6" class="ba"/><text x="885" y="47">sig</text>
     </g>
-    <text x="885" y="80" font-size="11.5" text-anchor="middle" class="tm">Schnorr sull'id</text>
+    <text x="885" y="80" font-size="11.5" text-anchor="middle" class="tm">Schnorr on the id</text>
     <path d="M561 42 H588" class="e" marker-end="url(#sM)"/>
     <path d="M681 42 H708" class="e" marker-end="url(#sM)"/>
     <path d="M791 42 H828" class="e" marker-end="url(#sM)"/>
@@ -249,115 +249,115 @@ h3 .pill { vertical-align: 3px; margin-left: 6px; }
       <rect x="20" y="148" width="300" height="18" rx="4" class="bi"/><text x="28" y="162" font-weight="600">meta</text>
       <rect x="710" y="148" width="80" height="18" rx="4" class="bi"/><rect x="830" y="148" width="110" height="18" rx="4" class="bi"/>
     </g>
-    <text x="20" y="192" font-size="12" class="tm">skip: niente su disco; l'evento è contato e il filtro è scritto nella sessione</text>
+    <text x="20" y="192" font-size="12" class="tm">skip: nothing on disk; the event is counted and the filter is written in the session</text>
   </svg>
-  <div class="cap">Le barre mostrano cosa resta su disco per ogni livello: i campi sotto cui passano, più id e firma a destra (C-CFG-4 ★: la firma a ogni livello conservato). Con <code>full</code> l'id si ricalcola dai campi. Con <code>lean</code> e <code>meta</code> la firma sull'id resta verificabile, ma l'id non si può più legare ai campi (manca il contenuto) e l'evento non si può rimandare a un client. Livelli e byte: <a href="config.html">Configurazione</a> e <a href="data.html">Dati</a>.</div></div>
+  <div class="cap">The bars show what stays on disk for each level: the fields they pass under, plus id and signature on the right (C-CFG-4 ★: the signature at every stored level). With <code>full</code> the id is recomputed from the fields. With <code>lean</code> and <code>meta</code> the signature on the id stays verifiable, but the id can no longer be tied to the fields (the content is missing) and the event cannot be sent again to a client. Levels and bytes: <a href="config.html">Configuration</a> and <a href="data.html">Data</a>.</div></div>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Cosa puoi fare dopo</th><th>full</th><th>lean</th><th>meta</th><th>skip</th></tr></thead>
+    <thead><tr><th>What you can do later</th><th>full</th><th>lean</th><th>meta</th><th>skip</th></tr></thead>
     <tbody>
-      <tr><td>Verifica all'ingresso (sempre, sull'evento intero)</td><td class="y">sì</td><td class="y">sì</td><td class="y">sì</td><td class="y">sì</td></tr>
-      <tr><td>Riverificare la firma più tardi (C-CFG-4 ★)</td><td class="y">sì</td><td class="h">sull'id</td><td class="h">sull'id</td><td>—</td></tr>
-      <tr><td>Dimostrare che l'id corrisponde ai campi</td><td class="y">sì</td><td class="x">no</td><td class="x">no</td><td>—</td></tr>
-      <tr><td>Provenienza (quale relay, da quando) e sync NIP-77</td><td class="y">sì</td><td class="y">sì</td><td class="y">sì</td><td class="x">no</td></tr>
-      <tr><td>Domande sui tag (thread, menzioni, follow, zap)</td><td class="y">sì</td><td class="y">sì</td><td class="x">no</td><td class="x">no</td></tr>
-      <tr><td>Ricerca nel testo</td><td class="y">sì</td><td class="x">no</td><td class="x">no</td><td class="x">no</td></tr>
-      <tr><td>Rimandare l'evento (relay d'archivio, export JSONL)</td><td class="y">sì</td><td class="h">riscaricandolo</td><td class="h">riscaricandolo</td><td class="x">no</td></tr>
-      <tr><td>Spazio del corpo, rispetto a full (1,150 B)</td><td>100%</td><td>~22% <span class="pill est">est</span></td><td>~9% <span class="pill est">est</span></td><td>0</td></tr>
+      <tr><td>Verification at entry (always, on the whole event)</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td></tr>
+      <tr><td>Verify the signature again later (C-CFG-4 ★)</td><td class="y">yes</td><td class="h">on the id</td><td class="h">on the id</td><td>—</td></tr>
+      <tr><td>Prove that the id matches the fields</td><td class="y">yes</td><td class="x">no</td><td class="x">no</td><td>—</td></tr>
+      <tr><td>Provenance (which relay, since when) and NIP-77 sync</td><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td><td class="x">no</td></tr>
+      <tr><td>Questions on tags (threads, mentions, follows, zaps)</td><td class="y">yes</td><td class="y">yes</td><td class="x">no</td><td class="x">no</td></tr>
+      <tr><td>Full-text search</td><td class="y">yes</td><td class="x">no</td><td class="x">no</td><td class="x">no</td></tr>
+      <tr><td>Send the event again (archive relay, JSONL export)</td><td class="y">yes</td><td class="h">by downloading it again</td><td class="h">by downloading it again</td><td class="x">no</td></tr>
+      <tr><td>Body space, compared with full (1,150 B)</td><td>100%</td><td>~22% <span class="pill est">est</span></td><td>~9% <span class="pill est">est</span></td><td>0</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Byte del corpo <span class="pill est">est</span>: <code>lean</code> ≈ 250 B (firma 64 e id 32 non comprimibili, pubkey e tempo ~12, tag ~140: calcolatore di <a href="deploy.html#calcolatore">Installare</a>); <code>meta</code> ≈ 42 B, senza firma (★ di C-CFG-4; tabella di <a href="data.html#dimensioni">Dati</a>). Lo studio B1 li sostituisce con misure.</p>
+  <p class="small muted">Body bytes <span class="pill est">est</span>: <code>lean</code> ≈ 250 B (signature 64 and id 32 not compressible, pubkey and time ~12, tags ~140: calculator in <a href="deploy.html#sizing-calculator">Install</a>); <code>meta</code> ≈ 42 B, without signature (★ of C-CFG-4; table in <a href="data.html#how-much-space-from-0">Data</a>). Study B1 replaces them with measurements.</p>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="utenti">
-  <h2>Chi lo installa e perché</h2>
-  <p>Cinque utenti tipo. Non sono cinque prodotti: sono cinque punti dello stesso spazio, cinque risposte diverse alle due domande. Per ognuno, più sotto: la configurazione che sceglierebbe e il percorso completo dall'installazione alla prima risposta.</p>
+<section class="s" id="who-installs-it-and-why">
+  <h2>Who installs it and why</h2>
+  <p>Five typical users. They are not five products: they are five points in the same space, five different answers to the two questions. For each one, further below: the configuration they would choose and the full path from installation to the first answer.</p>
 
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Utente</th><th>Vuole sapere</th><th>Cosa raccoglie</th><th>Macchina tipo</th><th>Usa</th><th>Da</th></tr></thead>
+    <thead><tr><th>User</th><th>Wants to know</th><th>What it collects</th><th>Typical machine</th><th>Uses</th><th>From</th></tr></thead>
     <tbody>
-      <tr><td><a href="#ricercatrice"><b>Ricercatrice</b></a></td><td>Come funziona la rete: replica, sovrapposizione, cancellazioni, crescita</td><td>Tutti i relay, tutti i tipi, provenienza, dal 2020</td><td>32 core, 128 GB, 8 TB</td><td>SQL, export Parquet</td><td>v0.3</td></tr>
-      <tr><td><a href="#operatore"><b>Operatore di relay</b></a></td><td>Il mio relay è raggiungibile? NIP-11 è corretto? Come sta rispetto agli altri?</td><td>Il proprio relay intero, con i suoi controlli</td><td>4 core, 8 GB, 150 GB</td><td>CLI, allarmi, NIP-66</td><td>v0.5</td></tr>
-      <tr><td><a href="#archivio"><b>Archivio o mirror</b></a></td><td>Conservare gli eventi di una comunità e rimandarli ai client</td><td>I relay della comunità, tutto, per sempre</td><td>8 core, 64 GB, 2 TB</td><td>Relay d'archivio, export</td><td>v0.3 → v0.9</td></tr>
-      <tr><td><a href="#sviluppatore"><b>Sviluppatore</b></a></td><td>Quali relay usare, dove scrive un autore, interrogare senza mille connessioni</td><td>Tutti i relay; solo profili, follow, liste relay</td><td>8 core, 64 GB, 500 GB</td><td>API HTTP, MCP</td><td>v0.6</td></tr>
-      <tr><td><a href="#hobbista"><b>Macchina piccola</b></a></td><td>Guardare la rete da casa; tenere le note degli ultimi mesi</td><td>8 relay, tipi comuni (il resto lean), ultimi 6 mesi</td><td>4 core, 8 GB, 1 TB SSD</td><td>CLI</td><td>v0.3</td></tr>
+      <tr><td><a href="#researcher-the-whole-network"><b>Researcher</b></a></td><td>How the network works: replication, overlap, deletions, growth</td><td>All relays, all kinds, provenance, since 2020</td><td>32 core, 128 GB, 8 TB</td><td>SQL, Parquet export</td><td>v0.3</td></tr>
+      <tr><td><a href="#relay-operator-my-relay-seen"><b>Relay operator</b></a></td><td>Is my relay reachable? Is NIP-11 correct? How does it compare with the others?</td><td>Their own whole relay, with its checks</td><td>4 core, 8 GB, 150 GB</td><td>CLI, alerts, NIP-66</td><td>v0.5</td></tr>
+      <tr><td><a href="#archive-or-mirror-keep"><b>Archive or mirror</b></a></td><td>Keep the events of a community and send them back to clients</td><td>The community's relays, everything, forever</td><td>8 core, 64 GB, 2 TB</td><td>Archive relay, export</td><td>v0.3 → v0.9</td></tr>
+      <tr><td><a href="#client-or-service-developer-ask"><b>Developer</b></a></td><td>Which relays to use, where an author writes, query without a thousand connections</td><td>All relays; only profiles, follows, relay lists</td><td>8 core, 64 GB, 500 GB</td><td>API HTTP, MCP</td><td>v0.6</td></tr>
+      <tr><td><a href="#small-machine-the-network-seen"><b>Small machine</b></a></td><td>Watch the network from home; keep the notes of the last months</td><td>8 relays, common kinds (the rest lean), last 6 months</td><td>4 core, 8 GB, 1 TB SSD</td><td>CLI</td><td>v0.3</td></tr>
     </tbody>
   </table></div>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 960 360" role="img" aria-label="Grafico: in orizzontale quanto si raccoglie, in verticale quante risorse; i cinque utenti tipo sono punti diversi dello stesso spazio.">
+  <div class="figure"><svg class="wide" viewBox="0 0 960 360" role="img" aria-label="Chart: horizontally how much is collected, vertically how many resources; the five typical users are different points of the same space.">
     <defs><marker id="uM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
     <path d="M110 320 H925" class="e" marker-end="url(#uM)"/>
     <path d="M110 320 V22" class="e" marker-end="url(#uM)"/>
-    <text x="110" y="342" font-size="12" class="tm">1 relay, pochi tipi</text>
-    <text x="925" y="342" font-size="12" class="tm" text-anchor="end">tutti i relay, tutti i tipi, dal 2020</text>
-    <text x="517" y="342" font-size="12.5" text-anchor="middle">cosa raccogli</text>
+    <text x="110" y="342" font-size="12" class="tm">1 relay, few kinds</text>
+    <text x="925" y="342" font-size="12" class="tm" text-anchor="end">all relays, all kinds, since 2020</text>
+    <text x="517" y="342" font-size="12.5" text-anchor="middle">what you collect</text>
     <text x="100" y="316" font-size="12" class="tm" text-anchor="end">4 GB</text>
     <text x="100" y="40" font-size="12" class="tm" text-anchor="end">128 GB</text>
-    <text x="40" y="180" font-size="12.5" text-anchor="middle" transform="rotate(-90 40 180)">risorse</text>
+    <text x="40" y="180" font-size="12.5" text-anchor="middle" transform="rotate(-90 40 180)">resources</text>
     <line x1="110" y1="180" x2="920" y2="180" class="grid"/>
     <circle cx="200" cy="282" r="8" class="fa"/>
-    <text x="214" y="286" font-size="13" font-weight="600">Operatore di relay</text>
-    <text x="214" y="302" font-size="11.5" class="tm">1 relay e i suoi controlli · 6 GB</text>
+    <text x="214" y="286" font-size="13" font-weight="600">Relay operator</text>
+    <text x="214" y="302" font-size="11.5" class="tm">1 relay and its checks · 6 GB</text>
     <circle cx="380" cy="245" r="8" class="fa"/>
-    <text x="394" y="249" font-size="13" font-weight="600">Macchina piccola</text>
-    <text x="394" y="265" font-size="11.5" class="tm">8 relay · quasi tutto lean · 6 GB</text>
+    <text x="394" y="249" font-size="13" font-weight="600">Small machine</text>
+    <text x="394" y="265" font-size="11.5" class="tm">8 relays · almost all lean · 6 GB</text>
     <circle cx="500" cy="160" r="8" class="fa"/>
-    <text x="514" y="164" font-size="13" font-weight="600">Archivio o mirror</text>
-    <text x="514" y="180" font-size="11.5" class="tm">4 relay di comunità · tutto · 32 GB</text>
+    <text x="514" y="164" font-size="13" font-weight="600">Archive or mirror</text>
+    <text x="514" y="180" font-size="11.5" class="tm">4 community relays · everything · 32 GB</text>
     <circle cx="700" cy="215" r="8" class="fa"/>
-    <text x="714" y="219" font-size="13" font-weight="600">Sviluppatore</text>
-    <text x="714" y="235" font-size="11.5" class="tm">tutti i relay · 4 tipi · 32 GB</text>
+    <text x="714" y="219" font-size="13" font-weight="600">Developer</text>
+    <text x="714" y="235" font-size="11.5" class="tm">all relays · 4 kinds · 32 GB</text>
     <circle cx="850" cy="66" r="8" class="fa"/>
-    <text x="836" y="70" font-size="13" font-weight="600" text-anchor="end">Ricercatrice</text>
-    <text x="836" y="86" font-size="11.5" class="tm" text-anchor="end">tutti i relay · tutti i tipi · 96 GB</text>
+    <text x="836" y="70" font-size="13" font-weight="600" text-anchor="end">Researcher</text>
+    <text x="836" y="86" font-size="11.5" class="tm" text-anchor="end">all relays · all kinds · 96 GB</text>
   </svg>
-  <div class="cap">Posizioni qualitative. Il valore di <code>memory</code> è quello del file di ogni percorso; la RAM minima che funziona non è ancora misurata (vedi <a href="#hobbista">Macchina piccola</a>).</div></div>
+  <div class="cap">Qualitative positions. The value of <code>memory</code> is the one in the file of each path; the minimum RAM that works is not measured yet (see <a href="#small-machine-the-network-seen">Small machine</a>).</div></div>
 
-  <h3>Quanto si aspetta la prima risposta <span class="pill est">est</span></h3>
-  <div class="figure"><svg class="wide" viewBox="0 0 980 320" role="img" aria-label="Per ogni utente tipo, il tempo dall'avvio alla prima risposta e alla storia completa, su scala logaritmica da un minuto a trenta giorni.">
+  <h3>How long the first answer takes <span class="pill est">est</span></h3>
+  <div class="figure"><svg class="wide" viewBox="0 0 980 320" role="img" aria-label="For each typical user, the time from start to the first answer and to the full history, on a log scale from one minute to thirty days.">
     <g class="grid"><line x1="200" y1="30" x2="200" y2="285"/><line x1="355" y1="30" x2="355" y2="285"/><line x1="476" y1="30" x2="476" y2="285"/><line x1="690" y1="30" x2="690" y2="285"/><line x1="821" y1="30" x2="821" y2="285"/><line x1="915" y1="30" x2="915" y2="285"/></g>
-    <g font-size="12" class="tm" text-anchor="middle"><text x="200" y="305">1 min</text><text x="355" y="305">10 min</text><text x="476" y="305">1 h</text><text x="690" y="305">1 giorno</text><text x="821" y="305">7 giorni</text><text x="915" y="305">30 giorni</text></g>
+    <g font-size="12" class="tm" text-anchor="middle"><text x="200" y="305">1 min</text><text x="355" y="305">10 min</text><text x="476" y="305">1 h</text><text x="690" y="305">1 day</text><text x="821" y="305">7 days</text><text x="915" y="305">30 days</text></g>
     <g font-size="13">
-      <text x="20" y="64">Ricercatrice</text>
+      <text x="20" y="64">Researcher</text>
       <rect x="355" y="54" width="513" height="12" rx="6" class="bo"/><circle cx="355" cy="60" r="7" class="fa"/><circle cx="868" cy="60" r="7" class="fo"/>
-      <text x="868" y="44" font-size="11.5" text-anchor="middle" class="tm">~2 settimane</text>
-      <text x="20" y="114">Operatore di relay</text>
+      <text x="868" y="44" font-size="11.5" text-anchor="middle" class="tm">~2 weeks</text>
+      <text x="20" y="114">Relay operator</text>
       <rect x="308" y="104" width="121" height="12" rx="6" class="bo"/><circle cx="308" cy="110" r="7" class="fa"/><circle cx="429" cy="110" r="7" class="fo"/>
       <text x="429" y="94" font-size="11.5" text-anchor="middle" class="tm">~30 min</text>
-      <text x="20" y="164">Archivio o mirror</text>
+      <text x="20" y="164">Archive or mirror</text>
       <rect x="355" y="154" width="242" height="12" rx="6" class="bo"/><circle cx="355" cy="160" r="7" class="fa"/><circle cx="597" cy="160" r="7" class="fo"/>
       <text x="597" y="144" font-size="11.5" text-anchor="middle" class="tm">~6 h</text>
-      <text x="20" y="214">Sviluppatore</text>
+      <text x="20" y="214">Developer</text>
       <rect x="383" y="204" width="334" height="12" rx="6" class="bo"/><circle cx="383" cy="210" r="7" class="fa"/><circle cx="717" cy="210" r="7" class="fo"/>
-      <text x="717" y="194" font-size="11.5" text-anchor="middle" class="tm">~1.5 giorni</text>
-      <text x="20" y="264">Macchina piccola</text>
+      <text x="717" y="194" font-size="11.5" text-anchor="middle" class="tm">~1.5 days</text>
+      <text x="20" y="264">Small machine</text>
       <rect x="355" y="254" width="335" height="12" rx="6" class="bo"/><circle cx="355" cy="260" r="7" class="fa"/><circle cx="690" cy="260" r="7" class="fo"/>
-      <text x="690" y="244" font-size="11.5" text-anchor="middle" class="tm">~1 giorno</text>
+      <text x="690" y="244" font-size="11.5" text-anchor="middle" class="tm">~1 day</text>
     </g>
   </svg>
-  <div class="legend"><span><i style="background: var(--accent)"></i>prima risposta utile (dati live, primo giro di controlli)</span><span><i style="background: var(--ok)"></i>storia completa nella finestra scelta</span></div>
-  <div class="cap"><span class="pill est">est</span> Stime d'ordine di grandezza per dare l'idea, non promesse: la storia dipende dai limiti dei relay, da quanti supportano NIP-77 e dalla banda concessa. La prova di carico di v0.2 e le misure di v0.4 le sostituiranno.</div></div>
+  <div class="legend"><span><i style="background: var(--accent)"></i>first useful answer (live data, first round of checks)</span><span><i style="background: var(--ok)"></i>full history in the chosen window</span></div>
+  <div class="cap"><span class="pill est">est</span> Order-of-magnitude estimates to give an idea, not promises: history depends on relay limits, on how many support NIP-77 and on the allowed bandwidth. The v0.2 load test and the v0.4 measurements will replace them.</div></div>
 
   <div class="choice" id="C-PRD-2">
-    <div class="q"><span class="id">C-PRD-2</span>Chi deve amare la prima release utile (v0.3)?<span class="st pill open">da decidere</span></div>
-    <p class="why">Ogni release serve tutti un po', ma i dettagli (documentazione, profili, output dei comandi, cosa si prova prima) vanno a un tipo di utente. L'ordine delle release mette SQL e "tutti i relay" a v0.3, il censimento a v0.5, l'API a v0.6.</p>
+    <div class="q"><span class="id">C-PRD-2</span>Who must love the first useful release (v0.3)?<span class="st pill open">open</span></div>
+    <p class="why">Each release serves everyone a little, but the details (documentation, profiles, command output, what is tested first) go to one type of user. The release order puts SQL and "all relays" at v0.3, the census at v0.5, the API at v0.6.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>La ricercatrice, con tutta la rete.</b> È il caso più duro (migliaia di relay, miliardi di righe): se regge quello, reggono gli altri. È anche l'unico uso già provato con il predecessore (analisi SQL vere). Contro: le macchine piccole aspettano la misura della RAM minima.</div></li>
-      <li><span class="m">B</span><div><b>La macchina piccola.</b> Più installazioni, più segnalazioni. Contro: il valore unico (provenienza su tutta la rete) non si vede; la RAM minima non è misurata.</div></li>
-      <li><span class="m">C</span><div><b>L'operatore di relay.</b> Pubblico chiaro, domande semplici. Contro: il suo strumento (il censimento) arriva a v0.5; spostarlo prima rompe l'ordine "archivio prima del censimento".</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The researcher, with the whole network.</b> It is the hardest case (thousands of relays, billions of rows): if it holds that, it holds the others. It is also the only use already tested with the predecessor (real SQL analyses). Con: small machines wait for the measurement of the minimum RAM.</div></li>
+      <li><span class="m">B</span><div><b>The small machine.</b> More installations, more reports. Con: the unique value (provenance over the whole network) is not visible; the minimum RAM is not measured.</div></li>
+      <li><span class="m">C</span><div><b>The relay operator.</b> Clear audience, simple questions. Con: its tool (the census) comes at v0.5; moving it earlier breaks the order "archive before census".</div></li>
     </ol>
-    <div class="dep">Dipende da: <a href="roadmap.html">Release</a>. Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: <a href="roadmap.html">Releases</a>. Decided by: the owner's choice.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="installazione">
-  <h2>Il primo quarto d'ora, uguale per tutti</h2>
-  <p>Ogni percorso comincia così: il file <code>compose.yaml</code> della release, <code>init</code> che scrive la configurazione con valori presi dalla macchina, un controllo che dice cosa succederà, l'avvio. La strada è quella di <a href="deploy.html#compose">Installare e gestire</a> (Compose prima, C-DEP-1). Su un terminale <code>init</code> fa al massimo dieci domande (C-CLI-3, <a href="cli.html#init">Riga di comando</a>); qui la forma senza domande, con il profilo <code>small</code>: il punto di partenza di chi prova senza sapere ancora cosa vuole. Premere Invio a ogni domanda dà lo stesso file.</p>
+<section class="s" id="first-quarter">
+  <h2>The first quarter of an hour, the same for everyone</h2>
+  <p>Every path starts like this: the release's <code>compose.yaml</code> file, <code>init</code> that writes the configuration with values taken from the machine, a check that says what will happen, the start. The way is the one in <a href="deploy.html#install-with-compose">Install and operate</a> (Compose first, C-DEP-1). On a terminal <code>init</code> asks at most ten questions (C-CLI-3, <a href="cli.html#first-install-init">Command line</a>); here is the form without questions, with the <code>small</code> profile: the starting point for someone who tries it without knowing yet what they want. Pressing Enter at each question gives the same file.</p>
 
   <ol class="steps">
-    <li><p><b>Scarica il <code>compose.yaml</code></b> della versione e crea l'installazione. <code>init</code> gira dall'immagine stessa: niente da installare oltre a Docker.</p>
+    <li><p><b>Download the <code>compose.yaml</code></b> of the version and create the installation. <code>init</code> runs from the image itself: nothing to install besides Docker.</p>
 <div class="term"><span class="p">$</span> <span class="cmd">mkdir ~/bigbrotr &amp;&amp; cd ~/bigbrotr</span>
 <span class="p">~/bigbrotr $</span> <span class="cmd">curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.6.0/compose.yaml</span>
 <span class="p">~/bigbrotr $</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init --profile small --yes</span>
@@ -365,9 +365,9 @@ h3 .pill { vertical-align: 3px; margin-left: 6px; }
 <span class="ok">✓</span> wrote secrets/        5 passwords, mode 600
 <span class="ok">✓</span> wrote .env            image and limits of 7 services <span class="dim">(bigbrotr config env)</span>
 <span class="p">~/bigbrotr $</span> <span class="cmd">alias bigbrotr='docker compose run --rm cli'</span></div>
-      <p class="rel">Da qui in poi <code>bigbrotr</code> è quell'alias: la CLI gira nella stessa immagine dei ruoli, quindi versione della CLI e dello schema coincidono sempre. Con il binario statico e i motori propri (seconda strada di <a href="deploy.html#binario">Installare</a>) i comandi sono gli stessi.</p></li>
+      <p class="rel">From here on <code>bigbrotr</code> is that alias: the CLI runs in the same image as the roles, so the CLI version and the schema version always match. With the static binary and your own engines (second way in <a href="deploy.html#static-binary-with-external-engines">Install</a>) the commands are the same.</p></li>
 
-    <li><p><b>Leggi il file</b>. È corto, e ogni riga dice cosa fa. È il profilo <code>small</code> di <a href="config.html#tre">Configurazione</a>, con i blocchi del censimento di <a href="census.html">Scoperta e monitoraggio</a>.</p>
+    <li><p><b>Read the file</b>. It is short, and each line says what it does. It is the <code>small</code> profile from <a href="config.html#three-installations-the-same-file">Configuration</a>, with the census blocks from <a href="census.html">Discovery and monitoring</a>.</p>
 <pre class="code"><span class="c"># bigbrotr.toml · written by bigbrotr init 0.6.0 on 2026-12-09 for this machine:</span>
 <span class="c">#   8 cores · 16.0 GB RAM · 431 GB free (SSD)</span>
 <span class="c"># Two questions only: what to collect, and how much of this machine to use.</span>
@@ -410,7 +410,7 @@ cadence = <span class="s">"standard"</span>                 <span class="c"># "s
 enabled = <span class="n">false</span>                      <span class="c"># NIP-66 with your key; true also needs BIGBROTR_MONITOR_KEY_FILE</span>
 <span class="c"># relays = ["wss://relay.example.com"]</span></pre></li>
 
-    <li><p><b>Chiedi cosa succederà</b> prima di avviare. <code>config check</code> traduce il file in effetti: quote di memoria, soglie di disco, cosa si pubblica, quanto disco al mese.</p>
+    <li><p><b>Ask what will happen</b> before you start. <code>config check</code> translates the file into effects: memory quotas, disk thresholds, what is published, how much disk per month.</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr config check</span>
 bigbrotr.toml <span class="ok">✓</span>  hash 3c1f9a02
 
@@ -429,7 +429,7 @@ bigbrotr.toml <span class="ok">✓</span>  hash 3c1f9a02
 
 <span class="warn">!</span> memory = "8GB" is below the tested minimum (16GB until the small-machine test passes)</div></li>
 
-    <li><p><b>Avvia.</b> <code>migrate</code> applica lo schema e termina; gli altri ruoli partono. <code>serve</code> resta spento finché non lo accendi in <code>.env</code> (<code>COMPOSE_PROFILES=census,serve</code>).</p>
+    <li><p><b>Start.</b> <code>migrate</code> applies the schema and exits; the other roles start. <code>serve</code> stays off until you turn it on in <code>.env</code> (<code>COMPOSE_PROFILES=census,serve</code>).</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">docker compose up -d</span>
 [+] Running 7/7
  <span class="ok">✔</span> Network bigbrotr_default         Created                                  0.1s
@@ -440,7 +440,7 @@ bigbrotr.toml <span class="ok">✓</span>  hash 3c1f9a02
  <span class="ok">✔</span> Container bigbrotr-census-1      Started                                  8.9s
  <span class="ok">✔</span> Container bigbrotr-maintain-1    Started                                  8.9s</div></li>
 
-    <li><p><b>Controlla la salute</b> dopo qualche ora. <code>doctor</code> conta gli invarianti: deve dire zero ovunque.</p>
+    <li><p><b>Check the health</b> after a few hours. <code>doctor</code> counts the invariants: it must say zero everywhere.</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr doctor</span>
 bigbrotr 0.6.0 · config bigbrotr.toml 3c1f9a02 · 2026-12-09 14:02:51 UTC
 
@@ -459,49 +459,49 @@ backup      <span class="warn">!</span> no target: set BIGBROTR_BACKUP_URL in .e
 
 <span class="warn">!</span> 10 ok · 1 warning · 0 problems</div></li>
   </ol>
-  <p class="termcap"><span class="pill mock">mockup</span> Numeri realistici, inventati. Comandi e forma dell'output: <a href="cli.html">Riga di comando</a>; il file: <a href="config.html#tre">Configurazione</a>. La memoria si divide con la regola di C-DEP-6: prima 1.07 GB fissi a <code>census</code> e a <code>maintain</code>, poi (memory − 2.15 GB) × 62% ClickHouse, 28% collect, 7% serve, 3% PostgreSQL. La stima di 8.6 GB al mese è quella di <a href="deploy.html#piccola">Installare</a> <span class="pill est">est</span>.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Realistic numbers, made up. Commands and output format: <a href="cli.html">Command line</a>; the file: <a href="config.html#three-installations-the-same-file">Configuration</a>. Memory is split with the rule of C-DEP-6: first a fixed 1.07 GB each to <code>census</code> and <code>maintain</code>, then (memory − 2.15 GB) × 62% ClickHouse, 28% collect, 7% serve, 3% PostgreSQL. The estimate of 8.6 GB a month comes from <a href="deploy.html#small-machine">Install</a> <span class="pill est">est</span>.</p>
 
-  <div class="note">Le scelte di meccanica dell'installazione stanno in <a href="deploy.html">Installare e gestire</a> e in <a href="cli.html#init">Riga di comando</a> e non si ripetono qui: strada di installazione (C-DEP-1), piattaforme (C-DEP-3), come nasce il primo file (C-DEP-4), domande di <code>init</code> su un terminale (C-CLI-3), <code>memory</code> scritta nel file e mai rilevata in silenzio (C-DEP-5), contenuto del profilo <code>small</code> (C-DEP-13). Questa pagina decide l'asse e il nome dei punti di partenza.</div>
+  <div class="note">The choices on install mechanics are in <a href="deploy.html">Install and operate</a> and in <a href="cli.html#first-install-init">Command line</a>. They are not repeated here: install way (C-DEP-1), platforms (C-DEP-3), how the first file is made (C-DEP-4), <code>init</code> questions on a terminal (C-CLI-3), <code>memory</code> written in the file and never detected silently (C-DEP-5), content of the <code>small</code> profile (C-DEP-13). This page decides the axis and the names of the starting points.</div>
 
-  <div class="note" id="C-PRD-3"><b>C-PRD-3 · deciso in C-DEP-13.</b> "Cosa raccoglie un'installazione nuova se non scegli niente" è il contenuto del profilo <code>small</code>, cioè le risposte di default di <code>init</code>: si decide in <a href="deploy.html#piccola">C-DEP-13</a>. La bozza precedente proponeva qui un preset <code>starter</code> (7 giorni, tutto <code>full</code>); con la ★ di C-PRD-4 la domanda è una sola.</div>
+  <div class="note" id="C-PRD-3"><b>C-PRD-3 · decided in C-DEP-13.</b> "What a new installation collects if you choose nothing" is the content of the <code>small</code> profile, that is the default answers of <code>init</code>. It is decided in <a href="deploy.html#small-machine">C-DEP-13</a>. The previous draft proposed a <code>starter</code> preset here (7 days, all <code>full</code>). With the ★ of C-PRD-4 there is only one question.</div>
 
   <div class="choice" id="C-PRD-4">
-    <div class="q"><span class="id">C-PRD-4</span>I punti di partenza di <code>init</code>: per taglia o per obiettivo?<span class="st pill open">da decidere</span></div>
-    <p class="why">Un punto di partenza è un file commentato che <code>init</code> scrive e dimensiona. Il suo nome insegna come pensare il prodotto, e compare in <code>init</code>, nei commenti del file, nella documentazione e nella prova di carico. È la scelta proprietaria: C-CLI-4 (il nome dell'opzione) e C-DEP-4 (come nasce il file) rimandano qui.</p>
+    <div class="q"><span class="id">C-PRD-4</span>The starting points of <code>init</code>: by size or by goal?<span class="st pill open">open</span></div>
+    <p class="why">A starting point is a commented file that <code>init</code> writes and sizes. Its name teaches how to think about the product. It shows in <code>init</code>, in the file comments, in the docs and in the load test. This page owns the choice: C-CLI-4 (the option name) and C-DEP-4 (how the file is made) point here.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Per taglia: <code>init --profile small | medium | large</code></b>; l'obiettivo si esprime con le risposte alle domande di <code>init</code> (C-CLI-3) o modificando <code>[collect]</code>. Pro: tre configurazioni, ognuna con una prova di carico e valori di passaggio propri (large a v0.2, small a v0.3, C-RMP-5): un profilo è un punto di partenza misurato. Memoria e connessioni sono ciò che fa fallire un'installazione; l'obiettivo no. I cinque percorsi qui sotto mostrano che l'obiettivo richiede comunque di scrivere qualcosa (l'URL del proprio relay, i quattro relay di una comunità). Contro: il nome non dice lo scopo; "profile" è anche la parola di Compose (<code>docker compose --profile tor</code>), quindi la documentazione scrive sempre il comando intero.</div></li>
-      <li><span class="m">B</span><div><b>Per obiettivo:</b> <code>starter</code>, <code>observatory</code>, <code>relay-watch</code>, <code>archive</code>, <code>service</code>, <code>home</code>, con le risorse calcolate dalla macchina. Pro: il nome risponde alla prima domanda del principio P3. Contro: sei file da mantenere, nessuno provato su ogni taglia; quattro su sei vanno comunque modificati prima dell'uso.</div></li>
-      <li><span class="m">C</span><div><b>Nessun punto di partenza</b>, un solo file d'esempio. Pro: niente da mantenere. Contro: memoria e connessioni sbagliate per la macchina; ogni utente riscopre le stesse combinazioni.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>By size: <code>init --profile small | medium | large</code></b>. You state the goal with the answers to the <code>init</code> questions (C-CLI-3) or by editing <code>[collect]</code>. Pro: three configurations, each with its own load test and pass values (large at v0.2, small at v0.3, C-RMP-5). A profile is a measured starting point. Memory and connections make an installation fail; the goal does not. The five paths below show that a goal still needs you to write something (the URL of your relay, the four relays of a community). Con: the name does not say the purpose. "profile" is also the Compose word (<code>docker compose --profile tor</code>), so the docs always write the full command.</div></li>
+      <li><span class="m">B</span><div><b>By goal:</b> <code>starter</code>, <code>observatory</code>, <code>relay-watch</code>, <code>archive</code>, <code>service</code>, <code>home</code>, with resources computed from the machine. Pro: the name answers the first question of principle P3. Con: six files to maintain, none tested at every size. Four of the six need edits before use anyway.</div></li>
+      <li><span class="m">C</span><div><b>No starting point</b>, only one example file. Pro: nothing to maintain. Con: wrong memory and connections for the machine; every user finds the same combinations again.</div></li>
     </ol>
-    <div class="dep">Una bozza precedente di questa pagina raccomandava B. La ★ passa ad A perché ogni profilo è una configurazione provata, e perché il resto del sito (<a href="deploy.html#compose">Installare</a>, <a href="config.html#tre">Configurazione</a>, <a href="cli.html#init">Riga di comando</a>, <a href="roadmap.html">Release</a>) usa già <code>--profile</code>. Si decide con: scelta del proprietario, prima di v0.3.</div>
+    <div class="dep">A previous draft of this page recommended B. The ★ moves to A because each profile is a tested configuration, and because the rest of the site (<a href="deploy.html#install-with-compose">Install</a>, <a href="config.html#three-installations-the-same-file">Configuration</a>, <a href="cli.html#first-install-init">Command line</a>, <a href="roadmap.html">Releases</a>) already uses <code>--profile</code>. Decided by: the owner's choice, before v0.3.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="ricercatrice">
-  <h2>Ricercatrice: tutta la rete, con la provenienza</h2>
+<section class="s" id="researcher-the-whole-network">
+  <h2>Researcher: the whole network, with provenance</h2>
   <div class="persona">
-    <div class="who"><h4>Chi è</h4>
+    <div class="who"><h4>Who</h4>
       <dl class="kv">
-        <dt>chi</dt><dd>Studia Nostr: replica degli eventi, sovrapposizione tra relay, rispetto delle cancellazioni, crescita, centralizzazione.</dd>
-        <dt>domanda</dt><dd>"Su quanti relay sta un evento, per tipo, e come cambia nel tempo?"</dd>
-        <dt>macchina</dt><dd>Server dedicato: 32 core, 128 GB RAM, 8 TB su dischi ridondanti.</dd>
-        <dt>usa</dt><dd>SQL in sola lettura, export Parquet per i notebook.</dd>
+        <dt>who</dt><dd>Studies Nostr: event replication, overlap between relays, respect for deletions, growth, centralization.</dd>
+        <dt>question</dt><dd>"On how many relays is an event, by kind, and how does it change over time?"</dd>
+        <dt>machine</dt><dd>Dedicated server: 32 cores, 128 GB RAM, 8 TB on redundant disks.</dd>
+        <dt>uses</dt><dd>Read-only SQL, Parquet export for notebooks.</dd>
       </dl>
     </div>
     <div class="who"><h4>Release</h4>
       <dl class="kv">
-        <dt>v0.3</dt><dd>tutti i relay, SQL: primo uso reale</dd>
-        <dt>v0.4</dt><dd>storico veloce con NIP-77 ovunque</dd>
-        <dt>v0.6</dt><dd>export Parquet e JSONL</dd>
-        <dt>v0.8</dt><dd>stato corrente, sovrapposizione, propagazione</dd>
-        <dt>v0.10</dt><dd>grafo dei follow</dd>
+        <dt>v0.3</dt><dd>all relays, SQL: first real use</dd>
+        <dt>v0.4</dt><dd>fast history with NIP-77 everywhere</dd>
+        <dt>v0.6</dt><dd>Parquet and JSONL export</dd>
+        <dt>v0.8</dt><dd>current state, overlap, propagation</dd>
+        <dt>v0.10</dt><dd>follow graph</dd>
       </dl>
     </div>
   </div>
 
-  <h3>La configurazione</h3>
-  <p>Parte dal profilo <code>large</code> e cambia due cose: la memoria (la macchina è solo per BigBrotr) e i tipi cifrati (C-PRD-5).</p>
+  <h3>The configuration</h3>
+  <p>It starts from the <code>large</code> profile and changes two things: memory (the machine is only for BigBrotr) and the encrypted kinds (C-PRD-5).</p>
 <pre class="code"><span class="c"># bigbrotr.toml · init --profile large, then two edits (marked)</span>
 <span class="k">[collect]</span>
 relays     = <span class="s">"discovered"</span>       <span class="c"># every relay the census finds and validates</span>
@@ -528,16 +528,16 @@ cadence = <span class="s">"standard"</span>         <span class="c"># with "disc
 <span class="k">[census.publish]</span>
 enabled = <span class="n">false</span></pre>
 
-  <h3>Il percorso</h3>
+  <h3>The path</h3>
   <ol class="steps">
-    <li><p><b>Crea</b> con il profilo <code>large</code>, dopo aver scaricato <code>compose.yaml</code> come sopra, e cambia le due righe. <code>init</code> scrive la memoria del profilo (32GB, C-DEP-5); più memoria è una scelta scritta nel file, mai rilevata in silenzio.</p>
+    <li><p><b>Create</b> with the <code>large</code> profile, after you download <code>compose.yaml</code> as above, and change the two lines. <code>init</code> writes the profile memory (32GB, C-DEP-5). More memory is a choice written in the file, never detected silently.</p>
 <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init --profile large --yes</span>
 <span class="ok">✓</span> wrote bigbrotr.toml   profile large · "discovered" · memory = "32GB" <span class="dim">(this machine: 128 GB RAM)</span>
 <span class="ok">✓</span> wrote secrets/        5 passwords, mode 600
 <span class="ok">✓</span> wrote .env            image and limits of 8 services, COMPOSE_PROFILES=census,serve,tor <span class="dim">(bigbrotr config env)</span>
 <span class="p">/srv/bigbrotr $</span> <span class="cmd">$EDITOR bigbrotr.toml</span>          <span class="dim"># memory = "96GB", kinds 4 and 1059 lean</span></div></li>
 
-    <li><p><b>Guarda la stima del disco</b> prima di partire. È una stima e lo dice; dopo 24 ore la riga <code>disk</code> di <code>status</code> la sostituisce con la crescita misurata.</p>
+    <li><p><b>Look at the disk estimate</b> before you start. It is an estimate and it says so. After 24 hours the <code>disk</code> line of <code>status</code> replaces it with the measured growth.</p>
 <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr config check</span>
 bigbrotr.toml <span class="ok">✓</span>  hash 9b04d2e1
 
@@ -554,7 +554,7 @@ bigbrotr.toml <span class="ok">✓</span>  hash 9b04d2e1
             <span class="dim">5.76 TB usable before the history guard: ~14 months of live data,</span>
             <span class="dim">less the history you fetch (1.4 G events ≈ 1.9 TB)</span></div></li>
 
-    <li><p><b>Avvia</b> (<code>docker compose up -d</code>) e guarda la prima ora. Il live arriva subito; lo storico parte dai relay NIP-77, con il credito che il regolatore alza e abbassa.</p>
+    <li><p><b>Start</b> (<code>docker compose up -d</code>) and watch the first hour. Live data arrives at once. History starts from the NIP-77 relays, with the credit that the governor raises and lowers.</p>
 <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr status</span>
 bigbrotr 0.6.0 · config 9b04d2e1 · up 1 h 02 min · schema ch 0011 pg 0007
 
@@ -572,7 +572,7 @@ memory    collect 14.1 / 26.28 GB · clickhouse 31.7 / 58.19 GB · postgres 0.9 
 network   history 48.2 MB/s of 60MB/s · 172 GB this month
 backup    <span class="ok">ok</span> · target s3://… · last 2026-12-09 03:10 UTC</div></li>
 
-    <li><p><b>Dopo qualche giorno, guarda la copertura</b> prima di fidarti di un conteggio. Un mese "completo" vuol dire che una sessione <code>ok</code> lo copre per ogni tipo raccolto; il resto è parziale, rifiutato o non ancora chiesto, e resta sconosciuto.</p>
+    <li><p><b>After a few days, look at coverage</b> before you trust a count. A "complete" month means that an <code>ok</code> session covers it for every collected kind. The rest is partial, refused or not asked yet, and stays unknown.</p>
 <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr coverage --since 2026-06</span>
 month     relays   complete        partial   refused   not yet    events
 2026-06    1,604   1,301   81%        162        96        45     58.2 M
@@ -587,7 +587,7 @@ complete  an ok session covers the month for every collected kind
 refused   the relay refused the window (auth, age or size): bigbrotr relay show &lt;url&gt;
 not yet   no session asked yet; counts that need these relays are unknown, not zero</div></li>
 
-    <li><p><b>Prima risposta, in SQL.</b> <code>bigbrotr sql</code> si collega con l'utente in sola lettura e stampa una tabella (C-API-3). Qui la tabella grezza <code>bigbrotr.sightings</code>; le viste <code>bb.*</code>, più comode, sono in <a href="api.html#sql">SQL e API</a>.</p>
+    <li><p><b>First answer, in SQL.</b> <code>bigbrotr sql</code> connects with the read-only user and prints a table (C-API-3). Here the raw table <code>bigbrotr.sightings</code>; the <code>bb.*</code> views are easier to use and are in <a href="api.html#read-only-sql">SQL and API</a>.</p>
 <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr sql "
   SELECT kind, count() AS events,
          quantileExact(0.5)(k) AS median_relays, round(avg(k), 1) AS mean_relays
@@ -607,9 +607,9 @@ connected as reader to clickhouse:8123 · profile bb_reader · data as of 09:58:
 │  1059 │  8027764 │             3 │         4.4 │
 └───────┴──────────┴───────────────┴─────────────┘
 6 rows · 41.8 s · read 7.12 G rows, 327.5 GB</div>
-      <p class="termcap"><span class="pill mock">mockup</span> I conteggi sono di relay su cui BigBrotr ha <i>visto</i> l'evento, nei relay raccolti: per un "su quanti relay sta davvero" serve la copertura del passo 4. La vista <code>research.replication</code> (proposta in <a href="api.html">SQL e API</a>) fa il conto con il denominatore giusto. I confini del mese sono scritti in UTC, mai nel fuso del server.</p></li>
+      <p class="termcap"><span class="pill mock">mockup</span> The counts are of relays where BigBrotr <i>saw</i> the event, among the collected relays. For "on how many relays is it really" you need the coverage from step 4. The view <code>research.replication</code> (proposed in <a href="api.html">SQL and API</a>) does the count with the right denominator. Month limits are written in UTC, never in the server time zone.</p></li>
 
-    <li><p><b>Porta i dati nel notebook.</b> Un export è una cartella di file Parquet partizionati con un manifest scritto per ultimo (conteggi, hash, filtro, versione), come in <a href="api.html#export">SQL e API</a>.</p>
+    <li><p><b>Bring the data into the notebook.</b> An export is a folder of partitioned Parquet files with a manifest written last (counts, hashes, filter, version), as in <a href="api.html#export-parquet-and-jsonl">SQL and API</a>.</p>
 <div class="term"><span class="p">/srv/bigbrotr $</span> <span class="cmd">bigbrotr export --kinds 0,3,10002 --since 2026-11-01 --until 2026-12-01 --out ./nov-graph</span>
 export → ./nov-graph · parquet, zstd
 
@@ -635,54 +635,54 @@ export → ./nov-graph · parquet, zstd
 └────────┴──────────────┘</div></li>
   </ol>
 
-  <h3>Quanto costa <span class="pill est">est</span></h3>
+  <h3>What it costs <span class="pill est">est</span></h3>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Voce</th><th class="num">Valore</th><th>Calcolo</th></tr></thead>
+    <thead><tr><th>Item</th><th class="num">Value</th><th>Calculation</th></tr></thead>
     <tbody>
-      <tr><td>Byte su disco per evento, full con provenienza</td><td class="num">~1,375 B</td><td>stima rev 2 a r = 23.08: 1,150 corpo + 23.08 × 5.5 avvistamenti + 98 indici e altro; la soglia di passaggio dello studio B1 è 1,292 B; <code>lean</code> sui tipi cifrati la abbassa</td></tr>
-      <tr><td>Crescita a 10 M eventi nuovi al giorno</td><td class="num">~14 GB/giorno</td><td>~5 TB l'anno</td></tr>
-      <tr><td>Storia di 1.4 G eventi</td><td class="num">~1.9 TB</td><td>1.4 G × 1,375 B</td></tr>
-      <tr><td>Byte sul filo per quella storia</td><td class="num">~6.7 TB</td><td>se tutti i relay servissero NIP-77; con REQ a corpi interi 122.5 TB</td></tr>
-      <tr><td>Memoria</td><td class="num">96 GB</td><td>census 1.07 e maintain 1.07 fissi, poi ClickHouse 58.19, collect 26.28, serve 6.57, PostgreSQL 2.82 (C-DEP-6)</td></tr>
+      <tr><td>Bytes on disk per event, full with provenance</td><td class="num">~1,375 B</td><td>estimate rev 2 at r = 23.08: 1,150 body + 23.08 × 5.5 sightings + 98 indexes and other; the pass threshold of study B1 is 1,292 B; <code>lean</code> on the encrypted kinds lowers it</td></tr>
+      <tr><td>Growth at 10 M new events a day</td><td class="num">~14 GB/day</td><td>~5 TB a year</td></tr>
+      <tr><td>History of 1.4 G events</td><td class="num">~1.9 TB</td><td>1.4 G × 1,375 B</td></tr>
+      <tr><td>Bytes on the wire for that history</td><td class="num">~6.7 TB</td><td>if all relays served NIP-77; with full-body REQ 122.5 TB</td></tr>
+      <tr><td>Memory</td><td class="num">96 GB</td><td>census 1.07 and maintain 1.07 fixed, then ClickHouse 58.19, collect 26.28, serve 6.57, PostgreSQL 2.82 (C-DEP-6)</td></tr>
     </tbody>
   </table></div>
 
   <div class="choice" id="C-PRD-5">
-    <div class="q"><span class="id">C-PRD-5</span>I tipi cifrati (4, 1059) nella configurazione della ricercatrice<span class="st pill open">da decidere</span></div>
-    <p class="why">Il loro contenuto è testo cifrato: illeggibile, ma pesante. I kind 4, 1059 e 30078 erano il 63% dei byte in un campione del 2026-12-04 <span class="pill est">est</span>; lo studio A misura il valore sul corpus intero. 30078 (dati di applicazione, a volte cifrati) resta <code>full</code> finché lo studio non dice quanto pesa. La scelta vale per il percorso della ricercatrice e per la documentazione dei profili grandi.</p>
+    <div class="q"><span class="id">C-PRD-5</span>The encrypted kinds (4, 1059) in the researcher's configuration<span class="st pill open">open</span></div>
+    <p class="why">Their content is encrypted text: unreadable, but heavy. Kinds 4, 1059 and 30078 were 63% of the bytes in a sample from 2026-12-04 <span class="pill est">est</span>. Study A measures the value on the whole corpus. 30078 (application data, sometimes encrypted) stays <code>full</code> until the study says how much it weighs. The choice applies to the researcher's path and to the docs of the large profiles.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b><code>lean</code>:</b> resta tutto tranne il testo cifrato (autore, tag del destinatario, tempo, dimensione, firma). Pro: il grafo mittente-destinatario e la provenienza restano studiabili; risparmia la parte più pesante. Contro: l'evento non si può rimandare a un client.</div></li>
-      <li><span class="m">B</span><div><b><code>meta</code>:</b> solo id, autore, tipo, tempo e firma. Pro: minimo spazio. Contro: perde il tag del destinatario, cioè la domanda di ricerca più ovvia su questi tipi.</div></li>
-      <li><span class="m">C</span><div><b><code>full</code></b>, come tutto il resto (il profilo <code>large</code> così com'è). Pro: nessuna eccezione da spiegare; rimandabile. Contro: forse metà del disco per byte che nessuna analisi legge.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b><code>lean</code>:</b> everything stays except the encrypted text (author, recipient tag, time, size, signature). Pro: you can still study the sender-recipient graph and provenance; it saves the heaviest part. Con: the event cannot be sent again to a client.</div></li>
+      <li><span class="m">B</span><div><b><code>meta</code>:</b> only id, author, kind, time and signature. Pro: minimum space. Con: it loses the recipient tag, which is the most obvious research question on these kinds.</div></li>
+      <li><span class="m">C</span><div><b><code>full</code></b>, like everything else (the <code>large</code> profile as it is). Pro: no exception to explain; can be sent again. Con: maybe half the disk for bytes that no analysis reads.</div></li>
     </ol>
-    <div class="dep">Dipende da: livelli di <a href="config.html#livelli">Configurazione</a>; studio A. Si decide con: misura, poi scelta del proprietario.</div>
+    <div class="dep">Depends on: levels in <a href="config.html#storage-levels-per-kind">Configuration</a>; study A. Decided by: measurement, then the owner's choice.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="operatore">
-  <h2>Operatore di relay: il mio relay, visto da fuori</h2>
+<section class="s" id="relay-operator-my-relay-seen">
+  <h2>Relay operator: my relay, seen from outside</h2>
   <div class="persona">
-    <div class="who"><h4>Chi è</h4>
+    <div class="who"><h4>Who</h4>
       <dl class="kv">
-        <dt>chi</dt><dd>Gestisce un relay strfry. Vuole saperlo giù prima degli utenti, avere un NIP-11 corretto, confrontarsi con gli altri, una copia di sicurezza degli eventi.</dd>
-        <dt>domanda</dt><dd>"Il mio relay è raggiungibile da fuori? Il NIP-11 è valido? Come sta rispetto agli altri?"</dd>
-        <dt>macchina</dt><dd>Un piccolo server diverso da quello del relay: 4 core, 8 GB, 150 GB.</dd>
-        <dt>usa</dt><dd>CLI, allarmi, facoltativamente NIP-66 con la sua chiave.</dd>
+        <dt>who</dt><dd>Runs a strfry relay. Wants to know it is down before the users do, have a correct NIP-11, compare with the others, and keep a backup copy of the events.</dd>
+        <dt>question</dt><dd>"Is my relay reachable from outside? Is the NIP-11 valid? How does it compare with the others?"</dd>
+        <dt>machine</dt><dd>A small server, not the relay's server: 4 cores, 8 GB, 150 GB.</dd>
+        <dt>uses</dt><dd>CLI, alerts, optionally NIP-66 with their key.</dd>
       </dl>
     </div>
     <div class="who"><h4>Release</h4>
       <dl class="kv">
-        <dt>v0.3</dt><dd>copia degli eventi del suo relay, con storico</dd>
-        <dt>v0.5</dt><dd>controlli, NIP-11, NIP-66, allarmi: primo uso pieno</dd>
-        <dt>v0.6</dt><dd>export JSONL, API</dd>
-        <dt>v0.8</dt><dd>sonde: i miei eventi stanno anche altrove?</dd>
+        <dt>v0.3</dt><dd>copy of the events of their relay, with history</dd>
+        <dt>v0.5</dt><dd>checks, NIP-11, NIP-66, alerts: first full use</dd>
+        <dt>v0.6</dt><dd>JSONL export, API</dd>
+        <dt>v0.8</dt><dd>probes: are my events also elsewhere?</dd>
       </dl>
     </div>
   </div>
 
-  <h3>La configurazione</h3>
-  <p>Parte dal profilo <code>small</code>: raccoglie un solo relay, il suo, per intero e con tutta la storia.</p>
+  <h3>The configuration</h3>
+  <p>It starts from the <code>small</code> profile. It collects only one relay, their own, in full and with all its history.</p>
 <pre class="code"><span class="c"># bigbrotr.toml · init --profile small on an 8 GB machine, then [collect] rewritten for one relay</span>
 <span class="k">[collect]</span>
 relays     = [<span class="s">"wss://relay.example.org"</span>]   <span class="c"># my relay: every event, full, with its history</span>
@@ -708,9 +708,9 @@ cadence = <span class="s">"standard"</span>              <span class="c"># check
 enabled = <span class="n">false</span>                   <span class="c"># step 5 turns it on</span>
 <span class="c"># relays = ["wss://relay.example.org", "wss://nos.lol", "wss://relay.damus.io"]</span></pre>
 
-  <h3>Il percorso</h3>
+  <h3>The path</h3>
   <ol class="steps">
-    <li><p><b>Crea</b> con il profilo <code>small</code> e riscrivi <code>[collect]</code> per il suo relay, oppure rispondi alle domande di <code>init</code> su un terminale ("my own list", poi l'URL; C-CLI-3).</p>
+    <li><p><b>Create</b> with the <code>small</code> profile and rewrite <code>[collect]</code> for the relay. Or answer the <code>init</code> questions on a terminal ("my own list", then the URL; C-CLI-3).</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init --profile small --yes</span>
 <span class="ok">✓</span> wrote bigbrotr.toml   profile small · 20 relays · memory = "6GB" <span class="dim">(75 % of this machine: 8.0 GB RAM)</span>
 <span class="ok">✓</span> wrote secrets/        5 passwords, mode 600
@@ -718,9 +718,9 @@ enabled = <span class="n">false</span>                   <span class="c"># step 
 <span class="p">~/bigbrotr $</span> <span class="cmd">$EDITOR bigbrotr.toml &amp;&amp; bigbrotr config check -q</span>
 <span class="warn">!</span> memory = "6GB" is below the tested minimum (16GB until the small-machine test passes)</div></li>
 
-    <li><p><b>Avvia</b> e aspetta il primo giro di controlli (5 minuti con la cadenza <code>standard</code>).</p></li>
+    <li><p><b>Start</b> and wait for the first round of checks (5 minutes with the <code>standard</code> cadence).</p></li>
 
-    <li><p><b>Prima risposta: il suo relay, visto da fuori.</b> Stato e salute, raccolta e copertura, controlli, NIP-11 con gli errori rispetto alla specifica, le ultime 24 ore.</p>
+    <li><p><b>First answer: the relay, seen from outside.</b> State and health, collection and coverage, checks, NIP-11 with the errors against the spec, the last 24 hours.</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr relay show wss://relay.example.org</span>
 <b>wss://relay.example.org</b> · relay 1 · clearnet · state active · health <span class="ok">up</span>
 added 2026-12-09 from bigbrotr.toml · collected since 2026-12-09 09:02:13 UTC
@@ -742,9 +742,9 @@ added 2026-12-09 from bigbrotr.toml · collected since 2026-12-09 09:02:13 UTC
   last 24 h  up 285 of 288 rounds · <span class="err">down</span> 03:25–03:35 UTC (read timeout after 10 s)
   others     not measured: the census checks only the relays you collect (C-CEN-2)
 <b>last closes</b> 03:15 read timeout · 03:35 reconnected</div>
-      <p class="termcap"><span class="pill mock">mockup</span> Forma di <code>relay show</code> come in <a href="cli.html#relay">Riga di comando</a>. I controlli partono da questa macchina: misurano il relay come lo vede chi sta qui. Indirizzo IP dal blocco di documentazione. La riga <code>others</code> segue la ★ di C-CEN-2 (il censimento misura i relay raccolti): il confronto con la mediana degli altri relay non c'è. Con l'opzione B di C-CEN-2 il file aggiungerebbe <code>[census] scope = "known"</code> e la riga diventerebbe <code>clearnet median of 1,702 relays: open p50 212 ms</code>, al costo di un controllo ogni 5 minuti per ogni relay noto.</p></li>
+      <p class="termcap"><span class="pill mock">mockup</span> Format of <code>relay show</code> as in <a href="cli.html#relay-registry">Command line</a>. The checks run from this machine: they measure the relay as seen from here. IP address from the documentation block. The <code>others</code> line follows the ★ of C-CEN-2 (the census measures the collected relays), so there is no comparison with the median of the other relays. With option B of C-CEN-2 the file would add <code>[census] scope = "known"</code> and the line would become <code>clearnet median of 1,702 relays: open p50 212 ms</code>. The cost is one check every 5 minutes for every known relay.</p></li>
 
-    <li><p><b>Gli allarmi.</b> Il relay è caduto alle 03:15: chi lo gestisce vuole saperlo allora, non il mattino dopo. Il profilo <code>observe</code> di Compose (un insieme di servizi, non un profilo di <code>init</code>) porta Prometheus, Alertmanager e le regole del prodotto (C-DEP-12); l'operatore aggiunge una regola per il suo relay, e Alertmanager la manda dove vuole (email, webhook).</p>
+    <li><p><b>Alerts.</b> The relay went down at 03:15: its operator wants to know then, not the next morning. The Compose profile <code>observe</code> (a set of services, not an <code>init</code> profile) brings Prometheus, Alertmanager and the product rules (C-DEP-12). The operator adds a rule for their relay, and Alertmanager sends it where they want (email, webhook).</p>
 <pre class="code"><span class="c"># deploy/observe/rules/my-relay.yml · read by the Prometheus of the observe profile</span>
 <span class="k">groups:</span>
   - <span class="k">name:</span> my-relay
@@ -756,17 +756,17 @@ added 2026-12-09 from bigbrotr.toml · collected since 2026-12-09 09:02:13 UTC
         <span class="k">annotations:</span>
           <span class="k">summary:</span> <span class="s">"{{ $labels.relay }} {{ $labels.health }}: {{ $labels.reason }}"</span></pre>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Ora (UTC)</th><th>Giro del censimento</th><th>Salute (C-CEN-10)</th><th>Allarme</th></tr></thead>
+    <thead><tr><th>Time (UTC)</th><th>Census round</th><th>Health (C-CEN-10)</th><th>Alert</th></tr></thead>
     <tbody>
-      <tr><td class="mono">03:15</td><td>lettura fallita, timeout dopo 10 s</td><td><code>flaky</code> (1 giro fallito)</td><td>in attesa (<code>for: 5m</code>)</td></tr>
-      <tr><td class="mono">03:20</td><td>fallito</td><td><code>flaky</code></td><td><b>MyRelayNotUp</b> scatta</td></tr>
-      <tr><td class="mono">03:25</td><td>fallito</td><td><code>down</code> (3 di fila)</td><td>resta acceso, motivo aggiornato</td></tr>
-      <tr><td class="mono">03:35</td><td>riuscito, apertura 92 ms</td><td><code>up</code></td><td>risolto</td></tr>
+      <tr><td class="mono">03:15</td><td>read failed, timeout after 10 s</td><td><code>flaky</code> (1 failed round)</td><td>pending (<code>for: 5m</code>)</td></tr>
+      <tr><td class="mono">03:20</td><td>failed</td><td><code>flaky</code></td><td><b>MyRelayNotUp</b> fires</td></tr>
+      <tr><td class="mono">03:25</td><td>failed</td><td><code>down</code> (3 in a row)</td><td>stays on, reason updated</td></tr>
+      <tr><td class="mono">03:35</td><td>succeeded, open 92 ms</td><td><code>up</code></td><td>resolved</td></tr>
     </tbody>
   </table></div>
-      <p class="termcap"><span class="pill mock">mockup</span> Nome ed etichette della metrica sono una proposta (stessa forma <code>bb_&lt;crate&gt;_…</code> delle metriche di <a href="deploy.html#monitoraggio">Installare</a>); soglie di salute di C-CEN-10. Un allarme su <code>flaky</code> per 5 minuti arriva 5 minuti prima di uno su <code>down</code>.</p></li>
+      <p class="termcap"><span class="pill mock">mockup</span> Metric name and labels are a proposal (same form <code>bb_&lt;crate&gt;_…</code> as the metrics in <a href="deploy.html#monitoring">Install</a>); health thresholds from C-CEN-10. An alert on <code>flaky</code> for 5 minutes comes 5 minutes before one on <code>down</code>.</p></li>
 
-    <li><p><b>Facoltativo: pubblica i controlli su Nostr</b> come monitor NIP-66, con la sua chiave. Servono due cose (C-CEN-12): la chiave nel file indicato da <code>BIGBROTR_MONITOR_KEY_FILE</code> e <code>[census.publish] enabled = true</code>, con i relay su cui pubblicare.</p>
+    <li><p><b>Optional: publish the checks on Nostr</b> as a NIP-66 monitor, with their key. It needs two things (C-CEN-12): the key in the file named by <code>BIGBROTR_MONITOR_KEY_FILE</code>, and <code>[census.publish] enabled = true</code> with the relays to publish to.</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr config check</span>
 bigbrotr.toml · hash 7d10be44 (census logged 51c7aa90 at start: restart census to apply)
 
@@ -778,9 +778,9 @@ bigbrotr.toml · hash 7d10be44 (census logged 51c7aa90 at start: restart census 
            10166     once a day · checks open read nip11 dns
            10002     the 3 relays above, marked write · kind 0 only with [census.publish.profile]
   <span class="ok">ok</span>  key file mode 0400, owner bigbrotr</div>
-      <p class="termcap"><span class="pill mock">mockup</span> Forma e regole di <a href="census.html#nip66">Scoperta e monitoraggio</a>: cadenza di C-CEN-13, nessun 30166 per un relay giù (C-CEN-14), lista relay del monitor da <code>[census.publish] relays</code> (C-CEN-17). L'elenco dei controlli nel 10166 è solo quello dei controlli eseguiti davvero.</p></li>
+      <p class="termcap"><span class="pill mock">mockup</span> Format and rules from <a href="census.html#nip-66-publication-only-if">Discovery and monitoring</a>: cadence of C-CEN-13, no 30166 for a relay that is down (C-CEN-14), monitor relay list from <code>[census.publish] relays</code> (C-CEN-17). The list of checks in the 10166 has only the checks that really ran.</p></li>
 
-    <li><p><b>La copia di sicurezza.</b> Tutti gli eventi del suo relay, in JSONL, pronti per essere reimportati. L'export scrive una cartella, come ogni export.</p>
+    <li><p><b>The backup copy.</b> All events of their relay, in JSONL, ready to import again. The export writes a folder, like every export.</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr export --relay wss://relay.example.org --format jsonl --out ./relay-backup</span>
 export → ./relay-backup · jsonl, zstd
   filter    events with a sighting on wss://relay.example.org · every kind · all time
@@ -790,70 +790,70 @@ export → ./relay-backup · jsonl, zstd
   as a relay import:  zstd -dc ./relay-backup/events.jsonl.zst | strfry import</div></li>
   </ol>
 
-  <h3>Cosa non ottiene ancora</h3>
+  <h3>What it does not get yet</h3>
   <ul>
-    <li><b>"Come sta il mio relay rispetto agli altri?"</b> Con la ★ di C-CEN-2 il censimento misura solo i relay raccolti. Le due strade: l'opzione B di C-CEN-2 (una chiave <code>scope</code> in più), oppure leggere la mediana da un monitor NIP-66 pubblico.</li>
-    <li><b>"I miei eventi stanno anche altrove?"</b> Raccogliere dai grandi relay per saperlo vorrebbe dire archiviarne tutto il contenuto. La risposta giusta sono le sonde di disponibilità (v0.8): chiedere a un campione di relay un campione di id del suo relay.</li>
-    <li><b>Una vista da più punti della rete.</b> Una sola installazione misura da un posto; un secondo osservatore è un'altra installazione.</li>
+    <li><b>"How does my relay compare with the others?"</b> With the ★ of C-CEN-2 the census measures only the collected relays. Two ways: option B of C-CEN-2 (one more <code>scope</code> key), or read the median from a public NIP-66 monitor.</li>
+    <li><b>"Are my events also elsewhere?"</b> To know this by collecting from the large relays means archiving all their content. The right answer is the availability probes (v0.8): ask a sample of relays for a sample of ids from their relay.</li>
+    <li><b>A view from many points of the network.</b> One installation measures from one place. A second observer is another installation.</li>
   </ul>
 
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="archivio">
-  <h2>Archivio o mirror: conservare una comunità e rimandarla</h2>
+<section class="s" id="archive-or-mirror-keep">
+  <h2>Archive or mirror: keep a community and serve it back</h2>
   <div class="persona">
-    <div class="who"><h4>Chi è</h4>
+    <div class="who"><h4>Who</h4>
       <dl class="kv">
-        <dt>chi</dt><dd>Tiene l'archivio di una comunità che usa quattro relay suoi. Vuole tutto, per sempre, e vuole che i client possano leggerlo.</dd>
-        <dt>domanda</dt><dd>"Ho tutto quello che i nostri relay hanno avuto dal 2021? Se un relay chiude, i client possono ancora leggere?"</dd>
-        <dt>macchina</dt><dd>8 core, 64 GB, 2 TB.</dd>
-        <dt>usa</dt><dd>Relay d'archivio in sola lettura, export, sync NIP-77 verso altri relay.</dd>
+        <dt>who</dt><dd>Keeps the archive of a community that uses four relays of its own. Wants everything, forever, and wants clients to be able to read it.</dd>
+        <dt>question</dt><dd>"Do I have everything our relays had since 2021? If a relay closes, can clients still read?"</dd>
+        <dt>machine</dt><dd>8 cores, 64 GB, 2 TB.</dd>
+        <dt>uses</dt><dd>Read-only archive relay, export, NIP-77 sync to other relays.</dd>
       </dl>
     </div>
     <div class="who"><h4>Release</h4>
       <dl class="kv">
-        <dt>v0.3</dt><dd>raccolta con storico dei relay scelti</dd>
-        <dt>v0.4</dt><dd>audit: cosa è sparito da un relay</dd>
-        <dt>v0.6</dt><dd>export JSONL e Parquet</dd>
-        <dt>v0.9</dt><dd>relay d'archivio: REQ, COUNT, NIP-77: primo uso pieno</dd>
+        <dt>v0.3</dt><dd>collection with history of the chosen relays</dd>
+        <dt>v0.4</dt><dd>audit: what disappeared from a relay</dd>
+        <dt>v0.6</dt><dd>JSONL and Parquet export</dd>
+        <dt>v0.9</dt><dd>archive relay: REQ, COUNT, NIP-77: first full use</dd>
       </dl>
     </div>
   </div>
 
-  <div class="figure"><svg class="wide" viewBox="0 0 960 220" role="img" aria-label="I relay della comunità alimentano collect, che scrive in ClickHouse; il relay d'archivio legge da ClickHouse e serve client e strfry; gli export escono da ClickHouse.">
+  <div class="figure"><svg class="wide" viewBox="0 0 960 220" role="img" aria-label="The community relays feed collect, which writes to ClickHouse; the archive relay reads from ClickHouse and serves clients and strfry; exports come out of ClickHouse.">
     <defs>
       <marker id="aA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker>
       <marker id="aM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
     </defs>
     <rect x="20" y="30" width="190" height="128" rx="8" class="bi"/>
-    <text x="34" y="54" font-size="14" font-weight="600">relay della comunità</text>
+    <text x="34" y="54" font-size="14" font-weight="600">community relays</text>
     <g font-size="12" class="svgmono"><text x="34" y="80">relay.comunita…</text><text x="34" y="100">nostr.comunita…</text><text x="34" y="120">old.comunita…</text><text x="34" y="140">media.comunita…</text></g>
     <rect x="260" y="64" width="130" height="60" rx="8" class="ba"/>
     <text x="325" y="90" font-size="14" font-weight="600" text-anchor="middle" style="font-family: var(--font-mono)">collect</text>
     <text x="325" y="110" font-size="12" text-anchor="middle" class="tm">live · NIP-77 · REQ</text>
     <rect x="440" y="64" width="130" height="60" rx="8" class="bo"/>
     <text x="505" y="90" font-size="14" font-weight="600" text-anchor="middle">ClickHouse</text>
-    <text x="505" y="110" font-size="12" text-anchor="middle" class="tm">solo righe confermate</text>
+    <text x="505" y="110" font-size="12" text-anchor="middle" class="tm">confirmed rows only</text>
     <rect x="620" y="40" width="170" height="108" rx="8" class="b"/>
-    <text x="705" y="64" font-size="14" font-weight="600" text-anchor="middle">relay d'archivio</text>
+    <text x="705" y="64" font-size="14" font-weight="600" text-anchor="middle">archive relay</text>
     <text x="705" y="86" font-size="12" text-anchor="middle">REQ · COUNT · NIP-77</text>
-    <text x="705" y="106" font-size="12" text-anchor="middle">sola lettura</text>
+    <text x="705" y="106" font-size="12" text-anchor="middle">read-only</text>
     <text x="705" y="126" font-size="12" text-anchor="middle" class="tm" style="font-family: var(--font-mono)">ws://…:7070/relay</text>
-    <rect x="830" y="30" width="110" height="44" rx="8" class="b"/><text x="885" y="57" font-size="13" text-anchor="middle">client Nostr</text>
+    <rect x="830" y="30" width="110" height="44" rx="8" class="b"/><text x="885" y="57" font-size="13" text-anchor="middle">Nostr client</text>
     <rect x="830" y="104" width="110" height="44" rx="8" class="b"/><text x="885" y="131" font-size="13" text-anchor="middle">strfry sync</text>
-    <rect x="440" y="160" width="130" height="40" rx="8" class="b2"/><text x="505" y="185" font-size="12.5" text-anchor="middle">export JSONL</text>
+    <rect x="440" y="160" width="130" height="40" rx="8" class="b2"/><text x="505" y="185" font-size="12.5" text-anchor="middle">JSONL export</text>
     <path d="M211 94 H258" class="ea" marker-end="url(#aA)"/>
     <path d="M391 94 H438" class="ea" marker-end="url(#aA)"/>
     <path d="M571 94 H618" class="ea" marker-end="url(#aA)"/>
     <path d="M791 70 L828 56" class="e" marker-end="url(#aM)"/>
     <path d="M791 118 L828 124" class="e" marker-end="url(#aM)"/>
     <path d="M505 125 V158" class="e" marker-end="url(#aM)"/>
-    <text x="600" y="180" font-size="11.5" class="tm">scrivere: EVENT → OK false, "blocked: read-only archive"</text>
+    <text x="600" y="180" font-size="11.5" class="tm">write: EVENT → OK false, "blocked: read-only archive"</text>
   </svg>
-  <div class="cap">Il relay d'archivio serve solo righe già confermate dalla catena di scrittura, con la stessa regola di ogni altra interfaccia. Non accetta eventi: un client che prova a scrivere riceve <code>OK false</code>.</div></div>
+  <div class="cap">The archive relay serves only rows already confirmed by the write chain, with the same rule as every other interface. It does not accept events: a client that tries to write gets <code>OK false</code>.</div></div>
 
-  <h3>La configurazione</h3>
+  <h3>The configuration</h3>
 <pre class="code"><span class="c"># bigbrotr.toml · written by init on a terminal: "my own list" (4 URLs), history from 2021-01-01, "complete"</span>
 <span class="k">[collect]</span>
 relays = [
@@ -883,10 +883,10 @@ bandwidth          = <span class="s">"20MB/s"</span>
 transfer_per_month = <span class="s">"0"</span>
 connections        = <span class="n">100</span></pre>
 
-  <h3>Il percorso</h3>
+  <h3>The path</h3>
   <ol class="steps">
-    <li><p><b>Crea</b> con <code>init</code> su un terminale (C-CLI-3): alla prima domanda "my own list" e i quattro URL, storico dal 2021-01-01, livelli "complete" (ogni tipo <code>full</code>), memoria 32GB invece dei 48GB proposti (75% di 64 GB). Poi <code>config check</code> e avvio. Alla fine <code>init</code> stampa il comando equivalente senza domande, per rifare l'installazione su un'altra macchina.</p></li>
-    <li><p><b>Segui lo storico relay per relay.</b> Due relay supportano NIP-77, due solo REQ paginato, e uno di questi chiede AUTH. <code>relay list -q</code> dà le URL, <code>relay show</code> il dettaglio di ognuna.</p>
+    <li><p><b>Create</b> with <code>init</code> on a terminal (C-CLI-3): at the first question "my own list" and the four URLs, history since 2021-01-01, levels "complete" (every kind <code>full</code>), memory 32GB instead of the proposed 48GB (75% of 64 GB). Then <code>config check</code> and start. At the end <code>init</code> prints the same command without questions, to repeat the installation on another machine.</p></li>
+    <li><p><b>Follow history relay by relay.</b> Two relays support NIP-77, two only paginated REQ, and one of these asks for AUTH. <code>relay list -q</code> gives the URLs, <code>relay show</code> the detail of each one.</p>
 <div class="term"><span class="p">~/archive $</span> <span class="cmd">for r in $(bigbrotr relay list -q); do bigbrotr relay show "$r" | grep -E '^wss|  class|  history'; done</span>
 <b>wss://relay.comunita.example</b> · relay 1 · clearnet · state active · health <span class="ok">up</span>
   class      nip77 · probed 2026-12-09 10:02 · access anon · page 500
@@ -900,8 +900,8 @@ connections        = <span class="n">100</span></pre>
 <b>wss://media.comunita.example</b> · relay 4 · clearnet · state active · health <span class="ok">up</span>
   class      paged · probed 2026-12-09 10:03 · access <span class="warn">refused_auth</span> (NIP-42 required)
   history    not started: needs a NIP-42 key, see docs/auth.md</div>
-      <p class="termcap"><span class="pill mock">mockup</span> Righe di <code>relay show</code> come in <a href="cli.html#relay">Riga di comando</a>. Un corpo già scaricato da un altro relay non si riscarica: il secondo relay aggiunge solo l'avvistamento.</p></li>
-    <li><p><b>Controlla cosa avrebbe perso</b> se un relay chiudesse oggi: gli eventi che solo lui ha.</p>
+      <p class="termcap"><span class="pill mock">mockup</span> Lines of <code>relay show</code> as in <a href="cli.html#relay-registry">Command line</a>. A body already downloaded from another relay is not downloaded again: the second relay adds only the sighting.</p></li>
+    <li><p><b>Check what would be lost</b> if a relay closed today: the events that only that relay has.</p>
 <div class="term"><span class="p">~/archive $</span> <span class="cmd">bigbrotr sql "
   SELECT r.url, count() AS only_here
   FROM (SELECT id, any(relay) AS r1 FROM bigbrotr.sightings
@@ -915,8 +915,8 @@ connected as reader to clickhouse:8123 · profile bb_reader · data as of 11:02:
 │ wss://nostr.comunita.example │     21950 │
 └──────────────────────────────┴───────────┘
 3 rows · 3.9 s · read 7.6 M rows, 0.31 GB</div>
-      <p class="termcap"><span class="pill mock">mockup</span> L'alias <code>r1</code> non riusa il nome della colonna <code>relay</code>: in ClickHouse un alias sostituisce la colonna con lo stesso nome anche dentro <code>HAVING</code>, e <code>uniqExact(any(relay))</code> sarebbe un errore. Un evento visto solo su un relay vuol dire "solo lì tra i relay raccolti".</p></li>
-    <li><p><b>Prima risposta come relay</b> (v0.9): un client qualunque legge l'archivio; il NIP-11 dice i limiti; scrivere è rifiutato. Il relay sta su <code>/relay</code> della porta di <code>serve</code> (C-API-17); perché i client della rete locale lo raggiungano, l'archivio apre la porta con una riga in <code>compose.override.yaml</code> (C-PRD-7).</p>
+      <p class="termcap"><span class="pill mock">mockup</span> The alias <code>r1</code> does not reuse the column name <code>relay</code>. In ClickHouse an alias replaces the column with the same name also inside <code>HAVING</code>, and <code>uniqExact(any(relay))</code> would be an error. An event seen on only one relay means "only there among the collected relays".</p></li>
+    <li><p><b>First answer as a relay</b> (v0.9): any client reads the archive; the NIP-11 states the limits; writes are refused. The relay is on <code>/relay</code> of the <code>serve</code> port (C-API-17). To let clients on the local network reach it, the archive opens the port with one line in <code>compose.override.yaml</code> (C-PRD-7).</p>
 <div class="term"><span class="p">$</span> <span class="cmd">curl -s -H 'Accept: application/nostr+json' http://archive.lan:7070/relay | jq</span>
 {
   "name": "comunita archive",
@@ -938,47 +938,47 @@ connected as reader to clickhouse:8123 · profile bb_reader · data as of 11:02:
 publishing to ws://archive.lan:7070/relay... <span class="err">failed: blocked: read-only archive</span>
 <span class="p">$</span> <span class="cmd">strfry sync ws://archive.lan:7070/relay --filter '{"kinds":[0,1,3,10002]}' --dir down</span>
 <span class="dim">sync complete: have 0, need 1,688,214 · fetched 1,688,214 events</span></div>
-      <p class="termcap"><span class="pill mock">mockup</span> Id abbreviati qui. <code>nak</code> e <code>strfry</code> sono strumenti esterni: il punto è che non serve codice BigBrotr per leggere l'archivio.</p></li>
+      <p class="termcap"><span class="pill mock">mockup</span> Ids shortened here. <code>nak</code> and <code>strfry</code> are external tools: the point is that you need no BigBrotr code to read the archive.</p></li>
   </ol>
 
-  <h3>Quanto costa <span class="pill est">est</span></h3>
-  <p>Disco per evento con provenienza: ~1,150 B di corpo + 5.5 B per copia + ~98 B di indici. Se i quattro relay danno 400,000 eventi nuovi al giorno con 3 copie in media: 400,000 × (1,150 + 17 + 98) ≈ 0.5 GB al giorno, ~185 GB l'anno.</p>
+  <h3>What it costs <span class="pill est">est</span></h3>
+  <p>Disk per event with provenance: ~1,150 B of body + 5.5 B per copy + ~98 B of indexes. If the four relays give 400,000 new events a day with 3 copies on average: 400,000 × (1,150 + 17 + 98) ≈ 0.5 GB a day, ~185 GB a year.</p>
 
   <div class="choice" id="C-PRD-6">
-    <div class="q"><span class="id">C-PRD-6</span>Un filtro per autori in <code>[collect]</code>?<span class="st pill open">da decidere</span></div>
-    <p class="why">I membri della comunità scrivono anche sui grandi relay. Senza un filtro per autori, l'archivio o li perde, o deve raccogliere tutto dai grandi relay. Un filtro all'ammissione costa poco; uno dentro lo storico (REQ e NIP-77 con <code>authors</code>) cambia lo scheduler.</p>
+    <div class="q"><span class="id">C-PRD-6</span>An author filter in <code>[collect]</code>?<span class="st pill open">open</span></div>
+    <p class="why">Community members also write on the large relays. Without an author filter, the archive either loses them or must collect everything from the large relays. A filter at admission costs little. A filter inside history (REQ and NIP-77 with <code>authors</code>) changes the scheduler.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Sì, a v0.9 insieme al relay d'archivio:</b> <code>authors = "follows:npub…"</code> o una lista; applicato al filtro di ogni richiesta, live e storico. Pro: copre il caso vero dell'archivio di comunità quando l'archivio diventa servibile. Contro: fino a v0.9 si archiviano solo i relay della comunità.</div></li>
-      <li><span class="m">B</span><div><b>Sì, da v0.3.</b> Pro: archivi di comunità completi subito. Contro: un secondo modo di pianificare lo storico prima che il primo sia misurato (v0.2, v0.4).</div></li>
-      <li><span class="m">C</span><div><b>Mai:</b> relay e tipi bastano. Pro: un filtro in meno. Contro: chi archivia persone, non relay, non è servito.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Yes, at v0.9 together with the archive relay:</b> <code>authors = "follows:npub…"</code> or a list, applied to the filter of every request, live and history. Pro: it covers the real case of the community archive when the archive can be served. Con: until v0.9 only the community relays are archived.</div></li>
+      <li><span class="m">B</span><div><b>Yes, from v0.3.</b> Pro: complete community archives at once. Con: a second way to plan history before the first is measured (v0.2, v0.4).</div></li>
+      <li><span class="m">C</span><div><b>Never:</b> relays and kinds are enough. Pro: one filter less. Con: people who archive persons, not relays, are not served.</div></li>
     </ol>
-    <div class="dep">Dipende da: <a href="collect.html">Raccolta</a> (scheduler), <a href="config.html">Configurazione</a>. Si decide con: argomento di design.</div>
+    <div class="dep">Depends on: <a href="collect.html">Collection</a> (scheduler), <a href="config.html">Configuration</a>. Decided by: design argument.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="sviluppatore">
-  <h2>Sviluppatore di client o servizi: chiedere invece di connettersi</h2>
+<section class="s" id="client-or-service-developer-ask">
+  <h2>Client or service developer: ask instead of connect</h2>
   <div class="persona">
-    <div class="who"><h4>Chi è</h4>
+    <div class="who"><h4>Who</h4>
       <dl class="kv">
-        <dt>chi</dt><dd>Costruisce un client o un servizio (selezione dei relay con il modello outbox, ricerca di profili, un bot). Non vuole tenere aperte mille connessioni.</dd>
-        <dt>domanda</dt><dd>"Quali relay sono vivi e supportano NIP-50? Su quali relay sta l'ultima lista relay di questo autore?"</dd>
-        <dt>macchina</dt><dd>8 core, 64 GB, 500 GB, accanto al suo servizio.</dd>
-        <dt>usa</dt><dd>API HTTP; più avanti MCP per un agente e il relay d'archivio come fallback.</dd>
+        <dt>who</dt><dd>Builds a client or a service (relay selection with the outbox model, profile search, a bot). Does not want to keep a thousand connections open.</dd>
+        <dt>question</dt><dd>"Which relays are alive and support NIP-50? On which relays is the latest relay list of this author?"</dd>
+        <dt>machine</dt><dd>8 cores, 64 GB, 500 GB, next to their service.</dd>
+        <dt>uses</dt><dd>HTTP API; later MCP for an agent and the archive relay as a fallback.</dd>
       </dl>
     </div>
     <div class="who"><h4>Release</h4>
       <dl class="kv">
-        <dt>v0.5</dt><dd>censimento: lista dei relay con capacità</dd>
-        <dt>v0.6</dt><dd>API HTTP con OpenAPI: primo uso pieno</dd>
-        <dt>v0.8</dt><dd>stato corrente: ultimo profilo, follow, lista relay</dd>
-        <dt>v0.9</dt><dd>MCP, relay d'archivio</dd>
+        <dt>v0.5</dt><dd>census: list of relays with capabilities</dd>
+        <dt>v0.6</dt><dd>HTTP API with OpenAPI: first full use</dd>
+        <dt>v0.8</dt><dd>current state: latest profile, follows, relay list</dd>
+        <dt>v0.9</dt><dd>MCP, archive relay</dd>
       </dl>
     </div>
   </div>
 
-  <h3>La configurazione</h3>
+  <h3>The configuration</h3>
 <pre class="code"><span class="c"># bigbrotr.toml · init --profile large, then [collect] narrowed to four kinds and fewer sockets</span>
 <span class="k">[collect]</span>
 relays     = <span class="s">"discovered"</span>
@@ -1006,10 +1006,10 @@ bandwidth          = <span class="s">"20MB/s"</span>
 transfer_per_month = <span class="s">"0"</span>
 connections        = <span class="n">3000</span>     <span class="c"># the profile writes 6000; four kinds need fewer history sockets</span></pre>
 
-  <h3>Il percorso</h3>
+  <h3>The path</h3>
   <ol class="steps">
-    <li><p><b>Crea e avvia</b> con <code>init --profile large</code>, poi <code>default = "skip"</code> e i quattro tipi. L'API ascolta su <code>127.0.0.1:7070</code> (C-PRD-7, come nel <code>compose.yaml</code> di <a href="deploy.html#compose">Installare</a>); il servizio dello sviluppatore gira sulla stessa macchina.</p></li>
-    <li><p><b>Prima risposta: relay vivi con NIP-50.</b></p>
+    <li><p><b>Create and start</b> with <code>init --profile large</code>, then <code>default = "skip"</code> and the four kinds. The API listens on <code>127.0.0.1:7070</code> (C-PRD-7, as in the <code>compose.yaml</code> of <a href="deploy.html#install-with-compose">Install</a>). The developer's service runs on the same machine.</p></li>
+    <li><p><b>First answer: live relays with NIP-50.</b></p>
 <div class="term"><span class="p">$</span> <span class="cmd">curl -s 'http://127.0.0.1:7070/v1/relays?scope=known&amp;network=clearnet&amp;nip=50&amp;health=up&amp;limit=2' | jq</span>
 {
   "items": [
@@ -1028,8 +1028,8 @@ connections        = <span class="n">3000</span>     <span class="c"># the profi
   "exact": true,
   "as_of_ms": 1796895665104
 }</div>
-      <p class="termcap"><span class="pill mock">mockup</span> Busta della risposta (<code>items</code>, <code>next</code>, <code>exact</code>, <code>as_of_ms</code>) come in <a href="api.html">SQL e API</a>. Il filtro <code>health=up</code> e i campi <code>state</code> e <code>health</code> usano le parole di C-PRD-14: <code>state</code> è lo stato nel registro, <code>health</code> la salute dagli ultimi controlli.</p></li>
-    <li><p><b>Dove sta la lista relay di un autore.</b> La risposta separa "visto", "non visto in una finestra coperta" e "sconosciuto".</p>
+      <p class="termcap"><span class="pill mock">mockup</span> Response envelope (<code>items</code>, <code>next</code>, <code>exact</code>, <code>as_of_ms</code>) as in <a href="api.html">SQL and API</a>. The filter <code>health=up</code> and the fields <code>state</code> and <code>health</code> use the words of C-PRD-14: <code>state</code> is the status in the registry, <code>health</code> is the health from the last checks.</p></li>
+    <li><p><b>Where the relay list of an author is.</b> The answer separates "seen", "not seen in a covered window" and "unknown".</p>
 <div class="term"><span class="p">$</span> <span class="cmd">curl -s http://127.0.0.1:7070/v1/events/c41d…07be/sightings | jq</span>
 {
   "id": "c41d…07be",
@@ -1048,8 +1048,8 @@ connections        = <span class="n">3000</span>     <span class="c"># the profi
   "exact": true,
   "as_of_ms": 1796895665104
 }</div>
-      <p class="termcap"><span class="pill mock">mockup</span> Il campo <code>coverage</code> è la proposta di C-PRD-11: 6 relay l'hanno, 211 sono stati chiesti su una finestra che lo includeva e non l'hanno dato, 1,468 non sono stati chiesti. Per <code>neg</code> e <code>req</code> il ritardo misura quando l'abbiamo chiesto, non la propagazione.</p></li>
-    <li><p><b>Una domanda troppo larga</b> riceve un errore che dice come restringerla.</p>
+      <p class="termcap"><span class="pill mock">mockup</span> The <code>coverage</code> field is the proposal of C-PRD-11: 6 relays have it, 211 were asked over a window that included it and did not give it, 1,468 were not asked. For <code>neg</code> and <code>req</code> the delay measures when we asked, not propagation.</p></li>
+    <li><p><b>A question that is too wide</b> gets an error that says how to narrow it.</p>
 <div class="term"><span class="p">$</span> <span class="cmd">curl -si 'http://127.0.0.1:7070/v1/events?kinds=0,3,10002,10050&amp;limit=500'</span>
 HTTP/1.1 422 Unprocessable Content
 content-type: application/problem+json
@@ -1064,44 +1064,44 @@ x-request-id: 01JEX7Q0M8V4R2T6W9Y3B5D7KC
   "fix": ["add authors", "add a single-letter tag such as #p", "narrow since/until to one day", "use SQL for scans"],
   "request_id": "01JEX7Q0M8V4R2T6W9Y3B5D7KC"
 }</div></li>
-    <li><p><b>Più avanti, un agente</b> (v0.9): lo stesso nucleo di query come strumenti MCP.</p>
+    <li><p><b>Later, an agent</b> (v0.9): the same query core as MCP tools.</p>
 <pre class="code">{ <span class="s">"mcpServers"</span>: { <span class="s">"bigbrotr"</span>: { <span class="s">"command"</span>: <span class="s">"bigbrotr"</span>, <span class="s">"args"</span>: [<span class="s">"mcp"</span>, <span class="s">"--stdio"</span>] } } }</pre></li>
   </ol>
-  <p class="termcap"><span class="pill mock">mockup</span> Forma delle risorse, del cursore e degli errori (RFC 9457): proposta di <a href="api.html">SQL, API, export</a>. Id abbreviati qui.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> Format of resources, cursor and errors (RFC 9457): proposal in <a href="api.html">SQL, API, export</a>. Ids shortened here.</p>
 
   <div class="choice" id="C-PRD-7">
-    <div class="q"><span class="id">C-PRD-7</span>Su quale indirizzo ascoltano API, relay d'archivio e metriche, di default?<span class="st pill open">da decidere</span></div>
-    <p class="why">Il <code>compose.yaml</code> scritto da <code>init</code> decide se l'installazione è raggiungibile da fuori appena avviata. Nessuna chiave del file di configurazione serve: è la mappatura delle porte.</p>
+    <div class="q"><span class="id">C-PRD-7</span>On which address do the API, the archive relay and the metrics listen by default?<span class="st pill open">open</span></div>
+    <p class="why">The <code>compose.yaml</code> written by <code>init</code> decides if the installation is reachable from outside as soon as it starts. No configuration file key is needed: it is the port mapping.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Solo <code>127.0.0.1</code></b>; aprire all'esterno è una riga di <code>compose.yaml</code>, documentata. Pro: nessuna sorpresa; una query pesante da fuori non toglie risorse alla raccolta senza che tu lo voglia. Contro: un passo in più per l'archivio che vuole servire i client.</div></li>
-      <li><span class="m">B</span><div><b>Tutte le interfacce</b> (<code>0.0.0.0</code>). Pro: funziona subito in rete locale. Contro: espone SQL e API a chiunque raggiunga la macchina.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Only <code>127.0.0.1</code></b>; opening to the outside is one documented line of <code>compose.yaml</code>. Pro: no surprises; a heavy query from outside does not take resources from collection unless you want it. Con: one more step for the archive that wants to serve clients.</div></li>
+      <li><span class="m">B</span><div><b>All interfaces</b> (<code>0.0.0.0</code>). Pro: works at once on the local network. Con: exposes SQL and API to anyone who reaches the machine.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-DEP-1, C-API-17. Si decide con: argomento di design.</div>
+    <div class="dep">Depends on: C-DEP-1, C-API-17. Decided by: design argument.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="hobbista">
-  <h2>Macchina piccola: la rete vista da casa</h2>
+<section class="s" id="small-machine-the-network-seen">
+  <h2>Small machine: the network seen from home</h2>
   <div class="persona">
-    <div class="who"><h4>Chi è</h4>
+    <div class="who"><h4>Who</h4>
       <dl class="kv">
-        <dt>chi</dt><dd>Usa Nostr ogni giorno, ha un mini PC o un Raspberry Pi acceso. Vuole guardare la rete e tenere le note degli ultimi mesi, senza un server.</dd>
-        <dt>domanda</dt><dd>"Dove finiscono le mie note? Quale relay le vede per primo? Quanto traffico fa la rete al giorno?"</dd>
-        <dt>macchina</dt><dd>4 core, 8 GB RAM, SSD da 1 TB, connessione di casa con un tetto mensile.</dd>
-        <dt>usa</dt><dd>CLI.</dd>
+        <dt>who</dt><dd>Uses Nostr every day and has a mini PC or a Raspberry Pi that is always on. Wants to watch the network and keep the notes of the last months, without a server.</dd>
+        <dt>question</dt><dd>"Where do my notes end up? Which relay sees them first? How much traffic does the network make per day?"</dd>
+        <dt>machine</dt><dd>4 cores, 8 GB RAM, 1 TB SSD, home connection with a monthly cap.</dd>
+        <dt>uses</dt><dd>CLI.</dd>
       </dl>
     </div>
     <div class="who"><h4>Release</h4>
       <dl class="kv">
-        <dt>v0.3</dt><dd>raccolta dei relay scelti, CLI di lettura (C-PRD-8); prima della sua documentazione, la prova della macchina piccola (censimento più 50 relay, quasi tutto senza contenuto) misura la RAM minima</dd>
-        <dt>v0.5</dt><dd>censimento</dd>
+        <dt>v0.3</dt><dd>collection of the chosen relays, read CLI (C-PRD-8). Before its docs, the small-machine test (census plus 50 relays, almost all without content) measures the minimum RAM</dd>
+        <dt>v0.5</dt><dd>census</dd>
       </dl>
     </div>
   </div>
 
-  <h3>La configurazione</h3>
-  <p>Il profilo <code>small</code> è già quasi giusto: tipi comuni interi, reazioni come traccia, il resto senza testo. Cambiano i relay, la finestra di tempo e il traffico.</p>
+  <h3>The configuration</h3>
+  <p>The <code>small</code> profile is already almost right: common kinds in full, reactions as a trace, the rest without text. The relays, the time window and the traffic change.</p>
 <pre class="code"><span class="c"># bigbrotr.toml · init --profile small on an 8 GB machine, then 8 relays chosen by hand and a rolling window</span>
 <span class="k">[collect]</span>
 relays = [<span class="s">"wss://relay.damus.io"</span>, <span class="s">"wss://nos.lol"</span>, <span class="s">"wss://relay.primal.net"</span>, <span class="s">"wss://relay.snort.social"</span>,
@@ -1133,9 +1133,9 @@ cadence = <span class="s">"light"</span>           <span class="c"># rtt every 3
 <span class="k">[census.publish]</span>
 enabled = <span class="n">false</span></pre>
 
-  <h3>Il percorso</h3>
+  <h3>The path</h3>
   <ol class="steps">
-    <li><p><b>Crea e controlla.</b> <code>config check</code> è onesto: sotto i 16 GB la RAM minima non è misurata.</p>
+    <li><p><b>Create and check.</b> <code>config check</code> is honest: below 16 GB the minimum RAM is not measured.</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr config check</span>
 bigbrotr.toml <span class="ok">✓</span>  hash 51c7aa90
 
@@ -1153,7 +1153,7 @@ bigbrotr.toml <span class="ok">✓</span>  hash 51c7aa90
 <span class="warn">!</span> memory = "6GB" is below the tested minimum (16GB until the small-machine test passes)
 <span class="warn">!</span> census and maintain take 2.15 GB fixed: 36 % of memory = "6GB" (docs/sizing.md)</div></li>
 
-    <li><p><b>Il mattino dopo, uno sguardo d'insieme</b>: quale relay vede per primo cosa, e cosa occupa il disco.</p>
+    <li><p><b>The next morning, an overview</b>: which relay sees what first, and what takes up the disk.</p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr relay list</span>
 <b>URL                          STATE   HEALTH  CLASS  RTT     COPIES 24H  FIRST HERE  SINCE</b>
 wss://relay.primal.net       active  <span class="ok">up</span>      paged  188 ms     498,113      34.1 %  2026-12-09
@@ -1178,9 +1178,9 @@ connected as reader to clickhouse:8123 · profile bb_reader · data as of 08:00:
 │    3 │ full   │  19804 │
 └──────┴────────┴────────┘
 6 rows · 0.31 s · read 1.43 M rows, 41.2 MB</div>
-      <p class="termcap"><span class="pill mock">mockup</span> <code>FIRST HERE</code> è la quota degli eventi nuovi delle ultime 24 h visti per primi su quel relay (somma 100%), come in <a href="cli.html#relay">Riga di comando</a>. Un comando <code>stats</code> con questo riepilogo arriva più avanti, con le analisi; fino ad allora basta una riga di SQL sulla vista <code>bb.event</code>, copiata dalla documentazione.</p></li>
+      <p class="termcap"><span class="pill mock">mockup</span> <code>FIRST HERE</code> is the share of new events of the last 24 h seen first on that relay (sum 100%), as in <a href="cli.html#relay-registry">Command line</a>. A <code>stats</code> command with this summary comes later, with the analyses. Until then one line of SQL on the <code>bb.event</code> view, copied from the docs, is enough.</p></li>
 
-    <li><p><b>Prima risposta: dove finiscono le mie note.</b></p>
+    <li><p><b>First answer: where my notes end up.</b></p>
 <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr author npub1x0rq…k3q9 --since 30d</span>
 npub1x0rq…k3q9 · "satoshi-fan" · 214 events in 30 days (kinds 1, 6, 7)
 
@@ -1194,249 +1194,248 @@ relay list (kind 10002, 2026-11-28): write → relay.damus.io, nos.lol, relay.pr
 
 <span class="dim">the 8 relays collected are not the whole network: not seen is not absent</span></div></li>
   </ol>
-  <p class="termcap"><span class="pill mock">mockup</span> Comandi di lettura dalla CLI proposti in C-PRD-8. Il motivo di purplepag.es viene dal suo NIP-11, se lo dichiara. L'id dell'autore è abbreviato qui; il comando lo prende intero.</p>
+  <p class="termcap"><span class="pill mock">mockup</span> CLI read commands proposed in C-PRD-8. The reason for purplepag.es comes from its NIP-11, if it states one. The author id is shortened here; the command takes it in full.</p>
 
-  <div class="note">La finestra mobile <code>keep</code> è la scelta C-DEP-15 di <a href="deploy.html">Installare e gestire</a> (★: a mesi interi, con un marcatore "rimosso" perché una domanda su un mese tolto risponda "rimosso" e non "assente"). Questo percorso la usa come se fosse approvata; se C-DEP-15 resta aperta, la macchina piccola deve tenere d'occhio il disco a mano.</div>
+  <div class="note">The moving window <code>keep</code> is choice C-DEP-15 of <a href="deploy.html">Install and operate</a> (★: whole months, with a "removed" marker so that a question on a removed month answers "removed" and not "absent"). This path uses it as if it were approved. If C-DEP-15 stays open, the small machine must watch the disk by hand.</div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="lacune">
-  <h2>Cosa rivelano i percorsi</h2>
-  <p>Scrivere i percorsi per intero fa vedere cosa manca o arriva tardi. Ogni lacuna ha la sua scelta.</p>
+<section class="s" id="what-the-paths-reveal">
+  <h2>What the paths reveal</h2>
+  <p>Writing the paths in full shows what is missing or comes late. Each gap has its choice.</p>
   <div class="tablewrap"><table class="t gap">
-    <thead><tr><th>Lacuna</th><th>Chi la sente</th><th>Proposta</th><th>Scelta</th></tr></thead>
+    <thead><tr><th>Gap</th><th>Who feels it</th><th>Proposal</th><th>Choice</th></tr></thead>
     <tbody>
-      <tr><td>Una risposta leggibile prima dell'API (v0.6) e dell'interfaccia web (v0.11)</td><td>tutti tranne la ricercatrice</td><td>Comandi di lettura nella CLI da v0.3, sullo stesso nucleo di query dell'API</td><td>C-PRD-8</td></tr>
-      <tr><td>Un punto di partenza per ogni obiettivo</td><td>operatore, archivio, sviluppatore</td><td>Tre profili per taglia più le domande di <code>init</code>; ogni percorso scrive le sue righe di <code>[collect]</code></td><td>C-PRD-4</td></tr>
-      <tr><td>Archivio di persone, non di relay</td><td>archivio</td><td>Filtro per autori a v0.9</td><td>C-PRD-6</td></tr>
-      <tr><td>Disco piccolo, tempo infinito</td><td>macchina piccola</td><td>Finestra mobile a mesi interi</td><td>C-DEP-15</td></tr>
-      <tr><td>Saperlo quando il relay cade</td><td>operatore</td><td>Profilo <code>observe</code>: Prometheus, Alertmanager, regole pronte; una regola per il proprio relay</td><td>C-DEP-12</td></tr>
-      <tr><td>Misurare tutti i relay, raccoglierne uno</td><td>operatore</td><td>Con la ★ di C-CEN-2 il censimento misura solo i relay raccolti: niente confronto con la mediana. Il percorso segue la ★ e mostra la riga che manca; l'opzione B (<code>[census] scope = "known"</code>) la darebbe, con una chiave in più. È l'argomento più forte per B</td><td>C-CEN-2</td></tr>
-      <tr><td>Tre vocabolari per la salute di un relay (API, web, censimento)</td><td>tutti</td><td>Due campi, <code>state</code> e <code>health</code>, soglie di C-CEN-10; C-CEN-21 e C-WEB-8 rimandano qui</td><td>C-PRD-14</td></tr>
-      <tr><td>"I miei eventi stanno altrove?" senza archiviare tutta la rete</td><td>operatore, macchina piccola</td><td>Sonde di disponibilità, v0.8 (già nel treno)</td><td>—</td></tr>
-      <tr><td>RAM minima sconosciuta</td><td>operatore, macchina piccola</td><td>Misurata da una prova dedicata (lo spike della macchina piccola in <a href="deploy.html">Installare</a>); fino ad allora <code>config check</code> avvisa sotto 16 GB</td><td>— (una misura, non una scelta)</td></tr>
-      <tr><td>Export di un solo relay lento su archivi grandi (lettura per relay)</td><td>operatore con molti relay raccolti</td><td>Accettato e scritto nel manuale; un indice per relay è riservato a una misura (<a href="data.html">Dati</a>)</td><td>—</td></tr>
+      <tr><td>A readable answer before the API (v0.6) and the web interface (v0.11)</td><td>everyone except the researcher</td><td>Read commands in the CLI from v0.3, on the same query core as the API</td><td>C-PRD-8</td></tr>
+      <tr><td>A starting point for each goal</td><td>operator, archive, developer</td><td>Three profiles by size plus the <code>init</code> questions; each path writes its own <code>[collect]</code> lines</td><td>C-PRD-4</td></tr>
+      <tr><td>Archive of persons, not of relays</td><td>archive</td><td>Author filter at v0.9</td><td>C-PRD-6</td></tr>
+      <tr><td>Small disk, endless time</td><td>small machine</td><td>Moving window by whole months</td><td>C-DEP-15</td></tr>
+      <tr><td>Know when the relay goes down</td><td>operator</td><td><code>observe</code> profile: Prometheus, Alertmanager, ready rules; one rule for your own relay</td><td>C-DEP-12</td></tr>
+      <tr><td>Measure all relays, collect one</td><td>operator</td><td>With the ★ of C-CEN-2 the census measures only the collected relays: no comparison with the median. The path follows the ★ and shows the missing line. Option B (<code>[census] scope = "known"</code>) would give it, with one more key. It is the strongest argument for B</td><td>C-CEN-2</td></tr>
+      <tr><td>Three vocabularies for relay health (API, web, census)</td><td>everyone</td><td>Two fields, <code>state</code> and <code>health</code>, thresholds of C-CEN-10; C-CEN-21 and C-WEB-8 point here</td><td>C-PRD-14</td></tr>
+      <tr><td>"Are my events elsewhere?" without archiving the whole network</td><td>operator, small machine</td><td>Availability probes, v0.8 (already in the train)</td><td>—</td></tr>
+      <tr><td>Minimum RAM unknown</td><td>operator, small machine</td><td>Measured by a dedicated test (the small-machine spike in <a href="deploy.html">Install</a>); until then <code>config check</code> warns below 16 GB</td><td>— (a measurement, not a choice)</td></tr>
+      <tr><td>Export of a single relay is slow on large archives (read per relay)</td><td>operator with many collected relays</td><td>Accepted and written in the manual; an index per relay is kept for a measurement (<a href="data.html">Data</a>)</td><td>—</td></tr>
     </tbody>
   </table></div>
 
   <div class="choice" id="C-PRD-8">
-    <div class="q"><span class="id">C-PRD-8</span>Comandi di lettura nella CLI prima dell'API?<span class="st pill open">da decidere</span></div>
-    <p class="why">Fino a v0.6 l'unico modo di leggere sarebbe SQL. Quattro dei cinque utenti tipo non vogliono scrivere SQL per la prima risposta.</p>
+    <div class="q"><span class="id">C-PRD-8</span>Read commands in the CLI before the API?<span class="st pill open">open</span></div>
+    <p class="why">Until v0.6 the only way to read would be SQL. Four of the five typical users do not want to write SQL for the first answer.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Sì, da v0.3:</b> <code>event</code>, <code>author</code>, <code>coverage</code>, <code>relay list</code> e <code>relay show</code>, con output leggibile e <code>--json</code>; tutti sul nucleo di query che userà l'API. Un riepilogo <code>stats</code> arriva più avanti, con le analisi (l'aiuto di v0.6 in <a href="cli.html#albero">Riga di comando</a> non lo ha). Pro: prima risposta senza SQL; il nucleo si prova presto, con utenti veri. Contro: la CLI cresce; ogni comando di lettura è una promessa di formato.</div></li>
-      <li><span class="m">B</span><div><b>No:</b> la CLI gestisce, legge solo SQL e poi l'API. Pro: CLI piccola. Contro: tre release senza una risposta per chi non scrive SQL.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Yes, from v0.3:</b> <code>event</code>, <code>author</code>, <code>coverage</code>, <code>relay list</code> and <code>relay show</code>, with readable output and <code>--json</code>; all on the query core that the API will use. A <code>stats</code> summary comes later, with the analyses (the v0.6 help in <a href="cli.html#command-tree">Command line</a> does not have it). Pro: first answer without SQL; the core is tested early, with real users. Con: the CLI grows; each read command is a format promise.</div></li>
+      <li><span class="m">B</span><div><b>No:</b> the CLI manages; reading is only SQL and then the API. Pro: small CLI. Con: three releases without an answer for people who do not write SQL.</div></li>
     </ol>
-    <div class="dep">Dipende da: <a href="cli.html">Riga di comando</a>, <a href="code.html">crate query</a>. Si decide con: argomento di design.</div>
+    <div class="dep">Depends on: <a href="cli.html">Command line</a>, <a href="code.html">query crate</a>. Decided by: design argument.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="non-e">
-  <h2>Cosa BigBrotr non è</h2>
-  <p>I confini contano quanto le funzioni: ognuno toglie lavoro che altrimenti entrerebbe "perché costa poco".</p>
+<section class="s" id="what-bigbrotr-is-not">
+  <h2>What BigBrotr is not</h2>
+  <p>Limits matter as much as features. Each one removes work that would otherwise get in "because it costs little".</p>
   <div class="tablewrap"><table class="t not">
-    <thead><tr><th>Non è</th><th>Perché</th><th>Invece</th></tr></thead>
+    <thead><tr><th>It is not</th><th>Why</th><th>Instead</th></tr></thead>
     <tbody>
-      <tr><td>Un relay</td><td>Non accetta eventi da pubblicare. Il relay d'archivio (v0.9) è in sola lettura: <code>EVENT</code> riceve <code>OK false</code>.</td><td>Per pubblicare, un relay vero (strfry, nostr-rs-relay…), che BigBrotr può poi archiviare.</td></tr>
-      <tr><td>Un client</td><td>Non mostra feed né conversazioni. L'interfaccia web mostra relay, eventi, provenienza, copertura.</td><td>Un client Nostr, che può leggere dal relay d'archivio.</td></tr>
-      <tr><td>Un servizio</td><td>Nessuna istanza da usare, nessun account, nessun cloud. Il prodotto è il repository.</td><td>La tua installazione.</td></tr>
-      <tr><td>Un cluster</td><td>Un nodo, una macchina, scala verticale. Un secondo host è "più avanti", senza data.</td><td>Più installazioni indipendenti, se servono più punti di osservazione.</td></tr>
-      <tr><td>Un filtro antispam o di moderazione</td><td>All'ingresso decidono solo la firma e i tuoi filtri (relay, tipi, livelli). Il ranking (v0.10) è un calcolo sui dati, non un filtro.</td><td>Liste e reputazione nei client.</td></tr>
-      <tr><td>Un decifratore</td><td>I tipi cifrati (4, 1059) si conservano come arrivano, o senza il testo cifrato (<code>lean</code>, <code>meta</code>). Mai decifrati.</td><td>—</td></tr>
-      <tr><td>Uno che scrive su Nostr per conto tuo</td><td>Pubblica solo NIP-66 (e più avanti NIP-85), solo con la tua chiave e una scelta esplicita.</td><td>C-CEN-12</td></tr>
-      <tr><td>Una cassetta di manopole</td><td>Due famiglie di opzioni; tutto il resto è fisso.</td><td>Aprire una issue se una scelta fissa non va bene per tutti.</td></tr>
-      <tr><td>Una libreria Nostr</td><td>Il codice serve il prodotto; le API interne dei crate non sono stabili.</td><td>I crate <code>nostr</code>, <code>negentropy</code> e simili.</td></tr>
-      <tr><td>Un sistema di monitoraggio generico</td><td>Espone metriche e regole d'allarme; non disegna grafici delle macchine.</td><td>Prometheus, Grafana.</td></tr>
+      <tr><td>A relay</td><td>It does not accept events to publish. The archive relay (v0.9) is read-only: <code>EVENT</code> gets <code>OK false</code>.</td><td>To publish, a real relay (strfry, nostr-rs-relay…), which BigBrotr can then archive.</td></tr>
+      <tr><td>A client</td><td>It shows no feeds or conversations. The web interface shows relays, events, provenance, coverage.</td><td>A Nostr client, which can read from the archive relay.</td></tr>
+      <tr><td>A service</td><td>No instance to use, no account, no cloud. The product is the repository.</td><td>Your own installation.</td></tr>
+      <tr><td>A cluster</td><td>One node, one machine, vertical scaling. A second host is "later", with no date.</td><td>Many independent installations, if you need more observation points.</td></tr>
+      <tr><td>A spam or moderation filter</td><td>At entry only the signature and your filters (relays, kinds, levels) decide. Ranking (v0.10) is a calculation on the data, not a filter.</td><td>Lists and reputation in clients.</td></tr>
+      <tr><td>A decryptor</td><td>Encrypted kinds (4, 1059) are stored as they arrive, or without the encrypted text (<code>lean</code>, <code>meta</code>). Never decrypted.</td><td>—</td></tr>
+      <tr><td>Something that writes to Nostr on your behalf</td><td>It publishes only NIP-66 (and later NIP-85), only with your key and an explicit choice.</td><td>C-CEN-12</td></tr>
+      <tr><td>A box of knobs</td><td>Two families of options; everything else is fixed.</td><td>Open an issue if a fixed choice does not suit everyone.</td></tr>
+      <tr><td>A Nostr library</td><td>The code serves the product; the internal APIs of the crates are not stable.</td><td>The crates <code>nostr</code>, <code>negentropy</code> and similar.</td></tr>
+      <tr><td>A general monitoring system</td><td>It exposes metrics and alert rules; it does not draw graphs of the machines.</td><td>Prometheus, Grafana.</td></tr>
     </tbody>
   </table></div>
 
-  <div class="note">Quando BigBrotr può scrivere su Nostr si decide in C-CEN-12 (<a href="census.html">Scoperta e monitoraggio</a>): ★ servono entrambe, la chiave in <code>BIGBROTR_MONITOR_KEY_FILE</code> e <code>[census.publish] enabled = true</code>; una senza l'altra è un errore di configurazione. Una chiave usata solo per l'autenticazione NIP-42 (C-COL-13) non diventa mai una chiave di pubblicazione.</div>
+  <div class="note">When BigBrotr can write to Nostr is decided in C-CEN-12 (<a href="census.html">Discovery and monitoring</a>). ★ Both are needed: the key in <code>BIGBROTR_MONITOR_KEY_FILE</code> and <code>[census.publish] enabled = true</code>. One without the other is a configuration error. A key used only for NIP-42 authentication (C-COL-13) never becomes a publishing key.</div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="vocabolario">
-  <h2>Vocabolario</h2>
-  <p>Le stesse parole in ogni interfaccia: colonne SQL, campi dell'API, output della CLI, etichette dell'interfaccia web, documentazione. In italiano le parole servono per queste pagine di design; il prodotto parla inglese.</p>
+<section class="s" id="vocabulary">
+  <h2>Vocabulary</h2>
+  <p>The same words in every interface: SQL columns, API fields, CLI output, web interface labels, docs. The first column has the words used in these design pages; the product speaks English.</p>
   <div class="tablewrap"><table class="t voc">
-    <thead><tr><th>Italiano</th><th>Prodotto</th><th>Definizione</th></tr></thead>
+    <thead><tr><th>Design pages</th><th>Product</th><th>Definition</th></tr></thead>
     <tbody>
-      <tr><td>evento</td><td>event</td><td>Un evento Nostr firmato (NIP-01). L'id è lo sha256 dei suoi campi; due eventi con lo stesso id sono lo stesso evento.</td></tr>
-      <tr><td>corpo</td><td>body</td><td>I campi conservati di un evento, secondo il livello del suo tipo. Uno per id.</td></tr>
-      <tr><td>avvistamento</td><td>sighting</td><td>Il fatto "il relay R ha servito o elencato l'evento E", con il primo istante e il metodo. Una riga per (evento, relay, metodo).</td></tr>
-      <tr><td>provenienza</td><td>provenance: all, first</td><td>L'insieme degli avvistamenti di un evento: quali relay, da quando, come. Con <code>first</code> resta solo il primo relay e il primo istante (C-CFG-5).</td></tr>
-      <tr><td>metodo, classe di prova</td><td>method: live, req, neg, import</td><td>Come lo sappiamo: arrivato dal vivo; servito su richiesta storica; elencato in un insieme NIP-77; da un'importazione. Diverso dalla classe del relay (<code>nip77</code>, <code>paged</code>, <code>live</code>), che dice come si chiede lo storico a quel relay (C-COL-17).</td></tr>
-      <tr><td>primo avvistamento</td><td>first_seen</td><td>Il primo istante in cui BigBrotr ha ricevuto E da R, al millisecondo. Diverso da <code>created_at</code> (firmato dall'autore) e dal giorno di inserimento.</td></tr>
-      <tr><td>relay</td><td>relay</td><td>Un URL normalizzato. <code>ws://h</code> e <code>wss://h</code> sono due relay. Un id interno, mai riusato.</td></tr>
-      <tr><td>stato del relay</td><td>state: active, dormant, blocked</td><td>Cosa BigBrotr fa con il relay, nel registro. <code>dormant</code> lo decide il censimento (7 giorni <code>down</code>, C-CEN-10); <code>blocked</code> solo chi gestisce l'installazione. <code>collect</code> lo legge e non lo cambia.</td></tr>
-      <tr><td>salute del relay</td><td>health: up, flaky, down, unknown</td><td>Cosa dicono gli ultimi giri del censimento (C-PRD-14): <code>flaky</code> dopo 1 giro fallito, <code>down</code> dopo 3 di fila (C-CEN-10). <code>unknown</code> se il relay non è controllato o il giro è stato annullato perché la rete locale era giù.</td></tr>
-      <tr><td>sessione</td><td>session</td><td>Un periodo di raccolta da un relay, con un metodo, un filtro, una finestra e un esito (<code>ok</code>, <code>interrupted</code>, <code>refused_auth</code>…). L'unica prova di copertura.</td></tr>
-      <tr><td>copertura</td><td>coverage</td><td>Per un relay e una finestra: c'è una sessione <code>ok</code> che la copre per quei tipi. Fuori dalla copertura, la presenza è sconosciuta.</td></tr>
-      <tr><td>sconosciuto</td><td>unknown</td><td>Non chiesto, o chiesto senza esito completo. Mai contato come zero.</td></tr>
-      <tr><td>livello di conservazione</td><td>full, lean, meta, skip</td><td>Quanto di un tipo di evento si conserva (vedi sopra). Nomi decisi in C-CFG-3; <code>meta</code> = id, pubkey, kind, created_at e firma (C-CFG-4).</td></tr>
-      <tr><td>registro</td><td>registry</td><td>L'elenco dei relay noti, con stato e origine, in PostgreSQL.</td></tr>
-      <tr><td>ammissione</td><td>admission</td><td>Il controllo all'ingresso: filtri, id ricalcolato, firma, deduplica.</td></tr>
-      <tr><td>epoca</td><td>epoch</td><td>Il passo della catena di scrittura: ogni ~2 s tutto ciò che è stato ammesso va su disco con fsync, in un ordine fisso.</td></tr>
-      <tr><td>regolatore</td><td>governor</td><td>Il ciclo che ogni 10 s legge ClickHouse (parti, merge, tempo della catena) e il disco, e alza o abbassa il credito dello storico. Nella prosa italiana sempre "regolatore".</td></tr>
-      <tr><td>profilo</td><td>profile: small, medium, large</td><td>Il punto di partenza che <code>init</code> scrive, per taglia della macchina (C-PRD-4). Diverso dai profili di Compose (<code>docker compose --profile tor</code>), che accendono servizi.</td></tr>
+      <tr><td>event</td><td>event</td><td>A signed Nostr event (NIP-01). The id is the sha256 of its fields. Two events with the same id are the same event.</td></tr>
+      <tr><td>body</td><td>body</td><td>The stored fields of an event, by the level of its kind. One per id.</td></tr>
+      <tr><td>sighting</td><td>sighting</td><td>The fact "relay R served or listed event E", with the first instant and the method. One row per (event, relay, method).</td></tr>
+      <tr><td>provenance</td><td>provenance: all, first</td><td>The set of sightings of an event: which relays, since when, how. With <code>first</code> only the first relay and the first instant stay (C-CFG-5).</td></tr>
+      <tr><td>method, proof class</td><td>method: live, req, neg, import</td><td>How we know it: arrived live; served on a history request; listed in a NIP-77 set; from an import. Different from the relay class (<code>nip77</code>, <code>paged</code>, <code>live</code>), which says how history is asked from that relay (C-COL-17).</td></tr>
+      <tr><td>first sighting</td><td>first_seen</td><td>The first instant when BigBrotr received E from R, to the millisecond. Different from <code>created_at</code> (signed by the author) and from the insert day.</td></tr>
+      <tr><td>relay</td><td>relay</td><td>A normalized URL. <code>ws://h</code> and <code>wss://h</code> are two relays. An internal id, never reused.</td></tr>
+      <tr><td>relay state</td><td>state: active, dormant, blocked</td><td>What BigBrotr does with the relay, in the registry. The census decides <code>dormant</code> (7 days <code>down</code>, C-CEN-10); only the person who runs the installation sets <code>blocked</code>. <code>collect</code> reads it and does not change it.</td></tr>
+      <tr><td>relay health</td><td>health: up, flaky, down, unknown</td><td>What the last census rounds say (C-PRD-14): <code>flaky</code> after 1 failed round, <code>down</code> after 3 in a row (C-CEN-10). <code>unknown</code> if the relay is not checked or the round was cancelled because the local network was down.</td></tr>
+      <tr><td>session</td><td>session</td><td>A period of collection from a relay, with a method, a filter, a window and an outcome (<code>ok</code>, <code>interrupted</code>, <code>refused_auth</code>…). The only proof of coverage.</td></tr>
+      <tr><td>coverage</td><td>coverage</td><td>For a relay and a window: there is an <code>ok</code> session that covers it for those kinds. Outside coverage, presence is unknown.</td></tr>
+      <tr><td>unknown</td><td>unknown</td><td>Not asked, or asked without a complete outcome. Never counted as zero.</td></tr>
+      <tr><td>storage level</td><td>full, lean, meta, skip</td><td>How much of an event kind is stored (see above). Names decided in C-CFG-3; <code>meta</code> = id, pubkey, kind, created_at and signature (C-CFG-4).</td></tr>
+      <tr><td>registry</td><td>registry</td><td>The list of known relays, with state and origin, in PostgreSQL.</td></tr>
+      <tr><td>admission</td><td>admission</td><td>The check at entry: filters, recomputed id, signature, dedup.</td></tr>
+      <tr><td>epoch</td><td>epoch</td><td>The step of the write chain: every ~2 s everything admitted goes to disk with fsync, in a fixed order.</td></tr>
+      <tr><td>governor</td><td>governor</td><td>The loop that every 10 s reads ClickHouse (parts, merges, chain time) and the disk, and raises or lowers the history credit. In prose always "governor".</td></tr>
+      <tr><td>profile</td><td>profile: small, medium, large</td><td>The starting point that <code>init</code> writes, by machine size (C-PRD-4). Different from Compose profiles (<code>docker compose --profile tor</code>), which turn on services.</td></tr>
     </tbody>
   </table></div>
 
   <div class="choice" id="C-PRD-9">
-    <div class="q"><span class="id">C-PRD-9</span>Il nome del fatto "il relay R aveva l'evento E"<span class="st pill open">da decidere</span></div>
-    <p class="why">È la parola più usata del prodotto: nome di tabella, campo dell'API, colonna dell'interfaccia. Il predecessore la chiamava <code>event_relay</code>.</p>
+    <div class="q"><span class="id">C-PRD-9</span>The name of the fact "relay R had event E"<span class="st pill open">open</span></div>
+    <p class="why">It is the most used word of the product: table name, API field, interface column. The predecessor called it <code>event_relay</code>.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>sighting / avvistamento.</b> Dice esattamente il fatto: l'abbiamo visto lì, da quel momento; non promette che sia ancora lì. Contro: parola meno comune per chi non è madrelingua.</div></li>
-      <li><span class="m">B</span><div><b>observation / osservazione.</b> Familiare in ricerca. Contro: in BigBrotr "observation" suona come un controllo del monitor; ambigua.</div></li>
-      <li><span class="m">C</span><div><b>copy / copia.</b> Intuitiva. Contro: una copia <code>neg</code> non è una copia scaricata; suggerisce che conserviamo il corpo per ogni relay.</div></li>
-      <li><span class="m">D</span><div><b>event_relay</b>, come prima. Pro: continuità. Contro: dice la chiave, non il significato.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>sighting.</b> It says the fact exactly: we saw it there, from that moment; it does not promise it is still there. Con: a less common word for non-native speakers.</div></li>
+      <li><span class="m">B</span><div><b>observation.</b> Familiar in research. Con: in BigBrotr "observation" sounds like a monitor check; ambiguous.</div></li>
+      <li><span class="m">C</span><div><b>copy.</b> Intuitive. Con: a <code>neg</code> copy is not a downloaded copy; it suggests that we store the body for each relay.</div></li>
+      <li><span class="m">D</span><div><b>event_relay</b>, as before. Pro: continuity. Con: it says the key, not the meaning.</div></li>
     </ol>
-    <div class="dep">Scelta proprietaria: C-WEB-16 in <a href="web.html">Interfaccia web</a> rimanda qui. Si decide con: scelta del proprietario. Congela un nome di tabella a v0.2.</div>
+    <div class="dep">Owner's choice: C-WEB-16 in <a href="web.html">Web interface</a> points here. Decided by: the owner's choice. It freezes a table name at v0.2.</div>
   </div>
 
   <div class="choice" id="C-PRD-10">
-    <div class="q"><span class="id">C-PRD-10</span>Il nome di un periodo di raccolta da un relay<span class="st pill open">da decidere</span></div>
-    <p class="why">È l'unità della copertura e degli esiti (<code>refused_auth</code>, <code>rate_limited</code>…): l'utente la vede in <code>relay show</code>, in <code>coverage</code>, nell'API.</p>
+    <div class="q"><span class="id">C-PRD-10</span>The name of a period of collection from a relay<span class="st pill open">open</span></div>
+    <p class="why">It is the unit of coverage and of outcomes (<code>refused_auth</code>, <code>rate_limited</code>…). The user sees it in <code>relay show</code>, in <code>coverage</code>, in the API.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>session / sessione.</b> Ha un inizio, una fine, un esito; vale per live e storico. Contro: si confonde con la sessione WebSocket (che però è proprio il suo contenitore naturale).</div></li>
-      <li><span class="m">B</span><div><b>window / finestra.</b> Contro: "finestra" è già l'intervallo di <code>created_at</code> chiesto; una sessione ha una finestra.</div></li>
-      <li><span class="m">C</span><div><b>crawl / passata.</b> Contro: non si adatta al live, che non è una passata.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>session.</b> It has a start, an end, an outcome; it applies to live and history. Con: it can be confused with the WebSocket session (which is in fact its natural container).</div></li>
+      <li><span class="m">B</span><div><b>window.</b> Con: "window" is already the requested <code>created_at</code> range; a session has a window.</div></li>
+      <li><span class="m">C</span><div><b>crawl / pass.</b> Con: it does not fit live, which is not a pass.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: the owner's choice.</div>
   </div>
 
   <div class="choice" id="C-PRD-11">
-    <div class="q"><span class="id">C-PRD-11</span>Come si chiamano copertura e il suo contrario<span class="st pill open">da decidere</span></div>
-    <p class="why">Ogni conteggio dell'API e della CLI deve distinguere tre stati. Le parole devono essere le stesse ovunque.</p>
+    <div class="q"><span class="id">C-PRD-11</span>The names for coverage and its opposite<span class="st pill open">open</span></div>
+    <p class="why">Every count of the API and the CLI must separate three states. The words must be the same everywhere.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b><code>coverage</code>; stati <code>seen</code>, <code>not_seen_in_covered_window</code>, <code>unknown</code>.</b> Lungo ma impossibile da fraintendere. Contro: un nome di campo lungo.</div></li>
-      <li><span class="m">B</span><div><b><code>completeness</code>; stati <code>present</code>, <code>absent</code>, <code>unknown</code>.</b> Corto. Contro: "absent" afferma un fatto sul relay che abbiamo solo nella finestra coperta, e solo per quei tipi.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b><code>coverage</code>; states <code>seen</code>, <code>not_seen_in_covered_window</code>, <code>unknown</code>.</b> Long but impossible to misread. Con: a long field name.</div></li>
+      <li><span class="m">B</span><div><b><code>completeness</code>; states <code>present</code>, <code>absent</code>, <code>unknown</code>.</b> Short. Con: "absent" states a fact about the relay that we have only in the covered window, and only for those kinds.</div></li>
     </ol>
-    <div class="dep">Nell'output leggibile di <code>bigbrotr event</code> la riga si scrive <code>absent on N relays</code> seguita subito dalla prova ("an ok history session covered … without it", <a href="cli.html#evento">Riga di comando</a>); il nome del campo in SQL e API resta questo. Dipende da: C-PRD-10. Si decide con: scelta del proprietario.</div>
+    <div class="dep">In the readable output of <code>bigbrotr event</code> the line is <code>absent on N relays</code>, followed at once by the proof ("an ok history session covered … without it", <a href="cli.html#event-and-its-provenance">Command line</a>). The field name in SQL and API stays this one. Depends on: C-PRD-10. Decided by: the owner's choice.</div>
   </div>
 
   <div class="choice" id="C-PRD-12">
-    <div class="q"><span class="id">C-PRD-12</span>Il nome dell'insieme degli avvistamenti di un evento<span class="st pill open">da decidere</span></div>
-    <p class="why">È la parola del valore unico del prodotto, quella che finisce nella frase del README.</p>
+    <div class="q"><span class="id">C-PRD-12</span>The name of the set of sightings of an event<span class="st pill open">open</span></div>
+    <p class="why">It is the word for the unique value of the product, the one that goes into the README sentence.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>provenance / provenienza.</b> Termine stabilito per "da dove viene un dato". Contro: astratto per chi non viene dalla ricerca.</div></li>
-      <li><span class="m">B</span><div><b>relay history / storia sui relay.</b> Concreto. Contro: suggerisce una cronologia completa, che non abbiamo fuori dalla copertura.</div></li>
-      <li><span class="m">C</span><div><b>lineage.</b> Contro: in informatica indica le trasformazioni di un dato, non dove è stato visto.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>provenance.</b> Established term for "where a piece of data comes from". Con: abstract for people who do not come from research.</div></li>
+      <li><span class="m">B</span><div><b>relay history.</b> Concrete. Con: it suggests a full timeline, which we do not have outside coverage.</div></li>
+      <li><span class="m">C</span><div><b>lineage.</b> Con: in computing it means the transformations of data, not where it was seen.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: the owner's choice.</div>
   </div>
 
   <div class="choice" id="C-PRD-13">
-    <div class="q"><span class="id">C-PRD-13</span>I nomi dei metodi (classi di prova) mostrati all'utente<span class="st pill open">da decidere</span></div>
-    <p class="why">I valori nei dati si decidono in C-COL-17 (★ <code>live</code>, <code>req</code>, <code>neg</code>; <code>py</code> dell'archivio Python esce come <code>import</code>, C-DATA-8). Qui solo le parole che l'utente legge nell'output di <code>event</code>, nell'API e nell'interfaccia web.</p>
+    <div class="q"><span class="id">C-PRD-13</span>The names of the methods (proof classes) shown to the user<span class="st pill open">open</span></div>
+    <p class="why">The values in the data are decided in C-COL-17 (★ <code>live</code>, <code>req</code>, <code>neg</code>; <code>py</code> from the Python archive comes out as <code>import</code>, C-DATA-8). Here only the words that the user reads in the output of <code>event</code>, in the API and in the web interface.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Gli stessi nomi ovunque: <code>live</code>, <code>req</code>, <code>neg</code>, <code>import</code>.</b> Corrispondono ai messaggi del protocollo (REQ, NEG-OPEN) e alla colonna <code>method</code> delle sessioni; l'interfaccia web aggiunge una spiegazione al passaggio del mouse. Contro: <code>neg</code> va spiegato a chi non conosce NIP-77.</div></li>
-      <li><span class="m">B</span><div><b>Parole piane nelle interfacce: <code>live</code>, <code>served</code>, <code>advertised</code>, <code>imported</code></b>, nomi brevi solo nello schema. Pro: si capiscono da sole. Contro: due vocabolari per la stessa cosa; la SQL e l'API non coincidono.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>The same names everywhere: <code>live</code>, <code>req</code>, <code>neg</code>, <code>import</code>.</b> They match the protocol messages (REQ, NEG-OPEN) and the <code>method</code> column of the sessions. The web interface adds an explanation on mouse hover. Con: <code>neg</code> needs an explanation for people who do not know NIP-77.</div></li>
+      <li><span class="m">B</span><div><b>Plain words in the interfaces: <code>live</code>, <code>served</code>, <code>advertised</code>, <code>imported</code></b>, short names only in the schema. Pro: they explain themselves. Con: two vocabularies for the same thing; SQL and API do not match.</div></li>
     </ol>
-    <div class="dep">Dipende da: C-COL-17 (valori nei dati), C-DATA-8 (<code>import</code>). Si decide con: scelta del proprietario.</div>
+    <div class="dep">Depends on: C-COL-17 (values in the data), C-DATA-8 (<code>import</code>). Decided by: the owner's choice.</div>
   </div>
 
   <div class="choice" id="C-PRD-14">
-    <div class="q"><span class="id">C-PRD-14</span>Stato del relay e salute: due campi o uno, e con quali parole?<span class="st pill open">da decidere</span></div>
-    <p class="why">"Relay morto" mescola due fatti: BigBrotr ha smesso di chiamarlo (stato) e gli ultimi controlli falliscono (salute). Un relay giù da un'ora non è <code>dormant</code>. Le bozze usavano tre vocabolari: <code>up</code>/<code>flaky</code>/<code>down</code> nel censimento, <code>online</code>/<code>degraded</code>/<code>offline</code> nel web, <code>state=online</code> nell'API. E <code>status</code> è già il nome della colonna con l'esito delle sessioni. È la scelta proprietaria: C-CEN-21 e C-WEB-8 rimandano qui; le soglie stanno in C-CEN-10.</p>
+    <div class="q"><span class="id">C-PRD-14</span>Relay state and health: two fields or one, and with which words?<span class="st pill open">open</span></div>
+    <p class="why">"Dead relay" mixes two facts: BigBrotr stopped calling it (state), and the last checks fail (health). A relay down for one hour is not <code>dormant</code>. The drafts used three vocabularies: <code>up</code>/<code>flaky</code>/<code>down</code> in the census, <code>online</code>/<code>degraded</code>/<code>offline</code> on the web, <code>state=online</code> in the API. And <code>status</code> is already the name of the column with the session outcome. This page owns the choice: C-CEN-21 and C-WEB-8 point here; the thresholds are in C-CEN-10.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Due campi:</b> <code>state</code> (<code>active</code>, <code>dormant</code>, <code>blocked</code>) e <code>health</code> (<code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>), uguali in SQL, API (<code>?health=up</code>), CLI e web. <code>health</code> segue C-CEN-10: <code>flaky</code> dopo 1 giro fallito, <code>down</code> dopo 3 di fila. <code>dormant</code> lo decide solo il censimento (7 giorni <code>down</code>), <code>blocked</code> solo chi gestisce; <code>collect</code> non cambia lo stato: con un relay che fallisce allunga solo l'attesa tra i tentativi (C-COL-2). Pro: nessuna ambiguità; una sola fonte per ogni campo; nessuna collisione con <code>status</code> delle sessioni. Contro: web e API cambiano parole rispetto alle bozze.</div></li>
-      <li><span class="m">B</span><div><b>Due campi con le parole della UI</b> (<code>online</code>, <code>degraded</code>, <code>offline</code>). Pro: suonano come un pannello di monitoraggio. Contro: più lunghe in una colonna stretta; "offline" sembra un fatto, è una misura da qui.</div></li>
-      <li><span class="m">C</span><div><b>Un solo campo</b> (<code>up</code>, <code>down</code>, <code>dormant</code>, <code>blocked</code>). Pro: semplice. Contro: un relay intermittente oscilla tra up e down; "down" e "dormant" si confondono.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Two fields:</b> <code>state</code> (<code>active</code>, <code>dormant</code>, <code>blocked</code>) and <code>health</code> (<code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>), the same in SQL, API (<code>?health=up</code>), CLI and web. <code>health</code> follows C-CEN-10: <code>flaky</code> after 1 failed round, <code>down</code> after 3 in a row. Only the census sets <code>dormant</code> (7 days <code>down</code>), only the operator sets <code>blocked</code>. <code>collect</code> does not change the state: with a failing relay it only makes the wait between attempts longer (C-COL-2). Pro: no ambiguity; one source for each field; no clash with <code>status</code> of the sessions. Con: web and API change words compared with the drafts.</div></li>
+      <li><span class="m">B</span><div><b>Two fields with the UI words</b> (<code>online</code>, <code>degraded</code>, <code>offline</code>). Pro: they sound like a monitoring panel. Con: longer in a narrow column; "offline" looks like a fact, but it is a measurement from here.</div></li>
+      <li><span class="m">C</span><div><b>One field</b> (<code>up</code>, <code>down</code>, <code>dormant</code>, <code>blocked</code>). Pro: simple. Con: an intermittent relay swings between up and down; "down" and "dormant" get mixed up.</div></li>
     </ol>
-    <div class="dep">Tocca: <a href="census.html#stati">Scoperta e monitoraggio</a> (C-CEN-10, C-CEN-21), <a href="web.html#relays">Interfaccia web</a> (C-WEB-8), il filtro di <code>/v1/relays</code> in <a href="api.html#http-esempi">SQL e API</a>, <code>relay list</code> in <a href="cli.html#relay">Riga di comando</a>, il ciclo di vita in <a href="collect.html#ciclo">Raccolta</a>. Si decide con: scelta del proprietario, prima di v0.5 (le parole finiscono nelle colonne SQL).</div>
+    <div class="dep">Touches: <a href="census.html#state-and-health">Discovery and monitoring</a> (C-CEN-10, C-CEN-21), <a href="web.html#relay-list">Web interface</a> (C-WEB-8), the <code>/v1/relays</code> filter in <a href="api.html#requests-and-responses">SQL and API</a>, <code>relay list</code> in <a href="cli.html#relay-registry">Command line</a>, the lifecycle in <a href="collect.html#life-cycle">Collection</a>. Decided by: the owner's choice, before v0.5 (the words go into the SQL columns).</div>
   </div>
 
   <div class="choice" id="C-PRD-15">
-    <div class="q"><span class="id">C-PRD-15</span>Il nome dell'istante di arrivo<span class="st pill open">da decidere</span></div>
-    <p class="why">Un evento ha tre tempi: firmato (<code>created_at</code>), ricevuto da un relay, inserito nell'archivio. Il secondo è il più usato nelle domande di propagazione.</p>
+    <div class="q"><span class="id">C-PRD-15</span>The name of the arrival instant<span class="st pill open">open</span></div>
+    <p class="why">An event has three times: signed (<code>created_at</code>), received from a relay, inserted into the archive. The second is the most used in propagation questions.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b><code>first_seen</code>.</b> Dice che è il primo (le copie successive dallo stesso relay non lo cambiano: è il minimo). Contro: nessuno serio.</div></li>
-      <li><span class="m">B</span><div><b><code>received_at</code>.</b> Familiare. Contro: non dice "il primo"; fa pensare a un istante per ogni ricezione.</div></li>
-      <li><span class="m">C</span><div><b><code>seen_at</code></b>, come il predecessore. Contro: lì era l'istante della passata del crawler, un significato diverso; riusare il nome confonde.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b><code>first_seen</code>.</b> It says it is the first (later copies from the same relay do not change it: it is the minimum). Con: none serious.</div></li>
+      <li><span class="m">B</span><div><b><code>received_at</code>.</b> Familiar. Con: it does not say "the first"; it suggests one instant for each receipt.</div></li>
+      <li><span class="m">C</span><div><b><code>seen_at</code></b>, like the predecessor. Con: there it was the instant of the crawler pass, a different meaning; reusing the name confuses.</div></li>
     </ol>
-    <div class="dep">Si decide con: argomento di design.</div>
+    <div class="dep">Decided by: design argument.</div>
   </div>
 
-  <div class="note" id="C-PRD-16"><b>C-PRD-16 · deciso in C-CFG-3.</b> I nomi dei livelli di conservazione (★ <code>full</code>, <code>lean</code>, <code>meta</code>, <code>skip</code>) si decidono una volta sola, in <a href="config.html#livelli">Configurazione</a>, dove stanno anche quanti livelli esistono (C-CFG-2) e cosa tiene <code>meta</code> (C-CFG-4).</div>
+  <div class="note" id="C-PRD-16"><b>C-PRD-16 · decided in C-CFG-3.</b> The names of the storage levels (★ <code>full</code>, <code>lean</code>, <code>meta</code>, <code>skip</code>) are decided only once, in <a href="config.html#storage-levels-per-kind">Configuration</a>. That page also decides how many levels exist (C-CFG-2) and what <code>meta</code> keeps (C-CFG-4).</div>
 
   <div class="choice" id="C-PRD-17">
-    <div class="q"><span class="id">C-PRD-17</span>Nelle pagine e nei documenti in italiano: parole italiane o inglesi?<span class="st pill open">da decidere</span></div>
-    <p class="why">Vale per queste pagine di design e per ogni testo in italiano sul progetto. Il prodotto stesso è in inglese (C-PRD-20).</p>
+    <div class="q"><span class="id">C-PRD-17</span>Language of the repositories<span class="st pill rec">decided</span></div>
+    <p class="why">It applies to every file in every BigBrotr repository: code, documents, these design pages, issues and pull requests.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Parole italiane nella prosa, nomi del prodotto in <code>codice</code></b> quando si indica la cosa esatta ("l'avvistamento", ma "la tabella <code>sightings</code>"; "il regolatore", ma "<code>governor</code>" nel log). Pro: si legge come italiano; il codice resta riconoscibile. Contro: due parole per un concetto, legate dalla tabella qui sopra.</div></li>
-      <li><span class="m">B</span><div><b>Termini inglesi anche in italiano</b> ("il sighting", "la session"). Pro: un solo nome. Contro: prosa mista, più faticosa.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>Simple Technical English only.</b> Short sentences, common words, one term for one concept (the vocabulary table above). The product itself is in English too (C-PRD-20).</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by the owner on 2026-12-09.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="progetto">
-  <h2>Scelte del progetto</h2>
-  <p>Licenza, telemetria, lingua. Piccole da scrivere, costose da cambiare dopo che altri hanno installato. Le piattaforme supportate sono la scelta C-DEP-3 di <a href="deploy.html">Installare e gestire</a> (★: Linux amd64 e arm64 da v0.3, macOS e Windows tramite Docker "per provare"): il percorso "macchina piccola" di questa pagina ne dipende.</p>
+<section class="s" id="project-choices">
+  <h2>Project choices</h2>
+  <p>License, telemetry, language. Small to write, costly to change after others have installed. The supported platforms are choice C-DEP-3 of <a href="deploy.html">Install and operate</a> (★: Linux amd64 and arm64 from v0.3, macOS and Windows through Docker "to try"). The "small machine" path on this page depends on it.</p>
 
 
   <div class="choice" id="C-PRD-18">
-    <div class="q"><span class="id">C-PRD-18</span>Licenza<span class="st pill open">da decidere</span></div>
-    <p class="why">Il repository ha oggi un file LICENSE MIT. Cambiarla è facile finché non ci sono contributi esterni.</p>
+    <div class="q"><span class="id">C-PRD-18</span>License<span class="st pill open">open</span></div>
+    <p class="why">Today the repository has an MIT LICENSE file. Changing it is easy until there are external contributions.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>MIT o Apache-2.0, a scelta di chi usa</b> (la convenzione Rust). Pro: massima apertura; Apache-2.0 aggiunge una concessione esplicita sui brevetti. Contro: due file di licenza.</div></li>
-      <li><span class="m">B</span><div><b>MIT</b>, com'è. Pro: nessun cambio. Contro: nessuna clausola sui brevetti.</div></li>
-      <li><span class="m">C</span><div><b>AGPL-3.0.</b> Pro: chi offre BigBrotr modificato come servizio deve pubblicare le modifiche. Contro: scoraggia l'uso in aziende e progetti con licenze permissive; non serve a un software pensato per essere installato da chi lo usa.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>MIT or Apache-2.0, at the user's choice</b> (the Rust convention). Pro: maximum openness; Apache-2.0 adds an explicit patent grant. Con: two license files.</div></li>
+      <li><span class="m">B</span><div><b>MIT</b>, as it is. Pro: no change. Con: no patent clause.</div></li>
+      <li><span class="m">C</span><div><b>AGPL-3.0.</b> Pro: anyone who offers a modified BigBrotr as a service must publish the changes. Con: it discourages use in companies and in projects with permissive licenses; it is not needed for software made to be installed by its users.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: the owner's choice.</div>
   </div>
 
   <div class="choice" id="C-PRD-19">
-    <div class="q"><span class="id">C-PRD-19</span>Telemetria<span class="st pill open">da decidere</span></div>
-    <p class="why">Sapere quante installazioni esistono aiuterebbe; ma un osservatorio che osserva chi lo installa contraddice se stesso.</p>
+    <div class="q"><span class="id">C-PRD-19</span>Telemetry<span class="st pill open">open</span></div>
+    <p class="why">Knowing how many installations exist would help. But an observatory that observes who installs it contradicts itself.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Nessuna, e scritto nel README.</b> Le uniche connessioni in uscita sono verso i relay e, se lo chiedi, la pubblicazione NIP-66. Contro: nessun dato sull'uso; le segnalazioni arrivano dalle issue.</div></li>
-      <li><span class="m">B</span><div><b>Conteggio anonimo facoltativo</b> (versione, profilo). Contro: un endpoint da gestire; nessuno lo attiva.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>None, and written in the README.</b> The only outgoing connections go to the relays and, if you ask for it, to NIP-66 publishing. Con: no usage data; reports come from issues.</div></li>
+      <li><span class="m">B</span><div><b>Optional anonymous count</b> (version, profile). Con: an endpoint to run; nobody turns it on.</div></li>
     </ol>
-    <div class="dep">Si decide con: scelta del proprietario.</div>
+    <div class="dep">Decided by: the owner's choice.</div>
   </div>
 
   <div class="choice" id="C-PRD-20">
-    <div class="q"><span class="id">C-PRD-20</span>Lingua del prodotto<span class="st pill open">da decidere</span></div>
-    <p class="why">Output della CLI, messaggi d'errore, API, interfaccia web, documentazione.</p>
+    <div class="q"><span class="id">C-PRD-20</span>Product language<span class="st pill open">open</span></div>
+    <p class="why">CLI output, error messages, API, web interface, docs.</p>
     <ol class="opts">
-      <li class="rec"><span class="m">★ A</span><div><b>Solo inglese.</b> Pro: un testo per messaggio, per sempre; è la lingua della comunità Nostr e del codice. Contro: chi non legge l'inglese resta fuori.</div></li>
-      <li><span class="m">B</span><div><b>Messaggi traducibili da subito</b> (italiano per primo). Contro: ogni messaggio diventa una chiave e una traduzione da tenere allineata.</div></li>
+      <li class="rec"><span class="m">★ A</span><div><b>English only.</b> Pro: one text per message, forever; it is the language of the Nostr community and of the code. Con: people who do not read English are left out.</div></li>
+      <li><span class="m">B</span><div><b>Translatable messages from the start</b> (Italian first). Con: each message becomes a key and a translation to keep aligned.</div></li>
     </ol>
-    <div class="dep">Scelta proprietaria: C-CLI-17 (lingua dei messaggi della CLI) rimanda qui. Si decide con: scelta del proprietario.</div>
+    <div class="dep">Owner's choice: C-CLI-17 (language of CLI messages) points here. Decided by: the owner's choice.</div>
   </div>
 </section>
 
 <!-- ============================================================ -->
-<section class="s" id="riepilogo">
-  <h2>Le scelte di questa pagina</h2>
+<section class="s" id="choices-on-this-page">
+  <h2>The choices on this page</h2>
   <div class="tablewrap"><table class="t">
-    <thead><tr><th>Id</th><th>Domanda</th><th>★ Raccomandazione</th></tr></thead>
+    <thead><tr><th>Id</th><th>Question</th><th>★ Recommendation</th></tr></thead>
     <tbody>
-      <tr><td class="mono">C-PRD-1</td><td>Frase del prodotto</td><td>"Discover, monitor and archive the Nostr network, with provenance, on your own machine."</td></tr>
-      <tr><td class="mono">C-PRD-2</td><td>Chi deve amare v0.3</td><td>La ricercatrice, con tutta la rete</td></tr>
-      <tr><td class="mono">C-PRD-3</td><td>Cosa raccoglie senza scelte</td><td>Deciso in C-DEP-13 (contenuto del profilo <code>small</code>)</td></tr>
-      <tr><td class="mono">C-PRD-4</td><td>Punti di partenza di <code>init</code></td><td>Per taglia: <code>--profile small | medium | large</code>; l'obiettivo con le domande di <code>init</code> o in <code>[collect]</code></td></tr>
-      <tr><td class="mono">C-PRD-5</td><td>Tipi cifrati per la ricercatrice</td><td><code>lean</code> per 4 e 1059</td></tr>
-      <tr><td class="mono">C-PRD-6</td><td>Filtro per autori</td><td>Sì, a v0.9, applicato a live e storico</td></tr>
-      <tr><td class="mono">C-PRD-7</td><td>Indirizzo di ascolto di default</td><td>Solo <code>127.0.0.1</code></td></tr>
-      <tr><td class="mono">C-PRD-8</td><td>Comandi di lettura prima dell'API</td><td>Sì, da v0.3, sul nucleo di query</td></tr>
-      <tr><td class="mono">C-PRD-9</td><td>"R aveva E"</td><td>sighting / avvistamento</td></tr>
-      <tr><td class="mono">C-PRD-10</td><td>Periodo di raccolta</td><td>session / sessione</td></tr>
-      <tr><td class="mono">C-PRD-11</td><td>Copertura e stati</td><td><code>coverage</code>; <code>seen</code>, <code>not_seen_in_covered_window</code>, <code>unknown</code></td></tr>
-      <tr><td class="mono">C-PRD-12</td><td>Insieme degli avvistamenti</td><td>provenance / provenienza</td></tr>
-      <tr><td class="mono">C-PRD-13</td><td>Metodi mostrati all'utente</td><td>Gli stessi dei dati: <code>live</code>, <code>req</code>, <code>neg</code>, <code>import</code></td></tr>
-      <tr><td class="mono">C-PRD-14</td><td>Stato e salute del relay</td><td>Due campi: <code>state</code> (<code>active</code>, <code>dormant</code>, <code>blocked</code>) e <code>health</code> (<code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>); soglie di C-CEN-10</td></tr>
-      <tr><td class="mono">C-PRD-15</td><td>Istante di arrivo</td><td><code>first_seen</code></td></tr>
-      <tr><td class="mono">C-PRD-16</td><td>Nomi dei livelli</td><td>Deciso in C-CFG-3</td></tr>
-      <tr><td class="mono">C-PRD-17</td><td>Lingua delle pagine italiane</td><td>Parole italiane, nomi del prodotto in codice</td></tr>
-      <tr><td class="mono">C-PRD-18</td><td>Licenza</td><td>MIT o Apache-2.0</td></tr>
-      <tr><td class="mono">C-PRD-19</td><td>Telemetria</td><td>Nessuna, dichiarato</td></tr>
-      <tr><td class="mono">C-PRD-20</td><td>Lingua del prodotto</td><td>Solo inglese</td></tr>
+      <tr><td class="mono">C-PRD-1</td><td>Product sentence</td><td>"Discover, monitor and archive the Nostr network, with provenance, on your own machine."</td></tr>
+      <tr><td class="mono">C-PRD-2</td><td>Who must love v0.3</td><td>The researcher, with the whole network</td></tr>
+      <tr><td class="mono">C-PRD-3</td><td>What it collects without choices</td><td>Decided in C-DEP-13 (content of the <code>small</code> profile)</td></tr>
+      <tr><td class="mono">C-PRD-4</td><td>Starting points of <code>init</code></td><td>By size: <code>--profile small | medium | large</code>; the goal with the <code>init</code> questions or in <code>[collect]</code></td></tr>
+      <tr><td class="mono">C-PRD-5</td><td>Encrypted kinds for the researcher</td><td><code>lean</code> for 4 and 1059</td></tr>
+      <tr><td class="mono">C-PRD-6</td><td>Author filter</td><td>Yes, at v0.9, applied to live and history</td></tr>
+      <tr><td class="mono">C-PRD-7</td><td>Default listen address</td><td>Only <code>127.0.0.1</code></td></tr>
+      <tr><td class="mono">C-PRD-8</td><td>Read commands before the API</td><td>Yes, from v0.3, on the query core</td></tr>
+      <tr><td class="mono">C-PRD-9</td><td>"R had E"</td><td>sighting</td></tr>
+      <tr><td class="mono">C-PRD-10</td><td>Collection period</td><td>session</td></tr>
+      <tr><td class="mono">C-PRD-11</td><td>Coverage and states</td><td><code>coverage</code>; <code>seen</code>, <code>not_seen_in_covered_window</code>, <code>unknown</code></td></tr>
+      <tr><td class="mono">C-PRD-12</td><td>Set of sightings</td><td>provenance</td></tr>
+      <tr><td class="mono">C-PRD-13</td><td>Methods shown to the user</td><td>The same as in the data: <code>live</code>, <code>req</code>, <code>neg</code>, <code>import</code></td></tr>
+      <tr><td class="mono">C-PRD-14</td><td>Relay state and health</td><td>Two fields: <code>state</code> (<code>active</code>, <code>dormant</code>, <code>blocked</code>) and <code>health</code> (<code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>); thresholds of C-CEN-10</td></tr>
+      <tr><td class="mono">C-PRD-15</td><td>Arrival instant</td><td><code>first_seen</code></td></tr>
+      <tr><td class="mono">C-PRD-16</td><td>Level names</td><td>Decided in C-CFG-3</td></tr>
+      <tr><td class="mono">C-PRD-17</td><td>Language of the repositories</td><td>Simple Technical English only (decided)</td></tr>
+      <tr><td class="mono">C-PRD-18</td><td>License</td><td>MIT or Apache-2.0</td></tr>
+      <tr><td class="mono">C-PRD-19</td><td>Telemetry</td><td>None, stated</td></tr>
+      <tr><td class="mono">C-PRD-20</td><td>Product language</td><td>English only</td></tr>
     </tbody>
   </table></div>
-  <p class="small muted">Scelte che questa pagina usa ma che si decidono altrove: C-DEP-1, C-DEP-3, C-DEP-4, C-DEP-5, C-DEP-6, C-DEP-12, C-DEP-13, C-DEP-15 (<a href="deploy.html">Installare</a>); C-CLI-3 (<a href="cli.html">Riga di comando</a>); C-CFG-3, C-CFG-4, C-CFG-5 (<a href="config.html">Configurazione</a>); C-CEN-2, C-CEN-10, C-CEN-12, C-CEN-13, C-CEN-14, C-CEN-17 (<a href="census.html">Censimento</a>); C-COL-2, C-COL-17 (<a href="collect.html">Raccolta</a>); C-API-3, C-API-17 (<a href="api.html">API</a>). Rimandano a questa pagina: C-CLI-4 e C-DEP-4 (a C-PRD-4), C-CEN-21 e C-WEB-8 (a C-PRD-14), C-WEB-16 (a C-PRD-9), C-CLI-17 (a C-PRD-20).</p>
+  <p class="small muted">Choices that this page uses but that are decided elsewhere: C-DEP-1, C-DEP-3, C-DEP-4, C-DEP-5, C-DEP-6, C-DEP-12, C-DEP-13, C-DEP-15 (<a href="deploy.html">Install</a>); C-CLI-3 (<a href="cli.html">Command line</a>); C-CFG-3, C-CFG-4, C-CFG-5 (<a href="config.html">Configuration</a>); C-CEN-2, C-CEN-10, C-CEN-12, C-CEN-13, C-CEN-14, C-CEN-17 (<a href="census.html">Census</a>); C-COL-2, C-COL-17 (<a href="collect.html">Collection</a>); C-API-3, C-API-17 (<a href="api.html">API</a>). Choices that point to this page: C-CLI-4 and C-DEP-4 (to C-PRD-4), C-CEN-21 and C-WEB-8 (to C-PRD-14), C-WEB-16 (to C-PRD-9), C-CLI-17 (to C-PRD-20).</p>
 </section>
 
 </main>

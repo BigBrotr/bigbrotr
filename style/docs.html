@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr · Documentazione</title>
+<title>BigBrotr · Documentation</title>
 <link rel="icon" href="assets/brand/favicon.svg">
 <link rel="stylesheet" href="assets/style.css">
 <style>
@@ -34,15 +34,15 @@
 </head>
 <body>
 <div class="shell">
-<aside class="side" aria-label="Indice"></aside>
+<aside class="side" aria-label="Index"></aside>
 <main class="page">
 <div class="crumb"><a href="index.html">Viewfinder</a> · 06</div>
-<h1>Documentazione e condivisione</h1>
-<p class="lead">Dove il marchio incontra chi non ha ancora installato niente: il README su GitHub, il sito della documentazione, l'immagine che compare quando si condivide un link.</p>
+<h1>Documentation and sharing</h1>
+<p class="lead">Where the brand meets people who have not installed anything yet: the README on GitHub, the documentation site, the image that appears when someone shares a link.</p>
 
 <section class="s" id="readme">
-  <h2>Il README</h2>
-  <p>GitHub non carica i nostri caratteri né i nostri colori: il marchio entra con il logo e con la prima frase. Logo centrato a 112 px (<code>mark.svg</code>), nome, motto, poche etichette, una frase che dice cosa fa, poi subito come si installa.</p>
+  <h2>The README</h2>
+  <p>GitHub does not load our typefaces or colors. The brand comes in with the logo and the first sentence. Logo centered at 112 px (<code>mark.svg</code>), name, tagline, a few badges, one sentence that says what it does. Then, right away, how to install it.</p>
   <div class="gh">
     <div class="center">
       <img class="logo" src="assets/brand/mark.svg" alt="">
@@ -63,22 +63,22 @@
 &lt;p align="center"&gt;Nostr Network Observatory&lt;/p&gt;</pre>
 </section>
 
-<section class="s" id="sito">
-  <h2>Il sito della documentazione</h2>
-  <p>Stessi token dell'interfaccia web: carta, inchiostro, viola, Martian Mono per i comandi. Tre colonne: capitoli, pagina, indice della pagina. Il codice da copiare è sempre un blocco con il comando intero.</p>
+<section class="s" id="documentation-site">
+  <h2>The documentation site</h2>
+  <p>The same tokens as the web interface: paper, ink, violet, Martian Mono for commands. Three columns: chapters, page, page contents. Code to copy is always a block with the full command.</p>
   <div class="screen" data-theme="light">
     <div class="bar"><i></i><i></i><i></i><span class="url">bigbrotr.github.io/docs/configure</span></div>
     <div class="docsite" data-theme="light">
       <nav>
         <div class="b"><img src="assets/brand/mark.svg" alt="">BigBrotr</div>
-        <div class="g">Inizia</div><a href="#sito">Installare</a><a href="#sito">Primo avvio</a>
-        <div class="g">Usa</div><a class="on" href="#sito">Configurare</a><a href="#sito">Riga di comando</a><a href="#sito">SQL e API</a><a href="#sito">Export</a>
-        <div class="g">Gestisci</div><a href="#sito">Aggiornare</a><a href="#sito">Backup</a>
+        <div class="g">Start</div><a href="#documentation-site">Install</a><a href="#documentation-site">First run</a>
+        <div class="g">Use</div><a class="on" href="#documentation-site">Configure</a><a href="#documentation-site">Command line</a><a href="#documentation-site">SQL and API</a><a href="#documentation-site">Export</a>
+        <div class="g">Operate</div><a href="#documentation-site">Upgrade</a><a href="#documentation-site">Backup</a>
       </nav>
       <article>
-        <div class="eyebrow">Usa · 03</div>
-        <h2>Configurare</h2>
-        <p>Un file, due domande: <b>cosa raccogliere</b> e <b>quante risorse usare</b>. Tutto il resto ha un valore ricavato dalle risorse e stampato da <code>bigbrotr config check</code>.</p>
+        <div class="eyebrow">Use · 03</div>
+        <h2>Configure</h2>
+        <p>One file, two questions: <b>what to collect</b> and <b>how many resources to use</b>. Everything else has a value derived from the resources and printed by <code>bigbrotr config check</code>.</p>
         <pre class="code"><span class="c"># /etc/bigbrotr/bigbrotr.toml</span>
 [collect]
 relays = <span class="s">"discovered"</span>
@@ -86,21 +86,21 @@ provenance = <span class="s">"all"</span>
 
 [resources]
 memory = <span class="s">"8GB"</span></pre>
-        <div class="note">Un segreto non va mai nel file: password e chiavi stanno nelle variabili <code>BIGBROTR_*</code>.</div>
+        <div class="note">A secret never goes in the file: passwords and keys go in the <code>BIGBROTR_*</code> variables.</div>
       </article>
-      <aside><div class="stamp" style="margin-bottom:6px">In questa pagina</div><a href="#sito">Le due domande</a><a href="#sito">Cosa raccogliere</a><a href="#sito">Risorse</a><a href="#sito">Verificare</a></aside>
+      <aside><div class="stamp" style="margin-bottom:6px">On this page</div><a href="#documentation-site">The two questions</a><a href="#documentation-site">What to collect</a><a href="#documentation-site">Resources</a><a href="#documentation-site">Check</a></aside>
     </div>
   </div>
 </section>
 
-<section class="s" id="condivisione">
-  <h2>Immagine di condivisione</h2>
+<section class="s" id="share-image">
+  <h2>Share image</h2>
   <div class="share">
-    <img src="assets/brand/social-card.png" alt="Immagine di condivisione di BigBrotr: logo, nome, motto, angoli del mirino" width="1200" height="630">
+    <img src="assets/brand/social-card.png" alt="BigBrotr share image: logo, name, tagline, viewfinder corners" width="1200" height="630">
     <div>
-      <p><code>brand/png/social-card.png</code>, 1200 × 630, per <code>og:image</code> e per l'anteprima del repository su GitHub.</p>
-      <p>Si rigenera da <code>brand/social/card.html</code> con i caratteri del repository, così testo e logo restano sempre quelli veri.</p>
-      <p class="small muted">Sostituisce <code>banner.webp</code> e <code>og-image.webp</code> del vecchio sito.</p>
+      <p><code>brand/png/social-card.png</code>, 1200 × 630, for <code>og:image</code> and for the repository preview on GitHub.</p>
+      <p>It is generated again from <code>brand/social/card.html</code> with the repository typefaces, so the text and logo always stay the real ones.</p>
+      <p class="small muted">It replaces <code>banner.webp</code> and <code>og-image.webp</code> of the old site.</p>
     </div>
   </div>
 </section>
