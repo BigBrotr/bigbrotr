@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>BigBrotr · Foundations</title>
-<link rel="icon" href="assets/brand/favicon.svg">
+<link rel="icon" href="../brand/svg/favicon.svg">
 <link rel="stylesheet" href="assets/style.css">
 <style>
 .row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-4); margin: var(--space-4) 0; }
@@ -71,34 +71,34 @@
   <h2>The logo</h2>
   <p>The subject is the same as always: the Nostr ostrich with a surveillance camera on its head. The vector file is a <b>trace of the original</b>, not a redraw. Same shapes, same camera tilt, same eye, same tile corners (80/3160, measured on the alpha channel of the original file). Only the violet changes: it is deeper and cleaner.</p>
   <div class="compare">
-    <figure><img src="assets/brand/source-original.png" alt="The original logo, raster"><figcaption>Original · PNG 790 px · #64207E</figcaption></figure>
-    <figure><img src="assets/brand/mark.svg" alt="The logo traced as vector"><figcaption>Trace · SVG · #5B2391</figcaption></figure>
+    <figure><img src="../brand/source/original-logo-790.png" alt="The original logo, raster"><figcaption>Original · PNG 790 px · #64207E</figcaption></figure>
+    <figure><img src="../brand/svg/mark.svg" alt="The logo traced as vector"><figcaption>Trace · SVG · #5B2391</figcaption></figure>
   </div>
   <h3>The three tiles and the drawing alone</h3>
   <div class="row2">
-    <div class="plate paper"><span class="stamp">mark.svg · default</span><div class="sizes"><figure><img src="assets/brand/mark.svg" width="120" height="120" alt="">on paper</figure></div></div>
-    <div class="plate violet"><span class="stamp">mark-cream.svg</span><div class="sizes"><figure style="color:inherit"><img src="assets/brand/mark-cream.svg" width="120" height="120" alt="">on violet or photo</figure></div></div>
-    <div class="plate dark"><span class="stamp">mark-night.svg</span><div class="sizes"><figure style="color:inherit"><img src="assets/brand/mark-night.svg" width="120" height="120" alt="" style="outline:1px solid rgba(247,243,236,.15)">dark interfaces</figure></div></div>
-    <div class="plate"><span class="stamp">glyph.svg · no tile</span><div class="sizes"><figure><img src="assets/brand/glyph-ink.svg" height="120" alt="">one color, in text</figure></div></div>
+    <div class="plate paper"><span class="stamp">mark.svg · default</span><div class="sizes"><figure><img src="../brand/svg/mark.svg" width="120" height="120" alt="">on paper</figure></div></div>
+    <div class="plate violet"><span class="stamp">mark-cream.svg</span><div class="sizes"><figure style="color:inherit"><img src="../brand/svg/mark-cream.svg" width="120" height="120" alt="">on violet or photo</figure></div></div>
+    <div class="plate dark"><span class="stamp">mark-night.svg</span><div class="sizes"><figure style="color:inherit"><img src="../brand/svg/mark-night.svg" width="120" height="120" alt="" style="outline:1px solid rgba(247,243,236,.15)">dark interfaces</figure></div></div>
+    <div class="plate"><span class="stamp">glyph.svg · no tile</span><div class="sizes"><figure><img src="../brand/svg/glyph-ink.svg" height="120" alt="">one color, in text</figure></div></div>
   </div>
   <h3>Sizes and small cut</h3>
   <p>The full logo works down to 32 px. Below that, the ostrich gets lost: use <code>camera.svg</code>, the camera from the original, enlarged on the tile. It is also the favicon.</p>
   <div class="plate"><div class="sizes">
-    <figure><img src="assets/brand/mark.svg" width="128" height="128" alt="">128</figure>
-    <figure><img src="assets/brand/mark.svg" width="64" height="64" alt="">64</figure>
-    <figure><img src="assets/brand/mark.svg" width="32" height="32" alt="">32 · minimum</figure>
-    <figure style="margin-left:var(--space-6)"><img src="assets/brand/camera.svg" width="32" height="32" alt="">32</figure>
-    <figure><img src="assets/brand/camera.svg" width="24" height="24" alt="">24</figure>
-    <figure><img src="assets/brand/camera.svg" width="16" height="16" alt="">16 · favicon</figure>
+    <figure><img src="../brand/svg/mark.svg" width="128" height="128" alt="">128</figure>
+    <figure><img src="../brand/svg/mark.svg" width="64" height="64" alt="">64</figure>
+    <figure><img src="../brand/svg/mark.svg" width="32" height="32" alt="">32 · minimum</figure>
+    <figure style="margin-left:var(--space-6)"><img src="../brand/svg/camera.svg" width="32" height="32" alt="">32</figure>
+    <figure><img src="../brand/svg/camera.svg" width="24" height="24" alt="">24</figure>
+    <figure><img src="../brand/svg/camera.svg" width="16" height="16" alt="">16 · favicon</figure>
   </div></div>
   <h3>Clear space and wrong uses</h3>
   <div class="row2">
-    <div class="plate"><div class="clear"><div class="zone"></div><span class="lbl">¼ of the side</span><img src="assets/brand/mark.svg" alt=""></div><p class="small muted" style="text-align:center;margin:0">Around the tile, keep at least a quarter of its side free of text and images.</p></div>
+    <div class="plate"><div class="clear"><div class="zone"></div><span class="lbl">¼ of the side</span><img src="../brand/svg/mark.svg" alt=""></div><p class="small muted" style="text-align:center;margin:0">Around the tile, keep at least a quarter of its side free of text and images.</p></div>
     <div class="donts">
-      <figure><div class="img"><img src="assets/brand/mark.svg" width="96" height="60" alt="" style="width:96px;height:60px"></div>Do not distort it</figure>
-      <figure><div class="img"><img src="assets/brand/mark.svg" width="70" height="70" alt="" style="transform:rotate(-12deg)"></div>Do not rotate it</figure>
-      <figure><div class="img"><img src="assets/brand/mark.svg" width="70" height="70" alt="" style="filter:hue-rotate(140deg)"></div>Do not change its colors</figure>
-      <figure><div class="img"><img src="assets/brand/mark.svg" width="70" height="70" alt="" style="filter:drop-shadow(0 6px 6px rgba(0,0,0,.6)) blur(.4px)"></div>No shadows or effects</figure>
+      <figure><div class="img"><img src="../brand/svg/mark.svg" width="96" height="60" alt="" style="width:96px;height:60px"></div>Do not distort it</figure>
+      <figure><div class="img"><img src="../brand/svg/mark.svg" width="70" height="70" alt="" style="transform:rotate(-12deg)"></div>Do not rotate it</figure>
+      <figure><div class="img"><img src="../brand/svg/mark.svg" width="70" height="70" alt="" style="filter:hue-rotate(140deg)"></div>Do not change its colors</figure>
+      <figure><div class="img"><img src="../brand/svg/mark.svg" width="70" height="70" alt="" style="filter:drop-shadow(0 6px 6px rgba(0,0,0,.6)) blur(.4px)"></div>No shadows or effects</figure>
     </div>
   </div>
 </section>
@@ -107,9 +107,9 @@
   <h2>The name and the lockups</h2>
   <p>The name is written <b>BigBrotr</b>, with two capitals, as on the current banner (choice <a href="index.html#style-choices">C-STY-2</a>). In the horizontal logo it is Bricolage Grotesque 750, converted to outlines. The tagline stays "Nostr Network Observatory".</p>
   <div class="row2">
-    <div class="plate paper"><span class="stamp">horizontal · on paper</span><div class="lock"><img class="m" src="assets/brand/mark.svg" alt=""><div><div class="nm">BigBrotr</div><div class="tg">Nostr Network Observatory</div></div></div></div>
-    <div class="plate violet"><span class="stamp">horizontal · on violet</span><div class="lock"><img class="m" src="assets/brand/mark-cream.svg" alt=""><div><div class="nm" style="color:var(--bb-cream)">BigBrotr</div><div class="tg">Nostr Network Observatory</div></div></div></div>
-    <div class="plate dark"><span class="stamp">vertical · night</span><div class="stack"><img src="assets/brand/mark.svg" alt=""><div class="nm" style="color:var(--bb-cream)">BigBrotr</div><div class="tg" style="opacity:.8">Nostr Network Observatory</div></div></div>
+    <div class="plate paper"><span class="stamp">horizontal · on paper</span><div class="lock"><img class="m" src="../brand/svg/mark.svg" alt=""><div><div class="nm">BigBrotr</div><div class="tg">Nostr Network Observatory</div></div></div></div>
+    <div class="plate violet"><span class="stamp">horizontal · on violet</span><div class="lock"><img class="m" src="../brand/svg/mark-cream.svg" alt=""><div><div class="nm" style="color:var(--bb-cream)">BigBrotr</div><div class="tg">Nostr Network Observatory</div></div></div></div>
+    <div class="plate dark"><span class="stamp">vertical · night</span><div class="stack"><img src="../brand/svg/mark.svg" alt=""><div class="nm" style="color:var(--bb-cream)">BigBrotr</div><div class="tg" style="opacity:.8">Nostr Network Observatory</div></div></div>
     <div class="plate"><span class="stamp">in text and in code</span><p style="margin:0">In text: <b>BigBrotr</b>. Command, crate, package, image: <code>bigbrotr</code>. Never "Bigbrother", never "Big Brotr".</p></div>
   </div>
 </section>

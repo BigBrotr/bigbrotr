@@ -27,7 +27,7 @@
 
   var bar = document.createElement("header");
   bar.className = "topbar";
-  bar.innerHTML = '<a class="brand" href="index.html"><img src="assets/brand/mark.svg" alt=""><b>BigBrotr</b></a>' +
+  bar.innerHTML = '<a class="brand" href="index.html"><img src="../brand/svg/mark.svg" alt=""><b>BigBrotr</b></a>' +
     '<span class="where">Product preview · ' + (cur ? cur.n + " " + cur.t : "") + '</span>' +
     '<a class="xlink" href="../style/index.html">Design system →</a>' +
     '<span class="live"><span class="recdot blink" aria-hidden="true"></span>Design · draft</span>';

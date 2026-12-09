@@ -15,7 +15,7 @@
   if (!PAGES.some(function (p) { return p.f === here; })) here = "index.html";
   var cur = PAGES.filter(function (p) { return p.f === here; })[0];
   var bar = document.createElement("header"); bar.className = "topbar";
-  bar.innerHTML = '<a class="brand" href="index.html"><img src="assets/brand/mark.svg" alt=""><b>BigBrotr</b></a>' +
+  bar.innerHTML = '<a class="brand" href="index.html"><img src="../brand/svg/mark.svg" alt=""><b>BigBrotr</b></a>' +
     '<span class="where">Design system · ' + (cur ? cur.n + " " + cur.t : "") + '</span>' +
     '<a class="xlink" href="../preview/index.html">Product preview →</a>' +
     '<span class="live"><span class="recdot blink" aria-hidden="true"></span>Viewfinder · proposal</span>';
