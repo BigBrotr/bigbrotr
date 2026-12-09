@@ -1,6 +1,6 @@
 """Build every BigBrotr brand file from one source: the vector trace of the original logo.
 
-Run: uv run --with fonttools brand/tools/build.py   (from the repository root)
+Run: uv run --with fonttools brand/tools/build.py   (from the design/ folder)
 
 Source: brand/source/trace-paths.txt, the potrace output of the original drawing
 (brand/source/original-logo-790.png): first line the potrace transform, then five paths.

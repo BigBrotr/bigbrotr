@@ -1,6 +1,6 @@
 """Build and check the Viewfinder design system.
 
-Run from the repository root:
+Run from the design/ folder:
 
     python3 system/build.py          write the generated files and run every check
     python3 system/build.py --check  run the checks only; exit 1 if a check fails or a file is stale

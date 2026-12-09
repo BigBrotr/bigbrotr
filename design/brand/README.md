@@ -6,7 +6,7 @@ file in `svg/` is generated from one source, the vector trace of the original
 file in `svg/` by hand: change the source or the script and run it again.
 
 ```sh
-uv run --with fonttools brand/tools/build.py
+cd design && uv run --with fonttools brand/tools/build.py
 ```
 
 ## Files

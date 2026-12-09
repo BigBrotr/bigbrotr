@@ -2,7 +2,7 @@
 
 <p align="center"><b>Brand, design system and product preview of BigBrotr, the Nostr Network Observatory.</b></p>
 
-This repository holds everything to review before the code: how BigBrotr looks, what it is, and how it gets built. The product is in [BigBrotr/bigbrotr](https://github.com/BigBrotr/bigbrotr). Spikes and measurements go to BigBrotr/bigbrotr-lab.
+This folder holds everything to review before the code: how BigBrotr looks, what it is, and how it gets built. The site is published at https://bigbrotr.github.io/bigbrotr/. Issues and code cite these pages by path, for example `design/preview/data.html#C-DATA-6`.
 
 ![Viewfinder, the BigBrotr design system](screens/style-index-cover-light.webp)
 
@@ -32,6 +32,8 @@ The READMEs show every page as images, so you can read everything on GitHub. To 
 | `plan/` | The plan as one page. |
 
 ## Build and check
+
+Run from this folder (`cd design`).
 
 ```sh
 uv run --with fonttools brand/tools/build.py                        # logo, wordmark and lockup SVGs

@@ -19,6 +19,10 @@ The previous implementation, in Python (versions 1.0 to 6.6.9), is archived with
 releases and documentation at [BigBrotr/bigbrotr-python](https://github.com/BigBrotr/bigbrotr-python).
 The Python package `bigbrotr` on PyPI stays installable.
 
+## Design and plan
+
+The product is specified before the code. The site in [`design/`](design/README.md) holds the design system, a 15-page product preview with every open choice, and the plan. It is published at https://bigbrotr.github.io/bigbrotr/.
+
 ## What it will do
 
 - **Discover** relays from NIP-65 lists, NIP-66 monitors and links in events.

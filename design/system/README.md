@@ -22,7 +22,7 @@ The pages in `style/` show all of it. This file is the reference.
 | `build.py` | Writes `tokens.json`, `preview/assets/site.css` and `style/assets/style.css`, then runs the checks. |
 | `screens.py` | Renders the screenshots that the READMEs show into `screens/`. |
 
-Commands, from the repository root:
+Commands, from the `design/` folder:
 
 ```sh
 python3 system/build.py            # write the generated files, then check
