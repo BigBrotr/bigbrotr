@@ -30,7 +30,7 @@ details.more summary { cursor: pointer; font-family: var(--font-display); font-w
 <aside class="side" aria-label="Contents"><nav>
 <div class="grp">Plan</div>
 <a class="pg on" href="#top"><span class="n">00</span><span>The plan</span></a>
-<ul class="toc"><li><a href="#where-we-are">Where we are</a></li><li><a href="#owner-decisions">Owner decisions</a></li><li><a href="#corpus-studies">Corpus studies</a></li><li><a href="#wave-1">Wave 1</a></li><li><a href="#release-train">Release train</a></li><li><a href="#next-actions">Next actions</a></li></ul>
+<ul class="toc"><li><a href="#where-we-are">Where we are</a></li><li><a href="#owner-decisions">Owner decisions</a></li><li><a href="#corpus-studies">Corpus studies</a></li><li><a href="#wave-1">Wave 1</a></li><li><a href="#release-train">Release train</a></li><li><a href="#how-we-build">How we build</a></li><li><a href="#next-actions">Next actions</a></li></ul>
 <div class="grp">Other parts</div>
 <a class="pg" href="../style/index.html"><span class="n">↗</span><span>Design system</span></a>
 <a class="pg" href="../preview/index.html"><span class="n">↗</span><span>Product preview</span></a>
@@ -267,6 +267,39 @@ details.more summary { cursor: pointer; font-family: var(--font-display); font-w
 <p>Why only v0.1–v0.3 are committed: the product is useful at v0.3. The earlier Rust plan was too heavy because it planned everything at once. Each later release is planned when it is next.</p>
 </section>
 
+
+<section class="s" id="how-we-build">
+<h2>How we build</h2>
+<p>The project follows the <a href="https://github.com/VincenzoImp/project-playbook">project playbook</a>. On top of it, one goal decides every trade-off: <b>deliver a product that works, as early as possible</b>, on an infrastructure that holds at a very large scale. The choices below set the playbook for this project; each one is reviewed with the owner.</p>
+<h3>Rules for this project</h3>
+<ol class="steps">
+<li><b>Large blocks.</b> An issue is one complete mechanism, end to end: code, tests and docs together. One issue, one branch, one PR.</li>
+<li><b>Parallel lanes.</b> Issues whose paths do not overlap run at the same time, one worker per lane, up to the worker ceiling.</li>
+<li><b>Review until it is good.</b> A reviewer with a fresh context reads each PR. Fix rounds continue until it passes; after the third failed round the issue goes back to the plan.</li>
+<li><b>Proof on the real system.</b> Tests run against real engines, never only mocks. Each milestone also runs on a staging instance on the VM (Docker Compose in <code>/work/staging</code>): real relays, the imported Python corpus, real fetching.</li>
+<li><b>Stress at scale.</b> Before a tag, the load test and the stress runs use the planning rate (10 M events a day) and the synthetic corpus at density ×10. A number that misses its threshold blocks the tag.</li>
+</ol>
+<div class="choice" id="C-PLN-1">
+<div class="q"><span class="id">C-PLN-1</span>Size of an issue<span class="st pill rec">recommended</span></div>
+<p class="why">The playbook default is under 400 changed lines of product code: small PRs needed about 1.5 CI runs and 20 minutes, very large ones about 5 runs and 2 hours. The owner asks for large blocks to deliver sooner.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>One complete mechanism, aim under 1,000 changed lines of product code</b> (tests extra). Pro: about half the issues of the draft, fewer handoffs and less bookkeeping. Con: longer reviews and more CI runs per PR; the reviewer limit keeps them in check.</div></li>
+<li><span class="m">B</span><div><b>The playbook default, under 400 lines.</b> Pro: measured as the fastest per PR. Con: about 300 issues to v0.11, more planning and more merges.</div></li>
+<li><span class="m">C</span><div><b>No size limit.</b> Pro: the fewest issues. Con: PRs that no review reads completely; the measured cost of rework grows fastest here.</div></li>
+</ol>
+<div class="dep">Decided by: the owner, before wave 1.</div>
+</div>
+<div class="choice" id="C-PLN-2">
+<div class="q"><span class="id">C-PLN-2</span>Playbook parameters<span class="st pill open">open</span></div>
+<p class="why">Three values set models, worker count, review depth and wave length (playbook, "The parameters").</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b><code>scale</code> medium, <code>stakes</code> high, <code>budget</code> from the owner's plan.</b> Medium: with large blocks, the train to v0.6 is about 100 to 150 issues. High: arrival times and provenance cannot be fetched again, and Parquet and the API are published formats. Budget: mid with a Max plan (up to 3 Opus workers), high with Ultra (up to 6).</div></li>
+<li><span class="m">B</span><div><b><code>scale</code> large, <code>stakes</code> high.</b> For the whole train to v0.11 at once. Con: it plans far ahead, against the rolling waves.</div></li>
+</ol>
+<div class="dep">Decided by: the owner (budget is the owner's plan).</div>
+</div>
+</section>
+
 <section class="s" id="next-actions">
 <h2>Next actions</h2>
 <div class="tablewrap"><table class="t">
@@ -276,7 +309,8 @@ details.more summary { cursor: pointer; font-family: var(--font-display); font-w
 <tr><td class="num">2</td><td>VM session</td><td>Set up the study engines in <code>/work/scratch</code>. Start study A.</td></tr>
 <tr><td class="num">3</td><td>VM session with the owner</td><td>Sessions D2 and D4. Write the answers into <code>DECISIONS.md</code> and the preview pages.</td></tr>
 <tr><td class="num">4</td><td>VM session</td><td>Studies B1, B2, C and D. The freeze PR, signed by the owner.</td></tr>
-<tr><td class="num">5</td><td>VM session</td><td>Write the wave 1 issues, open them on <code>BigBrotr/bigbrotr</code>, start the tracer. T0 is the day the owner approves this wave.</td></tr>
+<tr><td class="num">5</td><td>VM session</td><td>Install the playbook kit in this repository with the values of C-PLN-1 and C-PLN-2: <code>ROADMAP.md</code>, <code>DECISIONS.md</code>, <code>tools/</code>, <code>.claude/</code> agents and hooks, CI, the <code>dev</code> and <code>main</code> branches, the rulesets, the staging instance.</td></tr>
+<tr><td class="num">6</td><td>VM session</td><td>Write the wave 1 issues, open them on <code>BigBrotr/bigbrotr</code>, start the tracer. T0 is the day the owner approves this wave.</td></tr>
 </tbody></table></div>
 </section>
 </main>
