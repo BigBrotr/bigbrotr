@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Map</title>
+<link rel="icon" href="../brand/svg/favicon.svg">
+<link rel="stylesheet" href="assets/site.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in site.css */
+.figure svg.wide { min-width: 880px; }
+svg .svgmono text, svg text.svgmono { font-family: var(--font-mono); white-space: pre; }
+.oneliner { font-family: var(--font-display); font-size: clamp(21px, 2.4vw, 27px); line-height: 1.3; letter-spacing: -0.01em; max-width: 46ch; margin: 6px 0 4px; text-wrap: balance; }
+.oneliner em { font-style: normal; color: var(--accent-ink); }
+.tagline { font-family: var(--font-mono); font-size: 14px; color: var(--muted); margin: 0 0 16px; }
+.cards.pages { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+a.card .num { font-family: var(--font-mono); font-size: 12px; color: var(--muted); display: block; margin-bottom: 2px; }
+a.card .dec { display: block; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+a.card.here { border-color: var(--accent); background: var(--accent-soft); }
+.grph { font-size: 12px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); font-weight: 600; margin: 22px 0 -4px; }
+.tri { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 16px 0; }
+.tri .card h4 { display: flex; align-items: center; gap: 8px; }
+.tri .card ul { margin: 6px 0 0; padding-left: 18px; font-size: 14px; color: var(--ink-2); }
+.tri .card li { margin: 3px 0; }
+.review { border: 2px solid var(--accent); border-radius: var(--radius); background: var(--surface); padding: 16px 18px; margin: 18px 0; }
+.review h3 { margin-top: 0; }
+.review ol { padding-left: 20px; }
+.review ol li { margin: 6px 0; }
+.legendrow { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; font-size: 14px; margin: 10px 0; }
+.legendrow span.k { display: inline-flex; gap: 8px; align-items: center; }
+td .pill { margin-left: 4px; }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Index"></aside>
+<main class="page">
+
+<div class="crumb"><a href="index.html">BigBrotr</a> · The product</div>
+<h1>BigBrotr: the Nostr observatory you install yourself</h1>
+<p class="lead">This site is the product preview, before the code. It shows how you use it: terminal, configuration file, SQL, API, screens. It shows how it works inside, with a diagram for each mechanism. It also shows what is still open: each choice has an id, the options and a recommendation ★.</p>
+
+<section class="s" id="product-in-one-minute">
+  <h2>The product in one minute</h2>
+  <p class="oneliner">BigBrotr is open-source software in Rust. It <em>discovers</em> Nostr relays and <em>monitors</em> them. It <em>collects</em> public events and records which relay had which event and since when. It <em>serves</em> them with CLI, SQL, export and API, on your machine.</p>
+  <p class="tagline">README, first line (proposal, C-PRD-1): "Discover, monitor and archive the Nostr network, with provenance, on your own machine."</p>
+  <p>When you install it, you choose only two things: <b>what to collect</b> (which relays, which event kinds, how much to keep of each kind, since when, with or without provenance) and <b>how many resources to use</b> (RAM, disk, bandwidth, connections). The same binary runs on a laptop with twenty relays and on a server with thousands. The product is the repository. You install it, configure it with one file, and it works end to end. It is not a service that someone operates for you.</p>
+
+  <div class="term"><span class="p">~/bigbrotr $</span> <span class="cmd">curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.6.0/compose.yaml</span>
+<span class="p">~/bigbrotr $</span> <span class="cmd">docker run --rm -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.6.0 init --profile small --yes</span>
+<span class="ok">✓</span> wrote bigbrotr.toml   profile small · 20 relays · memory = "8GB" <span class="dim">(this machine: 16 GB RAM)</span>
+<span class="ok">✓</span> wrote secrets/        5 passwords, mode 600
+<span class="ok">✓</span> wrote .env            image and limits of 7 services <span class="dim">(bigbrotr config env)</span>
+<span class="p">~/bigbrotr $</span> <span class="cmd">docker compose up -d &amp;&amp; alias bigbrotr='docker compose run --rm cli'</span>
+<span class="dim">[+] Running 7/7  network · postgres · clickhouse · migrate · collect · census · maintain</span>
+
+<span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr status</span>
+bigbrotr 0.6.0 · config 3c1f9a02 · up 41 min · schema ch 0011 pg 0007
+
+<b>collect</b>   <span class="ok">running</span>   19 relays live · 1 backoff <span class="dim">(relay.example.net: tls expired)</span>
+          ingest    36 events/s new · 214 copies/s · repeated bodies 0.00 %
+          lag       live p95 2.3 s · chain 0.09 s of the 2 s epoch (5 %)
+          history   since 2025-01-01 · 12 of 19 relays done · credit 44 %
+<b>census</b>    <span class="ok">running</span>   round 8 done 3 min ago · 20 relays · up 19 · down 1 · 1,186 candidates
+<b>maintain</b>  <span class="ok">idle</span>      next: backup in 23 h 19 min
+<b>serve</b>     <span class="dim">off</span>       <span class="dim">COMPOSE_PROFILES does not include serve</span>
+
+disk      clickhouse 1.6 GB used · 427 GB free (92 %) · guard at 15 %
+memory    collect 0.9 / 1.64 GB · clickhouse 2.2 / 3.63 GB · postgres 0.1 / 0.18 GB
+
+<span class="p">~/bigbrotr $</span> <span class="cmd">bigbrotr event 5c8e0f7a…a91f</span>
+<b>kind 1</b> · created 2026-12-09 09:10:00 UTC · stored full · id <span class="ok">✓</span> signature <span class="ok">✓</span> <span class="dim">(checked at admission)</span>
+author   npub1x0rq…k3q9  <span class="dim">"satoshi-fan"</span>
+content  buongiorno nostr ☕
+
+<b>seen on 4 of 20 collected relays</b>
+  relay                      src   first seen (UTC)            after created_at
+  wss://relay.damus.io       live  2026-12-09 09:10:01.204     +1.2 s   <span class="ac">first</span>
+  wss://nos.lol              live  2026-12-09 09:10:01.377     +1.4 s
+  wss://relay.primal.net     live  2026-12-09 09:10:02.915     +2.9 s
+  wss://offchain.pub         req   2026-12-09 09:24:40.118    +15 min   history walk
+
+<b>not seen</b>
+  absent on 3 relays    an ok history session covered 09:10:00 without it
+  <span class="warn">unknown</span> on 13 relays  no ok session covers that time yet, or the relay gives no history
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> The product as the user sees it, from installation to the first answer. It uses the Compose path from <a href="deploy.html#install-with-compose">Install</a> and the <code>small</code> profile (C-PRD-4). <code>bigbrotr</code> is an alias of the CLI in the image. <code>status</code> and <code>event</code> have the form from <a href="cli.html">Command line</a>. The last lines are the core idea: "absent" (a successful session covered that moment) and "unknown" are different, and the product shows them separately. Ids are shortened here; the command takes full ids.</p>
+
+  <div class="cards">
+    <div class="card"><h4>What it does</h4><p>It finds relays and checks them (NIP-11, NIP-66). It collects events live and from history, verifies id and signature, deduplicates, records provenance and answers queries.</p></div>
+    <div class="card"><h4>For whom</h4><p>Researchers, relay operators, archives and mirrors, client and service developers, and people with a small machine who want to watch the network. Five complete paths in <a href="product.html#who-installs-it-and-why">Vision</a>.</p></div>
+    <div class="card"><h4>What you choose</h4><p>What to collect and how many resources. Engines, schema and formats are the same for everyone: one product to develop, test and document.</p></div>
+  </div>
+</section>
+
+<section class="s" id="four-jobs">
+  <h2>The four jobs</h2>
+  <p>Each installation does four visible jobs. The <code>bigbrotr</code> binary has four roles that do them, but not one to one: <code>census</code> discovers and monitors, <code>collect</code> collects, <code>serve</code> serves. <code>maintain</code> has no visible job; it does the periodic jobs. The roles run as separate services of the same installation (with Docker Compose). They share two engines: ClickHouse for data and PostgreSQL for coordination.</p>
+
+  <div class="figure"><svg class="wide" viewBox="0 0 960 430" role="img" aria-label="The Nostr network on the left; in the middle the jobs discover, monitor and collect; the ClickHouse and PostgreSQL engines; on the right the serve job with its interfaces; at the top the configuration file.">
+    <defs>
+      <marker id="mA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker>
+      <marker id="mM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
+    </defs>
+    <!-- config bar -->
+    <rect x="250" y="8" width="460" height="36" rx="8" class="b2"/>
+    <text x="480" y="31" font-size="14" text-anchor="middle"><tspan style="font-family: var(--font-mono)">bigbrotr.toml</tspan> · what to collect · how many resources</text>
+    <path d="M365 44 V68" class="ed" marker-end="url(#mM)"/>
+    <path d="M640 44 V196" class="ed" marker-end="url(#mM)"/>
+    <text x="648" y="120" font-size="12" class="tm">limits of</text>
+    <text x="648" y="135" font-size="12" class="tm">each role</text>
+    <!-- network -->
+    <rect x="10" y="70" width="170" height="310" rx="12" class="b"/>
+    <text x="95" y="96" font-size="15" font-weight="600" text-anchor="middle">Nostr network</text>
+    <path d="M50 135 L110 128 L150 170 L120 212 L60 192 Z M60 192 L48 252 L92 292 L142 258 L120 212 M142 258 L150 312" class="ed"/>
+    <circle cx="50" cy="135" r="11" class="bi"/><circle cx="110" cy="128" r="11" class="bi"/><circle cx="150" cy="170" r="11" class="bi"/>
+    <circle cx="60" cy="192" r="11" class="bi"/><circle cx="120" cy="212" r="11" class="bi"/><circle cx="48" cy="252" r="11" class="bi"/>
+    <circle cx="142" cy="258" r="11" class="bi"/><circle cx="92" cy="292" r="11" class="bi"/><circle cx="150" cy="312" r="11" class="bi"/>
+    <text x="95" y="345" font-size="12" text-anchor="middle" class="tm">relays on clearnet, Tor</text>
+    <text x="95" y="362" font-size="12" text-anchor="middle" class="tm">I2P, Lokinet (v0.7)</text>
+    <!-- jobs -->
+    <rect x="250" y="70" width="230" height="66" rx="8" class="b"/>
+    <text x="264" y="96" font-size="15" font-weight="600">1 · Discovers</text>
+    <text x="468" y="96" font-size="12" text-anchor="end" class="ta" style="font-family: var(--font-mono)">census</text>
+    <text x="264" y="119" font-size="12.5" class="tm">URLs from NIP-65, NIP-66, r tags</text>
+    <rect x="250" y="156" width="230" height="66" rx="8" class="b"/>
+    <text x="264" y="182" font-size="15" font-weight="600">2 · Monitors</text>
+    <text x="468" y="182" font-size="12" text-anchor="end" class="ta" style="font-family: var(--font-mono)">census</text>
+    <text x="264" y="205" font-size="12.5" class="tm">NIP-11, RTT, TLS, DNS, NIP-66</text>
+    <rect x="250" y="262" width="230" height="96" rx="8" class="ba"/>
+    <text x="264" y="288" font-size="15" font-weight="600">3 · Collects</text>
+    <text x="468" y="288" font-size="12" text-anchor="end" class="ta" style="font-family: var(--font-mono)">collect</text>
+    <text x="264" y="311" font-size="12.5">live · NIP-77 · backward REQ</text>
+    <text x="264" y="330" font-size="12.5">id and signature verified</text>
+    <text x="264" y="348" font-size="12.5">dedup · provenance</text>
+    <path d="M365 136 V154" class="e" marker-end="url(#mM)"/>
+    <path d="M365 222 V260" class="e" marker-end="url(#mM)"/>
+    <text x="373" y="246" font-size="12" class="tm">valid relays</text>
+    <!-- network to jobs -->
+    <path d="M181 110 H248" class="e" marker-end="url(#mM)"/>
+    <path d="M181 180 H248" class="e" marker-end="url(#mM)"/>
+    <path d="M248 204 H183" class="ed" marker-end="url(#mM)"/>
+    <text x="215" y="222" font-size="11.5" text-anchor="middle" class="tm">NIP-66</text>
+    <path d="M181 300 H248" class="ea" marker-end="url(#mA)"/>
+    <text x="215" y="292" font-size="11.5" text-anchor="middle" class="ta">events</text>
+    <!-- engines -->
+    <rect x="540" y="198" width="180" height="82" rx="8" class="bo"/>
+    <text x="630" y="224" font-size="15" font-weight="600" text-anchor="middle">ClickHouse</text>
+    <text x="630" y="246" font-size="12.5" text-anchor="middle">events, sightings,</text>
+    <text x="630" y="264" font-size="12.5" text-anchor="middle">sessions, checks</text>
+    <rect x="540" y="306" width="180" height="58" rx="8" class="b2"/>
+    <text x="630" y="330" font-size="15" font-weight="600" text-anchor="middle">PostgreSQL</text>
+    <text x="630" y="350" font-size="12.5" text-anchor="middle">registry, cursors, jobs</text>
+    <path d="M481 272 H538" class="ea" marker-end="url(#mA)"/>
+    <text x="484" y="294" font-size="11.5" class="ta">every ~2 s</text>
+    <text x="484" y="308" font-size="11.5" class="ta">fsync</text>
+    <path d="M481 340 L538 336" class="e" marker-end="url(#mM)"/>
+    <path d="M481 196 L538 222" class="e" marker-end="url(#mM)"/>
+    <rect x="530" y="384" width="200" height="30" rx="6" class="b2"/>
+    <text x="630" y="404" font-size="12.5" text-anchor="middle"><tspan style="font-family: var(--font-mono)" class="ta">maintain</tspan> · periodic jobs</text>
+    <path d="M630 382 V366" class="e" marker-end="url(#mM)"/>
+    <!-- serve -->
+    <rect x="770" y="70" width="180" height="310" rx="12" class="b"/>
+    <text x="784" y="96" font-size="15" font-weight="600">4 · Serves</text>
+    <text x="938" y="96" font-size="12" text-anchor="end" class="ta" style="font-family: var(--font-mono)">serve</text>
+    <text x="784" y="128" font-size="13">CLI</text>
+    <text x="784" y="156" font-size="13">read-only SQL</text>
+    <text x="784" y="184" font-size="13">export Parquet, JSONL</text>
+    <text x="784" y="212" font-size="13">HTTP API</text>
+    <text x="784" y="240" font-size="13" class="tm">archive relay · v0.9</text>
+    <text x="784" y="268" font-size="13" class="tm">MCP · v0.9</text>
+    <text x="784" y="296" font-size="13" class="tm">web interface · v0.11</text>
+    <path d="M721 240 H768" class="ea" marker-end="url(#mA)"/>
+    <path d="M721 335 H768" class="e" marker-end="url(#mM)"/>
+  </svg>
+  <div class="cap">Purple is the hot path of an event: relay, actor, admission, write chain in ClickHouse, reads. The dashed NIP-66 arrow is optional: it starts only if you configure a key and turn it on. Grey = comes in a later release.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Job</th><th>Role</th><th>What it produces</th><th>Where to read it</th></tr></thead>
+    <tbody>
+      <tr><td><b>Discovers</b></td><td class="mono">census</td><td>The relay registry: one identity per normalized URL, where we learned about it, state <code>active</code>/<code>dormant</code>/<code>blocked</code></td><td><a href="census.html">Discovery and monitoring</a></td></tr>
+      <tr><td><b>Monitors</b></td><td class="mono">census</td><td>Repeated checks: open, read, write (optional), NIP-11, TLS, DNS, latency. Never deleted, never re-dated. Optional NIP-66 events, signed with your key</td><td><a href="census.html">Discovery and monitoring</a></td></tr>
+      <tr><td><b>Collects</b></td><td class="mono">collect</td><td>Verified events (one body per id), sightings (relay, event, first instant, method), sessions (what was asked of which relay and with what result)</td><td><a href="collect.html">Collection</a>, <a href="flow.html">Queues</a>, <a href="data.html">Data</a></td></tr>
+      <tr><td><b>Serves</b></td><td class="mono">serve</td><td>Answers: CLI, SQL, export, HTTP API; later archive relay, MCP, web interface. One query core under all interfaces</td><td><a href="cli.html">CLI</a>, <a href="api.html">SQL and API</a>, <a href="web.html">Web</a></td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">The fourth role, <code>maintain</code>, does the periodic jobs (derived indexes, month closing, backup, rolling verification of ids and signatures). <code>migrate</code> is not a role: it is a command that runs once at startup, applies the schema and exits.</p>
+</section>
+
+<section class="s" id="pages">
+  <h2>The pages</h2>
+  <p>Each page covers one part of the product in depth: concrete use (terminals, files, screens), mechanisms (diagrams), numbers with their status, and choices with a recommendation. Recommended reading order: top to bottom.</p>
+
+  <div class="grph">The product</div>
+  <div class="cards pages">
+    <a class="card here" href="index.html"><span class="num">0</span><h4>Map</h4><p>This page: the product in one minute, the four jobs, the design status, how to review.</p></a>
+    <a class="card" href="product.html"><span class="num">1</span><h4>Vision, users, principles</h4><p>Why it exists, the principles with their reasons, five complete paths from installation to the first answer, what it is not, the vocabulary.</p><span class="dec">C-PRD choices: sentence, first user, profiles, relay state and health, vocabulary, license</span></a>
+    <a class="card" href="system.html"><span class="num">2</span><h4>How it works</h4><p>The whole architecture: one binary with its roles, the engines with one task each (ClickHouse, PostgreSQL, Parquet; RocksDB only if a measurement asks for it), the journey of an event, what happens at a crash.</p></a>
+  </div>
+
+  <div class="grph">The technical core</div>
+  <div class="cards pages">
+    <a class="card" href="collect.html"><span class="num">3</span><h4>Collection and sync</h4><p>One actor per relay: live, history with NIP-77 or REQ paged backward to EOSE, admission, in-RAM dedup, sessions.</p></a>
+    <a class="card" href="flow.html"><span class="num">4</span><h4>Queues and bottlenecks</h4><p>Byte permits, governor every 10 s, per-relay limits, delay per stage, load test with thresholds written first.</p></a>
+    <a class="card" href="data.html"><span class="num">5</span><h4>Data model and storage</h4><p>ClickHouse and PostgreSQL tables, keys and partitions, storage levels per kind, sizes, Parquet for export and backup.</p></a>
+    <a class="card" href="config.html"><span class="num">6</span><h4>Configuration</h4><p>The <code>bigbrotr.toml</code> file: what to collect and how many resources, error messages, effect of each change.</p></a>
+    <a class="card" href="census.html"><span class="num">7</span><h4>Discovery and monitoring</h4><p>Relay registry and URL rules, NIP-11 and NIP-66 checks, overlay networks, optional publishing with your key.</p></a>
+  </div>
+
+  <div class="grph">Using it</div>
+  <div class="cards pages">
+    <a class="card" href="cli.html"><span class="num">8</span><h4>Command line</h4><p>Each command with its full output, <code>--json</code>, exit codes, errors that say how to get out.</p></a>
+    <a class="card" href="web.html"><span class="num">9</span><h4>Web interface</h4><p>The screens (v0.11): relay, event with its provenance, coverage, installation status.</p></a>
+    <a class="card" href="api.html"><span class="num">10</span><h4>SQL, API, export, relay, MCP</h4><p>Real SQL queries, HTTP requests and responses, Parquet and JSONL export, read-only archive relay, MCP tools.</p></a>
+    <a class="card" href="deploy.html"><span class="num">11</span><h4>Install and operate</h4><p>Compose, sizes and resources, upgrades, backup and restore, health and alerts.</p></a>
+  </div>
+
+  <div class="grph">Building it</div>
+  <div class="cards pages">
+    <a class="card" href="code.html"><span class="num">12</span><h4>Code, modules and tests</h4><p>Rust workspace: crates core, net, store, query, census, serve, jobs, replay and the binary; arrows only downward; tests on real engines.</p></a>
+    <a class="card" href="roadmap.html"><span class="num">13</span><h4>Releases and critical path</h4><p>From v0.1 to v0.11: what each release unlocks, exit criteria, what blocks what.</p></a>
+    <a class="card" href="choices.html"><span class="num">14</span><h4>All choices</h4><p>Each choice of the site in one list: id, question, recommended option, status.</p></a>
+  </div>
+</section>
+
+<section class="s" id="design-status">
+  <h2>Design status</h2>
+  <p>The design does not start from zero. Earlier studies already fixed the architecture: engines, roles, hot path, flow control, release order. This site makes it concrete and shows what is still open: mainly the install experience, the configuration choices and the vocabulary. The measured numbers come from the archive of the Python predecessor.</p>
+
+  <div class="tri">
+    <div class="card"><h4><span class="pill rec">decided</span> by the studies</h4><ul>
+      <li>Engines with one task each: ClickHouse data and reads, PostgreSQL coordination, Parquet export and backup, RocksDB only if a measurement asks for it</li>
+      <li>One binary <code>bigbrotr</code>, roles <code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>, plus <code>migrate</code></li>
+      <li>One actor per relay; admission with recomputed id, verified signature, in-RAM dedup</li>
+      <li>Write chain every ~2 s with fsync, at least once and idempotent</li>
+      <li>Byte permits, governor, per-relay limits, load test before the first stable release</li>
+      <li>Release order, from v0.1 to v0.11; crates with dependencies only downward</li>
+    </ul></div>
+    <div class="card"><h4><span class="pill open">open</span> in these pages</h4><ul>
+      <li>Storage levels per kind (full, lean, meta, skip) and provenance (all, first): proposals</li>
+      <li>Form of the commands, output, exit codes, error messages</li>
+      <li>Keys and default values of the configuration file; <code>init</code> profiles</li>
+      <li>Product vocabulary (sighting, session, coverage…)</li>
+      <li>Form of the API, the archive relay, the web interface</li>
+      <li>Platforms, license, telemetry</li>
+    </ul></div>
+    <div class="card"><h4><span class="pill meas">measured</span> so far</h4><ul>
+      <li>Python archive: 167,425,709 events, 3,864,316,584 sightings, 111 GB in Parquet, 19,286 known relays</li>
+      <li>Python collector: 241 events/s, 24 h of delay</li>
+      <li>The planned ClickHouse schema applies on ClickHouse 26.8 (verified)</li>
+      <li>Everything else (bytes per event, speed of the new system, minimum RAM) is an <b>estimate</b> until a test measures it</li>
+    </ul></div>
+  </div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Area</th><th>Decided</th><th>Open</th><th>Page</th></tr></thead>
+    <tbody>
+      <tr><td><b>Product</b></td><td>Software to install; two families of options; same binary at every scale</td><td>Sentence, first user to serve, profiles, vocabulary, license, telemetry</td><td><a href="product.html">1</a></td></tr>
+      <tr><td><b>Architecture</b></td><td>Roles, engines, hot path, recovery after a crash without deleting data</td><td>—</td><td><a href="system.html">2</a></td></tr>
+      <tr><td><b>Collection</b></td><td>Live, NIP-77 where available, otherwise REQ paged backward to EOSE; each body downloaded once</td><td>Windows, revisits, session details</td><td><a href="collect.html">3</a></td></tr>
+      <tr><td><b>Flow</b></td><td>Live reserve and credit for history; governor that reads parts, merges and chain time</td><td>Threshold values, exposed metrics</td><td><a href="flow.html">4</a></td></tr>
+      <tr><td><b>Data</b></td><td>Content key on each row; <code>events</code>, <code>sightings</code>, <code>sessions</code>; derived tables later, asynchronously</td><td>Levels per kind, signature at <code>meta</code>, provenance <code>all</code> or <code>first</code></td><td><a href="data.html">5</a></td></tr>
+      <tr><td><b>Configuration</b></td><td>One TOML file; an unknown key is an error; secrets in environment variables</td><td>Key names, units, defaults, <code>[census]</code> keys</td><td><a href="config.html">6</a></td></tr>
+      <tr><td><b>Census</b></td><td>NIP-11 and NIP-66 checks; optional publishing with your key</td><td>Cadence, tags, what happens to relays that fail</td><td><a href="census.html">7</a></td></tr>
+      <tr><td><b>Interfaces</b></td><td>CLI and config from the start, SQL at v0.3, export and HTTP at v0.6, relay and MCP at v0.9, web at v0.11</td><td>CLI grammar, API resources, screens</td><td><a href="cli.html">8</a>, <a href="web.html">9</a>, <a href="api.html">10</a></td></tr>
+      <tr><td><b>Installation</b></td><td>Compose with the binary, ClickHouse and PostgreSQL</td><td>Installation path, platforms, backup, <code>keep</code> rolling window</td><td><a href="deploy.html">11</a></td></tr>
+      <tr><td><b>Code</b></td><td>Crates core, net, store, query, census, serve, jobs, replay and <code>bigbrotr</code>; <code>net</code> and <code>store</code> do not depend on each other</td><td>—</td><td><a href="code.html">12</a></td></tr>
+      <tr><td><b>Releases</b></td><td>v0.1 tracer → v0.11 web UI, about 5–6 months <span class="pill est">est</span></td><td>—</td><td><a href="roadmap.html">13</a></td></tr>
+    </tbody>
+  </table></div>
+
+</section>
+
+<section class="s" id="questions-that-touch-more-than">
+  <h2>Questions that touch more than one page</h2>
+  <p>The pages were written in parallel, so some questions appear on more than one page. Each question has one owning choice, which holds the options and the ★. The other pages link to it and use its answer in their examples. If the owner picks another option, the examples change on all pages in the "Follow" column.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Question</th><th>Decided in</th><th>★ Proposal</th><th>Follow</th></tr></thead>
+    <tbody>
+      <tr><td>Starting points of <code>init</code></td><td class="mono"><a href="product.html#C-PRD-4">C-PRD-4</a></td><td><code>init --profile small | medium | large</code>; the target with the <code>init</code> questions (C-CLI-3) or in <code>[collect]</code></td><td>C-CLI-4 (name), C-DEP-4 (how the file is created), config, cli, deploy, roadmap. <span class="pill open">to align</span> the cli, config and deploy examples still use <code>--preset</code></td></tr>
+      <tr><td>State and health of a relay</td><td class="mono"><a href="product.html#C-PRD-14">C-PRD-14</a></td><td><code>state</code> = active · dormant · blocked; <code>health</code> = up · flaky · down · unknown; thresholds of C-CEN-10</td><td>C-CEN-21, C-WEB-8, <code>/v1/relays?health=</code>, <code>relay list</code>, collect</td></tr>
+      <tr><td>The word for "relay R had event E"</td><td class="mono"><a href="product.html#C-PRD-9">C-PRD-9</a></td><td><code>sighting</code> / sighting</td><td>C-WEB-16, all</td></tr>
+      <tr><td>Names of the storage levels</td><td class="mono"><a href="config.html#storage-levels-per-kind">C-CFG-3</a></td><td><code>full</code> · <code>lean</code> · <code>meta</code> · <code>skip</code></td><td>product (C-PRD-16 merged here), data, api, web</td></tr>
+      <tr><td>What <code>meta</code> keeps</td><td class="mono"><a href="config.html#signature-in-meta-rows">C-CFG-4</a></td><td>id, pubkey, kind, created_at, plus content_len; no signature (≈ 42 B <span class="pill est">est</span>)</td><td>product, data, deploy (calculator), api (OpenAPI)</td></tr>
+      <tr><td>Provenance values</td><td class="mono"><a href="config.html#provenance-all-or-off">C-CFG-5</a></td><td><code>"all"</code> or <code>"first"</code> (the honest form of "off")</td><td>collect, web, product</td></tr>
+      <tr><td>Method names in the data</td><td class="mono"><a href="collect.html#words-and-messages">C-COL-17</a></td><td><code>live</code>, <code>req</code>, <code>neg</code>; relay classes <code>nip77</code>, <code>paged</code>, <code>live</code></td><td>C-PRD-13 (only the words shown), data, api</td></tr>
+      <tr><td>Split of <code>memory</code></td><td class="mono"><a href="deploy.html#three-machine-sizes">C-DEP-6</a></td><td>1.07 GB fixed to <code>census</code> and to <code>maintain</code>, then (memory − 2.15 GB) × 62% ClickHouse, 28% collect, 7% serve, 3% PostgreSQL</td><td>C-CFG-13, system, config, product, collect, web</td></tr>
+      <tr><td>Product language</td><td class="mono"><a href="product.html#C-PRD-20">C-PRD-20</a></td><td>English only</td><td>C-CLI-17</td></tr>
+      <tr><td>Time zone of the dates shown</td><td class="mono"><a href="web.html#conventions-time-numbers-words">C-WEB-15</a></td><td>UTC</td><td>C-CLI-14</td></tr>
+      <tr><td>Which relays the census measures</td><td class="mono"><a href="census.html#where-the-urls-come">C-CEN-2</a></td><td>those of <code>[collect] relays</code>, with no extra key</td><td>product (operator path, which shows what is missing with the ★)</td></tr>
+      <tr><td>How NIP-66 publishing is turned on</td><td class="mono"><a href="census.html#nip-66-publication-only-if">C-CEN-12</a></td><td><code>[census.publish] enabled = true</code> and <code>BIGBROTR_MONITOR_KEY_FILE</code>, both</td><td>config, product, roadmap</td></tr>
+      <tr><td>Command names and options</td><td class="mono"><a href="cli.html#command-tree">cli.html</a></td><td>the tree of <code>bigbrotr --help</code> and exit codes 0–4</td><td>system, deploy, data, api, product</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Shared numbers follow the same rule. Bytes per event: ~1,375 B <span class="pill est">est</span> (estimate rev 2 at r = 23.08); the pass threshold of study B1 is 1,292 B. Bytes of encrypted or opaque kinds (4, 1059, 30078): 63% in a sample from 2026-12-04 <span class="pill est">est</span>. Reachable relays on the whole network: about 1,800 <span class="pill est">est</span>.</p>
+</section>
+
+<section class="s" id="numbers-with-their-status">
+  <h2>The numbers, with their status</h2>
+  <p>Each number on the site has a label: <span class="pill meas">meas</span> measured on real data, <span class="pill est">est</span> estimate with its calculation, <span class="pill mock">mockup</span> invented to show the form of an output. These are the key numbers of the project.</p>
+  <div class="stats">
+    <div class="stat"><b>167.4 M</b><span>events in the Python archive <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>3.86 G</b><span>sightings (relay, event) <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>23.1</b><span>sightings per event <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>111 GB</b><span>everything, in Parquet <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>19,286</b><span>known relays <span class="pill meas">meas</span></span></div>
+    <div class="stat"><b>241 /s</b><span>events, Python collector <span class="pill meas">meas</span></span></div>
+  </div>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Number</th><th class="num">Value</th><th>Status</th><th>Source</th></tr></thead>
+    <tbody>
+      <tr><td>Events in the predecessor archive (collected from 2026-03-15 to 2026-06-15)</td><td class="num">167,425,709</td><td><span class="pill meas">meas</span></td><td>archive manifest</td></tr>
+      <tr><td>Sightings in the same archive</td><td class="num">3,864,316,584</td><td><span class="pill meas">meas</span></td><td>manifest; 23.1 per event, a lower bound</td></tr>
+      <tr><td>Bytes in Parquet, events and sightings</td><td class="num">111 GB</td><td><span class="pill meas">meas</span></td><td>663 B per event with its sightings</td></tr>
+      <tr><td>Relays known to the predecessor</td><td class="num">19,286</td><td><span class="pill meas">meas</span></td><td>Python registry</td></tr>
+      <tr><td>Speed of the Python collector</td><td class="num">241 events/s</td><td><span class="pill meas">meas</span></td><td>41,737,894 events in 172,800 s</td></tr>
+      <tr><td>Events downloaded for each event kept (windows split in two)</td><td class="num">3.4</td><td><span class="pill meas">meas</span></td><td>post-mortem of the Python code</td></tr>
+      <tr><td>Delay of the Python archive</td><td class="num">24 h</td><td><span class="pill meas">meas</span></td><td><code>end_lag</code> configuration</td></tr>
+      <tr><td>Bytes on the wire for the history of 1.4 G events at 35 copies: Python method / REQ with full bodies / NIP-77 (ids) plus each body once</td><td class="num">416 / 122.5 / ~6.7 TB</td><td><span class="pill est">est</span></td><td>ingestion model</td></tr>
+      <tr><td>Bytes on disk per event, with provenance at 23.08 copies and indexes</td><td class="num">~1,375 B</td><td><span class="pill est">est</span></td><td>estimate rev 2 at r = 23.08: 1,150 event + 127 sightings + 98 other; the pass threshold of study B1 is 1,292 B</td></tr>
+      <tr><td>New events on the network per day (planning assumption)</td><td class="num">10 M</td><td><span class="pill est">est</span></td><td>recent samples of the v0l dumps (ingestion model)</td></tr>
+      <tr><td>Duration of the release train to v0.11</td><td class="num">5–6 months</td><td><span class="pill est">est</span></td><td>roadmap</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="s" id="studies-spikes-and-tests-cited">
+  <h2>Studies, spikes and tests cited on the site</h2>
+  <p>Many choices say "decided by: study B1" or "spike S19". These are measurements with a rule written first: what they measure, which value passes, and what changes if it fails. Details are in <a href="roadmap.html#measurements-before-the-freeze">Releases</a> (studies and test L) and in <a href="code.html#load-test-l">Code</a> (how test L runs).</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Name</th><th>What it measures</th><th>Passes if</th><th>When</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">study A</td><td>Census of the Python corpus: kinds with encrypted or opaque content, <code>created_at</code> outside 2020–2039, densest month, messages over 512 KiB</td><td>the numbers exist; the rule fixes the thresholds (class of encrypted kinds: at least 0.5% of content bytes)</td><td>before the freeze (v0.2)</td></tr>
+      <tr><td class="mono">study B1</td><td>Bytes per row and per column on one month, in two body orders, <code>first_seen</code> in seconds or milliseconds</td><td>≤ 6.0 B per sighting; record ≤ 1,292 B per event</td><td>before the freeze (v0.2)</td></tr>
+      <tr><td class="mono">study B2</td><td>Cold reads: lookup by id, use of the primary key, read of one insertion day</td><td>id p95 ≤ 50 ms; one day reads ≤ 10% of a month</td><td>before the freeze (v0.2)</td></tr>
+      <tr><td class="mono">study C</td><td>Write path at full density: epoch, partitions, fsync</td><td>20,000 events/s and 300,000 sightings/s per stream; chain under 50% of a 2 s epoch</td><td>before the freeze (v0.2)</td></tr>
+      <tr><td class="mono">study D</td><td>Parquet round trip: one month exported and read back</td><td>all ids equal; valid signatures on 1 M random rows</td><td>before the freeze (v0.2)</td></tr>
+      <tr><td class="mono">test L, rows 1–7</td><td>Load test: a replay server serves the corpus as a fleet of relays, at 1, 10, 50 and 100 times live, with <code>memory = "24GB"</code></td><td>one written threshold per row (for example row 1: at 10× live p95 ≤ 5 s; row 4: ClickHouse stopped 60 s, no confirmed batch lost)</td><td>exit of v0.2, then at each release that touches writing</td></tr>
+      <tr><td class="mono">spike S17</td><td>Current NIP-66 practice and limits of the publishing relays</td><td>with S18 (forms and cadences of the 30166 of the Python era) it decides the NIP-66 output and its cadence (D16, C-CEN-13)</td><td>v0.5</td></tr>
+      <tr><td class="mono">spike S19</td><td>Engine floor for a small installation (ClickHouse at 2, 3, 4 and 6 GB for 24 hours, 50 relays)</td><td>gives the minimum RAM below which <code>config check</code> warns (today 16 GB to be safe); decides D10</td><td>v0.3 documentation</td></tr>
+      <tr><td class="mono">spike S20</td><td>Memory of the auxiliary processes (<code>census</code>, <code>maintain</code>, Tor)</td><td>confirms or replaces the 1.07 GB fixed of C-DEP-6; decides D11</td><td>v0.3 and v0.5</td></tr>
+      <tr><td class="mono">spike S22</td><td>Ordered read path for each API list, pages with bodies</td><td>decides style, first scope and limits of the HTTP API (D26)</td><td>v0.6</td></tr>
+      <tr><td class="mono">spike S28</td><td>One census round on all 19,286 relays of the corpus</td><td>time per round, failure reasons, NIP-11 documents for the conformance rules (S34)</td><td>v0.5</td></tr>
+      <tr><td class="mono">D10, D11, D12, D15, D16, D30a</td><td>Rows of the technical decision register still to take: small machine profile, memory with the auxiliary processes, CLI form, metrics library, NIP-66 output, check tables</td><td>each one closes with a spike, a design argument or the owner</td><td>from the release given in the row</td></tr>
+      <tr><td class="mono">G1–G37</td><td>Product goals in the triage (for example G7 provenance, G9 NIP-77)</td><td>—</td><td>—</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="s" id="release-path">
+  <h2>The release path</h2>
+  <p>First a collection that holds up, then everything else. Each release gives the user something to use. The schema keys freeze at v0.2, after the measurements. v0.3 is the first release useful to people who install. Details and exit criteria in <a href="roadmap.html">Releases</a>.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 990 170" role="img" aria-label="Eleven releases in a row from v0.1 to v0.11, with the key freeze at v0.2 and the first real use at v0.3.">
+  <line x1="44" y1="76" x2="916" y2="76" class="grid"/>
+  <text x="140" y="20" font-size="12" text-anchor="end" class="twarn">keys frozen ▾</text>
+  <text x="212" y="20" font-size="12" class="tok">▾ first release for installers</text>
+  <g font-size="13" text-anchor="middle">
+    <circle cx="44.0" cy="76" r="9" class="ba"/><text x="44.0" y="50" font-weight="600">v0.1</text><text x="44.0" y="106" class="tm">tracer</text><text x="44.0" y="126" class="tm" font-size="11.5">20 relays live</text>
+    <circle cx="131.2" cy="76" r="9" class="ba"/><text x="131.2" y="50" font-weight="600">v0.2</text><text x="131.2" y="106" class="tm">skeleton</text><text x="131.2" y="144" class="tm" font-size="11.5">history, flow</text>
+    <circle cx="218.4" cy="76" r="11" class="bo"/><text x="218.4" y="50" font-weight="600">v0.3</text><text x="218.4" y="106" class="tm">archive</text><text x="218.4" y="126" class="tm" font-size="11.5">all relays, SQL</text>
+    <circle cx="305.6" cy="76" r="9" class="b"/><text x="305.6" y="50" font-weight="600">v0.4</text><text x="305.6" y="106" class="tm">sync</text><text x="305.6" y="144" class="tm" font-size="11.5">NIP-77 everywhere</text>
+    <circle cx="392.8" cy="76" r="9" class="b"/><text x="392.8" y="50" font-weight="600">v0.5</text><text x="392.8" y="106" class="tm">census</text><text x="392.8" y="126" class="tm" font-size="11.5">monitor, NIP-66</text>
+    <circle cx="480.0" cy="76" r="9" class="b"/><text x="480.0" y="50" font-weight="600">v0.6</text><text x="480.0" y="106" class="tm">export, API</text><text x="480.0" y="144" class="tm" font-size="11.5">Parquet, HTTP</text>
+    <circle cx="567.2" cy="76" r="9" class="b"/><text x="567.2" y="50" font-weight="600">v0.7</text><text x="567.2" y="106" class="tm">overlay</text><text x="567.2" y="126" class="tm" font-size="11.5">I2P, Lokinet</text>
+    <circle cx="654.4" cy="76" r="9" class="b"/><text x="654.4" y="50" font-weight="600">v0.8</text><text x="654.4" y="106" class="tm">analysis</text><text x="654.4" y="144" class="tm" font-size="11.5">status, statistics</text>
+    <circle cx="741.6" cy="76" r="9" class="b"/><text x="741.6" y="50" font-weight="600">v0.9</text><text x="741.6" y="106" class="tm">protocols</text><text x="741.6" y="126" class="tm" font-size="11.5">relay, MCP</text>
+    <circle cx="828.8" cy="76" r="9" class="b"/><text x="828.8" y="50" font-weight="600">v0.10</text><text x="828.8" y="106" class="tm">graph</text><text x="828.8" y="144" class="tm" font-size="11.5">follow, ranking</text>
+    <circle cx="916.0" cy="76" r="9" class="b"/><text x="916.0" y="50" font-weight="600">v0.11</text><text x="916.0" y="106" class="tm">web UI</text><text x="916.0" y="126" class="tm" font-size="11.5">interface</text>
+  </g>
+</svg>
+  <div class="cap">Dates planned by the roadmap <span class="pill est">est</span>: v0.1 on T0 + 2 w, v0.2 on T0 + 6 w, v0.3 on T0 + 9 w; the whole train in about 5–6 months. The dates depend on the long runs (72 hours, 7 days), not on the code.</div></div>
+</section>
+
+<section class="s" id="how-to-review">
+  <h2>How to review</h2>
+  <div class="review">
+    <h3>In three steps</h3>
+    <ol>
+      <li><b>Read one page at a time</b>, in the order of the index. Each page stands on its own; the links lead to the details.</li>
+      <li><b>Answer by id.</b> Each choice has an id (<code>C-CFG-3</code>, <code>C-PRD-12</code>…). The id and a letter are enough; the reason only if it is not the ★.</li>
+      <li><b>Comment by page and section</b> when it is not a choice: "data.html#dimensioni: the number per event seems high to me". The section is the anchor in the URL (the side index shows them).</li>
+    </ol>
+    <pre class="code"><span class="c"># a review answer, in any short form</span>
+<span class="k">C-PRD-2</span>  ok
+<span class="k">C-PRD-6</span>  B: the author filter is needed already at v0.3, for community archives
+<span class="k">C-DEP-15</span> ok, but the key is called "retain" instead of "keep"
+<span class="k">product.html#hobbista</span>  the typical machine is a Raspberry Pi, not a mini PC
+<span class="k">rest</span>    ok</pre>
+  </div>
+
+  <div class="choice" id="C-MAP-1">
+    <div class="q"><span class="id">C-MAP-1</span>Does a choice with no comment count as approved?<span class="st pill open">open</span></div>
+    <p class="why">The site has more than two hundred choices (<a href="choices.html">All choices</a>). If each one needs an explicit check, the review takes weeks. If silence approves, a choice can pass unread.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Yes, when the review round closes.</b> For each choice with no comment, the ★ becomes the decision. Same as the everygraph previews: fast, and people comment on important choices anyway. Con: a choice read in a hurry passes.</div></li>
+      <li><span class="m">B</span><div><b>No, each choice must be checked.</b> No implicit decision. Con: long; small choices (defaults, names) wait as long as large ones.</div></li>
+      <li><span class="m">C</span><div><b>Yes for small choices, explicit check for those that freeze something</b> (schema keys, on-disk formats, public names). Pro: protects what is costly to change. Con: each choice must be marked as "freezes" or not.</div></li>
+    </ol>
+    <div class="dep">Decided by: choice of the owner, before the first review round.</div>
+  </div>
+
+  <div class="choice" id="C-MAP-2">
+    <div class="q"><span class="id">C-MAP-2</span>In what order to review?<span class="st pill open">open</span></div>
+    <p class="why">Some choices block v0.1 and v0.2 (schema keys, configuration, commands used by the acceptance tests); others are needed only from v0.6 on.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>First what freezes.</b> Vision and Map, then Configuration, Data, Collection, Queues, Command line; the rest after. Pro: the v0.1 and v0.2 code does not wait. Con: the web interface, the most visible part, comes last.</div></li>
+      <li><span class="m">B</span><div><b>In the order of the index.</b> Pro: linear story. Con: the urgent choices are in the middle.</div></li>
+    </ol>
+    <div class="dep">Depends on: C-MAP-1. Decided by: choice of the owner.</div>
+  </div>
+
+  <div class="choice" id="C-MAP-3">
+    <div class="q"><span class="id">C-MAP-3</span>Where do the decisions go?<span class="st pill open">open</span></div>
+    <p class="why">The person who writes the code must be able to find an approved choice and its reason, even a year later.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>One line in <code>DECISIONS.md</code> in the repository for each approved choice</b>, with the site id. The site updates the ★ and sets its status to "decided". Pro: one register, next to the code; changed choices leave a trace. Con: two places to keep aligned (the site links to the register).</div></li>
+      <li><span class="m">B</span><div><b>Only on the site.</b> Pro: one place. Con: the site is a preview; the code and the reviews read the repository.</div></li>
+      <li><span class="m">C</span><div><b>One GitHub issue per choice.</b> Pro: discussion and history per choice. Con: dozens of issues that are not work to do.</div></li>
+    </ol>
+    <div class="dep">Decided by: choice of the owner.</div>
+  </div>
+</section>
+
+<section class="s" id="site-conventions">
+  <h2>Site conventions</h2>
+  <div class="legendrow">
+    <span class="k"><span class="pill meas">meas</span> measured on real data</span>
+    <span class="k"><span class="pill est">est</span> estimate, with the calculation next to it</span>
+    <span class="k"><span class="pill mock">mockup</span> invented output, realistic numbers</span>
+    <span class="k"><span class="pill open">open</span> open choice</span>
+    <span class="k"><span class="pill rec">recommended</span> recommendation</span>
+    <span class="k"><span class="pill later">later</span> later release</span>
+  </div>
+  <ul>
+    <li><b>Language.</b> Everything is in Simple Technical English (C-PRD-17): the pages and everything the product shows.</li>
+    <li><b>Choices.</b> Ids <code>C-&lt;PAGE&gt;-&lt;n&gt;</code>, unique on the site. The ★ is the recommendation, with its reason. Small things (defaults, names, format of an output, behavior on error) are choices too.</li>
+    <li><b>Diagrams.</b> Purple = hot path or main element; green = archive and good state; blue = network and relays; orange = attention; dashed grey = optional or later.</li>
+    <li><b>Commands and keys.</b> The exact names are decided in <a href="cli.html">Command line</a> and <a href="config.html">Configuration</a>; the other pages use them as examples and adapt.</li>
+    <li><b>Sources.</b> "Basis" lines cite earlier studies (<code>p1-*.md</code>, <code>DECISIONS-TO-TAKE.md</code>, <code>ARCHITECTURE.md</code>, <code>triage.md</code>, <code>ingest-model.md</code>, <code>stress-*.md</code>). Their results are on these pages. The files are in the history of the archived BigBrotr/bigbrotr-lab, commit <code>9f82548</code>, folder <code>studies/</code>.</li>
+  </ul>
+  <h3>Common mockup references</h3>
+  <p>All invented outputs use the same values, so two pages that show the same thing do not contradict each other.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>What</th><th>Value in the mockups</th></tr></thead>
+    <tbody>
+      <tr><td>Version and schema</td><td class="mono">0.3.0 → ch 0006 · pg 0004 &nbsp; 0.4.0 → ch 0008 · pg 0005 &nbsp; 0.6.0 → ch 0011 · pg 0007 &nbsp; 0.7.0 → ch 0012 · pg 0008</td></tr>
+      <tr><td>Small installation</td><td>profile <code>small</code>, 20 relays, <code>memory = "8GB"</code> on 16 GB of RAM, config hash <code>3c1f9a02</code>, ClickHouse 3.63 · collect 1.64 · serve 0.41 · PostgreSQL 0.18 GB plus 1.07 + 1.07 fixed</td></tr>
+      <tr><td>Compose services</td><td><code>postgres</code>, <code>clickhouse</code>, <code>migrate</code>, <code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>; <code>tor</code> and <code>observe</code> optional; <code>cli</code> only for commands</td></tr>
+      <tr><td>Addresses</td><td>API, archive relay and metrics on <code>127.0.0.1:7070</code>; IPs from the documentation block (203.0.113.0/24)</td></tr>
+      <tr><td>Units</td><td>GB = 10⁹ bytes, GiB = 2³⁰ bytes; thousands separator is the comma; dates in UTC</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Terminal</title>
+<link rel="icon" href="../brand/svg/favicon.svg">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+.term.plain { background: var(--surface); color: var(--ink); border: var(--hair) solid var(--line); }
+.term.plain::before { color: var(--muted); }
+.ansi { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-2); margin: var(--space-3) 0; }
+.ansi div { background: var(--term-bg); border-radius: var(--radius-sm); padding: var(--space-3); font-family: var(--font-mono); font-size: 11.5px; color: var(--term-dim); }
+.ansi b { display: block; font-weight: 500; font-size: 13px; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Index"></aside>
+<main class="page">
+<div class="crumb"><a href="index.html">Viewfinder</a> · 04</div>
+<h1>Terminal</h1>
+<p class="lead">The command line is the first interface of BigBrotr. It talks like the rest of the brand: few words, aligned numbers. A word and a symbol give the state. Color helps, but it is never the only signal.</p>
+
+<section class="s" id="how-it-talks">
+  <h2>How it talks</h2>
+  <ul>
+    <li><b>Result first.</b> The first line says what happened; the details follow.</li>
+    <li><b>One symbol for each state</b>, the same everywhere: <code>●</code> active, <code>▲</code> warning, <code>✕</code> error, <code>○</code> stopped, <code>✓</code> done.</li>
+    <li><b>Numbers with a thousands separator</b>, units always written (<code>1.9 s</code>, <code>3.4 TB</code>), times in UTC with the Z.</li>
+    <li><b>Each error says what to do</b>: what failed, why, the command or the key to change.</li>
+    <li><b>No emoji, no ASCII art</b>, no banner at startup. The logo lives on the web.</li>
+  </ul>
+</section>
+
+<section class="s" id="colors">
+  <h2>Colors</h2>
+  <p>Only the 16 ANSI colors, so the user's terminal decides the exact shades. Color turns off by itself if the output is not a terminal, if <code>NO_COLOR</code> is set, or with <code>--color never</code>.</p>
+  <div class="ansi">
+    <div><b style="color:var(--term-accent)">magenta</b>role names, keys</div>
+    <div><b style="color:var(--term-ok)">green</b>● active, ✓ done</div>
+    <div><b style="color:var(--term-warn)">yellow</b>▲ warning</div>
+    <div><b style="color:var(--term-err)">red</b>✕ error</div>
+    <div><b style="color:var(--term-info)">cyan</b>paths, URLs, suggested commands</div>
+    <div><b style="color:var(--term-dim)">gray (dim)</b>details, units, times</div>
+  </div>
+</section>
+
+<section class="s" id="examples">
+  <h2>Examples</h2>
+  <h3>Status</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr status</span>
+<b>bigbrotr 0.3.0</b>  <span class="dim">· up 6 d 4 h · config /etc/bigbrotr/bigbrotr.toml</span>
+
+<span class="ac">collect</span>   <span class="ok">● running</span>   1,482 relays live   <span class="dim">lag 2.1 s</span>
+<span class="ac">writer</span>    <span class="ok">● ok</span>        18,400 sightings/s  <span class="dim">epoch 1.9 s</span>
+<span class="ac">census</span>    <span class="ok">● running</span>   1,503 of 19,286 up  <span class="dim">next pass 12 min</span>
+<span class="ac">serve</span>     <span class="ok">● ok</span>        <span class="cy">http://127.0.0.1:7070</span>
+<span class="ac">disk</span>      <span class="warn">▲ 61%</span>       3.4 of 5.6 TB       <span class="dim">~212 days at the current rate</span></div>
+  <h3>Progress</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr import /work/archive/parquet</span>
+<span class="dim">reading</span>  events     <span class="ac">████████████████████░░░░░░░░</span>  71%  118,904,211 of 167,425,709  <span class="dim">eta 14 min</span>
+<span class="dim">reading</span>  sightings  <span class="ac">███████████░░░░░░░░░░░░░░░░░</span>  39%  1.51 B of 3.86 B             <span class="dim">eta 41 min</span></div>
+  <p class="termcap">Bars only on an interactive terminal; otherwise one line every 10 s with the same numbers.</p>
+  <h3>Error</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr collect</span>
+<span class="err">✕ cannot start collect: ClickHouse is not reachable</span>
+  <span class="dim">tried</span>   <span class="cy">http://clickhouse:8123</span> <span class="dim">(connection refused, 3 tries in 6 s)</span>
+  <span class="dim">set by</span>  BIGBROTR_CLICKHOUSE_URL in .env
+  <span class="dim">check</span>   <span class="cy">docker compose ps clickhouse</span> · <span class="cy">bigbrotr doctor</span></div>
+  <h3>Configuration check</h3>
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr config check</span>
+<span class="ok">✓</span> bigbrotr.toml is valid   <span class="dim">12 keys set, 41 defaults</span>
+<span class="warn">▲</span> [resources] memory = "4GB" is below the 6 GB that 1,500 live relays need
+  <span class="dim">effect</span>  the governor will hold about 900 relays live and rotate the rest
+  <span class="dim">fix</span>     raise memory, or keep it and accept the rotation</div>
+  <h3>No colors</h3>
+  <div class="term plain">$ bigbrotr status --color never
+collect   ● running   1,482 relays live   lag 2.1 s
+disk      ▲ 61%       3.4 of 5.6 TB       ~212 days at the current rate</div>
+  <p class="termcap">It reads the same: the symbol and the word carry the state. <code>--json</code> gives the same fields for scripts.</p>
+</section>
+
+<section class="s" id="logs">
+  <h2>Logs</h2>
+  <p>Service logs are for machines before people: one-line JSON when the output is not a terminal, a readable line when it is.</p>
+  <div class="term"><span class="dim">2026-12-09T18:42:07.311Z</span> <span class="ok">INFO </span> <span class="ac">collect</span> relay connected  <span class="dim">relay=</span>wss://nos.lol <span class="dim">mode=</span>live <span class="dim">nip77=</span>yes
+<span class="dim">2026-12-09T18:42:09.020Z</span> <span class="warn">WARN </span> <span class="ac">collect</span> relay slow, backing off  <span class="dim">relay=</span>wss://relay.example.org <span class="dim">p50_ms=</span>1840 <span class="dim">retry_in=</span>60s
+<span class="dim">2026-12-09T18:42:11.504Z</span> <span class="err">ERROR</span> <span class="ac">writer</span> batch rejected, retrying  <span class="dim">rows=</span>48,211 <span class="dim">attempt=</span>2 <span class="dim">cause=</span>"timeout"</div>
+</section>
+
+</main>
+</div>
+<script src="assets/frame.js"></script>
+</body>
+</html>

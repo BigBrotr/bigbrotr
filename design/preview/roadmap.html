@@ -1,0 +1,1047 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Releases and critical path</title>
+<link rel="icon" href="../brand/svg/favicon.svg">
+<link rel="stylesheet" href="assets/site.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in site.css */
+.rel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin: 18px 0; }
+.rel > header { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
+.rel > header .v { font-family: var(--font-mono); font-weight: 600; font-size: 15px; color: var(--accent-ink); }
+.rel > header h3 { margin: 0; font-size: 19px; }
+.rel > header .when { margin-left: auto; font-size: 13px; color: var(--muted); }
+.rel .goal { color: var(--ink-2); margin: 4px 0 10px; }
+.rel h4 { margin: 14px 0 4px; font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.rel ul { margin: 4px 0; padding-left: 20px; }
+.rel ul li { font-size: 15px; max-width: 80ch; }
+.rel ul.exit li::marker { content: "☐  "; color: var(--muted); }
+.rel .meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted); margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.rel .meta b { color: var(--ink-2); font-weight: 600; }
+.rel.key { border-color: var(--accent); }
+.lane { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); margin: 1px 2px 1px 0; }
+table.t td.cell-on { background: var(--accent-soft); }
+table.t td.cell-new { background: var(--ok-soft); }
+svg .band { fill: var(--warn-soft); }
+svg .bar-code { fill: var(--d1); }
+svg .bar-soak { fill: var(--d3); }
+svg .bar-study { fill: var(--d6); }
+svg .bar-line { fill: var(--d1); }
+svg .surf { fill: var(--surface); }
+.tri { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 16px 0; }
+.tri ul { margin: 4px 0 0; padding-left: 18px; font-size: 14.5px; }
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side" aria-label="Contents"></aside>
+<main class="page">
+
+<div class="crumb"><a href="index.html">BigBrotr</a> · Building it</div>
+<h1>Releases and critical path</h1>
+<p class="lead">Eleven releases, from a tracer with 20 relays to a full web interface. For each one: what the installer can do, when it counts as finished, and which work lanes carry it. Then what blocks what, what is measured before the key freeze and how long everything takes, with the choices about the order that are still open.</p>
+<div class="note"><b>Commitment.</b> v0.1–v0.3 are planned in detail. v0.4–v0.6 are the planned direction. v0.7–v0.11 stay one-line stubs and are planned again after v0.6. Source: the <a href="../plan/index.html#release-train">plan</a>.</div>
+
+<!-- ============================================================ -->
+<section class="s" id="short">
+  <h2>In short</h2>
+  <p>The train has one rule: <b>each release does one thing that a user can use, and runs on its machine before the next one gets its tag</b>. First we build a collection that holds the load, then we widen what is collected, then we open the read surfaces. The schema keys freeze at the start of v0.2, after the measurements on the real corpus. The first release that is useful to an installer is v0.3.</p>
+  <div class="stats">
+    <div class="stat"><b>11</b><span>releases, from v0.1 to v0.11</span></div>
+    <div class="stat"><b>~6 months</b><span>to v0.11 <span class="pill est">est</span></span></div>
+    <div class="stat"><b>v0.2</b><span>key freeze</span></div>
+    <div class="stat"><b>v0.3</b><span>first release for installers</span></div>
+    <div class="stat"><b>~24,500</b><span>Rust lines to v0.10, UI excluded <span class="pill est">est</span></span></div>
+    <div class="stat"><b>~300</b><span>issues to v0.11 <span class="pill est">est</span></span></div>
+  </div>
+  <div class="tri">
+    <div class="card"><h4>Foundations · v0.1–v0.3</h4><ul>
+      <li>v0.1: 20 live relays, write chain, every event verified</li>
+      <li>v0.2: history (REQ and NIP-77), flow control, load test</li>
+      <li>v0.3: all relays, SQL, import, backup: it really installs</li>
+    </ul></div>
+    <div class="card"><h4>Full collection · v0.4–v0.5</h4><ul>
+      <li>v0.4: NIP-77 on every relay that supports it, audit, revisits by age</li>
+      <li>v0.5: census, monitor, optional NIP-66 with your key</li>
+    </ul></div>
+    <div class="card"><h4>Surfaces and analysis · v0.6–v0.11</h4><ul>
+      <li>v0.6 export and HTTP · v0.7 I2P, Lokinet · v0.8 analytics</li>
+      <li>v0.9 archive relay and MCP · v0.10 graph · v0.11 web UI</li>
+    </ul></div>
+  </div>
+  <div class="note">The dates of v0.1, v0.2 and v0.3 come from <code>DECISIONS.md</code> and are estimates there too. The dates from v0.4 on are an estimate of this page, derived from the length of the long runs and the size of the code (<a href="#estimated-schedule">Schedule</a>). No date is a commitment: a release gets its tag only when its exit criteria pass.</div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="train-in-one-figure">
+  <h2>The train, in one figure</h2>
+  <p>Each point is a release. Above and below the axis alternate only for readability. The line is solid where the dates come from <code>DECISIONS.md</code>, dashed where they are estimates of this page.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 270" role="img" aria-label="Timeline of the eleven releases, from December 2026 to June 2027, in three phases: foundations, full collection, surfaces and analysis.">
+    <rect x="60" y="14" width="273" height="26" rx="5" class="ba"/>
+    <text x="196" y="32" font-size="12.5" text-anchor="middle" font-weight="600">foundations</text>
+    <rect x="337" y="14" width="148" height="26" rx="5" class="bi"/>
+    <text x="411" y="32" font-size="12.5" text-anchor="middle" font-weight="600">full collection</text>
+    <rect x="489" y="14" width="398" height="26" rx="5" class="bo"/>
+    <text x="688" y="32" font-size="12.5" text-anchor="middle" font-weight="600">surfaces, analysis, interface</text>
+    <text x="60" y="62" font-size="11" class="tm">T0</text>
+    <line x1="60" y1="66" x2="60" y2="150" class="ed"/>
+
+    <line x1="60" y1="150" x2="333" y2="150" class="e"/>
+    <line x1="333" y1="150" x2="953" y2="150" class="ed"/>
+
+    <g font-size="13" text-anchor="middle">
+      <!-- upper row: odd releases -->
+      <line x1="117" y1="132" x2="117" y2="143" class="e"/><circle cx="117" cy="150" r="7" class="ba"/>
+      <text x="117" y="92" font-weight="600">v0.1</text><text x="117" y="108" font-size="12" class="tm">tracer</text><text x="117" y="124" font-size="11" class="tm">T0 + 2 w</text>
+      <line x1="333" y1="132" x2="333" y2="141" class="e"/><circle cx="333" cy="150" r="9" class="bo"/>
+      <text x="333" y="92" font-weight="600">v0.3</text><text x="333" y="108" font-size="12" class="tm">archive</text><text x="333" y="124" font-size="11" class="tm">T0 + 9 w</text>
+      <line x1="487" y1="132" x2="487" y2="143" class="e"/><circle cx="487" cy="150" r="7" class="b"/>
+      <text x="487" y="92" font-weight="600">v0.5</text><text x="487" y="108" font-size="12" class="tm">census</text><text x="487" y="124" font-size="11" class="tm">T0 + 14 w</text>
+      <line x1="610" y1="132" x2="610" y2="143" class="e"/><circle cx="610" cy="150" r="7" class="b"/>
+      <text x="610" y="92" font-weight="600">v0.7</text><text x="610" y="108" font-size="12" class="tm">overlays</text><text x="610" y="124" font-size="11" class="tm">T0 + 18 w</text>
+      <line x1="764" y1="132" x2="764" y2="143" class="e"/><circle cx="764" cy="150" r="7" class="b"/>
+      <text x="764" y="92" font-weight="600">v0.9</text><text x="764" y="108" font-size="12" class="tm">protocols</text><text x="764" y="124" font-size="11" class="tm">T0 + 23 w</text>
+      <line x1="887" y1="132" x2="887" y2="143" class="e"/><circle cx="887" cy="150" r="7" class="ba"/>
+      <text x="887" y="92" font-weight="600">v0.11</text><text x="887" y="108" font-size="12" class="tm">web UI</text><text x="887" y="124" font-size="11" class="tm">T0 + 27 w</text>
+      <!-- lower row: even releases -->
+      <circle cx="240" cy="150" r="8" class="bw"/><line x1="240" y1="158" x2="240" y2="166" class="e"/>
+      <text x="240" y="182" font-weight="600">v0.2</text><text x="240" y="198" font-size="12" class="tm">skeleton</text><text x="240" y="214" font-size="11" class="tm">T0 + 6 w</text>
+      <circle cx="394" cy="150" r="7" class="b"/><line x1="394" y1="157" x2="394" y2="166" class="e"/>
+      <text x="394" y="182" font-weight="600">v0.4</text><text x="394" y="198" font-size="12" class="tm">sync</text><text x="394" y="214" font-size="11" class="tm">T0 + 11 w</text>
+      <circle cx="579" cy="150" r="8" class="bi"/><line x1="579" y1="158" x2="579" y2="166" class="e"/>
+      <text x="579" y="182" font-weight="600">v0.6</text><text x="579" y="198" font-size="12" class="tm">export + API</text><text x="579" y="214" font-size="11" class="tm">T0 + 17 w</text>
+      <circle cx="702" cy="150" r="7" class="b"/><line x1="702" y1="157" x2="702" y2="166" class="e"/>
+      <text x="702" y="182" font-weight="600">v0.8</text><text x="702" y="198" font-size="12" class="tm">analytics</text><text x="702" y="214" font-size="11" class="tm">T0 + 21 w</text>
+      <circle cx="826" cy="150" r="7" class="b"/><line x1="826" y1="157" x2="826" y2="166" class="e"/>
+      <text x="826" y="182" font-weight="600">v0.10</text><text x="826" y="198" font-size="12" class="tm">graph</text><text x="826" y="214" font-size="11" class="tm">T0 + 25 w</text>
+    </g>
+
+    <line x1="60" y1="238" x2="953" y2="238" class="grid"/>
+    <g font-size="11" class="tm" text-anchor="middle">
+      <line x1="60" y1="234" x2="60" y2="242" class="grid"/><text x="60" y="256" class="tm">T0</text>
+      <line x1="161" y1="234" x2="161" y2="242" class="grid"/><text x="161" y="256" class="tm">w3</text>
+      <line x1="298" y1="234" x2="298" y2="242" class="grid"/><text x="298" y="256" class="tm">w8</text>
+      <line x1="421" y1="234" x2="421" y2="242" class="grid"/><text x="421" y="256" class="tm">w12</text>
+      <line x1="557" y1="234" x2="557" y2="242" class="grid"/><text x="557" y="256" class="tm">w16</text>
+      <line x1="689" y1="234" x2="689" y2="242" class="grid"/><text x="689" y="256" class="tm">w20</text>
+      <line x1="826" y1="234" x2="826" y2="242" class="grid"/><text x="826" y="256" class="tm">w25</text>
+      <line x1="953" y1="234" x2="953" y2="242" class="grid"/><text x="953" y="256" class="tm">w29</text>
+    </g>
+  </svg>
+  <div class="legend"><span><i style="background:var(--warn)"></i>v0.2: the schema keys freeze</span><span><i style="background:var(--ok)"></i>v0.3: first release for installers</span><span><i style="background:var(--info)"></i>v0.6: the public contracts (export, API) become fixed</span><span><i style="background:var(--accent)"></i>start and end of the train</span></div>
+  <div class="cap">Dates <span class="pill est">est</span>, in weeks after T0: the day the owner approves wave 1 (<a href="../plan/index.html#release-train">plan</a>). <a href="#estimated-schedule">How they are made</a>.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Release</th><th>The installer can…</th><th>Goals</th><th>Date <span class="pill est">est</span></th></tr></thead>
+    <tbody>
+      <tr><td><b>v0.1 tracer</b></td><td>see 20 real relays enter the record through the chain, and verify every stored event</td><td class="mono">G6, G7, G31</td><td>T0 + 2 w</td></tr>
+      <tr><td><b>v0.2 skeleton</b></td><td>collect 200 relays with live, paged REQ and NIP-77 history, without memory growth</td><td class="mono">G6–G10, G31, M1–M3, M13</td><td>T0 + 6 w</td></tr>
+      <tr><td><b>v0.3 archive</b></td><td>install it on a server, collect all reachable relays, query in SQL, import a Parquet archive, do backup and restore</td><td class="mono">G1, G13, G18, G32–G34</td><td>T0 + 9 w</td></tr>
+      <tr><td><b>v0.4 sync</b></td><td>get the full history fast: NIP-77 where it exists, continuous audit, revisits by age band</td><td class="mono">G9, G11</td><td>T0 + 11 w</td></tr>
+      <tr><td><b>v0.5 census</b></td><td>discover and measure relays (7 checks), publish NIP-66 with their own key if they want, see Tor</td><td class="mono">G1–G5, G12, G31</td><td>T0 + 14 w</td></tr>
+      <tr><td><b>v0.6 export + API</b></td><td>export to Parquet and JSONL, re-import their own exports, read from programs over HTTP with OpenAPI</td><td class="mono">G14, G16, G17</td><td>T0 + 17 w</td></tr>
+      <tr><td><b>v0.7 overlays</b></td><td>see relays on I2P and Lokinet and the extended NIP-66 tags</td><td class="mono">G4, G5</td><td>T0 + 18 w</td></tr>
+      <tr><td><b>v0.8 analytics</b></td><td>read the current state, statistics, coverage, propagation, overlap between relays, availability</td><td class="mono">G19–G21</td><td>T0 + 21 w</td></tr>
+      <tr><td><b>v0.9 protocols</b></td><td>read with a Nostr client from the archive relay (REQ, COUNT, NIP-77), search text (NIP-50), query over MCP</td><td class="mono">G26, G27, G29</td><td>T0 + 23 w</td></tr>
+      <tr><td><b>v0.10 graph</b></td><td>use the follow graph, zap totals, a ranking with declared seeds, relay quality, NIP-85</td><td class="mono">G22–G25</td><td>T0 + 25 w</td></tr>
+      <tr><td><b>v0.11 web UI</b></td><td>browse relays, events, authors, coverage and status from a browser, served by the binary itself</td><td class="mono">G35, G37</td><td>T0 + 27 w</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">G and M are the goals and mechanisms of the triage of 2026-12-05 (37 goals).</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="how-a-release-closes">
+  <h2>How a release closes</h2>
+  <p>Each release follows the same cycle. A plan PR opens the issues of the release; the lanes work in parallel; one hardening issue per lane collects the defects found; the close issue checks the exit criteria with scripts in <code>tests/acceptance/</code>; then the release runs on its machine for the written duration (72 hours, 7 days) and only then gets its tag.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 230" role="img" aria-label="Release cycle: plan, wave of issues, hardening, close with the exit criteria, test on the machine, tag. Two return arrows for failures.">
+    <defs>
+      <marker id="cyA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
+      <marker id="cyB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker>
+    </defs>
+    <g font-size="13" text-anchor="middle">
+      <rect x="20" y="70" width="140" height="56" rx="8" class="b"/><text x="90" y="94" font-weight="600">plan</text><text x="90" y="112" font-size="11.5" class="tm">plan PR, issues</text>
+      <rect x="184" y="70" width="140" height="56" rx="8" class="ba"/><text x="254" y="94" font-weight="600">wave</text><text x="254" y="112" font-size="11.5" class="tm">lanes in parallel</text>
+      <rect x="348" y="70" width="140" height="56" rx="8" class="b"/><text x="418" y="94" font-weight="600">hardening</text><text x="418" y="112" font-size="11.5" class="tm">one issue per lane</text>
+      <rect x="512" y="70" width="140" height="56" rx="8" class="b"/><text x="582" y="94" font-weight="600">close</text><text x="582" y="112" font-size="11.5" class="tm">exit criteria</text>
+      <rect x="676" y="70" width="140" height="56" rx="8" class="bi"/><text x="746" y="94" font-weight="600">long run</text><text x="746" y="112" font-size="11.5" class="tm">72 h · 7 days</text>
+      <rect x="840" y="70" width="140" height="56" rx="8" class="bo"/><text x="910" y="94" font-weight="600">tag vX.Y.0</text><text x="910" y="112" font-size="11.5" class="tm">release notes</text>
+    </g>
+    <path d="M160 98 H182" class="ea" marker-end="url(#cyB)"/>
+    <path d="M324 98 H346" class="ea" marker-end="url(#cyB)"/>
+    <path d="M488 98 H510" class="ea" marker-end="url(#cyB)"/>
+    <path d="M652 98 H674" class="ea" marker-end="url(#cyB)"/>
+    <path d="M816 98 H838" class="ea" marker-end="url(#cyB)"/>
+    <path d="M582 126 V160 H274 V129" class="e" marker-end="url(#cyA)"/>
+    <text x="290" y="178" font-size="11.5" class="tm">a criterion fails → fix issue in the same release</text>
+    <path d="M746 126 V200 H244 V129" class="e" marker-end="url(#cyA)"/>
+    <text x="495" y="218" font-size="11.5" text-anchor="middle" class="tm">the long run fails → fix, and the run starts again from zero</text>
+    <path d="M746 70 V40 H930" class="ed" marker-end="url(#cyA)"/>
+    <text x="930" y="32" font-size="11.5" text-anchor="end" class="tm">meanwhile: pull-ahead issues of the next release</text>
+  </svg>
+  <div class="cap">The cycle of each release. The long runs set the schedule more than the code does.</div></div>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Rule</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Each exit criterion has a script in <code>tests/acceptance/</code>, written before the code</td><td>A release is finished when the script passes, not when it "looks ready"</td></tr>
+      <tr><td>Each release that changes the write path or adds a background job runs row 3 of <a href="#load-test-l">load test L</a> again with that job active</td><td>A new job is the most common way to break live latency without noticing</td></tr>
+      <tr><td>A release runs on its machine before the next one gets its tag</td><td>Integration defects show only with days of real traffic</td></tr>
+      <tr><td>One hardening issue per lane and one close issue per release</td><td>The defects found have a place; none stays in a comment</td></tr>
+      <tr><td>Each close reports the Rust lines per crate against the budget; above 1.5× the crate becomes a simplification target</td><td>The Rust predecessor reached 268,896 lines <span class="pill meas">meas</span> and nobody saw it grow</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="v0-1-v0-3">
+  <h2>v0.1–v0.3: the foundations</h2>
+  <p>Three releases to reach something that installs. The first is thin on purpose: a full path from socket to ClickHouse, on a few relays, to find integration problems at once. The second adds everything needed to not fall over under load. The third takes the system to a server with all relays.</p>
+
+  <div class="rel key" id="v01">
+    <header><span class="v">v0.1</span><h3>tracer</h3><span class="when">T0 + 2 w <span class="pill est">est</span> · development machine</span></header>
+    <p class="goal">Collect the live events of 20 real relays into the record (<code>events</code>, <code>sightings</code>, <code>sessions</code>) through the write chain, and verify every stored event. Meanwhile studies A, B1, B2 and D give answers on the Python corpus, before the freeze.</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>After 65 minutes of <code>collect</code> on the 20 relays of <code>config/tracer-relays.txt</code>, <code>bigbrotr doctor --json</code> shows events, sightings at least equal to events, 10 or more relays with sightings, a span of 3,600 s and 0 in every invariant count (<code>v0.1-collect.sh</code>).</li>
+      <li><code>bigbrotr scrub --json</code> checks every stored event: <code>checked</code> equal to <code>events</code>, <code>bad</code> = 0 (<code>v0.1-scrub.sh</code>).</li>
+      <li>CI on the <code>dev</code> branch finishes in less than 10 minutes; the artifact of the last green run prints <code>bigbrotr 0.1.0</code> (<code>v0.1-ci.sh</code>).</li>
+      <li>The <code>DECISIONS.md</code> rows of studies A, B1, B2 and D are on the main branch.</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">gates</span> studies A, B1, B2, D · <span class="lane">measure</span> replay server (pull-ahead) · <span class="lane">wire</span> event check, dial guard, actor, live · <span class="lane">store</span> migrations, PostgreSQL state, writer, chain, <code>doctor</code> and <code>scrub</code> · <span class="lane">app</span> dependencies, CLI, configuration, <code>collect</code>, <code>relay add</code>, image</p>
+    <div class="meta"><span><b>Crates</b> core, net, store, bigbrotr, replay</span><span><b>Issues</b> 25 in the milestone, 32 in the wave with the pull-aheads</span><span><b>Long run</b> 65 minutes</span><span><b>Data</b> throwaway</span></div>
+  </div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">docker compose exec collect bigbrotr doctor --json</span>
+{
+  "format": "bigbrotr.doctor/1",
+  "version": "0.1.0",
+  "events": 241806,
+  "sightings": 1193544,
+  "relays_with_sightings": 18,
+  "span_s": 3874,
+  "invariants": {
+    "sightings_without_event": 0,
+    "sessions_beyond_data": 0,
+    "cursors_beyond_acknowledged": 0,
+    "relays_missing_in_clickhouse": 0
+  },
+  "ok": true
+}
+<span class="p">$</span> <span class="cmd">docker compose exec collect bigbrotr scrub --json</span>
+{"format":"bigbrotr.scrub/1","checked":241806,"bad":0,"id_mismatch":0,"sig_invalid":0,"elapsed_s":41.7}
+<span class="p">$</span> <span class="cmd">tests/acceptance/v0.1-collect.sh &amp;&amp; tests/acceptance/v0.1-scrub.sh</span>
+<span class="ok">✓</span> v0.1-collect  events 241,806 · sightings 1,193,544 ≥ events · relays 18 ≥ 10
+                span 3,874 s ≥ 3,600 · invariants 0
+<span class="ok">✓</span> v0.1-scrub    checked 241,806 = events · bad 0
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> The two exit checks of v0.1, as the person who closes the release sees them. The numbers are invented; the JSON shape with a versioned <code>"format"</code> is the one proposed for every <code>--json</code>.</p>
+
+  <div class="rel key" id="v02">
+    <header><span class="v">v0.2</span><h3>skeleton</h3><span class="when">T0 + 6 w <span class="pill est">est</span> · development machine</span></header>
+    <p class="goal">Collect 200 relays with live, paged <code>REQ</code> and NIP-77 history, with the dedup map, byte permits, the governor, the metrics and <code>reconcile</code>. <b>The keys freeze first</b>: keys, partitions, types and codecs of <code>events</code> and <code>sightings</code>, from the results of the studies, with the owner's sign-off on a single PR.</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li><a href="#load-test-l">Load test L</a> passes all 7 rows.</li>
+      <li>Crash drill: 20 cycles at 10× live, each one ended by loss of the page cache (<code>kill -9</code> is not enough); after each cycle every confirmed epoch is present and <code>doctor</code> shows 0 in every invariant.</li>
+      <li>72 hours on 200 relays with the collector memory flat below its quota and at least 99% of copies resolved in RAM (everything stops if repeated bodies go above 5%).</li>
+      <li>NIP-77 on 3 strfry relays at 70 B per id or less.</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">gates</span> gate C harness and study C (from day one) · <span class="lane">measure</span> NIP-77 replay, load driver, crash drill, hostile relays · <span class="lane">wire</span> byte permits, per-relay limits, <code>REQ</code> path, NIP-77, body fetch, live recovery · <span class="lane">store</span> freeze, then dedup map, <code>wanted</code>, governor, <code>reconcile</code> · <span class="lane">app</span> scheduler, metrics and <code>status</code>, 200 relays, 72-hour run</p>
+    <div class="meta"><span><b>Crates</b> the same as v0.1</span><span><b>Code</b> v0.1 + v0.2 ≈ 6,300 lines <span class="pill est">est</span></span><span><b>Long run</b> test L (20 min steps) + 72 h</span><span><b>Data</b> throwaway (<a href="#C-RMP-7">C-RMP-7</a>)</span></div>
+  </div>
+
+  <p>The freeze is the most costly point of the train to get wrong: after it, changing a key means rewriting the whole record (13.7 TB at 10 G events, <span class="pill est">est</span>). This is why it comes after five measurements on the real corpus (<a href="#measurements-before-the-freeze">The measurements</a>). According to this site the freeze also includes room for the <a href="data.html">storage levels</a> and for reduced provenance (<a href="#C-RMP-4">C-RMP-4</a>).</p>
+
+  <div class="rel key" id="v03">
+    <header><span class="v">v0.3</span><h3>archive</h3><span class="when">T0 + 9 w <span class="pill est">est</span> · one server</span></header>
+    <p class="goal">The first release for installers. URL rules v1, relay registry with the seeds, import of a Parquet archive with exact counts (the predecessor's corpus is the test), all reachable relays, read-only SQL, backup, restore, <code>reconcile</code>, periodic scrub. The format of <code>bigbrotr.toml</code> becomes fixed: from here keys are added, not renamed.</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>The test vectors of the URL rules pass (canonical form, scheme kept, userinfo rejected).</li>
+      <li>The corpus import gives counts equal to the manifest (167,425,709 events, 3,864,316,584 sightings); a second import changes nothing.</li>
+      <li>The reference analysis query (A01–A08) runs in SQL and gives the same numbers as DuckDB on the Parquet.</li>
+      <li>Measured and written: bytes per event and per sighting, backup increment, disk write amplification.</li>
+      <li>Restore drill: after the restore the relay ids do not change and no cursor goes beyond the data.</li>
+      <li>7 days on 1,500 relays.</li>
+    </ul>
+    <h4>Also arriving, from the ★ of other pages</h4>
+    <ul>
+      <li>Read commands in the CLI: <code>event</code>, <code>author</code>, <code>relay show</code>, <code>coverage</code>, <code>sql</code> (<a href="product.html#what-the-paths-reveal">C-PRD-8</a>); <code>stats</code> arrives in v0.8 with the statistics, as in the <a href="cli.html#command-tree">command tree</a>.</li>
+      <li>The HTML status page inside <code>serve</code> (<a href="web.html#map-of-the-screens">C-WEB-4</a>).</li>
+      <li>Linux amd64 and arm64, multi-architecture image (<a href="deploy.html#platforms">C-DEP-3</a>).</li>
+      <li>A reduced load test on the small size (<a href="#C-RMP-5">C-RMP-5</a>).</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">gates</span> cold reads on the reference machine · <span class="lane">measure</span> load test on a test database · <span class="lane">wire</span> URL rules v1 · <span class="lane">store</span> import, backup, restore, periodic scrub, read-only user · <span class="lane">app</span> registry seeds, Compose, installation</p>
+    <div class="meta"><span><b>Crates</b> + jobs (import, backup), still in the store lane</span><span><b>Code</b> ≈ 2,100 lines <span class="pill est">est</span></span><span><b>Long run</b> 7 days</span><span><b>Data</b> kept from here on</span></div>
+  </div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr import corpus /srv/old-bigbrotr/parquet</span>
+<b>source</b>    BigBrotr (Python) Parquet archive · manifest found · 111 GB
+          events 167,425,709 · sightings 3,864,316,584 · relays 19,286
+          collected 2026-03-15 → 2026-06-15
+<b>mapping</b>   sightings get src = py · relay URLs through URL rules v1: 19,286 → 19,286, no collisions
+          no sessions: the Python crawl left no coverage evidence, so absence stays unknown
+<b>checks</b>    every event: id recomputed, signature verified · failures go to rejects/
+
+  relays      <span class="ok">████████████████</span> 19,286 rows
+  events      <span class="ok">████████████████</span> 167,425,709 read   167,425,709 new   0 rejected
+  sightings   <span class="ok">████████████████</span> 3,864,316,584 read 3,864,316,584 new  src py
+  time        11 h 42 min · governor held import credit at 0 for 12 min (parts 318)
+<span class="ok">✓</span> counts equal the manifest
+
+<span class="p">$</span> <span class="cmd">bigbrotr import corpus /srv/old-bigbrotr/parquet</span>
+<span class="ok">✓</span> nothing to do: this archive (manifest blake3 7d1e…09c2) was already imported.
+  in the record: events 167,425,709 = manifest <span class="ok">✓</span> · sightings src=py 3,864,316,584 = manifest <span class="ok">✓</span>
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Two exit criteria of v0.3 at once: exact counts, and a second import that changes nothing because each row has a content key. Each corpus event is a new body, so it gets the full signature check (the 1/64 sample applies only to copies of ids already known). The counts are the real ones from the manifest <span class="pill meas">meas</span>; times, warnings and paths are invented. The same command with all its output is in <a href="cli.html#importing-an-existing-archive">Command line</a>.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="v0-4-v0-5-full">
+  <h2>v0.4–v0.5: full collection and census</h2>
+  <p>With v0.3 the system collects all live data and the paged history. v0.4 makes history fast and cheap in bytes; v0.5 adds the work on the relays themselves: discover them, measure them, tell the network.</p>
+
+  <div class="rel" id="v04">
+    <header><span class="v">v0.4</span><h3>sync</h3><span class="when">T0 + 11 w <span class="pill est">est</span></span></header>
+    <p class="goal">History arrives fast: NIP-77 on every relay that supports it, a continuous audit cycle, the transitions (<code>gone</code>, <code>back</code>) when an event disappears from or returns to a relay, age bands for revisits, a fair scheduler.</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>A full audit cycle in less than 7 days.</li>
+      <li>Over one month, less than 1% of the ids of an external reference list (the v0l JSONL dumps) is missing from the archive.</li>
+      <li>Transitions per sighting measured and written.</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">gates</span> audit cycle measurement · <span class="lane">wire</span> audit cycle, transitions, age bands · <span class="lane">store</span> writing of transitions · <span class="lane">app</span> fair scheduler</p>
+    <div class="meta"><span><b>Why it matters</b> on the wire: 416 TB with the Python method, 122.5 TB with full-body REQ, about 6.7 TB with NIP-77 and each body once, for the history of 1.4 G events at 35 copies <span class="pill est">est</span></span><span><b>Long run</b> 7 days (the audit cycle)</span></div>
+  </div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr coverage</span>
+coverage · history · as of 2027-02-21 09:40Z
+
+  <b>method</b>   <b>relays</b>   <b>covered back to</b>      <b>audit cycle</b>     <b>target</b>
+  neg         702      2020-01-01 (all)     5 d 19 h        <span class="ok">&lt; 7 d ✓</span>
+  req         810      2024-06-03 (median)  —               paged, newest first
+  live      1,512      since each EOSE      —
+
+  revisits by age band   &lt; 2 d every 6 h · &lt; 30 d daily · older weekly
+  transitions, 7 d      gone 18,442 · back 2,901 · 0.0011 per sighting
+  reference check       2026-11 against the v0l id list: 0.42% missing  <span class="ok">&lt; 1% ✓</span>
+  unknown               61 relays never answered a history request (shown, not counted as 0)
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> The summary that closes v0.4. "unknown" is not zero: a relay that never answered does not say that the events are absent.</p>
+
+  <div class="rel" id="v05">
+    <header><span class="v">v0.5</span><h3>census</h3><span class="when">T0 + 14 w <span class="pill est">est</span></span></header>
+    <p class="goal">The relay census: discovery from events and lists, validation of candidates, monitor with 7 checks (<code>nip11</code>, open, read and write <code>rtt</code>, <code>ssl</code>, <code>dns</code>, <code>http</code>, <code>net</code>, <code>geo</code>; the last two only with a database supplied by the installer), Tor, NIP-42, alerts in the status CLI. NIP-66 publishing (kind 30166 and 10166) <b>optional, with the installer's key</b>, off until both are present: <code>[census.publish] enabled = true</code> in the file and the key in <code>BIGBROTR_MONITOR_KEY_FILE</code> (<a href="census.html#nip-66-publication-only-if">C-CEN-12</a>).</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>5,000 candidates validated.</li>
+      <li>1,500 relays checked every 5 minutes for 7 days.</li>
+      <li>The events signed by the installation key can be read on 3 public relays.</li>
+      <li>5 Tor relays measured.</li>
+      <li>A simulated local outage (network or DNS of the installation) publishes nothing.</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">wire</span> NIP-42, SOCKS5 · <span class="lane">store</span> outbox, <code>checks</code>, <code>docs</code> · <span class="lane">census</span> <b>new lane</b>: discovery, monitor, NIP-66, alerts</p>
+    <div class="meta"><span><b>Crates</b> + census</span><span><b>Long run</b> 7 days</span><span><b>Details</b> <a href="census.html">Discovery and monitoring</a></span></div>
+  </div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">tests/acceptance/v0.5-outage.sh</span>
+outage drill · census container · canary = 3 fixed relays + DNS
+
+round 1748   canary <span class="ok">ok</span>       checks 1,512   stored 1,512   published 30166: 1,488  10166: 1
+<span class="dim">-- test drops all egress of the census container --</span>
+round 1749   canary <span class="err">failed</span>   checks 1,512   stored as <b>unknown</b>       published 0
+round 1750   canary <span class="err">failed</span>   checks 1,512   stored as <b>unknown</b>       published 0
+<span class="dim">-- egress restored --</span>
+round 1751   canary <span class="ok">ok</span>       checks 1,512   stored 1,512   published 30166: 1,491  10166: 1
+
+<span class="ok">✓</span> a local outage published nothing · no relay was marked down
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> A local outage is not a relay outage: if the canary fails, the round is stored as <code>unknown</code> and nothing is published.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="v0-6-v0-11-surfaces">
+  <h2>v0.6–v0.11: surfaces, analysis, interface</h2>
+  <p>From here each release opens a new way to read the data. All surfaces (HTTP, archive relay, MCP, web) go through a single query module; SQL and Parquet skip it but use the same views.</p>
+
+  <div class="rel key" id="v06">
+    <header><span class="v">v0.6</span><h3>export + API</h3><span class="when">T0 + 17 w <span class="pill est">est</span></span></header>
+    <p class="goal">Export to Parquet with manifest and to JSONL; import of your own exports; seal of closed months; then the HTTP API with OpenAPI. If the API is late, the export ships alone. Here two public contracts become fixed: the export format and the API <code>/v1</code>.</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>Lookup by id with p95 ≤ 50 ms on a full-size archive.</li>
+      <li>An export reads with DuckDB, schema and counts equal to the manifest.</li>
+      <li>Full scrub: 0 bad rows.</li>
+      <li>Two exports of the same cut give equal hashes.</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">gates</span> read latencies on the reference machine · <span class="lane">store</span> seal, export, manifest, import · <span class="lane">serve</span> <b>new lane</b>: HTTP API</p>
+    <div class="meta"><span><b>Crates</b> + query, serve</span><span><b>Code</b> v0.4–v0.6 ≈ 6,250 lines <span class="pill est">est</span></span><span><b>Also</b> simple relay and event pages (C-WEB-4)</span><span><b>Details</b> <a href="api.html">SQL, API, export</a></span></div>
+  </div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">bigbrotr export --until 2026-12-01 --out ./a &amp;&amp; bigbrotr export --until 2026-12-01 --out ./b</span>
+export → ./a · parquet, zstd · cut: first insert day ≤ 2027-04-02 · 4 tables · 104 files
+export → ./b · parquet, zstd · cut: first insert day ≤ 2027-04-02 · 4 tables · 104 files
+<span class="p">$</span> <span class="cmd">cmp &lt;(jq -S .files ./a/MANIFEST.json) &lt;(jq -S .files ./b/MANIFEST.json) &amp;&amp; echo equal</span>
+equal
+<span class="p">$</span> <span class="cmd">tests/acceptance/v0.6-latency.sh</span>
+GET /v1/events/{id}   1,000 random ids · cold cache   p50   6 ms   p95  31 ms   <span class="ok">≤ 50 ms ✓</span>
+GET /v1/events?authors=…&amp;kinds=1&amp;limit=50           p50  12 ms   p95  44 ms
+GET /v1/events/{id}/sightings                        p50   9 ms   p95  38 ms
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> Equal hashes between two exports of the same cut: the cut is made on the first insert day, so a row that arrived later does not get in. Latencies invented; the value to pass (50 ms) is the written one.</p>
+
+  <div class="rel" id="v07">
+    <header><span class="v">v0.7</span><h3>overlays</h3><span class="when">T0 + 18 w <span class="pill est">est</span></span></header>
+    <p class="goal">Relays on I2P and Lokinet, with one router container per network; the extended NIP-66 tags (76 tags, first proposed as a pull request to the NIP).</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>Each network measured, or zero relays recorded with the reason (no candidate, router not reachable).</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">wire</span> I2P, Lokinet · <span class="lane">census</span> extended tags</p>
+    <div class="meta"><span><b>Why so small</b> the NIP-66 list today has 5 Tor relays, 0 I2P and 0 Lokinet <span class="pill meas">meas</span>: the value is in measuring them, not in the volume (<a href="#C-RMP-10">C-RMP-10</a>)</span></div>
+  </div>
+
+  <div class="rel" id="v08">
+    <header><span class="v">v0.8</span><h3>analytics</h3><span class="when">T0 + 21 w <span class="pill est">est</span></span></header>
+    <p class="goal">The current state (replaceable and addressable events, deletions, expirations, as marks at read time and never as changes), statistics, coverage, propagation, overlap between relays, selective availability (jobs that ask relays for sampled ids).</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>The overlap of a sealed month is computed in less than 1 hour.</li>
+      <li>The latest kind 0 of an author is read in less than 20 ms.</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">gates</span> time of the overlap step · <span class="lane">store</span> analysis jobs · <span class="lane">serve</span> current state</p>
+    <div class="meta"><span><b>Crates</b> jobs grows</span><span><b>Known risk</b> exact overlap at fleet scale is not proven; if it goes above 1 h per month, the reserved table <code>postings</code> comes in</span></div>
+  </div>
+
+  <div class="rel" id="v09">
+    <header><span class="v">v0.9</span><h3>protocols</h3><span class="when">T0 + 23 w <span class="pill est">est</span></span></header>
+    <p class="goal">Read with the Nostr and agent protocols: a read-only archive relay (<code>REQ</code>, <code>COUNT</code>, NIP-77 served), NIP-50 text search, MCP. All on the same query module as HTTP. The author filter in <code>[collect]</code> also arrives (<a href="product.html#archive-or-mirror-keep">C-PRD-6</a>).</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>strfry syncs from the archive relay with NIP-77.</li>
+      <li>Each adapter gives the same answers as HTTP on 1,000 filters.</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">wire</span> archive relay, NIP-77 served · <span class="lane">store</span> text index · <span class="lane">serve</span> MCP</p>
+    <div class="meta"><span><b>Code</b> v0.7–v0.10 ≈ 9,800 lines <span class="pill est">est</span></span></div>
+  </div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">strfry sync ws://localhost:7070/relay --filter '{"kinds":[30023]}' --dir down</span>
+sync: negentropy with ws://localhost:7070/relay · filter {"kinds":[30023]}
+sync: have 0 · need 412,906 · rounds 4
+sync: downloaded 412,906 events · 0 rejected
+<span class="p">$</span> <span class="cmd">tests/acceptance/v0.9-adapters.sh --filters tests/data/filters-1000.jsonl</span>
+adapter   filters   equal to HTTP   different   p95
+relay       1,000           1,000           0    88 ms
+mcp         1,000           1,000           0   140 ms
+<span class="ok">✓</span> every adapter equals HTTP on 1,000 filters
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> The two exit criteria of v0.9. The address <code>/relay</code> on port 7070 follows the ★ of <a href="api.html#archive-relay">C-API-17</a>.</p>
+
+  <div class="rel" id="v010">
+    <header><span class="v">v0.10</span><h3>graph</h3><span class="when">T0 + 25 w <span class="pill est">est</span></span></header>
+    <p class="goal">The follow graph from the current kind 3, zap totals from 9735 receipts, a ranking with declared seeds, a relay quality score, NIP-85 events (optional, with the installer's key, like NIP-66).</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit"><li>One ranking computation in less than 15 minutes.</li></ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">gates</span> ranking time · <span class="lane">store</span> graph, zaps, ranking · <span class="lane">census</span> NIP-85</p>
+  </div>
+
+  <div class="rel key" id="v011">
+    <header><span class="v">v0.11</span><h3>web UI</h3><span class="when">T0 + 27 w <span class="pill est">est</span></span></header>
+    <p class="goal">The full web interface, served by the <code>serve</code> role (<a href="web.html#where-it-lives-and-where">C-WEB-1</a>): relays, events with the sighting timeline, authors, coverage, status. Read-only. Plus the documentation and the project site.</p>
+    <h4>Exit criteria</h4>
+    <ul class="exit">
+      <li>Every number on a page comes from a query on the archive and carries its date; no number is written by hand.</li>
+      <li>Every page works without JavaScript (the script updates, it does not build).</li>
+    </ul>
+    <h4>Lanes</h4>
+    <p><span class="lane">web</span> <b>new lane</b>: pages, templates, documentation</p>
+    <div class="meta"><span><b>Code</b> outside the Rust budget</span><span><b>Details</b> <a href="web.html">Web interface</a></span></div>
+  </div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="after-v0-11">
+  <h2>After v0.11</h2>
+  <p>No dates, in this order. Each item already has a place; none was cut for being large.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>#</th><th>What</th><th>What unlocks it</th></tr></thead>
+    <tbody>
+      <tr><td class="num">1</td><td>Import of third-party JSONL dumps (for example v0l, 1.38 G events with no relay field)</td><td>The import format of v0.6 and the <code>import</code> evidence class (<a href="data.html#sightings-who-had-what">C-DATA-8</a>)</td></tr>
+      <tr><td class="num">2</td><td>Write probes with proof of work</td><td>The simple write probe of v0.5 works; monitors today do not agree on restricted writes (from 48 to 367 relays)</td></tr>
+      <tr><td class="num">3</td><td>Lookup of LNURL issuers for zaps</td><td>The zap totals of v0.10</td></tr>
+      <tr><td class="num">4</td><td>A second host, object storage</td><td>An installation that outgrows one disk; reserved rows in <code>DECISIONS.md</code></td></tr>
+      <tr><td class="num">5</td><td>Configuration editing from the UI</td><td>The UI stays read-only (<a href="web.html#configuration-read-only">C-WEB-13</a>) as long as the file is enough</td></tr>
+      <tr><td class="num">6</td><td>NIP-46 (remote signing for publications)</td><td>Whoever publishes NIP-66 or NIP-85 without keeping the key on the machine</td></tr>
+      <tr><td class="num">7</td><td>Read DVM gateway</td><td>The query module of v0.9; no known user today</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Reserved mechanisms, which come in only if a measurement asks for them: an id index in RocksDB (p95 above 200 ms), half-month partitions or NVMe for open months (study C), group fsync (ClickHouse 26.11 and later), <code>permessage-deflate</code> on the sockets, a second observer with its own tables. Each one has its threshold written in <code>DECISIONS.md</code>.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="work-lanes">
+  <h2>Work lanes</h2>
+  <p>The work splits into lanes that do not share files. A lane owns a shared interface; whoever wants to change it waits for the open PR of that lane. New lanes come in with their release: <code>census</code> in v0.5, <code>serve</code> in v0.6, <code>web</code> in v0.11; proposal <a href="code.html#lanes-for-parallel-agents">C-CODE-7</a> also splits <code>data</code> from <code>store</code> in v0.6, because <code>store</code> has work in every release from v0.3 to v0.10. In the table below the <code>data</code> work is still in the <code>store</code> column.</p>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Lane</th><th>Paths</th><th>Crate</th><th>Interface it owns</th></tr></thead>
+    <tbody>
+      <tr><td><span class="lane">gates</span></td><td class="mono">gates/</td><td>—</td><td>The study probes and their outputs</td></tr>
+      <tr><td><span class="lane">measure</span></td><td class="mono">crates/replay/, tests/load/</td><td>replay</td><td>The replay server, the load test report</td></tr>
+      <tr><td><span class="lane">wire</span></td><td class="mono">crates/core/, crates/net/</td><td>core, net</td><td><code>core</code>: the event, the admitted copy, the permits</td></tr>
+      <tr><td><span class="lane">store</span></td><td class="mono">crates/store/, migrations/</td><td>store, jobs</td><td>The schema, the commands <code>migrate</code>, <code>doctor</code>, <code>scrub</code>, <code>reconcile</code></td></tr>
+      <tr><td><span class="lane">app</span></td><td class="mono">crates/bigbrotr/, config/, compose.yaml, Dockerfile</td><td>bigbrotr</td><td>The CLI, the configuration file</td></tr>
+      <tr><td><span class="lane">census</span> <span class="pill later">v0.5</span></td><td class="mono">crates/census/</td><td>census</td><td>The checks, NIP-66, the alerts</td></tr>
+      <tr><td><span class="lane">serve</span> <span class="pill later">v0.6</span></td><td class="mono">crates/query/, crates/serve/</td><td>query, serve</td><td>The typed filter, <code>/v1</code>, the adapters</td></tr>
+      <tr><td><span class="lane">data</span> <span class="pill later">v0.6</span></td><td class="mono">crates/jobs/</td><td>jobs</td><td>Export, import, analysis: if <a href="code.html#lanes-for-parallel-agents">C-CODE-7</a> passes, it splits from store</td></tr>
+      <tr><td><span class="lane">web</span> <span class="pill later">v0.11</span></td><td class="mono">crates/serve/web/</td><td>serve</td><td>The pages and the templates</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Who works in which release</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Release</th><th>gates</th><th>measure</th><th>wire</th><th>store</th><th>app</th><th>census</th><th>serve</th><th>web</th></tr></thead>
+    <tbody>
+      <tr><td><b>v0.1</b></td><td class="cell-on">studies A, B1, B2, D</td><td class="cell-on">replay (pull-ahead)</td><td class="cell-on">check, dial guard, actor, live</td><td class="cell-on">migrations, PG, writer, chain, doctor, scrub</td><td class="cell-on">deps, CLI, config, collect, image</td><td></td><td></td><td></td></tr>
+      <tr><td><b>v0.2</b></td><td class="cell-on">harness C, study C</td><td class="cell-on">NIP-77 replay, load, crash, hostile</td><td class="cell-on">permits, limits, REQ, NIP-77</td><td class="cell-on">freeze, dedupe, wanted, governor</td><td class="cell-on">scheduler, metrics, 72 h</td><td></td><td></td><td></td></tr>
+      <tr><td><b>v0.3</b></td><td class="cell-on">cold reads</td><td class="cell-on">load test</td><td class="cell-on">URL rules v1</td><td class="cell-on">import, backup, restore</td><td class="cell-on">seeds, Compose</td><td></td><td></td><td></td></tr>
+      <tr><td><b>v0.4</b></td><td class="cell-on">audit cycle</td><td></td><td class="cell-on">audit, transitions, bands</td><td class="cell-on">transitions</td><td class="cell-on">fair scheduler</td><td></td><td></td><td></td></tr>
+      <tr><td><b>v0.5</b></td><td></td><td></td><td class="cell-on">NIP-42, SOCKS5</td><td class="cell-on">outbox, checks</td><td></td><td class="cell-new">discovery, monitor, NIP-66</td><td></td><td></td></tr>
+      <tr><td><b>v0.6</b></td><td class="cell-on">read latencies</td><td></td><td></td><td class="cell-on">seal, export, import</td><td></td><td></td><td class="cell-new">HTTP API</td><td></td></tr>
+      <tr><td><b>v0.7</b></td><td></td><td></td><td class="cell-on">I2P, Lokinet</td><td></td><td></td><td class="cell-on">extended tags</td><td></td><td></td></tr>
+      <tr><td><b>v0.8</b></td><td class="cell-on">overlap</td><td></td><td></td><td class="cell-on">analysis jobs</td><td></td><td></td><td class="cell-on">current state</td><td></td></tr>
+      <tr><td><b>v0.9</b></td><td></td><td></td><td class="cell-on">archive relay</td><td class="cell-on">text index</td><td></td><td></td><td class="cell-on">MCP</td><td></td></tr>
+      <tr><td><b>v0.10</b></td><td class="cell-on">ranking time</td><td></td><td></td><td class="cell-on">graph, zaps, ranking</td><td></td><td class="cell-on">NIP-85</td><td></td><td></td></tr>
+      <tr><td><b>v0.11</b></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="cell-new">pages</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">Green: the lane starts with that release. Empty cells are free lanes. They take "pull-ahead" issues of the next release or hardening issues.</p>
+  <div class="note"><b>Critical</b> areas in any lane, with independent review: the chain and the watermark; id and signature check and dedup; "no sighting before its body"; URL rules; <code>reconcile</code>; path rules and sessions; NIP-77 and transitions; permits and governor; seal, manifest and scrub; every relay byte parser; the dial guard; every key or migration; every study.</div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="what-really-depends-on-what">
+  <h2>What really depends on what</h2>
+  <p>The train is a line, but the real dependencies are a graph. A solid arrow means "needs the data or schema of". A dashed arrow means "reuses the code of". The highlighted chain is the longest: it sets when the full interface arrives.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 960 340" role="img" aria-label="Dependency graph between releases. Longest chain: v0.1, v0.2, v0.3, v0.6, v0.8, v0.11. The v0.5 census depends only on v0.3.">
+    <defs>
+      <marker id="dgA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
+      <marker id="dgB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker>
+    </defs>
+    <!-- edges first, boxes on top -->
+    <path d="M140 170 H168" class="ea" marker-end="url(#dgB)"/>
+    <path d="M290 170 H318" class="ea" marker-end="url(#dgB)"/>
+    <path d="M440 166 C455 166 455 52 468 52" class="e" marker-end="url(#dgA)"/>
+    <path d="M440 172 H468" class="ea" marker-end="url(#dgB)"/>
+    <path d="M440 178 C455 178 455 292 468 292" class="e" marker-end="url(#dgA)"/>
+    <path d="M230 148 V20 H530 V28" class="ed" marker-end="url(#dgA)"/>
+    <text x="380" y="14" font-size="11" text-anchor="middle" class="tm">reuses the NIP-77 history of v0.2</text>
+    <path d="M590 52 C612 52 612 56 638 56" class="ed" marker-end="url(#dgA)"/>
+    <path d="M590 166 C615 166 615 68 638 68" class="e" marker-end="url(#dgA)"/>
+    <path d="M590 172 H638" class="ea" marker-end="url(#dgB)"/>
+    <path d="M590 292 C615 292 615 302 638 302" class="e" marker-end="url(#dgA)"/>
+    <path d="M760 168 C785 168 785 112 808 112" class="e" marker-end="url(#dgA)"/>
+    <path d="M760 176 C785 176 785 222 808 222" class="ea" marker-end="url(#dgB)"/>
+    <path d="M590 182 C620 182 620 244 700 244 C770 244 780 234 808 234" class="e" marker-end="url(#dgA)"/>
+    <path d="M590 286 C615 286 615 262 700 262 C770 262 785 246 808 246" class="e" marker-end="url(#dgA)"/>
+    <g text-anchor="middle">
+      <rect x="20" y="148" width="120" height="44" rx="7" class="ba"/><text x="80" y="167" font-size="13" font-weight="600">v0.1</text><text x="80" y="183" font-size="11.5" class="tm">tracer</text>
+      <rect x="170" y="148" width="120" height="44" rx="7" class="bw"/><text x="230" y="167" font-size="13" font-weight="600">v0.2</text><text x="230" y="183" font-size="11.5" class="tm">skeleton</text>
+      <rect x="320" y="148" width="120" height="44" rx="7" class="bo"/><text x="380" y="167" font-size="13" font-weight="600">v0.3</text><text x="380" y="183" font-size="11.5" class="tm">archive</text>
+      <rect x="470" y="30" width="120" height="44" rx="7" class="b"/><text x="530" y="49" font-size="13" font-weight="600">v0.4</text><text x="530" y="65" font-size="11.5" class="tm">sync</text>
+      <rect x="470" y="150" width="120" height="44" rx="7" class="bi"/><text x="530" y="169" font-size="13" font-weight="600">v0.6</text><text x="530" y="185" font-size="11.5" class="tm">export + API</text>
+      <rect x="470" y="270" width="120" height="44" rx="7" class="b"/><text x="530" y="289" font-size="13" font-weight="600">v0.5</text><text x="530" y="305" font-size="11.5" class="tm">census</text>
+      <rect x="640" y="40" width="120" height="44" rx="7" class="b"/><text x="700" y="59" font-size="13" font-weight="600">v0.9</text><text x="700" y="75" font-size="11.5" class="tm">protocols</text>
+      <rect x="640" y="150" width="120" height="44" rx="7" class="b"/><text x="700" y="169" font-size="13" font-weight="600">v0.8</text><text x="700" y="185" font-size="11.5" class="tm">analytics</text>
+      <rect x="640" y="280" width="120" height="44" rx="7" class="b"/><text x="700" y="299" font-size="13" font-weight="600">v0.7</text><text x="700" y="315" font-size="11.5" class="tm">overlays</text>
+      <rect x="810" y="90" width="120" height="44" rx="7" class="b"/><text x="870" y="109" font-size="13" font-weight="600">v0.10</text><text x="870" y="125" font-size="11.5" class="tm">graph</text>
+      <rect x="810" y="210" width="120" height="44" rx="7" class="ba"/><text x="870" y="229" font-size="13" font-weight="600">v0.11</text><text x="870" y="245" font-size="11.5" class="tm">web UI</text>
+    </g>
+  </svg>
+  <div class="cap">Purple arrows: the longest chain (v0.1 → v0.2 → v0.3 → v0.6 → v0.8 → v0.11). Solid grey: needs data or schema. Dashed: code reuse.</div></div>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Release</th><th>Needs</th><th>Why</th><th>Can it move?</th></tr></thead>
+    <tbody>
+      <tr><td><b>v0.4 sync</b></td><td>v0.3, v0.2</td><td>All relays in the registry; NIP-77 history already exists on 3 relays</td><td>No: it is the core of collection</td></tr>
+      <tr><td><b>v0.5 census</b></td><td>v0.3</td><td>The registry and URL rules v1</td><td>Yes, up to right after v0.3 (<a href="#C-RMP-1">C-RMP-1</a>)</td></tr>
+      <tr><td><b>v0.6 export + API</b></td><td>v0.3</td><td>A stable record; the seal needs months closed for 60 days</td><td>Yes, before v0.4 and v0.5 (<a href="#C-RMP-1">C-RMP-1</a>)</td></tr>
+      <tr><td><b>v0.7 overlays</b></td><td>v0.5</td><td>The monitor checks on a new network</td><td>Yes, it is a leaf (<a href="#C-RMP-10">C-RMP-10</a>)</td></tr>
+      <tr><td><b>v0.8 analytics</b></td><td>v0.6</td><td>Overlap works on sealed months; the current state lives in the query module</td><td>No</td></tr>
+      <tr><td><b>v0.9 protocols</b></td><td>v0.6, v0.4</td><td>The same query module as HTTP; served NIP-77 reuses the collected one</td><td>Yes, before or after v0.8</td></tr>
+      <tr><td><b>v0.10 graph</b></td><td>v0.8</td><td>The graph comes from the current kind 3</td><td>Only after v0.8</td></tr>
+      <tr><td><b>v0.11 web UI</b></td><td>v0.6, v0.8, v0.5</td><td>Reads the API, shows statistics and relay health</td><td>Yes, right after v0.8 (<a href="#C-RMP-2">C-RMP-2</a>)</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="critical-path-to-v0">
+  <h2>The critical path to v0.2</h2>
+  <p>Up to v0.2, two chains run together. The <b>tracer</b> takes the code from zero to v0.1: seven PRs in a row, with the store chain beside it that joins in <code>collect</code>. The <b>freeze chain</b> takes the measurements up to the key sign-off. The second is the longest. Its density run lasts hours and study C waits for it. All v0.2 code that touches the schema waits for the freeze.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 410" role="img" aria-label="Critical path: tracer chain, store chain, measurement chain up to the freeze, then the v0.2 code and the long runs up to the tag.">
+    <defs>
+      <marker id="cpA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
+      <marker id="cpB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker>
+    </defs>
+    <g font-size="11.5" class="tm">
+      <text x="20" y="40">tracer · wire and app lanes, 7 PRs in a row</text>
+      <text x="20" y="120">store · joins the tracer at a4 and a6</text>
+      <text x="20" y="220">measurements · gates lane, up to the freeze</text>
+      <text x="20" y="381">v0.2: code, then the long runs →</text>
+    </g>
+    <!-- edges -->
+    <g>
+      <path d="M130 67 H148" class="e" marker-end="url(#cpA)"/>
+      <path d="M260 67 H278" class="e" marker-end="url(#cpA)"/>
+      <path d="M390 67 H408" class="e" marker-end="url(#cpA)"/>
+      <path d="M520 67 H538" class="e" marker-end="url(#cpA)"/>
+      <path d="M650 67 H668" class="e" marker-end="url(#cpA)"/>
+      <path d="M780 67 H798" class="e" marker-end="url(#cpA)"/>
+      <path d="M130 147 H148" class="e" marker-end="url(#cpA)"/>
+      <path d="M260 147 H278" class="e" marker-end="url(#cpA)"/>
+      <path d="M390 147 H408" class="e" marker-end="url(#cpA)"/>
+      <path d="M370 130 C380 100 580 110 590 87" class="e" marker-end="url(#cpA)"/>
+      <path d="M500 130 C520 104 700 110 720 87" class="e" marker-end="url(#cpA)"/>
+      <path d="M130 247 H148" class="ea" marker-end="url(#cpB)"/>
+      <path d="M260 247 H278" class="ea" marker-end="url(#cpB)"/>
+      <path d="M390 247 H408" class="ea" marker-end="url(#cpB)"/>
+      <path d="M520 247 H538" class="ea" marker-end="url(#cpB)"/>
+      <path d="M650 247 H668" class="ea" marker-end="url(#cpB)"/>
+      <path d="M205 264 V307 H278" class="e" marker-end="url(#cpA)"/>
+      <path d="M520 307 H700 V267" class="e" marker-end="url(#cpA)"/>
+      <path d="M750 264 V335 H480 V357" class="ea" marker-end="url(#cpB)"/>
+      <path d="M855 84 V345 H520 V357" class="e" marker-end="url(#cpA)"/>
+      <path d="M550 377 H568" class="ea" marker-end="url(#cpB)"/>
+      <path d="M720 377 H738" class="ea" marker-end="url(#cpB)"/>
+      <path d="M860 377 H878" class="ea" marker-end="url(#cpB)"/>
+    </g>
+    <g font-size="11.5" text-anchor="middle">
+      <rect x="20" y="50" width="110" height="34" rx="6" class="b"/><text x="75" y="71">a1 · dependencies</text>
+      <rect x="150" y="50" width="110" height="34" rx="6" class="b"/><text x="205" y="71">w1 · id and signature</text>
+      <rect x="280" y="50" width="110" height="34" rx="6" class="b"/><text x="335" y="71">w3 · actor</text>
+      <rect x="410" y="50" width="110" height="34" rx="6" class="b"/><text x="465" y="71">w4 · live</text>
+      <rect x="540" y="50" width="110" height="34" rx="6" class="b"/><text x="595" y="71">a4 · collect</text>
+      <rect x="670" y="50" width="110" height="34" rx="6" class="b"/><text x="725" y="71">a6 · image</text>
+      <rect x="800" y="50" width="110" height="34" rx="6" class="ba"/><text x="855" y="71">hardening · close</text>
+
+      <rect x="20" y="130" width="110" height="34" rx="6" class="b"/><text x="75" y="151">s1 · migrations</text>
+      <rect x="150" y="130" width="110" height="34" rx="6" class="b"/><text x="205" y="151">s2 PG · s3 writer</text>
+      <rect x="280" y="130" width="110" height="34" rx="6" class="b"/><text x="335" y="151">s4 · chain</text>
+      <rect x="410" y="130" width="110" height="34" rx="6" class="b"/><text x="465" y="151">s5 · doctor, scrub</text>
+
+      <rect x="20" y="230" width="110" height="34" rx="6" class="b"/><text x="75" y="251">study A</text>
+      <rect x="150" y="230" width="110" height="34" rx="6" class="b"/><text x="205" y="251">study B1</text>
+      <rect x="280" y="230" width="110" height="34" rx="6" class="b"/><text x="335" y="251">harness C</text>
+      <rect x="410" y="230" width="110" height="34" rx="6" class="bi"/><text x="465" y="251">density ~9.7 h</text>
+      <rect x="540" y="230" width="110" height="34" rx="6" class="b"/><text x="595" y="251">study C</text>
+      <rect x="670" y="230" width="110" height="34" rx="6" class="bw"/><text x="725" y="251" font-weight="600">freeze</text>
+      <rect x="280" y="290" width="240" height="34" rx="6" class="b"/><text x="400" y="311">B2 reads · D Parquet (D after w1)</text>
+
+      <rect x="410" y="360" width="140" height="34" rx="6" class="b"/><text x="480" y="381">dedupe · governor</text>
+      <rect x="570" y="360" width="150" height="34" rx="6" class="bi"/><text x="645" y="381">test L · crash drill</text>
+      <rect x="740" y="360" width="120" height="34" rx="6" class="bi"/><text x="800" y="381">72 h, 200 relays</text>
+      <rect x="880" y="360" width="100" height="34" rx="6" class="bo"/><text x="930" y="381" font-weight="600">v0.2.0</text>
+    </g>
+  </svg>
+  <div class="cap">Purple arrows: the critical path of v0.2. Light blue: work that is machine waiting time (density run, load test, 72 hours), not code. The labels (a1, w1, s4…) are the issues of the first wave.</div></div>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Segment</th><th>Duration</th><th>Status</th><th>Who waits</th></tr></thead>
+    <tbody>
+      <tr><td>Tracer, 7 PRs (inside the 32 issues of the first wave)</td><td>2–4 days of agent work for the whole wave, with 3 workers</td><td><span class="pill est">est</span></td><td>The v0.1 tag</td></tr>
+      <tr><td>Study A on the full corpus (DuckDB, 167 M events)</td><td>under 30 minutes to run (issue criterion)</td><td>rule</td><td>B1, which needs the densest month</td></tr>
+      <tr><td>Gate C density run: 10.5 G rows of <code>sightings</code> in one month</td><td>about 9.7 h at 300,000 rows/s</td><td><span class="pill est">est</span></td><td>Study C</td></tr>
+      <tr><td>Freeze sign-off</td><td>one PR signed by the owner; a "Plan decision" within 24 h if a number is close to a threshold</td><td>rule</td><td>All v0.2 code that touches the schema</td></tr>
+      <tr><td>Test L: 20-minute steps at 1, 10, 50, 100× live, plus rows 3–7</td><td>a few hours, in a background job</td><td><span class="pill est">est</span></td><td>The 72-hour run</td></tr>
+      <tr><td>Crash drill: 20 cycles with page cache loss</td><td>a few hours</td><td><span class="pill est">est</span></td><td>The v0.2 tag</td></tr>
+      <tr><td>72-hour run on 200 relays</td><td>3 days; if it fails, it starts again from zero</td><td>rule</td><td>The v0.2 tag</td></tr>
+    </tbody>
+  </table></div>
+  <p>No owner step is on the tracer. The freeze path has only one: the sign-off. A study that meets its written rule does not need the owner's yes.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="measurements-before-the-freeze">
+  <h2>The measurements before the freeze</h2>
+  <p>Five studies on the Python corpus (167,425,709 events, 3,864,316,584 sightings, 111 GB of Parquet, <span class="pill meas">meas</span>). Each one has its rule written first: what it measures, which value passes, what changes if it fails. The study decides, not the person who runs it.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 200" role="img" aria-label="How a study becomes a decision: probe, number, rule check. If it meets the rule, it becomes a DECISIONS.md row; if not, a Plan decision for the owner. Then the freeze PR.">
+    <defs><marker id="stA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker></defs>
+    <path d="M160 100 H188" class="e" marker-end="url(#stA)"/>
+    <path d="M340 100 H368" class="e" marker-end="url(#stA)"/>
+    <path d="M530 100 C555 100 555 52 578 52" class="e" marker-end="url(#stA)"/>
+    <path d="M530 100 C555 100 555 152 578 152" class="e" marker-end="url(#stA)"/>
+    <path d="M780 52 C805 52 805 96 828 96" class="e" marker-end="url(#stA)"/>
+    <path d="M780 152 C805 152 805 104 828 104" class="e" marker-end="url(#stA)"/>
+    <text x="534" y="72" font-size="11.5" class="tok">yes</text>
+    <text x="534" y="138" font-size="11.5" class="twarn">no</text>
+    <g text-anchor="middle">
+      <rect x="20" y="76" width="140" height="48" rx="7" class="b"/><text x="90" y="97" font-size="12.5" font-weight="600">probe in gates/</text><text x="90" y="113" font-size="11" class="tm">dedicated engine</text>
+      <rect x="190" y="76" width="150" height="48" rx="7" class="b"/><text x="265" y="97" font-size="12.5" font-weight="600">the number</text><text x="265" y="113" font-size="11" class="tm">2 runs, 3 if they diverge</text>
+      <polygon points="370,100 450,56 530,100 450,144" class="ba"/>
+      <text x="450" y="97" font-size="11">rule met and</text><text x="450" y="111" font-size="11">far from the threshold?</text>
+      <rect x="580" y="28" width="200" height="48" rx="7" class="bo"/><text x="680" y="49" font-size="12.5" font-weight="600">PR "Study result"</text><text x="680" y="65" font-size="11" class="tm">DECISIONS.md row, reviewer</text>
+      <rect x="580" y="128" width="200" height="48" rx="7" class="bw"/><text x="680" y="149" font-size="12.5" font-weight="600">"Plan decision" draft</text><text x="680" y="165" font-size="11" class="tm">the owner chooses in 24 h</text>
+      <rect x="830" y="76" width="150" height="48" rx="7" class="ba"/><text x="905" y="97" font-size="12.5" font-weight="600">freeze</text><text x="905" y="113" font-size="11" class="tm">one PR, signed</text>
+    </g>
+  </svg>
+  <div class="cap">"Far from the threshold" means more than 10% from the pass value. A fallback or a number close to the threshold goes to the owner.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Study</th><th>Question</th><th>Passes if</th><th>If it fails, changes…</th><th>Freezes</th></tr></thead>
+    <tbody>
+      <tr><td><b>A</b> corpus census</td><td>Which kinds have encrypted or opaque content? How many <code>created_at</code> fall outside 2020–2039? Which is the densest month? How many messages are above 512 KiB?</td><td>The numbers exist. Class 1 = kinds with encrypted or opaque content that hold at least 0.5% of content bytes. The overflow partitions stay if less than 0.1% is outside the window</td><td>No fallback: the rule sets the thresholds</td><td>The class list <code>cls()</code>, the clamp of <code>mon()</code>, the month for B and C, the message limit</td></tr>
+      <tr><td><b>B1</b> bytes of one month</td><td>How many bytes per row and per column, in two body orders, with <code>first_seen</code> in seconds or milliseconds?</td><td><code>events</code> at most 3% above time order; ≤ 6.0 B per sighting; milliseconds ≤ 2 B more per live row; record ≤ 1,292 B per event</td><td>Time order with a per-author locator; seconds; above 8.0 B per sighting, an ordinal anchored by id</td><td>Body order, <code>first_seen</code> precision, shape of <code>sightings</code> (also <code>pk8</code>, <a href="data.html#sightings-who-had-what">C-DATA-6</a>)</td></tr>
+      <tr><td><b>B2</b> cold reads</td><td>Does lookup by id hold up? Does ClickHouse use the primary key for a tuple <code>IN</code>? How much is read to select one insert day?</td><td>Id p95 ≤ 50 ms; one insert day reads ≤ 10% of a month</td><td>Without tuple <code>IN</code>: fall back to <code>id_index</code>; p95 above 200 ms: <code>id_index</code> on NVMe or an id set in RocksDB; above 10%: the writer also writes local deltas per epoch</td><td>The read path, the RocksDB threshold, the selection for backup</td></tr>
+      <tr><td><b>C</b> write path</td><td>Does the target disk hold the write rate at full density? With which epoch and which partition?</td><td>20,000 events/s and 300,000 sightings/s per stream; one part synced in 65 ms; under 300 parts per partition; chain under 50% of a 2 s epoch with 4 hot months</td><td>5 s epochs; NVMe for open months; half-month partitions</td><td>Epoch length, partition function, hot month cap</td></tr>
+      <tr><td><b>D</b> Parquet round trip</td><td>Does a month exported from ClickHouse and read back keep every id and every signature?</td><td>All ids equal; valid signatures on 1 M random rows</td><td>A raw JSON column of the tags next to the array</td><td>The tag representation</td></tr>
+    </tbody>
+  </table></div>
+  <p class="small muted">The studies run on the <a href="system.html#laptop-to-server">reference machine of the estimates</a>, the same one as test L. The need to cover with margin: 10 G events in 30 days at 35 copies = 3,858 events/s and 135,000 sightings/s <span class="pill est">est</span>. The Python predecessor did 241 events/s <span class="pill meas">meas</span>.</p>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">gates/b/load &amp;&amp; gates/b/bytes</span>
+gate B · month 2026-05 (densest, study A) · clickhouse 26.8 · reference machine
+rows   events_kind 21,904,117 = duckdb ✓   sightings 506,412,880 = duckdb ✓
+OPTIMIZE FINAL … done
+
+TABLE           ROWS           BYTES       PER ROW    TARGET         RESULT
+events_kind     21,904,117     23.1 GiB    1,132 B    ≤ time +3%     <span class="ok">+2.2% ✓</span>
+events_time     21,904,117     22.6 GiB    1,108 B
+sightings       506,412,880    2.48 GiB    5.26 B     ≤ 6.0 B        <span class="ok">✓</span>
+sightings_ms    506,412,880    3.01 GiB    6.38 B     ms ≤ +2 B      <span class="ok">+1.12 B ✓</span>
+id_index        21,904,117     1.02 GiB    50.0 B
+tags            188,331,402    3.95 GiB    22.5 B
+
+record per event at r = 23.08     1,279 B     target ≤ 1,292 B     <span class="warn">✓ within 10% → Plan decision</span>
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> The output shape of study B1, with <b>invented</b> numbers: none of these values was measured. The last row shows the case that goes to the owner: it passes, but within 10% of the threshold.</p>
+
+  <h3>After the freeze, more measurements</h3>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Measurement</th><th>When</th><th>What can change</th></tr></thead>
+    <tbody>
+      <tr><td>Copies resolved in RAM in the 72-hour run (≥ 99%), repeated bodies (≤ 5%)</td><td>v0.2 exit</td><td>The dedup map rules (48 h window, 1 h strays); above 5% everything stops</td></tr>
+      <tr><td>NIP-77 at ≤ 70 B per id on 3 strfry relays</td><td>v0.2 exit</td><td>The reconciliation windows, the pace of body fetch</td></tr>
+      <tr><td>Test L, rows 1–7</td><td>v0.2 exit, then at every release that touches writes</td><td>The governor constants, the collector memory quota; a row that fails only on memory is repeated at 40 GB</td></tr>
+      <tr><td>Bytes per event and per sighting on the server, backup increment, write amplification</td><td>v0.3 exit</td><td>The model of the <a href="deploy.html">size calculator</a>; the estimate of 1,375 B per event</td></tr>
+      <tr><td>Reduced test on the small size</td><td>v0.3 exit (<a href="#C-RMP-5">C-RMP-5</a>)</td><td>The values of the <code>small</code> profile, the memory floor of the engines</td></tr>
+      <tr><td>Read latencies on a full archive (id p95 ≤ 50 ms)</td><td>v0.6 exit</td><td>The RocksDB threshold (200 ms) can trigger here</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="load-test-l">
+  <h2>Load test L</h2>
+  <p>It answers one question: "does a queue between two stages hide a bottleneck?". A replay server serves the corpus as if it were a fleet of relays (paged REQ and NIP-77). It uses real sockets, in the <code>compose.yaml</code> stack with <code>memory = "24GB"</code> and reads active. Steps of 20 minutes at 1, 10, 50 and 100× live, up to the first stage that saturates; the report names it. Memory is judged on the cgroup <code>memory.current</code> and on <code>oom_kill</code> = 0, never on RSS.</p>
+  <div class="stats">
+    <div class="stat"><b>1× live</b><span>10 M events/day <span class="pill est">est</span></span></div>
+    <div class="stat"><b>115.7 /s</b><span>new events at 1×</span></div>
+    <div class="stat"><b>2,671 /s</b><span>copies at 1×, r = 23.08</span></div>
+    <div class="stat"><b>3,858 /s</b><span>events to sustain (row 2)</span></div>
+  </div>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Row</th><th>Scenario</th><th>Passes if</th></tr></thead>
+    <tbody>
+      <tr><td class="num">1</td><td>1× and 10× live</td><td>at 1×: collector at most 1 core, ClickHouse 2; at 10×: live p95 ≤ 5 s, chain ≤ 50% of the epoch, parts ≤ 100, 0 read pauses</td></tr>
+      <tr><td class="num">2</td><td>Saturation</td><td>at least 3,858 events/s and 135,000 sightings/s (10 G events in 30 days at r = 35); 0 memory errors</td></tr>
+      <tr><td class="num">3</td><td>1× live plus unlimited history, NIP-77 included, 1 h, <code>bandwidth = "20MB/s"</code></td><td>live p95 ≤ 5 s; credit settles within 25% in 5 min; collector memory in the last 10 min ≤ 1.1× the first, below the quota; ClickHouse below the quota; history receive ≤ 21 MB/s; parts under 600; 0 delayed or rejected inserts</td></tr>
+      <tr><td class="num">4</td><td>ClickHouse stopped 60 s</td><td>sockets pause; memory below the limit; resume under 30 s; no confirmed batch lost</td></tr>
+      <tr><td class="num">5</td><td>Hostile relays: 242 months at 5,000 events/s; a 64 MiB message; 10,000 fake signatures/s; one at 1 B/s; 600 events in one second; one that announces 1 M ids it does not serve</td><td>the live p95 of the others changes less than 10%; their lag on the watermark stays under 5 s</td></tr>
+      <tr><td class="num">6</td><td>Rebuild of <code>id_index</code> at 10× live</td><td>live p95 ≤ 5 s</td></tr>
+      <tr><td class="num">7</td><td>ClickHouse data on an 8 GiB volume</td><td>history threshold: credit 0 within 2 ticks; collection threshold: live stops, 0 rejected inserts; space freed: resume under 60 s</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="term"><span class="p">$</span> <span class="cmd">tests/load/run --memory 24GB --out runs/load-2027-01-14</span>
+load test L · bigbrotr dev-3f9a1c2 · memory = "24GB" · reference machine
+1× live = 115.7 events/s = 2,671 copies/s (r = 23.08) · replay: corpus as 1,200 relays
+
+ROW  SCENARIO                        RESULT                                          PASS
+1    1× live                         collector 0.4 core · clickhouse 1.1 core        <span class="ok">✓</span>
+     10× live                        live p95 2.9 s · chain 31% · parts 64 · pauses 0 <span class="ok">✓</span>
+2    saturation                      5,120 events/s · 171,000 sightings/s · oom 0     <span class="ok">✓</span>
+                                     first saturated stage: chain (sightings sync)
+3    1× live + history, 1 h          live p95 3.4 s · credit settled 3 min ±18%       <span class="ok">✓</span>
+                                     collector mem 1.04× · history 19.6 MB/s · parts 412
+4    clickhouse stopped 60 s         sockets paused · resume 11 s · 0 batches lost    <span class="ok">✓</span>
+5    hostile relays (6)              others: live p95 +6% · watermark lag 2.2 s       <span class="ok">✓</span>
+6    id_index rebuild at 10×         live p95 3.8 s                                   <span class="ok">✓</span>
+7    8 GiB data volume               credit 0 in 2 ticks · live paused · resume 38 s  <span class="ok">✓</span>
+
+7 of 7 rows pass · report runs/load-2027-01-14/report.md
+</div>
+  <p class="termcap"><span class="pill mock">mockup</span> The report that closes the "test L" row of v0.2. Real pass values, invented results.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="estimated-schedule">
+  <h2>Estimated schedule</h2>
+  <p>Each bar goes from the tag of the previous release to its own tag. The dark part is code. The light part is the long run on the machine, which does not get shorter with more work. The yellow band is the uncertainty on the end of the train: from T0 + 23 w to T0 + 31 w.</p>
+  <div class="figure"><svg class="wide" viewBox="0 0 1000 395" role="img" aria-label="Estimated Gantt chart: studies in December, freeze in early January, releases from v0.1 on 22 December 2026 to v0.11 on 15 June 2027.">
+    <rect x="725" y="34" width="220" height="318" class="band"/>
+    <text x="835" y="28" font-size="11" text-anchor="middle" class="twarn">end of the train: T0 + 23 w – T0 + 31 w</text>
+    <g class="grid">
+      <line x1="243" y1="38" x2="243" y2="352"/><line x1="354" y1="38" x2="354" y2="352"/><line x1="455" y1="38" x2="455" y2="352"/>
+      <line x1="567" y1="38" x2="567" y2="352"/><line x1="675" y1="38" x2="675" y2="352"/><line x1="786" y1="38" x2="786" y2="352"/><line x1="894" y1="38" x2="894" y2="352"/>
+    </g>
+    <line x1="160" y1="34" x2="160" y2="352" class="ed"/>
+    <text x="164" y="46" font-size="10.5" class="tm">T0</text>
+    <g font-size="12" text-anchor="end">
+      <text x="150" y="65">studies A, B1, B2, D</text>
+      <text x="150" y="89">study C</text>
+      <text x="150" y="113">v0.1 tracer</text>
+      <text x="150" y="137">v0.2 skeleton</text>
+      <text x="150" y="161">v0.3 archive</text>
+      <text x="150" y="185">v0.4 sync</text>
+      <text x="150" y="209">v0.5 census</text>
+      <text x="150" y="233">v0.6 export + API</text>
+      <text x="150" y="257">v0.7 overlays</text>
+      <text x="150" y="281">v0.8 analytics</text>
+      <text x="150" y="305">v0.9 protocols</text>
+      <text x="150" y="329">v0.10 graph</text>
+      <text x="150" y="353">v0.11 web UI</text>
+    </g>
+    <g>
+      <rect x="160" y="54" width="36" height="14" rx="3" class="bar-study"><title>Studies A, B1, B2, D: about 10 days (est)</title></rect>
+      <rect x="185" y="78" width="51" height="14" rx="3" class="bar-study"><title>Study C: harness, density run, study (est)</title></rect>
+      <polygon points="257,77 265,85 257,93 249,85" class="fw"><title>Key freeze, at T0 + 4 w (est)</title></polygon>
+      <text x="271" y="89" font-size="11" class="twarn">freeze</text>
+
+      <rect x="160" y="102" width="43" height="14" rx="3" class="bar-code"><title>v0.1: code</title></rect><rect x="205" y="102" width="2" height="14" class="bar-soak"><title>v0.1: 65-minute run</title></rect>
+      <rect x="207" y="126" width="86" height="14" rx="3" class="bar-code"><title>v0.2: code</title></rect><rect x="295" y="126" width="13" height="14" class="bar-soak"><title>v0.2: test L and 72 hours</title></rect>
+      <rect x="308" y="150" width="50" height="14" rx="3" class="bar-code"><title>v0.3: code</title></rect><rect x="360" y="150" width="23" height="14" class="bar-soak"><title>v0.3: 7 days on 1,500 relays</title></rect>
+      <rect x="383" y="174" width="25" height="14" rx="3" class="bar-code"><title>v0.4: code</title></rect><rect x="410" y="174" width="24" height="14" class="bar-soak"><title>v0.4: one audit cycle, 7 days</title></rect>
+      <rect x="434" y="198" width="50" height="14" rx="3" class="bar-code"><title>v0.5: code</title></rect><rect x="486" y="198" width="23" height="14" class="bar-soak"><title>v0.5: 7 days every 5 minutes</title></rect>
+      <rect x="509" y="222" width="65" height="14" rx="3" class="bar-code"><title>v0.6: code</title></rect><rect x="576" y="222" width="9" height="14" class="bar-soak"><title>v0.6: latency measurements, 3 days</title></rect>
+      <rect x="585" y="246" width="18" height="14" rx="3" class="bar-code"><title>v0.7: code</title></rect><rect x="605" y="246" width="5" height="14" class="bar-soak"><title>v0.7: 2 days</title></rect>
+      <rect x="610" y="270" width="68" height="14" rx="3" class="bar-code"><title>v0.8: code</title></rect><rect x="680" y="270" width="6" height="14" class="bar-soak"><title>v0.8: 2 days</title></rect>
+      <rect x="686" y="294" width="43" height="14" rx="3" class="bar-code"><title>v0.9: code</title></rect><rect x="731" y="294" width="5" height="14" class="bar-soak"><title>v0.9: 2 days</title></rect>
+      <rect x="736" y="318" width="47" height="14" rx="3" class="bar-code"><title>v0.10: code</title></rect><rect x="785" y="318" width="2" height="14" class="bar-soak"><title>v0.10: 1 day</title></rect>
+      <rect x="787" y="342" width="46" height="14" rx="3" class="bar-code"><title>v0.11: code</title></rect><rect x="835" y="342" width="2" height="14" class="bar-soak"><title>v0.11: 1 day</title></rect>
+    </g>
+    <g font-size="11" class="tm">
+      <text x="212" y="113" class="tm">12-22</text>
+      <text x="313" y="137" class="tm">01-19</text>
+      <text x="389" y="161" class="tm">02-09</text>
+      <text x="440" y="185" class="tm">02-23</text>
+      <text x="515" y="209" class="tm">03-16</text>
+      <text x="591" y="233" class="tm">04-06</text>
+      <text x="616" y="257" class="tm">04-13</text>
+      <text x="692" y="281" class="tm">05-04</text>
+      <text x="742" y="305" class="tm">05-18</text>
+      <text x="793" y="329" class="tm">06-01</text>
+      <text x="843" y="353" class="tm">06-15</text>
+    </g>
+    <line x1="160" y1="366" x2="963" y2="366" class="grid"/>
+    <g font-size="11" text-anchor="middle">
+      <text x="160" y="384" class="tm">Dec 9</text><text x="243" y="384" class="tm">w3</text><text x="354" y="384" class="tm">w8</text><text x="455" y="384" class="tm">w12</text>
+      <text x="567" y="384" class="tm">w16</text><text x="675" y="384" class="tm">w20</text><text x="786" y="384" class="tm">w25</text><text x="894" y="384" class="tm">w29</text>
+    </g>
+  </svg>
+  <div class="legend"><span><i style="background:var(--d1)"></i>code</span><span><i style="background:var(--d3)"></i>long run on the machine</span><span><i style="background:var(--d6)"></i>studies</span><span><i style="background:var(--warn)"></i>freeze</span></div>
+  <div class="cap">All <span class="pill est">est</span>. Hover over a bar for details. It does not show pull-ahead work, which overlaps the long runs.</div></div>
+
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Release</th><th>Tag <span class="pill est">est</span></th><th class="num">Days</th><th>Long run</th><th>Where the date comes from</th></tr></thead>
+    <tbody>
+      <tr><td>v0.1</td><td>T0 + 2 w</td><td class="num">13</td><td>65 min</td><td>draft plan, row "Due dates"</td></tr>
+      <tr><td>v0.2</td><td>T0 + 6 w</td><td class="num">28</td><td>test L + 72 h</td><td>draft plan</td></tr>
+      <tr><td>v0.3</td><td>T0 + 9 w</td><td class="num">21</td><td>7 days</td><td>draft plan</td></tr>
+      <tr><td>v0.4</td><td>T0 + 11 w</td><td class="num">14</td><td>7 days</td><td>this page: small code, the test decides</td></tr>
+      <tr><td>v0.5</td><td>T0 + 14 w</td><td class="num">21</td><td>7 days</td><td>this page: new lane, 7-day test</td></tr>
+      <tr><td>v0.6</td><td>T0 + 17 w</td><td class="num">21</td><td>3 days</td><td>this page: new lane, two contracts</td></tr>
+      <tr><td>v0.7</td><td>T0 + 18 w</td><td class="num">7</td><td>2 days</td><td>this page: two networks, one container each</td></tr>
+      <tr><td>v0.8</td><td>T0 + 21 w</td><td class="num">21</td><td>2 days</td><td>this page: the largest goal (G20)</td></tr>
+      <tr><td>v0.9</td><td>T0 + 23 w</td><td class="num">14</td><td>2 days</td><td>this page</td></tr>
+      <tr><td>v0.10</td><td>T0 + 25 w</td><td class="num">14</td><td>1 day</td><td>this page</td></tr>
+      <tr><td>v0.11</td><td>T0 + 27 w</td><td class="num">14</td><td>1 day</td><td>this page; the UI is outside the Rust budget</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Code size per segment</h3>
+  <p>Product Rust lines, without tests, from the architecture budget (uncertainty ×1.5). Plus 5,000–6,000 lines of tests on real engines, about 300 for the replay server and 600 of SQL up to v0.6.</p>
+  <div class="figure"><svg viewBox="0 0 760 200" role="img" aria-label="Estimated Rust lines per segment: v0.1–v0.2 6,300; v0.3 2,100; v0.4–v0.6 6,250; v0.7–v0.10 9,800.">
+    <g font-size="12.5" text-anchor="end">
+      <text x="140" y="44">v0.1–v0.2</text><text x="140" y="84">v0.3</text><text x="140" y="124">v0.4–v0.6</text><text x="140" y="164">v0.7–v0.10</text>
+    </g>
+    <line x1="150" y1="20" x2="150" y2="180" class="grid"/>
+    <rect x="150" y="30" width="347" height="20" rx="4" class="bar-line"><title>6,300 lines (est)</title></rect>
+    <rect x="150" y="70" width="116" height="20" rx="4" class="bar-line"><title>2,100 lines (est)</title></rect>
+    <rect x="150" y="110" width="344" height="20" rx="4" class="bar-line"><title>6,250 lines (est)</title></rect>
+    <rect x="150" y="150" width="540" height="20" rx="4" class="bar-line"><title>9,800 lines (est)</title></rect>
+    <g font-size="12">
+      <text x="505" y="44">6,300</text><text x="274" y="84">2,100</text><text x="502" y="124">6,250</text><text x="698" y="164">9,800</text>
+    </g>
+  </svg>
+  <div class="cap">Total about 24,500 lines <span class="pill est">est</span> up to v0.10, UI excluded (same figure as <a href="code.html">Code, modules and tests</a>). The Rust predecessor had 268,896 lines <span class="pill meas">meas</span>, 49.5% of them for a single durability rule. The web interface (v0.11) has its own estimate in <a href="web.html">Web interface</a>.</div></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="what-can-move-the-dates">
+  <h2>What can move the dates</h2>
+  <div class="tablewrap"><table class="t">
+    <thead><tr><th>Event</th><th>Effect</th><th>Typical delay <span class="pill est">est</span></th><th>What we do</th></tr></thead>
+    <tbody>
+      <tr><td>A study takes the fallback (for example C: 5 s epochs, NVMe for open months)</td><td>The freeze waits for a "Plan decision" and a rewritten migration</td><td>3–7 days</td><td>The owner answers within 24 h; the fallback is already written, nothing needs design</td></tr>
+      <tr><td>The 72-hour run fails (memory not flat, less than 99% in RAM)</td><td>v0.2 does not get its tag</td><td>4 days or more</td><td>Fix, and the run starts again from zero</td></tr>
+      <tr><td>A 7-day test fails (v0.3, v0.4, v0.5)</td><td>The release stays open</td><td>7 days or more</td><td>Same rule: the test starts again from zero</td></tr>
+      <tr><td>A release runs late by more than one week</td><td>The train slips</td><td>—</td><td>The release gets thinner, and <code>DECISIONS.md</code> records what moves to the next one</td></tr>
+      <tr><td>A crate goes above 1.5× its line budget</td><td>The code grows and nobody sees it</td><td>—</td><td>The crate becomes a simplification target, with the reason written</td></tr>
+      <tr><td>Relays behave worse than the corpus (NIP-77 announced and not served, hidden limits)</td><td>History goes slower than planned</td><td>variable</td><td>Falls back to paged <code>REQ</code>; row 5 of test L covers the known cases</td></tr>
+      <tr><td>v0.6 latencies go above 200 ms on a full archive</td><td>The reserved id index comes in</td><td>1–2 weeks</td><td>One more engine, only for that read (<a href="data.html#four-engines-one-job-each">C-DATA-1</a>)</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ -->
+<section class="s" id="train-choices">
+  <h2>Train choices</h2>
+  <p>Where reasonable people would choose differently. The ★ is the proposal.</p>
+
+  <div class="choice" id="C-RMP-1">
+    <div class="q"><span class="id">C-RMP-1</span>In which order do sync, census and export come after v0.3?<span class="st pill open">open</span></div>
+    <p class="why">After v0.3, three releases depend only on v0.3 (<a href="#what-really-depends-on-what">graph</a>). The order says who waits. Installers who do research want the full history. Relay operators want the census. Program authors want export and API.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>sync (v0.4), census (v0.5), export + API (v0.6), as now.</b> The record is complete before the public contracts open. When the API becomes fixed, the data behind it is already final (NIP-77, transitions). The seal needs months closed for 60 days, and these exist at v0.6. Con: users who only want to read from programs wait about two months after v0.3 <span class="pill est">est</span>.</div></li>
+      <li><span class="m">B</span><div><b>census right after v0.3, then sync, then export.</b> The census is what a small installation also needs. Con: the 7 days of monitor testing come before history is fast; collection stays slow for longer.</div></li>
+      <li><span class="m">C</span><div><b>export + API right after v0.3.</b> Surfaces first. Con: the <code>/v1</code> and export format contracts become fixed before transitions and full NIP-77; a field added later means one more version.</div></li>
+    </ol>
+    <div class="dep">Depends on: <a href="product.html#who-installs-it-and-why">C-PRD-2</a> (who must love v0.3). Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-2">
+    <div class="q"><span class="id">C-RMP-2</span>Where does the full web interface go in the train?<span class="st pill open">open</span></div>
+    <p class="why">The full UI needs the API (v0.6), statistics (v0.8) and relay health (v0.5). It can come right after v0.8 or at the end. The small slices (status page in v0.3, relay and event pages in v0.6) are the ★ of <a href="web.html#map-of-the-screens">C-WEB-4</a> and apply in all options.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>At the end, v0.11, with the C-WEB-4 slices first.</b> It is built only once, with all the data, including the graph and the archive relay to show. Installers still have status, relays and events in HTML from v0.3 and v0.6. Con: the analysis pages arrive about six weeks after their data <span class="pill est">est</span>.</div></li>
+      <li><span class="m">B</span><div><b>Right after v0.8, before protocols and graph.</b> Analyses are visible as soon as they exist. Con: the graph and archive relay pages are added later, in pieces; two rounds of UI work.</div></li>
+      <li><span class="m">C</span><div><b>Together with the API, in v0.6.</b> Con: statistics do not exist yet; the UI would show empty pages or fill up in pieces over five releases.</div></li>
+    </ol>
+    <div class="dep">Depends on: <a href="web.html#where-it-lives-and-where">C-WEB-1</a>, <a href="web.html#map-of-the-screens">C-WEB-4</a>. Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-3">
+    <div class="q"><span class="id">C-RMP-3</span>What does the first stable release, 1.0, contain?<span class="st pill open">open</span></div>
+    <p class="why">"Stable" is a promise to installers: configuration file, <code>--json</code> output, SQL views, export format and API do not break without a major version. The sooner it comes, the sooner installers can trust it. The later it comes, the more the promise covers.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>1.0 = the content of v0.6 plus a stabilization-only release.</b> Full collection, census, SQL, export and HTTP: all public contracts exist and are fixed. Before the tag, test L passes on two sizes (<a href="#C-RMP-5">C-RMP-5</a>) and an upgrade from v0.3 to 1.0 runs with no data loss. Releases v0.7–v0.11 become 1.1–1.5, all additive. Con: about two more weeks before v0.7 <span class="pill est">est</span>.</div></li>
+      <li><span class="m">B</span><div><b>1.0 after v0.11, with everything.</b> A wider promise (also archive relay, MCP, UI). Con: for six months installers have no promise, and the v0.6 contracts are in practice already fixed.</div></li>
+      <li><span class="m">C</span><div><b>1.0 = v0.3.</b> The first useful day is also stable. Con: export and API do not exist yet. Adding them is easy, but the promise covers little, and the system has only 7 days of testing on one server.</div></li>
+    </ol>
+    <div class="dep">Depends on: <a href="#C-RMP-6">C-RMP-6</a>. Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-4">
+    <div class="q"><span class="id">C-RMP-4</span>When do the storage levels (full, lean, meta, skip) and the provenance key come in?<span class="st pill open">open</span></div>
+    <p class="why">The plan of 2026-12-05 had only <code>full</code>, <code>header</code> and <code>skip</code>, with provenance always on. This site proposes four levels (<a href="config.html#storage-levels-per-kind">C-CFG-2</a>) and the <code>provenance</code> key, <code>"all"</code> or <code>"off"</code> (<a href="config.html#provenance-all-or-off">C-CFG-5</a>, which also decides if <code>"off"</code> keeps one row per event with the first relay and the first instant). They touch the <code>events</code> schema and the meaning of coverage. If they come in after the freeze, they cost a migration of the record.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>In the schema at the v0.2 freeze, in the configuration file at v0.3.</b> The level column and the version rule are already in the signed PR. The keys in <code>[collect]</code> come with the fixed format of v0.3. With <code>provenance = "off"</code> sessions are still written. Con: v0.2 grows by one property test and a few lines of DDL.</div></li>
+      <li><span class="m">B</span><div><b>Later, in v0.6, with a migration.</b> v0.2 stays narrower. Con: at v0.6 the record already has months of data; adding <code>meta</code> means touching rows already written or having two shapes.</div></li>
+      <li><span class="m">C</span><div><b>Never: only full, header and skip, provenance always on.</b> Like the original plan. Con: the small installation loses its main tool to fit on a 250 GB disk (<a href="deploy.html#small-machine">C-DEP-13</a>).</div></li>
+    </ol>
+    <div class="dep">Depends on: <a href="config.html#storage-levels-per-kind">C-CFG-2</a>, <a href="config.html#provenance-all-or-off">C-CFG-5</a>, <a href="data.html#one-event-four-levels">C-DATA-2</a>, <a href="config.html#storage-levels-per-kind">C-CFG-3</a>. Decided by: owner's choice, before the freeze.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-5">
+    <div class="q"><span class="id">C-RMP-5</span>On which sizes does the load test run before the stable release?<span class="st pill open">open</span></div>
+    <p class="why">Test L is fixed at <code>memory = "24GB"</code>. But the same binary must run on an 8 GB mini PC with 20 relays (<a href="deploy.html">small size</a>). No test today says if the memory quotas and limits hold there.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Large in v0.2 (24 GB, already decided) and small in v0.3 (8 GB, 20 relays, <code>small</code> profile), with their own pass values.</b> For the small one: rows 1, 3, 4 and 7 of test L, scaled to the profile; flat memory, 0 <code>oom_kill</code>. Con: one more long job for every release that touches writes.</div></li>
+      <li><span class="m">B</span><div><b>Only 24 GB.</b> One job. Con: the promise "same binary from laptop to server" stays unproven; the first to find a limit is the installer.</div></li>
+      <li><span class="m">C</span><div><b>Three sizes at every release.</b> Con: three times the machine time; the medium size adds little between the other two.</div></li>
+    </ol>
+    <div class="dep">Depends on: <a href="deploy.html#install-with-compose">C-DEP-4</a>, <a href="deploy.html#small-machine">C-DEP-13</a>. Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-6">
+    <div class="q"><span class="id">C-RMP-6</span>What do we promise installers before 1.0?<span class="st pill open">open</span></div>
+    <p class="why">Months pass between v0.3 and 1.0. Whoever installs v0.3 must know what can break at an upgrade.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>A small, written promise, from v0.3.</b> Data is never lost: forward-only migrations, automatic or with <code>--confirm</code>. <code>bigbrotr.toml</code>: keys are only added; a renamed key stays valid for one release with a warning. <code>--json</code>: the <code>format</code> field changes version if a field changes meaning. Everything else (commands, metrics, pages) can change, written in the notes. Con: it must be kept from v0.3 on.</div></li>
+      <li><span class="m">B</span><div><b>No promise before 1.0, as semver allows for 0.x.</b> Con: whoever installs v0.3 to collect data for months has no guarantee on their archive.</div></li>
+      <li><span class="m">C</span><div><b>Strict semver from v0.3.</b> Con: every rename becomes a major version while the product is still young.</div></li>
+    </ol>
+    <div class="dep">Depends on: <a href="deploy.html#upgrade-and-migrate">C-DEP-7</a>, <a href="deploy.html#upgrade-and-migrate">C-DEP-8</a>. Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-7">
+    <div class="q"><span class="id">C-RMP-7</span>What happens to data collected with v0.1 and v0.2?<span class="st pill open">open</span></div>
+    <p class="why">The v0.1 schema comes before the freeze. The v0.2 schema comes after it, but URL rules v1 and the registry arrive in v0.3. The plan says v0.1 and v0.2 data is throwaway. It is still open what its holders see.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Throwaway, and the program says so.</b> v0.1 and v0.2 ship with the tag and notes marked "preview". The v0.3 <code>migrate</code> rejects an older schema with a message that says why and which command deletes the test databases. Con: whoever tried v0.2 starts again from zero.</div></li>
+      <li><span class="m">B</span><div><b>A migration from v0.2 to v0.3.</b> Con: code and tests for data with no stable relay identity; the risk of carrying wrong ids forever.</div></li>
+      <li><span class="m">C</span><div><b>v0.1 and v0.2 are not releases: only <code>dev-SHA</code> images.</b> Con: no notes, no fixed point for whoever wants to follow development.</div></li>
+    </ol>
+    <div class="dep">Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-8">
+    <div class="q"><span class="id">C-RMP-8</span>Dates or criteria: what decides when a release ships?<span class="st pill open">open</span></div>
+    <p class="why">The long runs make the schedule uncertain. We must know what to do when a date arrives and the criteria do not pass.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Estimated dates, tag only when criteria pass, and a delay threshold.</b> After one week of delay the release gets thinner. What moves to the next one is written in <code>DECISIONS.md</code>; the remaining criteria stay whole. Con: public dates move.</div></li>
+      <li><span class="m">B</span><div><b>Fixed dates; at the date, what is missing is cut.</b> Predictable schedule. Con: cuts also happen inside the criteria, so a release ships with a failed test.</div></li>
+      <li><span class="m">C</span><div><b>No dates.</b> Con: no signal when a release gets too long.</div></li>
+    </ol>
+    <div class="dep">Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-9">
+    <div class="q"><span class="id">C-RMP-9</span>What do the lanes do while a release runs its long run?<span class="st pill open">open</span></div>
+    <p class="why">A 7-day test leaves the lanes idle. But a code change during the test makes it invalid.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>"Pull-ahead" issues of the next release, on a branch that the machine under test does not use.</b> Touching the write path under test is not allowed; it merges after the tag. Con: sometimes a pull-ahead must be rebased after a test fix.</div></li>
+      <li><span class="m">B</span><div><b>Wait.</b> No risk. Con: a month and a half of idle lanes over the whole train <span class="pill est">est</span>.</div></li>
+      <li><span class="m">C</span><div><b>Two releases in flight, each with its own machine.</b> Con: two environments, two tests, double the conflicts.</div></li>
+    </ol>
+    <div class="dep">Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-10">
+    <div class="q"><span class="id">C-RMP-10</span>I2P and Lokinet: a release of their own?<span class="st pill open">open</span></div>
+    <p class="why">Today the NIP-66 list has 0 I2P relays and 0 Lokinet relays <span class="pill meas">meas</span>. The work is small (one proxy and one router container per network) but it needs the v0.5 monitor.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Yes, v0.7, small and separate, after export and API.</b> It delays no contract. If it finds zero relays, it records this with the reason, and that is already a result. Con: a release cycle for little code.</div></li>
+      <li><span class="m">B</span><div><b>Inside v0.5, with Tor.</b> One cycle less. Con: v0.5 is already the release with the new lane and the 7-day test.</div></li>
+      <li><span class="m">C</span><div><b>After v0.11, with no date.</b> Con: nobody measures those networks today; it is one of the few data points only this tool would give.</div></li>
+    </ol>
+    <div class="dep">Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-11">
+    <div class="q"><span class="id">C-RMP-11</span>What are releases called outside the roadmap?<span class="st pill open">open</span></div>
+    <p class="why">Each release has a working name (tracer, skeleton, archive…). It is open if the name appears in GitHub titles and in the program output.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Number and one word in release titles ("v0.3.0 · archive"); only the number in the program.</b> <code>bigbrotr --version</code> prints <code>bigbrotr 0.3.0</code>, the tag is <code>v0.3.0</code>. The word helps to remember what was inside. Con: two names for the same thing in discussions.</div></li>
+      <li><span class="m">B</span><div><b>Only numbers everywhere.</b> Con: "v0.5" says nothing to whoever does not have the roadmap open.</div></li>
+      <li><span class="m">C</span><div><b>Names in the program too</b> (<code>bigbrotr 0.3.0 "archive"</code>). Con: one more text in the output, of no use to scripts.</div></li>
+    </ol>
+    <div class="dep">Decided by: owner's choice.</div>
+  </div>
+
+  <div class="choice" id="C-RMP-12">
+    <div class="q"><span class="id">C-RMP-12</span>What shape do the release notes have?<span class="st pill open">open</span></div>
+    <p class="why">The notes are what installers read before an upgrade. The owner wants few releases with real notes.</p>
+    <ol class="opts">
+      <li class="rec"><span class="m">★ A</span><div><b>Four fixed sections, written by hand.</b> "What you can do now" (what a user can do, as in the train table); "Upgrade" (migrations, new keys, what to check with <code>doctor</code>); "Measured" (the close numbers with their status); "Known limits". Con: half an hour of writing per release.</div></li>
+      <li><span class="m">B</span><div><b>Changelog generated from PR titles.</b> Zero work. Con: 30 lines of internal details, no upgrade instructions.</div></li>
+    </ol>
+    <div class="dep">Decided by: owner's choice.</div>
+  </div>
+</section>
+
+</main>
+</div>
+<script src="assets/shell.js"></script>
+</body>
+</html>

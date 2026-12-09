@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Plan</title>
+<link rel="icon" href="../brand/svg/favicon.svg">
+<link rel="stylesheet" href="../style/assets/style.css">
+<style>
+a.cid { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; padding: 2px 7px; margin: 2px 2px 2px 0; border-radius: var(--radius-sm); background: var(--surface-2); border: var(--hair) solid var(--line); color: var(--accent); text-decoration: none; }
+a.cid:hover { border-color: var(--accent); }
+.sessions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: var(--space-4); margin: var(--space-4) 0; }
+.session { background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius); padding: var(--space-4) var(--space-5); }
+.session .hd { display: flex; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; }
+.session .hd b.n { font-family: var(--font-mono); font-size: 12px; color: var(--accent); }
+.session h4 { margin: 0; }
+.session .when { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: var(--track-caps); }
+.session p { font-size: var(--text-sm); color: var(--ink-2); margin: var(--space-2) 0; }
+.steps { counter-reset: s; list-style: none; padding: 0; display: grid; gap: var(--space-2); }
+.steps li { counter-increment: s; position: relative; padding-left: 38px; min-height: 26px; max-width: 78ch; }
+.steps li::before { content: counter(s); position: absolute; left: 0; top: 1px; font-family: var(--font-mono); font-size: 12px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+details.more { margin: var(--space-4) 0; }
+details.more summary { cursor: pointer; font-family: var(--font-display); font-weight: 650; font-size: var(--text-lg); }
+.st-done { color: var(--live-ink); font-weight: 600; } .st-open { color: var(--rec-ink); font-weight: 600; } .st-todo { color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body>
+<header class="topbar"><a class="brand" href="../index.html"><img src="../brand/svg/mark.svg" alt=""><b>BigBrotr</b></a><span class="where">Plan · state on 2026-12-09</span><a class="xlink" href="../style/index.html">Design system →</a><a class="xlink" style="margin-left:8px" href="../preview/index.html">Product preview →</a></header>
+<div class="shell">
+<aside class="side" aria-label="Contents"><nav>
+<div class="grp">Plan</div>
+<a class="pg on" href="#top"><span class="n">00</span><span>The plan</span></a>
+<ul class="toc"><li><a href="#where-we-are">Where we are</a></li><li><a href="#owner-decisions">Owner decisions</a></li><li><a href="#corpus-studies">Corpus studies</a></li><li><a href="#wave-1">Wave 1</a></li><li><a href="#release-train">Release train</a></li><li><a href="#next-actions">Next actions</a></li></ul>
+<div class="grp">Other parts</div>
+<a class="pg" href="../style/index.html"><span class="n">↗</span><span>Design system</span></a>
+<a class="pg" href="../preview/index.html"><span class="n">↗</span><span>Product preview</span></a>
+</nav></aside>
+<main class="page" id="top">
+<div class="crumb"><a href="../index.html">BigBrotr</a> · Plan</div>
+<h1>The plan</h1>
+<p class="lead">What happens next, in what order, and what is in and out of scope. The product preview explains what BigBrotr is; this page says how it gets built. Only the next wave is planned in detail. Dates are weeks after T0, the day the owner approves wave 1.</p>
+<div class="stats">
+  <div class="stat"><b>4</b><span>owner decision sessions</span></div>
+  <div class="stat"><b>5</b><span>corpus studies before the freeze</span></div>
+  <div class="stat"><b>T0 + 9 w</b><span>v0.3, the first release to install <span class="pill est">est</span></span></div>
+  <div class="stat"><b>v0.1–v0.3</b><span>committed; the rest is direction</span></div>
+</div>
+
+<section class="s" id="where-we-are">
+<h2>Where we are</h2>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Step</th><th>State</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>Discovery and architecture studies</td><td class="st-done">done</td><td>Results are in the product preview. The study files are in the history of the archived BigBrotr/bigbrotr-lab, commit <code>9f82548</code>, folder <code>studies/</code>.</td></tr>
+<tr><td>Product preview: 15 pages, about 230 choices with a ★</td><td class="st-done">done</td><td><a href="../preview/index.html">preview/</a></td></tr>
+<tr><td>Brand and design system: Viewfinder</td><td class="st-done">done</td><td><a href="../style/index.html">style/</a>, <code>brand/</code>, <code>system/</code></td></tr>
+<tr><td>Owner decisions</td><td class="st-open">open</td><td><a href="#owner-decisions">Owner decisions</a></td></tr>
+<tr><td>Measurements on the real corpus (studies A, B1, B2, C, D)</td><td class="st-todo">not started</td><td><a href="#corpus-studies">Corpus studies</a></td></tr>
+<tr><td>Wave 1 issues, final form</td><td class="st-todo">to write</td><td><a href="#wave-1">Wave 1</a></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="s" id="owner-decisions">
+<h2>Owner decisions</h2>
+<p>Most choices need no session: their ★ stands, and it can change until the code that uses it is written. Only the choices that freeze with a release need the owner. Each id below opens the choice on its page. The full list is <a href="../preview/choices.html">All choices</a> → "What to decide first".</p>
+<div class="sessions">
+<div class="session"><div class="hd"><b class="n">D1</b><h4>Style and name</h4><span class="when">first · about 15 min</span></div>
+<p>Logo rendering, how the name is written, default web theme.</p>
+<a class="cid" href="../style/index.html#style-choices">C-STY-1</a> <a class="cid" href="../style/index.html#style-choices">C-STY-2</a> <a class="cid" href="../style/index.html#style-choices">C-STY-3</a></div>
+<div class="session"><div class="hd"><b class="n">D2</b><h4>Schema freeze</h4><span class="when">before T0 + 4 w</span></div>
+<p>These enter the stored record; changing them later means rewriting rows. C-DATA-6 also waits for study B1.</p>
+<a class="cid" href="../preview/config.html#C-CFG-2">C-CFG-2</a> <a class="cid" href="../preview/config.html#C-CFG-3">C-CFG-3</a> <a class="cid" href="../preview/config.html#C-CFG-4">C-CFG-4</a> <a class="cid" href="../preview/config.html#C-CFG-5">C-CFG-5</a> <a class="cid" href="../preview/roadmap.html#C-RMP-4">C-RMP-4</a> <a class="cid" href="../preview/data.html#C-DATA-2">C-DATA-2</a> <a class="cid" href="../preview/data.html#C-DATA-3">C-DATA-3</a> <a class="cid" href="../preview/data.html#C-DATA-6">C-DATA-6</a> <a class="cid" href="../preview/data.html#C-DATA-8">C-DATA-8</a> <a class="cid" href="../preview/data.html#C-DATA-9">C-DATA-9</a> <a class="cid" href="../preview/data.html#C-DATA-11">C-DATA-11</a> <a class="cid" href="../preview/data.html#C-DATA-13">C-DATA-13</a> <a class="cid" href="../preview/product.html#C-PRD-9">C-PRD-9</a> <a class="cid" href="../preview/product.html#C-PRD-13">C-PRD-13</a> <a class="cid" href="../preview/product.html#C-PRD-15">C-PRD-15</a> <a class="cid" href="../preview/system.html#C-SYS-10">C-SYS-10</a> <a class="cid" href="../preview/cli.html#C-CLI-10">C-CLI-10</a></div>
+<div class="session"><div class="hd"><b class="n">D3</b><h4>First installable release</h4><span class="when">before v0.3 work · T0 + 6 w</span></div>
+<p>From v0.3 the configuration file, the commands, the exit codes and the SQL views have users.</p>
+<a class="cid" href="../preview/product.html#C-PRD-2">C-PRD-2</a> <a class="cid" href="../preview/product.html#C-PRD-4">C-PRD-4</a> <a class="cid" href="../preview/cli.html#C-CLI-4">C-CLI-4</a> <a class="cid" href="../preview/product.html#C-PRD-14">C-PRD-14</a> <a class="cid" href="../preview/config.html#C-CFG-1">C-CFG-1</a> <a class="cid" href="../preview/config.html#C-CFG-6">C-CFG-6</a> <a class="cid" href="../preview/config.html#C-CFG-10">C-CFG-10</a> <a class="cid" href="../preview/config.html#C-CFG-22">C-CFG-22</a> <a class="cid" href="../preview/cli.html#C-CLI-1">C-CLI-1</a> <a class="cid" href="../preview/cli.html#C-CLI-2">C-CLI-2</a> <a class="cid" href="../preview/cli.html#C-CLI-7">C-CLI-7</a> <a class="cid" href="../preview/deploy.html#C-DEP-1">C-DEP-1</a> <a class="cid" href="../preview/deploy.html#C-DEP-3">C-DEP-3</a> <a class="cid" href="../preview/deploy.html#C-DEP-4">C-DEP-4</a> <a class="cid" href="../preview/api.html#C-API-1">C-API-1</a> <a class="cid" href="../preview/api.html#C-API-2">C-API-2</a> <a class="cid" href="../preview/api.html#C-API-4">C-API-4</a> <a class="cid" href="../preview/product.html#C-PRD-18">C-PRD-18</a> <a class="cid" href="../preview/roadmap.html#C-RMP-5">C-RMP-5</a> <span class="small muted">and the rest of that table</span></div>
+<div class="session"><div class="hd"><b class="n">D4</b><h4>Conflicts between pages</h4><span class="when">with D2</span></div>
+<p>One answer each, then written on every page ("Same question, several pages").</p>
+<ul class="small">
+<li>Retention window: <a class="cid" href="../preview/config.html#C-CFG-12">C-CFG-12</a> vs <a class="cid" href="../preview/deploy.html#C-DEP-15">C-DEP-15</a></li>
+<li>Read commands at v0.3: <a class="cid" href="../preview/product.html#C-PRD-8">C-PRD-8</a> vs <a class="cid" href="../preview/cli.html#C-CLI-2">C-CLI-2</a></li>
+<li>Proof classes: <a class="cid" href="../preview/product.html#C-PRD-13">C-PRD-13</a> <a class="cid" href="../preview/collect.html#C-COL-17">C-COL-17</a> <a class="cid" href="../preview/data.html#C-DATA-8">C-DATA-8</a></li>
+<li>Backup format: <a class="cid" href="../preview/data.html#C-DATA-16">C-DATA-16</a> <a class="cid" href="../preview/deploy.html#C-DEP-9">C-DEP-9</a></li>
+<li><code>provenance</code> values: <a class="cid" href="../preview/config.html#C-CFG-5">C-CFG-5</a> (<code>"first"</code> or <code>"off"</code>)</li>
+<li><code>init</code> examples: <code>--preset</code> → <code>--profile</code> (<a class="cid" href="../preview/product.html#C-PRD-4">C-PRD-4</a>)</li>
+</ul></div>
+</div>
+<h3>How a session works</h3>
+<ol class="steps">
+<li>The agent walks the owner through the choices of one session, page by page, in the preview.</li>
+<li>The owner answers "★" or picks another option.</li>
+<li>The agent writes each answer as a row in the product's <code>DECISIONS.md</code> and updates the preview pages in the same PR.</li>
+</ol>
+</section>
+
+<section class="s" id="corpus-studies">
+<h2>Corpus studies</h2>
+<p>The studies wait for no decision: they start at T0, in parallel with D2. Each one has its rule written before it runs: what it measures, which value passes, what changes if it fails. The study decides, not the person who runs it.</p>
+<div class="note">The corpus is <code>/work/archive/bigbrotr-python-2026/</code> on the development VM: 167,425,709 events, 3,864,316,584 sightings, 111 GB of Parquet <span class="pill meas">measured</span>. It is read-only and the only copy.</div>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Study</th><th>Issue</th><th>Question</th><th>Spikes in it</th><th>Settles</th></tr></thead>
+<tbody>
+<tr><td class="mono">A</td><td class="mono">g1</td><td>Corpus census: encrypted or opaque kinds, out-of-range <code>created_at</code>, densest month, oversized messages</td><td class="mono">—</td><td>class list, clamp, the month for B and C</td></tr>
+<tr><td class="mono">B1</td><td class="mono">g2</td><td>Bytes per row of <code>sightings</code>, with and without <code>pk8</code></td><td class="mono">S01 S02</td><td><a class="cid" href="../preview/data.html#C-DATA-6">C-DATA-6</a></td></tr>
+<tr><td class="mono">B2</td><td class="mono">g3</td><td>Month reads: kind feed, author timeline, relay-month, pages with bodies</td><td class="mono">S04 S05 S06 S16</td><td>read paths for v0.2</td></tr>
+<tr><td class="mono">C</td><td class="mono">g5 g6</td><td>Write path at density: 10.5 G sightings in one month through the real chain</td><td class="mono">—</td><td>epoch, batch and governor constants</td></tr>
+<tr><td class="mono">D</td><td class="mono">g4</td><td>Parquet layout: binary or hex ids, file and row-group size, reader times</td><td class="mono">S10 S11</td><td>export format</td></tr>
+</tbody></table></div>
+<p class="small muted">Durations <span class="pill est">est</span>: A, B1, B2 and D take about 10 days together; A runs in under 30 minutes; C needs its harness, a density run of about 9.7 h, then the study. The freeze lands at about T0 + 4 weeks.</p>
+<details class="more"><summary>The other spikes: one-line stubs until their wave</summary>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Spike</th><th>Question</th><th>Data</th><th>Release</th><th>In study</th></tr></thead>
+<tbody>
+<tr><td class="mono">S01</td><td>Confirm: Enum8 values added to a key column without a rewrite</td><td class="mono">empty tables</td><td class="mono">v0.5</td><td class="mono">B1</td></tr>
+<tr><td class="mono">S02</td><td>Bytes per row of <code>pk4</code> and <code>pk8</code> in <code>sightings</code>; TB at 10 G events for each layout</td><td class="mono">M1</td><td class="mono">v0.2</td><td class="mono">B1</td></tr>
+<tr><td class="mono">S03</td><td>Rows per day of <code>relay_author_day</code> with <code>pk8</code></td><td class="mono">ALL</td><td class="mono">v0.2</td><td class="mono">—</td></tr>
+<tr><td class="mono">S04</td><td>Kind feed and firehose pages with bodies; hybrid by kind density</td><td class="mono">M1, ALL, X10d</td><td class="mono">v0.2 / v0.9</td><td class="mono">B2</td></tr>
+<tr><td class="mono">S05</td><td>A derived <code>by_time</code> table: bytes, page with bodies</td><td class="mono">M1, X10d</td><td class="mono">v0.9</td><td class="mono">B2</td></tr>
+<tr><td class="mono">S06</td><td>Author timeline over all kinds via <code>author_kinds</code></td><td class="mono">M1, ALL, X10m</td><td class="mono">v0.2</td><td class="mono">B2</td></tr>
+<tr><td class="mono">S25</td><td>Scale-up: do read latencies hold at density ×10 and months ×10?</td><td class="mono">X10d, X10m</td><td class="mono">v0.2 to v0.9</td><td class="mono">—</td></tr>
+<tr><td class="mono">S07</td><td>Analysis 001 benchmark (A01–A08): ClickHouse equals DuckDB</td><td class="mono">ALL</td><td class="mono">v0.3</td><td class="mono">—</td></tr>
+<tr><td class="mono">S08</td><td><code>research</code> views keep key pushdown</td><td class="mono">ALL</td><td class="mono">v0.3</td><td class="mono">—</td></tr>
+<tr><td class="mono">S09</td><td>SQL quota calibration</td><td class="mono">ALL</td><td class="mono">v0.3</td><td class="mono">—</td></tr>
+<tr><td class="mono">S19</td><td>Engine floor for a small deployment</td><td class="mono">subset</td><td class="mono">v0.3 docs</td><td class="mono">—</td></tr>
+<tr><td class="mono">S20</td><td>Sidecar memory</td><td class="mono">live sidecars</td><td class="mono">v0.3 / v0.5</td><td class="mono">—</td></tr>
+<tr><td class="mono">S17</td><td>Current NIP-66 practice and target relay limits</td><td class="mono">real relays</td><td class="mono">v0.5</td><td class="mono">—</td></tr>
+<tr><td class="mono">S18</td><td>Python-era 30166 <code>d</code> forms and cadence on relays</td><td class="mono">real relays</td><td class="mono">v0.5</td><td class="mono">—</td></tr>
+<tr><td class="mono">S27</td><td>Real relay limits: <code>max_limit</code>, <code>COUNT</code>, NIP-77, <code>NEG-ERR</code></td><td class="mono">real relays</td><td class="mono">v0.5</td><td class="mono">—</td></tr>
+<tr><td class="mono">S28</td><td>Census round on all 19,286 corpus relays</td><td class="mono">real relays</td><td class="mono">v0.5</td><td class="mono">—</td></tr>
+<tr><td class="mono">S34</td><td>NIP-11 conformance rules v1 from the S28 documents</td><td class="mono">S28 output</td><td class="mono">v0.5</td><td class="mono">—</td></tr>
+<tr><td class="mono">S10</td><td>Parquet: binary or hex ids, file and row-group size, reader times</td><td class="mono">M1</td><td class="mono">v0.6</td><td class="mono">D</td></tr>
+<tr><td class="mono">S11</td><td>Export reproducibility and delta layout</td><td class="mono">M1</td><td class="mono">v0.6</td><td class="mono">D</td></tr>
+<tr><td class="mono">S12</td><td>Exact counts and distinct actors: cost and error</td><td class="mono">ALL</td><td class="mono">v0.6</td><td class="mono">—</td></tr>
+<tr><td class="mono">S22</td><td>Ordered read path for each API list resource, pages with bodies</td><td class="mono">M1, X10d</td><td class="mono">v0.6</td><td class="mono">—</td></tr>
+<tr><td class="mono">S26</td><td>Seal of a month at density</td><td class="mono">M1 at density</td><td class="mono">v0.6</td><td class="mono">—</td></tr>
+<tr><td class="mono">S29</td><td>Traffic of DVM kinds 5300, 5400, 5302 on relays</td><td class="mono">real relays</td><td class="mono">v0.6 / v0.9</td><td class="mono">—</td></tr>
+<tr><td class="mono">S32</td><td>Public read load against the insert chain</td><td class="mono">ALL or X10d</td><td class="mono">v0.6 / v0.9</td><td class="mono">—</td></tr>
+<tr><td class="mono">S13</td><td><em>current</em> build and the future-date rule</td><td class="mono">ALL</td><td class="mono">v0.8</td><td class="mono">—</td></tr>
+<tr><td class="mono">S14</td><td>Follow graph size and build time</td><td class="mono">ALL</td><td class="mono">v0.8 / v0.10</td><td class="mono">—</td></tr>
+<tr><td class="mono">S15</td><td>Replication and overlap pass on one month</td><td class="mono">M1</td><td class="mono">v0.8</td><td class="mono">—</td></tr>
+<tr><td class="mono">S16</td><td>Relay-month read against the 3 s trigger</td><td class="mono">M1, X10d</td><td class="mono">v0.8</td><td class="mono">B2</td></tr>
+<tr><td class="mono">S21</td><td>NIP-77 serving set build for a 1 M-id window</td><td class="mono">ALL</td><td class="mono">v0.9</td><td class="mono">—</td></tr>
+<tr><td class="mono">S23</td><td>ClickHouse text index cost and speed</td><td class="mono">M1</td><td class="mono">v0.9</td><td class="mono">—</td></tr>
+<tr><td class="mono">S24</td><td>Substring scan (<code>nsec1</code>) with and without an index</td><td class="mono">M1, ALL</td><td class="mono">v0.9</td><td class="mono">—</td></tr>
+<tr><td class="mono">S30</td><td><code>rmcp</code> against MCP spec 2026-07-28</td><td class="mono">none</td><td class="mono">v0.9</td><td class="mono">—</td></tr>
+</tbody></table></div>
+<p class="small muted">Data sets: <code>M1</code> the densest month; <code>ALL</code> the whole corpus, imported; <code>X10d</code> density ×10 and <code>X10m</code> months ×10, synthetic copies of <code>ALL</code> with rewritten ids.</p>
+</details>
+<h3>Removed from the plan (out of scope)</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Item</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>S31, Zenodo and Hugging Face upload trial</td><td>No dataset publishing.</td></tr>
+<tr><td>S33, home upload capacity over WireGuard</td><td>Personal infrastructure.</td></tr>
+<tr><td>The revocation part of S11; the wait of S10 and S28 for dataset and crawler-identity decisions</td><td>Tied to dataset publishing and crawler-identity policy.</td></tr>
+<tr><td>Draft issues o1, o3, o4, o5 (mirror volume, lead answers, off-host bucket, disk replacement)</td><td>Personal infrastructure; they belong to <code>BigBrotr/infra</code>.</td></tr>
+</tbody></table></div>
+</section>
+
+<section class="s" id="wave-1">
+<h2>Wave 1</h2>
+<p>The v0.1 tracer and the freeze studies. The starting point is the draft written before the design phase: 32 issues and a seed of the product repository (tools, CI, agent rules, migrations). It is in the history of the archived BigBrotr/bigbrotr-lab: <code>git checkout 9f82548 -- plan/draft-2026-12-09</code>. Its <code>DECISIONS.md</code>, <code>ROADMAP.md</code> and <code>docs/ARCHITECTURE.md</code> are out of date (open datasets, DOI, suppression, the old train) and are written again from these pages.</p>
+<div class="figure"><svg class="wide" viewBox="0 0 1000 200" role="img" aria-label="Wave 1: three chains">
+<text x="10" y="34" font-size="12" class="tm" style="font-family:var(--font-mono)">tracer</text>
+<rect x="120" y="10" width="118" height="38" rx="8" class="ba"/><text x="179.0" y="34" font-size="12" text-anchor="middle">a1 deps</text>
+<path d="M238 29 H256" class="ea"/><path d="M252 24 l6 5 l-6 5" class="ea"/>
+<rect x="260" y="10" width="118" height="38" rx="8" class="ba"/><text x="319.0" y="34" font-size="12" text-anchor="middle">w1 id, sig</text>
+<path d="M378 29 H396" class="ea"/><path d="M392 24 l6 5 l-6 5" class="ea"/>
+<rect x="400" y="10" width="118" height="38" rx="8" class="ba"/><text x="459.0" y="34" font-size="12" text-anchor="middle">w3 actor</text>
+<path d="M518 29 H536" class="ea"/><path d="M532 24 l6 5 l-6 5" class="ea"/>
+<rect x="540" y="10" width="118" height="38" rx="8" class="ba"/><text x="599.0" y="34" font-size="12" text-anchor="middle">w4 live</text>
+<path d="M658 29 H676" class="ea"/><path d="M672 24 l6 5 l-6 5" class="ea"/>
+<rect x="680" y="10" width="118" height="38" rx="8" class="ba"/><text x="739.0" y="34" font-size="12" text-anchor="middle">a4 collect</text>
+<path d="M798 29 H816" class="ea"/><path d="M812 24 l6 5 l-6 5" class="ea"/>
+<rect x="820" y="10" width="118" height="38" rx="8" class="ba"/><text x="879.0" y="34" font-size="12" text-anchor="middle">a6 image</text>
+<text x="10" y="102" font-size="12" class="tm" style="font-family:var(--font-mono)">store</text>
+<rect x="120" y="78" width="118" height="38" rx="8" class="bo"/><text x="179.0" y="102" font-size="12" text-anchor="middle">s1 migrations</text>
+<path d="M238 97 H256" class="ea"/><path d="M252 92 l6 5 l-6 5" class="ea"/>
+<rect x="260" y="78" width="118" height="38" rx="8" class="bo"/><text x="319.0" y="102" font-size="12" text-anchor="middle">s2 PG state</text>
+<path d="M378 97 H396" class="ea"/><path d="M392 92 l6 5 l-6 5" class="ea"/>
+<rect x="400" y="78" width="118" height="38" rx="8" class="bo"/><text x="459.0" y="102" font-size="12" text-anchor="middle">s3 writer</text>
+<path d="M518 97 H536" class="ea"/><path d="M532 92 l6 5 l-6 5" class="ea"/>
+<rect x="540" y="78" width="118" height="38" rx="8" class="bo"/><text x="599.0" y="102" font-size="12" text-anchor="middle">s4 chain</text>
+<path d="M658 97 H676" class="ea"/><path d="M672 92 l6 5 l-6 5" class="ea"/>
+<rect x="680" y="78" width="118" height="38" rx="8" class="bo"/><text x="739.0" y="102" font-size="12" text-anchor="middle">s5 doctor</text>
+<text x="10" y="170" font-size="12" class="tm" style="font-family:var(--font-mono)">studies</text>
+<rect x="120" y="146" width="118" height="38" rx="8" class="bw"/><text x="179.0" y="170" font-size="12" text-anchor="middle">A census</text>
+<path d="M238 165 H256" class="ea"/><path d="M252 160 l6 5 l-6 5" class="ea"/>
+<rect x="260" y="146" width="118" height="38" rx="8" class="bw"/><text x="319.0" y="170" font-size="12" text-anchor="middle">B1 bytes</text>
+<path d="M378 165 H396" class="ea"/><path d="M392 160 l6 5 l-6 5" class="ea"/>
+<rect x="400" y="146" width="118" height="38" rx="8" class="bw"/><text x="459.0" y="170" font-size="12" text-anchor="middle">C harness</text>
+<path d="M518 165 H536" class="ea"/><path d="M532 160 l6 5 l-6 5" class="ea"/>
+<rect x="540" y="146" width="118" height="38" rx="8" class="bw"/><text x="599.0" y="170" font-size="12" text-anchor="middle">density run</text>
+<path d="M658 165 H676" class="ea"/><path d="M672 160 l6 5 l-6 5" class="ea"/>
+<rect x="680" y="146" width="118" height="38" rx="8" class="bw"/><text x="739.0" y="170" font-size="12" text-anchor="middle">C study</text>
+<path d="M798 165 H816" class="ea"/><path d="M812 160 l6 5 l-6 5" class="ea"/>
+<rect x="820" y="146" width="118" height="38" rx="8" class="bw"/><text x="879.0" y="170" font-size="12" text-anchor="middle">freeze</text>
+</svg>
+<div class="cap">Three chains run together. The study chain is the longest: its density run takes hours, and every v0.2 change to the schema waits for the freeze.</div></div>
+<h3>Before the issues go to GitHub</h3>
+<ol class="steps">
+<li>Remove the draft issues o1, o3, o4 and o5.</li>
+<li>Apply the D1 answers. Apply the D2 answers where an issue touches the schema; elsewhere the issue uses the ★.</li>
+<li>Check each issue against the preview, above all <a href="../preview/collect.html">Collection</a>, <a href="../preview/flow.html">Queues</a>, <a href="../preview/data.html">Data model</a> and <a href="../preview/code.html">Code</a>. The expected output of each issue matches what the pages show.</li>
+<li>Keep the lanes and the critical path of <a href="../preview/roadmap.html">Releases and critical path</a>.</li>
+</ol>
+<div class="note o"><b>v0.1 exit.</b> 20 relays live for 65 minutes, every event verified (id and signature), and the write chain without loss.</div>
+</section>
+
+<section class="s" id="release-train">
+<h2>Release train</h2>
+<div class="figure"><svg class="wide" viewBox="0 0 1000 210" role="img" aria-label="Release train in weeks after T0">
+<rect x="40.0" y="96" width="276.0" height="10" rx="5" class="fa"/>
+<rect x="316.0" y="96" width="245.33333333333337" height="10" rx="5" class="fi" opacity=".55"/>
+<rect x="561.3333333333334" y="96" width="398.66666666666663" height="10" rx="5" class="fl"/>
+<line x1="40.0" x2="40.0" y1="112" y2="118" class="grid"/><text x="40.0" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">T0</text>
+<line x1="101.3" x2="101.3" y1="112" y2="118" class="grid"/><text x="101.3" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">2</text>
+<line x1="162.7" x2="162.7" y1="112" y2="118" class="grid"/><text x="162.7" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">4</text>
+<line x1="224.0" x2="224.0" y1="112" y2="118" class="grid"/><text x="224.0" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">6</text>
+<line x1="285.3" x2="285.3" y1="112" y2="118" class="grid"/><text x="285.3" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">8</text>
+<line x1="346.7" x2="346.7" y1="112" y2="118" class="grid"/><text x="346.7" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">10</text>
+<line x1="408.0" x2="408.0" y1="112" y2="118" class="grid"/><text x="408.0" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">12</text>
+<line x1="469.3" x2="469.3" y1="112" y2="118" class="grid"/><text x="469.3" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">14</text>
+<line x1="530.7" x2="530.7" y1="112" y2="118" class="grid"/><text x="530.7" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">16</text>
+<line x1="592.0" x2="592.0" y1="112" y2="118" class="grid"/><text x="592.0" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">18</text>
+<line x1="653.3" x2="653.3" y1="112" y2="118" class="grid"/><text x="653.3" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">20</text>
+<line x1="714.7" x2="714.7" y1="112" y2="118" class="grid"/><text x="714.7" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">22</text>
+<line x1="776.0" x2="776.0" y1="112" y2="118" class="grid"/><text x="776.0" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">24</text>
+<line x1="837.3" x2="837.3" y1="112" y2="118" class="grid"/><text x="837.3" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">26</text>
+<line x1="898.7" x2="898.7" y1="112" y2="118" class="grid"/><text x="898.7" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">28</text>
+<line x1="960.0" x2="960.0" y1="112" y2="118" class="grid"/><text x="960.0" y="134" font-size="11" text-anchor="middle" class="tm" style="font-family:var(--font-mono)">30</text>
+<text x="960.0" y="152" font-size="11" text-anchor="end" class="tm">weeks after T0</text>
+<line x1="162.7" x2="162.7" y1="40" y2="96" class="ed"/><circle cx="162.7" cy="101" r="7" class="fw"/><text x="162.7" y="32" font-size="12" text-anchor="middle" class="twarn" font-weight="600">key freeze</text>
+<circle cx="101.3" cy="101" r="8" class="fa" style="stroke:var(--surface);stroke-width:3"/>
+<line x1="101.3" x2="101.3" y1="70" y2="92" class="e"/>
+<text x="101.3" y="60" font-size="13" text-anchor="middle" font-weight="650">v0.1 tracer</text>
+<circle cx="224.0" cy="101" r="8" class="fa" style="stroke:var(--surface);stroke-width:3"/>
+<line x1="224.0" x2="224.0" y1="142" y2="162" class="e"/>
+<text x="224.0" y="178" font-size="13" text-anchor="middle" font-weight="650">v0.2 skeleton</text>
+<circle cx="316.0" cy="101" r="8" class="fa" style="stroke:var(--surface);stroke-width:3"/>
+<line x1="316.0" x2="316.0" y1="70" y2="92" class="e"/>
+<text x="316.0" y="60" font-size="13" text-anchor="middle" font-weight="650">v0.3 archive</text>
+<circle cx="377.3" cy="101" r="8" class="fi" style="stroke:var(--surface);stroke-width:3"/>
+<line x1="377.3" x2="377.3" y1="142" y2="162" class="e"/>
+<text x="377.3" y="178" font-size="13" text-anchor="middle" font-weight="650">v0.4 sync</text>
+<circle cx="469.3" cy="101" r="8" class="fi" style="stroke:var(--surface);stroke-width:3"/>
+<line x1="469.3" x2="469.3" y1="70" y2="92" class="e"/>
+<text x="469.3" y="60" font-size="13" text-anchor="middle" font-weight="650">v0.5 census</text>
+<circle cx="561.3" cy="101" r="8" class="fi" style="stroke:var(--surface);stroke-width:3"/>
+<line x1="561.3" x2="561.3" y1="142" y2="162" class="e"/>
+<text x="561.3" y="178" font-size="13" text-anchor="middle" font-weight="650">v0.6 export + API</text>
+<text x="760.7" y="84" font-size="12" text-anchor="middle" class="tm">v0.7–v0.11: later stubs, planned after v0.6</text>
+</svg>
+<div class="legend"><span><i style="background:var(--accent)"></i>committed, planned in detail</span><span><i style="background:var(--info)"></i>direction</span><span><i style="background:var(--line)"></i>later stubs</span><span><i style="background:var(--rec)"></i>key freeze</span></div>
+<div class="cap">All weeks <span class="pill est">est</span>. A release gets its tag only when its exit criteria pass; the long runs on the machine set most of the time.</div></div>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Release</th><th>Content</th><th>Commitment</th><th class="num">Ends</th></tr></thead>
+<tbody>
+<tr><td class="mono">v0.1 tracer</td><td>20 relays live, write chain, every event verified</td><td><b>wave 1</b></td><td class="num mono">T0 + 2 w</td></tr>
+<tr><td class="mono">freeze</td><td>Schema keys signed after D2 and studies A–C</td><td><b>wave 1</b></td><td class="num mono">T0 + 4 w</td></tr>
+<tr><td class="mono">v0.2 skeleton</td><td>History (REQ, NIP-77), flow control, load test, 72 h on 200 relays</td><td><b>wave 2</b></td><td class="num mono">T0 + 6 w</td></tr>
+<tr><td class="mono">v0.3 archive</td><td>All relays, SQL, import, backup: the first release to install</td><td><b>wave 3</b></td><td class="num mono">T0 + 9 w</td></tr>
+<tr><td class="mono">v0.4 sync</td><td>NIP-77 on every relay that supports it, audit, revisits by age</td><td>direction</td><td class="num mono">T0 + 11 w</td></tr>
+<tr><td class="mono">v0.5 census</td><td>Relay discovery, monitoring, optional NIP-66 with the user's key</td><td>direction</td><td class="num mono">T0 + 14 w</td></tr>
+<tr><td class="mono">v0.6 export + API</td><td>Parquet and JSONL export, HTTP API</td><td>direction</td><td class="num mono">T0 + 17 w</td></tr>
+<tr><td class="mono">v0.7–v0.11</td><td>I2P and Lokinet, analytics, archive relay and MCP, graph, web interface</td><td>later stubs</td><td class="num mono">after v0.6</td></tr>
+</tbody></table></div>
+<p>Why only v0.1–v0.3 are committed: the product is useful at v0.3. The earlier Rust plan was too heavy because it planned everything at once. Each later release is planned when it is next.</p>
+</section>
+
+<section class="s" id="next-actions">
+<h2>Next actions</h2>
+<div class="tablewrap"><table class="t">
+<thead><tr><th class="num">#</th><th>Who</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td>Owner</td><td>Review the design system, the product preview and this plan. Answer D1.</td></tr>
+<tr><td class="num">2</td><td>VM session</td><td>Set up the study engines in <code>/work/scratch</code>. Start study A.</td></tr>
+<tr><td class="num">3</td><td>VM session with the owner</td><td>Sessions D2 and D4. Write the answers into <code>DECISIONS.md</code> and the preview pages.</td></tr>
+<tr><td class="num">4</td><td>VM session</td><td>Studies B1, B2, C and D. The freeze PR, signed by the owner.</td></tr>
+<tr><td class="num">5</td><td>VM session</td><td>Write the wave 1 issues, open them on <code>BigBrotr/bigbrotr</code>, start the tracer. T0 is the day the owner approves this wave.</td></tr>
+</tbody></table></div>
+</section>
+</main>
+</div>
+</body>
+</html>

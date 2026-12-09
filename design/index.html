@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr Design</title>
+<link rel="icon" href="brand/svg/favicon.svg">
+<link rel="stylesheet" href="style/assets/style.css">
+<style>
+.hub { max-width: 1120px; margin: 0 auto; padding: 0 max(24px, env(safe-area-inset-right, 0px)) var(--space-9) max(24px, env(safe-area-inset-left, 0px)); }
+.hero { background: var(--bb-violet); color: var(--bb-cream); padding: var(--space-8) max(24px, env(safe-area-inset-left, 0px)) var(--space-7); }
+.hero .in { max-width: 1120px; margin: 0 auto; display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: var(--space-6); align-items: center; }
+.hero img { width: 150px; height: 150px; border-radius: 6px; box-shadow: 0 16px 48px rgba(10, 4, 20, 0.45); display: block; }
+.hero h1 { color: var(--bb-cream); margin: 0; font-size: clamp(40px, 6vw, 72px); }
+.hero p { color: var(--bb-cream); opacity: 0.9; margin: var(--space-2) 0 0; font-size: var(--text-lg); max-width: 60ch; }
+.hero .tag { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: var(--track-caps); text-transform: uppercase; opacity: 0.85; margin-bottom: var(--space-3); display: flex; align-items: center; gap: 10px; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--space-5); margin: var(--space-7) 0 var(--space-5); }
+.door { display: block; text-decoration: none; color: var(--ink); background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius-lg); padding: var(--space-6); transition: border-color var(--dur) var(--ease); }
+.door:hover { border-color: var(--accent); }
+.door h2 { margin: var(--space-2) 0 var(--space-2); }
+.door p { color: var(--ink-2); margin: 0 0 var(--space-4); }
+.door ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: var(--text-sm); }
+.door .go { display: inline-block; margin-top: var(--space-4); font-family: var(--font-display); font-weight: 650; color: var(--accent); }
+.where { margin-top: var(--space-7); }
+@media (max-width: 640px) { .hero .in { grid-template-columns: minmax(0, 1fr); } .hero img { width: 96px; height: 96px; } }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="in">
+    <img src="brand/svg/mark.svg" alt="The BigBrotr logo">
+    <div>
+      <div class="tag"><span class="recdot blink" aria-hidden="true"></span>Design · December 2026 · before the code</div>
+      <h1>BigBrotr</h1>
+      <p>Nostr Network Observatory. Here is everything to decide before writing the code: how the product looks and how it works.</p>
+    </div>
+  </div>
+</header>
+<div class="hub">
+  <div class="two">
+    <a class="door" href="style/index.html">
+      <div class="eyebrow">Part 1 · the brand</div>
+      <h2>Design system</h2>
+      <p>The <b>Viewfinder</b> style: the original logo as vector, colors with measured contrasts, typefaces, components, charts, terminal, web interface, documentation.</p>
+      <ul><li>7 pages</li><li>3 style choices to confirm (logo, name, theme)</li></ul>
+      <span class="go">Open the design system →</span>
+    </a>
+    <a class="door" href="preview/index.html">
+      <div class="eyebrow">Part 2 · the product</div>
+      <h2>Product preview</h2>
+      <p>The product before the code: what it does, how it works inside, how to configure and use it, how it is built. Each open choice has an id, the options and a recommendation.</p>
+      <ul><li>15 pages, from the vision to the releases</li><li>all choices collected on one page</li></ul>
+      <span class="go">Open the preview →</span>
+    </a>
+    <a class="door" href="plan/index.html">
+      <div class="eyebrow">Part 3 · the work</div>
+      <h2>Plan</h2>
+      <p>What happens next: the four owner decision sessions, the corpus studies, wave 1 and the release train in weeks after T0.</p>
+      <ul><li>1 page</li><li>every choice id links to its page</li></ul>
+      <span class="go">Open the plan →</span>
+    </a>
+  </div>
+
+  <section class="where">
+    <h2>Where it lives</h2>
+    <div class="tablewrap"><table class="t">
+      <thead><tr><th>Repository</th><th>Content</th><th>Visibility</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">BigBrotr/bigbrotr</td><td>The product: the Rust code, its plan files and these design pages, in one repository.</td><td>public</td></tr>
+        <tr><td class="mono">BigBrotr/bigbrotr · design/</td><td>These pages: brand (<code>brand/</code>), tokens and components (<code>system/</code>), design system (<code>style/</code>), product preview (<code>preview/</code>), plan (<code>plan/</code>). Published at bigbrotr.github.io/bigbrotr.</td><td>public</td></tr>
+        <tr><td class="mono">BigBrotr/website</td><td>The current site (documentation of the Python version); to be rebuilt in this style when the product exists.</td><td>public</td></tr>
+        <tr><td class="mono">BigBrotr/bigbrotr-python</td><td>The Python implementation, archived with all its history.</td><td>public, archived</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+</div>
+</body>
+</html>

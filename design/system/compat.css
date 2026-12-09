@@ -1,0 +1,4 @@
+/* Names used by the product preview pages, mapped onto the Viewfinder tokens. */
+:root { --ok: var(--live-ink); --ok-soft: var(--live-soft); --warn: var(--rec-ink); --warn-soft: var(--rec-soft);
+  --err: var(--alert-ink); --err-soft: var(--alert-soft); --accent-ink: var(--accent); --bg: var(--paper);
+  --font-body: var(--font-text); --term-cyan: var(--term-info); }
