@@ -20,7 +20,7 @@ The pages in `style/` show all of it. This file is the reference.
 | `fonts/` | The three font families as WOFF2, with their licences. The pages load them from here and work offline. |
 | `tokens.json` | Generated: every token per theme and the measured contrast of each text color. |
 | `build.py` | Writes `tokens.json`, `preview/assets/site.css` and `style/assets/style.css`, then runs the checks. |
-| `screens.py`, `publish-screens.sh` | Render the screenshots that the READMEs show and put them on the `screens` branch. |
+| `screens.py` | Renders the screenshots that the READMEs show into `screens/`. |
 
 Commands, from the repository root:
 

@@ -10,9 +10,9 @@ A surveillance monitor that keeps a careful log.
 
 The rules and values are in [`system/README.md`](../system/README.md) and [`system/tokens.css`](../system/tokens.css). This page shows the 7 HTML pages as images. To browse them, clone the repository and open `style/index.html`.
 
-![The cover, light theme](https://github.com/BigBrotr/design/blob/screens/style-index-cover-light.webp?raw=true)
+![The cover, light theme](../screens/style-index-cover-light.webp)
 
-[The same cover in the dark theme](https://github.com/BigBrotr/design/blob/screens/style-index-cover-dark.webp?raw=true)
+[The same cover in the dark theme](../screens/style-index-cover-dark.webp)
 
 **Contents** · [Overview](#overview) · [Foundations](#foundations) · [Components](#components) · [Data and charts](#data-and-charts) · [Terminal](#terminal) · [Web interface](#web-interface) · [Docs and sharing](#docs-and-sharing)
 
@@ -26,19 +26,19 @@ Page: [`style/index.html`](index.html)
 
 ### The idea
 
-![The idea](https://github.com/BigBrotr/design/blob/screens/style-index-idea.webp?raw=true)
+![The idea](../screens/style-index-idea.webp)
 
 ### Everything at a glance
 
-![Everything at a glance](https://github.com/BigBrotr/design/blob/screens/style-index-everything-at-a-glance.webp?raw=true)
+![Everything at a glance](../screens/style-index-everything-at-a-glance.webp)
 
 ### The pages of the system
 
-![The pages of the system](https://github.com/BigBrotr/design/blob/screens/style-index-pages.webp?raw=true)
+![The pages of the system](../screens/style-index-pages.webp)
 
 ### Style choices
 
-![Style choices](https://github.com/BigBrotr/design/blob/screens/style-index-style-choices.webp?raw=true)
+![Style choices](../screens/style-index-style-choices.webp)
 
 ## Foundations
 
@@ -48,27 +48,27 @@ Page: [`style/foundations.html`](foundations.html)
 
 ### The logo
 
-![The logo](https://github.com/BigBrotr/design/blob/screens/style-foundations-logo.webp?raw=true)
+![The logo](../screens/style-foundations-logo.webp)
 
 ### The name and the lockups
 
-![The name and the lockups](https://github.com/BigBrotr/design/blob/screens/style-foundations-name.webp?raw=true)
+![The name and the lockups](../screens/style-foundations-name.webp)
 
 ### Color
 
-![Color](https://github.com/BigBrotr/design/blob/screens/style-foundations-color.webp?raw=true)
+![Color](../screens/style-foundations-color.webp)
 
 ### Typefaces
 
-![Typefaces](https://github.com/BigBrotr/design/blob/screens/style-foundations-typefaces.webp?raw=true)
+![Typefaces](../screens/style-foundations-typefaces.webp)
 
 ### Spacing, shapes, motion
 
-![Spacing, shapes, motion](https://github.com/BigBrotr/design/blob/screens/style-foundations-spacing-shapes-motion.webp?raw=true)
+![Spacing, shapes, motion](../screens/style-foundations-spacing-shapes-motion.webp)
 
 ### The viewfinder and the log
 
-![The viewfinder and the log](https://github.com/BigBrotr/design/blob/screens/style-foundations-viewfinder.webp?raw=true)
+![The viewfinder and the log](../screens/style-foundations-viewfinder.webp)
 
 ## Components
 
@@ -78,27 +78,27 @@ Page: [`style/components.html`](components.html)
 
 ### Actions and fields
 
-![Actions and fields](https://github.com/BigBrotr/design/blob/screens/style-components-actions-and-fields.webp?raw=true)
+![Actions and fields](../screens/style-components-actions-and-fields.webp)
 
 ### State, labels, identifiers
 
-![State, labels, identifiers](https://github.com/BigBrotr/design/blob/screens/style-components-state-labels-identifiers.webp?raw=true)
+![State, labels, identifiers](../screens/style-components-state-labels-identifiers.webp)
 
 ### Numbers and tables
 
-![Numbers and tables](https://github.com/BigBrotr/design/blob/screens/style-components-numbers-and-tables.webp?raw=true)
+![Numbers and tables](../screens/style-components-numbers-and-tables.webp)
 
 ### Cards, alerts, code
 
-![Cards, alerts, code](https://github.com/BigBrotr/design/blob/screens/style-components-cards-alerts-code.webp?raw=true)
+![Cards, alerts, code](../screens/style-components-cards-alerts-code.webp)
 
 ### The choice
 
-![The choice](https://github.com/BigBrotr/design/blob/screens/style-components-choice.webp?raw=true)
+![The choice](../screens/style-components-choice.webp)
 
 ### Empty states and waits
 
-![Empty states and waits](https://github.com/BigBrotr/design/blob/screens/style-components-empty-states-and-waits.webp?raw=true)
+![Empty states and waits](../screens/style-components-empty-states-and-waits.webp)
 
 ## Data and charts
 
@@ -108,15 +108,15 @@ Page: [`style/data.html`](data.html)
 
 ### Rules
 
-![Rules](https://github.com/BigBrotr/design/blob/screens/style-data-rules.webp?raw=true)
+![Rules](../screens/style-data-rules.webp)
 
 ### The palettes, validated
 
-![The palettes, validated](https://github.com/BigBrotr/design/blob/screens/style-data-palettes-validated.webp?raw=true)
+![The palettes, validated](../screens/style-data-palettes-validated.webp)
 
 ### The product charts
 
-![The product charts](https://github.com/BigBrotr/design/blob/screens/style-data-product-charts.webp?raw=true)
+![The product charts](../screens/style-data-product-charts.webp)
 
 ## Terminal
 
@@ -126,19 +126,19 @@ Page: [`style/terminal.html`](terminal.html)
 
 ### How it talks
 
-![How it talks](https://github.com/BigBrotr/design/blob/screens/style-terminal-how-it-talks.webp?raw=true)
+![How it talks](../screens/style-terminal-how-it-talks.webp)
 
 ### Colors
 
-![Colors](https://github.com/BigBrotr/design/blob/screens/style-terminal-colors.webp?raw=true)
+![Colors](../screens/style-terminal-colors.webp)
 
 ### Examples
 
-![Examples](https://github.com/BigBrotr/design/blob/screens/style-terminal-examples.webp?raw=true)
+![Examples](../screens/style-terminal-examples.webp)
 
 ### Logs
 
-![Logs](https://github.com/BigBrotr/design/blob/screens/style-terminal-logs.webp?raw=true)
+![Logs](../screens/style-terminal-logs.webp)
 
 ## Web interface
 
@@ -148,15 +148,15 @@ Page: [`style/web.html`](web.html)
 
 ### Status, dark theme
 
-![Status, dark theme](https://github.com/BigBrotr/design/blob/screens/style-web-status-dark-theme.webp?raw=true)
+![Status, dark theme](../screens/style-web-status-dark-theme.webp)
 
 ### Relay list, light theme
 
-![Relay list, light theme](https://github.com/BigBrotr/design/blob/screens/style-web-relay-list-light-theme.webp?raw=true)
+![Relay list, light theme](../screens/style-web-relay-list-light-theme.webp)
 
 ### An event and its provenance
 
-![An event and its provenance](https://github.com/BigBrotr/design/blob/screens/style-web-event.webp?raw=true)
+![An event and its provenance](../screens/style-web-event.webp)
 
 ## Docs and sharing
 
@@ -166,16 +166,16 @@ Page: [`style/docs.html`](docs.html)
 
 ### The README
 
-![The README](https://github.com/BigBrotr/design/blob/screens/style-docs-readme.webp?raw=true)
+![The README](../screens/style-docs-readme.webp)
 
 ### The documentation site
 
-![The documentation site](https://github.com/BigBrotr/design/blob/screens/style-docs-documentation-site.webp?raw=true)
+![The documentation site](../screens/style-docs-documentation-site.webp)
 
 ### Share image
 
-![Share image](https://github.com/BigBrotr/design/blob/screens/style-docs-share-image.webp?raw=true)
+![Share image](../screens/style-docs-share-image.webp)
 
 ---
 
-Screenshots are generated by `system/screens.py` and live on the `screens` branch.
+Screenshots are generated by `system/screens.py` into `screens/`.

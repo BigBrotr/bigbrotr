@@ -1,7 +1,6 @@
 """Render the screenshots that the READMEs show.
 
-    uv run --with playwright --with pillow python3 system/screens.py OUTDIR
-    system/publish-screens.sh OUTDIR     replace the `screens` branch with OUTDIR (one commit)
+    uv run --with playwright --with pillow python3 system/screens.py screens
 
 Writes WebP files:
     style-<page>-<section>.webp        each section of the design-system pages, light theme

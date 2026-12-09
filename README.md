@@ -4,7 +4,7 @@
 
 This repository shows what BigBrotr is and how it looks, before the code. The product is in [BigBrotr/bigbrotr](https://github.com/BigBrotr/bigbrotr). The work plan is in BigBrotr/bigbrotr-lab (`plan/PLAN.md`).
 
-![Viewfinder, the BigBrotr design system](https://github.com/BigBrotr/design/blob/screens/style-index-cover-light.webp?raw=true)
+![Viewfinder, the BigBrotr design system](screens/style-index-cover-light.webp)
 
 ## The two parts
 
@@ -17,7 +17,7 @@ The READMEs show every page as images, so you can read everything on GitHub. To 
 
 | Design system | Product preview |
 |---|---|
-| ![](https://github.com/BigBrotr/design/blob/screens/style-index-everything-at-a-glance.webp?raw=true) | ![](https://github.com/BigBrotr/design/blob/screens/preview-index.webp?raw=true) |
+| ![](screens/style-index-everything-at-a-glance.webp) | ![](screens/preview-index.webp) |
 
 ## Folders
 
@@ -25,6 +25,7 @@ The READMEs show every page as images, so you can read everything on GitHub. To 
 |---|---|
 | `brand/` | The logo, traced from the original drawing, and every variant. The wordmark, the source fonts and the share image. See [`brand/README.md`](brand/README.md). |
 | `system/` | Viewfinder as code: tokens, components, self-hosted fonts, and the scripts that build, check and photograph the pages. See [`system/README.md`](system/README.md). |
+| `screens/` | Generated screenshots of every page, used by the READMEs. |
 | `style/` | The design system as 7 pages. |
 | `preview/` | The product preview as 15 pages. |
 
@@ -34,11 +35,10 @@ The READMEs show every page as images, so you can read everything on GitHub. To 
 uv run --with fonttools brand/tools/build.py                        # logo, wordmark and lockup SVGs
 python3 system/build.py                                             # stylesheets and tokens.json, then the checks
 python3 system/build.py --check                                     # checks only: contrast, no color literals, files up to date
-uv run --with playwright --with pillow python3 system/screens.py OUT   # screenshots for the READMEs
-system/publish-screens.sh OUT                                       # replace the screens branch with them
+uv run --with playwright --with pillow python3 system/screens.py screens   # screenshots for the READMEs
 ```
 
-Never edit generated files by hand: `brand/svg/*`, `system/tokens.json`, `preview/assets/site.css` and `style/assets/style.css`.
+Never edit generated files by hand: `brand/svg/*`, `screens/*`, `system/tokens.json`, `preview/assets/site.css` and `style/assets/style.css`.
 
 ## Status
 
