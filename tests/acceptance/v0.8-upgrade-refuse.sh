@@ -6,8 +6,8 @@
 # candidate build (docs/spec/cli.md#upgrade): BUILD names the folder of its compose.yaml and SHA256SUMS; without it the
 # script downloads the artefacts of the green push run of ci.yml for the commit of HEAD (docs/spec/code.md#ci).
 # In a temporary folder (TMPDIR), with its own Compose project, the script:
-# 1. installs the tag before with `init --yes --relays seeds:20 --since none`, runs `docker compose up -d --wait` and
-#    lets collect run for 600 s; the record must then hold events (its own SQL), so the database is not empty;
+# 1. installs the tag before with `init --yes --relays seeds:20 --since none`, runs `docker compose up -d`, waits for its
+#    `migrate` to exit 0 and lets collect run for 600 s; the record must then hold events (its own SQL), so the database is not empty;
 # 2. stops every service but the two engines and takes a snapshot with its own SQL: in ClickHouse each table and view
 #    of the databases bigbrotr and bb with its engine, row count and DDL hash; in PostgreSQL each table of the schema
 #    public with its exact row count, and every column with its type (the ledgers schema_migrations included);
@@ -66,7 +66,10 @@ cp "$dir/old/compose.yaml" "$dir/install/"
 cd "$dir/install"
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work "$old_image" init --yes --relays seeds:20 --since none \
   > init.log 2>&1 || { tail -n 20 init.log >&2; fail "init --yes of $PREV_TAG failed"; }
-docker compose up -d --wait > /dev/null 2>&1 || fail "the stack of $PREV_TAG does not start"
+docker compose up -d > /dev/null 2>&1 || fail "the stack of $PREV_TAG does not start"
+code=$(docker wait "$(docker compose ps -a -q migrate)") || code=unknown
+[ "$code" = 0 ] || fail "migrate of $PREV_TAG exited $code on its empty database"
+sleep 10; docker compose ps --status running --services | grep -qx collect || fail "collect of $PREV_TAG does not run"
 ch() { docker compose exec -T -e CLICKHOUSE_PASSWORD="$(cat secrets/ch_admin)" clickhouse clickhouse-client --user admin --query "$1" < /dev/null; }
 pg() { docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -At -v ON_ERROR_STOP=1 -c "$1" < /dev/null; }
 sleep "$COLLECT_S"
