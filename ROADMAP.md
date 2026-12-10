@@ -21,7 +21,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | v0.7 stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): upgrade from v0.6; every remaining critical mechanism reviewed; every threat has its test |
 | v0.8 analytics | read propagation in seconds, selective availability, deletion compliance, events every relay lost, evidence of censorship | [table](docs/EXIT.md#v0.8): each table equals its reference query on a fixture |
 | v0.9 protocols | sync from an archive relay (NIP-77 server), search with NIP-50 | [table](docs/EXIT.md#v0.9): relay equals HTTP on 1,000 filters; strfry syncs from the archive relay |
-| v0.10 graph | read relay quality, ranking (personalized PageRank), zap totals, NIP-85 assertions | [table](docs/EXIT.md#v0.10): ranking converges on the corpus graph; NIP-85 events verify |
+| v0.10 graph | read relay quality, ranking (personalized PageRank), zap totals, NIP-85 assertions | [table](docs/EXIT.md#v0.10): ranking converges on a graph of the installation's own record; NIP-85 events verify |
 | v1.0 validate | install for real use and keep the data; upgrade from the release before | [table](docs/EXIT.md#v1.0): every long proof; both freezes |
 
 ## How the work is ordered
@@ -61,7 +61,7 @@ They run now on this machine, beside the build, and gate no stage. Each is a `St
 | Multi-month | 6 full months, then one history sync into all 6 | partitions |
 | Corpus census rest | `created_at` outside 2020-2039; messages over 512 KiB | types, limits |
 | Live `first_seen` in ms | the cost per sighting (estimate +1.25 B) on the staging record | time units |
-| Parquet types | each column type round-trips through Parquet and DuckDB on one corpus partition (full density: v1.0) | types |
+| Parquet types | each column type round-trips through Parquet and DuckDB on one test corpus partition (full density: v1.0) | types |
 | NIP-77 share | one hour over the NIP-66 relay list: the share `f` of relays where `NEG-OPEN` completes | the NIP-77 bytes value |
 | Sessions bytes per day | `sessions` bytes per day on the soak (estimate 15 B per event) | codecs |
 
@@ -119,4 +119,4 @@ Each is a `needs-owner` issue of its stage, with the exact command. Only the pro
 | A conversation with the NIP-66 author, then the small upstream PR; close PR #2241 when it is ready | v0.5 |
 | The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | v1.0 |
 | Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v1.0 |
-| The production install and its `identity_key`; a last event under the old NIP-66 key of the Python predecessor | v1.0 |
+| The production install and its `identity_key` | v1.0 |

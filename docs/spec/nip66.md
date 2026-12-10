@@ -2,7 +2,7 @@
 
 BigBrotr measures relays ([census.md](census.md)) and stores every measurement first. Publication is a second, optional step: when the user turns it on, the census publishes NIP-66 events signed by the installation's identity key. By default an event carries today's NIP-66 tags unchanged, plus two small additions that are proposed upstream: an `expiration` and one `c` outcome tag per check. The other facts (TLS, DNS, network, HTTP, write retention) stay in storage, SQL and the API; publishing them as extra tags is an opt-in setting, declared by one tag in the monitor's own 10166. No monitor has to adopt BigBrotr's format, and no reader breaks.
 
-Numbers marked (measured) name their source: the Python corpus (2026-03-15 to 2026-06-15), or live public relays read on 2026-12-10.
+Numbers marked (measured) name their source: the test corpus (2026-03-15 to 2026-06-15), or live public relays read on 2026-12-10.
 
 <a id="scope"></a>
 ## Scope
@@ -46,10 +46,10 @@ Decides: none.
 | W9 | `T` points to an issue, not a list | live: `T` in 1.2% of events (measured) |
 | W10 | `g` precision is free; monitors write ladders | live: 7.4 `g` tags per event on average, up to 27 (measured) |
 | W11 | `l`/`L` used but not defined; namespaces differ per monitor | live: `countryCode`, `host.asn`, `host.as`, `ISO-639-1`, `nip11.version`, … (measured) |
-| W12 | read and write RTT have no definition | the Python monitor counted "no events returned" as a read failure: 198,575 checks (measured, corpus) |
-| W13 | content size unbounded | NIP-11 documents: p50 663 B, p99 1,174 B, max 87,453 B (measured, corpus) |
+| W12 | read and write RTT have no definition | the crawler of the test corpus counted "no events returned" as a read failure: 198,575 checks (measured, test corpus) |
+| W13 | content size unbounded | NIP-11 documents: p50 663 B, p99 1,174 B, max 87,453 B (measured, test corpus) |
 | W14 | common tags not in the text: `s`, `p`, `r`, `client`, `W`, `l`/`L` | live (measured) |
-| W15 | kind 30166 is also used by relays to describe themselves | 469 keys published 30166 in the corpus window, 42 with `rtt-open` (measured) |
+| W15 | kind 30166 is also used by relays to describe themselves | 469 keys published 30166 in the test corpus window, 42 with `rtt-open` (measured) |
 | W16 | no version or extension marker | nostr.watch writes `["l","draft7","nip66.draft"]` (measured, live) |
 | W17 | no vantage, data source or probe definition | text |
 
@@ -297,7 +297,7 @@ Measured on example 1 below: 38 tags, about 1.6 KB signed with a 0.5 KB NIP-11 d
 | layer 2 | up to 11 `c` + `expiration` = 12 |
 | extended (opt-in) | about 15 |
 
-Relays with low limits exist: 200 hosts of the corpus state `max_event_tags`, 33 of them 100 or less, a few 10 or 14 (measured); strfry's default is 2,000.
+Relays with low limits exist: 200 hosts of the test corpus state `max_event_tags`, 33 of them 100 or less, a few 10 or 14 (measured); strfry's default is 2,000.
 
 Rule: the builder makes one event for the strictest publish relay, from the `max_event_tags` and `max_message_length` that the census read in their NIP-11. A publish relay that the census does not measure gets its NIP-11 fetched by the deliverer at start and once a day, through the dial guard; a publish relay without these limits counts as having none. Over a limit, it drops in this order:
 
@@ -314,7 +314,7 @@ Decides: R-37.
 <a id="cadence"></a>
 ## When a 30166 is published
 
-- Every 14,400 s per relay (the Python cadence), and at once when the tag set changes, at most once per hour per relay. A change is any tag change other than the `rtt-*` values, `c` times, `write-age` and `expiration`. About 10,800 events per day at 1,800 relays (estimate: 1,800 × 6, plus changes).
+- Every 14,400 s per relay (the cadence of the crawler of the test corpus), and at once when the tag set changes, at most once per hour per relay. A change is any tag change other than the `rtt-*` values, `c` times, `write-age` and `expiration`. About 10,800 events per day at 1,800 relays (estimate: 1,800 × 6, plus changes).
 - Only for relays that are up by rule G1 ([rules](#rules)).
 - Never for `flaky`, `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for a relay whose latest round was refused, never for candidates, never from an unknown round. Such a relay gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
 - Never re-dated: a value older than 28,800 s is left out, not refreshed.

@@ -5,10 +5,10 @@ Every table and view of BigBrotr: DDL, keys, codecs, partitions, compaction, exa
 
 Where a number comes from:
 
-- **corpus**: the Python predecessor archive, 167,425,709 events and 3,864,316,584 address sightings (2026-03-15 to 2026-06-15), loaded into ClickHouse 26.8.59.11 in this DDL.
-- **bucket 00**: a random 1/16 of the corpus (10,466,541 events, 241,554,259 address sightings).
+- **test corpus**: the test corpus of [README.md#vocabulary](README.md#vocabulary), 167,425,709 events and 3,864,316,584 address sightings (2026-03-15 to 2026-06-15), loaded into ClickHouse 26.8.59.11 in this DDL.
+- **bucket 00**: a random 1/16 of the test corpus (10,466,541 events, 241,554,259 address sightings).
 - **development disk**: a QEMU virtual disk on a stripe of two SATA SSDs, 28 vCPU, 72 GB RAM. It is not a production disk. Every time and rate marked `(measured)` comes from this machine.
-- **audit studies**: checks run on the same corpus and machine for the design audit of 2026-12-10 (study 1: kind shares on buckets 00 and 01; study 5 and its follow-up checks: the whole corpus in ClickHouse 26.8.59.11, with the replay rows of test r2 still in `events` and `sightings`).
+- **audit studies**: checks run on the same test corpus and machine for the design audit of 2026-12-10 (study 1: kind shares on buckets 00 and 01; study 5 and its follow-up checks: the whole test corpus in ClickHouse 26.8.59.11, with the replay rows of test r2 still in `events` and `sightings`).
 
 <a id="engines"></a>
 ## Engines and families
@@ -62,8 +62,8 @@ Decides: —
 
 | Table | Engine | Family | One row is | Rows per event | Bytes per event | Release |
 |---|---|---|---|---|---|---|
-| `events` | ClickHouse | record | a signed event at the level of its kind | 1 | 447.1 at `full` (measured, corpus); about 282 at the default levels (estimate, [#kind-groups](#kind-groups)) | v0.1 |
-| `sightings` | ClickHouse | record | the address of relay R served or announced event E; first time, by method and source | 9.69 per canonical relay; 23.08 per address (measured, corpus) | 52.1 (measured, one row per canonical relay); 69.3 (measured, one row per address) | v0.1 |
+| `events` | ClickHouse | record | a signed event at the level of its kind | 1 | 447.1 at `full` (measured, test corpus); about 282 at the default levels (estimate, [#kind-groups](#kind-groups)) | v0.1 |
+| `sightings` | ClickHouse | record | the address of relay R served or announced event E; first time, by method and source | 9.69 per canonical relay; 23.08 per address (measured, test corpus) | 52.1 (measured, one row per canonical relay); 69.3 (measured, one row per address) | v0.1 |
 | `sessions` | ClickHouse | record | one request to one relay: method, access, window, outcome | ≪ 1 | 15 in total with the census tables (estimate) | v0.1 |
 | `transitions`, `retention` | ClickHouse | record | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit session | not measured | not measured | v0.5 |
 | `relays`, `hosts` | ClickHouse | record | copy of a registry row | — | — | v0.1, v0.3 |
@@ -165,7 +165,7 @@ The installer sets a level per kind in `bigbrotr.toml` ([config.md#levels](confi
 
 | Level | Value | `content` | `tags` | `sig` | Rows in `tags`, `sightings` | Bytes per event in `events` |
 |---|---|---|---|---|---|---|
-| `full` | 30 | kept | kept | kept | yes, yes | 447.1 (measured, corpus) |
+| `full` | 30 | kept | kept | kept | yes, yes | 447.1 (measured, test corpus) |
 | `lean` | 20 | `''` | kept | kept | yes, yes | about 169 (estimate: 447.1 measured minus the 278.4 of `content`) |
 | `meta` | 10 | `''` | `[]` | zeros | no, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7) |
 | `skip` | — | not written | — | — | no, no | 0; the session counts the event (`skipped` in `sessions.rejected`) |
@@ -198,9 +198,9 @@ Shares of events and of raw content bytes (measured, audit study 1, buckets 00 a
 | eight social kinds | 0, 1, 3, 5, 6, 7, 9735, 10002 | 75.8% | 20.9% | not measured apart |
 | kind 7 (reactions) | | 23.1% | 0.12% | — |
 | ephemeral | 20000 to 29999 | 0.76% | 0.32% | — (default `skip`) |
-| all kinds | | 100% | 100% (539 B raw per event on the whole corpus) | 299 B proxy; 278.4 B in ClickHouse |
+| all kinds | | 100% | 100% (539 B raw per event on the whole test corpus) | 299 B proxy; 278.4 B in ClickHouse |
 
-The `encrypted` shares agree with the 9.8% of events and 43.5% of raw content bytes of [config.md#encrypted](config.md#encrypted) (same sample, rounded). The compressed share (59.5%) is higher than the raw share because ciphertext does not compress, while text does. Fifteen kinds hold 90% of events, 64 hold 99%, 265 hold 99.9% (measured, same sample). Text kinds with large content are in no group (kind 1: 15.02% of the content bytes of the whole corpus; DVM results 6300 and 6314: 5.83% and 1.41%).
+The `encrypted` shares agree with the 9.8% of events and 43.5% of raw content bytes of [config.md#encrypted](config.md#encrypted) (same sample, rounded). The compressed share (59.5%) is higher than the raw share because ciphertext does not compress, while text does. Fifteen kinds hold 90% of events, 64 hold 99%, 265 hold 99.9% (measured, same sample). Text kinds with large content are in no group (kind 1: 15.02% of the content bytes of the whole test corpus; DVM results 6300 and 6314: 5.83% and 1.41%).
 
 Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 64 B (52.1 measured plus about 12 B for millisecond times), locators and statistics 117 B (80 B at `meta`, no `tags` rows), other record rows 15 B:
 
@@ -252,7 +252,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
 |---|---|
 | `created_at`, `id` | First in the key. A month or a NIP-77 window is one contiguous range; "which relays had E" reads one granule. |
 | `relay` | Registry number of the address that produced the row, 4 bytes, never reused, even after a restore. Imports included: an imported row names the address the source names. An address that is, or later becomes, an alias keeps its own rows; reads count them under its canonical relay through the relay map ([#canonical](#canonical)). So an alias decision is never written into the record, and a wrong one is undone by one map row. |
-| `method` | The evidence class, in the key, so the first time of each class stays. `live`: arrived on a live subscription. `req`: served on request. `neg`: only announced in a NIP-77 set; it means "announced", not "served" ([collect.md#nip77](collect.md#nip77)). `import`: an imported row whose source names no live method (the corpus crawl times, a JSONL dump, [#import](#import)). The three `*_auth` values are the same classes seen after NIP-42 AUTH; they are written only when `[collect] auth = "on"` ([collect.md#auth](collect.md#auth)). Surfaces show them as the base method plus `access = 'auth'`. |
+| `method` | The evidence class, in the key, so the first time of each class stays. `live`: arrived on a live subscription. `req`: served on request. `neg`: only announced in a NIP-77 set; it means "announced", not "served" ([collect.md#nip77](collect.md#nip77)). `import`: an imported row whose source names no live method (a JSONL dump, [#import](#import)). The three `*_auth` values are the same classes seen after NIP-42 AUTH; they are written only when `[collect] auth = "on"` ([collect.md#auth](collect.md#auth)). Surfaces show them as the base method plus `access = 'auth'`. |
 | `src` | The source of the row, in the key: `0` for this installation, `N` for the import run `imports.id = N`. An imported row never takes the key of a local row, so it never replaces a local `first_seen`, and one import is removed with one delete `WHERE src = N` ([#import](#import)). Cost: 0.0007 B per sighting (measured, infra probe M9a, one value in this key position); a few values per event stay near that. |
 | `first_seen` | The merge keeps the minimum per key. Milliseconds keep the order between relays; seconds would turn half of the comparisons into ties. |
 | `ins` | The merge keeps the minimum: the insert day of the first row of this key. |
@@ -270,7 +270,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
 
 **Provenance `off`.** No sighting row is written and no relay link is kept ([config.md#provenance](config.md#provenance)). Provenance can be turned off and on again; `config_log` records each period. A period without provenance reads "not recorded", never "zero relays" ([#views](#views)). Without sightings, a NIP-77 session compares the relay's set against the global id set from `events` for the window (no per-relay local set), and the dedupe map loads its windows from `events` and `id_index` ([collect.md#dedupe-map](collect.md#dedupe-map)).
 
-Bytes per row (measured): 3.00 B per address row on the whole corpus (23.08 rows per event, 69.3 B per event); 5.38 B per row when the rows of one canonical relay are merged (9.69 rows per event, 52.1 B per event: the id repeats less). The `id` column costs 3.4 B of the 5.38. Live collection never connects an address already known as an alias, so live rows are close to one per canonical relay; the corpus import keeps its address rows ([#import](#import)). The corpus `first_seen` is a crawl time in whole seconds; live times in milliseconds will cost about 1.25 B more per row (estimate).
+Bytes per row (measured): 3.00 B per address row on the whole test corpus (23.08 rows per event, 69.3 B per event); 5.38 B per row when the rows of one canonical relay are merged (9.69 rows per event, 52.1 B per event: the id repeats less). The `id` column costs 3.4 B of the 5.38. Live collection never connects an address already known as an alias, so live rows are close to one per canonical relay; an import keeps the address rows of its source ([#import](#import)). The `first_seen` of the test corpus is a crawl time in whole seconds; live times in milliseconds will cost about 1.25 B more per row (estimate).
 
 Release: v0.1. The columns, types, key, `method` values and `src` meaning are settled at the v0.2 close; the partition granularity, codecs and fsync settings at the v0.3 close; all frozen at v1.0 ([#freeze](#freeze)).
 
@@ -478,7 +478,7 @@ Every read applies it the same way: `dictGetOrDefault('bigbrotr.canon', 'canonic
 
 **The source user.** The dictionary loads its rows as `canon_loader`, a ClickHouse user that the generated `users.d` defines ([security.md#secrets](security.md#secrets)): no password, allowed only from the ClickHouse container itself (`::1` and `127.0.0.1`), `SELECT` on `bigbrotr.relay_canon` only. Why no password: the table is not secret, and no other container can log in as the user. Why a named user: the installation removes the `default` user, and a source without `USER` logs in as `default`. Measured on ClickHouse 26.8.59.11 with `default` removed: `dictGet` through `canon_loader` returns the map; the same source without `USER` fails with code 516 (`AUTHENTICATION_FAILED`); `canon_loader` from another container fails with code 516; `canon_loader` on another table fails with code 497 (`ACCESS_DENIED`); a `reader` with only `dictGet` reads the map.
 
-**Where the map comes from.** The registry in PostgreSQL is the authority of relay state ([#postgresql](#postgresql)). The canonical relay of an address is `alias_of` followed while the target is itself an alias, at most 8 steps; a longer chain or a cycle maps the address to itself and raises the alert `RelayMapCycle` (from v0.4, when imports can bring alias chains; [flow.md#alerts](flow.md#alerts)). `relay_state_log` keeps when each address became or stopped being an alias; `relay_canon` keeps which map the reads applied, and from which version. Until the first alias decision (the corpus import at v0.4, the live alias test at v0.5) the map is the identity: `relay_canon` has no rows and every address is its own relay. Before v0.5 a wrong alias decision is undone only by `bigbrotr relay alias <url> --none` ([cli.md#relay](cli.md#relay)).
+**Where the map comes from.** The registry in PostgreSQL is the authority of relay state ([#postgresql](#postgresql)). The canonical relay of an address is `alias_of` followed while the target is itself an alias, at most 8 steps; a longer chain or a cycle maps the address to itself and raises the alert `RelayMapCycle` (from v0.4, when imports can bring alias chains; [flow.md#alerts](flow.md#alerts)). `relay_state_log` keeps when each address became or stopped being an alias; `relay_canon` keeps which map the reads applied, and from which version. Until the first alias decision (an import that brings alias states, or `relay alias`, at v0.4; the live alias test at v0.5) the map is the identity: `relay_canon` has no rows and every address is its own relay. Before v0.5 a wrong alias decision is undone only by `bigbrotr relay alias <url> --none` ([cli.md#relay](cli.md#relay)).
 
 **The reload.** Once a day, at the hour for heavy jobs, `maintain` computes the map from the registry and compares it with the loaded one. When rows differ and one of these holds, it reloads:
 
@@ -488,7 +488,7 @@ Every read applies it the same way: `dictGetOrDefault('bigbrotr.canon', 'canonic
 
 A reload writes the changed rows with version V + 1, runs `SYSTEM RELOAD DICTIONARY bigbrotr.canon`, and starts the rebuild of every statistics table that has a relay column, with a new epoch ([statistics.md#rebuild](statistics.md#rebuild)). The record views switch at the reload; each statistics table switches when its rebuild swaps in. While changes wait, every surface that shows a relay number says "relay map: N changes pending since T". Why batched: a rebuild of the relay tables takes hours at 10 G events (estimate, [statistics.md#rebuild](statistics.md#rebuild)), and alias changes come in bursts (the first census pass, an import).
 
-**Cost.** The map is a few thousand rows (19,286 addresses of the corpus: 196 KiB loaded, measured). Applying it costs nothing measurable: the pair count of the densest corpus month, 2026-03, from the address rows through the map gave 147,701,071 pairs in 4.2 to 4.7 s, the same count as the merged rows in 3.6 to 4.8 s (measured, audit probe, 28 threads, two runs each).
+**Cost.** The map is a few thousand rows (19,286 addresses of the test corpus: 196 KiB loaded, measured). Applying it costs nothing measurable: the pair count of the densest test corpus month, 2026-03, from the address rows through the map gave 147,701,071 pairs in 4.2 to 4.7 s, the same count as the merged rows in 3.6 to 4.8 s (measured, audit probe, 28 threads, two runs each).
 
 **Undo test (v0.4, a confirmation row of the v0.4 exit, [../EXIT.md#v0.4](../EXIT.md#v0.4) row 6).** Import an export folder whose relays file makes address A an alias of B; build every statistics table. Then undo the decision through the product path: `bigbrotr relay alias A --none` writes the registry row of A (state `active`, `alias_of` NULL) as a user transition with reason `operator`, and `bigbrotr maintain rebuild relay_day` asks for the reload (trigger 3). Pass: every statistics table equals a build from a map in which A was never an alias, `bb.presence` and `bb.sighting` answer for A and B as in that build, `relay_canon` keeps the old version next to the new one, and `sightings` is unchanged (same rows, same checksums). The reverse case (`bigbrotr relay alias A --of B`) passes the same way. The store-level gate of the v0.2 close is smaller: on a fixture, the pair count from the address rows through `dictGetOrDefault` equals the count from the merged rows ([#freeze](#freeze)).
 
@@ -524,10 +524,10 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 CREATE TABLE bigbrotr.imports (
   id        UInt16,                        -- the src value of its sightings; PostgreSQL sequence import_id, never reused
   job       UInt64,                        -- the PostgreSQL job id (job name import:<id>)
-  source    String,                        -- e.g. 'python-6.6.9', 'jsonl:v0l-2026-03', 'export:<instance>'
+  source    String,                        -- e.g. 'jsonl:v0l-2026-03', 'export:<instance>'
   format    Enum8('jsonl' = 1, 'export' = 2),
   relay     UInt32,                        -- pseudo relay of the source; 0 if every row names a real address
-  alias_map String,                        -- name of the alias decisions the import brought (e.g. 'corpus-v1'), '' if none
+  alias_map String,                        -- name of the alias decisions the import brought (e.g. 'export:<instance>:canon-14'), '' if none
   started   DateTime64(3),
   ended     DateTime64(3),
   events    UInt64,
@@ -645,8 +645,8 @@ CREATE TABLE bigbrotr.alias_tests (
   url         String,                            -- the tested address
   reference   UInt32,                            -- the relay it is compared with
   at          DateTime64(3),
-  method      LowCardinality(String),            -- 'live-v1', 'corpus-v1'
-  step        Enum8('random-path' = 1, 'document' = 2, 'content' = 3, 'negentropy' = 4, 'corpus' = 5),
+  method      LowCardinality(String),            -- 'live-v1'
+  step        Enum8('random-path' = 1, 'document' = 2, 'content' = 3, 'negentropy' = 4),
   catch_all   Nullable(UInt8),                   -- step 1: the host answers on a path that cannot exist
   doc_relay   Nullable(FixedString(32)),         -- raw NIP-11 sha256 of each side
   doc_ref     Nullable(FixedString(32)),
@@ -664,9 +664,9 @@ Rules that the columns carry:
 
 - `fail` and `skip` always have a `reason`. `unknown` means the round failed the canary or the monitor itself was at fault (for example no IPv6 route); such rows never count as relay evidence.
 - A NULL value with `status = ok` means "ran, no such value" only where that is possible: an AAAA answer that is empty is `[]`; a failed AAAA query has `status = fail`.
-- There is no boolean such as `ssl_valid`. TLS has one handshake with chain verification; `verify` is its result, and the certificate is read from the same handshake. Why: in the corpus `ssl_valid` flips on 17,153 of 18,206 relays (measured), an error of measurement.
-- DNS answers are sorted and kept in typed arrays; the TTL is not stored. Why: 331,184 DNS documents in the corpus become 6,972 without the TTL (measured).
-- NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the corpus become 2,230 (measured).
+- There is no boolean such as `ssl_valid`. TLS has one handshake with chain verification; `verify` is its result, and the certificate is read from the same handshake. Why: in the test corpus `ssl_valid` flips on 17,153 of 18,206 relays (measured), an error of measurement.
+- DNS answers are sorted and kept in typed arrays; the TTL is not stored. Why: 331,184 DNS documents in the test corpus become 6,972 without the TTL (measured).
+- NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the test corpus become 2,230 (measured).
 - The write probe writes three rows per round: `retained` (the previous probe event is still there, with `probe_age_s`), `write` (the relay's answer), `stored` (read back on a second connection). `ok` carries the reason `after-auth` when the write succeeded only after NIP-42 AUTH with the probe key ([census.md#write-probe](census.md#write-probe)).
 - **Rows of collect.** collect writes the outcome of each new connection it opens as a `checks` row through its writer, in its own epoch: type `open`, and `read` when it read, `method` = 128 (`collect-v1`), `round = 0`, the reason of [census.md#check-result](census.md#check-result) and `ms`. The census judges these rows by `at`, so a round that failed the canary discards the rows of its time ([census.md#health-evidence](census.md#health-evidence)). collect never writes relay state; `relay_status.failed_run` is only a counter for `status`.
 - The key starts with `type`, the order of [census.md#check-result](census.md#check-result): the derived tables and publication read one check type over all relays of a round. The history of one relay reads one range per type.
@@ -724,7 +724,7 @@ ORDER BY (pk8, created_at, kind, id8)
 SETTINGS index_granularity = 1024, storage_policy = 'derived';
 ```
 
-| Locator | Bytes (measured, corpus) | Rebuild from `events` (measured, corpus) | Read (measured, corpus) | Without it |
+| Locator | Bytes (measured, test corpus) | Rebuild from `events` (measured, test corpus) | Read (measured, test corpus) | Without it |
 |---|---|---|---|---|
 | `id_index` | 2.72 GB, 16.3 B/event | 10.4 s | event by id, p95 20.5 ms cold, 8.7 ms warm (bucket 00) | — |
 | `tags` | 6.26 GB, 479 M rows, 37 B/event | 80.7 s | latest 100 of one value: 2–3 ms warm, 14–49 ms cold | — |
@@ -837,7 +837,7 @@ CREATE TABLE relay (
   health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'flaky', 'down', 'unknown')),
   state_at          timestamptz NOT NULL,
   alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
-  alias_method      text CHECK (alias_method IN ('live-v1', 'corpus-v1', 'operator')),  -- operator: bigbrotr relay alias
+  alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias
   alias_at          timestamptz,
   recheck_at        timestamptz,               -- next alias test or dormant check
   secret_path       boolean NOT NULL DEFAULT false,  -- never published
@@ -1103,7 +1103,7 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: the cursors stay behind and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`); v0.3 (`endpoint`, `candidate`, `relay_state_log`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `migration_announce`, `part_snapshot`, `backup_proof`); v0.4 (`import_id`, the alias columns of `relay`: the corpus import and `relay alias` write them); v0.5 (`outbox`, `outbox_send`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`); v0.3 (`endpoint`, `candidate`, `relay_state_log`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `migration_announce`, `part_snapshot`, `backup_proof`); v0.4 (`import_id`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`outbox`, `outbox_send`)
 
 `host` holds only its identity columns, and its key (`id`) and `name` are settled at the v0.2 close and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 
@@ -1153,7 +1153,7 @@ WHERE ins = {d}
 SETTINGS max_memory_usage = 8000000000;
 ```
 
-An id whose first sighting is before day *d* was checked on its own day, so a late sighting of an old event costs nothing here. Cost: one read of the day's keys, the same read as the day pass (20.9 s per corpus day, measured; about 10.5 min for a day that touches every month at 10 G events, estimate); the set of one day's keys is about 10 M × 40 B = 0.4 GB (estimate).
+An id whose first sighting is before day *d* was checked on its own day, so a late sighting of an old event costs nothing here. Cost: one read of the day's keys, the same read as the day pass (20.9 s per test corpus day, measured; about 10.5 min for a day that touches every month at 10 G events, estimate); the set of one day's keys is about 10 M × 40 B = 0.4 GB (estimate).
 
 **After a restore.** A backup copies `sessions`, then `sightings`, then `events` ([deploy.md#backup](deploy.md#backup)), the reverse of the chain. So the restored `events` can hold bodies written while the backup ran, with no sighting in the restored `sightings`. `restore` removes them, for the insert days at and after the cut of the backup (the insert day on which it started) that had provenance `all` (`config_log`), prints the count, and marks those days for the locators:
 
@@ -1178,7 +1178,7 @@ The locators other than `by_arrival` are not synced, but the epoch that wrote th
 
 1. writes a `marked_day` row for each insert day of the last 24 h for each locator, so those days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators));
 2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
-3. after a host restart only (the binary cannot tell a clean one from a power loss), rebuilds `author_kind` and `current` ([statistics.md#rebuild](statistics.md#rebuild)). Cost: 17.8 s and 70.1 s on the corpus (measured); about 18 min and 70 min at 10 G events (estimate, linear).
+3. after a host restart only (the binary cannot tell a clean one from a power loss), rebuilds `author_kind` and `current` ([statistics.md#rebuild](statistics.md#rebuild)). Cost: 17.8 s and 70.1 s on the test corpus (measured); about 18 min and 70 min at 10 G events (estimate, linear).
 
 The steps are idempotent; a clean restart of ClickHouse runs steps 1 and 2 and costs seconds. The engine keeps the source parts of a merge for `old_parts_lifetime` (480 s, the 26.8 default) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
 
@@ -1197,7 +1197,7 @@ Decides: —
 
 | Table | Partition | Count |
 |---|---|---|
-| `events` | `mon(created_at)` | at most 242 for 2020 to 2039 plus overflow (measured: 79 months with rows on the corpus) |
+| `events` | `mon(created_at)` | at most 242 for 2020 to 2039 plus overflow (measured: 79 months with rows on the test corpus) |
 | `sightings`, `transitions` | `mon(created_at)` | at most 242 |
 | `checks` | `toYYYYMM(at)` | one per month of census |
 | all others | none | — |
@@ -1208,7 +1208,7 @@ The two overflow partitions take absurd dates: `0` holds everything before 2020-
 
 The month is the unit of compaction, of `prune` by date, of `keep` and of a move to another volume. It is not a unit of correctness: rows for any month can arrive at any time ([#compaction](#compaction)).
 
-A block of random events touches many partitions: up to 135 for one 1 M-row block of the corpus (measured). Bulk inserts set `max_partitions_per_insert_block = 0`. The limits on cold parts per epoch are in [flow.md#path](flow.md#path).
+A block of random events touches many partitions: up to 135 for one 1 M-row block of the test corpus (measured). Bulk inserts set `max_partitions_per_insert_block = 0`. The limits on cold parts per epoch are in [flow.md#path](flow.md#path).
 
 **The largest partition.** A compaction or a prune rewrite of a partition needs about its size free, so the disk guard `disk_free_min = "auto"` is computed from the largest record partition ([flow.md#disk](flow.md#disk)). `maintain` reads it each day:
 
@@ -1221,7 +1221,7 @@ SELECT max(b) FROM (
 
 | Partition | Rows | Bytes |
 |---|---|---|
-| `events` 2026-03, the largest month of the corpus | 13,338,269 (with the replay rows of test r2) | 11.04 GiB (measured, audit probe) |
+| `events` 2026-03, the largest month of the test corpus | 13,338,269 (with the replay rows of test r2) | 11.04 GiB (measured, audit probe) |
 | `sightings` 2026-03, one row per canonical relay / per address | 157,073,217 / 210,230,949 | 738 MiB / 831 MiB (measured, same) |
 | `events`, a month of 300 M events at the default levels | 300 M | about 85 GB (estimate: 282 B × 300 M) |
 | `events`, a month of 300 M events, heavy bodies, every kind `full` | 300 M | about 345 GB (estimate: 1,150 B × 300 M) |
@@ -1238,7 +1238,7 @@ Decides: C-DATA-13
 
 Bytes per row after `OPTIMIZE FINAL`, compressed, with marks and primary key (measured):
 
-| `events` column | Codec | B/event, corpus | Note |
+| `events` column | Codec | B/event, test corpus | Note |
 |---|---|---|---|
 | `content` | ZSTD(6) | 278.4 | 539 B raw per event (90.3 GB raw) |
 | `tags` | ZSTD(6) | 66.0 | 306 B raw per event as JSON |
@@ -1259,9 +1259,9 @@ Bytes per row after `OPTIMIZE FINAL`, compressed, with marks and primary key (me
 | `ins`, `method` | ZSTD(1) | 0.002 | |
 | `src` | ZSTD(1) | 0.0007 (infra probe M9a, one value) | |
 | marks, primary key | — | 0.003 | |
-| **total** | | **3.375** | 3.00 on the whole corpus per address; **5.38 with the rows of one canonical relay merged** |
+| **total** | | **3.375** | 3.00 on the whole test corpus per address; **5.38 with the rows of one canonical relay merged** |
 
-On the merged corpus month 2026-03 (157 M rows): `id` 2.79, `first_seen` 1.23, `relay` 0.62 B/row (measured). The ZSTD level does not matter for `id`: the id repeats once per relay in adjacent rows and ZSTD finds it at any level.
+On the merged test corpus month 2026-03 (157 M rows): `id` 2.79, `first_seen` 1.23, `relay` 0.62 B/row (measured). The ZSTD level does not matter for `id`: the id repeats once per relay in adjacent rows and ZSTD finds it at any level.
 
 Relay ids at import are given in descending order of sightings, so the busy relays have small ids.
 
@@ -1278,7 +1278,7 @@ Collection is at least once ([flow.md#epoch](flow.md#epoch)). A crash, a retry o
 - With duplicates, exact reads stay correct and a plain `count()` is wrong: 724,662,777 instead of 241,554,259 (measured).
 - With duplicates, a lookup is slower: relays of one event p50 45.1 ms with 447 parts against 2.0 ms merged (measured).
 
-**Exact reads never depend on compaction.** `FINAL`, `GROUP BY` the key and `uniqExact` are exact at any part count (measured, [#exact-counts](#exact-counts)). Compaction buys disk space and lookup time, never correctness. A few parts cost little: relays of one event, 300 random events of the whole corpus, p50 14.6 to 17.5 ms on a 1-part partition and 15.6 to 23.4 ms on a 9-part partition (measured, audit study 5, three runs each). Hundreds of parts cost: 45.1 ms at 447 parts.
+**Exact reads never depend on compaction.** `FINAL`, `GROUP BY` the key and `uniqExact` are exact at any part count (measured, [#exact-counts](#exact-counts)). Compaction buys disk space and lookup time, never correctness. A few parts cost little: relays of one event, 300 random events of the whole test corpus, p50 14.6 to 17.5 ms on a 1-part partition and 15.6 to 23.4 ms on a 9-part partition (measured, audit study 5, three runs each). Hundreds of parts cost: 45.1 ms at 447 parts.
 
 **Rule: compact on harm, not on age.** Two mechanisms:
 
@@ -1294,7 +1294,7 @@ Order: the partition with the most harm first (a pruned partition counts as harm
 
 A trickle of late rows into old months (audit `neg` sightings, late bodies) adds a few small parts and repeats nothing, so it triggers no rule. From v0.5 the audit writes into old months every week, so a month seldom stays quiet for 30 days and the forced merge seldom runs; the harm rules cover what it leaves, and a few parts cost little. Why not a daily rewrite of each partition that got rows: from v0.5 the audit writes into every old month every week, so that rule would rewrite the whole record each week (5.3 to 13.2 TB at 10 G events, 270 to 690 TB written a year, estimate) for no gain in correctness. ClickHouse documents `OPTIMIZE ... FINAL` as an administration tool, not a daily operation.
 
-Measured cost (development disk): 79 partitions of bucket 00 sightings with 3 copies, 47.8 s in total (slowest 3.96 s for 22 M rows); 135 partitions of bucket 00 events with 2 copies, 68.8 s; the whole corpus `events`, 333.8 s for 74.86 GB (224 MB/s); the whole corpus address sightings, 81 s for 11.59 GB. `FINAL` on a fully merged partition costs nothing: `sum(relay)` 10 ms with and without `FINAL` on 22 M rows (measured). Open: an `OPTIMIZE FINAL` of one full-density partition (time, peak free space) is a row of the full-density study (in parallel with the build) and of the full-density run of [../EXIT.md#v1.0](../EXIT.md#v1.0); nothing above 22 M rows or 8.9 GiB per partition is measured.
+Measured cost (development disk): 79 partitions of bucket 00 sightings with 3 copies, 47.8 s in total (slowest 3.96 s for 22 M rows); 135 partitions of bucket 00 events with 2 copies, 68.8 s; the whole test corpus `events`, 333.8 s for 74.86 GB (224 MB/s); the whole test corpus address sightings, 81 s for 11.59 GB. `FINAL` on a fully merged partition costs nothing: `sum(relay)` 10 ms with and without `FINAL` on 22 M rows (measured). Open: an `OPTIMIZE FINAL` of one full-density partition (time, peak free space) is a row of the full-density study (in parallel with the build) and of the full-density run of [../EXIT.md#v1.0](../EXIT.md#v1.0); nothing above 22 M rows or 8.9 GiB per partition is measured.
 
 Derived tables are compacted by the statistics job after a rebuild ([statistics.md#rebuild](statistics.md#rebuild)).
 
@@ -1311,7 +1311,7 @@ Every public count is exact and goes through a `bb.*` view ([#views](#views)) or
 |---|---|
 | No code uses a plain `count()`, `sum()` or `uniq()` on `events`, `sightings`, `transitions` or `sessions`. A machine check in the gate rejects it outside `bb.*` and the job SQL files ([code.md#ci](code.md#ci)). | Unmerged rows are counted again: 3× after two replays (measured). |
 | Exact forms: `FINAL`, `GROUP BY` the full key, or `uniqExact` of the key. | All three gave 241,554,259 on 724,662,777 rows (measured). |
-| An exact count over a whole record table runs per partition and sums the results, never as one query. The scan views set `do_not_merge_across_partitions_select_final = 1` inside their definition, so a `FINAL` through them merges inside each partition only. | One `uniqExact` over 241 M keys used 28.8 GB of memory (measured); `FINAL` over the whole table with every column 17.3 GB. Per month: 1.06 to 1.22 s for 20 M rows (measured, 3 copies). `SELECT kind, count() ... GROUP BY kind` over the whole corpus with `FINAL`, under the 4 GB reader cap: `events` (177.9 M rows) 8.8 s and 514 MiB without the setting, 1.1 s and 621 MiB with it, and 1.1 s and 634 MiB through a view that sets it; `sightings` (1.72 G rows) 11.6 s and 680 MiB without, 9.7 s and 718 MiB with (measured, audit probe). |
+| An exact count over a whole record table runs per partition and sums the results, never as one query. The scan views set `do_not_merge_across_partitions_select_final = 1` inside their definition, so a `FINAL` through them merges inside each partition only. | One `uniqExact` over 241 M keys used 28.8 GB of memory (measured); `FINAL` over the whole table with every column 17.3 GB. Per month: 1.06 to 1.22 s for 20 M rows (measured, 3 copies). `SELECT kind, count() ... GROUP BY kind` over the whole test corpus with `FINAL`, under the 4 GB reader cap: `events` (177.9 M rows) 8.8 s and 514 MiB without the setting, 1.1 s and 621 MiB with it, and 1.1 s and 634 MiB through a view that sets it; `sightings` (1.72 G rows) 11.6 s and 680 MiB without, 9.7 s and 718 MiB with (measured, audit probe). |
 | Statistics are exact as of an insert day: each value says `as_of = d`. Later insert days add to it; only a rebuild changes it otherwise (a relay map reload, a level raise, a request, `prune --import`), and the rebuild says so. A removal of whole months (`prune --before`, `--provenance`, `keep`) never removes what the statistics counted; the partial forms of `prune` leave the counts at the next rebuild ([#prune](#prune)). | Late rows are normal (history sync); a month is never "closed". |
 | A period with provenance `off`, a removed window and a kind at `skip` read as "not recorded" or `removed`, never as zero. | Unknown is not zero. |
 
@@ -1406,10 +1406,10 @@ Every version is kept and marked. The views show the current version.
 
 Two paths:
 
-- **Direct**, from v0.1: one coordinate reads its versions from the `events` key (kind, pubkey), newest first, and applies the future rule with one `sightings` key read per version. Latest kind 0 of one pubkey: 1–4 ms warm, 36 ms cold (measured, corpus). An `e` or `a` deletion is found through `tags` (`#e` or `#a` with kind 5).
-- **The `current` table**, from v0.4: all winners at once, with the deletion marks ([statistics.md#current](statistics.md#current)). 20,993,745 winners on the corpus; marks on all winners in 8.5 s (measured).
+- **Direct**, from v0.1: one coordinate reads its versions from the `events` key (kind, pubkey), newest first, and applies the future rule with one `sightings` key read per version. Latest kind 0 of one pubkey: 1–4 ms warm, 36 ms cold (measured, test corpus). An `e` or `a` deletion is found through `tags` (`#e` or `#a` with kind 5).
+- **The `current` table**, from v0.4: all winners at once, with the deletion marks ([statistics.md#current](statistics.md#current)). 20,993,745 winners on the test corpus; marks on all winners in 8.5 s (measured).
 
-The corpus has no future-dated event, so the future rule was not exercised on real data (0 versions skipped). A test vector covers it ([code.md#tests](code.md#tests)).
+The test corpus has no future-dated event, so the future rule was not exercised on real data (0 versions skipped). A test vector covers it ([code.md#tests](code.md#tests)).
 
 Release: v0.1 direct; v0.4 `current`
 
@@ -1458,17 +1458,15 @@ Two formats, one rule: the provenance never lies. Every import run takes an id f
 | BigBrotr export folder ([#export](#export)) | all rows, with their levels; a richer row of a stored id keeps the stored `ins` | the exported rows, `method` kept, each on the address the folder names, `src = N` |
 | JSONL dump | full events only | one row per event on the pseudo relay `import:<source>` (network `import`), `method = 'import'`, `src = N` |
 
-**Addresses.** A row names the address the source names, never a relay it is thought to copy. An address the installation does not know enters as a `relay` row with `discovered_source = 'import:<id>'` and the state of [census.md#corpus-import](census.md#corpus-import) (`active` when the source shows a successful open in its last 30 days, else `dormant`). Alias decisions that the folder carries (the `state` and `alias_of_url` of its relays file) become registry rows only for addresses new to the installation, and reach the reads through the relay map; an import that changed the map triggers the reload at its end ([#canonical](#canonical)). For an address the installation already knows, its own registry row wins: the import changes nothing there and lists each conflict (address, state here, state in the folder) in its report. Every later change of an imported state is the census's ([#postgresql](#postgresql)).
+**Addresses.** A row names the address the source names, never a relay it is thought to copy. An address the installation does not know enters as a `relay` row with `discovered_source = 'import:<id>'` and a starting state: `active` when the source shows a successful `open` in its last 30 days, else `dormant`. Alias decisions that the folder carries (the `state` and `alias_of_url` of its relays file) become registry rows only for addresses new to the installation, and reach the reads through the relay map; an import that changed the map triggers the reload at its end ([#canonical](#canonical)). For an address the installation already knows, its own registry row wins: the import changes nothing there and lists each conflict (address, state here, state in the folder) in its report. Every later change of an imported state is the census's ([#postgresql](#postgresql)).
 
 **The pseudo relay** of a source has network `import`. It is never connected and is no relay evidence: the relay statistics leave it out ([statistics.md#day-job](statistics.md#day-job)). It exists so that an imported event without any known relay still has a sighting.
 
 **Local and imported evidence.** An imported row never takes the key of a local row (`src` is in the key), so it never replaces a local `first_seen`. Imported rows count as evidence that a relay had an event; they never count as an arrival time here, nor as coverage ([#sightings](#sightings)). Test: an export of installation B, imported into A, changes no local `first_seen` of A, adds nothing to `delay_first` and `relay_lag`, and is removed again with one `src = N` delete.
 
-**The Python corpus** is converted outside the binary: a one-off converter in `gates/corpus-export/` (DuckDB) writes the export folder format from the read-only Parquet archive, and `bigbrotr import` reads it like any folder. Its sightings keep one row per address, `method = 'import'`; the corpus alias decisions (`alias_map = 'corpus-v1'`, rule in [census.md#corpus-import](census.md#corpus-import)) travel as registry states in the relays file. Measured: 5,232 alias addresses map to 297 relays; 3.86 G address rows (11.59 GB, 23.08 per event) count as 1.62 G relay pairs (9.69 per event); the address rows cost 2.87 GB more than merged rows (11.59 against 8.72 GB). Every alias of the corpus is tested again live in the first 30 days of v0.5 ([census.md#alias-retest](census.md#alias-retest)); before that, a wrong decision is undone by `bigbrotr relay alias <url> --none` ([#canonical](#canonical)), with no import again. An event with an empty `seen_on` gets one row on the pseudo relay of the source.
+Bulk import runs with `fsync_after_insert = 0` and `fsync_part_directory = 0`, one final sync, then a count check against the source. Why: with fsync on, one stream reached about 30,000 events per second (one 1 M-row block makes about 270 synced parts); with fsync off, the test corpus loaded in 32.0 min with four streams (measured). The import writes its batches to `batch` with `writer = 'import:<id>'`, so the statistics job knows when an insert day is closed ([statistics.md#day-job](statistics.md#day-job)).
 
-Bulk import runs with `fsync_after_insert = 0` and `fsync_part_directory = 0`, one final sync, then a count check against the source. Why: with fsync on, one stream reached about 30,000 events per second (one 1 M-row block makes about 270 synced parts); with fsync off, the corpus loaded in 32.0 min with four streams (measured). The import writes its batches to `batch` with `writer = 'import:<id>'`, so the statistics job knows when an insert day is closed ([statistics.md#day-job](statistics.md#day-job)).
-
-Release: v0.4 (export folders, JSONL dumps, the corpus through the converter, removal of one import run with `prune --import <N>`)
+Release: v0.4 (export folders, JSONL dumps, removal of one import run with `prune --import <N>`)
 
 Decides: C-DATA-8, R-18, R-31, R-44 (release of the JSONL import)
 
@@ -1553,10 +1551,10 @@ A stage settles an item with fast checks only: the gate, a load test on replay, 
 | `method` values and meaning; `src` meaning (`0` local, `N` an import run) | v0.2 close | v1.0 tag | `schema::src_rows_stay_apart` on one key: rows with `src` 0 and N stay apart after `OPTIMIZE FINAL`, `min(first_seen)` is kept per `src`, and one `DELETE ... WHERE src = N` removes only the rows of N | — | in the key of `sightings`; a new value at the end is free, a changed meaning is not |
 | `ins` meaning (first insert day, UTC); time units (`created_at` UInt64 seconds, `first_seen` milliseconds) | v0.2 close | v1.0 tag | replay tests r1 to r3 (measured) | — | every statistic, export delta and rebuild selects by them |
 | Meaning and statuses of sessions (with `inconsistent` and `remote_ids`); the presence rule; the `restricted` set (kinds 4, 1059, 78, 30078, [collect.md#restricted](collect.md#restricted)) | v0.2 close | v1.0 tag | the oracle's history part: every `ok` session holds every id that an independent paged `REQ` of the same window returns; NIP-77 against real strfry relays; no session claims absence of a `restricted` kind, anonymous or authenticated | the 72 h and 7-day runs | every coverage and absence answer; after the settle the set changes only by a plan pull request, after the freeze only under the rules of [#migrations](#migrations), never with the `encrypted` group |
-| Relay identity: canonical URL with path, URL rules v1, ids never reused, one id per address in every sighting; the canonical relay applied at read time | v0.2 close | v1.0 tag | URL rules on the 19,286 corpus URLs with 0 collisions; `schema::canon_map_equals_merged` on a fixture: the pair count from address rows through `dictGetOrDefault` equals the count from the merged rows. The undo test of [#canonical](#canonical) confirms it at v0.4 | — | relay ids are in the key of every sighting |
+| Relay identity: canonical URL with path, URL rules v1, ids never reused, one id per address in every sighting; the canonical relay applied at read time | v0.2 close | v1.0 tag | URL rules on the 19,286 URLs of the test corpus with 0 collisions; `schema::canon_map_equals_merged` on a fixture: the pair count from address rows through `dictGetOrDefault` equals the count from the merged rows. The undo test of [#canonical](#canonical) confirms it at v0.4 | — | relay ids are in the key of every sighting |
 | Partition granularity of `events` and `sightings` (month; final, with no half-month form) | v0.3 close | v1.0 tag | the gate test pins the partition expression | the full-density run (one month at 10 G sightings: write, read, an `OPTIMIZE FINAL` of one partition with time and peak free space, lookups at 1, 10, 30 and 100 parts); the multi-month test (6 months at full density, then a history sync into all 6 at once: compaction backlog, peak free disk, `bb.*` read times during it); the owner's run on a disk of the target class | a change of partition rewrites the table; a heavy month stays in a few parts below the engine merge limit ([#partitions](#partitions)) |
 | Fsync policy (record, statistics, `derived_state` and `by_arrival` synced with the part directory; the other locators not) | v0.3 close | v1.0 tag | the crash drill ([#unclean-stop](#unclean-stop)) | chain p95 at 1 s with this policy on the target disk class | the chain time and what a power loss can lose |
-| Codecs and index granularity of `events`, `sightings`, `sessions` | v0.3 close | v1.0 tag | the codec table on the corpus (measured, [#codecs](#codecs)) | sessions bytes per day in the 72 h run | a codec change rewrites the parts |
+| Codecs and index granularity of `events`, `sightings`, `sessions` | v0.3 close | v1.0 tag | the codec table on the test corpus (measured, [#codecs](#codecs)) | sessions bytes per day in the 72 h run | a codec change rewrites the parts |
 
 **The settled DDL in code.** The test `schema::tables_match_data_md` (crate `bigbrotr-store`) builds the tables with the migrations and compares every column, type, key, enum value and partition expression with the DDL of this file. The test `schema::frozen_ddl_hash` holds two pinned SHA-256 values: one over the logical items, pinned at the v0.2 close, and one over the physical items, pinned at the v0.3 close. A pull request that changes a settled item in both the migrations and this file still fails, because the pinned value differs; only the plan pull request that decides the change updates the pinned value. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) leaves the pinned items as they are. Both tests pass at the v0.2 close with the logical hash ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 7, `tests/acceptance/v0.2-settled.sh`) and at the v0.3 close with both hashes ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 8), and stay in the gate after it.
 
@@ -1575,13 +1573,13 @@ Decides: —
 <a id="sizes"></a>
 ## Sizes
 
-Measured on the corpus in this DDL, after `OPTIMIZE FINAL`, on the development disk (measured; the statistics rows are sums of measured table sizes):
+Measured on the test corpus in this DDL, after `OPTIMIZE FINAL`, on the development disk (measured; the statistics rows are sums of measured table sizes):
 
 | Table | Rows | Bytes | Per event |
 |---|---|---|---|
 | `events` (every kind `full`) | 167,425,709 | 74.86 GB | 447.1 B |
 | `sightings`, rows of one canonical relay merged | 1,621,771,175 | 8.72 GB | 52.1 B (5.38 B/row × 9.69) |
-| `sightings`, one row per address (as the corpus import writes them) | 3,864,316,584 | 11.59 GB | 69.3 B (3.00 B/row × 23.08) |
+| `sightings`, one row per address (as an import writes them) | 3,864,316,584 | 11.59 GB | 69.3 B (3.00 B/row × 23.08) |
 | `id_index` | 167,425,709 | 2.72 GB | 16.3 B |
 | `tags` | 479,001,153 | 6.26 GB | 37 B |
 | `by_time`, `by_author` | 167.4 M each | 1.87 GB, 1.89 GB | 11.2 B, 11.3 B |
@@ -1589,7 +1587,7 @@ Measured on the corpus in this DDL, after `OPTIMIZE FINAL`, on the development d
 | statistics, second set (v0.5) | | 0.02 GB | 0.1 B |
 | **Record (`events` + address `sightings`), as imported** | | **86.5 GB** | **516.4 B** |
 
-The same corpus is 111 GB as Parquet with URL strings (663 B per event). 9.69 sightings per event count canonical relays; 23.08 count addresses. The `src` column adds about 0.0007 B per row (measured, infra probe M9a). The corpus content is short (539 B raw per event); newer data may have more, which changes the `events` bytes, not the `sightings` bytes. At the default levels (`encrypted = "lean"`) the corpus `events` would take about 282 B per event (estimate, [#kind-groups](#kind-groups)).
+The same test corpus is 111 GB as Parquet with URL strings (663 B per event). 9.69 sightings per event count canonical relays; 23.08 count addresses. The `src` column adds about 0.0007 B per row (measured, infra probe M9a). The test corpus content is short (539 B raw per event); newer data may have more, which changes the `events` bytes, not the `sightings` bytes. At the default levels (`encrypted = "lean"`) the test corpus `events` would take about 282 B per event (estimate, [#kind-groups](#kind-groups)).
 
 Release: v0.1
 
@@ -1598,7 +1596,7 @@ Decides: —
 <a id="projection"></a>
 ## Projection to 10 G events
 
-Arithmetic from the measured bytes per event; every result is an estimate. Three cases: **base** = the default levels (`encrypted = "lean"`, every other kind `full`) on corpus bodies (282 B, [#kind-groups](#kind-groups)), and 9.69 relays per event (live collection does not connect known aliases); **all full** = the same with every kind `full` (447.1 B); **heavy** = larger bodies at `full` (1,150 B, the earlier estimate from samples of late 2026) and 23.08 rows per event. Live `first_seen` in milliseconds adds 1.25 B per sighting (estimate) in every case. `sessions`, `transitions`, `retention`, `relays` and the census are 15 B per event (estimate).
+Arithmetic from the measured bytes per event; every result is an estimate. Three cases: **base** = the default levels (`encrypted = "lean"`, every other kind `full`) on test corpus bodies (282 B, [#kind-groups](#kind-groups)), and 9.69 relays per event (live collection does not connect known aliases); **all full** = the same with every kind `full` (447.1 B); **heavy** = larger bodies at `full` (1,150 B, the earlier estimate from samples of late 2026) and 23.08 rows per event. Live `first_seen` in milliseconds adds 1.25 B per sighting (estimate) in every case. `sessions`, `transitions`, `retention`, `relays` and the census are 15 B per event (estimate).
 
 | Part | Base, per event | Base at 10 G | All full, per event | All full at 10 G | Heavy, per event | Heavy at 10 G |
 |---|---|---|---|---|---|---|
@@ -1606,11 +1604,11 @@ Arithmetic from the measured bytes per event; every result is an estimate. Three
 | `sightings` | 9.69 × (5.38 + 1.25) = 64.2 | 0.64 TB | 64.2 | 0.64 TB | 23.08 × 6.63 = 153.0 | 1.53 TB |
 | other record | 15 | 0.15 TB | 15 | 0.15 TB | 15 | 0.15 TB |
 | locators | 16.3 + 37 + 11.2 + 11.3 = 75.8 | 0.76 TB | 75.8 | 0.76 TB | 75.8 | 0.76 TB |
-| statistics | 40.8 (both sets: 6.82 GB on the corpus) | 0.41 TB | 40.8 | 0.41 TB | 40.8 | 0.41 TB |
+| statistics | 40.8 (both sets: 6.82 GB on the test corpus) | 0.41 TB | 40.8 | 0.41 TB | 40.8 | 0.41 TB |
 | **total** | **478** | **4.78 TB** | **643** | **6.43 TB** | **1,435** | **14.35 TB** |
 | record only | 361 | 3.61 TB | 526 | 5.26 TB | 1,318 | 13.18 TB |
 
-An import of the corpus adds its 11.59 GB of address rows and 74.86 GB of bodies at `full` (fewer at the configured levels). At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 19 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 46 GB in the heavy case ([#partitions](#partitions)).
+At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 19 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 46 GB in the heavy case ([#partitions](#partitions)).
 
 Release: v0.1
 
@@ -1624,20 +1622,20 @@ Warm unless marked cold. "Load" = with the writer at 300,000 sightings and 20,00
 | Question | Path | Time (measured) | Data |
 |---|---|---|---|
 | Event by id | `id_index`, then the `events` key | p50 17.2, p95 20.5 ms cold; p50 5.9, p95 8.7 ms warm | bucket 00 |
-| Event by id, under load | same | 1 client p50 5.5 ms; 128 clients p99 183.5 ms; the writer keeps its rate | corpus |
+| Event by id, under load | same | 1 client p50 5.5 ms; 128 clients p99 183.5 ms; the writer keeps its rate | test corpus |
 | Relays of one event | `sightings` key | p50 2.0, p95 2.7 ms merged; p50 45.1 ms with 447 unmerged parts | bucket 00 |
-| Relays of one event, under load | same | 1 client p50 2.9 ms; 32 clients p99 33.6 ms; 128 clients p99 493.5 ms | corpus |
-| Latest 100 of a kind | `by_time` | 2–3 ms (direct on `events`: 21–116 ms) | corpus, 4 threads |
-| Latest 100 of an author, with bodies | `by_author` | 4–7 ms (direct: 52–88 ms) | corpus, 4 threads |
-| Latest 100 with one tag value | `tags` | 2–3 ms warm, 14–49 ms cold | corpus |
-| Latest kind 0 of one pubkey | `events` key | 1–4 ms; 36 ms cold | corpus |
-| Latest kind 0 of 10,000 pubkeys | `events` key or `current` | 22–36 ms | corpus |
+| Relays of one event, under load | same | 1 client p50 2.9 ms; 32 clients p99 33.6 ms; 128 clients p99 493.5 ms | test corpus |
+| Latest 100 of a kind | `by_time` | 2–3 ms (direct on `events`: 21–116 ms) | test corpus, 4 threads |
+| Latest 100 of an author, with bodies | `by_author` | 4–7 ms (direct: 52–88 ms) | test corpus, 4 threads |
+| Latest 100 with one tag value | `tags` | 2–3 ms warm, 14–49 ms cold | test corpus |
+| Latest kind 0 of one pubkey | `events` key | 1–4 ms; 36 ms cold | test corpus |
+| Latest kind 0 of 10,000 pubkeys | `events` key or `current` | 22–36 ms | test corpus |
 | NIP-77 window load, one day | `sightings` range | 0.06–0.07 s warm, 0.33 s cold (7.3 M rows) | densest month |
 | 50,000 (created_at, id) pairs | `sightings` key, external table | 0.12 s warm, 0.23 s cold | densest month |
 | All events of a relay in a month | `sightings` scan of the month | 0.81 s for a large relay (140.7 M rows read) | densest month |
-| Relay page (90 days, kinds, last 20 events) | `relay_day`, `relay_kind_month` | p50 6.1 ms (224 ms with the day first in the key) | corpus |
+| Relay page (90 days, kinds, last 20 events) | `relay_day`, `relay_kind_month` | p50 6.1 ms (224 ms with the day first in the key) | test corpus |
 | Exact count of a month | `count() FINAL` | 1.06 s for 20 M rows with 3 copies | bucket 00 |
-| Events per kind, whole table | `bb.event` (`FINAL` per partition), `GROUP BY kind` | 1.1 s, 634 MiB (8.8 s merging across partitions) | corpus with replay rows |
+| Events per kind, whole table | `bb.event` (`FINAL` per partition), `GROUP BY kind` | 1.1 s, 634 MiB (8.8 s merging across partitions) | test corpus with replay rows |
 | Pair count of a month through the relay map | address rows, `dictGetOrDefault`, `GROUP BY` | 4.2–4.7 s for 147.7 M pairs (merged rows: 3.6–4.8 s) | densest month |
 
 Release: v0.3
@@ -1648,12 +1646,12 @@ Decides: —
 ## Not verified
 
 - Production disks, a production-size store and live data. Every time above is on the development disk; every figure at 10 G events is a linear estimate.
-- Live `first_seen` in milliseconds: its bytes per row (the corpus has crawl times in whole seconds).
+- Live `first_seen` in milliseconds: its bytes per row (the test corpus has crawl times in whole seconds).
 - The bytes of `sessions`, `transitions` and the census tables.
 - `sig` with `ZSTD(1)` (measured with `NONE`); the bytes of a table of only `lean` or `meta` rows.
 - Reads of `by_time` and `by_author` under write load.
 - A full-density month (about 10 G sightings) on the engines. Open: the full-density test (R-25), a study in parallel and a row of [../EXIT.md#v1.0](../EXIT.md#v1.0).
-- Reads at 10 × the density and at 10 × the months of the corpus (synthetic copies with rewritten ids). Open: measured with the full-density test (a study in parallel; at size a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
+- Reads at 10 × the density and at 10 × the months of the test corpus (synthetic copies with rewritten ids). Open: measured with the full-density test (a study in parallel; at size a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
 - Many months at full density: compaction backlog, peak free disk and `bb.*` read times while a history sync writes into every month. Open: the multi-month test (6 months at full density), a row of [../EXIT.md#v1.0](../EXIT.md#v1.0).
 - An `OPTIMIZE FINAL` above 22 M rows or 8.9 GiB per partition, and the effect of `min_age_to_force_merge_seconds` at full size.
 - What the engine does with unsynced derived parts after a real power loss (read from the settings and the engine source, not tested), and whether the crash drill on LazyFS drops an unsynced part rename.

@@ -7,7 +7,7 @@
 # The check counts only what was written since RUN_START, with its own SQL through clickhouse-client (CH: the staging
 # ClickHouse), so the record of an earlier run on the same volumes counts for nothing. The invariants come from
 # `doctor --json` (docs/spec/cli.md#doctor, bigbrotr.doctor/1), over the whole record. Pass values (start values):
-# - events first seen since RUN_START >= 1000: the network averaged 1.8 M events a day (measured, corpus), about 75,000
+# - events first seen since RUN_START >= 1000: the network averaged 1.8 M events a day (measured, test corpus), about 75,000
 #   an hour, and the tracer relays are among the busiest; a collector that stops after its first events fails.
 # - sightings >= events: every event has at least one sighting.
 # - relays with sightings >= 18 of 20: 2 may be down for the hour; a collector with half the relays silent fails.

@@ -38,7 +38,7 @@ Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every sect
 - `Release: v0.3`: the release that builds it; `per row` when a table names releases per row.
 - `Decides: C-COL-3, R-20`: the choice ids of the earlier design pages and the review rows that the section settles. To find where an id is settled: `grep -rn "Decides:.*C-COL-3\b" docs/spec/`.
 
-Every number carries its status: `(measured)` with where it was measured (the corpus, the development disk), `(estimate)`, or `(start value)` for a threshold set after a real run. A line `Open:` marks a point that waits for a test or for the owner; nothing else is tentative.
+Every number carries its status: `(measured)` with where it was measured (the test corpus, the development disk), `(estimate)`, or `(start value)` for a threshold set after a real run. A line `Open:` marks a point that waits for a test or for the owner; nothing else is tentative.
 
 The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages: each closes on fast exit checks only, and none keeps data for the next. v1.0 holds every long proof and is the first release for real use:
 
@@ -130,6 +130,7 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 | `bb.*` views | The documented, exact public views. Public counts go through them, never through `count()` on a record table. |
 | query core | The one code path that turns a request into engine queries, used by the CLI reads (v0.4), the API and the web interface (v0.6) and the archive relay (v0.9). |
 | access mode | Who may read serve: `private` (a token on every request, the default) or `public` (anonymous reads of the pages and `/v1`; a token for the rest). The peer address is never a boundary. |
+| the test corpus | The data set that the project measures and tests on: 167,425,709 events (about 167 M) with their relay observations (3,864,316,584 address sightings), 2026-03-15 to 2026-06-15, collected by an earlier crawler written in Python and kept read-only on the development host (`/work/archive/bigbrotr-python-2026`). It is not part of the product and is not distributed. A number marked "measured on the test corpus" comes from it; it is also the data of the studies, bulk data for load tests and the source of fixtures, through the project tool `gates/corpus/` ([code.md#corpus-tool](code.md#corpus-tool)). |
 
 **Installation and operation**
 

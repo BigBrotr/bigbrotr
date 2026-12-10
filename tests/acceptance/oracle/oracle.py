@@ -3,9 +3,9 @@
 
 It shares no code with BigBrotr: the WebSocket client, the NIP-01 id and the BIP-340 signature check are written here
 with the Python standard library only. It reads the record with its own SQL through clickhouse-client (env CH, default
-the ClickHouse of the staging stack) and never through a product command. Software families come from the NIP-11
-documents of the Python corpus (env CORPUS), read with duckdb (env DUCKDB). It prints counts and event ids only, never
-the bytes of an event; the raw events it logs stay in its own log folder.
+the ClickHouse of the staging stack) and never through a product command. Software families come from the fixture
+tests/acceptance/data/families.tsv (env FAMILIES), built once from the test corpus by gates/corpus/families.sh. It
+prints counts and event ids only, never the bytes of an event; the raw events it logs stay in its own log folder.
 
   listen  --relays FILE --count N --seconds S --out DIR    hold a live subscription ({"limit":0}) to the first N relays
           of FILE and log (relay, id, created_at, receive time ms, kind, size) to DIR/pairs.tsv, each raw event once
@@ -40,8 +40,7 @@ CH = os.environ.get("CH", "docker compose -p bigbrotr-staging exec -T clickhouse
 DB = os.environ.get("DB", "bigbrotr")
 NOTHING = ("refused_auth", "refused_size", "refused_age", "violation", "inconsistent")  # statuses that cover nothing
 LIVE = ("live", "live_auth")  # the methods of a live arrival
-CORPUS = os.environ.get("CORPUS", "/work/archive/bigbrotr-python-2026")  # the Python corpus, read only
-DUCKDB = os.environ.get("DUCKDB", "duckdb")
+FAMILIES = os.environ.get("FAMILIES", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "families.tsv"))
 
 # --- NIP-01 id and BIP-340 signature, from the two specifications -------------------------------------------------
 ESC = {"\n": "\\n", '"': '\\"', "\\": "\\\\", "\r": "\\r", "\t": "\\t", "\b": "\\b", "\f": "\\f"}
@@ -387,21 +386,26 @@ async def walk(url, since, until, page=500, more=None):
     finally:
         sock.close()
 
+def load_families(path):
+    """url -> software family, from the families fixture: one "url<TAB>family" line per relay, # starts a comment."""
+    out = {}
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            url, sep, fam = line.partition("\t")
+            if not sep or not fam or url != norm(url):
+                sys.exit("oracle: %s line %d is not \"<normalized url><TAB><family>\"" % (path, n))
+            out[url] = fam
+    return out
+
 def families(urls):
-    """url -> software family, from the newest NIP-11 document of each relay in the Python corpus."""
+    """url -> software family, from the families fixture (built once from the test corpus); "unknown" when absent."""
     urls = sorted({norm(u) for u in urls})
     if not urls:
         return {}
-    q = ("WITH d AS (SELECT lower(rtrim(r.relay_url, '/')) AS url, r.generated_at AS t, json_extract_string(m.data, '$.data.software') AS sw "
-         "FROM '%s/relay_metadata.parquet' r JOIN '%s/metadata.parquet' m ON m.id = r.metadata_id "
-         "WHERE r.metadata_type = 'nip11_info' AND m.type = 'nip11_info') "
-         "SELECT url, arg_max(sw, t) FROM d WHERE sw IS NOT NULL AND sw <> '' AND url IN (%s) GROUP BY url" % (
-             CORPUS, CORPUS, ",".join(quote(u) for u in urls)))
-    env = {k: v for k, v in os.environ.items() if k != "AI_AGENT"}  # a plain CSV answer
-    p = subprocess.run([DUCKDB, "-csv", "-noheader", "-c", q], capture_output=True, text=True, env=env)
-    if p.returncode != 0:
-        sys.exit("oracle: duckdb on the corpus failed: %s" % (p.stderr.strip().splitlines() or ["?"])[-1])
-    found = {l.split(",", 1)[0]: family(l.split(",", 1)[1].strip('"')) for l in p.stdout.splitlines() if "," in l}
+    found = load_families(FAMILIES)
     return {u: found.get(u, "unknown") for u in urls}
 
 def explain(url, extra, started_ms, first_ms):
@@ -546,6 +550,9 @@ def self_test():
     assert deleted([dict(e, kind=5, id="00" * 32, sig="00" * 64, tags=[["e", "0f"]])], {"0f": ("aa", "")}) == set(), "invalid kind 5"
     assert family("git+https://github.com/hoytech/strfry.git") == "strfry" and family("https://github.com/fiatjaf/khatru/") == "khatru"
     assert family("") == "unknown"
+    fams = load_families(FAMILIES)  # the fixture parses: normalized URLs, one family each
+    assert len(fams) > 1000 and "strfry" in fams.values(), len(fams)
+    assert families(["WSS://Relay.Not-In-The-Fixture.example/"]) == {"wss://relay.not-in-the-fixture.example": "unknown"}
     # Refusal: per relay and day, the last copy; relays over 10% on any day at most 5% of the relays of the run.
     s = [("u%d" % n, "d1", 100, 0) for n in range(40)] + [("u0", "d1", 50, 3), ("u1", "d2", 10, 2), ("u1", "d2", 20, 2)]
     ok, over, run = refusal_verdict(s, 0.10, 0.05)

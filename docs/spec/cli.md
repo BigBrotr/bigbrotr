@@ -104,7 +104,7 @@ Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigb
 
 The roles and the commands without a section of their own (`config env`, `open`, `completions`, `health`, `reconcile`, `scrub`, `schema`) are in [Roles and short commands](#short-commands). The roles also serve `/healthz`, `/readyz` and `/metrics` ([deploy.md#monitoring](deploy.md#monitoring)).
 
-There is no `seal` command: a month is never closed for correctness, and `maintain` compacts by harm ([data.md#compaction](data.md#compaction)). There is no `alerts` command: `status` lists the alerts firing now with their fix, and maintain logs one line per change. There is no `import corpus`: the Python corpus is turned into an export folder by a one-off converter outside the binary, then loaded with `import export` ([import](#import)). There are no commands for engines the user runs outside Compose (a later row, [deploy.md#static-binary](deploy.md#static-binary)).
+There is no `seal` command: a month is never closed for correctness, and `maintain` compacts by harm ([data.md#compaction](data.md#compaction)). There is no `alerts` command: `status` lists the alerts firing now with their fix, and maintain logs one line per change. There are no commands for engines the user runs outside Compose (a later row, [deploy.md#static-binary](deploy.md#static-binary)).
 
 ```
 $ ./bigbrotr --help
@@ -226,7 +226,7 @@ Decides: C-CLI-8, C-CLI-9, C-CLI-12, C-CLI-13, C-CLI-14, C-CLI-15, C-CLI-18
 - A command that reads a resource prints the document of that resource as [api.md#documents](api.md#documents) defines it, equal to the HTTP body (the comparison test is in [api.md#documents](api.md#documents)): `bigbrotr status --json` is the body of `/v1/status`, `bigbrotr event <ref> --json` the body of `/v1/events/{id}`, `bigbrotr relay list --json` a `bigbrotr.relays/1` page. `api.md` owns these shapes; this file shows the same examples. Before v0.6 the documents exist only in the CLI; their shapes are already those of `api.md`.
 - A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, `census status`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document `bigbrotr.<command>/1`, with `"format"` first and then `"ok"`. The name is the command words joined with dots: `bigbrotr.config.check/1`, `bigbrotr.backup.list/1`, `bigbrotr.key.show/1`. Its list form is a page as in the API: `{"format", "ok", "items", "next"}`.
 - Every document starts with `"format"`; one schema name per shape, the same in `openapi.json`, in `bigbrotr schema json` and in this file.
-- Inside a major version only additions: new keys, and new values of an enum documented as open. Removing, renaming, changing a type or a meaning makes `/2`. Readers ignore unknown keys. For two releases after a `/2`, `--json-format <name>/1` still prints the old form.
+- Inside a major version only additions: new keys, and new values of an enum documented as open. Removing, renaming, changing a type or a meaning makes `/2`. Readers ignore unknown keys. From v1.0, for two releases after a `/2`, `--json-format <name>/1` still prints the old form.
 - Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; `null` for "not measured".
 - A failed command with `--json` prints a `bigbrotr.problem/1` document on stdout, the same object as an API error ([api.md#errors](api.md#errors)), and the text for people on stderr; the exit code stays the one of the table.
 - `bigbrotr schema json <command>` prints the JSON Schema. The `schemars` crate generates it from the Rust type of the document. The gate generates every schema and checks each example document of this file and of [api.md](api.md) against it, and the release attaches the schemas ([code.md#ci](code.md#ci)).
@@ -372,7 +372,7 @@ these answers do not fit this machine
 ? Change the answers? [Y/n]
 ? 1/4 Which relays?                                                                    [1] 2
 ? How many of the seed list?                                                           [20]
-  → 20 relays, about 65 % of events (corpus) · live traffic about 0.23 TB a month · memory need 5.9 GB
+  → 20 relays, about 65 % of events (seed list) · live traffic about 0.23 TB a month · memory need 5.9 GB
 ? 2/4 What to store of each event?                                                          [1]
   → full · 424 B per event · 25 GB a month · encrypted content not stored
 ? 3/4 How far back should history go?                                                 [all] 180d
@@ -380,7 +380,7 @@ these answers do not fit this machine
 ? 4/4 Memory for the whole installation (computed need for these answers: 5.9 GB)        [6GB]
 
 summary
-  relays    the best 20 of seeds.txt (2027-04), written as a list · about 65 % of events (corpus)
+  relays    the best 20 of seeds.txt (2027-04), written as a list · about 65 % of events (seed list)
   store     full · provenance all · encrypted content not stored (keep it: --encrypted full)
   history   180 days · about 148 GB once
   disk      about 25 GB a month · history guard in about 11 months (estimate); status counts it down
@@ -909,29 +909,27 @@ Two forms, always these names. Every imported event goes through the same admiss
 
 | Form | Source | Sightings | From |
 |---|---|---|---|
-| `import export <dir>` | a folder written by `export` on another installation, or by the corpus converter | as exported: the relay URL of each sighting (through the URL rules) and its method, with `src = N` | v0.4 |
+| `import export <dir>` | a folder written by `export` on another installation | as exported: the relay URL of each sighting (through the URL rules) and its method, with `src = N` | v0.4 |
 | `import jsonl <file> --source <name>` | any file of signed NIP-01 events, one per line | on a placeholder relay `import:<name>` (network `import`), method `import`, `src = N`; relay counts and public views leave network `import` out | v0.4 |
 
-**The Python corpus.** It has one user, the owner, so the binary has no command for it. A one-off converter outside the binary, `gates/corpus-export/` (DuckDB), writes it as an export folder: events, and sightings with method `import` on the relay URLs the Python crawl named, crawl time in whole seconds, no sessions, and a relays file with the starting state of each address (`active` with a successful open in the last 30 days of the corpus, else `dormant`; the Python check rows are not converted; [census.md#corpus-import](census.md#corpus-import)). No alias map is applied in the rows: a sighting keeps the address that produced it, and the canonical relay is a mapping that the views and statistics apply ([census.md#relay-identity](census.md#relay-identity)). Then `import export` loads it like any export.
-
 ```
-/srv/bigbrotr $ ./bigbrotr import export /srv/corpus-export
-source    export folder · MANIFEST.json ✓ · written by bigbrotr-corpus-export 1 · 111 GB
-          events 167,425,709 · sightings 3,864,316,584 · relay URLs 19,286 · no sessions
+/srv/bigbrotr $ ./bigbrotr import export /srv/export-staging
+source    export folder · MANIFEST.json ✓ · written by bigbrotr 0.4.0 (3f9c2ab) · 27 GB
+          events 41,220,318 · sightings 402,881,940 · relay URLs 2,310
 import    number 1 · every row gets src = 1 · shown as imported, never as local
-relays    19,286 URLs through the URL rules: 19,286 relays, no collisions
-          no sessions: absence stays unknown for these rows
+relays    2,310 URLs through the URL rules: 2,071 new here, 239 known here
+          2 conflicts: the registry here wins, both listed in the report
 checks    every event: id computed again, signature verified · failures go to rejects/
 pace      starts only when governor credit is high; live collection is never slowed
-disk      needs about 0.11 TB in ClickHouse (estimate: record 0.09, indexes and statistics 0.02) · free 2.31 TB
-relays    ████████████████  19,286 rows                                3 s
-events    ███████░░░░░░░░░  71,204,118 / 167,425,709 · 42 % · credit 61 % · live p95 2.2 s
+disk      needs about 0.03 TB in ClickHouse (estimate: record 0.02, indexes and statistics 0.01) · free 2.31 TB
+relays    ████████████████  2,310 rows                                 1 s
+events    ███████░░░░░░░░░  17,312,534 / 41,220,318 · 42 % · credit 61 % · live p95 2.2 s
 ```
 
 ```
-/srv/bigbrotr $ ./bigbrotr import export /srv/corpus-export     # again, after it finished
-✓ nothing to do: this folder (manifest blake3 7d1e…09c2) is import 1, finished 2027-05-13 in 11 h 42 min.
-  events 167,425,709 = manifest ✓ · sightings 3,864,316,584 = manifest ✓ · rejected 0
+/srv/bigbrotr $ ./bigbrotr import export /srv/export-staging     # again, after it finished
+✓ nothing to do: this folder (manifest blake3 7d1e…09c2) is import 1, finished 2027-05-13 in 2 h 51 min.
+  events 41,220,318 = manifest ✓ · sightings 402,881,940 = manifest ✓ · rejected 0
   --again reads it all and writes only missing rows (a replay repeats work, never a row)
   to undo it: ./bigbrotr prune --import 1
 ```
@@ -951,8 +949,6 @@ $ echo $?
 ```
 
 Every line ends in exactly one counter (3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410). A command that cannot finish does not start: the disk check runs before the first row.
-
-The corpus disk figure: 447 B per event plus 69 B of sightings per event, because the import keeps one sighting per address (3.86 G rows), not per canonical relay: about 0.09 TB of record (measured: 83.6 GB with aliases mapped, plus 2.9 GB for the address rows), plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics ([data.md#sizes](data.md#sizes), [deploy.md#sizing](deploy.md#sizing)).
 
 Release: v0.4
 

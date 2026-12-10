@@ -9,7 +9,7 @@
 #   (so it was on the session's `have` side), an older version of a replaceable or addressable event (NIP-01 lets a
 #   relay keep only the latest), named by a kind 5 of its author that the relay serves (NIP-09), or expired (NIP-40):
 #   0 other;
-# - strfry and at least one other software family among the checked relays (the corpus NIP-11 documents);
+# - strfry and at least one other software family among the checked relays (tests/acceptance/data/families.tsv);
 # - the session bytes over `remote_ids`, summed over every `ok` `neg` session since RUN_START of the run with at
 #   least 10,000 remote ids, at most 70 B per id (start value; the study "NIP-77 share" measures it).
 # The 72 h run of v1.0 does not repeat this row.
