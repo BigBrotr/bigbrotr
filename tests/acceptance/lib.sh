@@ -199,14 +199,25 @@ snapshot() {
   printf '%s\n' "$out" | tr ' ' '\t'
 }
 
-# quiesce DIR: stop the background merges of that installation's ClickHouse (SYSTEM STOP MERGES: an engine setting of
-# a test stack, no data) and wait, at most 600 s, until no merge and no unfinished mutation runs, so a snapshot changes
-# only when something writes. Run it again after anything that may restart the engine.
+# quiesce DIR: the first call lets every unfinished mutation of that installation's ClickHouse end (a stopped merge
+# pool never runs one), then stops the background merges (SYSTEM STOP MERGES: an engine setting of a test stack, no
+# data) and waits until no merge runs; at most 600 s for each wait. A later call on the same DIR (after `migrate`) does
+# not start the merges again, so a mutation that `migrate` queued stays in system.mutations for the snapshot to count;
+# it stops the merges again (an engine restart starts them) and waits until none runs.
 quiesce() {
+  if [ ! -e "$1/.acc-merges-stopped" ]; then
+    ch "$1" "SYSTEM START MERGES" > /dev/null || acc_fail "SYSTEM START MERGES failed"
+    i=0
+    while [ "$(ch "$1" "SELECT count() FROM system.mutations WHERE NOT is_done")" != 0 ]; do
+      i=$((i + 1)); [ $i -le 120 ] || acc_fail "a mutation is still unfinished after 600 s"
+      sleep 5
+    done
+  fi
   ch "$1" "SYSTEM STOP MERGES" > /dev/null || acc_fail "SYSTEM STOP MERGES failed"
+  : > "$1/.acc-merges-stopped"
   i=0
-  while [ "$(ch "$1" "SELECT (SELECT count() FROM system.merges) + (SELECT count() FROM system.mutations WHERE NOT is_done)")" != 0 ]; do
-    i=$((i + 1)); [ $i -le 120 ] || acc_fail "merges or mutations still run after 600 s"
+  while [ "$(ch "$1" "SELECT count() FROM system.merges")" != 0 ]; do
+    i=$((i + 1)); [ $i -le 120 ] || acc_fail "merges still run after 600 s"
     sleep 5
   done
 }
