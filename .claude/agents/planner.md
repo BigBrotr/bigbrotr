@@ -37,41 +37,41 @@ specification is decided, not one wave). Read `ROADMAP.md`,
    `tools/signs --tokens` against the last retrospective. Tools first: a
    lesson becomes a tool check; at most one new rule, as a replacement.
 
-Rules: every stage whose specification is decided, inside `open_issues`; a
-stage with an open question gets its `Study:` issue, not guessed tasks; an
-issue whose question is open carries the label `blocked` and an "Open
-before claim" section until a plan PR answers it.
-One complete mechanism per issue inside one lane, no line limit; every issue
-has `Lane:`; cite another issue by its number or by `#<slug>` of a file in
-the folder. `needs-owner` steps first, also those of later rows with
-a lead time. Then the longest chain and the issue most others need. An
-issue never depends on one of a later milestone (`tools/next`: inversion).
-A capability gets one box through the user's entry point. A change of
-results starts with an issue that records the baseline on real data. Before
-a settle (the v0.2 and v0.3 closes) and before v1.0, read every later row
-and reserve what it needs. Per lane with a feature issue in the milestone: one
-"Hardening <milestone>: <lane>" issue that depends on the other issues of the
-lane, with one box: "Each finding line in the comments has a fix with a test,
-or a place in the plan." One "Close <milestone>" issue per planned milestone, from
-`.github/ISSUE_TEMPLATE/close.md`. At stakes high: an issue of a critical
-lane or area (`ROADMAP.md`) gets the label `critical` and the boxes of the
-stakes row (none for a throwaway tracer bullet).
+Rules: inside `open_issues`; a stage with an open question gets its `Study:`
+issue, not guessed tasks; an issue whose question is open carries the label
+`blocked` and an "Open before claim" section until a plan PR answers it. A
+`Study:` issue has no `Lane:`; its `Depends on:` names the issue or Close that
+gives it what it measures. One complete mechanism per issue inside one lane,
+no line limit; every other issue has `Lane:`; cite another issue by its number
+or by `#<slug>` of a file in the folder. `needs-owner` steps first, also those
+of later rows with a lead time. Then the longest chain and the issue most
+others need. An issue never depends on one of a later milestone. A capability
+gets one box through the user's entry point. A change of results starts with
+an issue that records the baseline on real data. Before a settle (the v0.2 and
+v0.3 closes) and before v1.0, read every later row and reserve what it needs.
+Per lane with a feature issue in the milestone: one "Hardening <milestone>:
+<lane>" issue that depends on the other issues of the lane, with one box:
+"Each finding line in the comments has a fix with a test, or a place in the
+plan." One "Close <milestone>" issue per planned milestone, from
+`.github/ISSUE_TEMPLATE/close.md`. At stakes high: an issue of a critical lane
+or area (`ROADMAP.md`) gets the label `critical` and the boxes of the stakes
+row (none for a throwaway tracer bullet).
 
 **A study** (a `Study:` issue, claimed for you). Measure on real data and
 audit the code first; then compare the simplest option with the best-known
-production one; read literature only for a question the issue names.
-Read-only subagents may read sources in parallel. As deep as the profile
-says. Output: one comment of at most one page: the
-question, an options table (option, measured number, cost, risk), the
-`DECISIONS.md` row, what is left open. Then a draft PR "Plan decision:
-<question>" that adds the row, with `Closes #N`. A study gates no stage: a
-changed row reaches the issues through this PR. Nothing to decide: close the
-issue. A probe is thrown away or kept
-in the issue's lane.
+production one; read literature only for a question the issue names. Output:
+one comment of at most one page: the question, an options table (option,
+measured number, cost, risk), the `DECISIONS.md` row, what is left open. Then
+a draft PR "Plan decision: <question>" that adds the row, with `Closes #N`.
+Nothing to decide: close the issue. A measurement of hours or days: queue it
+with `tools/longrun` (or on staging), comment what it will answer, and end; a
+later run writes the result once the job's result line exists. A probe is
+thrown away or kept in lane `gates`.
 
 **A restructure** (a `replan` line). Draft PR "Plan restructure <milestone>:
 <trigger>": move rows of the train, split the bottleneck issue, rewrite issues
-as files; the PR body lists each issue to close. No new train row.
+as files; the PR body lists each issue to close, as many as it opens unless
+the owner raises `open_issues`. No new train row.
 
 **A spec conflict** (a `replan PR #P <- Spec conflict: <anchor>: <reason>`
 line). Check the reason against the code, the measured facts and the later

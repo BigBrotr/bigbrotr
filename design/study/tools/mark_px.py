@@ -13,7 +13,7 @@ A hairline grid separates the squares. Output: study/system/mark/px/<form>-<size
 --share also renders share.html to share.png (1200 x 630) with headless Chromium.
 --overlap measures the redraw against the owner's bitmap (system/mark/source/original-790.png):
 intersection over union of the filled areas at 790 px (the whole drawing, the camera, the front
-of the camera, the ostrich), the node and byte counts of the old trace (system/mark/source/
+of the camera, the ostrich; written into foundations.html between their markers), the node and byte counts of the old trace (system/mark/source/
 trace.svg) and of the redraw. It writes px/overlap.png, px/original.png and px/old-trace.png, and
 the camera alone: px/camera-original.png, px/camera.png, px/camera-overlap.png.
 --before FILE renders the camera of an earlier mark.svg to px/camera-before.png and prints its
@@ -70,21 +70,8 @@ def views():
 
 
 def segments(d):
-    """Count the segments (nodes) of an SVG path: arguments per segment for each command."""
-    import re
-    per = dict(m=2, l=2, h=1, v=1, c=6, s=4, q=4, t=2, a=7, z=0)
-    n, cmd = 0, None
-    for tok in re.findall(r"[A-Za-z]|-?[\d.]+(?:e-?\d+)?", d):
-        if tok.isalpha():
-            cmd = tok.lower()
-            if cmd == "z":
-                n += 1
-            count = 0
-            continue
-        count += 1
-        if per[cmd] and count % per[cmd] == 0:
-            n += 1
-    return n
+    import mark
+    return mark.segments(d)
 
 
 SIZE = 790                      # the owner's bitmap
@@ -185,8 +172,15 @@ def overlap():
     a = _filled(d)
     bird = _filled(mark.d_of(mark.bird()))
     head = yy / SIZE * 96 > mark.BIRD[5][1] - mark.G / 2          # everything from the top of the head down
-    print(f"intersection over union: {_iou(a, orig):.3f} (all), {_iou(a, orig, camera):.3f} (camera), "
-          f"{_iou(a, orig, front):.3f} (front of the camera, u > {FRONT_FROM}), {_iou(bird, orig & head, head):.3f} (ostrich)")
+    iou = {"iou-all": _iou(a, orig), "iou-camera": _iou(a, orig, camera), "iou-front": _iou(a, orig, front),
+           "iou-bird": _iou(bird, orig & head, head)}
+    print(f"intersection over union: {iou['iou-all']:.3f} (all), {iou['iou-camera']:.3f} (camera), "
+          f"{iou['iou-front']:.3f} (front of the camera, u > {FRONT_FROM}), {iou['iou-bird']:.3f} (ostrich)")
+    # the page shows these figures between markers, so that they cannot go stale
+    page = mark.FRAGMENT.read_text()
+    for name, v in iou.items():
+        page = mark.inject(page, name, f"{v:.3f}", inline=True, by="tools/mark_px.py")
+    mark.FRAGMENT.write_text(page)
     old_file = MARK / "source" / "trace.svg"
     old = old_file.read_text() if old_file.exists() else ""
     old_d = " ".join(re.findall(r' d="([^"]+)"', old))
