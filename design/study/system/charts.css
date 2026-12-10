@@ -118,10 +118,10 @@
 .ch-state { margin: 0; }
 
 /* the overlap matrix: an HTML table with the sequential ramp */
-.ch-matrix { border-collapse: separate; border-spacing: 2px; font: 400 var(--text-sm)/1.2 var(--font-mono); }
-.ch-matrix th { font: 400 var(--text-xs)/1.3 var(--font-text); color: var(--muted); text-align: left; padding: 4px 8px 4px 0; white-space: nowrap; }
+.ch-matrix { border-collapse: separate; border-spacing: 2px; font: 400 var(--text-sm)/var(--lh-xs) var(--font-mono); }
+.ch-matrix th { font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); text-align: left; padding: 4px 8px 4px 0; white-space: nowrap; }
 .ch-matrix thead th.num { text-align: center; padding-right: 0; }
-.ch-matrix tbody th { font: 400 var(--text-sm)/1.3 var(--font-mono); color: var(--ink); }
+.ch-matrix tbody th { font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); color: var(--ink); }
 .ch-matrix td { width: 52px; height: 32px; text-align: center; padding: 0; }
 .ch-matrix td.diag { background: var(--well); }
 .ch-matrix td.ev, .ch-matrix th.ev { width: auto; text-align: right; padding-left: var(--s-3); color: var(--ink-2); }

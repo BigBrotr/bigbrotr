@@ -66,6 +66,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signs  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 STUDY = HERE.parent
 SESSIONS = HERE / "sessions"
@@ -381,7 +384,7 @@ def gen_symbols():
         ea = unicodedata.east_asian_width(m)
         wide = "1 · ambiguous" if ea == "A" else "1"
         # data-label names a cell when the table is read as a list on a narrow screen
-        rows.append(f"<tr><td class=\"mk\"><span>{esc(m)}</span></td>"
+        rows.append(f"<tr><td class=\"mk\"><span class=\"glyph\">{esc(m)}</span></td>"
                     f"<td data-label=\"ASCII\"><code>{esc(a)}</code></td>"
                     f"<td>{esc(meaning)}</td><td data-label=\"Colour\">{esc(colour)}</td>"
                     f"<td data-label=\"Code point\"><code>U+{ord(m):04X}</code></td>"
@@ -411,8 +414,9 @@ def gen_contrast():
                 continue
             ratio = contrast(colour, r["bg"])
             ok = ratio >= need
-            mark = '<span class="pass">✓</span>' if ok else '<span class="fail">✗</span>'
-            cells.append(f'<td class="num"><span class="swatch" style="background:{r["bg"]};color:{colour}">'
+            mark = (f'<span class="pass">{signs.use("mark-ok", "ok")}<span class="sr">pass</span></span>' if ok
+                    else f'<span class="fail">{signs.use("mark-err", "err")}<span class="sr">fail</span></span>')
+            cells.append(f'<td class="num"><span class="swatch glyph" style="background:{r["bg"]};color:{colour}">'
                          f'{esc(sample)}</span> <span class="ratio">{ratio:.1f}:1</span> {mark}</td>')
         name, kind = names[pid]
         body.append(f'<tr><th scope="row">{esc(name)}<br><span class="need">{kind} · '

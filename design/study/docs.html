@@ -5,16 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Documents and API · BigBrotr specimen</title>
 <link rel="icon" href="system/mark/favicon.svg">
+<link rel="preload" href="system/fonts/AtkinsonHyperlegibleNext.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="system/fonts/IosevkaFixed-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="system/tokens.css">
 <link rel="stylesheet" href="system/base.css">
+<link rel="stylesheet" href="system/signs.css">
 <link rel="stylesheet" href="system/specimen.css">
 <link rel="stylesheet" href="system/docs.css">
 </head>
 <body>
+<!-- signs --><svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><symbol id="s-lens-full" viewBox="0 0 12 12"><path d="M11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11Q5.01 11 4.09 10.62Q3.17 10.24 2.46 9.54Q1.76 8.83 1.38 7.91Q1 6.99 1 6Q1 5.01 1.38 4.09Q1.76 3.17 2.46 2.46Q3.17 1.76 4.09 1.38Q5.01 1 6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Z"/></symbol><symbol id="s-lens-half" viewBox="0 0 12 12"><path d="M9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11L6 9.5Q5.3 9.5 4.66 9.23Q4.02 8.97 3.52 8.48Q3.03 7.98 2.76 7.34Q2.5 6.7 2.5 6Q2.5 5.3 2.76 4.66Q3.03 4.02 3.52 3.52Q4.02 3.03 4.66 2.76Q5.3 2.5 6 2.5L6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54ZM6 2.5L6 9.5Q6.7 9.5 7.34 9.23Q7.98 8.97 8.48 8.48Q8.97 7.98 9.23 7.34Q9.5 6.7 9.5 6Q9.5 5.3 9.23 4.66Q8.97 4.02 8.48 3.52Q7.98 3.03 7.34 2.76Q6.7 2.5 6 2.5Z"/></symbol><symbol id="s-lens-ring" viewBox="0 0 12 12"><path d="M9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11Q5.01 11 4.09 10.62Q3.17 10.24 2.46 9.54Q1.76 8.83 1.38 7.91Q1 6.99 1 6Q1 5.01 1.38 4.09Q1.76 3.17 2.46 2.46Q3.17 1.76 4.09 1.38Q5.01 1 6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54ZM8.48 3.52Q7.98 3.03 7.34 2.76Q6.7 2.5 6 2.5Q5.3 2.5 4.66 2.76Q4.02 3.03 3.52 3.52Q3.03 4.02 2.76 4.66Q2.5 5.3 2.5 6Q2.5 6.7 2.76 7.34Q3.03 7.98 3.52 8.48Q4.02 8.97 4.66 9.23Q5.3 9.5 6 9.5Q6.7 9.5 7.34 9.23Q7.98 8.97 8.48 8.48Q8.97 7.98 9.23 7.34Q9.5 6.7 9.5 6Q9.5 5.3 9.23 4.66Q8.97 4.02 8.48 3.52Z"/></symbol><symbol id="s-lens-dots" viewBox="0 0 12 12"><path d="M5 10Q5 10.41 4.71 10.71Q4.41 11 4 11Q3.59 11 3.29 10.71Q3 10.41 3 10Q3 9.59 3.29 9.29Q3.59 9 4 9Q4.41 9 4.71 9.29Q5 9.59 5 10ZM3 8Q3 8.41 2.71 8.71Q2.41 9 2 9Q1.59 9 1.29 8.71Q1 8.41 1 8Q1 7.59 1.29 7.29Q1.59 7 2 7Q2.41 7 2.71 7.29Q3 7.59 3 8ZM11 8Q11 8.41 10.71 8.71Q10.41 9 10 9Q9.59 9 9.29 8.71Q9 8.41 9 8Q9 7.59 9.29 7.29Q9.59 7 10 7Q10.41 7 10.71 7.29Q11 7.59 11 8ZM9 10Q9 10.41 8.71 10.71Q8.41 11 8 11Q7.59 11 7.29 10.71Q7 10.41 7 10Q7 9.59 7.29 9.29Q7.59 9 8 9Q8.41 9 8.71 9.29Q9 9.59 9 10ZM5 2Q5 2.41 4.71 2.71Q4.41 3 4 3Q3.59 3 3.29 2.71Q3 2.41 3 2Q3 1.59 3.29 1.29Q3.59 1 4 1Q4.41 1 4.71 1.29Q5 1.59 5 2ZM3 4Q3 4.41 2.71 4.71Q2.41 5 2 5Q1.59 5 1.29 4.71Q1 4.41 1 4Q1 3.59 1.29 3.29Q1.59 3 2 3Q2.41 3 2.71 3.29Q3 3.59 3 4ZM9 2Q9 2.41 8.71 2.71Q8.41 3 8 3Q7.59 3 7.29 2.71Q7 2.41 7 2Q7 1.59 7.29 1.29Q7.59 1 8 1Q8.41 1 8.71 1.29Q9 1.59 9 2ZM11 4Q11 4.41 10.71 4.71Q10.41 5 10 5Q9.59 5 9.29 4.71Q9 4.41 9 4Q9 3.59 9.29 3.29Q9.59 3 10 3Q10.41 3 10.71 3.29Q11 3.59 11 4Z"/></symbol><symbol id="s-mark-ok" viewBox="0 0 12 12"><path d="M10.39 2.36Q10.65 2.63 10.65 3Q10.65 3.34 10.43 3.59L5.47 9.55Q5.43 9.59 5.39 9.64Q5.12 9.9 4.75 9.9Q4.38 9.9 4.11 9.64L1.61 7.14Q1.35 6.87 1.35 6.5Q1.35 6.13 1.61 5.87Q1.88 5.6 2.25 5.6Q2.62 5.6 2.89 5.86L4.69 7.67L9.03 2.45Q9.07 2.41 9.11 2.36Q9.38 2.1 9.75 2.1Q10.12 2.1 10.39 2.36Z"/></symbol><symbol id="s-mark-err" viewBox="0 0 12 12"><path d="M2.61 3.89Q2.35 3.62 2.35 3.25Q2.35 2.88 2.62 2.62Q2.88 2.35 3.25 2.35Q3.62 2.35 3.89 2.61L6 4.73L8.11 2.61Q8.38 2.35 8.75 2.35Q9.12 2.35 9.38 2.62Q9.65 2.88 9.65 3.25Q9.65 3.62 9.39 3.89L7.27 6L9.39 8.11Q9.65 8.38 9.65 8.75Q9.65 9.12 9.38 9.38Q9.12 9.65 8.75 9.65Q8.38 9.65 8.11 9.39L6 7.27L3.89 9.39Q3.62 9.65 3.25 9.65Q2.88 9.65 2.62 9.38Q2.35 9.12 2.35 8.75Q2.35 8.38 2.61 8.11L4.73 6Z"/></symbol><symbol id="s-mark-warn" viewBox="0 0 12 12"><path d="M7 2L7 6.75Q7 7.16 6.71 7.46Q6.41 7.75 6 7.75Q5.59 7.75 5.29 7.46Q5 7.16 5 6.75L5 2Q5 1.59 5.29 1.29Q5.59 1 6 1Q6.41 1 6.71 1.29Q7 1.59 7 2ZM7 9.75Q7 10.16 6.71 10.46Q6.41 10.75 6 10.75Q5.59 10.75 5.29 10.46Q5 10.16 5 9.75Q5 9.34 5.29 9.04Q5.59 8.75 6 8.75Q6.41 8.75 6.71 9.04Q7 9.34 7 9.75Z"/></symbol><symbol id="s-arrow-right" viewBox="0 0 12 12"><path d="M6.31 3.44Q6.12 3.26 6.12 3Q6.12 2.74 6.3 2.56Q6.49 2.38 6.75 2.38Q7.01 2.38 7.19 2.56L10.69 6.06Q10.88 6.24 10.88 6.5Q10.88 6.76 10.69 6.94L7.19 10.44Q7.01 10.62 6.75 10.62Q6.49 10.62 6.3 10.44Q6.12 10.26 6.12 10Q6.12 9.74 6.31 9.56L8.74 7.12L1.75 7.12Q1.49 7.12 1.31 6.94Q1.12 6.76 1.12 6.5Q1.12 6.24 1.31 6.06Q1.49 5.88 1.75 5.88L8.74 5.88Z"/></symbol><symbol id="s-arrow-down" viewBox="0 0 12 12"><path d="M6.94 1.31Q7.12 1.49 7.12 1.75L7.12 8.74L9.56 6.31Q9.74 6.12 10 6.12Q10.26 6.12 10.44 6.3Q10.62 6.49 10.62 6.75Q10.62 7.01 10.44 7.19L6.94 10.69Q6.76 10.88 6.5 10.88Q6.24 10.88 6.06 10.69L2.56 7.19Q2.38 7.01 2.38 6.75Q2.38 6.49 2.56 6.3Q2.74 6.12 3 6.12Q3.26 6.12 3.44 6.31L5.88 8.74L5.88 1.75Q5.88 1.49 6.06 1.31Q6.24 1.12 6.5 1.12Q6.76 1.12 6.94 1.31Z"/></symbol><symbol id="s-arrow-left" viewBox="0 0 12 12"><path d="M5.69 2.56Q5.88 2.74 5.88 3Q5.88 3.26 5.69 3.44L3.26 5.88L10.25 5.88Q10.51 5.88 10.7 6.06Q10.88 6.24 10.88 6.5Q10.88 6.76 10.7 6.94Q10.51 7.12 10.25 7.12L3.26 7.12L5.69 9.56Q5.88 9.74 5.88 10Q5.88 10.26 5.7 10.44Q5.51 10.62 5.25 10.62Q4.99 10.62 4.81 10.44L1.31 6.94Q1.12 6.76 1.12 6.5Q1.12 6.24 1.31 6.06L4.81 2.56Q4.99 2.38 5.25 2.38Q5.51 2.38 5.69 2.56Z"/></symbol><symbol id="s-arrow-up" viewBox="0 0 12 12"><path d="M6.94 1.31L10.44 4.81Q10.62 4.99 10.62 5.25Q10.62 5.51 10.44 5.7Q10.26 5.88 10 5.88Q9.74 5.88 9.56 5.69L7.12 3.26L7.12 10.25Q7.12 10.51 6.94 10.7Q6.76 10.88 6.5 10.88Q6.24 10.88 6.06 10.7Q5.88 10.51 5.88 10.25L5.88 3.26L3.44 5.69Q3.26 5.88 3 5.88Q2.74 5.88 2.56 5.7Q2.38 5.51 2.38 5.25Q2.38 4.99 2.56 4.81L6.06 1.31Q6.24 1.12 6.5 1.12Q6.76 1.12 6.94 1.31Z"/></symbol><symbol id="s-star" viewBox="0 0 12 12"><path d="M6 1.25L7.29 4.72L10.99 4.88L8.09 7.18L9.09 10.75L6 8.7L2.91 10.75L3.91 7.18L1.01 4.88L4.71 4.72Z"/></symbol></svg><!-- /signs -->
 <header class="bar"><div class="in">
-  <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="26 9 47 87" aria-hidden="true" focusable="false"><path fill="currentColor" d="M41 96H26.25C29.25 88.75 30 85.5 30 73.75C30 63.5 26 53.5 26 46.75C26 41.25 30.5 35.75 40 35.75C54 35.75 50.45 41.5 55.25 44.5C59.25 47 70.75 45.5 70.75 48.25C70.75 51 67.5 51.5 65 51.5C59 51.8 53 52.15 51 52.25C40.07 52.84 40.45 69.23 40.85 86.32C40.92 89.56 41 92.82 41 96ZM29.64 9.73 71.07 20.09C72.01 20.33 72.58 21.28 72.35 22.22C72.33 22.27 72.32 22.33 72.3 22.38C71.48 24.67 69.82 26.47 67.76 27.51L66.85 27.28C68.89 26.2 70.49 24.32 71.16 21.94C71.16 21.94 71.17 21.93 71.17 21.92C71.27 21.52 71.02 21.11 70.62 21.01L69.77 20.8C68.56 20.5 67.35 20.71 66.36 21.3L59.68 25.31C58.8 25.84 57.72 26.03 56.65 25.76L27.45 18.47C26.92 18.33 26.59 17.79 26.73 17.25L28.42 10.46C28.56 9.93 29.1 9.6 29.64 9.73ZM29.52 20.53 56.9 27.37C56.11 30.14 56.84 32.79 58.65 33.45C60.6 34.16 63.06 32.31 64.14 29.33C64.92 27.21 64.79 25.09 63.95 23.78L66.59 22.2C67.06 24.15 66.9 26.58 66.02 29.01C65.33 30.89 64.31 32.49 63.13 33.67L63.16 33.64C62.32 34.47 61.08 34.86 59.85 34.55L31.88 27.56C29.47 26.96 28 24.51 28.61 22.1L28.91 20.89C28.98 20.62 29.25 20.46 29.52 20.53ZM48.75 44.25C48.75 42.46 47.29 41 45.5 41C43.71 41 42.25 42.46 42.25 44.25C42.25 46.04 43.71 47.5 45.5 47.5C47.29 47.5 48.75 46.04 48.75 44.25ZM44.01 32.14C43.7 32.65 43.14 33 42.5 33H41.75V34.25H38.5V33H38C37.59 33 37.25 32.66 37.25 32.25V30.45ZM63.12 25.15C63.66 26.48 63.36 28.54 62.37 30.15C61.39 31.76 59.99 32.5 58.97 31.95C57.95 31.4 57.58 29.7 58.07 27.82C58.1 27.48 58.62 27.51 58.59 27.86C58.31 29.06 58.6 30.14 59.3 30.51C60.01 30.88 60.95 30.43 61.6 29.43C62.26 28.42 62.46 27.1 62.09 26.21C61.39 25.53 62.41 24.47 63.12 25.15Z"/></svg>BigBrotr</a>
+  <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12.37 32H3.22C2.61 29.18 2 26.62 2 24.55C2 21.17 4.77 17.78 10.62 17.78C19.23 17.78 17.05 21.32 20 23.17C22.46 24.71 29.54 23.78 29.54 25.48C29.54 27.17 27.54 27.48 26 27.48C22.31 27.66 18.62 27.88 17.38 27.94C14.85 28.08 13.3 29.6 12.37 32ZM3.93 1.77 29.43 8.15C30.01 8.29 30.36 8.88 30.21 9.46C30.21 9.49 30.19 9.53 30.18 9.56C29.68 10.97 28.66 12.07 27.39 12.71L26.64 12.53C26.56 12.89 26.45 13.27 26.32 13.64C25.9 14.79 25.27 15.78 24.54 16.51L24.56 16.49C24.04 17 23.28 17.24 22.52 17.05L5.31 12.75C3.83 12.37 2.93 10.87 3.3 9.39L3.47 8.68C3.51 8.51 3.68 8.41 3.85 8.45L20.7 12.67C20.23 14.36 20.68 15.96 21.79 16.37C22.98 16.8 24.5 15.67 25.17 13.83C25.64 12.53 25.56 11.22 25.05 10.42L26.67 9.44C26.87 10.29 26.88 11.27 26.69 12.3C27.75 11.74 28.61 10.8 29.05 9.62C29.06 9.6 29.06 9.58 29.07 9.57C29.13 9.32 28.98 9.07 28.73 9.01L28.16 8.86C27.42 8.68 26.67 8.81 26.06 9.17L22.46 11.33C21.92 11.66 21.26 11.78 20.6 11.61L2.6 7.11C2.27 7.03 2.07 6.69 2.15 6.36L3.18 2.22C3.27 1.89 3.6 1.69 3.93 1.77ZM16 23.02C16 21.91 15.1 21.02 14 21.02C12.9 21.02 12 21.91 12 23.02C12 24.12 12.9 25.02 14 25.02C15.1 25.02 16 24.12 16 23.02ZM12.12 15.48H12.92V16.78H8.62V14.6Z"/></svg>BigBrotr</a>
   <nav aria-label="Specimen pages"><a href="index.html">Overview</a><a href="foundations.html">Foundations</a><a href="terminal.html">Terminal</a><a href="web.html">Web</a><a href="data.html"><span class="l">Data graphics</span><span class="s">Data</span></a><a href="docs.html" aria-current="page"><span class="l">Documents and API</span><span class="s">Docs</span></a><a href="names.html"><span class="l">Names and interfaces</span><span class="s">Names</span></a></nav>
-  <span class="end">specimen · stage 1</span>
+  <span class="end">specimen</span>
 </div></header>
 <main class="page">
   <div class="hero">
@@ -62,12 +66,12 @@
   <div class="scroll-x"><table class="spec">
     <thead><tr><th>Thing</th><th>Written</th><th>Links to</th></tr></thead>
     <tbody>
-      <tr><td>A command</td><td><code>bigbrotr prune</code>, with flags only when they matter: <code>bigbrotr prune --kind 4 --to lean</code></td><td>Reference, Command line, <code>#prune</code></td></tr>
-      <tr><td>A configuration key</td><td>The table and the key with a dot: <code>collect.provenance</code>, the same form that <code>config check --json</code> prints. In a file, the TOML form.</td><td>Reference, Configuration keys, <code>#collect.provenance</code></td></tr>
-      <tr><td>An API path</td><td>The method word and the path, parameters in braces: <code>GET /v1/events/{id}/sightings</code></td><td><code>/docs#get-v1-events-id-sightings</code>, on the installation and in the documents</td></tr>
-      <tr><td>A SQL view or column</td><td><code>bb.sighting</code>, <code>bb.event.level</code></td><td>Reference, SQL views, <code>#bb.sighting</code></td></tr>
-      <tr><td>An error type</td><td><code>query_too_broad</code></td><td><code>/docs/problems#query_too_broad</code></td></tr>
-      <tr><td>A closed-list value</td><td><code>not_seen</code> in a sentence about the record; "not seen" in words for people</td><td>no link: the field that holds it explains it</td></tr>
+      <tr><td>A command</td><td data-label="Written"><code>bigbrotr prune</code>, with flags only when they matter: <code>bigbrotr prune --kind 4 --to lean</code></td><td data-label="Links to">Reference, Command line, <code>#prune</code></td></tr>
+      <tr><td>A configuration key</td><td data-label="Written">The table and the key with a dot: <code>collect.provenance</code>, the same form that <code>config check --json</code> prints. In a file, the TOML form.</td><td data-label="Links to">Reference, Configuration keys, <code>#collect.provenance</code></td></tr>
+      <tr><td>An API path</td><td data-label="Written">The method word and the path, parameters in braces: <code>GET /v1/events/{id}/sightings</code></td><td data-label="Links to"><code>/docs#get-v1-events-id-sightings</code>, on the installation and in the documents</td></tr>
+      <tr><td>A SQL view or column</td><td data-label="Written"><code>bb.sighting</code>, <code>bb.event.level</code></td><td data-label="Links to">Reference, SQL views, <code>#bb.sighting</code></td></tr>
+      <tr><td>An error type</td><td data-label="Written"><code>query_too_broad</code></td><td data-label="Links to"><code>/docs/problems#query_too_broad</code></td></tr>
+      <tr><td>A closed-list value</td><td data-label="Written"><code>not_seen</code> in a sentence about the record; "not seen" in words for people</td><td data-label="Links to">no link: the field that holds it explains it</td></tr>
     </tbody>
   </table></div>
 
@@ -75,8 +79,8 @@
   <div class="scroll-x"><table class="spec">
     <thead><tr><th>Choice</th><th>Decision</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td>The pages at 390 px</td><td>A closed details element at the top. Its summary says where you are ("Configure / Storage levels and provenance"); one tap opens the full list in two columns.</td><td>A list at the top pushes the text down by two screens on every page. The details element needs no script. It is the same element at every width: on wide screens <code>::details-content</code> shows it always open, so the page has one list, not two. A browser without that selector shows the toggle on wide screens too: nothing is lost.</td></tr>
-      <tr><td>Search</td><td>No search field on the documents site. Reference has an "Index of names": every command, key, path, view, error type and word, each linked to its entry. The API reference is one page.</td><td>Search on a static site needs a script or a server. The things people look for are names, and a list of names with the browser's find answers that without either.</td></tr>
+      <tr><td>The pages at 390 px</td><td data-label="Decision">A closed details element at the top. Its summary says where you are ("Configure / Storage levels and provenance"); one tap opens the full list in two columns.</td><td data-label="Why">A list at the top pushes the text down by two screens on every page. The details element needs no script. It is the same element at every width: on wide screens <code>::details-content</code> shows it always open, so the page has one list, not two. A browser without that selector shows the toggle on wide screens too: nothing is lost.</td></tr>
+      <tr><td>Search</td><td data-label="Decision">No search field on the documents site. Reference has an "Index of names": every command, key, path, view, error type and word, each linked to its entry. The API reference is one page.</td><td data-label="Why">Search on a static site needs a script or a server. The things people look for are names, and a list of names with the browser's find answers that without either.</td></tr>
     </tbody>
   </table></div>
   </section>
@@ -260,17 +264,17 @@ x-request-id: 01MQJ7848MV37E3S3E28JT97KB</span>
   <h3>A wrong error body and a right one</h3>
   <div class="cols-2">
     <div>
-      <p class="lab bad">✗ <span class="w">wrong</span></p>
+      <p class="lab bad"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg> <span class="w">wrong</span></p>
 <pre class="code">{"error": "Bad Request", "code": 400,
  "message": "Oops! Invalid params, please check your request."}</pre>
-      <p class="dont">No id to compare: a script must parse an English sentence.</p>
-      <p class="dont">Which parameter? Which value? What form is right? No numbers.</p>
-      <p class="dont">"Oops", "please", an exclamation mark: words that say nothing.</p>
-      <p class="dont">No request id: the operator cannot find it in the logs.</p>
-      <p class="dont">The status again under another name, and on one line.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> No id to compare: a script must parse an English sentence.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> Which parameter? Which value? What form is right? No numbers.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> "Oops", "please", an exclamation mark: words that say nothing.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> No request id: the operator cannot find it in the logs.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> The status again under another name, and on one line.</p>
     </div>
     <div>
-      <p class="lab good">✓ <span class="w">right</span></p>
+      <p class="lab good"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> <span class="w">right</span></p>
 <pre class="code">{
   <span class="k">"type"</span>: <span class="s">"invalid_filter"</span>,
   <span class="k">"title"</span>: <span class="s">"The request has invalid parameters"</span>,
@@ -286,10 +290,10 @@ x-request-id: 01MQJ7848MV37E3S3E28JT97KB</span>
   <span class="k">"fix"</span>: [<span class="s">"limit=500"</span>],
   <span class="k">"request_id"</span>: <span class="s">"01MQJ787VWP1XPA7Z3DJ8FSSZ5"</span>
 }</pre>
-      <p class="do">A type id from a closed list, with an entry in <code>/docs/problems</code>.</p>
-      <p class="do">Each bad parameter with its value and the rule it breaks.</p>
-      <p class="do">The state left: "Nothing was read."</p>
-      <p class="do">A change to copy, and the id to report.</p>
+      <p class="do"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">Do:</span> A type id from a closed list, with an entry in <code>/docs/problems</code>.</p>
+      <p class="do"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">Do:</span> Each bad parameter with its value and the rule it breaks.</p>
+      <p class="do"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">Do:</span> The state left: "Nothing was read."</p>
+      <p class="do"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">Do:</span> A change to copy, and the id to report.</p>
     </div>
   </div>
 
@@ -349,12 +353,12 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
   <div class="scroll-x"><table class="spec">
     <thead><tr><th>Change</th><th>Inside <code>/v1</code></th><th>Example</th></tr></thead>
     <tbody>
-      <tr><td>A new field in an object</td><td class="pass">✓ yes</td><td>a new figure in the answer of a relay</td></tr>
-      <tr><td>A new path</td><td class="pass">✓ yes</td><td><code>POST /v1/events/query</code> and <code>GET /v1/count</code> in 0.4</td></tr>
-      <tr><td>A new query parameter whose default keeps the old answer</td><td class="pass">✓ yes</td><td><code>sort</code> on <code>/v1/relays</code></td></tr>
-      <tr><td>A new value in a list documented as open</td><td class="pass">✓ yes</td><td>a new <code>read_path</code></td></tr>
-      <tr><td>A new value in a closed list</td><td class="pass">✓ yes</td><td>a new <code>outcome</code> or a new error type; clients must accept a value they do not know</td></tr>
-      <tr><td>A rename, a removal, a new type, unit or meaning</td><td class="fail">✗ <code>/v2</code></td><td><code>first_seen</code> in ms as an integer</td></tr>
+      <tr><td>A new field in an object</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example">a new figure in the answer of a relay</td></tr>
+      <tr><td>A new path</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example"><code>POST /v1/events/query</code> and <code>GET /v1/count</code> in 0.4</td></tr>
+      <tr><td>A new query parameter whose default keeps the old answer</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example"><code>sort</code> on <code>/v1/relays</code></td></tr>
+      <tr><td>A new value in a list documented as open</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example">a new <code>read_path</code></td></tr>
+      <tr><td>A new value in a closed list</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example">a new <code>outcome</code> or a new error type; clients must accept a value they do not know</td></tr>
+      <tr><td>A rename, a removal, a new type, unit or meaning</td><td class="fail" data-label="Inside /v1"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg> <code>/v2</code></td><td data-label="Example"><code>first_seen</code> in ms as an integer</td></tr>
     </tbody>
   </table></div>
   <p class="cap"><code>/v2</code> lives beside <code>/v1</code> for at least two releases. The OpenAPI file is generated from the code and committed; CI fails when the two differ.</p>
@@ -363,12 +367,12 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
   <div class="scroll-x"><table class="spec">
     <thead><tr><th>Header</th><th>When</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td><code>content-type</code></td><td>always</td><td><code>application/json</code> or <code>application/problem+json</code>: success and error are told apart before parsing.</td></tr>
-      <tr><td><code>x-request-id</code></td><td>always</td><td>A ULID. The same as <code>request_id</code> in an error and the id in the logs.</td></tr>
-      <tr><td><code>link</code></td><td>when a web page exists</td><td><code>rel="alternate"; type="text/html"</code>: the page for people.</td></tr>
-      <tr><td><code>retry-after</code></td><td>429, 503</td><td>Seconds to wait before the same request.</td></tr>
-      <tr><td><code>www-authenticate</code></td><td>401</td><td><code>Bearer</code>: how to send the token.</td></tr>
-      <tr><td><code>ratelimit-policy</code>, <code>ratelimit</code></td><td>only for a token with a quota</td><td>Rows per minute and what is left, as in the IETF draft.</td></tr>
+      <tr><td><code>content-type</code></td><td data-label="When">always</td><td data-label="Why"><code>application/json</code> or <code>application/problem+json</code>: success and error are told apart before parsing.</td></tr>
+      <tr><td><code>x-request-id</code></td><td data-label="When">always</td><td data-label="Why">A ULID. The same as <code>request_id</code> in an error and the id in the logs.</td></tr>
+      <tr><td><code>link</code></td><td data-label="When">when a web page exists</td><td data-label="Why"><code>rel="alternate"; type="text/html"</code>: the page for people.</td></tr>
+      <tr><td><code>retry-after</code></td><td data-label="When">429, 503</td><td data-label="Why">Seconds to wait before the same request.</td></tr>
+      <tr><td><code>www-authenticate</code></td><td data-label="When">401</td><td data-label="Why"><code>Bearer</code>: how to send the token.</td></tr>
+      <tr><td><code>ratelimit-policy</code>, <code>ratelimit</code></td><td data-label="When">only for a token with a quota</td><td data-label="Why">Rows per minute and what is left, as in the IETF draft.</td></tr>
     </tbody>
   </table></div>
   <p class="cap">Not sent: a header with the time of the data (it is <code>as_of</code> in the body, once) and cache headers (<code>as_of</code> moves with every epoch, about every 2 s).</p>
@@ -484,13 +488,13 @@ MIT. See [LICENSE](LICENSE).</pre>
   <div class="scroll-x"><table class="spec wrap1">
     <thead><tr><th>Rule</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td>One image: the lockup, with its dark form through <code>&lt;picture&gt;</code> and <code>prefers-color-scheme</code>. No badge wall, no screenshot at the top.</td><td>GitHub shows the README in both themes. Badges say nothing a reader needs in the first minute, and they go stale.</td></tr>
-      <tr><td>One sentence says what BigBrotr is, then the status, before anything to install.</td><td>A reader must know at once that nothing installs today.</td></tr>
-      <tr><td>Five lines say what it gives, each with a bold lead of a few words.</td><td>A reader scans the leads; the rest is for the one who stays.</td></tr>
-      <tr><td>Commands in a <code>sh</code> block, one per line, with no <code>$</code> prompt.</td><td>GitHub puts a copy button on the block; a prompt would be copied too.</td></tr>
-      <tr><td>Every number says measured, estimate, or design target.</td><td>The product's own rule: every figure names its source.</td></tr>
-      <tr><td>No emoji, no exclamation mark, sentence case, the names of the product.</td><td>The same words as the product, from the first page.</td></tr>
-      <tr><td>GitHub Markdown only; HTML only for <code>&lt;picture&gt;</code>.</td><td>GitHub drops styles and scripts; what it keeps is all a README has.</td></tr>
+      <tr><td>One image: the lockup, with its dark form through <code>&lt;picture&gt;</code> and <code>prefers-color-scheme</code>. No badge wall, no screenshot at the top.</td><td data-label="Why">GitHub shows the README in both themes. Badges say nothing a reader needs in the first minute, and they go stale.</td></tr>
+      <tr><td>One sentence says what BigBrotr is, then the status, before anything to install.</td><td data-label="Why">A reader must know at once that nothing installs today.</td></tr>
+      <tr><td>Five lines say what it gives, each with a bold lead of a few words.</td><td data-label="Why">A reader scans the leads; the rest is for the one who stays.</td></tr>
+      <tr><td>Commands in a <code>sh</code> block, one per line, with no <code>$</code> prompt.</td><td data-label="Why">GitHub puts a copy button on the block; a prompt would be copied too.</td></tr>
+      <tr><td>Every number says measured, estimate, or design target.</td><td data-label="Why">The product's own rule: every figure names its source.</td></tr>
+      <tr><td>No emoji, no exclamation mark, sentence case, the names of the product.</td><td data-label="Why">The same words as the product, from the first page.</td></tr>
+      <tr><td>GitHub Markdown only; HTML only for <code>&lt;picture&gt;</code>.</td><td data-label="Why">GitHub drops styles and scripts; what it keeps is all a README has.</td></tr>
     </tbody>
   </table></div>
   </section>
@@ -511,8 +515,7 @@ MIT. See [LICENSE](LICENSE).</pre>
   </ol>
   </section>
 
-  <footer class="foot"><span>BigBrotr product design · specimen, stage 1 · every number is a mockup unless it is marked measured · <a href="https://github.com/BigBrotr/bigbrotr/blob/main/design/study/SPEC.md">the written spec</a></span><span><a href="data.html">← Data graphics</a> · <a href="names.html">Names and interfaces →</a></span></footer>
+  <footer class="foot"><span>BigBrotr product design · specimen · every number is a mockup unless it is marked measured · <a href="https://github.com/BigBrotr/bigbrotr/blob/main/design/study/SPEC.md">the written spec</a></span><span><a href="data.html">← Data graphics</a> · <a href="names.html">Names and interfaces →</a></span></footer>
 </main>
-<div class="flag">specimen · every number is a mockup</div>
 </body>
 </html>

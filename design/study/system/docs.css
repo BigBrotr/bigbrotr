@@ -31,10 +31,10 @@
 }
 
 /* the list of pages: section labels, then links; the current page carries the violet rule */
-.dnav h2 { font: 650 var(--text-sm)/1.3 var(--font-text); color: var(--ink); margin: 0 0 var(--s-1); padding-left: calc(var(--s-3) + 2px); }
+.dnav h2 { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); margin: 0 0 var(--s-1); padding-left: calc(var(--s-3) + 2px); }
 .dnav .cols > div + div { margin-top: var(--s-5); }
 .dnav ul { list-style: none; padding: 0; margin: 0; }
-.dnav li a { display: block; padding: 5px var(--s-2) 5px var(--s-3); color: var(--ink-2); text-decoration: none; border-left: 2px solid transparent; font-size: var(--text-md); line-height: 1.35; }
+.dnav li a { display: block; padding: 5px var(--s-2) 5px var(--s-3); color: var(--ink-2); text-decoration: none; border-left: 2px solid transparent; font-size: var(--text-md); line-height: var(--lh-md); }
 .dnav li a:hover { color: var(--accent); text-decoration: underline; }
 .dnav li a[aria-current] { color: var(--ink); font-weight: 650; border-left-color: var(--accent); background: var(--accent-soft); }
 .dnav li a .tag { margin-left: var(--s-1); }
@@ -79,9 +79,9 @@
 @media (max-width: 860px) { .crumbs { display: none; } }
 
 /* "on this page": a short list, a hairline on its left */
-.otp > h2 { font: 650 var(--text-sm)/1.3 var(--font-text); margin-bottom: var(--s-2); }
+.otp > h2 { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); margin-bottom: var(--s-2); }
 .otp ol { list-style: none; padding: 0 0 0 var(--s-3); margin: 0; border-left: var(--hair) solid var(--line-strong); font-size: var(--text-sm); }
-.otp li a { display: block; padding: 3px 0; color: var(--ink-2); text-decoration: none; line-height: 1.35; }
+.otp li a { display: block; padding: var(--s-1) 0; color: var(--ink-2); text-decoration: none; }
 .otp li a:hover { color: var(--accent); text-decoration: underline; }
 .otp .aside { margin-top: var(--s-5); padding-top: var(--s-3); border-top: var(--hair) solid var(--line); font-size: var(--text-sm); color: var(--muted); }
 .otp .aside p + p { margin-top: var(--s-1); }
@@ -108,12 +108,11 @@
 .dbody > h2 + *, .dbody > h3 + * { margin-top: var(--s-3); }
 .dbody ul, .dbody ol { padding-left: 1.25em; }
 .dbody li + li { margin-top: var(--s-1); }
-.dbody :not(pre) > code { font-size: 0.94em; }   /* a name never wraps: not at a space, not at a hyphen */
+/* a name never wraps: not at a space, not at a hyphen (base.css: code is nowrap) */
 .dbody .tbl, .dbody .tbl :not(pre) > code { font-size: var(--text-md); }
-.dbody .tbl td.w { line-height: var(--lh-ui); }
-.dbody .tbl + .cap, .dbody .file + .cap, .dbody pre + .cap { margin-top: var(--s-2); font-size: var(--text-sm); color: var(--muted); line-height: var(--lh-ui); max-width: var(--measure); }
-.dbody .notice { font-size: var(--text-md); line-height: var(--lh-ui); }
-.dbody .notice code { font-size: 0.94em; }
+.dbody .tbl { line-height: var(--lh-md); }
+.dbody .tbl + .cap, .dbody .file + .cap, .dbody pre + .cap { margin-top: var(--s-2); font-size: var(--text-sm); color: var(--muted); line-height: var(--lh-sm); max-width: var(--measure); }
+.dbody .notice { font-size: var(--text-md); line-height: var(--lh-md); }
 
 /* a section link: the hash after a heading, quiet until the pointer or the keyboard reaches it */
 .hash { margin-left: 0.35em; color: var(--muted); text-decoration: none; font-weight: 400; opacity: 0; }
@@ -144,7 +143,7 @@ ol.steps > li > p:first-child > b:first-child { font-weight: 650; }
 .file > figcaption {
   display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-3);
   padding: 5px var(--s-4); border-bottom: var(--hair) solid var(--line); background: var(--surface);
-  font: 400 var(--text-xs)/1.5 var(--font-text); color: var(--muted); border-radius: var(--radius) var(--radius) 0 0;
+  font: 400 var(--text-xs)/var(--lh-sm) var(--font-text); color: var(--muted); border-radius: var(--radius) var(--radius) 0 0;
 }
 .file > figcaption .fn { font-family: var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
 .file > pre.code, .file > .scroll-x > pre.code { border-radius: 0 0 var(--radius) var(--radius); background: none; }
@@ -157,13 +156,13 @@ pre.term .cmd { color: var(--term-ink); }
 }
 
 /* terms: a word and its meaning */
-dl.terms { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--s-5); font-size: var(--text-md); line-height: var(--lh-ui); }
+dl.terms { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); }
 dl.terms > dt { padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
 dl.terms > dd { margin: 0; padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); color: var(--ink-2); }
 @media (max-width: 560px) { dl.terms { grid-template-columns: minmax(0, 1fr); } dl.terms > dd { border-top: 0; padding-top: 0; } }
 
 /* see also: names with one line each */
-.seealso { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); font-size: var(--text-md); line-height: var(--lh-ui); }
+.seealso { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); }
 .seealso > li { padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); margin: 0; }
 .seealso > li + li { margin-top: 0; }
 .seealso .k { display: block; color: var(--muted); font-size: var(--text-sm); }
@@ -171,8 +170,8 @@ dl.terms > dd { margin: 0; padding: var(--s-2) 0; border-top: var(--hair) solid 
 
 /* previous and next: two links on one rule, no boxes */
 .pn { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-5); margin-top: var(--s-8); padding-top: var(--s-4); border-top: var(--rule) solid var(--ink); }
-.pn a { text-decoration: none; display: block; font-size: var(--text-lg); font-weight: 650; line-height: 1.3; }
-.pn a > span { display: block; font: 400 var(--text-sm)/1.5 var(--font-text); color: var(--muted); margin-bottom: 2px; }
+.pn a { text-decoration: none; display: block; font-size: var(--text-lg); font-weight: 650; line-height: var(--lh-h3); }
+.pn a > span { display: block; font: 400 var(--text-sm)/var(--lh-md) var(--font-text); color: var(--muted); margin-bottom: 2px; }
 .pn a:hover > b { text-decoration: underline; }
 .pn b { font-weight: 650; }
 .pn .next { text-align: right; grid-column: 2; }
@@ -194,11 +193,11 @@ dl.terms > dd { margin: 0; padding: var(--s-2) 0; border-top: var(--hair) solid 
 .ahead .lede { margin-top: var(--s-3); }
 
 /* the index: groups of paths; the method word in mono, the path wraps where it must */
-.aidx h2 { font: 650 var(--text-sm)/1.3 var(--font-text); margin: 0 0 var(--s-1); padding-left: calc(var(--s-3) + 2px); }
+.aidx h2 { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); margin: 0 0 var(--s-1); padding-left: calc(var(--s-3) + 2px); }
 .aidx .cols > div + div { margin-top: var(--s-5); }
 .aidx ul { list-style: none; padding: 0; margin: 0; }
-.aidx li a { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); padding: 3px var(--s-2) 3px var(--s-3); border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; font: 400 var(--text-sm)/1.4 var(--font-mono); }
-.aidx li a .m { color: var(--muted); font-size: var(--text-xs); line-height: 1.65; }
+.aidx li a { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); padding: 3px var(--s-2) 3px var(--s-3); border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); }
+.aidx li a .m { color: var(--muted); font-size: var(--text-xs); line-height: var(--lh-sm); }
 .aidx li a .p { overflow-wrap: anywhere; }
 .aidx li a.w { display: block; font-family: var(--font-text); }
 .aidx li a:hover { color: var(--accent); }
@@ -208,10 +207,10 @@ dl.terms > dd { margin: 0; padding: var(--s-2) 0; border-top: var(--hair) solid 
 @media (max-width: 860px) { .aidx .cols { columns: 2 15rem; column-gap: var(--s-5); } .aidx .cols > div { break-inside: avoid; padding-top: var(--s-4); } .aidx .cols > div + div { margin-top: 0; } }
 
 /* the path line: the method word, then the path; parameters in the path are underlined with dots */
-.pathline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 0.6em; font: 400 var(--text-md)/1.4 var(--font-mono); min-width: 0; }
+.pathline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 0.6em; font: 400 var(--text-md)/var(--lh-md) var(--font-mono); min-width: 0; }
 .pathline .path { overflow-wrap: anywhere; min-width: 0; color: var(--ink); }
 .verb {
-  font: 600 var(--text-xs)/1.55 var(--font-mono); letter-spacing: 0.03em; color: var(--ink);
+  font: 600 var(--text-xs)/var(--lh-sm) var(--font-mono); letter-spacing: 0.03em; color: var(--ink);
   border: var(--hair) solid var(--line-strong); border-radius: var(--radius); padding: 0 0.4em; flex: none;
 }
 .pathline var, .path var { font-style: normal; color: var(--ink-2); text-decoration: underline dotted var(--line-strong); text-underline-offset: 0.2em; }
@@ -219,7 +218,6 @@ dl.terms > dd { margin: 0; padding: var(--s-2) 0; border-top: var(--hair) solid 
 /* the basics: short facts that hold for every path */
 .basics { margin-top: var(--s-6); }
 .basics dl.facts > dd { font-family: var(--font-text); }
-.basics dl.facts > dd code { font-size: 0.94em; }
 
 /* one group of paths, then one entry per path; an open entry starts a block */
 .agroup { margin-top: var(--s-7); }
@@ -251,7 +249,7 @@ details.ep[open] > summary .say { font-size: var(--text-lg); line-height: var(--
 .ep-body { padding-left: calc(1.4em + var(--s-3)); }
 @media (max-width: 560px) { .ep-body { padding-left: 0; } }
 .ep-body > * + * { margin-top: var(--s-3); }
-.ep-body > h3 { font: 650 var(--text-md)/1.3 var(--font-text); margin-top: var(--s-6); display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap; }
+.ep-body > h3 { font: 650 var(--text-md)/var(--lh-sm) var(--font-text); margin-top: var(--s-6); display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap; }
 .ep-body > h3:first-child { margin-top: var(--s-2); }
 .ep-body > h3 .aside { font-weight: 400; color: var(--muted); font-size: var(--text-sm); }
 .ep-body > h3 + * { margin-top: var(--s-2); }
@@ -267,7 +265,7 @@ details.ep[open] > summary .say { font-size: var(--text-lg); line-height: var(--
 .tbl.fields td .pre { color: var(--muted); }
 .tbl.fields td .why .d, .tbl.params td .why .d { color: var(--ink-2); }
 .tbl.fields tbody th[scope="rowgroup"] code { font-weight: 400; }
-.tbl .req { font: 400 var(--text-xs)/1.5 var(--font-text); color: var(--muted); display: block; }
+.tbl .req { font: 400 var(--text-xs)/var(--lh-sm) var(--font-text); color: var(--muted); display: block; }
 @media (max-width: 640px) {
   .tbl.params.rows td:first-child, .tbl.fields.rows td:first-child { white-space: normal; }
   .tbl.rows td.ty { order: 2; margin-left: auto; text-align: right; }
@@ -286,7 +284,7 @@ dl.facts.alt > dd { overflow-wrap: normal; overflow-x: auto; }   /* a long name 
 /* ---------- /docs/problems: one entry per type id ---------- */
 .prob { border-top: var(--rule) solid var(--ink); padding-top: var(--s-3); margin-top: var(--s-7); scroll-margin-top: var(--s-4); }
 .prob > .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-4); }
-.prob > .head h2 { font: 600 var(--text-h2)/1.25 var(--font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
+.prob > .head h2 { font: 600 var(--text-h2)/var(--lh-h2) var(--font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
 .prob > .head .st { font: 400 var(--text-md) var(--font-mono); color: var(--ink-2); }
 .prob > .head .st .w { font-family: var(--font-text); }
 .prob > .say { font-size: var(--text-lg); line-height: var(--lh-read); max-width: var(--measure); margin-top: var(--s-2); }
@@ -305,7 +303,6 @@ dl.facts.alt > dd { overflow-wrap: normal; overflow-x: auto; }   /* a long name 
 
 
 /* specimen page only */
-.flag { position: fixed; right: var(--s-3); bottom: var(--s-3); z-index: 5; background: var(--ink); color: var(--bg); font: 400 var(--text-xs)/1.4 var(--font-mono); padding: 3px 8px; border-radius: var(--radius); }
 .frame.wbrowser { width: 520px; flex: 0 1 520px; min-width: 0; }
 .spec.wrap1 td:first-child { white-space: normal; width: 55%; }
 @media (max-width: 640px) { .sec .scroll-x > .spec { min-width: 560px; } }
@@ -319,29 +316,29 @@ dl.facts.alt > dd { overflow-wrap: normal; overflow-x: auto; }   /* a long name 
 .cshow > .why ul { padding-left: 1.1em; margin: var(--s-2) 0 0; }
 .cshow > .why li + li { margin-top: var(--s-1); }
 .cshow > div > pre + pre { margin-top: var(--s-3); }
-.lab { font: 400 var(--text-xs)/1.4 var(--font-mono); color: var(--muted); margin-bottom: var(--s-2); }
+.lab { font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); margin-bottom: var(--s-2); }
 .lab.bad { color: var(--err); }
 .lab.good { color: var(--ok); }
 .lab .w { font-family: var(--font-text); }
 
 /* a browser window, drawn only as far as needed: the address and the page */
 .browser { border: var(--hair) solid var(--line-strong); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
-.browser > .addr { display: flex; gap: var(--s-2); align-items: center; padding: 6px var(--s-3); background: var(--well); border-bottom: var(--hair) solid var(--line); font: 400 var(--text-xs)/1.4 var(--font-mono); color: var(--ink-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.browser > .addr { display: flex; gap: var(--s-2); align-items: center; padding: 6px var(--s-3); background: var(--well); border-bottom: var(--hair) solid var(--line); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--ink-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .browser > .addr::before { content: ""; width: 34px; height: 8px; flex: none; background: radial-gradient(circle, var(--line-strong) 3px, transparent 3.5px) 0 0 / 12px 8px repeat-x; }
 .browser > pre { margin: 0; padding: var(--s-3) var(--s-4); background: var(--surface); color: var(--ink); font-size: var(--text-xs); max-height: 360px; overflow: auto; }
 
 /* the README as GitHub renders it: a neutral frame, GitHub Markdown only */
 .gh { border: var(--hair) solid var(--line-strong); border-radius: 6px; background: var(--surface); min-width: 0; }
-.gh > .gh-top { display: flex; justify-content: space-between; gap: var(--s-3); padding: var(--s-2) var(--s-4); border-bottom: var(--hair) solid var(--line); font: 650 var(--text-sm)/1.5 var(--font-text); color: var(--ink); }
+.gh > .gh-top { display: flex; justify-content: space-between; gap: var(--s-3); padding: var(--s-2) var(--s-4); border-bottom: var(--hair) solid var(--line); font: 650 var(--text-sm)/var(--lh-md) var(--font-text); color: var(--ink); }
 .gh > .gh-top span + span { font-weight: 400; color: var(--muted); }
-.gh > .md { padding: var(--s-5) var(--s-6) var(--s-6); font-size: var(--text-lg); line-height: 1.5; color: var(--ink); }
+.gh > .md { padding: var(--s-5) var(--s-6) var(--s-6); font-size: var(--text-lg); line-height: var(--lh-lg); color: var(--ink); }
 @media (max-width: 560px) { .gh > .md { padding: var(--s-4); } }
 .md > * + * { margin-top: var(--s-4); }
 .md h2 { font-size: var(--text-h2); font-weight: 650; padding-bottom: 0.3em; border-bottom: var(--hair) solid var(--line); margin-top: var(--s-6); }
 .md ul { padding-left: 2em; }
 .md li + li { margin-top: 0.25em; }
 .md :not(pre) > code { font-size: var(--text-sm); padding: 0.2em 0.4em; border-radius: 6px; white-space: normal; }
-.md pre { background: var(--well); padding: var(--s-4); border-radius: 6px; font-size: var(--text-sm); line-height: 1.45; overflow-x: auto; }
+.md pre { background: var(--well); padding: var(--s-4); border-radius: 6px; font-size: var(--text-sm); line-height: var(--lh-sm); overflow-x: auto; }
 .md table { border-collapse: collapse; display: block; overflow-x: auto; font-size: var(--text-md); }
 .md .scroll-x > table { display: table; }
 @media (max-width: 640px) { .md .scroll-x > table { min-width: 560px; } }

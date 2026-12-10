@@ -16,7 +16,7 @@
   font-size: var(--text-sm); color: var(--muted); margin-bottom: var(--s-2);
 }
 .tw > .label b { color: var(--ink); font-weight: 650; }
-.tw > .label .c { font: 400 var(--text-xs)/1.4 var(--font-mono); white-space: nowrap; }
+.tw > .label .c { font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); white-space: nowrap; }
 .tw pre.term, .anat pre.term, .ruled pre.term {
   font-size: var(--text-md); line-height: var(--term-pitch); max-width: 100%;
   padding: var(--s-4) var(--s-4); white-space: pre; tab-size: 8;
@@ -35,7 +35,7 @@ details.ways > summary {
   list-style-position: inside;
 }
 details.ways > summary:hover { color: var(--ink); }
-details.ways > summary .c { font: 400 var(--text-xs)/1.4 var(--font-mono); margin-left: var(--s-2); }
+details.ways > summary .c { font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); margin-left: var(--s-2); }
 details.ways[open] > summary { color: var(--ink); }
 details.ways .tw { margin-top: var(--s-3); }
 
@@ -47,7 +47,6 @@ details.ways .tw { margin-top: var(--s-3); }
 .ex + .ex { margin-top: var(--s-7); }
 .ex > .notes { font-size: var(--text-md); color: var(--ink-2); max-width: 52ch; padding-top: 26px; }
 .ex > .notes h3 { margin: 0 0 var(--s-2); font-size: var(--text-h3); color: var(--ink); }
-.ex > .notes h3 code { font-size: 0.94em; }
 .ex > .notes p + p, .ex > .notes p + ul, .ex > .notes ul + p { margin-top: var(--s-2); }
 .ex > .notes ul { padding-left: 1.1em; margin: var(--s-2) 0 0; }
 .ex > .notes li + li { margin-top: var(--s-1); }
@@ -114,7 +113,6 @@ pre.colruler {
 pre.colruler.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
 
 /* ---------- tables of the page ---------- */
-.spec code { font-size: 0.94em; }
 .spec.symbols td { vertical-align: baseline; }
 /* a mark at one and a half times the picture size, each in a cell of the same width,
    so all thirteen stand on the baseline of their row */
@@ -124,13 +122,12 @@ pre.colruler.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
 }
 .spec.contrast { font-size: var(--text-sm); }
 .spec.contrast th { white-space: nowrap; }
-.spec.contrast th[scope="row"] { font: 650 var(--text-sm)/1.35 var(--font-text); color: var(--ink); padding-right: var(--s-4); white-space: normal; min-width: 15ch; }
+.spec.contrast th[scope="row"] { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); padding-right: var(--s-4); white-space: normal; min-width: 15ch; }
 .spec.contrast td { white-space: nowrap; vertical-align: middle; }
 .spec.contrast .swatch { display: inline-block; font: 400 var(--text-md)/1 var(--font-mono); padding: var(--s-1) var(--s-2); border-radius: var(--radius); border: var(--hair) solid var(--line); }
 .spec.contrast .ratio { font-family: var(--font-mono); margin-left: var(--s-1); }
 .spec.contrast .na { color: var(--muted); }
-.need { font: 400 var(--text-xs)/1.4 var(--font-text); color: var(--muted); }
-.need code { font-size: 1em; }
+.need { font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); }
 
 /* stock palettes, side by side */
 .pals { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: var(--s-5); margin-top: var(--s-4); }
@@ -183,7 +180,7 @@ pre.colruler.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
 .sx::before {
   content: "scrolls sideways \2192"; display: none; position: sticky; left: 0; width: max-content;
   grid-column: 1 / -1; padding-bottom: var(--s-1);
-  font: 400 var(--text-xs)/1.4 var(--font-text); color: var(--muted);
+  font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted);
 }
 @media (max-width: 1075px) { .sx-1075::before { display: block; } }
 @media (max-width: 910px) { .sx-910::before { display: block; } }

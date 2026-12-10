@@ -3,7 +3,7 @@
 
 .id-fig { margin: 0; min-width: 0; }
 .id-fig img { display: block; max-width: 100%; height: auto; }
-.id-fig figcaption { font-size: var(--text-sm); line-height: var(--lh-ui); color: var(--muted); margin-top: var(--s-2); }
+.id-fig figcaption { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--s-2); }
 .id-fig figcaption b { color: var(--ink); font-weight: 650; }
 .id-sub { margin-top: var(--s-5); }
 
@@ -44,7 +44,7 @@
 .id-sizes:first-of-type { margin-top: 0; }
 .id-sizes figure, .id-apps figure, .id-mins figure { margin: 0; }
 .id-sizes img, .id-apps img, .id-mins img { display: block; }
-.id-sizes figcaption, .id-apps figcaption, .id-mins figcaption { font: 400 var(--text-xs)/1.4 var(--font-mono); color: var(--muted); margin-top: var(--s-2); }
+.id-sizes figcaption, .id-apps figcaption, .id-mins figcaption { font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); margin-top: var(--s-2); }
 .id-sizes figcaption .w, .id-apps figcaption .w { font-family: var(--font-text); }
 .id-sizes .under figcaption .w { color: var(--err); }
 
@@ -164,6 +164,6 @@
 .id-readme img { display: block; height: 56px; width: auto; max-width: 100%; }
 .id-readme p { margin-top: var(--s-3); font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink-2); max-width: 60ch; }
 .sec .id-readme + pre, .sec pre.code { margin-top: var(--s-4); }
-.id-cap { font-size: var(--text-sm); line-height: var(--lh-ui); color: var(--muted); margin: var(--s-2) 0 var(--s-5); max-width: var(--measure); }
+.id-cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin: var(--s-2) 0 var(--s-5); max-width: var(--measure); }
 .id-cap:last-child { margin-bottom: 0; }
 @media (max-width: 640px) { .id-specs figure { overflow-x: auto; } .id-specs svg { min-width: 520px; } }

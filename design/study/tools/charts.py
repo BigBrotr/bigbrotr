@@ -46,6 +46,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chart_data as D  # noqa: E402
+import signs  # noqa: E402
+
+PASS = signs.use("mark-ok", "ok") + " pass"     # the colour is on the mark, the word is in ink
+FAIL = signs.use("mark-err", "err") + " fail"
 
 TOOLS = Path(__file__).resolve().parent
 STUDY = TOOLS.parent
@@ -490,7 +494,7 @@ def table(head, rows, num_cols=(), caption=None, cls="tbl dense"):
 def state_html(kind, word, value=True):
     """A lens and a word. value=True: a stored value of a closed list (mono by default in base.css); False: a free phrase (.w)."""
     cls = {"full": "ok", "half": "part", "ring": "none", "dots": "unknown", "muted": "plain"}[kind]
-    return f'<span class="state {cls}{"" if value else " w"}"><i class="lens"></i>{esc(word)}</span>'
+    return f'<span class="state {cls}{"" if value else " w"}">{signs.state_sign(cls)}{esc(word)}</span>'
 
 
 def u(v, unit):
@@ -549,7 +553,7 @@ def arrival_state(d, uid, narrow):
     """An arrival chart that cannot draw sightings: it says why, and draws nothing that could read as absence."""
     k = d["state"]
     if k == "error":
-        return ('<div class="notice err ch-state"><span class="mark">✗</span><div><p><b>The engine does not answer.</b> '
+        return ('<div class="notice err ch-state">' + signs.use("mark-err", "mark err") + '<span class="sr">Error: </span><div><p><b>The engine does not answer.</b> '
                 'ClickHouse at <code>http://clickhouse:8123</code> refused the connection at 09:14:03 UTC.</p>'
                 '<p>No sighting is drawn: an empty strip would read as "no relay had it". Ways forward: <code>bigbrotr doctor</code></p></div></div>')
     H = 132
@@ -1476,7 +1480,7 @@ def state_fig(d, uid):
     k = d["kind"]
     H = 120
     if k == "error":
-        return ('<div class="notice err ch-state"><span class="mark">✗</span><div><p><b>The engine does not answer.</b> '
+        return ('<div class="notice err ch-state">' + signs.use("mark-err", "mark err") + '<span class="sr">Error: </span><div><p><b>The engine does not answer.</b> '
                 'ClickHouse at <code>http://clickhouse:8123</code> refused the connection at 09:14:03 UTC.</p>'
                 '<p>Nothing is drawn: an empty chart would read as zero. Ways forward: <code>bigbrotr doctor</code></p></div></div>')
     out = [hline(H - 24.5, "0", "100%", "axis"), txt("-8", H - 20.5, "0", "tick", "end")]
@@ -1642,10 +1646,10 @@ def palette_measured(m):
                         f'<td class="num">{r["bg"]:.2f}</td><td class="num">{r["surface"]:.2f}</td>'
                         f'<td class="num">{r["state"][0]:.1f} <span class="unit">to --{r["state"][1]}</span></td>'
                         f'<td class="num">{r["accent_hue"]:.0f}°</td>'
-                        f'<td class="{"pass" if ok else "fail"}">{"✓ pass" if ok else "✗ fail"}</td></tr>')
+                        f'<td class="{"pass" if ok else "fail"}">{PASS if ok else FAIL}</td></tr>')
         checks = []
         for what, v, (d, a, b), fl in t["checks"]:
-            res = "" if fl is None else (f'<td class="pass">✓ pass</td>' if d >= fl else f'<td class="fail">✗ fail</td>')
+            res = "" if fl is None else (f'<td class="pass">{PASS}</td>' if d >= fl else f'<td class="fail">{FAIL}</td>')
             if fl is None:
                 res = '<td class="muted">reported</td>'
             checks.append(f'<tr><td>{what}</td><td>{VISION_NAME[v]}</td><td><code>--{a}</code> · <code>--{b}</code></td>'
