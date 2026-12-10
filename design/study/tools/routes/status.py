@@ -42,7 +42,7 @@ def first_start_block(on_home=False):
                         f"<code>lean</code>{SEP}since <code>all</code>{SEP}memory <code>computed</code>", None, True),
                        ("From a terminal", "<code>bigbrotr status --watch</code>" + SEP + "<code>bigbrotr relay list</code>"
                         + SEP + "<code>bigbrotr config check</code>", None, True)])
-            )
+            + W.cap("No fake zeros: a count that is not known yet shows “—”."))
     head = "Welcome. Collection has started." if not on_home else "Collection has started"
     return W.block("first-start", head, body, aside=f"started {q(26, 's')} ago{SEP}refreshes every {q(10, 's')}",
                    source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True,
@@ -460,7 +460,7 @@ def first_body():
          f"<code>{W.esc(S_LISTEN)}</code>{SEP}<code>private</code>"],
         ["<code>maintain</code>", W.lens("role_state", "idle"), W.at("2026-12-09 10:41:04Z"), f"{q(8, 's')} ago",
          f"next: <code>statistics</code> at {W.at('2026-12-10 00:30Z')}"]]
-    nk = unk("not known yet")
+    nk = d("—")                     # web.md#status, first start: a count that is not known yet shows "—"
     figs = [("Relays live", nk, "the first EOSE has not come yet"),
             ("New events per second", nk, "no event has arrived"),
             ("Receive → queryable, p95", nk, "needs the first epoch"),
