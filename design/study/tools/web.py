@@ -292,8 +292,10 @@ def chart(name):
 
 def cite(text):
     """The "cite this" line: the cite string of the document, printed unchanged. A click selects it whole, so
-    it copies with no script."""
-    return (f'<div class="cite"><p class="cite-h">Cite this</p><p class="cite-s"><code>{esc(text)}</code></p>'
+    it copies with no script. The word before each dot keeps the dot on its line: the dot never starts a line, and
+    the copied text keeps its plain spaces."""
+    body = re.sub(r"(\S+ ·)", r'<span class="nowrap">\1</span>', esc(text))
+    return (f'<div class="cite"><p class="cite-h">Cite this</p><p class="cite-s"><code>{body}</code></p>'
             '<p class="cap">One click selects the whole line.</p></div>')
 
 

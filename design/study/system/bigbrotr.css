@@ -1303,6 +1303,16 @@ main > .cap { margin-top: var(--s-4); }
 
 
 /* ---------- pages: statistics ---------- */
+/* the cite string keeps the measure, as every line of words */
+.cite-s { max-width: var(--measure); }
+/* the form of a question: a hint under one field does not move the fields beside it */
+.qform .form { align-items: start; }
+.qform .form .f.go { margin-top: calc(var(--lh-sm) + var(--s-1)); }   /* the button stands on the line of the fields */
+/* figures on a phone: two in a row, so a large number keeps its size */
+@media (max-width: 560px) {
+  .figs, .figs.n3 { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--s-4); }
+  .figs > div:nth-child(2n + 1) { border-left: 0; padding-left: 0; }
+}
 
 
 /* ---------- end of the pages of the routes ---------- */
