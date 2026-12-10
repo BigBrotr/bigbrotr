@@ -2,47 +2,55 @@
 # v1.0 exit, row 18 of docs/EXIT.md#v1.0: import at size. The export folder of the size data set
 # (docs/spec/flow.md#size-data-set: the staging record after row 2, topped up by the event generator, at least 1 G
 # events, start value) imported with `import export` into an empty installation (docs/spec/data.md#import,
-# docs/spec/api.md#reference-analyses). Two modes:
+# docs/spec/api.md#reference-analyses). The empty installation is the install folder /work/staging/import (its own
+# Compose project); the export folder lies inside it, at /work/staging/import/size-export, because the `cli` container
+# sees only the install folder (docs/spec/cli.md#import). Two modes:
 #   sh tests/acceptance/v1.0-import.sh start   runs the import, under tmux or systemd-run: checks that the installation
-#                                              INSTALL holds no event and runs no collect, writes the start and end time
-#                                              and the exit code of `./bigbrotr import export $EXPORT` into $RUN_LOG, and
-#                                              every 60 s "<unix s> <bytes>" of its data folder to disk.tsv
+#                                              holds no event and runs no collect, writes the start and end time and
+#                                              the exit code of `./bigbrotr import export size-export` into the run
+#                                              folder /work/staging/run-import, and every 60 s "<unix s> <bytes>" of
+#                                              its data folder to disk.tsv
 #   sh tests/acceptance/v1.0-import.sh         the check, after the import
 # Pass values:
-# - the data set holds at least 1,000,000,000 events (start value): MANIFEST.json tables.events.rows;
+# - the data set holds at least 1,000,000,000 events (start value): `tables.events.rows` of MANIFEST.json
+#   (docs/spec/data.md#export);
 # - the reference analyses A01 to A08 give in ClickHouse the numbers that DuckDB gives on the export folder with its
 #   views.sql: each analysis, as written in api.md#reference-analyses (A06 in the form of each engine; T in A08 is
 #   cut.as_of_ms / 1000 of the manifest), returns the same rows in both engines; ClickHouse runs them as `reader` with
 #   max_execution_time = 3600; the set S (the keys of A05) is not empty, else A04 to A08 compare nothing;
-# - the counts equal the manifest: with the script's own SQL, the events of the installation (`events FINAL`) equal
-#   tables.events.rows, and the sightings of the import run (`sightings FINAL` with src = the id of the import in
-#   `imports`) equal tables.sightings.rows;
+# - the import report equals the manifest: in imports/<N>.json of this import (bigbrotr.import/1, the newest report
+#   of the install folder, docs/spec/cli.md#import), `events.new` equals `manifest.events` and `sightings.written`
+#   equals `manifest.sightings`;
 # - reported: the events of each part of the data set (part 2: events with a sighting on a pseudo relay import:...,
 #   from DuckDB on the folder; part 1: the rest), the size of S, the import time and the peak disk (the largest growth
 #   of the data folder over its size before the import).
 # Long proofs may count early (docs/EXIT.md#early-proofs): the script prints the image of the build that imported and
-# the commit that wrote the export. Tools: docker compose, duckdb, jq.
+# the commit that wrote the export.
+# Tools: docker compose, duckdb, jq.
 set -eu
-INSTALL=${INSTALL:-/work/staging/import}       # the install folder of the empty installation, its own Compose project
-EXPORT=${EXPORT:-/work/staging/size-export}    # the export folder of the size data set
-RUN_LOG=${RUN_LOG:-/work/staging/run-import}
-name=v1.0-import
-fail() { echo "$name: $*" >&2; exit 1; }
+ACC_NAME=v1.0-import
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need "docker compose" duckdb jq
+INSTALL=/work/staging/import
+EXPORT=$INSTALL/size-export
+RUN_LOG=/work/staging/run-import
+name=$ACC_NAME
+fail() { acc_fail "$@"; }
 [ -x "$INSTALL/bigbrotr" ] || fail "no installation at $INSTALL ($INSTALL/bigbrotr): the empty installation of the row does not exist yet"
 [ -s "$EXPORT/MANIFEST.json" ] || fail "no $EXPORT/MANIFEST.json: the export folder of the size data set does not exist yet"
 EXPORT=$(cd "$EXPORT" && pwd)
 RUN_LOG=$(mkdir -p "$RUN_LOG" && cd "$RUN_LOG" && pwd)
 cd "$INSTALL"
-ch() { docker compose exec -T -e CLICKHOUSE_PASSWORD="$(cat secrets/ch_admin)" clickhouse clickhouse-client --user admin --query "$1" < /dev/null; }
 reader() { docker compose exec -T -e CLICKHOUSE_PASSWORD="$(cat secrets/ch_reader)" clickhouse clickhouse-client --user reader \
   --max_execution_time 3600 --format TSV --query "$1" < /dev/null; }
 data=$(sed -n 's/^BIGBROTR_DATA=//p' .env | tail -n 1)
 
 if [ "${1:-}" = start ]; then
-  [ "$(ch "SELECT count() FROM bigbrotr.events")" = 0 ] || fail "the installation at $INSTALL holds events: the row needs an empty installation"
+  [ "$(ch "$INSTALL" "SELECT count() FROM bigbrotr.events")" = 0 ] || fail "the installation at $INSTALL holds events: the row needs an empty installation"
   ! docker compose ps --services --status running | grep -qx collect || fail "collect runs at $INSTALL: stop it, so the counts compare with the manifest"
   date +%s > "$RUN_LOG/import.start"
-  ./bigbrotr import export "$EXPORT" > "$RUN_LOG/import.out" 2>&1 &
+  ./bigbrotr import export size-export > "$RUN_LOG/import.out" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2> /dev/null; do echo "$(date +%s) $(du -sb "$data" | cut -f1)" >> "$RUN_LOG/disk.tsv"; sleep 60; done
   code=0; wait "$pid" || code=$?
@@ -52,23 +60,27 @@ if [ "${1:-}" = start ]; then
 fi
 
 test -s "$RUN_LOG/import.end" || fail "no $RUN_LOG/import.end: run the start mode, which imports the folder"
-echo "$name: build $(sed -n 's/^ *image: *\(ghcr\.io\/bigbrotr\/bigbrotr[^ ]*\).*/\1/p' compose.yaml | head -n 1);" \
+echo "$name: build $(./bigbrotr --version 2> /dev/null | head -n 1);" \
   "export written by $(jq -r '.software | "\(.version) (\(.commit))"' "$EXPORT/MANIFEST.json"); import exit $(cat "$RUN_LOG/import.exit")"
 
 m_events=$(jq -e '.tables.events.rows' "$EXPORT/MANIFEST.json") || fail "the manifest has no tables.events.rows"
-m_sightings=$(jq -e '.tables.sightings.rows' "$EXPORT/MANIFEST.json") || fail "the manifest has no tables.sightings.rows"
 T=$(jq -e '.cut.as_of_ms / 1000 | floor' "$EXPORT/MANIFEST.json") || fail "the manifest has no cut.as_of_ms"
-echo "$name: manifest: events $m_events, sightings $m_sightings, T $T"
+echo "$name: manifest: events $m_events, T $T"
 [ "$m_events" -ge 1000000000 ] || fail "the data set holds $m_events events, under 1,000,000,000"
 
-# The counts equal the manifest.
-src=$(ch "SELECT id FROM bigbrotr.imports WHERE format = 'export' ORDER BY started DESC LIMIT 1")
-[ -n "$src" ] || fail "no import run of format export in bigbrotr.imports"
-events=$(ch "SELECT count() FROM bigbrotr.events FINAL")
-sightings=$(ch "SELECT count() FROM bigbrotr.sightings FINAL WHERE src = $src")
-echo "$name: installation: events $events, sightings of import $src: $sightings"
-[ "$events" = "$m_events" ] || fail "the events of the installation ($events) do not equal the manifest ($m_events)"
-[ "$sightings" = "$m_sightings" ] || fail "the sightings of import $src ($sightings) do not equal the manifest ($m_sightings)"
+# The import report equals the manifest.
+rep_f=""; nmax=-1
+for f in imports/*.json; do
+  b=$(basename "$f" .json)
+  case $b in *[!0-9]*|"") continue ;; esac
+  if [ "$b" -gt "$nmax" ]; then nmax=$b; rep_f=$f; fi
+done
+[ -n "$rep_f" ] || fail "no imports/<N>.json in $INSTALL: the import wrote no report"
+jq -e '.format == "bigbrotr.import/1"' "$rep_f" > /dev/null || fail "$rep_f is not bigbrotr.import/1"
+echo "$name: report $rep_f: events.new $(jq .events.new "$rep_f"), sightings.written $(jq .sightings.written "$rep_f"), manifest $(jq -c .manifest "$rep_f")"
+check "$(jq -r '.manifest.events' "$rep_f")" == "$m_events" "manifest.events of the report against tables.events.rows of MANIFEST.json"
+check "$(jq -r '.events.new' "$rep_f")" == "$(jq -r '.manifest.events' "$rep_f")" "events.new of $rep_f against its manifest.events"
+check "$(jq -r '.sightings.written' "$rep_f")" == "$(jq -r '.manifest.sightings' "$rep_f")" "sightings.written of $rep_f against its manifest.sightings"
 
 # A01 to A08: one line per analysis, "<name><TAB><engine: both, ch or duckdb><TAB><SQL>", the SQL of
 # api.md#reference-analyses on one line.

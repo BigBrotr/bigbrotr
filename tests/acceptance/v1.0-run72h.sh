@@ -7,8 +7,8 @@
 #                                              to alerts.tsv; and in one random hour between hour 12 and hour 70 it runs
 #                                              the live oracle
 #   sh tests/acceptance/v1.0-run72h.sh         the check, after the run
-# The start mode also writes BUILD: the image of the collect service (ghcr.io/bigbrotr/bigbrotr:dev-<commit>@sha256:…),
-# and the check prints it with the commit, for the early-proof path check (docs/EXIT.md#early-proofs).
+# The start mode also writes RUN_COMMIT: the label org.opencontainers.image.revision of the image that collect runs
+# (docs/spec/code.md#acceptance); the check prints it, and v1.0-freeze.sh reads it (docs/EXIT.md#early-proofs).
 # The check counts only what was written since RUN_START, with its own SQL (CH: the staging ClickHouse; PG: its
 # PostgreSQL). Pass values (start values unless the spec fixes them):
 # - span >= 259200 s (72 h) and relays with sightings >= 180 of 200, since RUN_START; every invariant of doctor/1 is 0;
@@ -23,29 +23,36 @@
 # - reported: the shares of refused and inconsistent sessions and the broad-filter flags per family, and the
 #   `sessions` bytes per day (the study "Sessions bytes per day"). The shares are per family: sessions with status
 #   `refused`, and with status `inconsistent`, over all sessions started since RUN_START.
+# Tools: docker compose, jq, python3, curl.
 set -eu
-BB=${BB:-docker compose -p bigbrotr-staging exec -T collect bigbrotr}
-CH=${CH:-docker compose -p bigbrotr-staging exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr}
-PG=${PG:-docker compose -p bigbrotr-staging exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' '}
-RUN_LOG=${RUN_LOG:-/work/staging/run72h}
+ACC_NAME=v1.0-run72h
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need "docker compose" jq python3 curl
+P=bigbrotr-staging
+sbb() { docker compose -p "$P" exec -T collect bigbrotr "$@"; }
+sch() { docker compose -p "$P" exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr "$@"; }
+spg() { docker compose -p "$P" exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' ' "$@"; }
+RUN_LOG=/work/staging/run72h
 export RUN_LOG
 ORACLE=tests/acceptance/oracle/oracle.py
 cgroup() { echo "/sys/fs/cgroup/system.slice/docker-$(docker compose -p bigbrotr-staging ps -q "$1").scope"; }
-image() { docker inspect --format '{{.Config.Image}}' "$(docker compose -p bigbrotr-staging ps -q collect)"; }
-fail() { echo "v1.0-run72h: $*" >&2; exit 1; }
+revision() { docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(docker compose -p bigbrotr-staging ps -q collect)"; }
+fail() { acc_fail "$@"; }
 
 if [ "${1:-}" = start ]; then
   mkdir -p "$RUN_LOG"
+  c=$(revision || true); [ -n "$c" ] || fail "the image of collect on bigbrotr-staging has no label org.opencontainers.image.revision"
+  echo "$c" > "$RUN_LOG/RUN_COMMIT"
   python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN_LOG/RUN_START"
-  image > "$RUN_LOG/BUILD"
   now=$(date +%s); end=$((now + 72 * 3600)); listen=$((now + (12 + $(od -An -N1 -tu1 /dev/urandom) % 58) * 3600)); n=0
   while [ "$(date +%s)" -lt "$end" ]; do
     t=$(date +%s)
     echo "$t $(cat "$(cgroup collect)/memory.current")" >> "$RUN_LOG/memory.tsv"
     if [ $((n % 10)) -eq 0 ]; then
-      $BB status --json | jq -r --arg t "$t" '.alerts[]? | "\($t) \(.name)"' >> "$RUN_LOG/alerts.tsv" || true
-      if $BB status --json | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
-        { echo "--- $t"; $BB status --why credit || true; } >> "$RUN_LOG/credit.txt"
+      sbb status --json | jq -r --arg t "$t" '.alerts[]? | "\($t) \(.name)"' >> "$RUN_LOG/alerts.tsv" || true
+      if sbb status --json | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
+        { echo "--- $t"; sbb status --why credit || true; } >> "$RUN_LOG/credit.txt"
       fi
     fi
     if [ "$t" -ge "$listen" ] && [ ! -e "$RUN_LOG/oracle.out" ]; then
@@ -59,14 +66,13 @@ fi
 
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: run the start mode when collect starts"
 start=$(cat "$RUN_LOG/RUN_START")
-$BB --version > /dev/null 2>&1 || fail "no collect service on the staging stack: the run did not happen"
+sbb --version > /dev/null 2>&1 || fail "no collect service on the staging stack: the run did not happen"
 test -s "$RUN_LOG/memory.tsv" || fail "no memory samples in $RUN_LOG/memory.tsv: the start mode did not run"
-test -s "$RUN_LOG/BUILD" || fail "no $RUN_LOG/BUILD: the start mode did not record the build"
-build=$(cat "$RUN_LOG/BUILD")
-echo "build judged: $build (commit $(echo "$build" | sed -n 's/.*:dev-\([0-9a-f]*\).*/\1/p'))"
-[ "$(image)" = "$build" ] || echo "the collect service now runs $(image), not the build of the run"
+test -s "$RUN_LOG/RUN_COMMIT" || fail "no $RUN_LOG/RUN_COMMIT: the start mode did not record the commit of the run"
+echo "commit of the run: $(cat "$RUN_LOG/RUN_COMMIT")"
+[ "$(revision)" = "$(cat "$RUN_LOG/RUN_COMMIT")" ] || echo "the collect service now runs commit $(revision), not the commit of the run"
 
-counts=$($CH --query "SELECT uniqExact(relay), toInt64(toUnixTimestamp64Milli(max(fs)) - toUnixTimestamp64Milli(min(fs)))
+counts=$(sch --query "SELECT uniqExact(relay), toInt64(toUnixTimestamp64Milli(max(fs)) - toUnixTimestamp64Milli(min(fs)))
   FROM (SELECT relay, min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0
         GROUP BY created_at, id, relay, method HAVING fs >= fromUnixTimestamp64Milli(toInt64($start)))" < /dev/null)
 read -r relays span <<EOF
@@ -74,9 +80,9 @@ $counts
 EOF
 echo "since RUN_START: relays with sightings $relays, span $((span / 1000)) s"
 { [ "$relays" -ge 180 ] && [ "$span" -ge 259200000 ]; } || fail "under 180 relays with sightings or a span under 72 h"
-$BB doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
+sbb doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 
-st=$($BB status --json)
+st=$(sbb status --json)
 echo "$st" | jq -e '.roles.collect.ingest | has("dedupe_hit_ratio")' > /dev/null \
   || fail "status/1 has no roles.collect.ingest.dedupe_hit_ratio yet: the copies resolved in RAM cannot be judged"
 echo "$st" | jq -e '.roles.collect.ingest | .dedupe_hit_ratio >= 0.99 and .repeated_bodies_ratio <= 0.01' > /dev/null \
@@ -102,7 +108,7 @@ if [ -s "$RUN_LOG/credit.txt" ]; then
 fi
 
 # One line per relay and day: "0 <url> <day> <connection attempts> <refusals>" (the refused class, census.md#refused).
-$CH --query "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
+sch --query "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
     countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'
              AND (coalesce(c.http_status, 0) IN (429, 403) OR (coalesce(c.http_status, 0) = 503 AND c.retry_after IS NOT NULL)))
             OR (c.type = 'read' AND c.status = 'fail' AND c.reason = 'rate-limited'))
@@ -113,14 +119,14 @@ test -s "$RUN_LOG/refusals.tsv" || fail "no checks rows since RUN_START: the ref
 python3 "$ORACLE" refusal --samples "$RUN_LOG/refusals.tsv" --share 0.10 --relays 0.05 || fail "refusal above 5% of the relays"
 
 # One line per relay: "<url> <sessions> <refused> <inconsistent>", the sessions started since RUN_START.
-$CH --query "SELECT r.url, count(), countIf(s.status = 'refused'), countIf(s.status = 'inconsistent')
+sch --query "SELECT r.url, count(), countIf(s.status = 'refused'), countIf(s.status = 'inconsistent')
   FROM bigbrotr.sessions AS s FINAL INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
   WHERE s.started >= fromUnixTimestamp64Milli(toInt64($start)) GROUP BY r.url" < /dev/null > "$RUN_LOG/sessions-status.tsv"
 cut -f1 "$RUN_LOG/sessions-status.tsv" | python3 "$ORACLE" software > "$RUN_LOG/sessions-family.txt"
 echo "shares of refused and inconsistent sessions, per family:"
 paste "$RUN_LOG/sessions-status.tsv" "$RUN_LOG/sessions-family.txt" | awk '{ n[$6] += $2; r[$6] += $3; i[$6] += $4 }
   END { for (f in n) printf "  %-20s sessions %d · refused %.2f%% · inconsistent %.2f%%\n", f, n[f], 100 * r[f] / n[f], 100 * i[f] / n[f] }'
-$PG -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" \
+spg -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" \
   | python3 "$ORACLE" software | awk '{ print $2 }' | sort | uniq -c | sed 's/^/broad filters refused: /'
-$CH --query "SELECT formatReadableSize(sum(bytes_on_disk) / 3) FROM system.parts WHERE database = 'bigbrotr' AND table = 'sessions' AND active" < /dev/null \
+sch --query "SELECT formatReadableSize(sum(bytes_on_disk) / 3) FROM system.parts WHERE database = 'bigbrotr' AND table = 'sessions' AND active" < /dev/null \
   | sed 's/^/sessions bytes on disk per day: /'

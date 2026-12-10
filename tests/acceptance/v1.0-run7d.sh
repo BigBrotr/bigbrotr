@@ -2,15 +2,18 @@
 # v1.0 exit, rows 2 and 3 of docs/EXIT.md#v1.0: 7 days of collect and census on every relay of the registry, on the
 # staging stack (/work/staging, project bigbrotr-staging; the run replaces the soak for its time). Two modes:
 #   sh tests/acceptance/v1.0-run7d.sh start   when the run starts, under tmux or systemd-run; for 7 days it writes
-#                                             RUN_START (Unix ms) and BUILD (the image of collect) into $RUN_LOG, then
-#                                             every 60 s the collect cgroup memory (memory.tsv) and a status sample
-#                                             (status.tsv: credit, free disk, history guard, history work left); every
-#                                             10 minutes the open alerts with their fix, `status --stages`, `status
-#                                             --why credit` while HistoryCreditZero fires, and the counter
+#                                             RUN_START (Unix ms), nip77-start.txt (the relays active with NIP-77
+#                                             at the start, for v1.0-audit.sh) and RUN_COMMIT (the label
+#                                             org.opencontainers.image.revision of the image of collect) into $RUN_LOG;
+#                                             every 10 s the governor row (credit.tsv: its time, credit and cap); every
+#                                             60 s the collect cgroup memory (memory.tsv) and a status sample
+#                                             (status.tsv: free disk, history guard, history work left, bottleneck); every
+#                                             10 minutes the open alerts with their fix, `status --why credit` while
+#                                             HistoryCreditZero fires, and the counter
 #                                             bb_net_connections_opened_total of collect and census (metrics.tsv); and
 #                                             for the last 24 h the live oracle on the first 5 tracer relays
 #   sh tests/acceptance/v1.0-run7d.sh         the check, after the run
-# The check prints the build it judged with its commit (docs/EXIT.md#early-proofs) and counts only what was written
+# The check prints the commit of the run (docs/EXIT.md#early-proofs) and counts only what was written
 # since RUN_START, with its own SQL (CH: the staging ClickHouse; PG: its PostgreSQL). Pass values (start values unless
 # the spec fixes them):
 # Row 2 (row 1 of the table, with these changes):
@@ -24,13 +27,16 @@
 #   its `fix` (its cause goes into the Close comment);
 # - refusal: relays with refusals in more than 10% of their connection attempts on a day at most 5% of the relays of
 #   the run, per family, from the `checks` rows (as v1.0-run72h.sh);
-# - credit settles within 5 min inside 25%: every credit_ratio sample from RUN_START + 300 s on lies in one band of
-#   width 0.25 (25% of the cap);
+# - credit settles within 5 min inside 25% (docs/spec/flow.md#credit-settles): in each window of 3,600 s from
+#   RUN_START, the credit samples of the 10 s tick after the first 300 s of the window each lie within +-25% of the
+#   median of those samples: the largest |sample - median| / median over the windows is at most 0.25;
 # - free disk above the history guard: every status sample has disk.free_bytes > disk.history_stop_bytes;
-# - history at least 90% of `bandwidth` while work is left, else the stage named: for each whole day of the run in
-#   which every status sample had history work left (relays.history > relays.history_done), the bytes of the req and
-#   neg sessions that ended that day / 86400 s >= 0.9 x `[resources] bandwidth` of the staging bigbrotr.toml, or else
-#   every `status --stages` capture of that day names the bottleneck ("bottleneck now: <stage>");
+# - history at least 90% of `bandwidth` while work is left, else `roles.collect.bottleneck` names a stage
+#   (docs/spec/flow.md#status): for each whole day of the run in which every status sample had work left
+#   (relays.history_done below relays.history, or governor.wanted above 0), the bytes of the req and neg sessions that
+#   ended that day / 86400 s >= 0.9 x `[resources] bandwidth` of the staging bigbrotr.toml (default "5MB/s",
+#   docs/spec/config.md), or else every status sample of that day has a bottleneck that is a stage (not none, not
+#   bandwidth);
 # - reported: the shares of refused and inconsistent sessions and the broad-filter flags per family, `sessions` bytes
 #   per day.
 # Row 3 (the census part, census.md#exit-tests):
@@ -41,46 +47,59 @@
 #   is unknown or refused, or whose round is stored as unknown in `rounds`, with a health other than the row before;
 # - relay_state_log equals the health computed again from the `checks` and `rounds` rows by the rules of
 #   census.md#health-evidence and census.md#life-cycle (the judge below, no product code): 0 rounds where the two differ;
-# - new connections per hour from the `open` rows of `checks` (both writers) at most 12 per relay and 60 per host;
+# - new connections per UTC clock hour from the `open` rows of `checks` (both writers) at most 12 per relay and 60 per
+#   host;
 # - connections that write no `checks` row: the growth of bb_net_connections_opened_total (collect and census) less
 #   the `open` rows since RUN_START, printed and said so.
+# Tools: docker compose, jq, python3, curl.
 set -eu
-P=${P:-bigbrotr-staging}
-BB=${BB:-docker compose -p $P exec -T collect bigbrotr}
-CH=${CH:-docker compose -p $P exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr}
-PG=${PG:-docker compose -p $P exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' '}
-TOML=${TOML:-/work/staging/current/bigbrotr.toml}
-RUN_LOG=${RUN_LOG:-/work/staging/run7d}
+ACC_NAME=v1.0-run7d
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need "docker compose" jq python3 curl
+P=bigbrotr-staging
+sbb() { docker compose -p "$P" exec -T collect bigbrotr "$@"; }
+sch() { docker compose -p "$P" exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr "$@"; }
+spg() { docker compose -p "$P" exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' ' "$@"; }
+RUN_LOG=/work/staging/run7d
 export RUN_LOG
 ORACLE=tests/acceptance/oracle/oracle.py
 DAY=86400
 cid() { docker compose -p "$P" ps -q "$1"; }
 cgroup() { echo "/sys/fs/cgroup/system.slice/docker-$(cid "$1").scope"; }
-image() { docker inspect --format '{{.Config.Image}}' "$(cid collect)"; }
+revision() { docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(cid collect)"; }
+workdir() { docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$(cid collect)"; }
 opened() {  # the counter bb_net_connections_opened_total of one role, from /metrics on port 9464 (collect.md, roles table)
   ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(cid "$1")" | awk '{ print $1 }')
   curl -fsS "http://$ip:9464/metrics" | awk '$1 ~ /^bb_net_connections_opened_total/ { s += $2 } END { print s + 0 }'
 }
-fail() { echo "v1.0-run7d: $*" >&2; exit 1; }
+fail() { acc_fail "$@"; }
 
 if [ "${1:-}" = start ]; then
   mkdir -p "$RUN_LOG"
+  c=$(revision || true); [ -n "$c" ] || fail "the image of collect on $P has no label org.opencontainers.image.revision"
+  echo "$c" > "$RUN_LOG/RUN_COMMIT"
   python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN_LOG/RUN_START"
-  image > "$RUN_LOG/BUILD"
+  # The relays of the audit round of row 15 (v1.0-audit.sh): active with NIP-77 (history class nip77) at its start.
+  spg -c "SELECT r.id FROM relay AS r JOIN relay_status AS s ON s.relay = r.id WHERE r.state = 'active' AND s.class = 'nip77' ORDER BY 1" \
+    > "$RUN_LOG/nip77-start.txt" || fail "cannot read the active nip77 relays at the start"
   now=$(date +%s); end=$((now + 7 * DAY)); listen=$((end - DAY)); n=0
+  (while [ "$(date +%s)" -lt "$end" ]; do  # the governor row, written every 10 s tick (docs/spec/data.md, governor)
+     spg -c "SELECT extract(epoch FROM at)::bigint, credit, cap FROM governor" >> "$RUN_LOG/credit.tsv" 2> /dev/null || true
+     sleep 10
+   done) &
   while [ "$(date +%s)" -lt "$end" ]; do
     t=$(date +%s)
     echo "$t $(cat "$(cgroup collect)/memory.current")" >> "$RUN_LOG/memory.tsv"
-    st=$($BB status --json || true)
-    echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.governor.credit_ratio) \(.disk.free_bytes) \(.disk.history_stop_bytes) \(.roles.collect.relays.history) \(.roles.collect.relays.history_done)"' \
+    st=$(sbb status --json || true)
+    echo "$st" | jq -r --arg t "$t" '"\($t) \(.disk.free_bytes) \(.disk.history_stop_bytes) \(.roles.collect.relays.history) \(.roles.collect.relays.history_done) \(.roles.collect.governor.wanted) \(.roles.collect.bottleneck)"' \
       >> "$RUN_LOG/status.tsv" 2> /dev/null || true
     if [ $((n % 10)) -eq 0 ]; then
       echo "$st" | jq -r --arg t "$t" '.alerts[]? | "\($t) \(.name)"' >> "$RUN_LOG/alerts.tsv" 2> /dev/null || true
       echo "$st" | jq -r --arg t "$t" '.alerts[]? | "\($t) \(.name): \(.fix | join(" ; "))"' >> "$RUN_LOG/alerts-fix.txt" 2> /dev/null || true
       if echo "$st" | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
-        { echo "--- $t"; $BB status --why credit || true; } >> "$RUN_LOG/credit.txt"
+        { echo "--- $t"; sbb status --why credit || true; } >> "$RUN_LOG/credit.txt"
       fi
-      { echo "--- $t"; $BB status --stages || true; } >> "$RUN_LOG/stages.txt"
       for role in collect census; do echo "$t $role $(opened $role || echo x)" >> "$RUN_LOG/metrics.tsv"; done
     fi
     if [ "$t" -ge "$listen" ] && [ ! -e "$RUN_LOG/oracle.out" ]; then
@@ -94,30 +113,29 @@ fi
 
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: run the start mode when the run starts"
 start=$(cat "$RUN_LOG/RUN_START")
-$BB --version > /dev/null 2>&1 || fail "no collect service on the staging stack: the run did not happen"
-for f in BUILD memory.tsv status.tsv metrics.tsv stages.txt; do
+sbb --version > /dev/null 2>&1 || fail "no collect service on the staging stack: the run did not happen"
+for f in RUN_COMMIT memory.tsv status.tsv credit.tsv metrics.tsv; do
   test -s "$RUN_LOG/$f" || fail "no $RUN_LOG/$f: the start mode did not run"
 done
-build=$(cat "$RUN_LOG/BUILD")
-echo "build judged: $build (commit $(echo "$build" | sed -n 's/.*:dev-\([0-9a-f]*\).*/\1/p'))"
-[ "$(image)" = "$build" ] || echo "the collect service now runs $(image), not the build of the run"
+echo "commit of the run: $(cat "$RUN_LOG/RUN_COMMIT")"
+[ "$(revision)" = "$(cat "$RUN_LOG/RUN_COMMIT")" ] || echo "the collect service now runs commit $(revision), not the commit of the run"
 S="fromUnixTimestamp64Milli(toInt64($start))"
 
 # --- Row 2 -----------------------------------------------------------------------------------------------------------
-counts=$($CH --query "SELECT uniqExact(relay), toInt64(toUnixTimestamp64Milli(max(fs)) - toUnixTimestamp64Milli(min(fs)))
+counts=$(sch --query "SELECT uniqExact(relay), toInt64(toUnixTimestamp64Milli(max(fs)) - toUnixTimestamp64Milli(min(fs)))
   FROM (SELECT relay, min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0
         GROUP BY created_at, id, relay, method HAVING fs >= $S)" < /dev/null)
 read -r relays span <<EOF
 $counts
 EOF
-active=$($PG -c "SELECT count(*) FROM relay WHERE state = 'active'")
+active=$(spg -c "SELECT count(*) FROM relay WHERE state = 'active'")
 echo "since RUN_START: relays with sightings $relays of $active active, span $((span / 1000)) s"
 [ "$active" -gt 0 ] || fail "the registry has no active relay"
 [ $((relays * 10)) -ge $((active * 9)) ] || fail "relays with sightings under 90% of the active relays"
 [ "$span" -ge $((7 * DAY * 1000)) ] || fail "a span under 7 days"
-$BB doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
+sbb doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 
-st=$($BB status --json)
+st=$(sbb status --json)
 echo "$st" | jq -e '.roles.collect.ingest | has("dedupe_hit_ratio")' > /dev/null \
   || fail "status/1 has no roles.collect.ingest.dedupe_hit_ratio yet: the copies resolved in RAM cannot be judged"
 echo "$st" | jq -e '.roles.collect.ingest | .dedupe_hit_ratio >= 0.99 and .repeated_bodies_ratio <= 0.01' > /dev/null \
@@ -153,7 +171,7 @@ if [ -s "$RUN_LOG/alerts-fix.txt" ]; then
 fi
 
 # One line per relay and day: "0 <url> <day> <connection attempts> <refusals>" (the refused class, census.md#refused).
-$CH --query "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
+sch --query "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
     countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'
              AND (coalesce(c.http_status, 0) IN (429, 403) OR (coalesce(c.http_status, 0) = 503 AND c.retry_after IS NOT NULL)))
             OR (c.type = 'read' AND c.status = 'fail' AND c.reason = 'rate-limited'))
@@ -163,80 +181,91 @@ $CH --query "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
 test -s "$RUN_LOG/refusals.tsv" || fail "no checks rows since RUN_START: the refusal measure has no data"
 python3 "$ORACLE" refusal --samples "$RUN_LOG/refusals.tsv" --share 0.10 --relays 0.05 || fail "refusal above 5% of the relays"
 
-awk -v t0="$((start / 1000))" '$1 >= t0 + 300 && $2 != "null" { if (n++ == 0 || $2 < lo) lo = $2; if (n == 1 || $2 > hi) hi = $2 }
-  END { if (!n) { print "no credit samples after the first 5 minutes"; exit 1 }
-        printf "credit after the first 5 minutes: %d samples between %.3f and %.3f of the cap\n", n, lo, hi; exit (hi - lo > 0.25) }' \
-  "$RUN_LOG/status.tsv" || fail "the credit did not settle inside a band of 25% of the cap within 5 min"
-awk '$3 != "null" && $4 != "null" { n++; if ($3 + 0 <= $4 + 0) { low++; if (!first) first = $1 } }
+python3 - "$((start / 1000))" "$RUN_LOG/credit.tsv" <<'EOF' || fail "the credit did not settle within 5 min inside 25% (docs/spec/flow.md#credit-settles)"
+import sys
+t0, ticks = int(sys.argv[1]), {}
+for line in open(sys.argv[2]):
+    f = line.split()
+    if len(f) == 3: ticks[int(f[0])] = int(f[1])   # one sample per governor tick, keyed by its time
+win = {}
+for t, c in ticks.items():
+    if t >= t0 and (t - t0) % 3600 >= 300: win.setdefault((t - t0) // 3600, []).append(c)
+if not win: print("no credit sample after the first 5 minutes of a window"); sys.exit(1)
+worst = 0.0
+for w, xs in sorted(win.items()):
+    xs.sort(); n = len(xs); med = xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+    spread = max(abs(x - med) for x in xs) / med if med else (0.0 if max(xs) == 0 else float("inf"))
+    worst = max(worst, spread)
+print("credit: %d windows of 3,600 s, largest |sample - median| / median %.3f (pass: at most 0.25)" % (len(win), worst))
+sys.exit(0 if worst <= 0.25 else 1)
+EOF
+awk '$2 != "null" && $3 != "null" { n++; if ($2 + 0 <= $3 + 0) low++ }
   END { printf "free disk above the history guard in %d of %d samples\n", n - low, n; exit (n == 0 || low > 0) }' \
   "$RUN_LOG/status.tsv" || fail "free disk fell to the history guard, or no disk sample"
 
-bw=$(sed -n 's/^[[:space:]]*bandwidth[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$TOML" 2> /dev/null | head -n 1)
+TOML="$(workdir)/bigbrotr.toml"
+test -s "$TOML" || fail "no bigbrotr.toml of the staging stack at $TOML"
+bw=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^[[:space:]]*bandwidth[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*/, ""); print; exit }' "$TOML")
 bw=${bw:-5MB/s}
 bps=$(echo "$bw" | awk '{ v = $0 + 0; u = $0; sub(/^[0-9.]+ */, "", u); sub(/\/s$/, "", u)
   f["B"] = 1; f["kB"] = 1e3; f["KB"] = 1e3; f["MB"] = 1e6; f["GB"] = 1e9; f["KiB"] = 1024; f["MiB"] = 1048576; f["GiB"] = 1073741824
   if (!(u in f)) exit 1; printf "%.0f", v * f[u] }') || fail "cannot read [resources] bandwidth \"$bw\" of $TOML"
-$CH --query "SELECT intDiv(toUnixTimestamp(ended) - intDiv(toInt64($start), 1000), $DAY), sum(bytes)
+sch --query "SELECT intDiv(toUnixTimestamp(ended) - intDiv(toInt64($start), 1000), $DAY), sum(bytes)
   FROM bigbrotr.sessions FINAL WHERE method IN ('req', 'neg') AND status != 'open' AND ended >= $S
   GROUP BY 1 ORDER BY 1 FORMAT TSV" < /dev/null > "$RUN_LOG/history-bytes.tsv"
 echo "history against bandwidth $bw ($bps B/s), per whole day of the run with history work left all day:"
-python3 - "$start" "$bps" "$RUN_LOG/status.tsv" "$RUN_LOG/history-bytes.tsv" "$RUN_LOG/stages.txt" <<'EOF' || fail "history under 90% of bandwidth while work was left, with no stage named"
-import re, sys
+python3 - "$start" "$bps" "$RUN_LOG/status.tsv" "$RUN_LOG/history-bytes.tsv" <<'EOF' || fail "history under 90% of bandwidth while work was left, and roles.collect.bottleneck named no stage"
+import sys
 t0, bps = int(sys.argv[1]) // 1000, int(sys.argv[2])
-left = {}
+left, named = {}, {}
 for line in open(sys.argv[3]):
     f = line.split()
-    if len(f) < 6 or "null" in f[4:6]: continue
+    if len(f) < 7 or "null" in f[3:6]: continue
     d = (int(f[0]) - t0) // 86400
-    left[d] = left.get(d, True) and int(f[4]) > int(f[5])
+    left[d] = left.get(d, True) and (int(f[4]) < int(f[3]) or int(f[5]) > 0)
+    named[d] = named.get(d, True) and f[6] not in ("none", "bandwidth", "null", "")
 done = {int(d): int(b) for d, b in (l.split() for l in open(sys.argv[4]) if l.strip())}
-named, d = {}, None
-for line in open(sys.argv[5]):
-    if line.startswith("--- "):
-        d = (int(line.split()[1]) - t0) // 86400; named.setdefault(d, []).append(False)
-    elif d is not None and re.match(r"bottleneck now: *\S", line):
-        named[d][-1] = True
 bad = 0
 for d in range(7):
     rate = done.get(d, 0) / 86400
     if not left.get(d, False):
-        print("  day %d: no work left all day; %.2f MB/s" % (d + 1, rate / 1e6)); continue
-    ok = rate >= 0.9 * bps or (named.get(d) and all(named[d]))
+        print("  day %d: not all day with work left; %.2f MB/s" % (d + 1, rate / 1e6)); continue
+    ok = rate >= 0.9 * bps or named.get(d, False)
     print("  day %d: %.2f MB/s, %.0f%% of bandwidth%s" % (d + 1, rate / 1e6, 100 * rate / bps,
-          "" if rate >= 0.9 * bps else (" · stage named in every capture" if ok else " · a capture names no stage")))
+          "" if rate >= 0.9 * bps else (" · a stage named in every sample" if ok else " · a sample names no stage")))
     bad += not ok
 sys.exit(1 if bad else 0)
 EOF
 
-$CH --query "SELECT r.url, count(), countIf(s.status = 'refused'), countIf(s.status = 'inconsistent')
+sch --query "SELECT r.url, count(), countIf(s.status = 'refused'), countIf(s.status = 'inconsistent')
   FROM bigbrotr.sessions AS s FINAL INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
   WHERE s.started >= $S GROUP BY r.url" < /dev/null > "$RUN_LOG/sessions-status.tsv"
 cut -f1 "$RUN_LOG/sessions-status.tsv" | python3 "$ORACLE" software > "$RUN_LOG/sessions-family.txt"
 echo "shares of refused and inconsistent sessions, per family:"
 paste "$RUN_LOG/sessions-status.tsv" "$RUN_LOG/sessions-family.txt" | awk '{ n[$6] += $2; r[$6] += $3; i[$6] += $4 }
   END { for (f in n) printf "  %-20s sessions %d · refused %.2f%% · inconsistent %.2f%%\n", f, n[f], 100 * r[f] / n[f], 100 * i[f] / n[f] }'
-$PG -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" \
+spg -c "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" \
   | python3 "$ORACLE" software | awk '{ print $2 }' | sort | uniq -c | sed 's/^/broad filters refused: /'
-$CH --query "SELECT formatReadableSize(sum(bytes_on_disk) / 7) FROM system.parts WHERE database = 'bigbrotr' AND table = 'sessions' AND active" < /dev/null \
+sch --query "SELECT formatReadableSize(sum(bytes_on_disk) / 7) FROM system.parts WHERE database = 'bigbrotr' AND table = 'sessions' AND active" < /dev/null \
   | sed 's/^/sessions bytes on disk per day: /'
 
 # --- Row 3: the census --------------------------------------------------------------------------------------------
-$CH --query "SELECT type, uniqExact(rid) FROM (
+sch --query "SELECT type, uniqExact(rid) FROM (
     SELECT toString(type) AS type, relay AS rid FROM bigbrotr.checks WHERE method < 128 AND relay != 0 AND at >= $S
     UNION ALL
     SELECT c.type AS type, r.id AS rid
     FROM (SELECT DISTINCT toString(type) AS type, host FROM bigbrotr.checks WHERE method < 128 AND relay = 0 AND at >= $S) AS c
     INNER JOIN (SELECT id, any(host) AS host FROM bigbrotr.relays GROUP BY id) AS r ON r.host = c.host)
   GROUP BY type ORDER BY type FORMAT TSV" < /dev/null > "$RUN_LOG/census-checks.tsv"
-need="open read nip11 http dns ssl net geo"
-grep -q '^write	' "$RUN_LOG/census-checks.tsv" && need="$need write stored retained"
-for t in $need; do
+kinds="open read nip11 http dns ssl net geo"
+if grep -q '^write	' "$RUN_LOG/census-checks.tsv"; then kinds="$kinds write stored retained"; fi
+for t in $kinds; do
   n=$(awk -v t="$t" '$1 == t { print $2 }' "$RUN_LOG/census-checks.tsv")
   echo "census check $t: ${n:-0} relays"
   [ "${n:-0}" -ge 1500 ] || fail "the census check $t ran on ${n:-0} relays, under 1,500"
 done
 
-changed=$($CH --query "SELECT count() FROM (
+changed=$(sch --query "SELECT count() FROM (
     SELECT l.at AS at, l.health AS health, l.round_outcome AS outcome, l.round AS round,
            lagInFrame(l.health) OVER (PARTITION BY l.relay ORDER BY l.at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS before,
            row_number() OVER (PARTITION BY l.relay ORDER BY l.at) AS k
@@ -247,13 +276,13 @@ echo "health changes from an unknown or refused round: $changed"
 [ "$changed" = 0 ] || fail "$changed health changes came from an unknown or refused round"
 
 # The judge: the health of every active relay after every round, computed again from checks and rounds alone.
-$CH --query "SELECT round, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(finished), toString(status)
+sch --query "SELECT round, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(finished), toString(status)
   FROM bigbrotr.rounds WHERE finished >= $S ORDER BY round FORMAT TSV" < /dev/null > "$RUN_LOG/judge-rounds.tsv"
-$CH --query "SELECT relay, toString(type), toUnixTimestamp64Milli(at), ifNull(toUnixTimestamp64Milli(last_at), 0), round, method,
+sch --query "SELECT relay, toString(type), toUnixTimestamp64Milli(at), ifNull(toUnixTimestamp64Milli(last_at), 0), round, method,
     toString(status), toString(reason), ifNull(http_status, 0), retry_after IS NOT NULL, host_sockets
   FROM bigbrotr.checks WHERE at >= $S AND relay != 0 AND type IN ('open', 'read', 'live') ORDER BY relay, at FORMAT TSV" \
   < /dev/null > "$RUN_LOG/judge-checks.tsv"
-$CH --query "SELECT relay, toUnixTimestamp64Milli(at), toString(to_state), toString(health), toString(round_outcome), round
+sch --query "SELECT relay, toUnixTimestamp64Milli(at), toString(to_state), toString(health), toString(round_outcome), round
   FROM bigbrotr.relay_state_log WHERE at >= $S - INTERVAL 7 DAY
   UNION ALL
   SELECT relay, toUnixTimestamp64Milli(max(at)), toString(argMax(to_state, at)), toString(argMax(health, at)),
@@ -272,8 +301,9 @@ python3 - "$start" "$RUN_LOG/judge-rounds.tsv" "$RUN_LOG/judge-checks.tsv" "$RUN
 #   refused; three failed ones in a row (across rounds) -> one failed round; the live row of the slice turns a failed
 #   or refused one into limited; a limited or answered round ends the run;
 # - no fresh connection and a live row overlaps the slice -> answered;
-# - health: answered -> up; failed: unknown or up -> flaky, the third failed round in a row (answered or limited ends
-#   the row) -> down; limited, refused, unknown -> no change. Only `active` relays are judged; a change of state in
+# - health: answered -> up; failed: unknown or up -> flaky, the third failed round in a row -> down; in a row
+#   (census.md#life-cycle, "In a row"): an answered or limited round, or a round stored as unknown, ends the run; a
+#   refused round neither adds to it nor ends it; limited, refused, unknown -> no health change. Only `active` relays are judged; a change of state in
 #   the log sets the health from the log.
 # The judge starts on a relay when its logged health is unknown, up or down (no failed run to know), or at its first
 # answered round. It compares its health after each round with the logged health after that round.
@@ -311,7 +341,7 @@ def judge(rid, checks, log):
         while li < len(log) and ((log[li][4] != 0 and log[li][4] <= r) or (log[li][4] == 0 and log[li][0] <= f)):
             if log[li][1] != state: health, synced = log[li][2], log[li][2] in ("unknown", "up", "down")
             state = log[li][1]; li += 1
-        if st != "ok": crun = 0; continue
+        if st != "ok": crun = 0; fails = 0; continue   # a round stored as unknown ends the run toward down
         logged = log[li - 1][2] if li else ""
         if state != "active": continue
         lo = bisect.bisect_left(live_at, s - 3600000)
@@ -358,16 +388,16 @@ print("relay_state_log against the health computed again from checks and rounds:
 sys.exit(1 if total_bad or not total else 0)
 EOF
 
-$CH --query "SELECT 'relay', max(n) FROM (SELECT relay, toStartOfHour(at) AS h, count() AS n FROM bigbrotr.checks
+sch --query "SELECT 'relay', max(n) FROM (SELECT relay, toStartOfHour(at, 'UTC') AS h, count() AS n FROM bigbrotr.checks
     WHERE type = 'open' AND relay != 0 AND at >= $S GROUP BY relay, h)
   UNION ALL
-  SELECT 'host', max(n) FROM (SELECT host, toStartOfHour(at) AS h, count() AS n FROM bigbrotr.checks
+  SELECT 'host', max(n) FROM (SELECT host, toStartOfHour(at, 'UTC') AS h, count() AS n FROM bigbrotr.checks
     WHERE type = 'open' AND at >= $S GROUP BY host, h) FORMAT TSV" < /dev/null > "$RUN_LOG/conns-hour.tsv"
 per_relay=$(awk '$1 == "relay" { print $2 }' "$RUN_LOG/conns-hour.tsv"); per_host=$(awk '$1 == "host" { print $2 }' "$RUN_LOG/conns-hour.tsv")
-echo "new connections in the busiest hour, from the open rows of checks: ${per_relay:-0} for one relay, ${per_host:-0} for one host"
+echo "new connections in the busiest UTC clock hour, from the open rows of checks: ${per_relay:-0} for one relay, ${per_host:-0} for one host"
 [ "${per_relay:-0}" -le 12 ] || fail "a relay got ${per_relay} new connections in one hour, over 12"
 [ "${per_host:-0}" -le 60 ] || fail "a host got ${per_host} new connections in one hour, over 60"
 
-opens=$($CH --query "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND at >= $S" < /dev/null)
+opens=$(sch --query "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND at >= $S" < /dev/null)
 metric=$(awk '$3 != "x" { k = $2; if (k in v) { d = $3 - v[k]; s += (d >= 0 ? d : $3) } v[k] = $3 } END { printf "%.0f", s }' "$RUN_LOG/metrics.tsv")
 echo "connections with no checks row: $((metric - opens)), counted from the metric bb_net_connections_opened_total of collect and census ($metric) less the open rows of checks since RUN_START ($opens); the CLI and the census HTTP requests write no checks row"

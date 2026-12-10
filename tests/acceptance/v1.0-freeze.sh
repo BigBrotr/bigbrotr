@@ -7,15 +7,23 @@
 #   later plan PR: the file that holds `fn frozen_ddl_hash` holds at least 1, 2 and 3 values of 64 hex digits at the
 #   tags v0.2.0, v0.3.0 and v0.5.0, exactly 3 at the tag, and every commit after v0.2.0 that removes a pinned value
 #   from that file also changes DECISIONS.md (a plan PR has its DECISIONS.md row, docs/spec/data.md#freeze);
-# - rows 1 to 8 ran on that DDL: each run or report of rows 1 to 8 prints the commit of the build it judged, and the
-#   operator gives these commits in ROW_COMMITS ("1=<sha> 2=<sha> ... 8=<sha>"); for each row, no file of migrations/
-#   changed between its commit and the tag (`git diff --stat <commit>..<tag> -- migrations/` empty).
-# Tools: cargo, git.
+# - rows 1 to 8 ran on that DDL: for the commit each run or report recorded, `git diff --stat <commit>..<tag> --
+#   migrations/` is empty. The commits:
+#   row 1: RUN_COMMIT of the run folder /work/staging/run72h (v1.0-run72h.sh);
+#   rows 2, 3, 4: RUN_COMMIT of the run folder /work/staging/run7d (v1.0-run7d.sh; row 4 measures that run);
+#   row 5: `commit` of the newest loadtest report of flags "--scale" under the git common directory
+#          (docs/spec/code.md#load-report) whose commit is an ancestor of the tag;
+#   rows 6 and 7: `commit` of the newest loadtest report with measures of row `density`, and of row `multimonth`;
+#   row 8: `commit` of the load test and crash drill reports in /work/staging/disks (v1.0-disks.sh).
+# Tools: cargo, git, jq.
 set -eu
-TAG=${TAG:-v1.0.0}
-ROW_COMMITS=${ROW_COMMITS:-}
-name=v1.0-freeze
-fail() { echo "$name: $*" >&2; exit 1; }
+ACC_NAME=v1.0-freeze
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need cargo git jq
+TAG=v1.0.0
+name=$ACC_NAME
+fail() { acc_fail "$@"; }
 
 for t in tables_match_data_md frozen_ddl_hash; do
   grep -rqs "fn $t" crates/store/ || fail "the test schema::$t does not exist yet (lane store): not built, so not passed"
@@ -59,11 +67,40 @@ done
 echo "$name: pins: $(pins "$ref" "$f" | grep -c .) values in $f, pinned at the v0.2, v0.3 and v0.5 closes or by a plan PR"
 
 # Rows 1 to 8 ran on this DDL.
-[ -n "$ROW_COMMITS" ] || fail "ROW_COMMITS is not set: give the commit that each of rows 1 to 8 printed (\"1=<sha> ... 8=<sha>\")"
-for row in 1 2 3 4 5 6 7 8; do
-  c=$(echo "$ROW_COMMITS" | tr ' ' '\n' | sed -n "s/^$row=//p" | head -n 1)
-  [ -n "$c" ] || fail "ROW_COMMITS names no commit for row $row"
-  git cat-file -e "$c^{commit}" 2> /dev/null || fail "row $row: $c is not a commit of this repository"
+base="$(git rev-parse --path-format=absolute --git-common-dir)/loadtest"
+newest() {  # newest JQ-FILTER: the commit of the newest loadtest report that matches, with a commit before the tag
+  for r in $(printf '%s\n' "$base"/*/report.json | sort -r); do
+    [ -f "$r" ] || continue
+    jq -e ".format == \"loadtest/1\" and ($1)" "$r" > /dev/null 2>&1 || continue
+    c=$(jq -r '.commit // ""' "$r")
+    git merge-base --is-ancestor "$c" "$ref" 2> /dev/null || continue
+    echo "$c"; return 0
+  done
+  return 1
+}
+commits=""
+for row in 1 2 3 4; do
+  case $row in 1) f=/work/staging/run72h/RUN_COMMIT ;; *) f=/work/staging/run7d/RUN_COMMIT ;; esac
+  test -s "$f" || fail "row $row: no $f: its run did not record its commit"
+  commits="$commits $row=$(cat "$f")"
+done
+c=$(newest '.flags == "--scale"') || fail "row 5: no loadtest report of '--scale' with a commit before $ref"
+commits="$commits 5=$c"
+c=$(newest 'any(.measures[]; .row == "density")') || fail "row 6: no loadtest report of row density with a commit before $ref"
+commits="$commits 6=$c"
+c=$(newest 'any(.measures[]; .row == "multimonth")') || fail "row 7: no loadtest report of row multimonth with a commit before $ref"
+commits="$commits 7=$c"
+n8=0
+for r in /work/staging/disks/*/report.json; do
+  [ -f "$r" ] || continue
+  case "$(jq -r '"\(.format) \(.flags)"' "$r" 2> /dev/null)" in
+    "loadtest/1 --rows 1-4"|"crash-drill/1 --cycles 20") commits="$commits 8=$(jq -r '.commit // ""' "$r")"; n8=$((n8 + 1)) ;;
+  esac
+done
+[ "$n8" -ge 2 ] || fail "row 8: no load test report and crash drill report in /work/staging/disks"
+for rc in $commits; do
+  row=${rc%%=*}; c=${rc#*=}
+  git cat-file -e "$c^{commit}" 2> /dev/null || fail "row $row: '$c' is not a commit of this repository"
   stat=$(git diff --stat "$c" "$ref" -- migrations/)
   [ -z "$stat" ] || { echo "$stat" >&2; fail "row $row ran on $c, and migrations/ changed since: it did not run on the frozen DDL"; }
   echo "$name: row $row ran on $c: migrations/ unchanged to $ref"

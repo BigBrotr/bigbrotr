@@ -1,29 +1,34 @@
 #!/bin/sh
 # v1.0 exit, row 9 of docs/EXIT.md#v1.0: the restore drill at size. Backup, verify and restore of the 7-day record of
-# staging (after the 7-day run of row 2, RUN_LOG of v1.0-run7d.sh) on an empty host with new engine passwords, by the
-# steps of docs/spec/deploy.md#restore ("On a new host"). Pass values:
+# staging (after the 7-day run of row 2, run folder /work/staging/run7d) on an empty host with new engine passwords, by
+# the steps of docs/spec/deploy.md#restore ("On a new host"). Pass values, as v0.3 row 5:
 # - `backup verify` exit 0: the script takes a backup of staging (`backup run --tag drill-<time>`) and proves every
-#   partition of it (`backup verify <id> --all`, the bounded-space proof of docs/spec/cli.md#backup);
-# - `doctor` exit 0 on the restored install, with the events that have no restored sighting removed and counted:
-#   restore prints "<n> events without a restored sighting", and n equals the events of the manifest less the events
-#   restored (the script's own SQL);
-# - the counts equal the manifest less that count: for each ClickHouse table that BACKUP.json names, the rows of the
-#   restored table equal the rows of the manifest, and `events` that less n; the bb.event, bb.sighting and bb.session
-#   counts are printed beside them;
-# - collect fetches the gap: within GAP_WAIT_S (3,600 s) of the start of the restored install, its record holds events
-#   whose created_at lies between the cut of the backup and that start, first seen after that start.
-# The empty host is a new install folder under RESTORE_TMP (default /work/staging) with its own Compose project, made
-# with `init --yes` (new engine passwords: no secret file of the new install equals the file of staging). It reads the
-# backup from staging's target and writes nothing there; before its roles start, its backup target is turned off, so
-# its maintain never writes at staging's target. It copies no key of staging: a drill must not act under the staging
-# identity. Staging's record is never written; only its backup target gets the new backup. The drill reads BACKUP.json
-# from a file:// target. Tools: docker compose, jq, sha256sum.
+#   partition of it (`backup verify <id> --all`, docs/spec/cli.md#backup);
+# - `restore --json` exits 0 and prints bigbrotr.restore/1 with `orphans_removed` (docs/spec/cli.md#backup);
+# - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
+#   restored rows (count() of that partition, before any role starts), those of `events` less `orphans_removed` in
+#   total (each `events` partition at most its manifest rows); each PostgreSQL table of `postgres[]` equals its `rows`
+#   (docs/spec/deploy.md#backup);
+# - `doctor` exit 0 on the restored install;
+# - collect fetches the gap: within 3,600 s of the start of the restored install, its record holds events whose
+#   created_at lies between the cut of the backup and that start, first seen after that start.
+# The empty host is a new install folder under /work/staging with its own Compose project, made with `init --yes` of
+# the image that staging runs (new engine passwords: no engine secret of the new install equals the file of staging).
+# It reads the backup from staging's target and writes nothing there; before its roles start, its backup target is
+# turned off, so its maintain never writes at staging's target. It copies no key of staging: a drill must not act
+# under the staging identity. Staging's record is never written; only its backup target gets the new backup. The drill
+# reads BACKUP.json from a file:// target.
+# Tools: docker compose, jq, cmp.
 set -eu
-STAGING=${STAGING:-/work/staging/current}
-RUN_LOG=${RUN_LOG:-/work/staging/run7d}
+ACC_NAME=v1.0-restore
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need "docker compose" jq cmp
+STAGING=/work/staging/current
+RUN_LOG=/work/staging/run7d
 GAP_WAIT_S=3600
-name=v1.0-restore
-fail() { echo "$name: $*" >&2; exit 1; }
+name=$ACC_NAME
+fail() { acc_fail "$@"; }
 
 { [ -x "$STAGING/bigbrotr" ] && [ -f "$STAGING/compose.yaml" ]; } \
   || fail "no staging install at $STAGING (bigbrotr, compose.yaml): nothing to back up, so not passed"
@@ -39,9 +44,12 @@ migrated() {  # the exit code of the one-shot migrate service that `docker compo
   done
   echo "still running after 600 s"
 }
-sbb() { (cd "$STAGING" && ./bigbrotr "$@"); }
+sbb() { bb "$STAGING" "$@"; }
 sbb --version > /dev/null 2>&1 || fail "the staging bigbrotr does not run"
-echo "$name: staging build $(sbb --version) · $(sed -n 's/^ *image: *\(ghcr\.io\/bigbrotr\/bigbrotr[^ ]*\).*/\1/p' "$STAGING/compose.yaml" | head -n 1)"
+cid=$(docker compose -p bigbrotr-staging ps -q collect 2> /dev/null || true)
+[ -n "$cid" ] || fail "no collect service on the staging stack (project bigbrotr-staging)"
+image=$(docker inspect --format '{{.Config.Image}}' "$cid")
+echo "$name: staging build $(sbb --version) · $image · commit $(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$cid")"
 target=$(sed -n 's/^BIGBROTR_BACKUP_URL=//p' "$STAGING/.env" | tail -n 1)
 case "$target" in
   file://*) root=${target#file://} ;;
@@ -56,16 +64,14 @@ id=$(sbb backup list --json | jq -r --arg t "$tag" '[.items[] | select(.tag == $
 code=0; sbb backup verify "$id" --all || code=$?
 [ "$code" = 0 ] || fail "backup verify $id --all exited $code, not 0"
 manifest="$root/backups/$id/BACKUP.json"
-[ -f "$manifest" ] || fail "no $manifest: the backup is not complete"
-# Rows per table: the objects of the manifest that name a table, a partition and its rows (bigbrotr.backup/1).
-mrows=$(jq -r '[.. | objects | select(has("table") and has("partition") and (.rows | type) == "number")]
-  | group_by(.table) | .[] | "\(.[0].table)\t\(map(.rows) | add)"' "$manifest")
-echo "$mrows" | grep -q "^events	" || fail "BACKUP.json names no rows of events per partition (table, partition, rows)"
+jq -e '.format == "bigbrotr.backup/1"' "$manifest" > /dev/null 2>&1 || fail "no bigbrotr.backup/1 manifest at $manifest"
+jq -e '(.tables | length) > 0 and ([.tables[].table] | index("events")) != null and (.postgres | length) > 0' "$manifest" > /dev/null \
+  || fail "BACKUP.json names no partition of events, or no PostgreSQL table"
 cut=$(echo "$id" | sed 's/^\(....-..-..\)T\(..\)\(..\)Z$/\1 \2:\3Z/')
 cut_s=$(date -u -d "$cut" +%s) || fail "the backup id $id is not a UTC time to the minute"
 
 # The empty host.
-dir=$(mktemp -d "${RESTORE_TMP:-/work/staging}/restore-drill.XXXXXX")
+dir=$(mktemp -d /work/staging/restore-drill.XXXXXX)
 COMPOSE_PROJECT_NAME="bbacc-v10-restore-$$"
 export COMPOSE_PROJECT_NAME
 cleanup() {
@@ -75,31 +81,42 @@ cleanup() {
 trap cleanup EXIT
 cp "$STAGING/compose.yaml" "$dir/"
 cd "$dir"
-image=$(sed -n 's/^ *image: *\(ghcr\.io\/bigbrotr\/bigbrotr[^ ]*\).*/\1/p' compose.yaml | head -n 1)
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work "$image" init --yes > init.log 2>&1 \
   || { tail -n 20 init.log >&2; fail "init --yes failed"; }
-for s in "$STAGING"/secrets/ch_* "$STAGING/secrets/pg_bigbrotr"; do
-  [ -f "secrets/$(basename "$s")" ] || continue
-  [ "$(sha256sum < "$s")" != "$(sha256sum < "secrets/$(basename "$s")")" ] || fail "secrets/$(basename "$s") equals staging's: not a new engine password"
+for s in ch_admin ch_collect ch_census ch_reader pg_bigbrotr; do
+  [ -f "secrets/$s" ] || fail "init wrote no secrets/$s"
+  ! cmp -s "$STAGING/secrets/$s" "secrets/$s" || fail "secrets/$s equals staging's: not a new engine password"
 done
 sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=$target|" .env
 ./bigbrotr config env > config-env.log 2>&1 || { tail -n 20 config-env.log >&2; fail "config env failed"; }
 docker compose up -d --wait clickhouse postgres > /dev/null 2>&1 || fail "the engines of the new install do not start"
-ch() { docker compose exec -T -e CLICKHOUSE_PASSWORD="$(cat secrets/ch_admin)" clickhouse clickhouse-client --user admin --query "$1" < /dev/null; }
 ./bigbrotr restore --list | grep -q -F "$id" || fail "restore --list does not name the backup $id"
-code=0; ./bigbrotr restore "$id" --confirm="$id" > restore.log 2>&1 || code=$?
-[ "$code" = 0 ] || { tail -n 20 restore.log >&2; fail "restore $id exited $code, not 0"; }
-removed=$(grep -o '[0-9][0-9,]* events without a restored sighting' restore.log | head -n 1 | sed 's/ .*//' | tr -d ,)
-[ -n "$removed" ] || fail "restore does not print the count of events without a restored sighting"
+code=0; ./bigbrotr restore "$id" --confirm="$id" --json > restore.json 2> restore.err || code=$?
+[ "$code" = 0 ] || { tail -n 20 restore.err >&2; fail "restore $id --json exited $code, not 0"; }
+removed=$(jq -r 'select(.format == "bigbrotr.restore/1") | .orphans_removed // empty' restore.json)
+echo "$removed" | grep -qxE '[0-9]+' || fail "restore --json printed no bigbrotr.restore/1 with orphans_removed"
+echo "$name: restore of $id removed $removed events without a restored sighting"
 
-# The counts against the manifest.
-echo "$mrows" | while IFS="	" read -r t rows; do
-  got=$(ch "SELECT count() FROM bigbrotr.\`$t\`")
-  want=$rows; [ "$t" = events ] && want=$((rows - removed))
-  echo "$name: $t: restored $got, manifest $rows$( [ "$t" = events ] && echo " less $removed removed")"
-  [ "$got" = "$want" ] || { echo "$name: $t: restored rows $got are not $want" >&2; exit 1; }
-done || fail "a restored table does not equal the manifest"
-echo "$name: bb.event $(ch "SELECT count() FROM bb.event"), bb.sighting $(ch "SELECT count() FROM bb.sighting"), bb.session $(ch "SELECT count() FROM bb.session")"
+# The counts against the manifest, per table and partition, before any role starts.
+jq -r '.tables[] | "\(.table) \(.partition) \(.rows)"' "$manifest" > manifest-rows.txt
+ev_want=0; ev_got=0
+while read -r t p want; do
+  if [ -n "$p" ]; then where="WHERE _partition_id = '$p'"; else where=""; fi
+  got=$(ch "$dir" "SELECT count() FROM bigbrotr.\`$t\` $where") || fail "count of $t partition $p failed"
+  if [ "$t" = events ]; then
+    ev_want=$((ev_want + want)); ev_got=$((ev_got + got))
+    [ "$got" -le "$want" ] || fail "restored events partition $p has $got rows, more than the $want of BACKUP.json"
+  else
+    [ "$got" = "$want" ] || fail "restored $t partition '$p' has $got rows, BACKUP.json $want"
+  fi
+done < manifest-rows.txt
+[ "$ev_got" = $((ev_want - removed)) ] || fail "restored events: $ev_got rows, BACKUP.json $ev_want less orphans_removed $removed"
+jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
+while read -r t want; do
+  got=$(pg "$dir" "SELECT count(*) FROM \"$t\"") || fail "count of PostgreSQL $t failed"
+  [ "$got" = "$want" ] || fail "restored PostgreSQL $t has $got rows, BACKUP.json $want"
+done < manifest-pg.txt
+echo "$name: every table and partition of BACKUP.json restored ($(grep -c . manifest-rows.txt) partitions), events $ev_want less $removed"
 
 # The restored install starts with no backup target, then doctor and the gap.
 mv bigbrotr.toml.restored bigbrotr.toml
@@ -111,10 +128,10 @@ docker compose up -d > up.log 2>&1 || { tail -n 20 up.log >&2; fail "the restore
 m=$(migrated); [ "$m" = 0 ] || fail "migrate of the restored install: $m"
 code=0; ./bigbrotr doctor --json > doctor.json 2> doctor.err || code=$?
 [ "$code" = 0 ] || { jq -c '.findings' doctor.json >&2 2> /dev/null || tail -n 20 doctor.err >&2; fail "doctor exited $code, not 0"; }
-echo "$name: doctor exit 0; $removed events without a restored sighting removed"
+echo "$name: doctor exit 0"
 gap=0; end=$((up + GAP_WAIT_S))
 while [ "$(date +%s)" -lt "$end" ]; do
-  gap=$(ch "SELECT uniqExact(id) FROM bigbrotr.sightings WHERE src = 0 AND created_at >= $cut_s AND created_at < $up
+  gap=$(ch "$dir" "SELECT uniqExact(id) FROM bigbrotr.sightings WHERE src = 0 AND created_at >= $cut_s AND created_at < $up
             AND first_seen >= fromUnixTimestamp64Milli(toInt64($up * 1000))")
   [ "$gap" -gt 0 ] && break
   sleep 60

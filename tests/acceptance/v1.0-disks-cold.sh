@@ -1,0 +1,49 @@
+#!/bin/sh
+# Disk probe of docs/EXIT.md#v1.0 row 8: event by id, truly cold, on the owner's host with the target disks (2 mirrored
+# SATA SSDs). Two modes:
+#   sh tests/acceptance/v1.0-disks-cold.sh probe INSTALL [OUT]   on the target-disk host, INSTALL the install folder of
+#        the stack whose data is on the mirror, serve on http://127.0.0.1:7070 (docs/spec/api.md): picks 1,000 random
+#        ids of the record with its own SQL; before each 100 ids it stops ClickHouse, drops the page cache (sudo) and
+#        starts ClickHouse again; then an independent client (curl) asks GET /v1/events/{id} for each id with the `ops`
+#        token of INSTALL/secrets/serve_tokens (lines "<name> <token> <quota>", docs/spec/api.md) and writes
+#        "<id> <ms> <http status>" per id to OUT/cold.tsv (OUT default ./disks). Never run it on this VM.
+#   sh tests/acceptance/v1.0-disks-cold.sh                       here, after the owner copied the run into
+#        /work/staging/disks: cold.tsv holds at least 1,000 timed ids. v1.0-disks.sh computes and judges the p95 (at
+#        most 200 ms).
+# Tools: docker compose, curl, awk, sudo on the target-disk host.
+set -eu
+ACC_NAME=v1.0-disks-cold
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need awk
+
+if [ "${1:-}" = probe ]; then
+  install=${2:?usage: v1.0-disks-cold.sh probe INSTALL [OUT]}
+  need "docker compose" curl sudo
+  out=$(mkdir -p "${3:-./disks}" && cd "${3:-./disks}" && pwd)
+  install=$(cd "$install" && pwd)
+  token=$(awk '$1 == "ops" { print $2; exit }' "$install/secrets/serve_tokens")
+  [ -n "$token" ] || acc_fail "no ops token in $install/secrets/serve_tokens"
+  ch "$install" "SELECT lower(hex(id)) FROM bigbrotr.events ORDER BY rand() LIMIT 1000 FORMAT TSV" > "$out/ids.txt"
+  [ "$(grep -c . "$out/ids.txt")" -eq 1000 ] || acc_fail "the record holds fewer than 1,000 events"
+  : > "$out/cold.tsv"
+  n=0
+  while read -r id; do
+    if [ $((n % 100)) -eq 0 ]; then
+      (cd "$install" && docker compose stop clickhouse) > /dev/null 2>&1
+      sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      (cd "$install" && docker compose up -d --wait clickhouse) > /dev/null 2>&1 || acc_fail "ClickHouse does not start again"
+    fi
+    curl -s -o /dev/null -H "authorization: Bearer $token" -w "$id %{time_total} %{http_code}\n" \
+      "http://127.0.0.1:7070/v1/events/$id" < /dev/null | awk '{ printf "%s %.1f %s\n", $1, $2 * 1000, $3 }' >> "$out/cold.tsv"
+    n=$((n + 1))
+  done < "$out/ids.txt"
+  echo "$ACC_NAME: $n ids timed into $out/cold.tsv; copy it into /work/staging/disks on the development VM"
+  exit 0
+fi
+
+f=/work/staging/disks/cold.tsv
+test -s "$f" || acc_fail "no $f: run 'sh tests/acceptance/v1.0-disks-cold.sh probe <install folder>' on the target-disk host and copy cold.tsv here"
+n=$(awk 'NF >= 3' "$f" | wc -l | tr -d ' ')
+check "$n" ">=" 1000 "timed cold ids"
+echo "$ACC_NAME: $n cold ids in $f; v1.0-disks.sh judges their p95"
