@@ -61,7 +61,7 @@ trap down_all EXIT
 
 # 1. collect and census held; a backup; the cut.
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1) || acc_fail "cannot stop collect and census"
-printf 'services:\n  clickhouse:\n    ports: !reset []\n  collect:\n    profiles: [held]\n  census:\n    profiles: [held]\n' > "$a/compose.override.yaml"
+hold "$a" collect census
 bb "$a" backup run > "$a/backup.out" || acc_fail "backup run exited $?"
 bid=$(bb "$a" backup list --json | jq -r '.items | sort_by(.id) | last | .id // empty')
 cut=$(jq -r 'select(.format == "bigbrotr.backup/1") | .epoch.ins // empty' "$BACKUP_DIR/backups/$bid/BACKUP.json" 2> /dev/null || true)
