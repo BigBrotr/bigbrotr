@@ -46,15 +46,15 @@ Why this direction and not another: the three things that only this product has 
 
 The subject is the owner's drawing: the ostrich of Nostr with a camera on its head. It is the one joke of the product. The foundations page shows the construction, the sizes and the wrong uses.
 
-- **The mark is redrawn as geometry**, on a grid of 96 units, by `tools/mark.py`. The old vector was a machine trace of the 790 px bitmap: 1,540 nodes, 30,494 bytes. The redraw has 71 nodes in 1,658 bytes. The filled areas overlap the owner's drawing at 0.911 (intersection over union); 0.976 for the ostrich alone.
-- **One gap**, G = 1.5 units, separates every part and every ring of the lens. The camera axis falls 1 in 4. The ostrich is one closed path of nine nodes, with the eye as a hole.
-- **Two parts changed on purpose.** The lens is concentric circles (it was a tilted ellipse with a crescent), because the four state signs come from it and circles hold at small sizes. The visor is a lip of 1.5 units over a space (it was a hook of changing width).
-- **Three forms.** The *mark* is the drawing on its violet tile: the default. The *glyph* is the drawing alone in the colour of the text around it: the bar of every page. The *small cut* is the head and the camera, enlarged: 20 to 47 px. The *16 px cut* is simpler again: 16 to 19 px and the favicon. The ostrich and the camera both read at 16 px.
+- **The mark is redrawn as geometry**, on a grid of 96 units, by `tools/mark.py`. The old vector was a machine trace of the 790 px bitmap: 1,540 nodes, 30,542 bytes. The redraw has 71 nodes in 1,804 bytes (`mark.svg`). The filled areas overlap the owner's drawing at 0.962 (intersection over union): 0.941 for the camera, 0.925 for the front of the camera, 0.976 for the ostrich alone.
+- **One gap**, G = 1.5 units, separates hood, body, mount and head. The camera axis falls 1 in 4. The ostrich is one closed path of nine nodes, with the eye as a hole.
+- **The front of the camera follows the owner's drawing.** The camera is seen from the side and from below. The hood ends in one arc and shows its open underside: a 45° edge, a strip of 1 unit and an inner arc, which leave a pointed hook. The lens is four ovals (cap, hole, ring, glass) that lean 6° more than the camera; the ring is open at the top left and has round ends. Simplified: every curve is an arc or an oval with numbers on the quarter unit, the ovals share one lean, each end of the ring is one curve, and the hood, the body and the mount keep their numbers (the top and the bottom of the camera are 0.25 units from the original). A first redraw had a lens of concentric circles, seen from the front: overlap 0.806 for the camera and 0.462 for its front. The owner rejected it.
+- **Three forms.** The *mark* is the drawing on its violet tile: the default. The *glyph* is the drawing alone in the colour of the text around it: the bar of every page. The *small cut* is the head and the whole camera, enlarged: 20 to 47 px, with the lens as one leaning oval and the mount as one block. The *16 px cut* is simpler again (hood and body are one block): 16 to 19 px and the favicon. The ostrich and the camera both read at 16 px.
 - **Sizes.** The mark holds down to 48 px. Sizes under each minimum are drawn on the page and marked "too small", so that the reason for the rule can be seen.
 - **Colours of the mark** are fixed and do not follow the theme: violet `--bb-violet`, white `--bb-white`, night `--bb-night`. Tiles: violet (default), night (where violet is too loud), white (on violet, on photos, in print).
 - **The wordmark** is "BigBrotr" in the text face at weight 700, tracking −0.02 em, as outlines, so it needs no font. Two capitals, as the owner writes it; `bigbrotr` in lower case is the command, the crate and the file; `bb` is only the SQL database.
 - **Lockups**: the mark and the wordmark, horizontal (default) or stacked, each for light and dark grounds. Every distance is a share of M, the side of the tile. Clear space is 0.25 M on every side.
-- **Favicon and app icon.** The favicon is the 16 px cut. The app icon is the mark; a round mask keeps the whole drawing.
+- **Favicon and app icon.** The favicon is the 16 px cut. Its crop holds the whole camera and the whole head with the same space at the left, at the right and above the camera (about 1 px at 16 px); the neck runs out of the bottom edge; the eye is 2 × 2 px on the pixel grid. A tighter crop was rejected: it cuts the head behind the eye. The small cut as the favicon was rejected: it turns grey at 16 px, and one SVG file cannot change with the screen. The app icon is the mark; a round mask keeps the whole drawing.
 - **The share image** is 1200 × 630, on night: the mark, the name and one sentence.
 - **Never**: rotate, stretch or mirror the mark; draw it in a state colour; add a shadow, a glow, a gradient or an outline; put the glyph alone on a photo; use the mark below 48 px or a small cut above 47 px; write the name in another case or spelling.
 
@@ -81,7 +81,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 
 ## 6. The lens and the marks
 
-- The camera of the mark has one lens. The lens is the only state sign of the product. Its four forms differ in shape, so they read with no colour.
+- The camera of the mark has one lens. The mark shows it from the side, as ovals; the state sign shows it from the front, as a ring. The lens is the only state sign of the product. Its four forms differ in shape, so they read with no colour.
 - One mapping for every closed list of the names page:
 
 | List | Full | Half | Ring | Dotted | No lens |
@@ -205,7 +205,7 @@ Each row: the choice, the reason, what was rejected.
 | D-13 | Sentence case; no all-caps or letter-spaced labels; nothing under 12 px | All-caps mono labels were the hardest text on the old pages | Uppercase mono stamps |
 | D-14 | Three message marks, `✓ ! ✗`, and one message form: what, why with the numbers, ways forward as commands, the state left | The operator needs the facts most when something is wrong; a fixed form can be tested | Free-form errors; emoji; colour words |
 | D-15 | No motion and no script in the web interface; charts are SVG from the server | The binary serves the pages with no Node build; every state of a page is a URL | A single-page app; client charts; live refresh without "as of" |
-| D-16 | The mark is redrawn as geometry (71 nodes), with a concentric lens | The trace was 1,540 nodes of stair steps; the lens is the origin of the state signs and must be a clean circle | Keep the trace; draw a new subject |
+| D-16 | The mark is redrawn as geometry (71 nodes); the front of the camera follows the owner's drawing: a pointed hood and a lens of leaning ovals | The trace was 1,540 nodes of stair steps; the view from the side and from below is what makes it a camera that looks at something | Keep the trace; a lens of concentric circles seen from the front (the first redraw, rejected by the owner); draw a new subject |
 | D-17 | The small cut keeps the ostrich: head and camera, with a simpler cut for 16 px | The subject of the mark is the ostrich with the camera; a favicon with only a camera is another brand | The old small cut (camera only) |
 | D-18 | The terminal is designed first, in three ways from one source, in 80 columns, with red, green, yellow on marks only | Colour is an extra that fails on stock themes (yellow on white xterm is 1.7:1); the generator proves that nothing is lost without it | Colour on words; the brand violet in a terminal; box drawing; a spinner |
 | D-19 | One exit code table: 0, 1, 2, 3, 4, 130; "not found" is 4 | A script must tell "not there" from "could not look" | Per-command codes; 1 for everything |
@@ -243,7 +243,7 @@ What is wrong:
 - **Three typefaces without a reason from the product.** The display face is used only for headings; the mono is wide (a 64-character id does not fit a row); labels are all-caps mono with letter spacing, which is the hardest text to read on the page.
 - **The terminal examples are not real sessions.** `writer` is shown as a role (there are four roles and it is not one). The status shows five lines of the real output. The error is good; it is the only message that follows a form. Nothing is checked against 80 columns, no ASCII form, no measured colours.
 - **Nothing is designed below the surface.** No vocabulary, no command grammar, no API shape, no column names. The preview pages hold names, but nobody checked them against each other (the names page lists what that check found).
-- **The mark is a trace.** The SVG is the outline of a 790 px bitmap: about 30 KB of small steps. Below 32 px the system drops the ostrich and keeps only the camera, so the favicon no longer shows the subject.
+- **The mark was a trace.** The SVG was the outline of a 790 px bitmap: about 30 KB of small steps. Below 32 px the system dropped the ostrich and kept only the camera, so the favicon no longer showed the subject. The files in `design/brand/` are now built from the redraw.
 
 What can stay: the subject of the mark and its violet; the practice of measuring text contrast in the build; self-hosted fonts with open licences; the rule that a state has a symbol and a word; the tags measured, estimate and mockup; the wish to stamp facts with source and time (kept here as the source line, without the theatre).
 
@@ -301,10 +301,10 @@ What is not verified:
 
 ## 16. Questions for the owner
 
-Each question but one has a recommended answer (★). Stage 2 starts from the answers.
+Each question has a recommended answer (★), but questions 2 and 7. Stage 2 starts from the answers.
 
 1. **The direction.** ★ Approve "Plain Sight": the record, the lens as the state sign, the source line, one violet, rules instead of boxes. Or name what must change.
-2. **The mark.** ★ Take the redraw with the concentric lens. Or keep the lens of the original drawing (a tilted ellipse), and accept that the state signs then do not come from the mark.
+2. **The mark.** Answered: the lens and the hood follow the original drawing. The state sign is the same lens seen from the front. Open: approve the new front of the camera and the crop of the favicon on the foundations page.
 3. **The typefaces.** ★ Atkinson Hyperlegible Next and Iosevka Fixed. Or a wider mono (0.6 em): easier in long text, but a full event id no longer fits a table row or a phone.
 4. **Values as stored.** ★ `not_seen`, `rate_limited` exactly, on every surface. Or underscores as spaces on pages for people, and exact values only in JSON, SQL and the file.
 5. **Absence.** ★ `not_seen` only with a history or audit session that ended `ok`; a fresh event is mostly `unknown`. Or count an open live session as proof, which gives larger "not seen" numbers and a weaker claim.

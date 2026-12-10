@@ -11,11 +11,12 @@ The PNG files (pixel views, share.png) come from study/tools/mark_px.py.
 The drawing is the owner's original: an ostrich with a surveillance camera on its head. It is
 redrawn on a grid of 96 units (the tile is 96 x 96). Parts:
 
-- the camera is built in its own frame: origin at the lens centre L, the axis u along the
+- the camera is built in its own frame: origin at L, in the lens, the axis u along the
   camera (slope 1 in 4, 14.04 degrees down to the right), v at a right angle (down);
-- one gap G separates every part (hood, body, lens, mount, head) and every ring of the lens;
-- the lens is concentric circles: pupil, glass, ring, hole, housing. It is the origin of the
-  four state glyphs (full, half, ring, dotted);
+- one gap G separates the parts (hood, body, mount, head);
+- the front of the camera follows the owner's drawing: the camera is seen from the side and
+  from below. The hood ends in one arc and shows its open mouth; the lens is four ovals
+  (cap, hole, ring, glass) that lean 6 degrees more than the camera, the ring open at the top left;
 - the ostrich is one closed path of nine Bezier nodes, with the eye as a hole.
 
 Every colour comes from COLOURS, which mirrors the brand tokens in system/tokens.css.
@@ -48,13 +49,26 @@ TILE_RADIUS = 2.4           # 2.5 % of the side, as on the original tile
 G = 1.5                     # the one gap: between parts and between the rings of the lens
 
 SLOPE = (4, 1)              # the camera axis: 4 across, 1 down (14.04 degrees)
-L = (60.5, 27.5)            # the lens centre, origin of the camera frame
-HOOD = dict(back=-35.25, front=9.75, top=-9.75, r_back=1.0, r_front=1.0, r_lip=6.0)   # bottom edge: v = -G/2
+L = (60.5, 27.5)            # in the lens: the origin of the camera frame
+HOOD = dict(back=-35.25, top=-9.75, r_back=1.0)                                       # bottom edge: v = -G/2
 BODY = dict(back=-32.25, r_top=0.5, r_bottom=4.5)                                     # top edge: v = +G/2, bottom: v = HOUSING
-LENS = (6.0, 4.5, 3.0, 1.5)  # radii of the lens, out to in: hole, ring, glass, pupil; each step is G
-VISOR = 1.5                 # width of the visor's lip at the front
-VISOR_CORNER = 1.5          # inner corner of the visor
-HOUSING = 7.0               # the body ends in this circle; its bottom is the body bottom
+HOUSING = 7.0               # the bottom of the body and of the lens cap
+# The front of the camera follows the owner's drawing: the camera is seen from the side and from
+# below, so the hood shows its open mouth and the lens is a stack of ovals. All in the camera frame.
+NOSE = dict(centre=(1.0, -8.75), r=9.25, r_top=1.75)        # the front of the hood: one arc; rounded where it meets the top
+MOUTH = dict(diag=-3.25, strip=1.0, inner=(0.25, -8.25), r_inner=8.75, r_bend=4.5, r_corner=0.75, tip=-1.75, r_joint=4.0)
+#   the mouth is the open underside of the hood: under the line u + v = diag (45 degrees), under
+#   the top strip, inside the inner arc. The claw between the two arcs ends at v = tip.
+LEAN = 6.0                  # degrees: the ovals lean this much more than the camera (top towards the front)
+#   the ovals of the lens, out to in: centre u, v, half width, half height
+CAP = (-0.25, -0.5, 6.0, 9.25)      # the end of the body: white
+HOLE = (0.25, 0.5, 3.75, 5.75)      # violet
+RING = (0.25, 0.5, 2.5, 4.25)       # white, open at the top left, with round ends
+GLASS = (0.0, 0.5, 1.75, 2.75)      # violet
+RING_OPEN = (170, 300)              # degrees from the axis u towards v, seen from the centre of the glass: the ring is open between them
+CAP_JOINT = 3.5             # the radius of the corner where the bottom of the body meets the cap
+CAP_GAP = 1.25              # the cap ends this far (in u + v) under the diagonal of the mouth
+FRONT = NOSE["centre"][0] + NOSE["r"]          # the foremost point of the hood, on the nose arc
 MOUNT = dict(left=37.25, right=44.25, bottom=33.0, r_left=0.75, r_right=1.75, stem_left=38.5, stem_right=41.75)
 
 # The ostrich: (x, y, handle in, handle out); handles are offsets from the node. Clockwise from
@@ -74,14 +88,20 @@ EYE = (45.5, 44.25, 3.25)   # centre and radius; a hole
 
 # ---------------------------------------------------------------- the small cuts
 # The head and the camera only, cropped from the mark and enlarged, drawn for the pixel grid:
-# a heavier gap (1 px), a simpler lens, the eye and the lens centred on pixels.
+# a heavier gap (1 px), a lens of one oval (cap and hole), a heavier claw, the eye on the pixel grid.
 #   crop: x, y of the top left corner and the side of the square, in mark units
-#   move: the camera and the mount move by (dx, dy) mark units, to put the lens on the pixel grid
-#   lens: radii out to in (hole, then white, violet, ...); split: the gap between hood and body
-SMALL = dict(grid=32, radius=0.8, crop=(22.75, 6.85, 52.0), gap=1.625, lens=(6.5, 4.875, 2.4375), visor=True,
-             split=True, eye=3.25, move=(0.4375, -0.3375), mount=True)      # 13/8 mark units = 1 px
-SMALL16 = dict(grid=16, radius=0.4, crop=(24.5, 11.25, 48.0), gap=3.0, lens=(6.0, 3.0), visor=False,
-               split=False, eye=3.5, move=(0.0, 1.75), mount=False)          # 3 mark units = 1 px
+#   move: the camera and the mount move by (dx, dy) mark units, to even out the space at the sides
+#   ring: the inner ring of the lens is drawn; split: the gap between hood and body
+#   set: numbers of the camera front that this cut replaces (heavier lines for the pixel grid)
+# Both cuts show the whole camera and the head, with the same space at the left, at the right and
+# above the camera; the neck runs out of the bottom edge. The eye sits on the pixel grid.
+SMALL = dict(grid=32, radius=0.8, crop=(22.75, 6.85, 52.0), gap=1.625, ring=False,
+             split=True, eye=3.25, move=(-0.5, 0.0), mount=True,
+             set=dict(MOUTH=dict(MOUTH, strip=1.625, r_inner=8.25),                  # 13/8 mark units = 1 px
+                      MOUNT=dict(MOUNT, stem_left=MOUNT["left"], stem_right=MOUNT["right"])))   # the mount is one block
+SMALL16 = dict(grid=16, radius=0.4, crop=(22.75, 5.25, 52.0), gap=3.25, ring=False,
+               split=False, eye=3.5, move=(-0.8, -1.0), mount=False,
+               set=dict(MOUTH=dict(MOUTH, strip=2.5, r_inner=7.0, tip=-2.5)))        # 13/4 mark units = 1 px; the claw ends on the cap
 
 # ---------------------------------------------------------------- wordmark and lockups
 NAME = "BigBrotr"
@@ -165,23 +185,180 @@ def frame_point(u, v, origin=L):
     return origin[0] + u * c - v * s, origin[1] + u * s + v * c
 
 
-def camera(gap=G, lens=LENS, visor=True, split=True):
-    return to_tile(camera_frame(gap, lens, visor, split))
+def camera(gap=G, split=True, ring=True, mouth=True):
+    return to_tile(camera_frame(gap, split, ring, mouth))
 
 
-def camera_frame(gap=G, lens=LENS, visor=True, split=True):
-    """The camera in its own frame: origin at L, u along the axis, v across (down)."""
+def ellipse(cu, cv, a, b, lean=None):
+    """An oval in the camera frame: half width a, half height b, leaning by LEAN (top towards +u)."""
+    t = math.radians(LEAN if lean is None else lean)
+    return circle(0, 0, 1).transform(a * math.cos(t), a * math.sin(t), -b * math.sin(t), b * math.cos(t), cu, cv)
+
+
+def poly(*pts):
+    p = pathops.Path()
+    p.moveTo(*pts[0])
+    for q in pts[1:]:
+        p.lineTo(*q)
+    p.close()
+    return p
+
+
+def sliver(t1, corner, t2, centre, r):
+    """The part of a corner that a fillet of radius r takes away: between the two tangent points."""
+    return minus(poly(t1, corner, t2, centre), circle(centre[0], centre[1], r))
+
+
+BIG = 60
+
+
+def hood_frame(gap=G, split=True, mouth=True):
+    """The hood: the bar, its front cut by the nose arc, and the open mouth taken out of it."""
     h = gap / 2 if split else 0
-    hood = rect(HOOD["back"], HOOD["top"], HOOD["front"], -h,
-                (HOOD["r_back"], HOOD["r_front"], HOOD["r_lip"], HOOD["r_back"]))
-    body = rect(BODY["back"], h, 0, HOUSING, (BODY["r_top"], 0, 0, BODY["r_bottom"]))
-    housing = both(circle(0, 0, HOUSING), rect(-HOUSING, h, HOUSING, HOUSING))
-    shape = minus(union(hood, body, housing), circle(0, 0, lens[0]))
-    if visor:   # the space under the visor: from the top of the hole to a lip of width VISOR at the front
-        shape = minus(shape, rect(0, -lens[0], HOOD["front"] - VISOR, 0, (0, VISOR_CORNER, 0, 0)))
-    for i, r in enumerate(lens[1:]):   # white, violet, white, ... from the outside in
-        shape = union(shape, circle(0, 0, r)) if i % 2 == 0 else minus(shape, circle(0, 0, r))
+    (nu, nv), nr, rt = NOSE["centre"], NOSE["r"], NOSE["r_top"]
+    top = HOOD["top"]
+    bar = rect(HOOD["back"], top, nu, -h, (HOOD["r_back"], 0, 0, HOOD["r_back"]))
+    shape = union(bar, both(rect(nu - 1, top, nu + nr, -h), circle(nu, nv, nr)))
+    # the corner of the top edge and the nose arc, rounded
+    fu = nu + math.sqrt((nr - rt) ** 2 - (top + rt - nv) ** 2)
+    k = nr / (nr - rt)
+    on_arc = (nu + (fu - nu) * k, nv + (top + rt - nv) * k)
+    corner = (nu + math.sqrt(nr ** 2 - (top - nv) ** 2), top)
+    shape = minus(shape, sliver((fu, top), (corner[0] + 1, top - 1), on_arc, (fu, top + rt), rt))
+    if not mouth:
+        return shape
+    shape = minus(shape, mouth_frame())
+    if split:
+        # the corner of the bottom edge and the diagonal of the mouth, rounded
+        d, rj, w = MOUTH["diag"], MOUTH["r_joint"], math.sqrt(0.5)
+        c = (d + h + rj - rj / w, -h - rj)
+        shape = minus(shape, sliver((c[0], -h), (d + h, -h), (c[0] + rj * w, c[1] + rj * w), c, rj))
     return shape
+
+
+def under_diagonal(d):
+    """The half plane u + v >= d: the side of the lens."""
+    return poly((d - BIG, BIG), (d + BIG, -BIG), (BIG, -BIG), (BIG, BIG))
+
+
+def mouth_frame():
+    """What the open underside takes from the hood: the mouth, and everything under the tip of the claw."""
+    d, st = MOUTH["diag"], HOOD["top"] + MOUTH["strip"]
+    (iu, iv), ir, rb, rc = MOUTH["inner"], MOUTH["r_inner"], MOUTH["r_bend"], MOUTH["r_corner"]
+    m = both(under_diagonal(d), rect(-BIG, st, BIG, BIG))
+    m = both(m, union(circle(iu, iv, ir), rect(-BIG, MOUTH["tip"], BIG, BIG)))
+    # the bend: where the diagonal meets the strip, rounded (the mouth loses the sliver)
+    w = math.sqrt(0.5)
+    c_bend = (d - st + rb * math.tan(math.radians(22.5)), st + rb)
+    m = minus(m, sliver((c_bend[0], st), (d - st, st), (c_bend[0] - rb * w, c_bend[1] - rb * w), c_bend, rb))
+    # the corner of the strip and the inner arc, rounded
+    cu = iu + math.sqrt((ir - rc) ** 2 - (st + rc - iv) ** 2)
+    k = ir / (ir - rc)
+    on_arc = (iu + (cu - iu) * k, iv + (st + rc - iv) * k)
+    return minus(m, sliver((cu, st), (cu + 2 * rc, st - rc), on_arc, (cu, st + rc), rc))
+
+
+def _in_oval(spec, p):
+    """Where the point p is in an oval: under 1 inside, 1 on the edge."""
+    cu, cv, a, b = spec
+    t = math.radians(LEAN)
+    x, y = p[0] - cu, p[1] - cv
+    return math.hypot((x * math.cos(t) + y * math.sin(t)) / a, (-x * math.sin(t) + y * math.cos(t)) / b)
+
+
+def _solve(f, lo, hi):
+    """The zero of a rising function between lo and hi."""
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if f(mid) < 0 else (lo, mid)
+    return (lo + hi) / 2
+
+
+def cap_joint():
+    """What the round corner takes from the cap, where the bottom of the body meets the oval."""
+    r = CAP_JOINT
+    turn = [(math.cos(math.radians(i / 4)), math.sin(math.radians(i / 4))) for i in range(-360, 361)]   # the lower right of the circle
+
+    def far(u):          # the point of the circle that is nearest to the edge of the oval, or past it
+        return max(((u + r * x, HOUSING - r + r * y) for x, y in turn), key=lambda q: _in_oval(CAP, q))
+
+    u = _solve(lambda u: _in_oval(CAP, far(u)) - 1, CAP[0], CAP[0] + CAP[2] + CAP[3])
+    t, c = far(u), (u, HOUSING - r)
+    n = ((t[0] - c[0]) / r, (t[1] - c[1]) / r)
+    corner = (t[0] - n[1] * (HOUSING - t[1]) / n[0], HOUSING)      # where the tangent at t meets the bottom line
+    return sliver((u, HOUSING), corner, t, c, r)
+
+
+def _oval_point(spec, th):
+    cu, cv, a, b = spec
+    t = math.radians(LEAN)
+    x, y = a * math.cos(th), b * math.sin(th)
+    return (cu + x * math.cos(t) - y * math.sin(t), cv + x * math.sin(t) + y * math.cos(t))
+
+
+def _oval_arc(pen, spec, th0, th1):
+    """Draw the arc of an oval from th0 to th1 (radians, in the oval's own turn), as curves of 90 degrees at most."""
+    cu, cv, a, b = spec
+    t = math.radians(LEAN)
+    n = math.ceil(abs(th1 - th0) / (math.pi / 2) - 1e-9)
+    step = (th1 - th0) / n
+    k = 4 / 3 * math.tan(step / 4)
+
+    def turn(x, y):
+        return (x * math.cos(t) - y * math.sin(t), x * math.sin(t) + y * math.cos(t))
+
+    for i in range(n):
+        a0, a1 = th0 + i * step, th0 + (i + 1) * step
+        p0, p1 = _oval_point(spec, a0), _oval_point(spec, a1)
+        d0, d1 = turn(-a * math.sin(a0) * k, b * math.cos(a0) * k), turn(-a * math.sin(a1) * k, b * math.cos(a1) * k)
+        pen.cubicTo(p0[0] + d0[0], p0[1] + d0[1], p1[0] - d1[0], p1[1] - d1[1], *p1)
+
+
+def ring_frame():
+    """The ring of the lens: the space between two ovals, open at the top left, with round ends. One path of eight curves."""
+    c = GLASS[:2]
+    t = math.radians(LEAN)
+    ends = []
+    for deg in RING_OPEN:
+        x, y = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        row = []
+        for o in (RING, GLASS):
+            s = _solve(lambda s: _in_oval(o, (c[0] + s * x, c[1] + s * y)) - 1, 0, BIG)
+            px, py = c[0] + s * x - o[0], c[1] + s * y - o[1]
+            row.append(math.atan2((-px * math.sin(t) + py * math.cos(t)) / o[3], (px * math.cos(t) + py * math.sin(t)) / o[2]))
+        ends.append((row, (-y, x)))             # the turn of each oval at this end, and the way into the opening
+    (out0, in0), way0 = ends[0]                 # the lower end
+    (out1, in1), way1 = ends[1]                 # the upper end
+    out0 += 2 * math.pi * (out0 < out1)
+    in0 += 2 * math.pi * (in0 < in1)
+    p = pathops.Path()
+    p.moveTo(*_oval_point(RING, out1))
+    _oval_arc(p, RING, out1, out0)
+    a, b = _oval_point(RING, out0), _oval_point(GLASS, in0)
+    h = 2 / 3 * math.hypot(a[0] - b[0], a[1] - b[1])
+    p.cubicTo(a[0] + h * way0[0], a[1] + h * way0[1], b[0] + h * way0[0], b[1] + h * way0[1], *b)
+    _oval_arc(p, GLASS, in0, in1)
+    a, b = _oval_point(GLASS, in1), _oval_point(RING, out1)
+    h = 2 / 3 * math.hypot(a[0] - b[0], a[1] - b[1])
+    p.cubicTo(a[0] - h * way1[0], a[1] - h * way1[1], b[0] - h * way1[0], b[1] - h * way1[1], *b)
+    p.close()
+    return p
+
+
+def lens_frame(gap=G, split=True, ring=True, mouth=True):
+    """The body and the ovals of the lens: cap, hole, ring, glass."""
+    h = gap / 2 if split else 0
+    body = rect(BODY["back"], h, CAP[0], HOUSING, (BODY["r_top"], 0, 0, BODY["r_bottom"]))
+    d = MOUTH["diag"] + CAP_GAP
+    seen = union(rect(-BIG, h, BIG, BIG), under_diagonal(d)) if mouth else rect(-BIG, h, BIG, BIG)
+    cap = both(both(ellipse(*CAP), rect(-BIG, -BIG, BIG, HOUSING)), seen)
+    shape = minus(minus(union(body, cap), cap_joint()), ellipse(*HOLE))
+    return union(shape, ring_frame()) if ring else shape
+
+
+def camera_frame(gap=G, split=True, ring=True, mouth=True):
+    """The camera in its own frame: origin at L, u along the axis, v across (down)."""
+    return union(hood_frame(gap, split, mouth), lens_frame(gap, split, ring, mouth))
 
 
 def mount(gap=G):
@@ -215,7 +392,12 @@ def small(spec):
     """A small cut: the parts drawn with the spec's gap, lens and eye, then cropped and enlarged."""
     x0, y0, side = spec["crop"]
     k = spec["grid"] / side
-    top = union(camera(spec["gap"], spec["lens"], spec["visor"], spec["split"]), *([mount(spec["gap"])] if spec["mount"] else []))
+    keep = {name: globals()[name] for name in spec["set"]}
+    globals().update(spec["set"])
+    try:
+        top = union(camera(spec["gap"], spec["split"], spec["ring"], spec.get("mouth", True)), *([mount(spec["gap"])] if spec["mount"] else []))
+    finally:
+        globals().update(keep)
     parts = union(top.transform(1, 0, 0, 1, *spec["move"]), bird(spec["eye"]))
     return both(parts.transform(k, 0, 0, k, -x0 * k, -y0 * k), rect(0, 0, spec["grid"], spec["grid"]))
 
@@ -266,9 +448,42 @@ def num(v):
     return "0" if s in ("-0", "") else s
 
 
+class _NoStubs:
+    """A pen that drops the lines of no length that the path operations can leave behind."""
+
+    def __init__(self, pen):
+        self.pen, self.at = pen, None
+
+    def _key(self, pt):
+        return num(pt[0]), num(pt[1])
+
+    def moveTo(self, pt):
+        self.at = self._key(pt)
+        self.pen.moveTo(pt)
+
+    def lineTo(self, pt):
+        if self._key(pt) != self.at:
+            self.at = self._key(pt)
+            self.pen.lineTo(pt)
+
+    def curveTo(self, *pts):
+        self.at = self._key(pts[-1])
+        self.pen.curveTo(*pts)
+
+    def qCurveTo(self, *pts):
+        self.at = self._key(pts[-1])
+        self.pen.qCurveTo(*pts)
+
+    def closePath(self):
+        self.pen.closePath()
+
+    def endPath(self):
+        self.pen.endPath()
+
+
 def d_of(path):
     pen = SVGPathPen(None, ntos=num)
-    path.draw(pen)
+    path.draw(_NoStubs(pen))
     return pen.getCommands()
 
 
@@ -367,15 +582,15 @@ def construction():
     out.append(f'<rect class="ln" width="{GRID}" height="{GRID}" rx="{num(TILE_RADIUS)}"/>')
     out.append(f'<path class="fill" d="{d_of(drawing())}"/>')
     # the camera frame: the axis through L, and the construction boxes of hood and body
-    a0, a1 = frame_point(HOOD["back"] - 4, 0), frame_point(HOOD["front"] + 8, 0)
+    a0, a1 = frame_point(HOOD["back"] - 4, 0), frame_point(FRONT + 8, 0)
     out.append(_line(*a0, *a1, "ln key dash"))
     v0, v1 = frame_point(0, HOOD["top"] - 3), frame_point(0, HOUSING + 3)
     out.append(_line(*v0, *v1, "ln key dash"))
     h = G / 2
-    for box in ((HOOD["back"], HOOD["top"], HOOD["front"], -h), (BODY["back"], h, 0, HOUSING)):
+    for box in ((HOOD["back"], HOOD["top"], FRONT, -h), (BODY["back"], h, CAP[0], HOUSING)):
         out.append(f'<path class="ln key" d="{d_of(to_tile(rect(*box)))}"/>')
-    for r in (*LENS, HOUSING):
-        out.append(f'<circle class="ln key" cx="{num(L[0])}" cy="{num(L[1])}" r="{num(r)}"/>')
+    for oval in (CAP, HOLE, RING, GLASS):
+        out.append(f'<path class="ln key" d="{d_of(to_tile(ellipse(*oval)))}"/>')
     # the ostrich: nodes and handles
     for x, y, hi, ho in BIRD:
         for hnd in (hi, ho):
@@ -387,7 +602,7 @@ def construction():
     lx, ly = L
     out.append(f'<circle class="ln key" cx="{num(ex)}" cy="{num(ey)}" r="{num(er)}"/>')
     out.append(_line(ex - 1, ey, ex + 1, ey, "ln key") + _line(ex, ey - 1, ex, ey + 1, "ln key"))
-    tx, ty = frame_point(HOOD["front"] + 8.6, 0)
+    tx, ty = frame_point(FRONT + 8.6, 0)
     out.append(_text(tx, ty + 0.8, "u", "tk"))
     tx, ty = frame_point(-0.6, HOUSING + 4.6)
     out.append(_text(tx, ty, "v", "tk"))
@@ -395,8 +610,8 @@ def construction():
     labels = [
         ("L", f"{num(L[0])}, {num(L[1])}"),
         ("axis", f"{SLOPE[1]} : {SLOPE[0]} \u00b7 14.04\u00b0"),
-        ("lens r", " / ".join(num(r) for r in reversed(LENS)) + f" / {num(HOUSING)}"),
-        ("gap G", f"{num(G)}, everywhere"),
+        ("lens", f"4 ovals \u00b7 lean {num(LEAN)}\u00b0"),
+        ("gap G", f"{num(G)}, between parts"),
         ("eye", f"{num(ex)}, {num(ey)} \u00b7 r {num(er)}"),
         ("ostrich", f"{len(BIRD)} nodes"),
         ("tile", f"{GRID} \u00b7 radius {num(TILE_RADIUS)}"),
@@ -409,7 +624,7 @@ def construction():
 
 
 def construction_camera():
-    """The camera in its own frame, three times larger, with the numbers of hood, body, lens and visor."""
+    """The camera in its own frame, three times larger, with the numbers of hood, mouth, body and lens."""
     h = G / 2
     u0, u1, v0, v1 = -37, 14, -11, 9          # the grid
     out = [CONSTRUCTION_STYLE]
@@ -423,24 +638,33 @@ def construction_camera():
             out.append(_text(u0 - 0.6, v + 0.4, str(v), "tm end"))
     out.append(f'<path class="fill" d="{d_of(camera_frame())}"/>')
     out.append(_line(HOOD["back"], 0, u1 + 1, 0, "ln key dash") + _line(0, v0, 0, v1 + 0.5, "ln key dash"))
-    for box in ((HOOD["back"], HOOD["top"], HOOD["front"], -h), (BODY["back"], h, 0, HOUSING)):
+    for box in ((HOOD["back"], HOOD["top"], FRONT, -h), (BODY["back"], h, CAP[0], HOUSING)):
         out.append(f'<path class="ln key" d="{d_of(rect(*box))}"/>')
-    for r in (*LENS, HOUSING):
-        out.append(f'<circle class="ln key" r="{num(r)}"/>')
-    out.append(f'<path class="ln key" d="{d_of(rect(0, -LENS[0], HOOD["front"] - VISOR, 0, (0, VISOR_CORNER, 0, 0)))}"/>')
+    for oval in (CAP, HOLE, RING, GLASS):
+        out.append(f'<path class="ln key" d="{d_of(ellipse(*oval))}"/>')
+    (nu, nv), nr = NOSE["centre"], NOSE["r"]
+    (iu, iv), ir = MOUTH["inner"], MOUTH["r_inner"]
+    st, d = HOOD["top"] + MOUTH["strip"], MOUTH["diag"]
+    out.append(f'<path class="ln key dash" d="{d_of(both(circle(nu, nv, nr), rect(nu + 2, v0, u1, v1)))}"/>')
+    out.append(f'<path class="ln key dash" d="{d_of(both(circle(iu, iv, ir), rect(iu + 2, v0, u1, v1)))}"/>')
+    out.append(_line(d + 0.5, -0.5, d - st + 0.5, st - 0.5, "ln key dash"))      # the diagonal of the mouth
+    for cu, cv in ((nu, nv), (iu, iv)):
+        out.append(f'<circle class="dot" cx="{num(cu)}" cy="{num(cv)}" r=".18"/>')
 
     def note(x, y, tx, ty, text):
         out.append(_line(x, y, tx, ty, "ln g2") + _text(tx + 0.4, ty + 0.4, text, "tk"))
     # the gap between hood and body: a label in the column of the v numbers, clear of the axis
     out.append(_text(u0 - 0.6, 0.42, f"G {num(G)}", "tk end"))
-    note(HOOD["front"], -7.5, u1 + 1, -7.5, f"front {num(HOOD['front'])} \u00b7 lip {num(VISOR)}")
-    note(HOOD["front"] - VISOR, -3, u1 + 1, -3, f"under it: v \u2265 -{num(LENS[0])}")
-    note(HOUSING * 0.8, HOUSING * 0.6, u1 + 1, 4.2, "r " + " / ".join(num(r) for r in reversed(LENS)) + f" / {num(HOUSING)}")
-    note(0, HOUSING, u1 + 1, 7.0, f"body bottom v {num(HOUSING)}")
-    out.append(_text(HOOD["back"] + 0.6, HOOD["top"] + 1.6, f"hood \u00b7 u {num(HOOD['back'])} \u2026 {num(HOOD['front'])} \u00b7 v {num(HOOD['top'])} \u2026 -{num(h)}", "tk"))
-    out.append(_text(BODY["back"] + 1.4, HOUSING - 1.0, f"body \u00b7 u {num(BODY['back'])} \u2026 0 \u00b7 v {num(h)} \u2026 {num(HOUSING)}", "tk"))
+    note(nu + nr, nv, u1 + 1, -9.4, f"nose arc \u00b7 r {num(nr)} from {num(nu)}, {num(nv)}")
+    note(iu + ir - 0.4, -6, u1 + 1, -7.0, f"inner arc \u00b7 r {num(ir)} from {num(iu)}, {num(iv)}")
+    note(d + 6.5, -6.5, u1 + 1, -4.6, f"mouth \u00b7 u + v \u2265 {num(d)} \u00b7 strip {num(MOUTH['strip'])}")
+    note(CAP[0] + CAP[2] - 0.3, 1.0, u1 + 1, 1.4, f"cap {num(CAP[2])} \u00d7 {num(CAP[3])} \u00b7 hole {num(HOLE[2])} \u00d7 {num(HOLE[3])}")
+    note(RING[0] + RING[2] - 0.3, 2.6, u1 + 1, 3.8, f"ring {num(RING[2])} \u00d7 {num(RING[3])} \u00b7 glass {num(GLASS[2])} \u00d7 {num(GLASS[3])}")
+    note(2, HOUSING, u1 + 1, 6.2, f"ovals lean {num(LEAN)}\u00b0 \u00b7 bottom v {num(HOUSING)}")
+    out.append(_text(HOOD["back"] + 0.6, HOOD["top"] + 1.6, f"hood \u00b7 u {num(HOOD['back'])} \u2026 {num(FRONT)} \u00b7 v {num(HOOD['top'])} \u2026 -{num(h)}", "tk"))
+    out.append(_text(BODY["back"] + 1.4, HOUSING - 1.0, f"body \u00b7 u {num(BODY['back'])} \u2026 the hole \u00b7 v {num(h)} \u2026 {num(HOUSING)}", "tk"))
     out.append(_text(u1 + 1.3, 0.42, "u", "tk") + _text(0.4, v1 + 0.4, "v", "tk"))
-    return svg(f"{u0 - 5} {v0 - 1} {u1 - u0 + 5 + 21} {v1 - v0 + 4}", "".join(out), "The camera in its own frame",
+    return svg(f"{u0 - 5} {v0 - 1} {u1 - u0 + 5 + 27} {v1 - v0 + 4}", "".join(out), "The camera in its own frame",
                ' class="mk construction-camera"')
 
 
@@ -450,15 +674,16 @@ def parts_table():
     h = num(G / 2)
     rows = [
         ("Grid, tile", f"{GRID} \u00d7 {GRID}", f"corner radius {num(TILE_RADIUS)} (2.5 %)"),
-        ("Gap G", num(G), "between all parts and between the rings of the lens"),
+        ("Gap G", num(G), "between hood, body, mount and head"),
         ("Camera axis", f"{SLOPE[1]} : {SLOPE[0]}", "14.04\u00b0 down to the right; frame u along the axis, v across, origin L"),
-        ("Lens centre L", f"{num(lx)}, {num(ly)}", "origin of the camera frame"),
-        ("Hood", f"u {num(HOOD['back'])} \u2026 {num(HOOD['front'])}, v {num(HOOD['top'])} \u2026 -{h}",
-         f"corners {num(HOOD['r_back'])}, front bottom {num(HOOD['r_lip'])}"),
-        ("Visor", f"lip {num(VISOR)}", f"the space under it runs from the top of the hole; inner corner {num(VISOR_CORNER)}"),
-        ("Body", f"u {num(BODY['back'])} \u2026 0, v {h} \u2026 {num(HOUSING)}", f"back corners {num(BODY['r_top'])} and {num(BODY['r_bottom'])}; ends in the housing circle"),
-        ("Lens", "r " + " / ".join(num(r) for r in reversed(LENS)), "pupil, glass, ring, hole: one step of G each"),
-        ("Housing", f"r {num(HOUSING)}", "its bottom is the bottom of the body"),
+        ("Origin L", f"{num(lx)}, {num(ly)}", "origin of the camera frame; the ovals of the lens sit around it"),
+        ("Hood", f"u {num(HOOD['back'])} \u2026 {num(FRONT)}, v {num(HOOD['top'])} \u2026 -{h}",
+         f"back corners {num(HOOD['r_back'])}; the front is one arc, r {num(NOSE['r'])} from {num(NOSE['centre'][0])}, {num(NOSE['centre'][1])}"),
+        ("Mouth", f"u + v \u2265 {num(MOUTH['diag'])}", f"the open underside of the hood: a 45\u00b0 edge, a strip of {num(MOUTH['strip'])} at the top, "
+         f"and a claw between the nose arc and an inner arc, r {num(MOUTH['r_inner'])} from {num(MOUTH['inner'][0])}, {num(MOUTH['inner'][1])}"),
+        ("Body", f"u {num(BODY['back'])} \u2026 the hole, v {h} \u2026 {num(HOUSING)}", f"back corners {num(BODY['r_top'])} and {num(BODY['r_bottom'])}; ends in the cap"),
+        ("Lens", " \u00b7 ".join(f"{num(o[2])} \u00d7 {num(o[3])}" for o in (CAP, HOLE, RING, GLASS)),
+         f"cap, hole, ring, glass: four ovals, half width \u00d7 half height, leaning {num(LEAN)}\u00b0 more than the camera; the ring is open at the top left, from {RING_OPEN[0]}\u00b0 to {RING_OPEN[1]}\u00b0, with round ends"),
         ("Mount", f"x {num(MOUNT['left'])} \u2026 {num(MOUNT['right'])}, y \u2026 {num(MOUNT['bottom'])}",
          f"stem x {num(MOUNT['stem_left'])} \u2026 {num(MOUNT['stem_right'])}; G below the body and above the head"),
         ("Ostrich", f"{len(BIRD)} nodes", "one closed path; handles horizontal or vertical at the extremes"),
@@ -518,13 +743,11 @@ def lockup_spec(stacked=False):
 
 
 def lens_figure():
-    """The lens of the mark, enlarged, with its radii: the origin of the four state glyphs."""
-    r0 = LENS[0]
-    shape = circle(0, 0, HOUSING)
-    shape = minus(shape, circle(0, 0, r0))
-    for i, r in enumerate(LENS[1:]):
-        shape = union(shape, circle(0, 0, r)) if i % 2 == 0 else minus(shape, circle(0, 0, r))
-    return svg(f"{num(-HOUSING - .5)} {num(-HOUSING - .5)} {num(2 * HOUSING + 1)} {num(2 * HOUSING + 1)}",
+    """The lens of the mark as drawn, in the camera frame: cap, hole, ring and glass."""
+    shape = minus(both(ellipse(*CAP), rect(-BIG, -BIG, BIG, HOUSING)), ellipse(*HOLE))
+    shape = union(shape, ring_frame())
+    x0, y0, x1, y1 = shape.bounds
+    return svg(f"{num(x0 - .5)} {num(y0 - .5)} {num(x1 - x0 + 1)} {num(y1 - y0 + 1)}",
                f'<path fill="currentColor" d="{d_of(shape)}"/>', "The lens of the mark", ' class="lens-fig"')
 
 

@@ -90,8 +90,11 @@ Run from the `design/` folder.
 python3 study/tools/build.py                          # contrast tables, the one product stylesheet, transcripts, charts; then the checks
 python3 system/build.py --check                       # every check of the site, the specimen included
 uv run --with fonttools --with skia-pathops --with uharfbuzz study/tools/mark.py   # the mark, the wordmark, the lockups
+uv run --with cairosvg --with pillow --with numpy --with playwright --with fonttools --with skia-pathops --with uharfbuzz \
+    study/tools/mark_px.py --overlap --share                                       # the pixel views, the overlap with the original, the share image
+uv run --with fonttools brand/tools/build.py                                       # after the mark changes: the files of brand/svg/
 uv run --with playwright python3 study/tools/frames.py                             # after a product page changes: the height of each frame
 uv run --with playwright --with pillow python3 system/screens.py screens --study   # the screenshots of this file, the page cards, the anatomy picture
 ```
 
-Never edit by hand: `system/bigbrotr.css`, `system/tokens.json`, `system/mark/*`, and the parts of the pages between generator markers (`<!-- term:… -->`, `<!-- chart:… -->`, `<!-- contrast:… -->`, `<!-- swatches:… -->`).
+Never edit by hand: `system/bigbrotr.css`, `system/tokens.json`, `system/mark/*` (but `source/`, the owner's bitmap and the old trace, and `px/camera-before.png`, the camera before its front was redrawn, which `mark_px.py --before` made once), and the parts of the pages between generator markers (`<!-- term:… -->`, `<!-- chart:… -->`, `<!-- contrast:… -->`, `<!-- swatches:… -->`).
