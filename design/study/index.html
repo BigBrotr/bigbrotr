@@ -183,7 +183,7 @@ FROM bb.event_by_id(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0
       </div>
       <div class="block">
         <div class="head"><h3>Provenance</h3><span class="aside">seen on <span class="d">7</span> relays <span class="tag mock">mockup</span></span></div>
-        <div class="scroll-x"><table class="tbl dense">
+        <div class="scroll-x"><table class="tbl dense"><caption><a href="product/event.html">The event page</a> has the <span class="d">12</span> relays that did not have it and the <span class="d">2,085</span> where BigBrotr cannot say.</caption>
           <thead><tr><th>Relay</th><th>Coverage</th><th>Method</th><th class="num">First seen</th></tr></thead>
           <tbody>
             <tr class="sel"><td><a href="product/relay.html">relay.damus.io</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td>live</td><td class="num w">first</td></tr>
@@ -195,8 +195,7 @@ FROM bb.event_by_id(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0
             <tr><td><a href="web.html">offchain.pub</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td>neg <span class="unit">announced</span></td><td class="num">+1 <span class="unit">min</span> 36 <span class="unit">s</span></td></tr>
             <tr><td><a href="web.html">nostr.mom</a></td><td class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>not_seen</td><td class="w muted" colspan="2">session <span class="d">9121877</span> covered this time</td></tr>
             <tr><td><a href="web.html">relay.nostr.bg</a></td><td class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>unknown</td><td class="hatch" colspan="2"><span class="on-hatch">no_session</span></td></tr>
-            <tr><td class="w" colspan="4"><a href="product/event.html">The event page</a> has the <span class="d">12</span> relays that did not have it and the <span class="d">2,085</span> where BigBrotr cannot say.</td></tr>
-          </tbody>
+            </tbody>
         </table></div>
         <div class="src"><span>bb.sighting</span><span>bb.session</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><details><summary>SQL</summary><pre>SELECT relay, method, first_seen, delay_seconds
 FROM bb.sighting_by_id(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071')

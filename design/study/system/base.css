@@ -358,9 +358,11 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 @media print {
   /* a part that forces a theme, and the bar, print on their own ground: light ink on white paper cannot be read */
   .hatch, .tbl tr.sel > td, .tbl tr:target > td, .notice, .bar, [data-theme] { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  /* a short thing stays whole: a notice, a picture, a code block, a row, an item. A card is not short: it breaks
-     between its rows, and its head stays with the first of them */
-  .notice, figure, pre, tr, li, dt, dd { break-inside: avoid; }
+  /* a short thing stays whole: a notice, a chart, a code block with a name line, a row, an item. A card, a long
+     picture and a bare code block are not short: a card breaks between its rows and its head stays with the first
+     of them; a bare code block breaks between lines, three at least on each sheet */
+  .notice, figure.chart, figure.code, tr, li, dt, dd { break-inside: avoid; }   /* figure.code: a code block with its name line */
+  pre { orphans: 3; widows: 3; }
   /* a heading stays with what it names, a caption with its picture: both sides say so, because one side alone
      does not hold in every browser */
   h1, h2, h3, h4, figcaption:first-child, .label { break-after: avoid; }

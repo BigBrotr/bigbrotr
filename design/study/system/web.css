@@ -148,15 +148,16 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 .tbl tbody th[scope="rowgroup"] .muted { font-weight: 400; }
 .tbl td .meter { margin-top: var(--s-2); min-width: 96px; }
 .scroll-x { -webkit-overflow-scrolling: touch; }
-/* On a phone the first column of a table that scrolls stays, as narrow as its content, so that each other column
-   can be seen whole beside it (render.py tests this). A part of it also covers the 12 px of air at the left of
-   the box (base.css), so that no cell shows there while the table scrolls. A shadow cannot do this: a browser
-   does not paint the shadow of a cell that stays, in a table with joined borders. Under 380 px there is no room
-   for a column that stays: the whole table scrolls. */
-@media (min-width: 380px) and (max-width: 640px) {
-  .scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); width: 1%; }
+/* The first column of a table that scrolls stays, so that a row keeps its name, and every other column can be
+   seen whole beside it (render.py tests this). On a phone the column is as narrow as its content. A part of it
+   also covers the 12 px of air at the left of the box (base.css), so that no cell shows there while the table
+   scrolls. A shadow cannot do this: a browser does not paint the shadow of a cell that stays, in a table with
+   joined borders. Under 380 px there is no room for a column that stays: the whole table scrolls. */
+@media (min-width: 380px) {
+  .scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
   .scroll-x > .tbl th:first-child::before, .scroll-x > .tbl td:first-child::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: 12px; background: var(--bg); }
 }
+@media (min-width: 380px) and (max-width: 640px) { .scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { width: 1%; } }
 
 /* A relay address: the scheme, then the host. A long host (an onion address) breaks once, after its 28th
    character (fmt.relay writes the <wbr>), and its second line starts under the first letter of the host. */
