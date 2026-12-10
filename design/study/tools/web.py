@@ -80,7 +80,7 @@ def at(s):
 
 def asof(dt=None):
     """The one form of "as of"."""
-    return at(fmt.stamp(dt or S.AS_OF))
+    return at(f"{dt or S.AS_OF:%Y-%m-%d %H:%M:%S}Z")       # web.md#conventions: 2026-11-28 14:03:11Z
 
 
 def ident(v):
@@ -452,7 +452,10 @@ class Page:
 
 
 def bar(p):
-    places = list(PLACES) + (OPERATOR_PLACES if p.operator else [])
+    """The navigation hides what the visitor cannot open (web.md#access): an anonymous visitor in private mode can
+    open only /login, so the bar holds the brand alone."""
+    anon_private = not p.operator and not p.public and not p.snapshot
+    places = [] if anon_private else list(PLACES) + (OPERATOR_PLACES if p.operator else [])
     links = []
     for label, path in places:
         cur = ' aria-current="page"' if p.place == label else ""
@@ -461,14 +464,14 @@ def bar(p):
         else:
             links.append(f'<a href="{esc(href(path))}"{cur}>{label}</a>')
     find = ""
-    if not p.home and not p.snapshot:
+    if not p.home and not p.snapshot and not anon_private:
         find = ('<form class="find" action="/go" role="search"><label class="sr" for="q">Event id, npub, naddr or relay URL</label>'
                 '<input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off">'
                 '<button>Go</button></form>')
     return ('<header class="bar"><div class="in">\n'
             f'  <a class="brand" href="{href("/")}"><svg></svg>BigBrotr</a>\n'
-            f'  <nav aria-label="Places">{"".join(links)}</nav>\n'
-            f"  {find}\n</div></header>")
+            + (f'  <nav aria-label="Places">{"".join(links)}</nav>\n' if links else "")
+            + f"  {find}\n</div></header>")
 
 
 def context(p):

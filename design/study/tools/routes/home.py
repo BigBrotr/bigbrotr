@@ -126,7 +126,7 @@ def pages():
     out.append(W.Page("home-demo.html", "/", "Home", box_head(snapshot=True) + "\n" + overview(False, True), home=True,
                       operator=False, snapshot=S.COMPLETE_TO,
                       disabled={"Events": "not in the snapshot: the event list needs a running instance",
-                                "Map": "not in the snapshot"}, as_of=W.at("2026-12-08 23:59:58 UTC"),
+                                "Map": "not in the snapshot"}, as_of=W.at("2026-12-08 23:59:58Z"),
                       state="the demo snapshot on the project site (web.md#demo)"))
     first = (box_head() + "\n"
              + W.notice("note", "The overview appears after the first complete insert day",
@@ -134,7 +134,7 @@ def pages():
                         f"{W.day('2026-12-09')} half an hour after midnight UTC. Until then no number of the network is "
                         "complete, so none is shown.")
              + "\n" + first_start_list())
-    out.append(W.Page("home-first-start.html", "/", "Home", first, home=True, as_of=W.at("2026-12-09 10:41:30 UTC"),
+    out.append(W.Page("home-first-start.html", "/", "Home", first, home=True, as_of=W.at("2026-12-09 10:41:30Z"),
                       disabled={"Coverage": "no history session has ended yet", "Statistics": "the first complete insert day is 2026-12-09",
                                 "Map": "the census has not finished its first round"},
                       state="a token holder, before the first complete insert day"))

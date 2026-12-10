@@ -433,6 +433,30 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 
 /* ---------- pages: status, config, about, login, go, errors ---------- */
+/* the verdict: the ten-second answer, a lens and its word at the size of a head; its reason in mono */
+.verdict-big { font-size: var(--text-h2); line-height: var(--lh-h2); font-weight: 700; }
+.verdict-big .state { font-size: inherit; }
+.verdict-big .reason { font-size: inherit; background: none; padding: 0; margin-left: var(--s-2); font-weight: 400; }
+.verdict-why { margin-top: var(--s-1); max-width: var(--measure); color: var(--ink-2); }
+.block > .verdict-big + .figs, .block > .verdict-why + .figs, .block > .ways + .figs { margin-top: var(--s-4); }
+.block > .figs + dl.facts { margin-top: var(--s-4); border-top: var(--hair) solid var(--line); }
+.block > .figs + dl.facts > dt:first-of-type, .block > .figs + dl.facts > dd:first-of-type { border-top: 0; }
+/* the setup line and the alert targets: words, never a URL */
+dl.facts.setup { margin-top: 0; }
+dl.facts + dl.facts.setup > dt:first-of-type, dl.facts + dl.facts.setup > dd:first-of-type { border-top: var(--hair) solid var(--line); }
+.block > h4 + .tbl, .block > h4 + p.say { margin-top: var(--s-2); }
+.block > .tbl + dl.facts, .block > p.say + dl.facts.setup, .block > .tbl + h4 { margin-top: var(--s-4); }
+/* the find form of the bar sits on the middle line of the bar, as the brand and the places */
+.bar .find { align-self: center; }
+/* a command in a list of marks breaks on a phone, at its spaces first */
+.marks > li > div > p > code { white-space: normal; overflow-wrap: anywhere; }
+/* the login form: one field, the width of the measure */
+form.form[method="post"] { max-width: var(--measure); }
+.lede + form.form { margin-top: var(--s-4); }
+/* the answer of the universal box: the box again, then what it found */
+.ubox + .lede, .ubox + .notice { margin-top: var(--s-5); }
+.notice + .lede { margin-top: var(--s-4); }
+main > .cap { margin-top: var(--s-4); }
 
 
 /* ---------- pages: statistics ---------- */
