@@ -381,6 +381,8 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 .bar nav a[aria-current] { color: var(--bar-ink); background: linear-gradient(var(--bar-ink), var(--bar-ink)) border-box center bottom / calc(100% - 2 * var(--s-2)) 2px no-repeat; }
 @media (forced-colors: active) { .bar nav a[aria-current] { border-bottom-color: CanvasText; } }
 .bar .end { align-self: center; margin-left: auto; color: var(--bar-muted); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); white-space: nowrap; flex: none; }
+.bar .end a { color: inherit; }
+.bar .end a:hover { color: var(--bar-ink); }
 @media (max-width: 560px) { .bar > .in { padding: 0 var(--s-4); gap: var(--s-4); } .bar .end { display: none; } }
 
 /* ---------- facts: a key and its value ---------- */

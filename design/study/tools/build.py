@@ -310,7 +310,7 @@ def bar(page_name):
     return ('<header class="bar"><div class="in">\n'
             f'  <a class="brand" href="index.html">{svg}BigBrotr</a>\n'
             f'  <nav aria-label="Specimen pages">{links}</nav>\n'
-            '  <span class="end">specimen</span>\n'
+            '  <span class="end"><a href="../index.html">specimen</a></span>\n'
             "</div></header>")
 
 

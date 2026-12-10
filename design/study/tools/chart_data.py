@@ -250,7 +250,7 @@ def _cov():
         ("relay.damus.io", [("live", C0, t("2027-05-30 03:10"), "interrupted"),
                             ("live", t("2027-05-30 03:14"), r0, "interrupted"),     # session 7,611,277
                             ("live", r1, C1, "open"),                                # session 9,100,331
-                            ("neg", t("2027-06-03 08:00"), t("2027-06-03 09:00"), "ok")]),   # session 9,120,612, ran 09:01:02 to 09:01:09
+                            ("neg", t("2027-06-03 08:00"), t("2027-06-03 09:00"), "ok")]),   # session 9120612, ran 09:01:02 to 09:01:09
         ("nos.lol", [("live", C0, r0, "interrupted"), ("live", r1, C1, "open")]),
         ("relay.primal.net", [("live", C0, t("2027-06-01 12:00"), "interrupted"), ("req", t("2027-06-01 12:00"), t("2027-06-01 12:40"), "ok"),
                               ("live", t("2027-06-01 12:40"), r0, "interrupted"), ("live", r1, C1, "open")]),
@@ -260,7 +260,7 @@ def _cov():
                           ("neg", t("2027-05-31 07:00"), r0, "interrupted", "neg windows"),
                           ("neg", r1, t("2027-06-03 09:13"), "ok", "neg windows")]),
         ("nostr.mom", [("live", C0, r0, "interrupted"), ("live", r1, t("2027-06-03 08:58"), "interrupted"),
-                       ("req", t("2027-06-03 09:05"), t("2027-06-03 09:13"), "ok")]),           # session 9,121,877
+                       ("req", t("2027-06-03 09:05"), t("2027-06-03 09:13"), "ok")]),           # session 9121877
         ("relay.nostr.bg", [("live", C0, t("2027-06-01 08:20"), "interrupted")]),               # down since 06-01 08:20
         (ONION, [("live", C0, t("2027-05-29 18:00"), "interrupted"), ("live", t("2027-05-29 21:30"), r0, "interrupted"),
                  ("live", r1, C1, "open")]),
@@ -418,7 +418,7 @@ ARRIVAL_EMPTY = {"state": "empty", "caption": "No relay collected yet, just afte
 _D = "relay.damus.io"
 COV_NORMAL = {"t0": C0, "t1": C1, "event": t("2027-06-03 09:11:40"), "rows": [r for r in COVERAGE["rows"] if r[0] == _D],
               "caption": "Normal: live sessions of relay.damus.io for 7 days, a short break on 05-30, the restart gap, and the neg "
-                         "window 08:00 to 09:00 of session 9,120,612. The event is seen."}
+                         "window 08:00 to 09:00 of session 9120612. The event is seen."}
 COV_NOSESSION = {"t0": C0, "t1": C1, "event": t("2027-06-03 09:11:40"), "rows": [r for r in COVERAGE["rows"] if r[0] == "relay.nostr.bg"],
                  "caption": "A relay with no session: relay.nostr.bg is down since 2027-06-01 08:20 UTC. From there the row is hatched, "
                             "so the answer for the event is unknown (no_session), not not_seen."}
