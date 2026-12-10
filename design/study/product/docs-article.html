@@ -4,7 +4,7 @@
 <script>/* specimen only: lets a frame force a theme; the product has no script */var t=new URLSearchParams(location.search).get("theme");if(t)document.documentElement.dataset.theme=t</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Storage levels and provenance · BigBrotr 0.4.0 documents</title>
+<title>Storage levels and provenance · BigBrotr 0.6.0 documents</title>
 <link rel="icon" href="../system/mark/favicon.svg">
 <link rel="preload" href="../system/fonts/AtkinsonHyperlegibleNext.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../system/fonts/IosevkaFixed-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -17,7 +17,7 @@
 <header class="bar"><div class="in">
   <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12.42 32H3.22C2.61 29.18 2 26.62 2 24.55C2 21.17 4.77 17.78 10.62 17.78C19.23 17.78 17.05 21.32 20 23.17C22.46 24.71 29.54 23.78 29.54 25.48C29.54 27.17 27.54 27.48 26 27.48C25.38 27.48 21.08 27.54 19.08 27.54C15.73 27.54 13.64 29.19 12.42 32ZM3.93 1.77 29.43 8.15C30.01 8.29 30.36 8.88 30.21 9.46C30.21 9.49 30.19 9.53 30.18 9.56C29.68 10.97 28.66 12.07 27.39 12.71L26.64 12.53C26.56 12.89 26.45 13.27 26.32 13.64C25.9 14.79 25.27 15.78 24.54 16.51L24.56 16.49C24.04 17 23.28 17.24 22.52 17.05L5.31 12.75C3.83 12.37 2.93 10.87 3.3 9.39L3.47 8.68C3.51 8.51 3.68 8.41 3.85 8.45L20.7 12.67C20.23 14.36 20.68 15.96 21.79 16.37C22.98 16.8 24.5 15.67 25.17 13.83C25.64 12.53 25.56 11.22 25.05 10.42L26.67 9.44C26.87 10.29 26.88 11.27 26.69 12.3C27.75 11.74 28.61 10.8 29.05 9.62C29.06 9.6 29.06 9.58 29.07 9.57C29.13 9.32 28.98 9.07 28.73 9.01L28.16 8.86C27.42 8.68 26.67 8.81 26.06 9.17L22.46 11.33C21.92 11.66 21.26 11.78 20.6 11.61L2.6 7.11C2.27 7.03 2.07 6.69 2.15 6.36L3.18 2.22C3.27 1.89 3.6 1.69 3.93 1.77ZM16 23.02C16 21.91 15.1 21.02 14 21.02C12.9 21.02 12 21.91 12 23.02C12 24.12 12.9 25.02 14 25.02C15.1 25.02 16 24.12 16 23.02ZM12.12 15.48H12.92V16.78H8.62V14.6Z"/></svg>BigBrotr</a>
   <nav aria-label="Site"><a href="docs-article.html" aria-current="page">Documents</a><a href="https://github.com/BigBrotr/bigbrotr/blob/dev/CHANGELOG.md">Changelog</a><a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></nav>
-  <span class="end">documents for 0.4.0</span>
+  <span class="end">documents for 0.6.0</span>
 </div></header>
 
 <div class="wrap dsite">
@@ -86,7 +86,7 @@
   <h1>Storage levels and provenance</h1>
   <p class="lede">For each kind of event, you choose how much BigBrotr stores: all of it, all but the content, only the facts that count and date it, or nothing. Separately, you choose whether BigBrotr records every relay that had each event. Both choices are lines in <code>bigbrotr.toml</code>. A change applies to new rows. No change of the file deletes a row.</p>
   <ul class="inline pagefacts">
-    <li>describes BigBrotr <span class="d">0.4.0</span></li>
+    <li>describes BigBrotr <span class="d">0.6.0</span></li>
     <li>keys <span class="d">collect.kinds</span>, <span class="d">collect.provenance</span>, <span class="d">collect.keep</span></li>
     <li>changed <span class="d"><span class="nowrap">2027-05-30</span></span></li>
   </ul>
@@ -104,7 +104,7 @@
     <li><a href="#reference">Reference</a></li>
   </ol>
   <div class="aside">
-    <p>Applies to <span class="d">0.4.0</span>.</p>
+    <p>Applies to <span class="d">0.6.0</span>.</p>
     <p><a href="https://github.com/BigBrotr/bigbrotr/blob/dev/docs/configure/levels.md">Edit this page</a></p>
   </div>
 </aside>
@@ -123,7 +123,7 @@
     <tr><td class="lead">skip</td><td class="w br" data-k="stored">nothing; the session counts the events, then drops them</td><td class="w br" data-k="you can">nothing; coverage of the kind is <code>unknown</code>, reason <code>kind_skipped</code></td><td class="num br kv" data-k="bb.event">0<span class="unit">&nbsp;B</span></td></tr>
   </tbody>
 </table>
-<p class="cap">Bytes per event in the table of events, before sightings and derived tables. A lean event also stores its tags. Estimates, not measured on 0.4.0. <span class="tag mock">mockup</span></p>
+<p class="cap">Bytes per event in the table of events, before sightings and derived tables. A lean event also stores its tags. Estimates, not measured on 0.6.0. <span class="tag mock">mockup</span></p>
 
 <p>The levels are ordered: <code>full</code>, then <code>lean</code>, then <code>meta</code>. When one event arrives again at another level, the richer row is kept.</p>
 
@@ -200,7 +200,7 @@ Type the kind to confirm: 4
 </ol>
 
 <h3 id="raise">Raise a level<a class="hash" href="#raise" aria-label="Link to this section">#</a></h3>
-<p>A higher level applies to new events, and to stored events when the event arrives again: the richer row replaces the poorer one. An event that BigBrotr never receives again keeps its old level. A kind that was at <code>skip</code> stays <code>unknown</code> for the past, never <code>not_seen</code>.</p>
+<p>A higher level applies to new events, and to stored events when the event arrives again: the richer row replaces the poorer one. An event that BigBrotr never receives again keeps its old level. A kind that was at <code>skip</code> stays <code>unknown</code> for the past, never <code>absent</code>.</p>
 
 <h2 id="provenance">Provenance: all or off<a class="hash" href="#provenance" aria-label="Link to this section">#</a></h2>
 <p>Provenance is the set of sightings of an event: which relay had it, first seen when, and how (<code>live</code>, <code>req</code>, <code>neg</code> or <code>import</code>). With <a href="#" title="Configuration key"><code>collect.provenance</code></a> at <code>"all"</code>, the default, BigBrotr writes one sighting per event, relay and method. With <code>"off"</code>, it writes no sighting and keeps no link between an event and a relay.</p>
@@ -279,7 +279,7 @@ keep = "180d"     <span class="c"># delete whole months older than 180 days</spa
 </div>
 
 <footer class="foot-web"><div class="wrap">
-  <p class="ver">This page describes <b>BigBrotr <span class="d">0.4.0</span></b></p>
+  <p class="ver">This page describes <b>BigBrotr <span class="d">0.6.0</span></b></p>
   <p>Built from <code>docs/</code> at <span class="d">3f2a9c1</span>&nbsp;· MIT licence&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/CHANGELOG.md">Changelog</a>&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>

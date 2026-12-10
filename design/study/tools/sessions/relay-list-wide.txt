@@ -1,23 +1,25 @@
 %% width: 120
-$ bigbrotr relay list --collected --limit 10
-state        relay                         network   software              history   open rtt  sightings 24 h
-{ok}●{/} active     relay.damus.io                clearnet  strfry 1.1.0          neg          88 ms       1,881,204
-{ok}●{/} active     nos.lol                       clearnet  strfry 1.1.0          neg         104 ms       1,612,330
-{ok}●{/} active     relay.primal.net              clearnet  strfry 1.0.4          neg          71 ms       1,540,918
-{ok}●{/} active     relay.snort.social            clearnet  nostr-rs-relay 0.9.0  req         132 ms         702,114
-{warn}◐{/} flaky      offchain.pub                  clearnet  strfry 1.0.4          neg         612 ms         580,442
-{ok}●{/} active     nostr.wine                    clearnet  nostr.wine 0.3.2      req          96 ms         391,006
-{ok}●{/} active     nostr.mom                     clearnet  strfry 1.1.0          neg         143 ms         288,517
-{ok}●{/} active     ws://oxtrdevav64z64yb7x6rjg…  tor       strfry 1.1.0          neg       1,940 ms          41,203
-{ok}●{/} active     purplepag.es                  clearnet  strfry 1.1.0          neg         118 ms          32,880
-{ok}●{/} active     ws://ujzdegxdncf32epf3dhodz…  tor       nostr-rs-relay 0.9.0  req       4,800 ms          31,077
-10 of 2,104 relays {dim}·{/} collected {dim}·{/} most sightings first {dim}·{/} as of 2027-06-03 09:14:03 UTC
-next page: bigbrotr relay list --collected --limit 10 --cursor c1.MTB8MzEwNzc
+$ bigbrotr relay list --limit 10
+URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D    SEEN ONLY HERE 2027-05
+wss://relay.damus.io        active  {ok}●{/} up        nip77    88 ms  52,204,118  3.1 % (of 1,861 covering)
+wss://nos.lol               active  {ok}●{/} up        nip77   104 ms  48,912,005  1.9 % (of 1,861 covering)
+wss://relay.primal.net      active  {ok}●{/} up        paged    71 ms  44,880,417  4.4 % (of 1,861 covering)
+wss://relay.snort.social    active  {ok}●{/} up        paged   132 ms  21,063,420  0.6 % (of 1,861 covering)
+wss://offchain.pub          active  {warn}◐{/} flaky     nip77   612 ms  17,413,260  0.8 % (of 1,861 covering)
+wss://nostr.wine            active  {ok}●{/} up        paged    96 ms  11,730,180  2.2 % (of 1,861 covering)
+wss://nostr.mom             active  {ok}●{/} up        nip77   143 ms   8,655,510  0.3 % (of 1,861 covering)
+ws://oxtrdevav64z64yb7x6r…  active  {ok}●{/} up        nip77 1,940 ms   1,236,090  5.0 % (of 1,861 covering)
+wss://purplepag.es          active  {ok}●{/} up        nip77   118 ms     986,400  0.1 % (of 1,861 covering)
+ws://ujzdegxdncf32epf3dho…  active  {ok}●{/} up        paged 4,800 ms     932,310  1.4 % (of 1,861 covering)
+{dim}…{/} 2,094 more
+2,104 matching {dim}·{/} collected 2,104 on 1,612 addresses and 72 CDN addresses {dim}·{/} known 24,118
+paused (rate limit) 12 {dim}·{/} refuse this installation 4
+seen 30d: events of the last 30 days seen by this installation on the relay.
+seen only here: events of 2027-05 seen on this relay and on no other collected relay, as a share of its events
+that month; "of 1,861 covering" is relays_covered, the collected relays that covered the month.
 
-$ bigbrotr relay list --network tor --state down
-state        relay                         network   software              history   open rtt  sightings 24 h
-{err}○{/} down       ws://k3vd2oplbqzt6xk4fsmd5e…  tor       strfry 1.0.4          neg  fail: timeout           2,118
-{err}○{/} down       ws://w6tpczhm2nfrsdyqa7jx3u…  tor       nostr-rs-relay 0.8.9  req  fail: timeout      no session
-2 of 2 relays {dim}·{/} network tor {dim}·{/} state down {dim}·{/} most sightings first {dim}·{/} as of 2027-06-03 09:14:03 UTC
-no session: no session was open on the relay in the last 24 h, so it counted nothing
-
+$ bigbrotr relay list --network tor --health down
+URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D    SEEN ONLY HERE 2027-05
+ws://k3vd2oplbqzt6xk4fsmd…  active  {err}○{/} down      nip77        –      63,540  0.0 % (of 1,861 covering)
+ws://w6tpczhm2nfrsdyqa7jx…  active  {err}○{/} down      paged        –           0  –
+2 matching {dim}·{/} network tor {dim}·{/} health down: unreachable from this installation

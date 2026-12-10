@@ -29,10 +29,10 @@ BigBrotr watches what is in plain sight and shows it plainly: it says what it sa
 | [`index.html`](index.html) | The overview: the direction, the rules, one fact on every surface, the questions for the owner |
 | [`foundations.html`](foundations.html) | The mark redrawn, the wordmark, colour with measured contrast, type, the lens and the marks, space and lines, the base components, tone |
 | [`terminal.html`](terminal.html) | What the `bigbrotr` command prints: sessions in colour, without colour and in ASCII; an error and a refusal; output for scripts; the rules |
-| [`web.html`](web.html) | The event page with its provenance, the relay page and the operator view as real pages (`product/`), at 390 and 1400 px, light and dark; states; the page rules |
+| [`web.html`](web.html) | The catalogue of every route of the web interface, with its files (`product/`) and the state each shows; the key pages at 390 and 1400 px, light and dark; the page rules |
 | [`data.html`](data.html) | The chart forms the product needs, drawn as the server will draw them; the measured palette; what a chart never does |
 | [`docs.html`](docs.html) | A page of the documents site, the API reference that the binary serves, the API as a person sees it, the README |
-| [`names.html`](names.html) | The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code |
+| [`names.html`](names.html) | The vocabulary of the specification and the grammar of the command line, the HTTP API, the SQL views, the configuration, the alerts, metrics and logs, and the Rust code |
 
 ### Identity and foundations
 
@@ -64,7 +64,7 @@ The event page with its provenance, the relay page and the operator view. Each i
 |---|---|---|---|
 | ![](screens/study-product-event-390-light.webp) | ![](screens/study-product-relay-390-light.webp) | ![](screens/study-product-status-390-light.webp) | ![](screens/study-product-event-390-dark.webp) |
 
-A screenshot shows the top 2000 px of a page. The other product pages (the relay list, the overview, the empty, error and not-found states, the documents page, the API reference) are on the site.
+A screenshot shows the top 2000 px of a page. Every other product page is on the site: `web.html` lists every route with its files and states, and `docs.html` shows the documents page and the API reference.
 
 ### Data graphics
 

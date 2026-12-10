@@ -1,21 +1,19 @@
-$ bigbrotr relay list --collected --limit 3
-state        relay                         history  open rtt  sightings 24 h
-{ok}●{/} active     relay.damus.io                neg         88 ms       1,881,204
-{ok}●{/} active     nos.lol                       neg        104 ms       1,612,330
-{ok}●{/} active     relay.primal.net              neg         71 ms       1,540,918
-3 of 2,104 collected {dim}·{/} most sightings first {dim}·{/} as of 2027-06-03 09:14:03 UTC
-next page: bigbrotr relay list --collected --limit 3 --cursor c1.M3wxNTQwOTE4
+%% width: 100
+$ bigbrotr relay list --limit 3
+URL                     STATE   HEALTH CLASS RTT P50  SEEN 30D     SEEN ONLY HERE 2027-05
+wss://relay.damus.io    active  up     nip77 88 ms    52,204,118   3.1 % (of 1,861 covering)
+wss://nos.lol           active  up     nip77 104 ms   48,912,005   1.9 % (of 1,861 covering)
+wss://relay.primal.net  active  up     paged 71 ms    44,880,417   4.4 % (of 1,861 covering)
+{dim}…{/} 2,101 more
+2,104 matching {dim}·{/} collected 2,104 on 1,612 addresses and 72 CDN addresses {dim}·{/} known 24,118
+next page: bigbrotr relay list --limit 3 --cursor c1.M3wxNTQwOTE4
 
-$ bigbrotr relay list --collected --limit 3 | cat
-wss://relay.damus.io	active	neg	0.088	1881204
-wss://nos.lol	active	neg	0.104	1612330
-wss://relay.primal.net	active	neg	0.071	1540918
+$ bigbrotr relay list --limit 3 | cat
+wss://relay.damus.io	active	up	nip77	88	52204118	0.031
+wss://nos.lol	active	up	nip77	104	48912005	0.019
+wss://relay.primal.net	active	up	paged	71	44880417	0.044
 
-$ bigbrotr relay list --collected --limit 1 --json
-{"type":"relay","url":"wss://relay.damus.io","network":"clearnet",
- "state":"active","collected":true,"history_method":"neg",
- "rtt_open_seconds":0.088,"sightings_24h":1881204,"first_ratio_24h":0.31,
- "discovered_at":"2027-05-12T14:21:07.000Z","discovered_from":"seed",
- "first_collected_at":"2027-05-12T14:21:12.000Z"}
-{"type":"summary","format":"bigbrotr.relay.list/1","count":1,
- "next_cursor":"c1.MXwxODgxMjA0","as_of":"2027-06-03T09:14:03.104Z"}
+$ bigbrotr relay list --limit 1 --json | jq -c '{format, next, plan}'
+{"format":"bigbrotr.relays/1","next":"c1.MXwxODgxMjA0","plan":"registry"}
+$ bigbrotr relay list --limit 1 --json | jq -c '.items[0] | {url, state, health, class}'
+{"url":"wss://relay.damus.io","state":"active","health":"up","class":"nip77"}

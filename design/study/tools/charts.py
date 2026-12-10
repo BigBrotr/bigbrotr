@@ -413,7 +413,7 @@ TOKEN = re.compile(r"`([^`]+)`"
 
 
 # A value of a closed list that is no English word is code wherever it stands, marked or not.
-LIST_WORD = re.compile(r"(?<![\w-])(not_seen|no_session|req|neg)(?![\w-])")
+LIST_WORD = re.compile(r"(?<![\w-])(not_asked|not_provable|restricted_kind|req|neg)(?![\w-])")
 
 
 def rich_parts(s):
@@ -699,7 +699,7 @@ ENDS = [(1, "1 s"), (10, "10 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"),
         (3600, "1 h"), (6 * 3600, "6 h"), (86400, "1 d"), (7 * 86400, "7 d"), (30 * 86400, "30 d")]
 LOG_TICKS = [(0, "0"), (0.1, "0.1 s"), (1, "1 s"), (10, "10 s"), (60, "1 min"), (600, "10 min"), (3600, "1 h"),
              (86400, "1 d"), (7 * 86400, "7 d")]
-COV_STATE = {"seen": "ok", "not_seen": "none", "unknown": "unknown", "served": "ok"}
+COV_STATE = {"served": "ok", "announced": "part", "absent": "none", "unknown": "unknown"}
 # the timeline of the event page (web.md#event): time after created_at, ticks at 1 s, 1 min, 1 h, 1 d, live only
 CREATED_TICKS = [(0, "0"), (1, "1 s"), (60, "1 min"), (3600, "1 h"), (86400, "1 d")]
 
@@ -804,7 +804,7 @@ def arrival(d, uid, narrow):
             out.append(row_open(uid + "w", relay, d, TOP + i * RH, RH, PL, PR, yc + 4.5, labels[i]))
             if unrec:                                   # the time with no provenance, hatched on the strip of every row
                 out.append(span_rect(f(unrec[0]), f(unrec[1]), yc - 8, 16, "hatchbox", (0, 0), hatch(uid), unrec[2]))
-            if cov == "seen":
+            if cov in ("served", "announced"):
                 x = f(off)
                 when = d["first_seen"] if origin == "first" else d["created_at"]
                 tip = f"{relay} · {method} · first seen {stamp_ms(when + timedelta(seconds=off))} · {o_text(off)}"
@@ -819,12 +819,12 @@ def arrival(d, uid, narrow):
                 out.append(at(pc(x), yl, SHAPE[method], f"c-{method}", tip))
                 out.append(T("text", o_svg(off), x="100%", y=num(yc + 4.5), dx=num(PR - 46), text_anchor="end"))
                 out.append(txt("100%", yc + 4.5, method, "meth", None, dx=num(PR - 38)))
-            elif cov == "not_seen":                     # the track starts after the words: nothing runs through them
+            elif cov == "absent":                       # the track starts after the words: nothing runs through them
                 w = rich_w(note)
                 out.append(hrect((0, 8 + w + 6), (1, 0), yc, 1, "track-r"))
                 out.append(plated("0", yc + 4, note, "note", None, dx=8))     # words on a ground: the grid stops for them
-                out.append(at("100%", yc, lens("none", 24), None, f"{relay} · not_seen: a req session ended ok over created_at"))
-                out.append(T("text", esc("not_seen"), x="100%", y=num(yc + 4.5), dx="34", cls="val"))
+                out.append(at("100%", yc, lens("none", 24), None, f"{relay} · absent: a req session ended ok over created_at"))
+                out.append(T("text", esc("absent"), x="100%", y=num(yc + 4.5), dx="34", cls="val"))
             else:                                       # the hatch starts after the words: no plate, no edge of hatch
                 w = rich_w(note)
                 out.append(hrect((0, 8 + w + 8), (1, 0), yc - 8, 16, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
@@ -865,7 +865,7 @@ def arrival(d, uid, narrow):
         k_note = len(wrap_rich(note, WN)) if note else 0
         row_h = RH + (k_note * 16 + 6 if note else 0)
         fy = y + 13                         # the figures stand beside the name; under it when both do not fit at 236 px
-        if cov == "seen":
+        if cov in ("served", "announced"):
             fw = sum(tw(a, 12, "mono") + tw(" " + b, 12, "text") for a, b in (o_parts(off) or [])) + tw("  " + method, 12, "mono")
             fw += tw("first", 12, "text") if not o_parts(off) else tw(" ", 12, "mono") * (len(o_parts(off)) - 1)
             if tw(lab, 13, "mono") + 12 + fw > NARROW_MIN:
@@ -873,15 +873,15 @@ def arrival(d, uid, narrow):
         body.append(row_open(uid + "n", relay, d, y, row_h, M, M, y + 13, lab, edge=True))
         if unrec:
             body.append(span_rect(f(unrec[0]), f(unrec[1]), ys - 6, 12, "hatchbox", (0, 0), hatch(uid), unrec[2]))
-        if cov == "seen":
+        if cov in ("served", "announced"):
             x = f(off)
             body.append(T("text", o_svg(off) + span("  " + method, "meth"), x=R, dx=str(M), y=num(fy), text_anchor="end"))
             body.append(track(ys))
             body.append(hrect((0, -M), (x, 0), ys, 1, "lead-r"))      # from the left edge, as the name over it
             body.append(at(pc(x), ys + .5, SHAPE[method], f"c-{method}", f"{relay} · {method} · {o_text(off)}"))
-        elif cov == "not_seen":
-            body.append(T("text", esc("not_seen"), x=R, dx=str(M), y=num(y + 13), text_anchor="end", cls="val"))
-            body.append(at(R, y + 9, lens("none", M - tw("not_seen", 12, "mono") - 10)))
+        elif cov == "absent":
+            body.append(T("text", esc("absent"), x=R, dx=str(M), y=num(y + 13), text_anchor="end", cls="val"))
+            body.append(at(R, y + 9, lens("none", M - tw("absent", 12, "mono") - 10)))
             body.append(track(ys))
         else:
             body.append(T("text", esc("unknown"), x=R, dx=str(M), y=num(y + 13), text_anchor="end", cls="val"))
@@ -918,14 +918,14 @@ def arrival_parts(d):
         if cov == "more":
             rows.append([(esc(relay), "w"), ("–", "w"), "–", "–", "–", ("–", "w"), (rich_html(note), "w muted")])
             continue
-        reason = "<code>no_session</code>" if cov == "unknown" else "–"
+        reason = f"<code>{esc(note.split(':')[0])}</code>" if cov == "unknown" else "–"
         rows.append([(host_cell(relay), "wrap"), (state_html(COV_STATE[cov], cov), "w"), method or "–",
                      stamp_ms(origin + timedelta(seconds=off)) if off is not None else "–",
                      offset_html(off) if off is not None else "–", (reason, "w"), (rich_html(note or ""), "w muted")])
     cap = d.get("caption") or (
         f"Event created_at {fmt.stamp(d['created_at'])}; first sighting {stamp_ms(d['first_seen'])}. The axis starts at 0, the first "
         "sighting: the scale `log10(1 + t / 0.1 s)` is defined at 0, so 0 has a place on it. The table holds every time.")
-    return {"table": table(["Relay", "Coverage", "Method", "First seen", "Offset", "Reason", "Note"], rows, num_cols=(4,)),
+    return {"table": table(["Relay", "Presence", "Method", "First seen", "Offset", "Reason", "Note"], rows, num_cols=(4,)),
             "caption": cap, "key_after": method_key()}
 
 
@@ -1416,9 +1416,10 @@ def columns_parts(d):
 # =====================================================================================
 # form 3: coverage bands (where "absent" can be claimed)
 # =====================================================================================
-OUTCOME_STATE = {"ok": None, "open": "open", "interrupted": "part", "saturated": "part", "rate_limited": "part",
-                 "refused_auth": "down", "refused_size": "down", "refused_age": "down", "violation": "down", "stopped": "off"}
-COVERS = {"ok", "open", "interrupted", "saturated", "rate_limited"}     # a band with these outcomes covered its time
+# the session status of data.md#sessions and its lens: half for a partial cover, ring for no cover
+OUTCOME_STATE = {"ok": None, "open": "open", "interrupted": "part", "saturated": "part", "refused": "part", "budget": "part",
+                 "refused_auth": "down", "refused_size": "down", "refused_age": "down", "violation": "down", "inconsistent": "down"}
+COVERS = {"ok", "open", "interrupted", "saturated", "refused", "budget"}     # a band with these statuses covered its time
 MIN_GAP, MIN_BAND, LENS_ROOM = 10, 6, 14
 
 
@@ -1469,13 +1470,13 @@ def cov_ticks(t0, t1, narrow):
 
 
 def coverage_answer(relay, segs, ev, seen_relays):
-    """seen: the relay had the event. not_seen: a req or neg window that ended ok covers created_at. A live session
-    proves arrival, not absence. Anything else: unknown (no_session)."""
+    """served: the relay had the event. absent: a req or neg window that ended ok covers created_at. A live session
+    proves arrival, not absence. Anything else: unknown (not_asked)."""
     if relay in seen_relays:
-        return "seen", None
+        return "served", None
     proof = next((seg_parts(s) for s in segs if seg_parts(s)[1] <= ev <= seg_parts(s)[2] and seg_parts(s)[3] == "ok"
                   and s[0] in ("req", "neg")), None)
-    return ("not_seen", proof) if proof else ("unknown", None)
+    return ("absent", proof) if proof else ("unknown", None)
 
 
 def coverage(d, uid, narrow):
@@ -1483,7 +1484,7 @@ def coverage(d, uid, narrow):
     tot = (t1 - t0).total_seconds()
     fx = lambda ts: (ts - t0).total_seconds() / tot
     rows = d["rows"]
-    seen_relays = set(d.get("seen", [r[0] for r in D.ARRIVAL_EVENT["rows"] if r[1] == "seen"]))
+    seen_relays = set(d.get("seen", [r[0] for r in D.ARRIVAL_EVENT["rows"] if r[1] in ("served", "announced")]))
     out = []
     if not narrow:
         labels = [short_relay(r[0]) for r in rows]
@@ -1647,11 +1648,11 @@ def coverage_parts(d):
     if named:
         cap = (cap + " " if cap else "") + (f"Gaps that would be under {MIN_GAP} px are drawn {MIN_GAP} px wide or more, so they show at "
                                             "this scale: " + "; ".join(named) + ".")
-    return {"caption": cap, "table": table(["Relay", "Method", "Band", "From", "To", "Outcome"], rows,
+    return {"caption": cap, "table": table(["Relay", "Method", "Band", "From", "To", "Status"], rows,
                            caption=rich_html(f"Sessions from {fmt.stamp(d['t0'])} to {fmt.stamp(d['t1'])}, by created_at. A live band is the time the live session "
                                              "was open; it proves arrival, not absence. A req or neg band is the created_at window that history "
-                                             "sessions asked for. `not_seen` needs such a window that ended `ok` over created_at; a time with no "
-                                             "such session is `unknown` (`no_session`)."))}
+                                             "sessions asked for. `absent` needs such a window that ended `ok` over created_at; a time with no "
+                                             "such session is `unknown` (`not_asked`)."))}
 
 
 # =====================================================================================
@@ -1842,18 +1843,20 @@ def overlap_html(d):
 def meter_html(d, uid):
     """The one meter of base.css: ok solid, none an outline, unknown the hatch; a part that is not zero is 6 px or more
     (the hatch 10 px), and the parts fill the meter exactly."""
-    seen, ns, unk = d["seen"], d["not_seen"], d["unknown"]
-    tot = seen + ns + unk
+    seen, ann, ns, unk = d["served"], d.get("announced", 0), d["absent"], d["unknown"]
+    tot = seen + ann + ns + unk
     why = ", ".join(f"{k} {n(v)}" for k, v in d.get("reasons", {}).items())
-    parts = [("ok", seen, f"seen {seen:,}"), ("none", ns, f"not_seen {ns:,}"), ("unknown", unk, f"unknown {unk:,}" + (f" · {why}" if why else ""))]
+    parts = [("ok", seen, f"served {seen:,}"), ("part", ann, f"announced {ann:,}"), ("none", ns, f"absent {ns:,}"),
+             ("unknown", unk, f"unknown {unk:,}" + (f" · {why}" if why else ""))]
     bar = "".join(f'<i class="{c}" style="flex:{v} 1 0" title="{esc(t)}"></i>' for c, v, t in parts if v)
-    s = f'<div class="meter" role="img" aria-label="Coverage over {tot:,} collected relays">{bar}</div>'
+    s = f'<div class="meter" role="img" aria-label="Presence over {tot:,} collected relays">{bar}</div>'
 
     def item(state, word, v):
         return (f'<span class="kp">{state_html(state, word)} <span class="d">{n(v)}</span> '
                 f'<span class="unit">(</span>{q(f"{v / tot * 100:.1f}", "%")}<span class="unit">)</span></span>')
     reasons = "".join(f'<span class="kp"><code>{esc(k)}</code> <span class="d">{n(v)}</span></span>' for k, v in d.get("reasons", {}).items())
-    legend = (f'<p class="chart-key meter-key">{item("ok", "seen", seen)}{item("none", "not_seen", ns)}'
+    legend = (f'<p class="chart-key meter-key">{item("ok", "served", seen)}'
+              + (item("part", "announced", ann) if ann else "") + f'{item("none", "absent", ns)}'
               f'{item("unknown", "unknown", unk)}</p>'
               + (f'<p class="chart-key meter-key"><span class="unit">unknown, by reason:</span> {reasons}</p>' if reasons else ""))
     return s + legend
@@ -2036,7 +2039,7 @@ def mini_gap(d, uid, narrow):
 
 
 def mini_arrival(d, uid, narrow):
-    rows = [r for r in d["ev"]["rows"] if r[1] == "seen"]
+    rows = [r for r in d["ev"]["rows"] if r[1] in ("served", "announced")]
     if d["wrong"]:
         f = lambda s: s / 120
         ticks = [(0, "0", "start"), (.25, "30 s", "middle"), (.5, "60 s", "middle"), (.75, "90 s", "middle"), (1, "120 s", "end")]

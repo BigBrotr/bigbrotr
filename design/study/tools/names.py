@@ -156,21 +156,21 @@ def lens_cells(text, errors, fname):
 # ---------------------------------------------------------------- exit codes
 
 EXIT = [
-    ("0", "Done; warnings allowed.",
-     "`status` with alarms; `doctor`, `config check` or `relay add` with a warning; a role stopped by SIGTERM "
-     "after its last epoch."),
-    ("1", "An error of the environment, or a refusal: the command does not start now.",
-     "ClickHouse cannot be reached; not enough space for an export; `prune` while the file still collects the "
-     "kind; `restore` into engines that are not empty; Cannot say now (the id index is being rebuilt)."),
-    ("2", "Usage or configuration.",
-     "An unknown command or flag; an error in `bigbrotr.toml`; `--confirm` missing outside a terminal; a schema "
-     "newer than the binary (`schema_newer`); `init` without a terminal."),
-    ("3", "The command ran and found a problem.",
-     "`doctor` with an invariant above 0 (41 positions past the record); `scrub` with bad rows; `backup verify` "
-     "with other counts; `relay add` or `import` with rejected rows."),
+    ("0", "Done, possibly with warnings.",
+     "`doctor` with a warning; `status` with active warnings; a role stopped with SIGTERM after its last epoch."),
+    ("1", "An environment error during the run: a retry later can succeed.",
+     "ClickHouse or PostgreSQL unreachable; not enough disk for an import; the id index being rebuilt (Cannot say "
+     "now); `migrate` waited 300 s for the schema lock."),
+    ("2", "Usage or configuration: a retry without a change fails again.",
+     "An unknown option; an invalid `bigbrotr.toml`; `--confirm` missing outside a terminal; `init` without a "
+     "terminal and without `--yes`; `query` over budget (`query-too-broad`); `prune` while the file still collects "
+     "the data."),
+    ("3", "The check completed and found a problem.",
+     "`doctor` with an invariant above 0; `scrub` with wrong rows; `backup verify` with different counts; `relay "
+     "add` or `import` with rejected rows; `config check --strict` with a warning."),
     ("4", "Not found, and the answer is complete.",
-     "`event`, `author`, `relay show` or `restore` with an id that does not exist."),
-    ("130", "Interrupted (Ctrl-C).", "Ctrl-C during `import export`; the command says what it already wrote."),
+     "`event`, `author`, `relay show`, `relay alias` or `restore` with an id or URL that does not exist."),
+    ("130", "Interrupted (Ctrl-C).", "The command says what it already wrote."),
 ]
 
 
@@ -192,25 +192,27 @@ NUMBERS = [
     ("Share", "`31.0 %`, `100.0 %`: a space before `%`, one decimal; two only when one would hide a real "
               "difference (`99.95 %`). A gauge read against whole limits stays whole: disk free `39 %`, a "
               "progress `42 %`.",
-     "0 to 1; the name ends `_ratio`"),
+     "0 to 1; the name ends `_ratio`, or is `share`"),
     ("Duration", "`47 s`, `1 min 36 s`, `2 h 54 min`, `1.8 s`: as it is said, no zero padding. An rtt is always "
                  "in ms: `1,940 ms`.",
-     "decimal seconds; the name ends `_seconds`"),
-    ("Offset", "`+0.612 s`, `+11.080 s`, `+1 min 36 s`: always with a sign; three decimals under 60 s",
-     "decimal seconds: `delay_seconds`"),
+     "seconds (`_s`) or whole milliseconds (`_ms`)"),
+    ("Delay", "after `created_at`, for `live` sightings only: `< 2 s` under 2 s (`created_at` has whole seconds), "
+              "then `+3.9 s`, `+1 min 36 s`",
+     "whole milliseconds: `delay_ms`; `null` for `req`, `neg` and `import`"),
     ("Nostr time", "`2027-06-03 09:11:40 UTC`", "`created_at`, `since`, `until`: integer seconds, as signed"),
     ("BigBrotr instant", "`2027-06-03 09:14:03 UTC`; milliseconds only where BigBrotr measured them "
                          "(`first_seen`, an acknowledged epoch): `2027-06-03 09:11:40.418 UTC`. `09:11:20 UTC` "
                          "alone only in a block whose header has the date.",
-     "RFC 3339 UTC with milliseconds: `\"2027-06-03T09:11:40.418Z\"`; SQL `DateTime64(3, 'UTC')`; the name ends "
-     "`_at` or is a vocabulary term (`first_seen`, `as_of`)"),
+     "integer milliseconds, the name ends `_ms` (`first_seen_ms`, `as_of_ms`); SQL `DateTime64(3, 'UTC')`"),
     ("Day", "`2027-06-03`", "`\"2027-06-03\"`; SQL `Date` (`ins`)"),
-    ("Window", "`24 h`, `30 d`", "a suffix after the unit: `_24h`, `_7d`, `_30d`"),
+    ("Window", "`24 h`, `30 d`", "a suffix after the name: `events_30d`; or a field `window`: `\"7d\"`"),
     ("Event id", "64 hex characters: in full in a view, cut at the end in a list (`5c8e04b7…`)", "hex"),
     ("Author", "`npub1…`", "hex `pubkey`"),
-    ("Relay", "`relay.damus.io` for `wss`; `ws://` and onion addresses keep the scheme", "the full URL"),
-    ("Not measured", "`unknown`, or the reason (`no_session`, `timeout`); never `0`, never a dash",
-     "`null`; never `0`, never a missing key"),
+    ("Relay", "the canonical URL with its scheme: `wss://relay.damus.io`; cut at its end only in a narrow column",
+     "the full URL"),
+    ("Not measured", "the word of `missing` (`not recorded`, `not collected`, `not audited`, `not measured`), "
+                     "or `unknown` with its reason (`not_asked`); never `0`",
+     "`null`, with its cause in `missing`; never `0`, never a missing key"),
     ("Cannot exist", "`–` (the time of a check that did not run)", "`null`"),
 ]
 
@@ -244,7 +246,17 @@ def gen_forms():
             "<tbody>" + rows + "</tbody></table>")
 
 
-GENERATORS = {"exit": gen_exit, "numbers": gen_numbers, "lists": gen_lists, "forms": gen_forms}
+def gen_lensrows():
+    """Every value of every list in a row of its own, with its lens: the specimen of the lens in both themes."""
+    order = ["ok", "part", "open", "down", "none", "off", "unknown", "nolens"]
+    rows = []
+    for key, (name, states) in LISTS.items():
+        vals = "".join(lens_value(cls, v).replace(" w\"", "\"") for cls in order for v in states.get(cls, []))
+        rows.append(f"<dt>{esc(name.replace('`', ''))}</dt><dd><span class=\"comp-row\">{vals}</span></dd>")
+    return '<dl class="mx">' + "".join(rows) + "</dl>"
+
+
+GENERATORS = {"exit": gen_exit, "numbers": gen_numbers, "lists": gen_lists, "forms": gen_forms, "lensrows": gen_lensrows}
 GEN_RE = re.compile(r"(<!-- gen:(" + "|".join(GENERATORS) + r") -->)(.*?)(<!-- /gen -->)", re.S)
 
 

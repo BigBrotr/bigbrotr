@@ -1,38 +1,32 @@
 $ bigbrotr relay show relay.damus.io
-{b}wss://relay.damus.io{/} {dim}·{/} as of 2027-06-03 09:14:03 UTC
+{b}wss://relay.damus.io{/} {dim}·{/} clearnet {dim}·{/} state active {dim}·{/} health {ok}●{/} up {dim}·{/} class nip77
+discovered  2027-05-12 14:21:07 UTC {dim}·{/} source seed
+aliases     wss://relay.damus.io/ws (its sightings count here)
+live        socket live {dim}·{/} sockets live 1, history 1 {dim}·{/} session 9,120,331
+copies      1,881,204 in the sessions of the last 24 h {dim}·{/} 0 rejected
+history     from 2026-01-01 {dim}·{/} 98.0 % of the window covered by ok sessions
+collection  seen 30 d 52,204,118 {dim}·{/} seen only here 2027-05: 3.1 %
+            (of 1,861 covering; declared by the author 64 %)
+checks      09:10 UTC {dim}·{/} open 88 ms ok (dns 14 {dim}·{/} tcp 22 {dim}·{/} tls 31 {dim}·{/} upgrade 21)
+            read 121 ms ok {dim}·{/} write –
+latency     24 h median from this installation: open 88 ms {dim}·{/} read 121 ms
+rounds      7 d: 331 ok {dim}·{/} 2 limited {dim}·{/} 0 refused {dim}·{/} 3 unknown of 336
+nip11       strfry 1.1.0 {dim}·{/} declared NIPs 1 2 4 9 11 22 28 40 70 77
+            limitation max_limit 500 {dim}·{/} auth_required false
+ssl         verify ok {dim}·{/} Let's Encrypt {dim}·{/} expires 2027-08-21 (79 days)
+dns {dim}·{/} http  4 addresses: A 2, AAAA 2 {dim}·{/} http 101 {dim}·{/} strfry
+alerts      none
 
-  state        {ok}●{/} active since 2027-05-27 14:20 UTC, after 10 min flaky
-  network      clearnet {dim}·{/} 1 host for 3 URLs {dim}·{/} 4 addresses
-  software     strfry 1.1.0 {dim}·{/} from its NIP-11 document
-  discovered   2027-05-12 14:21:07 UTC from the seed file
-  history      neg (NIP-77) {dim}·{/} live since 2027-06-03 03:25 UTC
-  sightings    1,881,204 in 24 h {dim}·{/} first 24 h: 31.0 %
-
-state by day {dim}·{/} one mark a day
+health by day {dim}·{/} one mark a day
   2027-05-12  {ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{dim}◌{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{warn}◐{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{dim}◌{/}  2027-06-03
-  {dim}◌{/} 2027-05-20  unknown 02:00 → 06:00 UTC {dim}·{/} local_network
+  {dim}◌{/} 2027-05-20  unknown 02:00 → 06:00 UTC {dim}·{/} the canary failed
   {warn}◐{/} 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
   {dim}◌{/} 2027-06-03  unknown 02:40 → 03:25 UTC {dim}·{/} the host restarted
 
-last checks {dim}·{/} round 6274 {dim}·{/} 2027-06-03 09:10:02 UTC
-  check           result       rtt  detail
-  dns             {ok}●{/} ok       14 ms  4 addresses: A 2, AAAA 2
-  tls             {ok}●{/} ok       31 ms  Let's Encrypt {dim}·{/} valid until 2027-08-21
-  asn             {dim}◌{/} skip         –  no_database
-  location        {dim}◌{/} skip         –  no_database
-  open            {ok}●{/} ok       88 ms
-  read            {ok}●{/} ok      121 ms  one event, then EOSE
-  write_retained  {dim}◌{/} skip         –  off
-  write_accepted  {dim}◌{/} skip         –  off
-  write_stored    {dim}◌{/} skip         –  off
-  nip11           {ok}●{/} ok       96 ms  strfry 1.1.0 {dim}·{/} 10 NIPs {dim}·{/} limit 500 events
-  http            {ok}●{/} ok       90 ms  101 Switching Protocols
-  dns, tls, asn, location, nip11, http: once an hour, last at 09:00:02 UTC
-
 sessions {dim}·{/} the last 4 of 1,204 {dim}·{/} started on 2027-06-03 (UTC)
-    session  stream   window                     start  outcome          events
-    9121950  history  2026-04-12 → 2026-04-19    09:12  {ok}●{/} ok            175,447
-    9120612  history  2027-06-03 08:00 → 09:00   09:01  {ok}●{/} ok             71,066
-    9119560  history  2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
-    9119551  history  2026-11-03 → 2026-11-04    08:51  {err}○{/} refused_size        0
-  all sessions: bigbrotr coverage --relay relay.damus.io
+    session  method  window                     start  status           found
+    9121950  neg     2026-04-12 → 2026-04-19    09:12  {ok}●{/} ok            175,447
+    9120612  req     2027-06-03 08:00 → 09:00   09:01  {ok}●{/} ok             71,066
+    9119560  req     2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
+    9119551  neg     2026-11-03 → 2026-11-04    08:51  {err}○{/} refused_size        0
+  all sessions: bigbrotr relay show relay.damus.io --sessions

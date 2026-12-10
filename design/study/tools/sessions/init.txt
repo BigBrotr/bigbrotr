@@ -1,33 +1,42 @@
 $ bigbrotr init
-{b}bigbrotr init{/} writes bigbrotr.toml, secrets/ and .env in /srv/bigbrotr
-This machine: 16 cores {dim}·{/} 64 GB of memory {dim}·{/} /srv 5.6 TB, 2.5 TB free
-Three questions. Enter keeps the default in [brackets].
+{b}bigbrotr init 0.6.0{/} {dim}·{/} writes bigbrotr.toml, .env, secrets/, deploy/, data/
+this machine   16 cores {dim}·{/} 64.0 GB RAM, 58.2 GB available {dim}·{/} Docker 27.4
+data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) {dim}·{/} 3.6 TB free
+network rate   3.0 M new events a day (seeds.txt header)
+Four questions. Enter keeps the default. Every answer has a flag.
+The machine facts are shown to check the answers, never to choose them.
 
-Preset: what is this installation for?
-  1  starter      20 seed relays, live and 7 days of history, every kind full
-  2  home         the relays you name, light storage levels
-  3  relay-watch  one relay: every event it serves, its checks, its sessions
-  4  archive      the full history of the relays you name
-  5  observatory  every discovered relay, clearnet and tor, since 2026
-  6  service      many relays and the HTTP API
-Preset [1]: 5
-History from: a date, an age such as 90d, or none [2026-01-01]:
-Networks: clearnet, tor [clearnet,tor]:
+? 1/4 Which relays?
+    1 discovered: every relay of the registry (now 1,812 seed relays)
+    2 the best N relays of the seed list (100 cover about 84 % of events)
+    3 my own relays (URLs)                                              [1]
+  → about 1,800 relays {dim}·{/} live about 2.2 TB a month {dim}·{/} memory need 11 GB
 
-  preset      observatory
-  collect     discovered relays {dim}·{/} clearnet, tor {dim}·{/} since 2026-01-01
-  levels      full: 0, 1, 3, 10002 {dim}·{/} meta: 7 {dim}·{/} skip: 20000-29999
-              lean: every other kind {dim}·{/} provenance all
-  resources   memory "32GB", half of this machine {dim}·{/} 15 % disk kept free
-  disk        about 0.4 TB in the first month, then about 0.3 TB a month
-              (estimate: the first month also fetches the history)
+? 2/4 What to store of each event?                       per event  a month
+    1 full: every field (encrypted content not stored)     478 B     44 GB
+    2 lean: no content; tags and signature stay            365 B     33 GB
+    3 meta: id, author, kind, time                         201 B     18 GB
+    4 nothing: measure relays only                           –         –  [1]
 
-{ok}✓{/} wrote bigbrotr.toml   34 lines {dim}·{/} hash 3c1f9a02
-{ok}✓{/} wrote secrets/        4 passwords: collect, census, reader, admin {dim}·{/} mode 600
-{ok}✓{/} wrote .env            COMPOSE_PROFILES=census,serve,tor
+? 3/4 How far back should history go? all, 180d, 2025-01 or none     [all]
+  → about 669 GB once, then 44 GB a month {dim}·{/} history guard in about 5 years
 
-  The same, without questions:
-    bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
-  Next:
-    bigbrotr config check
-    docker compose up -d
+? 4/4 Memory for the whole installation (computed need: 10.9 GB)    [11GB]
+
+summary
+  relays    discovered {dim}·{/} about 1,800 now
+  store     full {dim}·{/} provenance all {dim}·{/} encrypted content not stored
+  history   all {dim}·{/} about 669 GB once
+  disk      about 44 GB a month {dim}·{/} history guard in about 5 years
+  memory    11GB, the computed need {dim}·{/} 58.2 GB available
+  setup     backup none {dim}·{/} notify off {dim}·{/} heartbeat off
+{ok}✓{/} wrote bigbrotr.toml   2 active keys (relays, memory) {dim}·{/} hash 5e1d07c2
+{ok}✓{/} wrote .env            BIGBROTR_DATA=./data {dim}·{/} generated block
+{ok}✓{/} wrote secrets/        5 engine passwords and the identity key, mode 0600
+{ok}✓{/} wrote deploy/         compose.yaml {dim}·{/} clickhouse config and users
+{ok}✓{/} made  data/           clickhouse/ {dim}·{/} postgres/
+same result without questions:
+  bigbrotr init --yes
+next:
+  ./bigbrotr config check
+  docker compose up -d

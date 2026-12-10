@@ -1,0 +1,2 @@
+$ curl -s \
+    "http://127.0.0.1:7070/v1/events/$id/sightings?presence=absent&limit=1"
