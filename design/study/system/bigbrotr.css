@@ -592,7 +592,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .meter > i.warn { background: var(--warn); }
 .meter > i.err { background: var(--err); }
 .meter > i.none { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
-.meter > i.part { background: linear-gradient(to top, var(--ok) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--ok); }
+.meter > i.open { background: linear-gradient(to top, var(--ink-2) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--ink-2); }
 .meter > i.unknown { background: var(--hatch); min-width: 10px; }
 .meter > i.rest { background: var(--well); min-width: 0; flex: 1 1 0; }
 

@@ -33,8 +33,9 @@ def esc(s):
 
 
 def shown_route(route):
-    """A route as the label shows it: a long id is cut after 8 characters."""
-    return re.sub(r"/([0-9a-f]{8})[0-9a-f]{56}", r"/\1…", re.sub(r"(npub1[0-9a-z]{6})[0-9a-z]+", r"\1…", route))
+    """A route as the label shows it: a long id, npub or naddr is cut after its first 12 characters."""
+    route = re.sub(r"([0-9a-z]{12})[0-9a-z]{13,}", r"\1…", route)
+    return route if len(route) <= 36 else route[:35] + "…"
 
 
 def frames_html(pages, heights):
@@ -71,20 +72,17 @@ def catalogue_html(pages):
             routes[p.route] = []
             order.append(p.route)
         routes[p.route].append(p)
-    rows = []
+    items = []
     for route in order:
-        files = routes[route]
-        for i, p in enumerate(files):
-            head = (f'<td rowspan="{len(files)}"><span class="d">{esc(shown_route(route))}</span></td>' if i == 0 else "")
-            status = "" if p.status == 200 else f'<span class="d">{p.status}</span>&nbsp;· '
-            state = status + esc(p.state or "the page as most people see it")
-            rows.append(f'<tr>{head}<td><a href="product/{p.file}"><code>{esc(p.file)}</code></a></td>'
-                        f'<td class="w"><span class="say">{state}</span></td></tr>')
+        files = []
+        for p in routes[route]:
+            status = "" if p.status == 200 else f'<span class="d">{p.status}</span>, '
+            files.append(f'<a href="product/{p.file}"><code>{esc(p.file)}</code></a> ({status}{esc(p.state or "as most people see it")})')
+        items.append(f'<li><span><span class="d">{esc(shown_route(route))}</span>: ' + "; ".join(files) + "</span></li>")
     return (f'<p class="lede">Every route of the web interface (<code>docs/spec/web.md</code>) and every file that draws it, made '
-            f'from the templates of <code>tools/web.py</code> by the modules of <code>tools/routes/</code>. '
-            f'<span class="d">{len(order)}</span> routes, <span class="d">{len(pages)}</span> files. This table is generated.</p>\n'
-            '  <div class="scroll-x"><table class="spec tbl routes"><thead><tr><th>Route</th><th>File</th>'
-            '<th>State it shows</th></tr></thead><tbody>' + "".join(rows) + "</tbody></table></div>")
+            f'from the templates of <code>tools/web.py</code> by the modules of <code>tools/routes/</code>, with the state each file '
+            f'shows. <span class="d">{len(order)}</span> routes, <span class="d">{len(pages)}</span> files. This list is generated.</p>\n'
+            '  <ul class="rules routes">' + "".join(items) + "</ul>")
 
 
 def fill(text, pages):
