@@ -16,7 +16,7 @@
 # - the live oracle of the sampled hour as v0.1 row 2: 0 missing, 0 found only by another method, covered >= 90%;
 # - no InsertRejected; each HistoryCreditZero is printed with the `status --why credit` text taken with it;
 # - refusal: relays with refusals in more than 10% of their connection attempts on any day are at most 5% of the relays
-#   of the run, per software family of the corpus NIP-11 documents (oracle.py refusal), from the `checks` rows since
+#   of the run, per software family of tests/acceptance/data/families.tsv (oracle.py refusal), from the `checks` rows since
 #   RUN_START (collect-v1 and census): attempts = `open` rows; refusals = the refused class of census.md#refused;
 # - reported: the shares of refused and inconsistent sessions and the broad-filter flags per family, and the
 #   `sessions` bytes per day (the study "Sessions bytes per day").

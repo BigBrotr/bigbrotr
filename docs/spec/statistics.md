@@ -3,7 +3,7 @@
 
 The derived tables that answer the statistics questions, the job per insert day that fills them, the replay rules, and the release of each table. The record tables they read are in [data.md](data.md). The locators `by_time` and `by_author` are in [data.md#locators](data.md#locators).
 
-Every number marked `(measured)` comes from the statistics study on the whole corpus (167,425,709 events, 1,621,771,175 pairs of an event and a canonical relay under the corpus alias map), loaded as 16 insert days of about 10.5 M events and 101 M sightings each, on the development disk (QEMU disk on two SATA SSDs, 28 vCPU, 72 GB RAM, ClickHouse 26.8.59.11). One corpus insert day has the volume of one production day. "Direct" is the same answer computed from the record, warm, 28 threads.
+Every number marked `(measured)` comes from the statistics study on the whole test corpus (167,425,709 events, 1,621,771,175 pairs of an event and a canonical relay under the offline alias rule of [census.md#relay-identity](census.md#relay-identity)), loaded as 16 insert days of about 10.5 M events and 101 M sightings each, on the development disk (QEMU disk on two SATA SSDs, 28 vCPU, 72 GB RAM, ClickHouse 26.8.59.11). One insert day of the test corpus has the volume of one production day. "Direct" is the same answer computed from the record, warm, 28 threads.
 
 <a id="rules"></a>
 ## Rules
@@ -114,9 +114,9 @@ GROUP BY e.kind, e.pubkey, e.created_at, e.id
 SETTINGS join_use_nulls = 1;
 ```
 
-The last query reads the full `events` key of the day's ids a second time: the key is `(kind, pubkey, created_at, id)`, so the `IN` on the full key reads only their granules (not measured apart; the bodies step that reads the same rows took 24.5 s per corpus day). Why the body store and not `sightings`: an event stored with no sighting (provenance `off`, a pruned provenance month, a crash between two steps) whose copy returns later is written again by a writer that missed it; its new row has today's `ins`, and only the body store shows that the key is old ([data.md#events](data.md#events)).
+The last query reads the full `events` key of the day's ids a second time: the key is `(kind, pubkey, created_at, id)`, so the `IN` on the full key reads only their granules (not measured apart; the bodies step that reads the same rows took 24.5 s per test corpus day). Why the body store and not `sightings`: an event stored with no sighting (provenance `off`, a pruned provenance month, a crash between two steps) whose copy returns later is written again by a writer that missed it; its new row has today's `ins`, and only the body store shows that the key is old ([data.md#events](data.md#events)).
 
-Measured, median of 14 normal days: day pass 20.9 s (18.5–22.9), reading 3.23 G `sightings` rows; bodies 24.5 s (15.6–43.9), reading the `events` rows of 10.5 M new ids. All table steps of both sets together add 8.9 s (7.22 first set + 1.65 second set). Total 54.3 s per day for every table (measured, sum of step medians). The measured run also ran the dropped bitmap and sketch steps (15.6 s): 69.8 s as a sum of medians, 59–98 s per day (measured). The working tables hold 68 MB (measured). The relay map adds nothing measurable to the pass: the densest month through the map, 4.2–4.7 s against 3.6–4.8 s on merged rows (measured, [data.md#canonical](data.md#canonical)). The corpus as imported has 23.08 address rows per event instead of 9.69, so a day that touches the corpus months reads 2.4 times the rows (estimate).
+Measured, median of 14 normal days: day pass 20.9 s (18.5–22.9), reading 3.23 G `sightings` rows; bodies 24.5 s (15.6–43.9), reading the `events` rows of 10.5 M new ids. All table steps of both sets together add 8.9 s (7.22 first set + 1.65 second set). Total 54.3 s per day for every table (measured, sum of step medians). The measured run also ran the dropped bitmap and sketch steps (15.6 s): 69.8 s as a sum of medians, 59–98 s per day (measured). The working tables hold 68 MB (measured). The relay map adds nothing measurable to the pass: the densest month through the map, 4.2–4.7 s against 3.6–4.8 s on merged rows (measured, [data.md#canonical](data.md#canonical)). The test corpus as imported has 23.08 address rows per event instead of 9.69, so a day that touches the test corpus months reads 2.4 times the rows (estimate).
 
 Release: v0.3 (day closure, for the invariant checks); v0.4 (the statistics steps)
 
@@ -149,7 +149,7 @@ Decides: R-03, R-04
 <a id="no-sighting"></a>
 ## Events without sightings
 
-Invariant: every stored event has at least one sighting when provenance is `all` ([data.md#write-chain](data.md#write-chain)). It can break: a crash between the `events` and `sightings` steps, a provenance `off` period, a pruned provenance month, and in the corpus 840,232 events (0.5%) that the Python predecessor stored without a relay (measured). The first version of the job found new events only through `sightings` and missed all of them: `kind_day` differed in 38,655 rows and `author_kind` in 134,619 rows from a rebuild (measured).
+Invariant: every stored event has at least one sighting when provenance is `all` ([data.md#write-chain](data.md#write-chain)). It can break: a crash between the `events` and `sightings` steps, a provenance `off` period, a pruned provenance month, and in the test corpus 840,232 events (0.5%) that its crawler stored without a relay (measured). The first version of the job found new events only through `sightings` and missed all of them: `kind_day` differed in 38,655 rows and `author_kind` in 134,619 rows from a rebuild (measured).
 
 So the job finds new events in `events` by `ins` and checks them on the `events` key (the `day_new` query above), never through `sightings`. An event without sightings counts in every event statistic and in no relay statistic. Its arrival for the future rule is the end of its insert day. An import gives such events one sighting on the pseudo relay of the source ([data.md#import](data.md#import)); the day pass leaves pseudo relays out, so they stay events without sightings here.
 
@@ -255,7 +255,7 @@ The token matters only on the tables with `non_replicated_deduplication_window` 
 
 **Locators** (`id_index`, `tags`, `by_time`, `by_author`) take steps 1, 3, 4 and 7 directly on the table (after a `TRUNCATE`) with two changes: step 4 reads every row of `events` in the month, with no `ins` limit and no token, because the chain keeps writing the locators during the rebuild (a duplicate row merges away); and their `derived` row is used only for `state`. While `state = 'rebuilding'`, a miss in the locator answers "index incomplete", as with an open mark ([data.md#locators](data.md#locators)).
 
-Why per month: all sightings of an event share its `created_at`, so a month is exact on its own, and a one-pass rebuild of `relay_day` or `author_relay` needed 34 to 40 GB of memory on the corpus (measured).
+Why per month: all sightings of an event share its `created_at`, so a month is exact on its own, and a one-pass rebuild of `relay_day` or `author_relay` needed 34 to 40 GB of memory on the test corpus (measured).
 
 When a table is rebuilt:
 
@@ -270,7 +270,7 @@ When a table is rebuilt:
 | a host restart ([data.md#unclean-stop](data.md#unclean-stop)) | `author_kind`, `current` |
 | the user asks: `bigbrotr maintain rebuild <table>` ([cli.md#rebuild](cli.md#rebuild)) | that table; with `--drop-removed` it is the one way to remove pruned rows from the statistics |
 
-No other prune form and no `keep` round is a trigger ([#rules](#rules)). At 10 G events (60 times the corpus) a rebuild of `relay_day` takes about 60 × 389 s = 6.5 h, and of all relay tables after a map reload, each month read once for all of them, about 10 h (estimate, linear; the tables share the month read of step 4).
+No other prune form and no `keep` round is a trigger ([#rules](#rules)). At 10 G events (60 times the test corpus) a rebuild of `relay_day` takes about 60 × 389 s = 6.5 h, and of all relay tables after a map reload, each month read once for all of them, about 10 h (estimate, linear; the tables share the month read of step 4).
 
 Open: month-by-month rebuild times at 10 G events are not measured; the full-density test (R-25) measures one month: first the study, in parallel with the build, then the full-density run of [../EXIT.md#v1.0](../EXIT.md#v1.0).
 
@@ -318,11 +318,11 @@ The rule:
 
 1. `maintain` compares the levels of each new `config_log` row with the row before it ([data.md#small-record](data.md#small-record)). For each kind K raised from `meta` and each table marked in the table above, it writes a `level_raise` row (table, K) in state `waiting` ([data.md#postgresql](data.md#postgresql)).
 2. The mark waits while a `refetch` of kind K runs, and until it ends. With no refetch running, it waits one day.
-3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `current` and `deletion` hold several kinds per part, and a rebuild is cheaper than a delete mutation (measured on the corpus: `current` 70.1 s; `deletion` about 20 s, estimate).
+3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `current` and `deletion` hold several kinds per part, and a rebuild is cheaper than a delete mutation (measured on the test corpus: `current` 70.1 s; `deletion` about 20 s, estimate).
 4. A richer row of kind K written after that rebuild (an import, a later `refetch`) adds 1 to `late` of the mark, in the PostgreSQL transaction of its `batch` row. `maintain` runs the rebuild again when `late > 0` and the last rebuild of the table is at least 7 days old, then sets `late = 0`.
 5. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
-`config check` prints, for each raise from `meta`, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the corpus times the ratio of stored events to the 167,425,709 events of the corpus, marked "estimate".
+`config check` prints, for each raise from `meta`, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate".
 
 Release: v0.3 (the mark and the `config check` text), v0.4 (`current`, `deletion`), v0.5 (the wait for `refetch`)
 
@@ -331,9 +331,9 @@ Decides: R-10 (level raise keeps `ins`; the derived tables follow)
 <a id="wide-day"></a>
 ## When one insert day touches all months
 
-`WHERE ins = d` prunes little when one insert day has rows in every month: after merges, a granule holds rows of many insert days. The day pass then reads the whole `sightings` table. Measured: 3.23 G rows in 20.9 s per corpus day (each corpus bucket covers all months). Live data alone touches the newest one or two months and a few late rows: the late-row test read one month in 0.67 s (measured).
+`WHERE ins = d` prunes little when one insert day has rows in every month: after merges, a granule holds rows of many insert days. The day pass then reads the whole `sightings` table. Measured: 3.23 G rows in 20.9 s per test corpus day (each test corpus bucket covers all months). Live data alone touches the newest one or two months and a few late rows: the late-row test read one month in 0.67 s (measured).
 
-Wide days are a history import, a complete history sync, and from v0.5 every audit day: the audit writes late pairs into every month. The job cannot skip old months, because a late row in any month changes its statistics. Cost at 10 G events (about 97 G sightings): about 97 / 3.23 × 20.9 s = 10.5 min per wide day for the pass, if the table sits in the page cache as the corpus did; read from SATA disks at about 0.5 GB/s, the 0.64 TB of sightings take at least 21 min (estimate). The size of the day's key set (the `IN` of the pass) grows with the daily late pairs, which nothing has measured yet.
+Wide days are a history import, a complete history sync, and from v0.5 every audit day: the audit writes late pairs into every month. The job cannot skip old months, because a late row in any month changes its statistics. Cost at 10 G events (about 97 G sightings): about 97 / 3.23 × 20.9 s = 10.5 min per wide day for the pass, if the table sits in the page cache as the test corpus did; read from SATA disks at about 0.5 GB/s, the 0.64 TB of sightings take at least 21 min (estimate). The size of the day's key set (the `IN` of the pass) grows with the daily late pairs, which nothing has measured yet.
 
 Open: the day pass on a full-density month with a simulated audit day, in the full-density run of v1.0 ([#roll-up](#roll-up)).
 
@@ -348,7 +348,7 @@ Decides: R-09
 
 - It runs for month M on the first closed day after M ends.
 - It runs again for M when `relay_day` shows that M got at least 1% more (event, relay) pairs since its last run (start value).
-- It covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the corpus, measured), and the answer says which form answered ([#overlap](#overlap)).
+- It covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)).
 - It reads M in slices of `created_at` days, at most 200 M sightings per slice (start value), and sums the pair counts. A slice is exact, because all sightings of an event share its `created_at`.
 
 Measured: top 1,000, densest month 2026-03, direct pair count 9.9 s and 12.8 GB; top 200, all 267 months, 83.5 s. At 10 G events a dense month has about 18 times the sightings of 2026-03: about 3 min (estimate, linear).
@@ -364,7 +364,7 @@ Decides: R-05
 
 Two sets, by release. Every table reads only the record, so a set follows what its first user needs, not a dependency.
 
-| Set | Release | Tables | Size on the corpus | Job per day |
+| Set | Release | Tables | Size on the test corpus | Job per day |
 |---|---|---|---|---|
 | first | v0.4 | `kind_day`, `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `exclusive`, `author_kind`, `coverage_span`, `coverage_month`, `author_day`, `active_authors`, `current`, `deletion`, `follows`, `relay_list`, `author_relay`, `overlap` (monthly) | 6.80 GB, 40.6 B per event (measured, sum of table sizes; coverage tables not measured) | shared pass 45.4 s + steps 7.22 s (measured: 0.05 + 0.43 + 0.55 + 0.13 + 0.07 + 0.02 + 0.67 + 0.47 + 1.31 + 0.55 + 2.97), plus 26 s to rebuild `follows` and `relay_list` after `current` (measured) |
 | second | v0.5 | `delay_first`, `relay_lag`, `relay_loss_month` | 0.02 GB, 0.1 B per event (measured; `relay_loss_month` not measured) | steps 1.65 s (measured: 0.03 + 1.62) |
@@ -494,7 +494,7 @@ GROUP BY month, kind, k;
 
 `k` counts canonical relays, from every source ([#rules](#rules)). The view `bb.replication` has the columns `month, kind, k, n` (`n` = the sum of `delta` over `ins`: events on exactly `k` relays), `relays_collected, relays_covered, as_of`. Every read names its denominator: `bb.replication` adds, per (month, kind), `relays_collected(M)` and `relays_covered(M, K)` as [#coverage](#coverage) defines them, and marks the month "low coverage" below `low_coverage_ratio`. A histogram compared across months without these two numbers would mix network change with collector change.
 
-Questions: q-64. Needs: provenance `all`. Measured: 6.0 MB, 1.68 M rows; 0.07 s per day; rebuild 45.8 s; all months 19 ms (direct 35.0 s). Equal to the direct query after the 16 days, after r2 and after r3. On the corpus it describes the Python crawler, not live propagation.
+Questions: q-64. Needs: provenance `all`. Measured: 6.0 MB, 1.68 M rows; 0.07 s per day; rebuild 45.8 s; all months 19 ms (direct 35.0 s). Equal to the direct query after the 16 days, after r2 and after r3. On the test corpus it describes the crawler that collected it, not live propagation.
 
 Release: v0.4
 
@@ -717,9 +717,9 @@ GROUP BY pubkey, scope;
 
 A vanish request with `ALL_RELAYS` (empty `scope`) marks the author's earlier events for the whole archive; one with a list of relays marks them only in the reads about those relays ([data.md#current-state](data.md#current-state)). A request with no `relay` tag at all is invalid under NIP-62 and is stored with `scope = 'none'`, which marks nothing; without the first branch of the `multiIf` it would get `''`, the scope of `ALL_RELAYS` (measured on the probe), and one malformed event would hide an author in the whole archive.
 
-The deletions resource reads only existing tables ([api.md#res-stats](api.md#res-stats)): `requests` per month is the count of kind 5 and kind 62 events of that month in `kind_day`; `targets` is the number of distinct targets in `deletion`, by `tk`; `marked` counts current winners with a mark (`deletion` joined with `current`: 8.5 s on the corpus, measured). It has no `authors` column, because no table gives authors per month. The number of marked events in the whole record is a SQL recipe, not a resource.
+The deletions resource reads only existing tables ([api.md#res-stats](api.md#res-stats)): `requests` per month is the count of kind 5 and kind 62 events of that month in `kind_day`; `targets` is the number of distinct targets in `deletion`, by `tk`; `marked` counts current winners with a mark (`deletion` joined with `current`: 8.5 s on the test corpus, measured). It has no `authors` column, because no table gives authors per month. The number of marked events in the whole record is a SQL recipe, not a resource.
 
-Questions: q-29. Needs: `lean` or `full` for kind 5 and kind 62. Measured: 10.1 M rows, 0.49 GB; 0.55 s per day; marks on all 20,993,745 winners in 8.5 s: 84,732 deleted by id, 742,580 by coordinate, 12,534 expired before the corpus end. Rebuild about 20 s (estimate). The `v` rows are not measured.
+Questions: q-29. Needs: `lean` or `full` for kind 5 and kind 62. Measured: 10.1 M rows, 0.49 GB; 0.55 s per day; marks on all 20,993,745 winners in 8.5 s: 84,732 deleted by id, 742,580 by coordinate, 12,534 expired before the test corpus end. Rebuild about 20 s (estimate). The `v` rows are not measured.
 
 Release: v0.4
 
@@ -862,7 +862,7 @@ GROUP BY p.relay, month, b;
 
 From `day_pairs` with `mi = d` joined with `day_events`, local live arrivals only, as in `delay_first`: a pair whose first sighting on day *d* has no `live` row is not in the table, and the reference time is the first live arrival anywhere. The lag of a pair is fixed on the day the pair is new; a later, earlier live arrival on another relay does not change it. Questions: q-66. Needs: provenance `all`. Measured: 19 MB; 1.62 s per day; one month 5 ms (direct 4.1 s). Rebuild about 400 s (estimate).
 
-The measurements of `delay_first` and `relay_lag` were taken on the corpus over all sightings, before the live-only rule; they are an upper bound of the cost. With the rule both tables are empty on the corpus, because the corpus import writes every sighting with method `import` ([data.md#import](data.md#import)): its `first_seen` is the crawl time of the Python predecessor, not an arrival. The `fo` and `fl` columns add two nullable timestamps per row to the working tables (cost not measured).
+The measurements of `delay_first` and `relay_lag` were taken on the test corpus over all sightings, before the live-only rule; they are an upper bound of the cost. With the rule both tables are empty on the test corpus: its `first_seen` values are crawl times, not arrivals, and a row with method `import` is never an arrival ([data.md#import](data.md#import)). The `fo` and `fl` columns add two nullable timestamps per row to the working tables (cost not measured).
 
 Release: v0.5
 
@@ -967,7 +967,7 @@ Definitions fixed now, tables built in the release named.
 | Events every relay lost | Events whose every relay has a latest loss (a `gone` transition or a retention horizon) with no `back` after it | v0.8 |
 | Evidence of censorship | E on k relays, `absent` on R within an `ok` window, kind not skipped ([data.md#presence](data.md#presence)) | v0.8 |
 | Relay quality | A = S / (S + F) over time-weighted checks; L = exp(−p50 µs / 10⁶); Q = 0.625 A + 0.375 L, only with at least 5 attempts | v0.10 |
-| Ranking | Personalized PageRank with declared seeds: α = 0.85, stop at L1 change below 10⁻⁸ or 256 passes; no output without convergence; percentile normalization; one computation on the corpus graph ends in less than 15 minutes (start value) | v0.10 |
+| Ranking | Personalized PageRank with declared seeds: α = 0.85, stop at L1 change below 10⁻⁸ or 256 passes; no output without convergence; percentile normalization; one computation on a graph built from the installation's own record, filled to the size of the test corpus (the test corpus through `gates/corpus/` may fill it), ends in less than 15 minutes (start value) | v0.10 |
 | Zap totals | Per receiver (`p`) and per zapped event (`e`), per month: count and sum of msat of the kind 9735 receipts, the amount read from the `bolt11` invoice in the receipt. A receipt without a valid amount is counted apart. The receipt is not checked against the LNURL server of the receiver (that lookup is a later row) | v0.10 |
 | Multi-letter tags, client usage | A job on the tags of the day (`client`, `expiration`, `bolt11`, `alt`) | later row (trigger: a user asks) |
 
@@ -1097,7 +1097,7 @@ Decides: —
 
 - Production disks, a production-size store and live data; every figure at 10 G events is a linear estimate.
 - Rebuilds of `relay_kind_month`, `relay_span`, `relay_lag`, `exclusive`, `delay_first`, `author_day`, `deletion`: estimated from tables with the same input.
-- The future rule (the corpus has no future-dated event), the `v` deletion rows, `active_authors`.
+- The future rule (the test corpus has no future-dated event), the `v` deletion rows, `active_authors`.
 - The direct pair count for the top 1,000 relays over all months (one month measured).
 - Month-by-month rebuilds at 10 G events.
 - The reads marked "not measured" in the question map.

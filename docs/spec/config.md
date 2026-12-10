@@ -20,7 +20,7 @@ Commands named here are specified in [cli.md](cli.md); the `init` session itself
 
 Why: a file can be versioned, reviewed and copied; the original Rust plan had 983 lines of TOML and a resolver of 1,379 lines (measured) for one deployment.
 
-Release: v0.1 (the file and `config check`); v0.3 (from here no key is removed or renamed without an error that names the new form); v0.7 (the format is settled); v1.0 (the format is frozen: from v1.0 each release tests that the `bigbrotr.toml` of the release before it passes `config check` with no error).
+Release: v0.1 (the file and `config check`); v0.7 (the format is settled); v1.0 (the format is frozen: from v1.0 no key is removed or renamed without an error that names the new form, and each release tests that the `bigbrotr.toml` of the release before it passes `config check` with no error).
 
 Decides: C-CFG-1, C-CFG-6, C-CFG-22, R-40
 
@@ -41,11 +41,11 @@ Every key, its default and why. The meaning of each key is in the section of its
 
 | Key | Default | Why this default | Mark |
 |---|---|---|---|
-| `[collect] relays` | `"discovered"` (`init` always writes the answer of question 1 as an active line) | the whole network is the product's sentence and the v0.3 target; at v0.3 and v0.4 `"discovered"` means the relays of the seed list plus the relays the user adds, and discovery from events arrives at v0.5; the 20 best hosts give only 64.8% of the distinct events, the 100 best 83.6% (by host, bucket 00 of the corpus), so a short default list is a biased sample | measured (audit study 1, M5) |
+| `[collect] relays` | `"discovered"` (`init` always writes the answer of question 1 as an active line) | the whole network is the product's sentence and the v0.3 target; at v0.3 and v0.4 `"discovered"` means the relays of the seed list plus the relays the user adds, and discovery from events arrives at v0.5; the 20 best hosts give only 64.8% of the distinct events, the 100 best 83.6% (by host, bucket 00 of the test corpus), so a short default list is a biased sample | measured (audit study 1, M5) |
 | `[collect] networks` | `["clearnet"]` | Tor is a separate legal and technical choice and starts one more service; never on silently | — |
 | `[collect] since` | `"all"` | an observatory measures the whole history, and history costs bandwidth once | — |
 | `[collect] keep` | `"off"` | the file never deletes unless the user writes it | — |
-| `[collect] provenance` | `"all"` | 52 B per event against 365 to 643 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole corpus); totals estimate |
+| `[collect] provenance` | `"all"` | 52 B per event against 365 to 643 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole test corpus); totals estimate |
 | `[collect] default` | `"full"` | every byte an analysis can read stays, and an event can be served back as it was signed | — |
 | `[collect] max_event_size` | `"512KiB"` | equals the message limit; 0.008% of events are above 128 KiB and the largest is 895 KB | start value; shares measured (audit study 1, M4) |
 | `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (audit study 4) |
@@ -259,7 +259,7 @@ What each level still allows:
 | Export | Parquet and JSONL | Parquet only, with the level column | Parquet only | the manifest names the kind as skipped |
 | Counts of events, authors, bytes per kind | exact | exact | exact | copies seen per session, unverified |
 
-Size per event, whole Python corpus in ClickHouse (167.4 M events, content mean 539 B raw; development disk):
+Size per event, whole test corpus in ClickHouse (167.4 M events, content mean 539 B raw; development disk):
 
 | Level | Bytes in `events` | Source |
 |---|---|---|
@@ -267,7 +267,7 @@ Size per event, whole Python corpus in ClickHouse (167.4 M events, content mean 
 | `lean` | about 169 B | estimate: the measured columns without content |
 | `meta` | about 42 B | estimate: the measured id, pubkey, time and kind columns |
 
-Content in newer data is larger than in this corpus, so `full` grows with it; `lean` and `meta` do not.
+Content in newer data is larger than in this test corpus, so `full` grows with it; `lean` and `meta` do not.
 
 The one rule that no line of the file shows: ephemeral kinds (20000 to 29999) are `skip` unless a rule names them by number or range. Relays do not store them, so history never covers them. An explicit number or range in 20000 to 29999 at `meta` or `full` is allowed: those kinds are collected live only, and their coverage is always "unknown" ([collect.md#sessions](collect.md#sessions)). `lean` for an ephemeral kind is an error, because its signature can never be checked against a body that comes back later. `config check` prints the rule as a default.
 
@@ -307,10 +307,10 @@ Release: v0.3
 | 7374, 7375, 7376 | Cashu wallet tokens and history | NIP-60 |
 | 10013 | private event relay list | NIP-37 |
 | 17375 | Cashu wallet | NIP-60 |
-| 30024 | long-form draft, self-encrypted with NIP-04 (deprecated by NIP-23 in favour of NIP-37, still on relays: 430 events in corpus buckets 00 and 01, measured) | NIP-23 |
+| 30024 | long-form draft, self-encrypted with NIP-04 (deprecated by NIP-23 in favour of NIP-37, still on relays: 430 events in test corpus buckets 00 and 01, measured) | NIP-23 |
 | 31234 | draft wrap | NIP-37 |
 
-A kind is in the group only when its NIP says that its content is ciphertext. A kind that is only heavy or carries application data (30078) is not in it, and neither is a kind whose content may hold some encrypted items (the NIP-51 lists). Ephemeral ciphertext kinds (21059, 24133, the NIP-47 requests) are not in it: they follow the ephemeral rule. In the corpus the group is 9.8% of events and 43.5% of the raw content bytes; kinds 4 and 1059 alone are 58% of the compressed content (measured, audit study 1, M3 and buckets 00 and 01). With `encrypted = "lean"` the default event takes about 480 B in total instead of about 640 B with every kind `full` (estimate, from the coefficients of [deploy.md#sizing](deploy.md#sizing)).
+A kind is in the group only when its NIP says that its content is ciphertext. A kind that is only heavy or carries application data (30078) is not in it, and neither is a kind whose content may hold some encrypted items (the NIP-51 lists). Ephemeral ciphertext kinds (21059, 24133, the NIP-47 requests) are not in it: they follow the ephemeral rule. In the test corpus the group is 9.8% of events and 43.5% of the raw content bytes; kinds 4 and 1059 alone are 58% of the compressed content (measured, audit study 1, M3 and buckets 00 and 01). With `encrypted = "lean"` the default event takes about 480 B in total instead of about 640 B with every kind `full` (estimate, from the coefficients of [deploy.md#sizing](deploy.md#sizing)).
 
 The group is a storage group only: it decides how much of an event is stored, never what a session can prove. Which kinds a relay serves only to an authenticated party, so that their absence is never claimed, is a separate set, `restricted` (kinds 4, 78, 1059 and 30078), owned by [collect.md#restricted](collect.md#restricted) and part of the logical model; this file has no key for it. The group is the only named list of kinds in the file. It is defined by a fact of the protocol, not by taste, so it changes only when a NIP defines a new ciphertext kind. Such a change comes with a release: its notes name the kind, and `config check` after the upgrade shows the kind's new level as a change against the running configuration, so nothing changes without a line the user can read. A user who wants another level for one encrypted kind writes that kind by number, which ranks above the group. No other themed group (`dm`, `social`) exists: `init --kinds` expands a list into numbers once, and the file holds only numbers.
 
@@ -359,7 +359,7 @@ What `off` costs and what it loses:
 
 | | `all` | `off` |
 |---|---|---|
-| Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole corpus after the alias merge, times in seconds); live times in milliseconds add about 1.25 B per sighting (estimate), about 64 B per event in total (estimate) | 0 |
+| Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add about 1.25 B per sighting (estimate), about 64 B per event in total (estimate) | 0 |
 | Which relays had an event, presence and absence, replication, overlap, propagation, respect of deletions | yes | "not recorded" for the period |
 | Relay statistics (`relay_day`, `exclusive`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
 | History and audit with NIP-77 | a local set per relay: only differences travel, about 66 B per id once (estimate) | no set per relay: each full audit round downloads the ids of every relay again (about 3.2 TB per round at 1.4 G events, estimate) |
@@ -425,7 +425,7 @@ Decides: C-CFG-11, C-CFG-12, C-DEP-15
 
 `max_event_size` is the one global size limit: the byte length of the event object as received. A larger event is rejected at admission, counted per relay with the reason `too_large`, and leaves no row ([collect.md](collect.md)). The default equals the WebSocket message limit (512 KiB, a constant, [flow.md#path](flow.md#path)), and the value cannot exceed it; a lower value only rejects more. There is no size limit per kind: `lean` already covers "this kind is too large to keep whole".
 
-A socket reserves 128 KiB for one message; a message above that borrows from a shared pool of byte permits ([Shares](#shares)). In the corpus 0.065% of events are above 64 KiB, 0.008% above 128 KiB, and the largest is 895 KB (measured, audit study 1, M4); strfry's default frame limit is 131,072 B.
+A socket reserves 128 KiB for one message; a message above that borrows from a shared pool of byte permits ([Shares](#shares)). In the test corpus 0.065% of events are above 64 KiB, 0.008% above 128 KiB, and the largest is 895 KB (measured, audit study 1, M4); strfry's default frame limit is 131,072 B.
 
 Release: v0.1
 
@@ -569,7 +569,7 @@ The computed need gives every active relay a live socket and the full history po
 
 **Events per day.** The dedupe map uses the events per day measured over the last 7 days. Before there is data, `init` and `config check` scale the network rate in the header of the seed list by the coverage share of the chosen relays: for `seeds:N` the cumulative share of the first N lines ([census.md#seeds](census.md#seeds)); for `"discovered"` the whole network rate. A listed URL that is not in the seed list counts at the rate of the first line (the relay with the most events), as an upper bound for one relay (estimate); `status` prints the measured need after 24 h of collection.
 
-Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (all estimates; the coverage shares are measured by host on the corpus, audit study 1, M5):
+Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (all estimates; the coverage shares are measured by host on the test corpus, audit study 1, M5):
 
 | Case | `memory` | Relays · events a day | Socket room | Live + history | Computed need |
 |---|---|---|---|---|---|
@@ -580,9 +580,9 @@ Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (a
 | the smallest memory, `seeds:20` | `"6GB"` | 20 · 1.94 M (64.8%; map 0.25 GB) | 106 | 20 + 20 = 40 | 5.9 GB → `"6GB"` |
 | `seeds:50` | `"7GB"` | 50 · 2.26 M (75.4%; map 0.29 GB) | 512 | 50 + 50 = 100 | 6.1 GB → `"7GB"` |
 | `seeds:100` | `"7GB"` | 100 · 2.51 M (83.6%; map 0.32 GB) | 458 | 100 + 100 = 200 | 6.5 GB → `"7GB"` |
-| one relay outside the seed list | `"6GB"` | 1 · 0.53 M (the first line: the top host holds 17.8% of the distinct events, measured on corpus bucket 00; map 0.07 GB) | 412 | 1 + 1 = 2 | 5.1 GB → `"6GB"` (the smallest supported memory) |
+| one relay outside the seed list | `"6GB"` | 1 · 0.53 M (the first line: the top host holds 17.8% of the distinct events, measured on test corpus bucket 00; map 0.07 GB) | 412 | 1 + 1 = 2 | 5.1 GB → `"6GB"` (the smallest supported memory) |
 
-The default in numbers: socket reserve 2,212 × 576 KiB = 1.30 GB; message pool 0.07 GB; dedupe map 0.38 GB; need = (1.30 + 0.07 + 0.38 + 0.5 + 0.2) GB ÷ 0.28 + 2.15 GB = 10.9 GB, written as `"11GB"`. The shared machine: collect share at `"8GB"` = 1.64 GB; minus 0.07, 0.38, 0.5 and 0.2 leaves 0.49 GB; ÷ 576 KiB = 826 sockets; 826 − 20 = 806 live, and the history pool is the floor of 20. The smallest memory with `"discovered"`: 0.07 + 0.38 + 0.5 + 0.2 GB + 20 × 576 KiB = 1.16 GB against a share of 1.08 GB. The `seeds:N` name in that error uses the cumulative share of each line of the header; the corpus curve has points at 20, 50, 100 and 300 lines only, so the example names `seeds:20`, the largest point that fits (`seeds:50` needs 6.1 GB).
+The default in numbers: socket reserve 2,212 × 576 KiB = 1.30 GB; message pool 0.07 GB; dedupe map 0.38 GB; need = (1.30 + 0.07 + 0.38 + 0.5 + 0.2) GB ÷ 0.28 + 2.15 GB = 10.9 GB, written as `"11GB"`. The shared machine: collect share at `"8GB"` = 1.64 GB; minus 0.07, 0.38, 0.5 and 0.2 leaves 0.49 GB; ÷ 576 KiB = 826 sockets; 826 − 20 = 806 live, and the history pool is the floor of 20. The smallest memory with `"discovered"`: 0.07 + 0.38 + 0.5 + 0.2 GB + 20 × 576 KiB = 1.16 GB against a share of 1.08 GB. The `seeds:N` name in that error uses the cumulative share of each line of the header; the test corpus curve has points at 20, 50, 100 and 300 lines only, so the example names `seeds:20`, the largest point that fits (`seeds:50` needs 6.1 GB).
 
 All factors are estimates or start values: 576 KiB per socket is a formula, the pool of 64 MiB, the history pool of 80 sockets per MB/s, the history floor of 20 sockets, 64 B per map entry, 0.5 GB of work and the 0.2 GB pool floor are start values; the v0.2 load test measures the history pool, and the scale test of v1.0 (whole network, computed memory) and the smallest-memory test measure the rest. The collector measures its memory on the cgroup, never on RSS.
 
@@ -728,7 +728,7 @@ changes against the running configuration
   collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
       new and imported events of kind 30078 are stored with tags and signature
       rows already stored stay meta until bigbrotr refetch --kind 30078 has run
-      then maintain rebuilds current: about 10 min at 1.4 G stored events (estimate: 70.1 s on the corpus × 8.4)
+      then maintain rebuilds current: about 10 min at 1.4 G stored events (estimate: 70.1 s on the test corpus × 8.4)
   collect.kinds.encrypted  full → lean                             line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
       rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
@@ -1066,7 +1066,7 @@ encrypted = "skip"                   # without this line the encrypted kinds wou
 "62" = "lean"                        # vanish requests: keep current state honest
 "10002" = "full"                     # relay lists (NIP-65)
 "10050" = "full"                     # DM relay lists
-# these six kinds are 14.9 % of events (measured, corpus buckets 00 and 01)
+# these six kinds are 14.9 % of events (measured, test corpus buckets 00 and 01)
 
 [resources]
 memory = "10GB"                      # fewer events, the same sockets: the need is mostly sockets (9.8 GB)
@@ -1087,7 +1087,7 @@ A strong machine that runs other services, with a small footprint: `bigbrotr ini
 
 [collect]
 relays = [                           # the best 100 of seeds.txt (2027-10-01), in coverage order
-  "wss://relay.damus.io",            # the 100 best hosts gave 83.6 % of distinct events (measured, corpus)
+  "wss://relay.damus.io",            # the 100 best hosts gave 83.6 % of distinct events (measured, test corpus)
   "wss://nos.lol",
   # … 98 more URLs, one per line
 ]

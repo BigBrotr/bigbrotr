@@ -22,10 +22,6 @@ You choose what to collect and store, and how many resources to use.
 Nothing here is installable before v0.3, and no stage before v1.0 keeps data. Each stage has its exit table in
 [`docs/EXIT.md`](docs/EXIT.md); the train is in [`ROADMAP.md`](ROADMAP.md).
 
-The previous implementation, in Python (versions 1.0 to 6.6.9), is archived with its full history,
-releases and documentation at [BigBrotr/bigbrotr-python](https://github.com/BigBrotr/bigbrotr-python).
-The Python package `bigbrotr` on PyPI stays installable.
-
 ## Where things are
 
 | What | Where |

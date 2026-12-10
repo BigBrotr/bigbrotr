@@ -2,7 +2,7 @@
 
 The census finds relays, decides what a relay is, measures each relay and each host, and keeps every result. It runs as the `census` role of the one binary (`bigbrotr census`, crate `census`). It never writes events to the record. It writes the relay registry and its candidates to PostgreSQL, and measurements to ClickHouse. It is the only role that judges relays: it alone writes `state` and `health`, from one kind of evidence ([life cycle](#life-cycle)). The `collect` role reads the registry and connects only to `active` relays; it never writes relay state. Publication of measurements as NIP-66 events is optional and is specified in [nip66.md](nip66.md). The keys of an installation and what a relay operator sees of it are in [keys](#keys) and [identity](#identity).
 
-Numbers marked (measured) come from the Python corpus (`/work/archive/bigbrotr-python-2026`, 2026-03-15 to 2026-06-15) unless the line names another source.
+Numbers marked (measured) come from the test corpus (2026-03-15 to 2026-06-15, [README.md#vocabulary](README.md#vocabulary)) unless the line names another source.
 
 <a id="overview"></a>
 ## Overview
@@ -13,7 +13,7 @@ The census arrives in two steps. v0.3 ships the minimal loop that every installa
 |---|---|
 | URL rules v1 and the dial guard. Relay identity (URL rules v1) is settled with the logical model at the v0.2 close; frozen at v1.0 | v0.1 |
 | The minimal census loop: the registry, the seed list, `relay add` / `block` / `unblock`, validation steps 1 to 3, the `open` + `read` check on a fresh connection every 30 min, collect's connection rows in `checks`, the canary, health and the life cycle with one evidence and one executor, the dormant re-check, the `refused` class, the `User-Agent` and the operators page; the canonical mapping (the identity map until aliases exist) | v0.3 |
-| The Python corpus, converted outside the binary into the export folder format and loaded with `import export`, with URL-level relay ids and the corpus alias map as the first aliases of the canonical mapping; `relay alias`, the user's alias decision | v0.4 |
+| The alias states that `import export` brings from another installation, as aliases of the canonical mapping ([data.md#import](data.md#import)); `relay alias`, the user's alias decision | v0.4 |
 | The full census: discovery from the record and from other monitors, validation step 4 (the alias test) and the re-test per endpoint, the checks `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, the write probe, NIP-66 publication, Tor, the probe key and the use of the identity key, the `[identity]` table, the monitor-only installation | v0.5 |
 | I2P and Lokinet | later row (trigger: a relay population on these networks, see [networks](#networks)) |
 
@@ -35,7 +35,7 @@ flowchart LR
 
 The registry decides who is contacted. A mention in an event is never a permission to connect: each URL goes through the URL rules, the candidate queue and validation.
 
-Why the census exists in this form: in the corpus, 19,286 relay URLs are 1,969 host names (measured), and most URLs are copies of one relay under many paths. Without the alias rule a product syncs one relay many times and counts it as many relays.
+Why the census exists in this form: in the test corpus, 19,286 relay URLs are 1,969 host names (measured), and most URLs are copies of one relay under many paths. Without the alias rule a product syncs one relay many times and counts it as many relays.
 
 Release: v0.3 (minimal loop), v0.5 (full census).
 Decides: R-30, R-32, R-38.
@@ -87,7 +87,7 @@ discovery pass over rows inserted 2026-12-08 14:00 → 2026-12-09 14:00 UTC
 dry run: nothing written.
 ```
 
-At v0.3 and v0.4 the registry grows only from the seed list, `relay add`, a `[collect] relays` list and (from v0.4) the corpus import. So at v0.3 and v0.4 the answer `"discovered"` means the seed list plus the relays the user adds; discovery from events arrives at v0.5. An installation of these releases reads every `active` relay of that registry.
+At v0.3 and v0.4 the registry grows only from the seed list, `relay add`, a `[collect] relays` list and (from v0.4) `import export`. So at v0.3 and v0.4 the answer `"discovered"` means the seed list plus the relays the user adds; discovery from events arrives at v0.5. An installation of these releases reads every `active` relay of that registry.
 
 Release: v0.3 (seed, operator), v0.5 (event, nip66, directories, own subscription).
 Decides: C-CEN-1, C-CEN-3, C-CEN-4, R-34.
@@ -99,19 +99,19 @@ Decides: C-CEN-1, C-CEN-3, C-CEN-4, R-34.
 
 - **Source.** The project's staging instance ([deploy.md#staging](deploy.md#staging)): its own collect sessions and census rounds of the window: one validation pass of at least 6 h (start value) for the first list ([first list](#seeds-first)), 30 days for every refresh from v1.0. A runner in CI is not a source: it is one data-centre address, which some relays refuse or rate-limit.
 - **Criteria.** A relay is listed only if all hold in the window: the `open` + `read` check answered in at least 90% of attempts (start value); its history sessions end `ok`, never `violation` or `inconsistent` ([collect.md#sessions](collect.md#sessions)); it served at least one verified event in the last 7 days of the window (in the whole window when the window is shorter); it is readable without AUTH and without payment; it is not an alias; it is the only URL of its host on the list. One URL per host also keeps every alias out: an alias shares its host with its target.
-- **Order.** Greedy coverage. The first line is the relay with the most distinct events of the window; each next line is the relay that adds the most distinct events not yet covered by the lines above it. So "the first N lines" is the best N relays, with a stated reason. Why greedy and not "most events": by raw URL the top 25 of the corpus are almost all paths of `nos.lol` and `nostr.mom` (measured, audit study 1, M5).
+- **Order.** Greedy coverage. The first line is the relay with the most distinct events of the window; each next line is the relay that adds the most distinct events not yet covered by the lines above it. So "the first N lines" is the best N relays, with a stated reason. Why greedy and not "most events": by raw URL the top 25 of the test corpus are almost all paths of `nos.lol` and `nostr.mom` (measured, audit study 1, M5).
 - **Header.** Comment lines at the top: the date, the staging instance and its software version, the criteria above, the window, the measured network rate in distinct events per day, the relays per event over the whole staging registry (used for `"discovered"` from v0.5), and the bytes per kind: for each kind, its share of the events and its stored bytes per event, the table of [data.md#kind-groups](data.md#kind-groups). All are measured on the staging record of the window.
 - **Per line.** Each URL line ends with a comment of two numbers for the first N lines, N being the line number: the cumulative share of distinct events that they cover, and the mean relays per event (over the events they cover, the mean number of those N relays that served each event). Example form: `wss://relay.example.com  # 0.648 2.9`.
 - **What reads it.** The binary reads the header and the per-line numbers from the shipped file; no estimate uses a constant of the code. For `seeds:N`, `init` scales the network rate by the share of line N, and multiplies events by the mean relays per event of line N for the sightings. For `"discovered"` it uses, at every stage, the whole network rate and the relays per event over the whole staging registry (a header line), for the memory need and for the size estimates ([config.md#init-files](config.md#init-files)). Before v0.5 the registry holds the seed list and the relays the user adds, so the real traffic is lower than this estimate. A URL that is not in the list has no disk or traffic estimate until 24 h of collection ([cli.md#init](cli.md#init)); its memory need uses the rate of the first line ([config.md#shares](config.md#shares)).
 - **Refresh.** From v1.0, before each release, the tool `gates/seeds/` writes the file again from staging with the 30-day window and opens a pull request; before v1.0 a stage ships the list of [the first list](#seeds-first); the diff is reviewed like code ([code.md](code.md)). The same tool and pull request refresh `config/cdn-ranges.txt`, the shipped file of published CDN address ranges ([pace](#pace)). The release check fails when the header date of either file is older than 60 days (start value).
 - **At run time** seeds are only candidates. With `relays = "discovered"` discovery supersedes them from v0.5. With `init --relays seeds:N` the first N lines are written into `bigbrotr.toml` as a list ([config.md#which-relays](config.md#which-relays)), and `config check` names listed relays that are no longer `active`.
 
-What the order buys, on the corpus (bucket 00, host as a proxy for the alias merge): the top 20 hosts hold 64.8% of the distinct events, the top 50 75.4%, the top 100 83.6%, the top 300 95.7%; 38.3% of the events were seen on one host only (measured, audit study 1, M5). The last number is why `"discovered"` stays the default: the best N relays never hold every event. One URL per host also keeps the relays per event of a seed set low: about 2 (1.56 at 20 lines, 2.04 at 100 lines, measured on bucket 00 by host), against 9.69 for the whole corpus with aliases mapped ([deploy.md#sizing](deploy.md#sizing)).
+What the order buys, on the test corpus (bucket 00, host as a proxy for the alias merge): the top 20 hosts hold 64.8% of the distinct events, the top 50 75.4%, the top 100 83.6%, the top 300 95.7%; 38.3% of the events were seen on one host only (measured, audit study 1, M5). The last number is why `"discovered"` stays the default: the best N relays never hold every event. One URL per host also keeps the relays per event of a seed set low: about 2 (1.56 at 20 lines, 2.04 at 100 lines, measured on bucket 00 by host), against 9.69 for the whole test corpus with aliases mapped ([deploy.md#sizing](deploy.md#sizing)).
 
 <a id="seeds-first"></a>
 **The first list.** No seed list exists before the v0.3 census has run, and staging at v0.2 holds only the relays of its soak ([code.md#staging](code.md#staging)). So the first list has a one-off bootstrap in `gates/seeds/`:
 
-1. Candidates: the relay URLs of the public NIP-66 feed (the `d` tags of kind 30166 from any author, read once) and the relay URLs of the Python corpus with a successful `open` in its last 30 days ([corpus import](#corpus-import) step 4).
+1. Candidates: the relay URLs of the public NIP-66 feed (the `d` tags of kind 30166 from any author, read once) and any list of relay URLs the project holds (the test corpus is one, through the project tool `gates/corpus/`, [code.md](code.md)).
 2. Staging adds them with `relay add --file`; the v0.3 census validates them with steps 1 to 3 ([validation](#validation)) and checks them, and collect reads the `active` ones, in one validation pass of at least 6 h (start value).
 3. The criteria and the order above then apply with the window of that pass.
 
@@ -140,7 +140,7 @@ Decides: C-CEN-2.
 <a id="url-rules"></a>
 ## URL rules v1
 
-A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. The rules are the canonical form of the Python predecessor, with one difference: the scheme stays as given. Each registry row stores `norm_version = 1`, so a future v2 knows which rows to convert. The rules are settled with the logical model at the v0.2 close and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)). They live in `core::url`.
+A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. Each registry row stores `norm_version = 1`, so a future v2 knows which rows to convert. The rules are settled with the logical model at the v0.2 close and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)). They live in `core::url`.
 
 | Rule | Statement |
 |---|---|
@@ -154,11 +154,11 @@ A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is
 | R8 | Query and fragment removed. They are not part of the identity, and they often hold tokens. A relay that needs `?token=` fails validation with reason `auth-required` or `protocol`. |
 | R9 | Network from the host: `.onion` → `tor`, `.i2p` → `i2p`, `.loki` → `loki`, otherwise `clearnet`. Overlay names are validated: onion v3 = 56 base32 characters, i2p `.b32` = 52 base32 characters, Lokinet = 52 characters. The network value is the NIP-66 `n` value everywhere: no translation. |
 | R10 | Host that is `localhost` or a literal address in a private, loopback or reserved block (the address table of the [dial guard](#dial-guard)): rejected. A host name is checked again at each connection by the dial guard. |
-| R11 | Secret path: a path segment of 32 or more hex characters, or of 40 or more characters from the base64url or base58 alphabet, sets `secret_path = true` (start value). The URL is kept and measured, but never published in a NIP-66 `d` tag and never printed in public mode. Example: `nwc.primal.net/<token>` (132 URLs in the corpus, measured). |
+| R11 | Secret path: a path segment of 32 or more hex characters, or of 40 or more characters from the base64url or base58 alphabet, sets `secret_path = true` (start value). The URL is kept and measured, but never published in a NIP-66 `d` tag and never printed in public mode. Example: `nwc.primal.net/<token>` (132 URLs in the test corpus, measured). |
 
 At publication the root is written with a slash (`wss://relay.example.com/`), see [nip66.md#layer-1](nip66.md#layer-1). The internal form has no slash.
 
-Test vectors. Each row is a test in `core::url`. The v0.2 exit requires all of them to pass and no collision on the 19,286 URLs of the Python corpus.
+Test vectors. Each row is a test in `core::url`. The v0.2 exit requires all of them to pass and no collision on a list of 19,286 real relay URLs (the URLs of the test corpus, a fixture of the gate).
 
 | Input | Canonical form | Rule |
 |---|---|---|
@@ -256,7 +256,7 @@ Decides: R-51.
 
 A relay is a canonical URL with its path. Two URLs on one host can be two relays (for example a haven inbox and outbox, or `lang.relays.land/<xx>`). Two URLs can also be one relay answering on any path. The second case is an **alias**: an address proved to be a copy of another relay on the same host.
 
-What the corpus shows (measured):
+What the test corpus shows (measured):
 
 | Fact | Number |
 |---|---|
@@ -266,8 +266,8 @@ What the corpus shows (measured):
 | Hosts with 2 or more URLs that all return one NIP-11 document | 536 of 672 (12,094 of 15,391 URLs) |
 | Share of a path URL's events also on the host's main URL: bot paths | median 0.983; 69.4% of 8,916 URLs at 0.9 or more |
 | Same measure between large relays on different hosts | median 0.033, p90 0.326 |
-| The alias rule applied to the whole corpus | 5,232 addresses merge into 297 relays; sightings per event fall from 23.08 to 9.69 |
-| Addresses the corpus cannot decide (sync periods differ) | 3,941; the live test decides them |
+| An offline alias rule on the whole test corpus (same scheme, host and port; a shared NIP-11 sha256 at any time; at least 90% of the URL's events also on the host's main URL, and at least 50 of them) | 5,232 addresses merge into 297 relays; sightings per event fall from 23.08 to 9.69 |
+| Addresses that rule cannot decide (sync periods differ) | 3,941: offline data does not decide every alias, so the census tests live |
 | If every host were one relay | about 4.0 sightings per event (3.96 on a sample of 2.6 M events of bucket 00) |
 | `nos.lol` | 28 addresses, 27 of them copies |
 
@@ -275,11 +275,11 @@ Most aliases come from URL poisoning: bots publish random-word paths for real ho
 
 Different hosts are never merged. One backend can serve several host names (`nostr.land`, `eden.nostr.land` and others reach 0.999 containment, measured) and still apply different policies per name (paid and free). The alias test stays inside one scheme, host and port.
 
-**Alias decisions are a mapping, never written into the record.** A sighting always carries the relay id of the address that produced it, imported sightings included. Which relay an address counts as is a small versioned mapping, `relay → canonical`, built from the registry (`alias_of`) and `relay_state_log`. The day pass, the rebuilds and the `bb.*` views apply it ([data.md](data.md), [statistics.md#rebuild](statistics.md#rebuild)); a relay that is not an alias maps to itself, so until the first alias exists the mapping is the identity. Each change of alias state (a test says alias, a re-test says separate, or the user runs `relay alias`, [life cycle](#life-cycle)) writes one new mapping version and marks the relay statistics tables for a rebuild; the changes of one day are applied together, once a day. So a wrong alias decision is undone by the next version, and a late one (a bot path that collected as a relay at v0.3 and is found to be an alias at v0.5) is counted correctly after the rebuild. Measured cost of keeping URL-level rows: 11.59 GB of URL sightings against 8.72 GB merged, on the whole corpus ([data.md#sizes](data.md#sizes)).
+**Alias decisions are a mapping, never written into the record.** A sighting always carries the relay id of the address that produced it, imported sightings included. Which relay an address counts as is a small versioned mapping, `relay → canonical`, built from the registry (`alias_of`) and `relay_state_log`. The day pass, the rebuilds and the `bb.*` views apply it ([data.md](data.md), [statistics.md#rebuild](statistics.md#rebuild)); a relay that is not an alias maps to itself, so until the first alias exists the mapping is the identity. Each change of alias state (a test says alias, a re-test says separate, or the user runs `relay alias`, [life cycle](#life-cycle)) writes one new mapping version and marks the relay statistics tables for a rebuild; the changes of one day are applied together, once a day. So a wrong alias decision is undone by the next version, and a late one (a bot path that collected as a relay at v0.3 and is found to be an alias at v0.5) is counted correctly after the rebuild. Measured cost of keeping URL-level rows: 11.59 GB of URL sightings against 8.72 GB merged, on the whole test corpus ([data.md#sizes](data.md#sizes)).
 
 A relay URL inside an event that a rule applies per relay (the `relay` tags of a NIP-62 vanish request) is matched to the registry with URL rules v1 and then the canonical mapping, so a request that names an alias URL applies to the relay it copies.
 
-Release: v0.2 (relay identity, settled at the close; frozen at v1.0), v0.3 (the mapping table and dictionary, the identity map), v0.4 (corpus map, `relay alias`), v0.5 (live test).
+Release: v0.2 (relay identity, settled at the close; frozen at v1.0), v0.3 (the mapping table and dictionary, the identity map), v0.4 (alias states from an import, `relay alias`), v0.5 (live test).
 Decides: R-30, C-CEN-22.
 
 <a id="alias-test"></a>
@@ -296,7 +296,7 @@ Scope: a candidate URL and a reference URL with the same scheme, host and port. 
 
 All thresholds of steps 1-4 are start values.
 
-Open: the thresholds of steps 1-4 (10 events, overlap 0.9 and 0.5, `until = now − 300`) and the 3,941 addresses the corpus cannot decide wait for the live alias test on real relays (R-30).
+Open: the thresholds of steps 1-4 (10 events, overlap 0.9 and 0.5, `until = now − 300`) wait for the live alias test on real relays (R-30).
 
 - **Inconclusive is separate.** The URL becomes a normal relay and the test runs again within 30 days. Why: a missed alias costs some duplicate sightings; a false alias hides a real relay.
 - **The bot word list is a hint, not a rule.** URLs that match it are tested first in a pass, but a URL is never rejected by its pattern. The word list is a constant in `census`.
@@ -322,12 +322,12 @@ An alias is a row of the relay registry with `state = alias`.
 | `alias_of`: the relay id of the target | checks, rounds, write probes |
 | discovery provenance: `discovered_at`, `discovered_source`, `discovered_from`, `last_mentioned_at` | a place of its own in relay counts or statistics: the canonical mapping counts its sightings for the target |
 | the sightings it had before it became an alias (imported, or collected while it was `active`), on its own id | a NIP-66 event |
-| the latest alias decision: `alias_method` (`live-v1`, `corpus-v1`, or `operator` for `relay alias`), `alias_at`, and for a test the full test row in `alias_tests` | a role as canary or seed |
+| the latest alias decision: `alias_method` (`live-v1`, `import` for an alias state that an import brought, or `operator` for `relay alias`), `alias_at`, and for a test the full test row in `alias_tests` | a role as canary or seed |
 | `recheck_at` | |
 
 Every alias test writes one row to `alias_tests` in ClickHouse: candidate relay, reference relay, step reached, catch-all result, both NIP-11 sha256, event counts on both sides, overlap, access answers, verdict, method version, time.
 
-Release: v0.4 (rows from the corpus map and from `relay alias`), v0.5 (live test).
+Release: v0.4 (rows from an import and from `relay alias`), v0.5 (live test).
 Decides: C-CEN-22.
 
 <a id="alias-retest"></a>
@@ -343,28 +343,11 @@ The re-test runs per endpoint (scheme, host, port), not per URL.
 - **Result "separate" for an alias.** The row is validated again ([validation](#validation)). If it passes, it becomes `active` with the same id, and a new version of the canonical mapping counts its sightings for itself ([what a relay is](#relay-identity)). The change is dated in `relay_state_log`, so an analysis can split at that time.
 - **Result "alias" for an active relay.** The row becomes `alias` of the target. Its past sightings stay on its own id; the new mapping version counts them for the target, and the relay statistics are rebuilt. From that time `collect` stops connecting to it.
 - **The user's decision stays.** A row whose latest alias decision came from `relay alias` (`alias_method = operator`, or a `relay_state_log` row with reason `operator` from `relay alias --none`) gets no endpoint test and no own test; only `relay alias` changes it again ([life cycle](#life-cycle)).
-- **First pass.** When the v0.5 census starts, every endpoint that was never tested (`catch_all` empty: relays validated without step 4 at v0.3 and v0.4) gets step 1 in the first 30 days; its path relays on a catch-all endpoint then get steps 2-3. The aliases of the corpus map are covered by the endpoint test of their endpoint. Each address that the corpus could not decide (`dormant`, reason `corpus-undecided`, [corpus import](#corpus-import)) gets steps 2-3 against its reference in the same pass (separate at once when its endpoint routes by path), as the one exception to "a dormant row is never re-tested": alias → `alias`; separate or inconclusive → validation, then `active`, or an ordinary `dormant` row when validation fails.
-- **Cost.** Bounded by endpoints: the 746 bot-hit hosts of the corpus need one random-path connection and two `REQ`s each per 30 days (estimate), plus the own tests of the `active` path relays on catch-all endpoints. The 5,232 corpus aliases need no test of their own while their endpoint stays catch-all.
+- **First pass.** When the v0.5 census starts, every endpoint that was never tested (`catch_all` empty: relays validated without step 4 at v0.3 and v0.4) gets step 1 in the first 30 days; its path relays on a catch-all endpoint then get steps 2-3. The alias rows that an import brought are covered by the endpoint test of their endpoint.
+- **Cost.** Bounded by endpoints: the 746 bot-hit hosts of the test corpus need one random-path connection and two `REQ`s each per 30 days (estimate), plus the own tests of the `active` path relays on catch-all endpoints. Alias rows need no test of their own while their endpoint stays catch-all.
 
 Release: v0.5.
 Decides: C-CEN-22.
-
-<a id="corpus-import"></a>
-## Import of the Python corpus
-
-The corpus has one user, the owner, so the product has no command for it. A one-off converter outside the binary (the DuckDB script `gates/corpus-export/`, never part of the product, [code.md](code.md)) turns the Python Parquet into the export folder format of [data.md#export](data.md#export), and `bigbrotr import export <dir>` loads it like any export ([cli.md#import](cli.md#import), [data.md#import](data.md#import)). The converter applies this relay rule:
-
-1. Normalise the 19,286 URLs with URL rules v1 (no collision: an exit test of v0.2).
-2. Every URL keeps its own relay row. Sightings `(event, URL, seen_at)` become `(event, relay of that URL, first_seen = seen_at, method = import)`, with the source column of the import ([data.md#sightings](data.md#sightings)). No sighting is moved to another relay.
-3. Build the alias map offline, inside one scheme, host and port. A URL becomes an alias of the host's reference URL (the URL with the most events on that scheme, host and port) when the two share at least one successful NIP-11 sha256 at any time (or neither has one), at least 90% of its events on the days where the reference has events are also on the reference, and it has at least 50 events on those days. Why any document in time: nos.lol changed its document during the corpus, and a rule on the latest document kept 18 of its 28 URLs apart. This rule gave the measured 5,232 aliases on 297 relays. A URL that passes the document test but has fewer than 50 events on the days where the reference has events is one the corpus **cannot decide**: their sync periods differ (3,941 addresses, measured). All other URLs are separate relays. The map is written as the first aliases of the canonical mapping ([what a relay is](#relay-identity)); the alias rows get `state = alias`, `alias_of`, and `alias_method = corpus-v1`.
-4. Starting state of every other URL. An address the corpus cannot decide starts `dormant`, with reason `corpus-undecided` in its `relay_state_log` row: it leaves `dormant` only through the endpoint test of v0.5 ([re-testing aliases](#alias-retest)), and until then its daily re-check is stored and changes nothing ([life cycle](#life-cycle)). Why: with `"discovered"` each undecided address would get its own live socket, revisits and checks on the same hosts as the relay it may copy, and the host ceiling of [pace](#pace) would then starve the real relays of those hosts. Every decided URL is `active` when it had a successful `open` in the last 30 days of the corpus (start value), `dormant` otherwise. Active by `open` alone: 16,189 of 19,286 URLs, aliases included, on 1,199 hosts (measured, corpus `relay_metadata`, kind `nip66_rtt`, 2026-12-10); most of them are bot paths that the alias map of step 3 sets to `alias`. Why not "the last 7 days": the Python monitor checked only 343 URLs in its last week (a gap from 2026-06-08 to 2026-06-14, measured), so that rule starts 196 URLs as `active`. A decided `dormant` relay that is alive returns at its first daily re-check.
-5. Only addresses new to the installation. The import writes a relay row, its starting state and its alias state only for an address that the installation's registry does not hold yet. An address it already holds keeps its row and state; when the export says otherwise (for example alias where the census holds `active`), the import lists the conflict and changes nothing ([data.md#import](data.md#import)). After the import the census is the only writer of every later change.
-6. Python check rows (`relay_metadata`) are not converted into `checks` rows. They measured other things under other definitions (`ssl_valid` from two operations, a read failure for "no events returned", 70,203 local IPv6 faults as relay failures, [checks](#checks)). They stay in the read-only archive; step 4 uses only their `open` results.
-7. Nothing is lost: the archive stays read-only, and the import has its own source id, so a bad import is removed with `bigbrotr prune --import <N>` ([cli.md#prune](cli.md#prune), [data.md#import](data.md#import)). A better alias map needs no new import: it is a new version of the mapping. A wrong corpus alias is undone before v0.5 with `relay alias <url> --none` ([life cycle](#life-cycle)).
-8. Every corpus alias and every undecided address is tested live within the first 30 days of v0.5, through the endpoint test of [re-testing aliases](#alias-retest).
-
-Release: v0.4.
-Decides: R-31.
 
 <a id="validation"></a>
 ## Candidates and validation
@@ -457,12 +440,12 @@ stateDiagram-v2
 | `expired` | `waiting` | mentioned by a source 30 days or more after expiry, or `relay add` | |
 | `active` · `unknown` | `active` · `up` | 1 answered round (the first round after validation, or after the census starts) | |
 | `active` · `unknown` | `active` · `flaky` | 1 failed round | |
-| `active` · `up` | `active` · `flaky` | 1 failed round | in the corpus 95.3% of single failures recover (measured) |
+| `active` · `up` | `active` · `flaky` | 1 failed round | in the test corpus 95.3% of single failures recover (measured) |
 | `active` · `flaky` | `active` · `up` | 1 answered round | |
 | `active` · `flaky` | `active` · `down` | 3 failed rounds in a row, the one that made it `flaky` included | runs of 2 to 4 failures recover in about 96% (measured): down is a state to watch, not a verdict |
 | `active` · `down` | `active` · `up` | 1 answered round | |
 | `active` · `down` | `dormant` | down for 7 days: the health is `down` and the last answered round is 7 days old or more (or validation, if there was none). Refused and unknown rounds never make a relay `down`, so they never make it `dormant` | outages of 3-7 days recovered in 73.2%, of 7-14 days in 60.2% (measured): dormant keeps re-checks |
-| `dormant` | `active` · `up` | 1 answered round; then the normal rules apply. A row that was never validated (`relay block` created it for an unknown URL, so `relay_state_log` has no change into `active` or `alias`) must pass validation instead. A row whose change into `dormant` has reason `corpus-undecided` leaves only through the endpoint test of v0.5 ([re-testing aliases](#alias-retest)); its re-check rounds are stored and change nothing | |
+| `dormant` | `active` · `up` | 1 answered round; then the normal rules apply. A row that was never validated (`relay block` created it for an unknown URL, so `relay_state_log` has no change into `active` or `alias`) must pass validation instead. | |
 | `dormant` | `dormant` | re-check once a day, for ever; never deleted | 28.1% of outages longer than 30 days still recovered in the window (measured) |
 | `active` | `alias` | a re-test finds the URL is an alias | [re-test](#alias-retest) |
 | `alias` | `active` · `unknown` | a re-test says separate and validation passes (the attempt ladder of [validation](#validation)) | |
@@ -473,14 +456,14 @@ stateDiagram-v2
 | `alias` | `active` · `unknown` | `relay alias <url> --none` by the user (from v0.4): `alias_of` cleared, reason `operator`; the first round comes as soon as possible | a new mapping version |
 | `active` | no change | a refused round, or a round that failed the canary | [check result](#check-result), [canary](#canary) |
 
-A `dormant` row is never re-tested as an alias: the alias test needs an answer from both URLs, so the row first returns to `active`. The one exception is an address the corpus could not decide ([re-testing aliases](#alias-retest)). Health is `unknown` in every state other than `active`; a row that leaves `active` gets `unknown`, and a row that returns gets the result of the round that brought it back.
+A `dormant` row is never re-tested as an alias: the alias test needs an answer from both URLs, so the row first returns to `active`. Health is `unknown` in every state other than `active`; a row that leaves `active` gets `unknown`, and a row that returns gets the result of the round that brought it back.
 
-Why one daily re-check for ever: a weekly step after 30 days would save about 14,500 short connections a day at 17,000 dormant relays (estimate), under 3% of the census load, and would find a returned relay up to 7 days late; 28.1% of the long outages of the corpus recovered.
+Why one daily re-check for ever: a weekly step after 30 days would save about 14,500 short connections a day at 17,000 dormant relays (estimate), under 3% of the census load, and would find a returned relay up to 7 days late; 28.1% of the long outages of the test corpus recovered.
 
 Rules:
 
 - **Only the user blocks.** Failures, refusals, discovery and policy never write `blocked`. `relay block URL` on a URL that is not in the registry creates a `blocked` row, so discovery skips it.
-- **One executor.** The census owns `relay.state`, `relay.health` and these thresholds; the rule lives in one place, `core::relay_state`. collect keeps only its socket backoff ([collect.md#backoff](collect.md#backoff)) and writes connection rows, never state. The CLI, and every process that applies a `[collect] relays` list ([scope](#scope)), write only the user's transitions (`relay add`, `block`, `unblock`, `alias`, a listed URL). `import` writes the starting state of addresses new to the installation only ([corpus import](#corpus-import) step 5, [data.md#import](data.md#import)).
+- **One executor.** The census owns `relay.state`, `relay.health` and these thresholds; the rule lives in one place, `core::relay_state`. collect keeps only its socket backoff ([collect.md#backoff](collect.md#backoff)) and writes connection rows, never state. The CLI, and every process that applies a `[collect] relays` list ([scope](#scope)), write only the user's transitions (`relay add`, `block`, `unblock`, `alias`, a listed URL). `import` writes the starting state of addresses new to the installation only ([data.md#import](data.md#import)).
 - **Census not running.** Nothing is judged. States and health stay as they are, collect keeps connecting to `active` relays with its socket backoff, and candidates wait. `status` and the alert on a stopped role name it ([flow.md#alerts](flow.md#alerts)). One census per database: the census holds the PostgreSQL advisory lock `pg_try_advisory_lock(0x626263656e737573)` ("bbcensus") on a session it keeps open, and exits with code 1 if the lock is taken ([deploy.md#more-than-one-host](deploy.md#more-than-one-host)).
 - **A relay that refuses this installation.** The rule is per relay, in this file and in [collect.md#backoff](collect.md#backoff). Refused rounds leave health as it was. The census keeps the time of the first refused round of the current run of refusals of each relay (`refused_since` of `relay_status`, [data.md#postgresql](data.md#postgresql)), and clears it at the next answered or failed round. A round in which collect's live subscription to that relay received at least one event counts as answered for this rule (collect's status row holds the time of the last event on the live socket), so a relay that refuses the census's new connections while collect's live socket streams is never shown as refusing; health still changes only from fresh connections. When every round of a relay has been refused for 7 days in a row (start value), the surfaces show "refuses this installation since <date>" in place of the health word. Such a relay never becomes `down` or `dormant` from refusals, and nothing new is published for it ([nip66.md#cadence](nip66.md#cadence)). The per-host pause of [collect.md#backoff](collect.md#backoff), which both roles obey, doubles up to 6 h, so a refusing host gets a few connections a day.
 - **A relay that blocks this installation.** When every refused round of the 7-day run was HTTP 403 on the upgrade, the relay blocks this installation on purpose ([operators](#operators)). The census then sets the pause of its host to 24 h (`refused_wait` = 86,400 s) and renews it at each further 403; collect drops the actors of that host's relays while the pause is longer than 6 h, so the census's daily re-check is the only connection: one a day per installation. The state stays `active` and health stays as it was. The first round that is not a 403 ends the block: the pause goes back to the refusal rule, and collect takes the relays up again.
@@ -505,11 +488,11 @@ Thresholds that need a live measurement (all start values; the 7-day run of v1.0
 
 | Threshold | Why it is not settled | Measurement |
 |---|---|---|
-| flaky after 1, down after 3; a check every 30 min | The corpus cadence was about 4.6 h, not 30 min; short blips will be more frequent | run lengths of failures and recovery rates over 7 days of rounds |
-| dormant after 7 days | The corpus rates are cut at the end of the window and include monitor-side faults | the same 7 days, then the first month |
+| flaky after 1, down after 3; a check every 30 min | The test corpus cadence was about 4.6 h, not 30 min; short blips will be more frequent | run lengths of failures and recovery rates over 7 days of rounds |
+| dormant after 7 days | The test corpus rates are cut at the end of the window and include monitor-side faults | the same 7 days, then the first month |
 | refuses or blocks this installation after 7 days | No data on how long relays refuse one address | refused rounds per relay and answer over the same 7 days |
 | 5 candidate attempts over 7 days | Junk URLs are now mostly aliases, not failures | candidates by outcome in the first month |
-| alias test: 10 events, 0.9 overlap, `until = now − 300` | Built from the corpus, not from synchronous live REQs | steps 1-3 on the 746 bot-hit hosts and on hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`) |
+| alias test: 10 events, 0.9 overlap, `until = now − 300` | Built from the test corpus, not from synchronous live REQs | steps 1-3 on the catch-all hosts that the census finds and on hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`) |
 
 Release: v0.3 (states, health, the full life cycle, one executor, collect's connection rows as evidence, the refused and the block rules), v0.4 (`relay alias`, the starting states of an import), v0.5 (alias transitions from the live test).
 Decides: R-35, C-CEN-10, C-CEN-21.
@@ -535,11 +518,11 @@ Each fact is measured at its real level. Why: 19,286 URLs are 1,969 hosts and 1,
 
 Rules:
 
-- **One handshake for TLS.** The `ssl_valid` boolean of the Python predecessor came from two separate operations and flipped on 17,153 of 18,206 relays in the corpus (measured). The `verify` result of one handshake replaces it. For `collect`, a certificate error is a connection failure: no session opens over an invalid certificate ([collect.md#dial-guard](collect.md#dial-guard)). The `ssl` check records the certificate facts; no AUTH and no NIP-66 publication is ever sent over an unverified certificate.
+- **One handshake for TLS.** A boolean `ssl_valid` built from two separate operations flipped on 17,153 of 18,206 relays in the test corpus (measured). The `verify` result of one handshake replaces it. For `collect`, a certificate error is a connection failure: no session opens over an invalid certificate ([collect.md#dial-guard](collect.md#dial-guard)). The `ssl` check records the certificate facts; no AUTH and no NIP-66 publication is ever sent over an unverified certificate.
 - **Address-level checks run on change.** `net` and `geo` run when an address is first seen by `dns` or `open`, and again when the database edition changes. A changed address in a `dns` check makes them run in the same round. The result goes to `ip_info`, keyed by (address, edition). Its observation time for publication is the time of the latest `dns` check that returned the address.
 - **Dependencies.** If `open` fails, `read`, `write`, `stored`, `retained` and `http` are `skip` with reason `dependency`. `nip11` still runs (it is a separate HTTP request and tells why a relay is down). `stored` runs only after `write` is `ok`.
 - **Not applicable.** `dns`, `ssl`, `net`, `geo` on overlay networks, and `ssl` on `ws`, are `skip` with reason `not-applicable`.
-- **NIP-11 fields used elsewhere.** `software`, `version`, `supported_nips`, `pubkey`, `self`, `limitation.*` (`max_message_length`, `max_subscriptions`, `max_limit`, `max_event_tags`, `max_content_length`, `auth_required`, `payment_required`, `restricted_writes`, `min_pow_difficulty`, `created_at_lower_limit`, `created_at_upper_limit`), `attributes`, `tags`, `language_tags`, `payments_url`, `fees`. Conformance errors are counted with the NIP-11 conformance rules v1 and stored with `rule_version`. The census is the only role that fetches NIP-11, from v0.5. Before v0.5 nothing fetches it: collect takes the page size and the frame limits from what its probe measures ([collect.md#class](collect.md#class)), and the run harnesses of v0.2 and v0.3 take the software family from the NIP-11 documents of the corpus.
+- **NIP-11 fields used elsewhere.** `software`, `version`, `supported_nips`, `pubkey`, `self`, `limitation.*` (`max_message_length`, `max_subscriptions`, `max_limit`, `max_event_tags`, `max_content_length`, `auth_required`, `payment_required`, `restricted_writes`, `min_pow_difficulty`, `created_at_lower_limit`, `created_at_upper_limit`), `attributes`, `tags`, `language_tags`, `payments_url`, `fees`. Conformance errors are counted with the NIP-11 conformance rules v1 and stored with `rule_version`. The census is the only role that fetches NIP-11, from v0.5. Before v0.5 nothing fetches it: collect takes the page size and the frame limits from what its probe measures ([collect.md#class](collect.md#class)), and the run harnesses of v0.2 and v0.3 take the software family from the NIP-11 documents of the test corpus.
 - **Default set.** `open` and `read` from v0.3; `nip11`, `http`, `dns`, `ssl` from v0.5. `net` and `geo` turn on when the user gives the databases. `write`, `stored` and `retained` only with `write_probe = true`.
 - **What the relay sees.** Every connection and HTTP request of a check carries the `User-Agent` of [identity](#identity), and counts in the connection budget and the per-address table of [pace](#pace).
 - **A failure is never 0 ms.** A phase not reached has no `ms`.
@@ -627,21 +610,21 @@ Release: v0.3 (`open`, `read` and the reason list), v0.5 (the reasons of the oth
 
 HTTP 503 without `Retry-After` is not in the class: it is a failed round like any failed connection, so a dead relay behind a proxy that answers 503 still becomes `down` and then `dormant`.
 
-The stored row is the fact; the class is read from it. A round with a `refused` answer **never changes health**: it is neither answered nor failed ([life cycle](#health-evidence)), it never counts toward `down` or `dormant`, and it is never published. It sets the per-host pause of [collect.md#backoff](collect.md#backoff) (from `Retry-After`, or the millisecond parameter of `rate-limited`, NIP-01, at least 60 s, doubling up to 6 h), which collect and census both obey, because the common relay limits are per IP address. Why: a rate limit is the relay operator's polite "slow down", and the most common relay software sends it on the upgrade. khatru's default allows 1 new connection per 5 min per IP after a burst of 100 and answers HTTP 429 beyond it (`fiatjaf/khatru`, `policies/sane_defaults.go`). The Python monitor, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 (measured, audit study 4, corpus `nip66_rtt` logs). Read as failures, these relays would turn `down` and then `dormant` while they were up.
+The stored row is the fact; the class is read from it. A round with a `refused` answer **never changes health**: it is neither answered nor failed ([life cycle](#health-evidence)), it never counts toward `down` or `dormant`, and it is never published. It sets the per-host pause of [collect.md#backoff](collect.md#backoff) (from `Retry-After`, or the millisecond parameter of `rate-limited`, NIP-01, at least 60 s, doubling up to 6 h), which collect and census both obey, because the common relay limits are per IP address. Why: a rate limit is the relay operator's polite "slow down", and the most common relay software sends it on the upgrade. khatru's default allows 1 new connection per 5 min per IP after a burst of 100 and answers HTTP 429 beyond it (`fiatjaf/khatru`, `policies/sane_defaults.go`). The crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 (measured, audit study 4, test corpus `nip66_rtt` logs). Read as failures, these relays would turn `down` and then `dormant` while they were up.
 
 **Dial guard refusals.** A check that the dial guard refuses is `fail` with reason `blocked-address`. For `open` it counts as a failed round in the [life cycle](#life-cycle): the relay cannot be reached under the rules, so it goes `down` and then `dormant` like any unreachable relay. It is never published ([nip66.md#internal-model](nip66.md#internal-model)).
 
-**Local faults.** These are census-side faults: status `unknown`, reason `monitor`. A SOCKS5 proxy that refuses the connection. An OS "network is unreachable" error (`ENETUNREACH`), which means the census host has no route for that family. Why: in the corpus 70,203 rows of "network is unreachable" were recorded as relay failures (measured); they were almost certainly a missing IPv6 route on the monitor.
+**Local faults.** These are census-side faults: status `unknown`, reason `monitor`. A SOCKS5 proxy that refuses the connection. An OS "network is unreachable" error (`ENETUNREACH`), which means the census host has no route for that family. Why: in the test corpus 70,203 rows of "network is unreachable" were recorded as relay failures (measured); they were almost certainly a missing IPv6 route on the monitor.
 
 **Content-addressed documents.**
 
 | Table | Key | What it holds |
 |---|---|---|
-| `docs` | sha256 of the raw NIP-11 body | the raw bytes and the first time seen. Global, not per relay: the 536 one-document hosts of the corpus store each document once. Change detection uses `doc_norm`, a hash that drops `limitation.created_at_lower_limit` and `limitation.created_at_upper_limit`, which some relays recompute per request (3,784 distinct documents become 2,230 without them, measured). |
+| `docs` | sha256 of the raw NIP-11 body | the raw bytes and the first time seen. Global, not per relay: the 536 one-document hosts of the test corpus store each document once. Change detection uses `doc_norm`, a hash that drops `limitation.created_at_lower_limit` and `limitation.created_at_upper_limit`, which some relays recompute per request (3,784 distinct documents become 2,230 without them, measured). |
 | `certs` | SHA-256 fingerprint of the DER | the DER bytes and parsed columns: subject CN, SAN list, issuer organisation, issuer CN, not before, not after, key type |
 | `ip_info` | (address, database edition) | ASN, AS organisation, prefix, country, latitude, longitude, accuracy radius in km |
 
-No other check result is a document: DNS answers are sorted typed lists in the row (331,184 distinct DNS documents of the corpus become 6,972 without the TTL and with sorted lists, measured).
+No other check result is a document: DNS answers are sorted typed lists in the row (331,184 distinct DNS documents of the test corpus become 6,972 without the TTL and with sorted lists, measured).
 
 The `checks` and `rounds` tables hold kept data from v0.3, with `open` and `read` rows of the census and of collect; the other check types add rows to the same tables at v0.5, with no change of columns.
 
@@ -689,7 +672,7 @@ Not every fact changes at the same speed. Latency changes from minute to minute;
 
 All intervals are start values; the 7-day run of v1.0 sets the `open` + `read` interval from the run lengths of failures. A host-level check runs at the fastest cadence any relay of that host needs. A relay whose host is paused after a `refused` answer gets `skip` with reason `monitor` until the pause ends. A relay that blocks this installation (7 days of HTTP 403 only, [life cycle](#life-cycle)) is checked once a day.
 
-Why 30 min and not every round: for the relays that collect reads, collect's live socket gives the fast signal for free ([life cycle](#health-evidence)); a fresh connection every 5 min would cost each relay 288 connections a day per installation, exactly khatru's refill rate of 1 new connection per 5 min per IP, so every reconnect of collect would then spend the relay's burst. The Python monitor connected about once per 4.6 h, and nostr.watch re-checks a healthy relay when its result is 1 day old (measured, audit study 4, `ref/nostr-watch` relaymon configuration).
+Why 30 min and not every round: for the relays that collect reads, collect's live socket gives the fast signal for free ([life cycle](#health-evidence)); a fresh connection every 5 min would cost each relay 288 connections a day per installation, exactly khatru's refill rate of 1 new connection per 5 min per IP, so every reconnect of collect would then spend the relay's burst. The crawler of the test corpus connected about once per 4.6 h, and nostr.watch re-checks a healthy relay when its result is 1 day old (measured, audit study 4, `ref/nostr-watch` relaymon configuration).
 
 Release: v0.3 (`open` + `read`), v0.5 (the other checks).
 Decides: C-CEN-9.
@@ -701,7 +684,7 @@ The census never probes the relays of one host together, and never puts one mach
 
 1. **Spread.** Each relay has a fixed offset in the 30-min interval: `hash(relay id) mod 30 min`. Fifty real relays on one host spread over the interval.
 2. **Per relay and per host: the shared budget.** Every census connection and HTTP request counts in the connection budget of [collect.md#limits](collect.md#limits), together with collect's: at most 12 new connections per relay per hour, and at most 60 new connections per host per hour from all roles together (start values; the 7-day run of v1.0 sets the final values). The census alone uses 2 per relay per hour. When a host with many relays would pass the host ceiling, the census lengthens its interval for that host: the interval becomes the smallest multiple of 30 min that keeps the host under the ceiling, and `relay show` prints the longer interval. Example: a host with 40 active relays gets 60 min (estimate, without collect's connections). For a relay that collect reads, a longer interval costs little, because collect's socket gives the fast signal. A `refused` answer always wins over the budget: the host pause applies whatever budget is left. Inside the budget the census keeps at most 2 connections to one host at the same time, and at least 1 s between two connection starts (start values). Host names are compared in lower case after the URL rules.
-3. **Per resolved address: the one table.** The census uses the per-address table of [collect.md#limits](collect.md#limits): its connection opens count in the opens per second of an address, and its short check connections count in the other sockets of that address (census 4, collect 12). An address inside the published CDN ranges is exempt from the per-address socket cap; every other rule still holds. The ranges are one small file shipped in the release, `config/cdn-ranges.txt`, built by `gates/seeds/` from the address lists that CDN providers publish (Cloudflare first), refreshed with the seed list before each release and checked for age by the same release check ([seed list](#seeds)). No ASN database and no file from the user is needed. Why the exemption: thousands of unrelated hosts share CDN addresses (3,993 corpus URLs on Cloudflare, measured). Why the cap: one non-CDN address of the corpus carries 52 host names and 1,522 URLs, another 20 hosts and 288 URLs; 8 addresses carry 10 or more hosts (measured, audit study 4, corpus `nip66_dns`).
+3. **Per resolved address: the one table.** The census uses the per-address table of [collect.md#limits](collect.md#limits): its connection opens count in the opens per second of an address, and its short check connections count in the other sockets of that address (census 4, collect 12). An address inside the published CDN ranges is exempt from the per-address socket cap; every other rule still holds. The ranges are one small file shipped in the release, `config/cdn-ranges.txt`, built by `gates/seeds/` from the address lists that CDN providers publish (Cloudflare first), refreshed with the seed list before each release and checked for age by the same release check ([seed list](#seeds)). No ASN database and no file from the user is needed. Why the exemption: thousands of unrelated hosts share CDN addresses (3,993 URLs of the test corpus on Cloudflare, measured). Why the cap: one non-CDN address of the test corpus carries 52 host names and 1,522 URLs, another 20 hosts and 288 URLs; 8 addresses carry 10 or more hosts (measured, audit study 4, test corpus `nip66_dns`).
 4. **Refusals.** A `refused` answer ([check result](#refused)) pauses the whole host for both roles ([collect.md#backoff](collect.md#backoff)). The relays of a paused host get `skip` with reason `monitor` until the pause ends; no health changes.
 5. **Parallel checks per network:** clearnet 200, tor 20, i2p 10, loki 10 (start values).
 
@@ -713,7 +696,7 @@ Decides: R-32, C-CEN-9.
 <a id="write-probe"></a>
 ## The write probe
 
-The only way to know whether a relay accepts, stores and keeps an event from an unknown honest key. Off by default: `[census] write_probe = true` turns it on. An `OK` does not prove storage: in the Python monitor the ephemeral probe was read back on 48% of strfry relays and on 0% of chorus relays (measured), because strfry keeps ephemeral events for 300 s and chorus never stores them. It measured the software.
+The only way to know whether a relay accepts, stores and keeps an event from an unknown honest key. Off by default: `[census] write_probe = true` turns it on. An `OK` does not prove storage: in the test corpus the ephemeral probe was read back on 48% of strfry relays and on 0% of chorus relays (measured), because strfry keeps ephemeral events for 300 s and chorus never stores them. It measured the software.
 
 Three facts for each probe event:
 
@@ -783,7 +766,7 @@ Overlay networks go through a SOCKS5 proxy in a container next to BigBrotr. The 
 | i2p | `socks5h://i2pd:4447` | 45 s | 10 | as tor | later row |
 | loki | `socks5h://lokinet:1080` | 30 s | 10 | as tor | later row |
 
-Timeouts are the Python predecessor's defaults; parallelism values are start values. `dns`, `ssl`, `net` and `geo` have no meaning behind a proxy (no public address, usually no certificate): `skip` with reason `not-applicable`.
+Timeouts are the values of the crawler of the test corpus; parallelism values are start values. `dns`, `ssl`, `net` and `geo` have no meaning behind a proxy (no public address, usually no certificate): `skip` with reason `not-applicable`.
 
 - **Tor off by default.** `networks = ["clearnet", "tor"]` in `[collect]` turns it on; `config env` then gives the `tor` service `scale: 1` ([deploy.md#services](deploy.md#services), [config.md](config.md)); the file that `init` writes carries this line as a comment. `.onion` candidates are recorded anyway, so turning Tor on later validates them at once.
 - **Proxy down.** A proxy that does not accept the connection is a local fault (`unknown`, reason `monitor`); `bigbrotr doctor` names the missing Compose profile.
@@ -808,7 +791,7 @@ geohash_precision = 4                                 # most precise g tag; 0 = 
 
 - The edition is read from the file's metadata (`database_type` and `build_epoch`) and stored with each `ip_info` row. The file is read again when its modification time changes. `bigbrotr doctor` reports a file older than 60 days.
 - Stored: country, latitude and longitude as the database gives them, accuracy radius, ASN, AS organisation, prefix. Not stored: city, region, postal code, time zone, continent (false precision or derived from country).
-- Published: only a geohash whose cell is not smaller than the accuracy radius (20 km → precision 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`. IP accuracy is 20 km for most relays and 200-1,000 km for 3,289 relays (measured). Precision 9 (5 m, the Python default) is false precision. Without an accuracy radius in the file, the precision is `geohash_precision`. See [nip66.md#layer-1](nip66.md#layer-1).
+- Published: only a geohash whose cell is not smaller than the accuracy radius (20 km → precision 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`. IP accuracy is 20 km for most relays and 200-1,000 km for 3,289 relays (measured). Precision 9 (5 m) is false precision. Without an accuracy radius in the file, the precision is `geohash_precision`. See [nip66.md#layer-1](nip66.md#layer-1).
 
 | Geohash precision | Cell (about) |
 |---|---|
@@ -834,7 +817,7 @@ An installation has at most two Nostr keys. Neither is the user's personal key. 
 - **One rule of separation.** The probe key is never the identity key, and never the key of `key_file`. Both roles check it at start, and `config check` reports it as an error (exit 2). Why: relays that allow-list known monitors would answer "open" to the probe, which is false for the public. No other pair must differ.
 - **Why AUTH and NIP-66 share one key.** Both mean "this installation speaking". A relay operator who sees an AUTH and NIP-66 events about the relay from the same npub can connect them; two npubs would hide that. Data read after AUTH is kept apart (`access = auth`, [collect.md#sessions](collect.md#sessions)), so a monitor allow-list cannot pollute any anonymous answer.
 - **Stable, never per session.** The keys stay the same until the user replaces them. Three kinds of AUTH relay exist: (i) any key is accepted (AUTH only to stop anonymous scraping): a stable key gets everything, and the operator can recognise and ban it; (ii) a member list or payment (NIP-43, paid relays): only a key the relay admitted works, so the user imports that key with `key import identity`; (iii) reads for the involved key only (NIP-17: relays SHOULD serve kind 1059 only to the p-tagged user; strfry's shipped configuration does this for kinds 4 and 1059; NIP-78: kinds 78 and 30078 only to their authenticated author): no installation key gets anything, by design. These four kinds are the `restricted` set of [collect.md#spot-checks](collect.md#spot-checks): no session of this installation, anonymous or authenticated, ever claims their absence. The write probe is the one exception where an installation key is the author ([write probe](#write-probe)). A key per session gains nothing in (i), fails in (ii), and only escapes key bans. A key derived per relay is a later row (trigger: a user asks for AUTH without a linkable identity).
-- **AUTH is off by default.** About 2 to 5% of relays declare AUTH: 41 of 1,960 hosts with a NIP-11 document say `auth_required: true` (2.1%, measured, audit study 4, corpus), and 78 of 1,476 relays (5.3%) carry `R auth` in the live NIP-66 feed (measured, audit study 4, 25 monitors, read 2026-12-10). The largest AUTH-gated class of events, direct messages, is closed to every installation key (case iii).
+- **AUTH is off by default.** About 2 to 5% of relays declare AUTH: 41 of 1,960 hosts with a NIP-11 document say `auth_required: true` (2.1%, measured, audit study 4, test corpus), and 78 of 1,476 relays (5.3%) carry `R auth` in the live NIP-66 feed (measured, audit study 4, 25 monitors, read 2026-12-10). The largest AUTH-gated class of events, direct messages, is closed to every installation key (case iii).
 
 **Commands** ([cli.md#key](cli.md#key) has the grammar). `bigbrotr key show` prints the npub of each key, the roles that use it, its file, and the time it was made; at v0.3 and v0.4 it prints "used from v0.5" in place of the roles, because no role uses a key before v0.5, and it is the way to make the off-host copy of the key that `init` wrote. `bigbrotr key new identity` and `bigbrotr key new probe` write a new key file; replacing an existing key prints a warning that relays which allow-listed the old key must be told, and that NIP-66 events signed by the old key stay under the old npub. `bigbrotr key import identity <file>` copies a key the user already has, for example one registered on a paid relay. The commands run in the CLI container, which writes into the `secrets/` folder of the installation; collect and census only read keys, because their container file systems are read-only. A missing key file that a setting needs stops the role with exit 2 and the command that makes it.
 
@@ -1007,7 +990,7 @@ Decides: C-CEN-21.
 <a id="costs"></a>
 ## What the census costs
 
-With the one schedule of [cadence](#cadence): 1,800 `active` relays on about 1,000 host names, 17,000 `dormant` relays (estimates from the corpus and the Python seeder).
+With the one schedule of [cadence](#cadence): 1,800 `active` relays on about 1,000 host names, 17,000 `dormant` relays (estimates from the test corpus).
 
 | Item | Value | Status | Calculation |
 |---|---|---|---|
@@ -1042,7 +1025,7 @@ Decides: none (costs of C-CEN-7, C-CEN-9).
 
 | Release | Test | What it shows |
 |---|---|---|
-| v0.2 | the vectors of [URL rules](#url-rules) and [dial guard](#dial-guard), and the collision check on the 19,286 corpus URLs | [../EXIT.md#v0.2](../EXIT.md#v0.2), row 8 |
+| v0.2 | the vectors of [URL rules](#url-rules) and [dial guard](#dial-guard), and the collision check on the 19,286 URLs of the test corpus | [../EXIT.md#v0.2](../EXIT.md#v0.2), row 8 |
 | v0.3 | `cycle::one_executor` | collect runs alone for 7 simulated days against replay relays that die; `relay.state` and `relay.health` do not change. Then the census runs; it alone moves them |
 | v0.3 | `cycle::refused_never_judges` | a replay relay answers HTTP 429, 403, and 503 with `Retry-After` on the upgrade, `CLOSED rate-limited:`, and a rate `NOTICE`: after 100 rounds its health is unchanged, both roles obey the host pause (`Retry-After` and the NIP-01 parameter included), and after 7 simulated days `relay show` prints "refuses this installation". A replay relay that answers 503 without `Retry-After` becomes `down`, then `dormant` |
 | v0.3 | `cycle::refusing_live_answers` | a replay relay refuses every new connection with HTTP 429 while collect's open live socket keeps receiving events: after 7 simulated days it is not shown as refusing |
@@ -1050,7 +1033,6 @@ Decides: none (costs of C-CEN-7, C-CEN-9).
 | v0.3 | `cycle::health_needs_answer` | a replay relay that returns 101 and never answers a `REQ` becomes `flaky`, then `down`; one that answers `CLOSED auth-required:` stays `up` |
 | v0.3 | `cycle::collect_rows_by_time` | collect rows (`method = collect-v1`) of a dying relay make it `flaky`, then `down`; 9 failed collect rows inside rounds stored as `unknown` give no failed round; `relay_state_log` equals what `core::relay_state` computes again from the stored `checks` (both writers) and `rounds` |
 | v0.3 | `cycle::outage_drill` | census and collect both run; all egress of the host is dropped for 40 min: the rounds are stored as `unknown`, collect's rows of those 40 min are not evidence, and no relay changes state or health. At v0.5 the same test also proves that nothing is published |
-| v0.4 | `cycle::corpus_undecided_dormant` | an import marks an address undecided: it starts `dormant` with reason `corpus-undecided`, and an answered daily re-check leaves it `dormant` |
 | v0.4 | `cycle::operator_alias` | `relay alias A --of B` makes A an alias with reason `operator` and a new mapping version; `relay alias A --none` makes it `active` again with another version; a target on another host changes nothing (exit 2). The statistics side of the undo is the test of [data.md#canonical](data.md#canonical) |
 | v0.5 | `probe::read_back_authenticated` | a replay relay serves kind 30078 only to its authenticated author: `stored` and `retained` are `ok`, never `missing`; an empty read-back after an `after-auth` write is `skip` `not-applicable` |
 
@@ -1058,8 +1040,8 @@ Decides: none (costs of C-CEN-7, C-CEN-9).
 
 - v1.0, the 7-day run on every relay of the registry ([../EXIT.md#v1.0](../EXIT.md#v1.0)). It sets the thresholds of [life cycle](#life-cycle) and [cadence](#cadence). Its census part reads `checks` (rows of both writers) and `rounds`; its connection counts per relay and host per hour come from the `open` rows of `checks`.
 - v0.3, the census rows on replay relays ([../EXIT.md#v0.3](../EXIT.md#v0.3), row 9): the gate tests of v0.3 above; and the census part of the 65-min run on every relay of the registry (row 11).
-- v0.4: the corpus import ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4: every corpus URL keeps its own relay id, the alias rows and the first aliases of the map equal the corpus-v1 map of 5,232 URLs on 297 relays, the 3,941 undecided addresses are `dormant`) and the gate tests of v0.4 above (row 9).
-- v0.5: the census checks on replay relays (row 5) and, on staging, 5,000 candidates validated, the alias test that decides every corpus alias and every undecided address, and 5 Tor relays measured ([../EXIT.md#v0.5](../EXIT.md#v0.5) row 6).
+- v0.4: the round trip between two installations ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4: every relay keeps its id, and the alias states follow the import rule of [data.md#import](data.md#import)) and the gate tests of v0.4 above (row 9).
+- v0.5: the census checks on replay relays (row 5) and, on staging, 5,000 candidates validated, the alias test on real relays that the census finds (hosts with many names, catch-all hosts), and 5 Tor relays measured ([../EXIT.md#v0.5](../EXIT.md#v0.5) row 6).
 - v1.0, every check on at least 1,500 relays in the 7-day run, which sets the thresholds of the other checks ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 3).
 
 ```
@@ -1080,7 +1062,7 @@ Decides: none.
 - Open: the thresholds of the life cycle and the 30-min interval are set by the 7-day run of v1.0; the thresholds of the alias test and of the other checks by the v1.0 runs (start values above). No stage waits for them.
 - Open: the probe kind (30078 or a dedicated kind) and the AUTH behaviour of the probe wait for a live test (R-36).
 - Open: whether hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`) refuse the random path of step 1; measured in the alias run.
-- Open: S28, one census round on all 19,286 corpus relays: bytes per row and round duration.
+- Open: S28, one census round on all 19,286 relay URLs of the test corpus: bytes per row and round duration.
 - Open: the number of seed lines that pass the criteria ([seed list](#seeds)).
 
 Release: v0.5

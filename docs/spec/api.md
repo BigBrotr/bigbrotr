@@ -3,7 +3,7 @@
 
 This file specifies every way a program reads an installation: the documents that the CLI and the HTTP API share, the HTTP API, read-only SQL, the export files, and the later protocol surfaces (archive relay, NIP-50 search). It also says how an agent reads an installation through the official ClickHouse MCP server. The web interface is in [web.md](web.md). The command grammar of `bigbrotr sql`, `bigbrotr export` and the read commands is in [cli.md](cli.md). The `[serve]` keys are in [config.md](config.md). The threats and their tests are in [security.md](security.md).
 
-Response bodies in this file are examples: the field names and the shape are the specification, the values are invented. Latencies marked `(measured)` come from the statistics study on the development disk (a virtual disk on SATA SSDs), full corpus of 167.4 M events and 1.62 G sightings after the alias merge, with a writer at 300 k sightings/s and 20 k events/s.
+Response bodies in this file are examples: the field names and the shape are the specification, the values are invented. Latencies marked `(measured)` come from the statistics study on the development disk (a virtual disk on SATA SSDs), full test corpus of 167.4 M events and 1.62 G sightings after the alias merge, with a writer at 300 k sightings/s and 20 k events/s.
 
 Release: v0.3 to v0.9, as in [Releases](#releases).
 
@@ -79,7 +79,7 @@ The core knows one path per filter shape. It takes the first path in the table t
 | The filter has | Path | Measured, p50 / p99 (clients) | Release |
 |---|---|---|---|
 | `ids` | `id_index` (8-byte id prefix, granules of 256 rows) → key of `events` | 5.5 / 10.3 ms (1); 83.7 / 183.5 ms (128) (measured) | v0.3 (`event`), v0.4 (core) |
-| `addresses` | key of `events` (kind, pubkey), then `d`; the current-state rules of [data.md#current-state](data.md#current-state), future rule included | latest kind 0 of one pubkey 1–4 ms warm, 36 ms cold (measured, corpus) | v0.3 (`event`), v0.4 (core) |
+| `addresses` | key of `events` (kind, pubkey), then `d`; the current-state rules of [data.md#current-state](data.md#current-state), future rule included | latest kind 0 of one pubkey 1–4 ms warm, 36 ms cold (measured, test corpus) | v0.3 (`event`), v0.4 (core) |
 | `authors` + `kinds` | key of `events` (kind, pubkey, created_at, id) | (estimate) 10 to 50 ms | v0.4 |
 | `authors` without `kinds` | `by_author` (pk8, created_at, kind, id8) → `events` | 4 to 7 ms single client, with bodies (measured); `author_kind` fallback 37 ms p50 (measured) | v0.4 |
 | one single-letter tag (`#e`, `#p`, `#t`, …) | `tags` (name, value, created_at, …) → `events` | 4.1 / 17.6 ms (1); 39.3 / 126.1 ms (128) (measured) | v0.4 |
@@ -710,7 +710,7 @@ Parameters, with the words of [Conventions](#conventions): `since`, `until` (day
 
 Every statistics document has `complete_to` (the last insert day the job finished), `cut` and `cite` ([Citing a number](#cut)). A document whose numbers depend on what was asked carries `coverage`, one item per month `{month, relays_covered, relays_collected, low_coverage}` (per month and kind for `replication`), with the definitions of [Denominators](#denominators). Statistics count what was observed: rows later removed by `prune` or `keep` stay in the counts until a rebuild is asked for ([statistics.md#rebuild](statistics.md#rebuild)). One exception: an import is not an observation, so `prune --import N` starts a rebuild of the statistics tables without the rows of import N, and the cut then no longer lists N. A question of a later release: `404 not-found`. A table that is being rebuilt: `503 index-incomplete` with the age of the last good state.
 
-`deletions`: `requests` counts kind 5 and kind 62 events per `created_at` month from `kind_day`; one request can name many targets, and many requests can name one. `targets` is the number of distinct targets in `deletion`, by type (an event id, an address, an author who vanished). `marked` counts the current winners of `current` that a request marks (measured on the corpus: 84,732 deleted by id, 742,580 by address, in 8.5 s, [statistics.md#deletion](statistics.md#deletion)). The number of events in the whole record that requests mark is a scan, so it is a SQL recipe ([Recipes](#sql-recipes), recipe 11), not a field.
+`deletions`: `requests` counts kind 5 and kind 62 events per `created_at` month from `kind_day`; one request can name many targets, and many requests can name one. `targets` is the number of distinct targets in `deletion`, by type (an event id, an address, an author who vanished). `marked` counts the current winners of `current` that a request marks (measured on the test corpus: 84,732 deleted by id, 742,580 by address, in 8.5 s, [statistics.md#deletion](statistics.md#deletion)). The number of events in the whole record that requests mark is a scan, so it is a SQL recipe ([Recipes](#sql-recipes), recipe 11), not a field.
 
 `stats.relay/1` is one object for one relay, with the same field names as the rest of this file:
 
@@ -793,7 +793,7 @@ $ curl -s http://localhost:7070/v1/meta
   "access": "public",
   "provenance": [ { "from_day": "2026-01-02", "to_day": null, "mode": "all" } ],
   "levels": { "default": "full", "rules": { "encrypted": "lean", "20000-29999": "skip" } },
-  "imports": [ { "src": 1, "name": "corpus-v1", "day": "2027-01-12" } ],
+  "imports": [ { "src": 1, "name": "export:staging", "day": "2027-01-12" } ],
   "surfaces": { "api": true, "web": true, "census": "full", "geo": false, "relay": false, "search": "disabled" },
   "statistics": { "complete_to": "2026-12-09" },
   "budget": { "max_rows_to_read": 20000000, "max_time_ms": 5000 },
@@ -1147,7 +1147,7 @@ Decides: —
 <a id="sql-recipes"></a>
 ### Recipes
 
-The documentation ships SQL recipes: the fourteen questions below and the reference analyses. Each recipe runs in a test against a test database. After the corpus import (the converter outside the binary, then `bigbrotr import`, [data.md#import](data.md#import)), the reference analyses A01 to A08 give the same numbers in ClickHouse as DuckDB gives on the corpus Parquet: on bucket 00 at v0.4 ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4), on the whole corpus at v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 19). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
+The documentation ships SQL recipes: the fourteen questions below and the reference analyses. Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers on two installations after an export of one and its import into the other ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4). At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 19). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
 
 ```sql
 -- 1. One event by id (q-1)
@@ -1236,7 +1236,7 @@ Decides: C-API-1 (raw tables plus `bb` views), C-API-2 (`bb`), C-API-3 (`bigbrot
 <a id="export"></a>
 ## Export files
 
-`bigbrotr export` writes a self-contained folder for analysis outside ClickHouse, a readable copy without the system, and moving data between installations ([cli.md](cli.md) for the command). The real backup is `bigbrotr backup` ([deploy.md](deploy.md)). `bigbrotr import` reads the same folder; the converter of the Python corpus writes this format too ([data.md#import](data.md#import)).
+`bigbrotr export` writes a self-contained folder for analysis outside ClickHouse, a readable copy without the system, and moving data between installations ([cli.md](cli.md) for the command). The real backup is `bigbrotr backup` ([deploy.md](deploy.md)). `bigbrotr import` reads the same folder ([data.md#import](data.md#import)).
 
 ```text
 exports/2026-11/
@@ -1284,7 +1284,7 @@ $ duckdb -init ./exports/2026-11/views.sql
 D SELECT kind, level, count(*) AS events, count(content) AS with_content FROM bb.event GROUP BY ALL ORDER BY kind;
 ```
 
-A query written against the instance's `bb.*` views runs on the export with no change. Measured reference: the Python corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
+A query written against the instance's `bb.*` views runs on the export with no change. Measured reference: the test corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
 
 Exit tests: an export read with DuckDB has the schema and counts of its manifest; export then import gives the same rows ([data.md](data.md)); two exports of the same cut have equal file lists and checksums ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 5). At size, the full-density month goes through export and import in several orders with equal rows ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 6).
 

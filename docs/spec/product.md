@@ -21,7 +21,7 @@ BigBrotr is that crawler and that archive, done once, for everyone. It is open-s
 | Never past your limits | Memory, disk, bandwidth and connections have a ceiling. Near a ceiling BigBrotr slows down; it does not crash and does not lose data without a trace. |
 | Honest answers | What it did not ask a relay is "unknown", never "zero". Every number names the coverage it rests on. |
 
-**One body, many sightings.** The same event arrives from many relays. BigBrotr verifies it, stores its body once, and writes one small row per relay: the sighting. On the whole Python corpus an event was seen on 9.69 relays after the alias merge (measured; 23.08 before the merge). Sightings are the part no relay gives back later: what is not recorded when it passes is lost. A sighting from NIP-77 reconciliation (method `neg`) proves that the relay announced the event without downloading the body again ([collect.md#nip77](collect.md#nip77)).
+**One body, many sightings.** The same event arrives from many relays. BigBrotr verifies it, stores its body once, and writes one small row per relay: the sighting. On the whole test corpus an event was seen on 9.69 relays after the alias merge (measured; 23.08 before the merge). Sightings are the part no relay gives back later: what is not recorded when it passes is lost. A sighting from NIP-77 reconciliation (method `neg`) proves that the relay announced the event without downloading the body again ([collect.md#nip77](collect.md#nip77)).
 
 Release: v0.1 (the record), v0.3 (the first stage that installs), v1.0 (data kept from here)
 
@@ -35,12 +35,12 @@ Decides: C-PRD-1, C-PRD-9, C-PRD-12
 - Services disappear. An installation of one's own depends on nobody.
 - Relay monitors see little: the NIP-66 feed lists 5 Tor relays, 0 I2P and 0 Lokinet (measured 2026-12).
 
-The Python predecessor collected a real archive and is the measure of what not to do again. Its limits came from design choices, not from Nostr:
+The test corpus was collected by an earlier crawler. Its limits came from design choices, not from Nostr, and they are the measure of what not to do again:
 
-| Fact of the Python predecessor | Value | What BigBrotr does instead |
+| Fact of the crawler of the test corpus | Value | What BigBrotr does instead |
 |---|---|---|
-| Events collected, 2026-03-15 to 2026-06-15 | 167,425,709 (measured) | the first test corpus and an import source ([cli.md#import](cli.md#import)) |
-| Sightings (relay, event) | 3,864,316,584 (measured); 1.62 G after the alias merge | rows of 5.38 B in ClickHouse after the alias merge (measured, whole corpus; [data.md#sightings](data.md#sightings)) |
+| Events collected, 2026-03-15 to 2026-06-15 | 167,425,709 (measured) | the test corpus: the source of measured numbers, studies, load tests and fixtures, never an input of the product ([README.md#vocabulary](README.md#vocabulary)) |
+| Sightings (relay, event) | 3,864,316,584 (measured); 1.62 G after the alias merge | rows of 5.38 B in ClickHouse after the alias merge (measured, whole test corpus; [data.md#sightings](data.md#sightings)) |
 | Relay URLs | 19,286 on 1,969 host names (measured) | a registry with URL rules v1 and aliases ([census.md](census.md)) |
 | Collection speed | 21 events/s on average: 167,425,709 events in 92 days (7,948,800 s); 224 events/s in the busiest 48 h: 38,668,488 events first seen from 2026-03-15 14:18 UTC (measured on the archive, first `seen_at` of each event); 40 relays in parallel (configured: `max_tasks` 30 clearnet + 10 Tor) | one actor per relay with a persistent socket, thousands in parallel |
 | Events downloaded per event kept | 3.4 (measured) | NIP-77 first, then each missing body once ([deploy.md#sizing](deploy.md#sizing)) |
@@ -58,16 +58,16 @@ Twelve rules. When two proposals conflict, the principle decides.
 
 | # | Principle | Why | In practice |
 |---|---|---|---|
-| P1 | The product is the repository | The Python predecessor had no known outside installer: it needed 32 GB and PostgreSQL tuned by hand. | One `compose.yaml`, `bigbrotr init`, `docker compose up -d`. A release that does not install from its documentation is not released. |
+| P1 | The product is the repository | The crawler of the test corpus had no known outside installer: it needed 32 GB and PostgreSQL tuned by hand. | One `compose.yaml`, `bigbrotr init`, `docker compose up -d`. A release that does not install from its documentation is not released. |
 | P2 | One architecture at every size | A second small variant (LilBrotr) meant a second schema and two paths to keep alive. | Laptop and server use the same binary, engines and schema. Values in the file change, never the program. |
 | P3 | Few choices, good defaults | The original Rust plan had 983 lines of TOML and a resolver of 1,379 lines. | `init` asks four questions: which relays, what to store, how far back, how much memory. Every other key has one default, the value the project runs itself, with its reason next to it ([config.md#defaults](config.md#defaults)). Engines, schema, formats and protocols are the same for everyone; every other number is a written constant. |
-| P4 | Every resource has a ceiling | Without a memory limit, a leak in the Python predecessor reached 54 GB. | Byte permits, memory shares per role, disk thresholds. Near a ceiling history slows first, then live; never a crash from exhaustion ([flow.md](flow.md)). |
+| P4 | Every resource has a ceiling | Without a memory limit, a leak in the crawler of the test corpus reached 54 GB. | Byte permits, memory shares per role, disk thresholds. Near a ceiling history slows first, then live; never a crash from exhaustion ([flow.md](flow.md)). |
 | P5 | No silent loss | Data lost without a trace makes every statistic that counts it false. | Every row has a content key: a crash or a replay repeats work, never a wrong row. A gap becomes a session with its outcome. |
 | P6 | Unknown is not zero | "Relay R does not have E" and "R was not asked" look the same unless the asking is recorded. | Sessions are the only proof of coverage. Every answer separates seen, not seen in a covered window, and unknown. |
 | P7 | Verify at entry, on the whole event | A verification cache in a Nostr library let forged events pass (RUSTSEC-2026-0224). | The id is computed again from the received bytes and the signature is checked before any write, also for kinds stored without content ([collect.md#verification](collect.md#verification)). |
-| P8 | Every byte downloaded once | The Python method downloaded 3.4 events per event kept; for the full history that is 416 TB (estimate). | Ids first (NIP-77), then only the missing bodies. Signed, received and inserted times stay separate. |
-| P9 | One engine, one job | The Python predecessor kept data and indexes in one PostgreSQL, with 9 index inserts per row and one writer. | ClickHouse is the store of record and the read engine; PostgreSQL holds coordination (megabytes); Parquet is only an export format. No RocksDB, no DuckLake. |
-| P10 | Numbers only if measured, with their status | The Python predecessor's README, blog and tools gave three different relay counts. | Documentation and output write "estimate" next to an estimate (`config check`, `init`); `init` reads the network rate from the header of the seed list, never from a constant. |
+| P8 | Every byte downloaded once | The crawler of the test corpus downloaded 3.4 events per event kept; for the full history that is 416 TB (estimate). | Ids first (NIP-77), then only the missing bodies. Signed, received and inserted times stay separate. |
+| P9 | One engine, one job | The crawler of the test corpus kept data and indexes in one PostgreSQL, with 9 index inserts per row and one writer. | ClickHouse is the store of record and the read engine; PostgreSQL holds coordination (megabytes); Parquet is only an export format. No RocksDB, no DuckLake. |
+| P10 | Numbers only if measured, with their status | The README, blog and tools of the crawler of the test corpus gave three different relay counts. | Documentation and output write "estimate" next to an estimate (`config check`, `init`); `init` reads the network rate from the header of the seed list, never from a constant. |
 | P11 | Command line first | The original Rust plan wrote 3,912 lines of interface before it connected to the first relay. | Every operator flow exists as a command with `--json` before a web page shows it. The HTTP API and the web pages arrive at v0.6, on the same query core as the CLI reads of v0.4 ([web.md](web.md)). |
 | P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It publishes NIP-66 (later NIP-85) only with the identity key and an explicit setting ([nip66.md#enable](nip66.md#enable)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
 
@@ -122,7 +122,7 @@ Where the 15 services of the original Rust plan went:
 | synchronizer | collect: live, paged REQ, NIP-77, revisits, audit, `refetch` | v0.1 to v0.5 |
 | ingest owner | collect write chain: at-least-once, 2 s epochs, content keys | v0.1 |
 | indexer | no separate role: the chain writes ClickHouse; maintain rebuilds `id_index` and `tags` | v0.2 |
-| importer | the command `bigbrotr import` (export folders, JSONL); the Python corpus goes through a converter outside the binary that writes an export folder | v0.4 |
+| importer | the command `bigbrotr import` (export folders, JSONL) | v0.4 |
 | exporter | the command `bigbrotr export` | v0.4 |
 | deriver | maintain: the statistics job per insert day; the query core reads current state | v0.4 (first set), v0.5 (second set), v0.8 |
 | ranker | maintain job | v0.10 |
@@ -159,13 +159,13 @@ Decides: —
 <a id="users"></a>
 ## Who installs it
 
-Seven users, derived from what comparable software is used for, what its users ask for, what the corpus holds, and what the principles rule out. They differ on two aims: the scope of relays (one or a few, or the whole network) and what is kept. They are seven answers to the same four questions, not seven products. There is no telemetry in this field, so how common each user is stays a judgement; the design does not depend on it. The first stage that installs (v0.3) is built for the network researcher with the whole network: it is the hardest case and the product's sentence.
+Seven users, derived from what comparable software is used for, what its users ask for, what the test corpus holds, and what the principles rule out. They differ on two aims: the scope of relays (one or a few, or the whole network) and what is kept. They are seven answers to the same four questions, not seven products. There is no telemetry in this field, so how common each user is stays a judgement; the design does not depend on it. The first stage that installs (v0.3) is built for the network researcher with the whole network: it is the hardest case and the product's sentence.
 
 | # | User | Wants | Evidence | `init` flags and file edits | First full use |
 |---|---|---|---|---|---|
 | A | Network researcher | replication, availability, deletions, censorship, growth of the network | a research crawl of 712 relays (Wei and Tyson, arXiv 2402.05709); the statistics dashboard of Pensieve | the default installation: `init --yes` ([example](config.md#example-default)) | v0.3 (`event`, `bigbrotr sql`); v0.4 (statistics with coverage, export); v0.5 (audit, loss data) |
 | B | Corpus builder | a dataset of events to export (Parquet, JSONL) for search, machine learning or a dump | the open issues of Pensieve: Parquet and JSONL export, manifests, provenance of releases | the default installation; provenance stays on: it costs 10 to 15% of the bytes per event (estimate) and keeps history cheap | v0.4 (`export`) |
-| C | Monitor and relay directory | which relays are alive and what they support; publish NIP-66 | nostr.watch; 55 authors published kind 10166 in 92 days (measured, corpus) | `init --store nothing`; then `[census.publish] enabled = true` with `relays`, and `[identity]` | v0.5 |
+| C | Monitor and relay directory | which relays are alive and what they support; publish NIP-66 | nostr.watch; 55 authors published kind 10166 in 92 days (measured, test corpus) | `init --store nothing`; then `[census.publish] enabled = true` with `relays`, and `[identity]` | v0.5 |
 | D | Relay operator | is my relay reachable, is its NIP-11 right, is a copy of its events safe, direct messages included | strfry issues: archival relay, retention, import from another relay; Haven and Citrine are sold on backup | `init --relay wss://my.relay --encrypted full` ([example](config.md#example-relay)); the secret files `notify_url` and `heartbeat_url` | v0.3 (copy with history, alerts); v0.5 (checks, NIP-11 conformance, NIP-66) |
 | E | Community archive or mirror | keep a community's relays whole and serve them back to clients | the strfry issue "archival relay (preventing deletes)" | `init --relay <url>` once per relay, `--encrypted full` | v0.3 (collection); v0.4 (export); v0.5 (audit); v0.9 (archive relay) |
 | F | Service developer | profiles, follow lists, relay lists (outbox model), a relay directory | services that index relay lists and profiles | `init --kinds 0,3,10002,10050`; `init` adds kinds 5 and 62 at `lean` ([example](config.md#example-kinds)) | v0.4 (query core, current state); v0.6 (HTTP API, OpenAPI) |
@@ -210,9 +210,9 @@ Decides: C-PRD-2, C-PRD-5, C-PRD-6, C-PRD-7, C-PRD-8
 Enter at every question gives the default installation, which is exactly the key defaults: the whole network (`"discovered"`; at v0.3 and v0.4 it means the relays of the seed list plus the relays the user adds, and discovery from events arrives at v0.5), every kind `full` except the encrypted kinds (`lean`) and the ephemeral kinds (`skip`), all history, provenance on, clearnet, and memory equal to the computed need. Why:
 
 - It is the product's sentence and the v0.3 target.
-- The 20 best hosts give only 64.8% of the distinct events (measured, corpus by host), so a small default is a biased sample with no relay statistics worth reading.
+- The 20 best hosts give only 64.8% of the distinct events (measured, test corpus by host), so a small default is a biased sample with no relay statistics worth reading.
 - With sockets computed from the relays and the bandwidth, the whole network needs about 11 GB of memory at 3 M events a day (estimate, [config.md#shares](config.md#shares)).
-- `encrypted = "lean"` keeps every byte an analysis can read and drops the ciphertext, 43.5% of the raw content bytes (measured, corpus).
+- `encrypted = "lean"` keeps every byte an analysis can read and drops the ciphertext, 43.5% of the raw content bytes (measured, test corpus).
 
 On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 8 GB of RAM, the best 20 relays of the seed list at `"6GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
 
@@ -230,7 +230,7 @@ The stages are tagged `0.x.0` (v0.1 to v0.10) and `1.0.0` (v1.0). Each serves on
 | v0.1 | tracer | (developers only) collect live from 20 listed relays, verify every event, write the record, and prove it with `bigbrotr doctor --json` and an independent oracle that confirms the record |
 | v0.2 | engine | (developers only) fetch history by paged REQ and NIP-77 under flow control from 200 relays, with no silent loss on a paused socket and spot checks of every history session; the logical model is settled: columns, types, enum values, the version rule, `ins`, `src`, the meaning and statuses of sessions, relay identity (URL rules v1) |
 | v0.3 | keep | install with Compose on amd64 from the documentation; answer four questions; collect live and history from every relay of the registry (the seed list and the relays the user adds) and store the data, with the minimal census (open and read health, the life cycle, the canary); back up, verify the backup and restore; see `status` and `doctor`, and get alerts at a notify URL and a heartbeat at a dead-man service; read with `bigbrotr sql` (reader user, base `bb.*` views), `event` and `relay show`, `relay list`; free space with `prune --before`. The first stage that installs from the documentation; the physical layout is settled at its close. Known limit: no automatic deletion; `status` counts down to the history guard, `DiskLow` warns 14 days before, and `prune --before` frees space at once ([config.md#prune-keep](config.md#prune-keep)) |
-| v0.4 | read | read with `author`, `coverage`, `stats` and `query` on the query core; the first statistics with their coverage (replication, active authors, deletions, overlap) and the current state; cite a statistic with its cut and `as_of`; `export`, and `import` of export folders and JSONL (the Python corpus enters as an export folder); `keep` by duration or by size |
+| v0.4 | read | read with `author`, `coverage`, `stats` and `query` on the query core; the first statistics with their coverage (replication, active authors, deletions, overlap) and the current state; cite a statistic with its cut and `as_of`; `export`, and `import` of export folders and JSONL; `keep` by duration or by size |
 | v0.5 | observatory | run the full census: discovery, the alias test, every check, the write probe; publish NIP-66; reach Tor relays; answer AUTH with the identity key and name the installation in `[identity]`; the audit, the loss data per relay and `refetch`; the second statistics set; `prune` by kind, author, id and provenance; a monitor-only installation |
 | v0.6 | surfaces | read through the HTTP API (resources named by the question) and OpenAPI, and the web pages with one search box for any identifier; publish an instance in public mode with its own reader user and the `proxy` Compose profile; run on arm64 |
 | v0.7 | stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify attested releases with an SBOM; every critical mechanism outside the record path reviewed by someone who did not build it (the record path at v1.0) |
@@ -330,7 +330,7 @@ Decides: C-DEP-3, R-55
 
 **Documentation site.** Markdown in `docs/` of this repository, built to a static site in the project style on GitHub Pages. The command and configuration references are generated from the binary. Every command shown in the documentation runs in a test. First version at v0.3: install, configure, operate, alerts, upgrade, and the operators page `https://bigbrotr.com/operators` that the `User-Agent` names. At v0.4: the SQL reference, one page "question → view" first, and the recipes. One site: `/` landing page, `/operators`, `/docs/`, `/design/`, `/demo/`.
 
-**Project site and domains.** One site, from this repository. The owner points `bigbrotr.com` to it when v0.3 ships; `docs.bigbrotr.com` redirects to `bigbrotr.com/docs/`. Until then the old site stays and the README says that the Python version is archived.
+**Project site and domains.** One site, from this repository. The owner points `bigbrotr.com` to it when v0.3 ships; `docs.bigbrotr.com` redirects to `bigbrotr.com/docs/`. Until then the old site stays.
 
 **The documentation site URL.** One constant in the binary and in this specification: `https://bigbrotr.com`. Every other URL is built from it: the operators page `https://bigbrotr.com/operators` (not versioned, because relay operators follow it from the `User-Agent` of every release), the versioned reference `https://bigbrotr.com/docs/<version>/`, and the alert pages `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>` that the `doc` field of an alert links ([flow.md#alerts](flow.md#alerts)). The `User-Agent` is `bigbrotr/<version> (+https://bigbrotr.com/operators)` ([config.md#identity](config.md#identity)).
 
@@ -338,7 +338,7 @@ Decides: C-DEP-3, R-55
 
 **The design directory.** `design/study/system/` (tokens, components) is a build input of the web interface and of the documentation site and stays; `design/study/tools/build.py --check` checks it. This specification is the home of the product content.
 
-**Repositories and issues.** One repository, `BigBrotr/bigbrotr`, holds code, documentation, design, plan and issues. A second repository needs three conditions at once: other users, another release rhythm, no shared build input; a new one always needs the owner's agreement. Issues live only in GitHub issues of this repository: a milestone is a stage; types Bug, Feature, Task; five labels: `needs-owner`, `blocked`, `critical`, `correctness`, `later`. An issue is ready when its dependencies are closed, whatever its stage ([../../DECISIONS.md](../../DECISIONS.md)). The closed issues of the Python version stay as history.
+**Repositories and issues.** One repository, `BigBrotr/bigbrotr`, holds code, documentation, design, plan and issues. A second repository needs three conditions at once: other users, another release rhythm, no shared build input; a new one always needs the owner's agreement. Issues live only in GitHub issues of this repository: a milestone is a stage; types Bug, Feature, Task; five labels: `needs-owner`, `blocked`, `critical`, `correctness`, `later`. An issue is ready when its dependencies are closed, whatever its stage ([../../DECISIONS.md](../../DECISIONS.md)).
 
 | Output | Ships | Where and when | If not: the trigger |
 |---|---|---|---|
@@ -347,7 +347,6 @@ Decides: C-DEP-3, R-55
 | `proxy` Compose profile: a reverse proxy with automatic HTTPS for public mode | yes, optional | v0.6 | — |
 | SQL reference and recipes: the ten questions and the reference analyses A01 to A08 | yes | `docs/`, v0.4; each recipe runs in a test | — |
 | How to use the official ClickHouse MCP server with the reader user | yes | `docs/`, v0.4 | — |
-| Corpus converter: the Python Parquet corpus to an export folder | yes, for the owner | outside the binary, v0.4 | — |
 | Replay server and load test | yes, for contributors | `crates/replay/`, `tests/load/`; not in the release image | — |
 | Logo, share images | yes | `design/brand/` | — |
 | Grafana dashboards | no | — | a user asks; `status`, the web status page and the alert rules cover operation |

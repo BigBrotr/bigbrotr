@@ -384,19 +384,19 @@ Decides: C-DEP-3
 <a id="sizing"></a>
 ## Sizing
 
-Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the corpus values and a network rate of 3 M new events a day.
+Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day.
 
-**Bytes per kind group.** The estimate is built per kind group, not per level, because the content bytes are not spread evenly. The coefficients are those of [data.md#kind-groups](data.md#kind-groups). The `encrypted` group is the list of [config.md#encrypted](config.md#encrypted): 9.8% of events, 43.5% of the raw content bytes and 59.5% of the compressed content (measured, audit study 1, corpus buckets 00 and 01).
+**Bytes per kind group.** The estimate is built per kind group, not per level, because the content bytes are not spread evenly. The coefficients are those of [data.md#kind-groups](data.md#kind-groups). The `encrypted` group is the list of [config.md#encrypted](config.md#encrypted): 9.8% of events, 43.5% of the raw content bytes and 59.5% of the compressed content (measured, audit study 1, test corpus buckets 00 and 01).
 
 | Part of a stored event | Bytes per received event | Source |
 |---|---|---|
 | The event without content (id, pubkey, `created_at`, kind, tags, signature: a `lean` body) | about 169 B | estimate from the measured columns (`9-statistics.md` §1.1) |
-| Content of the `encrypted` group | about 165 B | the whole list holds 59.5% of the content column (278 B per event, measured); audit study 1, corpus bucket 00, Parquet ZSTD(6) as a proxy within 8% of ClickHouse ([data.md#kind-groups](data.md#kind-groups)) |
+| Content of the `encrypted` group | about 165 B | the whole list holds 59.5% of the content column (278 B per event, measured); audit study 1, test corpus bucket 00, Parquet ZSTD(6) as a proxy within 8% of ClickHouse ([data.md#kind-groups](data.md#kind-groups)) |
 | Content of every other kind | about 113 B | the same study: 40.5% of 278 B |
-| `full` body, all three parts | 447 B | measured, whole corpus, after compaction (`9-statistics.md` §1.1); corpus content is short (539 B raw mean), newer data is larger |
+| `full` body, all three parts | 447 B | measured, whole test corpus, after compaction (`9-statistics.md` §1.1); test corpus content is short (539 B raw mean), newer data is larger |
 | `meta` body | about 42 B | estimate: the measured id, pubkey, time and kind columns |
 | Sightings, at r relays per event | 5.38 B per row measured (times in seconds); about 6.6 B with millisecond live times; 64 B per event at r = 9.69 | measured `9-statistics.md` §1.1; +1.25 B per row estimate (`5-infra-probe.md` M9) |
-| r, relays per event | 9.69 on the whole corpus with aliases mapped to their relay | measured (`9-statistics.md` §1.2); 23.08 per address |
+| r, relays per event | 9.69 on the whole test corpus with aliases mapped to their relay | measured (`9-statistics.md` §1.2); 23.08 per address |
 | Locators and statistics tables | 117 B at `full` and `lean` (`id_index` 16.3 B and `tags` 37 B measured; the rest estimate from 5.3 GB + 5.4 GB on 167.4 M events); 80 B at `meta` (no tags) | measured and estimate |
 | Other record (sessions, relays, checks) | 15 B | estimate |
 | One copy on the wire (live JSON) | 2,500 B | estimate from samples (1,477 to 3,056 B) |
@@ -413,17 +413,17 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 10 + 117 + 15 = 424 B | 25 GB | 148 GB (180 days) | 0.23 TB | 6 GB |
 | the default at the planning rate | about 1,800 · 10 M · 9.69 | 478 B (4.8 GB a day) | 145 GB | 669 GB | 7.4 TB | 15 GB |
 
-Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.6 B per copy (64 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
+Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.6 B per copy (64 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
 
 The smallest supported memory is an error, not a warning: `config check` exits 2 below `"6GB"`, and `init` exits 2 without writing on a machine whose available memory is below it ([cli.md#init](cli.md#init)). Its value comes from the smallest-memory load test, a fast row on replay at v0.3 ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 14), and a 72 h run at that memory is a row of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The other load test is the whole network with the computed memory (the scale run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
-**Check of the estimate.** One check, in the 7-day run, a row of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, each within ±30% of what `init` printed. The whole Python corpus (167.4 M events, 1.62 G sightings with aliases mapped) takes 83.6 GB of record (447 + 52 B per event) plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics (measured). The import keeps a sighting per address (3.86 G rows), which is 69 B of sightings per event, about 2.9 GB more on the whole corpus ([data.md#sizes](data.md#sizes)).
+**Check of the estimate.** One check, in the 7-day run, a row of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, each within ±30% of what `init` printed. The whole test corpus (167.4 M events, 1.62 G sightings with aliases mapped) takes 83.6 GB of record (447 + 52 B per event) plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics (measured). One sighting per address (3.86 G rows), as an import keeps them, is 69 B of sightings per event, about 2.9 GB more on the whole test corpus ([data.md#sizes](data.md#sizes)).
 
 History costs bandwidth once. To fetch 1.4 G events from relays that hold each one about 35 times (estimate):
 
 | Method | Bytes on the wire | At 5 MB/s | At 20 MB/s |
 |---|---|---|---|
-| Python method: windows split in half, 3.4 downloads per kept event | 416 TB | 963 days | 241 days |
+| The method of the crawler of the test corpus: windows split in half, 3.4 downloads per kept event | 416 TB | 963 days | 241 days |
 | Paged REQ, full body from each relay | 122.5 TB | 284 days | 71 days |
 | NIP-77: ids from each relay (66 B), each body once | 6.7 TB | 15.5 days | 3.9 days |
 
@@ -498,7 +498,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 | ClickHouse record (events, sightings, sessions, transitions from v0.5, relays, checks, documents) and statistics tables | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
 | PostgreSQL (registry, cursors, jobs, outbox, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
-| Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole corpus, measured) | — |
+| Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
 | Secrets and keys | never in a backup | — |
 
 **Layout and manifest.** A backup is a manifest plus pieces:
@@ -839,7 +839,7 @@ Release: v0.3, v0.4 and v0.6 (the fast checks), v1.0 (the long proofs)
 
 Open: a restore time objective is written after the restore test on the target disks (v1.0).
 
-Open: the study "Parquet types" tests the types on one corpus partition in parallel with the build, and a type it rejects changes the logical model by a plan pull request; the full-density round trip is a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6) (R-02, R-25).
+Open: the study "Parquet types" tests the types on one test corpus partition in parallel with the build, and a type it rejects changes the logical model by a plan pull request; the full-density round trip is a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6) (R-02, R-25).
 
 Decides: R-02, R-25
 
