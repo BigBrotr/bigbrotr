@@ -1,0 +1,111 @@
+#!/bin/sh
+# v1.0 exit, row 10 of docs/EXIT.md#v1.0: the seed list validated over days (docs/spec/census.md#seeds). Run it on the
+# commit of the tag, after the 7-day run of row 2 (v1.0-run7d.sh; RUN_LOG names its folder), with the staging stack
+# (project bigbrotr-staging), the source of the list, up. Pass values:
+# - config/seeds.txt is written by the first refresh of gates/seeds/ with the 30-day window: gates/seeds/ exists and
+#   the header line that names the window gives 30 days (two dates 30 days apart, or the words "30 days" / "30-day");
+# - each seed met the criteria of census.md#seeds over that window and over the 7 days of the run, by the script's own
+#   SQL on the staging record (CH: its ClickHouse; PG: its PostgreSQL):
+#   - the census `open` + `read` check answered (open ok and read ok in the same round) in at least 90% of its
+#     attempts (census open rows with status ok or fail; start value);
+#   - its history sessions end ok, never violation or inconsistent: at least one ok `req` or `neg` session that ended
+#     in the window, and none with status violation or inconsistent;
+#   - it served at least one event in the last 7 days of the window (a sighting with src 0 first seen then);
+#   - it is readable without AUTH and without payment: no census read row with reason auth-required or
+#     payment-required, and no session with access auth, in the window;
+#   - it is not an alias (registry state now), and it is the only URL of its host on the list;
+# - config/seeds.txt and config/cdn-ranges.txt are dated at most 60 days before the tag (start value): the first date
+#   (YYYY-MM-DD) of the header comment of each file, against the date of the tag commit (HEAD);
+# - each range of config/cdn-ranges.txt names its source: every line that holds an address range holds more text after
+#   it (the source).
+# The header and line forms of the two files are written by gates/seeds/; census.md#seeds names what they hold, not
+# their syntax.
+set -eu
+P=${P:-bigbrotr-staging}
+CH=${CH:-docker compose -p $P exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr}
+PG=${PG:-docker compose -p $P exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' '}
+RUN_LOG=${RUN_LOG:-/work/staging/run7d}
+SEEDS=config/seeds.txt
+RANGES=config/cdn-ranges.txt
+fail() { echo "v1.0-seeds: $*" >&2; exit 1; }
+
+test -s "$SEEDS" || fail "no $SEEDS: the seed list does not exist yet"
+test -s "$RANGES" || fail "no $RANGES: the CDN range file does not exist yet"
+test -d gates/seeds || fail "no gates/seeds/: the refresh tool does not exist yet"
+test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: the 7-day run of row 2 (v1.0-run7d.sh) has not run"
+run_start=$(($(cat "$RUN_LOG/RUN_START") / 1000))
+
+# Dates and the window.
+tag_day=$(git log -1 --format=%cs HEAD)
+age() { echo $(( ($(date -u -d "$tag_day" +%s) - $(date -u -d "$1" +%s)) / 86400 )); }
+for f in "$SEEDS" "$RANGES"; do
+  d=$(sed -n '/^#/!q; s/.*\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$f" | head -n 1)
+  [ -n "$d" ] || fail "the header of $f names no date"
+  echo "$f dated $d, $(age "$d") days before the tag commit ($tag_day)"
+  [ "$(age "$d")" -le 60 ] || fail "$f is dated more than 60 days before the tag"
+done
+wline=$(sed -n '/^#/!q; /[Ww]indow/p' "$SEEDS" | head -n 1)
+[ -n "$wline" ] || fail "the header of $SEEDS names no window"
+dates=$(echo "$wline" | grep -o '[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]' | head -n 2)
+if [ "$(echo "$dates" | grep -c .)" = 2 ]; then
+  w_from=$(date -u -d "$(echo "$dates" | head -n 1)" +%s); w_to=$(date -u -d "$(echo "$dates" | tail -n 1)" +%s)
+  [ $(( (w_to - w_from) / 86400 )) -ge 30 ] || fail "the window of $SEEDS is $(( (w_to - w_from) / 86400 )) days, not 30"
+else
+  echo "$wline" | grep -Eq '30[ -]?(days?|d)\b' || fail "the window line of $SEEDS does not say 30 days: $wline"
+  w_to=$(date -u -d "$(sed -n '/^#/!q; s/.*\([0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$SEEDS" | head -n 1)" +%s)
+  w_from=$((w_to - 30 * 86400))
+fi
+echo "window of the seed list: $(date -u -d "@$w_from" +%F) to $(date -u -d "@$w_to" +%F)"
+
+# Ranges name their source.
+bad=$(grep -v '^[[:space:]]*#' "$RANGES" | grep -E '[0-9a-fA-F:.]+/[0-9]+' | awk 'NF < 2' | head -n 3)
+[ -z "$bad" ] || fail "a range of $RANGES names no source: $bad"
+
+# The seeds and their criteria, over each window.
+urls=$(grep -o "^wss\?://[^[:space:]#]*" "$SEEDS" || true)
+n=$(echo "$urls" | grep -c . || true)
+[ "$n" -gt 0 ] || fail "$SEEDS holds no relay URL"
+! echo "$urls" | grep -q "'" || fail "a seed URL holds a quote"
+list=$(echo "$urls" | sed "s/.*/'&'/" | paste -sd, -)
+echo "$n seeds"
+hosts=$($CH --query "SELECT uniqExact(host), count() FROM (SELECT url, any(host) AS host FROM bigbrotr.relays WHERE url IN ($list) GROUP BY url) FORMAT TSV" < /dev/null)
+[ "$(echo "$hosts" | cut -f2)" = "$n" ] || fail "$(echo "$hosts" | cut -f2) of $n seeds are relays of the staging registry"
+[ "$(echo "$hosts" | cut -f1)" = "$n" ] || fail "two seeds share a host"
+aliases=$($PG -c "SELECT count(*) FROM relay WHERE url IN ($list) AND state = 'alias'")
+[ "$aliases" = 0 ] || fail "$aliases seeds are aliases"
+
+criteria() {  # criteria FROM TO (Unix s): one line per seed that fails, "url attempts answered ok_sessions bad_sessions served auth"
+  a="toDateTime64($1, 3)"; b="toDateTime64($2, 3)"
+  first=$($CH --query "SELECT toUnixTimestamp(min(at)) FROM bigbrotr.checks" < /dev/null)
+  [ "$first" -le "$1" ] || { echo "the staging record starts at $(date -u -d "@$first" +%F), after the window"; return 1; }
+  $CH --query "SELECT r.u, ifNull(o.attempts, 0), ifNull(o.answered, 0), ifNull(s.ok, 0), ifNull(s.bad, 0), ifNull(g.served, 0),
+      ifNull(x.auth, 0) + ifNull(s.auth, 0)
+    FROM (SELECT id, any(url) AS u FROM bigbrotr.relays WHERE url IN ($list) GROUP BY id) AS r
+    LEFT JOIN (SELECT o.relay AS relay, count() AS attempts, countIf(o.status = 'ok' AND rd.ok = 1) AS answered
+               FROM (SELECT relay, round, status FROM bigbrotr.checks
+                     WHERE type = 'open' AND method < 128 AND status IN ('ok', 'fail') AND at >= $a AND at < $b) AS o
+               LEFT JOIN (SELECT relay, round, max(status = 'ok') AS ok FROM bigbrotr.checks
+                          WHERE type = 'read' AND method < 128 AND at >= $a AND at < $b GROUP BY relay, round) AS rd
+               ON rd.relay = o.relay AND rd.round = o.round
+               GROUP BY o.relay) AS o ON o.relay = r.id
+    LEFT JOIN (SELECT relay, countIf(status = 'ok') AS ok, countIf(status IN ('violation', 'inconsistent')) AS bad,
+                      countIf(access = 'auth') AS auth
+               FROM bigbrotr.sessions FINAL WHERE method IN ('req', 'neg') AND status != 'open' AND ended >= $a AND ended < $b
+               GROUP BY relay) AS s ON s.relay = r.id
+    LEFT JOIN (SELECT relay, count() AS served FROM bigbrotr.sightings
+               WHERE src = 0 AND first_seen >= greatest($a, $b - INTERVAL 7 DAY) AND first_seen < $b GROUP BY relay) AS g ON g.relay = r.id
+    LEFT JOIN (SELECT relay, count() AS auth FROM bigbrotr.checks
+               WHERE type = 'read' AND method < 128 AND reason IN ('auth-required', 'payment-required') AND at >= $a AND at < $b
+               GROUP BY relay) AS x ON x.relay = r.id
+    FORMAT TSV" < /dev/null | awk '$2 == 0 || $3 < 0.9 * $2 || $4 == 0 || $5 > 0 || $6 == 0 || $7 > 0'
+}
+for w in "$w_from $w_to the 30-day window" "$run_start $((run_start + 7 * 86400)) the 7 days of the run"; do
+  from=${w%% *}; rest=${w#* }; to=${rest%% *}; what=${rest#* }
+  out=$(criteria "$from" "$to") || fail "over $what: $out"
+  if [ -n "$out" ]; then
+    echo "seeds that miss a criterion over $what (url, attempts, answered, ok sessions, violation or inconsistent, served, auth):"
+    echo "$out" | head -n 20
+    fail "$(echo "$out" | grep -c .) seeds miss a criterion over $what"
+  fi
+  echo "every seed met the criteria over $what"
+done
