@@ -47,7 +47,7 @@ ARRIVAL_EVENT = {
         (ONION, "seen", "live", 11.90, None),
         ("offchain.pub", "seen", "neg", 96.0, "announced, not served"),
         ("nostr.mom", "not_seen", None, None, "req session 9121877, window 09:05:00 to 09:13:00, ended ok without it"),
-        ("relay.nostr.bg", "unknown", None, None, "no session covers 09:11:40 (down since 06-01 08:20)"),
+        ("relay.nostr.bg", "unknown", None, None, "no session covers 09:11:40 (down since 2027-06-01 08:20 UTC)"),
     ],
 }
 
@@ -323,8 +323,10 @@ SPARKS = [
     ("relay.nostr.bg", "down", "neg", [None, None, None, 0.49, 0.51, 0.47, 0.44, 0.40, 0.36, 0.31, 0.29, 0.27, 0.09, None], None),
 ]
 
-# one sparkline per table cell (the relays list): sightings per day, 14 days to 2027-06-02; None = not recorded
-# (05-20 to 05-22: provenance was off until 05-22 16:30; relay.nostr.bg: down since 06-01 08:20)
+# one sparkline per table cell (the relays list): sightings per day, 14 days, 2027-05-20 to 2027-06-02 (the strip ends on
+# the last whole day; "24 h" is the column beside it); None = not recorded. 05-20 to 05-22 on every relay: provenance
+# was off until 05-22 16:30. The two tor relays had no session before their first collection: ...oxtrdevav....onion from
+# 2027-05-25, ...ujzdegxd....onion from 2027-05-27. relay.nostr.bg: down since 2027-06-01 08:20 UTC.
 SPARK_CELLS = {
     "spark-damus": [None, None, None, 1687000, 1821000, 1772000, 1723000, 1796000, 1760000, 1833000, 1784000, 1808000, 1857000, 1881000],
     "spark-nos-lol": [None, None, None, 1477000, 1498000, 1467000, 1519000, 1488000, 1550000, 1508000, 1581000, 1560000, 1602000, 1612000],
@@ -390,7 +392,7 @@ ARRIVAL_DENSE = {  # a relay list (kind 10002) on 64 relays: the first 10 rows b
 }
 ARRIVAL_SELECTED = dict(ARRIVAL_EVENT, sel="relay.snort.social",
                         caption="Selected by the URL (…/events/5c8e04b7…#relay.snort.social, :target): the row has the violet band "
-                                "and a 2 px violet bar at the left edge, inside the chart box. Nothing else changes.")
+                                "and a 2 px violet bar at its left end, before the relay name. Nothing else changes.")
 ARRIVAL_FOCUS = dict(ARRIVAL_EVENT, focus="nostr.wine",
                      caption="Keyboard focus on the relay link of a row: the 2 px violet ring of every link, 2 px away from the "
                              "name. Tab goes from row to row in the order of the first sighting; Enter opens the relay.")
@@ -418,7 +420,7 @@ COV_NORMAL = {"t0": C0, "t1": C1, "event": t("2027-06-03 09:11:40"), "rows": [r 
               "caption": "Normal: live sessions of relay.damus.io for 7 days, a short break on 05-30, the restart gap, and the neg "
                          "window 08:00 to 09:00 of session 9,120,612. The event is seen."}
 COV_NOSESSION = {"t0": C0, "t1": C1, "event": t("2027-06-03 09:11:40"), "rows": [r for r in COVERAGE["rows"] if r[0] == "relay.nostr.bg"],
-                 "caption": "A relay with no session: relay.nostr.bg is down since 06-01 08:20 UTC. From there the row is hatched, "
+                 "caption": "A relay with no session: relay.nostr.bg is down since 2027-06-01 08:20 UTC. From there the row is hatched, "
                             "so the answer for the event is unknown (no_session), not not_seen."}
 COV_REFUSED = {"t0": t("2026-11-02 00:00"), "t1": t("2026-11-06 00:00"), "event": None,
                "rows": [(_D, [("neg", t("2026-11-02 00:00"), t("2026-11-03 00:00"), "ok", "neg windows"),
