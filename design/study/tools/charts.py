@@ -783,7 +783,7 @@ def arrival(d, uid, narrow):
     origin = d.get("origin", "first")
     t_origin = d["first_seen"] if origin == "first" else d["created_at"]
     axis_words = (f"time since the first sighting, {stamp_ms(t_origin)}, log scale" if origin == "first"
-                  else f"time since created_at, {fmt.stamp(t_origin)}, log scale")
+                  else f"time after created_at, {t_origin:%Y-%m-%d %H:%M:%S}Z, log scale")
     out = []
     if not narrow:
         labels = [short_relay(r[0]) if r[1] != "more" else r[0] for r in rows]
@@ -910,7 +910,8 @@ def arrival_parts(d):
     origin = d["first_seen"] if d.get("origin", "first") == "first" else d["created_at"]
     if d.get("presence"):                         # the event page: live sightings after created_at, with presence words
         rows = [[(host_cell(relay), "wrap"), (state_html(COV_STATE[cov], cov), "w"), method,
-                 stamp_ms(origin + timedelta(seconds=off)), esc(delay_text(off))] for relay, cov, method, off, note in d["rows"]]
+                 f"{origin + timedelta(seconds=off):%Y-%m-%d %H:%M:%S.%f}"[:23] + "Z", esc(delay_text(off))]
+                for relay, cov, method, off, note in d["rows"]]
         return {"table": table(["Relay", "Presence", "Method", "First seen", "After created_at"], rows, num_cols=(4,)),
                 "caption": d.get("caption", ""), "key_after": ""}
     rows = []
@@ -2197,7 +2198,7 @@ def months(d, uid, narrow):
     ms, vals = d["months"], d["values"]
     nm = len(ms)
     PL = 44 if not narrow else 40
-    PR = 0 if narrow else 64
+    PR = 0 if narrow else 96
     pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
     TOP, PH = (24, 110) if narrow else (12, d.get("height", 120))
     top, step = nice_max(max(vals) * 1.04, 3)
@@ -2212,13 +2213,17 @@ def months(d, uid, narrow):
         c = (i + .5) / nm
         half = "calc(%s * 0.62)" % pc(.5 / nm)
         st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
+        part = i == nm - 1 and d.get("partial_last")      # the month so far: outlined, with its words
         if v:
-            out.append(T("rect", title(f"{m} · {v:,} {d.get('tip', 'events')}"), style=st, y=num(sy(v)), height=num(v / top * PH), cls="bar"))
+            tip = f"{m} · {v:,} {d.get('tip', 'events')}" + (f" · {part}" if part else "")
+            out.append(T("rect", title(tip), style=st, y=num(sy(v) + (.5 if part else 0)),
+                         height=num(v / top * PH - (.5 if part else 0)), cls="bar-part" if part else "bar"))
     last = vals[-1]
+    lab = span(f"{last:,}", "val") + (span(" so far", "word") if d.get("partial_last") else "")
     if narrow:
-        out.append(T("text", span(f"{last:,}", "val"), x="100%", dx="-1", y=num(TOP - 8), text_anchor="end"))
+        out.append(T("text", lab, x="100%", dx="-1", y=num(TOP - 8), text_anchor="end"))
     else:
-        out.append(T("text", span(f"{last:,}", "val"), x="100%", dx="10", y=num(sy(last) + 4)))
+        out.append(T("text", lab, x="100%", dx="10", y=num(sy(last) + 4)))
     base = TOP + PH + .5
     ticks = []
     for i, m in enumerate(ms[:-1]):
@@ -2231,8 +2236,10 @@ def months(d, uid, narrow):
 
 
 def months_parts(d):
-    rows = [[m, n(v)] for m, v in zip(d["months"], d["values"])]
-    return {"table": table([d.get("col_month", "Month"), d.get("col_value", "Events")], rows, num_cols=(1,))}
+    last = len(d["months"]) - 1
+    rows = [[m, n(v), (rich_html(d.get("partial_last", "")) if i == last else "", "w muted")]
+            for i, (m, v) in enumerate(zip(d["months"], d["values"]))]
+    return {"table": table([d.get("col_month", "Month"), d.get("col_value", "Events"), "Note"], rows, num_cols=(1,))}
 
 
 

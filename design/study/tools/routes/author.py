@@ -24,7 +24,7 @@ def when(ts, time=True):
 
 
 # kinds of the author (author_kind): kind, name, events, level. They add up to events.total.
-KINDS = [(1, "text note", 1203, "full"), (7, "reaction", 590, "meta"), (6, "repost", 16, "full"),
+KINDS = [(1, "text note", 1203, "full"), (7, "reaction", 590, "lean"), (6, "repost", 16, "full"),
          (30023, "long-form content", 12, "full"), (3, "follow list", 9, "full"), (10002, "relay list", 6, "full"),
          (0, "profile", 4, "full")]
 TOTAL = 1840
@@ -48,15 +48,15 @@ FOUND = [("wss://nostr.wine", 1693, 0.58, True), ("wss://relay.nostr.band", 1702
 
 
 def months():
+    """months[] of the document, 2023-01 to 2026-12 (the month so far): they add up to events.total."""
     rnd = random.Random(7)
-    out = []
-    for y in (2023, 2024, 2025, 2026):
-        for m in range(1, 13):
-            if (y, m) > (2026, 11):
-                break
-            out.append(f"{y}-{m:02d}")
-    vals = [max(8, int(38 + 14 * rnd.random() + (i / len(out)) * 16)) for i, _ in enumerate(out)]
-    vals[-1] = 61                    # months[] of the document: 2026-11 holds 61 events
+    out = [f"{y}-{m:02d}" for y in (2023, 2024, 2025, 2026) for m in range(1, 13)]
+    vals = [int(24 + 12 * rnd.random() + (i / len(out)) * 18) for i, _ in enumerate(out)]
+    vals[-2], vals[-1] = 61, 14       # 2026-11 holds 61 events; 2026-12 to the 8th, 14
+    rest = TOTAL - sum(vals)          # spread the difference over the older months, so the sum is exact
+    for i in range(len(vals) - 2):
+        vals[i] += rest // (len(vals) - 2) + (1 if i < rest % (len(vals) - 2) else 0)
+    assert sum(vals) == TOTAL
     return out, vals
 
 
@@ -64,6 +64,7 @@ MONTHS, MVALS = months()
 CHARTS = {
     "author-months": {"form": "months", "src": ["bb.events_of(author, kinds)"], "api": "author-months", "asof": S.AS_OF,
                       "data": {"months": MONTHS, "values": MVALS, "what": "Events of the author per created_at month",
+                               "partial_last": "2026-12 so far: to the last created_at, 2026-12-08",
                                "above": "events", "below": "created_at month (UTC)", "height": 96}},
 }
 API = {
@@ -129,7 +130,7 @@ def outbox_block():
             words = f"<code>{reason}</code>: {REASON_WORDS[reason]}"
         rows.append([W.relay(url), mk, val, words])
     found = "".join(f"<li>{W.relay(u)}{SEP}{n(ev)} of {n(TOTAL)} events ({W.pct(ev / TOTAL, 0)}){SEP}"
-                    f"<span class=\"muted\">declared by</span> {W.pct(ds, 0)} of its writers</li>" for u, ev, ds, listed in FOUND if listed)
+                    f"{W.pct(ds, 0)} of the events it holds come from authors who declare it</li>" for u, ev, ds, listed in FOUND if listed)
     return W.block(
         "outbox", "Outbox check",
         W.say(f"For each relay of the current kind {d(10002)}: the author’s events of the last {q(90, 'days')} that the "
@@ -148,7 +149,7 @@ def outbox_block():
 
 def activity_block():
     return W.block("activity", "Activity", W.chart("author-months"),
-                   aside=f"events per <code>created_at</code> month{SEP}{W.day('2023-01')} to {W.day(S.MONTH)}", span=12)
+                   aside=f"events per <code>created_at</code> month{SEP}{W.day('2023-01')} to {W.day('2026-12')}, so far", span=12)
 
 
 def latest_block():
@@ -196,6 +197,18 @@ def gift_wrap_page():
                         + W.say(f"Level <code>lean</code> by the rule <code>encrypted = \"lean\"</code>: counts are exact, "
                                 "content is not kept."),
                         span=6, source=W.src(["bb.author_kind"], json=f"/v1/authors/{GW_NPUB}")))
+            + "\n" + W.grid(
+                W.block("numbers", "Numbers",
+                        W.figs([("Events stored", n(3), f"{n(1)} kind"), ("Follows", W.unknown("none stored"), f"no kind {d(3)}")],
+                               "The key in numbers")
+                        + W.facts([("first created_at", when(1795310402)), ("last created_at", when(1796640988))]),
+                        aside=f"as of {W.day('2026-12-09')}", span=6,
+                        source=W.src(["bb.author_kind"], json=f"/v1/authors/{GW_NPUB}")),
+                W.block("latest", "Latest events",
+                        E.events_table([(E.hid(f"gw{i}"), ts, 1059, "", "lean") for i, ts in
+                                        enumerate((1796640988, 1795902117, 1795310402))], with_author=False),
+                        aside="newest first", span=6,
+                        source=W.src(["bb.events_of(author, kinds)"], json=f"/v1/events?authors={GW_NPUB}")))
             + "\n" + W.grid(W.block("rest", "Follows and relay list",
                                     W.say(W.unknown("none stored") + f": no kind {d(3)} and no kind {d(10002)} of this key, so "
                                           "there is no follow count and no outbox check."),
@@ -217,5 +230,20 @@ def not_found_page():
                   status=404, state="404 not-found: no stored event of this key")
 
 
+def index_incomplete_page():
+    npub = "npub1" + E.hid("indexing-author")[:58]
+    body = (W.title("Author", f'<span class="d">{npub[:17]}…{npub[-7:]}</span>', json=f"/v1/authors/{npub}")
+            + "\n" + W.notice("warn", f"Not found yet: the index is incomplete for insert day {W.day('2026-12-08')} ({q(73, '%')})",
+                              "The author may have stored events. The author index of that day is being rebuilt, and a key is "
+                              "found only when its day is complete. \u201cNot found\u201d would be wrong now.",
+                              f"Try again in {q(30, 's')} (the answer carries <code>Retry-After: 30</code>), or follow the "
+                              f"rebuild on the {a('/status', 'status page')} (the derived line).",
+                              ways=[f"bigbrotr author {npub}", "bigbrotr status"])
+            + "\n" + W.cap(f"HTTP {d(503)} <code>index-incomplete</code>"))
+    return W.Page("author-index-incomplete.html", f"/authors/{npub}", "Author: not found yet", body,
+                  json=f"/v1/authors/{npub}", status=503,
+                  state="503 index-incomplete: the author index of an insert day is being rebuilt")
+
+
 def pages():
-    return [author_page(), gift_wrap_page(), not_found_page()]
+    return [author_page(), gift_wrap_page(), not_found_page(), index_incomplete_page()]
