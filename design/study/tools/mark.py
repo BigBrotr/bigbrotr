@@ -6,6 +6,8 @@ Run from the design/ folder:
     uv run --with fonttools --with skia-pathops --with uharfbuzz study/tools/mark.py --check
 
 --check writes nothing and exits 1 if a file in study/system/mark/ is missing or stale.
+Both runs fail when a path of a written SVG leaves its view box, or a label of a lockup figure
+crosses one of its lines.
 The PNG files (pixel views, share.png) come from study/tools/mark_px.py.
 
 The drawing is the owner's original: an ostrich with a surveillance camera on its head. It is
@@ -69,14 +71,15 @@ RING_OPEN = (170, 300)              # degrees from the axis u towards v, seen fr
 CAP_JOINT = 3.5             # the radius of the corner where the bottom of the body meets the cap
 CAP_GAP = 1.25              # the cap ends this far (in u + v) under the diagonal of the mouth
 FRONT = NOSE["centre"][0] + NOSE["r"]          # the foremost point of the hood, on the nose arc
-MOUNT = dict(left=37.25, right=44.25, bottom=33.0, r_left=0.75, r_right=1.75, stem_left=38.5, stem_right=41.75)
+MOUNT = dict(left=37.25, right=44.25, bottom=33.0, r_left=0.75, r_right=1.75, stem_left=38.5, stem_right=41.75,
+             head_gap=G / 2)   # the stem stands half a gap above the head, as on the drawing: 2 units of stem, 1 px at 48 px
 
 # The ostrich: (x, y, handle in, handle out); handles are offsets from the node. Clockwise from
 # the front of the neck at the bottom edge. None: a straight line.
 BIRD = [
-    (41.0, 96.0, None, (0, -20.0)),            # neck, front, at the bottom edge
-    (51.0, 52.25, (-13.0, 0.7), (2.0, -0.1)),  # throat; the line under the beak starts here
-    (65.0, 51.5, (-6.0, 0.3), (2.5, 0)),       # under the beak, before the tip
+    (42.25, 96.0, None, (-3.0, -24.0)),        # neck, front, at the bottom edge: the base flares to the right as on the drawing
+    (53.75, 51.6, (-15.0, 0), (3.25, 0)),      # throat; the line under the beak starts here, level
+    (65.0, 51.5, (-1.0, 0), (2.5, 0)),         # under the beak, before the tip
     (70.75, 48.25, (0, 2.75), (0, -2.75)),     # tip of the beak
     (55.25, 44.5, (4.0, 2.5), (-4.8, -3.0)),   # where the beak meets the forehead
     (40.0, 35.75, (14.0, 0), (-9.5, 0)),       # top of the head
@@ -361,10 +364,11 @@ def camera_frame(gap=G, split=True, ring=True, mouth=True):
     return union(hood_frame(gap, split, mouth), lens_frame(gap, split, ring, mouth))
 
 
-def mount(gap=G):
+def mount(gap=G, head_gap=None):
+    """The plate a gap below the body and the stem down to the head. A small cut keeps its own gap above the head."""
     below = to_tile(rect(-40, HOUSING + gap, 40, 40))          # everything a gap below the body
     plate = both(rect(MOUNT["left"], 20, MOUNT["right"], MOUNT["bottom"], (0, 0, MOUNT["r_right"], MOUNT["r_left"])), below)
-    stem = rect(MOUNT["stem_left"], MOUNT["bottom"] - 1, MOUNT["stem_right"], BIRD[5][1] - gap)
+    stem = rect(MOUNT["stem_left"], MOUNT["bottom"] - 1, MOUNT["stem_right"], BIRD[5][1] - (MOUNT["head_gap"] if head_gap is None else head_gap))
     return union(plate, stem)
 
 
@@ -395,7 +399,7 @@ def small(spec):
     keep = {name: globals()[name] for name in spec["set"]}
     globals().update(spec["set"])
     try:
-        top = union(camera(spec["gap"], spec["split"], spec["ring"], spec.get("mouth", True)), *([mount(spec["gap"])] if spec["mount"] else []))
+        top = union(camera(spec["gap"], spec["split"], spec["ring"], spec.get("mouth", True)), *([mount(spec["gap"], spec["gap"])] if spec["mount"] else []))
     finally:
         globals().update(keep)
     parts = union(top.transform(1, 0, 0, 1, *spec["move"]), bird(spec["eye"]))
@@ -539,10 +543,17 @@ def lockup(ink, stacked=False):
                + f'<path fill="{COLOURS[ink]}" d="{d_of(word)}"/>')
 
 
+def word_view(word, w):
+    """The view of a wordmark from the real bounds of its outline: the dot of the i stands above the cap top
+    (y = 0), the g goes under the baseline."""
+    _, y0, _, y1 = word.bounds
+    top = min(0, math.floor(y0))
+    return top, f"0 {num(top)} {num(math.ceil(w))} {num(math.ceil(y1) - top)}"
+
+
 def wordmark_svg():
     word, w = wordmark(100)
-    _, _, _, y1 = word.bounds
-    return svg(f"0 0 {num(math.ceil(w))} {num(math.ceil(y1))}", f'<path fill="currentColor" d="{d_of(word)}"/>')
+    return svg(word_view(word, w)[1], f'<path fill="currentColor" d="{d_of(word)}"/>')
 
 
 # ---------------------------------------------------------------- construction figure
@@ -685,7 +696,7 @@ def parts_table():
         ("Lens", " \u00b7 ".join(f"{num(o[2])} \u00d7 {num(o[3])}" for o in (CAP, HOLE, RING, GLASS)),
          f"cap, hole, ring, glass: four ovals, half width \u00d7 half height, leaning {num(LEAN)}\u00b0 more than the camera; the ring is open at the top left, from {RING_OPEN[0]}\u00b0 to {RING_OPEN[1]}\u00b0, with round ends"),
         ("Mount", f"x {num(MOUNT['left'])} \u2026 {num(MOUNT['right'])}, y \u2026 {num(MOUNT['bottom'])}",
-         f"stem x {num(MOUNT['stem_left'])} \u2026 {num(MOUNT['stem_right'])}; G below the body and above the head"),
+         f"stem x {num(MOUNT['stem_left'])} \u2026 {num(MOUNT['stem_right'])}; G below the body, G/2 above the head, as on the drawing"),
         ("Ostrich", f"{len(BIRD)} nodes", "one closed path; handles horizontal or vertical at the extremes"),
         ("Eye", f"{num(EYE[0])}, {num(EYE[1])} \u00b7 r {num(EYE[2])}", "a hole"),
     ]
@@ -695,13 +706,37 @@ def parts_table():
     return "\n".join(cells)
 
 
-def lockup_spec(stacked=False):
-    """A lockup with its spacing rules drawn on it, for the identity fragment (inline SVG)."""
+LABEL = 11          # the size of a label in the lockup figures, in units (CONSTRUCTION_STYLE)
+
+
+def label_box(x, y, text, anchor="start"):
+    """The box of a label in mono: 0.6 em a character (wider than the shipped face, to be safe), cap height 0.75 em."""
+    w = 0.6 * LABEL * len(text)
+    x0 = x - w if anchor == "end" else x - w / 2 if anchor == "mid" else x
+    return (x0, y - 0.75 * LABEL, x0 + w, y)
+
+
+def crosses(box, line):
+    """Whether a line segment passes through a box (with 1 unit of air)."""
+    x0, y0, x1, y1 = box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1
+    (ax, ay), (bx, by) = line
+    for i in range(101):
+        t = i / 100
+        px, py = ax + (bx - ax) * t, ay + (by - ay) * t
+        if x0 <= px <= x1 and y0 <= py <= y1:
+            return True
+    return False
+
+
+def lockup_spec(stacked=False, problems=None):
+    """A lockup with its spacing rules drawn on it, for the identity fragment (inline SVG).
+    No label crosses a line of the figure; the brackets on the right stand outside the clear space."""
     m = GRID
     c = LOCKUP["stacked_cap" if stacked else "cap"] * m
     word, w = wordmark(c)
     pad = LOCKUP["clear"] * m
     out = [CONSTRUCTION_STYLE]
+    lines, labels = [], []
     if stacked:
         width = max(w, m)
         mx, wx, wy = (width - m) / 2, (width - w) / 2, m + LOCKUP["stacked_gap"] * m
@@ -710,36 +745,60 @@ def lockup_spec(stacked=False):
         width, mx, wx, wy = m + LOCKUP["gap"] * m + w, 0, m + LOCKUP["gap"] * m, (m - c) / 2
         height = m
     word = word.transform(1, 0, 0, 1, wx, wy)
-    _, _, _, y1 = word.bounds
-    out.append(f'<rect class="ln g2 dash" x="{num(-pad)}" y="{num(-pad)}" width="{num(width + 2 * pad)}" height="{num(max(height, y1) + 2 * pad)}"/>')
+    _, wy0, _, y1 = word.bounds
+    box_top, box_bottom, box_right = min(0, wy0) - pad, max(height, y1) + pad, width + pad
+    out.append(f'<rect class="ln g2 dash" x="{num(-pad)}" y="{num(box_top)}" width="{num(width + 2 * pad)}" height="{num(box_bottom - box_top)}"/>')
+    lines += [((-pad, box_top), (box_right, box_top)), ((-pad, box_bottom), (box_right, box_bottom)),
+              ((-pad, box_top), (-pad, box_bottom)), ((box_right, box_top), (box_right, box_bottom))]
     out.append(f'<rect x="{num(mx)}" width="{m}" height="{m}" rx="{num(TILE_RADIUS)}" style="fill:var(--bb-violet)"/>')
     out.append(f'<path style="fill:var(--bb-white)" d="{d_of(drawing().transform(1, 0, 0, 1, mx, 0))}"/>')
     out.append(f'<path fill="currentColor" d="{d_of(word)}"/>')
-    t = 4.0   # about half the cap height of a label, in units
+
+    def bracket(x0, y0, x1, y1):
+        """A dimension line with a tick at each end."""
+        lines.append(((x0, y0), (x1, y1)))
+        if x0 == x1:
+            ticks = ((x0 - 3, y0), (x0 + 3, y0)), ((x1 - 3, y1), (x1 + 3, y1))
+        else:
+            ticks = ((x0, y0 - 3), (x0, y0 + 3)), ((x1, y1 - 3), (x1, y1 + 3))
+        lines.extend(ticks)
+        out.append("".join(_line(*a, *b, "ln key") for a, b in ((((x0, y0), (x1, y1)),) + ticks)))
+
+    def label(x, y, text, anchor="start"):
+        labels.append((text, label_box(x, y, text, anchor)))
+        cls = "lt" + {"start": "", "end": " end", "mid": " mid"}[anchor]
+        out.append(f'<text class="{cls}" x="{num(x)}" y="{num(y)}">{text}</text>')
+
+    t = 0.375 * LABEL   # half the cap height of a label: a label is centred on its bracket
+    right = box_right + 6
     if stacked:
-        y0, y1g = m, wy
-        out.append(_line(width + 6, y0, width + 6, y1g, "ln key") + _line(width + 3, y0, width + 9, y0, "ln key") + _line(width + 3, y1g, width + 9, y1g, "ln key"))
-        out.append(f'<text class="lt" x="{num(width + 12)}" y="{num((y0 + y1g) / 2 + t)}">{LOCKUP["stacked_gap"]:.2f} M</text>')
-        out.append(_line(width + 6, wy, width + 6, wy + c, "ln key") + _line(width + 3, wy + c, width + 9, wy + c, "ln key"))
-        out.append(f'<text class="lt" x="{num(width + 12)}" y="{num(wy + c / 2 + t)}">cap {LOCKUP["stacked_cap"]:.2f} M</text>')
-        out.append(_line(mx - 6, 0, mx - 6, m, "ln key") + _line(mx - 9, 0, mx - 3, 0, "ln key") + _line(mx - 9, m, mx - 3, m, "ln key"))
-        out.append(f'<text class="lt end" x="{num(mx - 12)}" y="{num(m / 2 + t)}">M</text>')
-        right = width + 12 + 84
+        bracket(right, m, right, wy)
+        label(right + 6, (m + wy) / 2 + t, f'{LOCKUP["stacked_gap"]:.2f} M')
+        bracket(right, wy, right, wy + c)
+        label(right + 6, wy + c / 2 + t, f'cap {LOCKUP["stacked_cap"]:.2f} M')
+        bracket(mx - 6, 0, mx - 6, m)
+        label(mx - 12, m / 2 + t, "M", "end")
     else:
-        out.append(_line(-6, 0, -6, m, "ln key") + _line(-9, 0, -3, 0, "ln key") + _line(-9, m, -3, m, "ln key"))
-        out.append(f'<text class="lt end" x="-12" y="{num(m / 2 + t)}">M</text>')
-        yg = m + 10
-        out.append(_line(m, yg, wx, yg, "ln key") + _line(m, yg - 3, m, yg + 3, "ln key") + _line(wx, yg - 3, wx, yg + 3, "ln key"))
-        out.append(f'<text class="lt mid" x="{num((m + wx) / 2)}" y="{num(yg + 4 * t)}">{LOCKUP["gap"]:.2f} M</text>')
-        xr = width + 6
-        out.append(_line(xr, wy, xr, wy + c, "ln key") + _line(xr - 3, wy, xr + 3, wy, "ln key") + _line(xr - 3, wy + c, xr + 3, wy + c, "ln key"))
-        out.append(f'<text class="lt" x="{num(xr + 6)}" y="{num(wy + c / 2 + t)}">cap {LOCKUP["cap"]:.2f} M</text>')
+        bracket(-6, 0, -6, m)
+        label(-12, m / 2 + t, "M", "end")
+        yg = m + 5    # the gap between tile and name, under the tile and inside the clear space
+        bracket(m, yg, wx, yg)
+        label((m + wx) / 2, yg + 5 + 0.75 * LABEL, f'{LOCKUP["gap"]:.2f} M', "mid")
+        bracket(right, wy, right, wy + c)
+        label(right + 6, wy + c / 2 + t, f'cap {LOCKUP["cap"]:.2f} M')
         out.append(_line(m / 2, wy + c / 2, width, wy + c / 2, "ln g2 dash"))
-        right = width + 12 + 84
-    view_y1 = max(height, y1) + pad + 4 + (0 if stacked else 10)
-    label = "Stacked lockup with its spacing rules" if stacked else "Horizontal lockup with its spacing rules"
-    left = -pad - (8 if stacked else 26)
-    return svg(f"{num(left)} {num(-pad - 4)} {num(right - left)} {num(view_y1 + pad + 4)}", "".join(out), label, ' class="mk lockup-spec"')
+        lines.append(((m / 2, wy + c / 2), (width, wy + c / 2)))
+    name = "lockup-spec-stacked" if stacked else "lockup-spec"
+    for text, box in labels:
+        for line in lines:
+            if crosses(box, line) and problems is not None:
+                problems.append(f"{name}: the label '{text}' crosses a line of the figure")
+    x0 = min([-pad] + [b[0] for _, b in labels]) - 4
+    x1 = max([box_right] + [b[2] for _, b in labels]) + 4
+    y0 = min([box_top] + [b[1] for _, b in labels]) - 4
+    y1 = max([box_bottom] + [b[3] for _, b in labels]) + 4
+    label_text = "Stacked lockup with its spacing rules" if stacked else "Horizontal lockup with its spacing rules"
+    return svg(f"{num(x0)} {num(y0)} {num(x1 - x0)} {num(y1 - y0)}", "".join(out), label_text, ' class="mk lockup-spec"')
 
 
 def lens_figure():
@@ -756,6 +815,8 @@ def share_html():
     m = SHARE["mark"]
     word, w = wordmark(LOCKUP["stacked_cap"] * GRID)
     _, _, _, y1 = word.bounds
+    top = min(0, math.floor(word.bounds[1]))     # the dot of the i stands above the cap top
+    k = m / GRID
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -768,14 +829,14 @@ def share_html():
   body {{ background: var(--bb-night); color: var(--bb-white); display: grid; place-items: center; }}
   .lock {{ display: grid; justify-items: center; }}
   .lock svg {{ display: block; }}
-  .word {{ margin-top: {num(LOCKUP['stacked_gap'] * m)}px; }}
+  .word {{ margin-top: {num(LOCKUP['stacked_gap'] * m + top * k)}px; }}
   p {{ margin-top: {num(0.2 * m)}px; font-size: var({SHARE['text']}); font-weight: 400; color: var(--bar-muted); letter-spacing: 0; }}
 </style>
 </head>
 <body>
 <div class="lock">
 <svg width="{m}" height="{m}" viewBox="0 0 {GRID} {GRID}" aria-hidden="true">{tile("var(--bb-violet)").replace('fill="var(--bb-violet)"', 'style="fill:var(--bb-violet)"')}<path style="fill:var(--bb-white)" d="{d_of(drawing())}"/></svg>
-<svg class="word" width="{num(w * m / GRID)}" height="{num(y1 * m / GRID)}" viewBox="0 0 {num(w)} {num(y1)}" role="img" aria-label="BigBrotr"><path style="fill:var(--bb-white)" d="{d_of(word)}"/></svg>
+<svg class="word" width="{num(w * k)}" height="{num((y1 - top) * k)}" viewBox="0 {num(top)} {num(w)} {num(y1 - top)}" role="img" aria-label="BigBrotr"><path style="fill:var(--bb-white)" d="{d_of(word)}"/></svg>
 <p>{TAGLINE}</p>
 </div>
 </body>
@@ -787,16 +848,56 @@ def share_html():
 FRAGMENT = STUDY / "foundations.html"
 
 
-def inject(text, name, content):
-    """Put content between every pair of markers with this name."""
-    begin, end = f"<!-- {name}: begin (generated by tools/mark.py) -->", f"<!-- {name}: end -->"
+def inject(text, name, content, inline=False, by="tools/mark.py"):
+    """Put content between every pair of markers with this name. An inline value (a number in a sentence)
+    stands between its markers with no line break."""
+    begin, end = f"<!-- {name}: begin (generated by {by}) -->", f"<!-- {name}: end -->"
+    sep = "" if inline else "\n"
     out, rest = [], text
     while begin in rest:
         a = rest.index(begin) + len(begin)
         b = rest.index(end, a)
-        out.append(rest[:a] + "\n" + content + "\n")
+        out.append(rest[:a] + sep + content + sep)
         rest = rest[b:]
     return "".join(out) + rest
+
+
+def segments(d):
+    """The nodes of an SVG path: one for each segment and each close."""
+    import re
+    per = dict(m=2, l=2, h=1, v=1, c=6, s=4, q=4, t=2, a=7, z=0)
+    n, cmd, count = 0, None, 0
+    for tok in re.findall(r"[A-Za-z]|-?[\d.]+(?:e-?\d+)?", d):
+        if tok.isalpha():
+            cmd = tok.lower()
+            if cmd == "z":
+                n += 1
+            count = 0
+            continue
+        count += 1
+        if per[cmd] and count % per[cmd] == 0:
+            n += 1
+    return n
+
+
+def outside_view(name, text):
+    """Every path of every SVG in the text lies inside the view box of its SVG (a clipped dot of the i was
+    the defect that made this check)."""
+    import re
+    from fontTools.pens.boundsPen import BoundsPen
+    from fontTools.svgLib.path import parse_path
+    problems = []
+    for m in re.finditer(r'<svg\b[^>]*\bviewBox="([^"]+)"[^>]*>(.*?)</svg>', text, re.S):
+        vx, vy, vw, vh = (float(v) for v in m.group(1).split())
+        for d in re.findall(r'<path\b[^>]*\sd="([^"]+)"', m.group(2)):
+            pen = BoundsPen(None)
+            parse_path(d, pen)
+            if pen.bounds is None:
+                continue
+            x0, y0, x1, y1 = pen.bounds
+            if x0 < vx - 0.01 or y0 < vy - 0.01 or x1 > vx + vw + 0.01 or y1 > vy + vh + 0.01:
+                problems.append(f"{name}: a path ({num(x0)}, {num(y0)}, {num(x1)}, {num(y1)}) leaves the view box {m.group(1)}")
+    return problems
 
 
 def main(check=False):
@@ -819,6 +920,7 @@ def main(check=False):
     files["construction.svg"] = construction()
     files["share.html"] = share_html()
     targets = {OUT / name: text for name, text in files.items()}
+    problems = []
     if FRAGMENT.exists():
         frag = FRAGMENT.read_text()
         frag = inject(frag, "construction", construction().strip())
@@ -826,10 +928,18 @@ def main(check=False):
         frag = inject(frag, "parts", parts_table())
         frag = inject(frag, "glyph", files["glyph.svg"].strip())
         frag = inject(frag, "wordmark", files["wordmark.svg"].strip())
-        frag = inject(frag, "lockup-spec", lockup_spec().strip())
-        frag = inject(frag, "lockup-spec-stacked", lockup_spec(stacked=True).strip())
+        frag = inject(frag, "lockup-spec", lockup_spec(problems=problems).strip())
+        frag = inject(frag, "lockup-spec-stacked", lockup_spec(stacked=True, problems=problems).strip())
+        # the numbers of the redraw on the page come from the file, so that they cannot go stale
+        frag = inject(frag, "mark-nodes", str(segments(d_of(drawing()))), inline=True)
+        frag = inject(frag, "mark-bytes", f'{len(files["mark.svg"].encode()):,}', inline=True)
         frag = inject(frag, "lens", lens_figure().strip())
         targets[FRAGMENT] = frag
+    for f, text in targets.items():
+        problems += outside_view(f.name, text)
+    if problems:
+        print("\n".join(problems))
+        return 1
     stale = []
     for f, text in targets.items():
         name = f.name
