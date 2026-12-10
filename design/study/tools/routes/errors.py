@@ -75,13 +75,13 @@ def busy_body():
     return (head("Too many queries at once", 503, "busy", ["route <code>/stats/overlap</code>"])
             + '<div class="state-page">'
             + W.lede(f"<b>The query queue is full.</b> Every query of anonymous visitors waits in one queue, and it holds "
-                     f"{n(32)} now. Try again in {q(5, 's')}; the page asks the browser to wait as long "
+                     f"{n(64)} now. Try again in {q(5, 's')}; the page asks the browser to wait as long "
                      "(<code>Retry-After</code>).")
             + W.block("next", "What to do", W.marks([
                 ("1", [W.a("/stats/overlap", "Load this page again") + f" in {q(5, 's')}."]),
                 ("2", ["A token holder has a queue of its own: " + W.a("/login", "operator login") + "."])]))
             + problem({"type": "/docs/problems#busy", "title": "The query queue is full", "status": 503,
-                       "detail": "the queue of the anonymous class holds 32 queries", "fix": ["wait for Retry-After: 5"]})
+                       "detail": "the queue of the anonymous class holds 64 queries", "fix": ["wait for Retry-After: 5"]})
             + "</div>")
 
 
@@ -95,7 +95,7 @@ def rate_body():
                 "A quota counts rows read, not requests: a lookup by id costs a few thousand rows, a scan millions. "
                 "It keeps one visitor from spending the disk and the processor of the installation.")
                 + facts([("quota", f"{W.q("200", "M")} rows a minute", "per IPv4 address or IPv6 /64", True),
-                           ("used", f"{W.big(161_204_331)} rows in the last minute", None, True),
+                           ("used", f"{W.q('200', 'M')} of {W.q('200', 'M')} rows this minute", None, True),
                            ("back in", q(41, "s"), "<code>Retry-After</code>", True)]))
             + problem({"type": "/docs/problems#rate-limited", "title": "The quota is used", "status": 429,
                        "detail": "the quota of this address is used: 200 M rows per minute", "fix": ["wait for Retry-After: 41"]})

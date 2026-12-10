@@ -36,7 +36,7 @@ def choice_body():
         ("profile name", "none stored", None, True)])
         + W.more(W.a(f"/authors/{HEX}", "Open the author")),
         source=W.src(["bb.events_of"], json=f"/v1/authors/{HEX}",
-                     sql=f"SELECT count() AS events, max(created_at) AS last\nFROM bb.events_of(pubkey = '{HEX}');"), span=6)
+                     sql=f"SELECT count() AS events, max(created_at) AS last\nFROM bb.events_of(author = '{HEX}', kinds = []);"), span=6)
     return (head(HEX)
             + W.lede(f"These {d(64)} hex characters are two things here: the id of a stored event, and the public key "
                      "of an author with stored events. Choose one.")
@@ -49,7 +49,8 @@ def not_found_body():
         (W.mark("ok", "checked"), [f"Not an event id in the id index, which is complete to {W.at('2026-12-09 10:42:15Z')}."]),
         (W.mark("ok", "checked"), ["Not the public key of an author with a stored event."])])
     why = W.marks([
-        ("·", [f"No collected relay had it. This installation collects {n(S.COLLECTED)} of the {n(S.KNOWN)} relays it knows."]),
+        ("·", [f"No collected relay had it. This installation collects {n(S.COLLECTED)} relays and knows {n(S.KNOWN)} more that "
+                 "it does not collect."]),
         ("·", [f"Its kind is not collected here, for example {d('20000-29999')} (level <code>skip</code>)."]),
         ("·", ["It is a secret key or a hash of something else: then it never was an event or an author."])])
     return (head(MISS)

@@ -498,7 +498,9 @@ def footer(p):
         lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
                  "<code>bigbrotr serve snapshot</code></p>"]
     else:
-        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{SEP}served by <code>serve</code> on {d(S.LISTEN)}"
+        # the listen address is an operator fact: an anonymous page does not show it
+        served = f"{SEP}served by <code>serve</code> on {d(S.LISTEN)}" if p.operator else ""
+        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{served}"
                  f"{SEP}{'public' if p.public else 'private'} mode</p>"]
     twin = []
     if p.json:
@@ -507,7 +509,9 @@ def footer(p):
         twin.append(f"in a terminal: <code>{esc(p.cli)}</code>")
     if twin:
         lines.append("<p>" + SEP.join(twin) + "</p>")
-    ends = [a("/about", "About this instance"), '<a href="/docs">API reference</a>']
+    # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
+    anon_private = not p.operator and not p.public and not p.snapshot
+    ends = [] if anon_private else [a("/about", "About this instance"), '<a href="/docs">API reference</a>']
     if not p.operator and not p.snapshot:
         ends.append(a("/login", "operator login"))
     if p.footer_extra:

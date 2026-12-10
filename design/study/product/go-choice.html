@@ -34,7 +34,7 @@ FROM bb.event_by_id(id = &#x27;c49f0e1a77b3d5f8e0c2a9b4d6e8f0a1c3e5b7d9f1a3c5e7b
   <div class="head"><h2 id="h-as-author">An author with this pubkey</h2></div>
   <dl class="facts"><dt>events stored</dt><dd><span class="d">212</span></dd><dt>last event</dt><dd><span class="d"><span class="nowrap">2026-12-07</span> 21:40:02Z</span></dd><dt>profile name</dt><dd class="w">none stored</dd></dl><p class="more"><a href="/authors/c49f0e1a77b3d5f8e0c2a9b4d6e8f0a1c3e5b7d9f1a3c5e7b9d1f3a5c7e940d5">Open the author</a></p>
   <div class="src"><span>bb.events_of</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/c49f0e1a77b3d5f8e0c2a9b4d6e8f0a1c3e5b7d9f1a3c5e7b9d1f3a5c7e940d5">JSON</a><details><summary>SQL</summary><pre>SELECT count() AS events, max(created_at) AS last
-FROM bb.events_of(pubkey = &#x27;c49f0e1a77b3d5f8e0c2a9b4d6e8f0a1c3e5b7d9f1a3c5e7b9d1f3a5c7e940d5&#x27;);</pre></details></div>
+FROM bb.events_of(author = &#x27;c49f0e1a77b3d5f8e0c2a9b4d6e8f0a1c3e5b7d9f1a3c5e7b9d1f3a5c7e940d5&#x27;, kinds = []);</pre></details></div>
 </section>
 </div><p class="cap">The request log holds the route, never what was typed into the box.</p>
 </main>

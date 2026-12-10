@@ -43,8 +43,10 @@ KEYS = [
 ]
 
 
-def keys_block():
-    rows = [[f"<code>{k}</code>", v, origin(o)] for k, v, o in KEYS]
+def keys_block(stale=False):
+    # in the restart state the file sets census.publish.enabled; census still runs the hash from before the edit
+    edited = {"census.publish.enabled": ("<code>true</code>", "bigbrotr.toml:31")} if stale else {}
+    rows = [[f"<code>{k}</code>", edited.get(k, (v, o))[0], origin(edited.get(k, (v, o))[1])] for k, v, o in KEYS]
     body = W.table([C("Key", "key"), C("Value", "words", br=True), C("Origin", "words")], rows, size="wide", dense=True)
     return W.block("keys", "The file in force", body, aside=f"<code>bigbrotr.toml</code>{SEP}hash {d(S.CONFIG)}",
                    source=CFG_ROWS)
@@ -92,7 +94,7 @@ def roles_block(stale=False):
                    rows, size="mid")
     if stale:
         body += W.say(f"<code>census</code> runs the hash {d('5e1d07c2')}, from before the last edit of the file. It changed "
-                      "<code>census.publish.enabled</code>. Restart it to load the file: "
+                      "<code>census.publish.enabled</code> to <code>true</code>. Restart it to load the file: "
                       "<code>docker compose restart census</code>")
     return W.block("roles", "Hash loaded by each role", body,
                    aside=f"the file: {d(S.CONFIG)}", source=CFG_ROWS)
@@ -115,7 +117,7 @@ def config_body(stale=False):
             + (W.notice("warn", "A role runs an older configuration",
                         f"<code>census</code> loaded the hash {d('5e1d07c2')}; the file is {d(S.CONFIG)}. "
                         "<a href=\"#roles\">See the roles</a>", sr="Warning") if stale else "")
-            + roles_block(stale) + keys_block() + W.grid(derived_block(), secrets_block()) + change_block())
+            + roles_block(stale) + keys_block(stale) + W.grid(derived_block(), secrets_block()) + change_block())
 
 
 # ---------------------------------------------------------------- about this instance: /v1/meta
@@ -138,7 +140,7 @@ def about_body():
                       [d("20000-29999"), "<code>skip</code>", "not collected: counted and dropped"]], form="plain", dense=True)
     imports = W.table([C("Source", "key"), C("Name", "val"), C("Day", "time")],
                       [[d(1), "<code>export:staging</code>", W.day("2026-03-14")]], form="plain", dense=True,
-                      caption="Events from an import carry their source; presence words come from the import only.")
+                      caption="The events of an import carry its <code>src</code>; they never count as local observations.")
     surfaces = W.table([C("Surface", "key"), C("State", "val", r=True), C("What it means here", "words")], [
         ["<code>api</code>", "<code>true</code>", "the HTTP API at <code>/v1/</code>"],
         ["<code>web</code>", "<code>true</code>", "these pages"],
