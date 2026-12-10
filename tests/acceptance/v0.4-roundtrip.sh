@@ -8,23 +8,32 @@
 #    a container on the Compose network of A, at ws://acc-replay:7777/r0. A and B install the CI artefact
 #    `candidate-test-dial` of the commit under test (docs/spec/code.md#artefacts), so A may dial that address; the
 #    replay image comes from the same push run (ghcr.io/bigbrotr/bigbrotr-replay:dev-<sha>).
-# 3. Installation A: init --yes, the replay relay added, 10 minutes of collect; at least 3 aliases set with
-#    `relay alias <url> --of <url>` (a path address of an active host made an alias of that host); then collect and
-#    census stop, so the export holds every row of A; `export --out`.
+# 3. Installation A: init --yes, the replay relay added, and before the collect a path address wss://<host>/acceptance-alias
+#    added for active root relays of A, so these addresses collect sightings; 10 minutes of collect; then each path
+#    address with sightings is made an alias of its root with `relay alias <url> --of <url> --confirm=<url>` (at least
+#    3); then collect and census stop, so the export holds every row of A; `export --out`.
 # 4. Installation B: collect and census never start (a Compose profile never turned on), so B has no record rows; the
 #    import runs without collect (docs/spec/flow.md#governor); its registry holds two addresses of A, one of them
 #    blocked (another state, not an alias decision). Then `import export` of A's folder into B: exit 0.
+# 5. `current` is computed per closed insert day (docs/spec/statistics.md#current, #day-job): the script waits until the
+#    UTC day D of the end of the import has ended and maintain has run its job for D on A and on B (`derived.done_ins`
+#    of `current` at least D, state ok, own SQL), at most until 03:00 UTC of D + 1. A's collect and B's import end on
+#    or before D, so every insert day of both is closed then. So the wall time is up to about 24 h: started between
+#    22:00 and 23:15 UTC, the script ends in about 2 h.
 # Pass:
-# - A holds every made event (the script's own SQL), so the replay relay was collected;
+# - A holds every made event (the script's own SQL), so the replay relay was collected; at least 3 alias addresses
+#   have sightings on A before their alias decision;
 # - each of A01 to A08 returns the same rows on A and on B (A06 in its ClickHouse form; T = cut.as_of_ms / 1000 of the
-#   manifest in place of 1796813892 in A08), and S (the authors that A02 or A03 find) holds every made key with nsec1,
-#   on both; the script prints the size of S;
+#   manifest in place of 1796813892 in A08); A06 returns, on both, every made key with nsec1 with `followers` equal to
+#   the number of made follower keys; A07 returns, on both, every made key with nsec1 with the id of its made kind 0;
+#   S (the authors that A02 or A03 find) holds every made key with nsec1, on both; the script prints the size of S;
 # - every address of A's relays file is one relay of B, each with its own id (no address merged into another);
 # - an address new to B takes the state and the alias decision of the folder: same state, alias_of naming the relay of
-#   alias_of_url, alias_method = 'import' for an alias, discovered_source = 'import:<id>';
-# - an address that B held keeps its row (id) and its state, and the import report imports/<N>.json
-#   (bigbrotr.import/1, docs/spec/cli.md#import) lists it in `conflicts` with state_here blocked and state_folder the
-#   state of the folder.
+#   alias_of_url, alias_method = 'import' for an alias, discovered_source = 'import:<N>' with N the `import` of the report;
+# - an address that B held keeps its row (id) and its state; the import report imports/<N>.json (bigbrotr.import/1,
+#   docs/spec/cli.md#import) lists in `conflicts` every such address whose state in B differs from its state in the
+#   folder, with state_here the state in B and state_folder the state in the folder (the blocked address among them),
+#   and every item of `conflicts` is such an address with those two states.
 # Tools: docker compose, docker, gh, git, jq, duckdb, python3.
 set -eu
 ACC_NAME=v0.4-roundtrip
@@ -55,20 +64,33 @@ docker run -d --name "$replay" --network "acc-$(basename "$a")_default" --networ
 url=ws://acc-replay:7777/r0
 sleep 5
 bb "$a" relay add "$url" > /dev/null || acc_fail "relay add of the replay relay failed"
+roots="SELECT url FROM relay WHERE state = 'active' AND network = 'clearnet' AND url ~ '^wss://[^/]+/?\$' ORDER BY id LIMIT 10"
+i=0
+while [ "$(pg "$a" "SELECT count(*) FROM ($roots) AS r")" -lt 3 ]; do
+  i=$((i + 1)); [ $i -le 60 ] || acc_fail "A has fewer than 3 active root relays 10 min after its start"
+  sleep 10
+done
+: > "$a/aliases.txt"
+for u in $(pg "$a" "$roots"); do
+  host=$(echo "$u" | sed 's|^wss://||; s|/$||')
+  bb "$a" relay add "wss://$host/acceptance-alias" > /dev/null 2>&1 || true
+  pg "$a" "SELECT id, url FROM relay WHERE url LIKE 'wss://$host/acceptance-alias%' AND state = 'active' LIMIT 1" | while read -r id au; do
+    echo "$id $au $u" >> "$a/aliases.txt"
+  done
+done
+[ "$(grep -c . "$a/aliases.txt")" -ge 3 ] || acc_fail "only $(grep -c . "$a/aliases.txt") path addresses entered A as active (want at least 3)"
 sleep 600
 made=$(wc -l < "$a/made/events.jsonl")
 ids=$(jq -r '.id' "$a/made/events.jsonl" | sed "s/.*/unhex('&')/" | paste -sd, -)
 got=$(ch "$a" "SELECT uniqExact(id) FROM bigbrotr.events WHERE id IN ($ids)")
 [ "$got" -eq "$made" ] || acc_fail "A holds $got of the $made made events after 10 minutes of collect"
 n=0
-for u in $(pg "$a" "SELECT url FROM relay WHERE state = 'active' AND network = 'clearnet' AND url ~ '^wss://[^/]+/?$' AND url != '$url' ORDER BY id LIMIT 3"); do
-  host=$(echo "$u" | sed 's|^wss://||; s|/$||')
-  bb "$a" relay add "wss://$host/acceptance-alias" > /dev/null || true
-  alias=$(pg "$a" "SELECT url FROM relay WHERE url LIKE 'wss://$host/acceptance-alias%' LIMIT 1")
-  test -n "$alias" || continue
-  bb "$a" relay alias "$alias" --of "$u" > /dev/null && n=$((n + 1))
-done
-[ "$n" -ge 3 ] || acc_fail "only $n aliases set with relay alias (want at least 3)"
+while read -r id au u; do
+  [ "$(ch "$a" "SELECT count() FROM bigbrotr.sightings WHERE relay = $id")" -gt 0 ] || continue
+  bb "$a" relay alias "$au" --of "$u" --confirm="$au" < /dev/null > /dev/null || acc_fail "relay alias $au --of $u failed"
+  n=$((n + 1))
+done < "$a/aliases.txt"
+[ "$n" -ge 3 ] || acc_fail "only $n path addresses have sightings on A to make an alias of (want at least 3)"
 [ "$(pg "$a" "SELECT count(*) FROM relay WHERE state = 'alias' AND alias_method = 'operator'")" -ge 3 ] || acc_fail "A holds fewer than 3 operator aliases"
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1)
 bb "$a" export --out exports/a > "$a/export.out" || acc_fail "export exited $?"
@@ -96,6 +118,21 @@ for f in "$b"/imports/*.json; do [ -f "$f" ] && rep=$f; done
 test -n "$rep" || acc_fail "the import wrote no report imports/<N>.json in $b"
 jq -e '.format == "bigbrotr.import/1"' "$rep" > /dev/null || acc_fail "$rep is not bigbrotr.import/1"
 
+# 5. Wait until maintain has closed the insert day of the import, and so every insert day of A's collect, on A and B.
+d=$(( $(date -u +%s) / 86400 ))
+for x in "$a" "$b"; do
+  m=$(ch "$x" "SELECT max(ins) FROM bigbrotr.events")
+  [ "$m" -le "$d" ] || acc_fail "$(basename "$x") has events with insert day $m after the day $d of the end of the import"
+done
+deadline=$(( (d + 1) * 86400 + 3 * 3600 ))
+echo "$ACC_NAME: import ended on insert day $d; waiting until maintain has run day $d for current on A and B (at most until $(date -u -d "@$deadline" '+%F %R') UTC)"
+for x in "$a" "$b"; do
+  until [ "$(pg "$x" "SELECT count(*) FROM derived WHERE tbl = 'current' AND done_ins >= $d AND state = 'ok'")" = 1 ]; do
+    [ "$(date -u +%s)" -lt "$deadline" ] || acc_fail "current of $(basename "$x") has not done insert day $d at $(date -u '+%F %R') UTC: maintain did not close the day"
+    sleep 60
+  done
+done
+
 # The reference analyses A01 to A08 (docs/spec/api.md#reference-analyses), A06 in its ClickHouse form.
 S="WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')"
 analyses() {
@@ -119,13 +156,23 @@ while IFS= read -r q; do
   cmp -s "$a/A0$i.tsv" "$b/A0$i.tsv" || { diff "$a/A0$i.tsv" "$b/A0$i.tsv" | head -n 10 >&2; acc_fail "A0$i returns other rows on B than on A"; }
   echo "$ACC_NAME: A0$i equal on A and B ($(wc -l < "$a/A0$i.tsv") rows)"
 done < "$a/analyses.sql"
-for d in "$a" "$b"; do
-  ch "$d" "$S SELECT pubkey FROM s ORDER BY pubkey" > "$d/S.txt"
-  awk '$1 != "follower" { print $2 }' "$a/made/keys.tsv" | sort > "$d/made-nsec1.txt"
-  missing=$(sort "$d/S.txt" | comm -23 "$d/made-nsec1.txt" - | wc -l)
-  [ "$missing" -eq 0 ] || acc_fail "S on $(basename "$d") lacks $missing of the made keys with nsec1"
+# The made keys with nsec1, their kind 0 ids and the number of made followers, from the made files.
+awk '$1 != "follower" { print $2 }' "$a/made/keys.tsv" | sort > "$a/made-nsec1.txt"
+followers=$(awk '$1 == "follower"' "$a/made/keys.tsv" | wc -l)
+jq -r 'select(.kind == 0) | "\(.pubkey) \(.id)"' "$a/made/events.jsonl" | sort > "$a/made-kind0.txt"
+for x in "$a" "$b"; do
+  side=$(basename "$x")
+  ch "$x" "$S SELECT pubkey FROM s ORDER BY pubkey" | sort > "$x/S.txt"
+  missing=$(comm -23 "$a/made-nsec1.txt" "$x/S.txt" | wc -l)
+  [ "$missing" -eq 0 ] || acc_fail "S on $side lacks $missing of the made keys with nsec1"
+  missing=$(awk -F '\t' -v n="$followers" 'NR == FNR { w[$1] = 1; next } $2 == n { delete w[tolower($1)] } END { for (k in w) print k }' \
+              "$a/made-nsec1.txt" "$x/A06.tsv" | wc -l)
+  [ "$missing" -eq 0 ] || acc_fail "A06 on $side lacks $missing made keys with nsec1, or gives them other than $followers followers"
+  missing=$(awk -F '\t' 'NR == FNR { split($0, f, " "); w[f[1] " " f[2]] = 1; next } { delete w[tolower($1) " " tolower($3)] } END { for (k in w) print k }' \
+              "$a/made-kind0.txt" "$x/A07.tsv" | wc -l)
+  [ "$missing" -eq 0 ] || acc_fail "A07 on $side lacks $missing made keys with nsec1 with the id of their made kind 0"
 done
-echo "$ACC_NAME: S holds $(wc -l < "$b/S.txt") keys on B, every made key with nsec1 among them"
+echo "$ACC_NAME: A06 and A07 return every made key with nsec1 ($followers followers each, the made kind 0) on A and B; S holds $(wc -l < "$b/S.txt") keys on B"
 
 # The registry of B against the relays file of A.
 duckdb -noheader -csv :memory: -c "COPY (SELECT url, state, coalesce(alias_of_url, '') FROM read_parquet('$ex/relays/*.parquet') ORDER BY url) TO '$b/folder-relays.csv' (HEADER false)" \
@@ -142,6 +189,7 @@ for l in open(sys.argv[3]):
     if len(f) >= 6:
         after[f[0]] = (f[1], f[2], f[3], f[4], f[5])
 report, conflict, bad = json.load(open(sys.argv[4])), sys.argv[5], []
+source = "import:%s" % report.get("import")
 ids = [after[u][0] for u in folder if u in after]
 if len(ids) != len(folder):
     bad.append("%d addresses of the folder are not relays of B" % (len(folder) - len(ids)))
@@ -150,7 +198,7 @@ if len(set(ids)) != len(ids):
 for u, (state, alias_url) in folder.items():
     if u not in after:
         continue
-    rid, st, alias_of, method, source = after[u]
+    rid, st, alias_of, method, src = after[u]
     if u in before:
         if before[u] != [rid, st]:
             bad.append("%s: B held it as %s, now %s" % (u, before[u], [rid, st]))
@@ -159,19 +207,34 @@ for u, (state, alias_url) in folder.items():
             bad.append("%s: state %s in B, %s in the folder" % (u, st, state))
         if alias_of != alias_url or (alias_url and method != "import"):
             bad.append("%s: alias of %r (%s) in B, of %r in the folder" % (u, alias_of, method, alias_url))
-        if not source.startswith("import:"):
-            bad.append("%s: discovered_source %s" % (u, source))
-if conflict not in folder or folder[conflict][0] == before.get(conflict, ["", ""])[1]:
-    bad.append("the blocked address %s is not a conflict with the folder" % conflict)
-listed = [c for c in report.get("conflicts", []) if c.get("url") == conflict]
-if len(listed) != 1 or listed[0].get("state_here") != "blocked" or conflict not in folder \
-        or listed[0].get("state_folder") != folder[conflict][0]:
-    bad.append("the conflicts of the import report do not list %s as blocked here, %s in the folder: %s" % (
-        conflict, folder.get(conflict, ("?",))[0], listed))
+        if src != source:
+            bad.append("%s: discovered_source %s, want %s" % (u, src, source))
+# The conflicts: every address of the folder that B held in another state, with both states; nothing else.
+want = {u: (before[u][1], folder[u][0]) for u in folder if u in before and before[u][1] != folder[u][0]}
+items = report.get("conflicts")
+if not isinstance(items, list):
+    bad.append("the import report has no list `conflicts`")
+    items = []
+listed = {}
+for c in items:
+    u = c.get("url")
+    if u in listed:
+        bad.append("conflicts lists %s twice" % u)
+    listed[u] = (c.get("state_here"), c.get("state_folder"))
+for u, st in want.items():
+    if listed.get(u) != st:
+        bad.append("conflicts lists %s as %s, want state_here %s, state_folder %s" % (u, listed.get(u), st[0], st[1]))
+for u, st in listed.items():
+    if u not in want and not (u in folder and u in before and st == (before[u][1], folder[u][0])):
+        bad.append("conflicts lists %s as %s: not an address of the folder that B held with these states" % (u, st))
+if conflict not in want or want[conflict][0] != "blocked":
+    bad.append("the blocked address %s is not a conflict with the folder (B: %s, folder: %s)" % (
+        conflict, before.get(conflict, ["", "none"])[1], folder.get(conflict, ("none",))[0]))
 new = sum(u not in before for u in folder)
-print("registry: %d addresses in the folder, %d new to B, %d held by B, %d aliases in the folder" % (
-    len(folder), new, len(folder) - new, sum(1 for s, a in folder.values() if a)))
+print("registry: %d addresses in the folder, %d new to B, %d held by B, %d conflicts, %d aliases in the folder" % (
+    len(folder), new, len(folder) - new, len(want), sum(1 for s, a in folder.values() if a)))
 for b in bad[:20]:
     print("registry: " + b, file=sys.stderr)
 sys.exit(1 if bad else 0)
 EOF
+echo "$ACC_NAME: the registry of B follows the import rules"
