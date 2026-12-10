@@ -87,7 +87,7 @@
 .spec > tbody:last-child > tr:last-child > td, .doc table > tbody:last-child > tr:last-child > td { border-bottom: 0; }
 @media (max-width: 640px) { .spec td:first-child { white-space: normal; } }
 
-.rules { list-style: none; padding: 0; margin: var(--s-3) 0 0; max-width: 80ch; counter-reset: rule; }
+.rules { list-style: none; padding: 0; margin: var(--s-3) 0 0; max-width: calc(var(--measure) + 2.2em); counter-reset: rule; }
 .rules > li { counter-increment: rule; display: grid; grid-template-columns: 2.2em 1fr; padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
 .rules > li::before { content: counter(rule, decimal-leading-zero); font-family: var(--font-mono); color: var(--muted); }
 .rules > li:last-child { border-bottom: var(--hair) solid var(--line); }
@@ -157,7 +157,7 @@
   .scroll-x:has(> table.spec:not(.compare)) { --scrolls: 0; animation: none; }
   .scroll-x > table.spec:not(.compare), .doc .scroll-x > table { min-width: 0; }
   /* build.py writes the column head into data-label; a stacked cell after the second says what it is */
-  table.spec:not(.compare) > tbody > tr > td[data-label]:nth-child(n+2)::before, .doc table > tbody > tr > td[data-label]:nth-child(n+3)::before, .doc table.changes > tbody > tr > td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-size: var(--text-sm); font-weight: 400; }
+  table.spec:not(.compare) > tbody > tr > td[data-label]:nth-child(n+2)::before, .doc table > tbody > tr > td[data-label]:nth-child(n+3)::before, .doc table.changes > tbody > tr > td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-family: var(--font-text); font-size: var(--text-sm); font-weight: 400; }
   .doc table.rw > tbody > tr > td[data-label]::before { content: none; }
   .doc table.changes td:first-child { font-weight: 400; color: var(--muted); font-size: var(--text-sm); }
 }

@@ -90,8 +90,7 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
    the same tile is the pattern of the charts. It is never a texture and never a value. */
 .hatch { background: var(--hatch); }
 /* Words on a hatch stand on a solid ground of the full height: the hatch starts cleanly after the words. */
-.on-hatch { display: inline-block; background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); }
-.tbl td.hatch { padding-top: 0; padding-bottom: 0; color: var(--muted); }
+.on-hatch { display: inline-block; background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); margin-right: var(--s-5); }   /* at least 24 px of hatch after the words */
 .tbl td.hatch > .on-hatch { padding-top: var(--cell); padding-bottom: var(--cell); }
 .tbl.dense td.hatch > .on-hatch { padding-top: var(--s-1); padding-bottom: var(--s-1); }
 /* a phrase for "not known": the text face, muted, upright */
@@ -175,6 +174,7 @@ dl.facts > dd.w { font-family: var(--font-text); }
 .tbl tr.sel > td:last-child, .tbl tr:target > td:last-child { padding-right: var(--s-2); }
 .tbl caption { caption-side: bottom; text-align: left; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); padding-top: var(--s-2); }
 .tbl.dense td { padding-top: var(--s-1); padding-bottom: var(--s-1); }
+.tbl td.hatch, .tbl.dense td.hatch { padding-top: 0; padding-bottom: 0; color: var(--muted); }   /* after the rules above: the words fill the height */
 
 /* ---------- a box that scrolls sideways says so ---------- */
 /* The sign is the first line inside the box, on the box's own ground, and it shows only while the box can
