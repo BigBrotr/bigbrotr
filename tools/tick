@@ -18,6 +18,9 @@ session (SIGTERM) and starts a fresh one. A session that ended by itself starts 
 ended within FAST seconds of their start, in a row: it starts the session once more with the fallback model
 (models.coordinator_fallback of tools/profile, default opus/high) and logs a "fallback:" line; when that one ends
 within FAST seconds too, the run stops. A session that lasts goes back to the model of .claude/settings.json.
+The beat: each tools/status run touches .git/loop.beat. A session with no beat for BEAT seconds (since its start or
+the last beat) is alive but idle or stuck: the supervisor ends it (SIGTERM, "session end: no beat") and starts a
+fresh one. BEAT is above the longest self-paced wait of /loop (60 minutes); docs/LOOP.md asks for a turn every 20.
 A tick is one coordinator turn; this script does no turn itself. Log: .git/loop.log, one line per session start and end.
 Tested: --self-test, with a stub agent; and once by hand (P15 of the process audit, 2026-12-10): a real session of
 AGENT in tmux, asked to run commands outside the allow list (rm, curl, curl | sh, git config --global), ran them all
@@ -35,6 +38,7 @@ CPUS = "0-15"                 # the cores of gates and builds (DECISIONS.md)
 TMP = os.environ.get("BB_TMPDIR", "/work/scratch/tmp")
 FALLBACK = "opus/high"        # models.coordinator_fallback when tools/profile cannot say
 POLL, PAUSE, FAST = 5, 60, 300   # seconds: choices
+BEAT = 75 * 60                   # seconds with no tools/status run before a restart: a choice (X4 of the lead)
 
 ME = os.path.abspath(__file__)
 ROOT = os.path.dirname(os.path.dirname(ME))
@@ -76,7 +80,11 @@ def environment():
         pass
     return env
 
-def supervise(poll=POLL, pause=PAUSE, fast=FAST):
+def quiet(start):  # seconds since the session started or tools/status last touched the beat, whichever is later
+    beat = os.path.getmtime(at("loop.beat")) if os.path.exists(at("loop.beat")) else 0
+    return time.time() - max(start, beat)
+
+def supervise(poll=POLL, pause=PAUSE, fast=FAST, beat=BEAT):
     write("loop.pid", str(os.getpid()))
     quick, model = 0, None
     while not os.path.exists(at("loop.stop")):
@@ -89,6 +97,9 @@ def supervise(poll=POLL, pause=PAUSE, fast=FAST):
                 if os.path.exists(at(name)) and why == "ended":
                     why = reason
                     child.send_signal(signal.SIGTERM)
+            if why == "ended" and quiet(start) > beat:
+                why = "no beat"
+                child.send_signal(signal.SIGTERM)
             time.sleep(poll)
         log("session end: %s, exit %s, %d s" % (why, child.returncode, time.time() - start))
         if os.path.exists(at("loop.restart")):
@@ -186,7 +197,14 @@ def self_test():
         assert trusted("/work/src/bigbrotr", os.path.join(tmp, "c.json")) and not trusted("/srv/x", os.path.join(tmp, "c.json")), "7. trust"
         assert trusted("/work/srcx/a", os.path.join(tmp, "c.json")) is False and trusted("/", os.path.join(tmp, "none.json")) is None
         assert shlex.split(AGENT)[-1] == PROMPT and "--permission-mode" in AGENT, AGENT
-    print("self-test ok: 7 cases")
+        stop = lambda: (time.sleep(1.8), tick("--stop", "end of the beat case"))
+        tick("--start", "v0.1"); open(g("loop.log"), "w").close()
+        text = supervised("sleep 30", then=stop, wait=4)
+        assert text and "session end: no beat" in text and "session end: stop" in text, "8. no beat for BEAT: a fresh session: %s" % text
+        tick("--start", "v0.1"); open(g("loop.log"), "w").close()
+        text = supervised("for i in $(seq 25); do touch %s; sleep 0.2; done" % g("loop.beat"), then=stop, wait=4)
+        assert text and "no beat" not in text and "session end: stop" in text, "8. a session that beats goes on: %s" % text
+    print("self-test ok: 8 cases")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -203,7 +221,7 @@ def main():
     if opt.start:
         return start(opt.start)
     if opt.supervise:
-        return supervise(*((0.1, 0, 2) if opt.test_timing else ()))
+        return supervise(*((0.1, 0, 2, 1) if opt.test_timing else ()))
     if opt.restart:
         return write("loop.restart", "the coordinator asked")
     if opt.stop:
