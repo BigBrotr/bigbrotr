@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Plan · What the project delivers</title>
+<link rel="icon" href="../brand/svg/favicon.svg">
+<link rel="stylesheet" href="../style/assets/style.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in style.css */
+a.cid { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; padding: 2px 7px; margin: 2px 2px 2px 0; border-radius: var(--radius-sm); background: var(--surface-2); border: var(--hair) solid var(--line); color: var(--accent); text-decoration: none; }
+a.cid:hover { border-color: var(--accent); }
+.figure svg.wide { min-width: 960px; }
+svg .svgmono { font-family: var(--font-mono); }
+svg .ei { stroke: var(--info); stroke-width: 1.6; fill: none; }
+svg .fib { fill: var(--info); } svg .ti { fill: var(--info-ink); }
+.steps { counter-reset: s; list-style: none; padding: 0; display: grid; gap: var(--space-3); }
+.steps li { counter-increment: s; position: relative; padding-left: 38px; min-height: 26px; max-width: 78ch; }
+.steps li::before { content: counter(s); position: absolute; left: 0; top: 1px; font-family: var(--font-mono); font-size: 12px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.choice .tablewrap { margin: var(--space-3) 0 0; }
+.choice ol.opts + .tablewrap + ol.opts { margin-top: var(--space-3); }
+</style>
+</head>
+<body>
+<header class="topbar"><a class="brand" href="../index.html"><img src="../brand/svg/mark.svg" alt=""><b>BigBrotr</b></a><span class="where">Plan · deliverables · proposal of 2026-12-10</span><a class="xlink" href="../style/index.html">Design system →</a><a class="xlink" style="margin-left:8px" href="../preview/index.html">Product preview →</a></header>
+<div class="shell">
+<aside class="side" aria-label="Contents"><nav>
+<div class="grp">Plan</div>
+<a class="pg" href="index.html"><span class="n">00</span><span>The plan</span></a>
+<a class="pg on" href="#top" aria-current="page"><span class="n">01</span><span>Deliverables</span></a>
+<ul class="toc"><li><a href="#in-short">In short</a></li><li><a href="#product">The product</a></li><li><a href="#inside-outside">Inside or outside the repository</a></li><li><a href="#repositories">Repositories and issues</a></li><li><a href="#out-of-scope">Out of scope</a></li><li><a href="#answer">How to answer</a></li></ul>
+<div class="grp">Other parts</div>
+<a class="pg" href="../style/index.html"><span class="n">↗</span><span>Design system</span></a>
+<a class="pg" href="../preview/index.html"><span class="n">↗</span><span>Product preview</span></a>
+</nav></aside>
+<main class="page" id="top">
+<div class="crumb"><a href="../index.html">BigBrotr</a> · <a href="index.html">Plan</a> · Deliverables</div>
+<h1>What the project delivers</h1>
+<p class="lead">The project delivers one product from one repository. This page lists every output: what a release contains, who uses each part, in which release it arrives, and what lives outside the binary. Each choice has a ★: the recommendation of the project lead. The owner answers by id. Release dates are not on this page: the plan gives them with measured build and test times.</p>
+<div class="stats">
+  <div class="stat"><b>1</b><span>repository: code, docs, design, plan, issues</span></div>
+  <div class="stat"><b>1</b><span>binary, 4 roles, 2 engines</span></div>
+  <div class="stat"><b>7</b><span>read surfaces: CLI, SQL, API, export, web, archive relay, MCP</span></div>
+  <div class="stat"><b>0</b><span>services run by the project</span></div>
+</div>
+
+<section class="s" id="in-short">
+<h2>In short</h2>
+<ol class="steps">
+  <li><b>The product is software to install.</b> One binary <code>bigbrotr</code>, a container image and a <code>compose.yaml</code>. The user runs it on their machine with ClickHouse and PostgreSQL.</li>
+  <li><b>Everything a user reads comes from their own instance.</b> CLI, SQL, HTTP API, export files, the web interface, later the archive relay and MCP.</li>
+  <li><b>The web interface is the dashboard.</b> It is inside the binary. A user who wants it on a public site puts their instance behind a reverse proxy and turns on public read-only access.</li>
+  <li><b>One repository.</b> <code>BigBrotr/bigbrotr</code> holds the code, the documentation, the design system, the plan and the issues. No second repository today.</li>
+  <li><b>The project runs no service.</b> No public instance, no hosted data, no dataset. The documentation site and a static demo snapshot are files on GitHub Pages.</li>
+</ol>
+
+<div class="figure"><svg class="wide" viewBox="0 0 1056 324" role="img" aria-label="From the repository to the reader. The repository BigBrotr/bigbrotr makes a release: container image, two static binaries, compose.yaml, release notes; it also makes the GitHub Pages site. The user installs the release: four roles over ClickHouse and PostgreSQL, fed by Nostr relays. The reader uses CLI, SQL, HTTP API, export files and the web interface; the archive relay and MCP come after 1.0.">
+  <defs>
+    <marker id="mA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker>
+    <marker id="mM" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fm"/></marker>
+    <marker id="mI" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="fib"/></marker>
+  </defs>
+  <!-- column titles -->
+  <text x="10" y="22" font-size="13" font-weight="650">Repository</text>
+  <text x="250" y="22" font-size="13" font-weight="650">A release</text>
+  <text x="566" y="22" font-size="13" font-weight="650">An installation <tspan class="tm" font-weight="400">(the user's machine)</tspan></text>
+  <text x="896" y="22" font-size="13" font-weight="650">Who reads</text>
+  <!-- column 1: the repository -->
+  <rect x="10" y="40" width="200" height="234" rx="12" class="b"/>
+  <text x="22" y="66" font-size="12" font-weight="600" class="svgmono">BigBrotr/bigbrotr</text>
+  <rect x="22" y="80" width="176" height="28" rx="6" class="b2"/>
+  <text x="32" y="99" font-size="13"><tspan class="svgmono">crates/</tspan><tspan class="tm"> code</tspan></text>
+  <rect x="22" y="114" width="176" height="28" rx="6" class="b2"/>
+  <text x="32" y="133" font-size="12" class="svgmono">docs/</text>
+  <rect x="22" y="148" width="176" height="28" rx="6" class="b2"/>
+  <text x="32" y="167" font-size="12" class="svgmono">design/</text>
+  <rect x="22" y="182" width="176" height="44" rx="6" class="b2"/>
+  <text x="32" y="201" font-size="12" class="svgmono">ROADMAP.md ·</text>
+  <text x="32" y="219" font-size="12" class="svgmono">DECISIONS.md</text>
+  <rect x="22" y="232" width="176" height="28" rx="6" class="b2"/>
+  <text x="32" y="251" font-size="13">issues · milestones</text>
+  <!-- column 2: a release, and the site -->
+  <rect x="250" y="40" width="276" height="176" rx="12" class="b"/>
+  <rect x="262" y="52" width="252" height="44" rx="6" class="b2"/>
+  <text x="272" y="69" font-size="12" class="tm">image</text>
+  <text x="272" y="87" font-size="12" class="svgmono">ghcr.io/bigbrotr/bigbrotr</text>
+  <rect x="262" y="104" width="252" height="28" rx="6" class="b2"/>
+  <text x="272" y="123" font-size="13">2 static binaries</text>
+  <rect x="262" y="140" width="252" height="28" rx="6" class="b2"/>
+  <text x="272" y="159" font-size="12" class="svgmono">compose.yaml</text>
+  <rect x="262" y="176" width="252" height="28" rx="6" class="b2"/>
+  <text x="272" y="195" font-size="13">release notes</text>
+  <rect x="250" y="238" width="276" height="76" rx="12" class="b2"/>
+  <text x="264" y="262" font-size="13" font-weight="600">GitHub Pages</text>
+  <text x="264" y="283" font-size="12" class="tm">landing · docs</text>
+  <text x="264" y="301" font-size="12" class="tm">design system · demo snapshot</text>
+  <!-- column 3: an installation; the relays feed collect and census -->
+  <text x="566" y="52" font-size="12.5" font-weight="600" class="ti">Nostr relays</text>
+  <path d="M698 50 L748 40 L798 56 L840 44 M748 40 L758 74 M798 56 L818 80" class="ed"/>
+  <circle cx="698" cy="50" r="8" class="bi"/><circle cx="748" cy="40" r="8" class="bi"/><circle cx="798" cy="56" r="8" class="bi"/><circle cx="840" cy="44" r="8" class="bi"/><circle cx="758" cy="74" r="8" class="bi"/><circle cx="818" cy="80" r="8" class="bi"/>
+  <path d="M690 52 L641.5 64 V144" class="ei" marker-end="url(#mI)"/>
+  <path d="M764 80 L780.5 92 V144" class="ei" marker-end="url(#mI)"/>
+  <rect x="566" y="110" width="290" height="204" rx="12" class="b"/>
+  <text x="578" y="132" font-size="11.5" class="tm">bigbrotr · 1 binary, 4 roles</text>
+  <rect x="578" y="146" width="127" height="36" rx="8" class="ba"/>
+  <text x="641.5" y="169" font-size="12.5" text-anchor="middle" class="svgmono">collect</text>
+  <rect x="717" y="146" width="127" height="36" rx="8" class="ba"/>
+  <text x="780.5" y="169" font-size="12.5" text-anchor="middle" class="svgmono">census</text>
+  <rect x="578" y="192" width="127" height="36" rx="8" class="ba"/>
+  <text x="641.5" y="215" font-size="12.5" text-anchor="middle" class="svgmono">serve</text>
+  <rect x="717" y="192" width="127" height="36" rx="8" class="ba"/>
+  <text x="780.5" y="215" font-size="12.5" text-anchor="middle" class="svgmono">maintain</text>
+  <path d="M641.5 230 V250" class="e" marker-start="url(#mM)" marker-end="url(#mM)"/>
+  <path d="M780.5 230 V250" class="e" marker-start="url(#mM)" marker-end="url(#mM)"/>
+  <rect x="578" y="254" width="127" height="46" rx="8" class="bo"/>
+  <text x="641.5" y="282" font-size="13" font-weight="600" text-anchor="middle">ClickHouse</text>
+  <rect x="717" y="254" width="127" height="46" rx="8" class="b2"/>
+  <text x="780.5" y="282" font-size="13" font-weight="600" text-anchor="middle">PostgreSQL</text>
+  <!-- column 4: who reads; dashed = after 1.0 -->
+  <rect x="896" y="40" width="150" height="274" rx="12" class="b"/>
+  <rect x="908" y="52" width="126" height="28" rx="6" class="b2"/><text x="920" y="71" font-size="13">CLI</text>
+  <rect x="908" y="88" width="126" height="28" rx="6" class="b2"/><text x="920" y="107" font-size="13">SQL</text>
+  <rect x="908" y="124" width="126" height="28" rx="6" class="b2"/><text x="920" y="143" font-size="13">HTTP API</text>
+  <rect x="908" y="160" width="126" height="28" rx="6" class="b2"/><text x="920" y="179" font-size="13">export files</text>
+  <rect x="908" y="196" width="126" height="28" rx="6" class="b2"/><text x="920" y="215" font-size="13">web interface</text>
+  <rect x="908" y="236" width="126" height="28" rx="6" class="ed"/><text x="920" y="255" font-size="13" class="tm">archive relay</text>
+  <rect x="908" y="272" width="126" height="28" rx="6" class="ed"/><text x="920" y="291" font-size="13" class="tm">MCP</text>
+  <!-- the main path: repository, release, installation, reader -->
+  <path d="M210 162 H248" class="ea" marker-end="url(#mA)"/>
+  <path d="M526 162 H564" class="ea" marker-end="url(#mA)"/>
+  <path d="M856 162 H894" class="ea" marker-end="url(#mA)"/>
+  <!-- the site is built from the same repository -->
+  <path d="M210 254 H230 V276 H248" class="e" marker-end="url(#mM)"/>
+</svg>
+<div class="legend"><span><i style="background:var(--accent)"></i>main path</span><span><i style="background:var(--live)"></i>archive</span><span><i style="background:var(--info)"></i>network and relays</span><span><i style="background:var(--line-strong)"></i>dashed: later</span></div>
+<div class="cap">From the repository to the reader. Dashed: after 1.0.</div></div>
+</section>
+
+<section class="s" id="product">
+<h2>The product</h2>
+
+<h3>What a release contains</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Artefact</th><th>What it is</th><th>From</th></tr></thead>
+<tbody>
+<tr><td>Container image</td><td><code>ghcr.io/bigbrotr/bigbrotr:&lt;version&gt;</code>, Linux amd64 and arm64. One image for every role and for the CLI.</td><td class="mono">v0.1 (development), v0.3 (supported)</td></tr>
+<tr><td>Static binaries</td><td><code>bigbrotr</code> for Linux amd64 and arm64, for users who run their own engines with systemd.</td><td class="mono">v0.3</td></tr>
+<tr><td><code>compose.yaml</code></td><td>Attached to the release. Services: <code>postgres</code>, <code>clickhouse</code>, <code>migrate</code>, <code>collect</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>. Optional profiles: <code>tor</code>, <code>observe</code>, <code>cli</code>.</td><td class="mono">v0.3</td></tr>
+<tr><td>Release notes</td><td>Four sections: what you can do now, upgrade, measured, known limits.</td><td class="mono">v0.3</td></tr>
+<tr><td>Documentation</td><td>The pages of that version on the documentation site.</td><td class="mono">v0.3</td></tr>
+</tbody></table></div>
+
+<h3>The binary and its roles</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Role</th><th>Job</th><th>Output</th><th>From</th></tr></thead>
+<tbody>
+<tr><td><code>collect</code></td><td>Connects to relays. Collects events live and from history. Checks id and signature. Stores each event once.</td><td>Events, sightings (relay, event, first seen, method), sessions (what was asked and with what result)</td><td class="mono">v0.1 live · v0.2 history · v0.4 full sync</td></tr>
+<tr><td><code>census</code></td><td>Finds relays and checks them: open, read, write (optional), NIP-11, TLS, DNS, latency.</td><td>The relay registry, the checks, health. Optional NIP-66 events signed with the user's key</td><td class="mono">registry v0.3 · checks v0.4</td></tr>
+<tr><td><code>serve</code></td><td>Answers read requests through one query core.</td><td>HTTP API, web interface; later archive relay and MCP</td><td class="mono">v0.3</td></tr>
+<tr><td><code>maintain</code></td><td>Periodic jobs.</td><td>Backup, month seal, export, rolling verification of ids and signatures</td><td class="mono">v0.3</td></tr>
+<tr><td><code>migrate</code> (command)</td><td>Runs once at startup, applies the schema, exits.</td><td>—</td><td class="mono">v0.1</td></tr>
+</tbody></table></div>
+<p>The same binary is also the command line: <code>bigbrotr init</code>, <code>status</code>, <code>doctor</code>, <code>event</code>, <code>relay</code>, <code>sql</code>, <code>export</code>, <code>backup</code>.</p>
+
+<h3>The surfaces: what the user gets, and when</h3>
+<p>A surface is a way to use the instance. "Arrives" is the proposal of this page (<a href="#C-OUT-1">C-OUT-1</a>). "Today" is the plan of 2026-12-09.</p>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Surface</th><th>For whom</th><th>What you get</th><th>Arrives ★</th><th>Today</th></tr></thead>
+<tbody>
+<tr><td>Configuration file</td><td>everyone</td><td><code>bigbrotr.toml</code>: what to collect, how many resources. <code>init</code> writes it, <code>config check</code> explains it.</td><td class="mono">v0.1; format fixed at v0.3</td><td class="mono">same</td></tr>
+<tr><td>CLI, operate</td><td>the operator</td><td><code>status</code>, <code>doctor</code>, <code>scrub</code>, <code>relay add</code>, <code>backup</code>, <code>restore</code>, every command with <code>--json</code></td><td class="mono">v0.1 to v0.3</td><td class="mono">same</td></tr>
+<tr><td>CLI, read</td><td>everyone</td><td><code>event</code>, <code>author</code>, <code>relay show</code>, <code>coverage</code>, <code>sql</code></td><td class="mono">v0.3</td><td class="mono">same</td></tr>
+<tr><td>Read-only SQL</td><td>researchers, BI tools, notebooks</td><td>ClickHouse views <code>bb.*</code> with a <code>reader</code> user and quotas</td><td class="mono">v0.3</td><td class="mono">same</td></tr>
+<tr><td>Import</td><td>users with an older archive</td><td><code>import corpus</code>: the Parquet archive of the Python version, with exact counts</td><td class="mono">v0.3</td><td class="mono">same</td></tr>
+<tr><td>Metrics</td><td>the operator</td><td><code>/metrics</code> on each role; the <code>observe</code> profile with Prometheus, Alertmanager and the alert rules</td><td class="mono">v0.2 metrics · v0.3 profile</td><td class="mono">same</td></tr>
+<tr><td>Web interface</td><td>people who watch</td><td>Pages for status, relays, events with provenance, coverage; later authors, statistics, graph</td><td class="mono">v0.3 first pages, then more in each release</td><td class="mono">status v0.3, tables v0.6, full v0.11</td></tr>
+<tr><td>HTTP API</td><td>scripts, services, the web interface</td><td><code>/v1</code> REST JSON with OpenAPI. Events, sightings, relays, coverage, status</td><td class="mono">v0.3 first resources · v0.4 complete · fixed at 1.0</td><td class="mono">v0.6</td></tr>
+<tr><td>Relay census</td><td>relay operators, the network</td><td>Discovery, 7 checks, health, Tor; optional NIP-66 publishing with the user's key</td><td class="mono">v0.4</td><td class="mono">v0.5</td></tr>
+<tr><td>Export</td><td>offline analysis, exchange between installations</td><td>Parquet and JSONL with a manifest; two exports of the same cut are equal</td><td class="mono">v0.4</td><td class="mono">v0.6</td></tr>
+<tr><td>Archive relay</td><td>Nostr clients, mirrors, other installations</td><td>Read-only relay: REQ, COUNT, NIP-77 served, NIP-50 search</td><td class="mono">v1.2</td><td class="mono">v0.9</td></tr>
+<tr><td>MCP</td><td>agents</td><td>About nine typed tools on the same query core</td><td class="mono">v1.2</td><td class="mono">v0.9</td></tr>
+</tbody></table></div>
+
+<h3>Who it is for</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>User</th><th>Wants</th><th>Uses first</th><th>Served from</th></tr></thead>
+<tbody>
+<tr><td>Researcher</td><td>The whole network with provenance, for analysis</td><td>SQL, export</td><td class="mono">v0.3 (SQL) · v0.4 (export, full history)</td></tr>
+<tr><td>Relay operator</td><td>Their relay seen from outside</td><td>census, status, alerts</td><td class="mono">v0.4</td></tr>
+<tr><td>Archive or mirror</td><td>Keep a community and serve it back</td><td>collect, backup, archive relay</td><td class="mono">v0.3 (keep) · v1.2 (serve back as a relay)</td></tr>
+<tr><td>Client or service developer</td><td>Ask one API instead of many relays</td><td>HTTP API</td><td class="mono">v0.3 (first resources) · v0.4</td></tr>
+<tr><td>Small machine</td><td>Watch the network from home</td><td>web interface, CLI</td><td class="mono">v0.3</td></tr>
+</tbody></table></div>
+<p>The first user to satisfy stays the researcher (<a href="../preview/product.html#C-PRD-2">C-PRD-2</a> ★ A): it is the hardest case, and it is the one the predecessor already proved.</p>
+
+<div class="choice" id="C-OUT-1">
+<div class="q"><span class="id">C-OUT-1</span>The release in which each part arrives<span class="st pill rec">recommended</span></div>
+<p class="why">The plan of 2026-12-09 has eleven releases in a line. The work lanes do not share files, so census, sync, export, API and web can be built at the same time. A line of releases makes each of them wait for a 7-day run that it does not need. The goal is a working product as early as possible.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>Five releases to 1.0; the product is complete at v0.4.</b> The collection chain sets each tag. The other lanes build next to it and ship in the same release. Table below. Pro: three 7-day runs become one; the API and the web interface arrive with the first installable release; 1.0 moves from "after v0.6 at T0 + 17 w <span class="pill est">est</span>" to a target near T0 + 12 w (target <span class="pill est">est</span>; the plan checks it against measured build and test times). Con: v0.3 and v0.4 are larger releases; a lane that is not green at the tag ships in the next release (the tag does not wait for it).</div></li>
+<li><span class="m">B</span><div><b>The train of 2026-12-09.</b> Eleven releases, one new capability each. Pro: small releases, each easy to test. Con: the HTTP API arrives at T0 + 17 w <span class="pill est">est</span> and the full web interface at T0 + 27 w <span class="pill est">est</span>; lanes stand idle during the long runs.</div></li>
+<li><span class="m">C</span><div><b>Everything in one release at 1.0.</b> Pro: one test campaign. Con: nothing installs for months; integration problems show late. The playbook bans a plan with no runnable artefact before its end.</div></li>
+</ol>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Release</th><th>A user can…</th><th>Replaces (plan of 2026-12-09)</th></tr></thead>
+<tbody>
+<tr><td><b class="mono">v0.1</b> tracer · preview</td><td>See 20 real relays collected through the write chain, every event verified</td><td>v0.1</td></tr>
+<tr><td><b class="mono">v0.2</b> engine · preview</td><td>Collect 200 relays live and from history under load, without memory growth. The schema keys freeze here</td><td>v0.2</td></tr>
+<tr><td><b class="mono">v0.3</b> archive · first to install</td><td>Install on a server. Collect all reachable relays. Query with the CLI and SQL. Read over HTTP. See status, relays and events with provenance in the browser. Import the Python archive. Back up and restore</td><td>v0.3, the first resources of v0.6, the first pages of v0.11</td></tr>
+<tr><td><b class="mono">v0.4</b> observatory · complete</td><td>Discover and check relays, publish NIP-66 with their own key. Get the full history fast with NIP-77. Export Parquet and JSONL. Use the complete API. Open the interface to the public, read-only</td><td>v0.4, v0.5, v0.6</td></tr>
+<tr><td><b class="mono">v1.0</b> stable</td><td>Rely on it. The configuration file, <code>--json</code>, the SQL views, the export format and <code>/v1</code> no longer break. Upgrade from v0.3 tested. Load test on two machine sizes</td><td>the stabilisation release of <a href="../preview/roadmap.html#C-RMP-3">C-RMP-3</a> ★ A</td></tr>
+<tr><td><b class="mono">v1.1</b> analytics</td><td>Read the current state, statistics, propagation, overlap between relays; the author pages</td><td>v0.8</td></tr>
+<tr><td><b class="mono">v1.2</b> protocols</td><td>Read with a Nostr client from the archive relay; search text; query over MCP</td><td>v0.9</td></tr>
+<tr><td><b class="mono">v1.3</b> graph</td><td>Use the follow graph, zap totals, a ranking with declared seeds, NIP-85</td><td>v0.10</td></tr>
+<tr><td>later, no date</td><td>Relays on I2P and Lokinet; the list "After v0.11" of the <a href="../preview/roadmap.html">roadmap page</a></td><td>v0.7 and after</td></tr>
+</tbody></table></div>
+<div class="dep">Replaces the ★ of <a href="../preview/roadmap.html#C-RMP-1">C-RMP-1</a>, <a href="../preview/roadmap.html#C-RMP-2">C-RMP-2</a>, <a href="../preview/roadmap.html#C-RMP-3">C-RMP-3</a>, <a href="../preview/roadmap.html#C-RMP-10">C-RMP-10</a> and <a href="../preview/web.html#C-WEB-4">C-WEB-4</a>. The plan (next phase) writes the exit criteria and the dates. Decided by: the owner.</div>
+</div>
+</section>
+
+<section class="s" id="inside-outside">
+<h2>Inside or outside the repository</h2>
+<p>Five things are not the binary: the web interface as a hosted dashboard, the documentation site, the project site, a public demo, and the design system. For each: is it worth doing, when, and where does it live.</p>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Output</th><th>Worth doing</th><th>When</th><th>Where ★</th></tr></thead>
+<tbody>
+<tr><td>Web interface (the dashboard)</td><td class="y">yes</td><td>v0.3, then every release</td><td>inside the binary, role <code>serve</code></td></tr>
+<tr><td>Public read-only access to an instance</td><td class="y">yes</td><td class="mono">v0.4</td><td>a key of <code>[serve]</code></td></tr>
+<tr><td>Stand-alone dashboard for many instances</td><td class="h">not now</td><td>when a user runs two instances or a third party asks</td><td>reserved; a second repository on the public <code>/v1</code></td></tr>
+<tr><td>Documentation site</td><td class="y">yes</td><td class="mono">v0.3</td><td><code>docs/</code> in this repository, on GitHub Pages</td></tr>
+<tr><td>Project site (landing page, <code>bigbrotr.com</code>)</td><td class="y">yes</td><td class="mono">v0.3</td><td>the same site, same repository</td></tr>
+<tr><td>Public demo instance</td><td class="x">no</td><td>—</td><td>out of scope: it is a public data service</td></tr>
+<tr><td>Static demo snapshot</td><td class="y">yes</td><td class="mono">v0.4</td><td><code>demo/</code> on the same site</td></tr>
+<tr><td>Design system</td><td class="y">yes</td><td>now</td><td><code>design/</code> in this repository</td></tr>
+</tbody></table></div>
+
+<div class="choice" id="C-OUT-2">
+<div class="q"><span class="id">C-OUT-2</span>Where the web interface lives<span class="st pill rec">recommended</span></div>
+<p class="why">The owner asks if a web dashboard, that anyone can host on a site and that reads a BigBrotr instance through its API, is worth doing. The answer decides how many things a user installs and how many codebases the project keeps.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>One web interface, inside the binary.</b> The role <code>serve</code> renders HTML in Rust and reads through the same query core as the API. Same port, same version, same access rules. It works without JavaScript. "Host it on a site" means: put <code>serve</code> behind a reverse proxy with a domain (<a href="#C-OUT-4">C-OUT-4</a>). Pro: nothing more to install; the interface can never be a different version than the API; no Node toolchain, one language, one test harness on real engines. Con: one interface shows one instance; rich client-side interaction costs more.</div></li>
+<li><span class="m">B</span><div><b>A separate dashboard application.</b> A static site (for example Svelte) in its own repository. It runs on any static host and reads the <code>/v1</code> of an instance by URL. Pro: it can show any public instance; a free front-end stack. Con: a second codebase and language; the instance must still be public and allow cross-origin requests; the dashboard and the API can differ in version; a second lane, CI and release.</div></li>
+<li><span class="m">C</span><div><b>Both.</b> Con: two interfaces to design, build and test for the same pages.</div></li>
+</ol>
+<div class="dep">Confirms <a href="../preview/web.html#C-WEB-1">C-WEB-1</a> ★ A and <a href="../preview/web.html#C-WEB-2">C-WEB-2</a> ★ A. The API stays open for others: OpenAPI is published, and a key <code>allowed_origins</code> lets a user allow a third-party page (off by default). A stand-alone dashboard is a reserved row; its trigger: a real user with two instances, or a third party that asks. Decided by: the owner.</div>
+</div>
+
+<div class="choice" id="C-OUT-3">
+<div class="q"><span class="id">C-OUT-3</span>When the web interface arrives<span class="st pill rec">recommended</span></div>
+<p class="why">Today the full interface is the last release (v0.11, T0 + 27 w <span class="pill est">est</span>). The reason was a past mistake: an earlier plan wrote 3,912 lines of interface before it connected to one relay. The web lane shares no file with the collection lanes, and the design system exists before the code.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>From v0.3, and it grows in every release.</b> Each release adds the pages of the data it adds. v0.3: status, relay list, relay page, event page with its provenance, coverage. v0.4: relay health and checks, the map, public access. v1.1: authors and statistics. v1.3: graph. Rule: a page ships only after a CLI command with <code>--json</code> shows the same data. Pro: the product is visible from the first installable release; no time on the critical chain; no large interface release at the end. Con: interface work in every release; the first pages are finished again when more data arrives.</div></li>
+<li><span class="m">B</span><div><b>Small slices, then the full interface at the end.</b> Status page at v0.3, table pages at v0.6, the rest at v0.11 (today's ★ of <a href="../preview/web.html#C-WEB-4">C-WEB-4</a> and <a href="../preview/roadmap.html#C-RMP-2">C-RMP-2</a>). Pro: most pages are built once, with all the data. Con: the unique thing of the product, the provenance of an event, has no good page for months.</div></li>
+<li><span class="m">C</span><div><b>Everything at the end.</b> Con: the terminal is the only view for the whole train.</div></li>
+</ol>
+<div class="dep">Replaces the ★ of <a href="../preview/web.html#C-WEB-4">C-WEB-4</a> and <a href="../preview/roadmap.html#C-RMP-2">C-RMP-2</a>. Principle P11 (command line first) stays as the rule in A. Decided by: the owner.</div>
+</div>
+
+<div class="choice" id="C-OUT-4">
+<div class="q"><span class="id">C-OUT-4</span>A user publishes their instance<span class="st pill rec">recommended</span></div>
+<p class="why">An instance listens on loopback by default. A user who wants a public dashboard for their own instance needs a safe way to open it. The risk is not theft of public data: it is a stranger who uses CPU and disk with heavy requests.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>Three access modes in <code>[serve]</code>: <code>loopback</code> (default), <code>token</code>, <code>public</code>.</b> <code>public</code> opens the web interface and the API read-only, with a budget per request and a rate limit per address. SQL, the MCP <code>sql</code> tool and <code>/metrics</code> are never public. A reverse proxy does TLS; the documentation ships a Caddy example. Arrives at v0.4. Pro: a public dashboard is one key and one proxy; the dangerous case cannot happen by mistake. Con: limits to tune; one more load test row (public reads against the write chain, spike S32).</div></li>
+<li><span class="m">B</span><div><b>Loopback and token only</b> (today's ★ of <a href="../preview/web.html#C-WEB-14">C-WEB-14</a>). Pro: less code. Con: a public page needs a proxy that injects the token, or a separate application.</div></li>
+<li><span class="m">C</span><div><b>No access control; the documentation says "do not expose".</b> Con: one <code>0.0.0.0</code> in a Compose file opens the instance to anyone.</div></li>
+</ol>
+<div class="dep">Extends <a href="../preview/web.html#C-WEB-14">C-WEB-14</a> and <a href="../preview/api.html#C-API-11">C-API-11</a>. This is a product feature for the user's instance. The project itself runs no public instance. Decided by: the owner.</div>
+</div>
+
+<div class="choice" id="C-OUT-5">
+<div class="q"><span class="id">C-OUT-5</span>The documentation site<span class="st pill rec">recommended</span></div>
+<p class="why">From v0.3 a stranger must install the product from the documentation alone. Documentation that lives away from the code goes out of date.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>Inside this repository: Markdown in <code>docs/</code>, built to a static site in the project style, on GitHub Pages.</b> The command reference and the configuration reference are generated from the binary, so no page restates code. Every command shown in the documentation runs in a test. First version at v0.3: install, configure, operate, SQL recipes, upgrade. One site: <code>/</code> landing page, <code>/docs/</code>, <code>/design/</code>, <code>/demo/</code>. Pro: one PR changes code and its documentation; one home per fact; the same publishing workflow as today. Con: the site build becomes part of the repository checks.</div></li>
+<li><span class="m">B</span><div><b>A separate repository for documentation and site.</b> Pro: site changes do not touch the product history. Con: every feature needs two PRs; the predecessor's site showed numbers that differed from the README.</div></li>
+<li><span class="m">C</span><div><b>README only until 1.0.</b> Con: a first installable release without documentation is not installable.</div></li>
+</ol>
+<div class="dep">The preview pages become the first draft of the documentation (<a href="#C-OUT-8">C-OUT-8</a>). Decided by: the owner.</div>
+</div>
+
+<div class="choice" id="C-OUT-6">
+<div class="q"><span class="id">C-OUT-6</span>The project site and the domains<span class="st pill rec">recommended</span></div>
+<p class="why"><code>bigbrotr.com</code> and <code>docs.bigbrotr.com</code> still serve the Python version from archived repositories (checked on 2026-12-10). When v0.3 ships, the public face must show the product that exists.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>One site from this repository; the owner points <code>bigbrotr.com</code> to it when v0.3 ships.</b> <code>docs.bigbrotr.com</code> redirects to <code>bigbrotr.com/docs/</code>. Until then the old site stays, and the README says that the Python version is archived. One <code>needs-owner</code> step: the DNS record and the Pages domain. Pro: one site, one style, no second repository. Con: one manual step by the owner.</div></li>
+<li><span class="m">B</span><div><b>Keep <code>github.io/bigbrotr</code> and leave the domains on the old site.</b> Con: two public faces that say different things.</div></li>
+<li><span class="m">C</span><div><b>Switch the domains now to the design site.</b> Con: the domain would show a preview of a product that cannot be installed yet.</div></li>
+</ol>
+<div class="dep">Decided by: the owner.</div>
+</div>
+
+<div class="choice" id="C-OUT-7">
+<div class="q"><span class="id">C-OUT-7</span>A public demo<span class="st pill rec">recommended</span></div>
+<p class="why">A demo shows the product before a person installs it. But a live public instance is a public data service, which the owner rejected.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>No live instance. A static snapshot of the web interface, from the staging instance, on the site under <code>/demo/</code>.</b> The pages are server-rendered HTML, so a snapshot is a copy of files. It holds the aggregate pages (status, relay list, relay page, coverage) and one example event signed by a project test key. Every page says "snapshot of &lt;date&gt;, not live". Regenerated at each release from v0.4. Pro: real pages with real numbers; nothing to operate; no third-party content. Con: it is not interactive beyond the saved pages.</div></li>
+<li><span class="m">B</span><div><b>Screenshots in the documentation only.</b> Pro: zero work beyond the documentation. Con: nobody can click through the product.</div></li>
+<li><span class="m">C</span><div><b>A live demo instance.</b> Rejected by the owner: out of scope.</div></li>
+</ol>
+<div class="dep">Decided by: the owner.</div>
+</div>
+
+<div class="choice" id="C-OUT-8">
+<div class="q"><span class="id">C-OUT-8</span>The design site after the code starts<span class="st pill rec">recommended</span></div>
+<p class="why">Today the site in <code>design/</code> is the specification. When code and documentation exist, a preview page that says the same thing is a second copy.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b><code>design/</code> stays in this repository; preview and plan pages leave when their content has a final home.</b> <code>design/system/</code> (tokens, components) is a build input of the web interface and of the documentation site, so it stays for good, with <code>style/</code> as its documentation. A preview page is the specification until the release that builds it; the close of that release deletes it or moves its text into <code>docs/</code>. The plan lives in <code>ROADMAP.md</code>, <code>DECISIONS.md</code> and GitHub issues; the site shows them from those files, never from a second hand-written copy. Pro: one home per fact; the interface and the site share one stylesheet. Con: each release close has one more step.</div></li>
+<li><span class="m">B</span><div><b>Keep all preview pages for good.</b> Con: they go out of date and contradict the documentation.</div></li>
+<li><span class="m">C</span><div><b>Move the design to its own repository.</b> Con: the tokens are a build input of the product; <code>BigBrotr/design</code> was merged into this repository on 2026-12-09 for this reason.</div></li>
+</ol>
+<div class="dep">Decided by: the owner.</div>
+</div>
+</section>
+
+<section class="s" id="repositories">
+<h2>Repositories and issues</h2>
+
+<h3>The repositories of the organisation</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Repository</th><th>State on 2026-12-10</th><th>Role in this project</th></tr></thead>
+<tbody>
+<tr><td class="mono">bigbrotr</td><td>public, active</td><td><b>The product.</b> Code, documentation, design, plan, issues, releases</td></tr>
+<tr><td class="mono">.github</td><td>public, active</td><td>The organisation profile. Its text is updated at v0.3</td></tr>
+<tr><td class="mono">infra</td><td>private, active</td><td>The owner's infrastructure. Outside this project</td></tr>
+<tr><td>the owner's research repository</td><td>private, active</td><td>Outside this project; it becomes a user of SQL and export</td></tr>
+<tr><td class="mono">nsec-leak-checker</td><td>public, active</td><td>A separate tool. Outside this project</td></tr>
+<tr><td><code>bigbrotr-python</code>, <code>website</code>, <code>bigbrotr-lab</code>, <code>design</code>, and 8 older ones</td><td>archived</td><td>History. Nothing is deleted</td></tr>
+</tbody></table></div>
+
+<div class="choice" id="C-OUT-9">
+<div class="q"><span class="id">C-OUT-9</span>One repository, and when a second one is justified<span class="st pill rec">recommended</span></div>
+<p class="why">Each repository adds its own CI, releases, issues and rules. Agents that start in one repository do not see the other.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>One repository. A second one needs three conditions at once: other users, another release rhythm, no shared build input.</b> Today no output meets them. Reserved candidates, each with its trigger: a stand-alone dashboard (<a href="#C-OUT-2">C-OUT-2</a>); client libraries (a user asks; until then users generate them from OpenAPI); a Helm chart (a user runs Kubernetes and asks). A new repository always needs the owner's agreement. Pro: one place for code, plan and issues; one set of rules for agents. Con: the repository holds Rust, Markdown, HTML and CSS together.</div></li>
+<li><span class="m">B</span><div><b>Split now: product, site, design.</b> Con: three sets of CI and rules; a feature and its documentation in different PRs.</div></li>
+</ol>
+<div class="dep">Decided by: the owner.</div>
+</div>
+
+<div class="choice" id="C-OUT-10">
+<div class="q"><span class="id">C-OUT-10</span>Where issues live<span class="st pill rec">recommended</span></div>
+<p class="why">The playbook rule is one home per fact: GitHub holds the issues, the repository holds the plan files, and no script copies one into the other.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>GitHub issues in <code>BigBrotr/bigbrotr</code>, and nowhere else.</b> A milestone is a release. Issue types: Bug, Feature, Task. Six labels: <code>needs-owner</code>, <code>blocked</code>, <code>critical</code>, <code>pull-ahead</code>, <code>correctness</code>, <code>later</code>. Each issue names its lane. Only the running wave has detailed issues; a later release is one row in <code>ROADMAP.md</code>. An owner decision is not an issue: it is a choice on the site until the owner answers, then a row in <code>DECISIONS.md</code>. The closed issues of the Python version (#1 to #393) stay as history; new numbers continue after them. Pro: one queue that agents and the owner both read. Con: none known.</div></li>
+<li><span class="m">B</span><div><b>A GitHub Project board over several repositories.</b> Con: there is one repository; a board is a second view to keep.</div></li>
+<li><span class="m">C</span><div><b>Issue files in the repository.</b> Con: a second home; the playbook measured almost two bookkeeping commits per code commit in a project that did this.</div></li>
+</ol>
+<div class="dep">Decided by: the owner.</div>
+</div>
+
+<div class="choice" id="C-OUT-11">
+<div class="q"><span class="id">C-OUT-11</span>Smaller outputs: ship or not<span class="st pill rec">recommended</span></div>
+<p class="why">Each small output is cheap alone and costly together. A "no" here is a reserved row with a trigger, not a refusal for ever.</p>
+<ol class="opts">
+<li class="rec"><span class="m">★ A</span><div><b>The table below.</b></div></li>
+</ol>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Output</th><th>★</th><th>Where and when</th><th>If no: the trigger</th></tr></thead>
+<tbody>
+<tr><td>OpenAPI document</td><td class="y">yes</td><td>Generated from the code, published in the documentation, v0.3</td><td>—</td></tr>
+<tr><td><code>observe</code> profile: Prometheus, Alertmanager, alert rules</td><td class="y">yes</td><td><code>deploy/observe/</code>, v0.3</td><td>—</td></tr>
+<tr><td>SQL recipes: the ten questions and the reference analysis A01–A08</td><td class="y">yes</td><td><code>docs/</code>, v0.3; each recipe runs in a test</td><td>—</td></tr>
+<tr><td>Replay server and load test</td><td class="y">yes, for contributors</td><td><code>crates/replay/</code>, <code>tests/load/</code>; not in the release image</td><td>—</td></tr>
+<tr><td>Logo, share images</td><td class="y">yes</td><td><code>design/brand/</code></td><td>—</td></tr>
+<tr><td>Grafana dashboards</td><td class="x">no</td><td>—</td><td>A user asks; the status page and the alert rules cover operation</td></tr>
+<tr><td>Client libraries (SDK)</td><td class="x">no</td><td>—</td><td>A user asks; OpenAPI generates clients</td></tr>
+<tr><td>Crates on crates.io</td><td class="x">no</td><td>Crates are internal (<code>publish = false</code>)</td><td>A user wants to use a crate as a library</td></tr>
+<tr><td>Homebrew, apt, Nix packages</td><td class="x">no</td><td>Compose and the static binary are the two install paths</td><td>A package maintainer offers to keep one</td></tr>
+<tr><td>Helm chart, Kubernetes</td><td class="x">no</td><td>—</td><td>A user runs Kubernetes and asks</td></tr>
+<tr><td>Notebooks and research analyses</td><td class="x">no</td><td>The owner's research stays in its own private repository</td><td>—</td></tr>
+</tbody></table></div>
+<ol class="opts">
+<li><span class="m">B</span><div><b>I change rows</b> (the owner names the rows to change).</div></li>
+</ol>
+<div class="dep">Decided by: the owner.</div>
+</div>
+</section>
+
+<section class="s" id="out-of-scope">
+<h2>Out of scope</h2>
+<p>The owner rejected the six items below. Each has a product feature next to it that stays, because the user runs it for their own instance. This table is the border.</p>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Rejected</th><th>The project does not…</th><th>The product still…</th></tr></thead>
+<tbody>
+<tr><td>Running a public data service</td><td>run an instance for others, host data, or run a live demo</td><td>lets a user publish their own instance, read-only (<a href="#C-OUT-4">C-OUT-4</a>)</td></tr>
+<tr><td>Dataset publishing (Zenodo, Hugging Face, DOI)</td><td>publish datasets or mint identifiers</td><td>writes export files to the user's disk (<code>export</code>)</td></tr>
+<tr><td>Privacy or legal frameworks</td><td>write policies or legal texts</td><td>collects only public events; the user chooses relays and kinds in <code>bigbrotr.toml</code></td></tr>
+<tr><td>Removal policies</td><td>handle removal requests or keep suppression lists</td><td>marks deletions (NIP-09) at read time, as the protocol says; the user can block a relay</td></tr>
+<tr><td>Crawler identity policy</td><td>define how the crawler presents itself to the network</td><td>publishes NIP-66 only with the user's key and an explicit setting</td></tr>
+<tr><td>The owner's personal infrastructure</td><td>plan the owner's servers, disks, network or production deployment</td><td>is tested on a staging instance on the development VM (<code>/work/staging</code>), which is test equipment</td></tr>
+</tbody></table></div>
+<div class="note">A frontend or dashboard that a user hosts for their own instance is a product feature, not a data service. It is in scope: <a href="#C-OUT-2">C-OUT-2</a>, <a href="#C-OUT-3">C-OUT-3</a>, <a href="#C-OUT-4">C-OUT-4</a>.</div>
+</section>
+
+<section class="s" id="answer">
+<h2>How to answer</h2>
+<p>Answer by id. <code>ok</code> accepts every ★ on this page. Otherwise one line per choice that differs.</p>
+<pre class="code"><span class="c"># a reply, in any short form</span>
+C-OUT-1  ok
+C-OUT-4  B
+C-OUT-7  A, but the snapshot also shows three real event pages
+C-OUT-11 Grafana: yes
+rest ok</pre>
+<h3>The choices on this page</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Id</th><th>Question</th><th>★</th></tr></thead>
+<tbody>
+<tr><td><a class="cid" href="#C-OUT-1">C-OUT-1</a></td><td>The release in which each part arrives</td><td>Five releases to 1.0; complete at v0.4</td></tr>
+<tr><td><a class="cid" href="#C-OUT-2">C-OUT-2</a></td><td>Where the web interface lives</td><td>Inside the binary, role <code>serve</code></td></tr>
+<tr><td><a class="cid" href="#C-OUT-3">C-OUT-3</a></td><td>When the web interface arrives</td><td>From v0.3, more in every release</td></tr>
+<tr><td><a class="cid" href="#C-OUT-4">C-OUT-4</a></td><td>A user publishes their instance</td><td>Three access modes: loopback, token, public</td></tr>
+<tr><td><a class="cid" href="#C-OUT-5">C-OUT-5</a></td><td>The documentation site</td><td><code>docs/</code> in this repository, on GitHub Pages</td></tr>
+<tr><td><a class="cid" href="#C-OUT-6">C-OUT-6</a></td><td>The project site and the domains</td><td>One site; the owner points <code>bigbrotr.com</code> at v0.3</td></tr>
+<tr><td><a class="cid" href="#C-OUT-7">C-OUT-7</a></td><td>A public demo</td><td>No live instance; a static snapshot</td></tr>
+<tr><td><a class="cid" href="#C-OUT-8">C-OUT-8</a></td><td>The design site after the code starts</td><td>Stays; preview and plan pages leave when their content has a final home</td></tr>
+<tr><td><a class="cid" href="#C-OUT-9">C-OUT-9</a></td><td>Repositories</td><td>One; a second needs three conditions</td></tr>
+<tr><td><a class="cid" href="#C-OUT-10">C-OUT-10</a></td><td>Where issues live</td><td>GitHub issues in <code>BigBrotr/bigbrotr</code> only</td></tr>
+<tr><td><a class="cid" href="#C-OUT-11">C-OUT-11</a></td><td>Smaller outputs</td><td>The table: 5 yes, 6 no (5 with a trigger)</td></tr>
+</tbody></table></div>
+<p>After the owner answers: each answer is written on its choice (status "decided" and the date) and on every page that depends on it, in one PR.</p>
+</section>
+<div class="next"><a href="index.html">← The plan</a><span></span></div>
+</main>
+</div>
+</body>
+</html>

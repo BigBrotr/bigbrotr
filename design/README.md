@@ -14,7 +14,7 @@ This folder holds everything to review before the code: how BigBrotr looks, what
 |---|---|---|
 | **Design system "Viewfinder"** | The logo and its variants, color with measured contrast, type, components, chart colors, terminal output, web screens, docs and the share image | [`style/README.md`](style/README.md) |
 | **Product preview** | What BigBrotr does, how it works inside, how to configure, use, install and build it. About 230 choices, each with options and a ★ recommendation | [`preview/README.md`](preview/README.md) |
-| **Plan** | What happens next: four owner decision sessions, five corpus studies, wave 1, the release train in weeks after T0 | [`plan/README.md`](plan/README.md) |
+| **Plan** | What happens next: four owner decision sessions, five corpus studies, wave 1, the release train in weeks after T0. What the project delivers: release content, surfaces, outputs outside the binary, repositories and issues | [`plan/README.md`](plan/README.md) |
 
 The READMEs show every page as images, so you can read everything on GitHub. To browse the pages themselves, clone the repository and open `index.html` in a browser. The pages work offline; the fonts are in the repository.
 
@@ -31,7 +31,7 @@ The READMEs show every page as images, so you can read everything on GitHub. To 
 | `screens/` | Generated screenshots of every page, used by the READMEs. |
 | `style/` | The design system as 7 pages. |
 | `preview/` | The product preview as 15 pages. |
-| `plan/` | The plan as one page. |
+| `plan/` | The plan as two pages: the plan and the deliverables. |
 
 ## Build and check
 
