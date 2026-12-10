@@ -111,7 +111,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 - Radius: 2 px on controls, code and notices. Blocks, tables and charts have square ends.
 - No shadow. Nothing floats: the interface has no menus, no dialogs and no toasts.
 - Focus: a 2 px violet outline, 2 px away, on every link and control; 2 px inside where a box would cut it (the bar, tabs, a side list). On the night bar it is the light violet.
-- Selected has one sign: ink words and a violet line of 2 px (under a tab, a filter or a place; at the left edge of a table row, inside the table, on the soft violet ground). No fill and no change of weight, so nothing moves.
+- Selected has one sign: ink words and a violet line of 2 px (under a tab, a filter or a place; at the left of a table row, on the soft violet ground; the text of the selected row stays in the columns of the other rows). No fill and no change of weight, so nothing moves.
 - A box that scrolls sideways says "scrolls sideways" inside itself, and only while it can scroll.
 - Paper: signs are shapes and print; a part that forces a theme prints on its own ground; a terminal picture prints as ink in a line.
 - Motion: only a colour change of 120 ms under the pointer. Nothing slides, fades, spins or blinks. A page that refreshes says "as of".
@@ -159,7 +159,7 @@ The pages are real HTML documents in `product/`. The page `web.html` shows them 
 - **The operator view** reads PostgreSQL, so it answers when ClickHouse is down, and it says which figures are unknown then.
 - **Documents and API.** A name is in mono, exactly as a person types it, and links to its entry. The API reference is made from `/openapi.json`. `/v1` always answers JSON; the page for people has its own address. JSON has one form: 2-space indent, `as_of` last, `null` for unknown.
 - **Sizes.** The product stylesheet is about 91 KB (about 21 KB compressed): tokens, base, signs, charts, web and documents in one file, and a product page links nothing else. Every rule for the document pages is under the class `docs`. The six font files are 111 KB.
-- **Frames.** `web.html` and `docs.html` show the pages in frames. A frame is at scale 1 from a 1420 px window; a smaller frame says its scale in its label. A frame is exactly as tall as its page. The README is drawn with the values of GitHub in both themes, beside its source.
+- **Frames.** `web.html` and `docs.html` show the pages in frames. A frame is at scale 1 from a 1420 px window; a smaller frame says its scale in its label. A frame is exactly as tall as its page. In a window narrower than 440 px the frame of a phone page is the window: full width, scale 1, as tall as the page at 320 px. On paper a frame is its label and its address. The README is drawn with the values of GitHub in both themes, beside its source.
 - **The API index** lists full paths, and the entry that the URL names is marked.
 - **One footer** on every page under the product bar, in three lines: the version and the server; "as of" and the JSON address of the page, or what the page is made from; the specimen sentence.
 - **A product page says once that it is a specimen**, in its footer: "every number on this page is a mockup". Its blocks carry no tag. A specimen page mixes measured and designed numbers, so each block there says which it is.
@@ -184,9 +184,9 @@ The page `data.html` shows each chart form with its rules, at the wide and the n
 
 ## 12. Names and interfaces
 
-The page `names.html` is the contract. It has the vocabulary, the closed lists, the grammar of the command line, the messages, the HTTP API, the SQL views, the configuration file, the metrics and logs, the code, and the table of every changed name (134 rows) with the reason. In short:
+The page `names.html` is the contract. It has the vocabulary, the closed lists, the grammar of the command line, the messages, the HTTP API, the SQL views, the configuration file, the metrics and logs and the code. In short:
 
-- **One word for one concept on every surface.** The vocabulary lists each term, its meaning and the words it replaces. A value of a closed list is spelled the same in the terminal, the API, SQL, the file and a metric label.
+- **One word for one concept on every surface.** The vocabulary lists each term and its meaning. A value of a closed list is spelled the same in the terminal, the API, SQL, the file and a metric label.
 - **Closed lists**: relay `state` (candidate, active, flaky, down, dormant, blocked, alias, expired); check `result` (ok, fail, skip, unknown) with a `reason`; `coverage` (seen, not_seen, unknown) with a `reason` for unknown; `method` (live, req, neg, import); `level` (full, lean, meta, skip); `provenance` (all, off); session `outcome`; role `state`; `severity` (warning, problem).
 - **Command line.** A role is a verb that runs until stopped (`collect`, `census`, `serve`, `maintain`). An action on the installation is a verb (`init`, `status`, `doctor`, `prune`). A thing with several actions is a noun with verbs (`relay list`, `config check`, `backup run`). A read of one thing is the noun and its id (`bigbrotr event ID`). At most two words before the arguments. One flag name per idea in every command; a flag name is the field name with `-` for `_`.
 - **HTTP API.** `/v1/<plural noun>/{id}`; the same field names as SQL; one thing answers the object with `as_of` last; a page answers `items`, `next_cursor`, `exact`, `as_of`; errors are `application/problem+json` with a `type` from a closed list; `null` is unknown, `0` is a measured zero, a key is never left out.
@@ -312,13 +312,13 @@ What is not verified:
 - The contrast figures use the WCAG 2 formula on flat colours. Text on the hatch always sits on a solid ground, so the hatch itself is not measured as a ground.
 - The font files are subsets: Latin, digits, punctuation and the marks that the product prints. A character outside the set falls back to a system font.
 - The product pages in `product/` are static HTML. Their charts and the terminal pictures come from the generators; the rest is written by hand, so two pages can drift until stage 2 builds templates.
-- The names page settles names. It does not prove that the list of changes is complete: the preview pages were read once, by one reviewer.
+- The names page settles names. It is not yet aligned with the specification in `docs/spec/` where the two differ (the view names, the presets of `init`); the specification wins.
 
 ## 16. Questions for the owner
 
-Each question has a recommended answer (★), but questions 2 and 7. Stage 2 starts from the answers.
+The direction is approved. The questions below stay open until they are answered. Each has a recommended answer (★), but questions 2 and 7.
 
-1. **The direction.** ★ Approve "Plain Sight": the record, the lens as the state sign, the source line, one violet, rules instead of boxes. Or name what must change.
+1. **The direction.** Answered: approved. The record, the lens as the state sign, the source line, one violet, rules instead of boxes.
 2. **The mark.** Answered: the lens and the hood follow the original drawing. The state sign is the same lens seen from the front. Open: approve the new front of the camera and the crop of the favicon on the foundations page.
 3. **The typefaces.** ★ Atkinson Hyperlegible Next and Iosevka Fixed. Or a wider mono (0.6 em): easier in long text, but a full event id no longer fits a table row or a phone.
 4. **Values as stored.** ★ `not_seen`, `rate_limited` exactly, on every surface. Or underscores as spaces on pages for people, and exact values only in JSON, SQL and the file.
@@ -327,7 +327,7 @@ Each question has a recommended answer (★), but questions 2 and 7. Stage 2 sta
 7. **Presets of `init`.** Open, with no recommended answer: the owner decides the family of presets. The specimen shows six goal names as a proposal (starter, home, relay-watch, archive, observatory, service). Other choices: by size (small, medium, large, C-PRD-4), or another family that the owner names. The flag is `--preset` in every case.
 8. **Exit codes.** ★ `4` for not found; a `doctor` warning exits `0`, and `--strict` makes it `3`.
 9. **Theme.** ★ Follow the system, no switch, the bar always night. Or a switch in the bar (needs a cookie or a script).
-10. **Scope of stage 2.** ★ Replace `design/style/` and rebuild the preview and plan pages in this system; design the pages that are missing (coverage, author, search, sessions); build templates so that pages cannot drift.
+10. **The full system.** In work: the pages that are missing (coverage, author, search, sessions) in this direction, and templates so that pages cannot drift.
 
 The names page has 14 more open points that depend on a measurement or on a later decision; each has its recommendation there.
 
@@ -342,7 +342,7 @@ The names page has 14 more open points that depend on a measurement or on a late
 | `product/` | The pages of the web interface as real HTML documents |
 | `data.html` | The chart forms, the measured palette, the rules |
 | `docs.html`, `README.sample.md` | A documents page, the API reference and its error types as real pages; the README |
-| `names.html` | The vocabulary and the grammar of CLI, API, SQL, configuration, metrics and code; every changed name |
+| `names.html` | The vocabulary and the grammar of CLI, API, SQL, configuration, metrics and code |
 | `system/tokens.css` | Every value |
 | `system/base.css`, `signs.css`, `charts.css`, `web.css`, `docs.css` | The product stylesheet in parts; `system/bigbrotr.css` is the one generated file |
 | `system/signs.svg` | The drawn signs, made by `tools/signs.py` |
@@ -357,4 +357,4 @@ The checks on the files fail when: a text pair is below 4.5:1 or a line or data 
 
 The checks in the browser draw every page, light and dark, and fail when: a page scrolls sideways at any width from 320 to 1440 px, or a box that scrolls does not say so; a text line in the text face is longer than 75 characters; a font size is off the scale or under 12 px; a line height is not whole pixels or is smaller than its text; a character is not in the shipped fonts; a date, a time or a grouped number is in the text face, or a unit is in mono; a word is in a state colour; a sign is not a whole multiple of 12 px, does not match the state beside it, or is under 3:1 on the ground it stands on; a text is under 4.5:1 on the ground it stands on; a sign is gone on paper (grounds removed); a sign is gone in forced colours.
 
-An element leaves one of these checks only with `data-check-skip` and the name of the check (a wrong example shown on purpose, the values of another product such as a stock terminal theme or GitHub). `build.py` prints how many do.
+An element leaves one of these checks only with `data-check-skip` and the name of the check (a wrong example shown on purpose, the values of another product such as a stock terminal theme or GitHub; `boxes` for a code block drawn as GitHub draws it, with no "scrolls sideways" words). `build.py` prints how many do.
