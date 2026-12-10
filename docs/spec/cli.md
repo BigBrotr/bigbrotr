@@ -279,6 +279,8 @@ Keys that are flags only, never questions ([config.md#questions](config.md#quest
 
 **The estimate** after each answer and in the summary reads the header of the shipped `config/seeds.txt` (measured on the staging instance, [census.md#seeds](census.md#seeds)): the network rate, the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. For `seeds:N` the rate is the network rate times the share of the first N lines. For a URL that is not in the seed list, the disk and traffic estimates say `unknown until 24 h of collection`, and `status` prints them then. The arithmetic is that of [config.md#init-files](config.md#init-files) and [deploy.md#sizing](deploy.md#sizing).
 
+With `--json`, `init` prints `bigbrotr.init/1` after it writes the files. Keys read by tests: `estimate.bytes_per_event`, an object with one number per kind group of [data.md#kind-groups](data.md#kind-groups) (`encrypted`, `app`, `social`, `other`) and `total`, the bytes per stored event at the answers' levels; `estimate.event_share`, the share of events of each group, from the same header. With the default levels both equal the header of `config/seeds.txt`: staging runs the default levels ([census.md#seeds](census.md#seeds)).
+
 **What `init` writes**, in an empty folder:
 
 | File | Content |
@@ -533,7 +535,8 @@ $ ./bigbrotr status --json
       "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9, "refusing": 3,
                   "history": 1812, "history_done": 1211 },
       "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996, "repeated_bodies_ratio": 0.0002 },
-      "governor": { "credit_ratio": 1.0, "parts_max": 87, "merge_pool_ratio": 0.31, "wanted": 12408 } },
+      "governor": { "credit_ratio": 1.0, "parts_max": 87, "merge_pool_ratio": 0.31, "wanted": 12408 },
+      "bottleneck": "bandwidth" },
     "census": { "state": "running", "since_ms": 1809583262000, "heartbeat_age_s": 7,
       "last_check_ms": 1810111323000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
                                                   "addresses": 1240, "addresses_cdn": 61 } },
@@ -989,6 +992,10 @@ $ echo $?
 
 Every line ends in exactly one counter (3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410). A command that cannot finish does not start: the disk check runs before the first row.
 
+`<dir>` and `<file>` are paths inside the install folder: the `cli` container sees only that folder (at `/work`) and the backup target ([deploy.md#compose-yaml](deploy.md#compose-yaml)). An import writes `events`, `sightings` and the registry rows of addresses new here; the other tables of an export folder (sessions, checks, documents, transitions, retention, samples) are facts of the other installation and only its `views.sql` reads them ([data.md#import](data.md#import)).
+
+**The report.** Each run writes its report, the document `bigbrotr.import/1`, to `imports/<N>.json` in the install folder (beside `rejects/`) and prints it with `--json`. Keys read by tests: `import` (N), `events` (`read`, `new`, `known`, `skipped`, `rejected`, `not_verifiable`), `sightings` (`written`), `relays` (`new`, `known`), `conflicts` (one item per address whose registry row here wins: `url`, `state_here`, `state_folder`), and for an export folder `manifest` (`events`, `sightings`: the rows its `MANIFEST.json` names).
+
 Release: v0.4
 
 Decides: R-18, R-31, R-44
@@ -1033,7 +1040,7 @@ Decides: R-02
 <a id="doctor"></a>
 ## doctor
 
-`status` says what happens; `doctor` says whether the installation is healthy. It reads engines, users, schema, configuration and generated files, the owner of every bind folder, record invariants, ClickHouse's detached parts and the daily part snapshot, derived indexes, disk, memory, clock, census, backup, keys and the alert path, and changes nothing. Exit 0 with warnings, 3 with a problem; `--strict` also counts warnings. A bind folder not owned by `BIGBROTR_UID` is exit 2, a configuration error, with the `chown` command ([deploy.md#data-folder](deploy.md#data-folder)). Setup gaps (no backup target, `notify_url` or `heartbeat_url` off) are printed on a `setup` line, as in `status`; they are neither warnings nor problems ([deploy.md#setup-gaps](deploy.md#setup-gaps)).
+`status` says what happens; `doctor` says whether the installation is healthy. It reads engines, users, schema, configuration and generated files, the owner of every bind folder, record invariants, ClickHouse's detached parts and the daily part snapshot, derived indexes, disk, memory, clock, census, backup, keys and the alert path, and changes nothing. Exit 0 with warnings, 3 with a problem; `--strict` also counts warnings. A role that is not running is a warning (`roles stopped: collect, …`), never a problem: `doctor` judges the data, the schema and the files, and `status` with the alert `RoleDown` judges the roles. So right after `migrate` on a new installation, with only the engines up, `doctor` exits 0 ([../EXIT.md#upgrades](../EXIT.md#upgrades)). A bind folder not owned by `BIGBROTR_UID` is exit 2, a configuration error, with the `chown` command ([deploy.md#data-folder](deploy.md#data-folder)). Setup gaps (no backup target, `notify_url` or `heartbeat_url` off) are printed on a `setup` line, as in `status`; they are neither warnings nor problems ([deploy.md#setup-gaps](deploy.md#setup-gaps)).
 
 `doctor` answers in seconds at any size. The invariants of the record (sightings without event, sessions beyond data, and the others below) are checked by maintain's daily job for each closed insert day, which reads each insert day anyway for the statistics, and stored per day. `doctor` reads the stored results and checks only the open insert day. `doctor --full` sweeps every partition again, with a progress bar and the time it takes; the field names of `doctor/1` are the same either way.
 
@@ -1208,7 +1215,7 @@ Events after 2027-05-16 09:11 are fetched again from the relays; their first_see
 NIP-66 publishing stays off until you turn it on again.
 ```
 
-`restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). Outside a terminal the confirmation is `--confirm=<id>`.
+With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line. `restore --list` lists the backups at the target (with `--from URL` before `BIGBROTR_BACKUP_URL` is set). Outside a terminal the confirmation is `--confirm=<id>`.
 
 Release: v0.3
 
@@ -1349,7 +1356,7 @@ $ echo $?
 2
 ```
 
-**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml`, and then does what it does for a release: the next-release check, the `pre-<version>` backup, `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
+**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml` (a suffix such as `0.4.0-next` counts as that release), and then does what it does for a release: the next-release check, the `pre-<version>` backup, `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
 
 Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=0.5.0` in a script). A checksum that does not match exits 3 and writes nothing. `--json` prints `bigbrotr.upgrade/1`.
 

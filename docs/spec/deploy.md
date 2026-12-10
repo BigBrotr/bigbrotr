@@ -522,7 +522,19 @@ An archive holds what no relay returns: first sighting times, provenance, events
 <target>/backups/<backup id>/BACKUP.json             written last: if it is there, the backup is complete
 ```
 
-`BACKUP.json` (`bigbrotr.backup/1`) names, for every record and statistics table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count at backup time; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. An unchanged partition is not copied again: the manifest names the same piece as the manifest before, which can be months old. A partition that `prune` or `keep` dropped has no active part, so it leaves the next manifest, and its pieces expire with the last kept manifest that names them; a restore never brings back pruned months.
+`BACKUP.json` (`bigbrotr.backup/1`) names, for every record and statistics table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count at backup time; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
+
+```json
+{ "format": "bigbrotr.backup/1", "id": "2027-02-02T0300Z", "tag": "daily", "bigbrotr": "0.3.0",
+  "schema": { "clickhouse": 14, "postgres": 9 }, "epoch": { "last_acked": 1290441, "ins": 20486 },
+  "tables": [ { "table": "events", "partition": "202701", "rows": 51872310,
+                "piece": "pieces/events/202701/2027-02-02T0300Z", "chain": ["pieces/events/202701/2027-01-05T0300Z"] } ],
+  "postgres": [ { "table": "relays", "rows": 19286, "file": "postgres/relays.copy.zst",
+                  "blake3": "3b1f6a2e9c0d47b85e1a6f3c2d9b8e7a4c5f60718293a4b5c6d7e8f9a0b1c2d3" } ],
+  "config": [ "config/bigbrotr.toml", "config/env" ] }
+```
+
+`schema` holds the highest `version` of each engine's ledger; `rows` is `count()` of the partition at backup time; `piece`, `chain`, `file` and `config` are paths under the target (`file` and `config` under the backup's folder); `chain` lists the pieces under `piece`, oldest first (empty for a base). An unchanged partition is not copied again: the manifest names the same piece as the manifest before, which can be months old. A partition that `prune` or `keep` dropped has no active part, so it leaves the next manifest, and its pieces expire with the last kept manifest that names them; a restore never brings back pruned months.
 
 Which piece is the base of a new increment: the piece that the newest complete manifest names for that partition, never the newest folder at the target. An interrupted backup leaves a piece without its `.backup` file, and ClickHouse refuses such a piece as a base (`BACKUP_NOT_FOUND`, measured), so a base read from the folders would make every later backup of that partition fail. A partition gets a new base piece when its chain reaches 30 pieces (start value), so a restore reads a bounded chain, and when a failed verify marked its chain bad ([Backup verify](#backup-verify)). The manifest format is settled at v0.3 and frozen at v1.0, the first release whose backups a user keeps.
 
@@ -620,7 +632,7 @@ Decides: C-DEP-8, R-02
 ## Upgrade and migrations
 
 - v0.1 to v0.10 are build stages, tagged `0.x.0`; v1.0 "validate" is the last stage and the first release that keeps data. A stage can contain migrations and new keys. There are no patch releases; a fix goes into the next stage. The one exception, from v1.0: a serious security or data-loss defect ships as a patch release, with no migration and no new key.
-- **Before v1.0 an installation is for trying the stage.** No stage before v1.0 promises to keep data: the next stage may need the data dropped and built again. `migrate` says so and refuses to guess: on a schema that the new stage cannot migrate it exits 2, says why, and names the data folder to delete. The development and staging databases are rebuilt when the schema changes.
+- **Before v1.0 an installation is for trying the stage.** No stage before v1.0 promises to keep data: the next stage may need the data dropped and built again. `migrate` says so and refuses to guess: on a schema that the new stage cannot migrate it exits 2, writes nothing, says why, and names the data folder to delete by its key: `schema 0.3 cannot be migrated to 0.4: stop the installation, delete the folder BIGBROTR_DATA (./data) and start again`. The development and staging databases are rebuilt when the schema changes.
 - Migrations go forward only, are numbered in both engines, and each declares itself `online` or `heavy`. A test fails when a rewriting `ALTER` is not declared heavy.
 - The logical model of the record is settled at the v0.2 close and the physical layout at the v0.3 close; both are frozen at v1.0 ([../ARCHITECTURE.md](../ARCHITECTURE.md)). Before v1.0 a change of a settled item needs a plan pull request that updates every consumer, and no data migration (databases are rebuilt). From v1.0 a key or partition change is a full rewrite that keeps data and needs an explicit decision.
 - From v1.0 upgrades are supported from the release before only. `bigbrotr upgrade` refuses a jump ("0.3.0 → 0.5.0: upgrade to 0.4.0 first"), from its first stage. A user who skips releases passes through each one.
@@ -769,6 +781,17 @@ To make the pages public, with HTTPS from Caddy:
 2. In `bigbrotr.toml`: `[serve] access = "public"`; `./bigbrotr config check`.
 3. `./bigbrotr config env`, then `docker compose up -d`. Caddy gets the certificate by itself and forwards to serve over the `edge` network.
 4. Check from another network: `curl -sI https://bigbrotr.example.org/` gives 200, and `curl -s https://bigbrotr.example.org/v1/status` gives 401.
+
+The generated `deploy/caddy/Caddyfile` is one site block; every file `local/caddy/*.caddy` is imported into it, so your additions survive `config env`:
+
+```
+bigbrotr.example.org {
+	import /etc/caddy/local/*.caddy
+	reverse_proxy serve:7070
+}
+```
+
+A test without a public name puts `tls internal` in `local/caddy/tls.caddy`: Caddy then signs the certificate with its own CA, whose root is `${BIGBROTR_DATA}/caddy/caddy/pki/authorities/local/root.crt`, and the client of the test trusts that file ([../EXIT.md#v0.6](../EXIT.md#v0.6) row 7). Both forms checked with `caddy validate` on the image `caddy:2.10`, with and without a file in `local/caddy/`.
 
 serve trusts `X-Forwarded-For` only by the one rule of [security.md#public-mode](security.md#public-mode) (the declared `edge` subnet without its gateway address, plus `trusted_proxies`), so per-address quotas see the real visitor. The address only keys those quotas; access never depends on it. The operator keeps using `127.0.0.1:7070` or the public name with the token.
 

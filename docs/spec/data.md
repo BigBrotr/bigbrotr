@@ -203,6 +203,8 @@ Shares of events and of raw content bytes (measured, audit study 1, buckets 00 a
 
 The `encrypted` shares agree with the 9.8% of events and 43.5% of raw content bytes of [config.md#encrypted](config.md#encrypted) (same sample, rounded). The compressed share (59.5%) is higher than the raw share because ciphertext does not compress, while text does. Fifteen kinds hold 90% of events, 64 hold 99%, 265 hold 99.9% (measured, same sample). Text kinds with large content are in no group (kind 1: 15.02% of the content bytes of the whole test corpus; DVM results 6300 and 6314: 5.83% and 1.41%).
 
+<a id="kind-group-ids"></a>**The groups that the estimate uses.** Every stored kind is in one group: `encrypted` (the list of [config.md#encrypted](config.md#encrypted)), `app` (30078, 1000, 334), `social` (0, 1, 3, 5, 6, 7, 9735, 10002), `other` (every other kind). Ephemeral kinds are `skip` at the default levels and in no group. The bytes per event of a group are the bytes on disk of its `events` rows over its events: the rows of the group's kinds copied into a scratch table with the DDL of `events`, merged with `OPTIMIZE FINAL`, and `sum(bytes_on_disk)` of its active parts over its rows. The bytes per event in total are `sum(bytes_on_disk)` of the active parts of every table of the database `bigbrotr` over the distinct events. The header of the seed list ([census.md#seeds](census.md#seeds)), the `init` estimate ([cli.md#init](cli.md#init)) and the check of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 4 all use this definition.
+
 Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 64 B (52.1 measured plus about 12 B for millisecond times), locators and statistics 117 B (80 B at `meta`, no `tags` rows), other record rows 15 B:
 
 | What is kept | `events` per event | Total per event |
@@ -288,7 +290,7 @@ CREATE TABLE bigbrotr.sessions (
   relay   UInt32 CODEC(LZ4),
   access  Enum8('anon' = 1, 'auth' = 2) CODEC(LZ4),
   method  Enum8('live' = 1, 'req' = 2, 'neg' = 3) CODEC(LZ4),
-  filter  String CODEC(ZSTD(3)),                    -- the filter as JSON, with the kinds the config skips
+  filter  String CODEC(ZSTD(3)),                    -- the filter as JSON, with the kinds the config skips (or keeps: collect.md#sessions)
   t_from  UInt64 CODEC(LZ4),                        -- created_at window, req and neg
   t_to    UInt64 CODEC(LZ4),
   started DateTime64(3) CODEC(LZ4),                 -- arrival window, live
@@ -995,7 +997,7 @@ CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
   PRIMARY KEY (id, relay)
 );
 
-CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>', 'sync:<relay>'
+CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>', 'sync:<relay>', 'backup'
   id         bigserial PRIMARY KEY,
   name       text NOT NULL,
   args       jsonb,
@@ -1011,6 +1013,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   epoch    integer NOT NULL DEFAULT 1,   -- rebuild number, part of the insert tokens
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer NOT NULL DEFAULT 0,  -- oldest map version of the rows kept for removed months; 0: none (statistics.md#rebuild)
+  kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
   rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
   updated  timestamptz NOT NULL
@@ -1191,6 +1194,7 @@ Rules:
 - **Day counters.** `conns_day`, `requests_day`, `refusals_day` and `spot_checks_day` start again at 0 when `day` changes. The refusal share of a relay on a day is the sum of `refusals_day` over `conns_day`. Before v0.3 the run harnesses and the soak on staging copy these counters once a day; from v0.3 the `checks` rows of collect and census hold every new connection ([#census-tables](#census-tables)).
 - **`migration_announce`.** `migrate` writes the row only when a migration is pending (a plain `docker compose up -d` starts `migrate` again and must not pause collect), then waits for the schema lock in exclusive mode. Every role holds that lock in shared mode while it runs and reads the row at each governor tick; maintain cancels its running bulk statement (`KILL QUERY`) when it sees the row. `migrate` deletes the row when it has applied the migrations, and also when it gives up after its wait, so the old roles resume ([deploy.md#upgrade](deploy.md#upgrade)).
 - **`part_snapshot`.** Each day maintain replaces all rows in one transaction with the active parts of every record table (`system.parts`: partition, `min_block_number`, `max_block_number`, `rows`). `doctor` checks that each block range of the snapshot lies inside the range of an active part of the same partition, unless `prune` or `keep` dropped that partition since the snapshot (`prune_log`). A merge or a mutation keeps the block range of its source parts, so the check holds while merges run; a part lost in a move or a restore leaves a range uncovered ([deploy.md#move-clickhouse](deploy.md#move-clickhouse), [cli.md#doctor](cli.md#doctor)).
+- **Backup runs.** maintain and `backup run` write one `job` row `backup` per backup run: `state` `done` or `failed`, with `started` and `ended`. When maintain first sees a backup target and no such row exists, it writes one in state `queued` with `started` = that time. `BackupLate` and `status` read these rows ([flow.md#alerts](flow.md#alerts)).
 - **`backup_proof`.** The verify step of maintain and `bigbrotr backup verify` write one row per proven partition. A partition whose newest backed-up piece differs from `piece` counts as unproven. A failed proof sets `chain_bad`; the next backup of that partition starts a new base and clears it, and the fix text of the alert says that `./bigbrotr backup run` does this now. `status` reads the rows of the current `cycle` ("verified 41 of 112 partitions this cycle") ([deploy.md#backup-verify](deploy.md#backup-verify)).
 
 The end-of-epoch transaction, as PostgreSQL logs it:
@@ -1462,14 +1466,14 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of`, and `relay_url` for a table with a relay column | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
 | `bb.rank`, `bb.rank_runs` | scan | `pubkey, position, rank, score, followers` and the counts at the cut, with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
 | `bb.follow_span`, `bb.mutes`, `bb.author_counts` | scan, key | the edges with their spans; mute edges; the counts per key summed over `ins`, with `as_of` | v0.10 ([statistics.md#follow-span](statistics.md#follow-span)) |
-| `bb.derived_state` | scan | `tbl, done_ins, epoch, canon, canon_removed, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months |
+| `bb.derived_state` | scan | `tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months |
 
 Rules:
 
 - **Canonical relays.** Every view that names a relay applies the loaded relay map ([#canonical](#canonical)), except `bb.session` and `bb.relay.url`, which name the address.
 - **Scan views merge per partition.** A scan view with `FINAL` sets `do_not_merge_across_partitions_select_final = 1` in its own query, so `SELECT kind, count() FROM bb.event GROUP BY kind` runs per month under the reader's 4 GB cap ([#exact-counts](#exact-counts)). Still, a scan view reads everything it covers: the SQL reference starts with one page "question → view" that lists the statistics views first and marks the scan views "slow: always with a kind and a time range" ([api.md#sql-views](api.md#sql-views)).
 
-Two of the definitions:
+Four of the definitions (`bb.sighting` and `bb.current_profile` checked on ClickHouse 26.8.59.11 with the DDL of this file, on a fixture with an alias address, an `_auth` method, an imported row, two versions of a profile and both kinds of deletion):
 
 ```sql
 CREATE VIEW bb.event AS
@@ -1495,7 +1499,38 @@ INNER JOIN bigbrotr.relays AS r
 WHERE s.created_at IN (SELECT created_at FROM loc) AND s.id = unhex({id:String})
 GROUP BY relay_url, method, access, src
 COMMENT 'Which relays had event {id}, by method, access and source, first seen when. Reads about ten rows.';
+
+CREATE VIEW bb.sighting AS
+SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, any(s.kind) AS kind, r.url AS relay_url,
+       replaceOne(toString(s.method), '_auth', '') AS method,
+       if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
+       s.src AS src, min(s.first_seen) AS first_seen, min(s.ins) AS ins
+FROM bigbrotr.sightings AS s
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
+        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
+GROUP BY s.created_at, s.id, relay_url, method, access, src
+SETTINGS optimize_aggregation_in_order = 1
+COMMENT 'One row per event, canonical relay, method, access and source; first_seen is the first over the addresses of the relay.';
+
+CREATE VIEW bb.current_profile AS
+SELECT lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at, lower(hex(e.id)) AS id,
+       (toString(e.id), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')
+         OR (a.target != '' AND a.del_ca >= e.created_at) AS deleted,
+       if(e.level = 'full', e.content, NULL) AS content, e.tags AS tags
+FROM bigbrotr.events AS e FINAL
+LEFT JOIN (SELECT target, author, max(del_ca) AS del_ca FROM bigbrotr.deletion
+           WHERE tk = 'a' GROUP BY target, author) AS a
+       ON a.target = concat(toString(e.kind), ':', lower(hex(e.pubkey)), ':') AND a.author = e.pubkey
+WHERE e.kind = 0
+  AND (e.kind, e.pubkey, e.created_at, e.id) IN
+      (SELECT kind, pubkey, tupleElement(max(w), 1), bitNot(tupleElement(max(w), 2))
+       FROM bigbrotr.current WHERE kind = 0 GROUP BY kind, pubkey, d)
+SETTINGS do_not_merge_across_partitions_select_final = 1
+COMMENT 'The current kind 0 of each author (data.md#current-state), deleted when a kind 5 of the author targets it.';
+-- bb.current_follows and bb.current_relay_list: the same as bb.current_profile with kind 3 and kind 10002
 ```
+
+`bb.sighting` groups in the order of the `sightings` key, so its `GROUP BY` streams under the reader's memory cap. The `bb.current_*` views take the winner of each coordinate from `current` and its row from `events`; `deleted` is the mark of [#current-state](#current-state) from `deletion` (an `e` row of the same author, or an `a` row of the coordinate at or after the version).
 
 Release: v0.3 (the base views, `bb.presence_of`, `bb.sample`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses); v0.8 and v0.10 (the views of their statistics tables, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs`). The views are settled at v0.7: from then a change keeps every existing column; frozen at v1.0.
 
@@ -1595,6 +1630,8 @@ Two formats, one rule: the provenance never lies. Every import run takes an id f
 
 **Addresses.** A row names the address the source names, never a relay it is thought to copy. An address the installation does not know enters as a `relay` row with `discovered_source = 'import:<id>'` and a starting state: `active` when the source shows a successful `open` in its last 30 days, else `dormant`. Alias decisions that the folder carries (the `state` and `alias_of_url` of its relays file) become registry rows only for addresses new to the installation, and reach the reads through the relay map; an import that changed the map triggers the reload at its end ([#canonical](#canonical)). For an address the installation already knows, its own registry row wins: the import changes nothing there and lists each conflict (address, state here, state in the folder) in its report. Every later change of an imported state is the census's ([#postgresql](#postgresql)).
 
+**What an import writes.** `events`, `sightings`, the `imports` row and the registry rows of addresses new to the installation; nothing else. The other tables of an export folder (sessions, checks, documents, transitions, retention, samples) are facts of the other installation: its coverage is not coverage here, so only the folder's `views.sql` reads them. The derived tables, `current` among them, are computed again by the importing installation. The report of the run is `bigbrotr.import/1`, kept as `imports/<N>.json` in the install folder ([cli.md#import](cli.md#import)).
+
 **The pseudo relay** of a source has network `import`. It is never connected and is no relay evidence: the relay statistics leave it out ([statistics.md#day-job](statistics.md#day-job)). It exists so that an imported event without any known relay still has a sighting.
 
 **Local and imported evidence.** An imported row never takes the key of a local row (`src` is in the key), so it never replaces a local `first_seen`. Imported rows count as evidence that a relay had an event; they never count as an arrival time here, nor as coverage ([#sightings](#sightings)). Test: an export of installation B, imported into A, changes no local `first_seen` of A, adds nothing to `delay_first` and `relay_lag`, and is removed again with one `src = N` delete.
@@ -1663,13 +1700,33 @@ Decides: C-DATA-17, R-02
 |---|---|
 | Files | `migrations/clickhouse/NNNN_<name>.sql` and `migrations/postgres/NNNN_<name>.sql`, numbered, forward only. The first file of each engine is `0001_record`. |
 | Numbers | A new file takes the next free number of its engine when its pull request merges. No issue and no specification sentence fixes a number in advance: a file is named by what it holds (`NNNN_keep`, `NNNN_census`, `NNNN_reader`). A merged file is never edited; a change is a new file. The numbers in the example outputs of [cli.md](cli.md#migrate) show the form only. |
-| Ledger | Each engine has a table `schema_migrations (version, name, sha256, applied)`. |
+| Ledger | Each engine has a table `schema_migrations`, one row per applied file: `version` the number of the file, `name` its name part (`record` for `0001_record.sql`), `sha256` the SHA-256 of the file bytes in lower-case hex (the fingerprint that a role compares), `applied` the time. DDL below. |
 | Who applies | `bigbrotr migrate`, once, before the roles start ([deploy.md#upgrade](deploy.md#upgrade)). A role refuses a schema newer than the one it knows and a ledger whose hashes differ from its own files. |
 | Record tables before v1.0 | A settled item ([#freeze](#freeze)) changes only by a plan pull request with a `DECISIONS.md` row; its migration may recreate the table, because the development and staging databases are rebuilt and no data is kept. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) needs no plan pull request. An item not settled yet (`transitions`, `retention` and the census tables before the v0.5 close) changes with its lane. |
 | Record tables from v1.0 | Additive only: a new column with a default, a new value at the end of an `Enum8`, a new table. A change of a column type, a key, the meaning of a value or the physical layout (partition granularity, codecs, fsync settings) needs a `DECISIONS.md` row and a heavy migration that keeps every row ([#freeze](#freeze)). |
 | Derived tables | A change is a new definition, then a rebuild with a new epoch ([statistics.md#rebuild](statistics.md#rebuild)). |
 | Views | `CREATE OR REPLACE` in the migration that changes them. |
 | Heavy migration | One that rewrites a record table asks for `--confirm=<migration name>` and prints the estimate first. |
+
+```sql
+CREATE TABLE bigbrotr.schema_migrations (    -- one row per applied file of migrations/clickhouse/
+  version UInt32 CODEC(LZ4),                 -- the number NNNN of the file
+  name    String CODEC(LZ4),                 -- the name part, without number and .sql: 'record' for 0001_record.sql
+  sha256  FixedString(64) CODEC(LZ4),        -- SHA-256 of the file bytes, lower-case hex: the fingerprint
+  applied DateTime64(3) CODEC(LZ4)
+) ENGINE = MergeTree ORDER BY version
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+
+-- PostgreSQL
+CREATE TABLE schema_migrations (            -- one row per applied file of migrations/postgres/
+  version integer PRIMARY KEY,              -- the number NNNN of the file
+  name    text NOT NULL,                    -- the name part, without number and .sql
+  sha256  char(64) NOT NULL,                -- SHA-256 of the file bytes, lower-case hex
+  applied timestamptz NOT NULL
+);
+```
+
+Both were loaded on ClickHouse 26.8.59.11 and PostgreSQL 18. A held-out script compares the ledger with the files by its own SQL: one row per file, `version` and `name` from the file name, `sha256` of the file, and no other row ([../EXIT.md#upgrades](../EXIT.md#upgrades)).
 
 Release: v0.1
 
