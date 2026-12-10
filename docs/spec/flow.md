@@ -183,7 +183,7 @@ The writer collects rows in RAM for one **epoch**: 2 s, or 128 MB of `events` ro
 1. `relays` rows of relays that have no row yet (before their first sighting).
 2. `events`: one INSERT per month partition; in parallel, from v0.4, `by_arrival`, one INSERT ([data.md#locators](data.md#locators)). `by_arrival` is written in the same step as the bodies, synced like the record tables, with no deadline and no skip: an epoch is never acknowledged without its `by_arrival` rows, so a client that walks by arrival never misses a row (about 11 B per event, estimate). Why: a skipped row would be rebuilt later under an older epoch, behind the cursor of a client that already walked past it ([api.md#arrival](api.md#arrival)).
 3. In parallel: `sightings`, `transitions` (from v0.5), the `checks` rows of collect's own new connections (from v0.3, [collect.md#backoff](collect.md#backoff)), and the derived locators `id_index`, `tags`, `by_time` and `by_author` (from v0.3) ([data.md#locators](data.md#locators)). From v0.2, each locator insert has a 2 s deadline and is skipped while its table has more than 300 parts in a partition; the insert day is then marked in `marked_day` and rebuilt by maintain; a read that misses while a mark is open answers "index incomplete". At v0.1 a locator insert has no deadline and no skip: the chain waits for it like any other step.
-4. `sessions` (a session row is coverage evidence, so it comes after the data it covers).
+4. `sessions` (a session row is coverage evidence, so it comes after the data it covers) and, in parallel from v0.3, `samples`: the spot-check outcomes of each session whose final row is in the epoch ([data.md#samples](data.md#samples)). A sample is the proof of a final status, so it is written with that row and never before it.
 5. One PostgreSQL transaction: the `batch` row (W of all relays), the history cursors that moved, `pinned` updates, the deleted `wanted` rows.
 
 Only after the commit is the epoch acknowledged and its permits free. With `provenance = "all"`, a new body and at least one sighting of it are always in the same epoch, so every stored event has a sighting (the statistics jobs rely on it, [statistics.md](statistics.md)). `async_insert = 0`. Every row gets the insert day `ins` = the UTC day of the epoch seal; it is the only axis that moves forward ([data.md](data.md)).
@@ -232,7 +232,7 @@ In every step: 0 delayed and 0 rejected inserts; ClickHouse tracked memory at mo
 
 Tests: `chain::by_arrival_never_skipped` (the other locators have more than 300 parts in a partition and skip; `by_arrival` holds a row for every body row of every acknowledged epoch, also after a page-cache loss; a client cursor over `order=arrival` misses no row).
 
-Release: v0.1 (chain, epoch), v0.2 (hot and cold months, quotas, derived deadline), v0.3 (the repair of the derived tables after an unclean stop of the engine or the host; collect's `checks` rows in step 3), v0.4 (`by_arrival` in step 2). The fsync policy is settled with the physical layout at the v0.3 close; frozen at v1.0.
+Release: v0.1 (chain, epoch), v0.2 (hot and cold months, quotas, derived deadline), v0.3 (the repair of the derived tables after an unclean stop of the engine or the host; collect's `checks` rows in step 3; `samples` in step 4), v0.4 (`by_arrival` in step 2). The fsync policy is settled with the physical layout at the v0.3 close; frozen at v1.0.
 
 Decides: C-FLO-1, C-SYS-10, C-SYS-11, C-SYS-12, R-03 (insert day on every row), R-09 (no dependency on merges), R-18 (sighting invariant, import fsync)
 

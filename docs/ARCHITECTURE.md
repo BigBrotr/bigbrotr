@@ -61,6 +61,7 @@ flowchart LR
 | `events` | a signed event at the level of its kind | `(kind, pubkey, created_at, id)` | 1 |
 | `sightings` | the address of relay R served or announced event E, first time, by method and source | `(created_at, id, relay, method, src)` | 9.69 per canonical relay, 23.08 per address (measured, test corpus) |
 | `sessions` | one request to one relay: method, access, window, result | `(relay, method, id)` | ≪ 1 |
+| `samples` | one id that a spot check asked again, with its claim and outcome (v0.3) | `(relay, session, id)` | ≪ 1 (about 4 B per event, estimate) |
 | `transitions`, `retention` | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit | `(created_at, id, relay, at)`; `(relay, at)` | not measured (v0.5) |
 | `relay_canon` | one version of the canonical relay of an address | `(relay, version)` | — |
 | `checks` | one census check of one subject in one round | `(type, host, relay, at)` | — |
@@ -69,7 +70,7 @@ flowchart LR
 
 Rules that hold the model together:
 
-- **Order instead of foreign keys.** Every 2 s the writer writes `events`, then `sightings` and the locators (and from v0.5 `transitions` and `retention`), then `sessions`, then one PostgreSQL transaction. A sighting never exists without its body; progress is never newer than the data ([spec/data.md#write-chain](spec/data.md#write-chain)).
+- **Order instead of foreign keys.** Every 2 s the writer writes `events`, then `sightings` and the locators (and from v0.5 `transitions` and `retention`), then `sessions` and from v0.3 `samples`, then one PostgreSQL transaction. A sighting never exists without its body; progress is never newer than the data ([spec/data.md#write-chain](spec/data.md#write-chain)).
 - **Exact counts only through the merge rules.** Rows repeat until a merge. Public counts read `FINAL` (per partition) or `GROUP BY` the key through `bb.*` views. Exact reads never depend on compaction; `maintain` compacts a partition only on harm: too many parts or known repeated rows ([spec/data.md#compaction](spec/data.md#compaction)).
 - **The record names addresses; reads name relays.** A sighting keeps the address that produced it, imports included; the canonical relay comes from the versioned relay map, applied by the day pass, the rebuilds and the views ([spec/data.md#canonical](spec/data.md#canonical)).
 - **Statistics per insert day, and they keep what they observed.** One job per closed insert day fills every statistics table; a re-run writes the same rows. `prune` and `keep` never remove counts ([spec/statistics.md#day-job](spec/statistics.md#day-job)).

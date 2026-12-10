@@ -227,8 +227,8 @@ A statistic changes as late rows arrive. That is correct, and a researcher must 
 ```
 
 - `ins_max` is the last insert day included. A request with `as_of=<insert day>` gets the rows as they were with that day as the last one included (`ins ≤ as_of`).
-- **Where `as_of` is exact.** The per-period tables keep `ins` in their key: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month` (the roll-up list of [statistics.md#roll-up](statistics.md#roll-up)). For them the answer is exact for every insert day of the insert months that are not rolled up (at least the last 90 days) and for the last day of each rolled-up insert month, also after a rebuild ([statistics.md#reads](statistics.md#reads)). Another `as_of` gets `422 invalid-filter` naming the days that can be asked. The denominators at an earlier cut (replication and the `coverage` of `events`) are computed again from `sessions` with `ended` before the cut, because sessions are never pruned ([statistics.md#coverage](statistics.md#coverage)).
-- **Where it is not.** `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `deletion`, `current` and the coverage tables keep only their last state. A request to `/v1/stats/active-authors` or `/v1/stats/overlap`, or to `/v1/stats/replication` with `count_by` other than `seen_at_any_time`, with `as_of` gets `422 invalid-filter` ("not kept per insert day") with a link to the SQL recipe that gives the number at a cut from the record ([Recipes](#sql-recipes), recipes 12 and 13). In the documents of `deletions` and `relays/{relay}`, the parts that read such a table (`targets`, `marked`, `overlap`, `seen_only_here`) are `null` in an answer with `as_of`; the parts from per-period tables are exact.
+- **Where `as_of` is exact.** The per-period tables keep `ins` in their key: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month` (the roll-up list of [statistics.md#roll-up](statistics.md#roll-up)). For them the answer is exact for every insert day of the insert months that are not rolled up (at least the last 90 days) and for the last day of each rolled-up insert month, also after a rebuild ([statistics.md#reads](statistics.md#reads)). Another `as_of` gets `422 invalid-filter` naming the days that can be asked. The denominators at an earlier cut (replication and the `coverage` of `events`) are computed again from `sessions` with `ended` before the cut, because sessions are never pruned ([statistics.md#coverage](statistics.md#coverage)).
+- **Where it is not.** `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `deletion`, `current`, the coverage tables, the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`) and `rank` keep only their last state. A request to `/v1/stats/active-authors`, `/v1/stats/overlap`, `/v1/stats/deletion-compliance`, `/v1/stats/no-holder-left`, `/v1/stats/selective-absence` or `/v1/rank`, or to `/v1/stats/replication` with `count_by` other than `seen_at_any_time`, with `as_of` gets `422 invalid-filter` ("not kept per insert day") with a link to the SQL recipe that gives the number at a cut from the record ([Recipes](#sql-recipes), recipes 12 and 13). In the documents of `deletions` and `relays/{relay}`, the parts that read such a table (`targets`, `marked`, `overlap`, `seen_only_here`) are `null` in an answer with `as_of`; the parts from per-period tables are exact.
 - `canon` is the version of the relay map the tables were built with ([data.md#canonical](data.md#canonical)). `canon_removed` is the map version of the rows of removed months that a rebuild carried over ([statistics.md#rebuild](statistics.md#rebuild)), `null` when no removed month is kept. `imports` lists the import runs (`imports.id`, the `src` values) whose rows are in the counts ([data.md#import](data.md#import)). A map reload or a removed import changes the cut, so the same `as_of` with another cut is a different number, and `cite` says so.
 - **One `cite` format**, defined here: `bigbrotr <version> · <question> <filter> · cut ins ≤ <ins_max> · map <canon>[ (removed months <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI command that repeats the answer>`. The command carries `--as-of <ins_max>`, so a reader who runs it gets the same number. `cite` is a field: the CLI prints it unchanged under every `stats` answer, and the web prints it under every chart.
 - An `as_of` before the first insert day of the installation, or before a `keep` boundary, gets `422 invalid-filter` naming the first day that can be asked.
@@ -261,6 +261,9 @@ The text that a command prints for people is a rendering of its document and not
 | `bigbrotr.author/1` | one author: profile, counts, relays | `bigbrotr author <pubkey>` (v0.4) | `GET /v1/authors/{pubkey}` | object ([Author](#res-author)) |
 | `bigbrotr.coverage/1` | history coverage per relay or per month | `bigbrotr coverage` (v0.4) | `GET /v1/coverage` | page ([Coverage](#res-coverage)) |
 | `bigbrotr.stats.events/1`, `.replication/1`, `.active_authors/1`, `.delay/1`, `.deletions/1`, `.overlap/1`, `.relay/1` | one statistics question | `bigbrotr stats events`, `replication`, `active-authors`, `deletions`, `overlap`, `relay <url>` (v0.4); `stats delay` (v0.5) | `GET /v1/stats/…` | page or object ([Statistics](#res-stats)) |
+| `bigbrotr.stats.arrival_spread/1`, `.id_checks/1`, `.deletion_compliance/1`, `.no_holder_left/1`, `.selective_absence/1` | one analytics question | `bigbrotr stats arrival-spread`, `id-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` (v0.8) | `GET /v1/stats/…` | page ([Statistics](#res-stats)) |
+| `bigbrotr.stats.relay_reach/1`, `.zaps/1` | relay reach; zap receipt amounts | `bigbrotr stats relay-reach`, `zaps` (v0.10) | `GET /v1/stats/relay-reach`, `/v1/stats/zaps` | page ([Statistics](#res-stats)) |
+| `bigbrotr.rank/1` | the newest converged ranking run and its keys | `bigbrotr rank` (v0.10) | `GET /v1/rank` | page ([Rank](#res-rank)) |
 | `bigbrotr.checks/1` | the checks of one relay | `bigbrotr relay show <url> --checks [--since 30d]` (v0.3: the `open` and `read` checks); `bigbrotr relay check <url>` (v0.5: the rows of that run) | `GET /v1/relays/{relay}/-/checks` | page |
 | `bigbrotr.docs/1` | the NIP-11 versions of one relay | — | `GET /v1/relays/{relay}/-/docs` | page |
 | `bigbrotr.relay_counts/1` | relays per state, health, network or country | — | `GET /v1/relays/counts` | object |
@@ -290,7 +293,7 @@ Tests: `text_renders_from_document` renders the text of every read command from 
 
 Committed schemas. A document is settled from the release whose held-out exit script reads it (`bigbrotr.doctor/1` from v0.1), and every document from v0.7; all are frozen at v1.0. The JSON Schema of each settled document is committed, one file per document, in the crate that defines its Rust type (`crates/<crate>/schemas/<name>-<major>.json`, for example `crates/store/schemas/doctor-1.json`), and it changes only by adding keys. The gate generates every schema and fails when a generated schema removes or changes a key of the committed one ([code.md#ci](code.md#ci)). Before v1.0 a breaking change is a plan pull request that updates the committed schema and every consumer; from v1.0 it is a new major (`/2`).
 
-Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessions`, `checks` of the `open` and `read` checks, the text rule); v0.4 (`events`, `count`, `author`, `coverage`, `stats.*`); v0.5 (`stats.delay`, `checks` of every check); v0.6 (HTTP for all, `docs`, `relay_counts`, `meta`, `config`).
+Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessions`, `checks` of the `open` and `read` checks, the text rule); v0.4 (`events`, `count`, `author`, `coverage`, `stats.*`); v0.5 (`stats.delay`, `checks` of every check); v0.6 (HTTP for all, `docs`, `relay_counts`, `meta`, `config`); v0.8 (the analytics `stats.*`); v0.10 (`stats.relay_reach`, `stats.zaps`, `rank`).
 
 Decides: C-CLI-10, C-API-4
 
@@ -393,8 +396,11 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `GET /v1/relays/{relay}/-/checks` | checks of the relay over time | `checks` | v0.3 (`open`, `read`); v0.5 (every check) |
 | `GET /v1/relays/{relay}/-/docs`, `…/-/docs/{sha256}` | NIP-11 document versions, one version | `docs` | v0.5 |
 | `GET /v1/coverage?…` | history coverage of the collected relays, per relay or per month | `coverage_month`, `coverage_span`, registry | v0.4 |
-| `GET /v1/authors/{pubkey}` | current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month | `current`, `author_kind`, `follows`, `relay_list`, `write_relay_span`, `author_relay`, `relay_declared`, `by_author`, `coverage_span`, `retention`, `sightings` | v0.4 |
+| `GET /v1/authors/{pubkey}` | current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month, rank | `current`, `author_kind`, `follows`, `relay_list`, `write_relay_span`, `author_relay`, `relay_declared`, `by_author`, `coverage_span`, `retention`, `sightings`; `rank`, `rank_runs` | v0.4; `rank` v0.10 |
 | `GET /v1/stats/events`, `/replication`, `/active-authors`, `/delay`, `/deletions`, `/overlap`, `/relays/{relay}` | one statistics question | the tables of [Statistics](#res-stats) | v0.4; `delay`, `arrival_delay` and `removals` v0.5 |
+| `GET /v1/stats/arrival-spread`, `/id-checks`, `/deletion-compliance`, `/no-holder-left`, `/selective-absence` | one analytics question | the v0.8 tables of [Statistics](#res-stats) | v0.8 |
+| `GET /v1/stats/relay-reach`, `/zaps` | relay reach; zap receipt amounts (unverified) | `relay_reach`, `zap_month` | v0.10 |
+| `GET /v1/rank?…` | the keys of the newest converged run, by score, with the run | `rank`, `rank_runs` | v0.10 |
 | `GET /v1/status` | state of the roles, the verdict, the setup gaps, lag, governor, memory, disk, backup, alerts (operator) | PostgreSQL status rows, `alert_state` | v0.3 |
 | `GET /v1/config` | loaded configuration without secrets, derived values, hash per role (operator) | PostgreSQL, the file | v0.3 |
 | `GET /openapi.json`, `GET /docs` | OpenAPI 3.1 schema, HTML reference | — | v0.6 |
@@ -687,10 +693,12 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
                   { "url": "wss://paid.example.net", "marker": "write", "seen_90d": 0, "expected_90d": 0, "share_90d": null, "reason": "not_covered" } ],
   "found_on": [ { "url": "wss://relay.damus.io", "events": 1771, "declared": true, "declared_share": 0.62 }, … ],
   "months": [ { "month": "2026-11", "events": 61 }, … ],
+  "rank": { "percentile": 97, "score": 3.1e-6, "run": { "run": 412, "ended": "2027-03-02T04:11:09Z", "seeds_hash": "5c1e…90ab", "nodes": 2140311, "edges": 50676158, "passes": 61, "converged": true } },
   "as_of_ms": 1796812937104
 }
 ```
 
+- `rank` (v0.10) is `null` with a `rank_state` of `"no seeds"` (no `[rank] seeds`), `"no converged run"`, or `"not in the graph"` (the key follows no one and no one follows it); the run is always printed with the number ([statistics.md#rank](statistics.md#rank)).
 - `profile` is `null` when no kind 0 is stored; `follows` and `relay_list` are `null` when no kind 3 or kind 10002 is stored at `full` or `lean`.
 - `gift_wrap_key` is true when every stored event of the key is a kind 1059 gift wrap: such a key is not an author, and it is in no author statistic ([statistics.md#author-kind](statistics.md#author-kind)). The document still shows its kinds.
 - **The outbox check** (`seen_90d`, `expected_90d`, `share_90d`), for each relay R of the current `relay_list` with no marker or `write`, computed directly for this one author: `expected_90d` counts the author's events with `created_at` in the last 90 days (`by_author`) whose kind is not in the `restricted` set, for which R was a declared write relay at `created_at` (the list version of that time, [statistics.md#write-relay-span](statistics.md#write-relay-span)), whose `created_at` lies inside a covered window of R (`coverage_span`) and not below a retention horizon of R (`retention`). `seen_90d` counts those of them with a sighting on R (the `sightings` key). `share_90d = seen_90d / expected_90d`. When `expected_90d` is 0 the share is `null` and `reason` says why: `not_collected`, `not_covered` (no covered window holds the events: a refused or live-only relay, AUTH to read), `below_retention`, `no_events` (the author published nothing there in 90 days), or `not_declared_for_writes` (a `read` relay). Why each condition: a relay the installation did not cover, or that keeps less than 90 days, would read as a low share for reasons that are not the author's client.
@@ -715,11 +723,20 @@ Statistics resources are named by the question, with readable columns. The stora
 | `/v1/stats/delay` | `stats delay` | how long after `created_at` events first arrive live, by kind, kind 1059 left out; the late first live arrivals by class | `month`, `kind`, `from_s`, `to_s`, `late` (`no`, `unclassified`, `sync`, `backdated`), `events` (a bucket: `from_s ≤ delay < to_s`; `to_s = 0` with `from_s = null` for arrivals before `created_at`) | `delay_first` | v0.5 |
 | `/v1/stats/deletions` | `stats deletions` | how many deletion (NIP-09) and vanish (NIP-62) requests there are, and how many current events they mark | items: `month` (of `created_at`), `kind` (5: deletion, 62: vanish), `requests` (events of that kind in the month); and `targets {id, id_not_stored, address, vanish}` (targets of the same author only), `marked {deleted_by_id, deleted_by_address, vanished}` | `kind_day` (items), `deletion` (`targets`), `current` with `deletion` (`marked`) | v0.4 |
 | `/v1/stats/overlap` | `stats overlap` | which relays hold the same events | `month`, `relay_a`, `relay_b`, `shared`, `jaccard`, `a_in_b`, `b_in_a`, `form`; and `groups` with `distinct_content_groups` and the read thresholds | `overlap`, `relay_day`; the direct pair count for a relay outside the stored set | v0.4 |
-| `/v1/stats/relays/{relay}` | `stats relay <url>` | the statistics of one relay: events per day, kinds per month, seen only here, the arrival delay of copies, removals by cause, the relays that also hold its events | one object, not a page (example below) | `relay_day`, `relay_kind_month`, `seen_only_here`, `coverage_month`, `relay_span`, `relay_lag`, `relay_removal_month`, `overlap` | v0.4; `arrival_delay` and `removals` v0.5 |
+| `/v1/stats/relays/{relay}` | `stats relay <url>` | the statistics of one relay: events per day, kinds per month, seen only here, the arrival delay of copies, removals by cause, the relays that also hold its events | one object, not a page (example below) | `relay_day`, `relay_kind_month`, `seen_only_here`, `coverage_month`, `relay_span`, `relay_lag`, `relay_removal_month`, `overlap` | v0.4; `arrival_delay` and `removals` v0.5; `reach` v0.10 |
+| `/v1/stats/arrival-spread` | `stats arrival-spread` | arrival spread across relays, live only, by band of k | `month`, `kind`, `k_band`, `events`, `p50_ms`, `p95_ms`, `max_ms` (bucket bounds, each `[from, to)`) | `arrival_spread` | v0.8 |
+| `/v1/stats/id-checks` | `stats id-checks` | answers to id checks, two rates never pooled | `relay`, `month`, `announced {served, not_served, not_checkable, not_served_rate}`, `claimed_absent {served, not_served, not_checkable, served_rate}`; a rate is `null` under 20 classified answers | `id_checks` | v0.8 |
+| `/v1/stats/deletion-compliance` | `stats deletion-compliance` | what relays did with the targets of a deletion request they received | `month`, `relay`, `kind`, `told`, `still_served`, `still_announced`, `removed`, `unknown` | `deletion_compliance` | v0.8 |
+| `/v1/stats/no-holder-left` | `stats no-holder-left` | events that no audited holder still has | `month`, `kind`, `events`, `none_left`, `caused`, `not_audited` | `no_holder_left` | v0.8 |
+| `/v1/stats/selective-absence` | `stats selective-absence` | author-selective absence: expected events missing on a relay | `month`, `relay`, `kind`, `expected`, `refused_or_never`, `removed`, `audited`, `stated_limit`; and `authors`, the cells that pass the read thresholds | `selective_absence`, `selective_absence_author` | v0.8 |
+| `/v1/stats/relay-reach` | `stats relay-reach` | availability and latency of each relay from this installation, never one score | `relay`, `network`, `days`, `reachable_s`, `unreachable_s`, `unknown_s`, `refused_s`, `availability`, `checks`, `open_ms_p50`, `read_ms_p50`, `latency_values` | `relay_reach` | v0.10 |
+| `/v1/stats/zaps` | `stats zaps` | receipt amounts (unverified) by receiver, zapped event or stated sender | `month`, `target_type` (`p`, `e`, `P`), `target`, `receipts`, `msat`, `invalid`, `repeated`, `"verified": false` | `zap_month` | v0.10 |
 
 Parameters, with the words of [Conventions](#conventions): `since`, `until` (days or months of `created_at`), `month` (one month: `month=2026-11` equals `since=2026-11&until=2026-11`), `kinds`, `relay`, `period` (`day`, `week`, `month` where the question has periods), `count_by` (replication only: `seen_at_any_time`, `held_at_last_audit`, `content_groups`), `as_of` (an insert day, [Citing a number](#cut)), `limit`, `cursor`. A parameter of a question that does not take it is `400 invalid-filter`. The CLI flags are the same words.
 
 `/v1/stats/overlap` adds two read parameters (start values, the rule of [statistics.md#overlap](statistics.md#overlap)): `group_containment` (default 0.99) and `group_min_shared` (default 10,000 events). A pair of relays of one month joins one group when both containments (`a_in_b` and `b_in_a`) are at least `group_containment` and it shares at least `group_min_shared` events. The groups are the connected components of the graph of these pairs; a relay in no such pair is a group of one. `groups` lists them with `distinct_content_groups` (the number of groups) and the parameters used. One-way containment joins no group: a pair with only `a_in_b` at least `group_containment` reads "the events of relay_a are also on relay_b". Why: a small relay whose users' clients also write to a large relay is contained in it with no copy between the two, and one aggregator would join every relay it contains into one group. The thresholds are read parameters, never stored facts. An overlap item says `"form": "table"` when it comes from the stored pairs and `"form": "direct"` when the relay is outside the stored set and the pair count ran for that one relay.
+
+Read parameters of v0.8 and v0.10, with their start values ([statistics.md#v08](statistics.md#v08)): `id-checks` `min_answers` (20); `selective-absence` `author_share` (0.9), `relay_share` (0.1); `relay-reach` `days` (30), `min_checks` (5), `network` (latency is compared only inside one network). Every v0.8 document carries, beside its numbers, the words of its section: `selective-absence` lists the other explanations and never prints "censorship" or "evidence"; `no-holder-left` says "no audited holder still has it", never "lost from Nostr"; `zaps` says "unverified".
 
 Every statistics document has `complete_to` (the last insert day the job finished), `cut` and `cite` ([Citing a number](#cut)). A document whose numbers depend on what was asked carries `coverage`, one item per month `{month, relays_covered, relays_collected, low_coverage}` (per month and kind for `replication`), with the definitions of [Denominators](#denominators). Statistics count what was observed: rows later removed by `prune` or `keep` stay in the counts until a rebuild is asked for ([statistics.md#rebuild](statistics.md#rebuild)). One exception: an import is not an observation, so `prune --import N` starts a rebuild of the statistics tables without the rows of import N, and the cut then no longer lists N. A question of a later release: `404 not-found`. A table that is being rebuilt: `503 index-incomplete` with the age of the last good state.
 
@@ -774,6 +791,15 @@ Release: v0.4 (core and CLI); v0.6 (HTTP).
 
 Decides: —
 
+<a id="res-rank"></a>
+### Rank
+
+`GET /v1/rank` (v0.10): the keys of the newest converged run ([statistics.md#rank](statistics.md#rank)), highest score first. Parameters: `limit`, `cursor`, `min_percentile`. The document starts with the run (`run`, `started`, `ended`, `seeds`, `seeds_hash`, `follows_as_of`, `nodes`, `edges`, `passes`, `l1`, `converged`, `published`: whether NIP-85 assertions of this run went out, with the service key), then `items` of `{pubkey, score, percentile}`. With no seeds: `404 not-found` with the text "no ranking: `[rank] seeds` is not set" and the config link. With seeds and no converged run yet: `503 index-incomplete` with the last run row. `bigbrotr rank` prints the same document; `bigbrotr rank <pubkey>` prints one item and the run.
+
+Release: v0.10.
+
+Decides: —
+
 <a id="res-coverage"></a>
 ### Coverage
 
@@ -814,12 +840,15 @@ $ curl -s http://localhost:7070/v1/meta
   "provenance": [ { "from_day": "2026-01-02", "to_day": null, "mode": "all" } ],
   "levels": { "default": "full", "rules": { "encrypted": "lean", "20000-29999": "skip" } },
   "imports": [ { "src": 1, "name": "export:staging", "day": "2027-01-12" } ],
-  "surfaces": { "api": true, "web": true, "census": "full", "geo": false, "relay": false, "search": "disabled" },
+  "surfaces": { "api": true, "web": true, "census": "full", "geo": false, "relay": false, "search": "disabled", "nip66": false, "nip85": false, "rank": "no seeds" },
+  "collection": { "roles": ["collect", "census"], "scope": "registry", "relays": null },
   "statistics": { "complete_to": "2026-12-09" },
   "budget": { "max_rows_to_read": 20000000, "max_time_ms": 5000 },
   "as_of_ms": 1796812937104
 }
 ```
+
+`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`; `search` is `disabled`, `building`, `ready` or `lagging`; `rank` is `"no seeds"`, `"no converged run"` or `"ready"`; `nip66` and `nip85` say whether publication is on. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`.
 
 `/v1/meta` holds no host names, paths, relay lists or resource values. In `public` mode it is served to anonymous requests with the anonymous budget; in `private` mode it needs a token like every resource. The page `/about` renders it ([web.md](web.md#about)).
 
@@ -1151,6 +1180,8 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Where an author's events are found; follows; declared relays now and at a past instant | `bb.author_relay`, `bb.follows`, `bb.relay_list`, `bb.write_relay_span` | ms | v0.4 |
 | Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; one row per transition: `bb.transition` | ms | v0.5 |
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
+| Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.sample` | ms | v0.8 |
+| Relay reach; zap receipt amounts (unverified); the ranking and its runs | `bb.relay_reach`, `bb.zap_month`, `bb.rank`, `bb.rank_runs` | ms | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |
 | Which relays had an event, first seen when | `bb.sightings_of(id)` | ms | v0.3 |
@@ -1282,6 +1313,7 @@ exports/2026-11/
 | JSONL events | Exactly the signed event, nothing more. `lean` and `meta` events are not written to JSONL, because they are not valid Nostr events; the command counts them. |
 | JSONL provenance | A separate `sightings.jsonl`, joined by id: `{"id", "relay", "method", "first_seen_ms"}`. No field is added to the event. |
 | Checksums | SHA-256 and BLAKE3 per file, in the manifest and in `SHA256SUMS`. |
+| Graph | From v0.10 the folder also holds `follows/part-0000.parquet`, `rank/part-0000.parquet` (the newest converged run) and `rank_runs/part-0000.parquet`, when the installation has them (q-97). `import` reads none of them: they are derived, and the importing installation computes its own. |
 
 ```json
 {
@@ -1355,7 +1387,7 @@ Decides: C-API-19, C-API-20 (replaced: the official server with the `reader` use
 | `REQ` | each filter runs through the core with its own `limit`, then the results are merged as a distinct union, `created_at` DESC; then `EOSE`; then the live tail | `max_limit` 500, default 100; 20 subscriptions per connection |
 | `CLOSE` | ends the subscription | — |
 | `COUNT` | NIP-45 `{"count": n}`, always exact | the request budget |
-| `NEG-OPEN` | NIP-77 on the filter set; the client asks for what it lacks with `REQ {ids}` | 1,000,000 records per session (start value, see the `Open:` line below); 2 sessions per connection, 16 per instance (start values) |
+| `NEG-OPEN` | NIP-77 on the filter set; the client asks for what it lacks with `REQ {ids}` | 1,000,000 records per session, 2 sessions per connection, 16 per instance (start values, see the `Open:` line below) |
 | `EVENT` | refused: `["OK", id, false, "blocked: read-only archive"]` | — |
 | `AUTH` | needed in `private` mode: a token in the `Authorization` header of the upgrade request, or NIP-42 with a pubkey listed in the tokens file | 8 connections per client address |
 
@@ -1398,7 +1430,7 @@ t      dir  message
 
 Exit tests of v0.9: strfry syncs from the archive relay with NIP-77; the relay equals HTTP on 1,000 filters.
 
-Open: the NIP-77 records cap per session, 1,000,000 records computed on demand (start value); cost and concurrency are not measured. It is measured before v0.9 and written here.
+Open: the NIP-77 limits keep their start values (1,000,000 records per session, 2 per connection, 16 per instance). The issue that builds the server side measures the memory of one session at the cap and of 16 at once; when the measured memory is above the serve share ([config.md#shares](config.md#shares)), the v0.9 close corrects the cap and writes the measured number here. No separate study.
 
 Release: v0.9.
 
@@ -1410,12 +1442,12 @@ Decides: C-API-16, C-API-17, C-API-18.
 NIP-50 search arrives with a ClickHouse text index on `content`, on the `search` field of `/v1/events`, the archive relay and the web search page. Until then the web box sends unrecognized input to a page that lists the accepted forms ([web.md#home](web.md#home)).
 
 - Grammar: terms are joined by AND; `"…"` is a phrase; unknown `key:value` tokens are ignored; an empty query is refused.
-- One declared, versioned analyzer for index and query (tokenizer, case folding, Unicode normalization), named in `/v1/meta`.
+- One declared, versioned analyzer for index and query, named in `/v1/meta`. Analyzer v1: Unicode NFKC normalization, then lower case, then a split on every character that is not a Unicode letter or digit; no stemming and no stop words. A query term goes through the same steps, and a phrase is a run of such tokens. A new analyzer is a new version and a full index rebuild.
 - Ranking: whole match, phrase match, number of distinct terms, then `created_at` DESC, then `id`. Top-K is computed over the full candidate set; a query whose candidate set is over the budget gets `422`. Search never re-ranks a recent prefix.
 - Index states in `/v1/meta`: `disabled`, `building`, `ready`, `lagging`.
 - Substring search over content stays available in SQL (recipe 10).
 
-Open: the cost and speed of the text index at full size, and the cost of a substring scan (for example `nsec1`) with and without the index (a study, in parallel with the build; it gates nothing).
+Open: the index form, decided by the text-index study: either the ClickHouse `text` index on the tokens of analyzer v1, or a `tokenbf_v1` bloom filter index on the same tokens with a re-check of every candidate row against the query before it is returned (a bloom filter gives false positives). The study measures, at full size, the build cost, the size and the query time of each, and the cost of a substring scan (for example `nsec1`) with and without the index; the chosen form must fit the request budget.
 
 Release: v0.9.
 
@@ -1432,9 +1464,9 @@ Decides: the NIP-50 row of the archive relay; the search contract (audit proposa
 | v0.5 | `absent` from transitions, `stopped` with its removal causes; removals by cause with their denominator and `sort=unexplained_share`; `stats delay` and the arrival delay of copies in `stats relay`; every check in the `checks` document; every census field |
 | v0.6 | the HTTP API for every document, OpenAPI, ETags, the access modes `private` and `public`, tokens and the signed cookie, `reader_public`, the queues and the global anonymous cap, the `proxy` profile |
 | v0.7 | `/v1`, the `--json` documents, the `bb.*` views and the export format are settled; they freeze at v1.0 |
-| v0.8 | resources of the analytics tables (propagation, availability) as they arrive ([statistics.md](statistics.md)) |
-| v0.9 | archive relay, NIP-50 search; the relay conformance test |
-| v0.10 | graph and ranking resources, designed in the v0.10 plan |
+| v0.8 | `/v1/stats/arrival-spread`, `id-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` and their documents ([statistics.md#v08](statistics.md#v08)) |
+| v0.9 | archive relay, NIP-50 search with analyzer v1; the relay conformance test |
+| v0.10 | `/v1/stats/relay-reach`, `/v1/stats/zaps`, `/v1/rank`, `rank` in the author document and `reach` in the relay statistics ([statistics.md#v010](statistics.md#v010)); the NIP-85 assertions ([nip85.md](nip85.md)) |
 
 Release: v0.2 to v0.10, as in the table.
 

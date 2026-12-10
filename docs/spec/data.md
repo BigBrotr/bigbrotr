@@ -65,6 +65,7 @@ Decides: —
 | `events` | ClickHouse | record | a signed event at the level of its kind | 1 | 447.1 at `full` (measured, test corpus); about 282 at the default levels (estimate, [#kind-groups](#kind-groups)) | v0.1 |
 | `sightings` | ClickHouse | record | the address of relay R served or announced event E; first time, by method and source | 9.69 per canonical relay; 23.08 per address (measured, test corpus) | 52.1 (measured, one row per canonical relay); 69.3 (measured, one row per address) | v0.1 |
 | `sessions` | ClickHouse | record | one request to one relay: method, access, window, outcome | ≪ 1 | 15 in total with the census tables (estimate) | v0.1 |
+| `samples` | ClickHouse | record | one id that a spot check asked a relay again, with why and what the relay did ([#samples](#samples)) | ≪ 1 | about 4 at 1,000 NIP-77 relays and 10 M events a day (estimate) | v0.3 |
 | `transitions`, `retention` | ClickHouse | record | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit session | not measured | not measured | v0.5 |
 | `relays`, `hosts` | ClickHouse | record | copy of a registry row | — | — | v0.1, v0.3 |
 | `relay_state_log` | ClickHouse, PostgreSQL | record | one change of state or health of a relay | — | — | v0.3 |
@@ -305,7 +306,7 @@ CREATE TABLE bigbrotr.sessions (
                 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                 'budget' = 9, 'inconsistent' = 10),
   compared UInt64 DEFAULT 0,                        -- neg audit: ids of the local set compared (v0.5)
-  missing_known UInt64 DEFAULT 0                    -- req walk: known ids of the relay in the walked stretch that the walk did not return (v0.5)
+  missing_known UInt64 DEFAULT 0                    -- req: known ids of the walked stretches that the walk did not return (v0.3)
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (relay, method, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
@@ -327,7 +328,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 The eleven values and their numbers are the list of [collect.md#sessions](collect.md#sessions). "Up to the point reached": the walk goes from newest to oldest, so at close the final row writes `t_from` = the oldest `created_at` covered by both a complete page and the last passed spot check. A `neg` session is all or nothing: if it stops before the end or ends with `missing > 0`, the final row sets `t_from = t_to` and covers nothing ([collect.md#sessions](collect.md#sessions)). A final row with status `refused_auth`, `refused_size`, `refused_age`, `violation` or `inconsistent` also sets `t_from = t_to`, so the written window is always exactly what the session covers. The asked window is a separate fact: the `since` and `until` of the `filter` JSON. Coverage and the presence reason `refused` find a session that covered nothing by its asked window ([#presence](#presence), [statistics.md#coverage](statistics.md#coverage)). `remote_ids` of a `neg` session is the size of the relay's set for the window, as the reconciliation gives it: local ids in the window − `have` + `need` ([collect.md#nip77](collect.md#nip77)); it is the denominator of the NIP-77 bytes per id. A live session that stops reading its socket for longer than the pause limit of [collect.md#live](collect.md#live) ends `interrupted` at the instant reading stopped, so its window never covers events the relay dropped while it waited. The keys of `rejected` are the closed list of reject reasons of [collect.md#verification](collect.md#verification), plus `skipped` (a kind at level `skip`) and `out_of_filter`. A certificate error is a connection failure, so no session exists over an invalid certificate ([collect.md#dial-guard](collect.md#dial-guard)); the certificate facts are in the census `ssl` check ([census.md#checks](census.md#checks)). After an unclean stop, `collect` closes the open sessions as `interrupted` at the watermark W ([flow.md#epoch](flow.md#epoch)). `missing_known` of a `req` session is the size of the set that its spot check samples from ([collect.md#spot-checks](collect.md#spot-checks)): the whole count, not the sample of at most 20, so the spot checks of paged relays can later be scaled to an estimate of what they no longer serve (a `later` row of [statistics.md#later](statistics.md#later)).
 
-Release: v0.1; `remote_ids` v0.2; the meaning of the columns and status values is settled at the v0.2 close (`inconsistent` and `remote_ids` included); the codecs at the v0.3 close; all frozen at v1.0; `compared` and `missing_known` are additive columns of v0.5. Open: sessions bytes per day, measured in the 72 h run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0); the soak on staging reports it earlier ([code.md#staging](code.md#staging)).
+Release: v0.1; `remote_ids` v0.2; the meaning of the columns and status values is settled at the v0.2 close (`inconsistent` and `remote_ids` included); the codecs at the v0.3 close; all frozen at v1.0; `compared` is an additive column of v0.5; `missing_known` an additive column of v0.3: the count of missing known ids of a `req` session ([collect.md#spot-checks](collect.md#spot-checks)), of which the spot checks sample at most 20, so a loss on a paged relay can later be estimated from the whole count ([statistics.md#later](statistics.md#later)). Open: sessions bytes per day, measured in the 72 h run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0); the soak on staging reports it earlier ([code.md#staging](code.md#staging)).
 
 Decides: R-17, R-22, R-44 (no `tls = unverified`)
 
@@ -380,6 +381,58 @@ Rules:
 Neither table is created before v0.5. Both are settled at the v0.5 close and frozen at v1.0 ([#freeze](#freeze)). The study "transitions per sighting on 20 live relays for 14 days", with the audit code of v0.2, runs in parallel and gates nothing; a result that changes either table arrives before v1.0 as a plan pull request. The audit writes the size of the local set it compared in `sessions.compared`, the denominator of the removal statistics ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
 Release: v0.5
+
+Decides: —
+
+<a id="samples"></a>
+## samples: what each spot check asked and got
+
+A spot check asks a relay again, by id, for ids that a session claims ([collect.md#spot-checks](collect.md#spot-checks)). The status of the session says only whether the check passed. `samples` keeps one row per id asked: which id, why it was asked, and what the relay did. It is the record of what relays give when they are asked directly, and the input of the answers to id checks and of deletion compliance ([statistics.md#id-checks](statistics.md#id-checks), [statistics.md#deletion-compliance](statistics.md#deletion-compliance)).
+
+```sql
+CREATE TABLE bigbrotr.samples (
+  relay      UInt32          CODEC(ZSTD(3)),   -- the address asked, as sessions.relay
+  session    UInt64          CODEC(ZSTD(3)),   -- sessions.id of the session that sampled the id
+  id         FixedString(32) CODEC(ZSTD(3)),
+  created_at UInt64          CODEC(ZSTD(3)),   -- of the event, for joins on the sightings key head
+  kind       UInt16          CODEC(ZSTD(3)),
+  claim      Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4),
+  outcome    Enum8('served' = 1, 'not_served' = 2, 'not_checkable' = 3),
+  asked_at   DateTime64(3)   CODEC(ZSTD(3)),   -- the last request for the id
+  ins        UInt16          CODEC(ZSTD(3))    -- insert day of the epoch that wrote the row
+) ENGINE = ReplacingMergeTree
+PARTITION BY toYYYYMM(asked_at)
+ORDER BY (relay, session, id)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+```
+
+| `claim` | Why the id was asked | Spot checks ([collect.md#spot-checks](collect.md#spot-checks)) |
+|---|---|---|
+| `known` | the relay served it before: a sighting of the id on that relay exists | NIP-77 have ids; the missing known ids of a REQ walk |
+| `announced` | the relay announced it: a NIP-77 need id | NIP-77 need ids |
+| `elsewhere` | another relay holds it, and this relay never served or announced it | ids held elsewhere, after a REQ walk or a reconciliation |
+| `deleted_target` | the relay held it, and later served a deletion request of its author that names it | the check of deleted targets (v0.8), at least 1 h after the request's first sighting on the relay |
+
+| `outcome` | What the relay did with the request |
+|---|---|
+| `served` | it sent the event, and the body passed the full verification |
+| `not_served` | `EOSE` without the id, after every attempt the check makes (3 for need ids, 1 for the others); or a body that failed verification |
+| `not_checkable` | `CLOSED auth-required:` or `restricted:`; or the request ended without `EOSE` (no answer within the request timeout, the socket closed, another `CLOSED`) |
+
+Rules:
+
+- One row per id asked per session. The samples of the claims of one session are disjoint (a need id is not in the local set, a have id is, an id held elsewhere is in neither, each walk check covers its own stretch, and a deleted target is left out of the other samples of its session), so `(relay, session, id)` is unique. A replayed epoch writes the same rows, and the merge keeps one.
+- Every final status writes its rows, `violation` and `inconsistent` included: the rows are the proof of the status. A sampled id whose request never went out (a host pause began, the session ended first) has no row.
+- No id of a kind in the `restricted` set is ever sampled ([collect.md#restricted](collect.md#restricted)), so no row holds one.
+- The probe of a relay is not a session: its check sets only the flag `broad filters refused` and writes no row ([collect.md#class](collect.md#class)).
+- The chain writes the rows in the step of the session's final row ([#write-chain](#write-chain)). A session that the start repair closes `interrupted` after a crash has no rows.
+- `samples` is local evidence only: it is never imported, as `sessions` and `transitions` are not.
+
+Size: 40.3 B per row on disk, 32 B of it the id (measured: 2 M synthetic rows with random ids in this DDL, ClickHouse 26.8.59.11; real rows not measured). A `neg` session writes at most 60 rows (20 need, 20 have, 20 held elsewhere), a REQ walk at most 20 per check plus 20 held elsewhere. At 24 visits a day per NIP-77 relay and one walk a day per paged relay ([collect.md#limits](collect.md#limits)), about 1,000 rows per NIP-77 relay per day: at 1,000 relays about 1 M rows and 40 MB per day (estimate), about 4 B per event at 10 M events a day ([#projection](#projection)).
+
+Tests: `samples::one_row_per_asked_id` (a replay relay serves 5 of 20 have ids, hides 1 need id, answers 2 ids held elsewhere with `CLOSED auth-required:`: the rows hold exactly those outcomes with their claims), `samples::written_with_final_row` (the rows and the final session row are in one epoch; a crash before it leaves neither), `samples::no_row_without_request` (a host pause before the check: no row), `samples::restricted_never_written`.
+
+Release: v0.3 (the claims `known`, `announced`, `elsewhere`); v0.8 (rows of the claim `deleted_target`, whose value is in the v0.3 DDL); part of the physical layout settled at the v0.3 close; frozen at v1.0.
 
 Decides: —
 
@@ -1114,7 +1167,7 @@ Decides: C-DATA-10
 <a id="write-chain"></a>
 ## The write chain and the invariants
 
-Every 2 s the writer closes an epoch and writes it in a fixed order: `relays` and `hosts` copies that do not exist yet; `events` and, from v0.4, `by_arrival`; then `sightings`, the locators (`id_index`, `tags`, `by_time`, `by_author`) and, from v0.5, `transitions` and `retention`, in parallel; then `sessions`; then one PostgreSQL transaction. The timing, the permits and the cold partitions are in [flow.md#epoch](flow.md#epoch). The data invariants:
+Every 2 s the writer closes an epoch and writes it in a fixed order: `relays` and `hosts` copies that do not exist yet; `events` and, from v0.4, `by_arrival`; then `sightings`, the locators (`id_index`, `tags`, `by_time`, `by_author`) and, from v0.5, `transitions` and `retention`, in parallel; then `sessions` and, from v0.3, `samples`, in parallel; then one PostgreSQL transaction. The timing, the permits and the cold partitions are in [flow.md#epoch](flow.md#epoch). The data invariants:
 
 | Invariant | Who keeps it | Who checks it |
 |---|---|---|
@@ -1202,6 +1255,7 @@ Decides: —
 | `events` | `mon(created_at)` | at most 242 for 2020 to 2039 plus overflow (measured on the test corpus: 78 months and partition `0` have rows; partition `1` is empty) |
 | `sightings`, `transitions` | `mon(created_at)` | at most 242 |
 | `checks` | `toYYYYMM(at)` | one per month of census |
+| `samples` | `toYYYYMM(asked_at)` | one per month of collect |
 | all others | none | — |
 
 The partition holds no kind list: a list of kinds in a partition expression would freeze for ever, and a scan of some kinds already reads only their granules, because `kind` is first in the `events` key. One partition per month also means one `events` part per hot month per epoch, not two.
@@ -1344,8 +1398,10 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.presence_of(id, at)` | lookup | `id, relay_url, presence, reason, absent_as_of, cause, proof` | the presence of one event on every collected canonical relay at once, one row per relay: the sightings through `id_index` and the `sightings` key, the sessions through `coverage_span` (v0.4) or the `sessions` key per relay (v0.3); the `event` summary reads it |
 | `bb.transition` | scan | `id, created_at, relay_url, state, at, session` | one row per `transitions` key (`FINAL`), the relay as canonical URL (v0.5) |
 | `bb.retention` | scan | `relay_url, access, at, session, t_from, t_min, n` | the `retention` rows, the relay as canonical URL (v0.5) |
+| `bb.sample` | scan | `id, created_at, kind, relay_url, session, claim, outcome, asked_at, ins` | one row per `samples` key (`FINAL`, per partition), the relay as canonical URL (v0.3) |
 | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deleted, …` | winner per author ([#current-state](#current-state)), from `current` |
 | `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of` | one view per statistics table ([statistics.md#reads](statistics.md#reads)) |
+| `bb.rank`, `bb.rank_runs` | scan | `pubkey, score, percentile` with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
 | `bb.derived_state` | scan | `tbl, done_ins, epoch, canon, canon_removed, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months |
 
 Rules:
@@ -1381,7 +1437,7 @@ GROUP BY relay_url, method, access, src
 COMMENT 'Which relays had event {id}, by method, access and source, first seen when. Reads about ten rows.';
 ```
 
-Release: v0.3 (the base views, `bb.presence_of`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses). The views are settled at v0.7: from then a change keeps every existing column; frozen at v1.0.
+Release: v0.3 (the base views, `bb.presence_of`, `bb.sample`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses); v0.8 and v0.10 (the views of their statistics tables, `bb.rank`, `bb.rank_runs`). The views are settled at v0.7: from then a change keeps every existing column; frozen at v1.0.
 
 Decides: —
 
@@ -1424,7 +1480,7 @@ The configuration file never deletes. `bigbrotr prune` deletes; its grammar is i
 
 | Form | Mechanism | Space returns | From |
 |---|---|---|---|
-| By date (whole months), and `keep` | `ALTER TABLE ... DROP PARTITION` on `events`, `sightings`, `transitions` | at once | v0.3 (`--before`), v0.4 (`keep` by a duration or a size) |
+| By date (whole months), and `keep` | `ALTER TABLE ... DROP PARTITION` on `events`, `sightings`, `transitions`; on `samples`, the `asked_at` months before the first kept `created_at` month | at once | v0.3 (`--before`), v0.4 (`keep` by a duration or a size) |
 | Provenance of a period (whole months) | `DROP PARTITION` on `sightings` and `transitions` only | at once | v0.5 |
 | By kind, by author, by id | lightweight `DELETE FROM ... WHERE` on `events`, then on `sightings` and `transitions` by `(created_at, id)` | rows are hidden at once; space returns when maintain compacts the partition ([#compaction](#compaction)) | v0.5 |
 | A kind to a poorer level (`--kind K --to lean\|meta`) | per partition: `INSERT ... SELECT` of the poorer copy of each row of kind K (same `ins`), then lightweight `DELETE ... WHERE kind = K AND level > '<target>'` | when maintain compacts the partition | v0.5 |
@@ -1442,7 +1498,7 @@ Every form with a lightweight delete sets `repeats.pruned_at` for each partition
 
 **`keep` by a size** counts all ClickHouse data of the installation on disk: record, locators and statistics, the size that the user sees on the disk ([config.md#keep](config.md#keep)). maintain reads it from `system.parts` (`bytes_on_disk` of the active parts of the `bigbrotr` database) and removes the oldest month while the sum is above the size.
 
-**The `removed` marker.** Every action writes a `prune_log` row. It is an input of the presence rule and of `bb.coverage`: a question about a removed window answers `unknown` with the reason `removed`, never `absent`, covered or zero ([#presence](#presence)). Sessions and census checks are never pruned. After a prune `maintain` rebuilds the locators of the touched months.
+**The `removed` marker.** Every action writes a `prune_log` row. It is an input of the presence rule and of `bb.coverage`: a question about a removed window answers `unknown` with the reason `removed`, never `absent`, covered or zero ([#presence](#presence)). Sessions and census checks are never pruned. A `samples` month goes with the record months it describes and needs no marker, because no answer reads a sample as absence. After a prune `maintain` rebuilds the locators of the touched months.
 
 Test (v0.5): after `prune --before`, `prune --provenance` and one `keep` round, every statistics table equals its value before, also after a rebuild; after `prune --kind` and `prune --kind --to lean`, every statistics table equals its value before until a rebuild, and a build from the record after it; no row is lost in a crash between the two steps of `--to`; an old event of a removed month that arrives again adds to `readded` only; and the presence rule answers `unknown` with the reason `removed` for each pruned window. Test (v0.4): after `prune --import N`, every statistics table equals a build from a record that never had import N.
 
@@ -1481,7 +1537,7 @@ Decides: C-DATA-8, R-18, R-31, R-44 (release of the JSONL import)
 <target>/
   MANIFEST.json  SHA256SUMS  SCHEMA.md  views.sql     # views.sql: the bb.* views in DuckDB form
   relays/part-0000.parquet
-  sessions/part-0000.parquet                         # transitions, checks, docs the same way
+  sessions/part-0000.parquet                         # transitions, samples, checks, docs the same way
   events/month=2026-09/part-0000.parquet …
   sightings/month=2026-09/part-0000.parquet …
 ```
@@ -1558,6 +1614,7 @@ A stage settles an item with fast checks only: the gate, a load test on replay, 
 | Relay identity: canonical URL with path, URL rules v1, ids never reused, one id per address in every sighting; the canonical relay applied at read time | v0.2 close | v1.0 tag | URL rules on the 19,286 URLs of the test corpus with 0 collisions; `schema::canon_map_equals_merged` on a fixture: the pair count from address rows through `dictGetOrDefault` equals the count from the merged rows. The undo test of [#canonical](#canonical) confirms it at v0.4 | — | relay ids are in the key of every sighting |
 | Partition granularity of `events` and `sightings` (month; final, with no half-month form) | v0.3 close | v1.0 tag | the gate test pins the partition expression | the full-density run (one month at 10 G sightings: write, read, an `OPTIMIZE FINAL` of one partition with time and peak free space, lookups at 1, 10, 30 and 100 parts); the multi-month test (6 months at full density, then a history sync into all 6 at once: compaction backlog, peak free disk, `bb.*` read times during it); the owner's run on a disk of the target class | a change of partition rewrites the table; a heavy month stays in a few parts below the engine merge limit ([#partitions](#partitions)) |
 | Fsync policy (record, statistics, `derived_state` and `by_arrival` synced with the part directory; the other locators not) | v0.3 close | v1.0 tag | the crash drill ([#unclean-stop](#unclean-stop)) | chain p95 at 1 s with this policy on the target disk class | the chain time and what a power loss can lose |
+| `samples`: columns, key, partition, codecs ([#samples](#samples)) | v0.3 close | v1.0 tag | `schema::tables_match_data_md`; the `samples::*` tests | the 72 h and 7-day runs | the input of the id checks and of deletion compliance; rows lost cannot be asked again |
 | Codecs and index granularity of `events`, `sightings`, `sessions` | v0.3 close | v1.0 tag | the codec table on the test corpus (measured, [#codecs](#codecs)) | sessions bytes per day in the 72 h run | a codec change rewrites the parts |
 
 **The settled DDL in code.** The test `schema::tables_match_data_md` (crate `bigbrotr-store`) builds the tables with the migrations and compares every column, type, key, enum value and partition expression with the DDL of this file. The test `schema::frozen_ddl_hash` holds two pinned SHA-256 values: one over the logical items, pinned at the v0.2 close, and one over the physical items, pinned at the v0.3 close. A pull request that changes a settled item in both the migrations and this file still fails, because the pinned value differs; only the plan pull request that decides the change updates the pinned value. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) leaves the pinned items as they are. Both tests pass at the v0.2 close with the logical hash ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 7, `tests/acceptance/v0.2-settled.sh`) and at the v0.3 close with both hashes ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 8), and stay in the gate after it.
@@ -1600,7 +1657,7 @@ Decides: —
 <a id="projection"></a>
 ## Projection to 10 G events
 
-Arithmetic from the measured bytes per event; every result is an estimate. Three cases: **base** = the default levels (`encrypted = "lean"`, every other kind `full`) on test corpus bodies (282 B, [#kind-groups](#kind-groups)), and 9.69 relays per event (live collection does not connect known aliases); **all full** = the same with every kind `full` (447.1 B); **heavy** = larger bodies at `full` (1,150 B, the earlier estimate from samples of late 2026) and 23.08 rows per event. Live `first_seen` in milliseconds adds 1.25 B per sighting (estimate) in every case. `sessions`, `transitions`, `retention`, `relays` and the census are 15 B per event (estimate).
+Arithmetic from the measured bytes per event; every result is an estimate. Three cases: **base** = the default levels (`encrypted = "lean"`, every other kind `full`) on test corpus bodies (282 B, [#kind-groups](#kind-groups)), and 9.69 relays per event (live collection does not connect known aliases); **all full** = the same with every kind `full` (447.1 B); **heavy** = larger bodies at `full` (1,150 B, the earlier estimate from samples of late 2026) and 23.08 rows per event. Live `first_seen` in milliseconds adds 1.25 B per sighting (estimate) in every case. `sessions`, `samples`, `transitions`, `retention`, `relays` and the census are 15 B per event (estimate; `samples` about 4 B of it, [#samples](#samples)).
 
 | Part | Base, per event | Base at 10 G | All full, per event | All full at 10 G | Heavy, per event | Heavy at 10 G |
 |---|---|---|---|---|---|---|
