@@ -2202,6 +2202,71 @@ def palette_ramp(m):
 # =====================================================================================
 # forms of the statistics pages
 # =====================================================================================
+def hbars(d, uid, narrow):
+    """Bars per period or per bin, one row each: the name on the left, the bar from zero, the exact count at its
+    end. A row may be marked: "low" (low coverage: the bar hatched in its outline, with the words), "open" (the
+    period so far: the outline only), "nr" (not recorded: a hatch over the whole row, never a zero)."""
+    rows = d["rows"]                       # (label, value or None, mark, note)
+
+    def worded(s):                         # a label with words: the text face, its numbers in mono
+        return re.search(r"[a-z<]", s.replace("`", "")) is not None
+
+    def lw(s):
+        return rich_w(s) if worded(s) else tw(s, 13, "mono")
+    labw = max(lw(r[0]) for r in rows)
+    PL = int(labw) + 14
+
+    def vtext(r):
+        return "not recorded" if r[2] == "nr" else f"{r[1]:,}"
+
+    def vw(r):
+        return tw(vtext(r), 12, "text" if r[2] == "nr" else "mono")
+    valw = max(vw(r) for r in rows)
+    notes = [r[3] for r in rows if r[3] and r[2] != "nr"]
+    notew = max((rich_w(x) for x in notes), default=0)
+    PR = int(valw) + 10 if narrow else int(valw + (notew + 12 if notew else 0)) + 10
+    top = max(r[1] for r in rows if r[1] is not None)
+    RH, BH, TOP = 24, 14, 2
+    out, y = [], TOP
+    for label, v, mark, note in rows:
+        yb = y + (RH - BH) / 2
+        yt = y + RH / 2 + 4.5
+        tip = f"{label} · " + ("not recorded" if mark == "nr" else f"{v:,} {d.get('tip', 'events')}") + (f" · {note}" if note else "")
+        below = narrow and note and mark != "nr"
+        out.append(vline("0", y, yb + BH + 3 if below else y + RH, "axis"))   # the zero line stops before a note under a bar
+        out.append(T("text", title(tip.replace("`", "")) + (rich_svg(label) if worded(label) else esc(label)), x=num(-PL), y=num(yt),
+                     cls="word ink" if worded(label) else "lab"))
+        if mark == "nr":
+            out.append(hrect((0, 0), (1, 0), yb, BH, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
+            out.append(T("text", esc("not recorded"), x="100%", dx="8", y=num(yt), cls="note"))
+        else:
+            f = v / top
+            if mark == "low":
+                out.append(hrect((0, 0), (f, 0), yb, BH, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
+                out.append(hrect((0, .5), (f, -.5), yb + .5, BH - 1, "bar-part"))
+            elif mark == "open":
+                out.append(hrect((0, .5), (f, -.5), yb + .5, BH - 1, "bar-part"))
+            else:
+                out.append(hrect((0, 0), (f, 0), yb, BH, "bar"))
+            out.append(T("text", esc(f"{v:,}"), x="100%", dx="8", y=num(yt), cls="val"))
+            if note and not narrow:
+                out.append(T("text", rich_svg(note), x="100%", dx=num(8 + vw((label, v, mark)) + 12), y=num(yt), cls="note"))
+            elif note:
+                y += 18
+                out.append(T("text", rich_svg(note), x="0", y=num(y + RH / 2 + 4.5), cls="note"))
+        y += RH
+    return svg("".join(out), y + 2, (PL, PR), "ch-hbars" + (" n" if narrow else ""), d["what"], uid,
+               above=rich_html(d.get("above", "")), below=rich_html(d.get("below", "")))
+
+
+def hbars_parts(d):
+    rows = []
+    for label, v, mark, note in d["rows"]:
+        val = "–" if mark == "nr" else n(v)
+        words = "not recorded" if mark == "nr" else (note or "")
+        rows.append([rich_html(label), val, (rich_html(words), "w muted")])
+    return {"table": table([d.get("col_label", "Period"), d.get("col_value", "Events"), "Note"], rows, num_cols=(1,),
+                           caption=rich_html(d["caption"]) if d.get("caption") else None)}
 
 
 # =====================================================================================
@@ -2224,6 +2289,7 @@ FORMS = {
     # forms of the relays, relay, coverage and map pages
 
     # forms of the statistics pages
+    "hbars": (hbars, lambda d, uid: hbars_parts(d)),
 
 }
 WHOLE = {   # forms that are one piece of HTML in every width
