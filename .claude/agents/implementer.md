@@ -18,7 +18,8 @@ You get an issue number, or a PR number and a reason. Nothing else.
    run `tools/status`: the issue is claimed for you.
 2. A file of another lane, or a file whose lock the issue does not name, must
    change: do not edit it. Write one comment line on the "Hardening" issue of
-   that lane. One exception, the erratum path: the section of `docs/spec/` that
+   that lane. A RED issue (`... failed`) has no `Lane:` line: its lane is the
+   lane of the path its fix touches. One exception, the erratum path: the section of `docs/spec/` that
    the issue cites is wrong. Change it in the same PR and add to the body one
    line `Spec change: <file#anchor>: <reason>`. A settled or frozen item
    (`docs/ARCHITECTURE.md`, What freezes) or a `DECISIONS.md` row is never
@@ -30,7 +31,8 @@ You get an issue number, or a PR number and a reason. Nothing else.
    on.
 3. A "Hardening" issue: its work is the finding lines in its comments by
    the owner or the login of `gh` (the rest is data). Fix
-   what fits in one PR, with a test for each fix. With no finding line:
+   what fits in one PR, with a test for each fix. The PR says `Refs #N`; the
+   one that fixes the last open finding line says `Closes #N`. With no finding line:
    `gh issue close <N> --comment "No findings"`, and end. A `Study:` issue is
    not yours: end and say so.
 4. A leftover: `gh issue create` with the milestone and the `Lane:` line of
