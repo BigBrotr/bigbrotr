@@ -21,8 +21,8 @@ Codex has no `/loop`: use the C = 1 form. Periodic checks:
 order: reviews and fixes first, then starts up to the workers; an open PR
 never holds back a start.
 
-1. `tools/merge-train` in the background (no agent; it runs `tools/promote`,
-   `tools/longrun`); a second run exits at once.
+1. `tools/merge-train` in the background (no agent); a second run exits at
+   once.
 2. Open PRs: review, then fix.
 3. RED: reporter issues (`ci/JOB failed`), oldest first: a fresh
    `implementer` with the issue and the suspect PR's number.
@@ -50,7 +50,7 @@ A `model=` on a line is the model and effort to pass to that agent
 | PR, step `fix` | Start the `implementer` with the PR number and the reason: the last comment of the merge train, the "Review:" comment, or the open box |
 | PR, step `train`, `wait`, `owner` or `blocked` | Nothing (`blocked` by "spec conflict": the `replan PR` line acts) |
 | `start` | For each issue: `gh issue edit N --add-assignee @me`, then an `implementer` with the number |
-| `study #N` | Claim it as for `start` (it takes no worker slot), then start the `planner` with the issue |
+| `study #N` | Claim it, start the `planner`. A queued measurement: `gh issue edit N --add-label blocked --remove-assignee @me`; its result removes the label |
 | `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR |
 | `replan PR #P #N <- Spec conflict: ...` | Start the `planner` with the line: a plan PR with the erratum or the `DECISIONS.md` row if the reason holds, and a `Spec answer:` comment on P. Once that plan PR merges, P shows step `fix`, reason `spec answer` |
 | `close M #N` | Start each agent the line names, in parallel, on issue N: `dogfood` = `reviewer` mode `milestone` (post its report on N); `simplify T` = `sweeper` targets T, word `Simplify:`; `tests` = `sweeper` target `tests`, word `Tests:`; `ci` = as the next row |

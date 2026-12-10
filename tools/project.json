@@ -3,10 +3,14 @@
   "budget": "high",
   "stakes": "high",
   "host_slots": 15,
-  "open_issues": 450,
+  "open_issues": 520,
   "worker_ceiling": 12,
   "worker_start": 6,
   "worker_full_after": 10,
+  "lane_cap": {
+    "default": 2,
+    "store-schema": 1
+  },
   "project": 0,
   "owner": "VincenzoImp",
   "models": {
