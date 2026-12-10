@@ -1,0 +1,70 @@
+#!/bin/sh
+# v0.3 exit, row 3 of docs/EXIT.md#v0.3: upgrade and rollback on a data set of minutes.
+#   1. this build installed (init --yes, a file:// backup target), 10 minutes of collect, a backup (backup run);
+#   2. the documented upgrade (docs/spec/deploy.md#upgrade): `upgrade --from <dir>` to this build with one added
+#      `online` test migration (CANDIDATE_NEXT: the folder with its compose.yaml and SHA256SUMS), config env,
+#      migrate --plan, docker compose up -d, doctor;
+#   3. the documented rollback (docs/spec/deploy.md#restore): docker compose down, the kept compose.yaml.<old>, a new
+#      data folder (BIGBROTR_DATA=./data-rollback), config env, the engines, `restore` of the backup tagged pre-<new>,
+#      docker compose up -d, doctor.
+# Pass: `doctor` exits 0 after the upgrade and after the rollback, and the row count of each scan view of bb, by the
+# script's own SQL, equals its count at the backup, after the upgrade and after the rollback.
+# So that counts can be equal, collect and census stop before the backup and stay stopped to the end: the script puts
+# them in a Compose profile that is never turned on (compose.override.yaml, the operator's own file).
+# ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
+set -eu
+ACC_NAME=v0.3-upgrade
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/upgrade}
+candidate
+test -s "${CANDIDATE_NEXT:-}/compose.yaml" \
+  || acc_fail "no CANDIDATE_NEXT/compose.yaml: set CANDIDATE_NEXT to the folder of this build with one added online test migration"
+new=$(sed -n '1s/.*BigBrotr \([0-9][0-9.]*\).*/\1/p' "$CANDIDATE_NEXT/compose.yaml")
+old=$(sed -n '1s/.*BigBrotr \([0-9][0-9.]*\).*/\1/p' "$CANDIDATE/compose.yaml")
+{ test -n "$new" && test -n "$old"; } || acc_fail "the first line of a compose.yaml names no BigBrotr version"
+trap down_all EXIT
+
+install upgrade; a=$DIR
+rm -rf "$ACC_BACKUP"; mkdir -p "$ACC_BACKUP"
+sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$ACC_BACKUP|" "$a/.env"
+up "$a"
+sleep 600
+(cd "$a" && docker compose stop collect census > /dev/null 2>&1)
+printf 'services:\n  clickhouse:\n    ports: !reset []\n  collect:\n    profiles: [held]\n  census:\n    profiles: [held]\n' > "$a/compose.override.yaml"
+bb "$a" backup run > "$a/backup.out" || acc_fail "backup run exited $?"
+bb_counts "$a" > "$a/counts.backup"
+test -s "$a/counts.backup" || acc_fail "the database bb has no scan view"
+grep -qv ' 0$' "$a/counts.backup" || acc_fail "every bb view is empty after 10 minutes of collect"
+
+same() {  # same FILE: every view of counts.backup has the same count in FILE
+  while read -r v n; do
+    m=$(awk -v v="$v" '$1 == v { print $2 }' "$2")
+    [ "$m" = "$n" ] || { echo "$ACC_NAME: $1: bb.$v has ${m:-no} rows, ${n} at the backup" >&2; return 1; }
+  done < "$a/counts.backup"
+}
+
+mkdir -p "$a/next" && cp "$CANDIDATE_NEXT/compose.yaml" "$CANDIDATE_NEXT/SHA256SUMS" "$a/next/"
+bb "$a" upgrade --from next > "$a/upgrade.out" || acc_fail "upgrade --from exited $?"
+test -s "$a/compose.yaml.$old" || acc_fail "upgrade kept no compose.yaml.$old"
+bb "$a" config env > /dev/null || acc_fail "config env after the upgrade failed"
+bb "$a" migrate --plan > "$a/migrate-plan.out" || acc_fail "migrate --plan failed"
+{ (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the upgrade failed"
+bb "$a" doctor > "$a/doctor-upgrade.out" || acc_fail "doctor after the upgrade exited $? (want 0)"
+bb_counts "$a" > "$a/counts.upgrade"
+same "after the upgrade" "$a/counts.upgrade" || exit 1
+echo "$ACC_NAME: upgrade $old -> $new: doctor 0, bb counts equal"
+
+id=$(bb "$a" backup list --json | jq -r --arg t "pre-$new" '[.items[] | select(.tag == $t)][0].id // empty')
+test -n "$id" || acc_fail "no backup tagged pre-$new"
+(cd "$a" && docker compose down > /dev/null 2>&1)
+mv "$a/compose.yaml.$old" "$a/compose.yaml"
+sed -i 's|^BIGBROTR_DATA=.*|BIGBROTR_DATA=./data-rollback|' "$a/.env"
+bb "$a" config env > /dev/null || acc_fail "config env for the rollback failed"
+{ (cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1); } || acc_fail "the engines of the rollback did not start"
+bb "$a" restore "pre-$new" --confirm="$id" > "$a/restore.out" || acc_fail "restore pre-$new exited $?"
+{ (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the rollback failed"
+bb "$a" doctor > "$a/doctor-rollback.out" || acc_fail "doctor after the rollback exited $? (want 0)"
+bb_counts "$a" > "$a/counts.rollback"
+same "after the rollback" "$a/counts.rollback" || exit 1
+echo "$ACC_NAME: rollback to $old from backup $id (pre-$new): doctor 0, bb counts equal"

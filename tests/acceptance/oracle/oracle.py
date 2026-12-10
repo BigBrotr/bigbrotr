@@ -31,6 +31,10 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           "<unix s> <url> <day> <connection attempts> <refusals>" (copies of the relay_status day counters at v0.2, the
           checks rows from v0.3; the largest copy of a day counts), the relays with refusals above the share
           of their connection attempts on any day are at most the relay share of the relays of the run; per family.
+  check-states --run DIR                                    the census part of the v0.3 run: the relay_state_log rows
+          written since RUN_START by census rounds equal the health and round outcome that this file computes again
+          from the `rounds` and `checks` rows (census and collect writers, `live` rows included), with the life cycle
+          rule of docs/spec/census.md#health-evidence (see judge_relay for each reading of that rule).
   software                                                  for each relay URL on stdin: its software family
   self-test                                                 the id, signature, serializer and judging vectors, offline
 """
@@ -524,6 +528,145 @@ def refusal(opt):
         len(over), len(run), 100 * opt.share, 100 * opt.relays))
     sys.exit(0 if ok else 1)
 
+# --- check-states: the life cycle computed again (docs/spec/census.md#health-evidence) -----------------------
+ANSWERS = ("auth-required", "payment-required", "pow", "restricted", "blocked", "invalid", "unsupported", "duplicate",
+           "mute", "error")  # CLOSED prefixes other than rate-limited: the relay answered NIP-01
+WEEK_MS = 7 * 86400 * 1000
+
+def connection_outcome(op, rd):
+    """The outcome of one fresh connection from its open row and its read row (or None): answered, failed, refused,
+    unknown, "503" (HTTP 503 without Retry-After while a socket to the host was open: limited or failed by the 7-day
+    rule), "guard" (the dial guard refused: always failed), or None when the rows prove nothing (a skipped check, or
+    an open that succeeded with no read row: a collect connection that is not a live one records no REQ answer)."""
+    if op["status"] == "unknown":
+        return "unknown"
+    if op["status"] == "skip":
+        return None
+    if op["status"] == "fail":
+        if op["reason"] == "http" and (op["http"] in (429, 403) or (op["http"] == 503 and op["retry"])):
+            return "refused"
+        if op["reason"] == "http" and op["http"] == 503 and op["sockets"] > 0:
+            return "503"
+        return "guard" if op["reason"] == "blocked-address" else "failed"
+    if rd is None or rd["status"] == "skip":
+        return None
+    if rd["status"] == "unknown":
+        return "unknown"
+    if rd["status"] == "ok" or rd["auth"]:
+        return "answered"
+    if rd["reason"] == "rate-limited":
+        return "refused"
+    return "answered" if rd["reason"] in ANSWERS else "failed"
+
+def connections(rows):
+    """Fresh connections of one writer in time order: each open row with the first read row after it, before the
+    next open row."""
+    out = []
+    for r in sorted(rows, key=lambda r: r["at"]):
+        if r["type"] == "open":
+            out.append([r, None])
+        elif r["type"] == "read" and out and out[-1][1] is None:
+            out[-1][1] = r
+    return out
+
+def judge_relay(rounds, rows, health, outcome, nfail, last_answered):
+    """The (round, health, round outcome) changes of one active relay, as the census must write them.
+    rounds: (round, started_ms, finished_ms, status) in time order, the judged slices; rows: its checks rows (dicts).
+    Readings of the rule, where docs/spec/census.md leaves a choice (each named in the pull request of this check):
+    - a census connection belongs to the round its `round` column names; a collect row to the slice that holds `at`;
+      a live row counts for every slice that overlaps [at, last_at];
+    - every fresh connection is one round outcome, in the order of `at`; a slice with a live row and no fresh
+      connection is one answered round;
+    - three failed collect connections in a row are one failed round (each further three one more); an answered or
+      limited round, and an unknown slice, end that run;
+    - a failed or refused connection while a live row overlaps the slice is limited, unless the dial guard refused it;
+    - only an answered round ends a run of failed rounds toward down; limited, refused and unknown rounds leave it."""
+    out, run = [], 0
+    for rid, a, b, status in rounds:
+        events = []
+        if status == "unknown":
+            events.append((a, "unknown"))
+            run = 0
+        else:
+            live = any(r["type"] == "live" and r["at"] <= b and r["last_at"] >= a for r in rows)
+            census = [r for r in rows if r["method"] < 128 and r["round"] == rid and r["type"] != "live"]
+            collect = [r for r in rows if r["method"] >= 128 and a <= r["at"] < b and r["type"] != "live"]
+            conns = [(c, False) for c in connections(census)] + [(c, True) for c in connections(collect)]
+            for (op, rd), by_collect in sorted(conns, key=lambda c: c[0][0]["at"]):
+                o = connection_outcome(op, rd)
+                if o is None:
+                    continue
+                if o == "503":
+                    o = "limited" if last_answered is not None and op["at"] - last_answered <= WEEK_MS else "failed"
+                if o == "failed" and by_collect:
+                    run += 1
+                    if run % 3:
+                        continue
+                if o in ("failed", "refused") and live:
+                    o = "limited"
+                o = "failed" if o == "guard" else o
+                if o in ("answered", "limited"):
+                    run = 0
+                if o == "answered":
+                    last_answered = op["at"]
+                events.append((op["at"], o))
+            if not conns and live:
+                events.append((a, "answered"))
+                last_answered = a
+        for _, o in events:
+            new = health
+            if o == "answered":
+                new, nfail = "up", 0
+            elif o == "failed":
+                nfail = 1 if health in ("up", "unknown") else nfail + 1
+                new = "flaky" if health in ("up", "unknown") else "down" if nfail >= 3 else health
+            if (new, o) != (health, outcome):
+                out.append((rid, new, o))
+            health, outcome = new, o
+    return out
+
+def check_states(opt):
+    start = run_start(opt.run)
+    rounds = [(int(r), int(a), int(b), st) for r, a, b, st in sql(
+        "SELECT round, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(finished), toString(status) FROM %s.rounds "
+        "WHERE started >= fromUnixTimestamp64Milli(toInt64(%d)) AND finished > started ORDER BY started" % (DB, start))]
+    if not rounds:
+        sys.exit("oracle: no finished census round since RUN_START: the census part of the run cannot be judged")
+    log = {}
+    for relay, at, f, t, h, o, rid in sql(
+            "SELECT relay, toUnixTimestamp64Milli(at), toString(from_state), toString(to_state), toString(health), "
+            "toString(round_outcome), round FROM %s.relay_state_log ORDER BY relay, at" % DB):
+        log.setdefault(int(relay), []).append((int(at), f, t, h, o, int(rid)))
+    rows = {}
+    for f in sql("SELECT relay, toString(type), toUnixTimestamp64Milli(at), round, method, toString(status), toString(reason), "
+                 "ifNull(http_status, 0), ifNull(retry_after, ''), host_sockets, auth_challenge, "
+                 "ifNull(toUnixTimestamp64Milli(last_at), toUnixTimestamp64Milli(at)) FROM %s.checks "
+                 "WHERE type IN ('open', 'read', 'live') AND relay != 0 AND at >= fromUnixTimestamp64Milli(toInt64(%d)) - 600000"
+                 % (DB, start)):
+        rows.setdefault(int(f[0]), []).append({"type": f[1], "at": int(f[2]), "round": int(f[3]), "method": int(f[4]),
+            "status": f[5], "reason": f[6], "http": int(f[7]), "retry": f[8] != "", "sockets": int(f[9]),
+            "auth": f[10] == "1", "last_at": int(f[11])})
+    judged, skipped, bad = 0, 0, []
+    for relay, entries in sorted(log.items()):
+        before = [e for e in entries if e[0] < start]
+        during = [e for e in entries if e[0] >= start]
+        if not before or before[-1][2] != "active" or any(e[5] == 0 or e[1] != e[2] or e[2] != "active" for e in during):
+            skipped += 1   # not active at RUN_START, or a state change during the run (validation, a user transition)
+            continue
+        h, o = before[-1][3], before[-1][4]
+        answered = [e[0] for e in before if e[4] == "answered"]
+        last = start if o == "answered" else (answered[-1] if answered else None)
+        want = [(e[5], e[3], e[4]) for e in during if e[5] != 0]
+        tries = [judge_relay(rounds, rows.get(relay, []), h, o, n, last) for n in ((1, 2) if h == "flaky" else (0,))]
+        judged += 1
+        if want not in tries:
+            bad.append((relay, want, tries[0]))
+    print("oracle states: %d census rounds since RUN_START (%d unknown); %d active relays judged, %d left out (not active at "
+          "RUN_START or a state change in the run); %d differ" % (len(rounds), sum(r[3] == "unknown" for r in rounds), judged, skipped, len(bad)))
+    for relay, want, got in bad[:20]:
+        print("differ   relay %d: relay_state_log %s · computed %s" % (relay, want[:6], got[:6]))
+    sys.exit(0 if judged and not bad else 1)
+
 # --- self-test ---------------------------------------------------------------------------------------------------
 def self_test():
     # BIP-340 test vector 0 (bips/bip-0340/test-vectors.csv): secret key 3, message zero.
@@ -569,6 +712,29 @@ def self_test():
     assert ok and over == [] and len(run) == 40, (over, run)
     ok, over, _ = refusal_verdict(s + [("u2", "d3", 10, 3), ("u3", "d3", 0, 1), ("u4", "d3", 9, 1)], 0.10, 0.05)
     assert not ok and over == ["u2", "u3", "u4"], over
+    # The life cycle: rounds of 5 min; a census check in round 2; collect rows; a live row in round 4.
+    rds = [(1, 0, 300000, "ok"), (2, 300000, 600000, "ok"), (3, 600000, 900000, "unknown"), (4, 900000, 1200000, "ok"),
+           (5, 1200000, 1500000, "ok")]
+    def row(t, at, rnd=0, method=128, status="ok", reason="", http=0, retry=False, sockets=0, auth=False, last=None):
+        return {"type": t, "at": at, "round": rnd, "method": method, "status": status, "reason": reason, "http": http,
+                "retry": retry, "sockets": sockets, "auth": auth, "last_at": at if last is None else last}
+    fail3 = [row("open", 10000 * i, status="fail", reason="timeout") for i in (1, 2, 3)]
+    assert judge_relay(rds[:1], fail3, "up", "answered", 0, None) == [(1, "flaky", "failed")], "3 collect failures are one round"
+    assert judge_relay(rds[:1], fail3[:2], "up", "answered", 0, None) == [], "2 collect failures are no round"
+    census = [row("open", 310000, 2, 1), row("read", 310500, 2, 1, status="fail", reason="auth-required")]
+    assert judge_relay(rds[:2], fail3 + census, "up", "answered", 0, None) == [(1, "flaky", "failed"), (2, "up", "answered")]
+    unknown = [row("open", 610000 + 1000 * i, status="fail", reason="timeout") for i in range(9)]
+    assert judge_relay(rds[2:3], unknown, "up", "answered", 0, None) == [(3, "up", "unknown")], "an unknown slice judges nothing"
+    refused = [row("open", 910000, 4, 1, status="fail", reason="http", http=429)]
+    assert judge_relay(rds[3:4], refused, "up", "answered", 0, None) == [(4, "up", "refused")], "a refusal moves no health"
+    live = [row("live", 1000000, last=1100000)]
+    assert judge_relay(rds[3:4], refused + live, "up", "answered", 0, None) == [(4, "up", "limited")], "a live row makes it limited"
+    assert judge_relay(rds[3:4], live, "flaky", "failed", 1, None) == [(4, "up", "answered")], "a live slice is answered"
+    downs = [row("open", 1210000 + 1000 * i, status="fail", reason="port-closed") for i in range(6)]
+    assert judge_relay(rds[4:5], downs, "flaky", "failed", 1, None) == [(5, "down", "failed")], "flaky to down at 3 rounds"
+    b503 = [row("open", 1210000, 5, 1, status="fail", reason="http", http=503, sockets=2)]
+    assert judge_relay(rds[4:5], b503, "up", "answered", 0, 1000000) == [(5, "up", "limited")], "503 with a socket: limited"
+    assert judge_relay(rds[4:5], b503, "up", "answered", 0, None) == [(5, "flaky", "failed")], "503 after 7 days: failed"
     print("oracle self-test ok")
 
 def main():
@@ -589,6 +755,8 @@ def main():
     a = sub.add_parser("refusal")
     a.add_argument("--samples", required=True); a.add_argument("--share", type=float, default=0.10)
     a.add_argument("--relays", type=float, default=0.05)
+    a = sub.add_parser("check-states")
+    a.add_argument("--run", default=os.environ.get("RUN_LOG", "/work/staging/run-v0.3"))
     sub.add_parser("software")
     sub.add_parser("self-test")
     opt = ap.parse_args()
@@ -596,7 +764,8 @@ def main():
         urls = [u.strip() for u in sys.stdin if u.strip()]
         fams = families(urls)
         print("\n".join("%s  %s" % (u, fams[norm(u)]) for u in urls))
-    {"listen": listen, "check-live": check_live, "check-windows": check_windows, "refusal": refusal, "software": software,
+    {"listen": listen, "check-live": check_live, "check-windows": check_windows, "refusal": refusal, "check-states": check_states,
+     "software": software,
      "self-test": lambda _: self_test()}[opt.what](opt)
 
 if __name__ == "__main__":
