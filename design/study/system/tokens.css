@@ -1,0 +1,219 @@
+/* BigBrotr product design, specimen (stage 1). Working name: Plain Sight.
+   Every value of the system is in this file. Other stylesheets use var(--…) only.
+   Light values are on :root. Dark values apply with prefers-color-scheme: dark.
+   data-theme="light" or data-theme="dark" forces a theme on a page or on any element. */
+
+:root {
+  /* brand: the three colours of the mark */
+  --bb-violet: #5B2391;
+  --bb-white: #F7F5FB;
+  --bb-night: #0F0D15;
+
+  /* type */
+  --font-text: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Iosevka Fixed", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;   /* interface */
+  --text-lg: 16px;   /* reading */
+  --text-h3: 16px;
+  --text-h2: 21px;
+  --text-h1: 30px;
+  --text-display: 44px;
+  --lh-tight: 1.15;
+  --lh-ui: 1.45;
+  --lh-read: 1.6;
+
+  /* space: a 4 px step */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 72px;
+
+  /* shape */
+  --radius: 2px;
+  --rule: 1.5px;      /* the ink rule that starts a block */
+  --hair: 1px;        /* the line between rows */
+  --control: 32px;
+  --measure: 68ch;    /* longest line of running text */
+  --page: 1160px;     /* widest content */
+
+  /* motion */
+  --fast: 120ms;
+  --ease: cubic-bezier(.2, 0, 0, 1);
+}
+
+:root, [data-theme="light"] {
+  color-scheme: light;
+  /* grounds */
+  --bg: #F5F4F8;
+  --surface: #FFFFFF;
+  --well: #ECEAF2;
+  /* lines */
+  --line: #DAD6E4;
+  --line-strong: #857F96;
+  /* text */
+  --ink: #16131E;
+  --ink-2: #453F54;
+  --muted: #625B72;
+  /* the one accent: links, focus, the selected thing */
+  --accent: #5B2391;
+  --accent-strong: #431674;
+  --accent-soft: #EDE6F8;
+  --on-accent: #FFFFFF;
+  /* states: always with a glyph and a word */
+  --ok: #17704A;
+  --warn: #885400;
+  --err: #B0233A;
+  --ok-soft: #E2F2EA;
+  --warn-soft: #F7ECD4;
+  --err-soft: #FAE4E6;
+  /* the top bar is night in both themes */
+  --bar-bg: #0F0D15;
+  --bar-ink: #EAE7F2;
+  --bar-muted: #A29AB4;
+  --bar-line: #2F2A3D;
+  /* terminal picture */
+  --term-bg: #14111C;
+  --term-ink: #E4E1EC;
+  --term-dim: #9B94AD;
+  --term-ok: #6FD3A3;
+  --term-warn: #E8BC62;
+  --term-err: #FF8F9A;
+  --term-accent: #C3ADFA;
+  --term-line: #2F2A3D;
+  /* data palette: begin */
+  /* Categorical, fixed meanings (charts.css): d1 live, d2 req, d3 neg, d4 import (methods);
+     d5 clearnet, d6 tor (networks); d-other every other value. Sequential: q1 (least) … q5 (most),
+     one hue; --qN-ink is the text on step N. Measured: python3 study/tools/charts.py --palette */
+  --d1: #0097D5;
+  --d2: #E56600;
+  --d3: #CE63B3;
+  --d4: #76954B;
+  --d5: #115EC0;
+  --d6: #667EFE;
+  --d-other: #8F6E5C;
+  --q1: #A8B7BF;
+  --q2: #8F9EA6;
+  --q3: #78868D;
+  --q4: #5F6D74;
+  --q5: #48555C;
+  --q1-ink: #16131E;
+  --q2-ink: #16131E;
+  --q3-ink: #16131E;
+  --q4-ink: #FFFFFF;
+  --q5-ink: #FFFFFF;
+  /* data palette: end */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0F0D15;
+    --surface: #181520;
+    --well: #221E2D;
+    --line: #2F2A3D;
+    --line-strong: #7D7692;
+    --ink: #EAE7F2;
+    --ink-2: #C6C0D4;
+    --muted: #A29AB4;
+    --accent: #BBA3F8;
+    --accent-strong: #D3C3FB;
+    --accent-soft: #2B2242;
+    --on-accent: #150F20;
+    --ok: #5CC99A;
+    --warn: #E3B257;
+    --err: #FF8D98;
+    --ok-soft: #12281F;
+    --warn-soft: #2C2311;
+    --err-soft: #33161B;
+    --bar-bg: #0A0810;
+    --bar-ink: #EAE7F2;
+    --bar-muted: #A29AB4;
+    --bar-line: #2F2A3D;
+    --term-bg: #0A0810;
+    --term-ink: #E4E1EC;
+    --term-dim: #9B94AD;
+    --term-ok: #6FD3A3;
+    --term-warn: #E8BC62;
+    --term-err: #FF8F9A;
+    --term-accent: #C3ADFA;
+    --term-line: #2F2A3D;
+    /* data palette, dark: begin */
+    --d1: #007F9D;
+    --d2: #CB6E07;
+    --d3: #B53F72;
+    --d4: #6A6611;
+    --d5: #1C96EB;
+    --d6: #4058D2;
+    --d-other: #78645A;
+    --q1: #48555C;
+    --q2: #75838A;
+    --q3: #92A1A9;
+    --q4: #B1C0C8;
+    --q5: #D1E1E9;
+    --q1-ink: #EAE7F2;
+    --q2-ink: #0F0D15;
+    --q3-ink: #0F0D15;
+    --q4-ink: #0F0D15;
+    --q5-ink: #0F0D15;
+    /* data palette, dark: end */
+  }
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0F0D15;
+  --surface: #181520;
+  --well: #221E2D;
+  --line: #2F2A3D;
+  --line-strong: #7D7692;
+  --ink: #EAE7F2;
+  --ink-2: #C6C0D4;
+  --muted: #A29AB4;
+  --accent: #BBA3F8;
+  --accent-strong: #D3C3FB;
+  --accent-soft: #2B2242;
+  --on-accent: #150F20;
+  --ok: #5CC99A;
+  --warn: #E3B257;
+  --err: #FF8D98;
+  --ok-soft: #12281F;
+  --warn-soft: #2C2311;
+  --err-soft: #33161B;
+  --bar-bg: #0A0810;
+  --bar-ink: #EAE7F2;
+  --bar-muted: #A29AB4;
+  --bar-line: #2F2A3D;
+  --term-bg: #0A0810;
+  --term-ink: #E4E1EC;
+  --term-dim: #9B94AD;
+  --term-ok: #6FD3A3;
+  --term-warn: #E8BC62;
+  --term-err: #FF8F9A;
+  --term-accent: #C3ADFA;
+  --term-line: #2F2A3D;
+  /* data palette, dark (forced): begin */
+  --d1: #007F9D;
+  --d2: #CB6E07;
+  --d3: #B53F72;
+  --d4: #6A6611;
+  --d5: #1C96EB;
+  --d6: #4058D2;
+  --d-other: #78645A;
+  --q1: #48555C;
+  --q2: #75838A;
+  --q3: #92A1A9;
+  --q4: #B1C0C8;
+  --q5: #D1E1E9;
+  --q1-ink: #EAE7F2;
+  --q2-ink: #0F0D15;
+  --q3-ink: #0F0D15;
+  --q4-ink: #0F0D15;
+  --q5-ink: #0F0D15;
+  /* data palette, dark (forced): end */
+}

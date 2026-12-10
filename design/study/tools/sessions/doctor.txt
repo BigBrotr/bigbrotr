@@ -1,0 +1,37 @@
+$ bigbrotr doctor
+{b}bigbrotr 0.4.0{/} {dim}·{/} as of 2027-06-03 09:14:03 UTC {dim}·{/} config 3c1f9a02
+
+{ok}✓{/} engines     ClickHouse 26.8 {dim}·{/} PostgreSQL 18.1 {dim}·{/} 4 users answer
+              users collect, census, reader, admin
+{ok}✓{/} schema      ClickHouse 0008 {dim}·{/} PostgreSQL 0005 {dim}·{/} hashes match
+{ok}✓{/} config      valid {dim}·{/} every role runs 3c1f9a02
+{err}✗{/} positions   41 past the acknowledged record
+{ok}✓{/} invariants  0 sightings without event {dim}·{/} 0 events without sighting
+              0 sessions past the acknowledged record
+{ok}✓{/} derived     id index complete to 09:13:58 UTC, 5 s behind
+{ok}✓{/} disk        39 % free {dim}·{/} history stops below 25 %
+{warn}!{/} clock       offset 140 ms; the limit is 100 ms
+{ok}✓{/} census      canary 3 of 3 {dim}·{/} round 6,274 ended 09:11:20 UTC
+{ok}✓{/} backup      the last good one is 8 h old {dim}·{/} 2027-06-03 01:00:04 UTC
+
+{err}✗{/} {b}1 problem, 1 warning, 8 ok.{/}
+
+{err}✗{/} {b}41 positions are past the acknowledged record.{/}
+  They claim history that the record does not hold: the host stopped at
+  02:40:09 UTC without a clean stop. No row is wrong; 41 relays would skip
+  a part of their history.
+
+  Ways forward:
+    bigbrotr reconcile      moves the 41 positions back; the gap is fetched
+                            again, nothing is deleted
+    bigbrotr doctor         then shows 0
+
+{warn}!{/} {b}clock_offset_high: the host clock is 140 ms off.{/}
+  The limit is 100 ms. Since 08:51:20 UTC, first_seen times can be off by
+  as much. No row is changed.
+
+  Ways forward:
+    timedatectl timesync-status
+                            is the time service in sync?
+$ echo $?
+3

@@ -1,0 +1,17 @@
+$ bigbrotr status
+{b}bigbrotr 0.4.0{/} {dim}·{/} as of 2027-06-03 09:14:03 UTC {dim}·{/} up 5 h 48 min {dim}·{/} config 3c1f9a02
+
+  collect     {ok}●{/} running    1,482 relays live {dim}·{/} 510 sightings/s
+                           live lag 2.1 s (p95) {dim}·{/} history credit 0.62
+  census      {ok}●{/} running    round 6,274 ended 09:11:20 UTC {dim}·{/} canary 3 of 3
+                           1,503 active {dim}·{/} 212 flaky {dim}·{/} 389 down
+  serve       {ok}●{/} running    127.0.0.1:7070 {dim}·{/} 41 requests/min {dim}·{/} 38 ms (p95)
+  maintain    {ok}●{/} idle       next: backup at 2027-06-04 01:00 UTC
+
+  clickhouse  {ok}●{/} ok         26.8 {dim}·{/} answers in 3 ms
+  postgresql  {ok}●{/} ok         18.1 {dim}·{/} answers in 1 ms
+  disk                     3.4 of 5.6 TB used (61 %) {dim}·{/} +10.4 GB/day over 7 d
+
+{warn}!{/} {b}clock_offset_high{/}  The host clock is 140 ms off; the limit is 100 ms.
+                     since 08:51:20 UTC {dim}·{/} first_seen can be off by 140 ms
+                     timedatectl timesync-status

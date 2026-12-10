@@ -21,6 +21,8 @@
 .door p { color: var(--ink-2); margin: 0 0 var(--space-4); }
 .door ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: var(--text-sm); }
 .door .go { display: inline-block; margin-top: var(--space-4); font-family: var(--font-display); font-weight: 650; color: var(--accent); }
+.door.now { margin-top: var(--space-7); border-color: var(--accent); }
+.door.now + .two { margin-top: var(--space-5); }
 .where { margin-top: var(--space-7); }
 @media (max-width: 640px) { .hero .in { grid-template-columns: minmax(0, 1fr); } .hero img { width: 96px; height: 96px; } }
 </style>
@@ -37,11 +39,18 @@
   </div>
 </header>
 <div class="hub">
+  <a class="door now" href="study/index.html">
+    <div class="eyebrow">Open now · for the owner to approve or correct</div>
+    <h2>The product design specimen (stage 1)</h2>
+    <p>One direction for the design of the product itself, shown on every surface for a small set of cases: the identity and the foundations, the terminal, the web interface, the data graphics, and the names and interfaces of the command line, the API, SQL, the configuration, the metrics and the code. When it is approved, it replaces the provisional design system of part 1.</p>
+    <ul><li>6 pages and a written spec with the decisions and the critique of the earlier material</li><li>it replaces the three style directions A, B and C</li></ul>
+    <span class="go">Open the specimen →</span>
+  </a>
   <div class="two">
     <a class="door" href="style/index.html">
       <div class="eyebrow">Part 1 · the brand</div>
       <h2>Design system</h2>
-      <p>The <b>Viewfinder</b> style: the original logo as vector, colors with measured contrasts, typefaces, components, charts, terminal, web interface, documentation.</p>
+      <p>The provisional <b>Viewfinder</b> style: the original logo as vector, colors with measured contrasts, typefaces, components, charts, terminal, web interface, documentation.</p>
       <ul><li>7 pages</li><li>3 style choices to confirm (logo, name, theme)</li></ul>
       <span class="go">Open the design system →</span>
     </a>

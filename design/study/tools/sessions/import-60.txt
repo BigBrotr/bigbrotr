@@ -1,0 +1,6 @@
+%% width: 60
+  relays      19,286 URLs → 2,312 relays               3 s
+  events      42 % {dim}·{/} about 1 h 40 min left      1 h 14 min
+              16,020 events/s {dim}·{/} credit 0.74
+  sightings   after events
+  check

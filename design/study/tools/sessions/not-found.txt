@@ -1,0 +1,23 @@
+$ bigbrotr event \
+    ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+{err}○{/} {b}No event with this id in the record.{/}
+
+  The id index is complete to 09:13:58 UTC, 5 s behind the record.
+  The record holds what bigbrotr.toml collects: created since 2026-01-01;
+  kinds at level skip (20000-29999) are never stored.
+$ echo $?
+4
+$ bigbrotr event \
+    ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+{dim}◌{/} {b}Cannot say now: the id index is being rebuilt after a restore (62 %).{/}
+
+  The record may hold this event. A "not found" now could be false.
+
+  Ways forward:
+    bigbrotr status maintain
+                            how far the rebuild is
+    the same command again after the rebuild
+
+Nothing was changed.
+$ echo $?
+1

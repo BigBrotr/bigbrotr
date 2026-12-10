@@ -1,0 +1,20 @@
+$ bigbrotr config check
+{err}✗{/} {b}bigbrotr.toml has 2 errors and 1 warning.{/}
+
+{err}✗{/} bigbrotr.toml:18:7  collect.kinds."7" = "header"
+    "header" is not a level. The levels are full, lean, meta and skip.
+    The old name "header" is now "lean".
+{err}✗{/} bigbrotr.toml:28:10  resources.memory = "32G"
+    "G" is not a unit. Write "32GB" (10^9 bytes) or "29.8GiB".
+{warn}!{/} bigbrotr.toml:9:14  collect.provenance = "off"
+    From now on the relays of each event are not recorded. That period
+    will read "not recorded", never "0 relays".
+
+  Ways forward:
+    "7" = "lean"            on line 18
+    memory = "32GB"         on line 28
+    bigbrotr config check again after the edit
+
+Nothing was started.
+$ echo $?
+2
