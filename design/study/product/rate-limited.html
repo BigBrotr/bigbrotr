@@ -26,7 +26,7 @@
 </div>
 <ul class="inline sub"><li>HTTP <span class="d">429</span></li><li>type <code>rate-limited</code></li><li>route <code>/events</code></li></ul><div class="state-page"><p class="lede"><b>The quota of your address is used.</b> Anonymous visitors of this public installation may read <span class="q">200<span class="unit"> M</span></span> rows a minute from one address, and at most <span class="d">4</span> requests at once. It comes back in <span class="q">41<span class="unit"> s</span></span>.</p><section class="block" id="why" aria-labelledby="h-why">
   <div class="head"><h2 id="h-why">Why a quota</h2></div>
-  <p class="say">A quota counts rows read, not requests: a lookup by id costs a few thousand rows, a scan millions. It keeps one visitor from spending the disk and the processor of the installation.</p><dl class="facts"><dt>quota</dt><dd class="w"><span class="q">200<span class="unit"> M</span></span> rows a minute<span class="note">per IPv4 address or IPv6 /64</span></dd><dt>used</dt><dd class="w"><span class="q" title="161,204,331">161.2<span class="unit">&nbsp;M</span></span> rows in the last minute</dd><dt>back in</dt><dd class="w"><span class="q">41<span class="unit"> s</span></span><span class="note"><code>Retry-After</code></span></dd></dl>
+  <p class="say">A quota counts rows read, not requests: a lookup by id costs a few thousand rows, a scan millions. It keeps one visitor from spending the disk and the processor of the installation.</p><dl class="facts"><dt>quota</dt><dd class="w"><span class="q">200<span class="unit"> M</span></span> rows a minute<span class="note">per IPv4 address or IPv6 /64</span></dd><dt>used</dt><dd class="w"><span class="q">200<span class="unit"> M</span></span> of <span class="q">200<span class="unit"> M</span></span> rows this minute</dd><dt>back in</dt><dd class="w"><span class="q">41<span class="unit"> s</span></span><span class="note"><code>Retry-After</code></span></dd></dl>
 </section><section class="block" id="problem" aria-labelledby="h-problem">
   <div class="head"><h2 id="h-problem">The same answer as JSON</h2><span class="aside"><code>application/problem+json</code></span></div>
   <pre class="code" data-lang="json">{
@@ -43,7 +43,7 @@
 </section></div>
 </main>
 <footer class="foot-web"><div class="wrap">
-  <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· public mode</p>
+  <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· public mode</p>
   <p><a href="about.html">About this instance</a>&nbsp;· <a href="/docs">API reference</a>&nbsp;· <a href="login.html">operator login</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>

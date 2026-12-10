@@ -122,21 +122,55 @@ def summary(state="ok", reason=None, why=None, fix=None, figs=None, gaps=(("hear
     return W.block("summary", "Summary", body, aside=f"as of {W.at(NOW)}", source=ROWS)
 
 
-def lag_block():
-    rows = [["socket → admitted", q("0.03", "s"), "check and dedupe of each copy"],
-            ["admitted → epoch closed", q("2.0", "s"), f"about the epoch: one write each {q(2, 's')}"],
-            ["epoch → chain acknowledged", q("0.31", "s"), f"the engine wrote the epoch; {d('16')} % of the epoch"],
-            ["acknowledged → derived", q("0.9", "s"), "the read indexes have the rows"],
-            ["<b>receive → queryable, p95</b>", f"<b>{q('1.9', 's')}</b>", f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}"]]
+STALE_AT = "10:38:02"          # the last status row of collect in the fail state
+DOWN_SINCE = "10:36:41"        # ClickHouse stops answering in the store-down state
+DOWN_LAST = "10:36:40"         # the last tick that read ClickHouse
+
+
+def stale_block(bid, head, span=6):
+    """A block of collect's status row when collect is stale: the words of web.md#states, never the last values
+    as if they were current."""
+    body = W.say(W.unknown(f"no sign of life since {t(STALE_AT)}") + ". This block comes from the status row of "
+                 f"<code>collect</code>; its last row is from {t(STALE_AT)}, so its values are not shown as current.")
+    return W.block(bid, head, body, aside="status row of <code>collect</code>", source=ROWS, span=span)
+
+
+def unk(words="unknown"):
+    return W.unknown(words)
+
+
+def lag_block(mode="ok"):
+    if mode == "fail":
+        return stale_block("lag", "Lag per stage")
+    if mode == "down":
+        rows = [["socket → admitted", q("0.03", "s"), "check and dedupe of each copy"],
+                ["admitted → epoch closed", q("2.0", "s"), f"about the epoch: one write each {q(2, 's')}"],
+                ["epoch → chain acknowledged", unk(), f"no epoch acknowledged since {t('10:36:39')}; "
+                 f"{n(165)} epochs held in memory, {q('84', 'MB')}"],
+                ["acknowledged → derived", unk(), f"last at {t('10:36:39')}"],
+                ["<b>receive → queryable, p95</b>", f"<b>{q(330, 's')}</b>",
+                 f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}: firing"]]
+    else:
+        rows = [["socket → admitted", q("0.03", "s"), "check and dedupe of each copy"],
+                ["admitted → epoch closed", q("2.0", "s"), f"about the epoch: one write each {q(2, 's')}"],
+                ["epoch → chain acknowledged", q("0.31", "s"), f"the engine wrote the epoch; {d('16')} % of the epoch"],
+                ["acknowledged → derived", q("0.9", "s"), "the read indexes have the rows"],
+                ["<b>receive → queryable, p95</b>", f"<b>{q('1.9', 's')}</b>",
+                 f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}"]]
     body = (W.table([W.C("Stage", "words"), W.C("Seconds", "num"), W.C("What it is", "words")], rows, form="plain", dense=True)
             + W.cap("When receive → queryable grows, the stage at fault is the one that grows."))
     return W.block("lag", "Lag per stage", body, aside="status row of <code>collect</code>", source=ROWS, span=6)
 
 
-def chain_block():
+def chain_block(mode="ok"):
+    if mode == "fail":
+        return stale_block("chain", "Chain")
+    chain = ((unk(f"no epoch acknowledged since {t('10:36:39')}"), f"{n(165)} epochs held in memory, {q('84', 'MB')}")
+             if mode == "down" else
+             (f"{q('0.31', 's')} of the {q(2, 's')} epoch{SEP}{d('16')} %",
+              "the credit halves above 50 %; <code>ChainSlow</code> above 50 % for 10 min"))
     body = facts([
-        ("chain time", f"{q('0.31', 's')} of the {q(2, 's')} epoch{SEP}{d('16')} %", "the credit halves above 50 %; "
-         "<code>ChainSlow</code> above 50 % for 10 min"),
+        ("chain time", chain[0], chain[1]),
         ("repeated bodies", q("0.02", "%"), "bodies already written that the dedupe map did not know; "
          "<code>RepeatedBodies</code> above 1 %"),
         ("dedupe map", f"{q('99.6', '%')} of copies resolved in RAM", "since collect started; target 99 %"),
@@ -144,11 +178,15 @@ def chain_block():
     return W.block("chain", "Chain", body, aside="status row of <code>collect</code>", source=ROWS, span=6)
 
 
-def collect_block():
+def collect_block(mode="ok"):
+    if mode == "fail":
+        return stale_block("collect", "Collect")
     ended = SEP.join(f"<code>{s}</code> {n(v)}" for s, v in
                      [("ok", 1904), ("interrupted", 12), ("saturated", 3), ("refused", 2), ("budget", 0)])
+    live_note = (f"{n(4)} connecting{SEP}{n(125)} in backoff" if mode == "ok"
+                 else f"they read on; the closed epochs wait in memory{SEP}{n(4)} connecting{SEP}{n(125)} in backoff")
     body = facts([
-        ("live sockets", n(1341), f"{n(4)} connecting{SEP}{n(125)} in backoff"),
+        ("live sockets", n(1341), live_note),
         ("history sockets", f"{n(212)}{SEP}NIP-77 {n(140)}{SEP}paged REQ {n(72)}", None),
         ("paused (rate limit)", n(9), "a refusal run shorter than 7 days; health does not change"),
         ("refuse this installation", n(3), "a refusal run of 7 days or more"),
@@ -156,23 +194,40 @@ def collect_block():
         ("history download", q("1.2", "MB/s"), f"of {q(5, 'MB/s')} (<code>resources.bandwidth</code>)"),
         ("ids waiting for a body", n(12408), "announced by NIP-77"),
         ("sessions open", n(214), None),
-        ("ended in the last hour", ended, None, True),
-        ("oldest open window", f"{W.day('2021-04')} <span class=\"unit\">created_at month</span>", f"{n(1211)} of {n(1482)} relays have no window left"),
-        ("hot partitions", "<code>sightings 202612</code>" + SEP + "<code>events 202612</code>", None, True)])
+        ("ended in the last hour", ended, None),
+        ("oldest open window", f"{W.day('2021-04')} <span class=\"unit\">created_at month</span>",
+         f"{n(1211)} of {n(1482)} relays have no window left"),
+        ("hot partitions", "<code>sightings 202612</code>" + SEP + "<code>events 202612</code>", None)])
     return W.block("collect", "Collect", body, aside="status row of <code>collect</code>",
                    source=ROWS + W.cap("Each relay: <code>bigbrotr status --why relays</code>"), span=6)
 
 
-def governor_block():
-    rows = [["parts in the busiest partition", n(87), n(300), n(600)],
-            ["merge pool use", d("0.31"), d("0.9"), "–"],
-            ["chain time per epoch", q("16", "%"), q("50", "%"), "–"],
-            ["ids waiting for a body", n(12408), W.big(5_000_000), "–"],
-            ["disk free", q("3.19", "TB"), "–", q("51.7", "GB")]]
-    body = (W.say(f"History credit {q('100', '%')}, steady for {q(6, 'h')}. The credit is the only knob the system "
-                  "turns by itself; it never slows live collection.")
-            + W.table([W.C("Input", "words"), W.C("Now", "num"), W.C("Halves at", "num"), W.C("Zero at", "num")], rows,
-                      form="plain", dense=True)
+GOV_COLS = [W.C("Input", "words"), W.C("Now", "num"), W.C("Halves at", "num"), W.C("Zero at", "num")]
+
+
+def governor_block(mode="ok"):
+    if mode == "fail":
+        return stale_block("governor", "Governor")
+    if mode == "down":
+        u = unk()
+        rows = [["parts in the busiest partition", u, n(300), n(600)],
+                ["merge pool use", u, d("0.9"), "–"],
+                ["chain time per epoch", u, q("50", "%"), "–"],
+                ["delayed inserts in the last tick", u, "above " + n(0), "–"],
+                ["ids waiting for a body", n(12408), W.big(5_000_000), "–"],
+                ["disk free", u, "–", q("51.7", "GB")]]
+        say = (f"History credit {q('100', '%')}, last computed at {t(DOWN_LAST)}. The inputs read from ClickHouse are "
+               f"unknown since {t(DOWN_SINCE)}.")
+    else:
+        rows = [["parts in the busiest partition", n(87), n(300), n(600)],
+                ["merge pool use", d("0.31"), d("0.9"), "–"],
+                ["chain time per epoch", q("16", "%"), q("50", "%"), "–"],
+                ["delayed inserts in the last tick", n(0), "above " + n(0), "–"],
+                ["ids waiting for a body", n(12408), W.big(5_000_000), "–"],
+                ["disk free", q("3.19", "TB"), "–", q("51.7", "GB")]]
+        say = (f"History credit {q('100', '%')}, steady for {q(6, 'h')}. The credit is the only knob the system turns by "
+               "itself; it never slows live collection.")
+    body = (W.say(say) + W.table(GOV_COLS, rows, form="plain", dense=True)
             + W.cap("– : this input has no such point. Why the credit is low: <code>bigbrotr status --why credit</code>"))
     return W.block("governor", "Governor", body, aside=f"tick {t('10:42:10')}{SEP}every {q(10, 's')}", source=ROWS, span=6)
 
@@ -181,8 +236,13 @@ MEM = [("clickhouse", "4.6", "5.49"), ("collect", "2.1", "2.48"), ("serve", "0.3
        ("census", "0.40", "1.07"), ("maintain", "0.22", "1.07")]
 
 
-def memory_block():
-    rows = [[f"<code>{s}</code>", q(u, "GB"), q(l, "GB"), q(f"{float(u) / float(l) * 100:.0f}", "%")] for s, u, l in MEM]
+def memory_block(mode="ok"):
+    rows = []
+    for s, u, l in MEM:
+        if mode == "fail" and s == "collect":
+            rows.append([f"<code>{s}</code>", unk(f"since {t(STALE_AT)}"), q(l, "GB"), "–"])
+        else:
+            rows.append([f"<code>{s}</code>", q(u, "GB"), q(l, "GB"), q(f"{float(u) / float(l) * 100:.0f}", "%")])
     body = (W.say(f"Budget {q(11, 'GB')} (<code>resources.memory</code>). The reading is cgroup "
                   "<code>memory.current</code>, not RSS.")
             + W.table([W.C("Service", "key"), W.C("Used", "num"), W.C("Limit", "num"), W.C("Of its limit", "num")], rows,
@@ -191,20 +251,28 @@ def memory_block():
     return W.block("memory", "Memory", body, aside="status rows", source=ROWS, span=6)
 
 
-def disk_block(free="3.19", growth="1.4", days="2,241", years="6 years"):
-    rows = [["history guard", q("51.7", "GB"), "history, audit, import, rebuilds, compaction"],
-            ["collection guard", q("41.3", "GB"), "every live subscription; sockets stay open"],
-            ["engine refusal", q("31.0", "GB"), "ClickHouse refuses inserts; <code>InsertRejected</code> fires"]]
-    body = (f'<p class="disk-line"><span class="fig-num d">{free}</span>{fmt_unit("TB")} <span class="muted">free on '
-            f'<code>./data</code></span></p>'
-            + facts([("used by ClickHouse", q(412, "GB"), None),
-                       ("growth", f"{q('+' + growth, 'GB/day')}", "mean of the last 7 days"),
-                       ("history guard in", f"about {q(days, 'days')}, {years} <span class=\"tag\">est</span>",
-                        "at the growth of the last 7 days", True)])
-            + W.table([W.C("Guard", "key"), W.C("Stops below, free", "num", r=True), W.C("What stops", "words", br=True)],
-                      rows, size="mid", dense=True)
-            + W.cap(f"From <code>disk_free_min</code> = {q(31, 'GB')}, computed: {d('1.2')} × the largest partition. "
-                    "Partitions that can be dropped now: <code>bigbrotr status --why disk</code>"))
+GUARD_COLS = [W.C("Guard", "key"), W.C("Stops below, free", "num", r=True), W.C("What stops", "words", br=True)]
+GUARDS = [["history guard", q("51.7", "GB"), "history, audit, import, rebuilds, compaction"],
+          ["collection guard", q("41.3", "GB"), "every live subscription; sockets stay open"],
+          ["engine refusal", q("31.0", "GB"), "ClickHouse refuses inserts; <code>InsertRejected</code> fires"]]
+
+
+def disk_block(mode="ok"):
+    if mode == "down":
+        line = (f'<p class="disk-line">{unk("free space unknown")}</p>'
+                + facts([("free", unk(f"since {t(DOWN_SINCE)}"), f"last known {q('3.19', 'TB')} at {t(DOWN_LAST)}"),
+                         ("used by ClickHouse", unk(f"since {t(DOWN_SINCE)}"), f"last known {q(412, 'GB')} at {t(DOWN_LAST)}")]))
+        cap = f"The guards as last computed at {t(DOWN_LAST)}, from the partition sizes in ClickHouse."
+    else:
+        line = (f'<p class="disk-line"><span class="fig-num d">3.19</span>{fmt_unit("TB")} <span class="muted">free on '
+                f'<code>./data</code></span></p>'
+                + facts([("used by ClickHouse", q(412, "GB"), None),
+                         ("growth", f"{q('+1.4', 'GB/day')}", "mean of the last 7 days"),
+                         ("history guard in", f"about {q('2,241', 'days')}, 6 years <span class=\"tag\">est</span>",
+                          "at the growth of the last 7 days")]))
+        cap = (f"From <code>disk_free_min</code> = {q(31, 'GB')}, computed: {d('1.2')} × the largest partition. "
+               "Partitions that can be dropped now: <code>bigbrotr status --why disk</code>")
+    body = line + W.table(GUARD_COLS, GUARDS, size="mid", dense=True) + W.cap(cap)
     return W.block("disk", "Disk", body, aside="status row, ClickHouse system tables", source=ROWS, span=6)
 
 
@@ -212,107 +280,127 @@ def fmt_unit(u):
     return f'<span class="unit">&nbsp;{u}</span>'
 
 
-def census_block():
+def census_block(mode="ok"):
     h = (f"{W.lens('relay_health', 'up')} {n(1301)}{SEP}{W.lens('relay_health', 'flaky')} {n(61)}{SEP}"
          f"{W.lens('relay_health', 'down')} {n(120)}{SEP}{W.lens('relay_health', 'unknown')} {n(0)}")
+    rnd = ((f"{n(1758)} at {t('10:40:02')}", f"next round at {t('10:45:02')}") if mode == "down" else
+           (f"{n(1758)} at {t('10:40:02')}", f"a round every {q(5, 'min')}; <code>open</code> and <code>read</code> "
+            f"every {q(30, 'min')} per relay"))
     body = facts([
-        ("round", f"{n(412)} at {t('10:30:02')}", f"every {q(30, 'min')}; checks <code>open</code> and <code>read</code>"),
-        ("relays checked", f"{n(1482)} active on {n(1103)} addresses and {n(58)} CDN addresses", None, True),
-        ("health", h, None, True),
+        ("round", rnd[0], rnd[1]),
+        ("relays checked", f"{n(1482)} active on {n(1103)} addresses and {n(58)} CDN addresses", None),
+        ("health", h, None),
         ("refuse this installation", n(3), None),
         ("candidates waiting", n(1184), "validated as they arrive"),
-        ("outage guard", f"{n(5)} of {n(5)} canary relays answer", "if most fail, the round is not counted", True),
+        ("canary", f"last probe {n(3)} of {n(3)} answered, DNS ok", f"pool of {n(9)}{SEP}a round counts at {n(2)} of {n(3)}"),
         ("NIP-66 publication", "<code>off</code>", None)])
     return W.block("census", "Census", body, aside="status row of <code>census</code>", source=ROWS, span=6)
 
 
-def maintain_block():
-    body = facts([
-        ("backup", f"<code>s3</code>{SEP}last ok {t('03:00:14')}, {q(7, 'h')} {q(42, 'min')} ago{SEP}increment {q('17.6', 'GB')}",
-         f"next at {W.at('2026-12-10 03:00Z')}", True),
-        ("backup verify", f"{n(41)} of {n(112)} partitions this cycle{SEP}last failure none", None, True),
-        ("scrub", f"day {n(22)} of {n(30)}{SEP}{n(0)} rows with a wrong id or signature", None, True),
-        ("derived rebuilds", f"{n(0)} insert days marked", None, True),
-        ("statistics", f"complete to {W.day('2026-12-08')}", f"the day closes at {d('00:30Z')}"),
-        ("clock offset", q(3, "ms"), "<code>ClockOffset</code> above 100 ms")])
+def maintain_block(mode="ok"):
+    if mode == "fail":
+        body = facts([
+            ("backup", f"<code>s3</code>{SEP}last ok {W.at('2026-12-08 03:00:14Z')}, {q(31, 'h')} ago",
+             f"the run of {t('03:00:00')} failed: <code>s3: 403 Forbidden</code>"),
+            ("backup verify", f"{n(41)} of {n(112)} partitions this cycle{SEP}last failure none", None),
+            ("scrub", f"day {n(22)} of {n(30)}{SEP}{n(0)} rows with a wrong id or signature", None),
+            ("derived rebuilds", f"{n(0)} insert days marked", None),
+            ("statistics", f"complete to {W.day('2026-12-08')}", None),
+            ("clock offset", q(3, "ms"), None)])
+    else:
+        body = facts([
+            ("backup", f"<code>s3</code>{SEP}last ok {t('03:00:14')}, {q(7, 'h')} {q(42, 'min')} ago{SEP}increment {q('17.6', 'GB')}",
+             f"next at {W.at('2026-12-10 03:00Z')}"),
+            ("backup verify", f"{n(41)} of {n(112)} partitions this cycle{SEP}last failure none", None),
+            ("scrub", f"day {n(22)} of {n(30)}{SEP}{n(0)} rows with a wrong id or signature", None),
+            ("derived rebuilds", f"{n(0)} insert days marked", None),
+            ("statistics", f"complete to {W.day('2026-12-08')}", f"the day closes at {d('00:30Z')}"),
+            ("clock offset", q(3, "ms"), "<code>ClockOffset</code> above 100 ms")])
     return W.block("maintain", "Maintain", body, aside=f"<code>maintain</code> {W.lens('role_state', 'idle')}", source=ROWS, span=6)
 
 
 ROLE_COLS = [W.C("Role", "key"), W.C("State", "state", r=True), W.C("Since", "time"), W.C("Last sign of life", "num"),
              W.C("Now", "words", br=True)]
-
-
-def role_rows(stale_collect=False):
-    collect = ([f"<code>collect</code>", W.lens("role_state", "stale"), W.at("2026-12-03 07:12:40Z"),
-                f"{q(4, 'min')} {q(12, 's')} ago",
-                f"no sign of life since {t('10:38:02')}: the values of its last row are not shown as current"]
-               if stale_collect else
-               [f"<code>collect</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:40Z"), f"{q(4, 's')} ago",
-                f"{n(1341)} relays live{SEP}{d('34.7')} new events per second"])
-    return [collect,
-            ["<code>census</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:40Z"), f"{q(7, 's')} ago",
-             f"round {n(412)} done at {t('10:30:02')}"],
-            ["<code>serve</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:41Z"), f"{q(0, 's')} ago",
-             f"<code>{W.esc(S_LISTEN)}</code>{SEP}<code>private</code>{SEP}{n(41)} requests per minute"],
-            ["<code>maintain</code>", W.lens("role_state", "idle"), W.at("2026-12-03 07:12:40Z"), f"{q(9, 's')} ago",
-             f"next: <code>backup</code> at {W.at('2026-12-10 03:00Z')}"]]
-
-
 S_LISTEN = W.S.LISTEN
 
 
-def roles_block(stale_collect=False):
-    body = (W.table(ROLE_COLS, role_rows(stale_collect), size="mid")
+def role_rows(mode="ok"):
+    if mode == "fail":
+        collect = ["<code>collect</code>", W.lens("role_state", "stale"), W.at("2026-12-03 07:12:40Z"),
+                   f"{q(4, 'min')} {q(8, 's')} ago", f"no sign of life since {t(STALE_AT)}"]
+    elif mode == "down":
+        collect = ["<code>collect</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:40Z"), f"{q(4, 's')} ago",
+                   f"waits for ClickHouse and goes on by itself{SEP}{n(165)} epochs held{SEP}reads on"]
+    else:
+        collect = ["<code>collect</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:40Z"), f"{q(4, 's')} ago",
+                   f"{n(1341)} relays live{SEP}{d('34.7')} new events per second"]
+    census = (f"round {n(1758)} done at {t('10:40:02')}; next at {t('10:45:02')}" if mode == "down"
+              else f"round {n(1758)} done at {t('10:40:02')}")
+    serve = (f"record pages answer <code>503 store-unavailable</code>{SEP}<code>/status</code> answers" if mode == "down"
+             else f"<code>{W.esc(S_LISTEN)}</code>{SEP}<code>private</code>{SEP}{n(41)} requests per minute")
+    maintain = ("jobs wait until ClickHouse answers" if mode == "down"
+                else f"next: <code>backup</code> at {W.at('2026-12-10 03:00Z')}")
+    return [collect,
+            ["<code>census</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:40Z"), f"{q(7, 's')} ago", census],
+            ["<code>serve</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:41Z"), f"{q(0, 's')} ago", serve],
+            ["<code>maintain</code>", W.lens("role_state", "idle"), W.at("2026-12-03 07:12:40Z"), f"{q(9, 's')} ago", maintain]]
+
+
+def roles_block(mode="ok"):
+    body = (W.table(ROLE_COLS, role_rows(mode), size="mid")
             + W.cap(f"A role whose status row is older than 3 ticks ({q(30, 's')}) is <code>stale</code>: the verdict is "
                     "<code>fail</code>."))
     return W.block("roles", "Roles", body, aside="each row is the role's last status row", source=ROWS)
 
 
-ALERT_COLS = [W.C("Alert", "key"), W.C("Severity", "val", r=True), W.C("Since", "time"), W.C("Value", "words"),
-              W.C("Fix", "words", br=True)]
+ALERT_COLS = [W.C("Alert", "key"), W.C("Severity", "val", r=True), W.C("Since", "time"), W.C("Rule", "words", br=True),
+              W.C("Value", "words"), W.C("Fix", "words", br=True)]
 RESOLVED_COLS = [W.C("Alert", "key"), W.C("Severity", "val", r=True), W.C("From", "time"), W.C("To", "time"),
-                 W.C("Value", "words", br=True)]
+                 W.C("Rule", "words", br=True), W.C("Value", "words", br=True)]
+RULE = {
+    "LiveLagHigh": f"live lag p95 above {q(5, 's')} for {q(5, 'min')}",
+    "RoleDown": f"a role's status row older than 3 ticks ({q(30, 's')}), or more than {n(3)} restarts in {q(10, 'min')}",
+    "BackupLate": f"a backup target is set and the last good backup is more than {q(26, 'h')} old",
+}
 
 
 def alerts_block(firing=(), warnings_=(), resolved=None, notify=None):
     parts = [f'<h4>Firing <span class="d">{len(firing)}</span></h4>']
-    if firing:
-        parts.append(W.table(ALERT_COLS, list(firing), size="wide"))
-    else:
-        parts.append(W.say("No alert is firing."))
+    parts.append(W.table(ALERT_COLS, list(firing), size="wide") if firing else W.say("No alert is firing."))
     parts.append(f'<h4>Warnings <span class="d">{len(warnings_)}</span></h4>')
     parts.append(W.table(ALERT_COLS, list(warnings_), size="wide") if warnings_ else
-                 W.say(f"No warning is firing. <code>PartsHigh</code> and <code>ChainSlow</code> wake nobody; they come "
-                       f"about half an hour before <code>LiveLagHigh</code>."))
+                 W.say("No warning is firing. <code>PartsHigh</code> and <code>ChainSlow</code> wake nobody; they come "
+                       "about half an hour before <code>LiveLagHigh</code>."))
     res = resolved if resolved is not None else [
         ["<code>LiveLagHigh</code>", sev("warn"), W.at("2026-12-09 03:30:20Z"), W.at("2026-12-09 03:36:02Z"),
-         f"live p95 {q('6.2', 's')} for {q(5, 'min')}; {doc('LiveLagHigh', 'live-lag-high')}"]]
+         RULE["LiveLagHigh"], f"live p95 {q('6.2', 's')}{SEP}{doc('LiveLagHigh', 'live-lag-high')}"]]
     parts.append(f'<h4>Resolved in the last {q(24, "h")} <span class="d">{len(res)}</span></h4>')
     parts.append(W.table(RESOLVED_COLS, res, size="wide") if res else W.say("None."))
     parts.append(facts([
-        ("notify", notify or f"<code>on</code>{SEP}last sent {t('03:36:02')} ({W.mark('ok')}delivered)", "never the URL", True),
-        ("heartbeat", "<code>off</code>", "a setup gap, not a warning", True)], cls="setup"))
+        ("notify", notify or f"<code>on</code>{SEP}last sent {t('03:36:02')} ({W.mark('ok')}delivered)", "never the URL"),
+        ("heartbeat", "<code>off</code>", "a setup gap, not a warning")], cls="setup"))
     return W.block("alerts", "Alerts", "".join(parts),
                    aside="evaluated by <code>maintain</code> each tick; the same names as <code>bigbrotr status</code>",
                    source=ALERT_ROWS)
 
 
+def blocks(mode):
+    return W.grid(lag_block(mode), chain_block(mode), collect_block(mode), governor_block(mode), memory_block(mode),
+                  disk_block(mode), census_block(mode), maintain_block(mode))
+
+
+ROLES_UP = f"{n(4)} of {n(4)}: {n(3)} running, {n(1)} idle"
+
+
 def normal_body():
-    return (title() + summary()
-            + W.grid(lag_block(), chain_block(), collect_block(), governor_block(), memory_block(), disk_block(),
-                     census_block(), maintain_block())
-            + roles_block() + alerts_block())
+    return title() + summary(roles=ROLES_UP) + blocks("ok") + roles_block() + alerts_block()
 
 
 # ---------------------------------------------------------------- ClickHouse down
-DOWN_SINCE = "10:36:41"
-
-
 def store_down_body():
-    lost = W.unknown("not known now")
     figs = [
         ("Relays live", n(1341), "the sockets read on; rows wait in memory"),
-        ("New events per second", lost, f"last known {d('34.7')} at {t('10:36:39')}"),
+        ("New events per second", unk("not known now"), f"last known {d('34.7')} at {t('10:36:39')}"),
         ("Receive → queryable, p95", f"{q(330, 's')}", f"and growing: nothing acknowledged since {t('10:36:39')}"),
         ("Stored", W.big(1_284_090_118), f"events, last known at {t('10:36:00')}{SEP}{W.big(9_412_501_402)} sightings"),
     ]
@@ -322,78 +410,41 @@ def store_down_body():
                     "in memory; it writes them when the engine answers.",
                     ways=["docker compose ps clickhouse", "docker compose logs clickhouse --tail 50", "bigbrotr doctor"],
                     sr="Error")
-    lag = W.block("lag", "Lag per stage", W.table(
-        [W.C("Stage", "words"), W.C("Seconds", "num"), W.C("What it is", "words")],
-        [["socket → admitted", q("0.03", "s"), "check and dedupe of each copy"],
-         ["admitted → epoch closed", q("2.0", "s"), f"about the epoch: one write each {q(2, 's')}"],
-         ["epoch → chain acknowledged", W.unknown("unknown"), f"no epoch acknowledged since {t('10:36:39')}; "
-          f"{n(165)} epochs held in memory, {q('84', 'MB')}"],
-         ["acknowledged → derived", W.unknown("unknown"), f"last at {t('10:36:39')}"],
-         ["<b>receive → queryable, p95</b>", f"<b>{q(330, 's')}</b>", f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}: firing"]],
-        form="plain", dense=True), aside="status row of <code>collect</code>", source=ROWS, span=6)
-    disk = W.block("disk", "Disk", W.say(
-        f"{q('3.19', 'TB')} free on <code>./data</code>, from the host. The guards in bytes need the size of the largest "
-        f"partition, from ClickHouse: last computed at {t('10:36:00')}, history guard {q('51.7', 'GB')} free.")
-        + facts([("used by ClickHouse", f"{lost}", f"last known {q(412, 'GB')} at {t('10:36:00')}", True)]),
-        aside="status row; ClickHouse system tables not answering", source=ROWS, span=6)
-    roles = [
-        ["<code>collect</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:40Z"), f"{q(4, 's')} ago",
-         f"waits for ClickHouse and goes on by itself{SEP}{n(165)} epochs held{SEP}reads on"],
-        ["<code>census</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:40Z"), f"{q(7, 's')} ago",
-         f"round {n(413)} is due at {t('11:00:02')}; it writes its checks when ClickHouse answers"],
-        ["<code>serve</code>", W.lens("role_state", "running"), W.at("2026-12-03 07:12:41Z"), f"{q(0, 's')} ago",
-         f"record pages answer <code>503 store-unavailable</code>{SEP}<code>/status</code> answers"],
-        ["<code>maintain</code>", W.lens("role_state", "idle"), W.at("2026-12-03 07:12:40Z"), f"{q(9, 's')} ago",
-         "jobs wait until ClickHouse answers"]]
-    roles_b = W.block("roles", "Roles", W.table(ROLE_COLS, roles, size="mid"),
-                      aside="each row is the role's last status row", source=ROWS)
-    firing = [["<code>LiveLagHigh</code>", sev("warn"), W.at(f"2026-12-09 10:41:41Z"),
-               f"live p95 {q(330, 's')}, above {q(5, 's')} for {q(5, 'min')}",
+    firing = [["<code>LiveLagHigh</code>", sev("warn"), W.at("2026-12-09 10:41:41Z"), RULE["LiveLagHigh"],
+               f"live p95 {q(330, 's')}",
                f"<code>bigbrotr status --stages</code> names the slow stage{SEP}{doc('LiveLagHigh', 'live-lag-high')}"]]
-    body = (title() + note
+    return (title() + note
             + summary("warn", "LiveLagHigh", "Live p95 above 5 s for 5 min: the engine does not write.",
-                      ["bigbrotr status --stages"], figs=figs, alerts=f"{n(1)} firing, <code>warn</code>")
-            + W.grid(lag, disk) + roles_b + alerts_block(firing, resolved=[],
-                                                         notify=f"<code>on</code>{SEP}last sent {t('10:41:41')} ({W.mark('ok')}delivered)"))
-    return body
+                      ["bigbrotr status --stages"], figs=figs, roles=ROLES_UP, alerts=f"{n(1)} firing, <code>warn</code>")
+            + blocks("down") + roles_block("down")
+            + alerts_block(firing, resolved=[], notify=f"<code>on</code>{SEP}last sent {t('10:41:41')} ({W.mark('ok')}delivered)"))
 
 
 # ---------------------------------------------------------------- fail: a stale role and a critical alert
 def fail_body():
-    lost = W.unknown("no sign of life")
+    lost = unk("no sign of life")
     figs = [
-        ("Relays live", lost, f"last row of <code>collect</code> at {t('10:38:02')}: {n(1341)}"),
-        ("New events per second", lost, f"last known {d('34.7')} at {t('10:38:02')}"),
+        ("Relays live", lost, f"since {t(STALE_AT)}, the last row of <code>collect</code>"),
+        ("New events per second", lost, f"since {t(STALE_AT)}"),
         ("Receive → queryable, p95", lost, "measured by collect"),
         ("Stored", W.big(1_284_101_902), f"events, counted at {t('10:42:00')}: no new row since {t('10:38:04')}"),
     ]
     firing = [
-        ["<code>RoleDown</code>", sev("critical"), W.at("2026-12-09 10:38:32Z"),
+        ["<code>RoleDown</code>", sev("critical"), W.at("2026-12-09 10:38:32Z"), RULE["RoleDown"],
          f"<code>collect</code>: status row {q(4, 'min')} {q(8, 's')} old; restarted {n(4)} times in {q(10, 'min')}",
          f"<code>docker compose ps</code>{SEP}<code>docker compose logs collect</code>{SEP}{doc('RoleDown', 'role-down')}"],
-        ["<code>BackupLate</code>", sev("warn"), W.at("2026-12-09 05:00:14Z"),
+        ["<code>BackupLate</code>", sev("warn"), W.at("2026-12-09 05:00:14Z"), RULE["BackupLate"],
          f"last backup {q(31, 'h')} ago",
          f"<code>bigbrotr backup run</code> shows the error{SEP}{doc('BackupLate', 'backup-late')}"]]
-    body = (title()
+    return (title()
             + summary("fail", "RoleDown",
-                      f"<code>collect</code> has written no status row since {t('10:38:02')}: a stale role. Its last values "
+                      f"<code>collect</code> has written no status row since {t(STALE_AT)}: a stale role. Its last values "
                       "are not shown as current.", ["docker compose ps", "docker compose logs collect"], figs=figs,
-                      roles=f"{n(3)} of {n(4)} running{SEP}<code>collect</code> <code>stale</code>",
+                      roles=f"{n(3)} of {n(4)}: {n(2)} running, {n(1)} idle{SEP}<code>collect</code> <code>stale</code>",
                       alerts=f"{n(2)} firing: {n(1)} <code>critical</code>, {n(1)} <code>warn</code>")
-            + roles_block(stale_collect=True)
+            + roles_block("fail")
             + alerts_block(firing, resolved=[], notify=f"<code>on</code>{SEP}last sent {t('10:38:32')} ({W.mark('ok')}delivered)")
-            + W.grid(maintain_fail(), disk_block()))
-    return body
-
-
-def maintain_fail():
-    body = facts([
-        ("backup", f"<code>s3</code>{SEP}last ok {W.at('2026-12-08 03:00:14Z')}, {q(31, 'h')} ago",
-         f"the run of {t('03:00:00')} failed: <code>s3: 403 Forbidden</code>", True),
-        ("backup verify", f"{n(41)} of {n(112)} partitions this cycle{SEP}last failure none", None, True),
-        ("statistics", f"complete to {W.day('2026-12-08')}", None),
-        ("clock offset", q(3, "ms"), None)])
-    return W.block("maintain", "Maintain", body, aside=f"<code>maintain</code> {W.lens('role_state', 'idle')}", source=ROWS, span=6)
+            + blocks("fail"))
 
 
 # ---------------------------------------------------------------- first start
