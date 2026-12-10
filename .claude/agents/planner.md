@@ -38,7 +38,9 @@ specification is decided, not one wave). Read `ROADMAP.md`,
    lesson becomes a tool check; at most one new rule, as a replacement.
 
 Rules: every stage whose specification is decided, inside `open_issues`; a
-stage with an open question gets its `Study:` issue, not guessed tasks.
+stage with an open question gets its `Study:` issue, not guessed tasks; an
+issue whose question is open carries the label `blocked` and an "Open
+before claim" section until a plan PR answers it.
 One complete mechanism per issue inside one lane, no line limit; every issue
 has `Lane:`; cite another issue by its number or by `#<slug>` of a file in
 the folder. `needs-owner` steps first, also those of later rows with

@@ -65,7 +65,7 @@ The core applies the read rules on every surface: "index incomplete" instead of 
 
 The key reads that the CLI needs at v0.3 (one event, its sightings and its presence, one relay) are the `bb.*` lookup views of [data.md#views](data.md#views). The v0.3 commands call those views as `reader`; from v0.4 the core calls the same views for the same reads. So each key read is written once, in SQL, and the SQL user and the CLI see the same answer.
 
-Exit tests: v0.6, every CLI read command and the HTTP request for the same resource return the same document ([One document per object](#documents)); v0.9, the archive relay returns the same events as HTTP on 1,000 filters (`tests/data/filters-1000.jsonl`).
+Exit tests: v0.6, every CLI read command and the HTTP request for the same resource return the same document ([One document per object](#documents)); v0.9, the archive relay returns the same events as HTTP on 1,000 filters (`crates/serve/tests/data/filters-1000.jsonl`).
 
 Release: v0.3 (the lookup views behind `event` and `relay`); v0.4 (the core, the CLI reads); v0.6 (HTTP and web adapters); v0.9 (the relay adapter and its conformance test).
 
@@ -1147,7 +1147,7 @@ Decides: —
 <a id="sql-recipes"></a>
 ### Recipes
 
-The documentation ships SQL recipes: the fourteen questions below and the reference analyses. Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers on two installations after an export of one and its import into the other ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4). At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 19). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
+The documentation ships SQL recipes: the fourteen questions below and the reference analyses. Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers on two installations after an export of one and its import into the other ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3). At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
 
 ```sql
 -- 1. One event by id (q-1)
@@ -1252,10 +1252,10 @@ exports/2026-11/
 
 | Topic | Rule |
 |---|---|
-| Formats | Parquet (default, ZSTD) and JSONL (ZSTD). CSV only through `bigbrotr sql --out x.csv`. |
+| Formats | Parquet (default, ZSTD level 3) and JSONL (ZSTD). CSV only through `bigbrotr sql --out x.csv`. |
 | Partitions | Month of `created_at`, Hive style (`month=2026-11`), the same cut as the store partitions. |
-| Files | 256 MB to 1 GB, sorted like the store key, row groups of about 1 M rows (start value). |
-| Columns | As the `bb.*` views: hex ids, `level`, `content` null when not kept, the marks (`deleted`, `expired`, `vanished`), and `src` on sightings. `schema_version` is the number of the last applied ClickHouse migration; every Parquet file repeats it as `bigbrotr.schema_version` in its metadata. |
+| Files | 256 MB to 1 GB, sorted like the store key; row groups of at most 1 M rows and 512 MiB (ClickHouse defaults); event files with large content get smaller groups (130,818 to 654,090 rows measured). |
+| Columns | As the `bb.*` views: hex ids, `level`, `content` null when not kept, the marks (`deleted`, `expired`, `vanished`), and `src` on sightings; `sig` in hex on events; `level`, `method` and `access` as text. Strings are UTF-8 (`output_format_parquet_string_as_string = 1`). DuckDB refuses invalid UTF-8, so `import` refuses it like intake ([collect.md#verification](collect.md#verification)). `schema_version` is the number of the last applied ClickHouse migration. It is in `MANIFEST.json`; the Parquet files carry no custom metadata (the ClickHouse writer has no setting for it). |
 | Selection | By first insert day (`ins`), never by `created_at` alone. The cut is written in the manifest, with `canon`, the relay map version that the relay URLs of the files follow ([data.md#export](data.md#export)). |
 | Incremental | `--after <MANIFEST.json>`: every row that entered after that cut, whatever its `created_at`. Correct when history arrives late. |
 | JSONL events | Exactly the signed event, nothing more. `lean` and `meta` events are not written to JSONL, because they are not valid Nostr events; the command counts them. |
@@ -1286,9 +1286,9 @@ D SELECT kind, level, count(*) AS events, count(content) AS with_content FROM bb
 
 A query written against the instance's `bb.*` views runs on the export with no change. Measured reference: the test corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
 
-Exit tests: an export read with DuckDB has the schema and counts of its manifest; export then import gives the same rows ([data.md](data.md)); two exports of the same cut have equal file lists and checksums ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 5). At size, the full-density month goes through export and import in several orders with equal rows ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 6).
+Exit tests: an export read with DuckDB has the schema and counts of its manifest; export then import gives the same rows ([data.md](data.md)); two exports of the same cut have equal file lists and checksums ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4). At size, the full-density month goes through export and import in several orders with equal rows ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 6).
 
-Open: byte-identical Parquet output from ClickHouse for the same cut (row group boundaries, metadata timestamps) is not verified. If the test fails, the promise becomes "equal rows and equal manifests, sorted", and the checksums compare the sorted rows.
+Two exports of the same rows by the same ClickHouse version are byte-identical (measured, 968 MB file); `created_by` names the version, so the checksums compare exports of one version.
 
 Release: v0.4.
 

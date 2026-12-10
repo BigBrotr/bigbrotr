@@ -78,19 +78,19 @@ Decides: C-SYS-1, C-SYS-2, C-SYS-3, C-SYS-5, C-SYS-6, C-SYS-14, C-SYS-16, R-06, 
 <a id="workspace"></a>
 ## The workspace
 
-One Cargo workspace, one binary, nine crates. Each crate is a compilation unit, a review area and the path of one or two work lanes. Each library crate exports its own group of clap subcommands; the binary joins them, so no file is shared between two lanes.
+One Cargo workspace, one binary, nine crates. Each crate is a compilation unit, a review area and the path of one to three work lanes. Each library crate exports its own group of clap subcommands; the binary joins them. Where one crate holds two lanes, one contract issue creates the shared entry point first ([Lanes](#lanes)), so no file is shared between two lanes.
 
 | Crate | Responsibility | Public interface (sketch) | Lane | From | Lines (estimate) |
 |---|---|---|---|---|---|
 | `core` | types that cross lanes; strict parse and verification of an event; per-kind policy; byte permits; canonical URLs; the refusal class; NIP-19 and coordinates; the relay life cycle rule; the documents that the CLI and HTTP share; signing. No network, no disk, not async. | `Event`, `EventId`, `PubKey`, `Kind`, `RelayId(u32)`, `SessionId(u64)`, `RelayUrl`, `Window`, `Class`; `Received`; `parse`; `verify::{admit, Admitted, Reject}`; `Method`; `Level`, `KindPolicy`; `permit::{Pool, Permit, Credit}`; `url::canonical`; `refusal::{Refusal, Pause}`; `nip19::{decode, Input, Coordinate}`; `relay_state`; `doc::{StatusDoc, EventDoc, SightingsDoc, RelaysDoc, RelayDoc, …}`; `sign::Signer` | core | v0.1 | 2,000 |
 | `net` | everything that talks to a relay: dial guard, one actor per relay, the per-address table, message codec, live, REQ walk, NIP-77 client, validation steps 1 to 3, SOCKS5, AUTH, sending signed events, the `User-Agent` | `dial::Guard`; `addr::Table`; `actor::{spawn(relay, url, Limits, Pool, Sink) -> Handle, Handle, Report, SessionEnd, Sink}`; `msg::{RelayMsg, ClientMsg}`; `walk::Walk`; `neg::Client`; `neg::ServerSet`; `validate`; `publish(url, bytes) -> Ack` | net | v0.1 | 3,800 |
-| `store` | ClickHouse and PostgreSQL for the record and its safety: migrations, the writer and the chain, the dedupe map and its fallback read, the governor, `doctor`, `scrub`, `reconcile`; the registry rows; backup with its manifest, `backup verify`, restore; `prune`; compaction; the repair after an unclean stop; the reader users and the `bb.*` views (migrations); the key reads behind `event` and `relay` (the `bb.*` lookup views); `bigbrotr sql`; the census writer; the test kit | `Store::connect`; `StoreCmd`; `writer::{Writer, Epoch, Transition, SessionRow, CursorMove}`; `chain::run`; `dedupe::{Map, Seen, KnownId}`; `governor::{run, decide, Signals, State}`; `backup::{run, verify, restore, Manifest}`; `prune`; `compact`; `lookup::{event, sightings, presence, relay, relays, sessions}`; `sql::run(statement, format)`; `pg::{collect_lock, relay_id, relays_to_collect, commit_epoch, cursor, wanted, marked_day, job, outbox, governor, relay_status, alerts}`; `canon` (the relay map, its dictionary and `relay alias`); feature `testkit` (`TempDb`) | store | v0.1 | 7,900 |
+| `store` | ClickHouse and PostgreSQL for the record and its safety: migrations, the writer and the chain, the dedupe map and its fallback read, the governor, `doctor`, `scrub`, `reconcile`; the registry rows; backup with its manifest, `backup verify`, restore; `prune`; compaction; the repair after an unclean stop; the reader users and the `bb.*` views (migrations); the key reads behind `event` and `relay` (the `bb.*` lookup views); `bigbrotr sql`; the census writer; the test kit | `Store::connect`; `StoreCmd`; `writer::{Writer, Epoch, Transition, SessionRow, CursorMove}`; `chain::run`; `dedupe::{Map, Seen, KnownId}`; `governor::{run, decide, Signals, State}`; `ops::{OpsCmd, backup, restore, compact, prune, doctor, scrub}` (lane store-ops); `migrations`, `schema`, `pg::rows` (lane store-schema); `lookup::{event, sightings, presence, relay, relays, sessions}`; `sql::run(statement, format)`; `pg::{collect_lock, relay_id, relays_to_collect, commit_epoch, cursor, wanted, marked_day, job, outbox, governor, relay_status, alerts}`; `canon` (the relay map, its dictionary and `relay alias`); feature `testkit` (`TempDb`) | store, store-schema, store-ops | v0.1 | 7,900 |
 | `query` | the query core for the CLI, the API, the web and the relay: read paths, budgets, cursors, presence and denominators, the statistics questions mapped to their tables, the cut and `as_of`, the arrival walk, the resolver of the web box; NIP-50 later | `Query::{meta, event, events, count, sightings, coverage, relay, relays, checks, sessions, author, stats, status, config, resolve}`; `Filter`, `Budget`, `Page`, `Cursor` | serve | v0.4 | 2,100 |
-| `serve` | the read surfaces: HTTP with OpenAPI, web pages, access modes, tokens, the signed cookie, quotas; later the archive relay | `ServeCmd`; `http`; `web`; `access`; `relay` | serve | v0.6 | 2,500, plus web 3,700 |
+| `serve` | the read surfaces: HTTP with OpenAPI, web pages, access modes, tokens, the signed cookie, quotas; later the archive relay | `ServeCmd`; `http`; `web`; `access`; `relay` | serve, web | v0.6 | 2,500, plus web 3,700 |
 | `census` | the life cycle loop and validation (v0.3); discovery, the alias test (validation step 4), checks, write probe, NIP-66 build and outbox delivery (v0.5); it calls `net::validate` for steps 1 to 3 | `CensusCmd`; `cycle::run`; `monitor::Check`; `nip66::build`; `outbox::deliver` | census | v0.3 | 2,500 |
-| `jobs` | heavy and periodic work on derived data under the governor: jobs per insert day and their replay rules, rebuilds, the coverage and loss tables, import, export, `keep`, `refetch`, graph | `JobsCmd`; `stats` (SQL files); `import`; `export`; `keep`; `refetch`; `graph` | data | v0.4 | 3,300 |
+| `jobs` | heavy and periodic work on derived data under the governor: jobs per insert day and their replay rules, rebuilds, the coverage and loss tables, import, export, `keep`, `refetch`, graph | `JobsCmd`; `stats` (SQL files); `io::{IoCmd, import, export, keep, refetch}`; `graph` | data, data-io | v0.4 | 3,300 |
 | `replay` | fake relays on real sockets, with hostile modes and a served log, for tests and the load test; never in the binary or the image | `bigbrotr-replay` CLI with `loadtest`; `Server::spawn(Config) -> Handle`; `Hostile`; `ServedLog` | measure | v0.1 | 400 |
-| `bigbrotr` | the binary and its library: CLI, `init`, reading of `bigbrotr.toml`, the text renderers of the documents, status and the alert rules, the `maintain` loop, keys; in `src/collect/` the `collect` role that joins net and store, the admission stage, the scheduler | `config::{Config, Derived}`; `init`; `render`; `status`; `alerts`; `maintain`; `key`; `collect::{run, admit, scheduler}`; `main.rs` | app; `src/collect/` in lane collect | v0.1 | 4,100 |
+| `bigbrotr` | the binary and its library: CLI, `init`, reading of `bigbrotr.toml`, the text renderers of the documents, status and the alert rules, the `maintain` loop, keys; in `src/collect/` the `collect` role that joins net and store, the admission stage, the scheduler | `config::{Config, Derived}`; `init`; `render`; `status`; `alerts`; `maintain`; `key`; `collect::{run, admit, scheduler}`; `main.rs` | app and deploy; `src/collect/` in lane collect | v0.1 | 4,100 |
 
 The sum is about 32,300 lines with `replay` and the web; without `replay` (never in the binary) and without the web templates, the product is about 28,200 lines of Rust, with an uncertainty of × 1.5 (estimate). Job SQL under `crates/jobs/sql/` (the analytics tables of v0.8 included) and migrations are not counted.
 
@@ -104,9 +104,9 @@ Decides: —
 | Release | Crates and modules added | Product lines added (estimate) | Product lines at the close (estimate) |
 |---|---|---|---|
 | v0.1 + v0.2 | `core` (parse, verify, levels, permits, URL rules, refusal class), `net` (dial, actor, live, REQ walk, NIP-77 client with `remote_ids`, per-address table), `store` (writer, chain, dedupe map, governor, doctor, scrub, reconcile), `bigbrotr` (CLI skeleton, config, status; `collect`, admission, scheduler with the spot checks, the `restricted` set and the live pause rule), `replay` | 11,400 | 11,400 |
-| v0.3 keep | `core::{nip19, relay_state, doc}` (the v0.3 documents); `net::validate`; `store::{backup, prune, compact, lookup, sql, canon}`, the registry rows, the relay map (the identity map until aliases exist), the repair after an unclean stop, the locator rebuild, the reader user and the base views; `census` (the minimal loop with the canary); `bigbrotr::{init, render, alerts, maintain, key}` (`key`: the identity key file that `init` makes; `status` with the verdict and the setup gaps), collect's `checks` rows, the live-first socket rule, the commands `event`, `relay show` (with `--checks`), `relay list`, `sql`, `backup`, `backup verify`, `restore`, `prune --before` | 5,700 | 17,100 |
+| v0.3 keep | `core::{nip19, relay_state, doc}` (the v0.3 documents); `net::validate`; `store::{ops::{backup, prune, compact}, lookup, sql, canon}`, the registry rows, the relay map (the identity map until aliases exist), the repair after an unclean stop, the locator rebuild, the reader user and the base views; `census` (the minimal loop with the canary); `bigbrotr::{init, render, alerts, maintain, key}` (`key`: the identity key file that `init` makes; `status` with the verdict and the setup gaps), collect's `checks` rows, the live-first socket rule, the commands `event`, `relay show` (with `--checks`), `relay list`, `sql`, `backup`, `backup verify`, `restore`, `prune --before` | 5,700 | 17,100 |
 | v0.4 read | `query` (all but search, with `as_of` and the coverage of each document); `jobs` (job per insert day, statistics and coverage tables with their failed windows, rebuilds, import, export, `keep`); the `by_arrival` locator; `core::doc` (the v0.4 documents); the commands `author`, `coverage`, `stats` (all but `delay`), `query`, `export`, `import`, `relay alias` | 5,250 | 22,350 |
-| v0.5 observatory | `census` (discovery, alias test, every check, write probe, NIP-66); `net::{socks, auth}`; `core::sign`; `jobs::refetch`, the loss table, the second statistics set (`delay_first`, `relay_lag`, `relay_loss_month`); `store::prune` (by kind, author, id, provenance); the commands `key`, `relay check`, `stats delay`, `refetch`, the monitor-only installation | 3,050 | 25,400 |
+| v0.5 observatory | `census` (discovery, alias test, every check, write probe, NIP-66); `net::{socks, auth}`; `core::sign`; `jobs::io::refetch`, the loss table, the second statistics set (`delay_first`, `relay_lag`, `relay_loss_month`); `store::ops::prune` (by kind, author, id, provenance); the commands `key`, `relay check`, `stats delay`, `refetch`, the monitor-only installation | 3,050 | 25,400 |
 | v0.6 surfaces | `serve` (HTTP, OpenAPI, access, tokens, cookie, quotas); the web pages (3,700 lines of Rust and templates, counted apart); the `reader_public` migration | 1,800 | 27,200 |
 | v0.7 to v0.10 | v0.7 settles the formats and reviews; v0.8 analytics as job SQL; v0.9 `serve::relay`, `query::search`; v0.10 `jobs::graph` | 1,000 | 28,200 |
 
@@ -118,13 +118,13 @@ crates/{core,net,store,query,serve,census,jobs,replay,bigbrotr}/
 crates/{core,net}/fuzz/                           cargo-fuzz projects, outside the workspace
 crates/<crate>/schemas/                           committed JSON Schemas of the settled documents whose type the crate defines
 crates/jobs/sql/                                  job SQL, one file per table and step
-migrations/clickhouse/, migrations/postgres/      lock schema; SCHEMA.md generated and committed
+migrations/clickhouse/, migrations/postgres/      lane store-schema; SCHEMA.md generated and committed
 deploy/                                           Compose pieces per role; optional observe and proxy profiles
 config/                                           example bigbrotr.toml, seeds.txt, cdn-ranges.txt, tracer-relays.txt
 tests/load/, tests/acceptance/                    load test (run), crash drill (crash-drill); held-out release checks, the oracles, run vX.Y
 gates/                                            studies that inform the layout before the v1.0 freeze (gates/density/run); the seed and CDN range builder (gates/seeds/); the project tool of the test corpus (gates/corpus/)
 compose.yaml                                      the development engines of the tests and the gate
-docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md
+docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the documentation site)
 tools/                                            gate, hooks/pre-push, longrun, status, merge-train, promote, next, tick, profile, signs, publish-issues
 ```
 
@@ -360,7 +360,7 @@ pub struct Admitted { event: Event, raw_len: u32, relay: RelayId, session: Sessi
 pub enum Check { Full, Fingerprint }          // full Schnorr check, or the 8-byte fingerprint of a verified signature
 impl Admitted { pub fn event(&self) -> &Event; pub fn relay(&self) -> RelayId; pub fn method(&self) -> Method;
                 pub fn fingerprint(&self) -> [u8; 8]; pub fn level(&self) -> Level; /* getters only */ }
-/// Size and shape, id recomputed (always, also for copies), then: a kind at `skip` is `Reject::Skipped` (counted as
+/// Shape, then the canonical size against `max_event_size`, id recomputed (always, also for copies), then: a kind at `skip` is `Reject::Skipped` (counted as
 /// unverified); an id for which `fingerprint` returns the fingerprint of this signature is accepted; any other gets a
 /// full Schnorr check. The level of the kind is applied after the checks.
 pub fn admit(r: &Received, policy: &KindPolicy, fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>)
@@ -373,6 +373,7 @@ The closure is the dedupe map lookup: `core` stays without I/O, and an id the ma
 - `Reject` carries the reason from the closed list of [collect.md#verification](collect.md#verification) (`too_large`, `bad_json`, `duplicate_key`, `missing_field`, `bad_field`, `bad_id`, `bad_sig`), plus `Skipped`, which is counted but is not an error. A rejected message leaves no row, only a counter per relay and reason. `out_of_filter` is decided by the admission stage of `bigbrotr::collect`, which knows the session filter.
 - BigBrotr verifies with `sha2` and `secp256k1` directly. It uses no verification cache of any library: a cache in a Nostr library passed forged events (RUSTSEC-2026-0224).
 - A differential test compares `admit` with the verification of the `nostr` crate, a dev-dependency only, on generated events and pathological cases (JSON escapes, U+2028, large numbers in `created_at`, empty tags, non-normalized Unicode, kind 65,536 and `created_at` −1 refused). The two must agree on every input.
+- `admit::size_is_canonical`: the same event sent compact, with extra whitespace and with `\uXXXX` escapes gets one size and one verdict; an event of exactly `max_event_size` canonical bytes passes, and one byte more is `too_large`.
 
 Release: v0.1.
 
@@ -395,14 +396,14 @@ One capability is one module with its name. The table becomes `docs/CODEMAP.md` 
 | Write chain, epochs, cursors | `store::{writer, chain, pg}` | collect | v0.1; `by_arrival` in the `events` step v0.4 |
 | Byte permits, governor, per-relay limits | `core::permit`, `store::governor`, `net::actor` | collect | v0.2 |
 | Scheduler: windows, fairness, spot checks, the `restricted` set, revisits, audit | `bigbrotr::collect::scheduler` | collect | v0.2; audit v0.5 |
-| migrate, doctor, scrub, reconcile | `store::cmd` | CLI, migrate | v0.1 to v0.2 |
+| migrate, doctor, scrub, reconcile | `store::migrations` (migrate), `store::ops` (doctor, scrub, reconcile) | CLI, migrate | v0.1 to v0.2 |
 | URL rules, relay identity | `core::url` | collect, CLI, census | v0.1 rules; settled at the v0.2 close; frozen at v1.0 |
 | Relay map (`relay_canon`, the `canon` dictionary, the version in the cut), `relay alias` | `store::canon`, `migrations/` | maintain, CLI | v0.3 (the map, identity until aliases exist); v0.4 (`relay alias`, `RelayMapCycle`) |
 | Relay registry, candidate validation steps 1 to 3 ([census.md#validation](census.md#validation)) | `net::validate` (the attempt), `store::pg` (the rows), `census::cycle` | census, CLI `relay add` | v0.3 |
 | Relay state and health rule (life cycle) | `core::relay_state`, `census::cycle` | census only | v0.3 |
-| Backup with its manifest, `backup verify`, restore | `store::backup` | maintain, CLI | v0.3 |
-| Compaction, the repair after an unclean stop | `store::compact`, `bigbrotr::maintain` | maintain | v0.3 |
-| `prune` | `store::prune` | CLI | v0.3 (`--before`); v0.5 (kind, author, id, provenance) |
+| Backup with its manifest, `backup verify`, restore | `store::ops::backup` | maintain, CLI | v0.3 |
+| Compaction, the repair after an unclean stop | `store::ops::compact`, `bigbrotr::maintain` | maintain | v0.3 |
+| `prune` | `store::ops::prune` | CLI | v0.3 (`--before`); v0.5 (kind, author, id, provenance) |
 | Status, alert rules, notify URL, heartbeat | `bigbrotr::{status, alerts, maintain}`, `*/metrics.rs`, `deploy/observe/` (optional) | all; maintain evaluates | v0.2 status; v0.3 verdict, setup gaps, alerts |
 | Read-only SQL (users, views) | `migrations/`, `store::sql` | ClickHouse, CLI | v0.3 (`reader`); v0.6 (`reader_public`) |
 | NIP-19 inputs and coordinates | `core::nip19` | CLI, serve | v0.3 |
@@ -410,10 +411,10 @@ One capability is one module with its name. The table becomes `docs/CODEMAP.md` 
 | Key reads of `event` and `relay`, the checks page of a relay | `store::lookup` (over the `bb.*` lookup views) | CLI; `query` from v0.4 | v0.3 |
 | Query core: read paths, budgets, presence, denominators, statistics questions, cut, arrival walk, resolver | `query` | CLI, serve | v0.4 |
 | Jobs per insert day, coverage tables, rebuilds | `jobs::stats`, `crates/jobs/sql/` | maintain | v0.4 first set; v0.5 second set and loss |
-| Import, export, `keep` | `jobs::{import, export, keep}` | CLI, maintain | v0.4 |
+| Import, export, `keep` | `jobs::io::{import, export, keep}` | CLI, maintain | v0.4 |
 | Test data from the test corpus: parts of it as an export folder, the fixtures ([the project tool](#corpus-tool)) | `gates/corpus/` (outside the binary and the image) | tests | when a test needs it |
 | Seed list and CDN ranges (`config/seeds.txt`, `config/cdn-ranges.txt`) | `gates/seeds/` (outside the binary: measures the staging instance, fetches the ranges that CDN providers publish) | the project, a refresh PR before each release | v0.3 |
-| `refetch` | `jobs::refetch` | CLI, maintain | v0.5 |
+| `refetch` | `jobs::io::refetch` | CLI, maintain | v0.5 |
 | Discovery, the alias test, checks, write probe | `census::{discover, alias, monitor, probe}` | census | v0.5 |
 | Keys and NIP-66 publishing | `core::sign`, `bigbrotr::key`, `census::{nip66, outbox}` | census, CLI, `init` | v0.3 (the identity key file that `init` makes); v0.5 (signing, the `key` commands, NIP-66) |
 | Tor, AUTH | `net::{socks, auth}` | collect, census | v0.5 |
@@ -502,13 +503,13 @@ migrations/
   postgres/0001_record.sql     -- the v0.1 tables: host, relay, cursor, batch, job, session_id
   postgres/0002_….sql          -- v0.2 adds wanted, governor, relay_status, marked_day; and so on per release
   SCHEMA.md                    -- generated by bigbrotr schema docs and committed (one of the two committed generated kinds)
-crates/store/src/migrations.rs -- include_str! of a static list; a test checks the list equals the directory
+crates/store/src/migrations/   -- include_str! of a static list; a test checks the list equals the directory
 crates/jobs/sql/*.sql          -- job SQL next to the crate that runs it
 crates/<crate>/schemas/*.json  -- JSON Schema of each settled document, committed (the other kind); additive changes only, or a plan pull request before v1.0
 ```
 
 - The first migration of each engine holds only the v0.1 tables; each later release adds its tables in a new numbered file (the `transitions` table at v0.5, with its first measured rows; the reader user and the base views at v0.3; `reader_public` at v0.6). A file is never edited after it is merged. COMMENT is the only schema text, and every column names its codec.
-- Migrations live at the root, visible to SQL users, under the `schema` lock. The binary embeds them, so an installer needs no source.
+- Migrations live at the root, visible to SQL users, in the lane `store-schema`. The binary embeds them, so an installer needs no source.
 - Each file declares `online` or `heavy`; a test checks that an `ALTER` that rewrites data is declared `heavy` ([deploy.md](deploy.md)).
 - Tests on the migrations: `list_equals_directory`, `every_column_names_a_codec`, `schema_md_is_fresh`, `rewriting_alter_is_declared_heavy`.
 - The settled DDL in code ([data.md#freeze](data.md#freeze), rows of [docs/EXIT.md#v0.2](../EXIT.md#v0.2)): `schema::tables_match_data_md` compares the migrated tables with the DDL of `data.md`; `schema::frozen_ddl_hash` holds two pinned SHA-256 values over the settled DDL items, one pinned at the v0.2 close (logical items) and one at the v0.3 close (physical items). So a pull request that changes a settled item in both the migrations and `data.md` still fails; only the plan pull request that decides the change updates the pinned value. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) leaves both values as they are. The items freeze at v1.0. Two store tests gate the logical settle without a later stage: `schema::src_rows_stay_apart` (rows with `src` 0 and N on one key stay apart after `OPTIMIZE FINAL`, `min(first_seen)` is kept per `src`, one `DELETE … WHERE src = N` removes only N) and `schema::canon_map_equals_merged` (on a fixture, the pair count from address rows through `dictGetOrDefault` equals the count from the merged rows).
@@ -625,7 +626,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.4 | `chain::by_arrival_never_skipped`, `arrival_walk_survives_locator_skip` | [flow.md#epoch](flow.md#epoch), [data.md#locators](data.md#locators) |
 | v0.4 | `relay_map_undo` | [data.md#canonical](data.md#canonical) |
 | v0.3 | `prune_keeps_statistics` (with `prune --before`; one `keep` round from v0.4, `prune --kind` from v0.5) | [config.md#prune](config.md#prune) |
-| v0.4 | `keep_removes_whole_months` | [config.md#keep](config.md#keep), [config.md#prune](config.md#prune), [docs/EXIT.md#v0.4](../EXIT.md#v0.4) row 12 |
+| v0.4 | `keep_removes_whole_months` | [config.md#keep](config.md#keep), [config.md#prune](config.md#prune), [docs/EXIT.md#v0.4](../EXIT.md#v0.4) row 11 |
 | v0.4 | `cycle::operator_alias` | [census.md#exit-tests](census.md#exit-tests) |
 | v0.5 | `audit::walk_gone_rows` | [collect.md#audit](collect.md#audit) |
 | v0.5 | `probe::read_back_authenticated` (replay mode `AuthorOnly`) | [census.md#exit-tests](census.md#exit-tests) |
@@ -707,7 +708,7 @@ let net = replay::Server::spawn(replay::Config {
 | Hostile relay | What it does | Expected behaviour | Release |
 |---|---|---|---|
 | `Flood` | 242 months of history at 5,000 events/s | per-relay limit (live 500/s, burst 5,000) and history credit: it does not starve the others; cold parts bounded per epoch | v0.2 |
-| `Huge` | one 64 MiB message | over 512 KiB (2 MiB in NIP-77): request closed, gap marker, reconnect; memory does not rise | v0.2 |
+| `Huge` | one 64 MiB message | over the message limit (`max_event_size` + 1 KiB; 2 MiB in NIP-77): request closed, message-limit gap, reconnect; memory does not rise | v0.2 |
 | `BadSigs` | 10,000 wrong signatures per second | above 1% invalid: disconnect, wait from 15 min; a counter, never a sighting | v0.2 |
 | `ForgedCopy` | serves a known id with a different, invalid signature | the fingerprint differs, the full check fails, no sighting | v0.2 |
 | `Slow` | 1 byte per second | 30 s of silence inside a request: gap marker; the permit returns to the pool | v0.2 |
@@ -750,11 +751,11 @@ Tests next to the rows. A test with an exit row has its pass value there and onl
 | Load test rows 0 to 7 | [flow.md#load-test](flow.md#load-test): steps of 20 min on the replay server, row 3 for 1 h | [docs/EXIT.md#load-test](../EXIT.md#load-test) | fast (replay) | `loadtest` | v0.2 (rows 0 to 5), v0.3 (rows 6 and 7) |
 | Scale | 5,000 registered relays and 2,500 live sockets on the replay server, 1 × live, the computed `connections` | one step of 20 min: [EXIT v0.3](../EXIT.md#v0.3) row 2; the whole test: [EXIT v1.0](../EXIT.md#v1.0); per-address limits respected | one step fast; the whole test long (timeout 12 h) | `scale` | v0.3 (one step); v1.0 (the whole test) |
 | Smallest supported memory | load test rows 1, 3, 4, 7 at `memory = "6GB"`, `--relays seeds:20`, units scaled ([config.md#init-tests](config.md#init-tests)) | [EXIT v0.3](../EXIT.md#v0.3) row 14 (`v0.3-smallmem.sh`) | fast (replay, about 2 h) | `loadtest` | v0.3 |
-| Read load | writer at 300 k sightings/s and 20 k events/s; 128 clients of the `bb.*` lookup views as `reader` (the reads of `event` and `relay show`); 32 clients of heavy SQL scans as `reader` | [EXIT v0.3](../EXIT.md#v0.3) row 17; through `serve`: [EXIT v0.6](../EXIT.md#v0.6) row 7 | fast (replay) | `loadtest` | v0.3; v0.6 again with the point reads through `serve` |
-| Public load | `public` mode: anonymous reads from 1,000 client addresses at the per-address limits plus 10,000 addresses of one IPv6 /48, writer at 10 × live; during the load, one token request per second and `bigbrotr event` and `bigbrotr sql` from the operator | [EXIT v0.6](../EXIT.md#v0.6) row 6 | fast (replay) | `loadtest` | v0.6 |
+| Read load | writer at 300 k sightings/s and 20 k events/s; 128 clients of the `bb.*` lookup views as `reader` (the reads of `event` and `relay show`); 32 clients of heavy SQL scans as `reader` | [EXIT v0.3](../EXIT.md#v0.3) row 17; through `serve`: [EXIT v0.6](../EXIT.md#v0.6) row 6 | fast (replay) | `loadtest` | v0.3; v0.6 again with the point reads through `serve` |
+| Public load | `public` mode: anonymous reads from 1,000 client addresses at the per-address limits plus 10,000 addresses of one IPv6 /48, writer at 10 × live; during the load, one token request per second and `bigbrotr event` and `bigbrotr sql` from the operator | [EXIT v0.6](../EXIT.md#v0.6) row 5 | fast (replay) | `loadtest` | v0.6 |
 | Full-density month | one month at 10 G sightings written and read on the engines (the density study); one `OPTIMIZE FINAL` of a full-density `events` partition; lookups at 1, 10, 30 and 100 parts | [EXIT v1.0](../EXIT.md#v1.0), start values: chain under 50% of the epoch at 1 × live; compaction of the month fits in free disk; the reads of [api.md](api.md#read-paths) within 2 × the test corpus values | long (timeout 12 h) | `density` (`gates/density/run`) | the study now, in parallel with the build; v1.0 (the pass row) |
 | Many months | 6 months at full density, then a simulated history sync that inserts into all 6 at once; about 200 GB on `/work` at 3.38 B per sighting row and about 3 days of run (estimates) | [EXIT v1.0](../EXIT.md#v1.0) | long (timeout 96 h) | `multimonth` | v1.0 |
-| Parquet round trip | types: every column type of one test corpus partition through Parquet and DuckDB; full density: export and import of the full-density month in several orders | equal types; equal rows | types fast; full density long | none (types); `density` (full density) | types: the study, in parallel with the build; full density: with the export command from v0.4, a row of [EXIT v1.0](../EXIT.md#v1.0) |
+| Parquet round trip | types: every column type of one test corpus partition through Parquet and DuckDB; full density: export and import of the full-density month in several orders | equal types; equal rows | types fast; full density long | none (types); `density` (full density) | types: measured by the study ([DECISIONS.md](../../DECISIONS.md)); full density: with the export command from v0.4, a row of [EXIT v1.0](../EXIT.md#v1.0) |
 | Target disks | rows 1 to 4, the disk stall test of the engine probe and event-by-id p95 truly cold, on the disk class the product exit names (two mirrored SATA SSDs) | [EXIT v1.0](../EXIT.md#v1.0) | long | none: the owner's host | an owner step of v1.0 |
 
 Reference measurements on the development disk: at 300 k sightings/s and 20 k events/s the chain took 0.59 s at p50 and 1.03 s at p95 (measured); point reads kept the writer at full rate up to 128 clients (measured); one large burst of writes stalled the host disk for 8 minutes (measured).
@@ -819,7 +820,7 @@ Software families. The run harnesses and the exit rows take the family of a rela
 
 Runs on staging (65 minutes at a stage, 72 hours and 7 days at v1.0). The 65-minute runs are fast rows of v0.1, v0.2 and v0.3 ([EXIT v0.1](../EXIT.md#v0.1) row 1, [EXIT v0.2](../EXIT.md#v0.2) row 4, [EXIT v0.3](../EXIT.md#v0.3) row 1). The 72-hour and 7-day runs are long: they are rows of [EXIT v1.0](../EXIT.md#v1.0), and no stage v0.1 to v0.10 waits for them; the soak runs beside the stages ([The soak on staging](#staging)). The script's `start` mode, run when the run starts, writes `RUN_START` (Unix ms) into the run folder; the check counts only what was written since then, through its own SQL, so a record left on the same volumes by an earlier run counts for nothing. v1.0 gets its tag only after its long runs pass on the code of the tag. If a long run fails, the fix merges and the run starts again from zero. During a run, only a merge that changes the record path restarts it: `crates/core/`, `crates/net/`, `crates/store/`, `crates/bigbrotr/src/collect/`, `migrations/`. A change to reads, jobs, the rest of the CLI, the web pages, docs or tools does not.
 
-Upgrades. The three upgrade rows U1 to U3 of [docs/EXIT.md](../EXIT.md) have one script each: `vX.Y-upgrade.sh` (upgrade and rollback), `vX.Y-upgrade-busy.sh` (the upgrade while a backup copies a base), `vX.Y-config.sh` (the previous `bigbrotr.toml` passes `config check`). From v0.4 they are fast rows of each stage, on a data set of 10 minutes of collect; because no stage before v1.0 keeps data, the refusal of `migrate` after a change of a settled item is a pass too. At v1.0 the same rows run at size as one chain over the tags of the stages ([EXIT v1.0](../EXIT.md#v1.0)). From v1.0 upgrades are supported from the release before only ([deploy.md#upgrade](deploy.md#upgrade)).
+Upgrades. The two upgrade rows of each stage from v0.4 ([docs/EXIT.md](../EXIT.md#upgrades)) test the mechanism only, because no stage before v1.0 keeps data: `vX.Y-upgrade.sh` (U1: `migrate` applies every migration of the stage to an empty database) and `vX.Y-upgrade-refuse.sh` (U2: `migrate` on a database of the stage before exits 2, writes nothing and names the rebuild). No stage before v1.0 checks an older `bigbrotr.toml`. The upgrade and the rollback with data kept, and the upgrade during a backup, run once at size at v1.0, from the v0.10 tag ([EXIT v1.0](../EXIT.md#v1.0) rows 11 and 12). From v1.0 upgrades are supported from the release before only ([deploy.md#upgrade](deploy.md#upgrade)).
 
 ```sh
 # tests/acceptance/v0.1-collect.sh (the check part, abridged): row 1 of docs/EXIT.md#v0.1
@@ -841,7 +842,7 @@ $BB doctor --json | jq -e '.format == "bigbrotr.doctor/1"
 
 The counts come from the script's own SQL since `RUN_START`; the invariants come from the `bigbrotr.doctor/1` document ([cli.md#doctor](cli.md#doctor)), whose committed schema keeps its field names ([SQL and migrations](#migrations)). Its companion `tests/acceptance/v0.1-oracle.sh` runs the live oracle above.
 
-Release: v0.1 (the scripts of v0.1, `run vX.Y`, the live oracle); v0.2 (the history and NIP-77 oracles); v0.4 (the upgrade rows on a data set of minutes); v1.0 (the 72-hour and 7-day runs, the upgrade rows at size as a chain over the stages).
+Release: v0.1 (the scripts of v0.1, `run vX.Y`, the live oracle); v0.2 (the history and NIP-77 oracles); v0.4 (the upgrade rows U1 and U2); v1.0 (the 72-hour and 7-day runs, the upgrade and rollback with data kept from the v0.10 tag).
 
 Decides: the release close rule (held-out scripts; a failed long run restarts from zero; only the record path restarts a run).
 
@@ -853,16 +854,16 @@ The tests that start in each release, and a summary of its held-out exit checks.
 | Release | Tests that start | Exit checks (held-out, `tests/acceptance/`) |
 |---|---|---|
 | v0.1 tracer | unit, property, differential, vectors, fuzz `event_parse`, `relay_msg`, `url_canonical`; integration of the chain; replay (live); `layers`; logs | 65 min on 20 tracer relays; the live oracle; scrub; the vectors; CI under 10 min ([EXIT v0.1](../EXIT.md#v0.1)) |
-| v0.2 engine | hostile relays (`Refuse`, `DropWhenUnread`, `EmptyAnswer`, `HideFromSet` and the restricted kinds of `AuthorOnly` included); fuzz `neg_msg`; load test rows 0 to 5; crash drill (epochs, gaps inside marked days); the spot checks with ids held elsewhere, `presence::restricted_is_unknown`, `live::no_thrash_above_bucket`; the tests of the settled DDL `schema::tables_match_data_md`, `schema::frozen_ddl_hash`, `schema::src_rows_stay_apart`, `schema::canon_map_equals_merged`; mutants | load test rows 0 to 5; the crash drill, 20 cycles; the 65-min run on 200 relays since `RUN_START` with the live oracle; the history oracle on 20 relays of that run, 5 families (families from the test corpus NIP-11); NIP-77 on 5 relays of that run with bytes per remote id; the logical model settled (the gate tests pin its hash) ([EXIT v0.2](../EXIT.md#v0.2)) |
-| v0.3 keep | fuzz `nip19`; `text_renders_from_document`, `presence_words_match_bb_presence`, `collect_never_writes_relay_state`, `evidence::collect_rows_are_checks`, `backup_verify_restores_counts`, `backup_expiry_keeps_bases`, `relays::live_first_under_memory`, `init::golden_files`, `init::refuses_below_smallest_memory`, `alerts::every_rule_has_fix_and_anchor`; load test rows 6 and 7; crash drill with 0 locator gaps; the scale harness; smallest supported memory; read load (SQL); the scan views under the reader limits | the 65-min run on every relay of the registry with its census part; one step of scale; upgrade and rollback on a data set of minutes; install on a clean host with `init` and 1 h of collect; backup, `backup verify` and restore on an empty host, of 10 min of collect; the estimate that `init` prints; the age of the seed list (the first list from one validation pass of at least 6 h) and of the CDN range file; the census tests and the outage drill with collect running; load test rows 6 and 7; the crash drill after the repair; smallest memory on replay; alerts leave the host; retention keeps bases; the physical layout settled (the gate tests pin its hash) ([EXIT v0.3](../EXIT.md#v0.3)) |
-| v0.4 read | fuzz `filter_json`, `cursor`; `budget_refuses_before_running`, `count_is_exact_after_replay`, `stats_as_of_after_rebuild`, `coverage_tables_equal_sessions` (reasons included), `arrival_walk_survives_locator_skip`, `relay_map_undo`, `keep_removes_whole_months`; crash drill with statistics, `author_kind`, `current` and `by_arrival`; mutants on `query` | upgrade rows U1 to U3 from v0.3 on a data set of minutes; A01 to A08 equal on two installations after the round trip of an export (an import at size at v1.0); export then import gives the same rows; the crash drill with the statistics; the arrival walk read measured; the relay map undo through `relay alias --none`; `keep` by duration and by size; the cost of the replication denominator at an earlier cut measured ([EXIT v0.4](../EXIT.md#v0.4)) |
-| v0.5 observatory | fuzz `nip11_doc`; `CatchAll`, `Rebind` (NIP-11), `AuthorOnly` (`probe::read_back_authenticated`); census checks; the audit and its transitions; `loss_table_equals_audit_rows` | upgrade from v0.4 on a data set of minutes; the audit gate tests on replay relays; the census on replay relays and on real relays (about 2 h) ([census.md#exit-tests](census.md#exit-tests)); NIP-66 events valid for readers ([EXIT v0.5](../EXIT.md#v0.5)) |
-| v0.6 surfaces | fuzz `http_filter`; `relay_path_vs_subresource`, `public_hides_secret_paths`, `cli_equals_http`, `public_budget_enforced_by_engine`, `public_reads_scan_views`; access modes, tokens, the cookie, trusted proxies; output escaping; public load; read load through `serve` | upgrade from v0.5 on a data set of minutes; the public load with the operator check; the read load through `serve`; going public behind the proxy; every documentation example against a real instance; the accessibility check on the demo; arm64 images start ([EXIT v0.6](../EXIT.md#v0.6)) |
-| v0.7 stable | a schema diff of `/v1`, the `--json` documents, the views and the configuration against the settled v0.7 forms | upgrade from v0.6 on a data set of minutes; independent review of every critical mechanism not yet reviewed; SBOM and build attestation ([EXIT v0.7](../EXIT.md#v0.7)) |
-| v0.8 analytics | the analytics tables against direct queries | upgrade from v0.7 on a data set of minutes ([EXIT v0.8](../EXIT.md#v0.8)) |
-| v0.9 protocols | fuzz `relay_client_msg`; relay conformance | upgrade from v0.8 on a data set of minutes; strfry syncs by NIP-77; the relay equals HTTP on 1,000 filters ([EXIT v0.9](../EXIT.md#v0.9)) |
-| v0.10 graph | the graph jobs against a reference computation | upgrade from v0.9 on a data set of minutes ([EXIT v0.10](../EXIT.md#v0.10)) |
-| v1.0 validate | no new test: the long jobs of `tools/longrun` and the runs on staging | every long proof, the rows of [EXIT v1.0](../EXIT.md#v1.0), which hold the pass values: 1 the 72 h run on 200 relays and 2 the 7-day run on every relay of the registry, since `RUN_START`, each with the live oracle and the refusal measure; 3 the census in the 7-day run, every check on at least 1,500 relays; 4 the estimate check (±30%); 5 the scale test; 6 the full-density month with its export and import; 7 the multi-month test; 8 the run on the target disks (owner step); 9 the restore drill at size; 10 the seed list validated over days and its first refresh; 11 to 13 the upgrade and rollback chain across the tags of the stages (U1), the upgrade during a backup at size (U2) and each old configuration along the chain (U3); 14 the record-path review in reviewer mode `record`; 15 the security review of the whole; 16 a full audit round with its completeness check; 17 both freezes; 18 72 h at the smallest memory; 19 the import at size. The first production install is an owner step of `ROADMAP.md`, not an exit row |
+| v0.2 engine | hostile relays (`Refuse`, `DropWhenUnread`, `EmptyAnswer`, `HideFromSet` and the restricted kinds of `AuthorOnly` included); fuzz `neg_msg`; load test rows 0 to 5; crash drill (epochs, gaps inside marked days); the spot checks with ids held elsewhere, `live::no_thrash_above_bucket`; the tests of the settled DDL `schema::tables_match_data_md`, `schema::frozen_ddl_hash`, `schema::src_rows_stay_apart`, `schema::canon_map_equals_merged`; mutants | load test rows 0 to 5; the crash drill, 20 cycles; the 65-min run on 200 relays since `RUN_START` with the live oracle; the history oracle on 20 relays of that run, 5 families (families from the test corpus NIP-11); NIP-77 on 5 relays of that run with bytes per remote id; the logical model settled (the gate tests pin its hash) ([EXIT v0.2](../EXIT.md#v0.2)) |
+| v0.3 keep | fuzz `nip19`; `presence::restricted_is_unknown`, `text_renders_from_document`, `presence_words_match_bb_presence`, `collect_never_writes_relay_state`, `evidence::collect_rows_are_checks`, `backup_verify_restores_counts`, `backup_expiry_keeps_bases`, `relays::live_first_under_memory`, `init::golden_files`, `init::refuses_below_smallest_memory`, `alerts::every_rule_has_fix_and_anchor`; load test rows 6 and 7; crash drill with 0 locator gaps; the scale harness; smallest supported memory; read load (SQL); the scan views under the reader limits | the 65-min run on every relay of the registry with its census part; one step of scale; upgrade and rollback on a data set of minutes; install on a clean host with `init` and 1 h of collect; backup, `backup verify` and restore on an empty host, of 10 min of collect; the estimate that `init` prints; the age of the seed list (the first list from one validation pass of at least 6 h) and of the CDN range file; the census tests and the outage drill with collect running; load test rows 6 and 7; the crash drill after the repair; smallest memory on replay; alerts leave the host; retention keeps bases; the physical layout settled (the gate tests pin its hash) ([EXIT v0.3](../EXIT.md#v0.3)) |
+| v0.4 read | fuzz `filter_json`, `cursor`; `budget_refuses_before_running`, `count_is_exact_after_replay`, `stats_as_of_after_rebuild`, `coverage_tables_equal_sessions` (reasons included), `arrival_walk_survives_locator_skip`, `relay_map_undo`, `keep_removes_whole_months`; crash drill with statistics, `author_kind`, `current` and `by_arrival`; mutants on `query` | upgrade rows U1 and U2: the migrations on an empty database, a v0.3 database refused; A01 to A08 equal on two installations after the round trip of an export (an import at size at v1.0); export then import gives the same rows; the crash drill with the statistics; the arrival walk read measured; the relay map undo through `relay alias --none`; `keep` by duration and by size; the cost of the replication denominator at an earlier cut measured ([EXIT v0.4](../EXIT.md#v0.4)) |
+| v0.5 observatory | fuzz `nip11_doc`; `CatchAll`, `Rebind` (NIP-11), `AuthorOnly` (`probe::read_back_authenticated`); census checks; the audit and its transitions; `loss_table_equals_audit_rows` | upgrade rows U1 and U2 (a v0.4 database refused); the audit gate tests on replay relays; the census on replay relays and on real relays (about 2 h) ([census.md#exit-tests](census.md#exit-tests)); NIP-66 events valid for readers ([EXIT v0.5](../EXIT.md#v0.5)) |
+| v0.6 surfaces | fuzz `http_filter`; `relay_path_vs_subresource`, `public_hides_secret_paths`, `cli_equals_http`, `public_budget_enforced_by_engine`, `public_reads_scan_views`; access modes, tokens, the cookie, trusted proxies; output escaping; public load; read load through `serve` | upgrade rows U1 and U2 (a v0.5 database refused); the public load with the operator check; the read load through `serve`; going public behind the proxy; every documentation example against a real instance; the accessibility check on the demo; arm64 images start ([EXIT v0.6](../EXIT.md#v0.6)) |
+| v0.7 stable | a schema diff of `/v1`, the `--json` documents, the views and the configuration against the settled v0.7 forms | upgrade rows U1 and U2 (a v0.6 database refused); independent review of every critical mechanism not yet reviewed; SBOM and build attestation ([EXIT v0.7](../EXIT.md#v0.7)) |
+| v0.8 analytics | the analytics tables against direct queries | upgrade rows U1 and U2 (a v0.7 database refused) ([EXIT v0.8](../EXIT.md#v0.8)) |
+| v0.9 protocols | fuzz `relay_client_msg`; relay conformance | upgrade rows U1 and U2 (a v0.8 database refused); strfry syncs by NIP-77; the relay equals HTTP on 1,000 filters ([EXIT v0.9](../EXIT.md#v0.9)) |
+| v0.10 graph | the graph jobs against a reference computation | upgrade rows U1 and U2 (a v0.9 database refused) ([EXIT v0.10](../EXIT.md#v0.10)) |
+| v1.0 validate | no new test: the long jobs of `tools/longrun` and the runs on staging | every long proof, the rows of [EXIT v1.0](../EXIT.md#v1.0), which hold the pass values: 1 the 72 h run on 200 relays and 2 the 7-day run on every relay of the registry, since `RUN_START`, each with the live oracle and the refusal measure; 3 the census in the 7-day run, every check on at least 1,500 relays; 4 the estimate check (±30%); 5 the scale test; 6 the full-density month with its export and import; 7 the multi-month test; 8 the run on the target disks (owner step); 9 the restore drill at size; 10 the seed list validated over days and its first refresh; 11 and 12 the upgrade and rollback with data kept from the v0.10 tag and the upgrade during a backup at size; 13 the record-path review in reviewer mode `record`; 14 the security review of the whole; 15 a full audit round with its completeness check; 16 both freezes; 17 72 h at the smallest memory; 18 the import at size. The first production install is an owner step of `ROADMAP.md`, not an exit row |
 
 Release: as in the table.
 
@@ -917,7 +918,7 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 
 - Only T1 blocks a merge (the required status `gate/full`); T0 stops a push early. `main` advances only through `tools/promote`, to a commit whose T2 run is green.
 - Every branch, and every pull request from a fork, is gated by `tools/gate full <commit>` on the development machine. Hosted CI runs the same script with the same engine versions and the same `compose.yaml`; it never runs on a pull request.
-- Nothing generated is committed, with two exceptions: `SCHEMA.md` (store lane) and the JSON Schemas of the settled documents, each in the lane of the crate that defines its type ([SQL and migrations](#migrations)). So two lanes never conflict on a generated file, and a settled document cannot lose or change a key without a red gate.
+- Nothing generated is committed, with two exceptions: `SCHEMA.md` (lane `store-schema`) and the JSON Schemas of the settled documents, each in the lane of the crate that defines its type ([SQL and migrations](#migrations)). So two lanes never conflict on a generated file, and a settled document cannot lose or change a key without a red gate.
 - The memory budget in `tools/profile` counts the real limits: gates at a time × the memory of one full gate + the largest longrun stack (its Compose limits) + staging + the development engines ≤ 90% of the machine's memory. The memory of one full gate is measured: `tools/profile --measure-host` records the peak of the resident set sizes of one gate's process tree (`gate_kb` in `tools/project.json`), and the budget counts it × 1.25 (start value); while nothing is measured, it is the 16 GB of `LIMIT` in `tools/gate`, and `tools/profile` says "gate memory: assumed". The staging size is the `memory` of the staging `bigbrotr.toml` of the release under test (start values: v0.1 6 GB, v0.2 8 GB, v0.3 its computed need, [deploy.md#staging](deploy.md#staging)); `tools/profile --check` reads it and lowers the number of gates at a time to fit (with the assumed 16 GB per gate, 2 gates while staging holds 16 GB: 2 × 16 + 9 + 16 = 57 GB). `tools/longrun` refuses a job that does not fit. Staging and the measurement jobs get separate cores, or staging pauses during a measurement.
 - A flaky test goes into quarantine with an issue, never into a retry loop.
 - A longrun job runs only when the path it needs is in `dev` and one of its paths changed since its last result. No agent waits for a long check: the result comes later, as an issue or a green row in `tools/status`.
@@ -1027,37 +1028,41 @@ A lane is a set of paths. Lanes do not share files, and one agent at a time work
 
 | Lane | Paths | Owns | From |
 |---|---|---|---|
-| gates | `gates/` | studies and their results; the project tool of the test corpus | v0.1 |
-| measure | `crates/replay/`, `tests/load/` | replay server, served log, load test report | v0.1 |
-| core | `crates/core/` | the event, `Admitted`, the permits, URL rules, the refusal class, NIP-19, the documents and the committed schemas of those it defines | v0.1 |
-| net | `crates/net/` | the actor, the codec, the dial guard, the per-address table, validation steps 1 to 3 | v0.1 |
-| store | `crates/store/`, `migrations/`, `deploy/clickhouse/` | the schema, `SCHEMA.md`, the writer, backup and restore, prune, the relay map, the database commands, the key reads, the schema of `doctor/1` | v0.1 |
-| app | `crates/bigbrotr/` except `src/collect/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/observe/`, `deploy/proxy/` | the CLI, `init`, the configuration file, the text renderers, status and alerts, the `maintain` loop | v0.1 |
-| collect | `crates/bigbrotr/src/collect/` | the `collect` role, the admission stage, the scheduler | v0.1 |
-| census | `crates/census/`, `deploy/census.yaml` | the life cycle loop, checks, NIP-66 format | v0.3 |
-| data | `crates/jobs/`, `deploy/maintain.yaml` | job SQL, export and import formats | v0.4 |
-| serve | `crates/query/` (v0.4), `crates/serve/` and `deploy/serve.yaml` (v0.6) | the query core first; the API, the web interface and the access modes at v0.6 | v0.4 |
+| gates | `gates/` | studies and their results; the project tools `gates/seeds/`, `gates/corpus/` | v0.1 |
+| measure | `crates/replay/`, `tests/load/` | replay server, load test report | v0.1 |
+| core | `crates/core/` | the event, `Admitted`, URL rules, permits, the documents | v0.1 |
+| net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | v0.1 |
+| store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | v0.1 |
+| store-schema | `migrations/`, `deploy/clickhouse/`, `crates/store/src/migrations/`, `crates/store/src/schema/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/` | the migrations (tables, users, `bb.*` views), the ledger and `migrate`, the settled-DDL tests, `SCHEMA.md`, the coordination row functions | v0.1 |
+| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json` | backup and its manifest, `backup verify`, restore, compaction, prune, the repair, `doctor`, `scrub` (`OpsCmd`) | v0.1 |
+| app | `crates/bigbrotr/` | the CLI, the configuration file, `init`, render, status, alerts, `maintain`, keys | v0.1 |
+| deploy | `crates/bigbrotr/src/deploy/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/maintain.yaml`, `deploy/observe/`, `deploy/proxy/`, `deploy/staging/` | Compose, the image, `config env`, the shipped lists (`config/`), staging | v0.1 |
+| collect | `crates/bigbrotr/src/collect/` | the scheduler, admission, the collect wiring | v0.1 |
+| census | `crates/census/`, `deploy/census.yaml` | relay state, checks, NIP-66 format | v0.3 |
+| data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | v0.4 |
+| data-io | `crates/jobs/src/io/`, `crates/jobs/tests/io/` | export and import formats, `export`, `import`, `keep`, `refetch` (`IoCmd`) | v0.4 |
+| serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | v0.4 |
+| web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/static/`, `crates/serve/tests/web/` | the web pages, templates, charts, the demo | v0.6 |
 
 | Lock | Paths | Why |
 |---|---|---|
 | plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `AGENTS.md` | the plan changes with a decision row; one exception: the `Spec change:` line of [Code quality rules](#quality) |
 | deps | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | the lockfile is the classic collision point |
 | ci | `.github/workflows/` | decides what green means; the CI issue holds every `ci.yml` change of a wave |
-| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md` | hand-written references outside the lanes |
-| schema | `migrations/clickhouse/` | after the v0.2 close (keys, types, enum values settled) and the v0.3 close (partitions, codecs settled); frozen at v1.0 |
+| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` | hand-written references and the user pages, outside the lanes; a lock path is a prefix, so `docs/` would also take `docs/spec/` |
 
-The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
+The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`, a file under `crates/store/src/ops/` is lane `store-ops` and a file under `crates/serve/src/web/` is lane `web`. A lane that carries more than about 80 agent hours in one phase is split by paths into sub-lanes. Each shared entry point of two sub-lanes is created by one contract issue before the sub-lane starts: `StoreCmd` with an empty `OpsCmd` (store, store-ops, store-schema), the clap tree with `config env` (app, deploy), `JobsCmd` with an empty `IoCmd` (data, data-io), the router with an empty web router (serve, web). A later issue that must change a shared file names both lanes on its `Lane:` line. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
 
 No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
 
-Release: v0.1 (gates, measure, core, net, store, app, collect); census v0.3; data and serve v0.4.
+Release: v0.1 (gates, measure, core, net, store, store-schema, store-ops, app, deploy, collect); census v0.3; data, data-io and serve v0.4; web v0.6.
 
 Decides: C-CODE-7.
 
 <a id="critical"></a>
 ## Mechanisms that need an independent review
 
-A PR that touches one of these gets the `critical` label in any lane, and a reviewer who did not write the code reviews it. Beyond that, each mechanism gets one review against this specification by a reviewer who did not build it: the record path before the v1.0 tag, with no record-path commit after it, every other mechanism before the v0.7 tag. The security review of the whole is a row of [EXIT v1.0](../EXIT.md#v1.0) too. That review is a reviewer run in mode `record`: one mechanism, read against this section and the sections it cites, posted on the Close issue with the first line `Record review: <mechanism>: <no must-fix | must-fix>` and the `Head:` it read; `tools/next` prints it as a close item. The exit script checks that each mechanism has one such comment from a reviewer run ([EXIT v1.0](../EXIT.md#v1.0) row 14), not who wrote the code: every agent posts as one login.
+A PR that touches one of these gets the `critical` label in any lane, and a reviewer who did not write the code reviews it. Beyond that, each mechanism gets one review against this specification by a reviewer who did not build it: the record path before the v1.0 tag, with no record-path commit after it, every other mechanism before the v0.7 tag. The security review of the whole is a row of [EXIT v1.0](../EXIT.md#v1.0) too. Each review is a reviewer run in mode `record`: one mechanism, read against this section and the sections it cites, posted on the Close issue with the first line `Record review: <mechanism>: <no must-fix | must-fix>` and the `Head:` it read; `tools/next` prints it as a close item. The exit script checks that each mechanism has one such comment from a reviewer run ([EXIT v0.7](../EXIT.md#v0.7) row 4, [EXIT v1.0](../EXIT.md#v1.0) row 13), not who wrote the code: every agent posts as one login.
 
 Record path, reviewed before the v1.0 tag (the mechanism names of the `record` mode in brackets):
 
@@ -1067,21 +1072,21 @@ Record path, reviewed before the v1.0 tag (the mechanism names of the `record` m
 - URL rules and the relay identity (`url-identity`).
 - Backup and `backup verify` (`backup`); restore, `reconcile` and the identity sequences after a restore (`restore`).
 
-Reviewed before the v0.7 tag, or in the release that adds them:
+Reviewed before the v0.7 tag, or in the release that adds them (the mechanism names of the v0.7 exit row in brackets):
 
-- REQ walk rules, sessions, spot checks and coverage claims.
-- NIP-77 client and server, the sample proof, transitions.
-- Byte permits, the governor, the refusal class.
-- The alias test.
-- `scrub`, compaction and the exact `bb.*` views.
-- The job per insert day, its replay rules, the coverage tables.
-- `prune`, `keep` and `refetch` (they delete or replace data); import.
-- Every parser of bytes from a relay or a reader.
-- The dial guard.
-- Access modes, tokens, the signed cookie, trusted proxies, the two reader users, the request budget and the global anonymous cap.
-- Output escaping in the templates.
-- Key loading and signing (identity key, probe key).
-- A migration; the release and signing workflow.
+- REQ walk rules, sessions, spot checks and coverage claims (`walk`).
+- NIP-77 client and server, the sample proof, transitions (`nip77`).
+- Byte permits, the governor, the refusal class (`permits`).
+- The alias test (`alias`).
+- `scrub`, compaction and the exact `bb.*` views (`views`).
+- The job per insert day, its replay rules, the coverage tables (`day-job`).
+- `prune`, `keep` and `refetch` (they delete or replace data); import (`delete`).
+- Every parser of bytes from a relay or a reader (`parsers`).
+- The dial guard (`dial-guard`).
+- Access modes, tokens, the signed cookie, trusted proxies, the two reader users, the request budget and the global anonymous cap (`access`).
+- Output escaping in the templates (`escaping`).
+- Key loading and signing with the identity key and the probe key (`keys`).
+- A migration; the release and signing workflow (`release`).
 
 Release: v0.1 onward; the rest before the v0.7 tag; the record path review before the v1.0 tag.
 

@@ -237,7 +237,7 @@ The stages are tagged `0.x.0` (v0.1 to v0.10) and `1.0.0` (v1.0). Each serves on
 | v0.8 | analytics | read propagation in seconds, selective availability of events on other relays, deletion compliance, the events every relay lost, and evidence of censorship |
 | v0.9 | protocols | read and sync the archive as a Nostr relay (REQ, COUNT, NIP-77 server), and search text with NIP-50 |
 | v0.10 | graph | read relay quality, a ranking (personalized PageRank from declared seeds) and zap totals, and publish NIP-85 assertions with the user's key |
-| v1.0 | validate | install for real use and keep the data: every long proof has passed (the 72 h and 7-day runs, the multi-month test, the full-density and scale runs, the run on the target disks, the upgrade and rollback chain across the stages, the restore drill at size, the seed list validated over days, the security review of the whole, the estimate check); the logical model and the physical layout are frozen; upgrades are supported from the release before; the first production install ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
+| v1.0 | validate | install for real use and keep the data: every long proof has passed (the 72 h and 7-day runs, the multi-month test, the full-density and scale runs, the run on the target disks, the upgrade and rollback with data kept from the v0.10 tag, the restore drill at size, the seed list validated over days, the security review of the whole, the estimate check); the logical model and the physical layout are frozen; upgrades are supported from the release before; the first production install ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
 
 Later rows, each with the event that brings it back:
 
@@ -328,9 +328,9 @@ Decides: C-DEP-3, R-55
 <a id="smaller-outputs"></a>
 ## Smaller outputs
 
-**Documentation site.** Markdown in `docs/` of this repository, built to a static site in the project style on GitHub Pages. The command and configuration references are generated from the binary. Every command shown in the documentation runs in a test. First version at v0.3: install, configure, operate, alerts, upgrade, and the operators page `https://bigbrotr.com/operators` that the `User-Agent` names. At v0.4: the SQL reference, one page "question → view" first, and the recipes. One site: `/` landing page, `/operators`, `/docs/`, `/design/`, `/demo/`.
+**Documentation site.** Markdown in `docs/guide/` of this repository, built to a static site in the project style on GitHub Pages. The command and configuration references are generated from the binary. Every command shown in the documentation runs in a test. First version at v0.3: install, configure, operate, alerts, upgrade, and the operators page `https://bigbrotr.com/operators` that the `User-Agent` names. At v0.4: the SQL reference, one page "question → view" first, and the recipes. One site: `/` landing page, `/operators`, `/docs/`, `/design/`, `/demo/`.
 
-**Project site and domains.** One site, from this repository. The owner points `bigbrotr.com` to it when v0.3 ships; `docs.bigbrotr.com` redirects to `bigbrotr.com/docs/`. Until then the old site stays.
+**Project site and domains.** One site, from this repository. The owner points `bigbrotr.com` to it in an owner step of v1.0 ([../../ROADMAP.md](../../ROADMAP.md#owner-steps)); `docs.bigbrotr.com` redirects to `bigbrotr.com/docs/`. Until then the old site stays.
 
 **The documentation site URL.** One constant in the binary and in this specification: `https://bigbrotr.com`. Every other URL is built from it: the operators page `https://bigbrotr.com/operators` (not versioned, because relay operators follow it from the `User-Agent` of every release), the versioned reference `https://bigbrotr.com/docs/<version>/`, and the alert pages `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>` that the `doc` field of an alert links ([flow.md#alerts](flow.md#alerts)). The `User-Agent` is `bigbrotr/<version> (+https://bigbrotr.com/operators)` ([config.md#identity](config.md#identity)).
 
@@ -345,8 +345,8 @@ Decides: C-DEP-3, R-55
 | OpenAPI document | yes | generated from the code, in the documentation, v0.6 | — |
 | `observe` Compose profile: Prometheus with the same alert rules as a file, for graphs | yes, optional | `deploy/observe/`, v0.3 | — |
 | `proxy` Compose profile: a reverse proxy with automatic HTTPS for public mode | yes, optional | v0.6 | — |
-| SQL reference and recipes: the ten questions and the reference analyses A01 to A08 | yes | `docs/`, v0.4; each recipe runs in a test | — |
-| How to use the official ClickHouse MCP server with the reader user | yes | `docs/`, v0.4 | — |
+| SQL reference and recipes: the ten questions and the reference analyses A01 to A08 | yes | `docs/guide/`, v0.4; each recipe runs in a test | — |
+| How to use the official ClickHouse MCP server with the reader user | yes | `docs/guide/`, v0.4 | — |
 | Replay server and load test | yes, for contributors | `crates/replay/`, `tests/load/`; not in the release image | — |
 | Logo, share images | yes | `design/brand/` | — |
 | Grafana dashboards | no | — | a user asks; `status`, the web status page and the alert rules cover operation |

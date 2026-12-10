@@ -2,7 +2,7 @@
 
 A self-hosted Nostr observatory and archive: one Rust binary `bigbrotr` (roles `collect`, `census`, `serve`, `maintain`), ClickHouse 26.8 (record), PostgreSQL 18 (coordination), Docker Compose on one host.
 
-Plan, locks and lanes (`gates`, `measure`, `core`, `net`, `store`, `app`, `collect`; `census` v0.3; `data`, `serve` v0.4): `ROADMAP.md`. Exit tables: `docs/EXIT.md`. Decisions: `DECISIONS.md`. Specification: `docs/spec/`; settled and frozen items: `docs/ARCHITECTURE.md`. Screen: `tools/status`.
+Plan, locks and lanes (`gates`, `measure`, `core`, `net`, `store`, `store-schema`, `store-ops`, `app`, `deploy`, `collect`; `census` v0.3; `data`, `data-io`, `serve` v0.4; `web` v0.6): `ROADMAP.md`. Exit tables: `docs/EXIT.md`. Decisions: `DECISIONS.md`. Specification: `docs/spec/`; settled and frozen items: `docs/ARCHITECTURE.md`. Screen: `tools/status`.
 
 ## Order of work
 
@@ -56,5 +56,5 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 - Development VM, 28 cores, 70 GB. Scratch: `/work/scratch`; `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
 - The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. Never use `/data` (production). No production credential here.
-- Staging (the soak and the runs) in `/work/staging`. Cores 0-15: gates; 16-23: `tools/longrun`; 24-27: staging.
+- Staging (the soak and the runs) in `/work/staging`. Cores 0-15: gates; 16-23: `tools/longrun`; 24-27: staging. In v1.0, while no gate runs: three staging stacks on cores 0-7, 8-15, 16-27.
 - Simple Technical English. No AI attribution anywhere.

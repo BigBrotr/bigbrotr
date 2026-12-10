@@ -18,6 +18,8 @@ Depends on: #<N>
 
 **Design.** <The chosen approach.> Out of scope: <what this issue does not do>.
 
+**Open before claim** <Optional: the questions a plan PR must answer first; the issue carries the label `blocked` until then. Delete the heading if none.>
+
 **Acceptance**
 - [ ] <a command and its expected result>
 - [ ] <a test name>

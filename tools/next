@@ -47,7 +47,7 @@ close   = the first milestone, in stage order, whose only open issue is its "Clo
           with its arguments: the sweeper targets, "mutants" at stakes high. Later work goes on beside it. With no
           such milestone, the Close issue of the current one holds the sweep and soak comments.
           model= names a model above the agent's own (docs/LOOP.md).
-record  = with the close: the mechanisms of the exit row "Independent review of the record path" of the milestone in
+record  = with the close: the mechanisms of the exit row that starts with "Independent review of" of the milestone in
           docs/EXIT.md (the backticked names after "for") with no "Record review: <mechanism>:" comment on the Close
           issue: one reviewer run in mode record for each (docs/LOOP.md).
 ci      = tools/profile has a CI signal (gate time doubled, a flaky train) and the Close issue has no "CI:" comment:
@@ -294,11 +294,11 @@ def conflicts(prs, trusted):  # (PR, the issues it closes, "<anchor>: <reason>")
             out.append((p["number"], [c["number"] for c in p.get("closingIssuesReferences") or []], m.group(1).strip()))
     return out
 
-def mechanisms(exit_text, milestone):  # the backticked names after "for" in the record review row of the milestone
+def mechanisms(exit_text, milestone):  # the backticked names after "for" in the "Independent review of" row of the milestone
     part = re.search(r"^## %s\b[^\n]*\n(.*?)(?=^## |\Z)" % re.escape(milestone), exit_text, re.M | re.S)
     for line in (part.group(1) if part else "").splitlines():
         cells = [c.strip() for c in line.split("|")[1:-1]]
-        if len(cells) > 1 and cells[1].startswith("Independent review of the record path"):
+        if len(cells) > 1 and cells[1].startswith("Independent review of"):
             return re.findall(r"`([^`]+)`", cells[1].split(" for ", 1)[1]) if " for " in cells[1] else []
     return []
 
@@ -477,6 +477,9 @@ def self_test():
     exit_text = ("## v0.1 tracer\n| # | Check |\n|---|---|\n| 1 | x |\n## v1.0 validate\n| # | Check | Pass |\n|---|---|---|\n"
                  "| 8 | Independent review of the record path: reviewer mode `record` for `chain`, `backup` | `Record review: <m>: no must-fix` |\n")
     assert mechanisms(exit_text, "v1.0") == ["chain", "backup"] and mechanisms(exit_text, "v0.1") == [], mechanisms(exit_text, "v1.0")
+    v07 = ("## v0.7 stable\n| # | Check | Pass |\n|---|---|---|\n| 4 | Independent review of the critical mechanisms: reviewer mode "
+           "`record` for `walk`, `nip77`, `dial-guard` ([code.md](spec/code.md#critical)) | `Record review: <m>: no must-fix` |\n")
+    assert mechanisms(v07, "v0.7") == ["walk", "nip77", "dial-guard"], mechanisms(v07, "v0.7")
     done = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0", "Record review: chain: no must-fix\nHead: abc")]
     alone = plan([wave[0]], set(), "v0.1", [], now)
     assert act(alone, close=wave[0], comments=done, record=["chain", "backup"], restructure=True)[1:] == [
