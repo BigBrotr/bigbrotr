@@ -561,7 +561,7 @@ Rules for every test:
 
 - A test names its property and its independent source of truth. An expected value copied from the code's output repeats the code.
 - No sleep and no clock assertion in gate tests. Time is injected (a fake clock in `core`); waits are on events.
-- No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test with its own `t_<unix>_<random>` database; the full gate drops those older than 24 h.
+- No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test with its own `t_<unix>_<random>` database; the full gate drops those older than 24 h. The rules that keep parallel tests apart: [Isolation on the shared engines](#isolation).
 
 Release: v0.1.
 
@@ -571,6 +571,13 @@ Decides: —
 ### Integration with real engines
 
 `store` has a `testkit` feature with `TempDb`: a database in both engines, migrated, with the real users and permissions. Other crates use it as a dev-dependency. An engine error is caused for real, for example by revoking `INSERT` on one table from the writer user.
+
+<a id="isolation"></a>**Isolation on the shared engines.** Every worktree, every full gate and every test process uses the one engine pair of `compose.yaml` at the same time, and users and roles are global in both engines. So:
+
+- A migration creates each user and role only when it is missing: `CREATE USER IF NOT EXISTS` and `CREATE ROLE IF NOT EXISTS` in ClickHouse; in PostgreSQL a `DO` block that creates it and ignores `duplicate_object`, so two tests that migrate at once both pass. A migration never drops or alters a user that another database uses.
+- Grants name the database under test (`t_<unix>_<random>`, `bigbrotr` in an installation), never `*.*` or every database.
+- `TempDb` drops only its own database, on `Drop`; it never removes a user or a role. The full gate drops old test databases the same way.
+- A test pool holds at most 2 connections per engine, and `cargo test` runs at most 8 test threads (`RUST_TEST_THREADS=8`, set in the agents' environment and by `tools/gate`). The PostgreSQL of `compose.yaml` takes 500 connections and 2 GB: 12 worktrees × 8 threads × 2 connections is 192, which leaves room for the gates.
 
 ```rust
 // crates/store/tests/chain.rs
@@ -734,7 +741,7 @@ Decides: —
 
 Every parser of outside bytes has a fuzz target. The targets run every night in hosted CI, 25 minutes each. A crash opens an issue with the minimized input, which becomes a unit test. The cargo-fuzz projects are outside the workspace (`crates/<crate>/fuzz`) and build with the nightly toolchain only in that job.
 
-No fuzz target exists yet: the `fuzz` job of `ci.yml` skips when no `fuzz` directory exists, and it keeps no corpus. The CI issue, which holds the `ci` lock, adds to `ci.yml` the run of every target found under `crates/*/fuzz` and the cache of each corpus directory (`crates/<crate>/fuzz/corpus/<target>`) between runs (`actions/cache`, key per target and run, restore by prefix). An issue that adds a fuzz target adds only the target and the check of rule 3 "fuzzed" ([Dependency rules](#dependency-rules)); it never edits `ci.yml`, so it needs no owner merge.
+The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz_targets/`, each with its own timeout, so one slow target never stops the others; with no target it runs nothing, and it keeps no corpus yet. The CI issue, which holds the `ci` lock, adds the cache of each corpus directory (`crates/<crate>/fuzz/corpus/<target>`) between runs (`actions/cache`, key per target and run, restore by prefix). An issue that adds a fuzz target adds only the target and the check of rule 3 "fuzzed" ([Dependency rules](#dependency-rules)); it never edits `ci.yml`, so it needs no owner merge.
 
 | Target | Crate | Property | Release |
 |---|---|---|---|
@@ -958,7 +965,7 @@ Decides: —
 <a id="mutants"></a>
 ### Mutation tests
 
-No coverage threshold. `cargo mutants` runs daily on the critical crates changed since its last good result (`--in-diff`, `-j 2`, `--timeout 300`). A whole release would take 10 to 30 h (estimate), so only the diff runs. Each surviving mutant becomes an issue with the test to write, not a percentage to raise.
+No coverage threshold. `cargo mutants` runs daily on the critical crates changed since its last good result (`--in-diff`, `-j 2`, `--timeout 300`). A whole release would take 10 to 30 h (estimate), so only the diff runs. A surviving mutant is a result, not a failure: `cargo mutants` exits 2, and `tools/longrun` records the job as done and posts its `MISSED` lines as one comment on the Close issue of the stage; the sweeper's `tests` target makes each line a box with the test to write, not a percentage to raise.
 
 ```text
 $ cargo mutants -p bigbrotr-store --in-diff last-ok.diff -j 2 --timeout 300
@@ -983,8 +990,8 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 | T0 fast gate | `tools/gate fast` on the working tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; no tracked absolute home path; the design site check (`design/study/tools/build.py --check`) | developer machine, pre-push hook `tools/hooks/pre-push` | < 1 min, warm cache | the push does not start |
 | T1 full gate | `tools/gate full [commit]` in a clean checkout: T0; the engines of `compose.yaml` up and at their pinned versions (ClickHouse 26.8, PostgreSQL 18); test databases older than 24 h dropped; `cargo test --workspace --locked` (unit, property, differential, vectors, integration, small replay, layers); the generated references build (OpenAPI, the JSON schemas of the documents, the metrics reference), `SCHEMA.md` is fresh, and each generated schema of a settled document keeps every key of its committed file (`schemas::frozen_documents_are_additive`); every job `INSERT` in `crates/jobs/sql/` pins the insert block size settings of [statistics.md#rules](statistics.md#rules) (a text check, from v0.4); the paths of `CODEMAP.md` exist; `tools/profile --check --offline`; the self-test of every tool; no release build. Cores, memory and the number of gates at a time come from `tools/profile` | development machine; writes the commit status `gate/full` | target < 10 min (estimate) | the PR does not merge |
 | T2 hosted CI | `ci.yml`: `tools/gate full --no-status` on a clean runner, the engines from `compose.yaml`, a cold build with a dependency cache keyed on `Cargo.lock`; the only release build (artefact `bigbrotr-linux-amd64`) and image `dev-<sha>`, with its `compose.yaml` (the image pinned by digest) and `SHA256SUMS` as artefacts, the candidate build of `upgrade --from` ([cli.md#upgrade](cli.md#upgrade)); `cargo audit` | GitHub Actions, each push to `dev`; never on a pull request | < 10 min (v0.1 criterion, `tests/acceptance/v0.1-ci.sh`) | one issue `ci/<job> failed`; `main` does not advance |
-| T3 nightly | fuzz targets; the T2 jobs again only when the head of `dev` has no green push run | GitHub Actions | 25 min per target | an issue with the minimized input |
-| T4 daily | `cargo mutants` on the changed critical crates (`tools/longrun` job `mutants`) | longrun | the diff only | an issue per surviving mutant |
+| T3 nightly | fuzz targets, one job per target with its own timeout; the T2 jobs again only when the head of `dev` has no green push run | GitHub Actions | 25 min per target | an issue with the minimized input |
+| T4 daily | `cargo mutants` on the changed critical crates (`tools/longrun` job `mutants`) | longrun | the diff only | the survivors as one comment on the Close issue ([Mutation tests](#mutants)) |
 | T5 longrun | load test L, crash drill, engine tests, measurements (`tools/longrun` jobs `loadtest`, `crash`, `density`, `multimonth`, `scale`, each with its own timeout, [Load test L](#load-test)) | development machine, the longrun cores of `tools/profile` | hours; `multimonth` up to 96 h | an issue `longrun/<job> failed`; a `correctness` issue; a fast row blocks the tag of its stage, a long row the v1.0 tag |
 | T6 acceptance | `tests/acceptance/run vX.Y` (the scripts of that release only) | the release stack | minutes for a stage v0.1 to v0.10 (at most about two hours a row); days for v1.0 | no tag |
 | Release | the release workflow `release.yml` builds the images (amd64; arm64 from v0.6) and publishes the generated references (OpenAPI, JSON schemas, metrics reference) to the documentation site | GitHub Actions, on a tag | — | no release |
@@ -992,7 +999,7 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 - Only T1 blocks a merge (the required status `gate/full`); T0 stops a push early. `main` advances only through `tools/promote`, to a commit whose T2 run is green.
 - Every branch, and every pull request from a fork, is gated by `tools/gate full <commit>` on the development machine. Hosted CI runs the same script with the same engine versions and the same `compose.yaml`; it never runs on a pull request.
 - Nothing generated is committed, with two exceptions: `SCHEMA.md` (lane `store-schema`) and the JSON Schemas of the settled documents, each in the lane of the crate that defines its type ([SQL and migrations](#migrations)). So two lanes never conflict on a generated file, and a settled document cannot lose or change a key without a red gate.
-- The memory budget in `tools/profile` counts the real limits: gates at a time × the memory of one full gate + the largest longrun stack (its Compose limits) + staging + the development engines ≤ 90% of the machine's memory. The memory of one full gate is measured: `tools/profile --measure-host` records the peak of the resident set sizes of one gate's process tree (`gate_kb` in `tools/project.json`), and the budget counts it × 1.25 (start value); while nothing is measured, it is the 16 GB of `LIMIT` in `tools/gate`, and `tools/profile` says "gate memory: assumed". The staging size is the `memory` of the staging `bigbrotr.toml` of the release under test (start values: v0.1 6 GB, v0.2 8 GB, v0.3 its computed need, [deploy.md#staging](deploy.md#staging)); `tools/profile --check` reads it and lowers the number of gates at a time to fit (with the assumed 16 GB per gate, 2 gates while staging holds 16 GB: 2 × 16 + 9 + 16 = 57 GB). `tools/longrun` refuses a job that does not fit. Staging and the measurement jobs get separate cores, or staging pauses during a measurement.
+- The memory budget in `tools/profile` counts the real limits: gates at a time × the memory of one full gate + the largest longrun stack (its Compose limits) + staging + the development engines + the worker builds ≤ 90% of the machine's memory ([DECISIONS.md](../../DECISIONS.md#code-and-process), host budget). The memory of one full gate is measured: `tools/profile --measure-host` records the peak of the resident set sizes of one gate's process tree (`gate_kb` in `tools/project.json`), and the budget counts it × 1.25 (start value); while nothing is measured, it is the 16 GB of `LIMIT` in `tools/gate`, and `tools/profile` says "gate memory: assumed". The staging size is the `memory` of the staging `bigbrotr.toml` of the release under test (start values: v0.1 6 GB, v0.2 8 GB, v0.3 its computed need, [deploy.md#staging](deploy.md#staging)); `tools/profile --check` reads it and lowers the number of gates at a time to fit (with the assumed 16 GB per gate, 2 gates while staging holds 16 GB: 2 × 16 + 9 + 16 = 57 GB). `tools/longrun` refuses a job that does not fit. Staging and the measurement jobs get separate cores, or staging pauses during a measurement.
 - A flaky test goes into quarantine with an issue, never into a retry loop.
 - A longrun job runs only when the path it needs is in `dev` and one of its paths changed since its last result. No agent waits for a long check: the result comes later, as an issue or a green row in `tools/status`.
 
@@ -1114,7 +1121,7 @@ Decides: the code size record (lesson of an earlier Rust design).
 <a id="lanes"></a>
 ## Lanes
 
-A lane is a set of paths. Lanes do not share files, and one agent at a time works in a lane. A shared interface has one owner lane. Files outside every lane change only under a lock. The process around lanes is in `AGENTS.md` and `docs/LOOP.md`.
+A lane is a set of paths. Lanes do not share files, and a lane takes at most two issues at a time, `store-schema` one ([DECISIONS.md](../../DECISIONS.md#code-and-process), lane capacity). A shared interface has one owner lane. Files outside every lane change only under a lock. The process around lanes is in `AGENTS.md` and `docs/LOOP.md`.
 
 | Lane | Paths | Owns | From |
 |---|---|---|---|
@@ -1154,7 +1161,7 @@ Decides: C-CODE-7.
 
 A PR that touches one of these gets the `critical` label in any lane, and a reviewer who did not write the code reviews it. Beyond that, each mechanism gets one review against this specification by a reviewer who did not build it.
 
-<a id="review-rule"></a>**When the review runs.** The review of a mechanism runs in the stage that completes the mechanism: the hardening issue of its lane in that stage starts it, and the comment goes on the Close issue of that stage. Each review is a reviewer run in mode `record`: one mechanism, read against this section and the sections it cites. Its comment has the first line `Record review: <mechanism>: <no must-fix | must-fix>`, a line `Head: <commit>` (the commit it read) and a line `Paths: <path> …` (the files of the mechanism it read); `tools/next` prints it as a close item. A later check accepts the comment by the rule of [early proofs](../EXIT.md#early-proofs): the comment says `no must-fix`, and `git diff --stat <Head>..<tag> -- <Paths>` is empty; else the review runs again on the tag's code. Two exit rows check every mechanism: [EXIT v0.7](../EXIT.md#v0.7) row 4 the mechanisms outside the record path, [EXIT v1.0](../EXIT.md#v1.0) row 13 the record path. The exit script reads the comments on every Close issue up to the tag and checks that each comes from a reviewer run, not who wrote the code: every agent posts as one login. The security review of the whole is a row of [EXIT v1.0](../EXIT.md#v1.0) too.
+<a id="review-rule"></a>**When the review runs.** The review of a mechanism runs in the stage that completes the mechanism: `tools/next` prints its `record` line once the Hardening issue of its lane in that stage is closed, and the comment goes on the Close issue of that stage. Each review is a reviewer run in mode `record`: one mechanism, read against this section and the sections it cites. Its comment has the first line `Record review: <mechanism>: <no must-fix | must-fix>`, a line `Head: <commit>` (the commit it read) and a line `Paths: <path> …` (the files of the mechanism it read); `tools/next` prints it as a close item. A later check accepts the comment by the rule of [early proofs](../EXIT.md#early-proofs): the comment says `no must-fix`, and `git diff --stat <Head>..<tag> -- <Paths>` is empty; else the review runs again on the tag's code. Two exit rows check every mechanism: [EXIT v0.7](../EXIT.md#v0.7) row 4 the mechanisms outside the record path, [EXIT v1.0](../EXIT.md#v1.0) row 13 the record path. The exit script reads the comments on every Close issue up to the tag and checks that each comes from a reviewer run, not who wrote the code: every agent posts as one login. The security review of the whole is a row of [EXIT v1.0](../EXIT.md#v1.0) too.
 
 Record path, checked by the v1.0 row (the mechanism names of the `record` mode in brackets):
 
