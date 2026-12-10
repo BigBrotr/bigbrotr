@@ -574,6 +574,13 @@ main > .cap { margin-top: var(--s-4); }
 
 
 /* ---------- pages: statistics ---------- */
+/* a month of low coverage is a value: a lighter bar with its words; the hatch stays "not recorded" */
+.ch .bar-low { fill: var(--line-strong); }
+/* a table of two or three columns keeps its own width (SPEC, layout) */
+.tbl.own { width: auto; max-width: 100%; }
+/* the Show button is the last cell of the form's grid at every width; a note about the form comes under it */
+.qform .form .f.go { grid-column: -2 / -1; }
+.qform > .hint { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
 /* the cite string keeps the measure, as every line of words */
 /* the form of a question: a hint under one field does not move the fields beside it */
 .qform .form { align-items: start; }
