@@ -1362,14 +1362,16 @@ def series_parts(d):
 def columns(d, uid, narrow):
     """Columns per day. The data names its own words: "what" (the label), "above" (the unit of the values),
     "below" (the time axis); a day that is only a part ("partial_first", "partial_last") is outlined, and a day that
-    is not complete yet ("open_last") is outlined with its words."""
+    is not complete yet ("open_last") is outlined with its words. A day with no value (None) is not counted yet: the
+    days of one run are one hatched shape with the words of "missing", never a zero."""
     days, vals = d["days"], d["values"]
+    known = [v for v in vals if v is not None]
     nd = len(days)
     PL = 44 if not narrow else 40
-    PR = 0 if narrow else 112
+    PR = 0 if narrow else (136 if None in vals else 112)      # the last value names its day when a run is missing
     pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
     TOP, PH = 24 if narrow else 12, d.get("height", 150) if not narrow else 120
-    top, step = nice_max(max(vals) * 1.04, 3)
+    top, step = nice_max(max(known) * 1.04, 3)
     scale, unit = (1e6, "M") if top >= 1e6 else ((1e3, "k") if top >= 3e3 else (1, ""))
     sy = lambda v: TOP + PH - v / top * PH
     out = []
@@ -1380,7 +1382,17 @@ def columns(d, uid, narrow):
         lab = "0" if v == 0 else (qsvg(f"{v / scale:,.1f}".removesuffix(".0"), unit, None) if unit else f"{v:,.0f}")
         out.append(T("text", lab, x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
     first_part, last_part = d.get("partial_first"), d.get("partial_last")
+    gap = [i for i, v in enumerate(vals) if v is None]
+    if gap:                                          # one run at the end: the days the job has not counted yet
+        a, b = gap[0] / nd, (gap[-1] + 1) / nd
+        words = d.get("missing", "not counted yet")
+        out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid), f"{days[gap[0]]:%Y-%m-%d} to {days[gap[-1]]:%Y-%m-%d} · {words}",
+                             minw=HATCH_MIN))
+        if not narrow:
+            out.append(plated(pc(b), TOP + 16, words, "note", "end", dx=-6))
     for i, (day, v) in enumerate(zip(days, vals)):
+        if v is None:
+            continue
         partial = (i == 0 and first_part) or (i == nd - 1 and last_part)
         c = (i + .5) / nd
         half = "calc(%s * 0.62)" % pc(.5 / nd)          # a bar is 62 % of its step
@@ -1391,8 +1403,9 @@ def columns(d, uid, narrow):
             out.append(T("rect", title(tip), style=st, y=num(sy(v) + .5), height=num(h_ - .5), cls="bar-part"))
         else:
             out.append(T("rect", title(tip), style=st, y=num(sy(v)), height=num(h_), cls="bar"))
-    last = vals[-1]
-    lab = span(f"{last:,}", "val") + (span(" so far", "word") if last_part else "")
+    li = max(i for i, v in enumerate(vals) if v is not None)
+    last = vals[li]
+    lab = span(f"{last:,}", "val") + (span(" so far", "word") if last_part else "") + (span(f" on {days[li]:%m-%d}", "word") if gap else "")
     if narrow:
         out.append(T("text", lab, x="100%", dx="-1", y=num(TOP - 8), text_anchor="end"))
     else:
@@ -1410,6 +1423,9 @@ def columns_parts(d):
     rows = []
     for i, (day, v) in enumerate(zip(d["days"], d["values"])):
         note = d.get("partial_first", "") if i == 0 else (d.get("partial_last", "") if i == len(d["days"]) - 1 else "")
+        if v is None:
+            rows.append([day.strftime("%Y-%m-%d"), "–", (rich_html(d.get("missing", "not counted yet")), "w muted")])
+            continue
         rows.append([day.strftime("%Y-%m-%d"), n(v), (rich_html(note or ""), "w muted")])
     return {"table": table([d.get("col_day", "Insert day"), d.get("col_value", "Events"), "Note"], rows, num_cols=(1,))}
 
@@ -2412,7 +2428,7 @@ def country_bars_parts(d, uid):
 # =====================================================================================
 def hbars(d, uid, narrow):
     """Bars per period or per bin, one row each: the name on the left, the bar from zero, the exact count at its
-    end. A row may be marked: "low" (low coverage: the bar hatched in its outline, with the words), "open" (the
+    end. A row may be marked: "low" (low coverage: a lighter bar, with the words), "open" (the
     period so far: the outline only), "nr" (not recorded: a hatch over the whole row, never a zero)."""
     rows = d["rows"]                       # (label, value or None, mark, note)
 
@@ -2449,9 +2465,8 @@ def hbars(d, uid, narrow):
             out.append(T("text", esc("not recorded"), x="100%", dx="8", y=num(yt), cls="note"))
         else:
             f = v / top
-            if mark == "low":
-                out.append(hrect((0, 0), (f, 0), yb, BH, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
-                out.append(hrect((0, .5), (f, -.5), yb + .5, BH - 1, "bar-part"))
+            if mark == "low":                  # low coverage is a value: a lighter bar with its words, never the hatch
+                out.append(hrect((0, 0), (f, 0), yb, BH, "bar-low"))
             elif mark == "open":
                 out.append(hrect((0, .5), (f, -.5), yb + .5, BH - 1, "bar-part"))
             else:
@@ -2468,12 +2483,15 @@ def hbars(d, uid, narrow):
 
 
 def hbars_parts(d):
+    """The numbers of the chart; "more" adds columns that the chart does not draw: [(head, [value per row])]."""
+    more = d.get("more", [])
     rows = []
-    for label, v, mark, note in d["rows"]:
+    for i, (label, v, mark, note) in enumerate(d["rows"]):
         val = "–" if mark == "nr" else n(v)
         words = "not recorded" if mark == "nr" else (note or "")
-        rows.append([rich_html(label), val, (rich_html(words), "w muted")])
-    return {"table": table([d.get("col_label", "Period"), d.get("col_value", "Events"), "Note"], rows, num_cols=(1,),
+        rows.append([rich_html(label), val, *[n(vals[i]) for _, vals in more], (rich_html(words), "w muted")])
+    return {"table": table([d.get("col_label", "Period"), d.get("col_value", "Events"), *[h for h, _ in more], "Note"], rows,
+                           num_cols=tuple(range(1, 2 + len(more))),
                            caption=rich_html(d["caption"]) if d.get("caption") else None)}
 
 
@@ -2543,7 +2561,7 @@ def src_line(entry, name=""):
     if (entry.get("form") == "state" and entry["data"]["kind"] == "error") or (isinstance(entry.get("data"), dict) and entry["data"].get("state") == "error"):
         asof_s = "<span>as of: no answer</span>"
     else:
-        asof_s = f"<span>{asof_html(asof)}</span>"
+        asof_s = f"<span>{entry['asof_words'] if entry.get('asof_words') else asof_html(asof)}</span>"
         if entry.get("stale"):                    # the store does not answer: the last value read, with its time
             asof_s = asof_s.replace("as of", "last known, as of", 1)
     api = D.API.get(name) or D.API.get(entry.get("api", "")) or D.API.get(entry.get("form", ""))

@@ -42,13 +42,15 @@ def tbl(cols, rows, cap=None, **kw):
     return W.table(cols, rows, **kw) + (W.cap(cap) if cap else "")
 
 
-def qform(action, fields, extra=""):
-    """The form of a question: GET, every field a parameter of the API."""
-    return '<div class="qform">' + W.form(action, fields, "Show", extra=extra) + "</div>"
+def qform(action, fields, note=""):
+    """The form of a question: GET, every field a parameter of the API; the button is the last cell, a note under it.
+    A label ends where the name of the parameter completes it ("Only these" `kinds`), so no word comes twice."""
+    return ('<div class="qform">' + W.form(action, fields, "Show") + (f'<p class="hint">{note}</p>' if note else "")
+            + "</div>")
 
 
 def as_of_field(value="", hint=None):
-    return W.field("as_of", "As of insert day", value=value, placeholder=S.COMPLETE_TO,
+    return W.field("as_of", "Counted to insert day", value=value, placeholder=S.COMPLETE_TO,
                    hint=hint or f"the numbers as they were then; empty: {d(S.COMPLETE_TO)}")
 
 
@@ -63,17 +65,18 @@ def covered_words(month, kind=None, covered=None, weighted=None):
     collected, cov, w = COV[month]
     cov, weighted = covered or cov, weighted or w
     k = f" for kind {d(kind)}" if kind is not None else ""
-    return (f"{n(cov)} of {n(collected)} collected relays covered {d(month)}{k}, {W.pct(weighted, 0)} weighted by "
+    return (f"{n(cov)} of {n(collected)} collected relays covered {d(month)}{k}, {W.pct(weighted)} weighted by "
             "events")
 
 
 def low_words(months):
-    parts = [f"{d(m)} ({n(COV[m][1])} of {n(COV[m][0])}, {W.pct(COV[m][2], 0)} weighted)" for m in months]
-    return "Low coverage, drawn hatched: " + " and ".join(parts) + ". The number is shown; it counts less of the network."
+    parts = [f"{d(m)} ({n(COV[m][1])} of {n(COV[m][0])}, {W.pct(COV[m][2])} weighted)" for m in months]
+    return ("Low coverage, a lighter bar: " + " and ".join(parts) + ". The number is shown; it counts less of the "
+            "network.")
 
 
 def month_rows(values, tip_open=None):
-    """The rows of a chart of months: the low months hatched, the month so far outlined."""
+    """The rows of a chart of months: the low months lighter, the month so far outlined."""
     rows = []
     for m in FULL:
         low = S.low_coverage(m)
@@ -83,18 +86,23 @@ def month_rows(values, tip_open=None):
     return rows
 
 
-def coverage_table(values, col):
+def coverage_block(values, col, json):
+    """The denominators of the months in a block of their own: a table that compares, its source line at the end."""
     rows = []
     for m in FULL:
         collected, covered, weighted = COV[m]
         low = S.low_coverage(m)
-        rows.append({"cells": [d(m), n(values[m]), n(covered), n(collected), W.pct(weighted, 0),
+        rows.append({"cells": [d(m), n(values[m]), n(covered), n(collected), W.pct(weighted),
                                "low coverage" if low else ""], "cls": "low" if low else ""})
-    return tbl([C("Month", "key"), C(col, "num"), C("Relays covered", "num", k="covered"),
-                    C("Collected", "num", k="collected"), C("Weighted by events", "num", k="weighted"),
-                    C("Note", "words", k="")], rows, size="mid", dense=True,
-                   cap="The denominator of each month: the relays collected at any time from the start of the "
-                           "month to the cut, and those whose sessions covered at least 90 % of it.")
+    return W.block(
+        "coverage", "The denominator of each month",
+        W.say("Collected: the relays collected at any time from the start of the month to the cut. Covered: those "
+              f"whose sessions covered at least {q(90, '%')} of it. Weighted by events: the share of the month's events "
+              f"on the covered relays. Under {q(80, '%')} the month is marked low coverage.")
+        + W.table([C("Month", "key"), C(col, "num"), C("Relays covered", "num", k="covered"),
+                   C("Collected", "num", k="collected"), C("Weighted by events", "num", k="weighted"),
+                   C("Note", "words", k="")], rows, form="compare", dense=True),
+        source=W.src(["bb.coverage_month"], json=json, sql=SQL_DENOM.removeprefix("-- ")))
 
 
 OPEN = ("outlined: the month so far")
@@ -113,7 +121,12 @@ assert OTHER > 0
 
 
 def gb(b):
-    return q(f"{b / 1e9:.2f}", "GB")
+    """A size in bytes with three significant figures: 2.72 GB, 26.2 MB."""
+    for unit, f in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
+        if b >= f:
+            v = b / f
+            return q(f"{v:.{2 if v < 10 else 1 if v < 100 else 0}f}", unit)
+    return q(b, "B")
 
 
 def events_page():
@@ -122,8 +135,8 @@ def events_page():
         select("period", "One row per", ["day", "month"], "month"),
         W.field("since", "Created from", value="2025-12", hint="a day or a month"),
         W.field("until", "Created to", value="2026-12"),
-        W.field("month", "Only one month", placeholder="2026-11"),
-        W.field("kinds", "Only these kinds", placeholder="1,7", hint="empty: every kind"),
+        W.field("month", "Only one", placeholder="2026-11"),
+        W.field("kinds", "Only these", placeholder="1,7", hint="empty: every kind"),
         as_of_field()])
     figs = W.figs([(f"Created in {d(S.MONTH)}", W.big(CM["events"]), f"{gb(total_bytes)} of content"),
                    (f"Created on {W.day(S.DAY)}", n(LAST_DAY), "the last complete day"),
@@ -131,15 +144,15 @@ def events_page():
                   "Events in short")
     months = W.block(
         "per-month", "Per month",
-        W.chart("stats-events-month")
-        + W.say(f"Denominator: {covered_words(S.MONTH)}. {low_words(['2025-12', '2026-03'])}")
-        + coverage_table(S.EVENTS_MONTH, "Events"),
+        W.say(f"Denominator: {covered_words(S.MONTH)}. {low_words(['2025-12', '2026-03'])}")
+        + W.chart("stats-events-month"),
         aside=f"by <code>created_at</code> month{SEP}{d('2025-12')} to {d('2026-12')}")
+    cover = coverage_block(S.EVENTS_MONTH, "Events", "/v1/stats/events?period=month&since=2025-12&until=2026-11")
     days = W.block(
         "per-day", "Per day, last 30 days", W.chart("stats-events-day"),
         aside=f"by <code>created_at</code> day{SEP}{d('2026-11-09')} to {W.day(S.DAY)}")
     rows = [[a(f"/events?kinds={k}", d(k)), nm, n(v), W.pct(v / CM["events"]), gb(b)] for k, nm, v, b in KINDS]
-    rows.append([n(OTHER_KINDS), "other kinds", n(OTHER), W.pct(OTHER / CM["events"]), gb(OTHER_BYTES)])
+    rows.append(["–", f"{n(OTHER_KINDS)} other kinds", n(OTHER), W.pct(OTHER / CM["events"]), gb(OTHER_BYTES)])
     kinds = W.block(
         "by-kind", f"By kind, {d(S.MONTH)}",
         tbl([C("Kind", "key"), C("Name", "words", k="name"), C("Events", "num"), C("Share", "num"),
@@ -154,7 +167,7 @@ def events_page():
                          + SQL_DENOM))
     body = (head("Events per day, per month and kind", "/v1/stats/events?period=month&since=2025-12&until=2026-12",
                  f"by <code>created_at</code>{SEP}counts what this installation stored, among the relays it covered")
-            + form + figs + W.grid(months, days, kinds)
+            + form + figs + W.grid(months, cover, days, kinds)
             + cite("events", "2025-12..2026-12, period month", f"relays covered {CM['relays_covered']:,} of "
                    f"{CM['relays_collected']:,} (2026-11)", "events --period month --since 2025-12 --until 2026-12"))
     return W.Page("stats-events.html", "/stats/events", "Events", body, place="Statistics",
@@ -175,9 +188,9 @@ REPL_KINDS = [(1, "short text note", KIND1, 4_620_117, "3 to 5"), (7, "reaction"
 
 
 def rng(s, unit="relays"):
-    """"3 to 5" with the numbers in mono and the words in the text face."""
+    """"3 to 5 relays": each number a value in mono, the words and the unit in the text face, on one line."""
     parts = s.split(" to ")
-    return f'<span class="q">{" to ".join(d(x) for x in parts)}<span class="unit">&nbsp;{unit}</span></span>'
+    return f'<span class="nowrap">{" to ".join(d(x) for x in parts)}&nbsp;{unit}</span>'
 
 
 def repl_rows(bins):
@@ -191,8 +204,8 @@ def repl_rows(bins):
 def replication_page():
     form = qform("/stats/replication", [
         W.field("month", "Created in", value="2026-11"),
-        W.field("kinds", "Only these kinds", value="1"),
-        select("count_by", "Count by", ["seen_at_any_time", "held_at_last_audit", "content_groups"], "seen_at_any_time"),
+        W.field("kinds", "Only these", value="1"),
+        select("count_by", "Relays to", ["seen_at_any_time", "held_at_last_audit", "content_groups"], "seen_at_any_time"),
         # as_of is kept per insert day only for seen_at_any_time (api.md#cut): the field is there only then
         as_of_field(hint=f"with <code>seen_at_any_time</code> only; empty: {d(S.COMPLETE_TO)}")])
     one = REPL[0][3]
@@ -202,12 +215,12 @@ def replication_page():
                   "Replication in short")
     chart = W.block(
         "hist", "Relays seen holding each event at any time",
-        W.chart("stats-replication")
-        + W.say(f"Denominator: {covered_words(S.MONTH, 1, COV_KIND[1], 0.93)}. A relay that removed an event later still "
-                "counts: it held it once. With <code>count_by</code> <code>held_at_last_audit</code> the relays whose "
-                "latest removal has no return are left out; with <code>content_groups</code> relays that hold the same "
-                "events count once (the overlap page).")
-        + W.say("Counts are what this installation saw, among the relays it collects; a relay outside it may hold more."),
+        W.say(f"Denominator: {covered_words(S.MONTH, 1, COV_KIND[1], 0.93)}. A relay that removed an event later still "
+              "counts: it held it once. With <code>count_by</code> <code>held_at_last_audit</code> the relays whose "
+              "latest removal has no return are left out; with <code>content_groups</code> relays that hold the same "
+              f"events count once ({a('/stats/overlap', 'overlap')}). Counts are what this installation saw, among the "
+              "relays it collects; a relay outside it may hold more.")
+        + W.chart("stats-replication"),
         aside=f"kind {d(1)}{SEP}created {d(S.MONTH)}",
         source=None)
     rows = []
@@ -247,26 +260,25 @@ def authors_page():
         select("period", "One row per", ["day", "week", "month"], "month"),
         W.field("since", "Created from", value="2025-12"),
         W.field("until", "Created to", value="2026-12"),
-        W.field("month", "Only one month", placeholder="2026-11")],
-        extra=f'<p class="hint">No <code>as_of</code>: active authors keep only their last state. At an earlier cut: '
-              f'<a href="/docs/0.6/api#sql-recipes">SQL recipe 12</a>.</p>')
+        W.field("month", "Only one", placeholder="2026-11")],
+        note='No <code>as_of</code>: active authors keep only their last state. At an earlier cut: '
+             '<a href="/docs/0.6/api#sql-recipes">SQL recipe 12</a>.')
     figs = W.figs([(f"Monthly, {d(S.MONTH)}", n(S.ACTIVE_MONTH), "authors"),
                    (f"Weekly, from {W.day(WEEKS[-1][0])}", n(WEEKS[-1][1]), "authors"),
                    (f"Daily, {W.day(S.DAY)}", n(S.ACTIVE_DAY), "authors"),
                    ("Gift-wrap keys, apart", n(S.GIFT_WRAP_KEYS), "in no count")], "Active authors in short")
     chart = W.block(
         "per-month", "Monthly active authors",
-        W.chart("stats-authors-month")
-        + W.say(f"Denominator: {covered_words(S.MONTH)}. {low_words(['2025-12', '2026-03'])}")
+        W.say(f"Denominator: {covered_words(S.MONTH)}. {low_words(['2025-12', '2026-03'])}")
         + W.say(f"An author is a key with a stored event that is not a kind {d(1059)} gift wrap, active in a period when "
                 f"such an event has its <code>created_at</code> in it. The {n(S.GIFT_WRAP_KEYS)} keys whose every event is "
                 "a gift wrap are counted apart: each wrap is signed by a fresh random key, so such a key is not a "
                 "person.")
-        + coverage_table(AUTHORS, "Authors"),
+        + W.chart("stats-authors-month"),
         aside=f"by <code>created_at</code>{SEP}{d('2025-12')} to {d('2026-12')}")
     weeks = W.block(
         "weeks", "Weekly, the last five weeks",
-        W.table([C("Week from", "key"), C("Authors", "num")], [[W.day(w), n(v)] for w, v in WEEKS], form="plain",
+        W.table([C("Week from", "key"), C("Authors", "num")], [[W.day(w), n(v)] for w, v in WEEKS], form="plain", extra_cls="own",
                 dense=True, caption="A week starts on Monday, UTC."),
         span=6,
         source=W.src(["bb.active_authors"], json="/v1/stats/active-authors?period=week&since=2026-11-02&until=2026-12-06",
@@ -274,7 +286,8 @@ def authors_page():
                          "ORDER BY start;"))
     body = (head("Active authors per day, week and month", "/v1/stats/active-authors?period=month&since=2025-12&until=2026-12",
                  f"exact counts{SEP}gift-wrap keys apart")
-            + form + figs + W.grid(chart, weeks)
+            + form + figs + W.grid(chart, coverage_block(AUTHORS, "Authors", "/v1/stats/active-authors?period=month"
+                                                                             "&since=2025-12&until=2026-11"), weeks)
             + cite("active-authors", "2025-12..2026-12, period month",
                    f"relays covered {CM['relays_covered']:,} of {CM['relays_collected']:,} (2026-11)",
                    "active-authors --period month --since 2025-12 --until 2026-12").replace(
@@ -298,27 +311,20 @@ def deletions_page():
     form = qform("/stats/deletions", [
         W.field("since", "Created from", value="2025-12"),
         W.field("until", "Created to", value="2026-11"),
-        W.field("month", "Only one month", placeholder="2026-11"),
-        W.field("kinds", "Only these kinds", placeholder="5,62", hint="<code>5</code> deletion, <code>62</code> vanish"),
+        W.field("month", "Only one", placeholder="2026-11"),
+        W.field("kinds", "Only these", placeholder="5,62", hint="<code>5</code> deletion, <code>62</code> vanish"),
         as_of_field()])
     req = sum(DEL5.values()) + sum(DEL62.values())
     figs = W.figs([(f"Deletion requests, {d(S.MONTH)}", n(DEL5[S.MONTH]), f"kind {d(5)}"),
                    (f"Vanish requests, {d(S.MONTH)}", n(DEL62[S.MONTH]), f"kind {d(62)}"),
                    ("Current events marked", n(sum(MARKED.values())), "by a request of their author")],
                   "Deletions in short")
-    rows = [[d(m), n(DEL5[m]), n(DEL62[m])] for m in FULL]
     chart = W.block(
         "requests", f"Requests per month, kind {d(5)}",
-        W.chart("stats-deletions-month")
-        + W.table([C("Month", "key"), C(f"Kind {d(5)}, deletion", "num", k="kind 5"),
-                   C(f"Kind {d(62)}, vanish", "num", k="kind 62")], rows, form="plain", dense=True,
-                  caption=f"{n(req)} requests created {d('2025-12')} to {d(S.MONTH)}. One request can name many "
-                          "targets, and many requests can name one."),
-        aside=f"by <code>created_at</code> month{SEP}{d('2025-12')} to {d(S.MONTH)}",
-        source=W.src(["bb.kind_day"], json="/v1/stats/deletions?since=2025-12&until=2026-11",
-                     sql="SELECT toStartOfMonth(day) AS month, kind, sum(n) AS requests\nFROM bb.kind_day\n"
-                         "WHERE kind IN (5, 62) AND day >= '2025-12-01' AND day < '2026-12-01'\nGROUP BY month, kind\n"
-                         "ORDER BY month, kind;"))
+        W.say(f"{n(req)} requests created {d('2025-12')} to {d(S.MONTH)}. Kind {d(5)} is drawn; the kind {d(62)} vanish "
+              "requests are a column of the numbers. One request can name many targets, and many requests can name one.")
+        + W.chart("stats-deletions-month"),
+        aside=f"by <code>created_at</code> month{SEP}{d('2025-12')} to {d(S.MONTH)}")
     targets = W.block(
         "targets", "Targets, by type",
         W.table([C("Type", "key"), C("Targets", "num"), C("Which", "words", k="")],
@@ -326,8 +332,8 @@ def deletions_page():
                     ("id", "the stored event has the request's author"),
                     ("id_not_stored", "no stored event has the id, so its author is not known"),
                     ("address", "the coordinate names the request's author"),
-                    ("vanish", "the author")]], size="mid", dense=True)
-        + W.say("Only the targets of the request's own author count: NIP-09 makes a request for another author's event "
+                    ("vanish", "the author")]], form="plain", extra_cls="own", dense=True)
+        + W.say("Only the targets of the request's own author count: <span class=\"nowrap\">NIP-09</span> makes a request for another author's event "
                 "invalid. Totals over the whole record."),
         span=6,
         source=W.src(["bb.deletion"], json="/v1/stats/deletions?since=2025-12&until=2026-11",
@@ -335,7 +341,7 @@ def deletions_page():
                          "-- the same-author rule of tk = 'e' joins bb.event_by_id (statistics.md#deletion)"))
     marked = W.block(
         "marked", "Current events marked",
-        W.table([C("Mark", "key"), C("Events", "num")], [[d(k), n(v)] for k, v in MARKED.items()], form="plain",
+        W.table([C("Mark", "key"), C("Events", "num")], [[d(k), n(v)] for k, v in MARKED.items()], form="plain", extra_cls="own",
                 dense=True)
         + W.say("The current events (the latest version of each replaceable event and every other event) that a "
                 "request marks. Events in the whole record that requests mark: "
@@ -346,7 +352,7 @@ def deletions_page():
                      sql="SELECT countIf(deleted) AS deleted, countIf(vanished) AS vanished\nFROM bb.event\n"
                          "WHERE created_at >= 1793491200 AND created_at < 1796083200;\n-- recipe 11, one month"))
     body = (head("Deletion and vanish requests", "/v1/stats/deletions?since=2025-12&until=2026-11",
-                 f"NIP-09 kind {d(5)}{SEP}NIP-62 kind {d(62)}")
+                 f'<span class="nowrap">NIP-09</span> kind {d(5)}{SEP}<span class="nowrap">NIP-62</span> kind {d(62)}')
             + form + figs + W.grid(chart, targets, marked)
             + cite("deletions", "2025-12..2026-11", "denominator none",
                    "deletions --since 2025-12 --until 2026-11"))
@@ -377,7 +383,7 @@ ALONE = STORED - sum(g[1] for g in GROUPED)          # the relays in no group: e
 GROUPS = ALONE + len(GROUPED)                        # distinct content groups
 
 
-def pair_row(a_url, b_url, sh, ea, eb, form="table"):
+def pair_row(a_url, b_url, sh, ea, eb):
     jac = sh / (ea + eb - sh)
     aib, bia = sh / ea, sh / eb
     if aib >= 0.99 and bia >= 0.99 and sh >= 10_000:
@@ -388,8 +394,8 @@ def pair_row(a_url, b_url, sh, ea, eb, form="table"):
         words = f"the events of {code_host(b_url)} are also on {code_host(a_url)}"
     else:
         words = ""
-    return [W.relay("wss://" + a_url), W.relay("wss://" + b_url), n(sh), d(f"{jac:.2f}"), d(f"{aib:.3f}"),
-            d(f"{bia:.3f}"), words, d(form)]
+    return [W.relay("wss://" + a_url), W.relay("wss://" + b_url), n(sh), d(f"{jac:.3f}"), d(f"{aib:.3f}"),
+            d(f"{bia:.3f}"), words]
 
 
 def code_host(h):
@@ -399,10 +405,10 @@ def code_host(h):
 def overlap_page():
     form = qform("/stats/overlap", [
         W.field("month", "Created in", value="2026-11"),
-        W.field("group_containment", "Containment", value="0.99", hint="both ways, to join a group"),
-        W.field("group_min_shared", "Shared events", value="10000", hint="at least, to join a group")],
-        extra='<p class="hint">No <code>as_of</code>: overlap keeps only its last state. At an earlier cut: '
-              '<a href="/docs/0.6/api#sql-recipes">SQL recipe 13</a>.</p>')
+        W.field("group_containment", "A group from", value="0.99", hint="containment both ways"),
+        W.field("group_min_shared", "and at least", value="10000", hint="shared events")],
+        note='No <code>as_of</code>: overlap keeps only its last state. At an earlier cut: '
+             '<a href="/docs/0.6/api#sql-recipes">SQL recipe 13</a>.')
     figs = W.figs([(f"Distinct content groups, {d(S.MONTH)}", n(GROUPS), f"of the {n(1000)} relays of the stored set"),
                    ("Groups of more than one relay", n(len(GROUPED)), f"{n(sum(g[1] for g in GROUPED))} relays in them"),
                    ("Group threshold", d("0.99"), f"containment both ways, and {n(10_000)} shared events at least")],
@@ -422,8 +428,8 @@ def overlap_page():
     pairs = W.block(
         "pairs", "Pairs",
         tbl([C("Relay A", "key"), C("Relay B", "val", k="relay b", br=True), C("Shared", "num"),
-                 C("Jaccard", "num"), C("A in B", "num", k="a in b"), C("B in A", "num", k="b in a"),
-                 C("Reads", "words", k=""), C("Form", "val")], rows, size="wide", dense=True,
+                 C("Jaccard", "num"), C("A in B", "num", k="A in B"), C("B in A", "num", k="B in A"),
+                 C("Reads", "words", k="")], rows, size="wide", dense=True,
                 cap="Jaccard: shared over the events of either. A in B: the share of the events of A that B also "
                         "holds. One-way containment joins no group: a small relay whose users' clients also write to a "
                         "large relay is contained in it with no copy between the two.")
@@ -454,12 +460,13 @@ def overlap_page():
 
 # ---------------------------------------------------------------- delay
 DELAY = [("before `created_at`", 48_117), ("< 2 s", 8_902_334), ("2 to 4 s", 1_822_409), ("4 to 8 s", 904_118),
-         ("8 to 16 s", 512_330), ("16 to 32 s", 301_227), ("32 to 64 s", 208_114), ("64 to 1,024 s", 402_881),
-         ("1,024 to 4,096 s", 118_440), ("4,096 s or more", 634_046)]
+         ("8 to 16 s", 512_330), ("16 to 32 s", 301_227), ("32 to 64 s", 208_114), ("64 to 128 s", 141_204),
+         ("128 to 256 s", 98_330), ("256 to 512 s", 82_117), ("512 to 1,024 s", 81_230), ("1,024 to 3,600 s", 108_558),
+         ("3,600 s or more", 643_928)]
 LIVE1 = sum(v for _, v in DELAY)
 LATE = {"unclassified": 98_117, "sync": 512_330, "backdated": 33_481}
 LATE_TOTAL = sum(LATE.values())
-assert LATE_TOTAL == 634_046 + 9_882          # 9,882 of the 1,024 to 4,096 s bucket are at 3,600 s or more
+assert LATE_TOTAL == DELAY[-1][1]               # late is the last bucket: 3,600 s or more
 DELAY_KINDS = [(1, "short text note", LIVE1, DELAY[1][1], LATE_TOTAL, DELAY[0][1]),
                (7, "reaction", 22_801_330, 17_904_226, 402_117, 61_904),
                (6, "repost", 2_011_448, 1_402_880, 98_330, 4_117),
@@ -471,22 +478,22 @@ DELAY_KINDS = [(1, "short text note", LIVE1, DELAY[1][1], LATE_TOTAL, DELAY[0][1
 def delay_page():
     form = qform("/stats/delay", [
         W.field("month", "Created in", value="2026-11"),
-        W.field("kinds", "Only these kinds", value="1", hint=f"kind {d(1059)} is never counted"),
+        W.field("kinds", "Only these", value="1", hint=f"kind {d(1059)} is never counted"),
         W.field("since", "Created from", placeholder="2026-06"),
         W.field("until", "Created to", placeholder="2026-11"),
         as_of_field()])
     figs = W.figs([("First live arrivals", n(LIVE1), f"kind {d(1)}, created {d(S.MONTH)}"),
-                   ("Under 2 s after <code>created_at</code>", W.pct(DELAY[1][1] / LIVE1), f"{n(DELAY[1][1])} events"),
-                   ("Late, 1 h or more", n(LATE_TOTAL), W.pct(LATE_TOTAL / LIVE1) + " of them"),
+                   (f"Under {q(2, 's')} after <code>created_at</code>", W.pct(DELAY[1][1] / LIVE1), f"{n(DELAY[1][1])} events"),
+                   (f"Late, {q(1, 'h')} or more", n(LATE_TOTAL), W.pct(LATE_TOTAL / LIVE1) + " of them"),
                    ("Before <code>created_at</code>", n(DELAY[0][1]), "dated in the future of their arrival")],
                   "Delay in short")
     chart = W.block(
-        "hist", "Time from created_at to the first live arrival",
-        W.chart("stats-delay")
-        + W.say(f"Of the {n(KIND1)} kind {d(1)} events created in {d(S.MONTH)}, {n(LIVE1)} arrived live here first; "
-                f"the other {n(KIND1 - LIVE1)} came only by history, which has no arrival time. "
-                "<code>created_at</code> has whole seconds and client clocks differ by seconds, so a delay under 2 s "
-                "reads “< 2 s”."),
+        "hist", "Time from <code>created_at</code> to the first live arrival",
+        W.say(f"Of the {n(KIND1)} kind {d(1)} events created in {d(S.MONTH)}, {n(LIVE1)} arrived live here first; "
+              f"the other {n(KIND1 - LIVE1)} came only by history, which has no arrival time. "
+              f"<code>created_at</code> has whole seconds and client clocks differ by seconds, so a delay under {q(2, 's')} "
+              f"reads “{q('< 2', 's')}”.")
+        + W.chart("stats-delay"),
         aside=f"kind {d(1)}{SEP}created {d(S.MONTH)}{SEP}live arrivals at this host only")
     late = W.block(
         "late", "Late first live arrivals, by class",
@@ -506,7 +513,7 @@ def delay_page():
     kinds = W.block(
         "kinds", f"By kind, {d(S.MONTH)}",
         tbl([C("Kind", "key"), C("Name", "words", k="name"), C("First live arrivals", "num", k="live"),
-                 C("Under 2 s", "num"), C("Late", "num"), C("Before created_at", "num", k="before")], rows,
+                 C("Under&nbsp;2&nbsp;s", "num", k="under 2 s"), C("Late", "num"), C("Before created_at", "num", k="before")], rows,
                 size="mid", dense=True,
                 cap=f"Kind {d(1059)} is left out: NIP-59 sets the <code>created_at</code> of a gift wrap up to two "
                         "days in the past, so its delay says nothing."),
@@ -524,29 +531,31 @@ def delay_page():
 
 # ---------------------------------------------------------------- the questions
 def questions(state=None):
-    """The rows of the index: each question with its one-line answer and "complete to"."""
-    not_collected = W.unknown("not collected: this installation runs only the census")
-    ans = {
-        "events": f"{W.big(CM['events'])} created in {d(S.MONTH)}; {n(LAST_DAY)} on {W.day(S.DAY)}",
-        "replication": f"{d(S.MONTH)}, kind {d(1)}: {W.pct(REPL[0][3] / KIND1)} of events seen on one relay only; the "
-                       "median event on 3 to 5",
-        "active-authors": f"{n(S.ACTIVE_MONTH)} in {d(S.MONTH)}; {n(S.ACTIVE_DAY)} on {W.day(S.DAY)}; gift-wrap keys apart",
-        "deletions": f"{n(DEL5[S.MONTH])} deletion and {n(DEL62[S.MONTH])} vanish requests created in {d(S.MONTH)}",
-        "overlap": f"{d(S.MONTH)}: {n(GROUPS)} distinct content groups among the {n(1000)} relays of the stored set",
-        "delay": f"{d(S.MONTH)}, kind {d(1)}: {W.pct(DELAY[1][1] / LIVE1)} of first live arrivals under 2 s after "
-                 "<code>created_at</code>",
-    }
+    """The rows of the index: each question with its one-line answer and "complete to". With no answer (state
+    "monitor" or "first"), the questions only, and the reason once under them."""
     q_ = [("events", "Events", "per day, per month and kind"),
           ("replication", "Replication", "relays seen holding each event"),
           ("active-authors", "Active authors", "per day, week and month"),
           ("deletions", "Deletions", "deletion and vanish requests"),
           ("overlap", "Overlap", "which relays hold the same events"),
           ("delay", "Delay", "time to the first live arrival")]
-    rows = []
-    for slug, name, what in q_:
-        answer = not_collected if state == "monitor" else ans[slug]
-        rows.append([a(f"/stats/{slug}", name), what, answer,
-                     "–" if state == "monitor" else W.day(S.COMPLETE_TO)])
+    if state:
+        why = {"monitor": "not collected: this installation runs only the census",
+               "first": "no closed insert day yet"}[state]
+        return W.table([C("Question", "key", cls="w"), C("Asks", "words", k="")],
+                       [[a(f"/stats/{s}", nm), w] for s, nm, w in q_], form="plain",
+                       caption=f"The answer now, of every question: {W.unknown(why)}")
+    ans = {
+        "events": f"{W.big(CM['events'])} created in {d(S.MONTH)}; {n(LAST_DAY)} on {W.day(S.DAY)}",
+        "replication": f"{d(S.MONTH)}, kind {d(1)}: {W.pct(REPL[0][3] / KIND1)} of events seen on one relay only; the "
+                       f"median event on {rng('3 to 5')}",
+        "active-authors": f"{n(S.ACTIVE_MONTH)} in {d(S.MONTH)}; {n(S.ACTIVE_DAY)} on {W.day(S.DAY)}; gift-wrap keys apart",
+        "deletions": f"{n(DEL5[S.MONTH])} deletion and {n(DEL62[S.MONTH])} vanish requests created in {d(S.MONTH)}",
+        "overlap": f"{d(S.MONTH)}: {n(GROUPS)} distinct content groups among the {n(1000)} relays of the stored set",
+        "delay": f"{d(S.MONTH)}, kind {d(1)}: {W.pct(DELAY[1][1] / LIVE1)} of first live arrivals under 2 s after "
+                 "<code>created_at</code>",
+    }
+    rows = [[a(f"/stats/{slug}", name), what, ans[slug], W.day(S.COMPLETE_TO)] for slug, name, what in q_]
     return W.table([C("Question", "key", cls="w"), C("Asks", "words", k=""), C("The answer now", "words", k="answer", br=True),
                     C("Complete to", "time", k="complete to")], rows, size="wide")
 
@@ -555,9 +564,9 @@ def index_page():
     body = (head("Statistics", None, "one page per question",
                  "counts of what this installation saw, among the relays it covered", back=False)
             + W.block("questions", "Questions",
-                      questions()
-                      + W.say(f"Each page has its chart, its table, the denominator of each month and a line to cite. "
-                              f"The statistics of one relay are on its page ({a('/relays/wss/relay.damus.io', 'an example')})."),
+                      W.say(f"Each page has its chart, its table, the denominator of each month and a line to cite. "
+                            f"The statistics of one relay are on its page ({a('/relays/wss/relay.damus.io', 'an example')}).")
+                      + questions(),
                       source=W.src(["bb.kind_day", "bb.replication", "bb.active_authors", "bb.deletion", "bb.overlap",
                                     "bb.delay_first"], words="each answer is a field of its question's document",
                                    sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nORDER BY tbl;")))
@@ -574,20 +583,21 @@ def behind_page():
                     f"The statistics job has not finished an insert day since {d(BEHIND_TO)}, {lag} behind the last closed "
                     f"insert day {W.day(S.DAY)} (alert <code>DerivedLag</code>, since {W.at('2026-12-06 00:30Z')}). "
                     "Events still arrive and are stored; the days after "
-                    f"{d(BEHIND_TO)} are not counted yet, so the chart ends there and does not drop.",
+                    f"{d(BEHIND_TO)} are not counted yet: the chart shows them hatched, never as a drop.",
                     ways=["bigbrotr status", "docker compose ps maintain"])
     days = W.block(
-        "per-day", "Per day, to the last day counted", W.chart("stats-behind-day")
-        + W.say(f"{d('2026-12-05')} to {W.day(S.DAY)}: not counted yet. They appear when the job catches up."),
+        "per-day", "Per day, last 30 days",
+        W.say(f"{d('2026-12-05')} to {W.day(S.DAY)}: not counted yet, hatched. They appear when the job catches up.")
+        + W.chart("stats-behind-day"),
         aside=f"by <code>created_at</code> day{SEP}complete to {d(BEHIND_TO)}{SEP}{lag} behind")
-    body = (W.title("Events per day, per month and kind", json="/v1/stats/events?period=day&since=2026-11-09&until=2026-12-04",
+    body = (W.title("Events per day, per month and kind", json="/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                     sub=[a("/stats", "Statistics"), f"complete to {W.day(BEHIND_TO)}", f"{lag} behind"])
             + note + W.grid(days)
-            + W.cite(f"bigbrotr {S.VERSION} · events 2026-11-09..2026-12-04, period day · cut ins ≤ {BEHIND_TO} · map 14 "
+            + W.cite(f"bigbrotr {S.VERSION} · events 2026-11-09..2026-12-08, period day · cut ins ≤ {BEHIND_TO} · map 14 "
                      f"· imports none · config 3c1f9a02e7d4 · schema 9 · relays covered 1,301 of 1,604 (2026-11) · "
-                     f"./bigbrotr stats events --period day --since 2026-11-09 --until 2026-12-04 --as-of {BEHIND_TO}"))
+                     f"./bigbrotr stats events --period day --since 2026-11-09 --until 2026-12-08 --as-of {BEHIND_TO}"))
     return W.Page("stats-events-behind.html", "/stats/events", "Events", body, place="Statistics", verdict="warn",
-                  json="/v1/stats/events?period=day&since=2026-11-09&until=2026-12-04",
+                  json="/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                   cli="bigbrotr stats events --period day", state="statistics behind (DerivedLag)")
 
 
@@ -602,12 +612,13 @@ def provenance_page():
                     f"Provenance was <code>off</code> from {W.day('2026-01-02')} to {W.day('2026-05-31')} and is "
                     f"<code>all</code> from {W.day('2026-06-01')}. A delay needs a live sighting, so the months before "
                     "are not recorded: they are hatched, never drawn as zero. Turning provenance on records sightings "
-                    "from then on; it cannot bring back the past.")
+                    "from then on; it cannot bring back the past.",
+                    ways=["bigbrotr config check"])
     chart = W.block(
         "per-month", "First live arrivals per month",
-        W.chart("stats-delay-provenance")
-        + W.say(f"Total of the months with provenance: {n(sum(PROV_LIVE.values()))} first live arrivals of kind "
-                f"{d(1)}, provenance recorded for 6 of 11 months."),
+        W.say(f"Total of the months with provenance: {n(sum(PROV_LIVE.values()))} first live arrivals of kind "
+              f"{d(1)}, provenance recorded for 6 of 11 months.")
+        + W.chart("stats-delay-provenance"),
         aside=f"kind {d(1)}{SEP}created {d('2026-01')} to {d(S.MONTH)}")
     body = (head("Delay of the first live arrival", "/v1/stats/delay?since=2026-01&until=2026-11&kinds=1",
                  f"by kind{SEP}live arrivals at this host only")
@@ -627,15 +638,16 @@ LIST_N = 12
 def list_page():
     note = W.notice("note", f"This installation collects a list of {n(LIST_N)} relays",
                     "Every count is of the relays of the list, not of the network: an event seen on one relay of the "
-                    "list may be on many relays outside it.")
+                    "list may be on many relays outside it.",
+                    ways=["bigbrotr relay list"])
     chart = W.block(
-        "hist", f"Relays seen holding each event, of the {n(LIST_N)} relays this installation collects",
-        W.chart("stats-replication-list")
-        + W.say(f"Denominator: {n(11)} of the {n(LIST_N)} collected relays covered {d(S.MONTH)} for kind {d(1)}, "
-                f"{W.pct(0.96, 0)} weighted by events. A relay outside the list: not collected."),
+        "hist", "Relays seen holding each event",
+        W.say(f"Denominator: {n(11)} of the {n(LIST_N)} collected relays covered {d(S.MONTH)} for kind {d(1)}, "
+              f"{W.pct(0.96)} weighted by events. A relay outside the list: not collected.")
+        + W.chart("stats-replication-list"),
         aside=f"kind {d(1)}{SEP}created {d(S.MONTH)}")
     body = (head("Relays seen holding each event", "/v1/stats/replication?month=2026-11&kinds=1",
-                 f"of the {n(LIST_N)} relays this installation collects")
+                 f"count by <code>seen_at_any_time</code>")
             + note + W.grid(chart)
             + cite("replication", "2026-11, kinds 1", "relays covered 11 of 12", "replication --month 2026-11 --kinds 1"))
     return W.Page("stats-replication-list.html", "/stats/replication", "Replication", body, place="Statistics",
@@ -667,7 +679,8 @@ def monitor_page():
             + W.notice("note", "Not collected: this installation runs only the census",
                        "It checks relays and measures their health; it asks no relay for events, so no statistic of "
                        f"events, authors or replication exists here. The relay pages ({a('/relays', 'relays')}) have "
-                       "the checks and the health.")
+                       "the checks and the health. To count events, the installation needs the collect role.",
+                       ways=["bigbrotr config check"])
             + W.block("questions", "Questions", questions("monitor"),
                       source=W.src(["bb.derived_state"], words="the roles of the installation, from its meta document",
                                    sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nORDER BY tbl;")))
@@ -682,7 +695,10 @@ def first_start_page():
                        f"closes it at about {W.at('2026-12-10 00:30Z')}. Until then no count is complete, so none is "
                        "shown, not even a zero.",
                        f"Events are already stored: {a('/events', 'the event list')} shows them as they arrive.",
-                       ways=["bigbrotr status"]))
+                       ways=["bigbrotr status"])
+            + W.block("questions", "Questions", questions("first"),
+                      source=W.src(["bb.derived_state"], words="no table has a closed insert day",
+                                   sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nORDER BY tbl;")))
     return W.Page("stats-first-start.html", "/stats", "Statistics", body, place="Statistics",
                   as_of=W.at("2026-12-09 10:41:30Z"),
                   state="before the first complete insert day")
@@ -700,8 +716,8 @@ def as_of_page():
         select("period", "One row per", ["day", "month"], "month"),
         W.field("since", "Created from", value="2025-12", hint="a day or a month"),
         W.field("until", "Created to", value="2026-11"),
-        W.field("month", "Only one month", placeholder="2026-11"),
-        W.field("kinds", "Only these kinds", placeholder="1,7", hint="empty: every kind"),
+        W.field("month", "Only one", placeholder="2026-11"),
+        W.field("kinds", "Only these", placeholder="1,7", hint="empty: every kind"),
         as_of_field(AS_OF_DAY, hint=f"the newest is {d(S.COMPLETE_TO)}")])
     note = W.notice("note", f"As of insert day {d(AS_OF_DAY)}: the numbers as they were then",
                     f"Only rows inserted up to the end of {W.day(AS_OF_DAY)} are counted, and the denominators are "
@@ -710,9 +726,9 @@ def as_of_page():
                     f"{d(S.MONTH)}: {n(EVENTS_THEN[S.MONTH])} then, {n(S.EVENTS_MONTH[S.MONTH])} now.")
     months = W.block(
         "per-month", "Per month",
-        W.chart("stats-events-as-of")
-        + W.say(f"Denominator: {n(COV_THEN[1])} of {n(COV_THEN[0])} collected relays covered {d(S.MONTH)} at that cut, "
-                f"{W.pct(COV_THEN[2], 0)} weighted by events. {low_words(['2025-12', '2026-03'])}"),
+        W.say(f"Denominator: {n(COV_THEN[1])} of {n(COV_THEN[0])} collected relays covered {d(S.MONTH)} at that cut, "
+              f"{W.pct(COV_THEN[2])} weighted by events. {low_words(['2025-12', '2026-03'])}")
+        + W.chart("stats-events-as-of"),
         aside=f"by <code>created_at</code> month{SEP}cut ins ≤ {d(AS_OF_DAY)}")
     body = (W.title("Events per day, per month and kind", json=f"/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of={AS_OF_DAY}",
                     sub=[a("/stats", "Statistics"), f"as of insert day {W.day(AS_OF_DAY)}", "by <code>created_at</code>"])
@@ -732,20 +748,22 @@ def _months_chart(values, open_value, what, above, col_value, tip):
             "col_label": "Month", "col_value": col_value}
 
 
-BEHIND_DAYS = {"days": [x for x in H.DAYS["days"] if x.strftime("%Y-%m-%d") <= BEHIND_TO][-30:],
-               "values": [v for x, v in zip(H.DAYS["days"], H.DAYS["values"]) if x.strftime("%Y-%m-%d") <= BEHIND_TO][-30:]}
+BEHIND_DAYS = {"days": H.DAYS["days"],             # the last 30 days; those after BEHIND_TO have no count yet
+               "values": [v if x.strftime("%Y-%m-%d") <= BEHIND_TO else None for x, v in zip(H.DAYS["days"], H.DAYS["values"])],
+               "missing": "not counted yet"}
 
 CHARTS = {
     "stats-events-month": {"form": "hbars", "src": ["bb.kind_day", "bb.coverage_month"], "asof": S.AS_OF,
                            "data": _months_chart(S.EVENTS_MONTH, DEC_SO_FAR, "Events per created_at month",
-                                                 "events per `created_at` month; hatched: low coverage; "
+                                                 "events per `created_at` month; lighter: low coverage; "
                                                  + OPEN, "Events", "events")},
     "stats-events-as-of": {"form": "hbars", "src": ["bb.kind_day", "bb.session"], "asof": S.AS_OF,
+                           "asof_words": f'as of insert day <span class="nowrap">{AS_OF_DAY}</span>',
                            "data": _months_chart(EVENTS_THEN, None, "Events per created_at month, as of insert day 2026-12-01",
-                                                 "events per `created_at` month, rows inserted up to 2026-12-01; hatched: "
+                                                 "events per `created_at` month, rows inserted up to 2026-12-01; lighter: "
                                                  "low coverage", "Events", "events")},
     "stats-events-day": {"form": "columns", "src": ["bb.kind_day"], "api": "stats-events-day", "asof": S.AS_OF,
-                         "data": dict(H.DAYS, what="Events per created_at day, last 30 days", above="events (M)",
+                         "data": dict(H.DAYS, what="Events per created_at day, last 30 days", above="events per day",
                                       below="created_at day (UTC), 2026", tip="events", col_day="Day",
                                       col_value="Events")},
     "stats-replication": {"form": "hbars", "src": ["bb.replication"], "asof": S.AS_OF,
@@ -755,23 +773,26 @@ CHARTS = {
                                    "caption": f"{KIND1:,} events of kind 1 created in {S.MONTH}."}},
     "stats-authors-month": {"form": "hbars", "src": ["bb.active_authors", "bb.coverage_month"], "asof": S.AS_OF,
                             "data": _months_chart(AUTHORS, AUTHORS_DEC, "Monthly active authors",
-                                                  "authors active in the month; hatched: low coverage; " + OPEN,
+                                                  "authors active in the month; lighter: low coverage; " + OPEN,
                                                   "Authors", "authors")},
     "stats-deletions-month": {"form": "hbars", "src": ["bb.kind_day"], "asof": S.AS_OF,
                               "data": {"rows": [(m, DEL5[m], None, None) for m in FULL],
                                        "what": "Deletion requests per created_at month",
                                        "above": "kind 5 events per `created_at` month", "tip": "requests",
-                                       "col_label": "Month", "col_value": "Requests"}},
+                                       "col_label": "Month", "col_value": "Kind 5",
+                                       "more": [("Kind 62", [DEL62[m] for m in FULL])]}},
     "stats-overlap": {"form": "overlap", "src": ["bb.overlap"], "asof": S.AS_OF, "data": OVERLAP},
     "stats-delay": {"form": "hbars", "src": ["bb.delay_first"], "asof": S.AS_OF,
                     "data": {"rows": [(lab, v, None, None) for lab, v in DELAY],
                              "what": "First live arrivals by delay after created_at",
-                             "above": f"first live arrivals; kind 1, created {S.MONTH}; buckets double",
-                             "below": "1,024 s = 17 min 4 s; 4,096 s = 1 h 8 min 16 s; late is 3,600 s or more",
+                             "above": f"first live arrivals; kind 1, created {S.MONTH}; the buckets double up to "
+                                      "1,024 s",
+                             "below": "1,024 s = 17 min 4 s; 3,600 s = 1 h, where late starts",
                              "tip": "events", "col_label": "Delay", "col_value": "Events"}},
     "stats-behind-day": {"form": "columns", "src": ["bb.kind_day"], "api": "stats-behind-day", "asof": S.AS_OF,
                          "data": dict(BEHIND_DAYS, what="Events per created_at day, to the last day counted",
-                                      above="events (M)", below="created_at day (UTC), 2026; complete to 2026-12-04",
+                                      above="events per day", below="created_at day (UTC), 2026; hatched: not counted "
+                                                                      "yet, complete to 2026-12-04",
                                       tip="events", col_day="Day", col_value="Events")},
     "stats-delay-provenance": {"form": "hbars", "src": ["bb.delay_first"], "asof": S.AS_OF,
                                "data": {"rows": [(m, PROV_LIVE.get(m), None if m in PROV_LIVE else "nr", None)
@@ -783,7 +804,7 @@ CHARTS = {
     "stats-replication-list": {"form": "hbars", "src": ["bb.replication"], "asof": S.AS_OF,
                                "data": {"rows": [(lab, v, None, None) for lab, v in LIST],
                                         "what": "Events by the number of listed relays seen holding them",
-                                        "above": f"relays of the list seen holding the event; kind 1, created {S.MONTH}",
+                                        "above": f"relays seen holding the event; kind 1, created {S.MONTH}",
                                         "tip": "events", "col_label": "Relays", "col_value": "Events"}},
 }
 API = {
@@ -805,15 +826,17 @@ API = {
                             "SELECT start, n AS authors\nFROM bb.active_authors\nWHERE period = 'month' AND start >= '2025-12-01'\n"
                             "ORDER BY start;\n" + SQL_DENOM),
     "stats-deletions-month": ("/v1/stats/deletions?since=2025-12&until=2026-11",
-                              "SELECT toStartOfMonth(day) AS month, sum(n) AS requests\nFROM bb.kind_day\n"
-                              "WHERE kind = 5 AND day >= '2025-12-01' AND day < '2026-12-01'\nGROUP BY month\nORDER BY month;"),
+                              "SELECT toStartOfMonth(day) AS month, kind, sum(n) AS requests\nFROM bb.kind_day\n"
+                              "WHERE kind IN (5, 62) AND day >= '2025-12-01' AND day < '2026-12-01'\nGROUP BY month, kind\nORDER BY month, kind;"),
     "stats-overlap": ("/v1/stats/overlap?month=2026-11",
                       "SELECT relay_url, r2_url, n AS shared, containment\nFROM bb.overlap\nWHERE month = 202611\n"
                       "ORDER BY shared DESC;"),
     "stats-delay": ("/v1/stats/delay?month=2026-11&kinds=1",
-                    "SELECT b, sum(n) AS events\nFROM bb.delay_first\nWHERE month = 202611 AND kind = 1\nGROUP BY b\nORDER BY b;"),
-    "stats-behind-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-04",
-                         "SELECT day, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-04'\n"
+                    "SELECT b, late != 'no' AS late, sum(n) AS events\nFROM bb.delay_first\nWHERE month = 202611 AND "
+                    "kind = 1\nGROUP BY b, late\nORDER BY late, b;\n-- b 0 and 1 make < 2 s; b 11 and 12 not late make "
+                    "1,024 to 3,600 s;\n-- late makes 3,600 s or more"),
+    "stats-behind-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
+                         "SELECT day, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
                          "GROUP BY day\nORDER BY day;"),
     "stats-delay-provenance": ("/v1/stats/delay?since=2026-01&until=2026-11&kinds=1",
                                "SELECT month, sum(n) AS events\nFROM bb.delay_first\nWHERE month >= 202601 AND month <= 202611 "
