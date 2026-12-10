@@ -87,7 +87,7 @@ The core knows one path per filter shape. It takes the first path in the table t
 | only `since` / `until` | `by_time` over the kinds present in the window (`kind_day`) | inside the budget only for short windows | v0.4 |
 | `order = arrival` | keyset walk by (insert epoch, id) on the arrival locator `by_arrival` ([data.md#locators](data.md#locators)) → `events` ([Following new data](#arrival)) | not measured: measured before the v0.4 tag | v0.4 |
 | `relay` (extension) | `sightings` by created_at range with the relay predicate | relay page (relay_day + relay_kind_month + last 20 events, 7 days): 6.1 / 13.5 ms (1), 89.1 / 187.6 ms (128) (measured) | v0.4 |
-| `search` | the text index (see [Text search](#search)) | not measured: the `Open:` line of [Text search](#search) | v0.9 |
+| `search` | the text index (see [Text search](#search)) | rare term 60 / 28 ms cold / warm; one term p50 1.07 s cold, 0.57 s warm over 32 terms; terms with over 3 M candidates over 30 s (measured, 120.4 M events with content) | v0.9 |
 
 Rules:
 
@@ -1028,7 +1028,7 @@ $ curl -s http://localhost:7070/v1/meta
 }
 ```
 
-`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`; `search` is `disabled`, `building`, `ready` or `lagging`; `search_analyzer` names the analyzer of the text index, `{"name": "bigbrotr", "version": 1}` for analyzer v1, and is `null` while `search` is `disabled` ([Text search](#search), v0.9); `rank` is `"no seeds"`, `"no converged run"`, `"over the memory bound"` or `"ready"`; `nip66` says whether NIP-66 publication is on; `nip85` is `"off"`, `"served"`, `"pushed"` or `"served and pushed"`. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`.
+`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`; `search` is `disabled`, `building` or `ready`; `search_analyzer` names the analyzer of the text index, `{"name": "bigbrotr", "version": 1}` for analyzer v1, and is `null` while `search` is `disabled` ([Text search](#search), v0.9); `rank` is `"no seeds"`, `"no converged run"`, `"over the memory bound"` or `"ready"`; `nip66` says whether NIP-66 publication is on; `nip85` is `"off"`, `"served"`, `"pushed"` or `"served and pushed"`. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`.
 
 `/v1/meta` holds no host names, paths, relay lists or resource values. In `public` mode it is served to anonymous requests with the anonymous budget; in `private` mode it needs a token like every resource. The page `/about` renders it ([web.md](web.md#about)).
 
@@ -1122,7 +1122,7 @@ x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
 | `body-too-large` | 413 | POST body over 64 KiB | split the filter |
 | `query-too-broad` | 422 | the estimate is over the request budget | narrow it, or use SQL |
 | `rate-limited` | 429 | the token quota, the address quota or the global anonymous cap is used | wait for `Retry-After` |
-| `index-incomplete` | 503 | not found while a lookup table is rebuilt for an insert day; `detail` names the day and the progress | wait for `Retry-After` |
+| `index-incomplete` | 503 | not found while a lookup table is rebuilt for an insert day, or a search while the text index is `building` ([Text search](#search)); `detail` names the day or the index, and the progress | wait for `Retry-After` |
 | `busy` | 503 | the query queue of the caller's class is full | wait for `Retry-After` |
 | `store-unavailable` | 503 | ClickHouse does not answer | see `/v1/status` |
 
@@ -1680,17 +1680,19 @@ Decides: C-API-16, C-API-17, C-API-18.
 <a id="search"></a>
 ## Text search (NIP-50)
 
-NIP-50 search arrives with a ClickHouse text index on `content`, on the `search` field of `/v1/events`, the archive relay and the web search page. Until then the web box sends unrecognized input to a page that lists the accepted forms ([web.md#home](web.md#home)).
+NIP-50 search arrives with a ClickHouse `text` index on `content` (GA from ClickHouse 26.2, no setting; preprocessor = analyzer v1, tokenizer `splitByNonAlpha`), added at v0.9 by `ALTER TABLE … ADD INDEX` and `MATERIALIZE INDEX` ([data.md#events](data.md#events)). It serves the `search` field of `/v1/events`, the archive relay and the web search page. Until then the web box sends unrecognized input to a page that lists the accepted forms ([web.md#home](web.md#home)).
 
 - Grammar: terms are joined by AND; `"…"` is a phrase; unknown `key:value` tokens are ignored; an empty query is refused.
-- One declared, versioned analyzer for index and query, named in `/v1/meta` as `search_analyzer` (name and version). Analyzer v1: Unicode NFKC normalization, then lower case, then a split on every character that is not a Unicode letter or digit; no stemming and no stop words. A query term goes through the same steps, and a phrase is a run of such tokens. A new analyzer is a new version and a full index rebuild.
-- Ranking: whole match, phrase match, number of distinct terms, then `created_at` DESC, then `id`. Top-K is computed over the full candidate set; a query whose candidate set is over the budget gets `422`. Search never re-ranks a recent prefix.
-- Index states in `/v1/meta`: `disabled`, `building`, `ready`, `lagging`.
+- One declared, versioned analyzer for index and query, named in `/v1/meta` as `search_analyzer` (name and version). Analyzer v1: invalid UTF-8 is replaced (`toValidUTF8`), then Unicode NFKC normalization, then lower case; a token is a run of Unicode letters, marks and digits that starts with a letter or digit; every other character separates tokens; no stemming and no stop words. So emoji and punctuation are never tokens, and a run of CJK or kana without punctuation is one token. Marks are part of a token: without them Hindi and Thai words are cut apart (हिन्दी gives ह, न, द). A query term goes through the same steps, and a phrase is a run of such tokens. A query whose analysis gives no token gets `422`. A new analyzer is a new version and a full index rebuild.
+- Ranking: whole match, phrase match, number of distinct terms, then `created_at` DESC, then `id`. Top-K is computed over the full candidate set. The core first counts the candidates from the index (p50 17 ms at 120.4 M events with content, measured). Above 10,000 candidates (anonymous) or 50,000 (operator) (start values), it answers `422 query-too-broad` with the count and the fields to add. At 120.4 M events every search with at most 10,000 candidates ranked in under 3.9 s cold (measured). Search never re-ranks a recent prefix.
+- Index states in `/v1/meta`: `disabled` (how it is reached: open), `building`, `ready`. Search runs only in `ready`. In `building` it answers `503 index-incomplete`: on a part without the index, ClickHouse does not apply the preprocessor and returns wrong rows (measured: 2 of 20 terms right with `use_skip_indexes = 0`). Every insert builds the index of its new part, so the index never lags.
 - Substring search over content stays available in SQL (recipe 10).
 
-Test: `search::analyzer_v1_vectors` (v0.9): the index side and the query side give the committed tokens of the vector file for NFKC, lower case and the split.
+Test: `search::analyzer_v1_vectors` (v0.9): the index side and the query side give the committed tokens of the vector file for `toValidUTF8`, NFKC, lower case and the split (letters, marks and digits; emoji and punctuation separate).
 
-Open: the index form, decided by the text-index study: either the ClickHouse `text` index on the tokens of analyzer v1, or a `tokenbf_v1` bloom filter index on the same tokens with a re-check of every candidate row against the query before it is returned (a bloom filter gives false positives). The study measures, at full size, the build cost, the size and the query time of each, and the cost of a substring scan (for example `nsec1`) with and without the index; the chosen form must fit the request budget.
+Measured (text-index study, 120.4 M events with content, ClickHouse 26.8): the index takes 17.35 GB, 1.03 × the compressed `content` column; the build takes 280 s on 12 cores (server memory +9.2 GB); bulk insert speed falls by 58% (515 k to 214 k rows/s at 20 M); one-term searches answered 29 of 32 terms within 30 s, against 0 of 32 with `tokenbf_v1(16384, 7)`; 0 differences against a full scan on 191 random terms; a rare term 60 ms cold, 28 ms warm; a substring scan (`nsec1`) 19.4 s cold with 4 threads, which the text index does not serve. At 10 G events the index takes about 1.04 TB and the build about 4.6 h (estimate, linear). Not measured: the memory of a text index merge at 10 G events.
+
+Open: three points, measured by part 2 of the text-index study before v0.9: (a) each Han, Hiragana and Katakana character as a single token: with v1 a word inside a run is not found (比特币: 1,182 rows by token against 13,817 by substring, measured); (b) emoji as single tokens (🤙 is in 9,749,434 events, measured); (c) the operator's switch `[search] enabled` and how the state `disabled` is reached.
 
 Release: v0.9.
 

@@ -125,6 +125,8 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
          storage_policy = 'record';
 ```
 
+From v0.9 the table also has `INDEX content_text content TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = replaceRegexpAll(concat(' ', lowerUTF8(normalizeUTF8NFKC(toValidUTF8(content)))), '[^\p{L}\p{M}\p{N}]+\p{M}*', ' '))`: analyzer v1 of [api.md#search](api.md#search). It adds 144 B per event with content, 104 B per event of the test corpus (measured).
+
 | Column | Why this way |
 |---|---|
 | `kind` | First in the key: a scan by kind and month is contiguous (the main research read). |
