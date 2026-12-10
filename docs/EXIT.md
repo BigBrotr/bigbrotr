@@ -1,0 +1,207 @@
+# Exit tables
+
+Lock: `plan`. One table per stage: a check, its pass value with its mark, and the script in `tests/acceptance/` or the gate tests that judge it. This file is the one home of every pass value; `docs/spec/` links its rows. Once a stage is planned, its row numbers never change. The tables of v0.4 to v0.10 hold the rows that `docs/spec/` names; the planner adds rows at the end of a table when it plans the stage. A stage closes when its issues are closed and every row of its table passes on its code. `tests/acceptance/run vX.Y` runs the scripts of one stage. The planner drafts them when it plans the stage; the owner merges them. A script whose command does not exist yet fails with a clear message.
+
+**Fast rows, v0.1 to v0.10.** Each row of a build stage runs in at most about two hours of wall time (estimate): the gate, a load test on replay, the crash drill, the oracles on a run of about one hour, an install, an upgrade and a restore on a data set of minutes. Every longer proof is a row of [v1.0](#v1.0). No stage waits for a long run or a study, and the soak on staging gates nothing ([deploy.md](spec/deploy.md#staging)).
+
+**Runs** (65 min at a stage; 72 h and 7 days at v1.0). A run uses the staging stack (`/work/staging`, project `bigbrotr-staging`), not the stack of the gate: the run's build and relays replace the soak for the time of the run, and the soak goes on after it. The script's `start` mode writes `RUN_START` (Unix ms) into the run folder; the check counts only rows written since then, by its own SQL. A failed run, or a merge into the record path (`crates/core/`, `crates/net/`, `crates/store/`, `crates/bigbrotr/src/collect/`, `migrations/`), starts the run again.
+
+**Families**: the fixture `tests/acceptance/data/families.tsv`, which the scripts and the oracle read. It holds one line per relay URL with its software family: the last path part of the newest NIP-11 `software` of that relay in the test corpus. The project tool `gates/corpus/` built it once. A relay that is not in the file is `unknown` and counts toward no family.
+
+<a id="upgrades"></a>
+**Upgrades.** No stage before v1.0 keeps data ([deploy.md](spec/deploy.md#upgrade)), so an upgrade row of a stage has two outcomes: the migrations from the tag before keep data, or a settled item changed and `migrate` exits 2, writes nothing and names the data folder. Rows 1 to 3 of each stage table from v0.4, on a data set of 10 minutes of collect (start value). U1 `vX.Y-upgrade.sh`: the tag before, 10 minutes of collect, a backup, the documented upgrade: `doctor` exit 0, equal `bb.*` counts; the documented rollback from the `pre-` backup: the same; or the refusal of `migrate`. U2 `vX.Y-upgrade-busy.sh`, where U1 keeps data: the upgrade while `backup run` copies a base: the migrations apply in one `docker compose up -d` (`migrate` waits for the schema lock at most 300 s, [deploy.md](spec/deploy.md#upgrade)), collect resumes within 5 min (start value), the next backup and `backup verify` exit 0; a `migrate` that gives up (it removes the announcement and the old roles resume) fails the row. U3 `vX.Y-config.sh`: the `bigbrotr.toml` of the tag before passes `config check`. At v1.0 the same rows run at size as one chain over the tags of the stages ([v1.0](#v1.0) rows 11 to 13).
+
+<a id="v0.1"></a>
+## v0.1 tracer
+
+On the staging stack (`/work/staging`), not the stack of the gate.
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | 65 min of `collect` on the 20 relays of `config/tracer-relays.txt` | since `RUN_START`: events at least 1,000 (start value; the network: 75,000 an hour, measured); sightings at least events; relays with sightings at least 18 (start value); `first_seen` span at least 3,600 s; invariants 0 | `v0.1-collect.sh` |
+| 2 | Live oracle: a client with no product code listens to the first 4 tracer relays for 3,600 s | it ran at least 3,540 s; each logged pair inside a covering live session (2 s margin; [data.md](spec/data.md#sessions)) has a `live` or `live_auth` sighting: 0 missing, 0 found only by another method; each relay reached has sightings; covered pairs at least 90% (start value) | `v0.1-oracle.sh` |
+| 3 | Scrub of every stored event | `checked` at least events, events above 0, `bad` 0 | `v0.1-scrub.sh` |
+| 4 | Verification vectors | `vectors: 38 checked, 0 wrong` | `v0.1-verify.sh` |
+| 5 | Hosted CI on `dev` | the newest 5 green push runs each under 600 s; the artefact prints `bigbrotr 0.1.0` | `v0.1-ci.sh` |
+| 6 | Security exit tests of v0.1 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full`; no open fuzz crash | gate |
+
+Why: the tracer relays are among the busiest; 2 of 20 may be down for the hour; a relay that drops `collect` but not the oracle, on the same address, for over 6 minutes of the hour is a defect to read.
+
+
+<a id="v0.2"></a>
+## v0.2 engine
+
+The logical model is settled at the close ([data.md](spec/data.md#freeze)): columns, types, enum values, the version rule, `ins`, `src`, the meaning and statuses of `sessions` (with `remote_ids`), relay identity (URL rules v1). It freezes at v1.0. No v0.3 mechanism is in this table. The locator rebuild, `prune --before` and the repair after an unclean stop are v0.3 rows. The 72 h run is [v1.0](#v1.0) row 1.
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | Load test rows 1 to 5 ([setup](spec/flow.md#load-test)), `memory = "24GB"`, `connections = "auto"` (3,600) | [Load test](#load-test) | `v0.2-loadtest.sh` |
+| 2 | Load test row 0 after each step and in rows 3 to 5 | [Load test](#load-test) | `v0.2-loadtest.sh` |
+| 3 | Crash drill ([code.md](spec/code.md#crash-drill)), 20 cycles at 10 × live | 20 of 20; each lost unsynced bytes; 0 acknowledged epochs lost; each locator gap in a `marked_day` day; invariants 0 | `v0.2-crash.sh` |
+| 4 | 65 min run on staging: 200 relays, at least 5 families, 5 NIP-77 relays (strfry and one other) | since `RUN_START`: span at least 3,600 s, relays with sightings at least 180 (start value); invariants 0; copies resolved in RAM at least 99%, repeated bodies at most 1%; `oom_kill` 0 for collect and ClickHouse; the live oracle of the hour as v0.1 row 2; no `InsertRejected`; each `HistoryCreditZero` with its `status --why credit` text, its cause in the Close comment; reported: refusals per family from the `relay_status` day counters, `refused` and `inconsistent` shares and broad-filter flags per family | `v0.2-run.sh` |
+| 5 | History oracle: 20 relays of the row 4 run, at least 5 families | per relay, a REQ walk of a random sub-window (at most 1 h) of one closed `ok` `req` session of the run: 0 ids missing from its record | `v0.2-history-oracle.sh` |
+| 6 | NIP-77: 5 relays of the row 4 run, strfry and one other | per relay, the walk of row 5 on an `ok` `neg` session within 15 min of its end: 0 missing; each record id the walk lacks was seen there before the session (its `have` side), is an older version of a replaceable or addressable event, is named by a kind 5 the relay serves, or expired (NIP-40): 0 other; bytes per remote id over `ok` `neg` sessions since `RUN_START` with at least 10,000 `remote_ids`: at most 70 B (start value) | `v0.2-nip77.sh` |
+| 7 | Logical model settled | `schema::tables_match_data_md`, `schema::frozen_ddl_hash` (the logical hash, pinned at this close), `schema::src_rows_stay_apart` (rows with `src` 0 and N on one key stay apart, `min(first_seen)` per `src`, `DELETE … WHERE src = N` removes only N) and `schema::canon_map_equals_merged` (`dictGetOrDefault` over address rows equals the merged count) pass | `v0.2-settled.sh` |
+| 8 | URL rules v1 and the dial guard ([census.md](spec/census.md#exit-tests)) | every vector passes; no collision on the 19,286 URLs of the test corpus | gate |
+| 9 | Security exit tests of v0.2 | each passes in `tools/gate full` | gate |
+
+<a id="load-test"></a>
+### Load test
+
+Setup: [flow.md](spec/flow.md#load-test). Start values. Memory passes on the cgroup (`oom_kill` 0). Each part runs in under two hours: the four steps of rows 1 and 2 take 80 min, row 3 takes 1 h (estimates).
+
+| Row | Stage | Passes if |
+|---|---|---|
+| 0 | v0.2 | each copy a replay relay sent inside a live arrival window, and each event it holds inside an `ok` history window, has a sighting for that relay: 0 missing; no sighting of a pair never served or announced: 0 extra |
+| 1 | v0.2 | 1 ×: collector at most 1 core, ClickHouse 2; 10 ×: live p95 ≤ 5 s, chain ≤ 50% of the epoch, parts ≤ 100, 0 read pauses |
+| 2 | v0.2 | at least 3,858 events/s and 135,000 sightings/s; 0 memory errors; the stage that gives way named |
+| 3 | v0.2 | 1 × live + unlimited history, 1 h: live p95 ≤ 5 s; credit settles within 5 min inside 25%; collector memory, last 10 min ≤ 1.1 × the first; history 18 to 21 MB/s; parts < 600; 0 delayed or rejected inserts |
+| 4 | v0.2 | ClickHouse stopped 60 s: each live session ends where reading stopped; resume under 30 s; no confirmed epoch lost |
+| 5 | v0.2 | hostile relays: others' live p95 changes under 10%, lag under 5 s; 0 sightings from false signatures or unserved announcements; broad-filter relay flagged, no `ok` session; the sessions of the relay that leaves ids out of its NIP-77 set, and of the relay that hides an event from its set and from broad `REQ` answers, `inconsistent`; the slow-reader relay's live sessions end at each pause and row 0 passes for it; no connection or request to the 429 host before 120 s; requests to the rate-limited host under its limit after the first refusal; the relay at 5,000 events/s has at most 3 live sessions ended by the pause limit in any hour, then its live subscription closed for the hour; no sample and no absence for kinds 4 and 1059; the relay that ignores `until` is not class `paged`; the 30-day relay keeps class `paged` with a depth limit |
+| 6 | v0.3 | `id_index` rebuild at 10 × live: live p95 ≤ 5 s |
+| 7 | v0.3 | 8 GiB volume: credit 0 within 2 ticks; the guard closes each live subscription, 0 rejected inserts; `prune --before` frees space; resume under 60 s, gaps return as `req` |
+
+<a id="v0.3"></a>
+## v0.3 keep
+
+The physical layout is settled at the close and freezes at v1.0. Install, backup, restore and upgrade are proven on a data set of minutes; at size they are [v1.0](#v1.0) rows. Known limit, in the release notes: no automatic deletion (`keep` is v0.4); `status` counts down to the guard, `DiskLow` warns 14 days before, `prune --before` frees space.
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | 65 min run on staging, every relay of the registry | v0.2 row 4, with relays with sightings at least 90% of the `active` relays of the registry (start value) in place of 180, refusals from the `checks` rows; live oracle on 5 relays for at least 3,540 s; credit settles within 5 min inside 25%; free disk above the history guard; history at least 90% of `bandwidth` while work is left, else the stage named; each fired alert with its `fix` and cause in the Close comment; reported: refusals per family | `v0.3-run.sh` |
+| 2 | Scale, one step ([code.md](spec/code.md#load-test)): 5,000 relays, 2,500 live sockets, 1 × live for 20 min | load test row 0; `oom_kill` 0 | `v0.3-scale.sh` |
+| 3 | Upgrade and rollback on a data set of minutes: this build installed, 10 min of collect, a backup; the documented upgrade to this build with one added `online` test migration; the documented rollback from the `pre-` backup | `doctor` exit 0 and equal `bb.*` counts after the upgrade and after the rollback | `v0.3-upgrade.sh` |
+| 4 | Install on a clean host, non-root ([deploy.md](spec/deploy.md#exit-tests)) | `init --yes`, `docker compose up -d --wait`, 1 h of collect: `config check`, `doctor` exit 0; `bigbrotr event <id>` of an oracle id prints it with its presence; `bigbrotr sql` as `reader` returns it from `bb.event` | `v0.3-install.sh` |
+| 5 | Backup, verify, restore on an empty host, new engine passwords, of 10 min of collect ([deploy.md](spec/deploy.md#restore)) | `backup verify` exit 0; `doctor` exit 0 (events with no restored sighting removed, counted); `bb.*` counts equal the manifest less that count; collect fetches the gap | `v0.3-restore.sh` |
+| 6 | Estimate printed | `init --yes` prints the bytes per event of each kind group over 1% of events, and in total, equal to the header of `config/seeds.txt`; reported: the bytes per event of the row 1 run beside them | `v0.3-estimate.sh` |
+| 7 | Header of the shipped seed list and CDN ranges ([census.md](spec/census.md#seeds)) | `config/seeds.txt` and `config/cdn-ranges.txt` dated at most 60 days before the tag (start value); the seed header names the staging instance, a validation pass of at least 6 h (start value), the criteria, the network rate, the relays per event over the whole staging registry and the bytes per kind, and each line carries its cumulative share and mean relays per event; each range names its source. The pass is a build step on staging: it decides only the content of the list | `v0.3-seeds.sh` |
+| 8 | Physical layout settled | `schema::tables_match_data_md` and `schema::frozen_ddl_hash` (the physical hash, pinned at this close) pass | `v0.3-settled.sh` |
+| 9 | Census on replay relays ([census.md](spec/census.md#exit-tests)); outage drill: no egress for 40 min, collect running | each test passes; no health change in the drill | gate |
+| 10 | Security exit tests of v0.3 | each passes in `tools/gate full` | gate |
+| 11 | Census in the row 1 run | no health change from an unknown or refused round; `relay_state_log` equals the state computed again from the `checks` rows; new connections per hour from `checks` at most 12 per relay, 60 per host (start values); connections that write no `checks` row counted from their metric, and the script says so | `v0.3-run.sh` |
+| 12 | Load test rows 6 and 7 | each row passes its value | `v0.3-loadtest.sh` |
+| 13 | Crash drill after `maintain`'s repair of an unclean stop | `id_index` has a row for each acknowledged event: 0 locator gaps | `v0.3-crash.sh` |
+| 14 | Smallest memory: load test rows 1, 3, 4, 7 at `memory = "6GB"`, `--relays seeds:20`, about 2 h (estimate) | each passes; collector memory, last 10 min at most 1.1 × the 10 before (start value); `oom_kill` 0 | `v0.3-smallmem.sh` |
+| 15 | Alerts leave the host ([deploy.md](spec/deploy.md#monitoring)) | `notify_url` gets `firing` and `resolved` for a forced `BackupLate`; `heartbeat_url` gets one request each 5 min, none in `fail` or after `docker compose stop`; with neither set nothing leaves | `v0.3-alerts.sh` |
+| 16 | Retention keeps bases ([deploy.md](spec/deploy.md#backup)) | `backup_expiry_keeps_bases`, a partition pruned between two backups | gate |
+| 17 | Read load ([code.md](spec/code.md#load-test)): writer at 300,000 sightings/s and 20,000 events/s; 128 clients of the `bb.*` lookup views and 32 clients of heavy scans as `reader` | the writer keeps its rate (chain p50 under the 2 s epoch); point reads p99 at most 200 ms, relays of an event at most 500 ms; the heavy scans do not lower the writer rate (start values) | `v0.3-readload.sh` |
+
+<a id="v0.4"></a>
+## v0.4 read
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | U1 from the v0.3 tag ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.4-upgrade.sh` |
+| 2 | U2 | as [Upgrades](#upgrades) | `v0.4-upgrade-busy.sh` |
+| 3 | U3 | as [Upgrades](#upgrades) | `v0.4-config.sh` |
+| 4 | Round trip between two installations ([data.md](spec/data.md#import), [api.md](spec/api.md#sql-recipes)): installation A with 10 min of collect and at least 3 aliases set with `relay alias`; installation B with no record rows and a registry that holds some addresses of A, one of them in another state; `export` of A, then `import export` into B | the reference analyses A01 to A08 give equal numbers on A and on B; every address of A's relays file is one relay of B with its own id (no address merged into another); an address new to B takes the state and the alias decision of the folder (`alias_method = import`); an address that B held keeps its row and state, and the import report lists the conflict | `v0.4-roundtrip.sh` |
+| 5 | Export round trip ([api.md](spec/api.md#export), [deploy.md](spec/deploy.md#exit-tests)): `export` of a cut of 10 min of collect, then `import export` into an empty installation | DuckDB reads the schema and counts of the manifest; the same rows and `bb.*` counts after the import; two exports of the same cut have equal file lists and checksums | `v0.4-export.sh` |
+| 6 | Relay map undo ([data.md](spec/data.md#canonical)) | `relay_map_undo`: after `relay alias <url> --none` and the rebuild, relay statistics equal those before; no `sightings` row changed | gate |
+| 7 | Arrival walk ([api.md](spec/api.md#arrival)) | `arrival_walk_survives_locator_skip`: a client polling `order=arrival` across a forced locator skip gets every id once | gate |
+| 8 | Coverage and statistics ([statistics.md](spec/statistics.md#coverage)) | `coverage_tables_equal_sessions`, reasons included; `count_is_exact_after_replay`, `stats_as_of_after_rebuild`: each table of the first statistics set equals its direct query | gate |
+| 9 | Census of v0.4 ([census.md](spec/census.md#exit-tests)) | `cycle::operator_alias` passes | gate |
+| 10 | Crash drill with the statistics ([code.md](spec/code.md#crash-drill)), 20 cycles at 10 × live | 20 of 20; after maintain's repair `author_kind` and `current` equal a rebuild, `by_arrival` has a row for each acknowledged event; invariants 0 | `v0.4-crash.sh` |
+| 11 | Security exit tests of v0.4 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full` | gate |
+| 12 | Keep ([config.md](spec/config.md#keep)), on a small data set of 6 `created_at` months | `keep_removes_whole_months`: with `keep = "4 months"` two rounds remove the 2 oldest whole months, one per round, and a third round removes none; with a size below all ClickHouse data of the installation (record, locators, statistics, from `system.parts`) and above that data without the oldest month, one round removes the oldest month and the next removes none; after each case the record holds exactly the expected months; every statistics table keeps its rows; presence answers `unknown` with the reason `removed` for the removed months | gate |
+
+<a id="v0.5"></a>
+## v0.5 observatory
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | U1 from the v0.4 tag ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.5-upgrade.sh` |
+| 2 | U2 | as [Upgrades](#upgrades) | `v0.5-upgrade-busy.sh` |
+| 3 | U3 | as [Upgrades](#upgrades) | `v0.5-config.sh` |
+| 4 | Audit and loss on replay relays ([collect.md](spec/collect.md#audit)) | the audit gate tests pass, `audit::walk_gone_rows` included; `loss_table_equals_audit_rows` | gate |
+| 5 | Census of v0.5 on replay relays ([census.md](spec/census.md#exit-tests)) | the census checks and `probe::read_back_authenticated` pass; the outage drill publishes nothing | gate |
+| 6 | Census on real relays, on staging, at most about 2 h (estimate) | 5,000 candidates validated; the alias test on real relays that the census finds, the hosts with many URLs and the catch-all hosts, and on the hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`), writes a verdict to `alias_tests` for every URL it tests; a changed alias decision changes the relay statistics after the rebuild and no `sightings` row; 5 Tor relays measured | `v0.5-census.sh` |
+| 7 | NIP-66 events ([nip66.md](spec/nip66.md)) | every published 30166 and 10166 event passes the reader checks of nip66.md | gate |
+| 8 | Security exit tests of v0.5 | each passes in `tools/gate full` | gate |
+
+<a id="v0.6"></a>
+## v0.6 surfaces
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | U1 from the v0.5 tag ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.6-upgrade.sh` |
+| 2 | U2 | as [Upgrades](#upgrades) | `v0.6-upgrade-busy.sh` |
+| 3 | U3 | as [Upgrades](#upgrades) | `v0.6-config.sh` |
+| 4 | API equals CLI ([api.md](spec/api.md#documents)) | `cli_equals_http`: every CLI read command and the HTTP request for the same resource return the same document | gate |
+| 5 | Anonymous limits ([api.md](spec/api.md#sql-limits)) | `public_budget_enforced_by_engine`: an anonymous read over 20 M rows is refused with the estimate skipped; `public_reads_scan_views`: `bb.event` runs as `reader_public` | gate |
+| 6 | Public load ([code.md](spec/code.md#load-test)): `public` mode, anonymous reads from 1,000 client addresses at the per-address limits plus 10,000 addresses of one IPv6 /48, writer at 10 × live; one token request per second, `bigbrotr event` and `bigbrotr sql` from the operator | live p95 at most 5 s; 0 read pauses; every over-budget anonymous request refused with 422, 429 or 503, none slower than its budget; the operator's requests keep the point-read p99 of v0.3 row 17 (200 ms) and get no `503 busy` (start values) | `v0.6-publicload.sh` |
+| 7 | Read load through `serve` | v0.3 row 17 with the point reads through `serve` | `v0.6-readload.sh` |
+| 8 | Going public behind the proxy ([deploy.md](spec/deploy.md#public)), with the internal CA of Caddy | the steps of the section: `/` gives 200 and `/v1/status` gives 401 to an anonymous client; `xff_ignored_from_edge_gateway` passes | `v0.6-public.sh` |
+| 9 | Documentation and pages | every documentation example against a real instance validates against its schema ([api.md](spec/api.md)); the demo snapshot passes the HTML validator and the accessibility check ([web.md](spec/web.md)); the arm64 images start | `v0.6-docs.sh` |
+| 10 | Security exit tests of v0.6 | each passes in `tools/gate full` | gate |
+
+<a id="v0.7"></a>
+## v0.7 stable
+
+The `--json` documents, `/v1`, the views and the configuration format are settled at the close; they freeze at v1.0.
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | U1 from the v0.6 tag ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.7-upgrade.sh` |
+| 2 | U2 | as [Upgrades](#upgrades) | `v0.7-upgrade-busy.sh` |
+| 3 | U3 | as [Upgrades](#upgrades) | `v0.7-config.sh` |
+| 4 | Settled formats ([code.md](spec/code.md#migrations)) | the schema diff of `/v1`, the `--json` documents, the views and the configuration against the settled forms; `schemas::frozen_documents_are_additive` passes | gate |
+| 5 | Review of the other critical mechanisms ([code.md](spec/code.md#critical)) | each mechanism of the list "Reviewed before the v0.7 tag" has one review against the specification by a reviewer who did not build it, on the Close issue, with no must-fix left open | `v0.7-review.sh` |
+| 6 | Security exit tests of v0.7 ([security.md](spec/security.md#exit-tests)) | SBOM and build attestation verified on every artefact of the release; every row of the threat model has its test; each passes in `tools/gate full` | gate |
+
+<a id="v0.8"></a>
+## v0.8 analytics
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | U1 from the v0.7 tag ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.8-upgrade.sh` |
+| 2 | U2 | as [Upgrades](#upgrades) | `v0.8-upgrade-busy.sh` |
+| 3 | U3 | as [Upgrades](#upgrades) | `v0.8-config.sh` |
+| 4 | Analytics tables ([statistics.md](spec/statistics.md)) | each table of v0.8 equals its direct query on a fixture | gate |
+
+<a id="v0.9"></a>
+## v0.9 protocols
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | U1 from the v0.8 tag ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.9-upgrade.sh` |
+| 2 | U2 | as [Upgrades](#upgrades) | `v0.9-upgrade-busy.sh` |
+| 3 | U3 | as [Upgrades](#upgrades) | `v0.9-config.sh` |
+| 4 | Archive relay ([api.md](spec/api.md)) | the relay returns the events HTTP returns on the 1,000 filters of `tests/data/filters-1000.jsonl`; strfry syncs from the archive relay with NIP-77 | `v0.9-relay.sh` |
+| 5 | Security exit tests of v0.9 | each passes in `tools/gate full` | gate |
+
+<a id="v0.10"></a>
+## v0.10 graph
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | U1 from the v0.9 tag ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.10-upgrade.sh` |
+| 2 | U2 | as [Upgrades](#upgrades) | `v0.10-upgrade-busy.sh` |
+| 3 | U3 | as [Upgrades](#upgrades) | `v0.10-config.sh` |
+| 4 | Graph jobs | personalized PageRank converges on a graph built from the installation's own record (the test corpus through `gates/corpus/` may fill it) and equals a reference computation; every NIP-85 event verifies | gate |
+
+<a id="v1.0"></a>
+## v1.0 validate
+
+The last stage: every long proof, on the code of the tag. At the tag the logical model and the physical layout freeze, and from v1.0 upgrades are supported from the release before. An error found here is fixed here; a fix in the record path starts again the runs it touches. The owner's steps of v1.0 (the run on the target disks, the domain, the production install) are in `ROADMAP.md`.
+
+| # | Check | Pass value | Script |
+|---|---|---|---|
+| 1 | 72 h run on staging: 200 relays, at least 5 families, 5 NIP-77 relays (strfry and one other) | since `RUN_START`: span at least 259,200 s, relays with sightings at least 180 (start value); invariants 0; copies resolved in RAM at least 99%, repeated bodies at most 1%; `oom_kill` 0 for collect and ClickHouse; collector memory, last hour at most 1.1 × hour 3 (start value); one sampled hour of live oracle as v0.1 row 2; no `InsertRejected`; each `HistoryCreditZero` with its `status --why credit` text, its cause in the Close comment; refusal: relays with refusals in over 10% of their connection attempts on a day at most 5% of the run's relays (start value), per family, from the `checks` rows; reported: `refused` and `inconsistent` shares and broad-filter flags per family, `sessions` bytes per day | `v1.0-run72h.sh` |
+| 2 | 7-day run on staging, every relay of the registry | row 1, with relays with sightings at least 90% of the `active` relays of the registry (start value) in place of 180; live oracle on 5 relays for the last 24 h; collector memory day 7 at most 1.1 × day 2; credit settles within 5 min inside 25%; free disk above the history guard; history at least 90% of `bandwidth` while work is left, else the stage named; each fired alert with its `fix` and cause in the Close comment | `v1.0-run7d.sh` |
+| 3 | Census in the 7-day run, every check of the census on at least 1,500 relays ([census.md](spec/census.md#exit-tests)) | no health change from an unknown or refused round; `relay_state_log` equals the state computed again from the `checks` rows; new connections per hour from `checks` at most 12 per relay, 60 per host (start values); connections that write no `checks` row counted from their metric, and the script says so | `v1.0-run7d.sh` |
+| 4 | Estimate check | 7-day run: bytes per event of each kind group over 1% of events, and in total, within ±30% of `init` (start value) | `v1.0-estimate.sh` |
+| 5 | Scale test ([code.md](spec/code.md#load-test)): 5,000 relays, 2,500 live sockets, 1 × live | load test rows 0 and 1; collector memory, last 10 minutes at most 1.1 × the first; `oom_kill` 0 | `v1.0-scale.sh` |
+| 6 | Full density: one month at 10 G sightings written and read; one `OPTIMIZE FINAL` of a full-density `events` partition; lookups at 1, 10, 30 and 100 parts; the month through `export` and `import` in several orders; `SELECT kind, count() … GROUP BY kind` on `bb.event` and `bb.sighting` as `reader`; the day pass with a simulated audit day | chain under 50% of the epoch at 1 × live; the compaction of the month fits in free disk; the reads of [api.md](spec/api.md#read-paths) within 2 × the test corpus values; equal rows after each import order; each scan within the reader's 4 GB; reported: the time of the day pass and of the month's rebuild (start values) | `v1.0-density.sh` |
+| 7 | Multi-month: 6 full months, then one history sync into all 6 | backlog cleared within 48 h; peak disk need at most 1.2 × the largest partition; `bb.*` reads within 2 × the test corpus values; chain under 50% of the epoch (start values) | `v1.0-multimonth.sh` |
+| 8 | Owner's run on 2 mirrored SATA SSDs | load test rows 1 to 4, the disk stall test; event by id p95 cold at most 200 ms | `v1.0-disks.sh` |
+| 9 | Restore drill at size: backup, verify, restore of the 7-day record on an empty host, new engine passwords ([deploy.md](spec/deploy.md#restore)) | `backup verify` exit 0; `doctor` exit 0 (events with no restored sighting removed, counted); `bb.*` counts equal the manifest less that count; collect fetches the gap | `v1.0-restore.sh` |
+| 10 | Seed list validated over days ([census.md](spec/census.md#seeds)) | `config/seeds.txt` of the tag is written by the first refresh of `gates/seeds/` with the 30-day window; each seed met the criteria over that window and over the 7 days of row 2; `config/seeds.txt` and `config/cdn-ranges.txt` dated at most 60 days before the tag (start value); each range names its source | `v1.0-seeds.sh` |
+| 11 | U1, the chain over the tags of the stages | install the v0.3 tag, 24 h of collect, a backup; then each later tag in turn by the documented upgrade. A step whose migrations keep data: `doctor` exit 0, equal `bb.*` counts; the documented rollback from the `pre-` backup: the same; then the upgrade again. A step after a changed settled item: `migrate` exits 2, writes nothing and names the data folder; a fresh install of that tag and 24 h of collect go on with the chain | `v1.0-upgrade.sh` |
+| 12 | U2 at size | the last step of row 11 that keeps data, while `backup run` copies a base of its record: the migrations apply in one `docker compose up -d`, collect resumes within 5 min (start value), the next backup and `backup verify` exit 0; a `migrate` that gives up fails the row | `v1.0-upgrade-busy.sh` |
+| 13 | U3 along the chain | at each step of row 11, the `bigbrotr.toml` of the tag before passes `config check` | `v1.0-config.sh` |
+| 14 | Independent review of the record path: reviewer mode `record` for `chain`, `verification`, `dedupe`, `url-identity`, `backup`, `restore` | per mechanism a Close comment `Record review: <mechanism>: no must-fix` with its `Head:`; no record-path commit after it | `v1.0-review.sh` |
+| 15 | Security review of the whole ([security.md](spec/security.md#exit-tests)) | every row of the threat model with its test passing; the security exit tests of every stage pass in `tools/gate full` on the v1.0 build; no open fuzz crash; no open advisory | gate |
+| 16 | Audit round ([collect.md](spec/collect.md#audit)) | a full audit round over all NIP-77 relays ends in less than 7 days; over one month, less than 1% of the ids of an outside reference list (the v0l JSONL dumps of that month) is missing from the record (start value); the `gone` rows and retention facts per sighting are measured and written; reported: the size and the day-step time of `relay_loss_month` | `v1.0-audit.sh` |
+| 17 | Freeze ([data.md](spec/data.md#freeze)) | `schema::tables_match_data_md` and `schema::frozen_ddl_hash` pass on the tag with the logical and physical hashes pinned at the v0.2 and v0.3 closes or by a later plan PR; rows 1 to 8 ran on that DDL | `v1.0-freeze.sh` |
+| 18 | Smallest memory over 72 h: a run on staging at `memory = "6GB"`, `--relays seeds:20` ([flow.md](spec/flow.md#load-test)) | `oom_kill` 0; collector memory, last hour at most 1.1 × hour 3 (start value); invariants 0; no `InsertRejected` | `v1.0-smallmem.sh` |
+| 19 | Import at size: an export folder of at least 1 G events (start value) made with the project tool `gates/corpus/`, imported with `import export` into an empty installation ([data.md](spec/data.md#import), [api.md](spec/api.md#sql-recipes)) | the reference analyses A01 to A08 give in ClickHouse the numbers that DuckDB gives on the export folder with its `views.sql`; the counts equal the manifest; reported: the import time and the peak disk | `v1.0-import.sh` |

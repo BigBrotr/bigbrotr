@@ -1,73 +1,101 @@
 <a id="deploy"></a>
 # Install and operate
 
-BigBrotr is one program, `bigbrotr`, that runs in four roles plus a migration step, next to two engines: ClickHouse 26.8 (store of record and read engine) and PostgreSQL 18 (coordination only). There are two ways to install it, and they give the same system: Docker Compose on one host (first), and the static binary with systemd and the user's own engines (second). This file covers both, the sizing with measured numbers, backup and restore, upgrades, more than one host, hardening and signed releases, monitoring, and the staging instance.
+BigBrotr is one program, `bigbrotr`, that runs in four roles plus a migration step, next to two engines: ClickHouse 26.8 (store of record and read engine) and PostgreSQL 18 (coordination only). There is one way to install it: Docker Compose on one Linux host. This file covers the install folder, where the data lives, secrets, sizing with measured numbers, disk thresholds, backup and restore, upgrades, power loss, alerts, going public, the handover to a second person, hardening and signed releases, and the staging instance. Each operator path ends with the command that proves it worked.
 
-Commands: [cli.md](cli.md). Keys: [config.md](config.md). Threat model and its tests: [security.md](security.md).
+Commands: [cli.md](cli.md). Keys: [config.md](config.md). Threat model and its tests: [security.md](security.md). Exit tables: [../EXIT.md](../EXIT.md).
 
 <a id="services"></a>
 ## What runs
 
-Each role is a separate process of the same binary, with its own memory limit. Only collect writes the record. census writes only its own tables; serve reads with a read-only user; maintain runs the periodic jobs. If a role dies the others continue, and Compose or systemd restarts it. The roles talk only through the engines.
+Each role is a separate process of the same binary, with its own memory limit. Only collect writes the record. census writes only its own tables; serve reads with a read-only user; maintain runs the periodic jobs and evaluates the alert rules. If a role dies the others continue, and Compose restarts it. The roles talk only through the engines.
 
-| Service | Command | ClickHouse user | Ports (internal network only, unless said) | Compose profile | From |
+| Service | Command | ClickHouse user | Ports (internal network only, unless said) | Starts | From |
 |---|---|---|---|---|---|
-| `clickhouse` | `clickhouse/clickhouse-server:26.8` | — | 8123, 9000 | always | v0.1 |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8` | — | 8123, 9000; HTTP 8123 also published on `127.0.0.1:8123` (SQL from this computer) | always | v0.1 |
 | `postgres` | `postgres:18` | — | 5432 | always | v0.1 |
 | `migrate` | `bigbrotr migrate` | `admin` | — | always; runs once, then exits | v0.1 |
-| `collect` | `bigbrotr collect` | `collect`: the only user that writes the record | metrics 9464 | always | v0.1 |
-| `census` | `bigbrotr census` | `census`: writes only checks and documents | metrics 9465 | `census` | v0.4 |
-| `serve` | `bigbrotr serve` | `reader` (profile `bb_reader`) | HTTP 7070, published on `127.0.0.1:7070`; metrics 9466 | `serve` | v0.3 |
-| `maintain` | `bigbrotr maintain` | `admin` (OPTIMIZE, BACKUP) | metrics 9467 | always | v0.3 |
-| `cli` | `bigbrotr …` | `reader` for reads, `admin` for backup, restore, prune | — | `cli`, only with `docker compose run` | v0.3 |
-| `tor` | Tor SOCKS proxy | — | SOCKS 9050 | `tor` | v0.4 |
-| `prometheus`, `alertmanager` | the observe profile | — | 9090, 9093 | `observe` | v0.3 |
+| `collect` | `bigbrotr collect` | `collect`: the only user that writes the record | metrics 9464 | always; not in a monitor-only installation | v0.1 |
+| `census` | `bigbrotr census` | `census`: writes only relay state, checks and documents | metrics 9465 | always | v0.3 |
+| `maintain` | `bigbrotr maintain` | `admin` (OPTIMIZE, BACKUP, RESTORE of verify steps, the named collection of the backup target) | metrics 9467 | always | v0.3 |
+| `serve` | `bigbrotr serve` | `reader` (profile `bb_reader`) for token requests; `reader_public` (profile `bb_public`) for anonymous requests in `public` mode | HTTP 7070, published on `127.0.0.1:7070`; metrics 9466 | always | v0.6 |
+| `tor` | Tor SOCKS proxy | — | SOCKS 9050 | when `[collect] networks` holds `"tor"` | v0.5 |
+| `cli` | `bigbrotr …` | `reader` for reads, `admin` for backup, restore, prune | — | profile `cli`, only with `docker compose run` | v0.3 |
+| `prometheus` | metrics history for graphs | — | 9090 | profile `observe` (optional) | v0.3 |
+| `proxy` | Caddy: HTTPS for a public instance | — | 80, 443 on the host | profile `proxy` (optional) | v0.6 |
 
-`init` writes `COMPOSE_PROFILES` into `.env` from the preset: every preset turns on `serve`, and from v0.4 `census`; `large` and `--tor` add `tor` (v0.4). Each overlay network has its own profile, named after its value in `[collect] networks`: `tor` at v0.4; `i2p` and `loki` when their later row comes. `config env` reads `networks` and writes the matching profiles into `COMPOSE_PROFILES`, so the user never types them, and only the networks in use start. `config check` reports a network in `networks` whose profile is off. A role can run alone: census without collect measures the relays named by `[collect] relays`, and serve without collect serves a restored or imported archive.
+The roles and `tor` are plain services: `docker compose up -d` starts what the configuration needs. Two of them depend on `bigbrotr.toml`, and `bigbrotr config env` writes the result into the generated file `deploy/compose.yaml` ([The install folder](#compose)):
 
-Release: v0.1 (engines, migrate, collect), v0.3 (first installable)
+- `collect` runs with `scale: 0` when `bigbrotr.toml` stores no events (the monitor-only installation, `init --store nothing`, v0.5; [census.md#scope](census.md#scope)). census then measures the relays alone.
+- `tor` runs with `scale: 1` when `[collect] networks` holds `"tor"`. An overlay network of a later row (`i2p`, `loki`) gets its own service the same way.
+
+Profiles are only for the optional add-ons that the operator chooses: `observe` and `proxy`, turned on by the line `COMPOSE_PROFILES` in `.env`; and `cli`, which only `docker compose run` starts. A role can run alone: census without collect measures relays, and serve without collect serves a restored or imported archive.
+
+Release: v0.1 (engines, migrate, collect), v0.3 (the first stage that installs), per row
 
 Decides: C-DEP-2, C-SYS-3, C-SYS-7, C-SYS-17, R-42
 
 <a id="compose"></a>
 ## Install with Compose
 
-Requirements: Linux with Docker Engine 24 or newer and the Compose v2 plugin. macOS (Docker Desktop or Colima) and Windows (WSL2) work to try, not for 24-hour use. A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, one file downloaded, one command to generate the rest, one to start.
+Requirements: Linux x86_64 with Docker Engine 24 or newer and the Compose v2 plugin. A laptop runs the same Compose stack as a server, with real ClickHouse and PostgreSQL: there is no embedded or lighter engine mode, so there is one code path and one test path. An idle ClickHouse uses a few hundred MB (estimate). An empty folder, one file downloaded, one command that asks four questions, one to start.
 
 ```
 $ mkdir bigbrotr && cd bigbrotr
-$ curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.4.0/compose.yaml
-$ docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.4.0 init --preset small --yes
-machine   4 cores · 16.0 GB RAM · 233 GB free on /home · Docker 27.4 found
-✓ wrote bigbrotr.toml   preset small · 20 seed relays · memory = "8GB"
-✓ wrote secrets/        5 passwords (ch_admin, ch_collect, ch_census, ch_reader, pg_bigbrotr) and the probe key, mode 600
-✓ wrote deploy/         clickhouse: storage policies, memory overlay, admin user · observe: prometheus, alert rules
-✓ wrote .env            image, memory limits, COMPOSE_PROFILES=census,serve
-$ alias bigbrotr='docker compose run --rm cli'
-$ bigbrotr config check
+$ curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.5.0/compose.yaml
+$ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
+  … four questions, a summary, the files written: the full session is in cli.md#init
+$ ./bigbrotr config check
 $ docker compose up -d
-[+] Running 8/8
- ✔ Network bigbrotr_default      Created   0.1s
+[+] Running 7/7
+ ✔ Network bigbrotr_default         Created   0.1s
  ✔ Container bigbrotr-postgres-1    Healthy   4.2s
  ✔ Container bigbrotr-clickhouse-1  Healthy   6.8s
  ✔ Container bigbrotr-migrate-1     Exited    8.9s
  ✔ Container bigbrotr-collect-1     Started   9.2s
  ✔ Container bigbrotr-census-1      Started   9.2s
- ✔ Container bigbrotr-serve-1       Started   9.2s
  ✔ Container bigbrotr-maintain-1    Started   9.2s
-$ bigbrotr status
+$ ./bigbrotr status
 ```
 
-The files in the folder:
+`--user "$(id -u):$(id -g)"` makes `init` write every file as the person who runs it, and `init` records that uid and gid in `.env`. Every BigBrotr service and both engines then run as the same uid, so the secret files and the data folder belong to the operator ([Secrets](#secrets), [Where the data lives](#data-folder)). With `--data` outside the install folder, mount that folder at the same path too (`-v /mnt/big:/mnt/big`), so `init` can measure it.
 
-| File | What it is |
-|---|---|
-| `compose.yaml` | from the release; never edited; upgrades replace it |
-| `compose.override.yaml` | optional: volume paths, published ports, the NIP-66 key, the serve tokens; Compose merges it |
-| `bigbrotr.toml` | what to collect and how many resources; read-only in every role |
-| `.env` | written by `bigbrotr config env`: image digest, memory limits, `COMPOSE_PROFILES`, `BIGBROTR_BACKUP_URL`; no secrets; written again after each change of `[resources]`, `networks` or `[census]` |
-| `secrets/` | one file per secret, mode 600, mounted as Docker secrets; each service gets only its own |
-| `deploy/` | written by `init` and `config env`: ClickHouse config (storage policies, memory overlay, admin user), observe profile files |
+**The install folder.** One rule: a file is either generated or yours, never both.
+
+| File | Written by | Edit by hand |
+|---|---|---|
+| `compose.yaml` | the release; `bigbrotr upgrade` replaces it and keeps the old one as `compose.yaml.<old version>` | never. It holds every image digest |
+| `bigbrotr.toml` | `init`, once; then you | yes. No command writes it ([cli.md#rules](cli.md#rules)) |
+| `.env` | `init` writes your lines once; `config env` writes only the marked block | your lines yes; the block never |
+| `secrets/` | `init`, `init --secrets`, the `key` commands | you add `backup_credentials`, and copy keys in on a restore |
+| `deploy/` | `config env` (also run by `init`) | never: rewritten at each `config env` |
+| `local/` | you | yes: your own Prometheus rules (`local/observe/rules/`) and Caddy additions (`local/caddy/`); no command writes here |
+| `compose.override.yaml` | you, optional | yes; `config env` adds it to `COMPOSE_FILE` when it exists |
+| `data/` | the engines (default data folder; `--data` moves it) | never by hand |
+| `bigbrotr` | `init`: one line, `exec docker compose run --rm cli "$@"` | no |
+| `README` | `init`: what this folder is, its files, the first commands, the docs URL | no; the handover document ([Taking over](#handover)) |
+
+`.env` holds only facts of the machine. Example, as `init` writes it:
+
+```
+# .env · BigBrotr install folder · written by bigbrotr init 0.5.0 on 2027-05-12
+# Lines outside the marked block are yours; no command changes them.
+BIGBROTR_DATA=./data
+BIGBROTR_UID=1000
+BIGBROTR_GID=1000
+BIGBROTR_INSTANCE=bigbrotr                  # the name in notifications; [identity] name wins when set
+BIGBROTR_BACKUP_URL=
+COMPOSE_PROFILES=
+# BIGBROTR_DOMAIN=bigbrotr.example.org      # the public name, for the proxy profile (v0.6)
+# >>> bigbrotr config env · generated · do not edit between these lines
+COMPOSE_FILE=compose.yaml:deploy/compose.yaml
+BIGBROTR_GENERATED=0.5.0 toml:5e1d07c2 env:9a41c3d0 secrets:3b07e911
+# <<< bigbrotr config env
+```
+
+`config env` reads `bigbrotr.toml`, your lines of `.env` and the names of the files in `secrets/`, then writes `deploy/` and the marked block, creates the bind folders ([Where the data lives](#data-folder)), and touches nothing else. It never reads the content of a secret file, with one exception: it writes the SHA-256 of `secrets/ch_admin` into `deploy/clickhouse/users.d` as `password_sha256_hex`, because ClickHouse refuses to change a user that a configuration file defines (`ACCESS_STORAGE_READONLY`, measured on 26.8.59.11). The block records the version and the hashes of its inputs, the SHA-256 of `ch_admin` among them. `config check`, `status` and `doctor` compare them with the current files and the binary: after an edit of `memory`, `networks`, keys that need a secret, `BIGBROTR_BACKUP_URL`, `BIGBROTR_INSTANCE` or `COMPOSE_PROFILES`, after a new `ch_admin`, or after adding or removing an alert target file, they say "generated files are stale: run `./bigbrotr config env`, then `docker compose up -d`" until it is done. A running stack whose limits differ from the computed ones is reported the same way.
+
+What `deploy/` holds, all generated: `deploy/compose.yaml` (memory limits per service, the `scale` of collect and tor, the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the storage policies with the local disk `backups` for a `file://` target, the memory overlay), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin`, and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again.
 
 Release: v0.3
 
@@ -76,377 +104,378 @@ Decides: C-DEP-1, C-DEP-4, C-SYS-4, R-42
 <a id="compose-yaml"></a>
 ## compose.yaml
 
-The one `compose.yaml` of the product, as attached to the release (v0.4 form; v0.3 is the same without `census` and `tor`).
+The one `compose.yaml` of the product, as attached to the release (v0.6 form; each service shows its first release in a comment).
 
 ```yaml
-# compose.yaml · BigBrotr 0.4.0 · attached to the release; do not edit, override in compose.override.yaml.
-# Image, memory limits and COMPOSE_PROFILES come from .env (bigbrotr config env). Secrets are files in ./secrets.
+# compose.yaml · BigBrotr 0.6.0 · attached to the release; never edited. `bigbrotr upgrade` replaces it.
+# Every image is pinned by digest here. Machine facts come from .env; generated settings from deploy/compose.yaml.
 name: bigbrotr
 x-bigbrotr-env: &bbenv
   BIGBROTR_CLICKHOUSE_URL: http://clickhouse:8123/bigbrotr
   BIGBROTR_POSTGRES_URL: postgres://bigbrotr@postgres:5432/bigbrotr
   BIGBROTR_BACKUP_URL: ${BIGBROTR_BACKUP_URL:-}
+  BIGBROTR_INSTANCE: ${BIGBROTR_INSTANCE:-}
+  BIGBROTR_TOR_PROXY: socks5h://tor:9050  # read only when networks holds "tor" (v0.5)
 x-bigbrotr: &bb
-  image: ${BIGBROTR_IMAGE:?run bigbrotr config env}       # pinned by digest
+  image: ghcr.io/bigbrotr/bigbrotr:0.6.0@sha256:5b0c…e41a
   volumes: ["./bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro"]
   environment: *bbenv
-  user: "10001:10001"
+  user: "${BIGBROTR_UID:?run bigbrotr init}:${BIGBROTR_GID:?run bigbrotr init}"
   read_only: true
   tmpfs: ["/tmp:size=64m"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  stop_grace_period: 30s            # collect stops reading, acknowledges the last epoch, closes sessions
+  stop_grace_period: 30s            # collect ends its live sessions, acknowledges the last epoch, closes sessions
   restart: unless-stopped
   logging: {driver: local, options: {max-size: "50m", max-file: "5"}}
   depends_on:
     migrate: {condition: service_completed_successfully}
 services:
-  clickhouse:
-    image: ${BB_CLICKHOUSE_IMAGE}   # clickhouse/clickhouse-server:26.8 pinned by digest
-    mem_limit: ${BB_CLICKHOUSE_MEMORY}
+  clickhouse:                       # v0.1
+    image: clickhouse/clickhouse-server:26.8.59.11@sha256:9c1e…07b2
+    user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     security_opt: ["no-new-privileges:true"]
     volumes:
-      - clickhouse:/var/lib/clickhouse
+      - ${BIGBROTR_DATA:?run bigbrotr init}/clickhouse:/var/lib/clickhouse
       - ./deploy/clickhouse/config.d:/etc/clickhouse-server/config.d:ro
       - ./deploy/clickhouse/users.d:/etc/clickhouse-server/users.d:ro
+    ports: ["127.0.0.1:8123:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
     healthcheck: {test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"], interval: 5s, retries: 30}   # needs no user
     restart: unless-stopped
-  postgres:
-    image: ${BB_POSTGRES_IMAGE}     # postgres:18 pinned by digest
-    mem_limit: ${BB_POSTGRES_MEMORY}
+  postgres:                         # v0.1
+    image: postgres:18.1@sha256:41d7…c90e
+    user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     security_opt: ["no-new-privileges:true"]
     environment: {POSTGRES_USER: bigbrotr, POSTGRES_PASSWORD_FILE: /run/secrets/pg_bigbrotr}
     secrets: [pg_bigbrotr]
-    volumes: ["postgres:/var/lib/postgresql"]
+    volumes: ["${BIGBROTR_DATA}/postgres:/var/lib/postgresql"]
     healthcheck: {test: ["CMD", "pg_isready", "-U", "bigbrotr"], interval: 5s, retries: 30}
     restart: unless-stopped
-  migrate:
+  migrate:                          # v0.1
     <<: *bb
     command: migrate
-    secrets: [ch_admin, ch_collect, ch_census, ch_reader, pg_bigbrotr]   # sets the passwords of the users it creates
+    secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr]   # creates missing users, sets every password
     restart: "no"
     depends_on: {clickhouse: {condition: service_healthy}, postgres: {condition: service_healthy}}
-  collect:
+  collect:                          # v0.1
     <<: *bb
     command: collect
     secrets: [ch_collect, pg_bigbrotr]
-    mem_limit: ${BB_COLLECT_MEMORY}
     ulimits: {nofile: {soft: 65536, hard: 65536}}
     healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s}
-  census:
+  census:                           # v0.3
     <<: *bb
     command: census
-    profiles: [census]
-    secrets: [ch_census, pg_bigbrotr, probe_key]
-    environment: {<<: *bbenv, BIGBROTR_PROBE_KEY_FILE: /run/secrets/probe_key}
-    mem_limit: ${BB_CENSUS_MEMORY}
+    secrets: [ch_census, pg_bigbrotr]
     healthcheck: {test: ["CMD", "bigbrotr", "health", "census"], interval: 30s}
-  serve:
-    <<: *bb
-    command: serve
-    profiles: [serve]
-    secrets: [ch_reader, pg_bigbrotr]
-    environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070"}   # inside the container network only
-    mem_limit: ${BB_SERVE_MEMORY}
-    ports: ["127.0.0.1:7070:7070"]                          # this computer only: the boundary of access = "loopback"
-    healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
-  maintain:
+  maintain:                         # v0.3
     <<: *bb
     command: maintain
     secrets: [ch_admin, pg_bigbrotr]
-    mem_limit: ${BB_MAINTAIN_MEMORY}
     healthcheck: {test: ["CMD", "bigbrotr", "health", "maintain"], interval: 60s}
-  cli:
+  serve:                            # v0.6
     <<: *bb
-    profiles: [cli]                 # only for: docker compose run --rm cli ...
-    secrets: [ch_reader, ch_admin, pg_bigbrotr]
-    restart: "no"
-    depends_on: {}                  # works with the roles stopped, for restore
-  tor:
-    image: ${BB_TOR_IMAGE}
-    profiles: [tor]
+    command: serve
+    secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
+    environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070", BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens,
+                  BIGBROTR_EDGE_SUBNET: "172.31.255.0/28"}   # trust rule: security.md#public-mode
+    networks: [default, edge]
+    ports: ["127.0.0.1:7070:7070"]                          # this computer only
+    healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
+  tor:                              # v0.5
+    image: <a Tor SOCKS image, chosen at v0.5>@sha256:…
+    scale: 0                        # deploy/compose.yaml sets 1 when networks holds "tor"
+    user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: 256m
     read_only: true
+    tmpfs: ["/var/lib/tor:size=64m"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
-  prometheus:
-    image: ${BB_PROMETHEUS_IMAGE}
+  cli:                              # v0.3
+    <<: *bb
+    profiles: [cli]                 # only for: docker compose run --rm cli ...
+    volumes: [".:/work", "./bigbrotr.toml:/etc/bigbrotr/bigbrotr.toml:ro"]
+    working_dir: /work              # writes deploy/, .env block, secrets/, compose.yaml, *.restored
+    secrets: [ch_reader, ch_admin, pg_bigbrotr]
+    restart: "no"
+    depends_on: {}                  # works with the roles stopped, for restore
+  prometheus:                       # v0.3, optional
+    image: prom/prometheus:v3.5.0@sha256:e2f8…3b1d
     profiles: [observe]
+    user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: 512m                 # start value
     security_opt: ["no-new-privileges:true"]
-    volumes: ["./deploy/observe:/etc/prometheus:ro"]
-  alertmanager:
-    image: ${BB_ALERTMANAGER_IMAGE}
-    profiles: [observe]
-    mem_limit: 128m                 # start value
+    volumes: ["./deploy/observe:/etc/prometheus:ro", "./local/observe:/etc/prometheus/local:ro",
+              "${BIGBROTR_DATA}/prometheus:/prometheus"]
+  proxy:                            # v0.6, optional
+    image: caddy:2.10@sha256:0d3a…8c55
+    profiles: [proxy]
+    environment: {BIGBROTR_DOMAIN: "${BIGBROTR_DOMAIN:-}"}   # never ":?": Compose reads every service, active or not
+    networks: [edge]
+    ports: ["80:80", "443:443"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
-    volumes: ["./deploy/observe/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    volumes: ["./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "./local/caddy:/etc/caddy/local:ro",
+              "${BIGBROTR_DATA}/caddy:/data"]
+    restart: unless-stopped
+networks:
+  default: {}
+  edge:                             # serve and proxy only; which addresses serve trusts: security.md#public-mode
+    ipam: {config: [{subnet: 172.31.255.0/28}]}
 secrets:
   ch_admin: {file: ./secrets/ch_admin}
   ch_collect: {file: ./secrets/ch_collect}
   ch_census: {file: ./secrets/ch_census}
   ch_reader: {file: ./secrets/ch_reader}
+  ch_reader_public: {file: ./secrets/ch_reader_public}     # v0.6
   pg_bigbrotr: {file: ./secrets/pg_bigbrotr}
-  probe_key: {file: ./secrets/probe_key}
-volumes: {clickhouse: {}, postgres: {}}
+  serve_tokens: {file: ./secrets/serve_tokens}             # v0.6
+  serve_cookie_key: {file: ./secrets/serve_cookie_key}     # v0.6
 ```
 
-A YAML merge key (`<<`) is shallow: a key that a service writes replaces the key of the anchor. So each service writes its `secrets` list in full, and a service that adds a variable merges the shared variables with `<<: *bbenv` (checked with `docker compose config`). An override file is merged deeply by Compose: its `environment` adds variables and its `secrets` adds entries. The ClickHouse health check calls `/ping`, which needs no user, because `deploy/clickhouse/users.d` removes the passwordless `default` user. The image of every third-party service is pinned by digest in `.env`.
+The generated file adds only what depends on `bigbrotr.toml` and `.env`. Example for an installation with `memory = "11GB"` that publishes NIP-66 and backs up to a second disk (the limits are the shares of [config.md#shares](config.md#shares)):
+
+```yaml
+# deploy/compose.yaml · generated by bigbrotr config env 0.6.0 · bigbrotr.toml 7c4e19a3 · .env 9a41c3d0 · do not edit
+services:
+  clickhouse: {mem_limit: 5488560138, volumes: ["/mnt/usb/bigbrotr-backups:/backups"]}   # 5.49 GB
+  postgres:   {mem_limit: 265575491}     # 0.27 GB
+  collect:    {mem_limit: 2478704579}    # 2.48 GB
+  census:
+    mem_limit: 1024m
+    secrets: [identity_key]          # [census.publish] enabled = true
+    environment: {BIGBROTR_IDENTITY_KEY_FILE: /run/secrets/identity_key}
+  maintain:   {mem_limit: 1024m, volumes: ["/mnt/usb/bigbrotr-backups:/backups"]}
+  serve:      {mem_limit: 619676145}     # 0.62 GB
+  cli:
+    volumes: ["/mnt/usb/bigbrotr-backups:/backups"]
+    secrets: [identity_key, serve_tokens]
+secrets:
+  identity_key: {file: ./secrets/identity_key}    # paths are relative to the install folder
+```
+
+`config env` writes each share in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than the 2.48 GB share (measured with `docker compose config`). The fixed limits of census and maintain are 1 GiB, so `1024m` is exact for them.
+
+Compose merges the files of `COMPOSE_FILE` deeply: a later file adds `environment` variables, `secrets` and `volumes` entries, and replaces single values such as `mem_limit` and `scale`. A YAML merge key (`<<`) inside one file is shallow, so each service writes its own `secrets` list in full and a service that adds a variable merges the shared ones with `<<: *bbenv`. Compose interpolates the variables of every service, also those of a profile that is off, so a required variable (`${VAR:?…}`) in the `proxy` service would stop every `docker compose` command, the `./bigbrotr` wrapper included, on an installation without a domain. The `proxy` service therefore reads `${BIGBROTR_DOMAIN:-}`, and `config check` exits 2 when `COMPOSE_PROFILES` holds `proxy` and `BIGBROTR_DOMAIN` is empty.
+
+The ClickHouse health check calls `/ping`, which needs no user, because `deploy/clickhouse/users.d` removes the passwordless `default` user. The one user without a password that remains, `canon_loader`, is accepted only from inside the ClickHouse container (its `networks` are `127.0.0.1` and `::1`): a login from the host port or from another container fails with `AUTHENTICATION_FAILED` ([Secrets](#secrets)). So the HTTP port can be published on `127.0.0.1`: every user reachable through it needs its password, and the port is a second wall, not the boundary ([security.md#public-mode](security.md#public-mode)). `bigbrotr sql` needs no published port (the `cli` service is on the Compose network); the port is for BI tools and the ClickHouse MCP server on the host ([api.md#mcp](api.md#mcp)). PostgreSQL publishes no port. The `edge` subnet is declared, not guessed; if it collides with a network of the host, the operator sets another one in `compose.override.yaml`. Which addresses of it serve trusts is one rule in [security.md#public-mode](security.md#public-mode).
+
+Measured with the pinned images (ClickHouse 26.8.59.11, `postgres:18`, Docker Compose v5.8.1): both engines start as the operator's uid on bind-mounted folders, ClickHouse with a read-only `users.d` that removes `default` (its entrypoint then skips its own user setup); the deep merge of `volumes`, `secrets` and `environment` from `deploy/compose.yaml`; `depends_on: {}` on `cli`; `scale: 0` on `tor`; `${BIGBROTR_DOMAIN:-}` with the `proxy` profile off; ClickHouse reads a new `users.d` within 2 s without a restart.
 
 The `compose.yaml` at the root of the source repository is a different file: the development stack of the project (the two engines only, fixed development passwords in environment values, engine ports on `127.0.0.1`), used by the tests and the gate. It is never attached to a release.
 
-Release: v0.3
+Release: v0.3 (v0.6 form shown)
 
-Open: not yet run on a real stack: profiles turned on only by `COMPOSE_PROFILES` in `.env`; the override file adds the monitor key to census without removing its other secrets; the old `collect` stops before the new `migrate` runs during `docker compose up -d`; the `tor` container with a read-only root (it needs a writable data folder). A v0.3 CI job runs these cases, and the `tor` case from v0.4 (`docker compose run --rm cli` with the `cli` profile off already works: Compose turns on the profile of the service it runs).
+Open: the `tor` container with a read-only root and a tmpfs data folder is checked when the CI case of v0.5 first runs. The v0.3 CI job runs the release Compose as a non-root host user ([Exit tests](#exit-tests)).
 
 Decides: C-DEP-2, R-42, R-55
 
 <a id="secrets"></a>
-## Secrets and the override file
+## Secrets
 
-Secrets are files, never environment values that `docker inspect` shows.
+Secrets are files, never environment values that `docker inspect` shows, and never lines of `bigbrotr.toml` or `.env`.
 
-How a role finds a secret. The engine passwords and the backup credentials are files with fixed names in the folder `BIGBROTR_SECRETS_DIR` (default `/run/secrets`, where Compose mounts Docker secrets; `/etc/bigbrotr/secrets` with the static binary). A role reads `ch_<its ClickHouse user>` and `pg_bigbrotr`; `migrate` reads every `ch_*` file. The keys and the tokens file have their own variables (`BIGBROTR_PROBE_KEY_FILE`, `BIGBROTR_MONITOR_KEY_FILE`, `BIGBROTR_AUTH_KEY_FILE`, `BIGBROTR_TOKENS_FILE`), because they are optional and a role must know whether the user gave one. Every file follows the key file rules of [security.md#secrets](security.md#secrets).
+How a role finds a secret. The engine passwords, the backup credentials and the cookie key are files with fixed names in the folder `BIGBROTR_SECRETS_DIR` (default `/run/secrets`, where Compose mounts each secret file). A role reads `ch_<its ClickHouse user>` and `pg_bigbrotr` (serve also `ch_reader_public` and `serve_cookie_key`); `migrate` reads every `ch_*` file. The keys, the tokens file and the two alert targets have their own variables (`BIGBROTR_IDENTITY_KEY_FILE`, `BIGBROTR_PROBE_KEY_FILE`, `BIGBROTR_TOKENS_FILE`, `BIGBROTR_NOTIFY_URL_FILE`, `BIGBROTR_HEARTBEAT_URL_FILE`), because a role must know whether it was given one. Every file follows the key file rules and the key format of [security.md#secrets](security.md#secrets).
 
-| Secret file | Read by | Written by |
+| Secret file | Read by | Written by | Keep a copy off the host? | From |
+|---|---|---|---|---|
+| `ch_admin` | migrate, maintain, cli; `config env` writes its SHA-256 into `deploy/clickhouse/users.d` | `init` | no: a new one takes effect after `config env` (ClickHouse reads the new `users.d` by itself) | v0.3 |
+| `ch_collect`, `ch_census`, `ch_reader` | migrate (all), each role its own, cli (`reader`) | `init` | no: `migrate` sets the password of each SQL user from its file at every start | v0.3 |
+| `ch_reader_public` | migrate, serve (anonymous requests in `public` mode) | `init`, or `config env` at the upgrade to v0.6 (missing secret files are written as `init --secrets` does) | no, as above | v0.6 |
+| `pg_bigbrotr` | every role | `init` | no, but a new one on an existing data folder needs one command (below) | v0.3 |
+| `identity_key` | collect when `[collect] auth = "on"`; census when NIP-66 publishing is on (both from v0.5) | `init` (from v0.3), or `config env` at the upgrade for an installation without one; `key new identity`, `key import identity` | **yes**: it is the installation's name on the network; never in a backup | v0.3 |
+| `probe_key` | census, only when the write probe is on | `key new probe`, when the operator turns the probe on | yes, if relays allow-listed it | v0.5 |
+| `serve_tokens` | serve; cli prints the login link from it | `init` (one `ops` token, from v0.6); the operator adds lines | no: a new token is a new line | v0.6 |
+| `serve_cookie_key` | serve: the MAC key of the session cookie ([security.md#public-mode](security.md#public-mode)) | `init`, or `config env` at the upgrade to v0.6 | no: a new key only ends the open cookies | v0.6 |
+| `backup_credentials` | maintain, cli (S3 key id and secret, one line: `<key id> <secret>`) | the operator | it lives in the storage provider's account. ClickHouse also keeps it, in plain text, in the data folder ([Backup](#backup)): give this credential access to the backup bucket only | v0.3 |
+| `notify_url`, `heartbeat_url` | maintain, each only when its file exists ([Monitoring](#monitoring)) | the operator, with an editor or from standard input | no: the receiver's account holds it | v0.3 |
+
+The file rule "owned by the running uid, mode 0400 or 0600" ([security.md#secrets](security.md#secrets)) holds under Compose by construction. Compose delivers each secret by bind-mounting the file into the container, so the file keeps its host owner and mode. `init` runs as the operator's uid and writes `BIGBROTR_UID` and `BIGBROTR_GID` into `.env`; every BigBrotr service runs as `"${BIGBROTR_UID}:${BIGBROTR_GID}"`. So the role and the file owner are the same uid, the mode can be 0600, and the operator reads the files without `sudo`. A CI case runs the release Compose as a non-root host user with real secret files and checks that each role starts and reads its secret ([Exit tests](#exit-tests)).
+
+**Engine passwords need no copy off the host.** On a new host `init` writes new ones and the new engines take them; `restore` runs the user step of `migrate` ([Restore](#restore)). On an existing data folder each password changes its own way, because each user lives in another place:
+
+| User | Where it lives | A new password takes effect |
 |---|---|---|
-| `ch_admin`, `ch_collect`, `ch_census`, `ch_reader` | migrate (all), each role its own, cli (`reader`, `admin`) | `init` |
-| `pg_bigbrotr` | every role | `init` |
-| `probe_key` | census (`BIGBROTR_PROBE_KEY_FILE`) | `init`; `init --secrets` adds it to an older installation |
-| `monitor_key` | census (`BIGBROTR_MONITOR_KEY_FILE`), only when publishing | the user; never in the backup |
-| `auth_key` | collect (`BIGBROTR_AUTH_KEY_FILE`), only with `auth = "required"` | the user |
-| `serve_tokens` | serve (`BIGBROTR_TOKENS_FILE`), with `access = "token"` or `"public"` | the user: one line per token, `name secret [rows-per-minute]` |
-| `backup_credentials` | maintain, cli (S3 credentials for `BIGBROTR_BACKUP_URL`) | the user |
+| ClickHouse `admin` | `deploy/clickhouse/users.d`, generated | `./bigbrotr config env`: it writes the new SHA-256, and ClickHouse reads the file within seconds (measured: 2 s) |
+| ClickHouse `collect`, `census`, `reader`, `reader_public` | SQL users that `migrate` creates | at the next start of `migrate` (`docker compose up -d`): its user step creates a missing user and sets each password from its file (`ALTER USER … IDENTIFIED WITH sha256_password BY …`, measured) |
+| ClickHouse `canon_loader` | `deploy/clickhouse/users.d`, generated | it has no password: it reads only the relay map table and logs in only from inside the ClickHouse container ([security.md#secrets](security.md#secrets)) |
+| PostgreSQL role `bigbrotr` | the data folder: `POSTGRES_PASSWORD_FILE` acts only when the image creates the database, so a new file alone changes nothing (measured: the old password still works) | the command below, over the local socket of the container, where the image's `pg_hba.conf` trusts local connections |
 
-<a id="compose-override"></a>
-### compose.override.yaml
-
-Publishing NIP-66 adds the monitor key only to census:
-
-```yaml
-# compose.override.yaml · with [census.publish] enabled = true
-services:
-  census:
-    environment: {BIGBROTR_MONITOR_KEY_FILE: /run/secrets/monitor_key}
-    secrets: [ch_census, pg_bigbrotr, probe_key, monitor_key]
-secrets:
-  monitor_key: {file: ./secrets/monitor_key}    # nsec or hex, mode 600; never in the backup
+```
+$ rm secrets/pg_bigbrotr
+$ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init --secrets
+                                                          # writes the missing pg_bigbrotr, mode 0600
+$ docker compose up -d --force-recreate postgres          # the container sees the new file
+$ docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -v ON_ERROR_STOP=1 <<'EOF'
+\set pw `cat /run/secrets/pg_bigbrotr`
+ALTER ROLE bigbrotr PASSWORD :'pw';
+EOF
+$ docker compose up -d --force-recreate                    # every role reads the new file
 ```
 
-Opening serve beyond this computer changes the port and the access mode in the same step:
+The password never appears in a command argument: `psql` reads the file inside the container (measured on `postgres:18`: after the command the new password logs in over TCP and the old one is refused). A recreate is needed because Compose bind-mounts the file, and a new file is a new inode that a running container does not see. `init` runs with `docker run` here, as at the install, because the `cli` service cannot start while one of its secret files is missing (Docker refuses a bind source that does not exist, measured).
 
-```yaml
-# compose.override.yaml · serve on the network, behind a reverse proxy that does TLS
-# and in bigbrotr.toml: [serve] access = "token" (or "public"), trusted_proxies = ["172.18.0.0/16"]
-services:
-  serve:
-    ports: !override ["0.0.0.0:7070:7070"]
-    environment: {BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens}
-    secrets: [ch_reader, pg_bigbrotr, serve_tokens]
-secrets:
-  serve_tokens: {file: ./secrets/serve_tokens}
-```
+The keys are different: without the same `identity_key`, the installation has a new name on every relay, and its NIP-66 events come from another author. `init`, `key new` and `doctor` say which files to copy off the host.
 
-The documentation ships a Caddy example for the reverse proxy. `config check` prints the needed block when a key needs a secret that is missing (exit 2).
-
-Release: v0.3 (engine secrets, tokens), v0.4 (probe key, monitor key, AUTH key)
+Release: v0.3 (engine secrets, backup credentials, alert targets, the `identity_key`), v0.5 (the `probe_key`), v0.6 (serve tokens, `ch_reader_public`, `serve_cookie_key`)
 
 Decides: C-CEN-12, C-OUT-4, R-39, R-54
 
-<a id="static-binary"></a>
-## Static binary with external engines
+<a id="compose-override"></a>
+### Your own changes
 
-For users who already run ClickHouse and PostgreSQL, want systemd, or do not want Docker. The binary is static (musl): one file, no system libraries. Same commands and configuration; only the engine addresses change, and systemd applies the memory limits.
+Your changes go into two places that no command writes:
 
-```
-$ V=0.4.0; B=https://github.com/BigBrotr/bigbrotr/releases/download/v$V
-$ curl -fsSLO $B/bigbrotr-$V-x86_64-linux-musl.tar.gz -O $B/SHA256SUMS
-$ sha256sum --ignore-missing -c SHA256SUMS
-$ tar xzf bigbrotr-$V-x86_64-linux-musl.tar.gz && sudo install -m 755 bigbrotr /usr/local/bin/
-$ sudo bigbrotr init --preset medium --engines external --dir /etc/bigbrotr --yes
-✓ wrote /etc/bigbrotr/bigbrotr.toml   preset medium · memory = "16GB"
-✓ wrote /etc/bigbrotr/secrets/        5 passwords and the probe key, mode 600, owner bigbrotr
-✓ wrote /etc/bigbrotr/env             BIGBROTR_CLICKHOUSE_URL, BIGBROTR_POSTGRES_URL (edit the hosts), BIGBROTR_SECRETS_DIR
-$ bigbrotr config grants > grants.sql            # run once as the engines' administrators
-$ bigbrotr doctor --engines
-clickhouse   127.0.0.1:8123 26.8.56.12 ✓ needs 26.8 LTS
-users        admin ✓ · collect ✓ (insert) · census ✓ (checks, documents) · reader ✓ (profile bb_reader)
-storage      policies record ✗ missing · derived ✗ missing
-             fix: bigbrotr config clickhouse | sudo tee /etc/clickhouse-server/config.d/bigbrotr.xml
-                  then restart clickhouse-server
-open files   262,144 ✓
-postgres     127.0.0.1:5432 18.1 ✓ · role bigbrotr owns database bigbrotr ✓
-clock        offset 2 ms ✓ (chrony)
-✗ 1 problem · exit 3
-$ sudo bigbrotr config env --format systemd
-✓ wrote /etc/systemd/system/bigbrotr@collect.service.d/limits.conf    MemoryMax=3699M
-✓ wrote /etc/systemd/system/bigbrotr@maintain.service.d/limits.conf   MemoryMax=1024M
-✓ wrote /etc/systemd/system/bigbrotr@census.service.d/limits.conf     MemoryMax=1024M
-clickhouse-server and postgresql are yours: set their memory to 8,191 MiB and 396 MiB
-$ sudo bigbrotr migrate
-$ sudo systemctl enable --now bigbrotr@collect bigbrotr@census bigbrotr@serve bigbrotr@maintain
-```
+- `compose.override.yaml`, for Compose settings: another published address for serve (the port binding is not a security boundary, [security.md#public-mode](security.md#public-mode)), another `edge` subnet, a CPU limit. `config env` adds it to `COMPOSE_FILE` when it exists.
+- `local/`, for files that the generated configuration includes: your own Prometheus rules in `local/observe/rules/`, your own Caddy directives in `local/caddy/`.
 
-The grants (`bigbrotr config grants`), in short: databases `bigbrotr` and `bb` (documented views); users `admin` (all on both), `collect` (SELECT, INSERT on `bigbrotr.*`), `census` (SELECT on `bigbrotr.*`, INSERT on its tables), `reader` (SELECT on `bigbrotr.*` and `bb.*`, settings profile `bb_reader`); a PostgreSQL role `bigbrotr` that owns database `bigbrotr`. The `bb_reader` profile sets `readonly = 2` and makes every limit `CONST` or gives it a `MAX`, so a reader can run `SET` but cannot lift a limit. Its values are in [flow.md#reader-limits](flow.md#reader-limits).
-
-One systemd template for every role:
-
-```ini
-# /etc/systemd/system/bigbrotr@.service · bigbrotr@collect, @census, @serve, @maintain
-[Unit]
-Description=BigBrotr %i
-After=network-online.target clickhouse-server.service postgresql.service
-Wants=network-online.target
-[Service]
-User=bigbrotr
-EnvironmentFile=/etc/bigbrotr/env
-ExecStartPre=/usr/local/bin/bigbrotr migrate --check     # exit 2 when the schema is not the one this binary knows
-ExecStart=/usr/local/bin/bigbrotr %i --config /etc/bigbrotr/bigbrotr.toml
-Restart=on-failure
-RestartSec=5
-TimeoutStopSec=30
-LimitNOFILE=65536
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-CapabilityBoundingSet=
-[Install]
-WantedBy=multi-user.target
-```
-
-Memory limits live in the `limits.conf` drop-ins, because systemd does not expand variables in `MemoryMax`. With the binary, `migrate` is not a service: run it after each upgrade; `migrate --check` stops roles from starting on another schema.
-
-<a id="engine-requirements"></a>
-### Requirements of external engines
-
-| Engine | Version | Needs | Checked by |
-|---|---|---|---|
-| ClickHouse | 26.8 LTS | storage policies `record` and `derived` (two folders, may share a disk); users `admin`, `collect`, `census`, `reader` and the `bb_reader` profile; `nofile` at least 262,144; a local disk, not a network disk | `doctor --engines` |
-| PostgreSQL | 18 | one database and one owner role; a few megabytes; no tuning | `doctor --engines` |
-| Clock | — | NTP or chrony: sighting times are in milliseconds; a warning above 100 ms of offset | `doctor` |
+A key that needs a secret needs no hand edit of Compose: `config env` adds the secret to the right service in `deploy/compose.yaml`. When the file is missing, `config check` names it and the command that makes it (exit 2): for example `bigbrotr key new probe` when `[census] write_probe = true`.
 
 Release: v0.3
 
-Decides: C-DEP-1, R-42
+Decides: C-DEP-4
+
+<a id="data-folder"></a>
+## Where the data lives
+
+All data of an installation lives under one folder, `BIGBROTR_DATA` in `.env`, as bind mounts: `clickhouse/`, `postgres/`, and for the optional add-ons `prometheus/` and `caddy/` (certificates). The default is `./data` inside the install folder; `init --data <dir>` puts it elsewhere, for example on a large data disk while the system disk stays small. `init` creates the folder with `clickhouse/` and `postgres/` (mode 0700) owned by the operator, measures that file system, and prints its device, type and free space in the summary. It is never a question: the default works, and the flag is for a host with a separate data disk.
+
+**Every bind folder exists before Compose starts.** Docker creates a missing bind source as root, and a service that runs as the operator's uid then cannot write into it (measured: ClickHouse as uid 1000 on such a folder cannot start). So `config env` creates, owned by `BIGBROTR_UID` and `BIGBROTR_GID`, every bind source that the Compose files name under `BIGBROTR_DATA` (`clickhouse/`, `postgres/`, and `prometheus/` and `caddy/` when their profile is on) and the folder of a `file://` backup target, before the next `docker compose up -d`. This covers a new data folder of a rollback, a profile turned on later, and a backup disk mounted later. `config check` and `doctor` refuse (exit 2) a bind source that exists and is not owned by `BIGBROTR_UID`, and print the `chown` command that fixes it.
+
+Rules:
+
+- Nothing of the installation lives under `/var/lib/docker`: no named volume. So the disk guard measures the disk that holds the record, and a copy of the folder is a copy of the installation, with one secret in it: the credential of an `s3://` backup target, which ClickHouse stores in `clickhouse/named_collections/` ([Backup](#backup)).
+- The data folder is never edited by hand while the stack runs. To move it: [Move the data to another disk](#move-clickhouse).
+- The backup target is on another file system ([Backup](#backup)).
+
+Release: v0.3
+
+Decides: C-DEP-1
+
+<a id="static-binary"></a>
+## The static binary
+
+Each release also attaches the static binary (`bigbrotr-<version>-x86_64-linux-musl.tar.gz`, from v0.6 also aarch64). It is the same program as the image. Its supported use is the CLI outside Compose: `config check` of a file before an install, `relay normalize`, `schema json`. Running the roles under systemd with engines the user already runs is a later row with a trigger ("a user cannot run Compose", [ROADMAP.md](../../ROADMAP.md)), because every operator path of this file (backup, restore, upgrade, alerts, the disk guard) would be written and tested twice.
+
+Release: v0.3
+
+Decides: C-DEP-1
 
 <a id="platforms"></a>
 ## Platforms
 
-| System | Compose | Binary | Use |
+| System | Compose | Use | From |
 |---|---|---|---|
-| Linux x86_64 | yes, tested in CI | yes (musl) | server, mini PC, VPS |
-| Linux aarch64 | yes, tested in CI | yes (musl) | Raspberry Pi 5 with SSD, arm VPS, Ampere server |
-| macOS (Apple Silicon) | the arm64 image in Docker Desktop or Colima | no | try, develop |
-| Windows | WSL2 with Docker | no | try |
+| Linux x86_64 | yes, tested in CI | server, mini PC, VPS | v0.3 |
+| Linux aarch64 | yes, tested in CI | Raspberry Pi 5 with SSD, arm VPS, Ampere server | v0.6 |
+| macOS (Apple Silicon), Windows (WSL2) | the arm64 or amd64 image in Docker Desktop or Colima | try and develop, not for 24-hour use | v0.6 (arm64 image) |
 
-Supported means built and tested in CI on each push, with an image and a binary attached to the release. The load tests run on amd64 only. The image is `ghcr.io/bigbrotr/bigbrotr:<version>`, one multi-architecture image for every role and the CLI.
+Supported means built and tested in CI on each push, with an image attached to the release. The load tests run on amd64 only. The image is `ghcr.io/bigbrotr/bigbrotr:<version>`, multi-architecture from v0.6, one image for every role and the CLI.
 
-Release: v0.3
+Release: v0.3, v0.6 (arm64)
 
-Open: the musl build of secp256k1 on aarch64 and the ClickHouse 26.8 arm64 image on a Raspberry Pi 5 are checked when the arm64 CI job first runs.
+Open: the musl build of secp256k1 on aarch64 and the ClickHouse 26.8 arm64 image on a Raspberry Pi 5 are checked when the arm64 CI job first runs (v0.6).
 
 Decides: C-DEP-3
 
 <a id="sizing"></a>
 ## Sizing
 
-Disk and memory follow from five choices: how many relays, how many new events a day, how many relays an event is seen on (r), the level of each kind, and provenance. The coefficients below are measured where a measurement exists.
+Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day.
 
-| Coefficient (per stored event unless said) | Value | Source |
+**Bytes per kind group.** The estimate is built per kind group, not per level, because the content bytes are not spread evenly. The coefficients are those of [data.md#kind-groups](data.md#kind-groups). The `encrypted` group is the list of [config.md#encrypted](config.md#encrypted): 9.8% of events, 43.5% of the raw content bytes and 59.5% of the compressed content (measured, audit study 1, test corpus buckets 00 and 01).
+
+| Part of a stored event | Bytes per received event | Source |
 |---|---|---|
-| `full` body | 447 B | measured, whole corpus, after compaction (`9-statistics.md` §1.1); corpus content is short (539 B raw mean), newer data is larger |
-| `lean` body | about 169 B | estimate: the measured columns without content |
+| The event without content (id, pubkey, `created_at`, kind, tags, signature: a `lean` body) | about 169 B | estimate from the measured columns (`9-statistics.md` §1.1) |
+| Content of the `encrypted` group | about 165 B | the whole list holds 59.5% of the content column (278 B per event, measured); audit study 1, test corpus bucket 00, Parquet ZSTD(6) as a proxy within 8% of ClickHouse ([data.md#kind-groups](data.md#kind-groups)) |
+| Content of every other kind | about 113 B | the same study: 40.5% of 278 B |
+| `full` body, all three parts | 447 B | measured, whole test corpus, after compaction (`9-statistics.md` §1.1); test corpus content is short (539 B raw mean), newer data is larger |
 | `meta` body | about 42 B | estimate: the measured id, pubkey, time and kind columns |
-| Sighting | 5.38 B per row measured (times in seconds, after the alias merge); about 6.6 B with millisecond live times | measured `9-statistics.md` §1.1; +1.25 B estimate (`5-infra-probe.md` M9) |
-| r, relays per event | 9.69 on the whole corpus after the alias merge | measured, whole corpus (`9-statistics.md` §1.2); 23.08 before the merge |
-| `id_index` | 16.3 B | measured, whole corpus |
-| `tags` (full and lean only) | 37 B | measured, whole corpus |
-| Statistics tables, v0.3 + v0.4 sets, with the locators `by_time` and `by_author` | about 63 B | estimate from measured sizes: 5.3 GB + 5.4 GB on 167.4 M events |
-| Other record (sessions, transitions, relays, checks) | 15 B | estimate |
-| Dedupe map entry | 64 B per event, 48 h | estimate ([collect.md#dedupe-map](collect.md#dedupe-map)) |
-| Socket reserve | 0.94 MiB per connection | formula ([config.md#shares](config.md#shares)) |
+| Sightings, at r relays per event | 5.38 B per row measured (times in seconds); about 6.6 B with millisecond live times; 64 B per event at r = 9.69 | measured `9-statistics.md` §1.1; +1.25 B per row estimate (`5-infra-probe.md` M9) |
+| r, relays per event | 9.69 on the whole test corpus with aliases mapped to their relay | measured (`9-statistics.md` §1.2); 23.08 per address |
+| Locators and statistics tables | 117 B at `full` and `lean` (`id_index` 16.3 B and `tags` 37 B measured; the rest estimate from 5.3 GB + 5.4 GB on 167.4 M events); 80 B at `meta` (no tags) | measured and estimate |
+| Other record (sessions, relays, checks) | 15 B | estimate |
 | One copy on the wire (live JSON) | 2,500 B | estimate from samples (1,477 to 3,056 B) |
 
-The three presets, calculated:
+**Per answer.** All rows are estimates built from the coefficients above; provenance `all` in every row.
 
-| Step | `small` | `medium` | `large` |
-|---|---|---|---|
-| Inputs | 20 relays · 400 k events/day · r 6 (estimate) | 300 relays · 3 M/day · r 9 (estimate) | all reachable relays · 10 M/day · r 9.69 (measured) |
-| Levels (share of events) | full 45 %, lean 30 %, meta 15 %, skip 10 % | full 85 %, lean 10 % (4, 1059), skip 5 % | full 90 %, lean 5 % (4, 1059), skip 5 % |
-| Bodies | 258 B | 397 B | 411 B |
-| Sightings | 0.90 × 6 × 6.6 = 36 B | 0.95 × 9 × 6.6 = 56 B | 0.95 × 9.69 × 6.6 = 61 B |
-| Indexes, statistics, other | 113 B | 125 B | 125 B |
-| Per received event | 406 B | 578 B | 596 B |
-| Per day · per month | 0.16 GB · 4.9 GB | 1.7 GB · 53 GB | 6.0 GB · 181 GB |
-| 12 months · disk to provision (÷ 0.70) | 59 GB · 85 GB | 0.63 TB · 0.90 TB | 2.2 TB · 3.1 TB |
-| Sockets | 100 × 960 KiB = 0.10 GB | 900 × 960 KiB = 0.88 GB | 6,000 × 960 KiB = 5.90 GB |
-| Dedupe map (2 days × 64 B) | 0.05 GB | 0.38 GB | 1.28 GB |
-| Collect need (+ 0.5 GB work) | 0.65 GB | 1.77 GB | 7.68 GB |
-| Minimum memory = need ÷ 0.28 + 2.15 GB | 4.5 GB → `"8GB"` | 8.5 GB → `"16GB"` | 29.6 GB → `"32GB"` |
-| Live traffic = events × r × 2,500 B | 0.07 MB/s · 0.18 TB/month | 0.78 MB/s · 2.0 TB/month | 2.8 MB/s · 7.4 TB/month |
-| Steady CPU | under 1 core | 1 to 2 cores | load test target: collect ≤ 1 core, ClickHouse ≤ 2 at 10 M events/day |
+| Answers | Relays · new events a day · r | Per event | Per month | All history (1.4 G events) | Live traffic a month | Memory need |
+|---|---|---|---|---|---|---|
+| the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 64 + 117 + 15 = 478 B | 44 GB | 669 GB | 2.2 TB | 11 GB |
+| the same with `--encrypted full` | same | 643 B | 59 GB | 900 GB | 2.2 TB | 11 GB |
+| `--store lean` | same | 365 B | 33 GB | 511 GB | 2.2 TB | 11 GB |
+| `--store meta` | same | 201 B | 18 GB | 281 GB | 2.2 TB | 11 GB |
+| `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 7 GB |
+| `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 10 + 117 + 15 = 424 B | 25 GB | 148 GB (180 days) | 0.23 TB | 6 GB |
+| the default at the planning rate | about 1,800 · 10 M · 9.69 | 478 B (4.8 GB a day) | 145 GB | 669 GB | 7.4 TB | 15 GB |
 
-All rows are estimates except the measured coefficients. "Disk to provision" divides by 0.70 to leave the 15% guard and room for compaction. The whole Python corpus (167.4 M events, 1.62 G merged sightings) takes 83.6 GB of record (447 + 52 B per event) plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics (measured).
+Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.6 B per copy (64 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
+
+The smallest supported memory is an error, not a warning: `config check` exits 2 below `"6GB"`, and `init` exits 2 without writing on a machine whose available memory is below it ([cli.md#init](cli.md#init)). Its value comes from the smallest-memory load test, a fast row on replay at v0.3 ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 14), and a 72 h run at that memory is a row of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The other load test is the whole network with the computed memory (the scale run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
+
+**Check of the estimate.** One check, in the 7-day run, a row of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, each within ±30% of what `init` printed. The whole test corpus (167.4 M events, 1.62 G sightings with aliases mapped) takes 83.6 GB of record (447 + 52 B per event) plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics (measured). One sighting per address (3.86 G rows), as an import keeps them, is 69 B of sightings per event, about 2.9 GB more on the whole test corpus ([data.md#sizes](data.md#sizes)).
 
 History costs bandwidth once. To fetch 1.4 G events from relays that hold each one about 35 times (estimate):
 
 | Method | Bytes on the wire | At 5 MB/s | At 20 MB/s |
 |---|---|---|---|
-| Python method: windows split in half, 3.4 downloads per kept event | 416 TB | 963 days | 241 days |
+| The method of the crawler of the test corpus: windows split in half, 3.4 downloads per kept event | 416 TB | 963 days | 241 days |
 | Paged REQ, full body from each relay | 122.5 TB | 284 days | 71 days |
 | NIP-77: ids from each relay (66 B), each body once | 6.7 TB | 15.5 days | 3.9 days |
 
 So NIP-77 is the main history method; paged REQ only where a relay lacks it ([collect.md](collect.md)). With `provenance = "off"` NIP-77 loses its per-relay sets.
 
-On a small machine: `config env` writes a ClickHouse overlay scaled to `memory`. Below 16 GB it lowers the mark cache to 256 MiB, turns off the uncompressed cache, uses 4 merge threads and at most 20 concurrent queries; above 16 GB it keeps the ClickHouse defaults. These are start values until the small-machine load test (v0.3).
+On a small machine `config env` writes a ClickHouse overlay scaled to `memory`. Below 16 GB it lowers the mark cache to 256 MiB, turns off the uncompressed cache, uses 4 merge threads and at most 20 concurrent queries; above 16 GB it keeps the ClickHouse defaults. These are start values until the smallest-memory load test (v0.3).
 
-Release: v0.3 (calculator in the documentation; `config check` prints the same arithmetic)
+Release: v0.3 (`init` and `config check` print the same arithmetic)
 
-Open: bytes per event of newer data (larger content), the cost of millisecond times, backup increment sizes, and the full-density month (10 G sightings, R-25) are measured before the v0.3 exit.
+Open: bytes per event of newer data (larger content), the cost of millisecond times and backup increment sizes are measured on the soak on staging; the full-density month (10 G sightings, R-25) is a study in parallel with the build and a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6). The smallest supported memory is set by its load test at v0.3.
 
 Decides: C-DEP-6, C-DEP-13, R-01, R-05
 
 <a id="disk-thresholds"></a>
 ## Disk thresholds
 
-One key, `disk_free_min`, sets four thresholds on the ClickHouse volume: the alert at × 2, the history guard at × 5/3, the collection guard at × 4/3, and the engine refusal at × 1. The program first stops what can be fetched later, then live reading, and only then does ClickHouse refuse writes. No acknowledged row is lost. What each guard stops, when it resumes, and the log of a full episode: [flow.md#disk](flow.md#disk).
+One key, `disk_free_min`, sets four thresholds on the file system of the ClickHouse data: the engine refusal at × 1, the collection guard at × 4/3, the history guard at × 5/3, and the alert `DiskLow` at × 2 or earlier when the growth predicts the history guard within 14 days. The program first stops what can be fetched later, then live reading, and only then does ClickHouse refuse writes. No acknowledged row is lost. What each guard stops, when it resumes, the per-relay step for a flooding relay, and the log of a full episode: [flow.md#disk](flow.md#disk), [flow.md#give-up-order](flow.md#give-up-order).
 
-With the default `"15%"`, on common disk sizes:
+What needs free space is absolute: a merge or a compaction needs about the size of the partition it rewrites, whatever the disk size. So the default is `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest record partition), recomputed at each governor tick (10 s) from `system.parts`, so the guard follows a first history backfill that grows a month by tens of GB in hours; maintain writes the engine setting when the value changes ([config.md#resources](config.md#resources), [flow.md#disk](flow.md#disk)). A size or a percentage can still be written. The thresholds therefore depend on the rate, not on the disk (partition sizes are estimates from [Sizing](#sizing); the floor of 10 GB and the factor 1.2 are start values):
 
-| Threshold | Free share | 250 GB disk | 2 TB disk | 8 TB disk |
-|---|---|---|---|---|
-| alert `DiskLow` | 30 % | 75 GB | 600 GB | 2.4 TB |
-| history guard: history, audit, import, rebuilds, compaction stop | 25 % | 62.5 GB | 500 GB | 2.0 TB |
-| collection guard: live stops reading its sockets | 20 % | 50 GB | 400 GB | 1.6 TB |
-| ClickHouse refuses inserts: the last defence | 15 % | 37.5 GB | 300 GB | 1.2 TB |
+| Threshold | 400 k events a day (largest partition about 3 GB) | 3 M a day (about 26 GB) | 10 M a day (about 86 GB) |
+|---|---|---|---|
+| ClickHouse refuses inserts: the last defence | 10 GB (the floor) | 31 GB | 103 GB |
+| collection guard: live reads stop | 13 GB | 42 GB | 138 GB |
+| history guard: history, audit, import, rebuilds, compaction stop | 17 GB | 52 GB | 172 GB |
+| alert `DiskLow` (or 14 days before the history guard) | 20 GB | 62 GB | 206 GB |
 
-Compaction of a partition needs free space about the size of that partition; a month at 10 M events a day is about 180 GB (estimate, from [Sizing](#sizing)). Compaction waits when the space is not there, and `status` says so. On a disk above 4 TB a size (`"400GB"`) keeps less space idle than a percentage.
+The largest record partition is one month of `events` bodies at the default levels (282 B per event, estimate, [data.md#kind-groups](data.md#kind-groups)). On a 2 TB disk at 3 M a day, history stops with 52 GB free, not with 500 GB. Every estimate of the months or years before the history guard (`init`, `config check`, the examples of [config.md](config.md)) uses one rule: the guard at the steady partition size of the answers, not the floor of a new installation. `status` shows the days left before the history guard at the growth of the last 7 days.
 
-Release: v0.2 (thresholds), v0.3 (warning in `status` and `doctor`)
+Release: v0.2 (thresholds), v0.3 (`auto`, recomputed at each tick; warning in `status` and `doctor`)
 
 Decides: C-DEP-14, C-FLO-14
 
 <a id="move-clickhouse"></a>
-### Move ClickHouse to another disk
+### Move the data to another disk
 
-The ClickHouse data is one volume. To move it:
+The data is one folder ([Where the data lives](#data-folder)). To move it to a bigger disk of the same host:
 
 1. `docker compose stop` (every role and both engines stop; the last acknowledged epoch is on disk).
-2. Copy the volume to the new disk with its owner and modes (`cp -a` or `rsync -aHAX`).
-3. Point the `clickhouse` volume to the new path in `compose.override.yaml` (with the static binary: the ClickHouse `path` setting).
-4. `docker compose up -d`, then `bigbrotr doctor --engines`: the row counts per table equal the counts before the move.
+2. `rsync -aHAX data/ /mnt/big/bigbrotr-data/` (the files keep their owner, the operator, so no `sudo` is needed).
+3. `rsync -aHAXn --itemize-changes data/ /mnt/big/bigbrotr-data/`: a second pass that must list nothing.
+4. In `.env`, set `BIGBROTR_DATA=/mnt/big/bigbrotr-data`.
+5. `docker compose up -d`, then `./bigbrotr doctor`: no broken or unexpected detached parts, every invariant 0, and no uncovered block range: every part that maintain recorded in its last daily `part_snapshot` lies inside an active part of the moved folder ([data.md#postgresql](data.md#postgresql), [cli.md#doctor](cli.md#doctor)).
 
-The old copy is deleted by hand only after `doctor` passes. A move to a disk of another host is a restore from a backup ([Restore](#restore)).
+The old copy is deleted by hand only after `doctor` passes. `disk_free_min = "auto"` needs no change. A move to another host is a restore from a backup ([Restore](#restore)).
 
 Release: v0.3
 
 <a id="reads"></a>
 ## Reads never slow the writer
 
-serve, `bigbrotr sql` and the CLI reads run as the ClickHouse user `reader` with the settings profile `bb_reader`, so reads cannot take the writer's resources. The values (threads, memory, concurrency, CPU share), the measurements under write load, and the rule that feeds and active authors read tables are in [flow.md#reader-limits](flow.md#reader-limits); the budget per request is in [api.md](api.md). Installation adds two things: `bigbrotr config grants` creates the profile with every limit `CONST` or with a `MAX`, so a reader can run `SET` but cannot lift a limit, and `doctor --engines` checks that the profile is there.
+`bigbrotr sql`, the CLI reads and serve run as the ClickHouse user `reader` with the settings profile `bb_reader`, so reads cannot take the writer's resources. `migrate` creates the profile with every limit `CONST` or with a `MAX`, so a reader can run `SET` but cannot lift a limit, and `doctor` checks that it is there. The values (threads, memory, concurrency, CPU share), the measurements under write load, and the rule that feeds and active authors read tables are in [flow.md#reader-limits](flow.md#reader-limits); the budget per request is in [api.md#budget](api.md#budget).
 
 Release: v0.3
 
@@ -455,133 +484,379 @@ Decides: R-27, R-53
 <a id="backup"></a>
 ## Backup
 
-An archive holds what no relay returns: first sighting times, provenance, events that relays deleted. Backup is part of the product. `bigbrotr backup` makes incremental backups of the engines to the place the user names in `BIGBROTR_BACKUP_URL`: a second disk (`file:///backups`, mounted as a ClickHouse backups disk) or object storage (`s3://bucket/prefix`, credentials in a secret file). When a place is set, maintain runs it on a schedule. Without a place, BigBrotr starts anyway; `status`, `doctor` and the alert `BackupLate` say so every day.
+An archive holds what no relay returns: first sighting times, provenance, events that relays deleted. Backup is part of the product. maintain makes a backup every day to the target named in `.env`, keeps the backups of the last 35 days (start value), and proves them every day in bounded space ([Backup verify](#backup-verify)). Without a target BigBrotr starts anyway: the `setup` line of `status` and `doctor` names the missing target, and the verdict stays as the rest of the installation sets it. The alert `BackupLate` exists only when a target is set ([flow.md#alerts](flow.md#alerts)).
+
+**Target.** `BIGBROTR_BACKUP_URL` in `.env`, one of:
+
+- `file:///mnt/usb/bigbrotr-backups`: a folder on this host, on another file system than the data folder. `config env` creates the folder if it is missing (owned by the operator, [Where the data lives](#data-folder)), mounts it at `/backups` in `clickhouse`, `maintain` and `cli`, and declares it in `deploy/clickhouse/config.d` as the local disk `backups` with `allowed_disk`. Pieces are written as `Disk('backups', '<path>')`, so the base reference that ClickHouse stores in each piece is the disk name and the path inside it, not a host path (measured: the `.backup` file of a piece holds the expression text). `doctor` and `backup run` refuse a folder on the same file system as the ClickHouse data (exit 2: "this is not a backup"); they compare the disks `backups` and `default` as ClickHouse sees them (`system.disks`: the same total and free bytes at one instant; measured: a disk on the same file system shows the same values).
+- `s3://bucket/prefix`: object storage. The key id and secret are in `secrets/backup_credentials`. Every command that reads or writes the target (maintain before each backup and each verify step, `backup run`, `backup verify`, `backup list`, `restore --list`, `restore`, `upgrade`) first writes them into the ClickHouse named collection `bb_backup`, so a new host and a changed credential work without a start of maintain. ClickHouse 26.8 has no `CREATE OR REPLACE NAMED COLLECTION` (a syntax error, measured), so the command runs `DROP NAMED COLLECTION IF EXISTS bb_backup` and then `CREATE NAMED COLLECTION bb_backup AS url = …, access_key_id = …, secret_access_key = …` as `admin` (measured on 26.8.59.11). Every `BACKUP` and `RESTORE` names the collection, so no credential appears in a query text; `system.query_log` and `system.named_collections` show the values as `[HIDDEN]` (measured). ClickHouse stores the collection in plain text in `clickhouse/named_collections/bb_backup.sql` of the data folder (mode 0640, owned by the operator; measured), so the data folder holds this credential ([security.md#secrets](security.md#secrets)): give it access to the backup bucket only, never to the rest of the account.
+
+**What a backup holds.**
 
 | What | How | When |
 |---|---|---|
-| ClickHouse record (events, sightings, sessions, transitions, relays, checks, documents) and statistics tables | native `BACKUP` of the partitions that changed, with the last backup as base | daily |
-| `id_index`, `tags` | not copied; rebuilt from the record after a restore (10.4 s and 80.7 s on the whole corpus, measured) | — |
-| PostgreSQL (registry, cursors, jobs, outbox) | `pg_dump` | hourly |
-| `bigbrotr.toml`, `.env` | copied into each backup | each backup |
-| Secrets, the NIP-66 key | never in the backup; the user keeps a copy | — |
+| ClickHouse record (events, sightings, sessions, transitions from v0.5, relays, checks, documents) and statistics tables | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
+| PostgreSQL (registry, cursors, jobs, outbox, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
+| `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
+| Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
+| Secrets and keys | never in a backup | — |
 
-The base of an open month is made again every month, so an increment chain stays short; an old month that receives no rows keeps one base. Backups are kept 35 days (start value). `backup verify <id>` restores into a scratch database, compares counts with the source at backup time, checks ids and signatures on a sample, and drops it.
+**Layout and manifest.** A backup is a manifest plus pieces:
+
+```
+<target>/pieces/<table>/<partition>/<backup id>/     one ClickHouse BACKUP of one partition (base or increment)
+<target>/backups/<backup id>/postgres/<table>.copy.zst
+<target>/backups/<backup id>/config/bigbrotr.toml, env
+<target>/backups/<backup id>/BACKUP.json             written last: if it is there, the backup is complete
+```
+
+`BACKUP.json` (`bigbrotr.backup/1`) names, for every record and statistics table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count at backup time; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. An unchanged partition is not copied again: the manifest names the same piece as the manifest before, which can be months old. A partition that `prune` or `keep` dropped has no active part, so it leaves the next manifest, and its pieces expire with the last kept manifest that names them; a restore never brings back pruned months.
+
+Which piece is the base of a new increment: the piece that the newest complete manifest names for that partition, never the newest folder at the target. An interrupted backup leaves a piece without its `.backup` file, and ClickHouse refuses such a piece as a base (`BACKUP_NOT_FOUND`, measured), so a base read from the folders would make every later backup of that partition fail. A partition gets a new base piece when its chain reaches 30 pieces (start value), so a restore reads a bounded chain, and when a failed verify marked its chain bad ([Backup verify](#backup-verify)). The manifest format is settled at v0.3 and frozen at v1.0, the first release whose backups a user keeps.
 
 ```sql
--- what maintain runs, per table and changed partition
-BACKUP TABLE bigbrotr.events PARTITIONS '0-202705', '1-202705'
-  TO S3('https://s3.example.org/my-bucket/bigbrotr/2027-05-08/events')
-  SETTINGS base_backup = S3('https://s3.example.org/my-bucket/bigbrotr/2027-05-07/events');
--- which partitions changed since the last backup
+-- what maintain runs, per table and changed partition (file:// target; an s3:// target names S3(bb_backup, '<path>'))
+BACKUP TABLE bigbrotr.events PARTITIONS '202705'
+  TO Disk('backups', 'pieces/events/202705/2027-05-16T0911Z')
+  SETTINGS base_backup = Disk('backups', 'pieces/events/202705/2027-05-15T0910Z');
+-- the partitions that exist now, and when each last changed
 SELECT table, partition_id, max(modification_time) AS changed
 FROM system.parts
-WHERE database = 'bigbrotr' AND active AND modification_time > {last_backup:DateTime}
+WHERE database = 'bigbrotr' AND active
 GROUP BY table, partition_id;
 ```
 
+A partition is copied when it changed since the backup of the newest complete manifest, when it is new, or when `backup_proof.chain_bad` is set for it ([data.md#postgresql](data.md#postgresql)).
+
+**One writer at the target.** Every command that writes or deletes at the target holds the PostgreSQL job lock `backup`: maintain's daily backup and expiry, maintain's verify step, `backup run`, `backup verify`, `restore` and the pre-upgrade backup of `upgrade`. maintain's daily jobs wait for the lock; a command waits at most 60 s (start value), then exits 1 and names the job that holds it. So expiry never deletes a piece that another run is writing and has not yet named in a manifest.
+
+**Order across tables.** maintain backs up the record tables in the reverse order of the write chain: `sessions` first, then `sightings` and `transitions`, then `events`. A restored backup therefore has no sighting without its event and no session beyond the data. The opposite case remains: an event written while `sightings` and `events` were being copied is in the restored `events` with no sighting. `restore` removes those events ([Restore](#restore), [data.md#write-chain](data.md#write-chain)).
+
+**Retention that never deletes a base in use.** Expiry runs after each backup, and also before it, so the pieces of an interrupted backup go first. Three steps:
+
+1. The kept set: every backup of the last 35 days (start value); the newest backup whose tag starts with `pre-` (`pre-0.5.0`, taken by `upgrade`: the rollback point); and the newest backup with any other tag (`backup run --tag <name>`). The two tagged backups are kept apart, so a later manual tag never ends the rollback point.
+2. The needed pieces: the union of every piece and every chain member that a kept manifest names.
+3. Delete the manifests outside the kept set first, then every piece outside the needed set, the pieces that no manifest names included.
+
+A piece is deleted only when no kept backup needs it, so an old month that receives no rows keeps its one base piece for as long as any kept backup names it. A crash between two steps leaves extra pieces, never a kept manifest without its pieces; the next run deletes them.
+
+Tests: `backup_expiry_keeps_bases`: 40 simulated days with one partition unchanged since day 1, and one partition dropped by `prune --before` on day 20; on day 36 and day 40 every kept backup restores, partition by partition; no manifest after day 20 names the dropped partition, and its pieces are gone once no kept manifest names it. `backup_after_killed_piece`: a backup killed in the middle of a piece; the next backup chains on the piece of the newest complete manifest and passes; expiry deletes the unnamed piece; a restore of the new backup passes. `backup_lock_single_writer`: `backup run` started during maintain's backup waits, then exits 1 with the holder's name.
+
 Backup is not export: export writes open files for analysis and moving data, on demand ([cli.md#export](cli.md#export)). There is no continuous export.
 
-Release: v0.3
+Release: v0.3 (the mechanism, with a fast proof on a small data set: the tests above); v1.0 (the restore drill at size, [../EXIT.md#v1.0](../EXIT.md#v1.0))
 
-Order across tables: maintain backs up the record tables in the reverse order of the write chain: `sessions` first, then `sightings` and `transitions`, then `events`. Each later table is newer than the one before, so a restored backup keeps the chain invariants (no sighting without its event, no session beyond the data; [data.md#write-chain](data.md#write-chain)).
-
-Open: the size of increments while merges and compaction rewrite parts is measured at v0.3. Whether one `BACKUP` statement over several tables is consistent across them is tested at v0.3; until then the order above holds.
+Open: the size of increments while merges and compaction rewrite parts is measured at v0.3; in a small test a merged part was copied whole into the next increment (measured). Whether one `BACKUP` statement over several tables is consistent across them is tested at v0.3; until then the order above and the clean-up of `restore` hold. The `s3://` path is checked end to end against an object store in the v0.3 CI case; only the parse of `S3(bb_backup, '<path>')` and the named collection are measured.
 
 Decides: C-DEP-9, C-DEP-10, C-DEP-11, C-DATA-16, R-02
+
+<a id="backup-verify"></a>
+### Backup verify
+
+A backup that is never restored is a hope. One mechanism proves it, `backup verify`, and maintain runs it every day, in bounded space, without a person. Each step holds the job lock `backup` ([Backup](#backup)):
+
+1. **Clean first.** Each step, and maintain at its start, first drops what an interrupted step left: `DROP DATABASE IF EXISTS bigbrotr_verify SYNC` and the scratch schema in PostgreSQL. Then it creates `bigbrotr_verify` again, because `RESTORE … AS` needs the database to exist (`UNKNOWN_DATABASE` otherwise, measured). The space check of step 4 counts what is left on the disk after the drop.
+2. **One partition of the newest backup.** The order: a partition is unproven when the piece that the newest manifest names for it differs from `backup_proof.piece` ([data.md#postgresql](data.md#postgresql)); unproven partitions go first, the newest first (the current month gets a new increment every day, so it is proven every day it changed); then the partition whose last proof is oldest. maintain restores that partition, with its chain of pieces, into `bigbrotr_verify`, compares the row count with the manifest, recomputes ids and checks signatures on a sample of 10,000 rows (start value), writes the `backup_proof` row, then drops the scratch table.
+3. **PostgreSQL.** Each day it also loads the PostgreSQL files of the newest backup into a scratch schema, compares the row counts with the manifest, and drops the schema.
+4. **Only with room.** It starts only when the governor says `bulk = may_start`, and only when free space minus the partition size stays above the history guard. Otherwise it waits, and `status` says so ("verify waits: needs 26 GB above the history guard").
+
+The space needed is one partition, never the whole backup (about 86 GB at most at 10 M events a day, estimate). Over one cycle (one partition a day; several a day when partitions are small), every partition of the backup is proven. `status` shows "verified 41 of 112 partitions this cycle · last failure none" from the rows of the current cycle.
+
+**A failed proof.** The `backup_proof` row gets `result = 'fail'` and `chain_bad`: the chain of that partition is damaged at the target. The next backup of that partition starts a new base and clears the mark; `./bigbrotr backup run` does it now. A failed step is a `doctor` problem, a `status` warning, and the alert `BackupVerifyFailed`, sent to the notify target when it is on ([Monitoring](#monitoring)). Nothing is deleted at the target: the damaged pieces expire like any other.
+
+`./bigbrotr backup verify` runs the next step now; `backup verify <id> --all` proves every partition of one backup, one at a time, in the same bounded space ([cli.md#backup](cli.md#backup)). A whole restore on another host is proven on a small data set at v0.3 and at size at v1.0 ([Exit tests](#exit-tests)).
+
+Release: v0.3 (the daily step, proven on a small data set); v1.0 (a whole cycle at size)
+
+Decides: R-02
 
 <a id="restore"></a>
 ## Restore
 
-One procedure for a new machine after a failure, for a rollback after an upgrade, and for the drill:
+`restore` writes only into empty engines and never merges into a running record. One procedure serves a new host after a failure and a rollback after an upgrade; only the place of the empty engines differs.
 
-1. A machine with the same BigBrotr version as the backup, or newer (migrations run after), and empty engines.
-2. `bigbrotr restore <id>`: the PostgreSQL dump, then the ClickHouse record from the base plus increments. It writes only into empty engines.
-3. Reconcile (part of restore): cursors rebuilt from sessions, relays copied between the engines where missing, relay and session ids moved above the maximum, so no id is ever reused.
-4. maintain rebuilds `id_index` and `tags`. Until then a search by id answers "index incomplete", never "not found".
-5. The roles start. The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back.
+**On a new host**, step by step. The two kept keys (`identity_key`, and `probe_key` if the write probe was on) are the only files that come from outside the backup.
 
-`bigbrotr restore --drill <id>` restores into a temporary database on the same machine with the roles' outbound network blocked (no collection, no NIP-66 publishing), compares the counts, and drops it. It needs free space equal to the backup. maintain proposes it once a month; `status` shows the date of the last successful drill.
+1. `mkdir bigbrotr && cd bigbrotr`, then download the `compose.yaml` of the backup's version or a newer one.
+2. `docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -v /mnt/big:/mnt/big -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init --yes --data /mnt/big/bigbrotr-data`. The second `-v` mounts the data disk at the same path, so `init` can create and measure the folder ([Install with Compose](#compose)). This writes new engine passwords and the folder layout; its `bigbrotr.toml` is a placeholder that step 7 replaces.
+3. In `.env`, set `BIGBROTR_BACKUP_URL` to the old target; for S3, write `secrets/backup_credentials` (mode 0600).
+4. Copy the kept keys into `secrets/` (mode 0600). `./bigbrotr key show` prints their npubs: compare with the old ones.
+5. `./bigbrotr config env` (it writes `deploy/clickhouse/users.d` with the new `admin` password and creates the folder of a `file://` target), then `docker compose up -d clickhouse postgres`.
+6. `./bigbrotr restore --list`, then `./bigbrotr restore <id>`. Both first write the named collection `bb_backup` for an `s3://` target ([Backup](#backup)). `restore` holds the job lock `backup`, checks that both engines are empty and that this binary knows the backup's schema (equal or older), runs the user step of `migrate` (the SQL users created with the new passwords), loads the PostgreSQL files, restores each partition from its piece and chain, reconciles (cursors rebuilt from sessions, relays copied between the engines where missing, relay and session ids moved above the maximum, so no id is reused), checks ids and signatures on a sample, and writes `bigbrotr.toml.restored`.
+   Then it removes the events that the backup order leaves without a sighting: for each insert day at and after the insert day of the cut, the events with no row in the restored `sightings` ([Backup](#backup), [data.md#write-chain](data.md#write-chain)). It prints their count ("events without a restored sighting: 1,204 removed; collect fetches them again"). They were written while the backup ran, after `sightings` was copied; collect fetches them again from the relays, with their new arrival time, like the rest of the gap.
+7. `mv bigbrotr.toml.restored bigbrotr.toml`, `./bigbrotr config check`, `./bigbrotr config env`.
+8. `docker compose up -d`. A backup of an older version is migrated now by `migrate`. maintain rebuilds the locators; until then a search by id answers "index incomplete", never "not found".
+9. `./bigbrotr doctor` exits 0: every invariant 0, counts equal to the manifest less the removed events.
 
-Release: v0.3
+The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back. After a restore, NIP-66 publishing stays off until the operator turns it on again ([security.md#secrets](security.md#secrets)).
+
+**Rollback on the same host** (after an upgrade that went wrong). The live data stays untouched until the rollback is proven:
+
+1. `docker compose down` (containers removed, data folder kept).
+2. `mv compose.yaml.0.4.0 compose.yaml` (the file `upgrade` kept), and in `.env` set `BIGBROTR_DATA=./data-rollback`.
+3. `./bigbrotr config env` (it creates `data-rollback/clickhouse` and `data-rollback/postgres` owned by the operator; a folder that Docker created would belong to root, [Where the data lives](#data-folder)), `docker compose up -d clickhouse postgres`, `./bigbrotr restore pre-0.5.0`.
+4. `docker compose up -d`, then `./bigbrotr doctor`.
+5. Only after `doctor` passes, delete the old data folder by hand.
+
+This needs free space for a second copy of the record. Without it, restore onto another disk (set `BIGBROTR_DATA` to a folder there).
+
+Release: v0.3 (both procedures, proven on a small data set at the stage: [../EXIT.md#v0.3](../EXIT.md#v0.3)); v1.0 (the restore at size and the rollback across stages, [../EXIT.md#v1.0](../EXIT.md#v1.0))
 
 Decides: C-DEP-8, R-02
-
-<a id="exit-tests"></a>
-## Exit tests
-
-| Test | Passes when | Release |
-|---|---|---|
-| Restore on an empty host | a backup restores on a new machine with empty engines; `doctor` reports 0 in every invariant; counts equal the source at backup time; collection resumes and fetches the gap | v0.3 |
-| Export then import | `export` of a cut, then `import export` into an empty installation, gives the same rows (events, sightings, sessions) and the same `bb.*` counts | v0.4 |
-| Engine tests on the production disks | the load, crash, merge and restore-drill tests run on the disks of the production host, and their times go into the release notes | v0.3 |
-
-Release: v0.3, v0.4
-
-Open: a restore time objective is written after the drill on the production disks (v0.3).
-
-Open: Parquet export and import in several orders at full density (one month, 10 G sightings) are still to test (R-02, R-25). The study "Parquet round trip" in `ROADMAP.md` tests it on the month that the study "Full-density month" wrote.
-
-Decides: R-02, R-25
 
 <a id="upgrade"></a>
 ## Upgrade and migrations
 
-- Releases are `0.x.0`. A release can contain migrations and new keys. There are no patch releases; a fix goes into the next release. The one exception, after v0.3: a serious security or data-loss defect ships as `0.x.1`, with no migration and no new key.
+- v0.1 to v0.10 are build stages, tagged `0.x.0`; v1.0 "validate" is the last stage and the first release that keeps data. A stage can contain migrations and new keys. There are no patch releases; a fix goes into the next stage. The one exception, from v1.0: a serious security or data-loss defect ships as a patch release, with no migration and no new key.
+- **Before v1.0 an installation is for trying the stage.** No stage before v1.0 promises to keep data: the next stage may need the data dropped and built again. `migrate` says so and refuses to guess: on a schema that the new stage cannot migrate it exits 2, says why, and names the data folder to delete. The development and staging databases are rebuilt when the schema changes.
 - Migrations go forward only, are numbered in both engines, and each declares itself `online` or `heavy`. A test fails when a rewriting `ALTER` is not declared heavy.
-- Online migrations run at start (the `migrate` service). A heavy one waits for `bigbrotr migrate --confirm=<migration>`; the roles wait for it. `migrate --plan` prints rows, disk needed and an estimate first.
-- The schema keys and partitions of the record freeze at v0.2. After that a key change is a full rewrite and needs an explicit decision.
-- Rolling back means restoring the backup tagged before the upgrade, with the old binary. No reverse migrations.
-- Two versions never write at the same time: Compose stops the old collector before `migrate` runs, and the new one starts only if `migrate` exits 0.
+- The logical model of the record is settled at the v0.2 close and the physical layout at the v0.3 close; both are frozen at v1.0 ([../ARCHITECTURE.md](../ARCHITECTURE.md)). Before v1.0 a change of a settled item needs a plan pull request that updates every consumer, and no data migration (databases are rebuilt). From v1.0 a key or partition change is a full rewrite that keeps data and needs an explicit decision.
+- From v1.0 upgrades are supported from the release before only. `bigbrotr upgrade` refuses a jump ("0.3.0 → 0.5.0: upgrade to 0.4.0 first"), from its first stage. A user who skips releases passes through each one.
+
+**The steps.**
 
 ```
-$ bigbrotr backup run --tag pre-0.5.0
-$ sed -i 's|bigbrotr:0.4.0@sha256:[0-9a-f]*|bigbrotr:0.5.0|' .env
-$ curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/download/v0.5.0/compose.yaml
-$ docker compose pull -q
-$ bigbrotr migrate --plan
+$ ./bigbrotr upgrade 0.5.0
+$ ./bigbrotr config env
+$ ./bigbrotr migrate --plan
 $ docker compose up -d
-$ bigbrotr doctor -q
+$ ./bigbrotr doctor
 ```
+
+1. `upgrade 0.5.0` runs in the old binary. It checks that 0.5.0 is the next release, downloads its `compose.yaml` and `SHA256SUMS` from the GitHub release, checks the checksum, takes the pre-upgrade backup with the tag `pre-0.5.0` (when a target is set; without one it says that a rollback is then impossible and asks for the version as confirmation, `--confirm=0.5.0` in a script), keeps the old file as `compose.yaml.0.4.0`, and writes the new `compose.yaml`. The new file pins every image by digest, BigBrotr's and the engines', so the engines move with the release.
+2. `config env` now runs in the new binary (the `cli` service uses the new image). It writes `deploy/` and the marked block of `.env` for the new release, writes the secret files that the new release needs and that are missing (as `init --secrets`), and checks `bigbrotr.toml` against the new keys: a renamed or removed key is an error that names the new key.
+3. `migrate --plan` prints each pending migration with its type, rows, disk needed and an estimate. Reading it is optional.
+4. `docker compose up -d`: Compose pulls the new images, `migrate` applies the migrations, the roles start on the new schema.
+5. `doctor` proves the result.
+
+**Two versions never write at the same time.** The rule lives in the binary, not in the order in which Compose recreates services. Every role holds the PostgreSQL schema advisory lock in shared mode while it runs and reads the table `migration_announce` at each governor tick (10 s) ([data.md#postgresql](data.md#postgresql)). `migrate` compares the migrations applied in each engine with its own list. With nothing pending it exits 0 at once and writes nothing, so a plain `docker compose up -d`, which starts the exited `migrate` again, never pauses collect. With a migration pending:
+
+1. `migrate` writes the announcement row, then waits for the schema lock in exclusive mode.
+2. An old role that sees the row finishes its epoch, ends its sessions, releases the lock and waits without writing until Compose replaces it. maintain also cancels its running bulk statement (a backup, a verify step, a compaction, a rebuild) with `KILL QUERY`. A cancelled backup leaves a piece that no manifest names, which the next expiry deletes ([Backup](#backup)).
+3. `migrate` waits at most 300 s (start value). When it has the lock, it applies the migrations, deletes the row and exits 0; Compose then starts the new roles.
+4. When the 300 s pass first, `migrate` deletes the row, exits 1, and names the roles that still hold the lock and the statement maintain is cancelling. The old roles see that the row is gone and resume as before; nothing waits for a person. Compose does not start the new roles, and `docker compose up -d` a few minutes later tries again.
+
+A cancel is not instant: ClickHouse 26.8 stops a running `BACKUP` only between files, and one large column file is copied to its end (measured on 26.8.59.11 with a 1.6 GiB partition: `KILL QUERY … SYNC` returned after 81 s and 97 s, and one of the two backups finished anyway). The wait of 300 s holds these cancels, so one `docker compose up -d` applies the migrations; step 4 is the path when a cancel takes longer. Test `upgrade_during_backup` (the gate at v0.3, on a small partition throttled so that the cancel takes 100 s): an upgrade started while a base backup runs applies the migrations in one `docker compose up -d`; a second case throttled past 300 s shows step 4: `migrate` exits 1, the row is gone, collect writes again within 2 ticks, and a second `docker compose up -d` applies them; the next backup and a restore pass. The exit row U2 ([../EXIT.md](../EXIT.md#upgrades)) passes only with the migrations applied in one `docker compose up -d`.
 
 At start each role compares the last migration applied in each engine, and the fingerprint of each applied migration, with its own list:
 
 | State | What the role does |
 |---|---|
 | equal | starts |
-| database older | waits for `migrate` (Compose) or exits 2 with "run bigbrotr migrate" (systemd) |
+| database older, or a migration announced | waits for `migrate` |
 | database newer | exits 2: "schema is newer than this binary … use bigbrotr 0.N.0 or newer, or restore the backup tagged before the upgrade" |
 | fingerprint differs | exits 2 and names the migration; never runs on a schema it does not know |
 
-From v0.3 the project keeps a short written promise to installers:
+**A backup before every migration.** When a backup target is set, `migrate` refuses to apply a migration unless a successful backup with the tag `pre-<its version>` exists, or the installation was restored from a backup since the last migration (exit 2, with the command `./bigbrotr backup run --tag pre-0.5.0`). A database without record rows needs no such backup: on a new installation whose `.env` names a target before the first `docker compose up -d`, every migration is pending and there is nothing to lose. `./bigbrotr migrate --no-backup` goes on without one, and says that a rollback is then impossible. Without a target, `upgrade` has already asked.
 
-- An upgrade never loses data: migrations go forward only, online at start or heavy with `--confirm`.
+**Heavy migrations run in the background.** A heavy migration (it rewrites old data, for example a codec change) is a ClickHouse mutation: mutations are asynchronous and do not block inserts, and rows written after it starts are already in the new form. `migrate` applies the schema part at once, and the roles keep running on the new schema. The rewrite itself waits for consent to its cost, `./bigbrotr migrate --confirm=<migration>`, because it needs disk and hours; then maintain runs it partition by partition under the governor's bulk gate, like a rebuild ([flow.md#give-up-order](flow.md#give-up-order)). Until consent, collection runs and `status` shows the pending migration with its size. Only a migration that the new write path cannot run without would stop the roles; none is planned, since the record is settled at v0.2 and v0.3 and frozen at v1.0.
+
+**The promise to installers**, from v1.0:
+
+- An upgrade from the release before never loses data: migrations go forward only, and the backup before them is taken by `upgrade` and checked by `migrate`.
 - `bigbrotr.toml`: keys are only added. A renamed or removed key is an error that names the new key; it is never ignored ([config.md](config.md)).
-- `--json`: the `format` field changes version when a field is renamed, removed or changes meaning ([cli.md](cli.md#json-contract)).
+- `--json`: the `format` field changes version when a field is renamed, removed or changes meaning ([cli.md#json-contract](cli.md#json-contract)).
 - Everything else (commands, metrics, pages) can change; the release notes say what changed.
 
-The data of v0.1 and v0.2 is disposable. Their tags and release notes say "preview", and the binary says so at start. The `migrate` of v0.3 refuses an older schema with a message that says why and names the command that removes the test volumes (`docker compose down -v`).
+**How it is proven.** The commands and mechanisms of this section (`upgrade`, the schema lock, `migration_announce`, the backup check) are built at v0.3, each with a fast proof on a small data set at its stage: the gate tests named here, `upgrade_during_backup` included. The long proofs are rows of the v1.0 exit in [../EXIT.md#v1.0](../EXIT.md#v1.0): the upgrade and rollback chain across the tags of the stages, with the rollback steps of [Restore](#restore) in the same job; the upgrade during a backup at size; `config check` on the `bigbrotr.toml` of the stage before. Their pass values live there.
 
-The release notes have four sections: what you can do now, upgrade (migrations with type and estimate, new keys, Compose changes, which roles restart, "downgrade: restore the backup taken before the upgrade"), measured (the close numbers with their marks), known limits. They are written by hand. A release title is the number and one word (`v0.3.0 · archive`); the tag is `v0.3.0`, and the program prints only the number (`bigbrotr 0.3.0`).
+Before v1.0 the tags and release notes of a stage say "for trying the stage", and the binary says so at start.
 
-Release: v0.1 (forward-only migrations, `--check`), v0.3 (upgrade between installable releases), v0.5 (upgrade from v0.3 tested)
+The release notes have four sections: what you can do now, upgrade (migrations with type and estimate, new keys, Compose changes, which roles restart, "downgrade: restore the backup taken before the upgrade"), measured (the close numbers with their marks), known limits. They are written by hand. A release title is the number and the name of the release (`v0.3.0 · keep`); the tag is `v0.3.0`, and the program prints only the number (`bigbrotr 0.3.0`).
+
+Release: v0.1 (forward-only migrations), v0.3 (`upgrade`, the schema lock and `migration_announce`, the backup check, background heavy migrations, each with its fast proof); v1.0 (the upgrade promise, the upgrade and rollback chain across the stages)
 
 Decides: C-DEP-7, C-DEP-8, C-SYS-8, C-RMP-6, C-RMP-7, C-RMP-11, C-RMP-12, R-45
+
+<a id="power-loss"></a>
+## After a power loss
+
+Nothing to type. An acknowledged epoch is on disk (fsync of the record), and the program repairs the rest at start:
+
+- collect sees the open sessions of the unclean stop, closes them, and runs the cursor part of `reconcile` for the windows of the last hour of epochs; it logs how many cursors moved back. So no cursor claims history that the record does not hold ([collect.md#start-stop-crash](collect.md#start-stop-crash)).
+- maintain sees that ClickHouse restarted (server uptime below its last check) and marks the insert days of the last 24 h (start value) for a rebuild of the locators, which are written without fsync. The statistics tables are written with fsync, so they need no repair; a broken part of a derived table starts a rebuild of that table ([data.md#unclean-stop](data.md#unclean-stop)).
+- `doctor` reports ClickHouse's detached parts: a part that ClickHouse moved aside at start as broken or unexpected is a problem with its table and partition.
+
+The operator runs `./bigbrotr status` (the verdict line) and `./bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with `doctor --json`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).
+
+Release: v0.3
+
+Decides: R-02
+
+<a id="monitoring"></a>
+## Monitoring and alerts
+
+A person alone with an installation for a year must learn about a full disk, a dead role or a failed backup without typing a command, and must learn that the host itself is down. So the binary evaluates the alerts and sends them off the host.
+
+- **The verdict.** `./bigbrotr status` starts with one line: `ok`, `warn` or `fail`, with the first reason. This is the ten-second answer; `/v1/status` carries the same `verdict` (v0.6). Setup gaps never set it ([Setup gaps](#setup-gaps) below), so a healthy default installation answers `ok`.
+- **The rules.** maintain evaluates the alert rules of [flow.md#alerts](flow.md#alerts) at every tick, from the status rows that collect, census and serve write in PostgreSQL every 10 s. A role whose heartbeat is older than 3 ticks is down (`RoleDown`). One code path fills `status`, `doctor`, `/v1/status`, the status page and the notifications, so they never disagree. Each rule carries its `fix` (the commands to type) and a docs anchor (`https://bigbrotr.com/docs/<version>/alerts#backup-late`), shown everywhere the alert is shown.
+- **Two targets, two secret files.** A chat or webhook URL is a credential, so the targets are secret files, never keys of `bigbrotr.toml` or lines of `.env`. Each is optional, and either works without the other:
+
+  | Secret file | Variable | What maintain sends |
+  |---|---|---|
+  | `secrets/notify_url` | `BIGBROTR_NOTIFY_URL_FILE` | an HTTP POST with a JSON body (`bigbrotr.notify/1`) for each alert when it starts and when it ends |
+  | `secrets/heartbeat_url` | `BIGBROTR_HEARTBEAT_URL_FILE` | one HTTP GET with no body every 5 minutes (start value) while the verdict is not `fail` |
+
+  To turn one on, write the URL on one line into the file, with mode 0600, then `./bigbrotr config env` and `docker compose up -d maintain`. Write it with an editor, or paste it into standard input as in the example: the URL is never a command argument, so it stays out of the shell history and the process list. `umask 077` first makes the file unreadable by others from the start. `config env` mounts each file into maintain only when it exists in `secrets/` ([Secrets](#secrets)). The file rules are in [security.md#secrets](security.md#secrets). Both are outbound connections that the operator names ([security.md#outbound](security.md#outbound)). `config check` and `status` print only `notify: on|off, heartbeat: on|off`, never a URL.
+
+  ```
+  $ umask 077
+  $ cat > secrets/notify_url          # paste the URL, press Enter, then Ctrl-D
+  $ cat > secrets/heartbeat_url       # the same for the dead-man service
+  $ ./bigbrotr config env && docker compose up -d maintain
+  ```
+- **The dead host.** Only a service off the host can see that the host is down. A dead-man service (Healthchecks, Uptime Kuma push, or another) at `heartbeat_url` alarms when the requests stop. That covers power loss, a kernel panic, a stopped Docker daemon, a dead maintain, and a `fail` verdict (a firing `critical` alert or a stale role); a `warn` alert keeps the heartbeat and goes to `notify_url`. A chat or ntfy hook at `notify_url` gets one message per alert change, never the heartbeat.
+- **Without `notify_url`** no alert leaves the host; without `heartbeat_url` nobody learns that the host is down. `status` and `doctor` name each one that is off on their `setup` line.
+
+<a id="setup-gaps"></a>
+**Setup gaps.** Three parts of an installation are choices of the operator that the default install leaves open: the backup target, `notify_url` and `heartbeat_url`. A missing one is a setup gap, not a fault: `status` and `doctor` print it on their own `setup` line, and `status --json` gives each with the steps that close it. A gap never sets the verdict or a `doctor` warning. Without this rule the default install would answer `warn` for ever and hide a real warning. With every part set, the line is not printed.
+
+```
+setup     backup none · notify off · heartbeat off
+```
+
+`BackupLate` and `BackupVerifyFailed` exist only when a target is set; a set target that fails is an alert like any other ([flow.md#alerts](flow.md#alerts)). The document field is `setup` in `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)).
+
+```json
+{ "format": "bigbrotr.notify/1", "type": "firing", "alert": "BackupLate", "verdict": "warn",
+  "instance": "attic", "bigbrotr": "0.5.0", "since": "2027-05-17T08:12:00Z",
+  "value": "last backup 31 h ago", "fix": ["./bigbrotr backup run", "./bigbrotr status"],
+  "doc": "https://bigbrotr.com/docs/0.5/alerts#backup-late" }
+```
+
+`type` is `firing` or `resolved`. `instance` is `[identity] name` when set (v0.5), else `BIGBROTR_INSTANCE` from `.env`, which `init` writes as the name of the install folder (`bigbrotr` for `~/bigbrotr`); the operator may change it. Never the host name: inside a container that is the container id, which changes at each recreate. A notification names a relay by its id and host, never by its full URL, and carries no Nostr bytes and no secret.
+
+| Endpoint | Meaning |
+|---|---|
+| `/healthz` | the process is alive: 200 while it answers |
+| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s); else 503 with the reason |
+| `/metrics` | Prometheus metrics, names `bb_<crate>_…`, no per-relay label |
+| `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
+
+In Compose the endpoints listen on the container address, never published on the host. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships.
+
+Release: v0.2 (`/metrics`), v0.3 (verdict, the `setup` line, alert evaluation in maintain, `notify_url`, `heartbeat_url`, `BIGBROTR_INSTANCE`, health endpoints, `observe`)
+
+Open: the 5-minute heartbeat and the 3-tick `RoleDown` are start values, set after the 7-day run (v1.0).
+
+Decides: C-DEP-12, C-SYS-9, C-OUT-11
+
+<a id="public"></a>
+## Going public
+
+serve has two access modes, `[serve] access` ([config.md#serve](config.md#serve), [api.md#access](api.md#access)):
+
+- `"private"` (default): every request needs a token, read or operator.
+- `"public"`: anonymous requests may read the public API and pages, with a budget per request and a rate limit per address; the operator view (`/status`, `/config`, SQL) still needs a token.
+
+The peer address is never a security boundary: inside a container, a remote client can arrive with the Docker gateway address. The token is the boundary, and the port bound to `127.0.0.1` is only a second wall. `init` writes one `ops` token into `secrets/serve_tokens`. `./bigbrotr open` prints `http://127.0.0.1:7070/login?token=…`; the browser exchanges it for a signed cookie that survives a restart of serve. Over SSH, forward the port first (`ssh -L 7070:127.0.0.1:7070 host`).
+
+To make the pages public, with HTTPS from Caddy:
+
+1. In `.env`: `BIGBROTR_DOMAIN=bigbrotr.example.org` and `COMPOSE_PROFILES=proxy`. The name must point to the host, and ports 80 and 443 must reach it. `config check` exits 2 when the profile is on and the domain is empty.
+2. In `bigbrotr.toml`: `[serve] access = "public"`; `./bigbrotr config check`.
+3. `./bigbrotr config env`, then `docker compose up -d`. Caddy gets the certificate by itself and forwards to serve over the `edge` network.
+4. Check from another network: `curl -sI https://bigbrotr.example.org/` gives 200, and `curl -s https://bigbrotr.example.org/v1/status` gives 401.
+
+serve trusts `X-Forwarded-For` only by the one rule of [security.md#public-mode](security.md#public-mode) (the declared `edge` subnet without its gateway address, plus `trusted_proxies`), so per-address quotas see the real visitor. The address only keys those quotas; access never depends on it. The operator keeps using `127.0.0.1:7070` or the public name with the token.
+
+Release: v0.6
+
+Decides: C-OUT-2, C-OUT-4, R-54
+
+<a id="troubleshooting"></a>
+## When something goes wrong
+
+What comes from relays (bad signatures, slow relays, closed sockets, refusals) is not a system error: it becomes a session outcome and a counter, never a crash. Each alert has its own anchor on the page `https://bigbrotr.com/docs/<version>/alerts`, with the same `fix` as `status` ([flow.md#alerts](flow.md#alerts)).
+
+| Symptom | Where you see it | Likely cause | First action |
+|---|---|---|---|
+| Disk filling | `DiskLow`; `status`: days before the history guard | the record grows faster than planned, or other files share the file system | `./bigbrotr status --why disk`: growth, who uses the file system, partitions that can be dropped now with sizes, and the ways forward below |
+| Disk full: live paused | `status`: collect paused at the collection guard | as above, and nobody acted | free space or move the data ([Move](#move-clickhouse)); collection resumes within 60 s by itself. To free space now: `prune --before <month>` drops whole months at once; other prune forms rewrite partitions and free space only above the history guard ([cli.md#prune](cli.md#prune)). To stay within the disk: `keep = "<size>"` (v0.4), a size that counts all ClickHouse data and leaves the history guard free ([config.md#keep](config.md#keep)) |
+| History stopped for hours | `HistoryCreditZero`; `status`: credit 0 % | parts above 300, merges saturated, or disk below the history guard | `./bigbrotr status --why credit`; often waiting for merges is enough |
+| Falling behind | `status --stages` names the bottleneck; the `history` line of `status` and `relay show` show what is not yet covered; `coverage` per month from v0.4 | history bandwidth, merges, or relays beyond the live budget | the bottleneck line says what limits; relays beyond the live budget get the daily `req` revisit; raise `memory` to give them live sockets |
+| High live lag | `LiveLagHigh`; live p95 > 5 s | slow chain: slow disk (fsync), too many hot months | above 50 % of the epoch the disk cannot keep up; move the data to an SSD |
+| One relay floods | `SoleSourceHigh`; `status relay <url>` | one relay gives more than 25 % of the day's new bodies | nothing urgent: past the history guard its live reads pause first and recover as `req` ([flow.md#give-up-order](flow.md#give-up-order)); you decide to keep it, ask for fewer kinds, or `relay block` |
+| collect restarts again and again | `RoleDown`; `docker compose ps`: restarting | out of memory for the relays and the rate | `./bigbrotr config check` shows the need; raise `memory`, or narrow `relays` |
+| Repeated bodies above 1 % | `RepeatedBodies` | dedupe map too small for the rate | more memory; no wrong data, only repeated work |
+| Rejected inserts | `InsertRejected` | free space below `disk_free_min`, or too many parts | free disk; collection resumes by itself |
+| No backup target | the `setup` line of `status` and `doctor` | the default install sets none | set `BIGBROTR_BACKUP_URL` in `.env`, `./bigbrotr config env`, `docker compose up -d` ([Backup](#backup)) |
+| Backup late | `BackupLate` (only with a target) | a full target, wrong S3 credentials, the target disk not mounted, a backup that keeps waiting for the job lock | `./bigbrotr backup run` prints the error; `./bigbrotr doctor` |
+| Backup verify failed | `BackupVerifyFailed`; a `doctor` problem | a damaged piece at the target; the chain of that partition is marked bad | `./bigbrotr backup run` starts a new base for that partition now; then `./bigbrotr backup verify` proves it; delete nothing |
+| A role cannot write its data folder | `config check` or `doctor` exit 2: a bind folder not owned by `BIGBROTR_UID` | Docker created a missing bind folder as root, or another account copied it | the `chown` command that `doctor` prints, then `./bigbrotr config env` and `docker compose up -d` ([Where the data lives](#data-folder)) |
+| An upgrade stops at `migrate` | `migrate` exit 1: roles still hold the schema lock after 300 s | maintain was cancelling a long backup or verify step; the old roles run on | `docker compose up -d` again a few minutes later ([Upgrade](#upgrade)) |
+| Clock offset | `ClockOffset` | no NTP on the host | install chrony or systemd-timesyncd; first-seen times are comparable again from then on |
+| Generated files stale | `status`, `config check` | `bigbrotr.toml`, `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env` | `./bigbrotr config env`, then `docker compose up -d` |
+| A relay gives no events | `./bigbrotr relay show <url>` | AUTH required, the relay refuses this installation (class `refused`), down | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
+| Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" on purpose |
+| `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `./bigbrotr reconcile`, then `./bigbrotr scrub`; open an issue with `doctor --json` |
+
+Release: v0.3
+
+Decides: C-DEP-14
+
+<a id="handover"></a>
+## Taking over an installation
+
+A second person finds the install folder and nothing else. The folder explains itself:
+
+1. Read `README` (written by `init`): what the folder is, the table of its files, the docs URL of this version.
+2. `./bigbrotr status`: the verdict line, what each role does, the alerts with their fix.
+3. `./bigbrotr doctor`: the full check, including where the data lives (`BIGBROTR_DATA`), the backup target and its last proof, and whether the two alert targets are on (`secrets/notify_url`, `secrets/heartbeat_url`; the URLs are never printed, so ask the previous operator, or the receiver's account, where they point).
+4. `./bigbrotr key show`: which keys this installation has on the network, which roles use them, and where their off-host copies must be.
+5. `./bigbrotr config check`: what `bigbrotr.toml` collects, each value as written or default.
+
+Everything needed to run the installation is in the folder, the backup target and the off-host copy of the keys. Nothing lives in a shell alias or in the previous operator's head.
+
+A second person with another Unix account cannot read `secrets/` or edit the files, because they belong to `BIGBROTR_UID`. Make them theirs once, with the stack stopped: `docker compose down`, `sudo chown -R <uid>:<gid> .` and the same for the data folder when `BIGBROTR_DATA` is outside the install folder, set `BIGBROTR_UID` and `BIGBROTR_GID` in `.env`, then `./bigbrotr config env` and `docker compose up -d`.
+
+Release: v0.3
+
+Decides: C-DEP-4
+
+<a id="exit-tests"></a>
+## Exit tests
+
+The operator paths of this file are proven by rows of the exit tables: fast checks at the stage that builds a path ([../EXIT.md#v0.3](../EXIT.md#v0.3), [v0.4](../EXIT.md#v0.4), [v0.6](../EXIT.md#v0.6)), and the long proofs at the last stage ([../EXIT.md#v1.0](../EXIT.md#v1.0)). [../EXIT.md](../EXIT.md) holds every row and every pass value; this table only says which table proves which path, and keeps no second copy.
+
+| Path | Fast check | Long proof | What it proves |
+|---|---|---|---|
+| Install on a clean host as a non-root user | [v0.3](../EXIT.md#v0.3), row "Install on a clean host" | — | `init --yes` and `docker compose up -d` as the operator's uid; every role reads its secret files; the data folder belongs to the operator; what v0.3 keeps is readable through `event` and `sql` |
+| Backup, verify, restore on an empty host with new engine passwords | [v0.3](../EXIT.md#v0.3), on a small data set | [v1.0](../EXIT.md#v1.0), the restore drill at size | the steps of [Restore](#restore), the removal of events without a restored sighting, `doctor` exit 0 |
+| Retention keeps bases | [v0.3](../EXIT.md#v0.3), row "Retention keeps bases" | — | `backup_expiry_keeps_bases`, with a dropped partition ([Backup](#backup)) |
+| Alerts leave the host | [v0.3](../EXIT.md#v0.3), row "Alerts leave the host" | — | `notify_url` and `heartbeat_url` from a running stack ([Monitoring](#monitoring)) |
+| Estimate check | — | [v1.0](../EXIT.md#v1.0), in the 7-day run | the bytes per event that `init` printed ([Sizing](#sizing)) |
+| Smallest supported memory | [v0.3](../EXIT.md#v0.3), row "Smallest memory" | [v1.0](../EXIT.md#v1.0), the 72 h run at the smallest memory | the `"6GB"` floor of [Sizing](#sizing) |
+| Export round trip | [v0.4](../EXIT.md#v0.4), row "Export round trip" | [v1.0](../EXIT.md#v1.0), the full-density month through export and import | `export` of a cut, then `import export` into an empty installation: the same rows and `bb.*` counts |
+| Going public behind the proxy | [v0.6](../EXIT.md#v0.6), row "Going public behind the proxy" | — | the steps of [Going public](#public) |
+| Engine tests on the target disk class | — | [v1.0](../EXIT.md#v1.0), the owner's run on the target disks | the load, crash, merge and restore tests on the disks of the owner; their times go into the release notes |
+| Security and containers | [v0.3](../EXIT.md#v0.3), row "Security exit tests" | [v1.0](../EXIT.md#v1.0), the security review of the whole | `secrets_readable_under_compose`, the container settings check ([security.md#exit-tests](security.md#exit-tests)) |
+| Upgrade, rollback, upgrade during a backup | [v0.3](../EXIT.md#v0.3), row "Upgrade and rollback" and the gate; rows U1 to U3 of each stage from [v0.4](../EXIT.md#v0.4) | [v1.0](../EXIT.md#v1.0), the upgrade and rollback chain across the stages | [Upgrade](#upgrade) and the rollback steps of [Restore](#restore) |
+
+The tests named in this file that the gate runs: `backup_expiry_keeps_bases`, `backup_after_killed_piece`, `backup_lock_single_writer` ([Backup](#backup)), `upgrade_during_backup` ([Upgrade](#upgrade)).
+
+Release: v0.3, v0.4 and v0.6 (the fast checks), v1.0 (the long proofs)
+
+Open: a restore time objective is written after the restore test on the target disks (v1.0).
+
+Open: the study "Parquet types" tests the types on one test corpus partition in parallel with the build, and a type it rejects changes the logical model by a plan pull request; the full-density round trip is a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6) (R-02, R-25).
+
+Decides: R-02, R-25
 
 <a id="more-than-one-host"></a>
 ## More than one host
 
-One host is the product. Each role needs only two addresses, `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, so serve, or the engines, can run on another host by changing two URLs. Between hosts the engine URLs use TLS (`https://…:8443`, `sslmode=verify-full`) and the engine ports are never open to the internet.
+One host is the product. Each role needs only two addresses, `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, so the code does not stand in the way of a second host; the support does not exist until its trigger.
 
 | Layout | Status |
 |---|---|
-| serve on a second host, reading the engines of the first | supported; tested and documented at v0.4 |
-| ClickHouse and PostgreSQL on a host apart from the roles | supported; tested and documented at v0.4 |
+| serve or the engines on a second host | a later row ([ROADMAP.md](../../ROADMAP.md)): one host is measured too small for serve beside collect |
 | two collect roles on one database | not supported: a stated limit. The dedupe map and the flow control live in the RAM of one process. |
 | two census or two maintain roles on one database | not supported: a stated limit (double probes, double jobs); a second census exits on its advisory lock ([census.md#life-cycle](census.md#life-cycle)) |
 | a cluster of ClickHouse nodes | not on the plan |
 | more observation points | many independent installations |
 
-Release: v0.4
+Release: later
 
 Decides: R-07
 
@@ -592,6 +867,7 @@ These are configuration and documentation, not code. Each comes back when its tr
 
 | Row | What it would be | Trigger |
 |---|---|---|
+| Roles under systemd with external engines | the static binary as the four roles, with a systemd template, the grants SQL and the ClickHouse config printed for the user's engines | a user cannot run Compose |
 | Read replica | a ClickHouse replica that serve reads from | reads of a real installation slow the writer despite the reader limits |
 | Object storage disk | a ClickHouse S3 disk for old partitions | a real installation outgrows its local disks |
 | Helm chart, Kubernetes | a chart for the same services | a user runs Kubernetes and asks |
@@ -604,13 +880,13 @@ Decides: R-07, C-OUT-11
 <a id="hardening"></a>
 ## Container hardening
 
-- BigBrotr containers run as a non-root user (10001), with a read-only root file system, a small `/tmp` tmpfs, all capabilities dropped, and `no-new-privileges`.
-- The engines run as their image users with `no-new-privileges`, keep only the capabilities their images need at start, and publish no port.
-- Every image is pinned by digest. Each service has a memory limit and gets only its own secrets.
-- The systemd template drops every capability and sets `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`.
-- Relay sockets never reach private, loopback or reserved addresses, so a relay URL cannot reach the engines (dial guard, [security.md](security.md)).
+- BigBrotr containers run as the operator's uid and gid (`BIGBROTR_UID`, `BIGBROTR_GID`), never as root, with a read-only root file system, a small `/tmp` tmpfs, all capabilities dropped, and `no-new-privileges`.
+- The engines run as the same uid on their bind-mounted data folders, with `no-new-privileges`. PostgreSQL publishes no port; ClickHouse publishes only its HTTP port, on `127.0.0.1`, and every user that can log in through it needs a password: the one user without a password, `canon_loader`, is accepted only from inside the ClickHouse container ([compose.yaml](#compose-yaml)).
+- Every image is pinned by digest in the release `compose.yaml`. Each service has a memory limit and gets only its own secrets.
+- The `proxy` service keeps only `NET_BIND_SERVICE`; it is on the `edge` network only, so it reaches serve and nothing else.
+- Relay sockets never reach private, loopback or reserved addresses, so a relay URL cannot reach the engines (dial guard, [security.md#dial-guard](security.md#dial-guard)).
 
-A CI test starts the release `compose.yaml` and checks these settings on the running containers.
+A CI test starts the release `compose.yaml` as a non-root host user and checks these settings on the running containers ([security.md#containers](security.md#containers)).
 
 Release: v0.3
 
@@ -619,70 +895,43 @@ Decides: R-55
 <a id="signed-releases"></a>
 ## Signed releases
 
-Each release attaches the image digest, the static binaries, `compose.yaml` and `SHA256SUMS`. From v0.5 each release also attaches an SBOM (SPDX JSON) for the image and for each binary, and every artefact and the image carry a build provenance attestation signed by the release workflow (GitHub artifact attestations, Sigstore), so a user can check origin, not only integrity:
+Each release attaches the image digest, the static binary, `compose.yaml` (with every image digest) and `SHA256SUMS`; `bigbrotr upgrade` checks `compose.yaml` against `SHA256SUMS`. From v0.7 each release also attaches an SBOM (SPDX JSON) for the image and for each binary, and every artefact and the image carry a build provenance attestation signed by the release workflow (GitHub artifact attestations, Sigstore), so a user can check origin, not only integrity:
 
 ```
-$ gh attestation verify bigbrotr-0.5.0-x86_64-linux-musl.tar.gz --repo BigBrotr/bigbrotr
-$ gh attestation verify oci://ghcr.io/bigbrotr/bigbrotr:0.5.0 --repo BigBrotr/bigbrotr
+$ gh attestation verify compose.yaml --repo BigBrotr/bigbrotr
+$ gh attestation verify oci://ghcr.io/bigbrotr/bigbrotr:0.7.0 --repo BigBrotr/bigbrotr
 ```
 
 `cargo audit` and the dependency rules are in [code.md](code.md).
 
-Release: v0.3 (`SHA256SUMS`), v0.5 (attestations and SBOM)
+Release: v0.3 (`SHA256SUMS`), v0.7 (attestations and SBOM)
 
 Decides: R-55
-
-<a id="monitoring"></a>
-## Monitoring
-
-Three levels: `bigbrotr status` for a look, `/metrics` on each role for Prometheus, and the `observe` Compose profile, which brings Prometheus, Alertmanager and the product alert rules. A dead process cannot raise its own alarm, so alerts live outside the binary. No Grafana dashboard ships; users who want graphs bring their own.
-
-| Endpoint | Meaning |
-|---|---|
-| `/healthz` | the process is alive: 200 while it answers |
-| `/readyz` | the role does its job (collect: engines reachable and an epoch acknowledged in the last 30 s); else 503 with the reason |
-| `/metrics` | Prometheus metrics, names `bb_<crate>_…`, no per-relay label |
-| `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
-
-With the binary the endpoints listen on 127.0.0.1; in Compose on the container address, never published on the host. Metric names, the alert rules (`LiveLagHigh`, `HistoryCreditZero`, `InsertRejected`, `RepeatedBodies`, `DerivedLag`, `DiskLow`, `ClockOffset`, `SoleSourceHigh`, `BackupLate`, `RoleDown`) and their thresholds are in [flow.md#alerts](flow.md#alerts). Alertmanager sends notifications where the user chooses (email, webhook, ntfy, Matrix); the shipped file has a commented webhook. The operator view of the web interface shows the same data ([web.md](web.md)).
-
-Release: v0.2 (`/metrics`), v0.3 (`observe` profile, health endpoints)
-
-Decides: C-DEP-12, C-SYS-9, C-OUT-11
-
-<a id="troubleshooting"></a>
-## When something goes wrong
-
-What comes from relays (bad signatures, slow relays, closed sockets) is not a system error: it becomes a session outcome and a counter, never a crash.
-
-| Symptom | Where you see it | Likely cause | First action |
-|---|---|---|---|
-| History stopped for hours | `status`: credit 0 % | parts above 300, merges saturated, or disk below the history threshold | `bigbrotr status --why credit`; often waiting for merges is enough |
-| High live lag | live p95 > 5 s | slow chain: slow disk (fsync), too many hot months | above 50 % of the epoch the disk cannot keep up; move ClickHouse to SSD |
-| collect restarts again and again | `docker compose ps`: restarting; alert `RoleDown` | out of memory: too many connections for the share | `bigbrotr config check`; lower `connections` or raise `memory` |
-| Repeated bodies above 1 % | `status` | dedupe map too small for the rate | more memory; no wrong data, only repeated work |
-| Rejected inserts | `InsertRejected` | disk below `disk_free_min`, or too many parts | free disk; collection resumes by itself |
-| A relay gives no events | `bigbrotr relay show <url>` | AUTH required, rate limits, down | the session outcome says which (`refused_auth`, `rate_limited`, `interrupted`) |
-| Search by id: "index incomplete" | `DerivedLag` | `id_index` rebuilding after a restore or a delay | wait for maintain; the answer is not "not found" on purpose |
-| `doctor` exits 3 | the invariants block | a broken invariant: bug or corruption | delete nothing; `bigbrotr reconcile`, then `bigbrotr scrub`; open an issue with `doctor --json` |
-
-Release: v0.3
-
-Decides: C-DEP-14
 
 <a id="staging"></a>
 ## Staging instance
 
-The project tests releases on a staging instance on the development VM, under `/work/staging`. It exists from the first milestone. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on the development pool, which has no redundancy, so it is never the only copy of anything.
+The project runs a staging instance on the development VM, under `/work/staging`, from the first stage. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on the development pool, which has no redundancy, so it is never the only copy of anything. `/data` is not used before the production install at v1.0, which is the owner's step.
 
-It runs the Compose install exactly as a user does, from the release candidate files:
+**The soak.** Staging runs the newest green build of `dev` all the time, with the Compose install exactly as a user does it, on the widest relay set the stage supports. A new build replaces the old one; the data is dropped and built again when the schema changed. A watcher (the sweeper, in its maintenance pass) reads its `status`, `doctor`, alerts and oracle results and opens one issue per defect (label `correctness`), so slow defects (memory growth, refusals, drift) are found while the code is young. The soak gates nothing: no stage waits for it. On it run:
 
-- a fresh install from the candidate `compose.yaml` and image, and an upgrade from the previous release;
-- from v0.1: the 65-minute collect check of the v0.1 exit (`tests/acceptance/v0.1-collect.sh`). It runs on this stack, not on the development stack in the worktree that `tools/gate` starts, so a long run never blocks the gate and the gate never stops the run;
-- from v0.3: the backup, the restore drill and the two exit tests;
-- the long runs of a release (7 days at v0.3) that do not need the production disks; the engine tests on the production disks run on that host, as an exit criterion of v0.3 (R-25);
+- a fresh install from the build's `compose.yaml` and image; from v0.3 the documented upgrade and the rollback on its own data when the schema allows it;
+- from v0.1: the 65-minute collect check (`tests/acceptance/v0.1-collect.sh`). It runs on this stack, not on the development stack in the worktree that `tools/gate` starts, so the gate never stops it;
+- from v0.3: the daily backup and backup verify, and the restore on an empty host;
+- the first seed list: one validation pass of at least 6 h (start value) on staging, a build step that decides only the content of the list ([census.md#seeds-first](census.md#seeds-first)); the tool `gates/seeds/` reads the staging registry and writes the seed list, and refreshes `config/cdn-ranges.txt` from the providers' published lists. v0.3 row 7 checks the header of the shipped list; the validation over days and the first refresh are row 10 of the v1.0 exit;
+- at v1.0, the long runs of [../EXIT.md#v1.0](../EXIT.md#v1.0) (72 h, 7 days, 72 h at the smallest memory, multi-month). Each long-run script takes the run start: its `start` mode writes `RUN_START` when the run starts, and its check counts only what was written since then, through its own SQL, so the volumes of an earlier run count for nothing ([../EXIT.md](../EXIT.md), "Runs"). The engine tests on the target disks are the owner's step at v1.0;
 - the source of the static demo snapshot ([product.md#smaller-outputs](product.md#smaller-outputs)).
 
-Release: v0.1 (the instance and the collect check), v0.3 (install, upgrade, backup, drill, long runs)
+**Size per stage.** Staging runs the widest configuration of its stage, so its memory grows with the stage:
+
+| Stage | Staging `memory` | Why |
+|---|---|---|
+| v0.1 | `"6GB"` | the 20 tracer relays, live only |
+| v0.2 | `"8GB"` | 200 relays with history |
+| v0.3 and later | the computed need of the staging `bigbrotr.toml` (about `"11GB"` at 3 M events a day, `"15GB"` at 10 M; [Sizing](#sizing)) | every relay of the registry: the default installation, not a smaller one |
+
+These are start values. The project's host budget reads the size from the staging `bigbrotr.toml` (`memory`) in `/work/staging/current`: `tools/profile --check` takes it as the staging share and lowers the number of parallel gate slots (`host_slots`) so that the gates, the engines of the gates and staging fit in the host together (for example 2 gate slots while staging holds 16 GB).
+
+Release: v0.1 (the instance, the soak and the collect check), v0.3 (install, backup, verify, restore, upgrade on staging), v1.0 (the long runs)
 
 Decides: C-OUT-7

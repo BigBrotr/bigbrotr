@@ -1,7 +1,7 @@
 <a id="flow"></a>
 # Flow: queues, permits, governor
 
-This file says where work can wait between a relay socket and a confirmed epoch, how much room each step has, what happens when a step is full, and who decides how much history comes in. What collect asks relays and how it verifies is in [collect.md](collect.md). Table DDL is in [data.md](data.md). The `[resources]` keys are in [config.md](config.md); the memory shares between services are in [deploy.md](deploy.md).
+This file says where work can wait between a relay socket and a confirmed epoch, how much room each step has, what happens when a step is full, who decides how much history comes in, what the disk guards stop, and which alerts the binary raises. What collect asks relays and how it verifies is in [collect.md](collect.md). Table DDL is in [data.md](data.md). The `[resources]` keys are in [config.md](config.md); the memory shares between services are in [config.md#shares](config.md#shares).
 
 <a id="principles"></a>
 ## Principles
@@ -11,8 +11,10 @@ In real time the relays produce little and the machine is almost idle. In histor
 Three rules, and only three:
 
 1. **One limit per step.** Every place where bytes wait has a written cap and a written behaviour when full. The normal behaviour is "stop reading", never "drop". No step drops data silently.
-2. **Byte permits.** Every byte between a socket and a confirmed epoch holds a permit from one of two pools: live (reserved) and history (its size is the credit). An actor without a permit stops reading its socket; TCP slows only that relay.
+2. **Byte permits.** Every byte between a socket and a confirmed epoch holds a permit from one of two pools: live (reserved) and history (its size is the credit). An actor without a permit stops reading its socket; only that relay is affected.
 3. **One governor.** Every 10 s it reads the engine and sets the history credit: up when the machine is idle, halved when it heats, zero when needed.
+
+**Stopping is safe for us, not for the relay.** A relay does not wait for a reader that stops: nostr-rs-relay keeps 16,384 events of its stream per subscriber and skips the rest without a message, and strfry closes a connection with more than 32 MiB unsent (from their code, audit study 4). History is pull, so a history request that waits loses nothing. A live socket that stays unread is a possible loss, so a live pause longer than 10 s in 60 s ends the live session at the instant reading stopped, and the gap is fetched again as `req` ([collect.md#live](collect.md#live)). The disk guards close live subscriptions instead of holding sockets unread ([#disk](#disk)). No session claims a window that collect did not read.
 
 **The unit is bytes**, everywhere between socket and confirmation. A Nostr event weighs 0.2 to 500 KB, so 10,000 rows can be 2 MB or 5 GB; a limit in rows or messages does not limit memory.
 
@@ -47,22 +49,22 @@ flowchart LR
 
 | # | Step | Limit (start value) | When full | What is lost |
 |---|---|---|---|---|
-| 1 | Kernel receive buffer | `SO_RCVBUF` 128 KiB, read back after setting (the kernel may cut it to `rmem_max`) | the TCP window closes; the relay slows | nothing |
-| 2 | WebSocket message; send buffer | 512 KiB per message, 2 MiB inside a NIP-77 session; send buffer 1 MiB (library defaults: 64 MiB and no limit) | message too large: request closed with a named gap; send full: error and reconnect | that message; the gap is written in the session |
-| 3 | Actor → verify pool → writer | byte permits, two pools ([#permits](#permits)) | that actor stops reading | at most live arrival seconds (they return as `req`) |
+| 1 | Kernel receive buffer | `SO_RCVBUF` 128 KiB, read back after setting (the kernel may cut it to `rmem_max`) | the TCP window closes; the relay slows, or drops for us | nothing claimed: a live pause over the limit ends the live session ([#principles](#principles)) |
+| 2 | WebSocket message; send buffer | 512 KiB per message, 2 MiB inside a NIP-77 session; the first 128 KiB sit in the socket reserve, the rest comes from the shared message pool (live) or from the request's history permit; send buffer 1 MiB (library defaults: 64 MiB and no limit) | message too large: request closed with a named gap; message pool empty: that socket waits; send full: error and reconnect | that message; the gap is written in the session |
+| 3 | Actor → verify pool → writer | byte permits, two pools ([#permits](#permits)) | that actor stops reading; a live pause over 10 s in 60 s ends its live session | live arrival times of the gap (the events return as `req`) |
 | 4 | Verify pool | one thread per core; what waits is already under a permit | the actor waits for the result | nothing |
 | 5 | Dedupe fallback reads | 50,000 ids in queue | history waits; only a live copy is written again | some repeated bodies (target < 0.1%) |
-| 6 | Cold partition buffer | 512 MB in total (smaller on small machines, [#permits](#permits)); 32 MB per relay; 4 cold parts per epoch | credit 0; the relay over its quota is not read | nothing; that relay's live cursor stays pinned |
+| 6 | Cold partition buffer | 512 MB in total (smaller on small machines, [#permits](#permits)); 32 MB per relay; 4 cold parts per epoch | credit 0; the relay over its quota is not read; a live pause over the limit ends its live session | live arrival times of that relay's gap; its live cursor stays pinned |
 | 7 | Epoch and chain | 2 s, or 128 MB of `events` rows, or 1,000,000 rows in one buffer; one chain in flight | the next epoch waits; permits stay taken; actors slow down | nothing |
 | 8 | Writer → PostgreSQL | one transaction per epoch, timeout 5 s | no confirmation; sockets stop | nothing (at least once) |
 | 9 | Parts waiting for merge | governor thresholds 150 · 300 · 600 parts per partition | credit halved, then 0; then a longer epoch | nothing |
-| 10 | Locator inserts (`id_index`, `tags`, `by_time`, `by_author`) | 2 s deadline; skipped while the table has more than 300 parts in a partition | skipped; the insert day is marked in `marked_day` and rebuilt | freshness of that locator for that day |
+| 10 | Locator inserts (`id_index`, `tags`, `by_time`, `by_author`; not `by_arrival`, which is written with the bodies, [#epoch](#epoch)) | 2 s deadline; skipped while the table has more than 300 parts in a partition | skipped; the insert day is marked in `marked_day` and rebuilt | freshness of that locator for that day |
 | 11 | Ids without body | `wanted` rows: 1,000,000 per relay; above 5,000,000 in total (about 10 min of fetch) | credit halved; a relay at its cap gets no NIP-77 credit | nothing |
 | 12 | census → `checks`, `docs` | the same writer module, 10 s epochs | the measurement round waits | nothing; no measurement is re-dated |
 
 Each limit has an owner: the relay (1, 2, 6, 11), history (3, 5, 9), the whole process (4, 7, 8), the locators (10), census (12). One limit on total memory would say "full" without saying whom to slow down. Without steps 1 and 2, 2,000 idle sockets would hold 12 GB of kernel buffers, and an attack with 64 MiB messages would ask for 128 GB (estimate).
 
-Release: v0.2 (all steps), v0.4 (step 12).
+Release: v0.2 (all steps), v0.3 (step 12, the minimal census).
 
 Decides: C-FLO-1 (limits part), R-50 (input size limits)
 
@@ -82,69 +84,94 @@ At v0.1 a bounded channel from the actors to the writer limits the memory of col
 
 1. A live copy takes a permit for its received size when it is read, before parsing.
 2. After admission the permit drops to the bytes of the kept row: about 48 B for a known copy (id, relay, time, method; estimate), the whole row for a new body until its epoch is confirmed.
-3. A history request reserves its worst case before it goes out: page × the relay's p95 event size (2,500 B until the relay has a measurement; for a `NEG-MSG`, twice the last answer, at most 2 MiB). After admission the difference returns. If an answer is larger than the reservation, the actor asks for a top-up before reading the next message; without one it stops reading (at most one message, inside the socket reserve).
-4. The local set of a running NIP-77 session (about 40 B per id) and its held `neg` sightings and transitions (about 48 B per id, until the 20-id sample passes) hold history permits.
-5. The frame being parsed sits in the fixed socket reserve, outside the pools.
+3. A history request reserves its worst case before it goes out: page × the relay's p95 event size (2,500 B until the relay has a measurement; for a `NEG-MSG`, twice the last answer, at most 2 MiB). After admission the difference returns. If an answer is larger than the reservation, the actor asks for a top-up before reading the next message; without one it stops reading (at most one message, inside the socket reserve). The spot check requests of a session take their permit from the session's reservation ([collect.md#spot-checks](collect.md#spot-checks)).
+4. The local set of a running NIP-77 session (about 40 B per id) and its held `neg` sightings and gone records (about 48 B per id, until its spot checks pass) hold history permits.
+5. The first 128 KiB of the frame being parsed sit in the fixed socket reserve, outside the pools. A live message above 128 KiB takes the rest from the shared **message pool** (64 MiB, start value) before it is read; while the pool is empty that socket waits, and the pause rule applies. Why a shared pool: 0.008% of events are larger than 128 KiB (measured, audit study 1, test corpus buckets 00 and 01), and strfry's default frame limit is 131,072 B, so a 512 KiB reserve on every socket would hold memory that is almost never used.
 
 A test checks that every pool returns to zero when the process is idle.
 
-**The fixed socket reserve.** Socket buffers exist while a socket is open, so they do not use permits. Each socket takes a fixed reserve from the collector share at start:
+**Sockets are computed.** The number of sockets is not a guess of the user ([config.md#resources](config.md#resources), `connections = "auto"`):
 
 ```
-R = 2 × SO_RCVBUF + read buffer + message limit + write slack
-  = 2 × 128 KiB + 128 KiB + 512 KiB + 64 KiB = 960 KiB ≈ 0.94 MiB per socket   (estimate)
-connections = 100   →   98 MB
-connections = 3000  →  2.95 GB
-connections = 6000  →  5.90 GB
+R              = 2 × SO_RCVBUF + read buffer + message part + write slack
+               = 2 × 128 KiB + 128 KiB + 128 KiB + 64 KiB = 576 KiB per socket   (estimate)
+message pool   = 64 MiB
+sockets held   = (collector share − message pool − 48 h map − 0.5 GB working memory − 0.2 GB) ÷ R
+history floor  = 20 sockets                                              (start value)
+live sockets   = min(active relays in networks, sockets held − history floor),
+                 at most 32 per non-CDN address                         # the live budget
+history pool   = min(relays with history, 80 per MB/s of bandwidth,
+                     sockets held − live sockets)                       # 400 at 5MB/s; body fetch included
+socket reserve = (live sockets + history pool) × R
+rule           sockets held ≥ history floor, else config check error
 ```
+
+**Live comes first.** Live is the only data that cannot be fetched again ([#give-up-order](#give-up-order)), so the live budget takes the share before the history pool; the history pool gets what remains, up to its own cap, and never less than the history floor. The floor keeps the daily `REQ` revisit of the relays out of live, and their history, running. When the share cannot hold the fixed parts (message pool, 48 h map, working memory, the 0.2 GB) and the history floor, `config check` gives an error (exit 2) that names the largest `seeds:N` that fits, computed from the per-line event shares of the seed list header ([config.md#errors](config.md#errors), [census.md#seeds](census.md#seeds)); collect does not start on such a file. Why the history pool follows `bandwidth`: history is capped by `bandwidth`, so more history sockets than the bandwidth can feed only hold memory. Each relay has at most one history socket ([collect.md#req-walk](collect.md#req-walk)). When the live budget is below the active relays, the relays beyond it get no live socket and are read by the daily revisit; there is no rotation ([collect.md#relays](collect.md#relays)).
 
 The kernel doubles `SO_RCVBUF` for its metadata, and cgroup v2 charges this memory to the container: an error here is an OOM, not a slowdown. collect measures its memory on the cgroup (`memory.current`), never on RSS.
 
-**How the collector share is split.** The configuration has one memory key (`memory`, the whole stack). The fixed amounts for census and maintain come off first (2.15 GB), then the shares (ClickHouse 62%, collector 28%, serve 7%, PostgreSQL 3%; [deploy.md](deploy.md)). Inside the collector share:
+**How the collector share is split.** The configuration has one memory key (`memory`, the whole stack). The fixed amounts for census and maintain come off first (2.15 GB), then the shares (ClickHouse 62%, collector 28%, serve 7%, PostgreSQL 3%; [config.md#shares](config.md#shares)). Inside the collector share:
 
-| | Laptop | Load test machine | Server |
+| | Small machine | Whole network, default | Load test machine |
 |---|---|---|---|
-| memory · connections · new events per day | 8 GB · 100 · 1 M | 24 GB · 3,000 · 10 M | 58 GB · 6,000 · 10 M |
-| collector share: (memory − 2.15 GB) × 28% | 1.64 GB | 6.12 GB | 15.64 GB |
-| socket reserve: connections × 960 KiB | 0.10 GB | 2.95 GB | 5.90 GB |
-| rest | 1.54 GB | 3.17 GB | 9.74 GB |
-| live pool: 1/64 of the rest, at least 16 MB | 24 MB | 50 MB | 152 MB |
-| history cap: min(1 GB, 1/8 of the rest) | 192 MB | 396 MB | 1.00 GB |
-| cold buffers: min(512 MB, 1/8 of the rest) | 192 MB | 396 MB | 512 MB |
-| dedupe map, last 48 h: 2 × events per day × 64 B | 0.13 GB | 1.28 GB | 1.28 GB |
+| memory · active relays · `bandwidth` · new events a day | 6 GB · 20 (`seeds:20`) · 5 MB/s · 1.94 M | 11 GB · 1,812 · 5 MB/s · 3 M | 24 GB · 2,000 · 20 MB/s · 10 M |
+| sockets: live + history pool | 20 + 20 = 40 | 1,812 + 400 = 2,212 | 2,000 + 1,600 = 3,600 |
+| collector share: (memory − 2.15 GB) × 28% | 1.08 GB | 2.48 GB | 6.12 GB |
+| socket reserve: sockets × 576 KiB | 0.02 GB | 1.30 GB | 2.12 GB |
+| message pool | 0.07 GB | 0.07 GB | 0.07 GB |
+| dedupe map, last 48 h: 2 × events a day × 64 B | 0.25 GB | 0.38 GB | 1.28 GB |
 | working memory (runtime, parsing, epoch buffers) | 0.50 GB | 0.50 GB | 0.50 GB |
-| left for open windows of the dedupe map | 0.50 GB | 0.55 GB | 6.30 GB |
+| rest: pools and open windows | 0.24 GB | 0.22 GB | 2.15 GB |
+| live pool: 1/64 of the rest, at least 16 MB | 16 MB | 16 MB | 34 MB |
+| history cap: min(1 GB, 1/8 of the rest) | 30 MB | 28 MB | 269 MB |
+| cold buffers: min(512 MB, 1/8 of the rest) | 30 MB | 28 MB | 269 MB |
+| left for open windows of the dedupe map | 0.16 GB | 0.15 GB | 1.58 GB |
 
-All values are estimates (the shares, the 2.15 GB, R, the 64 B per entry and the 0.5 GB). The pools are fractions of the rest, so they shrink by themselves and cannot make the calculation fail. `config check` checks the fixed part: **collector share ≥ socket reserve + 48 h map + 0.5 GB**. The events per day for the 48 h map are measured over the last 7 days, or taken as 10 M before there is data. The scheduler sizes history windows to the last row ([collect.md#dedupe-map](collect.md#dedupe-map)).
+All values are estimates (the shares, the 2.15 GB, R, the 64 B per entry, the 0.5 GB and the 0.2 GB). The pools are fractions of the rest, so they shrink by themselves; the 0.2 GB floor keeps room for them and for the smallest window. The events a day for the 48 h map are measured over the last 7 days. Before there is data, `init`, `config check` and collect use the network rate in the header of the seed list scaled by the coverage share of the chosen relays: for `seeds:N` the cumulative event share of the first N lines of the header; for `"discovered"` the whole rate; for a listed URL that is not in the seed list the rate of the first line, an upper bound for one relay ([config.md#shares](config.md#shares)), until 24 h of collection give a measurement ([census.md#seeds](census.md#seeds), [deploy.md#sizing](deploy.md#sizing)). The computed need of the whole network is about 11 GB at 3 M events a day and about 15 GB at 10 M ([config.md#shares](config.md#shares)). The scheduler sizes history windows to the last row ([collect.md#dedupe-map](collect.md#dedupe-map)). On the default machine the small history cap (28 MB) limits history pages in flight, not correctness: the walk is slower and `status --why credit` says so.
 
 ```
 $ bigbrotr config check
-error: connections = 6000 needs 5.90 GB of socket reserve, plus 1.28 GB of dedupe map
-       (10 M events a day) and 0.50 GB of working memory; the collect share at
-       memory = "24GB" is 6.12 GB. Use connections <= 4413, or memory >= "30GB"
-1 error. Nothing was started.
+…
+warning: memory = "8GB" holds 826 sockets: 806 live and the history floor of 20
+         (bandwidth 5MB/s would use 400). 1,006 of 1,812 active relays get no live socket;
+         they are read by the daily req revisit of the last 48 h, without arrival times.
+         memory >= "11GB" gives every active relay a live socket and the full history pool.
 ```
 
-Calculation: (6.12 − 1.28 − 0.50) GB ÷ 960 KiB = 4,413 sockets; (5.90 + 1.28 + 0.50) ÷ 0.28 + 2.15 = 29.6 GB, rounded up to 30.
+Calculation: collector share at 8 GB = (8 − 2.15) × 28% = 1.64 GB; minus the message pool 0.07, the map 0.38 (3 M events a day), 0.5 and 0.2 leaves 0.49 GB; ÷ 576 KiB = 826 sockets held (rounded down, with 2 GiB fixed and 64 MiB of message pool); live = min(1,812, 826 − 20) = 806; history pool = min(1,812, 400, 826 − 806) = 20. At 11 GB the share is 2.48 GB and holds 2,250 sockets: 1,812 live and a history pool of min(400, 438) = 400 (the column "Whole network" above). At 10 GB it holds 1,776 sockets, so 1,756 live: 11 GB is the smallest whole number of GB that gives every relay a live socket.
+
+A share that cannot hold the fixed parts is an error, not a warning:
+
+```
+$ bigbrotr config check
+…
+error: memory = "6GB" cannot hold the fixed parts of relays = "discovered": collect needs
+       1.16 GB of its share (message pool 0.07 · map 0.38 · working 0.5 · pools 0.2 ·
+       history floor 0.01) and has 1.08 GB. Largest seed list that fits: relays = "seeds:N",
+       from the header of config/seeds.txt.
+```
+
+Calculation: at 6 GB the share is (6 − 2.15) × 28% = 1.08 GB; the fixed parts at 3 M events a day are 0.07 + 0.38 + 0.5 + 0.2 = 1.15 GB, plus 20 × 576 KiB = 0.01 GB for the floor. The printed N is the largest number of seed lines whose scaled map still fits; it depends on the header of the release.
 
 **How full the live pool is.** Little's law: bytes in flight = flow × time in RAM. A live byte stays at most one epoch plus one chain: 2 s + 0.27 s (the chain p50 measured at 100,000 sightings/s, more than live; [#epoch](#epoch)).
 
 | Case (estimate, 2,500 B per copy) | Raw flow | Raw bytes in flight | In flight with permits reduced after admission | Live pool |
 |---|---|---|---|---|
-| Laptop, 20 relays (1,000 copies/s, 50 new/s) | 2.5 MB/s | 5.7 MB | 0.4 MB | 24 MB |
-| Server, 1 × live (2,671 copies/s, 116 new/s) | 6.7 MB/s | 15.2 MB | 0.9 MB | 152 MB |
-| Server, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 152 MB |
-| Load test machine, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 50 MB |
+| Small machine, 20 relays (1,000 copies/s, 50 new/s) | 2.5 MB/s | 5.7 MB | 0.4 MB | 16 MB |
+| Whole network, 1 × live (2,671 copies/s, 116 new/s) | 6.7 MB/s | 15.2 MB | 0.9 MB | 16 MB |
+| Load test machine, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 34 MB |
 
 Counting raw bytes until confirmation would fill the live pool at 10 × live (read pauses, load test row 1 fails); counting what stays in RAM needs about 10 MB.
 
-**The credit is not a speed brake.** History at 60 MB/s of mostly known copies holds a few MB in RAM. `bandwidth` caps the speed; the credit caps the history memory in flight. The credit matters when the store slows down: new bodies pile up in the epoch, the chain grows, permits do not return, the credit runs out and actors stop reading.
+**The credit is not a speed brake.** History at 60 MB/s of mostly known copies holds a few MB in RAM. `bandwidth` caps the speed; the credit caps the history memory in flight. The credit matters when the store slows down: new bodies pile up in the epoch, the chain grows, permits do not return, the credit runs out and actors stop sending history requests.
 
-Release: v0.2.
+Tests: `relays::live_first_under_memory` ([collect.md#relays](collect.md#relays)).
+
+Release: v0.2 (pools, credit, the history pool, the message pool), v0.3 (computed sockets, live first with the history floor, the live budget on every relay of the registry; the meaning of `connections` is settled at the v0.3 close; frozen at v1.0).
 
 Decides: C-FLO-3, C-FLO-4, C-FLO-5, C-CFG-13 (collector side)
 
-Open: the 48 B per known copy, the reserve R and the pool sizes are checked by load test row 1 and the 72 h run of v0.2.
+Open: the 48 B per known copy, R, the message pool and the pool sizes are checked by load test rows 1 and 3 (v0.2) and by the 72 h run of v1.0; the history pool of 80 sockets per MB/s and the history floor of 20 by the smallest-memory run (v0.3), and on real relays by the scale test and the 7-day run of v1.0.
 
 <a id="epoch"></a>
 ## The writer and the epoch
@@ -154,12 +181,19 @@ The writer collects rows in RAM for one **epoch**: 2 s, or 128 MB of `events` ro
 **The chain, in order.** Each step waits for the acknowledgement of the step before. Each record table has `fsync_after_insert = 1`, so an acknowledgement means the part is on disk.
 
 1. `relays` rows of relays that have no row yet (before their first sighting).
-2. `events`: one INSERT per partition.
-3. In parallel: `sightings`, `transitions`, and the derived locators `id_index`, `tags`, `by_time` and `by_author` (from v0.3) ([data.md#locators](data.md#locators)). From v0.2, each locator insert has a 2 s deadline and is skipped while its table has more than 300 parts in a partition; the insert day is then marked in `marked_day` and rebuilt by maintain; a read that misses while a mark is open answers "index incomplete". At v0.1 a locator insert has no deadline and no skip: the chain waits for it like any other step.
+2. `events`: one INSERT per month partition; in parallel, from v0.4, `by_arrival`, one INSERT ([data.md#locators](data.md#locators)). `by_arrival` is written in the same step as the bodies, synced like the record tables, with no deadline and no skip: an epoch is never acknowledged without its `by_arrival` rows, so a client that walks by arrival never misses a row (about 11 B per event, estimate). Why: a skipped row would be rebuilt later under an older epoch, behind the cursor of a client that already walked past it ([api.md#arrival](api.md#arrival)).
+3. In parallel: `sightings`, `transitions` (from v0.5), the `checks` rows of collect's own new connections (from v0.3, [collect.md#backoff](collect.md#backoff)), and the derived locators `id_index`, `tags`, `by_time` and `by_author` (from v0.3) ([data.md#locators](data.md#locators)). From v0.2, each locator insert has a 2 s deadline and is skipped while its table has more than 300 parts in a partition; the insert day is then marked in `marked_day` and rebuilt by maintain; a read that misses while a mark is open answers "index incomplete". At v0.1 a locator insert has no deadline and no skip: the chain waits for it like any other step.
 4. `sessions` (a session row is coverage evidence, so it comes after the data it covers).
 5. One PostgreSQL transaction: the `batch` row (W of all relays), the history cursors that moved, `pinned` updates, the deleted `wanted` rows.
 
 Only after the commit is the epoch acknowledged and its permits free. With `provenance = "all"`, a new body and at least one sighting of it are always in the same epoch, so every stored event has a sighting (the statistics jobs rely on it, [statistics.md](statistics.md)). `async_insert = 0`. Every row gets the insert day `ins` = the UTC day of the epoch seal; it is the only axis that moves forward ([data.md](data.md)).
+
+**What the acknowledgement covers, and the repair after an unclean stop.** The acknowledgement covers the record tables and `by_arrival` (from v0.4), which are synced. The locators are derived: storage policy `derived`, no fsync ([data.md#engines](data.md#engines)). The statistics tables are derived too, but they are written with fsync: one insert per table per insert day costs no chain time, and a re-run of a day is not safe for the sum tables ([data.md#unclean-stop](data.md#unclean-stop), [statistics.md#checkpoint](statistics.md#checkpoint)). A power loss in the seconds after an acknowledgement can drop the newest locator parts while the acknowledgement survives; nothing would then repair them, because a rebuild runs only on a mark. So:
+
+1. After an unclean stop of collect, collect marks the locator insert days of the last 24 h at start ([collect.md#start-stop-crash](collect.md#start-stop-crash)).
+2. After an unclean stop of ClickHouse or of the host, maintain finds it at start or at its next tick (the server start time is newer than the one it saw last) and writes `marked_day` rows for the insert days of the last 24 h of every locator; after an unclean stop of the host it also rebuilds the two sum tables `author_kind` and `current` (from v0.4; [data.md#unclean-stop](data.md#unclean-stop) has the steps and their measured cost). A broken part of a derived table in `system.detached_parts` starts a rebuild of that table; a broken part of a record table raises `RecordPartBroken` ([#alerts](#alerts)).
+
+Both are idempotent and cheap: a locator day costs a few seconds. The crash drill checks them ([#load-test](#load-test)): at v0.2 every locator gap is inside a marked day; from v0.3, after maintain's repair, `id_index` covers every acknowledged event; from v0.4 every statistics table equals its rebuild. Why not fsync on the locators: it costs chain time that the p95 target cannot spare.
 
 ```sql
 -- one PostgreSQL transaction per epoch, after every ClickHouse step returned
@@ -167,7 +201,7 @@ BEGIN;
 INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms)   -- one row per epoch: W of all relays
 VALUES (918204, 'collect', '2026-12-09 10:42:18.000+00', 20796, 41877, 352);
 UPDATE cursor SET pos = 1793502011                      -- a REQ walk reached this created_at
- WHERE relay = 17 AND stream = 'history:0';
+ WHERE relay = 17 AND stream = 'history';
 UPDATE cursor SET pinned = 1796811422                   -- relay 4417 still has cold rows in RAM
  WHERE relay = 4417 AND stream = 'live';
 UPDATE cursor SET pinned = NULL                         -- relay 977: its cold rows are written
@@ -178,9 +212,9 @@ COMMIT;
 
 One `batch` row per epoch is the live watermark for all relays and, as a series, its history. One live cursor per relay would be 1,800 updates every 2 s, 78 M per day (estimate). If the transaction does not answer in 5 s, the epoch is not confirmed: rows are in ClickHouse, cursors are not, and the same range is asked again; content keys make the repeat harmless.
 
-**Hot and cold months.** Each partition an epoch touches adds a part per table. At most 4 months are **hot**: the current month, the previous month, and at most 2 months of history windows ([collect.md#scheduler](collect.md#scheduler)). All other months are **cold**: their rows wait in a buffer and go out at 8,192 rows or after 300 s, at most 4 cold parts per epoch, oldest first. The cold buffer has two quotas: 512 MB in total (or 1/8 of the rest, [#permits](#permits)) and 32 MB per relay. A relay over its 32 MB is not read until its rows go out. In the same epoch transaction its live cursor gets `pinned` = the receive time of its oldest unconfirmed row, so after a crash only that relay resumes from there. Why: a relay can serve valid events spread over 242 months (with the two overflow partitions); without these quotas one relay would stall the chain for everyone. A cold row can wait up to 300 s before it is readable.
+**Hot and cold months.** Each partition an epoch touches adds a part per table. At most 4 months are **hot**: the current month, the previous month, and at most 2 months of history windows ([collect.md#scheduler](collect.md#scheduler)). All other months are **cold**: their rows wait in a buffer and go out at 8,192 rows or after 300 s, at most 4 cold parts per epoch, oldest first. The cold buffer has two quotas: 512 MB in total (or 1/8 of the rest, [#permits](#permits)) and 32 MB per relay. A relay over its 32 MB is not read until its rows go out; a pause over 10 s in 60 s ends its live session and its gap returns as `req` ([collect.md#live](collect.md#live)). In the same epoch transaction its live cursor gets `pinned` = the receive time of its oldest unconfirmed row, so after a crash only that relay resumes from there. Why: a relay can serve valid events spread over 242 months (with the two overflow partitions); without these quotas one relay would stall the chain for everyone. A cold row can wait up to 300 s before it is readable.
 
-**Measured chain times** (development disk: a virtual disk on two SATA SSDs, not the production disks; ClickHouse 26.8; fsync on; 2 s epochs; one INSERT per month for 2 months of `events` (2 partitions each), then `sightings` and `id_index` in parallel; a reader running; no `tags`, no `sessions`, no PostgreSQL step, no real sockets):
+**Measured chain times** (development disk: a virtual disk on two SATA SSDs, not the named disk class; ClickHouse 26.8; fsync on; 2 s epochs; one INSERT per partition for 2 months of `events`, measured with 2 partitions per month, where the layout now has one; then `sightings` and `id_index` in parallel; a reader running; no `tags`, no `sessions`, no PostgreSQL step, no real sockets):
 
 | Load (sightings/s + events/s) | Reached | Chain p50 / p95 / max | Parts max per partition |
 |---|---|---|---|
@@ -190,22 +224,24 @@ One `batch` row per epoch is the live watermark for all relays and, as a series,
 | 2,000,000 + 20,000 | yes | 1.35 / 2.48 / 4.33 s | 21 |
 | 3,000,000 + 20,000 | no: 2,750,000 + 18,300, lag 12.6 s after 2 min | 1.53 / 7.12 / 7.39 s | 31 |
 
-In every step: 0 delayed and 0 rejected inserts; ClickHouse tracked memory at most 2.2 GB. The `events` INSERT gives most of the tail. One 4 KiB fsync: p50 1.01 ms, p95 2.02 ms, p99.9 19.5 ms (measured; the design had assumed 5 ms). The chain is bound by parts and insert latency, not by rows: an epoch of 10 rows costs almost as much as one of 100,000.
+In every step: 0 delayed and 0 rejected inserts; ClickHouse tracked memory at most 2.2 GB. The `events` INSERT gives most of the tail; with one partition per month it writes half the parts it wrote in the measurement, so these times are an upper bound (estimate). One 4 KiB fsync: p50 1.01 ms, p95 2.02 ms, p99.9 19.5 ms (measured; the design had assumed 5 ms). The chain is bound by parts and insert latency, not by rows: an epoch of 10 rows costs almost as much as one of 100,000.
 
 **The epoch length.** 2 s (`EPOCH_MIN`), fixed; not a configuration key. Only the governor makes it longer, up to 10 s, when the credit is already 0 and parts stay above 300 ([#governor](#governor)). It never goes below 2 s.
 
 **Disk stall.** On the development disk, a first run of 34 GB of buffered writes stalled every fsync for about 8 minutes (one fsync took 12 to 17 s), then recovered (measured). Bulk work must not build large dirty buffers: import runs in blocks of at most 1,000,000 rows and waits for the governor between blocks. A bulk import runs with fsync off and one final sync, because with fsync on one import stream reaches only about 30,000 events/s (measured; [cli.md](cli.md)).
 
-Release: v0.1 (chain, epoch), v0.2 (hot and cold months, quotas, derived deadline).
+Tests: `chain::by_arrival_never_skipped` (the other locators have more than 300 parts in a partition and skip; `by_arrival` holds a row for every body row of every acknowledged epoch, also after a page-cache loss; a client cursor over `order=arrival` misses no row).
+
+Release: v0.1 (chain, epoch), v0.2 (hot and cold months, quotas, derived deadline), v0.3 (the repair of the derived tables after an unclean stop of the engine or the host; collect's `checks` rows in step 3), v0.4 (`by_arrival` in step 2). The fsync policy is settled with the physical layout at the v0.3 close; frozen at v1.0.
 
 Decides: C-FLO-1, C-SYS-10, C-SYS-11, C-SYS-12, R-03 (insert day on every row), R-09 (no dependency on merges), R-18 (sighting invariant, import fsync)
 
-Open: the chain with 4 hot months, cold parts, `tags`, `sessions` and the PostgreSQL step, and the p95 at the need (1.03 s against 1.0 s), wait for the load test with real sockets (v0.2) and for the engine tests on the production disks (v0.3).
+Open: the chain with 4 hot months, cold parts, `tags`, `sessions` and the PostgreSQL step, and the p95 at the need (1.03 s against 1.0 s), wait for the load test with real sockets (v0.2) and for the disk class run of v1.0.
 
 <a id="governor"></a>
 ## The governor
 
-The governor is one loop inside collect, every 10 s. It reads the engine, not the processes, so every role sees the same truth, also when the load comes from an import started by hand. It sets the history credit, the epoch length, and the go-ahead for bulk work. It writes the result in the `governor` row in PostgreSQL every tick; maintain and the import read that row before each block, and treat a row older than 30 s as "no go-ahead".
+The governor is one loop inside collect, every 10 s. It reads the engine, not the processes, so every role sees the same truth, also when the load comes from an import started by hand. It sets the history credit, the epoch length, the live state and the go-ahead for bulk work. It writes the result in the `governor` row in PostgreSQL every tick; maintain and the import read that row before each block, and treat a row older than 30 s as "no go-ahead".
 
 **Inputs, every 10 s:**
 
@@ -215,7 +251,7 @@ The governor is one loop inside collect, every 10 s. It reads the engine, not th
 | M | `system.metrics`: `BackgroundMergesAndMutationsPoolTask` / `BackgroundMergesAndMutationsPoolSize` | merge pool use, 0 to 1 |
 | L | the writer: median chain time of the epochs in the last tick / epoch length | how much of the epoch the chain uses |
 | delayed, rejected | `system.events`: `DelayedInserts`, `RejectedInserts` (a missing row means 0); the governor keeps the last value and uses the difference | the engine's own defences fired |
-| disk | `system.disks`: lowest `free_space / total_space` of the policy | [#disk](#disk) |
+| disk | `system.disks`: lowest free space of the policy, against the thresholds of [#disk](#disk); with `"auto"` the thresholds are recomputed in the same tick from the partition sizes in `system.parts` | [#disk](#disk) |
 | wanted | PostgreSQL: `SELECT count(*) FROM wanted` | ids waiting for a body |
 
 These names were read on ClickHouse 26.8 in the engine probe.
@@ -226,10 +262,11 @@ These names were read on ClickHouse 26.8 in the engine probe.
 pub fn decide(s: &Signals, now: &State, max: u64, g: &Guards) -> State {
     let disk = g.disk(s.disk_free, now.disk);                        // None, History or Collection; a guard is
                                                                      // left only 1/15 of disk_free_min above it (#disk)
-    if disk == Disk::Collection {                                    // disk: stop live reads too
-        return State { credit: 0, live: Live::Paused, bulk: Bulk::Stop, disk, ..*now };
+    if disk == Disk::Collection {                                    // close every live subscription
+        return State { credit: 0, live: Live::Closed, bulk: Bulk::Stop, disk, ..*now };
     }
-    let now = &State { live: Live::Reading, disk, ..*now };
+    let live = if disk == Disk::History { Live::SoleClosed } else { Live::Reading }; // past the history guard the
+    let now = &State { live, disk, ..*now };                         // relays above the sole-source value close first
     if s.parts > 600 || disk == Disk::History {                      // hard stop for history and bulk work
         return now.with_credit(0).with_bulk(Bulk::Pause);
     }
@@ -250,12 +287,18 @@ pub fn decide(s: &Signals, now: &State, max: u64, g: &Guards) -> State {
 
 The caller remembers the previous tick: when the credit is 0 and P > 300 for two ticks in a row, it doubles the epoch, up to 10 s.
 
-`bulk` has three values. `may_start`: bulk work may start its next block. `pause`: the running block finishes and the next one waits. `stop`: the same as `pause` for bulk work; it is set while the collection guard holds, when live reads are paused too. `bulk` goes back to `may_start` only on a calm tick at the normal epoch length.
+`live` has three values. `reading`: every live subscription is read. `sole_closed`: the relays whose share of the day's new bodies is above the `SoleSourceHigh` value ([#alerts](#alerts)) get `CLOSE` for their live subscription; the others are read. `closed`: every live subscription gets `CLOSE`; the sockets stay open with their pings. A closed subscription ends its session at that instant, and on resume each relay subscribes again and asks its gap as `req` ([collect.md#live](collect.md#live)). The same per-relay `CLOSE` serves the no-thrash rule of [collect.md#live](collect.md#live): a relay whose live session the pause limit ended 3 times in 1 h is closed for 1 h, whatever the governor state.
+
+`bulk` has three values. `may_start`: bulk work may start its next block. `pause`: the running block finishes and the next one waits. `stop`: the same as `pause` for bulk work; it is set while the collection guard holds. `bulk` goes back to `may_start` only on a calm tick at the normal epoch length. Work that frees disk space has its own rule under the disk guards ([#disk](#disk)).
 
 - **Credit law.** Up by 5% of the cap per calm tick, down by half per hot tick, a dead band between the thresholds (150 and 300 parts, 0.7 and 0.9 of merges, 0.25 and 0.5 of the epoch). From the cap to 0 in about 7 ticks; from 0 to the cap in 20 ticks (200 s). Fast down and slow up, like TCP congestion control; the sawtooth is intended.
 - **Epoch return.** On calm ticks the epoch first halves back to 2 s; only then does the credit rise. Live latency is given back before history.
-- **Constants.** The thresholds and the 10 s cadence are constants in the code (start values until the v0.2 load test), changed only by a release that passes the load test again. Every installation behaves the same way, so a problem can be reproduced.
+- **Constants.** The thresholds and the 10 s tick are constants in the code (start values until the v0.2 load test), changed only by a release that passes the load test again. Every installation behaves the same way, so a problem can be reproduced.
 - At the measured need (300,000 sightings/s + 20,000 events/s), L is about 0.30 (chain p50 0.59 s, measured): the dead band. ClickHouse's own limits (delayed inserts from 1,000 parts, refusal at 3,000) are the last guard, never the control.
+
+Release: v0.2 (the governor, the credit law, the epoch rule), v0.3 (the bulk go-ahead for import and maintain, the monthly transfer).
+
+Decides: see [Give-up order](#give-up-order).
 
 <a id="give-up-order"></a>
 ### Give-up order
@@ -268,9 +311,12 @@ Under pressure, work is given up always in the same order: first what can be fet
 | 2 | audit | at credit 0 the hourly audit also stops; its sessions close `budget` | governor |
 | 3 | import, rebuilds, compaction, statistics jobs | the current block (one INSERT of at most 1,000,000 rows, or one partition) finishes; the next waits for `bulk = may_start`; they start only on a calm tick, one at a time | import, maintain |
 | 4 | epoch length | doubles up to 10 s: the same rows in fewer parts | writer, on the governor's order |
-| 5 | live reads | actors stop reading; on resume each relay asks its gap from W − 120 s as `req` | governor (disk), or permits used up (engine stopped) |
+| 5 | live of the relays above the sole-source value | past the history guard their live subscriptions close; they recover as `req` when history resumes | governor (disk) |
+| 6 | live of every relay | past the collection guard every live subscription closes; on resume each relay asks its gap from the end of its last live session − 120 s as `req` | governor (disk) |
 
-Even at step 5 nothing confirmed is lost. Import cannot make the live epoch longer: it pauses at step 3 before step 4 is reached by its load.
+Why step 5: one relay inside its own rate cap can send 500 events/s, about 21 GB a day at 478 B per event (estimate, [data.md#kind-groups](data.md#kind-groups)), several times a whole installation's daily growth. Without step 5 that relay fills the disk to the collection guard, and every other relay loses its live arrival times for the flood of one. With step 5 the flooding relay gives way first; nothing is dropped, it returns as `req`. The person still decides whether to block it (`SoleSourceHigh`).
+
+Even at step 6 nothing confirmed is lost, and no session claims the time it did not read. Import cannot make the live epoch longer: it pauses at step 3 before step 4 is reached by its load. A live pause that the engine causes (ClickHouse down, permits used up) follows the pause rule of [collect.md#live](collect.md#live), not this table.
 
 **Worked example** (server, cap 1 GB, so +5% = +50 MB per tick; an import with 4 streams starts at tick 0; invented numbers that follow the rule):
 
@@ -304,9 +350,11 @@ One log line only when something changes, with the condition that caused it. `bi
 
 **Monthly transfer.** `transfer_per_month` counts all bytes, live included, per calendar month in UTC. Each day history gets a quota = (cap − bytes used this month) ÷ days left − the live bytes of the last day. When the day's quota runs out: credit 0 until 00:00 UTC; open history sessions close as `budget`. Live is never cut. If live alone exceeds the cap, `config check` warns before the start and `status` repeats it. A pause for other reasons does not burn the quota; it is used later. Example: at 10 M events per day and r = 23.08, live alone is about 17.3 TB in 30 days on a server (estimate); a user who sets 500 GB must ask relays for fewer kinds.
 
-The `governor` row holds: time, credit, cap, epoch length, `live` (`reading`, `paused`), `bulk` (`may_start`, `pause`, `stop`), P, M, L, delayed, rejected, disk free, wanted, and the reason of the last change ([data.md](data.md)).
+The `governor` row holds: time, credit, cap, epoch length, `live` (`reading`, `sole_closed`, `closed`), `bulk` (`may_start`, `pause`, `stop`), the disk guard (`none`, `history`, `collection`), P, M, L, delayed, rejected, disk free, wanted, and the reason of the last change ([data.md#postgresql](data.md#postgresql)).
 
-Release: v0.2 (governor, credit, epoch rule), v0.3 (bulk go-ahead for import and maintain, monthly transfer).
+Tests: `governor::decide` (case tables), `governor::sole_source_closes_first` (past the history guard only the relays above the value close; at the collection guard all close).
+
+Release: v0.2 (governor, credit, epoch rule, the live states), v0.3 (bulk go-ahead for import and maintain, monthly transfer, the sole-source step).
 
 Decides: C-FLO-6, C-FLO-7, C-FLO-8, C-FLO-9, C-FLO-10, C-SYS-6, C-CFG-14, C-CFG-15
 
@@ -315,35 +363,51 @@ Open: credit settling (within 25% in 5 min) is checked by load test row 3.
 <a id="disk"></a>
 ## Disk thresholds
 
-One key, `disk_free_min` (a percentage or a size), sets four thresholds: the engine refusal at × 1, the collection guard at × 4/3, the history guard at × 5/3, and the alert at × 2 (start values). The fuller the disk, the more stops, in the give-up order. The last threshold is the engine's defence and must never fire.
+One key, `disk_free_min`, sets four thresholds: the engine refusal at × 1, the collection guard at × 4/3, the history guard at × 5/3, and the alert floor at × 2 (start values). The fuller the disk, the more stops, in the give-up order. The engine refusal is the engine's own defence and must never fire.
 
-| Threshold | With `"15%"` | With `"200GB"` | What stops | Resumes | What is lost |
+**The default is computed.** `disk_free_min = "auto"` (the default, [config.md#resources](config.md#resources)) = max(10 GB, 1.2 × the largest partition of a record table) (start values; the query and the measured partition sizes are in [data.md#partitions](data.md#partitions)). The governor recomputes it at each tick (10 s) from `system.parts`, which it reads for P anyway, so the guards follow a month that the first history backfill grows by tens of GB in hours, on exactly the small disk that the guards protect. maintain computes it with the same function at its own tick and writes the engine setting when the value changed (`min_free_disk_bytes_to_perform_insert` on the record tables, with `ALTER TABLE … MODIFY SETTING`, which ClickHouse 26.8 applies per table, tested), so a change reaches the engine without a `migrate` run. A written size or percent overrides it (a percent sets `min_free_disk_ratio_to_perform_insert`). Why computed and absolute: what needs room is a merge, and a merge needs about the size of the parts it merges, bounded by the largest partition, not by the size of the disk. With `auto` the history guard sits at 2 × the largest partition, so compaction, which runs only above the history guard, always has room for one partition. A percent idles terabytes on a large disk (15% of 8 TB is 1.2 TB) and is less than one busy month on a small one (15% of 250 GB is 37 GB). `config check` prints the value and where it comes from.
+
+| Threshold | With `"auto"`, largest partition 150 GB (`disk_free_min` = 180 GB) | With `"15%"` | What stops | Resumes | What is lost |
 |---|---|---|---|---|---|
-| alert `DiskLow` | free < 30% | < 400 GB | nothing | — | nothing |
-| history guard | < 25% | < 333 GB | credit 0: history, audit, import, rebuilds, compaction | above 26% (333 + 13 GB) | nothing: history is fetched later |
-| collection guard | < 20% | < 267 GB | live reads too; sockets stay open | above 21% (267 + 13 GB), within 60 s | arrival instants; events return as `req` from W − 120 s |
-| ClickHouse | < 15% | < 200 GB | the engine refuses inserts (`min_free_disk_ratio_to_perform_insert` or `min_free_disk_bytes_to_perform_insert`) | by itself | nothing confirmed; `InsertRejected` fires |
+| alert `DiskLow` | the 7-day growth reaches the history guard in less than 14 days, or free < 360 GB | free < 30% | nothing | — | nothing |
+| history guard | < 300 GB | < 25% | credit 0: history, audit, import, rebuilds, compaction; live of the relays above the sole-source value closes | above 312 GB (300 + 12) | nothing: history is fetched later |
+| collection guard | < 240 GB | < 20% | every live subscription closes; sockets stay open with pings | above 252 GB (240 + 12), within 60 s | arrival instants; events return as `req` from the end of each live session − 120 s |
+| ClickHouse | < 180 GB | < 15% | the engine refuses inserts | by itself | nothing confirmed; `InsertRejected` fires |
 
-A guard resumes when free space is above it by 1/15 of `disk_free_min` (1 point with `"15%"`), so it does not flip at each merge. The engine refusal is the table setting of the record tables ([data.md](data.md)): `migrate` sets it from `disk_free_min` (`min_free_disk_ratio_to_perform_insert` for a percentage, `min_free_disk_bytes_to_perform_insert` for a size) with `ALTER TABLE … MODIFY SETTING`; a change of the key reaches the engine at the next `migrate` run, which Compose runs before the roles at every `docker compose up -d`. There is no automatic deletion: the person decides how to free space (more disk, `bigbrotr prune`, fewer kinds; [cli.md](cli.md)). The only automatic form is `keep`, off by default ([config.md](config.md)).
+In `bigbrotr.status/1` the thresholds are free-space values in bytes: `disk.refuse_bytes` (the engine refusal), `disk.collection_stop_bytes` (the collection guard), and `disk.history_stop_bytes` (the history guard), with `disk.days_to_history_stop` from the 7-day growth ([cli.md#status](cli.md#status)).
 
-Why percent by default: merges need free space in proportion to the parts they merge. 15% is 37 GB on a 250 GB disk and 900 GB on a 6 TB disk; both hold a day's merges. A user with a very large disk can give a size.
+A guard resumes when free space is above it by 1/15 of `disk_free_min` (12 GB with 180 GB; 1 point with `"15%"`), so it does not flip at each merge.
+
+**Time until the history guard: one rule.** Every estimate of the months or days left (`init`, `config check`, `status`, `DiskLow`) counts down to the history guard at the steady partition size, never to the floor of a new installation: with `auto`, 5/3 × max(10 GB, 1.2 × the largest month of the record at the rate in use). At 3 M events a day that month is 26 GB of bodies (31 days × 282 B per event, estimate), so the guard is 52 GB free ([deploy.md#disk-thresholds](deploy.md#disk-thresholds)). `init` and `config check` use the estimated rate ([#permits](#permits)); `status` and `DiskLow` use the growth of the last 7 days.
+
+**Freeing space under the guards.** There is no automatic deletion except `keep`, which the user writes ([config.md#keep](config.md#keep)); the person decides how to free space (more disk, `bigbrotr prune`, fewer kinds; [cli.md](cli.md)). The guards must not block the way out:
+
+- Dropping whole partitions (`prune --before`, `keep`) frees space at once. It runs under every guard, also the collection guard.
+- A prune that rewrites (`prune` by kind, author or id, from v0.5: a lightweight delete or an insert of the poorer copy, freed only when the partition merges) needs room for one partition. It runs under the history guard, never under the collection guard: one partition at a time, smallest first, and only when free space minus the partition's size stays above the engine refusal threshold, so each rewrite returns space before the next starts.
+- Compaction, rebuilds and imports stay stopped under both guards.
+
+`bigbrotr status --why disk` lists the partitions that can be dropped now, with their sizes, and says which prune forms free space now and which only above the history guard ([cli.md#status](cli.md#status)).
 
 ```
-01:02:10 alert DiskLow firing · free 29.9% of 1.8 TB · history stops at 25%, live at 20%
-03:31:40 governor credit 0 (disk free 24.9% < 25%, history guard) · history, audit, import stop
-07:31:20 governor live reads paused on 1,744 sockets (disk free 19.9% < 20%, collection guard)
-08:36:05 governor disk free 34.2% · live reads resume · 1,744 relays fetch their gap as req from W − 120 s
-08:36:15 governor credit 50 MB (+5%) · history resumes
+01:02:10 alert DiskLow firing · history guard in 9 days at 6.1 GB/day · free 355 GB of 1.8 TB
+03:31:40 governor credit 0 (disk free 299 GB < 300 GB, history guard) · history, audit, import stop
+03:31:40 governor live closed on 2 relays above the sole-source value (wss://flood.example.net 61%)
+07:31:20 governor live closed on 1,744 relays (disk free 239 GB < 240 GB, collection guard)
+07:52:02 prune --before 2025-01 dropped 4 partitions · 148 GB freed
+07:52:10 governor disk free 387 GB · live subscriptions open again · 1,744 relays fetch their gap as req
+07:52:20 governor credit 50 MB (+5%) · history resumes
 ```
 
-Release: v0.2.
+Tests: `disk::auto_value` (case table of partition sizes; a partition that grows within one tick moves the guards at the next tick), `governor::prune_under_history_guard` (rewrites run smallest first under the history guard, never under the collection guard; drops run under both).
+
+Release: v0.2 (thresholds, a size or a percent), v0.3 (`"auto"` recomputed by the governor at each tick and written to the engine by maintain, the time-left rule and alert, drops under the guards with `prune --before`), v0.5 (rewriting prune forms under the history guard).
 
 Decides: C-FLO-14, C-DEP-14
 
 <a id="reader-limits"></a>
 ## Reads never slow the writer
 
-Every read surface (HTTP API, read-only SQL, CLI reads, later the archive relay and MCP) uses the ClickHouse user `reader` with its own limits. The writer has no such limit.
+Every read surface (read-only SQL and CLI reads, then the HTTP API, later the archive relay) uses the ClickHouse user `reader` with its own limits. The writer has no such limit.
 
 | Rule | Value |
 |---|---|
@@ -370,7 +434,7 @@ Measured with the writer at 300,000 sightings/s + 20,000 events/s (development d
 
 The two heavy reads used 26 to 28 of 28 cores: the cause is CPU, not memory or disk. That is why feeds and active authors use tables, and why the reader has a CPU share.
 
-Release: v0.3.
+Release: v0.3 (the `reader` user and its limits for `bigbrotr sql`), v0.4 (the query core).
 
 Decides: R-27, R-53 (reader side)
 
@@ -383,13 +447,13 @@ Five ways to load the same machine; which stage saturates first, and who reacts.
 
 | Stage | A · live | B · `REQ` history | C · NIP-77 history | D · local import | E · rebuild |
 |---|---|---|---|---|---|
-| Producer | 2,671 copies/s at r = 23.08 (4,050 at r = 35) | 1,070 relays × 2 bands × 500/s = 1.07 M copies/s | 641 relays × 15,625 ids per round trip | the local file | inside ClickHouse |
+| Producer | 2,671 copies/s at r = 23.08 (4,050 at r = 35) | 1,070 relays × 1 subscription × 18 pages a minute × 500 = 160,500 copies/s | 641 relays × 15,625 ids per round trip | the local file | inside ClickHouse |
 | Line | 2 to 3% | capped by `bandwidth` | about 6% | — | — |
 | CPU (parse, id, signature) | 0.05 core | about 1.3 core | about 0.3 core | about 1.6 core | sort |
 | `sightings` writes | 1% | about 8% of the 300,000/s need at 24,000 copies/s | the writer: 2 M/s held, 3 M/s falls behind (measured) | 705,500 rows/s per INSERT stream (measured) | — |
 | `events` writes | 116/s | high with new bodies | body fetch 8,000/s | about 30,000/s with fsync on (measured); 46,225/s without (measured) | — |
 | Chain | well under 0.27 s p50 (measured bound) | — | 0.59 s p50 at the need (measured) | own blocks | — |
-| Bottleneck | none: the relays | `bandwidth` and relay rules; with new bodies, `events` writes | the relays, then the body fetch when more than 2.7% of ids have no body | `events` writes and merges | sort CPU: `id_index` 16.1 M rows/s, `tags` 2.1 M events/s (measured) |
+| Bottleneck | none: the relays | `bandwidth` and the per-host budgets; with new bodies, `events` writes | the relays, then the body fetch when more than 2.7% of ids have no body | `events` writes and merges | sort CPU: `id_index` 16.1 M rows/s, `tags` 2.1 M events/s (measured) |
 | Who reacts | nobody; the governor gives credit | credit, bandwidth | credit, the `wanted` rule | go-ahead, step 3 | go-ahead; derived deadline |
 
 The same on a laptop (8 cores, 16 GB, NVMe, 100 Mb/s line; `bandwidth = "5MB/s"`; estimates):
@@ -397,7 +461,7 @@ The same on a laptop (8 cores, 16 GB, NVMe, 100 Mb/s line; `bandwidth = "5MB/s"`
 | Scenario | Producer | Bottleneck | Note |
 |---|---|---|---|
 | live, 20 relays | about 1,000 copies/s, 2.5 MB/s (20% of the line) | the relays | under 0.1 core; fewer kinds in the live filter cut bytes ([collect.md#live](collect.md#live)) |
-| `REQ` history | about 2,000 copies/s | `bandwidth` | a relay with 10 M events in about 1.4 h |
+| `REQ` history | about 2,000 copies/s over 20 relays | `bandwidth`; on one relay, its request budget | one relay with 10 M events in about 18.5 h (one subscription, 18 pages a minute) |
 | NIP-77 history, 7 relays | tens of thousands of ids/s | the relays (round trips) | about 66 B per id; each body once |
 | local import | the local file | not measured (NVMe, 8 cores) | starts only on a calm tick, as on the server |
 
@@ -410,7 +474,7 @@ Decides: none (analysis)
 <a id="metrics"></a>
 ## Metrics
 
-From v0.2 collect exposes every governor input, the lag per stage, the permits and the read pauses. Names carry the prefix of the crate that registers them ([code.md](code.md)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
+From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the crate that registers them ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
 
 Lag per stage, in seconds (age of the oldest item not yet passed) and rows (how many wait):
 
@@ -426,46 +490,71 @@ Metrics per stage:
 
 | Stage | Metrics | Question |
 |---|---|---|
-| socket | `bb_net_sockets{state}` · `bb_net_bytes_received_total{method}` · `bb_net_read_pause_seconds_total` | is the network arriving? is someone stalled because we do not read? |
-| permits | `bb_core_permits_bytes{pool}` · `bb_core_permits_capacity_bytes{pool}` | how full are the two pools? |
+| socket | `bb_net_sockets{state}` · `bb_net_bytes_received_total{method}` · `bb_net_read_pause_seconds_total` · `bb_net_live_pause_ends_total` | is the network arriving? is someone stalled because we do not read? how many live sessions did a pause end? |
+| politeness | `bb_net_refused_total{answer}` · `bb_net_hosts_paused` · `bb_net_requests_total` · `bb_net_connections_opened_total` · `bb_bigbrotr_relays_without_live` | do relays slow us down? how many hosts are paused now? how many relays are out of the live budget? |
+| permits | `bb_core_permits_bytes{pool}` · `bb_core_permits_capacity_bytes{pool}` | how full are the pools (live, history, message)? |
 | admission | `bb_bigbrotr_admitted_total{result}` · `bb_bigbrotr_dedupe_hit_ratio` · `bb_store_repeated_bodies_ratio` · `bb_bigbrotr_fallback_queue` | new, known, rejected, skipped? is the map wrong? |
+| spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`; result: `passed`, `failed`, `not_checkable`) | are the claims of relays true? |
 | writer and chain | `bb_store_epoch_rows_total{table}` · `bb_store_epoch_bytes` · `bb_store_chain_seconds{step}` · `bb_store_cold_bytes` | how heavy is an epoch? which chain step is slow? |
 | engine | `bb_store_parts_max{table}` · `bb_store_merge_pool_ratio` · `bb_store_inserts_delayed_total` · `bb_store_inserts_rejected_total` | does ClickHouse keep up with parts? |
 | governor | `bb_store_governor_credit_ratio` · `bb_store_epoch_seconds` · `bb_store_wanted_rows` · `bb_store_marked_days` | how much history comes in, and why not? |
-| machine | `bb_store_disk_free_ratio` · `bb_bigbrotr_clock_offset_seconds` · cgroup CPU and memory | disk, clock, memory under the share? |
-| census (v0.4) | `bb_census_relays{state,health}` (count of relays per value, no relay label) · `bb_census_round_seconds` · `bb_census_canary_ok` · `bb_census_discover_capped_total` · `bb_census_discover_host_capped_total` | how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
+| machine | `bb_store_disk_free_ratio` · `bb_store_disk_free_min_bytes` · `bb_bigbrotr_clock_offset_seconds` · cgroup CPU and memory | disk, clock, memory under the share? |
+| census | `bb_census_relays{state,health}` (count of relays per value, no relay label) · `bb_census_round_seconds` · `bb_census_canary_ok` (v0.3); `bb_census_discover_capped_total` · `bb_census_discover_host_capped_total` (v0.5) | how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
+| alerts | `bb_jobs_alerts_firing{alert}` · `bb_jobs_notify_failed_total` · `bb_jobs_heartbeat_sent_total` | what fires, and does the notification reach its target? |
 
-Release: v0.2 (collect metrics); v0.4 (census metrics).
+Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.5 (discovery metrics).
 
 Decides: C-DEP-12 (flow metrics part)
 
 <a id="alerts"></a>
 ## Alerts
 
-The alert rules ship in the `observe` profile ([deploy.md](deploy.md)).
+The binary evaluates the alert rules. maintain evaluates every rule at each 10 s tick, from the PostgreSQL status rows that collect, census and serve write, the `governor` row and the engine. One code path fills `bigbrotr status`, the status resource and page (from v0.6), and the notifications. Prometheus and the `observe` Compose profile are optional, for graphs; they are not the alert path. Why in the binary: on the default installation no other process would watch, and a solo operator learns of a full disk or a dead role only if something tells him.
 
-| Alert | Condition (start value) | What it says |
-|---|---|---|
-| `LiveLagHigh` | live lag p95 > 5 s for 5 min | the chain or the engine cannot keep up, or the epoch has grown |
-| `HistoryCreditZero` | credit 0 for 30 min | the engine has been saturated for half an hour: parts, merges, disk or wanted |
-| `InsertRejected` | any rejected insert | the governor did not brake in time; the engine's last defence fired |
-| `RepeatedBodies` | > 1% | the dedupe map leaks: memory or a bug |
-| `DerivedLag` | read indexes or statistics > 24 h behind | searches by id or tag, or statistics, are incomplete |
-| `DiskLow` | free below 2 × `disk_free_min` for 10 min | the history guard is near |
-| `ClockOffset` | absolute offset > 100 ms | first-seen times can no longer be compared across relays |
-| `SoleSourceHigh` | one relay gives more than 25% of the day's new bodies | keep, ask for fewer kinds, or block: the person decides; `bigbrotr status relay <url>` shows its kinds |
-| `BackupLate` | last successful backup > 26 h ago | the backup schedule fails |
-| `RoleDown` | `up == 0` for 2 min: a role's metrics disappear | the role is down or restarts again and again |
+Each rule is defined once in the code, with its condition, its severity, what it says, the first thing to do (`fix`), and a stable anchor on the documentation page `alerts`: `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`, the name in lower case with hyphens (`DiskLow` → `#disk-low`). The notification, `status`, the status page and the generated Prometheus rules file show the same `fix` and anchor.
+
+**Severity and verdict.** Each alert has one severity: `critical` (the record or a role is at risk now) or `warn` (the installation works, a person must act soon). A firing `critical` alert or a stale role makes the status verdict `fail`; any other firing alert or warning makes it `warn`; else it is `ok` ([cli.md#status](cli.md#status), [api.md#res-status](api.md#res-status)). **Setup gaps are not alerts**: no backup target, `notify_url` off, `heartbeat_url` off. `status` shows them on their own line (`setup  backup none · notify off · heartbeat off`), and they never set the verdict. So the default installation, which has none of the three, answers `ok` when it is healthy, and a real `warn` stays visible.
+
+| Alert | Severity | Condition (start value) | What it says | Fix |
+|---|---|---|---|---|
+| `LiveLagHigh` | `warn` | live lag p95 > 5 s for 5 min | the chain or the engine cannot keep up, or the epoch has grown | `bigbrotr status --stages` names the slow stage; with parts high, `bigbrotr status --why credit` |
+| `HistoryCreditZero` | `warn` | credit 0 for 30 min | the engine has been saturated for half an hour: parts, merges, disk or wanted | `bigbrotr status --why credit` |
+| `InsertRejected` | `critical` | any rejected insert | the engine refused an insert: its last defence fired | `bigbrotr status --why disk`; free space with `bigbrotr prune --before` or more disk |
+| `RepeatedBodies` | `warn` | > 1% | the dedupe map leaks: memory or a bug | `bigbrotr status --stages` (dedupe line); report it with the output of `bigbrotr doctor` |
+| `DerivedLag` | `warn` | read indexes or statistics > 24 h behind | searches by id or tag, or statistics, are incomplete | `bigbrotr status` (derived line); check that maintain runs: `docker compose ps maintain` |
+| `DiskLow` | `warn` | the 7-day growth reaches the history guard in less than 14 days, or free below 2 × `disk_free_min` for 10 min | history stops at the history guard, then live at the collection guard | `bigbrotr status --why disk` |
+| `ClockOffset` | `warn` | absolute offset > 100 ms | first-seen times can no longer be compared across relays | check time synchronisation on the host (`timedatectl status`) |
+| `SoleSourceHigh` | `warn` | one relay gives more than 25% of the day's new bodies | past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the person decides | `bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so |
+| `RefusedHigh` | `warn` | more than 5% of active hosts refused this installation more than once in the last 24 h | relays rate-limit or block this installation; coverage falls where they do | `bigbrotr relay list --socket refused`; the operators page says what relays see |
+| `BackupLate` | `warn` | a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist | the backup schedule fails | `bigbrotr backup run` shows the error; `bigbrotr backup list` |
+| `RoleDown` | `critical` | a role's status row is older than 3 ticks (30 s), or a role restarted more than 3 times in 10 min | the role is down or restarts again and again | `docker compose ps`; `docker compose logs <role>` |
+| `ListedRelayDown` | `warn` | with an explicit `[collect] relays` list: a listed relay is `flaky` or `down` for 5 min | the relay does not answer NIP-01 on a fresh connection | `bigbrotr relay show <url>` gives the reason |
+| `BackupVerifyFailed` | `warn` | a `backup verify` step found a piece that does not restore, or counts that differ ([deploy.md#backup-verify](deploy.md#backup-verify)) | a backup is damaged at the target; the record itself is not touched | the failed verify marks the backup chain of that partition bad, and the next backup starts a new base for it: `./bigbrotr backup run` does it now; `bigbrotr backup verify <id> --all` checks the other pieces; delete nothing |
+| `RecordPartBroken` | `critical` | `system.detached_parts` holds a broken or unexpected part of a record table ([data.md#unclean-stop](data.md#unclean-stop)) | the engine set record rows aside; a record row cannot be rebuilt | delete nothing; `bigbrotr doctor --json` into an issue; if the rows matter, restore into a new data folder ([deploy.md#restore](deploy.md#restore)) |
+| `RelayMapCycle` | `warn` | the relay map holds an alias chain longer than 8 steps or a cycle ([data.md#canonical](data.md#canonical)) | the addresses of that chain map to themselves, so their sightings count apart | `bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --json` |
+
+maintain evaluates every rule; collect evaluates only `RoleDown` for maintain, so the death of the evaluator is shown in `status`. Only maintain sends to `notify_url`, so off the host a dead maintain is reported only by the heartbeat, which stops.
 
 Two warnings wake nobody but show in `status` and on the status page: `PartsHigh` (P > 300 for 10 min) and `ChainSlow` (chain > 50% of the epoch for 10 min). They come about half an hour before `LiveLagHigh`.
 
-A relay operator who collects only their own relay writes one rule of their own in `deploy/observe/rules/` on the census count, because the metric has no relay label: `bb_census_relays{health=~"flaky|down"} > 0` for 5 min. With the census thresholds ([census.md#life-cycle](census.md#life-cycle)) it fires 5 minutes after the first failed round, before the relay reads `down`. `bigbrotr relay show <url>` gives the reason.
+**Where alerts go.** Two optional secret files turn on the two outputs; either can exist without the other. They are secrets, not configuration, because a chat or webhook URL is a credential; the file rules are in [security.md#secrets](security.md#secrets), and [deploy.md#monitoring](deploy.md#monitoring) shows how to set them. `config check` and `status` print `notify: on|off, heartbeat: on|off`, never a URL.
 
-Release: v0.2 (rules), v0.3 (`observe` profile).
+- **`notify_url`** (`BIGBROTR_NOTIFY_URL_FILE`). maintain sends an HTTP POST with a JSON body (`bigbrotr.notify/1`, [deploy.md#monitoring](deploy.md#monitoring)) when an alert starts and when it ends. The body holds the alert name, its severity, `firing` or `resolved`, the time it started, the value, what it says, the `fix`, the documentation anchor and the installation name (`[identity] name` when set, else `BIGBROTR_INSTANCE` from `.env`, which `init` writes with the name of the install folder; never the container's host name, which changes at each recreate); relays appear by id and host only, never with Nostr bytes ([security.md#outbound](security.md#outbound)).
+- **`heartbeat_url`** (`BIGBROTR_HEARTBEAT_URL_FILE`). maintain sends one HTTP GET with no body every 5 minutes (start value) while the status verdict is not `fail`. A dead-man service outside the host alarms when the requests stop, so it learns within minutes of a dead host, a dead maintain, a stale role or a firing `critical` alert. A `warn` alert does not stop the heartbeat: it goes to `notify_url` only, so a late backup does not look like a dead host. A dead host cannot post a notification; only the heartbeat covers it.
+
+A failed post is retried 3 times (after 1, 5 and 15 min; start values), counted, and shown in `status` as "notify failed since …"; it never blocks maintain. A missed heartbeat is not retried: the next one comes 5 minutes later. Both requests carry the `User-Agent` of [collect.md#user-agent](collect.md#user-agent). The targets are the operator's infrastructure, often on the local network, so the dial guard does not apply to them, as for the Tor proxy; both are listed with the outbound connections of the product ([product.md#project-choices](product.md#project-choices)).
+
+**The alert state.** maintain writes the result of each evaluation to the PostgreSQL table `alert_state`, one row per rule: `alert` (the name), `severity`, `state` (`firing` or `resolved`), `since`, `value`, `resolved_at`, `notified_at` and `notify_error` (the last delivery to `notify_url`), plus one row `heartbeat` with the time and error of the last heartbeat request ([data.md#postgresql](data.md#postgresql)). `status`, `/v1/status` and the status page read this table; it is backed up with the other PostgreSQL tables.
+
+**The relay operator.** A relay operator who collects only their own relay lists it in `[collect] relays`; `ListedRelayDown` then fires 5 minutes after the relay turns `flaky`. collect's live socket gives the fast signal: three failed reconnects in a row (after 2, 4 and 8 s) are a failed round ([census.md#health-evidence](census.md#health-evidence)), applied at the next 5-minute round, which makes the relay `flaky`; the alert waits 5 minutes more. So the alert comes about 5 to 10 minutes after the relay stops answering (estimate); with census checks alone, about 1 h.
+
+Tests: `alerts::every_rule_has_fix_and_anchor` (every rule has a severity, a fix and an anchor that exists on the documentation page), `alerts::notify_delivers` (a local webhook receives `firing` and `resolved`; a dead webhook is retried and counted), `alerts::heartbeat_stops_when_unhealthy` (a local receiver gets one request every 5 min; a firing `warn` alert keeps them; a forced `RoleDown` or a stopped maintain stops them), `alerts::targets_never_printed` (`config check`, `status` and the logs hold no byte of either URL), `alerts::rules_file_matches_code` (the Prometheus rules file is generated from the same list), `alerts::setup_gaps_do_not_set_verdict` (a default installation with no backup target and no alert files: verdict `ok`, the `setup` line names the three gaps, `BackupLate` is not evaluated).
+
+Release: v0.2 (rules in the code, shown by `status`), v0.3 (maintain evaluates them and writes `alert_state`; severities, the verdict and the `setup` line; the `notify_url` and `heartbeat_url` secret files; the time-left `DiskLow`, `RefusedHigh`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`; the optional `observe` profile with the generated rules file), v0.4 (`RelayMapCycle`: the relay map exists from v0.3, and imports and `relay alias` can bring alias chains from v0.4).
 
 Decides: C-FLO-12, C-FLO-13
 
-Open: the 25% of `SoleSourceHigh` is a start value, set after 7 days on all relays (v0.3).
+Open: the 25% of `SoleSourceHigh` and the 5% of `RefusedHigh` are start values, set after the 7-day run on every relay of the registry (v1.0). With 3 reconnects to a failed round, every relay restart longer than about 14 s writes a `flaky` row; the same run decides whether a failed round from collect needs more reconnects.
 
 <a id="status"></a>
 ## Status views
@@ -473,7 +562,7 @@ Open: the 25% of `SoleSourceHigh` is a start value, set after 7 days on all rela
 collect writes two kinds of rows in PostgreSQL, so `status` works when ClickHouse is down and shows the last state when collect is stopped:
 
 - the `governor` row, every 10 s ([#governor](#governor)), with the stage summary;
-- one per-relay status row, upserted at the 10 s tick for the relays whose values changed: socket state, attempts, next attempt, last error, live rate and bucket, read pauses, credit in flight, bytes served today, cold bytes, `pinned`, wanted rows, invalid shares, silence closes, sole-source share ([data.md](data.md)).
+- one per-relay status row, upserted at the 10 s tick for the relays whose values changed: socket state, the outcome of the last connection and the failed run (counters for `status`; the census evidence is the `checks` rows, [collect.md#backoff](collect.md#backoff)), attempts, next attempt, last error, live rate and bucket, read pauses and the live sessions they ended, credit in flight, bytes served today, cold bytes, `pinned`, wanted rows, invalid shares, silence closes, spot checks today, the broad-filters flag, the depth limit, the host's new connections, requests and refusals today, sole-source share ([data.md#postgresql](data.md#postgresql)).
 
 `bigbrotr status --stages` shows each stage and names the bottleneck:
 
@@ -481,8 +570,9 @@ collect writes two kinds of rows in PostgreSQL, so `status` works when ClickHous
 $ bigbrotr status --stages
 collect · up 6 d 03 h · epoch 2.0 s · governor tick 10:42:10Z
 STAGE       IN FLIGHT        OLDEST   RATE            USE
-sockets     1,744 live       —        10.2 MB/s in    read pauses 0 s (10 min)
+sockets     1,744 live       —        10.2 MB/s in    read pauses 0 s (10 min) · out of live 0
             214 requests     —        59.8 MB/s in    bandwidth 60 MB/s     ▮▮▮▮▮▮▮▮▮▯ 100%
+hosts       paused 3         —        —               refusals 24 h: 11 hosts of 1,240 (0.9%)
 permits     live 4.1 MB      —        —               152 MB                ▮▯▯▯▯▯▯▯▯▯ 3%
             history 612 MB   —        —               credit 640 MB         ▮▮▮▮▮▮▮▮▮▯ 96%
 admission   0.3 MB           8 ms     27,970 cps      new 2.1%
@@ -501,10 +591,12 @@ bottleneck now: history bandwidth (60 MB/s). Idle: 24 cores, 81% of disk write.
 
 ```
 $ bigbrotr status relay wss://relay.example.org
-wss://relay.example.org · relay 912 · active · clearnet · paged
-  sockets  live 1 · history 2 of 2 · address 198.51.100.4 (1 relay on it)
-  live     412 events/s · bucket 1,840 of 5,000 · read pauses today 3 (41 s)
+wss://relay.example.org · relay 912 · active · up · clearnet · paged
+  sockets  live 1 · history 1 of 1 · address 198.51.100.4 (1 relay on it, not a CDN)
+  live     412 events/s · bucket 1,840 of 5,000 · read pauses today 3 (41 s) · sessions ended by a pause 0
   history  2.1 MB of credit in flight · 3.4 GB served today · rank 211 of 1,066 (fewest bytes first)
+  host     requests 14 a minute of 20 · new connections this hour 3 of 12 (host 7 of 60) · refusals today 0 · no pause
+  checks   spot checks today 6 passed · 0 inconsistent · broad filters served · no depth limit
   cold     6.2 MB of 32 MB · oldest unconfirmed 10:37:02 · live cursor pinned
   wanted   0 of 1,000,000
   invalid  0.00% ids · 0.00% signatures · 0 out of filter
@@ -514,62 +606,65 @@ wss://relay.example.org · relay 912 · active · clearnet · paged
 
 The status page of the web interface shows the same stages ([web.md](web.md)).
 
-Release: v0.2 (`status`), v0.3 (status page).
+Release: v0.2 (`status`), v0.3 (the politeness and spot-check lines), v0.6 (status page).
 
 Decides: none beyond the sections above (views of the same data)
 
 <a id="load-test"></a>
 ## Flow tests
 
-A queue between two stages hides a bottleneck until it is full. The load test finds it first. It is the exit of v0.2, and it runs again at each release that changes the write path or adds a background job. Thresholds are written before measuring. The harness and the replay server are in [code.md](code.md).
+A queue between two stages hides a bottleneck until it is full. The load test finds it first. Rows 0 to 5 are rows of the v0.2 exit; rows 6 and 7 need commands of v0.3 (`maintain rebuild`, `prune --before`) and are rows of the v0.3 exit ([../EXIT.md#v0.2](../EXIT.md#v0.2), [../EXIT.md#v0.3](../EXIT.md#v0.3)). Every row runs on the replay server, so each is a fast check of its stage. The test runs again at each release that changes the write path or adds a background job. Thresholds are written before measuring. The harness and the replay server are in [code.md#load-test](code.md#load-test) and [code.md#replay](code.md#replay).
 
-Setup: real sockets, real engines, the real binary built with `test-dial`, which differs from a release build only in the allow list of the dial guard ([collect.md#dial-guard](collect.md#dial-guard)); the replay server serves the corpus as relays. `memory = "24GB"`, `connections = 3000`, reads running. Steps of 20 minutes at 1, 10, 50 and 100 × live, up to the first stage that saturates; the report names it. Memory passes or fails on the cgroup (`memory.current`, `oom_kill` = 0), never on RSS. Units: 1 × live = 10 M events per day = 115.7 events/s = 2,671 copies/s at r = 23.08 (a high planning rate; the corpus averages 1.8 M per day, measured). The saturation target (estimate) is 10 G events in 30 days at r = 35: 3,858 events/s and 135,000 sightings/s.
+Setup: real sockets, real engines, the real binary built with `test-dial`, which differs from a release build only in the allow list of the dial guard ([collect.md#dial-guard](collect.md#dial-guard)); the replay server serves the test corpus as 2,000 relays. `memory = "24GB"`, `bandwidth = "20MB/s"`, `connections = "auto"` (3,600 sockets: 2,000 live + a history pool of 1,600, [#permits](#permits)), reads running. Steps of 20 minutes at 1, 10, 50 and 100 × live, up to the first stage that saturates; the report names it. Memory passes or fails on the cgroup (`memory.current`, `oom_kill` = 0), never on RSS. Units: 1 × live = 10 M events per day = 115.7 events/s = 2,671 copies/s at r = 23.08 (a high planning rate; the test corpus averages 1.8 M per day, measured). The saturation target (estimate) is 10 G events in 30 days at r = 35: 3,858 events/s and 135,000 sightings/s.
 
 | # | Test | Passes if |
 |---|---|---|
+| 0 | Completeness, after every step and in rows 3 to 7: the replay server logs every copy it serves or announces `(relay, id, method)`; the harness compares the log with `sightings FINAL` and checks every `ok` session | every event a replay relay sent inside a live session's arrival window, and every event it holds inside a history session's window, has a sighting for that relay (`live`, `req` or `neg`): 0 missing; no sighting of a pair the server never served or announced: 0 extra |
 | 1 | 1 × and 10 × live | at 1 ×: collector at most 1 core, ClickHouse 2; at 10 ×: live p95 ≤ 5 s, chain ≤ 50% of the epoch, parts ≤ 100, 0 read pauses |
 | 2 | Saturation | at least 3,858 events/s and 135,000 sightings/s; 0 memory errors; the stage that gives way is named |
-| 3 | 1 × live + unlimited history (NIP-77 included), 1 h, `bandwidth = "20MB/s"` | live p95 ≤ 5 s; credit settles within 5 min inside 25%; collector memory in the last 10 min ≤ 1.1 × the first, under the share; ClickHouse under its share; history ≤ 21 MB/s; parts < 600; 0 delayed, 0 rejected inserts |
-| 4 | ClickHouse stopped 60 s | sockets stop being read; memory under the limit; resume under 30 s; no confirmed epoch lost |
-| 5 | Hostile relays: 242 months at 5,000 events/s; one 64 MiB message; 10,000 false signatures/s; one at 1 B/s; 600 events in one second; one that announces 1 M ids and serves none; one that announces popular ids it does not hold | live p95 of the other relays changes by less than 10%; their watermark lag under 5 s; no sighting from the false signatures or the unserved announcements |
+| 3 | 1 × live + unlimited history (NIP-77 included), 1 h | live p95 ≤ 5 s; credit settles within 5 min inside 25%; collector memory in the last 10 min ≤ 1.1 × the first, under the share; ClickHouse under its share; history between 18 and 21 MB/s with the computed history pool; parts < 600; 0 delayed, 0 rejected inserts |
+| 4 | ClickHouse stopped 60 s | sockets stop being read; every live session ends at the instant reading stopped and its gap returns as `req` (row 0); memory under the limit; resume under 30 s; no confirmed epoch lost |
+| 5 | Hostile relays: 242 months at 5,000 events/s; one 64 MiB message; 10,000 false signatures/s; one at 1 B/s; 600 events in one second; one that announces 1 M ids and serves none; one that announces popular ids it does not hold; one that answers broad filters with an empty `EOSE` and serves ids; one that leaves ids out of its NIP-77 set and serves them by `REQ`; one that drops live events for a slow reader beyond 16,384; one that answers the upgrade with 429 and `Retry-After: 120`; one that answers more than 20 requests a minute with `CLOSED rate-limited:`; one that leaves an event out of its NIP-77 set and out of broad `REQ` answers and serves it by id, while this installation holds it from another relay only; one that serves kinds 4 and 1059 only to a party; one that ignores `until`; one that serves 30 days and answers deeper windows with an empty `EOSE` while it serves old ids by id | the pass values of row 5 of [../EXIT.md#load-test](../EXIT.md#load-test) ([collect.md#live](collect.md#live), [collect.md#spot-checks](collect.md#spot-checks)) |
 | 6 | `id_index` rebuild at 10 × live | live p95 ≤ 5 s |
-| 7 | ClickHouse data on an 8 GiB volume | history guard: credit 0 within 2 ticks; collection guard: live paused, 0 inserts rejected; space freed: resume under 60 s |
+| 7 | ClickHouse data on an 8 GiB volume | history guard: credit 0 within 2 ticks and the live subscriptions of the relays above the sole-source value closed; collection guard: every live subscription closed (none held unread), 0 inserts rejected; `prune --before` frees space under the collection guard; space freed: resume under 60 s and every gap returns as `req` (row 0) |
 
 Next to it:
 
-- **Crash drill**: 20 cycles at 10 × live, each ended by the loss of the page cache; after each cycle every confirmed epoch is present. `kill -9` alone does not test fsync.
-- **Scale test**: 5,000 registered relays and 2,500 live sockets with the replay server; a full-density month (10 G sightings) on the engines.
-- **72 h run** (v0.2 exit): at least 99% of copies resolved in RAM; repeated bodies ≤ 1%.
-- **Production disks**: rows 1 to 4 and the disk stall test of the engine probe are repeated on the production disks at v0.3, before the first installable release (R-25).
+- **Crash drill** ([code.md#crash-drill](code.md#crash-drill), [../EXIT.md#v0.2](../EXIT.md#v0.2) row 3): 20 cycles at 10 × live, each ended by the loss of the page cache. At v0.2, after each cycle: no acknowledged event is lost, every locator gap is inside a marked day, and the start repair left no cursor ahead of its sessions. From v0.3, after maintain's repair: `id_index` covers every acknowledged event (a row of the v0.3 exit). From v0.4: every statistics table equals its rebuild. `kill -9` alone does not test fsync.
+- **Scale test** (one step of 20 min at v0.3, [../EXIT.md#v0.3](../EXIT.md#v0.3) row 2; the whole test a long row of [../EXIT.md#v1.0](../EXIT.md#v1.0)): 5,000 registered relays and 2,500 live sockets with the replay server, at the computed memory; a full-density month (10 G sightings) on the engines.
+- **Multi-month test** (a long row of [../EXIT.md#v1.0](../EXIT.md#v1.0)): 6 months at full density, then a simulated history sync that inserts into all six at once; measured: the compaction backlog time, the peak free-disk need, and the `bb.*` read times during it ([code.md#load-test](code.md#load-test)).
+- **Disk class run** (a long row of [../EXIT.md#v1.0](../EXIT.md#v1.0)): rows 1 to 4, the disk stall test of the engine probe and event by id p95 cold on the named disk class (two mirrored SATA SSDs) (R-25). The owner's run on the target disks is an owner step of v1.0.
+- **Smallest supported memory** (a fast row of [../EXIT.md#v0.3](../EXIT.md#v0.3) on replay, about 2 h; 72 h at that memory on staging, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)): rows 1, 3, 4 and 7 at `memory = "6GB"` with `--relays seeds:20`, with live units and history scaled to that file. `config check` refuses a smaller `memory` (exit 2) ([config.md#resources](config.md#resources)).
+
+**Long runs.** Their pass values are rows of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)), and this file keeps no copy: the 72 h run on staging and the 7-day run on every relay of the registry. No stage v0.1 to v0.10 waits for them: a stage has a 65-min run on staging (v0.2 and v0.3, rows of their tables), and the soak on staging reports the same measures earlier, as issues ([code.md#staging](code.md#staging)). Both runs report the refusal measure, the `inconsistent` sessions, the broad-filter flags and the depth limits per relay software family, taken from the families fixture of the acceptance tests ([../EXIT.md](../EXIT.md), [collect.md#limits](collect.md#limits), [collect.md#spot-checks](collect.md#spot-checks)). [../EXIT.md](../EXIT.md) also says which merges restart a long run.
 
 For those who install: the test is in the repository, run with `cargo run --release -p bigbrotr-replay -- loadtest` against their own Compose stack, plus a 10-minute `--quick` profile on a synthetic corpus generated on the spot. The product binary has no test code.
 
 ```
 $ cargo run --release -p bigbrotr-replay -- loadtest --compose compose.yaml --corpus ./corpus --steps 1,10,50,100
 replay 0.2.0 · corpus ./corpus (Parquet, 167,425,709 events, 3,864,316,584 sightings)
-stack  compose.yaml · memory = "24GB" · connections = 3000 · clickhouse 26.8 · postgres 18
+stack  compose.yaml · memory = "24GB" · 2,000 relays · sockets 2,000 live + 1,600 history · clickhouse 26.8 · postgres 18
 units  1 x live = 115.7 events/s = 2,671 copies/s (r = 23.08) · 20 min per step · reads running
-step   events/s  copies/s  live p95  chain  parts  pauses  collector  clickhouse
-1 x         116     2,671     2.4 s    16%     14       0    1.31 GB      5.2 GB
-10 x      1,157    26,710     3.1 s    31%     58       0    1.88 GB      8.9 GB
-50 x      5,785   133,550     4.6 s    47%    212       0    3.02 GB     12.1 GB
-100 x     6,016   138,900         —    92%    288  14,212    3.10 GB     12.4 GB
+step   events/s  copies/s  live p95  chain  parts  pauses  missing  collector  clickhouse
+1 x         116     2,671     2.4 s    16%     14       0        0    1.31 GB      5.2 GB
+10 x      1,157    26,710     3.1 s    31%     58       0        0    1.88 GB      8.9 GB
+50 x      5,785   133,550     4.6 s    47%    212       0        0    3.02 GB     12.1 GB
+100 x     6,016   138,900         —    92%    288  14,212        0    3.10 GB     12.4 GB
 first stage to saturate: sightings insert stream at 52 x live (6,016 events/s, 138,900 sightings/s)
 row  test                               result
+0    completeness                       PASS   0 missing · 0 extra over 4 steps (1,422 live and 9,804 history sessions)
 1    1 x and 10 x live                  PASS   1 x: collector 0.31 core, clickhouse 1.4 · 10 x: p95 3.1 s, chain 31%, parts 58, 0 pauses
 2    saturation                         PASS   6,016 ≥ 3,858 events/s · 138,900 ≥ 135,000 sightings/s · oom_kill 0
 …
 report target/loadtest/2026-12-09T1042Z/report.md · metrics.parquet
 ```
 
-The output above fixes the content of the report: one line per step with the stage measures, the first stage that saturates, then the verdict per row. Its numbers are invented until the test runs. Read pauses at the 100 × step are expected: it is past saturation.
+The output above fixes the content of the report: one line per step with the stage measures, the first stage that saturates, then the verdict per row. Its numbers are invented until the test runs. Read pauses at the 100 × step are expected: it is past saturation; row 0 still passes there, because each pause ends its live session and the gap returns as `req`.
 
-What still waits for this test (the engine probe used one local driver over HTTP, no relays, no signature checks, no permits, no governor): the chain with 4 hot months, cold parts, `tags`, `sessions` and the PostgreSQL step; the permit occupancy and the 48 B per known copy; the socket reserve; the governor settling; the per-relay limits under hostile relays; the dedupe hit rate; NIP-77 bytes per id on real relays; collector memory under the share.
+What still waits for this test (the engine probe used one local driver over HTTP, no relays, no signature checks, no permits, no governor): the chain with 4 hot months, cold parts, `tags`, `sessions` and the PostgreSQL step; the permit occupancy and the 48 B per known copy; the socket reserve and the message pool; the history pool; the governor settling; the per-relay limits under hostile relays; the dedupe hit rate and the fallback read on the `events` key; NIP-77 bytes per id on real relays; collector memory under the share.
 
-The `small` preset has its own run before v0.3: rows 1, 3, 4 and 7 on the `small` file (`memory = "8GB"`, its seed relays), with live units and the history share scaled to that file. It passes with the collector memory flat over the last 10 minutes and `oom_kill` 0; its pass values are written with the run (start values). `config check` then uses its memory as the smallest tested value ([config.md](config.md#resources)).
-
-Release: v0.2 (rows 1 to 7, crash drill, 72 h run), v0.3 (scale test, production disks and the `small` run, before the first installable release).
+Release: v0.2 (rows 0 to 5, the crash drill without the locator check, the 65-min run), v0.3 (rows 6 and 7, the locator check of the crash drill, the smallest-memory run on replay, one step of the scale test, the 65-min run), v0.4 (the statistics check of the crash drill), v1.0 (the 72 h run, the 7-day run, the scale test, the multi-month test, the disk class run; the physical layout freezes after them).
 
 Decides: C-FLO-15, C-FLO-16, R-25, C-SYS-13 (row 4), C-RMP-5
 
-Open: the full-density month (10 G sightings) is a study before the v0.2 freeze (`tools/longrun` job `density`, R-25); the scale test repeats it at v0.3.
+Open: the full-density month and the multi-month test run first as studies, in parallel with the build (`tools/longrun` job `density`, R-25); a result that changes the physical layout arrives before v1.0 as a plan pull request. The scale test of v1.0 repeats the month.

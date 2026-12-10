@@ -8,10 +8,11 @@ Security is a lane with exit tests at every release. Every byte from outside is 
 
 | Asset | Why it matters |
 |---|---|
-| The integrity of the record | a forged event or a false sighting is a false fact in an archive whose value is evidence; arrival times cannot be fetched again |
+| The integrity of the record | a forged event, a false sighting or a false absence is a false fact in an archive whose value is evidence; arrival times cannot be fetched again |
 | The resources of the host | collection shares CPU, memory and disk with reads, jobs and imports; a stalled writer loses live arrival times |
 | The operator's network | relay URLs come from strangers; a URL must never reach the engines or the local network |
-| Secrets and keys | engine passwords, API tokens, the NIP-66 monitor key, the probe key, the AUTH key |
+| Secrets and keys | engine passwords, serve tokens, backup credentials, the `identity_key` (the installation's name on the network), the `probe_key` |
+| The operator's identity | nothing about the person who runs an installation leaves the host unless they set `[identity]` |
 | The reader's browser | event content and NIP-11 text are written by strangers |
 | The supply chain | dependencies and release artefacts run with the operator's data |
 
@@ -24,19 +25,25 @@ Decides: R-56 (assets of the threat model).
 
 | Attacker | Can try to | Rule | Test | Release |
 |---|---|---|---|---|
-| Hostile relay | send forged events or forged copies of real events | verification chain: id recomputed always; full signature check for a new id; 8-byte fingerprint of the verified signature for a copy, full check when it differs; no row on failure ([collect.md](collect.md)); only `admit` builds `Admitted` ([code.md](code.md#admitted)) | differential test against the `nostr` crate; replay modes `BadSigs`, `ForgedCopy`; load test row 5 | v0.1, v0.2 |
-| Hostile relay | crash or block a parser with malformed or huge input | size limit on every input ([Input limits](#input-limits)); strict parser with the closed reject list (R-26); no `panic`, no `unwrap` on outside bytes (lints) | fuzz targets every night ([code.md](code.md#fuzz)); replay modes `Huge`, `Malformed` | v0.1 |
+| Hostile relay | send forged events or forged copies of real events | verification chain: id recomputed always; full signature check for a new id; 8-byte fingerprint of the verified signature for a copy, full check when it differs; no row on failure ([collect.md#verification](collect.md#verification)); only `admit` builds `Admitted` ([code.md#admitted](code.md#admitted)) | differential test against the `nostr` crate; replay modes `BadSigs`, `ForgedCopy`; load test row 5 | v0.1, v0.2 |
+| Hostile relay | crash or block a parser with malformed or huge input | size limit on every input ([Input limits](#input-limits)); strict parser with the closed reject list (R-26); no `panic`, no `unwrap` on outside bytes (lints) | fuzz targets every night ([code.md#fuzz](code.md#fuzz)); replay modes `Huge`, `Malformed` | v0.1 |
 | Hostile relay | starve other relays or the writer (floods, hostile dates, slow sockets, dead sockets) | per-relay limits, byte permits, cold-part quotas, silence timeout, keepalive ping every 60 s with two misses closing the socket, disconnect above 1% invalid ([flow.md](flow.md), [collect.md](collect.md)) | replay modes `Flood`, `Slow`, `SameSecond`, `NoPong`, `BadSigs`; load test row 5 | v0.2 |
-| Hostile relay | claim coverage it does not have (NIP-77 announcements without bodies) | a `neg` sighting means "announced"; 20 random announced ids fetched per session; not served: session `violation`; at most 1 M wanted ids per relay ([collect.md](collect.md)) | replay modes `Advertise`, `AdvertisePopular` | v0.2 |
-| Hostile relay operator | multiply itself with generated paths on one host | the alias test, a cap of new candidates per host per day, one pace per resolved address ([census.md](census.md#alias-test)) | replay mode `CatchAll` | v0.4 |
+| Hostile relay | fill the disk within its own rate cap, so live stops for every relay | past the history guard, live reads pause first for the relays above the sole-source share; they recover as `req`; nothing is dropped ([flow.md#give-up-order](flow.md#give-up-order)) | a replay test with one `Flood` relay past the history guard: the other relays keep live, the flooder's gap is fetched as `req` | v0.3 |
+| Hostile relay | claim coverage it does not have (NIP-77 announcements without bodies) | a `neg` sighting means "announced"; 20 random announced ids fetched per session; not served: session `violation`; at most 1 M wanted ids per relay ([collect.md#nip77](collect.md#nip77)) | replay modes `Advertise`, `AdvertisePopular` | v0.2 |
+| Hostile relay | claim an absence it does not have (leave served ids out of a NIP-77 set, answer a REQ window empty) | spot checks in every history session: 20 ids of the NIP-77 `have` list asked by id; after a REQ walk, a sample of the ids already seen on that relay in that window and missing from the walk asked by id; a served id ends the session `violation` or `inconsistent`, which covers nothing ([collect.md#spot-checks](collect.md#spot-checks)) | replay modes `HideFromSet` and `EmptyAnswer` ([code.md#replay](code.md#replay)) | v0.2 |
+| Any relay that follows NIP-04, NIP-17 or NIP-78 | hide an event of a kind it serves only to a party of the event, so that its silence reads as loss | the `restricted` set (kinds 4, 1059, 78, 30078): no spot check samples them and absence is never claimed for them, in any session, anonymous or authenticated, because the installation's keys are never a party ([collect.md#restricted](collect.md#restricted)) | `spot::restricted_never_sampled`; `presence::restricted_is_unknown` | v0.2, v0.3 |
+| Hostile relay operator | multiply itself with generated paths on one host | the alias test, a cap of new candidates per host per day, one pace per resolved address ([census.md#alias-test](census.md#alias-test)) | replay mode `CatchAll` | v0.5 |
 | Hostile URL (in an event, a NIP-11, a directory, a redirect) | make BigBrotr connect to loopback, the engines, the LAN or a reserved range | URL rules and the dial guard ([Dial guard](#dial-guard)) | the guard vectors; replay mode `Rebind`; release image refuses `wss://127.0.0.1` | v0.1 |
-| Hostile event author | inject script or tracking into the web interface; terminal escapes into logs | escaped output, no remote requests, CSP ([Output](#output)); no Nostr bytes in logs ([Logs](#logs)) | hostile-content page test; `logs_hold_no_relay_bytes` | v0.1, v0.3 |
-| Hostile event author | fill the store with absurd dates or huge events | one global event size limit; overflow partitions and the future rule ([data.md](data.md)); spam is data for an observatory, and `lean` covers large kinds | integration tests on the overflow partitions | v0.2 |
-| Hostile reader of the API or the web | exhaust CPU, memory or disk with heavy requests; slow the writer | budget per request, refusal before work (422), reader limits and CPU share, quotas per token and per address ([Hostile reader](#hostile-reader)) | read-load and public-load tests ([code.md](code.md#load-test)); integration tests of 422 and 429 | v0.3, v0.4 |
-| Hostile reader | write through SQL or reach operator data | `reader` is read-only; operator resources need a token outside loopback; `/metrics` and the SQL port are never on the public listener ([Public mode](#public-mode)) | `reader_cannot_write`; `/v1/status` gives 401 in public mode | v0.3, v0.4 |
-| Hostile client behind or around a proxy | spoof its address to escape the per-address limit | forwarded headers only from `trusted_proxies` ([Public mode](#public-mode)) | trusted-proxy tests | v0.4 |
-| Compromised dependency | forge verification, leak data, run code at build time | few pinned dependencies, own verification, `cargo audit`, SBOM, attestations, least-privilege containers and engine users ([Supply chain](#supply-chain)) | T2 `cargo audit`; release workflow checks | v0.1, v0.5 |
-| Careless operator | open the instance to the network, leak a key, delete data by a typo | safe defaults and refusals ([Careless operator](#operator)) | refusal tests; `config check` tests | v0.3 |
+| Hostile event author | inject script or tracking into the web interface or a CSV; terminal escapes into logs or notifications | escaped output, no remote requests, CSP ([Output](#output)); no Nostr bytes in logs ([Logs](#logs)) or in notifications ([Outbound connections](#outbound)) | `hostile_content_is_inert`; `csv_cells_are_not_formulas`; `logs_hold_no_relay_bytes`; `notify_has_no_relay_bytes` | v0.1, v0.3, v0.6 |
+| Hostile event author | fill the store with absurd dates or huge events | one global event size limit; overflow partitions and the future rule ([data.md](data.md)); spam is data for an observatory | integration tests on the overflow partitions | v0.2 |
+| Hostile reader of the API, the web or SQL | exhaust CPU, memory or disk with heavy requests; slow the writer | budget per request, refusal before work (422), reader limits and CPU share, quotas per token and per address ([Hostile reader](#hostile-reader)) | read-load and public-load tests ([code.md#load-test](code.md#load-test)); integration tests of 422 and 429 | v0.3, v0.4, v0.6 |
+| Hostile reader | write through SQL or reach operator data | `reader` is read-only; every request needs a token in `private` mode, every operator resource in `public` mode; the peer address is never a boundary ([Public mode](#public-mode)) | `reader_cannot_write`; `private_requires_token`; `gateway_address_is_not_trusted`; `public_hides_operator_resources` | v0.3, v0.6 |
+| Hostile client behind or around a proxy | spoof its address to escape the per-address limit | forwarded headers only by the one trust rule: the declared `edge` subnet without its gateway address, plus `trusted_proxies` ([Public mode](#public-mode)) | trusted-proxy tests | v0.6 |
+| Anyone who sees the traffic (a relay operator, a network observer) | learn that a host runs BigBrotr and which version, and aim at a known flaw of that version | the `User-Agent` names the software and version on purpose, so a relay operator can limit or block the collector; a serious flaw ships as the security exception release ([Supply chain](#supply-chain)); no person is named unless `[identity]` is set ([Outbound connections](#outbound)) | `user_agent_is_fixed` | v0.3 |
+| Whoever reads a notification or learns an alert URL | learn secrets or relay content from alerts; post to the operator's chat; send false heartbeats | a notification holds the alert name, numbers, fix and docs link, relays by id and host only, no Nostr bytes, no secret; the heartbeat has no body; both URLs are secret files, never printed, logged, exported or backed up, because a false heartbeat can hide an outage from the operator's own receiver ([Secrets and keys](#secrets), [Outbound connections](#outbound)) | `notify_has_no_relay_bytes`; `notify_has_no_secrets`; `alert_urls_never_printed` | v0.3 |
+| Compromised download during an upgrade | swap `compose.yaml` and so the images | `upgrade` checks `compose.yaml` against `SHA256SUMS` of the release; every image is pinned by digest in that file; from v0.7 attestations ([deploy.md#upgrade](deploy.md#upgrade)) | `upgrade_checks_sha256sums` (a changed byte refuses the upgrade, exit 3, nothing written) | v0.3 |
+| Compromised dependency | forge verification, leak data, run code at build time | few pinned dependencies, own verification, `cargo audit`, SBOM, attestations, least-privilege containers and engine users ([Supply chain](#supply-chain)) | T2 `cargo audit`; release workflow checks | v0.1, v0.7 |
+| Careless operator | open the instance to the network, leak or lose a key, delete data by a typo, keep a backup on the same disk | safe defaults and refusals ([Careless operator](#operator)) | refusal tests; `config check` tests | v0.3 |
 
 Release: v0.1 onward, as in the table.
 
@@ -48,24 +55,25 @@ Decides: R-56.
 | Input | Limit (start value) | Over the limit | Where the rule lives |
 |---|---|---|---|
 | WebSocket message from a relay | 512 KiB; 2 MiB inside a NIP-77 session | request closed, gap marker, reconnect | [flow.md](flow.md) |
-| Event | one global size limit, `max_event_size`, 512 KiB (start value) | rejected with reason `too_large`, counted per relay | [config.md](config.md#event-size), [collect.md](collect.md) |
+| Event | one global size limit, `max_event_size`, 512 KiB (start value) | rejected with reason `too_large`, counted per relay | [config.md#event-size](config.md#event-size), [collect.md](collect.md) |
 | Event JSON | strict: valid UTF-8, no duplicate key, seven fields with the right types and forms | rejected with its reason; an unknown extra key is dropped and counted | [collect.md](collect.md) |
 | Invalid share per relay | more than 1% invalid ids or signatures | disconnect, wait from 15 min; the state does not change | [collect.md](collect.md) |
-| Live rate per relay | 500 events/s, burst 5,000 | the actor stops reading; TCP slows the relay | [flow.md](flow.md) |
+| Live rate per relay | 500 events/s, burst 5,000 | the actor stops reading; a pause longer than 10 s ends the live session (`interrupted`) and the gap is fetched again as `req` | [collect.md#live](collect.md#live) |
 | Silence inside a request | 30 s | gap marker; permit returned | [collect.md](collect.md) |
 | Keepalive | ping every 60 s; two missed answers | socket closed | [collect.md](collect.md) |
 | NIP-77 announced ids without body | 1 M per relay | the relay loses its NIP-77 credit | [collect.md](collect.md) |
-| NIP-11 document | 1 MiB | check `fail`, nothing stored past the limit | [census.md](census.md#checks) |
-| Relay URL | 2,048 characters, URL rules v1 | rejected | [census.md](census.md#url-rules) |
+| NIP-11 document | 1 MiB | check `fail`, nothing stored past the limit | [census.md#checks](census.md#checks) |
+| Relay URL | 2,048 characters, URL rules v1 | rejected | [census.md#url-rules](census.md#url-rules) |
+| Event reference on the command line or in the web box | hex, `note`, `nevent`, `naddr`, `kind:pubkey:d`, `npub`, `nprofile`; 1 KiB | exit 2 or `400 invalid-filter` | [cli.md#event](cli.md#event) |
 | HTTP request line and headers | 8 KiB URL, 16 KiB headers; header read timeout 10 s (start values) | 414, 431, or connection closed | this file |
-| POST body | 64 KiB | `413 body-too-large` | [api.md](api.md#errors) |
-| Filter lists | 1,000 values per list (start value); `limit` at most 500 | `400 invalid-filter` | this file; `limit` in [api.md](api.md#pagination) |
-| Cursor | at most 512 bytes after decoding (start value); the filter hash must match | `400 cursor-filter-mismatch` or `400 invalid-filter` | this file; hash in [api.md](api.md#pagination) |
-| Archive relay frames (v0.7) | 20 subscriptions per connection, 8 connections per client address ([api.md](api.md#archive-relay)); 128 KiB per client message, 1 MiB send buffer (start values, this file) | `CLOSED`, `NOTICE` or close | [api.md](api.md#archive-relay) |
+| POST body | 64 KiB | `413 body-too-large` | [api.md#errors](api.md#errors) |
+| Filter lists | 1,000 values per list (start value); `limit` at most 500 | `400 invalid-filter` | this file; `limit` in [api.md#pagination](api.md#pagination) |
+| Cursor | at most 512 bytes after decoding (start value); the filter hash must match | `400 cursor-filter-mismatch` or `400 invalid-filter` | this file; hash in [api.md#pagination](api.md#pagination) |
+| Archive relay frames (v0.9) | 20 subscriptions per connection, 8 connections per client address ([api.md#archive-relay](api.md#archive-relay)); 128 KiB per client message, 1 MiB send buffer (start values, this file) | `CLOSED`, `NOTICE` or close | [api.md#archive-relay](api.md#archive-relay) |
 
-Every parser of outside bytes has a fuzz target that runs every night ([code.md](code.md#fuzz)). A crash becomes an issue with the minimized input and then a unit test.
+Every parser of outside bytes has a fuzz target that runs every night ([code.md#fuzz](code.md#fuzz)). A crash becomes an issue with the minimized input and then a unit test.
 
-Release: v0.1; HTTP limits v0.3; relay frames v0.7.
+Release: v0.1; event references v0.3; HTTP limits v0.6; relay frames v0.9.
 
 Decides: R-50, R-26 (the reject list is the parser contract).
 
@@ -74,7 +82,7 @@ Decides: R-50, R-26 (the reject list is the parser contract).
 
 Threat: a relay URL, a NIP-11 redirect or a DNS answer makes a socket of `collect` or `census` reach loopback, the engines, the local network or a reserved range (server-side request forgery). The ClickHouse HTTP port on the same host is the obvious target.
 
-Rule: every connection to a relay and every HTTP request for NIP-11 or a directory goes through one function, `net::dial`, whose rules, address table and test vectors are in [census.md](census.md#dial-guard); [collect.md](collect.md#dial-guard) adds the rules of a relay socket (no redirect on the upgrade, certificate check). The URL rules reject literal special addresses and `localhost` before a URL enters the registry ([census.md](census.md#url-rules)). A mention is not permission to dial: only `active` relays and validation attempts are dialled.
+Rule: every connection to a relay and every HTTP request for NIP-11 or a directory goes through one function, `net::dial`, whose rules, address table and test vectors are in [census.md#dial-guard](census.md#dial-guard); [collect.md#dial-guard](collect.md#dial-guard) adds the rules of a relay socket (no redirect on the upgrade, certificate check). The URL rules reject literal special addresses and `localhost` before a URL enters the registry ([census.md#url-rules](census.md#url-rules)). A mention is not permission to dial: only `active` relays and validation attempts are dialled. The connections that the operator names (the notify URL, the backup target) never take a URL from a relay or an event, and do not go through the guard, because they may point to the operator's own network ([Outbound connections](#outbound)).
 
 | Case | Covered by |
 |---|---|
@@ -88,11 +96,38 @@ Rule: every connection to a relay and every HTTP request for NIP-11 or a directo
 | Overlay names | never resolved; the full name goes to the SOCKS5 proxy (`socks5h`) |
 | Tests that need loopback | the Cargo feature `test-dial`, never in a release build, which changes only the allow list of the guard; the release build job of hosted CI checks that the release binary refuses a host name that resolves to 127.0.0.1 with `blocked-address` ([collect.md#dial-guard](collect.md#dial-guard)) |
 
-Also covered, by the rules of [census.md](census.md#dial-guard): numeric host forms (`2130706433`, `0x7f.0.0.1`, `0177.0.0.1`, `127.1`), IPv6 zone ids, `fec0::/10` and `3fff::/20`, the addresses of the engine endpoints, and the final answers after a CNAME chain. A name with any blocked answer is refused.
+Also covered, by the rules of [census.md#dial-guard](census.md#dial-guard): numeric host forms (`2130706433`, `0x7f.0.0.1`, `0177.0.0.1`, `127.1`), IPv6 zone ids, `fec0::/10` and `3fff::/20`, the addresses of the engine endpoints, and the final answers after a CNAME chain. A name with any blocked answer is refused.
 
-Release: v0.1 (collect); v0.3 (URL rules v1, registry); v0.4 (census, NIP-11 redirects, Tor).
+Release: v0.1 (collect); v0.3 (URL rules v1, registry, the census `open` and `read` checks); v0.5 (NIP-11 redirects, directories, Tor).
 
 Decides: R-51.
+
+<a id="outbound"></a>
+## Outbound connections
+
+The complete list of connections an installation opens to other hosts. Nothing else leaves the host: no telemetry, no update check.
+
+| To | Opened by | When | What it sends | Guard |
+|---|---|---|---|---|
+| Relays (WebSocket upgrade, REQ, NIP-77) | collect, census; the CLI for `relay add` (validation), `relay probe`, `relay sync` and `relay check` | always (the CLI only when the operator runs one of these) | the requests of the collection; `User-Agent` below. The CLI dials through the same per-relay and per-host connection budget as the roles ([collect.md#limits](collect.md#limits)) | dial guard |
+| Relay NIP-11 documents and relay directories (HTTPS) | census | from v0.5 | a GET; `User-Agent` below | dial guard |
+| NIP-66 publication relays | census | only when publishing is on (v0.5) | events signed by the `identity_key` | dial guard |
+| Tor | collect, census through the `tor` service | only when `networks` holds `"tor"` (v0.5) | relay traffic to `.onion` relays | SOCKS5, names never resolved |
+| The notify URL | maintain | only when the secret file `notify_url` exists (v0.3) | a `bigbrotr.notify/1` POST when an alert starts and when it ends ([deploy.md#monitoring](deploy.md#monitoring)) | an operator secret; never from relay data |
+| The heartbeat URL | maintain | only when the secret file `heartbeat_url` exists (v0.3) | one GET with no body every 5 minutes (start value) while the verdict is not `fail` | an operator secret; never from relay data |
+| The backup target | ClickHouse (pieces), maintain and cli (manifest, PostgreSQL files) | only when `BIGBROTR_BACKUP_URL` is `s3://…` (v0.3) | the backup; credentials through the named collection `bb_backup` | an operator setting |
+| GitHub releases | cli | only during `bigbrotr upgrade` | GETs of `compose.yaml` and `SHA256SUMS` | fixed URL in the binary |
+| Let's Encrypt or another ACME server | the `proxy` service | only with the `proxy` profile (v0.6) | the certificate request for `BIGBROTR_DOMAIN` | Caddy |
+
+**What a relay sees.** Every WebSocket upgrade and every HTTP request to a relay or directory sends `User-Agent: bigbrotr/<version> (+https://bigbrotr.com/operators)`: one constant URL, the operators page of the documentation site ([product.md#project-choices](product.md#project-choices)), which says what BigBrotr asks, how often, how to rate-limit it and how to block it by this token. With `[identity] contact` set, the contact is added to the header ([config.md](config.md)). Never a browser `User-Agent` or a random one, and no other header names the installation. Keys are stable, never per session ([Secrets and keys](#secrets)): a relay operator can recognise and ban the installation, which is the honest form.
+
+**What a notification holds.** The heartbeat holds nothing: a GET with no body, the `User-Agent` above and no query added to the URL. An alert body holds the alert name, its value, the verdict, the fix, the docs link, the instance name, the BigBrotr version. A relay is named by its id and host, never by its full URL, because a URL is a stranger's text. No event bytes, no secret, no token, no file path of a secret.
+
+Tests: `user_agent_is_fixed` (the replay server records the header of every upgrade and HTTP request: it equals the constant form, with the contact only when `[identity] contact` is set); `notify_has_no_relay_bytes` (marker strings in relay URLs, content and `NOTICE` texts; a forced `SoleSourceHigh` and a forced `BackupLate` produce bodies with no marker); `notify_has_no_secrets` (the bodies hold no byte of any secret file); `no_other_outbound` (a run of at most one hour at v0.3, and the 7-day run at v1.0, record every destination that is not a relay, an alert URL or the backup target: none); `alert_urls_never_printed` (with marker URLs in both files, the output of `config check`, `status`, `doctor`, `/v1/config`, the logs, an export and a backup holds no byte of either URL; `status` and `config check` print `notify: on, heartbeat: on`).
+
+Release: v0.3; NIP-11, directories, publication and Tor v0.5; the proxy v0.6.
+
+Decides: R-56 (outbound connections), C-OUT-11.
 
 <a id="output"></a>
 ## Output
@@ -104,18 +139,19 @@ Rules:
 - Templates auto-escape every value (`askama`). No template marks outside data as safe. Event content is plain text, always.
 - Links are shown as text and never made clickable or fetched. No remote image, avatar, font or script: the avatar is generated from the pubkey. NIP-05 is shown as written and never fetched. The page never sends a request to another host.
 - Content over 4 KB is cut, with "show all" on its own URL. The signed event and NIP-11 documents are shown as escaped JSON text.
-- Bidirectional and invisible Unicode controls (U+202A to U+202E, U+2066 to U+2069, U+200B to U+200F) in names and URLs are shown as visible escapes.
+- Bidirectional and invisible Unicode controls (U+202A to U+202E, U+2066 to U+2069, U+200B to U+200F) in names and URLs are shown as visible escapes, in the web interface and in terminal output.
 - Headers on every HTML response: `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
 - JSON responses are `application/json` with `nosniff`; an error echoes input only as a JSON string cut at 256 characters.
-- CSV export: a cell that starts with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'`.
+- CSV output (`bigbrotr sql --out x.csv`, export): a cell that starts with `=`, `+`, `-`, `@`, tab or carriage return gets a leading `'`.
 
 Tests:
 
 - `hostile_content_is_inert`: a fixture event with `<script>`, `"><img src=x onerror=…>`, `javascript:` links, a remote image URL, U+202E, a 1 MB content and a kind 0 with HTML in `name`; the rendered event, author and relay pages contain no unescaped tag, no attribute from the content, no external URL in `src` or `href`, and the CSP header.
 - `csv_cells_are_not_formulas`: relay software `=HYPERLINK(…)` comes out with a leading `'`.
+- `terminal_output_is_inert`: `bigbrotr event` on the same fixture prints no control byte; U+202E comes out as a visible escape.
 - The demo snapshot is checked at each release with an HTML validator and the accessibility check ([web.md](web.md)).
 
-Release: v0.3.
+Release: v0.3 (terminal and CSV); v0.6 (web).
 
 Decides: R-52 (output), C-WEB-11.
 
@@ -124,11 +160,11 @@ Decides: R-52 (output), C-WEB-11.
 
 Threat: a log line that holds relay bytes can carry terminal escapes, control characters, secrets that users pasted in events, or illegal content; logs are copied into issues and support threads.
 
-Rule: no Nostr bytes in logs: no content, tags, relay URL, NIP-11 field, `NOTICE` or `CLOSED` text. A relay is its `RelayId`. The log helpers accept ids and counts, not relay strings ([code.md](code.md#logs)). Secrets never enter logs: tokens are logged by name, keys by public key.
+Rule: no Nostr bytes in logs: no content, tags, relay URL, NIP-11 field, `NOTICE` or `CLOSED` text. A relay is its `RelayId`. The log helpers accept ids and counts, not relay strings ([code.md#logs](code.md#logs)). Secrets never enter logs: tokens are logged by name, keys by public key, the alert targets by their name (`notify`, `heartbeat`) only, never their URL.
 
-Test: `logs_hold_no_relay_bytes` runs the replay server with marker strings in content, tags, URLs, NIP-11 documents, `NOTICE` and `CLOSED` reasons, captures the logs of `collect` and `census`, and fails if a marker appears. `secrets_not_logged` starts `serve` with a known token and the census with a known key file and greps the logs for both.
+Test: `logs_hold_no_relay_bytes` runs the replay server with marker strings in content, tags, URLs, NIP-11 documents, `NOTICE` and `CLOSED` reasons, captures the logs of `collect`, `census` and `maintain`, and fails if a marker appears. `secrets_not_logged` starts `serve` with a known token, the census with a known key file and maintain with known alert URLs and S3 secret, and greps the logs for all of them.
 
-Release: v0.1; census markers v0.4.
+Release: v0.1; census and maintain markers v0.3; NIP-11 markers and keys v0.5; tokens v0.6.
 
 Decides: R-52 (logs).
 
@@ -139,66 +175,84 @@ Threat: a script, an agent or a stranger sends requests that read billions of ro
 
 Rules:
 
-- Budget per request (rows, time, memory), compared with an estimate before the query runs; over budget: `422` with the fields to add. ClickHouse enforces the same values as hard limits ([api.md](api.md#budget)).
-- The ClickHouse user `reader` is read-only (`readonly = 2`), has fixed memory and threads per query, at most 16 concurrent queries, and the `reads` workload, which gets at most half of the CPU slots ([flow.md](flow.md#reader-limits), [api.md](api.md#sql-limits)). `serve`, the CLI reads and SQL users all run as `reader`.
-- Feeds and active authors read lookup and statistics tables; no API path scans the record ([api.md](api.md#read-paths)).
-- Quotas in rows read per minute: per token when the tokens file sets one; per client address for anonymous requests in `public` mode; at most 4 requests at once per address in `public` mode ([api.md](api.md#access)).
+- Budget per request (rows, time, memory), compared with an estimate before the query runs; over budget: `422` with the fields to add (exit 2 in the CLI). ClickHouse enforces the same values as hard limits ([api.md#budget](api.md#budget)).
+- The ClickHouse user `reader` is read-only (`readonly = 2`), has fixed memory and threads per query, at most 16 concurrent queries, and the `reads` workload, which gets at most half of the CPU slots ([flow.md#reader-limits](flow.md#reader-limits), [api.md#sql-limits](api.md#sql-limits)). `bigbrotr sql`, the CLI reads and `serve` for requests with a token run as `reader`. Anonymous requests in `public` mode run as the second read-only user `reader_public` (password in the secret file `ch_reader_public`), with lower limits of its own; nobody else gets its password ([api.md#sql-limits](api.md#sql-limits)).
+- Feeds and active authors read lookup and statistics tables; no API path scans the record ([api.md#read-paths](api.md#read-paths)).
+- Quotas in rows read per minute: per token when the tokens file sets one; per client address for anonymous requests in `public` mode; at most 4 requests at once per address in `public` mode ([api.md#access](api.md#access)).
 - HTTP timeouts: header read 10 s, idle keep-alive 60 s; at most 1,024 open connections per `serve` (start value).
-- The MCP `sql` tool runs only over stdio with a token, as `reader` ([api.md](api.md#mcp)).
+- Agents read through the official ClickHouse MCP server, which the documentation shows with the `reader` user, so it inherits every limit above. Own MCP tools are a later row ([ROADMAP.md](../../ROADMAP.md)).
 
-Tests: `budget_refuses_before_running` (a scan filter gets 422 and ClickHouse shows no started query); `reader_cannot_write` (INSERT, ALTER, DROP, CREATE as `reader` fail); `reader_cannot_raise_limits` (SET of memory, threads or workload fails); `quota_counts_rows` (429 after the token's rows); the read-load and public-load tests ([code.md](code.md#load-test)).
+Tests: `reader_cannot_write` (INSERT, ALTER, DROP, CREATE as `reader` fail); `reader_cannot_raise_limits` (SET of memory, threads or workload fails); `budget_refuses_before_running` (a scan filter gets 422 or exit 2, and ClickHouse shows no started query); `quota_counts_rows` (429 after the token's rows); the read-load and public-load tests ([code.md#load-test](code.md#load-test)).
 
-Release: v0.3; per-address quotas v0.4; MCP v0.7.
+Release: v0.3 (`reader` and its limits); v0.4 (budget in the query core); v0.6 (HTTP, quotas).
 
 Decides: R-53, R-27.
 
 <a id="public-mode"></a>
-## Public mode and trusted proxies
+## Access modes and trusted proxies
 
-Threat: an operator publishes a dashboard; strangers try to reach operator data, to escape limits by spoofing their address, or to read what the instance should not serve.
+Threat: an operator opens serve to the network or publishes a dashboard; strangers try to reach operator data, to escape limits by spoofing their address, or to read what the instance should not serve.
 
-Rules ([api.md](api.md#access), [config.md](config.md#serve)):
+Rules ([api.md#access](api.md#access), [config.md#serve](config.md#serve), [deploy.md#public](deploy.md#public)):
 
-- `public` serves the read-only API and the public web pages to anonymous requests. Never public: `/v1/status`, `/v1/config`, the status and configuration pages, SQL, the MCP `sql` tool, `/metrics`. A valid token gives the operator view.
-- `/metrics`, `/healthz` and `/readyz` listen on a separate port on the internal network only. ClickHouse and PostgreSQL publish no port ([deploy.md](deploy.md#hardening)).
-- The client address is the TCP peer. Only when the peer is in `trusted_proxies` (empty by default) does `serve` read `X-Forwarded-For` or `Forwarded`, and it takes the rightmost address that is not a trusted proxy. The per-address key is the IPv4 address or the IPv6 /64.
-- In `loopback` mode `serve` answers only peers on this machine, so a port published to the network by mistake gives strangers nothing ([api.md](api.md#access)).
+- The peer address is never a security boundary. Inside a container, Docker can replace a remote client's address with the gateway address (a published IPv6 port without `ip6tables`, rootless Docker, the userland proxy), so "this machine" cannot be told apart from a stranger by address. The token is the boundary.
+- `[serve] access = "private"` (default): every request needs a valid token, from any address, `127.0.0.1` included. `"public"`: anonymous requests may read the public API and pages; the operator resources need a token: `/v1/status`, `/v1/config`, the status and configuration pages, SQL. `/metrics` is never on the main port.
+- `init` writes one `ops` token. The CLI needs no token (it talks to the engines); `bigbrotr open` prints the login link. The browser exchanges the token at `/login` for a cookie that holds the token name and the expiry, signed with the key in the secret file `serve_cookie_key` (made by `init` when serve first needs it, v0.6). So a cookie survives a restart of serve; a cookie ends when its token leaves the tokens file (serve checks the name at each request), and every cookie ends when `serve_cookie_key` is made again (`init --secrets` after deleting it). The cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` behind TLS; the only POST routes are `/login` and `/logout`.
+- The port is published on `127.0.0.1` by default: a second wall, not the boundary.
+- `/metrics`, `/healthz` and `/readyz` listen on a separate port on the internal network only. PostgreSQL publishes no port; ClickHouse publishes only its HTTP port on `127.0.0.1`, for SQL as `reader` from the host. Every user that can log in through that port needs a password; the one user without a password, `canon_loader`, is refused there ([Secrets and keys](#secrets), [deploy.md#hardening](deploy.md#hardening)).
+- **The one trust rule for forwarded headers.** The client address is the TCP peer. `serve` reads `X-Forwarded-For` or `Forwarded` only from a trusted peer: an address of `BIGBROTR_EDGE_SUBNET` (the `edge` subnet that `compose.yaml` declares; only the `proxy` service is on it) other than the gateway address of that network, or an address of `[serve] trusted_proxies`. It takes the rightmost address that is not a trusted peer. The gateway is left out because Docker's userland proxy forwards a published port with the gateway as the source, so a stranger can arrive with it. `serve` cannot know whether the `proxy` profile is on, so the rule does not depend on it. The address keys only the per-address quotas; access never depends on it. [deploy.md#public](deploy.md#public), [api.md#access](api.md#access) and [config.md#serve](config.md#serve) cite this rule and keep no second copy. The per-address key is the IPv4 address or the IPv6 /64.
 - In `public` mode an event marked deleted (NIP-09) or expired (NIP-40) is served without content, tags and signature, as the archive relay does.
-- CORS is off unless `allowed_origins` names an origin. The browser session cookie is `HttpOnly`, `SameSite=Strict` and `Secure` behind TLS; the only POST routes are `/login` and `/logout`.
-- TLS is the job of a reverse proxy; `serve` warns at start when it listens on plain HTTP outside loopback.
+- CORS is off unless `allowed_origins` names an origin.
+- TLS is the job of the `proxy` profile or the operator's own reverse proxy; `serve` warns at start, and `doctor` warns, when `public` runs without a proxy in front.
 
-Tests: `public_hides_operator_resources` (anonymous `/v1/status`, `/v1/config`, `/status`, `/config` give 401; `/metrics` is not routed on the main port); `xff_ignored_from_untrusted_peer` (a spoofed header from a non-proxy peer does not change the rate-limit key); `xff_used_from_trusted_proxy` (the rightmost untrusted address is the key; a client-supplied left part is ignored); `loopback_refuses_remote_peer`; `public_withholds_deleted_content`; the public-load test.
+Tests: `xff_ignored_from_edge_gateway` (a request from the gateway address of `edge` with a spoofed header keeps the gateway as its rate-limit key); `private_requires_token` (in `private` mode every route gives 401 without a token, from `127.0.0.1`, from the Docker gateway address and from a remote IPv6 client through a `7070:7070` binding); `gateway_address_is_not_trusted` (a request from the gateway address gets no more than a remote one); `public_hides_operator_resources` (anonymous `/v1/status`, `/v1/config`, `/status`, `/config` give 401; `/metrics` is not routed on the main port); `cookie_survives_restart` (and dies when its token leaves the tokens file, and when `serve_cookie_key` changes); `xff_ignored_from_untrusted_peer` (a spoofed header from a peer outside `edge` and `trusted_proxies` does not change the rate-limit key); `xff_used_from_trusted_proxy` (the rightmost untrusted address is the key; a client-supplied left part is ignored); `public_withholds_deleted_content`; the public-load test.
 
-Release: v0.4 (`loopback` peer rule v0.3).
+Release: v0.6.
 
 Decides: R-54, C-OUT-4.
 
 <a id="secrets"></a>
 ## Secrets and keys
 
-| Secret | Who reads it | Where it lives | Rules |
-|---|---|---|---|
-| Engine passwords (`ch_admin`, `ch_collect`, `ch_census`, `ch_reader`, `pg_bigbrotr`) | each role only its own | files with fixed names in `BIGBROTR_SECRETS_DIR` (Docker secrets in Compose) ([deploy.md](deploy.md#secrets)) | never in environment values or in `bigbrotr.toml`; `init` writes them with mode 600 ([deploy.md](deploy.md#secrets)) |
-| API tokens | `serve` | the file named by `BIGBROTR_TOKENS_FILE` | refused when readable by group or others; compared in constant time; logged by name only |
-| NIP-66 monitor key | `census` only | `BIGBROTR_MONITOR_KEY_FILE`, in `compose.override.yaml` only | publishing needs the key and `enabled = true`; never in the automatic backup ([nip66.md](nip66.md)) |
-| Probe key | `census` only | `BIGBROTR_PROBE_KEY_FILE` | one per installation, separate from the monitor key; PostgreSQL keeps only the public key ([census.md](census.md#write-probe)) |
-| AUTH key | `collect` only | `BIGBROTR_AUTH_KEY_FILE` | used only to answer NIP-42 after a refused read; never publishes; never the monitor or probe key ([collect.md](collect.md)) |
-| Backup credentials | `maintain`, CLI | `backup_credentials` in `BIGBROTR_SECRETS_DIR` | never in the backup URL ([deploy.md](deploy.md#backup)) |
+| Secret | Who reads it | Where it lives | Rules | From |
+|---|---|---|---|---|
+| Engine passwords (`ch_admin`, `ch_collect`, `ch_census`, `ch_reader`, `pg_bigbrotr`; `ch_reader_public` from v0.6) | each role only its own (`serve` reads `ch_reader` and `ch_reader_public`); `migrate` all; `config env` reads `ch_admin` only to write its SHA-256 | files with fixed names in `BIGBROTR_SECRETS_DIR`, Compose secrets ([deploy.md#secrets](deploy.md#secrets)) | never in environment values, `.env` or `bigbrotr.toml`; written by `init` (`ch_reader_public` when serve first needs it); no copy off the host is needed. A new password takes effect in the place where its user lives: `admin` through `config env`, the SQL users through `migrate`, the PostgreSQL role through one `ALTER ROLE` over the local socket of its container ([deploy.md#secrets](deploy.md#secrets)) | v0.3; `ch_reader_public` v0.6 |
+| Backup credentials | `maintain`, cli | `backup_credentials`, one line `<key id> <secret>` | never in the backup URL; given to ClickHouse only as the named collection `bb_backup`, never in a query text ([deploy.md#backup](deploy.md#backup)). ClickHouse stores that collection in plain text in the data folder (`clickhouse/named_collections/`), so a copy of the data folder holds this credential: it must give access to the backup bucket only | v0.3 |
+| `identity_key` | `collect` when `auth = "on"`; `census` when NIP-66 publishing is on | `BIGBROTR_IDENTITY_KEY_FILE`, mounted only into the roles that use it | the installation's one name: it answers NIP-42 and signs NIP-66; stable, never per session; `[census.publish] key_file` overrides it for publication; written by `init` from v0.3, so the name exists before it is used; never in a backup | v0.3 (made); v0.5 (used) |
+| `probe_key` | `census` only, when the write probe is on | `BIGBROTR_PROBE_KEY_FILE` | made by `bigbrotr key new probe` when the probe is turned on; never the `identity_key` or the `key_file` key; its kind 0 never names the identity key ([census.md#write-probe](census.md#write-probe)) | v0.5 |
+| Serve tokens | `serve`; cli prints the login link | `serve_tokens`, one line per token: `name secret [rows-per-minute]` | compared in constant time; logged by name only; `init` writes the `ops` token | v0.6 |
+| Cookie key | `serve` only | `serve_cookie_key`, 32 random bytes as 64 hex characters on one line | the MAC key of the session cookie; made by `init` when serve first needs it; never derived from another secret | v0.6 |
+| Alert targets `notify_url`, `heartbeat_url` | `maintain` only | `BIGBROTR_NOTIFY_URL_FILE`, `BIGBROTR_HEARTBEAT_URL_FILE`; each optional, mounted only when its file exists ([deploy.md#monitoring](deploy.md#monitoring)) | one `https://` or `http://` URL on one line, then at most one newline; a chat or webhook URL is a credential, so never a key of `bigbrotr.toml` or a line of `.env`; `config check` and `status` print only `on` or `off`; a failed request is logged with the target name (`notify`, `heartbeat`) and the HTTP status, never the URL; written by the operator with an editor or from standard input, never with the URL as a command argument, so it stays out of the shell history ([deploy.md#monitoring](deploy.md#monitoring)) | v0.3 |
 
-Key file loading, for every secret file (passwords, keys, tokens, credentials): a regular file (not a FIFO, socket or device), owned by the running user, not readable by group or others (mode 0400 or 0600), at most 4 KiB read. Anything else stops the role with exit 2 and the reason. The configuration page, `/v1/config`, `config check`, exports and backups never show or copy a secret. After a restore from backup, NIP-66 publishing stays off until the operator turns it on again, so no event is signed with a `created_at` older than one already published.
+**Two stated exceptions.** Secrets are never read except by the role that uses them, and no secret is stored outside `secrets/`, with two exceptions, each for a reason the engine gives:
 
-Tests: `key_file_rules` (group-readable, FIFO, oversized and missing files refused with exit 2); `keys_are_distinct` (the same key in two roles is a `config check` error); `config_view_has_no_secrets`; `backup_has_no_keys`.
+- `config env` reads `secrets/ch_admin` and writes its SHA-256 (`password_sha256_hex`) into the generated `deploy/clickhouse/users.d`. ClickHouse refuses to change a user that a configuration file defines (`ACCESS_STORAGE_READONLY`), so `admin` must be defined there; the file holds a hash, never the password, and has mode 0600.
+- ClickHouse keeps the named collection `bb_backup` in plain text in the data folder (above; measured on 26.8.59.11: `clickhouse/named_collections/bb_backup.sql`, mode 0640, while `system.query_log` and `system.named_collections` show `[HIDDEN]`).
 
-Release: v0.3 (engine secrets, tokens); v0.4 (monitor, probe and AUTH keys).
+**One user without a password.** The ClickHouse user `canon_loader` is defined in the generated `deploy/clickhouse/users.d` with no password, `networks` `127.0.0.1` and `::1` only, and one grant: `SELECT` on `bigbrotr.relay_canon`. The dictionary that maps relay addresses to canonical relays reads its source as this user ([data.md#canonical](data.md#canonical)), because the `default` user is removed and a dictionary source names its user. It has no password because the table holds no secret (relay ids and versions) and no client outside the ClickHouse container can log in as it: a login from the published port or from another container fails with `AUTHENTICATION_FAILED`, and a `SELECT` of any other table fails with `ACCESS_DENIED` (measured on 26.8.59.11). A password would be a secret in a configuration file, which is worse.
 
-Decides: R-36 (probe key separate from the publication key), R-39 (dedicated AUTH key).
+**Key file format.** One key per file: `nsec1…` (NIP-19) or 64 lowercase or uppercase hex characters, then at most one newline. Nothing else: no `npub`, no second line, no spaces. The `key` commands write this form.
+
+**File rules,** for every secret file (passwords, keys, tokens, credentials, alert URLs): a regular file (not a FIFO, socket or device), owned by the running uid, not readable by group or others (mode 0400 or 0600), at most 4 KiB read. Anything else stops the role with exit 2 and the reason. Under Compose this holds by construction: every service runs as the operator's uid, which owns the files ([deploy.md#secrets](deploy.md#secrets)).
+
+**One separation rule.** The `probe_key` differs from the `identity_key` and from the key of `[census.publish] key_file`, so a probe event never names the installation. `config check` refuses a probe key equal to either (exit 2).
+
+**The key commands** ([cli.md#key](cli.md#key)). `key show` prints npubs only, never a secret. `key new identity|probe` keeps the old file as `<name>.old-<UTC date>` (mode 0600), warns that relays which allow-listed the old key must be told, and asks for confirmation. `key import identity <file>` checks the format and the file rules before it copies. `init`, `key new` and `doctor` say which files need a copy off the host: the keys, and no other secret.
+
+The configuration page, `/v1/config`, `config check`, exports, backups and notifications never show or copy a secret. After a restore from backup, NIP-66 publishing stays off until the operator turns it on again, so no event is signed with a `created_at` older than one already published.
+
+Tests: `canon_loader_local_only` (with the release Compose: `canon_loader` logs in from inside the ClickHouse container and reads `relay_canon`; from the host port and from the `collect` container the login fails; a read of another table fails); `key_file_rules` (group-readable, FIFO, oversized and missing files refused with exit 2); `key_file_format` (`nsec` and hex accepted; `npub`, 63 hex characters, a space inside and two lines refused); `probe_key_is_not_identity_key` (the same key in the probe file and in the identity or `key_file` file is a `config check` error); `secrets_readable_under_compose` (the release Compose run as a non-root host user: each role reads its own secret files, mode 0600); `config_view_has_no_secrets`; `backup_has_no_keys`; `s3_credentials_not_in_query_log` (after a backup and a verify step to S3, `system.query_log` and the logs hold no byte of the secret).
+
+Release: v0.3 (engine secrets, backup credentials, alert targets, the `identity_key` made by `init`, `canon_loader`); v0.5 (the keys used, the `probe_key`); v0.6 (tokens, `ch_reader_public`, `serve_cookie_key`).
+
+Decides: R-36 (probe key separate from the publication key), R-39 (the identity key answers AUTH).
 
 <a id="containers"></a>
 ## Containers
 
-The rules are in [deploy.md](deploy.md#hardening): BigBrotr containers run as user 10001, with a read-only root file system, a small `/tmp` tmpfs, all capabilities dropped and `no-new-privileges`; images pinned by digest; a memory limit per service; each service gets only its own secrets; engines publish no port; the systemd unit drops every capability. The image holds the static binary and CA certificates only: no shell, no package manager, no curl.
+The rules are in [deploy.md#hardening](deploy.md#hardening): BigBrotr containers and both engines run as the operator's uid (never root), BigBrotr containers with a read-only root file system, a small `/tmp` tmpfs, all capabilities dropped and `no-new-privileges`; images pinned by digest in the release `compose.yaml`; a memory limit per service; each service gets only its own secrets; PostgreSQL publishes no port and ClickHouse only its HTTP port on `127.0.0.1`. The image holds the static binary and CA certificates only: no shell, no package manager, no curl.
 
-Test: a CI job starts the release `compose.yaml` and checks these settings on the running containers (`docker inspect`: user, read-only root, capabilities, security options, published ports). The release image refuses `wss://127.0.0.1` (no `test-dial`).
+Test: a CI job starts the release `compose.yaml` as a non-root host user and checks these settings on the running containers (`docker inspect`: user, read-only root, capabilities, security options, published ports) and that each role read its secrets. The release image refuses `wss://127.0.0.1` (no `test-dial`).
 
 Release: v0.3.
 
@@ -207,15 +261,15 @@ Decides: R-55 (containers).
 <a id="supply-chain"></a>
 ## Supply chain and releases
 
-- Exact dependency versions in one list; a new dependency needs a `DECISIONS.md` row ([code.md](code.md#dependencies)). Few dependencies in the hot path; no `nostr-sdk`; verification on `sha2` and `secp256k1` directly, with no library cache (RUSTSEC-2026-0224).
+- Exact dependency versions in one list; a new dependency needs a `DECISIONS.md` row ([code.md#dependencies](code.md#dependencies)). Few dependencies in the hot path; no `nostr-sdk`; verification on `sha2` and `secp256k1` directly, with no library cache (RUSTSEC-2026-0224).
 - `cargo audit` on every push to `dev` (T2). An advisory opens an issue at once.
 - `unsafe_code = "forbid"` in the workspace.
-- Engine users have least privilege: `collect` SELECT and INSERT on `bigbrotr`; `census` INSERT only on its tables; `reader` SELECT only; `admin` only for `migrate`, `maintain` and restore.
+- Engine users have least privilege: `collect` SELECT and INSERT on `bigbrotr`; `census` INSERT only on its tables; `reader` and `reader_public` SELECT only, under their profiles; `canon_loader` SELECT on `bigbrotr.relay_canon` only, from inside the ClickHouse container only; `admin` only for `migrate`, `maintain` and restore.
 - The release workflow is the only place that builds release artefacts, from a commit whose T2 run is green, without `test-dial`.
-- Each release attaches `SHA256SUMS`; from v0.5 every binary and the image also carry an SBOM (SPDX JSON) and a build provenance attestation (GitHub artifact attestations, Sigstore), verifiable with `gh attestation verify` ([deploy.md](deploy.md#signed-releases)).
-- After the first installable release, the one exception to "no patch releases" is a serious security or data-loss defect ([product.md#releases](product.md#releases)).
+- Each release attaches `SHA256SUMS`, and `bigbrotr upgrade` checks `compose.yaml` against it; from v0.7 every binary, `compose.yaml` and the image also carry an SBOM (SPDX JSON) and a build provenance attestation (GitHub artifact attestations, Sigstore), verifiable with `gh attestation verify` ([deploy.md#signed-releases](deploy.md#signed-releases)).
+- From v1.0, the one exception to "no patch releases" is a serious security or data-loss defect ([deploy.md#upgrade](deploy.md#upgrade)).
 
-Release: v0.1 (pins, audit); v0.3 (`SHA256SUMS`); v0.5 (SBOM, attestations).
+Release: v0.1 (pins, audit); v0.3 (`SHA256SUMS`, checked by `upgrade`); v0.7 (SBOM, attestations).
 
 Decides: R-55 (signed releases with a list of dependencies), R-21, R-45 (security exception).
 
@@ -224,30 +278,45 @@ Decides: R-55 (signed releases with a list of dependencies), R-21, R-45 (securit
 
 | Mistake | What stops it |
 |---|---|
-| Publishes the port to the network in `loopback` mode | `serve` answers only peers on this machine ([api.md](api.md#access)) |
-| Sets `token` mode without tokens | `serve` refuses to start |
+| Publishes the serve port to the network by mistake | every request needs a token in `private` mode, every operator resource in `public` mode; the address of the caller grants nothing ([Access modes](#public-mode)) |
+| Deletes the tokens file | `serve` refuses to start; `init --secrets` writes a new `ops` token |
 | Leaves a tokens or key file readable by others | the role refuses to start (exit 2) |
-| Puts a secret in an environment value or the TOML | `config check` reports it; secrets are read only from files |
-| Mounts a NIP-66 key and forgets `enabled`, or the reverse | configuration error (exit 2): nothing is published by mistake |
-| Removes a kind from the file | the file never deletes: `config check` prints the `prune` command; `prune` shows what it would delete and asks ([config.md](config.md#prune-keep)) |
-| Runs plain HTTP outside loopback | a warning at start and in `doctor` |
+| Puts a secret in an environment value, `.env` or the TOML | `config check` reports it; secrets are read only from files |
+| Uses the identity key or the `key_file` key as the probe key | `config check` error (exit 2): the separation rule of [Secrets and keys](#secrets) |
+| Loses the `identity_key` | `init`, `key new` and `doctor` name it as the one file to copy off the host; a lost key means a new name on every relay, not lost data |
+| Turns on publishing or AUTH without the key file | configuration error (exit 2) that names `bigbrotr key new identity` (an installation made by `init` already has it): nothing is published or signed by mistake |
+| Points the backup at the data disk | `backup run` and `doctor` refuse a `file://` target on the same file system as the ClickHouse data (exit 2) |
+| Upgrades with no backup | `upgrade` asks for confirmation without a target; with a target, `migrate` refuses a migration without the `pre-<version>` backup unless `--no-backup` |
+| Removes a kind from the file | the file never deletes: `config check` prints the `prune` command; `prune` shows what it would delete and asks ([config.md#prune-keep](config.md#prune-keep)) |
+| Runs `public` without TLS | a warning at start and in `doctor` |
 | Runs two `collect` on one database | the second exits on the PostgreSQL advisory lock ([collect.md](collect.md)) |
+| Sets no alert target or no backup target | the `setup` line of `status` and `doctor` names each gap with the command that closes it; a gap never sets the verdict, so a real warning is not hidden behind it ([deploy.md#setup-gaps](deploy.md#setup-gaps)) |
+| Turns on the `proxy` profile without `BIGBROTR_DOMAIN` | `config check` exit 2; Compose itself still runs, because the variable is optional in `compose.yaml` |
+| Changes `pg_bigbrotr` and expects the engine to follow | the file alone changes nothing on an existing data folder; `doctor` names the failed login, and [deploy.md#secrets](deploy.md#secrets) gives the one command |
+| Puts an alert URL in `bigbrotr.toml` | there is no such key: `config check` names the unknown key and the secret file that takes the URL (exit 2) |
 
-Release: v0.3; `prune` v0.4.
+Release: v0.3; key rows v0.5; serve rows v0.6.
 
 Decides: R-14 (no deletion by a typo), R-07.
 
 <a id="exit-tests"></a>
-## What each release must pass
+## What each stage must pass
 
-| Release | Security exit tests |
+The security row of each exit table in [../EXIT.md](../EXIT.md) runs these tests: the row "Security exit tests" of [v0.1](../EXIT.md#v0.1), [v0.2](../EXIT.md#v0.2), [v0.3](../EXIT.md#v0.3), [v0.4](../EXIT.md#v0.4), [v0.5](../EXIT.md#v0.5), [v0.6](../EXIT.md#v0.6), [v0.7](../EXIT.md#v0.7) and [v0.9](../EXIT.md#v0.9), all fast checks in `tools/gate full`; v0.8 and v0.10 add no security test. Each test passes or fails by its own assertion; [../EXIT.md](../EXIT.md) holds every other pass value, and this file keeps no copy.
+
+| Stage | Security exit tests |
 |---|---|
 | v0.1 | dial guard vectors (with the additions above); release image refuses `wss://127.0.0.1`; differential verification test; fuzz targets `event_parse`, `relay_msg`, `url_canonical` in the nightly job with no open crash; `logs_hold_no_relay_bytes`; lints and `unsafe_code = "forbid"`; `cargo audit` clean |
-| v0.2 | replay hostile modes `Flood`, `Huge`, `BadSigs`, `ForgedCopy`, `Slow`, `SameSecond`, `Advertise`, `AdvertisePopular`, `Malformed`, `NoPong`; load test row 5; `neg_msg` fuzz target |
-| v0.3 | URL rules v1 vectors; `reader_cannot_write`, `reader_cannot_raise_limits`; `budget_refuses_before_running`; `loopback_refuses_remote_peer`; token mode refusal; `hostile_content_is_inert`, CSP, `csv_cells_are_not_formulas`; `key_file_rules` for tokens; container settings check; read-load test; fuzz targets `http_filter`, `cursor`, `nip19` |
-| v0.4 | `public_hides_operator_resources`, `public_hides_secret_paths`, trusted-proxy tests, `public_withholds_deleted_content`, public-load test; NIP-11 fetch and redirects through the guard; overlay names never resolved; replay mode `CatchAll`; `keys_are_distinct`, `key_file_rules` for the three keys, `backup_has_no_keys`; `nip11_doc` fuzz target |
-| v0.5 | SBOM and attestations on every artefact, verified by a script on the release; the independent review of every mechanism of [code.md](code.md#critical); no open fuzz crash, no open advisory |
-| v0.7 | archive relay limits and `relay_client_msg` fuzz target; MCP `sql` refused without a token; search refusal over budget |
+| v0.2 | replay hostile modes `Flood`, `Huge`, `BadSigs`, `ForgedCopy`, `Slow`, `SameSecond`, `Advertise`, `AdvertisePopular`, `Malformed`, `NoPong`, `HideFromSet`, `EmptyAnswer` (spot checks), `Refuse`, `DropWhenUnread`; `spot::restricted_never_sampled`; load test row 5; `neg_msg` fuzz target |
+| v0.3 | URL rules v1 vectors; `reader_cannot_write`, `reader_cannot_raise_limits`; `terminal_output_is_inert`, `csv_cells_are_not_formulas`; `key_file_rules` for engine secrets, backup credentials, alert URLs and the `identity_key`; `key_file_format`; `secrets_readable_under_compose`; container settings check; `user_agent_is_fixed`; `notify_has_no_relay_bytes`, `notify_has_no_secrets`, `alert_urls_never_printed`; `no_other_outbound` on a run of at most one hour (the 7-day form is a v1.0 row); `backup_has_no_keys`; `s3_credentials_not_in_query_log`; `upgrade_checks_sha256sums`; `canon_loader_local_only`; `presence::restricted_is_unknown`; census and maintain markers in `logs_hold_no_relay_bytes`; the flood test past the history guard; fuzz target `nip19` (every event reference form) |
+| v0.4 | `budget_refuses_before_running` in the query core; fuzz targets `filter_json` (the NIP-01 filter of `query`) and `cursor` |
+| v0.5 | NIP-11 fetch and redirects through the guard; overlay names never resolved; replay mode `CatchAll`; `key_file_format` and `key_file_rules` for the `probe_key`, `probe_key_is_not_identity_key`; `secrets_not_logged` with keys; `nip11_doc` fuzz target |
+| v0.6 | `private_requires_token`, `gateway_address_is_not_trusted`, `xff_ignored_from_edge_gateway`, `public_hides_operator_resources`, `public_hides_secret_paths`, `cookie_survives_restart`, `key_file_rules` for `ch_reader_public` and `serve_cookie_key`, trusted-proxy tests, `public_withholds_deleted_content`, `quota_counts_rows`; `hostile_content_is_inert`, CSP; read-load and public-load tests; `secrets_not_logged` with tokens; fuzz target `http_filter` |
+| v0.7 | SBOM and attestations on every artefact, verified by a script on the release; the independent review of every critical mechanism of [code.md#critical](code.md#critical) outside the record path; every row of the threat model has its test; no open fuzz crash, no open advisory |
+| v0.9 | archive relay limits and `relay_client_msg` fuzz target; search refusal over budget |
+| v1.0 | the security review of the whole: every row of the threat model with its test passing, every stage's tests of this table passing on the v1.0 build, no open fuzz crash, no open advisory ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
+
+The independent review of the record path (chain, verification, dedupe, URL identity, backup, restore) is row 14 of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
 Release: as in the table.
 

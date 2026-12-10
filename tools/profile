@@ -6,7 +6,8 @@ usage: tools/profile                       the values, the row of each parameter
                                            and tools/publish-issues read it
        tools/profile --apply               write model and effort into .claude/agents/*.md and .claude/settings.json
        tools/profile --check [--offline]   the caps, the front matter, warnings; exit 1 on a failure
-       tools/profile --measure-host        tools/gate full in 1..lanes clean checkouts at once; writes host_slots
+       tools/profile --measure-host        tools/gate full in 1..lanes clean checkouts at once; writes host_slots,
+                                           and gate_kb from the first gate, which runs alone
        tools/profile --matrix              the matrix as Markdown (docs/0-profile.md of the playbook holds the same)
        tools/profile --self-test
 
@@ -15,10 +16,14 @@ tools/project.json is the owner's choice, read as committed: a working copy that
   budget       low | mid | high         low: Pro, Team standard; mid: Max, Team premium; high: Ultra
   stakes       normal | high            high: a silent defect can cost a user what cannot be got back
   host_slots   full gates this host runs at once, the slowest under twice one alone (--measure-host)
-  open_issues  0 = 10 per lane plus 10; a number replaces it after a measurement
+  open_issues  0 = the issues of the whole train at the scale (small 50, medium 300, large 900): the planner
+               publishes every stage whose specification is decided; a number replaces it after a measurement
   project      the number of the GitHub Project, or 0
   owner        the owner's GitHub login: with the login of gh, the only authors whose PRs and comments the tools trust
 Optional keys (BigBrotr: DECISIONS.md, the process rows):
+  gate_kb      the peak memory of one full gate in KB (--measure-host): the largest sum of the resident set sizes of
+               the gate's process tree, sampled every 0.2 s. Without it the gate memory is assumed: the LIMIT of
+               tools/gate.
   models       role -> "model/effort", over the matrix. Roles: coordinator, deep (planner, reviewer plan mode), review
                (reviewer pr mode), workers (implementer), sweeper, light, critical (an issue with the label critical),
                escalation (a fix after three failed rounds, the milestone dogfood). critical and sweeper default to
@@ -32,16 +37,27 @@ Workers (W): C = min(lanes, the worker ceiling of the budget, host_slots), S = m
 the PRs merged with no drop by the train; (c) the median gate time of the last 10 trains over twice the median of
 the 10 before; (d) more than 1 fix per merged PR. Two or more signals: W = 1. One: W = S - 1, at least 1. None:
 W = S; while READY issues wait, min(C, S + floor((n - 10) / 10)), n = merged PRs since the last drop or fix.
---check also refuses more memory than the host has: MEM_KB of tools/longrun plus host_slots times the "ulimit -v"
-of LIMIT in tools/gate, over 90% of RAM; not on hosted CI (CI set), whose runners are not this host. The thresholds
-are choices, not measurements.
+Staging is the `memory` of the [resources] table of the staging bigbrotr.toml (BB_STAGING, default
+/work/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. gate_slots =
+min(host_slots, floor((90% of RAM - engines - staging) / gate)): C uses it, and tools/gate runs at most that many.
+gate = gate_kb x GATE_MARGIN (1.25, start value) when gate_kb is measured, else the "ulimit -v" of LIMIT in tools/gate
+("gate memory: assumed"); LIMIT stays the hard limit of each gate process either way.
+--check refuses more memory than the host has, from the real limits, against 90% of RAM: (1) gate_slots (at least 1)
+times gate, plus the development engines (the mem_limit lines of compose.yaml), plus staging; (2) the largest tools/longrun job (MEM_KB plus its STACK_KB) beside one full gate, the engines and STAGING_KB.
+When (2) does not fit with the staging of the file, a warning says the job waits in the queue (tools/longrun starts a
+job only when MemAvailable holds it). Not on hosted CI (CI set), whose runners are not this host. While a job runs
+(.git/longrun/hold), C falls by the full-gate slots that the job takes beyond the free room of (1). The thresholds are
+choices, not measurements.
 """
-import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
+import argparse, ast, datetime, json, math, os, re, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STAGING_FILE = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the size of staging, per release
 VALUES = {"scale": ("small", "medium", "large"), "budget": ("low", "mid", "high"), "stakes": ("normal", "high")}
 KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "owner"}
-OPTIONAL = {"models", "review", "close"}
+OPTIONAL = {"models", "review", "close", "gate_kb"}
+GATE_MARGIN = 1.25    # gate = the measured peak of one full gate x this (start value)
+SAMPLE_S = 0.2        # the sampling interval of the gate's memory
 ROLES = ("coordinator", "deep", "review", "workers", "sweeper", "light", "critical", "escalation")
 MODEL = re.compile(r"(opus|sonnet|haiku|fable)/(low|medium|high|xhigh|max)")
 MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
@@ -53,7 +69,7 @@ MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
             "one sweeper run, code+drift+tests; the owner's run is the dogfood; the retrospective is the \"what slipped\" lines",
             "reviewer milestone mode (dogfood); sweeper code, sweeper tests; planner retrospective with process numbers",
             "as medium, + sweeper ci"),
-        "Wave and default due date, days": ("7", "14", "14")},
+        "Open issues, the whole train (open_issues 0)": ("50", "300", "900")},
     "budget": {
         "Deep roles: planner, reviewer plan and milestone modes, escalation": ("opus/xhigh", "opus/xhigh", "fable/high"),
         "Workers: implementer (also fixes), sweeper": ("sonnet/high", "opus/high", "opus/high"),
@@ -74,10 +90,12 @@ PREFIXES = CLOSE["large"]
 PROTECTED = {"normal": ["tests/acceptance", ".claude/settings.json", ".claude/hooks", "tools/project.json"],
              "high": ["tests/acceptance", ".claude", ".github", "tools"]}
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
-# Every file an agent reads at its start: 700 words; LOOP.md 1,100; a missing ARCHITECTURE.md or LOOP.md is allowed.
-WORDS = {"AGENTS.md": 700, "docs/LOOP.md": 1100, "ROADMAP.md": 1700, "docs/ARCHITECTURE.md": 2000}  # BigBrotr: ROADMAP 1,700 (DECISIONS.md)
-AGENT_WORDS = 700     # each file of .claude/agents/
-OPEN_MILESTONES = 3   # the current one, the next one, one for a pull-ahead issue
+# Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
+# docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone (DECISIONS.md, word caps).
+WORDS = {"AGENTS.md": 900, "docs/LOOP.md": 1300, "ROADMAP.md": 1700, "docs/ARCHITECTURE.md": 2600}
+OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
+AGENT_WORDS = 900     # each file of .claude/agents/
+OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
 LIMIT_DAYS = 7        # a usage limit lowers the ceiling by 2 for this many days: about one quota week
 STAMP = re.compile(r"^--- (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) (.*)")
 
@@ -104,6 +122,8 @@ def load(root):
     bad += ["%s=%r" % (k, own[k]) for k in ("host_slots", "open_issues", "project") if not isinstance(own[k], int) or own[k] < 0]
     if own["host_slots"] == 0:
         bad.append("host_slots=0")
+    if "gate_kb" in own and (not isinstance(own["gate_kb"], int) or own["gate_kb"] <= 0):
+        bad.append("gate_kb=%r" % own["gate_kb"])
     if not isinstance(own["owner"], str) or not re.fullmatch(r"[A-Za-z0-9-]+", own["owner"]):
         bad.append("owner=%r" % own["owner"])
     models = own.get("models", {})
@@ -117,10 +137,10 @@ def load(root):
     return own
 
 
-def lanes(root):  # the first cell of each row of the table under "## Lanes" of ROADMAP.md (as tools/next reads it)
-    path = os.path.join(root, "ROADMAP.md")
+def lanes(root, heading="Lanes"):  # the first cell of each row of the table under "## <heading>" of ROADMAP.md (as
+    path = os.path.join(root, "ROADMAP.md")  # tools/next reads it)
     text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-    part = re.search(r"^## Lanes\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    part = re.search(r"^## %s\b[^\n]*\n(.*?)(?=^## |\Z)" % heading, text, re.M | re.S)
     cells = [l.split("|")[1].strip() for l in (part.group(1) if part else "").splitlines() if l.startswith("|")]
     return [c for c in cells[2:] if c and not c.startswith("<")]
 
@@ -189,7 +209,10 @@ def profile(root, log=None, now=None):
     limit = limited(log, now)
     ceiling = int(cell("budget", "Worker ceiling", own["budget"]))
     ceiling = max(1, ceiling - 2) if limit else ceiling
-    c = min(max(len(lane_list), 1), ceiling, own["host_slots"])
+    slots = gate_slots(root, own["host_slots"])
+    c = min(max(len(lane_list), 1), ceiling, slots)
+    taken = held_slots(root, slots)
+    c = max(1, c - taken)
     w = workers(log, c, now)
     model = lambda param, row: cell(param, row, own[param])
     models = {"coordinator": FIXED["coordinator"], "deep": model("budget", "Deep roles: planner, reviewer plan and milestone modes, escalation"),
@@ -198,10 +221,10 @@ def profile(root, log=None, now=None):
               "review": model("stakes", "Reviewer PR mode")}
     models.update(own.get("models", {}))
     models = dict({"critical": models["workers"], "sweeper": models["workers"], "escalation": models["deep"]}, **models)
-    return dict(own, **w, lanes=len(lane_list), ceiling=ceiling, C=c, S=min(c, 3), limit=limit, review=own.get("review", "risk"),
+    return dict(own, **w, lanes=len(lane_list), ceiling=ceiling, gate_slots=slots, C=c, S=min(c, 3), limit=limit, held_slots=taken, review=own.get("review", "risk"),
                 protected=PROTECTED[own["stakes"]], owner_paths=OWNER_PATHS,
-                open_issues=own["open_issues"] or 10 * max(len(lane_list), 1) + 10,
-                wave_days=int(model("scale", "Wave and default due date, days")), close=own.get("close") or CLOSE[own["scale"]],
+                open_issues=own["open_issues"] or int(model("scale", "Open issues, the whole train (open_issues 0)")),
+                open_milestones=len(lanes(root, "Release train")) or OPEN_MILESTONES, close=own.get("close") or CLOSE[own["scale"]],
                 models=models)
 
 
@@ -210,12 +233,17 @@ def report(p):
     for param in VALUES:
         rows.append("%-8s %s" % (param, "; ".join("%s: %s" % (r, cell(param, r, p[param])) for r in MATRIX[param])))
     rows.append("models   " + ", ".join("%s %s" % kv for kv in sorted(p["models"].items())) + "; review " + p["review"] + "; close " + ", ".join(p["close"]))
-    reason = "lanes %d, ceiling %d, host_slots %d; signals: %s" % (p["lanes"], p["ceiling"], p["host_slots"], ", ".join(p["signals"]) or "none")
+    reason = "lanes %d, ceiling %d, gate slots %d of host_slots %d%s; signals: %s" % (p["lanes"], p["ceiling"], p["gate_slots"], p["host_slots"],
+        ", %d taken by a long run" % p["held_slots"] if p.get("held_slots") else "", ", ".join(p["signals"]) or "none")
     rows.append("workers  %d now (%d while READY issues wait), C %d: %s; %d merged since the last drop or fix" % (
         p["workers"], p["workers_raised"], p["C"], reason, p["merged_since_rework"]))
     rows.append("limit    " + ("none in the last %d days" % LIMIT_DAYS if not p["limit"] else
                                "usage limit at %s: the ceiling is 2 lower for %d days" % (p["limit"], LIMIT_DAYS)))
-    rows.append("caps     open issues %d; open milestones %d; words %s" % (p["open_issues"], OPEN_MILESTONES, ", ".join("%s %d" % kv for kv in WORDS.items())))
+    kb, source = gate_memory(ROOT)
+    rows.append("memory   " + ("gate memory: none (tools/gate sets no LIMIT)" if kb is None else
+                               "gate memory: %s, %d KB per full gate%s" % (source, kb, "" if source == "measured" else
+                               " (LIMIT of tools/gate; tools/profile --measure-host measures it)")))
+    rows.append("caps     open issues %d; open milestones %d; words %s" % (p["open_issues"], p["open_milestones"], ", ".join("%s %d" % kv for kv in WORDS.items())))
     return "\n".join(rows)
 
 
@@ -273,10 +301,10 @@ def check(root, p, offline):
         path = os.path.join(root, name)
         if os.path.exists(path):
             rows.append((name, len(open(path, encoding="utf-8").read().split()), cap))
-        elif name != "docs/ARCHITECTURE.md":
+        elif name not in OPTIONAL_FILES:
             rows.append((name, None, cap))
     if not offline:
-        rows += [("open issues", gh_count("issues"), p["open_issues"]), ("open milestones", gh_count("milestones"), OPEN_MILESTONES)]
+        rows += [("open issues", gh_count("issues"), p["open_issues"]), ("open milestones", gh_count("milestones"), p["open_milestones"])]
     for name, value in wanted(p).items():
         path = os.path.join(root, ".claude", "agents", name + ".md")
         text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
@@ -285,9 +313,14 @@ def check(root, p, offline):
         rows.append((".claude/agents/%s.md" % name, got, value))
     settings = json.load(open(os.path.join(root, ".claude", "settings.json"), encoding="utf-8"))
     rows.append((".claude/settings.json", "%s/%s" % (settings.get("model"), settings.get("effortLevel")), p["models"]["coordinator"]))
-    need = memory(root, p["host_slots"])
-    if need:
-        rows.append(("memory: longrun + host_slots x gate, KB", need[0], need[1]))
+    rows += memory(root, p["host_slots"]) or []
+    kb, source = gate_memory(root)
+    if kb is not None:
+        print("     gate memory: %s, %d KB per full gate" % (source, kb))
+    late = waits(root)
+    if late:
+        warn.append("the largest long run needs %d KB beside one gate, the engines and the staging of %s; 90%% of RAM is %d KB: "
+                    "it waits in the queue while staging holds %.0f GB" % (late[0], STAGING_FILE, late[1], late[2] / 1024 ** 2))
     failed = 0
     for name, value, cap in rows:
         ok = value is not None and (value <= cap if isinstance(cap, int) else value == cap)
@@ -306,48 +339,166 @@ def check(root, p, offline):
     return failed
 
 
-def memory(root, slots, ram=None):
-    """(KB that tools/longrun and the full gates may take, 90% of RAM in KB), or None when a bound is not set."""
-    read = lambda name: open(os.path.join(root, "tools", name), encoding="utf-8").read() if os.path.exists(os.path.join(root, "tools", name)) else ""
-    job, gate = re.search(r"^MEM_KB = (\d+)", read("longrun"), re.M), re.search(r"^LIMIT='ulimit -v (\d+)", read("gate"), re.M)
-    if not job or not gate or (ram is None and os.environ.get("CI")):
+def gate_memory(root):
+    """(KB of one full gate, "measured" or "assumed"): gate_kb of tools/project.json x GATE_MARGIN, else the "ulimit -v"
+    of LIMIT in tools/gate; (None, "assumed") when tools/gate sets no LIMIT."""
+    read = lambda *path: open(os.path.join(root, *path), encoding="utf-8").read() if os.path.exists(os.path.join(root, *path)) else ""
+    limit = re.search(r"^LIMIT='ulimit -v (\d+)", read("tools", "gate"), re.M)
+    if not limit:
+        return None, "assumed"
+    measured = json.loads(read("tools", "project.json") or "{}").get("gate_kb")
+    return (int(measured * GATE_MARGIN), "measured") if measured else (int(limit.group(1)), "assumed")
+
+
+def bounds(root):
+    """The memory limits in KB: (one full gate, the largest longrun job, staging, the development engines), or None when
+    tools/gate or tools/longrun sets no bound. One full gate: gate_memory."""
+    read = lambda *path: open(os.path.join(root, *path), encoding="utf-8").read() if os.path.exists(os.path.join(root, *path)) else ""
+    longrun = read("tools", "longrun")
+    job, gate = re.search(r"^MEM_KB = (\d+)", longrun, re.M), gate_memory(root)[0]
+    if not job or not gate:
         return None
+    stacks = re.search(r"^STACK_KB = (\{[^}]*\})", longrun, re.M)
+    staging = re.search(r"^STAGING_KB = (\d+)", longrun, re.M)
+    unit = {"": 1 / 1024, "b": 1 / 1024, "k": 1, "m": 1024, "g": 1024 ** 2}
+    engines = sum(int(n) * unit[u.lower()] for n, u in re.findall(r"^\s*mem_limit:\s*(\d+)([bkmgBKMG]?)\s*$", read("compose.yaml"), re.M))
+    largest = int(job.group(1)) + max(ast.literal_eval(stacks.group(1)).values() if stacks else [0])
+    return gate, largest, int(staging.group(1)) if staging else 0, int(engines)
+
+def staging_kb(root, path=None):
+    """KB of the staging installation: memory of [resources] in its bigbrotr.toml (GB as 1024^2 KB, the larger reading),
+    else STAGING_KB of tools/longrun (bounds), else 0."""
+    path = path or STAGING_FILE
+    text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    m = re.search(r"^\[resources\][^\[]*?^memory\s*=\s*\"(\d+(?:\.\d+)?)\s*([GM])B\"", text, re.M | re.S)
+    if m:
+        return int(float(m.group(1)) * (1024 ** 2 if m.group(2) == "G" else 1024))
+    b = bounds(root)
+    return b[2] if b else 0
+
+def gate_slots(root, slots, ram=None, staging=None):
+    """The full gates that fit beside the engines and staging: min(host_slots, floor(room / gate)), at least 0; host_slots
+    when a bound is not set or on hosted CI."""
+    b, cap = bounds(root), ram_kb(ram)
+    if not b or cap is None or (ram is None and os.environ.get("CI")):
+        return slots
+    gate, _, _, engines = b
+    staging = staging_kb(root) if staging is None else staging
+    return max(0, min(slots, (cap - engines - staging) // gate))
+
+def waits(root, ram=None, staging=None):
+    """(need, cap, staging) when the largest long run does not fit beside one gate, the engines and the live staging."""
+    b, cap = bounds(root), ram_kb(ram)
+    if not b or cap is None or (ram is None and os.environ.get("CI")):
+        return None
+    gate, largest, _, engines = b
+    staging = staging_kb(root) if staging is None else staging
+    need = largest + gate + engines + staging
+    return (need, cap, staging) if need > cap else None
+
+def ram_kb(ram=None):
     if ram is None:
         try:
             ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 1024
         except (ValueError, OSError, AttributeError):
             return None
-    return int(job.group(1)) + slots * int(gate.group(1)), int(ram * 0.9)
+    return int(ram * 0.9)
+
+def memory(root, slots, ram=None, staging=None):
+    """The rows of --check: (name, KB needed, 90% of RAM in KB), or None when a bound is not set or on hosted CI.
+    Row 1 uses gate_slots, at least 1: it fails only when one gate does not fit beside the engines and staging."""
+    b, cap = bounds(root), ram_kb(ram)
+    if not b or cap is None or (ram is None and os.environ.get("CI")):
+        return None
+    gate, largest, static, engines = b
+    live = staging_kb(root) if staging is None else staging
+    n = max(1, gate_slots(root, slots, ram, live))
+    return [("memory: %d gate slots x gate + engines + staging, KB" % n, n * gate + engines + live, cap),
+            ("memory: largest long run + gate + engines + STAGING_KB, KB", largest + gate + engines + static, cap)]
+
+def held_slots(root, slots, ram=None, hold=None):
+    """The full-gate slots that a running tools/longrun job takes (its .git/longrun/hold line), beyond the free room of
+    the static budget; at most slots - 1, so one worker always runs."""
+    b, cap = bounds(root), ram_kb(ram)
+    if hold is None:
+        git_dir = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=root, capture_output=True, text=True).stdout.strip()
+        path = os.path.join(root, git_dir, "longrun", "hold") if git_dir else ""
+        hold = open(path).read() if path and os.path.exists(path) else ""
+    m = re.match(r"\S+ (\d+)", hold or "")
+    if not m or not b or cap is None:
+        return 0
+    gate, _, _, engines = b
+    room = cap - (slots * gate + engines + staging_kb(root))
+    return min(slots - 1, max(0, math.ceil((int(m.group(1)) - room) / gate)))
+
+
+def tree_kb(pid):
+    """The sum of the resident set sizes of pid and all its descendants, in KB (Linux /proc); 0 when pid is gone."""
+    parent, kb = {}, 0
+    for name in os.listdir("/proc"):
+        try:
+            stat = open("/proc/%s/stat" % name).read() if name.isdigit() else ""
+        except OSError:
+            continue
+        if stat:
+            parent[int(name)] = int(stat[stat.rindex(")") + 2:].split()[1])
+    tree, grew = {pid}, True
+    while grew:
+        more = {c for c, pp in parent.items() if pp in tree} - tree
+        tree, grew = tree | more, bool(more)
+    for p in tree:
+        try:
+            kb += int(open("/proc/%d/statm" % p).read().split()[1]) * os.sysconf("SC_PAGE_SIZE") // 1024
+        except (OSError, IndexError, ValueError):
+            pass
+    return kb
+
+
+def peak_kb(proc):
+    """Wait for proc; the largest tree_kb seen, sampled every SAMPLE_S. cgroup memory.peak is not used: it also counts
+    the page cache of the files a build writes; /usr/bin/time -v reports one process, not the tree."""
+    peak = 0
+    while proc.poll() is None:
+        peak = max(peak, tree_kb(proc.pid))
+        time.sleep(SAMPLE_S)
+    return peak
 
 
 def measure(root, p):
-    """The largest N of clean full gates at once whose slowest run stays under twice one alone."""
-    if p["lanes"] <= 1:
-        return print("one lane: host_slots stays %d" % p["host_slots"]) or p["host_slots"]
-    single, best = None, 1
-    for n in range(1, p["lanes"] + 1):
+    """The largest N of clean full gates at once whose slowest run stays under twice one alone; the peak memory of the
+    first gate, which runs alone (gate_kb). With one lane only the single gate runs: host_slots stays."""
+    single, best, gate_kb = None, 1 if p["lanes"] > 1 else p["host_slots"], 0
+    for n in range(1, max(p["lanes"], 1) + 1):
         start = time.time()
-        procs = [subprocess.Popen(["tools/gate", "full", "--no-status"], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(n)]
+        env = dict(os.environ, GATE_SLOTS=str(n))  # tools/gate runs host_slots gates at most; the measurement tries more
+        procs = [subprocess.Popen(["tools/gate", "full", "--no-status"], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                 for _ in range(n)]
         ends = []
         for proc in procs:
+            if n == 1:
+                gate_kb = peak_kb(proc)
             proc.wait()
             ends.append(time.time() - start)
         if any(proc.returncode for proc in procs):
             sys.exit("tools/profile: tools/gate full failed with %d at once: fix the gate first" % n)
         single = single or max(ends)
-        print("%d at once: slowest %.0fs (one alone %.0fs)" % (n, max(ends), single))
+        print("%d at once: slowest %.0fs (one alone %.0fs)%s" % (n, max(ends), single, ", peak memory %d KB" % gate_kb if n == 1 else ""))
+        if n == 1:
+            continue
         if max(ends) >= 2 * max(single, 2):  # under two seconds a gate never limits the host; the floor also hides noise
             break
         best = n
     path = os.path.join(root, "tools", "project.json")
     own = json.load(open(path, encoding="utf-8"))
-    own["host_slots"] = best
+    own["host_slots"], own["gate_kb"] = best, max(gate_kb, 1)
     open(path, "w", encoding="utf-8").write(json.dumps(own, indent=2) + "\n")
-    print("host_slots %d written to tools/project.json: the owner commits it" % best)
+    print("host_slots %d and gate_kb %d written to tools/project.json: the owner commits it" % (best, own["gate_kb"]))
     return best
 
 
 def self_test():
+    global STAGING_FILE
+    STAGING_FILE = os.path.join(tempfile.gettempdir(), "no-staging-%d.toml" % os.getpid())  # the host's staging is not under test
     git = lambda *a, cwd: subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
     now = datetime.datetime(2026, 1, 10, 12, 0, tzinfo=datetime.timezone.utc)
     merged = lambda a, b: "".join("--- 2026-01-0%dT10:00Z train\nmerged: #%d; dev = x\n" % (1 + n % 8, n) for n in range(a, b))
@@ -373,10 +524,44 @@ def self_test():
         assert memory(root, 2, ram=100) is None, "no bound set: no check"
         open(os.path.join(root, "tools", "longrun"), "w").write("MEM_KB = 30\n")
         open(os.path.join(root, "tools", "gate"), "w").write("LIMIT='ulimit -v 20'\n")
-        assert memory(root, 2, ram=100) == (70, 90) and memory(root, 3, ram=100) == (90, 90), "longrun plus host_slots gates against 90% of RAM"
+        assert [r[1:] for r in memory(root, 2, ram=100)] == [(40, 90), (50, 90)], "host_slots gates; the long run beside one gate"
+        print("--- memory from the real limits: the engines of compose.yaml, staging and the stack of the largest long run")
+        open(os.path.join(root, "tools", "longrun"), "w").write("MEM_KB = 30\nSTACK_KB = {\"a\": 10, \"b\": 25}\nSTAGING_KB = 6\n")
+        open(os.path.join(root, "compose.yaml"), "w").write("services:\n  c:\n    mem_limit: 8k\n  p:\n    mem_limit: 2048\n")
+        rows = memory(root, 2, ram=100)
+        assert [r[1:] for r in rows] == [(40 + 10 + 6, 90), (55 + 20 + 10 + 6, 90)], rows
+        assert sum(r[1] > r[2] for r in rows) == 1, "the long run of 55 does not fit beside a gate: a failure"
+        assert held_slots(root, 3, ram=200, hold="") == 0 and held_slots(root, 3, ram=200, hold="b 55\n") == 0, "room 180 - 76 = 104: no slot"
+        assert held_slots(root, 3, ram=140, hold="b 55\n") == 1, "room 126 - 76 = 50: 55 takes ceil(5 / 20) = 1"
+        assert held_slots(root, 3, ram=100, hold="b 55\n") == 2, "room 14: 55 takes ceil(41 / 20) = 3, at most 2"
+        print("--- staging per release: the memory of the staging bigbrotr.toml lowers the gate slots; the long run waits")
+        toml = os.path.join(root, "bigbrotr.toml")
+        open(toml, "w").write('[collect]\nmemory = "99GB"\n\n[resources]\n# the whole installation\nmemory = "11GB"\n')
+        assert staging_kb(root, toml) == 11 * 1024 ** 2, "memory of [resources], not of another table"
+        assert staging_kb(root, os.path.join(root, "none.toml")) == 6, "no file: STAGING_KB of tools/longrun"
+        open(toml, "w").write('[resources]\nmemory = "40"\n')
+        assert staging_kb(root, toml) == 6, "a value with no unit is not read: STAGING_KB"
+        assert gate_slots(root, 3, ram=200, staging=6) == 3 and gate_slots(root, 3, ram=200, staging=60) == 3, "room 164, 110: 3"
+        assert gate_slots(root, 3, ram=200, staging=120) == 2 and gate_slots(root, 3, ram=100, staging=75) == 0, "room 50: 2; room 5: 0"
+        rows = memory(root, 3, ram=200, staging=120)
+        assert rows[0] == ("memory: 2 gate slots x gate + engines + staging, KB", 170, 180), rows
+        assert memory(root, 3, ram=100, staging=75)[0][1:] == (105, 90), "not one gate fits: row 1 fails"
+        assert waits(root, ram=200, staging=6) is None and waits(root, ram=200, staging=120) == (205, 180, 120), "the long run waits"
+        print("--- gate memory: assumed from LIMIT until --measure-host writes gate_kb; then gate_kb x 1.25")
+        assert gate_memory(root) == (20, "assumed") and bounds(root)[0] == 20
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps({"gate_kb": 8}))
+        assert gate_memory(root) == (10, "measured") and bounds(root)[0] == 10, gate_memory(root)
+        assert gate_slots(root, 3, ram=200, staging=120) == 3 and memory(root, 3, ram=200, staging=120)[0][1] == 30 + 10 + 120, "room 50 / 10"
+        os.remove(os.path.join(root, "tools", "project.json"))
         ci, os.environ["CI"] = os.environ.get("CI"), "true"
         assert memory(root, 2) is None, "hosted CI is not the host: no memory check"
         os.environ.pop("CI") if ci is None else os.environ.update(CI=ci)
+    if os.path.isdir("/proc/self"):
+        print("--- the peak memory of a process tree: a grandchild that holds 64 MB")
+        child = subprocess.Popen([sys.executable, "-c", "import subprocess, sys; subprocess.run([sys.executable, '-c', "
+                                  "'import time; x = bytearray(64 << 20); x[::4096] = b\"y\" * len(x[::4096]); time.sleep(1.5)'])"])
+        kb = peak_kb(child)
+        assert child.returncode == 0 and 64 * 1024 <= kb < 1024 ** 2, "peak %d KB" % kb
     text = "---\nname: x\nmodel: sonnet\neffort: medium\n---\nmodel: kept in the body\n"
     assert front(text, "opus", "high") == "---\nname: x\nmodel: opus\neffort: high\n---\nmodel: kept in the body\n"
     assert matrix().splitlines()[0] == "| By `scale` | small | medium | large |" and "| Worker ceiling | 1 | 3 | 6 |" in matrix()
@@ -385,14 +570,20 @@ def self_test():
         own = {"scale": "small", "budget": "mid", "stakes": "high", "host_slots": 2, "open_issues": 0, "project": 0, "owner": "o"}
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
         open(os.path.join(root, "ROADMAP.md"), "w").write("## Lanes\n| Lane | Paths |\n|---|---|\n| a | x |\n| b | y |\n| <lane> | z |\n")
-        open(os.path.join(root, "AGENTS.md"), "w").write("word " * 701)
-        os.makedirs(os.path.join(root, "docs")); open(os.path.join(root, "docs", "LOOP.md"), "w").write("word " * 1100)
+        open(os.path.join(root, "AGENTS.md"), "w").write("word " * 901)
+        os.makedirs(os.path.join(root, "docs")); open(os.path.join(root, "docs", "LOOP.md"), "w").write("word " * 1300)
+        open(os.path.join(root, "docs", "EXIT.md"), "w").write("word " * 5000)  # no cap: a reference file
         for name in ROLE:
             open(os.path.join(root, ".claude", "agents", name + ".md"), "w").write("---\nname: %s\nmodel: opus\neffort: high\n---\nBody.\n" % name)
         open(os.path.join(root, ".claude", "settings.json"), "w").write("{}")
         git("init", "-q", cwd=root)
         p = profile(root, log="", now=now)
-        assert (p["lanes"], p["C"], p["S"], p["workers"], p["open_issues"], p["wave_days"]) == (2, 2, 2, 2, 30, 7), p
+        assert (p["lanes"], p["C"], p["S"], p["workers"], p["open_issues"], p["open_milestones"]) == (2, 2, 2, 2, 50, 3), p
+        assert "wave_days" not in p, "no due date: no wave length"
+        open(os.path.join(root, "ROADMAP.md"), "a").write("## Release train\n| Release | A user can |\n|---|---|\n| v0.1 a | x |\n| v0.2 b | y |\n| v1.0 c | z |\n")
+        assert profile(root, log="", now=now)["open_milestones"] == 3 and lanes(root) == ["a", "b"], "one open milestone per train row"
+        open(os.path.join(root, "ROADMAP.md"), "a").write("| v1.1 d | w |\n")
+        assert profile(root, log="", now=now)["open_milestones"] == 4
         assert profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["C"] == 1, "a usage limit: the ceiling 3 falls to 1"
         assert p["protected"] == PROTECTED["high"] and p["owner"] == "o"
         assert p["models"] == {"coordinator": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
@@ -403,7 +594,7 @@ def self_test():
         apply(root, p)
         assert "model: sonnet\neffort: high" in open(os.path.join(root, ".claude", "agents", "sweeper.md")).read()
         assert json.load(open(os.path.join(root, ".claude", "settings.json"))) == {"model": "opus", "effortLevel": "high"}
-        open(os.path.join(root, "AGENTS.md"), "w").write("word " * 700); open(os.path.join(root, "ROADMAP.md"), "a").write("x\n")
+        open(os.path.join(root, "AGENTS.md"), "w").write("word " * 900); open(os.path.join(root, "ROADMAP.md"), "a").write("x\n")
         print("--- check after --apply"); assert check(root, p, offline=True) == 0
         git("add", "-A", cwd=root); git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "x", cwd=root)
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, budget="high")))
@@ -424,7 +615,10 @@ def self_test():
         assert p["models"] == {"coordinator": "opus/high", "deep": "opus/high", "review": "opus/high", "workers": "opus/medium",
                                "light": "opus/medium", "critical": "opus/medium", "sweeper": "opus/medium", "escalation": "fable/high"}, p["models"]
         assert p["review"] == "every" and p["close"] == ["dogfood", "simplify", "tests", "ci"] and wanted(p)["sweeper"] == "opus/medium"
-        for key, value in (("models", {"workers": "opus/huge"}), ("models", {"boss": "opus/high"}), ("review", "some"), ("close", ["audit"]), ("extra", 1)):
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, gate_kb=6000000)))
+        assert load(root)["gate_kb"] == 6000000, "gate_kb is an optional key"
+        for key, value in (("models", {"workers": "opus/huge"}), ("models", {"boss": "opus/high"}), ("review", "some"), ("close", ["audit"]), ("extra", 1),
+                           ("gate_kb", 0), ("gate_kb", "6GB")):
             open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, **{key: value})))
             try:
                 load(root)
@@ -437,7 +631,7 @@ def self_test():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for flag, text in (("--json", "print as JSON"), ("--apply", "write model and effort of each role"), ("--check", "check caps and front matter"),
-                       ("--offline", "with --check: skip the GitHub counts"), ("--measure-host", "measure host_slots"),
+                       ("--offline", "with --check: skip the GitHub counts"), ("--measure-host", "measure host_slots and gate_kb"),
                        ("--matrix", "print the matrix as Markdown"), ("--self-test", "offline test in a temporary directory")):
         ap.add_argument(flag, action="store_true", help=text)
     opt = ap.parse_args()

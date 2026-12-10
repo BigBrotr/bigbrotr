@@ -1,30 +1,30 @@
 <a id="spec"></a>
 # BigBrotr specification
 
-This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change the specification in the same pull request.
+This folder is the specification of BigBrotr: the decided design, one version only. Issues, pull requests and agents cite it. Where code and this specification differ, one of them is a bug: fix the code, or change the section that the issue cites in the same pull request with a `Spec change:` line. A settled or frozen item ([../ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or a `DECISIONS.md` row is never changed this way: the pull request stays a draft with a `Spec conflict: <anchor>: <reason>` line, and the planner decides ([../../AGENTS.md](../../AGENTS.md)).
 
 <a id="files"></a>
 ## Files
 
 | File | What it fixes |
 |---|---|
-| [product.md](product.md) | what the product is, for whom, the four roles, the presets, what each release lets a user do, what is outside the product |
+| [product.md](product.md) | what the product is, the seven users and the constraints that are not users, the four roles, the first run and the default installation, what each release lets a user do, what is outside the product |
 | [collect.md](collect.md) | acquisition: actors, live, history (paged REQ, NIP-77), verification, dedupe map, scheduler, limits per relay, AUTH, Tor |
 | [flow.md](flow.md) | queues, byte permits, governor, epochs and the write chain, disk thresholds, reader limits, metrics and alerts |
 | [data.md](data.md) | every table and view: DDL, keys, codecs, partitions, compaction, exact counts, sizes (measured), queries |
 | [statistics.md](statistics.md) | the derived statistics tables, the job per insert day, replay rules, releases |
-| [census.md](census.md) | discovery, URL rules, aliases, validation, life cycle, checks, cadence, write probe, networks, geolocation |
-| [nip66.md](nip66.md) | what is stored and what is published: the three layers, the monitor profile, examples, upstream proposals |
-| [config.md](config.md) | `bigbrotr.toml`: every table and key, defaults, reload, levels, provenance, prune and keep, presets, `config check` |
+| [census.md](census.md) | discovery, the seed list, URL rules, aliases, validation, life cycle, checks and their rhythm, write probe, networks, geolocation |
+| [nip66.md](nip66.md) | what is stored and what is published: layer 1 (base tags), layer 2 (outcome tags and `expiration`), the opt-in extended tags, the monitor's own events, examples, the upstream proposal |
+| [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, provenance, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |
-| [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay, MCP |
+| [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay |
 | [web.md](web.md) | the web interface: pages, states, technology, operator view, demo snapshot |
-| [deploy.md](deploy.md) | Compose install, static binary, sizing, disk thresholds, backup and restore, upgrade, more than one host, hardening, monitoring, staging |
+| [deploy.md](deploy.md) | Compose install, the static binary as the CLI, sizing, disk thresholds, backup, verify and restore, upgrade, hardening, monitoring, staging |
 | [security.md](security.md) | the threat model and the rules R-50 to R-56 with their tests |
 | [code.md](code.md) | crates, dependency rules, interfaces between crates, errors, logs, metric names, tests, load test, replay server, gate |
 | [../ARCHITECTURE.md](../ARCHITECTURE.md) | one page: what freezes, the data model, the size budget; links into this folder |
 
-The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at the root of the repository.
+The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at the root of the repository; the exit tables are in `docs/EXIT.md`.
 
 Release: —
 
@@ -38,7 +38,23 @@ Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every sect
 - `Release: v0.3`: the release that builds it; `per row` when a table names releases per row.
 - `Decides: C-COL-3, R-20`: the choice ids of the earlier design pages and the review rows that the section settles. To find where an id is settled: `grep -rn "Decides:.*C-COL-3\b" docs/spec/`.
 
-Every number carries its status: `(measured)` with where it was measured (the corpus, the development disk), `(estimate)`, or `(start value)` for a threshold set after a real run. A line `Open:` marks a point that waits for a test or for the owner; nothing else is tentative.
+Every number carries its status: `(measured)` with where it was measured (the test corpus, the development disk), `(estimate)`, or `(start value)` for a threshold set after a real run. A line `Open:` marks a point that waits for a test or for the owner; nothing else is tentative.
+
+The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages: each closes on fast exit checks only, and none keeps data for the next. v1.0 holds every long proof and is the first release for real use:
+
+| Release | Name | The need it serves |
+|---|---|---|
+| v0.1 | tracer | a verified record that an independent oracle confirms (developers) |
+| v0.2 | engine | history and flow control on 200 relays; the logical model is settled (developers) |
+| v0.3 | keep | the first stage that installs from the documentation: install, collect every relay of the registry (the seed list and the relays the user adds), back up and restore; the physical layout is settled |
+| v0.4 | read | the query core, statistics with coverage, export and import, `keep` |
+| v0.5 | observatory | the full census, NIP-66, Tor, AUTH, the audit and `refetch` |
+| v0.6 | surfaces | the HTTP API, the web pages, public mode, arm64 |
+| v0.7 | stable | settled formats, attested releases |
+| v0.8 | analytics | propagation, availability, deletion compliance, loss, censorship |
+| v0.9 | protocols | the archive relay and NIP-50 |
+| v0.10 | graph | relay quality, ranking, zap totals, NIP-85 |
+| v1.0 | validate | every long proof, both freezes, the start of the upgrade promise, the first production install |
 
 Release: —
 
@@ -55,14 +71,15 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 |---|---|
 | event | A signed Nostr event (NIP-01). Its id is the sha256 of its fields; two events with the same id are the same event. |
 | body | The stored fields of an event, as its storage level allows. One per id. |
-| sighting | The fact "relay R served or announced event E", with `first_seen` and the method. One row per (event, relay, method). |
+| sighting | The fact "relay R served or announced event E", with `first_seen`, the method and the source `src` (`0` = this installation, `N` = the import with id N). One row per (event, relay, method, source). It always names the relay address that produced it, imports included. |
 | provenance | The set of sightings of an event. Configured as `all` or `off`; with `off` no sighting is written. |
 | `first_seen` | The first instant BigBrotr received or saw E from R, in milliseconds (seconds for imported rows). Different from `created_at` (signed by the author) and from the insert day. |
 | method | How a sighting is known: `live` (arrived on a live subscription), `req` (served on a history request), `neg` (announced in a NIP-77 set), `import` (from an import). |
 | insert day (`ins`) | The UTC day a row was written. The only time axis that moves forward; statistics, exports and backups are cut by it. |
-| storage level | How much of a kind is stored: `full` (everything), `lean` (no content; tags and signature stay), `meta` (id, author, kind, time), `skip` (not stored). |
-| kind class | `regular`, `replaceable`, `addressable` or `ephemeral`, as NIP-01 defines by kind number. Ephemeral kinds are always `skip`. |
-| class 1 kind | A kind with encrypted or opaque content (4, 334, 445, 1000, 1059, 30078, 31234), stored in its own partitions ([data.md#class-1](data.md#class-1)). |
+| storage level | How much of a kind is stored: `full` (everything), `lean` (no content; tags and signature stay), `meta` (id, author, kind, time), `skip` (not stored). In the schema `meta = 10`, `lean = 20`, `full = 30`. The same names answer the `init` store question. |
+| kind class | `regular`, `replaceable`, `addressable` or `ephemeral`, as NIP-01 defines by kind number. Ephemeral kinds are `skip` unless a rule names them by number; then they are collected live only. |
+| encrypted kinds | The kinds whose content is ciphertext by their NIP (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234). The left side `encrypted` in `[collect.kinds]`, default `lean` ([config.md#encrypted](config.md#encrypted)). A storage group only: it decides what is stored, never what a session can prove, and it may grow with a release. |
+| restricted kinds | The kinds that relays serve only to an authenticated party: 4, 78, 1059 and 30078 (NIP-17, NIP-78). Absence is never claimed for them, in any session, anonymous or authenticated: the installation's keys are never a party. Presence for them is `unknown` with the reason `restricted_kind`; no spot check samples them, no `gone` row is written for them, and loss statistics leave them out. Part of the logical model, so it changes only under the version rule ([collect.md#restricted](collect.md#restricted)). |
 | admission | The check at entry: size and shape, the id computed again, the signature, the filters, the dedupe map. Only an admitted event reaches the writer. |
 | rejected | A message that fails admission. It leaves no row, only a counter per relay and reason. |
 
@@ -72,27 +89,30 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 |---|---|
 | relay | A canonical URL with its path, under URL rules v1. `ws://h` and `wss://h` are two relays. An internal id, never reused. |
 | host | The host name of a relay URL. Host-level checks (DNS, TLS, address, location) run once per host or address. |
-| alias | An address proved to be a copy of another relay on the same scheme, host and port. Recorded, never connected, never measured, no sightings. |
+| alias | An address that is a copy of another relay on the same scheme, host and port: proved by the alias test of the census (v0.5), or declared by the user with `bigbrotr relay alias <url> --of <url>` and undone with `--none` (v0.4). Recorded, never connected, never measured. Its canonical relay is a versioned mapping that reads apply; a sighting keeps the address that produced it. |
 | registry | The list of known relays with state, health, aliases and discovery source, in PostgreSQL. |
 | candidate | A URL found but not yet validated, in the candidate queue: `waiting` or `expired`. A candidate is not a relay. |
 | state | What BigBrotr does with a relay: `active`, `dormant`, `alias`, `blocked`. Only the user sets `blocked`. |
-| health | What the last census rounds say about an `active` relay: `up`, `flaky`, `down`, `unknown`. |
+| health | What the last census rounds say about an `active` relay: `up`, `flaky`, `down`, `unknown`. A round counts when the relay answered NIP-01 on a fresh connection; a `refused` answer never changes health. |
 | relay class | How history is asked from a relay: `nip77`, `paged`, `live` (no history). Found by the probe. |
 | network | `clearnet`, `tor`, `i2p`, `loki` (the NIP-66 `n` values); `import` for placeholder relays of an import. |
 | check | One measurement of a relay or host in a round (`open`, `read`, `write`, `stored`, `retained`, `nip11`, `http`, `dns`, `ssl`, `net`, `geo`), with a status (`ok`, `fail`, `skip`, `unknown`) and a reason from a closed list. |
 | round | One pass of the census checks over the relays due at that time. |
 | canary | A few known relays and DNS checked each round, so a local network fault is `unknown`, not a relay fault. |
+| refused | The class of "the relay refused us": HTTP 429 or 403 on the upgrade, HTTP 503 with a `Retry-After` header (without it, a failed round), `CLOSED rate-limited:`, or a rate `NOTICE`. It pauses the host for collect and census together and never changes health ([collect.md#backoff](collect.md#backoff)). |
+| seed list | `config/seeds.txt`, shipped with each release: relays of the project's staging instance that are alive, answer, serve verified events, need no AUTH or payment, one URL per host, in coverage order. Its header carries the network rate, the bytes per kind, and per line the cumulative event share and the mean relays per event, which `init` reads for its estimates ([census.md#seeds](census.md#seeds)). |
 
 **Collection and flow**
 
 | Term | Definition |
 |---|---|
 | actor | The task in collect that owns the sockets of one relay. |
-| session | A period of collection from one relay with a method, a filter, a window, an access (`anon`, `auth`) and a status (`ok`, `interrupted`, `saturated`, `refused_auth`, `refused_age`, … the list in [collect.md#sessions](collect.md#sessions)). The only proof of coverage. |
-| coverage | For a relay, a window and a set of kinds: an `ok` session covers it. Outside coverage, presence is unknown. |
+| session | A period of collection from one relay with a method, a filter, a window, an access (`anon`, `auth`) and one of eleven statuses: `open`, `ok`, `interrupted`, `saturated`, `refused_auth`, `refused_size`, `refused_age`, `refused`, `violation`, `budget`, `inconsistent` ([collect.md#sessions](collect.md#sessions)). The only proof of coverage. `refused`: the host pause began during the session; it covers the stretch walked and checked. `inconsistent`: a spot check found a claimed absence false; the session covers nothing. |
+| socket state | Where the actor of a relay stands: `probe`, `connected`, `backoff`, `refused` (its host is paused), `revisit` (no live socket: the collect share holds no more live sockets, or the address cap; the relay gets the daily `REQ` walk of the last 48 h, [collect.md#relays](collect.md#relays)). |
+| coverage | For a relay, a window and a set of kinds: an `ok` session covers it. Outside coverage, presence is unknown. Reads take it from the derived tables `coverage_month` and `coverage_span` ([statistics.md#coverage](statistics.md#coverage)). |
 | audit | A NIP-77 history pass over windows already covered, on a schedule, to find events added to a relay or gone from it ([collect.md#audit](collect.md#audit)). |
-| transition | A `gone` (the relay no longer has event E) or `back` (it has E again) row, written only by an `ok` audit session. |
-| presence: `served` · `announced` · `absent` · `unknown` | The four answers to "did relay R have event E at time T" ([data.md#presence](data.md#presence)). `served`: a `live`, `req` or `import` sighting. `announced`: only `neg` sightings. `absent`: not seen in a covered window, or a `gone` transition; always shown with its proof. `unknown`: anything else; unknown is not zero. |
+| transition · retention | What an `ok` audit session finds lost, from v0.5 ([data.md#transitions](data.md#transitions)). A `retention` row: the relay holds nothing below a `created_at` horizon in the audited window, so every sighting below it is gone. A transition: a `gone` (the relay no longer has event E inside its retained range) or `back` (it has E again). |
+| presence: `served` · `announced` · `absent` · `unknown` | The four answers to "did relay R have event E at time T" ([data.md#presence](data.md#presence)). `served`: a `live`, `req` or `import` sighting. `announced`: only `neg` sightings. `absent`: not seen in a covered window, or a loss (a `gone` transition or a `retention` horizon); always shown with its proof. `unknown`: anything else, with one reason: `not_asked`, `refused`, `not_provable`, `restricted_kind` or `removed` (a window that `prune` or `keep` removed); unknown is not zero. |
 | dedupe map | The in-memory map of ids admitted in the last 48 h, so a copy costs one id check, not a second write. |
 | epoch | One step of the write chain: every 2 s everything admitted is written to ClickHouse in a fixed order, then committed in one PostgreSQL transaction, then acknowledged ([flow.md#epoch](flow.md#epoch)). |
 | governor | The loop that every 10 s reads the engine and the disk and sets the history credit. |
@@ -103,29 +123,33 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 
 | Term | Definition |
 |---|---|
-| record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `transitions`, `relays` and the census tables. Backed up; never rebuilt. |
-| derived table | A table built from the record (`id_index`, `tags`, `by_time`, `by_author`, the statistics tables). Rebuildable. |
-| statistics table | A derived table of counts, built by the job per insert day. |
-| compaction | The maintain job that merges a partition so duplicate rows from replays disappear. |
+| record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `relays`, the census tables, and `transitions` and `retention` from v0.5. Backed up; never rebuilt. |
+| derived table | A table built from the record (`id_index`, `tags`, `by_time`, `by_author`, the statistics and coverage tables). Rebuildable. |
+| statistics table | A derived table of counts, built by the job per insert day. It counts what was observed: `prune` and `keep` do not remove rows from it. |
+| compaction | The maintain job that merges a partition when its part count or its known repeated rows pass a threshold. Exact reads never depend on it. |
 | `bb.*` views | The documented, exact public views. Public counts go through them, never through `count()` on a record table. |
-| query core | The one code path that turns a request into engine queries, used by the CLI reads, the API, the web interface, the archive relay and MCP. |
-| access mode | Who may read serve: `loopback`, `token`, `public`. |
+| query core | The one code path that turns a request into engine queries, used by the CLI reads (v0.4), the API and the web interface (v0.6) and the archive relay (v0.9). |
+| access mode | Who may read serve: `private` (a token on every request, the default) or `public` (anonymous reads of the pages and `/v1`; a token for the rest). The peer address is never a boundary. |
+| the test corpus | The data set that the project measures and tests on: 167,425,709 events (about 167 M) with their relay observations (3,864,316,584 address sightings), 2026-03-15 to 2026-06-15, collected by an earlier crawler written in Python and kept read-only on the development host (`/work/archive/bigbrotr-python-2026`). It is not part of the product and is not distributed. A number marked "measured on the test corpus" comes from it; it is also the data of the studies, bulk data for load tests and the source of fixtures, through the project tool `gates/corpus/` ([code.md#corpus-tool](code.md#corpus-tool)). |
 
 **Installation and operation**
 
 | Term | Definition |
 |---|---|
 | role | One of the four long-running modes of the binary: `collect`, `census`, `serve`, `maintain`. |
-| preset | The starting file that `init` writes, by machine size: `small`, `medium`, `large`. |
-| Compose profile | A set of optional Compose services (`census`, `serve`, `tor`, `observe`, `cli`). Never called "preset". |
-| share | The part of `memory` given to each process after the fixed parts: ClickHouse 62%, collect 28%, serve 7%, PostgreSQL 3%. |
-| backup | An incremental copy of the record, the statistics tables and the PostgreSQL dump to `BIGBROTR_BACKUP_URL`. |
-| restore drill | A restore into a scratch database that checks counts and then drops it. |
+| default installation | What Enter at every `init` question gives: the key defaults, nothing else. The whole network (`"discovered"`: at v0.3 and v0.4 the seed list plus the relays the user adds; discovery from events from v0.5), every kind `full` except the encrypted kinds (`lean`), all history, provenance on, memory = the computed need ([config.md#defaults](config.md#defaults)). |
+| default | The value of a key that the file does not write. One set only: the value the project runs itself, safe on the smallest supported machine, with its reason next to it. |
+| Compose profile | A set of optional Compose add-ons that the operator chooses: `observe` (Prometheus for graphs), `proxy` (HTTPS for a public instance), `cli` (only for `docker compose run`) ([deploy.md#services](deploy.md#services)). `collect` and `tor` are plain services that `config env` turns on or off from `bigbrotr.toml`. The only meaning of the word "profile" besides a ClickHouse settings profile. |
+| share | The part of `memory` given to each process after the fixed parts: ClickHouse 62%, collect 28%, serve 7%, PostgreSQL 3%. Inside the collect share live sockets come first; the history pool takes what remains, never less than the history floor of 20 sockets ([config.md#shares](config.md#shares)). |
+| backup | An incremental copy of the record, the statistics tables and the coordination tables to `BIGBROTR_BACKUP_URL`, with a manifest. |
+| backup verify | The one check of a backup: each day maintain restores one partition of the newest backup into a scratch database, compares it with the manifest and drops it ([deploy.md#backup](deploy.md#backup)). |
 | export | A folder of Parquet or JSONL files with a manifest written last, cut by insert day. Not a backup. |
 | prune | The explicit command that deletes rows. The configuration file never deletes. |
-| keep | The optional key that removes whole months older than a duration and leaves a `removed` marker. Off by default. |
+| keep | The optional key that removes the oldest whole months past a duration or above a size and leaves a `removed` marker. Off by default. |
+| refetch | The command that makes stored rows of a kind richer after a level raise, by asking the relays that served them (v0.5). |
 | migration | A numbered, forward-only schema change: `online` (runs at start) or `heavy` (rewrites data; needs `--confirm`). |
-| monitor key · probe key · AUTH key | Three separate key files: NIP-66 publication, the write probe, NIP-42 AUTH. None is the user's personal key. |
+| identity key · probe key | Two key files. The identity key is the installation's one stable name: it answers NIP-42 AUTH when `auth = "on"` and signs NIP-66 when publishing is on. The probe key signs the write probe, is made only when the probe is turned on, and is never the identity key. Neither is the user's personal key ([security.md#secrets](security.md#secrets)). |
+| notify URL · heartbeat URL | Two optional secret files, never in `bigbrotr.toml`: `notify_url` receives each alert when it starts and when it ends; `heartbeat_url` receives one request every 5 minutes (start value) while the status verdict is not `fail`, for a dead-man service outside the host. `config check` and `status` print `notify: on|off, heartbeat: on|off`, never a URL ([security.md#secrets](security.md#secrets), [flow.md#alerts](flow.md#alerts)). |
 
 Release: v0.1
 

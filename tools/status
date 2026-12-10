@@ -9,14 +9,15 @@ loop   the stop file (.git/loop.stop; empty: "by hand"), or the supervisor of to
        "no supervisor"; a warning when the pre-push hook is off.
 run    the milestones of the handoff (.git/loop.run). "complete": the current milestone is not one of them.
 profile the values of tools/project.json, the workers now and a usage limit of the last 7 days (tools/profile).
-pace   the current milestone: issues closed of all, days since it opened, its due date, the date at this pace.
+pace   no date: issues closed of all and closed per day, for the current milestone (since it opened) and for every
+       milestone, open or closed (since the first opened).
 PR     one line per open PR: its step (tools/merge-train defines them), the reason of a fix or an owner step, the
-       round of a fix; model= when the step needs a model above the agent's own (a plan review, round 3; with review
-       "every" of tools/profile: round 4 and later, the escalation model, and no round 3 line).
+       round of a fix; model= when the step needs a model above the agent's own: a plan review (the deep model), or
+       a fix whose row names a role in "escalate" (tools/merge-train reads the one escalation rule of DECISIONS.md).
 plan   lanes with no open issue, or "all" after the close pass, and the milestone to plan for them. Not shown
        while a "Plan ..." PR is open, while the close pass runs, while fixes come first, or when the run does not name
        that milestone.
-Then the output of tools/next, with its fixes line and its action lines (start, study, replan, close, ci, sweep).
+Then the output of tools/next, with its fixes line and its action lines (start, study, replan, close, ci, sweep, soak).
 --cadence: the periodic checks, one row each, only the rows whose condition holds in this project: what runs, when,
        the last run. This is the one home of the cadence; docs/LOOP.md names this command.
 """
@@ -28,9 +29,18 @@ def sh(*cmd, fail=None):
         sys.exit("tools/status: %s\n%s" % (fail, (p.stderr or p.stdout).strip()))
     return p.stdout.strip() if p.returncode == 0 else ""
 
-def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milestone=None, today=None):
+def pace(title, milestones, today):
+    """The pace line: closed of all and per day, for the milestone `title` and for all milestones (GitHub API rows)."""
+    def part(name, ms):
+        shut, total = sum(m["closed_issues"] for m in ms), sum(m["closed_issues"] + m["open_issues"] for m in ms)
+        days = max((today - min(datetime.date.fromisoformat(m["created_at"][:10]) for m in ms)).days, 1)
+        return "%s: %d of %d closed, %.1f per day in %d d" % (name, shut, total, shut / days, days)
+    mine = [m for m in milestones if m["title"] == title]
+    return "pace   " + "; ".join(([part(title, mine)] if mine else []) + [part("all milestones", milestones)])
+
+def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milestones=(), today=None):
     """The screen as a list of lines, from data that main() reads or the self-test gives. verified: (commit, ahead) or None;
-    prof: the JSON of tools/profile; milestone: the current milestone from the GitHub API."""
+    prof: the JSON of tools/profile; milestones: every milestone, open or closed, from the GitHub API."""
     done = next((r for r in runs if r.get("status") == "completed"), None)
     verdict = "no hosted run yet" if not done else "hosted CI %s at %s, finished %s UTC" % (done["conclusion"], done["headSha"][:7], done["updatedAt"][5:16].replace("T", " "))
     late = "" if not done or done["headSha"] == head else " (the head has no verdict yet)"
@@ -43,21 +53,17 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
         lines.append("profile %s/%s/%s  workers %d (%d while READY issues wait); signals: %s%s" % (
             prof["scale"], prof["budget"], prof["stakes"], prof["workers"], prof["workers_raised"], ", ".join(prof["signals"]) or "none",
             "; usage limit at %s: ceiling %d for 7 days" % (prof["limit"], prof["ceiling"]) if prof.get("limit") else ""))
-    if milestone and today:
-        shut, total = milestone["closed_issues"], milestone["closed_issues"] + milestone["open_issues"]
-        days = max((today - datetime.date.fromisoformat(milestone["created_at"][:10])).days, 1)
-        due = "; due " + milestone["due_on"][5:10] if milestone.get("due_on") else ""
-        end = "; at this pace %s" % (today + datetime.timedelta(days=round((total - shut) * days / shut))).isoformat()[5:] if shut else ""
-        lines.append("pace   %s: %d of %d closed in %d d%s%s" % (milestone["title"], shut, total, days, due, end))
     current = wave.split(":")[0]
+    if milestones and today:
+        lines.append(pace(current, milestones, today))
     after = "no milestone is open" if current == "none" else "the current milestone is " + current
     lines += ["run    %s%s" % (", ".join(run), "" if current in run else "  complete: " + after)] if run else []
-    models, every = (prof or {}).get("models", {}), (prof or {}).get("review") == "every"
+    models = (prof or {}).get("models", {})
     for p in prs:
         closes = ", ".join("#%d" % n for n in p["closes"]) or "no issue"
         why = " (%s%s)" % (p.get("reason"), ", round %d" % p["round"] if p["step"] == "fix" and p.get("round") else "") if p.get("reason") else ""
-        fixing = p["step"] == "fix" and p.get("round", 0) >= (4 if every else 3)
-        up = models.get("escalation" if fixing and every else "deep") if fixing or p["step"] == "review" and p["title"].startswith("Plan ") else None
+        role = p.get("escalate") if p["step"] == "fix" else "deep" if p["step"] == "review" and p["title"].startswith("Plan ") else ""
+        up = models.get(role) if role else None
         lines.append("PR     #%-4d %-6s gate %-8s closes %s: %s%s%s" % (p["number"], p["step"], p["gate"], closes, p["title"], why,
                                                                    " model=%s" % up if up else ""))
     dry = re.search(r"^  dry +(.*?)  <- .*: (\S+)$", wave, re.M)
@@ -66,9 +72,10 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
         lines.append("plan   %s: %s" % (dry.group(2), dry.group(1)))
     return lines + wave.splitlines()
 
-def cadence(runs, nightly, longrun, wave, prof, hosted=True):
+def cadence(runs, nightly, longrun, wave, prof, hosted=True, staging=False):
     """The rows of --cadence. runs: hosted runs on dev, newest first; nightly: the newest scheduled run or None;
-    longrun: the output of "tools/longrun status" or None (no queue); wave: the output of tools/next."""
+    longrun: the output of "tools/longrun status" or None (no queue); wave: the output of tools/next;
+    staging: the soak instance exists."""
     when = lambda r: r["updatedAt"][5:16].replace("T", " ") + " UTC" if r else "never"
     rows = [("push", "tools/gate fast, the pre-push hook", "every push"),
             ("turn", "tools/merge-train: tools/promote, the train, the full gate", "every coordinator turn")]
@@ -78,6 +85,8 @@ def cadence(runs, nightly, longrun, wave, prof, hosted=True):
     if longrun:
         rows += [("daily", "tools/longrun jobs, when code merged", line) for line in longrun.splitlines() or ["no result yet"]]
     sweep = re.search(r"^  sweep .*$", wave, re.M)
+    soak = re.search(r"^  soak .*$", wave, re.M)
+    rows += [("soak", "the sweeper reads staging: one correctness issue per defect", "due: " + soak.group(0).strip() if soak else "not due")] * staging
     rows += [("sweep", "25 merged PRs or 7 days with a merge", "due: " + sweep.group(0).strip() if sweep else "not due"),
              ("weekly", "tools/signs, read by the sweeper ci and the retrospective", "by hand"),
              ("close", "the close pass of scale %s%s" % (prof["scale"], ", mutants" * (prof["stakes"] == "high")),
@@ -87,20 +96,22 @@ def cadence(runs, nightly, longrun, wave, prof, hosted=True):
 
 def self_test():
     prs = [{"number": 8, "step": "review", "gate": "none", "closes": [], "title": "sign", "reason": "", "round": 0},
-           {"number": 9, "step": "fix", "gate": "failure", "closes": [5], "title": "decode", "reason": "gate failure", "round": 3}]
+           {"number": 9, "step": "fix", "gate": "failure", "closes": [5], "title": "decode", "reason": "gate failure", "round": 3, "escalate": "deep"}]
     runs = [{"status": "in_progress", "conclusion": "", "headSha": "bbbbbbbb", "updatedAt": "2026-12-05T20:14:00Z"},
             {"status": "completed", "conclusion": "success", "headSha": "aaaaaaaa", "updatedAt": "2026-12-05T15:27:02Z"}]
     wave = ("v0.1: 3 ready, 1 held, 0 in flight, 0 blocked, 0 loose\n  RED     #3    -     ci/long failed\n  READY   #4    ui    pane\n"
             "  READY   #7    core  x\n  held    #6    ui    more  <- queue lane ui: #4\n  dry     io, net  <- no open issue; next row of the train: v0.2\n"
             "  start   #3 (-), #4 (ui)  <- workers 2, 0 in flight")
     prof = {"scale": "medium", "budget": "mid", "stakes": "normal", "workers": 2, "workers_raised": 3, "signals": [], "models": {"deep": "opus/xhigh"}}
-    milestone = {"title": "v0.1", "open_issues": 6, "closed_issues": 4, "created_at": "2026-12-01T10:00:00Z", "due_on": "2026-12-15T08:00:00Z"}
-    got = screen("bbbbbbbb", runs, ("aaaaaaaa", 3), prs, "idle", "", ["v0.1", "v0.2"], wave, prof, milestone, datetime.date(2026, 12, 9))
+    milestones = [{"title": "v0.1", "open_issues": 6, "closed_issues": 4, "created_at": "2026-12-01T10:00:00Z"},
+                  {"title": "v0.2", "open_issues": 20, "closed_issues": 1, "created_at": "2026-12-03T10:00:00Z"},
+                  {"title": "v0.0", "open_issues": 0, "closed_issues": 3, "created_at": "2026-11-29T10:00:00Z"}]
+    got = screen("bbbbbbbb", runs, ("aaaaaaaa", 3), prs, "idle", "", ["v0.1", "v0.2"], wave, prof, milestones, datetime.date(2026, 12, 9))
     want = ["dev    bbbbbbb  hosted CI success at aaaaaaa, finished 12-05 15:27 UTC (the head has no verdict yet)",
             "main   aaaaaaa  dev is 3 ahead; the newest hosted run on dev: in_progress at bbbbbbb", "loop   idle",
             "loop   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks",
             "profile medium/mid/normal  workers 2 (3 while READY issues wait); signals: none",
-            "pace   v0.1: 4 of 10 closed in 8 d; due 12-15; at this pace 12-21", "run    v0.1, v0.2",
+            "pace   v0.1: 4 of 10 closed, 0.5 per day in 8 d; all milestones: 8 of 34 closed, 0.8 per day in 10 d", "run    v0.1, v0.2",
             "PR     #8    review gate none     closes no issue: sign",
             "PR     #9    fix    gate failure  closes #5: decode (gate failure, round 3) model=opus/xhigh",
             "plan   v0.2: io, net"] + wave.splitlines()
@@ -110,9 +121,10 @@ def self_test():
     assert other[1].startswith("main   none") and other[4] == "run    v0.0  complete: the current milestone is v0.1", "\n".join(other)
     assert other[7].endswith("Plan the wave v0.2 model=opus/xhigh") and not any(l.startswith("plan") for l in other), "\n".join(other)
     every = dict(prof, review="every", models={"deep": "opus/high", "escalation": "fable/high"})
-    rounds = screen("bbbbbbbb", runs, None, prs + [dict(prs[1], number=11, round=4), plan], "idle", "tools/hooks", ["v0.1"], wave, every)
+    rounds = screen("bbbbbbbb", runs, None, [prs[0], dict(prs[1], escalate=""), dict(prs[1], number=11, round=4, escalate="escalation"), plan],
+                    "idle", "tools/hooks", ["v0.1"], wave, every)
     assert rounds[6].endswith("(gate failure, round 3)") and rounds[7].endswith("(gate failure, round 4) model=fable/high"), "\n".join(rounds)
-    assert rounds[8].endswith("Plan the wave v0.2 model=opus/high"), "review every: round 4 escalates, round 3 does not"
+    assert rounds[8].endswith("Plan the wave v0.2 model=opus/high"), "the escalate role of the row names the model; none: no model"
     closing = screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1", "v0.2"], wave + "\n  close   v0.1 #2  <- tests")
     assert not any(l.startswith("plan") for l in closing), "no plan line while the close pass runs"
     closed = screen("bbbbbbbb", runs, None, [], "idle", "tools/hooks", ["v0.1"], "none: 0 ready, 0 held, 0 in flight, 0 blocked, 0 loose")
@@ -123,6 +135,9 @@ def self_test():
     assert [r.split()[0] for r in rows] == ["push", "turn", "push", "nightly", "sweep", "weekly", "close", "release"], rows
     assert "last: 12-05 20:14 UTC" in rows[2] and "due: sweep   code #2" in rows[4] and rows[6].endswith("not due"), rows
     assert [r.split()[0] for r in cadence([], None, "fuzz ok 12-05 10:00", wave, dict(prof, stakes="high"), hosted=False)][2] == "daily"
+    soaked = cadence(runs, None, None, wave + "\n  soak    #2  <- no Soak: comment yet", prof, staging=True)
+    assert soaked[4].startswith("soak") and soaked[4].endswith("due: soak    #2  <- no Soak: comment yet"), soaked
+    assert not any(r.startswith("soak") for r in rows), "no staging: no soak row"
     print("self-test ok")
 
 def main():
@@ -147,14 +162,14 @@ def main():
     verified = sh("gh", "api", "repos/{owner}/{repo}/compare/main...dev", "--jq", '"\\(.base_commit.sha) \\(.ahead_by)"').split()
     verified = (verified[0], int(verified[1])) if len(verified) == 2 else None
     prof = json.loads(sh("tools/profile", "--json", fail="tools/profile failed:"))
-    current = wave.split(":")[0]
-    milestone = next((m for m in json.loads(sh("gh", "api", "repos/{owner}/{repo}/milestones?state=open&per_page=100") or "[]") if m["title"] == current), None)
+    milestones = json.loads(sh("gh", "api", "repos/{owner}/{repo}/milestones?state=all&per_page=100") or "[]")
     today = datetime.datetime.now(datetime.timezone.utc).date()
     if opt.cadence:
         nightly = json.loads(sh("gh", "run", "list", "--branch", "dev", "--event", "schedule", "--limit", "1", "--json", "updatedAt") or "[]")
         longrun = sh("tools/longrun", "status") if os.path.exists("tools/longrun") else None
-        return print("\n".join(cadence(runs, nightly[0] if nightly else None, longrun, wave, prof, os.path.exists(".github/workflows/ci.yml"))))
-    print("\n".join(screen(head, runs, verified, prs, loop, sh("git", "config", "core.hooksPath"), run, wave, prof, milestone, today)))
+        staging = os.path.exists(os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml"))
+        return print("\n".join(cadence(runs, nightly[0] if nightly else None, longrun, wave, prof, os.path.exists(".github/workflows/ci.yml"), staging)))
+    print("\n".join(screen(head, runs, verified, prs, loop, sh("git", "config", "core.hooksPath"), run, wave, prof, milestones, today)))
 
 if __name__ == "__main__":
     main()
