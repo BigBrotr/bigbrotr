@@ -3,9 +3,9 @@
 # bigbrotr-staging; the run replaces the soak for its time). Two modes:
 #   sh tests/acceptance/v1.0-run72h.sh start   when collect starts, under tmux or systemd-run; for 72 h it writes
 #                                              RUN_START (Unix ms) into $RUN_LOG, then every 60 s "<unix s> <bytes>" of
-#                                              the collect cgroup memory to memory.tsv; every 10 minutes the relay_status
-#                                              day counters to relay_status.tsv and the open alerts to alerts.tsv; and
-#                                              in one random hour between hour 12 and hour 70 it runs the live oracle
+#                                              the collect cgroup memory to memory.tsv; every 10 minutes the open alerts
+#                                              to alerts.tsv; and in one random hour between hour 12 and hour 70 it runs
+#                                              the live oracle
 #   sh tests/acceptance/v1.0-run72h.sh         the check, after the run
 # The check counts only what was written since RUN_START, with its own SQL (CH: the staging ClickHouse; PG: its
 # PostgreSQL). Pass values (start values unless the spec fixes them):
@@ -16,7 +16,8 @@
 # - the live oracle of the sampled hour as v0.1 row 2: 0 missing, 0 found only by another method, covered >= 90%;
 # - no InsertRejected; each HistoryCreditZero is printed with the `status --why credit` text taken with it;
 # - refusal: relays with refusals in more than 10% of their connection attempts on any day are at most 5% of the relays
-#   of the run, per software family of the corpus NIP-11 documents (oracle.py refusal);
+#   of the run, per software family of the corpus NIP-11 documents (oracle.py refusal), from the `checks` rows since
+#   RUN_START (collect-v1 and census): attempts = `open` rows; refusals = the refused class of census.md#refused;
 # - reported: the shares of refused and inconsistent sessions and the broad-filter flags per family, and the
 #   `sessions` bytes per day (the study "Sessions bytes per day").
 set -eu
@@ -37,8 +38,6 @@ if [ "${1:-}" = start ]; then
     t=$(date +%s)
     echo "$t $(cat "$(cgroup collect)/memory.current")" >> "$RUN_LOG/memory.tsv"
     if [ $((n % 10)) -eq 0 ]; then
-      $PG -c "SELECT $t, r.url, s.day, s.conns_day, COALESCE((SELECT sum(v::bigint) FROM jsonb_each_text(s.refusals_day) AS j(k, v)), 0)
-        FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.day IS NOT NULL" >> "$RUN_LOG/relay_status.tsv" || true
       $BB status --json | jq -r --arg t "$t" '.alerts[]? | "\($t) \(.name)"' >> "$RUN_LOG/alerts.tsv" || true
       if $BB status --json | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
         { echo "--- $t"; $BB status --why credit || true; } >> "$RUN_LOG/credit.txt"
@@ -93,8 +92,16 @@ if [ -s "$RUN_LOG/credit.txt" ]; then
   echo "HistoryCreditZero fired; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
 fi
 
-test -s "$RUN_LOG/relay_status.tsv" || fail "no relay_status copies in $RUN_LOG/relay_status.tsv"
-python3 "$ORACLE" refusal --samples "$RUN_LOG/relay_status.tsv" --share 0.10 --relays 0.05 || fail "refusal above 5% of the relays"
+# One line per relay and day: "0 <url> <day> <connection attempts> <refusals>" (the refused class, census.md#refused).
+$CH --query "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
+    countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'
+             AND (coalesce(c.http_status, 0) IN (429, 403) OR (coalesce(c.http_status, 0) = 503 AND c.reason_text != '')))
+            OR (c.type = 'read' AND c.status = 'fail' AND c.reason = 'rate-limited'))
+  FROM bigbrotr.checks AS c INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = c.relay
+  WHERE c.at >= fromUnixTimestamp64Milli(toInt64($start)) AND c.relay != 0 AND c.type IN ('open', 'read')
+  GROUP BY r.url, toDate(c.at)" < /dev/null > "$RUN_LOG/refusals.tsv"
+test -s "$RUN_LOG/refusals.tsv" || fail "no checks rows since RUN_START: the refusal measure has no data"
+python3 "$ORACLE" refusal --samples "$RUN_LOG/refusals.tsv" --share 0.10 --relays 0.05 || fail "refusal above 5% of the relays"
 
 $CH --query "SELECT r.url, toString(s.status) FROM bigbrotr.sessions AS s FINAL INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r
   ON r.id = s.relay WHERE s.started >= fromUnixTimestamp64Milli(toInt64($start)) AND toString(s.status) IN ('refused', 'inconsistent')

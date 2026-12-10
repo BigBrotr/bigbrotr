@@ -730,6 +730,7 @@ of 100 collected relays, at 2027-05-14 09:41:12 UTC: served on 4 · announced on
 absent    an ok history session covered 08:58:21 without it, or the relay lost it · --absence lists them with proofs
 unknown   not asked: no ok session covers that time yet · refused: the relay refused that window
           not provable: a session exists but cannot prove absence · removed: the window was removed (prune, keep)
+          restricted kind: relays serve this kind only to a party, so absence is never claimed (collect.md#restricted)
 cited by 2 notes · reactions 14 · reposts 1 · zaps 0   (./bigbrotr query '{"#e":["a095f20f…"]}')
 ```
 
@@ -1333,7 +1334,7 @@ Decides: R-18
 <a id="migrate"></a>
 ## migrate
 
-Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once and writes nothing, so a plain `docker compose up -d` never pauses collect. It waits at most 120 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running. `--plan` prints what is pending, its type, rows, disk needed and an estimate. When a backup target is set, `migrate` refuses without the `pre-<version>` backup; `--no-backup` goes on without it.
+Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once and writes nothing, so a plain `docker compose up -d` never pauses collect. It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running. `--plan` prints what is pending, its type, rows, disk needed and an estimate. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
 ```
 $ ./bigbrotr migrate --plan

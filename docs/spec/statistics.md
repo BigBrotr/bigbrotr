@@ -883,7 +883,7 @@ CREATE TABLE bigbrotr.relay_loss_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
-The step of day *d* sums, per canonical relay and month of `at`, the `transitions` and `retention` rows and the `compared` of the `ok` audit sessions written on day *d*. "Lost in 30 days" for a relay is `sum(gone)` over the rows of the last 30 days of audits, always shown with `sum(audited)` as its denominator ([data.md#transitions](data.md#transitions)). Events of a kind in the `restricted` set never count as lost, in any session ([data.md#transitions](data.md#transitions)). `bb.relay_loss_month` is the view. Questions: which relays lose data (product question; no catalogue number). Needs: provenance `all` and the audit. Not measured.
+The step of day *d* sums, per canonical relay and month of `at`, the `transitions` and `retention` rows and the `compared` of the `ok` audit sessions written on day *d*. "Lost in 30 days" for a relay is `sum(gone)` over the rows of the last 30 days of audits, always shown with `sum(audited)` as its denominator ([data.md#transitions](data.md#transitions)). Events of a kind in the `restricted` set never count as lost, in any session ([data.md#transitions](data.md#transitions)). `bb.relay_loss_month` is the view. Questions: which relays lose data (product question; no catalogue number). Needs: provenance `all` and the audit. Not measured. Open: its size per event and the time of its day step are measured in the audit round of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 16, the first live audit data.
 
 Release: v0.5
 

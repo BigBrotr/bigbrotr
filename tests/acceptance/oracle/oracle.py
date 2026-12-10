@@ -26,8 +26,9 @@ the bytes of an event; the raw events it logs stay in its own log folder.
           (NIP-40). --in-run: only sessions that started since RUN_START of --run. --bytes-per-id: session bytes over
           remote_ids, summed over every ok neg session since RUN_START of --run with at least 10,000 remote_ids, at
           most B.
-  refusal --samples FILE [--share 0.10] [--relays 0.05]    the refusal pass value: from copies of the relay_status day
-          counters ("<unix s> <url> <day> <conns_day> <refusals>" per line), the relays with refusals above the share
+  refusal --samples FILE [--share 0.10] [--relays 0.05]    the refusal pass value: from per-day counts, each line
+          "<unix s> <url> <day> <connection attempts> <refusals>" (copies of the relay_status day counters at v0.2, the
+          checks rows from v0.3; the largest copy of a day counts), the relays with refusals above the share
           of their connection attempts on any day are at most the relay share of the relays of the run; per family.
   software                                                  for each relay URL on stdin: its software family
   self-test                                                 the id, signature, serializer and judging vectors, offline

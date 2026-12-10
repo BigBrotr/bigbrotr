@@ -68,7 +68,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[resources] connections` | `"auto"`: live first, one socket per active relay, then the history pool, at least the history floor of 20 sockets, capped by the collect share | the user cannot know the number, and the program can compute it ([Shares](#shares)) | start value (factors) |
 | `[serve] access` | `"private"` | the peer address is never a security boundary; every request needs a token | — |
 | `[serve] allowed_origins` | `[]` | no CORS headers unless an origin is named | — |
-| `[serve] trusted_proxies` | `[]`; with the `proxy` Compose profile, the subnet that `compose.yaml` declares for it | `X-Forwarded-For` is believed only from a known proxy | — |
+| `[serve] trusted_proxies` | `[]` | `X-Forwarded-For` is believed only from a known proxy; the `edge` subnet of the `proxy` service (without its gateway address) is trusted without this key, by the one rule of [security.md#public-mode](security.md#public-mode) | — |
 | `[serve] surfaces` | every surface of the release | a surface the user does not want is turned off, not turned on | — |
 
 Release: v0.3
@@ -599,7 +599,7 @@ Decides: C-CFG-13, C-DEP-6
 |---|---|---|---|
 | `access` | `"private"` or `"public"` | who may read: [access modes](#access-modes) | v0.6 |
 | `allowed_origins` | array of origins | origins allowed by CORS, for a third-party page that reads `/v1`; empty: no CORS headers | v0.6 |
-| `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted proxy ([api.md#access](api.md#access)) | v0.6 |
+| `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode) | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"` | which read surfaces serve opens | v0.6 (`web`, `api`), v0.9 (`relay`) |
 
 Release: v0.6
@@ -841,7 +841,7 @@ The file has no author or id filter, so events removed with `--author` or `--id`
 
 Each prune of a period leaves a `removed` marker ([data.md#prune](data.md#prune)). The marker is an input of the presence rule and of `bb.coverage`: a question about that period and that data answers `unknown` with the reason `removed` ([data.md#presence](data.md#presence)), never `absent`, "covered" or "zero". Sessions and census checks are never pruned, so past coverage stays readable.
 
-Test: after `prune --kind`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows.
+Tests: `prune_keeps_statistics` (after `prune --kind`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 12).
 
 Release: v0.3 (`--before`), v0.5 (the other forms)
 

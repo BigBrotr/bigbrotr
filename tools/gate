@@ -14,8 +14,9 @@
 # CI builds the artefact once (release-build).
 # The checkout is clean; the build cache is not: one warm target directory per running full gate, so that
 # gate slots do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
-# LIMIT bounds what one full gate may take from the host: 16 GB of address space. Engines run in containers with their
-# own limits (compose.yaml). At most gate_slots of tools/profile full gates run at once: host_slots of
+# LIMIT bounds each process of a full gate: 16 GB of address space, a hard limit. The memory budget of tools/profile
+# counts one full gate as its measured peak (gate_kb of tools/project.json, tools/profile --measure-host) x 1.25,
+# and as LIMIT while nothing is measured. Engines run in containers with their own limits (compose.yaml). At most gate_slots of tools/profile full gates run at once: host_slots of
 # tools/project.json, lowered so that the gates, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and builds; 16-23 for tools/longrun; 24-27 for staging.
 # Log of the last full run: .git/gate.log.
 set -eu

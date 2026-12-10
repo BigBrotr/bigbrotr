@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one mechanism of the record path before the v0.3 tag).
+description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one mechanism of the record path before the v1.0 tag).
 tools: Read, Grep, Glob, Bash, Agent
 model: opus
 effort: high

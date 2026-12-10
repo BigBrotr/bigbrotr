@@ -233,7 +233,7 @@ The stages are tagged `0.x.0` (v0.1 to v0.10) and `1.0.0` (v1.0). Each serves on
 | v0.4 | read | read with `author`, `coverage`, `stats` and `query` on the query core; the first statistics with their coverage (replication, active authors, deletions, overlap) and the current state; cite a statistic with its cut and `as_of`; `export`, and `import` of export folders and JSONL (the Python corpus enters as an export folder); `keep` by duration or by size |
 | v0.5 | observatory | run the full census: discovery, the alias test, every check, the write probe; publish NIP-66; reach Tor relays; answer AUTH with the identity key and name the installation in `[identity]`; the audit, the loss data per relay and `refetch`; the second statistics set; `prune` by kind, author, id and provenance; a monitor-only installation |
 | v0.6 | surfaces | read through the HTTP API (resources named by the question) and OpenAPI, and the web pages with one search box for any identifier; publish an instance in public mode with its own reader user and the `proxy` Compose profile; run on arm64 |
-| v0.7 | stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify attested releases with an SBOM; every critical mechanism reviewed by someone who did not build it |
+| v0.7 | stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify attested releases with an SBOM; every critical mechanism outside the record path reviewed by someone who did not build it (the record path at v1.0) |
 | v0.8 | analytics | read propagation in seconds, selective availability of events on other relays, deletion compliance, the events every relay lost, and evidence of censorship |
 | v0.9 | protocols | read and sync the archive as a Nostr relay (REQ, COUNT, NIP-77 server), and search text with NIP-50 |
 | v0.10 | graph | read relay quality, a ranking (personalized PageRank from declared seeds) and zap totals, and publish NIP-85 assertions with the user's key |
@@ -338,7 +338,7 @@ Decides: C-DEP-3, R-55
 
 **The design directory.** `design/study/system/` (tokens, components) is a build input of the web interface and of the documentation site and stays; `design/study/tools/build.py --check` checks it. This specification is the home of the product content.
 
-**Repositories and issues.** One repository, `BigBrotr/bigbrotr`, holds code, documentation, design, plan and issues. A second repository needs three conditions at once: other users, another release rhythm, no shared build input; a new one always needs the owner's agreement. Issues live only in GitHub issues of this repository: a milestone is a release; types Bug, Feature, Task; six labels: `needs-owner`, `blocked`, `critical`, `pull-ahead`, `correctness`, `later`. The closed issues of the Python version stay as history.
+**Repositories and issues.** One repository, `BigBrotr/bigbrotr`, holds code, documentation, design, plan and issues. A second repository needs three conditions at once: other users, another release rhythm, no shared build input; a new one always needs the owner's agreement. Issues live only in GitHub issues of this repository: a milestone is a stage; types Bug, Feature, Task; five labels: `needs-owner`, `blocked`, `critical`, `correctness`, `later`. An issue is ready when its dependencies are closed, whatever its stage ([../../DECISIONS.md](../../DECISIONS.md)). The closed issues of the Python version stay as history.
 
 | Output | Ships | Where and when | If not: the trigger |
 |---|---|---|---|
