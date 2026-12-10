@@ -10,11 +10,13 @@ build.py --check runs them. Each check exists because a defect of its class was 
                characters in a line; a cell of a table is not measured
     sizes      every font size is a step of the scale (inline code: 0.94 em), nothing is under 12 px
                (SVG text after its scale), every line height is a whole number of pixels and not under the size
+    dots       no line starts with the dot that parts two things (" · "): the dot ends a line, so the page
+               writes a no-break space in front of it; tested at 320 px also
     fonts      every character of every page, with the words of ::before, ::after and data-label, is in a
                font file that the page ships for its face
 
 An element can leave one check with data-check-skip="NAME ..." (sizes, record, colour, contrast, signs, measure,
-fonts, boxes). It is for a deliberate picture of something else (a wrong example, a stock terminal theme) and for
+fonts, boxes, dots). It is for a deliberate picture of something else (a wrong example, a stock terminal theme) and for
 content from strangers; build.py counts these marks and prints the number.
     record     a date, a time or a grouped number is in the mono face; a unit is in the text face;
                no word has a state colour
@@ -185,6 +187,32 @@ CENSUS = r"""
 }
 """
 
+DOTS = r"""
+() => {
+  // a line that starts with a dot between two things. A dot that is the whole text of its element is a sign, not
+  // a separator.
+  const out = [];
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const t = n.nodeValue; if (!t.includes('\u00b7')) continue;
+    const el = n.parentElement;
+    if (!el || el.closest('pre, svg, script, style, [data-check-skip~="dots"]') || el.textContent.trim() === '\u00b7') continue;
+    const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    let blk = el; while (blk.parentElement && getComputedStyle(blk).display.startsWith('inline')) blk = blk.parentElement;
+    const all = document.createRange(); all.selectNodeContents(blk); const rects = [...all.getClientRects()].filter(q => q.width > 0.5);
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== '\u00b7') continue;
+      const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1);
+      const d = r.getBoundingClientRect(); if (!d.width) continue;
+      const before = rects.some(q => q.bottom > d.top + 2 && q.top < d.bottom - 2 && q.left < d.left - 0.5);
+      const first = rects.every(q => q.top >= d.top - 2);    // the first line of its block: the text itself starts with the dot
+      if (!before && !first) out.push((blk.id ? '#' + blk.id : blk.tagName.toLowerCase() + (typeof blk.className === 'string' && blk.className ? '.' + blk.className.trim().split(/\s+/).join('.') : '')) + ' "' + t.slice(i, i + 22).trim() + '"');
+    }
+  }
+  return out;
+}
+"""
+
 SCROLL = r"""
 () => {
   const w = innerWidth, sw = document.documentElement.scrollWidth;
@@ -295,6 +323,13 @@ async def check_page(browser, path, faces):
                     miss = sorted(ch for ch in chars if ord(ch) not in faces[face] and ch not in "\n\t\r  ")
                     if miss:
                         fails.append(f"{tag}: characters that the {face} face does not hold: " + " ".join(f"{ch} U+{ord(ch):04X}" for ch in miss[:16]))
+    # a line must not start with a separating dot
+    await page.emulate_media(color_scheme="light")
+    for w in CENSUS_WIDTHS + [320]:
+        await page.set_viewport_size({"width": w, "height": 900})
+        dots = await page.evaluate(DOTS)
+        if dots:
+            fails.append(f"{rel} at {w}: a line starts with a dot ({len(dots)}): " + "; ".join(dots[:5]))
     # paper and forced colours: the signs must be there
     await page.emulate_media(color_scheme="light", media="print")
     await page.set_viewport_size({"width": 1024, "height": 900})

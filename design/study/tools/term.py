@@ -385,7 +385,7 @@ def render(session, way):
 
 def cols_label(session, way):
     if session.machine:
-        return f"{session.longest(way)} columns · machine output is not cut"
+        return f"{session.longest(way)} columns&nbsp;· machine output is not cut"
     return f"{session.longest(way)} of {session.width} columns"
 
 # ---------------------------------------------------------------- generated blocks
@@ -396,7 +396,7 @@ def gen_symbols():
     rows = []
     for m, a, meaning, colour in SYMBOLS:
         ea = unicodedata.east_asian_width(m)
-        wide = "1 · ambiguous" if ea == "A" else "1"
+        wide = "1&nbsp;· ambiguous" if ea == "A" else "1"
         # data-label names a cell when the table is read as a list on a narrow screen
         rows.append(f"<tr><td class=\"mk\"><span class=\"glyph\">{esc(m)}</span></td>"
                     f"<td data-label=\"ASCII\"><code>{esc(a)}</code></td>"
@@ -437,7 +437,7 @@ def gen_contrast():
             cells.append(f'<td><span class="swatch glyph" style="background:{r["bg"]};color:{colour}"{skip}>'
                          f'{esc(sample)}</span><span class="ratio">{ratio:.1f}:1</span> {mark}</td>')
         name, kind = names[pid]
-        body.append(f'<tr><th scope="row">{esc(name)}<br><span class="need">{kind} · '
+        body.append(f'<tr><th scope="row">{esc(name)}<br><span class="need">{kind}&nbsp;· '
                     f'<code>{r["bg"]}</code></span></th>{"".join(cells)}</tr>')
     return ('<div class="scroll-x"><table class="spec contrast compare"><thead><tr><th>Terminal</th>'
             + head + "</tr></thead><tbody>" + "".join(body) + "</tbody></table></div>")

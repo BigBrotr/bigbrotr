@@ -108,7 +108,7 @@
     <dt>Own field</dt><dd><code>errors</code>: one object per parameter, with <code>parameter</code>, <code>value</code> and <code>rule</code>.</dd>
     <dt>What to do</dt><dd>Change each parameter that <code>errors</code> names. The rule says the form it takes.</dd>
   </dl>
-<figure class="code"><figcaption><span>invalid_filter</span><span class="lang">JSON · the body of a 400</span></figcaption>
+<figure class="code"><figcaption><span>invalid_filter</span><span class="lang">JSON&nbsp;· the body of a 400</span></figcaption>
 <pre class="code">{
   "type": "invalid_filter",
   "title": "The request has invalid parameters",
@@ -150,7 +150,7 @@
     <dt>Title</dt><dd>Not found <span class="unit">· per resource, for example "No event with this id in the record"</span></dd>
     <dt>What to do</dt><dd>Nothing in the request can change the answer, so <code>fix</code> is <code>[]</code>. An event of a skipped kind, or older than <code>collect.since</code>, is never stored.</dd>
   </dl>
-<figure class="code"><figcaption><span>not_found</span><span class="lang">JSON · the body of a 404</span></figcaption>
+<figure class="code"><figcaption><span>not_found</span><span class="lang">JSON&nbsp;· the body of a 404</span></figcaption>
 <pre class="code">{
   "type": "not_found",
   "title": "No event with this id in the record",
@@ -170,7 +170,7 @@
     <dt>Own field</dt><dd><code>budget</code>: <code>rows</code> (integer) and <code>time_seconds</code> (number), the limits of one request.</dd>
     <dt>What to do</dt><dd>Narrow the filter as <code>fix</code> says, or use SQL for a scan: <code>bigbrotr sql</code>.</dd>
   </dl>
-<figure class="code"><figcaption><span>query_too_broad</span><span class="lang">JSON · the body of a 422</span></figcaption>
+<figure class="code"><figcaption><span>query_too_broad</span><span class="lang">JSON&nbsp;· the body of a 422</span></figcaption>
 <pre class="code">{
   "type": "query_too_broad",
   "title": "The filter needs more than one request budget",
@@ -216,8 +216,8 @@
 </div>
 </main>
 <footer class="foot-web"><div class="wrap">
-  <p><b>BigBrotr <span class="d">0.4.0</span></b> · read-only · served by <code>serve</code> on <span class="d">127.0.0.1:7070</span></p>
-  <p>made from <a href="/openapi.json"><code>/openapi.json</code></a> · <a href="api-docs.html">all paths</a> · <a href="docs-article.html">documents</a></p>
+  <p><b>BigBrotr <span class="d">0.4.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span></p>
+  <p>made from <a href="/openapi.json"><code>/openapi.json</code></a>&nbsp;· <a href="api-docs.html">all paths</a>&nbsp;· <a href="docs-article.html">documents</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>

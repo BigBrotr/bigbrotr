@@ -156,9 +156,11 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 .tbl tbody th[scope="rowgroup"] .muted { font-weight: 400; }
 .tbl td .meter { margin-top: var(--s-2); min-width: 96px; }
 .scroll-x { -webkit-overflow-scrolling: touch; }
-/* the first column stays; its ground also covers the 12 px of air at the left of the box (base.css), so that
-   no cell shows there while the table scrolls */
-.scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; background: var(--bg); box-shadow: -12px 0 0 var(--bg); }
+/* the first column stays; a part of it also covers the 12 px of air at the left of the box (base.css), so that
+   no cell shows there while the table scrolls. A shadow cannot do this: a browser does not paint the shadow of
+   a cell that stays, in a table with joined borders */
+.scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+.scroll-x > .tbl th:first-child::before, .scroll-x > .tbl td:first-child::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: 12px; background: var(--bg); }
 
 /* A relay address: the scheme, then the host. A long host (an onion address) breaks once, after its 28th
    character (fmt.relay writes the <wbr>), and its second line starts under the first letter of the host. */

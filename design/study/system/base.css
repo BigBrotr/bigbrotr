@@ -170,7 +170,7 @@ dl.facts > dd.w { font-family: var(--font-text); }
 }
 .tbl td { padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); vertical-align: top; font-family: var(--font-mono); white-space: nowrap; }
 .tbl td.w, .tbl td.state.w { font-family: var(--font-text); white-space: normal; overflow-wrap: anywhere; }
-.tbl td.wrap { white-space: normal; overflow-wrap: anywhere; }   /* a long stored value (a tag value, a URL) breaks anywhere */
+.tbl td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: calc(14ch + var(--s-4)); }   /* a long stored value (a tag value, a URL) breaks anywhere, in a column that holds 14 letters at least */
 .tbl th:last-child, .tbl td:last-child { padding-right: 0; }
 .tbl th.num, .tbl td.num { text-align: right; }
 .tbl > tbody:last-child > tr:last-child > td { border-bottom: 0; }
@@ -346,8 +346,14 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   /* a part that forces a theme, and the bar, print on their own ground: light ink on white paper cannot be read */
   .hatch, .tbl tr.sel > td, .tbl tr:target > td, .notice, .bar, [data-theme] { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .block, .notice, figure, pre { break-inside: avoid; }
+  /* a heading stays with what it names, a caption with its picture: both sides say so, because one side alone
+     does not hold in every browser */
   h1, h2, h3, h4, figcaption:first-child, .label { break-after: avoid; }
-  pre + figcaption, pre + p.cap, img + figcaption, .cap { break-before: avoid; }
+  :is(h1, h2, h3, h4) + *, pre + figcaption, pre + p, .scroll-x + p, img + figcaption, .cap { break-before: avoid; }
+  /* and a heading holds 96 px of the page under it, which the next thing then takes: a heading is never the last
+     line of a page */
+  :is(h2, h3, h4) { break-inside: avoid; }
+  :is(h2, h3, h4)::after { content: ""; display: block; height: 96px; margin-bottom: -96px; }
   .scroll-x, pre.code, pre.term { overflow: visible; --scrolls: 0; animation: none; }
   pre.code, pre.term { white-space: pre-wrap; }
   pre.term { background: none; color: var(--ink); border-color: var(--line-strong); }
@@ -365,6 +371,6 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   .meter > i.rest { background: none; box-shadow: inset 0 -1px 0 CanvasText; }
   /* a shadow is not drawn here: the selected row has an outline of the system highlight, which moves no
      column, and words on the hatch take the ground of the page */
-  .tbl tr.sel, .tbl tr:target { outline: 2px solid Highlight; outline-offset: -2px; }
+  .tbl tr.sel, .tbl tr:target { outline: 2px solid Highlight; outline-offset: 2px; }   /* in the air around the row, clear of its first and last letter */
   .on-hatch { forced-color-adjust: auto; background: Canvas; color: CanvasText; }
 }

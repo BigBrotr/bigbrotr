@@ -168,3 +168,4 @@ pre.colruler.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
 
 /* on paper a label stays on the page of its picture */
 @media print { .tw > .label { break-after: avoid; } .tw { break-inside: avoid; } }
+@media print { .tone > .why { break-after: avoid; } .tone > .why + div, .tone > .why + div + div { break-before: avoid; } }

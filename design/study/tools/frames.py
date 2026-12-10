@@ -54,7 +54,7 @@ def sizes_html():
     rows = []
     for name, path, words in SIZE_PAGES:
         data = (STUDY / "product" / name).read_bytes()
-        where = f'<span class="d">{path}</span>' + (f" · {words}" if words else "")
+        where = f'<span class="d">{path}</span>' + (f"&nbsp;· {words}" if words else "")
         rows.append(f'<tr><td><code>{name}</code></td><td>{where}</td>'
                     f'<td class="num">{len(data):,}</td><td class="num">{gz(data):,}</td></tr>')
     css = []

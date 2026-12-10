@@ -23,7 +23,7 @@
 </div></header>
 <main class="page">
   <div class="hero">
-    <p class="over">BigBrotr specimen · names and interfaces</p>
+    <p class="over">BigBrotr specimen&nbsp;· names and interfaces</p>
     <h1>Names and interfaces</h1>
     <p class="lede">One vocabulary and the grammar of every interface: the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code. This page is a contract. The code follows it, and a name changes only by a change to this page.</p>
     
@@ -46,8 +46,8 @@
 <div class="scroll-x"><table class="k2">
 <thead><tr><th>Interface</th><th>The name</th><th>The same sighting</th></tr></thead>
 <tbody>
-<tr><td>words for people</td><td data-label="The name">"sighting", "seen on N relays"; never "copy"</td><td data-label="The same sighting">seen on <code>7</code> relays · first on <code>relay.damus.io</code></td></tr>
-<tr><td>command line</td><td data-label="The name"><code>bigbrotr event ID</code>; columns <code>relay</code>, <code>method</code>, <code>first seen</code></td><td data-label="The same sighting"><code>relay.damus.io</code> · <code>live</code> · <code>2027-06-03 09:11:40.418</code></td></tr>
+<tr><td>words for people</td><td data-label="The name">"sighting", "seen on N relays"; never "copy"</td><td data-label="The same sighting">seen on <code>7</code> relays&nbsp;· first on <code>relay.damus.io</code></td></tr>
+<tr><td>command line</td><td data-label="The name"><code>bigbrotr event ID</code>; columns <code>relay</code>, <code>method</code>, <code>first seen</code></td><td data-label="The same sighting"><code>relay.damus.io</code>&nbsp;· <code>live</code>&nbsp;· <code>2027-06-03 09:11:40.418</code></td></tr>
 <tr><td>JSON (<code>--json</code> and API)</td><td data-label="The name"><code>items[]</code> with <code>relay</code>, <code>method</code>, <code>first_seen</code>, <code>delay_seconds</code>, <code>session</code></td><td data-label="The same sighting"><code>"first_seen": "2027-06-03T09:11:40.418Z"</code>, <code>"session": 9100331</code></td></tr>
 <tr><td>HTTP API</td><td data-label="The name"><code>GET /v1/events/{id}/sightings</code></td><td data-label="The same sighting">the first item of the first page (<code>coverage=seen</code>)</td></tr>
 <tr><td>SQL view</td><td data-label="The name"><code>bb.sighting</code>; <code>bb.sighting_by_id(id = …)</code></td><td data-label="The same sighting">one row: <code>wss://relay.damus.io</code>, <code>live</code>, <code>0.418</code> s after created_at</td></tr>
@@ -582,7 +582,7 @@ wss://relay.primal.net	active	neg	0.071	1540918
 <p class="rule">A way forward exists and works now on this installation; a way that does not apply is not printed.</p>
 <p class="rule">Ways forward are commands or file lines to copy, most likely first, at most four; a plain action is allowed only when no command exists; each has a note after two spaces or more, which goes on under itself when it is long.</p>
 <p class="rule">A refusal is decided before the first row is written; a command that cannot finish does not start.</p>
-<p>The state sentence comes from a closed list: <code>Nothing was changed.</code> · <code>Nothing was written.</code> · <code>Nothing was deleted.</code> · <code>No acknowledged epoch was lost.</code> · <code>Collection goes on.</code> · <code style="white-space:normal">Collection resumes by itself when ClickHouse answers.</code> · <code>Nothing was started.</code> · <code style="white-space:normal">Wrote N of M; run the same command again to finish.</code></p>
+<p>The state sentence comes from a closed list: <code>Nothing was changed.</code>&nbsp;· <code>Nothing was written.</code>&nbsp;· <code>Nothing was deleted.</code>&nbsp;· <code>No acknowledged epoch was lost.</code>&nbsp;· <code>Collection goes on.</code>&nbsp;· <code style="white-space:normal">Collection resumes by itself when ClickHouse answers.</code>&nbsp;· <code>Nothing was started.</code>&nbsp;· <code style="white-space:normal">Wrote N of M; run the same command again to finish.</code></p>
 
 <h3>A refusal with the arithmetic</h3>
 <!-- term:refusal-export:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr export --out /mnt/usb/bigbrotr-2027-06
@@ -1450,7 +1450,7 @@ pub enum UnknownReason { NoSession, NotRecorded, Removed, KindSkipped, Encrypted
 </section>
 
   </div>
-  <footer class="foot"><span>BigBrotr product design · specimen · every number is a mockup unless it is marked measured · <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md">the written spec</a></span><span><a href="docs.html">← Documents and API</a></span></footer>
+  <footer class="foot"><span>BigBrotr product design&nbsp;· specimen&nbsp;· every number is a mockup unless it is marked measured&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md">the written spec</a></span><span><a href="docs.html">← Documents and API</a></span></footer>
 </main>
 </body>
 </html>

@@ -414,14 +414,15 @@ def rich_parts(s):
 
 def rich_html(s):
     """Words with values marked. A time never breaks inside: a date with its time, and the " UTC" after it, are
-    one piece (a source line breaks after the date on purpose: asof_html, not this)."""
+    one piece (a source line breaks after the date on purpose: asof_html, not this). A dot between two things ends
+    a line and never starts one: a no-break space stands in front of it."""
     out, prev_time = [], False
     for t, k in rich_parts(s):
         if k == "t":
             w = esc(t)
             if prev_time and w.startswith(" UTC"):
                 w = "&nbsp;UTC" + w[4:]
-            out.append(w)
+            out.append(w.replace(" \u00b7", "&nbsp;\u00b7"))
         elif k == "c":
             out.append(f"<code>{esc(t)}</code>")
         else:
@@ -887,7 +888,7 @@ def arrival_parts(d):
             rows.append([(esc(relay), "w"), ("–", "w"), "–", "–", "–", ("–", "w"), (rich_html(note), "w muted")])
             continue
         reason = "<code>no_session</code>" if cov == "unknown" else "–"
-        rows.append([(fmt.relay(relay), "wrap"), (state_html(COV_STATE[cov], cov), "w"), method or "–",
+        rows.append([(host_cell(relay), "wrap"), (state_html(COV_STATE[cov], cov), "w"), method or "–",
                      stamp_ms(origin + timedelta(seconds=off)) if off is not None else "–",
                      offset_html(off) if off is not None else "–", (reason, "w"), (rich_html(note or ""), "w muted")])
     cap = d.get("caption") or (
@@ -1595,7 +1596,7 @@ def coverage_parts(d):
             meth, a, b, outcome, words = seg_parts(seg)
             kind = "open time" if meth == "live" else ("windows" if words.endswith("windows") else "window")
             st = OUTCOME_STATE.get(outcome)
-            rows.append([(fmt.relay(relay), "wrap"), meth, (kind, "w"), fmt.stamp(a), fmt.stamp(b),
+            rows.append([(host_cell(relay), "wrap"), meth, (kind, "w"), fmt.stamp(a), fmt.stamp(b),
                          (state_html(st, outcome) if st else state_html("ok", outcome), "w")])
     named = []
     for a, b, relays in short_gaps(d):
@@ -1748,7 +1749,7 @@ def rtt(d, uid, narrow):
     words = ("median rtt open per relay, last 24 h, log scale" if not narrow else
              "median rtt open per relay in ms, last 24 h, log scale") + " · bars: share of the relays of the network, 4 bins a decade"
     return svg("".join(out), base + 22, (PL, PR), "ch-rtt" + (" n" if narrow else ""), "Round trip time across relays", uid,
-               below=esc(words))
+               below=esc(words).replace(" \u00b7", "&nbsp;\u00b7"))
 
 
 def rtt_parts(d):
@@ -2080,7 +2081,7 @@ def palette_measured(m):
             res = "" if fl is None else (f'<td class="pass">{PASS}</td>' if d >= fl else f'<td class="fail">{FAIL}</td>')
             if fl is None:
                 res = '<td class="muted">reported</td>'
-            checks.append(f'<tr><td>{what}</td><td>{VISION_NAME[v]}</td><td><code>--{a}</code> · <code>--{b}</code></td>'
+            checks.append(f'<tr><td>{what}</td><td>{VISION_NAME[v]}</td><td><code>--{a}</code>&nbsp;· <code>--{b}</code></td>'
                           f'<td class="num">{d:.1f}</td><td class="num">{"" if fl is None else f"{fl:g}"}</td>{res}</tr>')
         t1 = labelled(f'<table class="spec pal-tbl"><thead><tr><th>Token</th><th>Meaning</th><th>Value</th>'
                       f'<th class="num">L</th><th class="num">C</th><th class="num">H</th><th class="num">on bg</th><th class="num">on surface</th>'
@@ -2180,6 +2181,11 @@ def asof_html(ts):
     """"as of" in its one form (fmt.stamp), written as the source lines of the web pages write it."""
     s = fmt.stamp(ts)
     return f'as of <span class="nowrap">{s[:10]}</span> {s[11:]}'
+
+
+def host_cell(relay):
+    """A relay address in a narrow table cell: a line may end after each dot of the host, before it ends inside a word."""
+    return fmt.relay(relay).replace(".", ".<wbr>")
 
 
 def src_line(entry, name=""):
