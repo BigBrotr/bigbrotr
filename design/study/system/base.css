@@ -363,8 +363,8 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   .meter > i.none { background: none; box-shadow: inset 0 0 0 1.5px CanvasText; }
   .meter > i.unknown, .hatch { forced-color-adjust: none; }
   .meter > i.rest { background: none; box-shadow: inset 0 -1px 0 CanvasText; }
-  /* a shadow is not drawn here: the selected row has a border of the system highlight, and words on the hatch
-     take the ground of the page */
-  .tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { border-left: 2px solid Highlight; padding-left: var(--s-2); }
+  /* a shadow is not drawn here: the selected row has an outline of the system highlight, which moves no
+     column, and words on the hatch take the ground of the page */
+  .tbl tr.sel, .tbl tr:target { outline: 2px solid Highlight; outline-offset: -2px; }
   .on-hatch { forced-color-adjust: auto; background: Canvas; color: CanvasText; }
 }
