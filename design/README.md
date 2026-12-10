@@ -28,7 +28,7 @@ The READMEs show every page as images, so you can read everything on GitHub. To 
 
 | Folder | Content |
 |---|---|
-| `brand/` | The logo, traced from the original drawing, and every variant. The wordmark, the source fonts and the share image. See [`brand/README.md`](brand/README.md). |
+| `brand/` | The logo, redrawn from the original drawing, and every variant. The wordmark, the source fonts and the share image. See [`brand/README.md`](brand/README.md). |
 | `system/` | Viewfinder as code: tokens, components, self-hosted fonts, and the scripts that build, check and photograph the pages. See [`system/README.md`](system/README.md). |
 | `screens/` | Generated screenshots of every page, used by the READMEs. |
 | `style/` | The design system as 7 pages. |
@@ -41,7 +41,7 @@ The READMEs show every page as images, so you can read everything on GitHub. To 
 Run from this folder (`cd design`).
 
 ```sh
-uv run --with fonttools brand/tools/build.py                        # logo, wordmark and lockup SVGs
+uv run --with fonttools brand/tools/build.py                        # logo, wordmark and lockup SVGs, from the drawing of study/tools/mark.py
 python3 system/build.py                                             # stylesheets and tokens.json, then the checks
 python3 system/build.py --check                                     # checks only: contrast, no color literals, files up to date
 uv run --with playwright --with pillow python3 system/screens.py screens   # screenshots for the READMEs

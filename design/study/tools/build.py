@@ -207,12 +207,25 @@ def label_cells(html):
     return re.sub(r"<table[^>]*>.*?</table>", table, html, flags=re.S)
 
 
-def bar(page_name):
-    """The bar of a specimen page: one source for the mark and the list of pages."""
+def glyph_svg():
+    """The drawing of the mark for a bar: the one source is system/mark/glyph.svg."""
     glyph = (SYSTEM / "mark" / "glyph.svg").read_text()
     view = re.search(r'viewBox="([^"]+)"', glyph).group(1)
     paths = "".join(re.findall(r"<path[^>]*>", glyph))
-    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}" aria-hidden="true" focusable="false">{paths}</svg>'
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view}" aria-hidden="true" focusable="false">{paths}</svg>'
+
+
+def with_mark(text, prefix):
+    """A page with the current drawing in its bar and the favicon link in its head."""
+    text = re.sub(r'(<a class="brand"[^>]*>)<svg\b.*?</svg>', lambda m: m.group(1) + glyph_svg(), text, count=1, flags=re.S)
+    link = f'<link rel="icon" href="{prefix}system/mark/favicon.svg">'
+    text = re.sub(r'<link rel="icon"[^>]*>\n?', "", text)
+    return re.sub(r"(<title>.*?</title>\n)", lambda m: m.group(1) + link + "\n", text, count=1, flags=re.S)
+
+
+def bar(page_name):
+    """The bar of a specimen page: one source for the mark and the list of pages."""
+    svg = glyph_svg()
     links = "".join(
         f'<a href="{href}"' + (' aria-current="page"' if href == page_name else "") + ">"
         + (f'<span class="l">{label}</span><span class="s">{short}</span>' if short else label) + "</a>"
@@ -281,6 +294,8 @@ def main(check_only):
         files[page] = re.sub(r'<footer class="foot">.*?</footer>', lambda m: foot(href), files[page], count=1, flags=re.S)
         if href == "names.html":
             files[page] = label_cells(files[page])
+    for page in sorted(STUDY.glob("*.html")) + sorted((STUDY / "product").glob("*.html")):
+        files[page] = with_mark(files.get(page) or page.read_text(), "../" if page.parent.name == "product" else "")
 
     for path, text in files.items():
         if check_only:
