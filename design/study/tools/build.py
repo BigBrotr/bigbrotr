@@ -269,6 +269,10 @@ def glyph_svg():
             f'aria-hidden="true" focusable="false">{paths}</svg>')
 
 
+SITE = "https://bigbrotr.github.io/bigbrotr/"
+SHARE = "system/mark/share.png"
+
+
 def with_head(text, page):
     """A page with the generated parts that every page has: the icon, the two fonts that every page needs
     (asked for early), the stylesheets, the sheet of signs after <body>, and the current mark in its bar.
@@ -287,6 +291,10 @@ def with_head(text, page):
     lines = [f'<link rel="icon" href="{prefix}system/mark/favicon.svg">']
     lines += [f'<link rel="preload" href="{prefix}system/fonts/{f}" as="font" type="font/woff2" crossorigin>' for f in PRELOAD]
     lines += [f'<link rel="stylesheet" href="{prefix}system/{n}">' for n in names]
+    text = re.sub(r'<meta property="og:[^>]*>\n?', "", text)
+    if not product:    # the share picture of the published site; a product page has no public address here
+        title = re.search(r"<title>(.*?)</title>", text, re.S).group(1).strip()
+        lines += [f'<meta property="og:title" content="{title}">', f'<meta property="og:image" content="{SITE}study/{SHARE}">']
     text = re.sub(r"(<title>.*?</title>\n)", lambda m: m.group(1) + "\n".join(lines) + "\n", text, count=1, flags=re.S)
     text = re.sub(r"\n?<!-- signs -->.*?<!-- /signs -->", "", text, flags=re.S)
     return re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + "\n<!-- signs -->" + signs.sheet() + "<!-- /signs -->", text, count=1)
@@ -346,6 +354,11 @@ def page_rules(page, text):
         problems.append("no title")
     if len(re.findall(r'<link rel="icon" ', text)) != 1:
         problems.append("not exactly one icon link")
+    if page.parent.name != "product":
+        if f'<meta property="og:image" content="{SITE}study/{SHARE}">' not in text:
+            problems.append("no share picture (og:image)")
+        if not (STUDY / SHARE).is_file():
+            problems.append(f"the share picture {SHARE} is missing")
     if '<meta name="viewport" content="width=device-width, initial-scale=1">' not in text:
         problems.append("no viewport line")
     if not re.search(r'<html lang="[a-z-]+"', text):
