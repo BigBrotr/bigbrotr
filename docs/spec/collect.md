@@ -680,7 +680,7 @@ What collect writes in each session row:
 | Field | Content |
 |---|---|
 | `relay`, `access` (`anon`, `auth`), `method` (`live`, `req`, `neg`) | who and how |
-| `filter` | the filter as JSON, with the skipped kinds; for live, how the start was set (`EOSE`, first event, `since`, resume); the asked window when it differs from the covered one; a saturated second |
+| `filter` | the filter as JSON, with the skipped kinds (key `skipped`, a sorted array of kinds); for live, how the start was set (`EOSE`, first event, `since`, resume); the asked window when it differs from the covered one; a saturated second |
 | `t_from`, `t_to` | `req`, `neg`: the `created_at` window covered, `[t_from, t_to)` |
 | `started`, `ended` | live: the arrival window covered, `[started, ended)`; all methods: when the session ran |
 | `found`, `missing` | copies or ids found; ids announced and never served |
@@ -834,7 +834,7 @@ Shared CDN addresses are exempt from the socket caps, not from the open rate, be
 | Keepalive | ping every 60 s; 2 missed pongs | socket closed, session `interrupted` |
 | Invalid ids or signatures | > 1% of copies and ≥ 10, per session | close, `violation`, violation wait |
 | Out of filter | > 1% of a page | `violation` |
-| Cold rows in RAM | 32 MB per relay | that relay is not read; its live cursor stays pinned; a pause over the limit ends its live session ([flow.md#epoch](flow.md#epoch)) |
+| Cold rows in RAM | 32 MB per relay; at most 512 MB in total | that relay is not read; its live cursor stays pinned; a pause over the limit ends its live session; at the total: no new history permit ([flow.md#cold-quota](flow.md#cold-quota)) |
 | Ids without body | 1,000,000 wanted rows per relay | no NIP-77 credit for that relay until they go down |
 | Credit share | to the relay with the fewest bytes served in 24 h | large relays wait their turn |
 | New bodies | no cap | alert `SoleSourceHigh`; past the history guard its live subscription closes first ([flow.md#give-up-order](flow.md#give-up-order)) |

@@ -506,7 +506,7 @@ notify    on · last alert sent 08:12 ✓ · heartbeat off
 | alerts | each firing alert with its fix and docs link |
 | notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert and heartbeat sent; `off` is a setup gap, never a warning |
 
-Variants: `--watch` redraws every 2 s; `--why credit` explains which governor input keeps the credit low; `--why disk` gives thresholds, growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)); `--why relays` lists the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason; `--why backup` gives the target, the last backup and its error, the verify cycle and the last failure, and the commands to go on; `--stages` shows each stage of the flow and names the bottleneck ([flow.md#status](flow.md#status)); `status relay <url>` shows what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (spot checks today, broad filters) (example in [flow.md#status](flow.md#status)); `--json` prints `bigbrotr.status/1`.
+Variants: `--watch` redraws every 2 s; `--why credit` explains which governor input keeps the credit low, or that the total cold quota holds history ([flow.md#cold-quota](flow.md#cold-quota)); `--why disk` gives thresholds, growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)); `--why relays` lists the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason; `--why backup` gives the target, the last backup and its error, the verify cycle and the last failure, and the commands to go on; `--stages` shows each stage of the flow and names the bottleneck ([flow.md#status](flow.md#status)); `status relay <url>` shows what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (spot checks today, broad filters) (example in [flow.md#status](flow.md#status)); `--json` prints `bigbrotr.status/1`.
 
 ```
 $ ./bigbrotr status --why credit
@@ -1402,7 +1402,7 @@ $ echo $?
 2
 ```
 
-Migration names and numbers in examples are made up.
+Migration names, numbers and versions in these examples are made up and fix nothing: each file takes the next free number of its engine when its pull request merges ([data.md#migrations](data.md#migrations)), and `--confirm` takes the full name that `--plan` prints. A test finds a migration by its name part (`tags_codec`), never by its number.
 
 Release: v0.1 (`migrate`), v0.3 (`--plan`, `--confirm`, `--no-backup`, the schema lock)
 
