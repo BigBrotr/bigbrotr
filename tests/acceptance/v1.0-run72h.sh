@@ -95,7 +95,7 @@ fi
 # One line per relay and day: "0 <url> <day> <connection attempts> <refusals>" (the refused class, census.md#refused).
 $CH --query "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
     countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'
-             AND (coalesce(c.http_status, 0) IN (429, 403) OR (coalesce(c.http_status, 0) = 503 AND c.reason_text != '')))
+             AND (coalesce(c.http_status, 0) IN (429, 403) OR (coalesce(c.http_status, 0) = 503 AND c.retry_after IS NOT NULL)))
             OR (c.type = 'read' AND c.status = 'fail' AND c.reason = 'rate-limited'))
   FROM bigbrotr.checks AS c INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = c.relay
   WHERE c.at >= fromUnixTimestamp64Milli(toInt64($start)) AND c.relay != 0 AND c.type IN ('open', 'read')
