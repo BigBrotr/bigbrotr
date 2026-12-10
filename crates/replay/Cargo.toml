@@ -9,6 +9,13 @@ publish.workspace = true
 
 [dependencies]
 bigbrotr-core.workspace = true
+clap.workspace = true
+negentropy.workspace = true
+secp256k1.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+# handshake: accept_async and client_async on plain sockets; replay has no TLS.
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
 
 [lints]
 workspace = true

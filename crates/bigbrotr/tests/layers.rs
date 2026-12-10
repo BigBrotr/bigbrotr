@@ -3,6 +3,7 @@
 //! Rule 3: `core` has no I/O or async dependency and its source names no I/O or async item.
 //! Rule 5: only the writer of `store` holds an INSERT into `events` or `sightings`.
 //! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md, R-06).
+//! Dependency policy (docs/spec/code.md#dependencies): every version requirement is exact, `=x.y.z`.
 //! Source of truth: the tables below (lock `plan`), not the manifests and sources they check.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
@@ -120,6 +121,74 @@ fn only_three_crates_know_the_engines() {
             }
         }
     }
+}
+
+/// The names in a `[workspace.dependencies]` table whose version is not exact (`=x.y.z`). An entry with no
+/// version (a path crate) has nothing to pin.
+fn inexact_versions(manifest: &str) -> Vec<String> {
+    let doc: toml::Table = manifest.parse().unwrap();
+    let deps = doc["workspace"]["dependencies"].as_table().unwrap();
+    let mut found = Vec::new();
+    for (name, spec) in deps {
+        let version = match spec {
+            toml::Value::String(v) => Some(v.as_str()),
+            toml::Value::Table(t) => t.get("version").and_then(|v| v.as_str()),
+            _ => None,
+        };
+        if version.is_some_and(|v| !v.starts_with('=')) {
+            found.push(name.clone());
+        }
+    }
+    found
+}
+
+/// The dependencies of workspace crates whose requirement is not exact, as "crate -> dependency". A member that
+/// names its own version instead of `workspace = true` is the other way around the one list.
+fn member_ranges(pkgs: &[serde_json::Value]) -> Vec<String> {
+    let mut found = Vec::new();
+    for pkg in pkgs {
+        for dep in pkg["dependencies"].as_array().unwrap() {
+            let req = dep["req"].as_str().unwrap();
+            if dep["path"].is_null() && !req.starts_with('=') {
+                let (p, d) = (pkg["name"].as_str().unwrap(), dep["name"].as_str().unwrap());
+                found.push(format!("{p} -> {d}"));
+            }
+        }
+    }
+    found
+}
+
+/// docs/spec/code.md#dependencies: exact versions in one list. Source of truth: the rule itself, applied to the
+/// root manifest as text and to the requirements cargo metadata reports; planted ranges show that each scan finds one.
+#[test]
+fn workspace_versions_are_exact() {
+    let manifest = std::fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
+    assert_eq!(inexact_versions(&manifest), Vec::<String>::new());
+    let pkgs = packages();
+    assert_eq!(member_ranges(&pkgs), Vec::<String>::new());
+
+    let planted: String = manifest
+        .lines()
+        .map(|l| match l.split(" = ").next() {
+            Some("tokio") => "tokio = \"1\"",
+            Some("hex") => "hex = { version = \"0.4\" }",
+            _ => l,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        inexact_versions(&planted),
+        vec!["hex".to_owned(), "tokio".to_owned()]
+    );
+    let planted = serde_json::json!([{ "name": "bigbrotr-net", "dependencies": [
+        { "name": "tokio", "req": "^1", "path": null },
+        { "name": "bigbrotr-core", "req": "*", "path": "/x/crates/core" },
+        { "name": "bytes", "req": "=1.12.2", "path": null },
+    ]}]);
+    assert_eq!(
+        member_ranges(planted.as_array().unwrap()),
+        vec!["bigbrotr-net -> tokio".to_owned()]
+    );
 }
 
 /// Rule 3: crates that do I/O or run async code. `core` must not depend on any of them.
