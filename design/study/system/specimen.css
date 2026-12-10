@@ -185,3 +185,5 @@
 }
 @media (min-width: 641px) { .doc .scroll-x > table.changes { min-width: 960px; } }
 .sec p.cap.links a { white-space: nowrap; }
+
+@media print { .secnav { position: static; } }

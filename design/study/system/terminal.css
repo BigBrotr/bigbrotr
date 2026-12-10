@@ -11,7 +11,7 @@
   font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-bottom: var(--s-2);
 }
 .tw > .label b { color: var(--ink); font-weight: 650; }
-.tw > .label .c { font-size: var(--text-xs); line-height: var(--lh-xs); white-space: nowrap; }   /* words about the picture: the text face */
+.tw > .label .c { font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); white-space: nowrap; }   /* the column count, measured by term.py */
 /* other column limits than 80: the right edge of the text is the last column (1ch is one cell of the mono face) */
 pre.term.cols-60 { width: calc(60ch + 2 * var(--s-4) + 2px); max-width: 100%; }
 pre.term.cols-120 { width: calc(120ch + 2 * var(--s-4) + 2px); max-width: 100%; }
@@ -61,6 +61,7 @@ details.ways .tw { margin-top: var(--s-3); }
    The notes always start after the picture, and the box scrolls as a whole (it says so). Under 700 px the
    notes are a list under the picture, each after the start of its line. */
 .anat { display: grid; grid-template-columns: max-content max-content; column-gap: var(--s-4); margin-top: var(--s-4); }
+.anat::before { grid-column: 1 / -1; }   /* the words "scrolls sideways" are a row of their own */
 .anat pre.term, .ruled pre.term { max-width: none; overflow: visible; animation: none; --scrolls: 0; }
 .anat pre.anat-notes {
   font: 400 var(--text-sm)/var(--lh-md) var(--font-text); color: var(--ink-2);
@@ -112,6 +113,7 @@ pre.colruler.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
    the baseline of their row */
 .spec.symbols td.mk > span { display: inline-block; width: 1ch; text-align: center; font: 400 var(--text-h2)/var(--lh-h2) var(--font-mono); }
 /* the head of the closed lists: the lens of each column, in its colour */
+.spec.lists th { white-space: nowrap; }
 .spec.lists th .state .sign { margin-right: var(--s-1); }
 
 /* measured contrast on stock themes: one line under each row, the swatches on one edge, the ratios right-aligned */
