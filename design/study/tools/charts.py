@@ -4,7 +4,9 @@
 USAGE (run from anywhere; paths are relative to this file)
 
     python3 tools/charts.py            inject every chart into every page that asks for it
-    python3 tools/charts.py --check    exit 1 if a page would change, names an unknown chart, or repeats an id
+    python3 tools/charts.py --check    exit 1 if a page would change, names an unknown chart, repeats an id, or if
+                                       a text of a chart leaves its figure or meets another text or a lens at the
+                                       smallest or the largest box of its form
     python3 tools/charts.py --palette  print the measured data palette (tokens.css), exit 1 if a floor fails
     python3 tools/charts.py --list     print the chart NAMEs
 
@@ -17,12 +19,13 @@ HOW A PAGE ASKS FOR A CHART
 Everything between the two markers is replaced. Each NAME has three forms:
 
     NAME           both forms; the page shows the wide one, and the narrow one when the chart's
-                   own box is under 600 px wide (a CSS container query; no script)
-    NAME-wide      the wide form only (fluid from about 600 px to any width)
-    NAME-narrow    the narrow form only (made for a phone: 358 px of content at 390 px)
+                   own box is under 720 px wide (a CSS container query; no script)
+    NAME-wide      the wide form only (fluid from 720 px to any width)
+    NAME-narrow    the narrow form only (made for a phone; it holds from a box of 236 px to 719 px)
 
 What the chunk holds: <figure class="chart"> with the SVG (classes only: no colour, no font
-name), a key when the marks need one, the numbers as a table in <details>, and its own source
+name; only tick labels and direct labels are SVG text, every sentence is HTML that wraps), a key
+when the marks need one, the numbers as a table in <details>, and its own source
 line <p class="src"> with the bb.* view, "as of" and a mockup tag. Do not add another source
 line for the same figure. The page must load system/charts.css (after base.css).
 
@@ -47,9 +50,26 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chart_data as D  # noqa: E402
 import signs  # noqa: E402
+import fmt  # noqa: E402
 
 PASS = signs.use("mark-ok", "ok") + " pass"     # the colour is on the mark, the word is in ink
 FAIL = signs.use("mark-err", "err") + " fail"
+
+
+def labelled(table):
+    """A table.spec stacks on a phone: each body cell after the first says its column in data-label, as
+    build.py writes it for the hand-written tables, so the page is the same after either tool runs."""
+    heads = [re.sub(r"<[^>]+>", "", h).strip() for h in re.findall(r"<th[^>]*>(.*?)</th>", table, re.S)]
+    def row(r):
+        cells = re.split(r"(<td[^>]*>)", r.group(0))
+        n = 0
+        for k in range(1, len(cells), 2):
+            n += 1
+            if 1 < n <= len(heads) and heads[n - 1]:
+                cells[k] = cells[k][:-1] + f' data-label="{heads[n - 1]}">'
+        return "".join(cells)
+    head, sep, rest = table.partition("<tbody>")
+    return head + sep + re.sub(r"<tr[^>]*>.*?</tr>", row, rest, flags=re.S)
 
 TOOLS = Path(__file__).resolve().parent
 STUDY = TOOLS.parent
@@ -254,48 +274,69 @@ def print_palette():
 
 
 # =====================================================================================
-# formats
+# formats: one way to write a quantity, a time and a relay (tools/fmt.py)
 # =====================================================================================
+WIDE_MIN = 720          # the wide form shows from this box width on (charts.css, the container query)
+NARROW_MIN = 236        # the smallest box of a narrow form: a column of the specimen at 320 px
+WIDE_MAX, NARROW_MAX = 1400, WIDE_MIN - 1
+
+
 def esc(s):
     return html.escape(str(s), quote=True)
 
 
 def n(v):
-    return f"{v:,}"
+    return fmt.count(v)
 
 
-def utc(ts, ms=False):
-    s = ts.strftime("%Y-%m-%d %H:%M:%S")
-    if ms:
-        s += f".{ts.microsecond // 1000:03d}"
-    return s + " UTC"
+def stamp_ms(ts):
+    """A stored instant to the millisecond: the form of fmt.stamp with the milliseconds."""
+    return fmt.stamp(ts).replace(" UTC", f".{ts.microsecond // 1000:03d} UTC")
 
 
-def offset(s):
+def short_relay(url, keep=16):
+    return html.unescape(fmt.relay_short(url, keep))
+
+
+def offset_parts(s):
+    """An offset as (number, unit) pairs: +0.612 s, +1 min 36 s. None for the first sighting."""
     if s == 0:
-        return "first"
+        return None
     if s < 60:
-        return f"+{s:.3f} s"
+        return [(f"+{s:.3f}", "s")]
     m, sec = divmod(round(s), 60)
     if m < 60:
-        return f"+{m} min {sec} s" if sec else f"+{m} min"
+        return [(f"+{m}", "min")] + ([(str(sec), "s")] if sec else [])
     h, m = divmod(m, 60)
     if h >= 24:
-        return f"+{h // 24} d {h % 24} h"
-    return f"+{h} h {m} min"
+        return [(f"+{h // 24}", "d"), (str(h % 24), "h")]
+    return [(f"+{h}", "h"), (str(m), "min")]
 
 
-def ms(sec):
-    return f"{sec * 1000:,.0f}" if sec < 10 else f"{sec:,.1f}"
+def offset_text(s):
+    p = offset_parts(s)
+    return "first" if p is None else " ".join(f"{a} {b}" for a, b in p)
 
 
-def ms_unit(sec):
-    """An rtt is always in ms: 164 ms, 1,940 ms."""
-    return f"{sec * 1000:,.0f}", "ms"
+def offset_html(s):
+    p = offset_parts(s)
+    if p is None:
+        return '<span class="unk">first</span>'
+    inner = " ".join(f'{a}<span class="unit"> {b}</span>' for a, b in p)
+    return f'<span class="q">{inner}</span>'
 
 
-def cut(s, k):
-    return s if len(s) <= k else s[:k - 1] + "…"
+def offset_svg(s):
+    p = offset_parts(s)
+    if p is None:
+        return span("first", "word ink")
+    return "".join(qsvg(a, b, "val", lead=(k > 0)) for k, (a, b) in enumerate(p))
+
+
+def qsvg(v, unit, vcls="val", lead=False):
+    """A quantity in a chart: the digits in mono, the unit in the text face (the same as fmt.quantity)."""
+    sp = " " if lead else ""
+    return (T("tspan", esc(sp + v), cls=vcls) if vcls else esc(sp + v)) + T("tspan", esc(" " + unit), cls="u")
 
 
 def pc(f):
@@ -307,21 +348,98 @@ def num(f):
 
 
 def nice_max(v, ticks=4):
-    """The smallest round top >= v with about `ticks` steps (between ticks - 1 and ticks + 1)."""
+    """The lowest round top >= v with between ticks - 1 and ticks + 1 steps; a tie goes to the count nearest `ticks`."""
     best = None
     for e in range(int(math.floor(math.log10(v))) - 2, int(math.floor(math.log10(v))) + 2):
-        for m in (1, 2, 2.5, 5):
+        for m in (1, 2, 2.5, 4, 5):
             step = m * 10 ** e
             k = math.ceil(v / step - 1e-9)
             if max(2, ticks - 1) <= k <= ticks + 1:
-                cand = (k * step, abs(k - ticks), step)
+                cand = (round(k * step, 9), abs(k - ticks), step)
                 if best is None or cand[:2] < best[:2]:
                     best = cand
     return best[0], best[2]
 
 
-def text_w(s, size=12, mono=True):
-    return len(s) * size * (0.5 if mono else 0.56)
+# The advance of each character of the text face at 400, in thousandths of an em (AtkinsonHyperlegibleNext.woff2).
+# The mono face is 0.5 em for every character. The drawing uses these widths for plates and gaps, and --check
+# uses them to find a text that leaves its figure or meets another one.
+_ATK_CHARS = (" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+              "·–—…’× ")
+_ATK_W = [280, 286, 301, 651, 592, 919, 731, 160, 299, 299, 485, 606, 210, 362, 210, 387, 648, 407, 548, 576, 614, 588,
+          598, 510, 615, 595, 210, 210, 553, 628, 553, 480, 778, 626, 613, 645, 669, 569, 552, 694, 694, 392, 512, 631,
+          541, 824, 693, 714, 592, 724, 614, 592, 558, 690, 593, 856, 623, 575, 607, 317, 387, 344, 552, 372, 243, 525,
+          566, 485, 564, 538, 314, 558, 550, 252, 245, 492, 262, 845, 550, 548, 566, 574, 349, 471, 326, 540, 461, 684,
+          481, 449, 460, 344, 237, 344, 555, 240, 504, 824, 670, 236, 532, 280]
+ATK = dict(zip(_ATK_CHARS, _ATK_W))
+
+
+def tw(s, size=12, face="text"):
+    """The width of a text in px."""
+    if face == "mono":
+        return len(s) * size * 0.5
+    return sum(ATK.get(c, 600) for c in s) * size / 1000
+
+
+# =====================================================================================
+# words with values in them: `name` is code, and every number, date and time is mono
+# =====================================================================================
+TOKEN = re.compile(r"`([^`]+)`"
+                   r"|(\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?"
+                   r"|(?<![\w.:-])\d{2}-\d{2}(?![\w-])"
+                   r"|(?<![\w.:])\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![\w:])"
+                   r"|(?<![\w.,])[+−-]?\d[\d,]*(?:\.\d+)?(?![\w]))")
+
+
+def rich_parts(s):
+    """(text, kind) pieces: kind is "t" for words, "v" for a value, "c" for code."""
+    out, i = [], 0
+    for m in TOKEN.finditer(s):
+        if m.start() > i:
+            out.append((s[i:m.start()], "t"))
+        out.append((m.group(1), "c") if m.group(1) is not None else (m.group(2), "v"))
+        i = m.end()
+    if i < len(s):
+        out.append((s[i:], "t"))
+    return out
+
+
+def rich_html(s):
+    out = []
+    for t, k in rich_parts(s):
+        out.append(esc(t) if k == "t" else f"<code>{esc(t)}</code>" if k == "c" else f'<span class="d">{esc(t)}</span>')
+    return "".join(out)
+
+
+def rich_svg(s):
+    return "".join(esc(t) if k == "t" else T("tspan", esc(t), cls="v") for t, k in rich_parts(s))
+
+
+def rich_w(s, size=12):
+    return sum(tw(t, size, "text" if k == "t" else "mono") for t, k in rich_parts(s))
+
+
+def wrap_rich(s, width, size=12):
+    """Split words into lines no wider than `width` px."""
+    out, cur = [], ""
+    for w in s.split(" "):
+        cand = f"{cur} {w}" if cur else w
+        if cur and rich_w(cand.replace("`", ""), size) > width:
+            out.append(cur)
+            cur = w
+        else:
+            cur = cand
+    out.append(cur)
+    # a backtick pair must not be split over two lines
+    fixed, carry = [], ""
+    for line in out:
+        line = carry + line
+        carry = ""
+        if line.count("`") % 2:
+            k = line.rindex("`")
+            line, carry = line[:k], line[k:] + " "
+        fixed.append(line.rstrip())
+    return [x for x in fixed if x]
 
 
 # =====================================================================================
@@ -348,8 +466,8 @@ def title(s):
     return T("title", esc(s))
 
 
-def txt(x, y, s, cls, anchor=None, dx=None, dy=None, raw=False):
-    return T("text", s if raw else esc(s), x=x, y=num(y), cls=cls, text_anchor=anchor, dx=dx, dy=dy)
+def txt(x, y, s, cls, anchor=None, dx=None, raw=False):
+    return T("text", s if raw else esc(s), x=x, y=num(y), cls=cls, text_anchor=anchor, dx=dx)
 
 
 def span(s, cls):
@@ -364,38 +482,30 @@ def vline(x, y0, y1, cls="grid"):
     return T("line", x1=x, x2=x, y1=num(y0), y2=num(y1), cls=cls)
 
 
-def wrap(text, maxch):
-    """Split text into lines of at most maxch characters, at spaces."""
-    out, cur = [], ""
-    for w in text.split(" "):
-        if cur and len(cur) + 1 + len(w) > maxch:
-            out.append(cur)
-            cur = w
-        else:
-            cur = f"{cur} {w}" if cur else w
-    return out + [cur]
+def note_lines(x, y, text, width, cls="note", step=16):
+    """A note in lines no wider than `width` px; returns (svg, number of lines)."""
+    ls = wrap_rich(text, width)
+    return "".join(T("text", rich_svg(l), x=x, y=num(y + i * step), cls=cls) for i, l in enumerate(ls)), len(ls)
 
 
-def lines(x, y, text, cls, maxch, step=14):
-    """Text in lines of at most maxch characters; returns (svg, number of lines)."""
-    ls = wrap(text, maxch)
-    return "".join(T("text", esc(l), x=x, y=num(y + i * step), cls=cls) for i, l in enumerate(ls)), len(ls)
+def hrect(x0, x1, y, h, cls):
+    """A rect between two x positions, each (fraction, px)."""
+    (f0, p0), (f1, p1) = x0, x1
+    st = f"x:calc({pc(f0)} + {num(p0)}px);width:max(0px, calc({pc(f1 - f0)} + {num(p1 - p0)}px))"
+    return T("rect", "", style=st, y=num(y), height=num(h), cls=cls)
 
 
-def plated(x, y, s, cls, anchor=None, dx=0, size=12, mono=False):
-    """Text on a solid ground: a rect in the chart ground colour behind it, for words on a hatch."""
-    w = len(s) * size * (0.6 if mono else 0.5) + 10      # a little wider than the text face measures (about 0.47 em)
-    left = {"end": -w + 5, "middle": -w / 2}.get(anchor, -5) + float(dx or 0)
-    if anchor is None and x in ("0%", "0") and 0 < left < 6:   # no sliver of hatch before the ground at the plot edge
-        w, left = w + left, 0
+def plated(x, y, s, cls="note", anchor=None, dx=0, pad=4):
+    """Words on a solid ground: a rect in the chart ground colour, the text box and `pad` px, behind the text."""
+    w = rich_w(s) + 2 * pad
+    left = {"end": -w + pad, "middle": -w / 2}.get(anchor, -pad) + dx
     xx = x if x.endswith("%") else f"{x}px"
-    rect = T("rect", "", style=f"x:calc({xx} + {num(left)}px);width:{num(w)}px", y=num(y - size + 1), height=num(size + 5), cls="plate")
-    return rect + txt(x, y, s, cls, anchor, dx=dx or None)
+    rect = T("rect", "", style=f"x:calc({xx} + {num(left)}px);width:{num(w)}px", y=num(y - 12), height="17", cls="plate")
+    return rect + T("text", rich_svg(s), x=x, y=num(y), cls=cls, text_anchor=anchor, dx=num(dx) if dx else None)
 
 
 def spread(ys, gap, lo=-1e9, hi=1e9):
-    """The collision step: move label positions apart until each pair is at least `gap` px apart, inside lo..hi.
-    `ys` is a list of numbers; returns the new list in the same order."""
+    """The collision step: move label positions apart until each pair is at least `gap` px apart, inside lo..hi."""
     order = sorted(range(len(ys)), key=lambda k: ys[k])
     v = [ys[k] for k in order]
     for k in range(1, len(v)):
@@ -421,59 +531,90 @@ def at(x, y, inner, cls=None, tip=None, dx=0):
     return T("svg", (title(tip) if tip else "") + inner, x=x, y=num(y), width="1", height="1", overflow="visible", cls=cls)
 
 
-def span_rect(f0, f1, y, h, cls, inset=(0, 0), fill=None, tip=None):
-    """A rectangle from fraction f0 to f1 of the plot, with px insets on its two sides."""
+def span_rect(f0, f1, y, h, cls, inset=(0, 0), fill=None, tip=None, minw=0):
+    """A rectangle from fraction f0 to f1 of the plot, with px insets on its two sides. minw: at least so many px,
+    centred on its time (a short span that would vanish)."""
     l, r = inset
-    st = f"x:calc({pc(f0)} + {num(l)}px);width:max(0px, calc({pc(f1 - f0)} - {num(l + r)}px))"
+    if minw:
+        mid, half = pc((f0 + f1) / 2), pc((f1 - f0) / 2)
+        st = f"x:calc({mid} - max({num(minw / 2)}px, {half}));width:max({num(minw)}px, calc(2 * {half}))"
+    else:
+        st = f"x:calc({pc(f0)} + {num(l)}px);width:max(0px, calc({pc(f1 - f0)} - {num(l + r)}px))"
+    return T("rect", title(tip) if tip else "", style=st, y=num(y), height=num(h), cls=cls, fill=fill)
+
+
+def start_rect(f0, f1, y, h, cls, minw, fill=None, tip=None):
+    """A short span that starts at its time and is at least minw px wide; at the end of the plot it ends there."""
+    st = f"x:min({pc(f0)}, calc(100% - {num(minw)}px));width:max({num(minw)}px, {pc(f1 - f0)})"   # it stays in the plot
     return T("rect", title(tip) if tip else "", style=st, y=num(y), height=num(h), cls=cls, fill=fill)
 
 
 def pattern(uid):
-    return (f'<defs><pattern id="pat-{uid}" width="5" height="5" patternUnits="userSpaceOnUse" '
-            f'patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" class="hl"/></pattern></defs>')
+    """The hatch of the charts: the tile of --hatch in tokens.css (6 x 6 px, a 1 px line of --line-strong at 135
+    degrees), in user space, so the lines run through every hatched shape of one chart."""
+    return (f'<defs><pattern id="pat-{uid}" width="6" height="6" patternUnits="userSpaceOnUse">'
+            f'<path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>')
 
 
 def hatch(uid):
     return f"url(#pat-{uid})"
 
 
-def svg(inner, h, pad=(0, 0), cls="", label="", uid=""):
+def svg(inner, h, pad=(0, 0), cls="", label="", uid="", above="", below=""):
+    """The SVG of one form, with the words over it (above) and under it (below) as HTML, so that they wrap."""
     pl, pr = pad
     style = f"padding:0 {pr}px 0 {pl}px" if (pl or pr) else None
-    return (f'<svg class="ch {cls}" width="100%" height="{num(h)}"' + (f' style="{style}"' if style else "") +
-            f' role="img" aria-label="{esc(label)}">' + pattern(uid) + inner + "</svg>")
+    s = (f'<svg class="ch {cls}" width="100%" height="{num(h)}"' + (f' style="{style}"' if style else "") +
+         f' role="img" aria-label="{esc(label)}">' + pattern(uid) + inner + "</svg>")
+    return (f'<p class="chart-y">{above}</p>' if above else "") + s + (f'<p class="chart-x">{below}</p>' if below else "")
 
 
-SHAPE = {
+SHAPE = {    # the four methods, filled, of about one area (78.5, 81, 76.9 and 77.7 px²)
     "live": '<circle r="5" class="mk"/>',
     "req": '<rect x="-4.5" y="-4.5" width="9" height="9" class="mk"/>',
     "neg": '<path d="M0 -6.2L6.2 0 0 6.2-6.2 0Z" class="mk"/>',
-    "import": '<path d="M0 -5.8L6 4.6H-6Z" class="mk"/>',
+    "import": '<path d="M0 -7.73L6.7 3.87H-6.7Z" class="mk"/>',
 }
 
 
-def lens(kind, r=4.6):
-    """The four lens forms, drawn around 0,0."""
-    if kind == "full":
-        return f'<circle r="{r + .6}" class="ln-full"/>'
-    if kind == "ring":
-        return f'<circle r="{r}" class="ln-ring"/>'
-    if kind == "dots":
-        return f'<circle r="{r}" class="ln-dots"/>'
-    if kind == "half":
-        return f'<circle r="{r}" class="ln-ring"/><path d="M0 {-r}A{r} {r} 0 0 0 0 {r}Z" class="ln-full"/>'
-    return ""
+def lens(state, dx=0, plate=False):
+    """The lens of a state (signs.STATE_FORM) as the sign of the page's sheet, 12 px, centred on (dx, 0).
+    plate: a disc of the chart ground under it, so the lens never stands on a band."""
+    form = signs.STATE_FORM[state]
+    return (T("circle", "", cx=num(dx), r="6.5", cls="plate") if plate else "") + signs.chart_use(form, dx, 0, 12, f"lens st-{state}")
+
+
+def tick_anchor(f, label, plot_min, left_room=0, right_room=0):
+    """The anchor of a tick label that keeps it inside its figure at the smallest box of the form."""
+    half = tw(label, 12, "mono") / 2
+    if f * plot_min + left_room < half:
+        return "start"
+    if (1 - f) * plot_min + right_room < half:
+        return "end"
+    return "middle"
 
 
 def axis_time(ticks, y, cls="tick"):
+    """ticks: (fraction, label, anchor[, sub]). A label may have a second line (after a newline)."""
     out = []
-    for f, lab, anchor in ticks:
+    for t in ticks:
+        f, lab, anchor = t[:3]
+        sub = len(t) > 3 and t[3]
         out.append(vline(pc(f), y, y + 4, "axis"))
-        lines = lab.split("\n")
-        out.append(txt(pc(f), y + 16, lines[0], cls, anchor))
-        if len(lines) > 1:
-            out.append(txt(pc(f), y + 29, lines[1], cls + " sub", anchor))
+        lines_ = lab.split("\n")
+        out.append(T("text", tick_svg(lines_[0]), x=pc(f), y=num(y + 16), cls=cls + (" sub" if sub else ""), text_anchor=None if anchor == "start" else anchor))
+        if len(lines_) > 1:
+            out.append(txt(pc(f), y + 30, lines_[1], cls + " sub", None if anchor == "start" else anchor))
     return "".join(out)
+
+
+UNIT_RE = re.compile(r"^([+\-]?[\d.,]+) (ms|s|min|h|d|%|M)$")
+
+
+def tick_svg(label):
+    """A tick label: the number in mono, a unit in the text face."""
+    m = UNIT_RE.match(label)
+    return qsvg(m.group(1), m.group(2), None) if m else esc(label)
 
 
 def table(head, rows, num_cols=(), caption=None, cls="tbl dense"):
@@ -491,14 +632,13 @@ def table(head, rows, num_cols=(), caption=None, cls="tbl dense"):
     return f'<div class="scroll-x"><table class="{cls}">{cap}<thead><tr>{th}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
 
 
-def state_html(kind, word, value=True):
-    """A lens and a word. value=True: a stored value of a closed list (mono by default in base.css); False: a free phrase (.w)."""
-    cls = {"full": "ok", "half": "part", "ring": "none", "dots": "unknown", "muted": "plain"}[kind]
-    return f'<span class="state {cls}{"" if value else " w"}">{signs.state_sign(cls)}{esc(word)}</span>'
+def state_html(state, word, value=True):
+    """A lens and a word. value=True: a stored value of a closed list (mono); False: a free phrase (.w)."""
+    return f'<span class="state {state}{"" if value else " w"}">{signs.state_sign(state)}{esc(word)}</span>'
 
 
-def u(v, unit):
-    return f'{v} <span class="unit">{unit}</span>'
+def q(v, unit):
+    return fmt.quantity(v, unit)
 
 
 # =====================================================================================
@@ -509,6 +649,7 @@ ENDS = [(1, "1 s"), (10, "10 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"),
         (3600, "1 h"), (6 * 3600, "6 h"), (86400, "1 d"), (7 * 86400, "7 d"), (30 * 86400, "30 d")]
 LOG_TICKS = [(0, "0"), (0.1, "0.1 s"), (1, "1 s"), (10, "10 s"), (60, "1 min"), (600, "10 min"), (3600, "1 h"),
              (86400, "1 d"), (7 * 86400, "7 d")]
+COV_STATE = {"seen": "ok", "not_seen": "none", "unknown": "unknown"}
 
 
 def symlog(s):
@@ -522,14 +663,14 @@ def relay_href(relay):
     return "/relays/wss/" + relay.split("://")[-1]
 
 
-def row_open(uid, i, relay, d, y, h, PL, PR, lab_y, lab, lab_w):
+def row_open(uid, relay, d, y, h, PL, PR, lab_y, lab):
     """The start of one row: its id (the URL can name it: :target), the violet band of a selected row (inside
     the chart box), and the relay name as a link with its focus ring."""
     cls = "row" + (" is-sel" if d.get("sel") == relay else "") + (" kf" if d.get("focus") == relay else "")
     rid = f"{uid}-{re.sub(r'[^a-z0-9.-]', '-', relay.split('://')[-1])[:40]}"
     band = (T("rect", "", style=f"x:{num(-PL)}px;width:calc(100% + {num(PL + PR)}px)", y=num(y), height=num(h), cls="rowband")
             + T("rect", "", style=f"x:{num(-PL)}px;width:2px", y=num(y), height=num(h), cls="rowbar"))
-    ring = T("rect", "", style=f"x:{num(-PL + 2)}px;width:{num(lab_w * 1.08 + 8)}px", y=num(lab_y - 14), height="19", rx="2", cls="lfocus")
+    ring = T("rect", "", style=f"x:{num(-PL + 2)}px;width:{num(tw(lab, 13, 'mono') + 8)}px", y=num(lab_y - 14), height="19", rx="2", cls="lfocus")
     link = (f'<a href="{esc(relay_href(relay))}">{ring}'
             + T("text", title(relay) + esc(lab), x=num(-PL + 6), y=num(lab_y), cls="lab") + "</a>")
     return f'<g class="{cls}" id="{esc(rid)}">' + band + link
@@ -549,24 +690,28 @@ def arrival_scale(rows, extra=0):
     return (lambda s: symlog(s) / span_), ticks, minors
 
 
+def method_key():
+    """The key of the four method shapes, under an arrival strip."""
+    out = []
+    for m in ("live", "req", "neg", "import"):
+        out.append(f'<span class="kp"><svg class="ch ch-key" width="14" height="14" aria-hidden="true">'
+                   f'<g transform="translate(7 7.5)" class="c-{m}">{SHAPE[m]}</g></svg><code>{m}</code></span>')
+    return '<p class="chart-key key-after">' + "".join(out) + "</p>"
+
+
 def arrival_state(d, uid, narrow):
     """An arrival chart that cannot draw sightings: it says why, and draws nothing that could read as absence."""
     k = d["state"]
     if k == "error":
         return ('<div class="notice err ch-state">' + signs.use("mark-err", "mark err") + '<span class="sr">Error: </span><div><p><b>The engine does not answer.</b> '
-                'ClickHouse at <code>http://clickhouse:8123</code> refused the connection at 09:14:03 UTC.</p>'
+                'ClickHouse at <code>http://clickhouse:8123</code> refused the connection at <span class="d">09:14:03</span> UTC.</p>'
                 '<p>No sighting is drawn: an empty strip would read as "no relay had it". Ways forward: <code>bigbrotr doctor</code></p></div></div>')
-    H = 132
-    msg, lines_ = {"index": ("Cannot say now.", ["The id index is being rebuilt: 62 %.", "No sighting is drawn until it is complete."]),
-                   "empty": ("No relay collected yet.", ["The first census round has not ended,", "so BigBrotr has not looked at any relay."])}[k]
-    w = max([text_w(msg, 15, False)] + [text_w(s, 12, False) * 0.9 for s in lines_]) + 28
-    out = [T("rect", "", x="0", y="6", width="100%", height=num(H - 34), fill=hatch(uid), cls="hatchbox"),
-           T("rect", "", style=f"x:calc(50% - {num(w / 2)}px);width:{num(w)}px", y="24", height="62", cls="plate"),
-           txt("50%", 44, msg, "msg", "middle")]
-    out += [txt("50%", 62 + 15 * i, s, "note", "middle") for i, s in enumerate(lines_)]
-    out.append(hline(H - 27.5, "0", "100%", "axis"))
-    out.append(T("text", esc("time since the first sighting, log scale"), x="0", y=num(H - 6), cls="axt"))
-    return svg("".join(out), H, (0, 0), "ch-arrival" + (" n" if narrow else ""), msg, uid)
+    msg, words = {"index": ("Cannot say now.", "The id index is being rebuilt: 62 %. No sighting is drawn until it is complete."),
+                  "empty": ("No relay collected yet.", "The first census round has not ended, so BigBrotr has not looked at any relay.")}[k]
+    field = f'<div class="ch-field hatch"><div class="ch-msg"><b>{esc(msg)}</b><span>{rich_html(words)}</span></div></div>'
+    axis = svg(hline(0.5, "0", "100%", "axis"), 4, (0, 0), "ch-arrival" + (" n" if narrow else ""), msg, uid,
+               below="time since the first sighting, log scale")
+    return field + axis
 
 
 def arrival(d, uid, narrow):
@@ -577,107 +722,115 @@ def arrival(d, uid, narrow):
     f, ticks, minors = arrival_scale(rows, unrec[1] if unrec else 0)
     origin = d.get("origin", "first")
     t_origin = d["first_seen"] if origin == "first" else d["created_at"]
-    axis_words = (f"time since the first sighting ({t_origin:%H:%M:%S}.{t_origin.microsecond // 1000:03d} UTC), log scale" if origin == "first"
-                  else f"time since created_at ({utc(t_origin)}), log scale")
+    axis_words = (f"time since the first sighting, {stamp_ms(t_origin)}, log scale" if origin == "first"
+                  else f"time since created_at, {fmt.stamp(t_origin)}, log scale")
     out = []
     if not narrow:
-        labels = [cut(r[0], 26) for r in rows]
-        PL = int(max(text_w(s, 13) for s in labels)) + 28
+        labels = [short_relay(r[0]) if r[1] != "more" else r[0] for r in rows]
+        PL = int(max(tw(s, 13, "mono") for s in labels)) + 28
         PR = 132
         RH, TOP = 30, 6
-        H = TOP + RH * len(rows) + 50
+        H = TOP + RH * len(rows) + 26
         base = TOP + RH * len(rows) + 4
         for s, lab in ticks:
             out.append(vline(pc(f(s)), TOP, base, "grid"))
         for i, (relay, cov, method, off, note) in enumerate(rows):
-            yc = TOP + i * RH + RH / 2
-            yl = math.floor(yc) + .5
-            if cov == "more":                       # the rows that are cut: one line that counts them
+            yc = TOP + i * RH + RH // 2                 # the row centre, a whole pixel: a lens box starts on a pixel
+            yl = yc + .5                                # a 1 px line on a pixel row
+            if cov == "more":                           # the rows that are cut: one line that counts them
                 out.append(T("text", esc(relay), x=num(-PL + 6), y=num(yc + 4.5), cls="word lab-more"))
-                out.append(plated("0%", yc + 4.5, note, "note", None, dx=8) if unrec else txt("0", yc + 4.5, note, "note", None, dx=8))
+                out.append(plated("0%", yc + 4.5, note, "note", None, dx=8) if unrec else
+                           T("text", rich_svg(note), x="0", y=num(yc + 4.5), dx="8", cls="note"))
                 continue
-            out.append(row_open(uid + "w", i, relay, d, TOP + i * RH, RH, PL, PR, yc + 4.5, labels[i], text_w(labels[i], 13)))
-            if unrec:                               # the time with no provenance, hatched on the strip of every row
-                out.append(span_rect(f(unrec[0]), f(unrec[1]), yl - 8, 16, "hatchbox", (0, 0), hatch(uid), unrec[2]))
+            out.append(row_open(uid + "w", relay, d, TOP + i * RH, RH, PL, PR, yc + 4.5, labels[i]))
+            if unrec:                                   # the time with no provenance, hatched on the strip of every row
+                out.append(span_rect(f(unrec[0]), f(unrec[1]), yc - 8, 16, "hatchbox", (0, 0), hatch(uid), unrec[2]))
             if cov == "seen":
                 x = f(off)
-                out.append(hline(yl, "0", "100%", "track"))
-                out.append(hline(yl, "0", pc(x), "lead"))
                 when = d["first_seen"] if origin == "first" else d["created_at"]
-                tip = f"{relay} · {method} · first seen {utc(when + timedelta(seconds=off), True)} · {offset(off)}"
-                out.append(at(pc(x), yl, SHAPE[method], f"c-{method}", tip))
-                out.append(txt("100%", yc + 4.5, offset(off), "val", "end", dx=PR - 46))
-                out.append(txt("100%", yc + 4.5, method, "meth", None, dx=PR - 38))
-                if note:
-                    out.append(txt(pc(x), yc + 4, note, "note halo", "end", dx=-12))
-            elif cov == "not_seen":
+                tip = f"{relay} · {method} · first seen {stamp_ms(when + timedelta(seconds=off))} · {offset_text(off)}"
                 out.append(hline(yl, "0", "100%", "track"))
-                out.append(txt("0", yc + 4, note, "note halo", None, dx=8))
-                out.append(at("100%", yl, lens("ring"), "st-none", f"{relay} · not_seen: a req session ended ok over created_at", dx=24))
-                out.append(T("text", esc("not_seen"), x="100%", y=num(yc + 4.5), dx="34", cls="meth"))
-            else:
-                out.append(T("rect", "", x="0", y=num(yl - 8), width="100%", height="16", fill=hatch(uid), cls="hatchbox"))
-                out.append(plated("0%", yc + 4, note, "note", None, dx=8))
-                out.append(at("100%", yl, lens("dots"), "st-unknown", f"{relay} · unknown · {note}", dx=24))
-                out.append(T("text", esc("unknown"), x="100%", y=num(yc + 4.5), dx="34", cls="meth"))
+                if note:                                # the lead line stops 6 px before the words and starts 6 px after them
+                    w = rich_w(note)
+                    out.append(hrect((0, 0), (x, -12 - w - 6), yc, 1, "lead-r"))
+                    out.append(hrect((x, -6), (x, 0), yc, 1, "lead-r"))
+                    out.append(T("text", rich_svg(note), x=pc(x), y=num(yc + 4), dx="-12", text_anchor="end", cls="note"))
+                else:
+                    out.append(hrect((0, 0), (x, 0), yc, 1, "lead-r"))
+                out.append(at(pc(x), yl, SHAPE[method], f"c-{method}", tip))
+                out.append(T("text", offset_svg(off), x="100%", y=num(yc + 4.5), dx=num(PR - 46), text_anchor="end"))
+                out.append(txt("100%", yc + 4.5, method, "meth", None, dx=num(PR - 38)))
+            elif cov == "not_seen":                     # the track starts after the words: nothing runs through them
+                w = rich_w(note)
+                out.append(hrect((0, 8 + w + 6), (1, 0), yc, 1, "track-r"))
+                out.append(T("text", rich_svg(note), x="0", y=num(yc + 4), dx="8", cls="note"))
+                out.append(at("100%", yc, lens("none", 24), None, f"{relay} · not_seen: a req session ended ok over created_at"))
+                out.append(T("text", esc("not_seen"), x="100%", y=num(yc + 4.5), dx="34", cls="val"))
+            else:                                       # the hatch starts after the words: no plate, no edge of hatch
+                w = rich_w(note)
+                out.append(hrect((0, 8 + w + 8), (1, 0), yc - 8, 16, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
+                out.append(T("text", rich_svg(note), x="0", y=num(yc + 4), dx="8", cls="note"))
+                out.append(at("100%", yc, lens("unknown", 24), None, f"{relay} · unknown · {note.replace('`', '')}"))
+                out.append(T("text", esc("unknown"), x="100%", y=num(yc + 4.5), dx="34", cls="val"))
             out.append("</g>")
-        if unrec:                                   # its words on a solid ground, once, on the strip of the first row
+        if unrec:                                       # its words on a solid ground, once, on the strip of the first row
             a, b, words = unrec
-            out.append(plated(pc(f(a)), TOP + RH / 2 + 4, words, "note", None, dx=8))
+            out.append(plated(pc(f(a)), TOP + RH // 2 + 4, words, "note", None, dx=8))
         out.append(hline(base + .5, "0", "100%", "axis"))
         for mf in minors:
             out.append(vline(pc(mf), base + .5, base + 3.5, "axis minor"))
-        out.append(axis_time([(f(s), lab, "middle") for s, lab in ticks], base + .5))
-        out.append(T("text", esc(axis_words), x=-PL, y=num(H - 4), cls="axt"))
-        return svg("".join(out), H, (PL, PR), "ch-arrival", "Arrival strip: when each relay first had the event", uid)
+        pmin = WIDE_MIN - PL - PR
+        out.append(axis_time([(f(s), lab, tick_anchor(f(s), lab, pmin, PL, PR)) for s, lab in ticks], base + .5))
+        return svg("".join(out), H, (PL, PR), "ch-arrival", "Arrival strip: when each relay first had the event", uid,
+                   below=rich_html(axis_words))
     # narrow: the relay and the figures on one line, the strip under them
     RH, TOP = 40, 4
     y = TOP
     tk = [(s, lab) for s, lab in ticks if lab not in ("0.1 s",)]
-    body, top_rows = [], TOP
+    WN = NARROW_MIN - 4                                 # notes wrap to the smallest box
+    body = []
     for i, (relay, cov, method, off, note) in enumerate(rows):
-        hgt = RH
-        lab = cut(relay, 30)
-        ys = math.floor(y + 27) + .5
+        lab = short_relay(relay, 12)
+        ys = y + 27
         if cov == "more":
-            t, k = lines("0", y + 14, f"{relay}: {note}", "note", 54)
+            t, k = note_lines("0", y + 14, f"{relay}: {note}", WN)
             body.append(t)
-            y += 14 * k + 10
+            y += 16 * k + 10
             continue
-        k_note = len(wrap(note, 54)) if note else 0
-        row_h = hgt + (k_note * 14 + 6 if note else 0)
-        body.append(row_open(uid + "n", i, relay, d, y, row_h, 0, 0, y + 13, lab, text_w(lab, 13)))
+        k_note = len(wrap_rich(note, WN)) if note else 0
+        row_h = RH + (k_note * 16 + 6 if note else 0)
+        body.append(row_open(uid + "n", relay, d, y, row_h, 0, 0, y + 13, lab))
         if unrec:
             body.append(span_rect(f(unrec[0]), f(unrec[1]), ys - 6, 12, "hatchbox", (0, 0), hatch(uid), unrec[2]))
         if cov == "seen":
             x = f(off)
-            body.append(T("text", span(offset(off), "val") + span("  " + method, "meth"), x="100%", y=num(y + 13), text_anchor="end"))
-            body.append(hline(ys, "0", "100%", "track"))
-            body.append(hline(ys, "0", pc(x), "lead"))
-            body.append(at(pc(x), ys, SHAPE[method], f"c-{method}", f"{relay} · {method} · {offset(off)}"))
+            body.append(T("text", offset_svg(off) + span("  " + method, "meth"), x="100%", y=num(y + 13), text_anchor="end"))
+            body.append(hline(ys + .5, "0", "100%", "track"))
+            body.append(hrect((0, 0), (x, 0), ys, 1, "lead-r"))
+            body.append(at(pc(x), ys + .5, SHAPE[method], f"c-{method}", f"{relay} · {method} · {offset_text(off)}"))
         elif cov == "not_seen":
-            body.append(T("text", esc("not_seen"), x="100%", y=num(y + 13), text_anchor="end", cls="meth"))
-            body.append(at("100%", y + 9, lens("ring", 4), "st-none", None, dx=-56))
-            body.append(hline(ys, "0", "100%", "track"))
+            body.append(T("text", esc("not_seen"), x="100%", y=num(y + 13), text_anchor="end", cls="val"))
+            body.append(at("100%", y + 9, lens("none", -tw("not_seen", 12, "mono") - 10)))
+            body.append(hline(ys + .5, "0", "100%", "track"))
         else:
-            body.append(T("text", esc("unknown"), x="100%", y=num(y + 13), text_anchor="end", cls="meth"))
-            body.append(at("100%", y + 9, lens("dots", 4), "st-unknown", None, dx=-56))
+            body.append(T("text", esc("unknown"), x="100%", y=num(y + 13), text_anchor="end", cls="val"))
+            body.append(at("100%", y + 9, lens("unknown", -tw("unknown", 12, "mono") - 10)))
             body.append(T("rect", "", x="0", y=num(ys - 6), width="100%", height="12", fill=hatch(uid), cls="hatchbox"))
         if note:                       # the note sits right under its strip; more room before the next row
-            t, _ = lines("0", ys + 17, note, "note", 54)
+            t, _ = note_lines("0", ys + 21, note, WN)
             body.append(t)
         body.append("</g>")
         y += row_h
     if unrec:
         a, b, words = unrec
-        t, k = lines("0", y + 12, "hatched, " + words, "note", 54)
+        t, k = note_lines("0", y + 12, "hatched, " + words, WN)
         body.append(t)
-        y += 14 * k + 6
+        y += 16 * k + 6
     base = y + 2
     body.append(hline(base + .5, "0", "100%", "axis"))
-    body.append(axis_time([(f(s), lab, "start" if s == 0 else ("end" if (s, lab) == tk[-1] else "middle")) for s, lab in tk], base + .5))
-    body.append(txt("0", base + 34, axis_words.split(" (")[0] + ", log scale", "axt"))
-    return svg("".join(body), base + 40, (0, 0), "ch-arrival n", "Arrival strip", uid)
+    body.append(axis_time([(f(s), lab, tick_anchor(f(s), lab, NARROW_MIN)) for s, lab in tk], base + .5))
+    return svg("".join(body), base + 22, (0, 0), "ch-arrival n", "Arrival strip", uid,
+               below=rich_html(axis_words.split(", ")[0] + ", log scale"))
 
 
 def arrival_parts(d):
@@ -687,19 +840,17 @@ def arrival_parts(d):
     rows = []
     for relay, cov, method, off, note in d["rows"]:
         if cov == "more":
-            rows.append([esc(relay), ("–", "w"), "–", "–", "–", ("–", "w"), (esc(note), "w muted")])
+            rows.append([(esc(relay), "w"), ("–", "w"), "–", "–", "–", ("–", "w"), (rich_html(note), "w muted")])
             continue
-        word = {"seen": state_html("full", "seen"), "not_seen": state_html("ring", "not_seen"),
-                "unknown": state_html("dots", "unknown")}[cov]
         reason = "<code>no_session</code>" if cov == "unknown" else "–"
-        rows.append([f"<code>{esc(relay)}</code>" if len(relay) > 40 else esc(relay), (word, "w"), method or "–",
-                     utc(origin + timedelta(seconds=off), True) if off is not None else "–",
-                     offset(off) if off is not None else "–", (reason, "w"), (esc(note or ""), "w muted")])
+        rows.append([(fmt.relay(relay), "wrap"), (state_html(COV_STATE[cov], cov), "w"), method or "–",
+                     stamp_ms(origin + timedelta(seconds=off)) if off is not None else "–",
+                     offset_html(off) if off is not None else "–", (reason, "w"), (rich_html(note or ""), "w muted")])
     cap = d.get("caption") or (
-        f"Event created_at {utc(d['created_at'])}; first sighting {utc(d['first_seen'], True)}. The axis starts at 0, the first "
-        "sighting: the scale log10(1 + t / 0.1 s) is defined at 0, so 0 has a place on it. The table holds every time.")
+        f"Event created_at {fmt.stamp(d['created_at'])}; first sighting {stamp_ms(d['first_seen'])}. The axis starts at 0, the first "
+        "sighting: the scale `log10(1 + t / 0.1 s)` is defined at 0, so 0 has a place on it. The table holds every time.")
     return {"table": table(["Relay", "Coverage", "Method", "First seen", "Offset", "Reason", "Note"], rows, num_cols=(4,)),
-            "caption": cap}
+            "caption": cap, "key_after": method_key()}
 
 
 # =====================================================================================
@@ -718,80 +869,114 @@ def day_form(c):
     return "half"
 
 
-OKPAD = 3     # an ok cell is 6 px lower than a problem cell: ok is quiet, a problem stands out
+CH = 12       # a cell of a problem and of the hatch is 12 px high
+OKPAD = 2     # an ok cell is 8 px high, centred: ok is quiet, a problem stands out
 
 
-def health_cells(d, uid, i, c, y, h, nd):
-    """One day of one check: the lens form of its rounds; unknown hours hatched in place."""
-    f0, f1 = i / nd, (i + 1) / nd
-    w = f1 - f0
-    form = day_form(c)
-    day = d["days"][i]
+def cell_tip(day, c):
     unk = c["unknown"] - c.get("noround", 0)
     if c.get("noround") and not (c["ok"] or c["fail"] or c["skip"] or unk):
-        tip = f"{day:%Y-%m-%d} · {c['why']}"
-    else:
-        tip = (f"{day:%Y-%m-%d} · ok {c['ok']} · fail {c['fail']} · skip {c['skip']} · unknown {unk}"
-               + (f" · {c['why']}" if c.get("why") else f" · reason {c['reason']}" if c["reason"] else ""))
-    out = []
-    until = c.get("until", 24)
-    if form in ("dots", "skip"):
-        out.append(span_rect(f0, f0 + w * until / 24, y, h, "cell-dots", (1, 1 if until == 24 else 0), hatch(uid), tip))
-        return "".join(out)
-    if form == "full":
-        spans = sorted(c["spans"])
-        cur = 0.0
-        segs = []
-        for a, b in spans:
-            if a > cur:
-                segs.append((cur, a, "ok"))
-            segs.append((a, b, "unk"))
-            cur = b
-        if cur < until:
-            segs.append((cur, until, "ok"))
-        for a, b, kind in segs:
-            l = 1 if a == 0 else 0
-            r = 1 if b == 24 else 0
-            if kind == "ok":
-                out.append(span_rect(f0 + w * a / 24, f0 + w * b / 24, y + OKPAD, h - 2 * OKPAD, "cell-full", (l, r), None, tip))
-            else:
-                out.append(span_rect(f0 + w * a / 24, f0 + w * b / 24, y, h, "cell-dots", (l, r), hatch(uid), tip))
-        return "".join(out)
-    if form == "ring":
-        return span_rect(f0, f1, y + .75, h - 1.5, "cell-ring", (1.75, 1.75), None, tip)
-    # half: some rounds failed
-    return (span_rect(f0, f1, y + .5, h - 1, "cell-half", (1.5, 1.5), None, tip)
-            + span_rect(f0, f1, y + h / 2, h / 2, "cell-halffill", (1, 1), None, tip))
+        return f"{day:%Y-%m-%d} · {c['why']}"
+    return (f"{day:%Y-%m-%d} · ok {c['ok']} · fail {c['fail']} · skip {c['skip']} · unknown {unk}"
+            + (f" · {c['why']}" if c.get("why") else f" · reason {c['reason']}" if c["reason"] else ""))
+
+
+def cell_row(uid, days, cells, y, plot_min):
+    """One check: one cell per day in its lens form, and the hatch drawn once per run of unknown time, in place.
+    A run inside one day is at least 10 px wide (two strokes), but never wider than its day."""
+    nd = len(days)
+    out, runs = [], []
+    for i, c in enumerate(cells):
+        f0, f1 = i / nd, (i + 1) / nd
+        w = f1 - f0
+        form = day_form(c)
+        tip = cell_tip(days[i], c)
+        until = c.get("until", 24)
+        if form in ("dots", "skip"):
+            runs.append([i, i + until / 24, tip])
+            continue
+        if form == "full":
+            cur = 0.0
+            for a, b in sorted(c["spans"]):
+                if a > cur:
+                    out.append(span_rect(f0 + w * cur / 24, f0 + w * a / 24, y + OKPAD, CH - 2 * OKPAD, "cell-full", (1 if cur == 0 else 0, 0), None, tip))
+                runs.append([i + a / 24, i + b / 24, tip])
+                cur = b
+            if cur < until:
+                out.append(span_rect(f0 + w * cur / 24, f0 + w * until / 24, y + OKPAD, CH - 2 * OKPAD, "cell-full",
+                                     (1 if cur == 0 else 0, 1 if until == 24 else 0), None, tip))
+        elif form == "ring":
+            out.append(span_rect(f0, f1, y + .75, CH - 1.5, "cell-ring", (1.75, 1.75), None, tip))
+        else:
+            out.append(span_rect(f0, f1, y + .5, CH - 1, "cell-half", (1.5, 1.5), None, tip)
+                       + span_rect(f0, f1, y + CH / 2, CH / 2, "cell-halffill", (1, 1), None, tip))
+    merged = []
+    for a, b, tip in sorted(runs):
+        if merged and a <= merged[-1][1] + 1e-9:
+            merged[-1][1] = max(merged[-1][1], b)
+            merged[-1][2] = merged[-1][2] if tip == merged[-1][2] else merged[-1][2].split(" · ")[0] + " … " + tip
+        else:
+            merged.append([a, b, tip])
+    cell_px = plot_min / nd
+    for a, b, tip in merged:
+        whole_a, whole_b = abs(a - round(a)) < 1e-9, abs(b - round(b)) < 1e-9
+        f0, f1 = a / nd, b / nd
+        if (b - a) * cell_px >= 10 or (whole_a and whole_b):
+            out.append(T("rect", title(tip), style=f"x:calc({pc(f0)} + {1 if whole_a else 0}px);width:max(0px, calc({pc(f1 - f0)} - {(1 if whole_a else 0) + (1 if whole_b else 0)}px))",
+                         y=num(y), height=num(CH), cls="hatchbox", fill=hatch(uid)))
+        else:                       # a short run: a plate and the hatch, at least 10 px, at most its day less its gaps
+            day = math.floor(a + 1e-9)
+            d0, d1 = day / nd, (day + 1) / nd
+            mid, half = pc((f0 + f1) / 2), pc((f1 - f0) / 2)
+            wexp = f"min(calc({pc(d1 - d0)} - 2px), max(10px, calc(2 * {half})))"
+            st = f"x:clamp(calc({pc(d0)} + 1px), calc({mid} - {wexp} / 2), calc({pc(d1)} - 1px - {wexp}));width:{wexp}"
+            out.append(T("rect", "", style=st, y=num(y), height=num(CH), cls="plate"))
+            out.append(T("rect", title(tip), style=st, y=num(y), height=num(CH), cls="hatchbox", fill=hatch(uid)))
+    return "".join(out)
+
+
+def day_ticks(days, plot_min, every):
+    """Weekly ticks, and the last day always, in --ink-2; a weekly tick under 40 px from the last goes."""
+    nd = len(days)
+    step = plot_min / nd
+    ticks = []
+    for i, day in enumerate(days[:-1]):
+        if i % every == 0 and (nd - 1 - i) * step >= 40:
+            ticks.append(((i + .5) / nd, day.strftime("%m-%d"), "middle"))
+    last = days[-1].strftime("%m-%d")
+    ticks.append(((nd - .5) / nd, last, tick_anchor((nd - .5) / nd, last, plot_min), True))
+    return ticks
 
 
 def health(d, uid, narrow):
     days, checks = d["days"], d["checks"]
     nd = len(days)
-    PL = 92 if not narrow else 86
+    PL = 92 if not narrow else 84
     PR = 0 if narrow else 96
-    CH, RH = 14, 19
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    RH = 19
     out = []
     y = 4
     for ci, ck in enumerate(checks):
         if ck in d["host"] and checks[ci - 1] not in d["host"]:
             y += 8
         row = d["cells"][ck]
-        out.append(T("text", esc(ck), x=-PL, y=num(y + 11), cls="lab sm"))
-        for i, c in enumerate(row):
-            out.append(health_cells(d, uid, i, c, y, CH, nd))
+        out.append(T("text", esc(ck), x=-PL, y=num(y + 10), cls="lab sm"))
+        out.append(cell_row(uid + "a", days, row, y, pmin))
         if not narrow:
             fails = sum(c["fail"] for c in row)
             skip = all(c["skip"] or (c["ok"] + c["fail"] == 0) for c in row)
             if skip:
                 reason = d.get("skip_reason", {}).get(ck, "off")
-                out.append(T("text", span("skip: ", "word") + span(reason, "val"), x="100%", dx="12", y=num(y + 11)))
+                out.append(T("text", span("skip: ", "word") + span(reason, "val"), x="100%", dx="12", y=num(y + 10)))
             else:
-                out.append(T("text", span(str(fails), "val") + span(" failed", "word"), x="100%", dx="12", y=num(y + 11)))
+                out.append(T("text", span(str(fails), "val") + span(" failed", "word"), x="100%", dx="12", y=num(y + 10)))
         y += RH
-    grid_bottom = y
-    # round trip time of the open check: p50 and p95 per day
-    y0 = grid_bottom + 34 + (14 if narrow else 0)
-    PH = 92
+    cells_svg = svg("".join(out), y - 3, (PL, PR), "ch-health" + (" n" if narrow else ""), f"Checks of {d['relay']}, 30 days", uid + "a")
+
+    # the round trip time of the open check: p50 and p95 per day, a second panel on the same x
+    out = []
+    y0, PH = 8, 92
     vals = [v for v in d["p95"] if v is not None]
     top, step = nice_max(max(vals) * 1.02, 4)
     sy = lambda v: y0 + PH - v / top * PH
@@ -799,21 +984,17 @@ def health(d, uid, narrow):
     for v in tk:
         yy = math.floor(sy(v)) + .5
         out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
-        lab = f"{v * 1000:,.0f}"
-        if narrow and v not in (0, tk[-1], tk[len(tk) // 2]):
-            continue
-        out.append(txt(num(-8), yy + 4, lab, "tick", "end"))
-    out.append(T("text", span("rtt open", "val") + span(" in ms, p50 and p95 per day", "word"), x=-PL, y=num(y0 - (28 if narrow else 14)), cls="axt"))
-    # gaps (no rounds) hatched
+        out.append(txt(num(-8), yy + 4, f"{v * 1000:,.0f}", "tick", "end"))
     i = 0
-    while i < nd:
+    while i < nd:                       # the days with no rounds: one hatched run, named on a ground
         if d["p50"][i] is None:
             j = i
             while j < nd and d["p50"][j] is None:
                 j += 1
-            out.append(span_rect(i / nd, j / nd, y0, PH, "hatchbox", (1, 1), hatch(uid)))
+            out.append(span_rect(i / nd, j / nd, y0, PH, "hatchbox", (1, 1), hatch(uid + "b")))
+            out.append(plated(pc(i / nd), y0 + 20, "not recorded", "note", None, dx=8))
             if not narrow:
-                out.append(plated(pc(i / nd), y0 + 18, "not recorded: before 2027-05-12", "note", None, dx=8))
+                out.append(plated(pc(i / nd), y0 + 37, "before 05-12", "note", None, dx=8))
             i = j
         i += 1
 
@@ -837,36 +1018,39 @@ def health(d, uid, narrow):
     out.append(at(xl, y95, '<circle r="3" class="dot-p95"/>'))
     out.append(at(xl, y50, '<circle r="3.5" class="dot-p50"/>'))
     peak = max(range(nd), key=lambda k: d["p95"][k] or 0)
-    out.append(txt(pc((peak + .5) / nd), sy(d["p95"][peak]) + 4, f"{d['p95'][peak] * 1000:,.0f} ms", "val halo", None, dx=8))
+    fpk = (peak + .5) / nd
+    right = fpk > .6                    # the peak label goes to the side with room; on a phone, over the point
+    if narrow:
+        out.append(T("text", qsvg(f"{d['p95'][peak] * 1000:,.0f}", "ms"), x=pc(fpk), y=num(sy(d["p95"][peak]) - 8),
+                     text_anchor="middle", cls="halo"))
+    else:
+        out.append(T("text", qsvg(f"{d['p95'][peak] * 1000:,.0f}", "ms"), x=pc(fpk), y=num(sy(d["p95"][peak]) + 4),
+                     dx="-8" if right else "8", text_anchor="end" if right else None, cls="halo"))
     if not narrow:
         a, b = y95 + 4, y50 + 4
         if b - a < 14:
             a = b - 14
-        out.append(T("text", span("p95 ", "word") + span(f"{d['p95'][-1] * 1000:,.0f}", "val") + span(" ms", "word"), x="100%", dx="12", y=num(a)))
-        out.append(T("text", span("p50 ", "word") + span(f"{d['p50'][-1] * 1000:,.0f}", "val") + span(" ms", "word"), x="100%", dx="12", y=num(b)))
+        out.append(T("text", span("p95 ", "word") + qsvg(f"{d['p95'][-1] * 1000:,.0f}", "ms"), x="100%", dx="12", y=num(a)))
+        out.append(T("text", span("p50 ", "word") + qsvg(f"{d['p50'][-1] * 1000:,.0f}", "ms"), x="100%", dx="12", y=num(b)))
     base = y0 + PH + .5
-    every = 7 if not narrow else 14
-    ticks = []
-    for i, day in enumerate(days):
-        if i % every == 0 or i == nd - 1:
-            if 0 < nd - 1 - i < (5 if narrow else 3):
-                continue
-            ticks.append(((i + .5) / nd, day.strftime("%m-%d"), "end" if narrow and i == nd - 1 else "middle"))
-    out.append(axis_time(ticks, base))
-    out.append(T("text", esc("UTC days, 2027 · 06-03 until 09:14"), x=-PL, y=num(base + 34), cls="axt"))
+    out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
+    above = '<code>rtt open</code> in ms, p50 and p95 per day'
     if narrow:
-        out.append(T("text", span("p50 ", "word") + span(f"{d['p50'][-1] * 1000:,.0f}", "val") + span(" · p95 ", "word")
-                     + span(f"{d['p95'][-1] * 1000:,.0f}", "val") + span(" ms on 06-03", "word"), x=-PL, y=num(y0 - 12), cls="axt"))
-    return svg("".join(out), base + 40, (PL, PR), "ch-health" + (" n" if narrow else ""), f"Checks of {d['relay']}, 30 days", uid)
+        p50, p95 = q(f"{d['p50'][-1] * 1000:,.0f}", "ms"), q(f"{d['p95'][-1] * 1000:,.0f}", "ms")
+        above += f'; on <span class="d">06-03</span> p50 {p50}, p95 {p95}'
+    rtt_svg = svg("".join(out), base + 22, (PL, PR), "ch-health ch-health-rtt" + (" n" if narrow else ""), f"Round trip time of {d['relay']}", uid + "b",
+                  above=above, below=rich_html("UTC days, 2027 · 06-03 until 09:14"))
+    return cells_svg + rtt_svg
 
 
 def health_key(uid):
+    """The key draws each form with the chart's own sizes: full 8 px, the others 12 px."""
     def sw(inner, defs=""):          # only the hatch swatch defines the pattern: every id in a page is unique
-        return f'<svg class="ch ch-key" width="22" height="12" aria-hidden="true">{defs}{inner}</svg>'
-    full = sw('<rect x="0" y="3" width="22" height="6" class="cell-full"/>')
-    half = sw('<rect x=".5" y=".5" width="21" height="11" class="cell-half"/><rect x="0" y="6" width="22" height="6" class="cell-halffill"/>')
-    ring = sw('<rect x=".75" y=".75" width="20.5" height="10.5" class="cell-ring"/>')
-    dots = sw(f'<rect x="0" y="0" width="22" height="12" class="cell-dots" fill="{hatch(uid)}"/>', pattern(uid))
+        return f'<svg class="ch ch-key" width="24" height="12" aria-hidden="true">{defs}{inner}</svg>'
+    full = sw(f'<rect x="0" y="{OKPAD}" width="24" height="{CH - 2 * OKPAD}" class="cell-full"/>')
+    half = sw('<rect x=".5" y=".5" width="23" height="11" class="cell-half"/><rect x="0" y="6" width="24" height="6" class="cell-halffill"/>')
+    ring = sw('<rect x=".75" y=".75" width="22.5" height="10.5" class="cell-ring"/>')
+    dots = sw(f'<rect x="0" y="0" width="24" height="12" class="hatchbox" fill="{hatch(uid)}"/>', pattern(uid))
     return (f'<p class="chart-key"><span class="kp">{full} every round ok</span><span class="kp">{half} some rounds failed</span>'
             f'<span class="kp">{ring} every round failed</span>'
             f'<span class="kp">{dots} not looked at: <code>skip</code> or <code>unknown</code>, with the reason</span></p>')
@@ -887,11 +1071,12 @@ def health_parts(d, uid):
         if d["p50"][i] is None:
             days.append([day.strftime("%Y-%m-%d"), ("not recorded", "w unk"), ("not recorded", "w unk")])
         else:
-            days.append([day.strftime("%Y-%m-%d"), u(f"{d['p50'][i] * 1000:,.0f}", "ms"), u(f"{d['p95'][i] * 1000:,.0f}", "ms")])
+            days.append([day.strftime("%Y-%m-%d"), q(f"{d['p50'][i] * 1000:,.0f}", "ms"), q(f"{d['p95'][i] * 1000:,.0f}", "ms")])
+    cap = rich_html("Rounds per result, 2027-05-05 to 2027-06-03 09:14 UTC. The census did not run before 2027-05-12 14:20 UTC "
+                    "and on 2027-06-03 from 02:40 to 03:25 UTC (host restart): those rounds count as unknown.")
     return {
         "key": health_key(uid),
-        "table": table(["Check", "ok", "fail", "skip", "unknown", "Reasons"], rows, num_cols=(1, 2, 3, 4),
-                       caption="Rounds per result, 2027-05-05 to 2027-06-03 09:14 UTC. The census did not run before 2027-05-12 14:20 UTC and on 2027-06-03 from 02:40 to 03:25 UTC (host restart): those rounds count as unknown.")
+        "table": table(["Check", "ok", "fail", "skip", "unknown", "Reasons"], rows, num_cols=(1, 2, 3, 4), caption=cap)
                  + table(["Day", "rtt open, p50", "rtt open, p95"], days, num_cols=(1, 2)),
     }
 
@@ -903,10 +1088,12 @@ def series(d, uid, narrow):
     t0, t1 = d["t0"], d["t1"]
     tot = (t1 - t0).total_seconds()
     fx = lambda ts: (ts - t0).total_seconds() / tot
+    mid = timedelta(seconds=d.get("bucket", 300) / 2)     # an average is drawn at the middle of its bucket
     multi = len(d["series"]) > 1
     PL = 50 if not narrow else 44
     PR = (64 if multi else 0) if narrow else (124 if multi else 104)
-    TOP, PH = 44, 150 if not narrow else 130
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    TOP, PH = 24, 150 if not narrow else 130
     vmax = max(v for _, pts in d["series"] for _, v in pts if v is not None)
     top, step = nice_max(vmax * 1.04, 5 if not narrow else 2)
     sy = lambda v: TOP + PH - v / top * PH
@@ -918,11 +1105,14 @@ def series(d, uid, narrow):
         out.append(txt(num(-8), yy + 4, f"{v:,.0f}", "tick", "end"))
     for g0, g1, lab in d["gaps"]:
         a, b = fx(g0), fx(g1)
-        out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid), f"{lab} · {g0:%H:%M}–{g1:%H:%M} UTC"))
-        anchor = "end" if a > .6 else ("start" if a < .3 else "middle")
-        xx = pc(b) if anchor == "end" else (pc(a) if anchor == "start" else pc((a + b) / 2))
-        out.append(T("text", esc(lab if not narrow else "not recorded"), x=xx, y=num(TOP - 9), text_anchor=anchor, cls="note"))
-        out.append(vline(pc((a + b) / 2), TOP - 4, TOP, "axis"))
+        out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid), f"{lab} · {g0:%H:%M} to {g1:%H:%M} UTC"))
+        words = lab if not narrow else "not recorded"
+        w = rich_w(words)
+        c = (a + b) / 2
+        anchor = "middle" if c * pmin >= w / 2 and (1 - c) * pmin + PR >= w / 2 else ("start" if c < .5 else "end")
+        xx = pc(c) if anchor == "middle" else (pc(a) if anchor == "start" else pc(b))
+        out.append(T("text", rich_svg(words), x=xx, y=num(TOP - 9), text_anchor=None if anchor == "start" else anchor, cls="note"))
+        out.append(vline(pc(c), TOP - 4, TOP, "axis"))
     W = 1000
 
     def path(pts, area=False):
@@ -933,7 +1123,7 @@ def series(d, uid, narrow):
                     segs.append(cur)
                 cur = []
             else:
-                cur.append((fx(ts) * W, (top - v)))
+                cur.append((fx(ts + mid) * W, (top - v)))
         if cur:
             segs.append(cur)
         if not area:
@@ -946,20 +1136,18 @@ def series(d, uid, narrow):
             inner.append(f'<path d="{path(pts, True)}" class="area c-{c}"/>')
         inner.append(f'<path d="{path(pts)}" class="line c-{c}"/>')
     out.append(f'<svg x="0" y="{TOP}" width="100%" height="{PH}" viewBox="0 0 {W} {top:.0f}" preserveAspectRatio="none" overflow="visible">{"".join(inner)}</svg>')
-    # end labels
     # end labels: in the right column, one per series; the collision step keeps them a text height apart
-    ends = [(name, pts[-1][1], fx(pts[-1][0])) for name, pts in d["series"]]
+    ends = [(name, pts[-1][1], fx(pts[-1][0] + mid)) for name, pts in d["series"]]
     ly = spread([sy(v) for _, v, _ in ends], 16, TOP, TOP + PH + 6)
     for (name, v, xf), yy in zip(ends, ly):
         c = "ink" if name == "all" else name
         out.append(at(pc(xf), sy(v), '<circle r="3.5" class="mk"/>', f"c-{c}", f"{name} · {v:,} {d['unit']}"))
         if narrow and not multi:       # one series on a phone: the label above the last point
-            lab = span(f"{v:,}", "val") + span(" " + d["unit"], "word")
-            out.append(T("text", lab, x="100%", y=num(sy(v) - 9), text_anchor="end", cls="halo"))
+            out.append(T("text", qsvg(f"{v:,}", d["unit"]), x="100%", y=num(sy(v) - 9), text_anchor="end", cls="halo"))
         elif narrow:                   # several series on a phone: a short column, the unit is in the title
             out.append(T("text", span(name + " ", "meth") + span(f"{v:,}", "val"), x="100%", dx="8", y=num(yy + 4)))
         else:
-            lab = (span(name + " ", "meth") if multi else "") + span(f"{v:,}", "val") + span(" " + d["unit"], "word")
+            lab = (span(name + " ", "meth") if multi else "") + qsvg(f"{v:,}", d["unit"])
             out.append(T("text", lab, x="100%", dx="10", y=num(yy + 4)))
     # time axis
     base = TOP + PH + .5
@@ -969,13 +1157,13 @@ def series(d, uid, narrow):
     while ts <= t1:
         if ts.hour % every == 0:
             lab = ts.strftime("%H:%M") + (("\n" + ts.strftime("%m-%d")) if ts.hour == 0 else "")
-            ticks.append((fx(ts), lab, "middle"))
+            ticks.append((fx(ts), lab, tick_anchor(fx(ts), lab.split("\n")[0], pmin, PL, PR)))
         ts += timedelta(hours=1)
     out.append(axis_time(ticks, base))
     two = any("\n" in lab for _, lab, _ in ticks)
-    out.append(T("text", esc(d["what"] if not narrow else "per second, 5 min average"), x=-PL, y=num(14), cls="axt"))
-    out.append(T("text", esc(f"UTC, {t0:%Y-%m-%d %H:%M} to {t1:%Y-%m-%d %H:%M}"), x=-PL, y=num(base + (46 if two else 34)), cls="axt"))
-    return svg("".join(out), base + (52 if two else 40), (PL, PR), "ch-series" + (" n" if narrow else ""), d["what"], uid)
+    return svg("".join(out), base + (36 if two else 22), (PL, PR), "ch-series" + (" n" if narrow else ""), d["what"], uid,
+               above=esc(d.get("y", d["what"]) if not narrow else d.get("y_narrow", d.get("y", d["what"]))),
+               below=rich_html(f"UTC, {t0:%Y-%m-%d %H:%M} to {t1:%Y-%m-%d %H:%M}"))
 
 
 def series_parts(d):
@@ -992,10 +1180,11 @@ def series_parts(d):
             cells.append(("not recorded", "w unk") if v is None else n(v))
         rows.append(cells)
     for g0, g1, lab in d["gaps"]:
-        rows.append([f"{g0:%Y-%m-%d %H:%M}–{g1:%H:%M}"] + [("not recorded", "w unk")] * len(names))
+        rows.append([f"{g0:%Y-%m-%d %H:%M} to {g1:%H:%M}".replace(" to ", '<span class="unit"> to </span>')] + [("not recorded", "w unk")] * len(names))
     head = ["Time (UTC)"] + [("all methods" if nm == "all" else nm) + ' <span class="unit">per s</span>' for nm in names]
     return {"table": table(head, rows, num_cols=tuple(range(1, len(names) + 1)),
-                           caption="One 5 min average per hour (the chart draws all 288); the last row is the latest value; gaps at the end.")}
+                           caption="One 5 min average per hour, at the start of its bucket (the chart draws all 288, each at the "
+                                   "middle of its bucket); the last row is the latest value; gaps at the end.")}
 
 
 # =====================================================================================
@@ -1006,7 +1195,8 @@ def columns(d, uid, narrow):
     nd = len(days)
     PL = 44 if not narrow else 40
     PR = 0 if narrow else 112
-    TOP, PH = 32, 150 if not narrow else 120
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    TOP, PH = 24 if narrow else 12, 150 if not narrow else 120
     top, step = nice_max(max(vals) * 1.04, 3)
     sy = lambda v: TOP + PH - v / top * PH
     out = []
@@ -1014,11 +1204,11 @@ def columns(d, uid, narrow):
         v = i * step
         yy = math.floor(sy(v)) + .5
         out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
-        out.append(txt(num(-8), yy + 4, "0" if v == 0 else f"{v / 1e6:,.0f} M", "tick", "end"))
+        out.append(T("text", "0" if v == 0 else qsvg(f"{v / 1e6:,.0f}", "M", None), x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
     for i, (day, v) in enumerate(zip(days, vals)):
         partial = i in (0, nd - 1)
         c = (i + .5) / nd
-        half = "min(calc(%s - 1.5px), 9px)" % pc(.5 / nd)
+        half = "calc(%s * 0.62)" % pc(.5 / nd)          # a bar is 62 % of its step
         st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
         tip = f"{day:%Y-%m-%d} · {v:,} events" + (f" · {d['partial_first']}" if i == 0 else (f" · {d['partial_last']}" if i == nd - 1 else ""))
         h_ = v / top * PH
@@ -1029,33 +1219,32 @@ def columns(d, uid, narrow):
     last = vals[-1]
     lab = span(f"{last:,}", "val") + span(" so far", "word")
     if narrow:
-        out.append(T("text", lab, x="100%", y=num(TOP - 6), text_anchor="end"))
+        out.append(T("text", lab, x="100%", dx="-1", y=num(TOP - 8), text_anchor="end"))
     else:
         out.append(T("text", lab, x="100%", dx="10", y=num(sy(last) + 4)))
-        out.append(T("text", esc(d["partial_last"]), x="100%", dx="10", y=num(sy(last) + 18), cls="note"))
+        out.append(T("text", rich_svg(d["partial_last"]), x="100%", dx="10", y=num(sy(last) + 20), cls="note"))
     base = TOP + PH + .5
-    ticks = [((i + .5) / nd, day.strftime("%m-%d"), "middle") for i, day in enumerate(days) if (day.day - 12) % (7 if not narrow else 14) == 0]
-    out.append(axis_time(ticks, base))
-    out.append(T("text", esc("insert day (UTC), 2027 · outlined: a part of a day"), x=-PL, y=num(base + 34), cls="axt"))
-    if not narrow:
-        out.append(T("text", esc("events per insert day"), x=-PL, y=num(TOP - 16), cls="axt"))
-    return svg("".join(out), base + 40, (PL, PR), "ch-cols" + (" n" if narrow else ""), "Events per insert day", uid)
+    out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
+    return svg("".join(out), base + 22, (PL, PR), "ch-cols" + (" n" if narrow else ""), "Events per insert day", uid,
+               above="events per insert day",
+               below=rich_html("insert day (UTC), 2027 · outlined: a part of a day; the last day is the one so far"))
 
 
 def columns_parts(d):
     rows = []
     for i, (day, v) in enumerate(zip(d["days"], d["values"])):
         note = d["partial_first"] if i == 0 else (d["partial_last"] if i == len(d["days"]) - 1 else "")
-        rows.append([day.strftime("%Y-%m-%d"), n(v), (note, "w muted")])
+        rows.append([day.strftime("%Y-%m-%d"), n(v), (rich_html(note), "w muted")])
     return {"table": table(["Insert day", "Events", "Note"], rows, num_cols=(1,))}
 
 
 # =====================================================================================
 # form 3: coverage bands (where "absent" can be claimed)
 # =====================================================================================
-OUTCOME_LENS = {"ok": None, "open": "half-muted", "interrupted": "half", "saturated": "half", "rate_limited": "half",
-                "refused_auth": "ring", "refused_size": "ring", "refused_age": "ring", "violation": "ring", "stopped": "ring-muted"}
+OUTCOME_STATE = {"ok": None, "open": "open", "interrupted": "part", "saturated": "part", "rate_limited": "part",
+                 "refused_auth": "down", "refused_size": "down", "refused_age": "down", "violation": "down", "stopped": "off"}
 COVERS = {"ok", "open", "interrupted", "saturated", "rate_limited"}     # a band with these outcomes covered its time
+MIN_GAP, MIN_BAND, LENS_ROOM = 10, 6, 14
 
 
 def seg_parts(seg):
@@ -1104,75 +1293,104 @@ def cov_ticks(t0, t1, narrow):
     return out
 
 
+def coverage_answer(relay, segs, ev, seen_relays):
+    """seen: the relay had the event. not_seen: a req or neg window that ended ok covers created_at. A live session
+    proves arrival, not absence. Anything else: unknown (no_session)."""
+    if relay in seen_relays:
+        return "seen", None
+    proof = next((seg_parts(s) for s in segs if seg_parts(s)[1] <= ev <= seg_parts(s)[2] and seg_parts(s)[3] == "ok"
+                  and s[0] in ("req", "neg")), None)
+    return ("not_seen", proof) if proof else ("unknown", None)
+
+
 def coverage(d, uid, narrow):
     t0, t1, ev = d["t0"], d["t1"], d.get("event")
     tot = (t1 - t0).total_seconds()
     fx = lambda ts: (ts - t0).total_seconds() / tot
     rows = d["rows"]
     seen_relays = set(d.get("seen", [r[0] for r in D.ARRIVAL_EVENT["rows"] if r[1] == "seen"]))
-    short_gap, mw = d.get("short_gap", timedelta(hours=1)), d.get("min_gap_px", 3)
     out = []
     if not narrow:
-        labels = [cut(r[0], 26) for r in rows]
-        PL = int(max(text_w(s, 13) for s in labels)) + 20
+        labels = [short_relay(r[0]) for r in rows]
+        PL = int(max(tw(s, 13, "mono") for s in labels)) + 20
         PR = 104 if ev else 16
         RH, TOP, BH = 30, 22, 10
     else:
-        labels = [cut(r[0], 34) for r in rows]
-        PL, PR, RH, TOP, BH = 0, 0, 40, 40, 10
+        labels = [short_relay(r[0], 12) for r in rows]
+        PL, PR, RH, TOP, BH = 0, 0, 40, 28, 10
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    px = lambda f: f * pmin                      # positions at the smallest box: what can collide there
     y = TOP
     for (relay, segs), lab in zip(rows, labels):
         yb = y + (RH - BH) / 2 if not narrow else y + 20
+        yc = int(yb + BH / 2)
         out.append(T("text", title(relay) + esc(lab), x="0" if narrow else -PL, y=num(y + 12 if narrow else yb + 9), cls="lab"))
-        short = []
+        short, late = [], []                             # short spans, drawn wider than they are; thin bands, drawn last
         for a, b in union_gaps(segs, t0, t1):
-            tip = f"{relay} · no session · {utc(a)} to {utc(b)}"
-            if is_short(a, b, d):
-                short.append((fx(a), fx(b), tip))
+            tip = f"{relay} · no session · {fmt.stamp(a)} to {fmt.stamp(b)}"
+            inner = a > t0 and b < t1
+            if inner and px(fx(b) - fx(a)) < MIN_GAP:
+                short.append((fx(a), fx(b), tip, "gap"))
             else:
                 out.append(span_rect(fx(a), fx(b), yb, BH, "hatchbox", (0, 0), hatch(uid), tip))
-        lenses, prev = [], None
+        marks, prev = [], None
         # live bands first, history windows on top: a window is a span of created_at, not the time the session ran
         for seg in sorted(segs, key=lambda s: (s[0] != "live", s[1])):
             meth, a, b, outcome, words = seg_parts(seg)
             fa, fb = fx(max(a, t0)), fx(min(b, t1))
             kind = "open time" if meth == "live" else ("windows" if words.endswith("windows") else "window")
-            tip = f"{relay} · {meth} · {kind} {utc(a)} to {utc(b)} · {outcome}"
+            tip = f"{relay} · {meth} · {kind} {fmt.stamp(a)} to {fmt.stamp(b)} · {outcome}"
+            thin = px(fb - fa) < MIN_BAND           # a band under 6 px starts at its time and is 6 px wide
             if covering(seg):
-                out.append(span_rect(fa, fb, yb, BH, f"band c-{meth}", (0, 0), None, tip))
+                (late if thin else out).append(start_rect(fa, fb, yb, BH, f"band c-{meth}", MIN_BAND, None, tip) if thin else
+                           span_rect(fa, fb, yb, BH, f"band c-{meth}", (0, 0), None, tip))
             else:                                   # refused or still running: it covers nothing, so the hatch stays
-                out.append(span_rect(fa, fb, yb + .75, BH - 1.5, f"band-out c-{meth}", (.75, .75), None, tip))
-            if words != prev and fb - fa > 0.12 and not narrow:
-                out.append(txt(pc(fa), yb - 3, words, "meth sm", None, dx=2))
+                (late if thin else out).append(start_rect(fa, fb, yb + .75, BH - 1.5, f"band-out c-{meth}", MIN_BAND, None, tip) if thin else
+                           span_rect(fa, fb, yb + .75, BH - 1.5, f"band-out c-{meth}", (.75, .75), None, tip))
+            if thin:
+                short.append((fa, fa + MIN_BAND / pmin, tip, "band"))
+            if words != prev and px(fb - fa) > 0.12 * pmin and not narrow:
+                out.append(txt(pc(fa), yb - 6, words, "meth sm halo-thin", None, dx=2))
             prev = words
-            ln = OUTCOME_LENS.get(outcome)
-            if ln:     # on the band, inside its end: it never covers the gap after it or a label above the band
-                cls = {"half": "st-part", "ring": "st-none", "half-muted": "st-unknown", "ring-muted": "st-unknown"}[ln]
-                lenses.append(at(pc(fb), yb + BH / 2, lens(ln.split("-")[0], 3.6), cls, f"{relay} · session {outcome} · {utc(b)}", dx=-5))
-        for f0, f1, tip in short:  # a short gap is drawn at least mw px wide, centred on its time
-            mid, half = pc((f0 + f1) / 2), pc((f1 - f0) / 2)
-            st = f"x:calc({mid} - max({num(mw / 2)}px, {half}));width:max({mw}px, calc(2 * {half}))"
-            out.append(T("rect", "", style=st, y=num(yb), height=num(BH), cls="plate"))
-            out.append(T("rect", title(tip), style=st, y=num(yb), height=num(BH), cls="hatchbox", fill=hatch(uid)))
-        out.extend(lenses)
+            st = OUTCOME_STATE.get(outcome)
+            if st and not (meth == "live" and outcome == "open"):     # inside the band end; a live session open now is the normal case
+                marks.append((fb, st, f"{relay} · session {outcome} · {fmt.stamp(b)}"))
+        # a short gap starts at its time and is drawn MIN_GAP px wide over the bands (at the end of the plot it ends
+        # there); a thin band is drawn over the gaps, so it is never hidden. Each is named under the chart.
+        room = lambda f, w: (min(px(f), pmin - w), min(px(f), pmin - w) + w)    # the px it takes at the smallest box
+        taken = []
+        for f0, f1, tip, kind in short:
+            if kind != "gap":
+                taken.append(room(f0, MIN_BAND))
+                continue
+            taken.append(room(f0, MIN_GAP))
+            out.append(start_rect(f0, f1, yb, BH, "plate", MIN_GAP))
+            out.append(start_rect(f0, f1, yb, BH, "hatchbox", MIN_GAP, hatch(uid), tip))
+        out += late
+        # a lens needs 14 px of its own at the smallest box: it gives way to a short span, and of two lenses too
+        # close the one nearer to the event stays; the outcome of the others is in the title and the table
+        keep = []
+        ref = fx(ev) if ev else 1.0
+        for fb, st, tip in sorted(marks, key=lambda m: abs(m[0] - ref)):
+            box = (px(fb) - 12, px(fb))
+            if any(box[0] < s1 - 0.01 and s0 + 0.01 < box[1] for s0, s1 in taken):
+                continue
+            if any(abs(px(fb) - px(k[0])) < LENS_ROOM for k in keep):
+                continue
+            keep.append((fb, st, tip))
+        for fb, st, tip in keep:
+            out.append(at(pc(fb), yc, lens(st, -6, plate=True), None, tip))
         if ev:
-            # seen: the relay had the event. not_seen: a req or neg window that ended ok covers created_at.
-            # A live session proves arrival, not absence. Anything else: unknown (no_session).
-            cov = "unknown"
-            if relay in seen_relays:
-                cov = "seen"
-            elif any(seg_parts(s)[1] <= ev <= seg_parts(s)[2] and seg_parts(s)[3] == "ok" and s[0] in ("req", "neg") for s in segs):
-                cov = "not_seen"
-            word, form, cls = {"seen": ("seen", "full", "st-ok"), "not_seen": ("not_seen", "ring", "st-none"),
-                               "unknown": ("unknown", "dots", "st-unknown")}[cov]
-            if cov == "not_seen" and not narrow:   # name the window that proves it: it is too short to see here
-                proof = next(seg_parts(s) for s in segs if seg_parts(s)[1] <= ev <= seg_parts(s)[2] and s[3] == "ok" and s[0] in ("req", "neg"))
-                out.append(txt(pc(fx(ev)), yb - 3, f"{proof[0]} window {proof[1]:%H:%M} to {proof[2]:%H:%M}, ended ok", "meth sm halo", "end", dx=-12))
+            cov, proof = coverage_answer(relay, segs, ev, seen_relays)
+            if proof and not narrow:   # name the window that proves it: it is too short to see here
+                out.append(T("text", rich_svg(f"{proof[0]} window `{proof[1]:%H:%M}` to `{proof[2]:%H:%M}`, ended `ok`"),
+                             x=pc(fx(ev)), y=num(yb - 6), dx="-12", text_anchor="end", cls="note halo-thin"))
             if narrow:
-                out.append(T("text", esc(word), x="100%", dx="-6", y=num(y + 12), text_anchor="end", cls="meth halo"))
+                out.append(T("text", esc(cov), x="100%", y=num(y + 12), text_anchor="end", cls="val"))
+                out.append(at("100%", y + 8, lens(COV_STATE[cov], -tw(cov, 12, "mono") - 10)))
             else:
-                out.append(at("100%", yb + 5, lens(form, 4.2), cls, None, dx=16))
-                out.append(T("text", esc(word), x="100%", dx="26", y=num(yb + 9), cls="meth"))
+                out.append(at("100%", yc, lens(COV_STATE[cov], 16)))
+                out.append(T("text", esc(cov), x="100%", dx="26", y=num(yb + 9), cls="val"))
         y += RH
     if ev:
         e = fx(ev)
@@ -1181,37 +1399,33 @@ def coverage(d, uid, narrow):
     base = y + 4.5
     ticks = []
     for ts, lab in cov_ticks(t0, t1, narrow):
-        ticks.append((fx(ts), lab, "middle"))
+        ticks.append((fx(ts), lab, tick_anchor(fx(ts), lab, pmin, PL, PR)))
         out.insert(0, vline(pc(fx(ts)), TOP - 2, base, "grid"))
     out.append(hline(base, "0", "100%", "axis"))
     out.append(axis_time(ticks, base))
-    words = (f"created_at, UTC, {t0:%Y} · a live band is the time a live session was open · a req or neg band is the created_at window "
-             "that history sessions asked for (each ran for seconds or minutes) · hatched: no session covered it")
-    t, k = lines(str(-PL) if not narrow else "0", base + 34, words if not narrow else
-                 f"created_at, UTC, {t0:%Y} · live: open time · req, neg: window asked for · hatched: no session", "axt", 150 if not narrow else 54)
-    out.append(t)
     if ev and not narrow:
-        out.append(T("text", esc(f"at {ev:%H:%M:%S} UTC"), x="100%", dx="10", y=num(TOP - 10), cls="axt"))
-    elif narrow:
-        kx = 0
-        for meth in ("live", "req", "neg"):
-            out.append(T("rect", "", x=str(kx), y="6", width="14", height="8", cls=f"band c-{meth}"))
-            out.append(T("text", esc(meth), x=str(kx + 18), y="14", cls="meth"))
-            kx += 64
-    return svg("".join(out), base + 40 + (k - 1) * 14, (PL, PR), "ch-cov" + (" n" if narrow else ""), "Coverage of relays by session", uid)
-
-
-def is_short(a, b, d):
-    """A gap shorter than short_gap (1 h) and under 1 % of the axis: it could be under 2 px, so it gets a minimum width."""
-    return b - a < d.get("short_gap", timedelta(hours=1)) and (b - a) / (d["t1"] - d["t0"]) < 0.01
+        out.append(T("text", span("at ", "word") + span(f"{ev:%H:%M:%S}", "v") + span(" UTC", "word"), x="100%", dx="10", y=num(TOP - 10), cls="axt"))
+    keyp = ""
+    if narrow:
+        keyp = ('<p class="chart-key">' + "".join(
+            f'<span class="kp"><svg class="ch ch-key" width="16" height="10" aria-hidden="true"><rect width="16" height="10" class="band c-{m}"/></svg><code>{m}</code></span>'
+            for m in ("live", "req", "neg")) + "</p>")
+    words = (f"created_at, UTC, {t0:%Y} · a live band is the time a live session was open · a req or neg band is the created_at window "
+             "that history sessions asked for (each ran for seconds or minutes) · hatched: no session covered it" if not narrow else
+             f"created_at, UTC, {t0:%Y} · live: open time · req, neg: window asked for · hatched: no session")
+    return keyp + svg("".join(out), base + 22, (PL, PR), "ch-cov" + (" n" if narrow else ""), "Coverage of relays by session", uid,
+                      below=rich_html(words))
 
 
 def short_gaps(d):
-    """The gaps shorter than d["short_gap"], each named once: [(from, to, [relays])]."""
+    """The inner gaps under MIN_GAP px at the smallest box of the wide form, each named once: [(from, to, [relays])]."""
     found = {}
+    labels = [short_relay(r[0]) for r in d["rows"]]
+    pmin = WIDE_MIN - (int(max(tw(s, 13, "mono") for s in labels)) + 20) - (104 if d.get("event") else 16)
+    tot = d["t1"] - d["t0"]
     for relay, segs in d["rows"]:
         for a, b in union_gaps(segs, d["t0"], d["t1"]):
-            if a > d["t0"] and b < d["t1"] and is_short(a, b, d):
+            if a > d["t0"] and b < d["t1"] and (b - a) / tot * pmin < MIN_GAP:
                 found.setdefault((a, b), []).append(relay)
     return [(a, b, r) for (a, b), r in sorted(found.items())]
 
@@ -1222,23 +1436,25 @@ def coverage_parts(d):
         for seg in segs:
             meth, a, b, outcome, words = seg_parts(seg)
             kind = "open time" if meth == "live" else ("windows" if words.endswith("windows") else "window")
-            rows.append([esc(cut(relay, 34)), meth, kind, utc(a), utc(b), outcome])
+            st = OUTCOME_STATE.get(outcome)
+            rows.append([(fmt.relay(relay), "wrap"), meth, (kind, "w"), fmt.stamp(a), fmt.stamp(b),
+                         (state_html(st, outcome) if st else state_html("ok", outcome), "w")])
     named = []
     for a, b, relays in short_gaps(d):
         # a relay whose sessions all ended before the gap has no session there either
         every = len(relays) == sum(1 for _, sg in d["rows"] if max(seg_parts(x)[2] for x in sg) >= a)
-        who = "all relays" if every and len(d["rows"]) > 1 else ", ".join(relays)
+        who = "all relays" if every and len(d["rows"]) > 1 else ", ".join(short_relay(r) for r in relays)
         why = " (host restart)" if every and len(d["rows"]) > 1 else ""
         named.append(f"{a:%m-%d %H:%M} to {b:%H:%M} UTC, {who}{why}")
     cap = d.get("caption", "")
     if named:
-        cap = (cap + " " if cap else "") + (f"Gaps shorter than 1 h are drawn at least {d.get('min_gap_px', 3)} px wide, so they show at "
+        cap = (cap + " " if cap else "") + (f"Gaps that would be under {MIN_GAP} px are drawn {MIN_GAP} px wide, so they show at "
                                             "this scale: " + "; ".join(named) + ".")
     return {"caption": cap, "table": table(["Relay", "Method", "Band", "From", "To", "Outcome"], rows,
-                           caption=f"Sessions from {utc(d['t0'])} to {utc(d['t1'])}, by created_at. A live band is the time the live session "
-                                   "was open; it proves arrival, not absence. A req or neg band is the created_at window that history "
-                                   "sessions asked for. not_seen needs such a window that ended ok over created_at; a time with no "
-                                   "such session is unknown (no_session).")}
+                           caption=rich_html(f"Sessions from {fmt.stamp(d['t0'])} to {fmt.stamp(d['t1'])}, by created_at. A live band is the time the live session "
+                                             "was open; it proves arrival, not absence. A req or neg band is the created_at window that history "
+                                             "sessions asked for. `not_seen` needs such a window that ended `ok` over created_at; a time with no "
+                                             "such session is `unknown` (`no_session`)."))}
 
 
 # =====================================================================================
@@ -1257,7 +1473,8 @@ def hist(d, uid, narrow):
     bins, share = d["bins"], d["share"]
     nb = len(bins)
     PL, PR = (44, 8) if not narrow else (36, 0)
-    TOP, PH = 32, 150 if not narrow else 120
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    TOP, PH = 16, 150 if not narrow else 120
     top, step = nice_max(max(share) * 100 * 1.08, 4 if not narrow else 2)
     sy = lambda v: TOP + PH - v * 100 / top * PH
     out = []
@@ -1265,20 +1482,24 @@ def hist(d, uid, narrow):
         v = i * step
         yy = math.floor(TOP + PH - v / top * PH) + .5
         out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
-        out.append(txt(num(-8), yy + 4, f"{v:g}" + (" %" if i == int(round(top / step)) else ""), "tick", "end"))
+        lab = f"{v:g}"
+        out.append(T("text", qsvg(lab, "%", None) if i == int(round(top / step)) else esc(lab), x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    # a bin label that is wider than its bin at the smallest box goes on a second row
+    stagger = any(tw(b, 12, "mono") > pmin / nb - 4 for b in bins)
+    counts = apportion(d["total"], share)
     for i, (b, s) in enumerate(zip(bins, share)):
         c = (i + .5) / nb
         half = "min(calc(%s - 2px), 12px)" % pc(.5 / nb)
         st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
-        cnt = apportion(d["total"], share)[i]
-        out.append(T("rect", title(f"{b} relays · {cnt:,} events · {s * 100:.1f} %"), style=st, y=num(sy(s)), height=num(TOP + PH - sy(s)), cls="bar"))
-        lab = f"{s * 100:.1f}"           # a share has one decimal
-        out.append(txt(pc(c), sy(s) - 5, lab, "val sm", "middle"))
-        out.append(txt(pc(c), TOP + PH + 16, b, "tick", "middle"))
+        out.append(T("rect", title(f"{b} relays · {counts[i]:,} events · {s * 100:.1f} %"), style=st, y=num(sy(s)), height=num(TOP + PH - sy(s)), cls="bar"))
+        out.append(txt(pc(c), sy(s) - 5, f"{s * 100:.1f}", "val", "middle"))      # a share has one decimal
+        row2 = stagger and i % 2
+        if row2:
+            out.append(vline(pc(c), TOP + PH, TOP + PH + 18, "axis minor"))
+        out.append(txt(pc(c), TOP + PH + (32 if row2 else 16), b, "tick", "middle"))
     base = TOP + PH
-    out.append(T("text", esc("relays that hold the event (bins double in width)"), x=-PL, y=num(base + 34), cls="axt"))
-    out.append(T("text", esc("share of events, %"), x=-PL, y=num(TOP - 18), cls="axt"))
-    return svg("".join(out), base + 40, (PL, PR), "ch-hist" + (" n" if narrow else ""), "Events by number of relays", uid)
+    return svg("".join(out), base + (38 if stagger else 22), (PL, PR), "ch-hist" + (" n" if narrow else ""), "Events by number of relays", uid,
+               above="share of events, in %", below="relays that hold the event (bins double in width)")
 
 
 def hist_parts(d):
@@ -1289,7 +1510,7 @@ def hist_parts(d):
         cum += s
         rows.append([b, n(c), f"{s * 100:.1f}", f"{cum * 100:.1f}"])
     return {"table": table(["Relays", "Events", "Share, %", "Cumulative, %"], rows, num_cols=(1, 2, 3),
-                           caption=f"{n(d['total'])} events stored, insert days 2027-05-12 to 2027-06-03. Median {d['median']}, mean {d['mean']}. Aliases merged.")}
+                           caption=rich_html(f"{n(d['total'])} events stored, insert days 2027-05-12 to 2027-06-03. Median {d['median']}, mean {d['mean']}. Aliases merged."))}
 
 
 def pct(vals, p):
@@ -1299,46 +1520,53 @@ def pct(vals, p):
     return vals[lo] + (vals[hi] - vals[lo]) * (k - lo)
 
 
+RTT_LO, RTT_HI, RTT_PER = -2, 1, 4       # 10 ms to 10 s, 4 bins a decade, in both forms
+
+
+def rtt_bins(vals):
+    nbin = (RTT_HI - RTT_LO) * RTT_PER
+    cnt = [0] * nbin
+    for v in vals:
+        k = int((math.log10(v) - RTT_LO) * RTT_PER)
+        cnt[min(max(k, 0), nbin - 1)] += 1
+    return cnt
+
+
+def rtt_edge(k):
+    return 10 ** (RTT_LO + k / RTT_PER) * 1000
+
+
 def rtt(d, uid, narrow):
-    lo, hi = -2, 1                 # 10 ms .. 10 s
-    per = 6 if not narrow else 4
+    lo, hi, per = RTT_LO, RTT_HI, RTT_PER
     nbin = (hi - lo) * per
     fx = lambda s: (math.log10(s) - lo) / (hi - lo)
-    PL, PR = (64, 8) if not narrow else (0, 0)
+    PL, PR = (84, 8) if not narrow else (36, 0)
     PH = 64
     LR = 13                        # one row of percentile labels: p50 lowest, p95 over it, p99 at the top
     GAPY = 44 + 2 * LR if not narrow else 56 + 2 * LR
     out = []
-    y = 34 + 2 * LR if not narrow else 36 + 2 * LR
-    shares = {}
-    for net in ("clearnet", "tor"):
-        vals = d[net]
-        cnt = [0] * nbin
-        for v in vals:
-            k = int((math.log10(v) - lo) * per)
-            cnt[min(max(k, 0), nbin - 1)] += 1
-        shares[net] = [c / len(vals) for c in cnt]
+    y = 20 + 2 * LR if not narrow else 36 + 2 * LR
+    shares = {net: [c / len(d[net]) for c in rtt_bins(d[net])] for net in ("clearnet", "tor")}
     top, step = nice_max(max(max(s) for s in shares.values()) * 100, 2)
     for net in ("clearnet", "tor"):
         vals = d[net]
         sh = shares[net]
         if narrow:
-            out.append(T("text", span(net, "val") + span(f"  {len(vals):,} relays", "word"), x="0", y=num(y - 22 - 2 * LR)))
+            out.append(T("text", span(net, "val") + span(f"  {len(vals):,}", "v") + span(" relays", "word"), x=num(-PL), y=num(y - 22 - 2 * LR)))
         else:
-            out.append(T("text", esc(net), x=-PL, y=num(y + 12), cls="lab"))
-            out.append(T("text", span(f"{len(vals):,}", "val") + span(" relays", "word"), x=-PL, y=num(y + 27), cls="sm"))
-        for v in (0, top):
+            out.append(T("text", esc(net), x=-PL, y=num(y + 28), cls="lab"))
+            out.append(T("text", span(f"{len(vals):,}", "val") + span(" relays", "word"), x=-PL, y=num(y + 44), cls="sm"))
+        for v in (0, top):         # the scale of each panel: its labels in the left column, beside its lines
             yy = math.floor(y + PH - v / top * PH) + .5
             out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
-            if not narrow and v:
-                out.append(txt("100%", yy + 4, f"{v:g} %", "tick", "end", dx=None))
+            out.append(T("text", qsvg(f"{v:g}", "%", None) if v else "0", x=num(-6), y=num(yy + 4), cls="tick", text_anchor="end"))
         for k, s in enumerate(sh):
             if not s:
                 continue
             f0, f1 = k / nbin, (k + 1) / nbin
             hh = s * 100 / top * PH
             out.append(span_rect(f0, f1, y + PH - hh, hh, f"bar c-{net}", (1, 1), None,
-                                 f"{net} · {10 ** (lo + k / per) * 1000:,.0f}–{10 ** (lo + (k + 1) / per) * 1000:,.0f} ms · {s * 100:.1f} % of relays"))
+                                 f"{net} · {rtt_edge(k):,.0f} to {rtt_edge(k + 1):,.0f} ms · {s * 100:.1f} % of relays"))
         # percentile labels stacked in rows, each beside the top of its own hairline and to its left: a label
         # can only cross the hairlines of lower percentiles, and those stop in the rows under it, so none collide
         for j, (p, lab) in enumerate(((.5, "p50"), (.95, "p95"), (.99, "p99"))):
@@ -1346,9 +1574,8 @@ def rtt(d, uid, narrow):
             x = pc(fx(v))
             yl = y - 6 - j * LR
             out.append(vline(x, yl - 9, y + PH, "pct"))
-            vv, unit = ms_unit(v)
             left = fx(v) < 0.3
-            out.append(T("text", span(lab + " ", "word") + span(vv, "val") + span(" " + unit, "word"), x=x, y=num(yl),
+            out.append(T("text", span(lab + " ", "word") + qsvg(f"{v * 1000:,.0f}", "ms"), x=x, y=num(yl),
                          dx="4" if left else "-4", text_anchor=None if left else "end", cls="halo"))
         y += PH + GAPY
     base = y - GAPY + .5
@@ -1360,20 +1587,32 @@ def rtt(d, uid, narrow):
         for k in range(2, 10):
             out.append(vline(pc(fx(k * 10 ** e)), base, base + 3, "axis minor"))
     out.append(axis_time(ticks, base))
-    t, k = lines(str(-PL) if not narrow else "0", base + 34, ("median rtt open per relay, last 24 h, log scale" if not narrow else
-                 "median rtt open per relay in ms, last 24 h, log scale") + " · bars: share of the relays of the network",
-                 "axt", 200 if not narrow else 52)
-    out.append(t)
-    return svg("".join(out), base + 40 + (k - 1) * 14, (PL, PR), "ch-rtt" + (" n" if narrow else ""), "Round trip time across relays", uid)
+    words = ("median rtt open per relay, last 24 h, log scale" if not narrow else
+             "median rtt open per relay in ms, last 24 h, log scale") + " · bars: share of the relays of the network, 4 bins a decade"
+    return svg("".join(out), base + 22, (PL, PR), "ch-rtt" + (" n" if narrow else ""), "Round trip time across relays", uid,
+               below=esc(words))
 
 
 def rtt_parts(d):
     rows = []
     for net in ("clearnet", "tor"):
         v = d[net]
-        rows.append([net, n(len(v))] + [u(*ms_unit(pct(v, p))) for p in (.5, .95, .99)] + [u(*ms_unit(v[-1]))])
+        rows.append([net, n(len(v))] + [q(f"{pct(v, p) * 1000:,.0f}", "ms") for p in (.5, .95, .99)] + [q(f"{v[-1] * 1000:,.0f}", "ms")])
+    bins = []
+    cnt = {net: rtt_bins(d[net]) for net in ("clearnet", "tor")}
+    nbin = len(cnt["clearnet"])
+    for k in range(nbin):
+        rng = (f'{rtt_edge(k):,.0f}<span class="unit"> to </span>{rtt_edge(k + 1):,.0f}<span class="unit"> ms</span>')
+        cells = [rng]
+        for net in ("clearnet", "tor"):
+            c = cnt[net][k]
+            cells += [n(c), q(f"{c / len(d[net]) * 100:.1f}", "%")]
+        bins.append(cells)
     return {"table": table(["Network", "Relays", "p50", "p95", "p99", "max"], rows, num_cols=(1, 2, 3, 4, 5),
-                           caption="Active relays with at least one ok open check in the last 24 h.")}
+                           caption="Active relays with at least one ok open check in the last 24 h.")
+                     + table(["Median rtt", "clearnet, relays", "clearnet, share", "tor, relays", "tor, share"], bins, num_cols=(1, 2, 3, 4),
+                             caption="The bars: 4 bins a decade, the same in the wide and the narrow form. The first bin holds "
+                                     "every relay under 18 ms, the last every relay over 5,623 ms.".replace("18", '<span class="d">18</span>').replace("5,623", '<span class="d">5,623</span>'))}
 
 
 # =====================================================================================
@@ -1390,36 +1629,34 @@ def overlap_html(d):
             if s is None:
                 cells.append('<td class="diag"><span class="muted">–</span></td>')
                 continue
-            q = min(int(s * 5), 4) + 1
-            cells.append(f'<td class="q q{q}" title="{esc(name)}: {s * 100:.1f} % of its events are also on {esc(rel[c])}">{s * 100:.1f}</td>')
+            qn = min(int(s * 5), 4) + 1
+            cells.append(f'<td class="q q{qn}" title="{esc(name)}: {s * 100:.1f} % of its events are also on {esc(rel[c])}">{s * 100:.1f}</td>')
         body.append(f'<tr><th scope="row"><span class="d muted">{r + 1}</span> <span class="d">{esc(name)}</span></th>{"".join(cells)}'
                     f'<td class="num ev">{n(d["sightings"][r])}</td></tr>')
     scale = "".join(f'<span class="q q{i}">{lo} to {lo + 19.9 if lo < 80 else 100:g}</span>' for i, lo in zip(range(1, 6), range(0, 100, 20)))
     return (f'<div class="scroll-x"><table class="ch-matrix"><thead><tr><th>Of the events of this relay …</th>{head}'
-            f'<th class="num ev">Sightings, {esc(d["window"])}</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>'
-            f'<p class="chart-key ramp-key"><span>… the share, in %, also seen on relay 1 to 6, {esc(d["window"])}:</span> {scale}</p>')
+            f'<th class="num ev">Events, {rich_html(d["window"])}</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+            f'<p class="chart-key ramp-key"><span>… the share, in %, also seen on relay <span class="d">1</span> to <span class="d">6</span>, {rich_html(d["window"])}:</span> {scale}</p>')
 
 
 # =====================================================================================
 # small forms
 # =====================================================================================
 def meter_html(d, uid):
+    """The one meter of base.css: ok solid, none an outline, unknown the hatch; a part that is not zero is 6 px or more."""
     seen, ns, unk = d["seen"], d["not_seen"], d["unknown"]
     tot = seen + ns + unk
-    f1 = max(seen / tot, 0.004)
-    f2 = f1 + ns / tot
     why = ", ".join(f"{k} {n(v)}" for k, v in d.get("reasons", {}).items())
-    body = (span_rect(0, f1, 0, 12, "cell-full", (0, 1), None, f"seen {seen:,}")
-            + span_rect(f1, f2, .75, 10.5, "cell-ring", (1.75, 1.75), None, f"not_seen {ns:,}")
-            + span_rect(f2, 1, 0, 12, "cell-dots", (1, 0), hatch(uid), f"unknown {unk:,}" + (f" · {why}" if why else "")))
-    s = svg(body, 12, (0, 0), "ch-meter", f"Coverage over {tot:,} collected relays", uid)
+    parts = [("ok", seen, f"seen {seen:,}"), ("none", ns, f"not_seen {ns:,}"), ("unknown", unk, f"unknown {unk:,}" + (f" · {why}" if why else ""))]
+    bar = "".join(f'<i class="{c}" style="flex:{v} 1 0" title="{esc(t)}"></i>' for c, v, t in parts if v)
+    s = f'<div class="meter" role="img" aria-label="Coverage over {tot:,} collected relays">{bar}</div>'
 
-    def item(form, word, v, extra=""):
-        return (f'<span class="kp">{state_html(form, word)} <span class="d">{n(v)}</span> '
-                f'<span class="unit">({v / tot * 100:.1f} %{extra})</span></span>')
+    def item(state, word, v):
+        return (f'<span class="kp">{state_html(state, word)} <span class="d">{n(v)}</span> '
+                f'<span class="unit">(</span>{q(f"{v / tot * 100:.1f}", "%")}<span class="unit">)</span></span>')
     reasons = "".join(f'<span class="kp"><code>{esc(k)}</code> <span class="d">{n(v)}</span></span>' for k, v in d.get("reasons", {}).items())
-    legend = (f'<p class="chart-key meter-key">{item("full", "seen", seen)}{item("ring", "not_seen", ns)}'
-              f'{item("dots", "unknown", unk)}</p>'
+    legend = (f'<p class="chart-key meter-key">{item("ok", "seen", seen)}{item("none", "not_seen", ns)}'
+              f'{item("unknown", "unknown", unk)}</p>'
               + (f'<p class="chart-key meter-key"><span class="unit">unknown, by reason:</span> {reasons}</p>' if reasons else ""))
     return s + legend
 
@@ -1450,8 +1687,10 @@ def spark(vals, uid):
             j = i
             while j < nv and vals[j] is None:
                 j += 1
-            x0 = xs(i - .5) if i else 0
-            out.append(f'<rect x="{x0:.1f}" y="1" width="{(xs(j - .5) if j < nv else W) - x0:.1f}" height="{H - 2.5}" class="hatchbox" fill="{hatch(uid)}"/>')
+            x0 = round(xs(i - .5)) if i else 0
+            x1 = round(xs(j - .5)) if j < nv else W
+            x1 = max(x1, x0 + 10)                 # at least two strokes
+            out.append(f'<rect x="{x0}" y="1" width="{x1 - x0}" height="{H - 3}" class="hatchbox" fill="{hatch(uid)}"/>')
             i = j
         i += 1
     last = next((k for k in range(nv - 1, -1, -1) if vals[k] is not None))
@@ -1461,68 +1700,84 @@ def spark(vals, uid):
 
 
 def sparks_html(rows, uid):
-    """The relays list with a sparkline: sorted by sightings_24h; a relay with no session in the window sorts last
-    and reads "no session", never 0."""
+    """The relays list with a sparkline, in the list form of the product (table.rows: a list under 640 px).
+    Sorted by sightings_24h; a relay with no session in the window sorts last and reads "no session", never 0."""
     body = []
     rows = sorted(rows, key=lambda r: (r[4] is None, -(r[4] or 0)))
     for k, (relay, state, method, vals, last) in enumerate(rows):
-        form = {"active": "full", "flaky": "half", "down": "ring"}[state]
-        lastc = ('<td class="num"><span class="unk">no session</span></td>' if last is None
-                 else f'<td class="num">{n(last)}</td>')
-        body.append(f'<tr><td>{esc(relay)}</td><td class="w">{state_html(form, state)}</td><td>{esc(method)}</td>'
-                    f'<td class="spark">{spark(vals, f"{uid}-{k}")}</td>{lastc}</tr>')
-    return ('<div class="scroll-x"><table class="tbl ch-sparks"><thead><tr><th>Relay</th><th>State</th><th>History</th>'
-            '<th>Sightings per day, 05-20 to 06-02</th><th class="num">24 h</th></tr></thead><tbody>'
-            + "".join(body) + "</tbody></table></div>")
+        st = {"active": "ok", "flaky": "part", "down": "down"}[state]
+        lastc = ('<td class="num" data-k="24 h"><span class="unk">no session</span></td>' if last is None
+                 else f'<td class="num" data-k="24 h">{n(last)}</td>')
+        body.append(f'<tr><td class="lead">{fmt.relay(relay)}</td><td class="state {st} r">{signs.state_sign(st)}{esc(state)}</td>'
+                    f'<td data-k="history">{esc(method)}</td>'
+                    f'<td class="spark" data-k="per day, 14 days">{spark(vals, f"{uid}-{k}")}</td>{lastc}</tr>')
+    return ('<table class="tbl rows list ch-sparks"><thead><tr><th>Relay</th><th>State</th><th>History</th>'
+            '<th>Sightings per day, <span class="d">05-20</span> to <span class="d">06-02</span></th><th class="num">24 h</th></tr></thead><tbody>'
+            + "".join(body) + "</tbody></table>")
 
 
 def state_fig(d, uid):
     k = d["kind"]
-    H = 120
     if k == "error":
         return ('<div class="notice err ch-state">' + signs.use("mark-err", "mark err") + '<span class="sr">Error: </span><div><p><b>The engine does not answer.</b> '
-                'ClickHouse at <code>http://clickhouse:8123</code> refused the connection at 09:14:03 UTC.</p>'
+                'ClickHouse at <code>http://clickhouse:8123</code> refused the connection at <span class="d">09:14:03</span> UTC.</p>'
                 '<p>Nothing is drawn: an empty chart would read as zero. Ways forward: <code>bigbrotr doctor</code></p></div></div>')
-    out = [hline(H - 24.5, "0", "100%", "axis"), txt("-8", H - 20.5, "0", "tick", "end")]
+    H = 26
+    out = [hline(4.5, "0", "100%", "axis"), txt("-8", 8.5, "0", "tick", "end")]
     for i, lab in enumerate(("06-01", "06-02", "06-03")):
-        out.append(txt(pc(i / 2), H - 8, lab, "tick", "start" if i == 0 else ("end" if i == 2 else "middle")))
+        out.append(T("text", esc(lab), x=pc(i / 2), y="21", cls="tick", text_anchor=None if i == 0 else ("end" if i == 2 else "middle")))
     if k == "empty":
-        out.append('<svg x="0" y="%d" width="100%%" height="4" viewBox="0 0 10 4" preserveAspectRatio="none" overflow="visible"><path d="M0 2 L10 2" class="line c-ink"/></svg>' % (H - 27))
-        out.append(at("100%", H - 25, '<circle r="3.5" class="mk"/>', "c-ink"))
-        out.append(txt("50%", 34, "No sightings in this period.", "msg", "middle"))
-        out.append(txt("50%", 52, "Sessions covered all of it: this is a measured 0.", "note", "middle"))
+        out.append('<svg x="0" y="2" width="100%" height="4" viewBox="0 0 10 4" preserveAspectRatio="none" overflow="visible"><path d="M0 2 L10 2" class="line c-ink"/></svg>')
+        out.append(at("100%", 4, '<circle r="3.5" class="mk"/>', "c-ink"))
+        field = ('<div class="ch-field" style="margin-left:28px"><div class="ch-msg"><b>No sightings in this period.</b>'
+                 '<span>Sessions covered all of it: this is a measured <span class="d">0</span>.</span></div></div>')
     else:
-        out.append(f'<rect x="0" y="8" width="100%" height="{H - 33}" class="hatchbox" fill="{hatch(uid)}"/>')
-        out.append('<rect style="x:calc(50% - 118px);width:236px" y="24" height="42" class="plate"/>')
-        out.append(txt("50%", 41, "Not recorded.", "msg", "middle"))
-        out.append(txt("50%", 58, "No session covers 06-01 08:20 to now.", "note", "middle"))
-    return svg("".join(out), H, (28, 0), "ch-state", "Chart state", uid)
+        field = ('<div class="ch-field hatch" style="margin-left:28px"><div class="ch-msg"><b>Not recorded.</b>'
+                 f'<span>{rich_html("No session covers 06-01 08:20 to now.")}</span></div></div>')
+    return field + svg("".join(out), H, (28, 0), "ch-state", "Chart state", uid)
 
 
 def rounds(d, uid, narrow):
     checks = d["checks"]
     nr = len(d["cells"][checks[0]])
     PL = 52
-    RH, CH = 18, 13
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL
+    RH = 18
     out = []
     y = 4
     for ck in checks:
-        out.append(T("text", esc(ck), x=-PL, y=num(y + 10.5), cls="lab sm"))
-        for i, res in enumerate(d["cells"][ck]):
-            if res is None:
+        out.append(T("text", esc(ck), x=-PL, y=num(y + 10), cls="lab sm"))
+        hourly = ck in ("nip11", "dns", "tls")
+        run = None                       # a run of unknown rounds: one hatched rect, from its first round to the end of its last
+        cells = d["cells"][ck]
+        for i, res in enumerate(cells + [None]):
+            span_ = 12 if hourly else 1
+            if res == "unknown":
+                if run is None:
+                    run = [i, i + span_]
+                else:
+                    run[1] = i + span_
                 continue
-            f0, f1 = i / nr, (i + 1) / nr
+            if res is not None or i == len(cells):
+                if run is not None:
+                    a = d["day"] + timedelta(minutes=d["h0"] * 60 + run[0] * d["step"])
+                    b = d["day"] + timedelta(minutes=d["h0"] * 60 + run[1] * d["step"])
+                    tip = f"{ck} · {a:%H:%M} to {b:%H:%M} UTC · unknown · local_network"
+                    out.append(span_rect(run[0] / nr, run[1] / nr, y, CH, "hatchbox", (.5, .5), hatch(uid), tip))
+                    run = None
+            if res is None or i == len(cells):
+                continue
+            f0 = i / nr
+            f1 = f0 + 1 / nr
             tm = d["day"] + timedelta(minutes=d["h0"] * 60 + i * d["step"])
-            tip = f"{ck} · {tm:%Y-%m-%d %H:%M} UTC · {res}" + {"unknown": " · local_network", "fail": " · timeout", "skip": " · not_reached"}.get(res, "")
-            hourly = ck in ("nip11", "dns", "tls")
-            if hourly:
-                f1 = f0 + 1 / nr
+            tip = f"{ck} · {tm:%Y-%m-%d %H:%M} UTC · {res}" + {"fail": " · timeout", "skip": " · not_reached"}.get(res, "")
             if res == "ok":
                 out.append(span_rect(f0, f1, y + OKPAD, CH - 2 * OKPAD, "cell-full", (.5, .5), None, tip))
             elif res == "fail":
                 out.append(span_rect(f0, f1, y + .75, CH - 1.5, "cell-ring", (1.25, 1.25), None, tip))
-            else:
-                out.append(span_rect(f0, f1, y, CH, "cell-dots", (.5, .5), hatch(uid), tip))
+            else:                        # skip: not looked at, hatched, at least 10 px
+                out.append(span_rect(f0, f1, y, CH, "plate", minw=10))
+                out.append(span_rect(f0, f1, y, CH, "hatchbox", fill=hatch(uid), tip=tip, minw=10))
         y += RH
     base = y + 2.5
     out.append(hline(base, "0", "100%", "axis"))
@@ -1531,19 +1786,18 @@ def rounds(d, uid, narrow):
         f = (h - d["h0"]) / (d["h1"] - d["h0"])
         if narrow and h % 2:
             continue
-        ticks.append((f, f"{h:02d}:00", "start" if f == 0 else ("end" if f == 1 else "middle")))
+        lab = f"{h:02d}:00"
+        ticks.append((f, lab, tick_anchor(f, lab, pmin, PL, 0)))
     out.append(axis_time(ticks, base))
-    t, k = lines(str(-PL), base + 34, f"{d['day']:%Y-%m-%d}, UTC · one cell per round (5 min); nip11, dns and tls run once an hour",
-                 "axt", 200 if not narrow else 56)
-    out.append(t)
-    return svg("".join(out), base + 40 + (k - 1) * 14, (PL, 0), "ch-rounds", "Rounds of the census", uid)
+    return svg("".join(out), base + 22, (PL, 0), "ch-rounds", "Rounds of the census", uid,
+               below=rich_html(f"{d['day']:%Y-%m-%d}, UTC · one cell per round (5 min); nip11, dns and tls run once an hour"))
 
 
 # --------------------------------------------------------------------- the drawn mistakes
 def mini_gap(d, uid, narrow):
     pts = d["pts"]
     nv = len(pts)
-    H, TOP, PH = 120, 12, 80
+    TOP, PH = 12, 80
     top = 240
     out = [hline(TOP + PH + .5, "0", "100%", "axis"), txt("-6", TOP + PH + 4, "0", "tick", "end"), txt("-6", TOP + 4, "240", "tick", "end")]
     out.append(hline(TOP + .5, "0", "100%", "grid"))
@@ -1563,16 +1817,16 @@ def mini_gap(d, uid, narrow):
         out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid)))
         out.append(plated(pc((a + b) / 2), TOP + 30, "not recorded", "note", "middle"))
     out.append(f'<svg x="0" y="{TOP}" width="100%" height="{PH}" viewBox="0 0 {(nv - 1) * 10} {top}" preserveAspectRatio="none" overflow="visible"><path d="{p}" class="line c-ink"/></svg>')
-    if d["wrong"]:
-        out.append(txt(pc(24 / (nv - 1)), TOP + PH - 6, "reads as a measured 0", "note halo", "middle"))
-    return svg("".join(out), H - 12, (30, 0), "ch-mini", "Gap", uid)
+    if d["wrong"]:              # on a ground, at the middle of the flat part: the line does not run through the words
+        out.append(plated(pc(24 / (nv - 1)), TOP + PH - 8, "reads as a measured 0", "note", "middle"))
+    return svg("".join(out), TOP + PH + 8, (30, 0), "ch-mini", "Gap", uid)
 
 
 def mini_arrival(d, uid, narrow):
     rows = [r for r in d["ev"]["rows"] if r[1] == "seen"]
     if d["wrong"]:
         f = lambda s: s / 120
-        ticks = [(0, "0", "start"), (.25, "30 s", "middle"), (.5, "1 min", "middle"), (.75, "1 min 30 s", "middle"), (1, "2 min", "end")]
+        ticks = [(0, "0", "start"), (.25, "30 s", "middle"), (.5, "60 s", "middle"), (.75, "90 s", "middle"), (1, "120 s", "end")]
     else:
         f, tk, _ = arrival_scale(d["ev"]["rows"])
         ticks = [(f(s), lab, "start" if s == 0 else ("end" if lab == "2 min" else "middle")) for s, lab in tk if lab not in ("0.1 s", "1 min")]
@@ -1581,7 +1835,7 @@ def mini_arrival(d, uid, narrow):
     for i, (relay, cov, method, off, note) in enumerate(rows):
         yl = 6 + i * RH + .5
         out.append(hline(yl, "0", "100%", "track"))
-        out.append(at(pc(f(off)), yl, SHAPE[method].replace('r="5"', 'r="4"'), f"c-{method}", f"{relay} · {offset(off)}"))
+        out.append(at(pc(f(off)), yl, SHAPE[method].replace('r="5"', 'r="4"'), f"c-{method}", f"{relay} · {offset_text(off)}"))
     base = 6 + len(rows) * RH + .5
     out.append(hline(base, "0", "100%", "axis"))
     out.append(axis_time(ticks, base))
@@ -1592,19 +1846,18 @@ def mini_cells(d, uid, narrow):
     h = d["health"]
     out = []
     y = 2
+    days = h["days"][10:28]
     for ck in ("open", "read", "write_stored"):
-        out.append(T("text", esc(ck), x="-84", y=num(y + 10.5), cls="lab sm"))
-        for i, c in enumerate(h["cells"][ck][10:28]):
-            f0, f1 = i / 18, (i + 1) / 18
-            form = day_form(c)
-            if d["wrong"]:
-                cls = {"full": "w-ok", "half": "w-err", "ring": "w-err", "dots": "w-unk", "skip": "w-unk"}[form]
-                out.append(span_rect(f0, f1, y, 13, cls, (1, 1)))
-            else:
-                hc = dict(c)
-                out.append(health_cells({"days": h["days"][10:28]}, uid, i, hc, y, 13, 18))
+        out.append(T("text", esc(ck), x="-84", y=num(y + 10), cls="lab sm"))
+        cells = h["cells"][ck][10:28]
+        if d["wrong"]:
+            for i, c in enumerate(cells):
+                cls = {"full": "w-ok", "half": "w-err", "ring": "w-err", "dots": "w-unk", "skip": "w-unk"}[day_form(c)]
+                out.append(span_rect(i / 18, (i + 1) / 18, y, CH, cls, (1, 1)))
+        else:
+            out.append(cell_row(uid, days, cells, y, NARROW_MIN - 84))
         y += 18
-    return svg("".join(out), y + 2, (84, 0), "ch-mini", "Day cells", uid)
+    return svg("".join(out), y, (84, 0), "ch-mini", "Day cells", uid)
 
 
 # =====================================================================================
@@ -1619,7 +1872,8 @@ def palette_swatches(m):
             k = r["token"]
             cells.append(f'<div class="pal-sw"><i class="chip" style="background:var(--{k})"></i>'
                          f'<div class="name"><code>--{k}</code> <span class="d">{esc(MEANING[k])}</span></div>'
-                         f'<div class="val">{r["hex"]}</div><div class="val"><span class="unit">on bg</span> {r["bg"]:.2f} · <span class="unit">on surface</span> {r["surface"]:.2f}</div></div>')
+                         f'<div class="val">{r["hex"]}</div><div class="vals"><span class="unit">on bg</span><span>{r["bg"]:.2f}</span>'
+                         f'<span class="unit">on surface</span><span>{r["surface"]:.2f}</span></div></div>')
         out.append(f'<div class="stage" data-theme="{name}"><div class="label"><span>{name}</span><span>categorical, in slot order</span></div>'
                    f'<div class="pal-grid">{"".join(cells)}</div></div>')
     # the honest margin: the lowest contrast of a mark on a ground, measured
@@ -1654,11 +1908,13 @@ def palette_measured(m):
                 res = '<td class="muted">reported</td>'
             checks.append(f'<tr><td>{what}</td><td>{VISION_NAME[v]}</td><td><code>--{a}</code> · <code>--{b}</code></td>'
                           f'<td class="num">{d:.1f}</td><td class="num">{"" if fl is None else f"{fl:g}"}</td>{res}</tr>')
-        out.append(f'<div class="stage pal-theme" data-theme="{name}"><div class="label"><span>{name}: each colour, then the worst pairs</span><span>computed from tokens.css</span></div><div class="scroll-x"><table class="spec pal-tbl"><thead><tr><th>Token</th><th>Meaning</th><th>Value</th>'
-                   f'<th class="num">L</th><th class="num">C</th><th class="num">H</th><th class="num">on bg</th><th class="num">on surface</th>'
-                   f'<th class="num">nearest state, ΔE</th><th class="num">hue from accent</th><th>Result</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
-                   f'<div class="scroll-x"><table class="spec pal-tbl"><thead><tr><th>Pairs</th><th>Vision</th><th>Worst pair</th><th class="num">ΔE</th>'
-                   f'<th class="num">Floor</th><th>Result</th></tr></thead><tbody>{"".join(checks)}</tbody></table></div></div>')
+        t1 = labelled(f'<table class="spec pal-tbl"><thead><tr><th>Token</th><th>Meaning</th><th>Value</th>'
+                      f'<th class="num">L</th><th class="num">C</th><th class="num">H</th><th class="num">on bg</th><th class="num">on surface</th>'
+                      f'<th class="num">distance to nearest state</th><th class="num">hue from accent</th><th>Result</th></tr></thead><tbody>{"".join(rows)}</tbody></table>')
+        t2 = labelled(f'<table class="spec pal-tbl"><thead><tr><th>Pairs</th><th>Vision</th><th>Worst pair</th><th class="num">Distance</th>'
+                      f'<th class="num">Floor</th><th>Result</th></tr></thead><tbody>{"".join(checks)}</tbody></table>')
+        out.append(f'<div class="stage pal-theme" data-theme="{name}"><div class="label"><span>{name}: each colour, then the worst pairs</span><span>computed from tokens.css</span></div>'
+                   f'<div class="scroll-x">{t1}</div><div class="scroll-x">{t2}</div></div>')
         # the full matrices
         mats = []
         for v in VISIONS:
@@ -1678,7 +1934,7 @@ def palette_measured(m):
             mats.append(f'<div class="pal-mat"><p><b>{VISION_NAME[v]}</b> <span class="muted">floor {fl:g}</span></p>'
                         f'<table><thead><tr><th></th>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
                         f'<p class="muted">{nlow} of 21 pairs under the floor</p></div>')
-        out.append(f'<div class="stage pal-mats" data-theme="{name}"><div class="label"><span>{name}: every pair, OKLab ΔE ×100</span><span>under the floor: marked</span></div><div class="pal-mat-row">{"".join(mats)}</div></div>')
+        out.append(f'<div class="stage pal-mats" data-theme="{name}"><div class="label"><span>{name}: every pair, <span class="unit">OKLab ΔE ×100</span></span><span>under the floor: marked</span></div><div class="pal-mat-row">{"".join(mats)}</div></div>')
     return "".join(out)
 
 
@@ -1712,12 +1968,12 @@ def palette_ramp(m):
             prev = r["L"]
             cells.append(f'<div class="pal-q"><div class="q {r["token"]}">{r["text"]:.1f}<span class="unit">:1</span></div>'
                          f'<div class="name"><code>--{r["token"]}</code></div><div class="val">{r["hex"]}</div>'
-                         f'<div class="val"><span class="unit">L</span> {r["L"]:.3f}</div><div class="val"><span class="unit">ΔL</span> {dl}</div>'
-                         f'<div class="val"><span class="unit">surface</span> {r["surface"]:.2f}</div>'
-                         f'<div class="val"><span class="unit">bg</span> {r["bg"]:.2f}</div></div>')
+                         f'<div class="vals"><span class="unit">L</span><span>{r["L"]:.3f}</span><span class="unit">ΔL</span><span>{dl}</span>'
+                         f'<span class="unit">surface</span><span>{r["surface"]:.2f}</span><span class="unit">bg</span><span>{r["bg"]:.2f}</span></div></div>')
         out.append(f'<div class="stage" data-theme="{name}"><div class="label"><span>{name}</span><span>sequential, one hue; the figure in each step is its text contrast</span></div>'
                    f'<div class="pal-ramp">{"".join(cells)}</div></div>')
     return '<div class="pair">' + "".join(out) + "</div>"
+
 
 
 # =====================================================================================
@@ -1746,6 +2002,12 @@ PALETTE = {"palette-swatches": palette_swatches, "palette-measured": palette_mea
            "palette-sim": palette_sim, "palette-ramp": palette_ramp}
 
 
+def asof_html(ts):
+    """"as of" in its one form (fmt.stamp), written as the source lines of the web pages write it."""
+    s = fmt.stamp(ts)
+    return f'as of <span class="nowrap">{s[:10]}</span> {s[11:]}'
+
+
 def src_line(entry, name=""):
     """The source line: the views, "as of", the JSON link and the SQL, as the blocks of the web pages; then the mockup tag."""
     views = "".join(f"<span>{esc(v)}</span>" for v in entry.get("src", []))
@@ -1753,7 +2015,7 @@ def src_line(entry, name=""):
     if (entry.get("form") == "state" and entry["data"]["kind"] == "error") or (isinstance(entry.get("data"), dict) and entry["data"].get("state") == "error"):
         asof_s = "<span>as of: no answer</span>"
     else:
-        asof_s = f"<span>as of {esc(asof)}</span>"
+        asof_s = f"<span>{asof_html(asof)}</span>"
     api = D.API.get(name) or D.API.get(entry.get("api", "")) or D.API.get(entry.get("form", ""))
     if api:
         href, sql = api
@@ -1766,11 +2028,15 @@ def src_line(entry, name=""):
     return f'<div class="src">{views}{asof_s}{link}<span class="tag mock">mockup</span></div>'
 
 
-def figure(name, counter):
-    base, variant = name, "both"
+def split_name(name):
     for suf in ("-wide", "-narrow"):
         if name.endswith(suf) and name[: -len(suf)] in D.CHARTS:
-            base, variant = name[: -len(suf)], suf[1:]
+            return name[: -len(suf)], suf[1:]
+    return name, "both"
+
+
+def figure(name, counter):
+    base, variant = split_name(name)
     if base not in D.CHARTS:
         return None
     entry = D.CHARTS[base]
@@ -1792,13 +2058,11 @@ def figure(name, counter):
     if variant in ("both", "narrow"):
         pieces.append((f"{uid}n", True, "chart-n" if variant == "both" else "chart-only"))
     svgs = "".join(f'<div class="{cls}">{draw(entry["data"], pid, nar)}</div>' for pid, nar, cls in pieces)
-    if parts.get("key"):
-        parts["key"] = parts["key"]
     key = parts.get("key", "")
-    cap = f'<p class="chart-cap">{esc(parts["caption"])}</p>' if parts.get("caption") else ""
+    cap = f'<p class="chart-cap">{rich_html(parts["caption"])}</p>' if parts.get("caption") else ""
     tbl = (f'<details class="chart-nums"><summary>The numbers</summary>{parts["table"]}</details>' if parts.get("table") else "")
     src = src_line(entry, base) if parts_fn else ""
-    return f'<figure class="chart" data-chart="{name}">{key}{svgs}{cap}{tbl}{src}</figure>'
+    return f'<figure class="chart" data-chart="{name}">{key}{svgs}{parts.get("key_after", "")}{cap}{tbl}{src}</figure>'
 
 
 MARK_RE = re.compile(r"(<!-- chart:([a-z0-9-]+) -->)(.*?)(<!-- /chart:\2 -->)", re.S)
@@ -1833,6 +2097,103 @@ def duplicate_ids(text):
     return sorted(set(dup))
 
 
+# =====================================================================================
+# the text boxes of every chart, at the smallest and the largest box of its form
+# =====================================================================================
+TEXT_FACE = {"word", "note", "axt", "msg", "u"}
+MONO_FACE = {"v", "val", "tick", "lab", "meth", "lab-more"}
+SVG_RE = re.compile(r'<svg class="ch ([^"]*)" width="100%" height="([\d.]+)"(?: style="padding:0 (\d+)px 0 (\d+)px")?[^>]*>(.*?)</svg>(?=<p|</div>|<svg class="ch |$)', re.S)
+TEXT_RE = re.compile(r"<text ([^>]*)>(.*?)</text>", re.S)
+TSPAN_RE = re.compile(r'<tspan(?: class="([^"]*)")?>(.*?)</tspan>|([^<]+)', re.S)
+LENS_RE = re.compile(r'<svg x="([^"]+)" y="([^"]+)" width="1" height="1" overflow="visible"[^>]*>(?:<title>.*?</title>)?'
+                     r'(?:<circle[^>]*class="plate"/>)?<use href="#s-lens-[a-z]+" x="([^"]+)" y="([^"]+)" width="12"')
+
+
+def _attr(a, k):
+    m = re.search(rf'\b{k}="([^"]*)"', a)
+    return m.group(1) if m else None
+
+
+def _face(cls, face):
+    cs = set((cls or "").split())
+    return "text" if cs & TEXT_FACE else ("mono" if cs & MONO_FACE else face)
+
+
+def _size(cls, size):
+    cs = set((cls or "").split())
+    return 12 if "sm" in cs else (13 if cs & {"lab", "lab-more"} else size)
+
+
+def _x(v, W):
+    v = (v or "0").strip()
+    return float(v[:-1]) / 100 * W if v.endswith("%") else float(v)
+
+
+def text_boxes(svg_inner, W):
+    """(left, top, right, bottom, words) of every text of one SVG whose plot is W px wide."""
+    boxes = []
+    for a, inner in TEXT_RE.findall(svg_inner):
+        inner = re.sub(r"<title>.*?</title>", "", inner)
+        cls = _attr(a, "class")
+        face, size = _face(cls, "mono"), _size(cls, 12)
+        w, words = 0.0, ""
+        for m in TSPAN_RE.finditer(inner):
+            if m.group(0).startswith("<tspan"):
+                s, f = html.unescape(m.group(2)), _face(m.group(1), face)
+            else:
+                s, f = html.unescape(m.group(3)), face
+            w += tw(s, size, f)
+            words += s
+        x = _x(_attr(a, "x"), W) + float(_attr(a, "dx") or 0)
+        y = float(_attr(a, "y") or 0)
+        anchor = _attr(a, "text-anchor") or "start"
+        left = x - {"start": 0, "middle": w / 2, "end": w}[anchor]
+        boxes.append((left, y - size * 0.75, left + w, y + size * 0.2, words.strip()))
+    for sx, sy, ux, uy in LENS_RE.findall(svg_inner):
+        x, y = _x(sx, W) + float(ux), float(sy) + float(uy)
+        boxes.append((x, y, x + 12, y + 12, "(lens)"))
+    return boxes
+
+
+def layout_problems(name, html_text, box):
+    """The texts of one form at a box width: a text that leaves its figure, and two that meet."""
+    out = []
+    for cls, h, pr, pl, inner in SVG_RE.findall(html_text):
+        if "ch-key" in cls or "ch-spark" in cls:
+            continue
+        pl, pr, h = float(pl or 0), float(pr or 0), float(h)
+        W = box - pl - pr
+        bs = text_boxes(inner, W)
+        for l, t, r, b, s in bs:
+            if l < -pl - 0.5 or r > W + pr + 0.5:
+                out.append(f"{name} at {box} px: '{s[:40]}' leaves the figure by {max(-pl - l, r - W - pr):.1f} px")
+            if t < -2 or b > h + 2:
+                out.append(f"{name} at {box} px: '{s[:40]}' leaves the figure at the top or the bottom")
+        for i in range(len(bs)):
+            for j in range(i + 1, len(bs)):
+                a, c = bs[i], bs[j]
+                ox = min(a[2], c[2]) - max(a[0], c[0])
+                oy = min(a[3], c[3]) - max(a[1], c[1])
+                if ox > 1 and oy > 2:
+                    out.append(f"{name} at {box} px: '{a[4][:30]}' meets '{c[4][:30]}' ({ox:.1f} px)")
+    return out
+
+
+def check_layout():
+    """Every form of every chart at the smallest and the largest box of its form."""
+    out = []
+    for name, entry in D.CHARTS.items():
+        form = entry["form"]
+        if form not in FORMS:
+            continue
+        draw = FORMS[form][0]
+        for narrow, boxes in ((False, (WIDE_MIN, WIDE_MAX)), (True, (NARROW_MIN, NARROW_MAX))):
+            body = draw(entry["data"], "chk", narrow)
+            for box in boxes:
+                out += layout_problems(f"{name}{'-narrow' if narrow else ''}", body, box)
+    return sorted(set(out))
+
+
 def pages():
     return sorted(STUDY.glob("*.html")) + sorted((STUDY / "product").glob("*.html"))
 
@@ -1857,6 +2218,7 @@ def main(argv):
             else:
                 p.write_text(new)
                 print("charts: wrote", p.relative_to(STUDY))
+    bad += check_layout()
     for b in bad:
         print("charts:", b)
     if check and stale:
