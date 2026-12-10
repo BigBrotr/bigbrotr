@@ -24,32 +24,47 @@ Optional keys (BigBrotr: DECISIONS.md, the process rows):
   gate_kb      the peak memory of one full gate in KB (--measure-host): the largest sum of the resident set sizes of
                the gate's process tree, sampled every 0.2 s. Without it the gate memory is assumed: the LIMIT of
                tools/gate.
-  models       role -> "model/effort", over the matrix. Roles: coordinator, deep (planner, reviewer plan mode), review
-               (reviewer pr mode), workers (implementer), sweeper, light, critical (an issue with the label critical),
-               escalation (a fix after three failed rounds, the milestone dogfood). critical and sweeper default to
-               workers, escalation to deep.
+  models       role -> "model/effort", over the matrix. Roles: coordinator, coordinator_fallback (tools/tick starts the
+               session once more with it after two fast ends; default opus/high), deep (planner, reviewer plan mode),
+               review (reviewer pr mode), workers (implementer), sweeper, light, critical (an issue with the label
+               critical: its implementer, its fixes and its reviews), escalation (a fix from the round of the escalation
+               row of DECISIONS.md on, the milestone dogfood). critical and sweeper default to workers, escalation to deep.
+  lane_cap     how many issues hold one lane at once: an integer, or {"default": N, "<lane>": M} (default 1: the
+               playbook). Locks always hold one. tools/next reads it.
   review       "risk" (default: the playbook) or "every": every PR gets the reviewer, a must-fix is reviewed again after
                its fix, and fix rounds never block the issue (tools/merge-train).
   close        the close-pass agents, over the scale row: a list of dogfood, simplify, tests, ci.
   worker_ceiling  the worker ceiling of this project, a positive integer, over the "Worker ceiling" row of the budget
-Workers (W): C = min(lanes, the worker ceiling, host_slots), S = min(C, 3); the ceiling is worker_ceiling, else the
-"Worker ceiling" row of the budget. After a "limit:" line of .git/loop.log (tools/tick --limit writes it) the ceiling
-is 2 lower, at least 1, for 7 days. The window is the last 10 merged PRs in .git/loop.log, which tools/merge-train
-writes. Signals: (a) more than 2 conflicts; (b) under 70% of the PRs merged with no drop by the train; (c) the median
-gate time of the last 10 trains over twice the median of the 10 before; (d) more than 1 fix per merged PR. Two or
-more signals: W = 1. One: W = S - 1, at least 1. None: W = S; while READY issues wait,
-min(C, S + floor((n - 10) / 10)), n = merged PRs since the last drop or fix.
-Staging is the `memory` of the [resources] table of the staging bigbrotr.toml (BB_STAGING, default
-/work/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. gate_slots =
-min(host_slots, floor((90% of RAM - engines - staging) / gate)): C uses it, and tools/gate runs at most that many.
+  worker_start    the start count, a positive integer (default 3): S = min(C, worker_start)
+  worker_full_after  a non-negative integer: W rises to C after this many merged PRs with no drop (default: slow ramp)
+Workers (W): C = min(lanes, the worker ceiling, the worker builds that fit in memory), S = min(C, worker_start); the
+ceiling is worker_ceiling, else the "Worker ceiling" row of the budget. Gate slots do not bound C: they bound only how
+many full gates tools/gate runs at once (the train runs them). After a "limit:" line of .git/loop.log (tools/tick
+--limit writes it) the ceiling is 2 lower, at least 1, for 7 days. The window is the last 10 merged PRs in
+.git/loop.log, which tools/merge-train writes. Signals: (a) more than 2 conflict drops in the window; (b) under 70% of
+the last merged PRs with no "gate red in the train" drop in the window (conflicts count only in (a)); (c) the median
+gate seconds per test of the last 10 trains over twice the median of the 10 before (gate lines with a test count);
+(d) more than 1 fix per merged PR in the window; with review "every" a fix line counts only when a drop caused it
+(reason "gate failure") or from fix round 3 on. Two or more signals: W = max(1, S - 2). One: W = max(1, S - 1).
+None: W = S; while READY issues wait, with worker_full_after F: C when n >= F, else S, n = merged PRs since the last
+drop by the train (a fix still counts in (d)); without it: min(C, S + floor((n - 10) / 10)), n = merged PRs since
+the last drop or fix.
+Memory, against 90% of RAM. A worker build is WORKER_BUILD_KB (measured, CARGO_BUILD_JOBS=4). Staging is the
+`memory` of the [resources] table of the staging bigbrotr.toml (BB_STAGING, default
+/work/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. The workers that
+fit = floor((90% of RAM - engines - staging - one gate) / worker build). gate_slots = min(host_slots, floor((90% of
+RAM - engines - staging - C worker builds) / gate)): tools/gate runs at most that many, and always one.
 gate = gate_kb x GATE_MARGIN (1.25, start value) when gate_kb is measured, else the "ulimit -v" of LIMIT in tools/gate
 ("gate memory: assumed"); LIMIT stays the hard limit of each gate process either way.
---check refuses more memory than the host has, from the real limits, against 90% of RAM: (1) gate_slots (at least 1)
-times gate, plus the development engines (the mem_limit lines of compose.yaml), plus staging; (2) the largest tools/longrun job (MEM_KB plus its STACK_KB) beside one full gate, the engines and STAGING_KB.
+--check refuses more memory than the host has, from the real limits: (1) C worker builds, plus gate_slots times gate,
+plus the development engines (the mem_limit lines of compose.yaml), plus staging; (2) the largest tools/longrun job
+(MEM_KB plus its STACK_KB) beside one full gate, the engines and STAGING_KB.
 When (2) does not fit with the staging of the file, a warning says the job waits in the queue (tools/longrun starts a
 job only when MemAvailable holds it). Not on hosted CI (CI set), whose runners are not this host. While a job runs
-(.git/longrun/hold), C falls by the full-gate slots that the job takes beyond the free room of (1). The thresholds are
-choices, not measurements.
+(.git/longrun/hold), C falls by the worker builds that the job takes beyond the free room of (1), at most C - 1.
+The thresholds are choices, not measurements, but WORKER_BUILD_KB. When C worker builds do not fit at the
+worker ceiling, C is the number that fits, and the workers line of the report says "memory N worker builds".
+report prints the model in force of each role, and of each matrix row that sets a model.
 """
 import argparse, ast, datetime, json, math, os, re, subprocess, sys, tempfile, time
 
@@ -57,10 +72,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAGING_FILE = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the size of staging, per release
 VALUES = {"scale": ("small", "medium", "large"), "budget": ("low", "mid", "high"), "stakes": ("normal", "high")}
 KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "owner"}
-OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling"}
+OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_start", "worker_full_after", "lane_cap"}
 GATE_MARGIN = 1.25    # gate = the measured peak of one full gate x this (start value)
 SAMPLE_S = 0.2        # the sampling interval of the gate's memory
-ROLES = ("coordinator", "deep", "review", "workers", "sweeper", "light", "critical", "escalation")
+# The memory of one worker build, KB: measured on the probe; measured again with #960. memory.peak of a systemd-run
+# --user --scope around a cold "cargo test --no-run" with CARGO_BUILD_JOBS=4 (the agents' env) on cores 0-15,
+# 2026-12-10: 993,720 KB for the probe of the audit (tokio, hyper, rustls, clap, serde, regex, sha2) and 2,138,980 KB
+# for a larger set (+ axum, sqlx, reqwest, secp256k1, tokio-tungstenite, tracing, proptest); the larger is the value.
+WORKER_BUILD_KB = 2138980
+ROLES = ("coordinator", "coordinator_fallback", "deep", "review", "workers", "sweeper", "light", "critical", "escalation")
 MODEL = re.compile(r"(opus|sonnet|haiku|fable)/(low|medium|high|xhigh|max)")
 MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
     "scale": {
@@ -85,8 +105,10 @@ MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
                                                      "the other owner's paths get the reviewer", "the owner's paths: tests/acceptance, .claude, .github, tools"),
         "Done adds, critical lanes": ("-", "oracle or differential check; nightly fuzz per parser; fault injection for durable writes"),
         "Close pass adds": ("-", "mutants on critical paths changed since the previous tag; a full audit before a release that freezes a format")}}
-FIXED = {"coordinator": "opus/high"}
+FIXED = {"coordinator": "opus/high", "coordinator_fallback": "opus/high"}
 ROLE = {"implementer": "workers", "sweeper": "sweeper", "planner": "deep", "reviewer": "review"}
+IN_FORCE = {"Deep roles: planner, reviewer plan and milestone modes, escalation": "deep", "Workers: implementer (also fixes), sweeper": "workers",
+            "Light issue: no lane, only the locks docs or plan": "light", "Reviewer PR mode": "review"}  # matrix row -> its role
 CLOSE = {"small": ["simplify"], "medium": ["dogfood", "simplify", "tests"], "large": ["dogfood", "simplify", "tests", "ci"]}
 PREFIXES = CLOSE["large"]
 PROTECTED = {"normal": ["tests/acceptance", ".claude/settings.json", ".claude/hooks", "tools/project.json"],
@@ -124,7 +146,9 @@ def load(root):
     bad += ["%s=%r" % (k, own[k]) for k in ("host_slots", "open_issues", "project") if not isinstance(own[k], int) or own[k] < 0]
     if own["host_slots"] == 0:
         bad.append("host_slots=0")
-    bad += ["%s=%r" % (k, own[k]) for k in ("gate_kb", "worker_ceiling") if k in own and (type(own[k]) is not int or own[k] <= 0)]
+    bad += ["%s=%r" % (k, own[k]) for k in ("gate_kb", "worker_ceiling", "worker_start") if k in own and (type(own[k]) is not int or own[k] <= 0)]
+    bad += ["worker_full_after=%r" % own["worker_full_after"]] if "worker_full_after" in own and (
+        type(own["worker_full_after"]) is not int or own["worker_full_after"] < 0) else []
     if not isinstance(own["owner"], str) or not re.fullmatch(r"[A-Za-z0-9-]+", own["owner"]):
         bad.append("owner=%r" % own["owner"])
     models = own.get("models", {})
@@ -133,6 +157,9 @@ def load(root):
     bad += ["review=%r" % own["review"]] if own.get("review", "risk") not in ("risk", "every") else []
     close = own.get("close", [])
     bad += ["close=%r" % close] if not isinstance(close, list) or not set(close) <= set(PREFIXES) else []
+    cap = own.get("lane_cap", 1)
+    caps = cap.values() if isinstance(cap, dict) and all(isinstance(k, str) for k in cap) else [cap]
+    bad += ["lane_cap=%r" % cap] if not caps or any(type(v) is not int or v < 1 for v in caps) else []
     if bad:
         sys.exit("tools/profile: tools/project.json: bad value: " + ", ".join(bad))
     return own
@@ -162,34 +189,48 @@ def median(xs):
     return (xs[(len(xs) - 1) // 2] + xs[len(xs) // 2]) / 2 if xs else 0
 
 
-def workers(log, c, now):
-    """The worker count and its reason, from the log text. c: the ceiling C."""
+def counted_fix(line, review):
+    """A fix line that counts in signal (d): every one with review "risk"; with review "every" only one that a drop
+    caused (reason "gate failure") or from fix round 3 on ("fix #N <head> round R: <reason>", tools/merge-train)."""
+    if not line.startswith("fix "):
+        return False
+    m = re.match(r"fix #\d+ \S+ round (\d+): (.*)", line)
+    return review != "every" or bool(m) and (int(m.group(1)) >= 3 or m.group(2).strip() == "gate failure")
+
+
+def workers(log, c, now, worker_start=3, full_after=None, review="risk"):
+    """The worker count and its reason, from the log text. c: the ceiling C; full_after:
+    worker_full_after, None for the slow ramp; review: "risk" or "every"."""
     ev = events(log)
     merges = [(i, n) for i, (_, l) in enumerate(ev) if l.startswith("merged: ") for n in l[8:].split(";")[0].split()]
     start = merges[-10][0] if len(merges) >= 10 else 0
     window = ev[start:]
     last = [n for _, n in merges[-10:]]
     drops = lambda lines, why: sum(l.startswith("dropped ") and why in l for _, l in lines)
-    dropped = {l.split()[1].rstrip(":") for _, l in ev if l.startswith("dropped ")}
-    gates = [int(m.group(1)) for _, l in ev for m in [re.match(r"gate: \w+ in (\d+)s \(train of", l)] if m]
-    fixes = sum(l.startswith("fix ") for _, l in window)
+    red = {l.split()[1].rstrip(":") for _, l in window if l.startswith("dropped ") and "gate red in the train" in l}
+    gates = [int(m.group(1)) / int(m.group(2)) for _, l in ev for m in [re.match(r"gate: \w+ in (\d+)s, (\d+) tests \(train of", l)]
+             if m and int(m.group(2))]  # seconds per test: the gate grows with the tests, which is no signal
+    fixes = sum(counted_fix(l, review) for _, l in window)
     signals = []
     if drops(window, "conflict") > 2:
         signals.append("conflicts %d" % drops(window, "conflict"))
-    if len(last) >= 5 and sum(n not in dropped for n in last) < 0.7 * len(last):
-        signals.append("first-run green %d of %d" % (sum(n not in dropped for n in last), len(last)))
+    if len(last) >= 5 and sum(n not in red for n in last) < 0.7 * len(last):
+        signals.append("first-run green %d of %d" % (sum(n not in red for n in last), len(last)))
     if len(gates) >= 20 and median(gates[-10:]) > 2 * median(gates[-20:-10]):
-        signals.append("gate time %ds, was %ds" % (median(gates[-10:]), median(gates[-20:-10])))
+        signals.append("gate time %.2fs per test, was %.2fs" % (median(gates[-10:]), median(gates[-20:-10])))
     if last and fixes > len(last):
         signals.append("fixes %d for %d merged" % (fixes, len(last)))
-    s = min(c, 3)
-    rework = max([i for i, (_, l) in enumerate(ev) if l.startswith(("dropped ", "fix "))] + [-1])
+    s = min(c, worker_start)
+    reset = ("dropped ", "fix ") if full_after is None else ("dropped ",)
+    rework = max([i for i, (_, l) in enumerate(ev) if l.startswith(reset)] + [-1])
     n = sum(i > rework for i, _ in merges)
-    base = 1 if len(signals) >= 2 else max(1, s - 1) if signals else s
-    raised = min(c, s + max(0, (n - 10) // 10)) if not signals else base
+    base = max(1, s - 2) if len(signals) >= 2 else max(1, s - 1) if signals else s
+    ramp = min(c, s + max(0, (n - 10) // 10)) if full_after is None else c if n >= full_after else s
+    rule = ("S = min(C, %d), C after n >= %d, n merged since the last drop" % (worker_start, full_after) if full_after is not None else
+            "S = min(C, %d), min(C, S + floor((n - 10) / 10)), n merged since the last drop or fix" % worker_start)
     flaky = any(l.startswith("flaky") for _, l in window)
-    return {"workers": base, "workers_raised": raised, "signals": signals, "merged_since_rework": n,
-            "ci_signal": bool(flaky or any(x.startswith("gate time") for x in signals))}
+    return {"workers": base, "workers_raised": base if signals else ramp, "signals": signals, "merged_since_rework": n,
+            "worker_rule": rule, "ci_signal": bool(flaky or any(x.startswith("gate time") for x in signals))}
 
 
 def limited(log, now):
@@ -210,19 +251,24 @@ def profile(root, log=None, now=None):
     limit = limited(log, now)
     ceiling = own.get("worker_ceiling") or int(cell("budget", "Worker ceiling", own["budget"]))
     ceiling = max(1, ceiling - 2) if limit else ceiling
-    slots = gate_slots(root, own["host_slots"])
-    c = min(max(len(lane_list), 1), ceiling, slots)
-    taken = held_slots(root, slots)
-    c = max(1, c - taken)
-    w = workers(log, c, now)
+    fit = fit_workers(root)
+    budget = max(1, min(max(len(lane_list), 1), ceiling, ceiling if fit is None else fit))  # gate slots do not bound C
+    slots = gate_slots(root, own["host_slots"], workers=budget)
+    taken = held_slots(root, budget, slots)
+    c = max(1, budget - taken)
+    w = workers(log, c, now, own.get("worker_start", 3), own.get("worker_full_after"), own.get("review", "risk"))
     model = lambda param, row: cell(param, row, own[param])
-    models = {"coordinator": FIXED["coordinator"], "deep": model("budget", "Deep roles: planner, reviewer plan and milestone modes, escalation"),
+    models = {"coordinator": FIXED["coordinator"], "coordinator_fallback": FIXED["coordinator_fallback"],
+              "deep": model("budget", "Deep roles: planner, reviewer plan and milestone modes, escalation"),
               "workers": model("budget", "Workers: implementer (also fixes), sweeper"),
               "light": model("budget", "Light issue: no lane, only the locks docs or plan"),
               "review": model("stakes", "Reviewer PR mode")}
     models.update(own.get("models", {}))
     models = dict({"critical": models["workers"], "sweeper": models["workers"], "escalation": models["deep"]}, **models)
-    return dict(own, **w, lanes=len(lane_list), ceiling=ceiling, gate_slots=slots, C=c, S=min(c, 3), limit=limit, held_slots=taken, review=own.get("review", "risk"),
+    cap = own.get("lane_cap", 1)
+    lane_cap = dict({"default": 1}, **cap) if isinstance(cap, dict) else {"default": cap}
+    return dict(own, **w, lanes=len(lane_list), ceiling=ceiling, fit=fit, builds=budget, gate_slots=slots, C=c, S=min(c, own.get("worker_start", 3)),
+                limit=limit, held_slots=taken, review=own.get("review", "risk"), lane_cap=lane_cap,
                 protected=PROTECTED[own["stakes"]], owner_paths=OWNER_PATHS,
                 open_issues=own["open_issues"] or int(model("scale", "Open issues, the whole train (open_issues 0)")),
                 open_milestones=len(lanes(root, "Release train")) or OPEN_MILESTONES, close=own.get("close") or CLOSE[own["scale"]],
@@ -231,13 +277,17 @@ def profile(root, log=None, now=None):
 
 def report(p):
     rows = ["profile  scale %s, budget %s, stakes %s  (tools/project.json)" % (p["scale"], p["budget"], p["stakes"])]
-    for param in VALUES:
-        rows.append("%-8s %s" % (param, "; ".join("%s: %s" % (r, cell(param, r, p[param])) for r in MATRIX[param])))
+    for param in VALUES:  # a row that sets a model shows the model in force (the models key wins over the matrix)
+        shown = lambda r: p["models"][IN_FORCE[r]] + (" (matrix %s)" % cell(param, r, p[param])) * (p["models"][IN_FORCE[r]] != cell(param, r, p[param])) \
+            if r in IN_FORCE else cell(param, r, p[param])
+        rows.append("%-8s %s" % (param, "; ".join("%s: %s" % (r, shown(r)) for r in MATRIX[param])))
     rows.append("models   " + ", ".join("%s %s" % kv for kv in sorted(p["models"].items())) + "; review " + p["review"] + "; close " + ", ".join(p["close"]))
-    reason = "lanes %d, ceiling %d, gate slots %d of host_slots %d%s; signals: %s" % (p["lanes"], p["ceiling"], p["gate_slots"], p["host_slots"],
-        ", %d taken by a long run" % p["held_slots"] if p.get("held_slots") else "", ", ".join(p["signals"]) or "none")
-    rows.append("workers  %d now (%d while READY issues wait), C %d: %s; %d merged since the last drop or fix" % (
-        p["workers"], p["workers_raised"], p["C"], reason, p["merged_since_rework"]))
+    rows.append("lanes    cap " + ", ".join("%s %d" % kv for kv in sorted(p["lane_cap"].items())) + " (issues per lane at once; a lock holds one)")
+    reason = "lanes %d, ceiling %d, memory %s%s (gate slots %d of host_slots %d bound only tools/gate); signals: %s" % (
+        p["lanes"], p["ceiling"], "not checked" if p.get("fit") is None else "%d worker builds" % p["fit"],
+        ", %d taken by a long run" % p["held_slots"] if p.get("held_slots") else "", p["gate_slots"], p["host_slots"], ", ".join(p["signals"]) or "none")
+    rows.append("workers  %d now (%d while READY issues wait), C %d: %s; n = %d; rule: %s" % (
+        p["workers"], p["workers_raised"], p["C"], reason, p["merged_since_rework"], p["worker_rule"]))
     rows.append("limit    " + ("none in the last %d days" % LIMIT_DAYS if not p["limit"] else
                                "usage limit at %s: the ceiling is 2 lower for %d days" % (p["limit"], LIMIT_DAYS)))
     kb, source = gate_memory(ROOT)
@@ -314,7 +364,7 @@ def check(root, p, offline):
         rows.append((".claude/agents/%s.md" % name, got, value))
     settings = json.load(open(os.path.join(root, ".claude", "settings.json"), encoding="utf-8"))
     rows.append((".claude/settings.json", "%s/%s" % (settings.get("model"), settings.get("effortLevel")), p["models"]["coordinator"]))
-    rows += memory(root, p["host_slots"]) or []
+    rows += memory(root, p["host_slots"], workers=p.get("builds", 0)) or []
     kb, source = gate_memory(root)
     if kb is not None:
         print("     gate memory: %s, %d KB per full gate" % (source, kb))
@@ -377,15 +427,29 @@ def staging_kb(root, path=None):
     b = bounds(root)
     return b[2] if b else 0
 
-def gate_slots(root, slots, ram=None, staging=None):
-    """The full gates that fit beside the engines and staging: min(host_slots, floor(room / gate)), at least 0; host_slots
-    when a bound is not set or on hosted CI."""
+def build_kb(root):
+    """KB of one worker build: WORKER_BUILD_KB (CARGO_BUILD_JOBS=4 of the agents' env)."""
+    return WORKER_BUILD_KB
+
+def fit_workers(root, ram=None, staging=None):
+    """The worker builds that fit beside the engines, staging and one full gate, at least 0; None when a bound is not
+    set or on hosted CI."""
+    b, cap = bounds(root), ram_kb(ram)
+    if not b or cap is None or (ram is None and os.environ.get("CI")):
+        return None
+    gate, _, _, engines = b
+    staging = staging_kb(root) if staging is None else staging
+    return max(0, (cap - engines - staging - gate) // build_kb(root))
+
+def gate_slots(root, slots, ram=None, staging=None, workers=0):
+    """The full gates that fit beside the engines, staging and the worker builds: min(host_slots, floor(room / gate)), at
+    least 0; host_slots when a bound is not set or on hosted CI."""
     b, cap = bounds(root), ram_kb(ram)
     if not b or cap is None or (ram is None and os.environ.get("CI")):
         return slots
     gate, _, _, engines = b
     staging = staging_kb(root) if staging is None else staging
-    return max(0, min(slots, (cap - engines - staging) // gate))
+    return max(0, min(slots, (cap - engines - staging - workers * build_kb(root)) // gate))
 
 def waits(root, ram=None, staging=None):
     """(need, cap, staging) when the largest long run does not fit beside one gate, the engines and the live staging."""
@@ -405,21 +469,22 @@ def ram_kb(ram=None):
             return None
     return int(ram * 0.9)
 
-def memory(root, slots, ram=None, staging=None):
+def memory(root, slots, ram=None, staging=None, workers=0):
     """The rows of --check: (name, KB needed, 90% of RAM in KB), or None when a bound is not set or on hosted CI.
-    Row 1 uses gate_slots, at least 1: it fails only when one gate does not fit beside the engines and staging."""
+    Row 1: the worker builds of C (workers) and gate_slots, at least 1: it fails only when one gate does not fit beside
+    the worker builds, the engines and staging."""
     b, cap = bounds(root), ram_kb(ram)
     if not b or cap is None or (ram is None and os.environ.get("CI")):
         return None
     gate, largest, static, engines = b
     live = staging_kb(root) if staging is None else staging
-    n = max(1, gate_slots(root, slots, ram, live))
-    return [("memory: %d gate slots x gate + engines + staging, KB" % n, n * gate + engines + live, cap),
+    n, build = max(1, gate_slots(root, slots, ram, live, workers)), build_kb(root)
+    return [("memory: %d worker builds + %d gate slots + engines + staging, KB" % (workers, n), workers * build + n * gate + engines + live, cap),
             ("memory: largest long run + gate + engines + STAGING_KB, KB", largest + gate + engines + static, cap)]
 
-def held_slots(root, slots, ram=None, hold=None):
-    """The full-gate slots that a running tools/longrun job takes (its .git/longrun/hold line), beyond the free room of
-    the static budget; at most slots - 1, so one worker always runs."""
+def held_slots(root, workers, slots, ram=None, hold=None):
+    """The worker builds that a running tools/longrun job takes (its .git/longrun/hold line), beyond the free room of
+    row 1 of --check; at most workers - 1, so one worker always runs."""
     b, cap = bounds(root), ram_kb(ram)
     if hold is None:
         git_dir = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=root, capture_output=True, text=True).stdout.strip()
@@ -429,8 +494,9 @@ def held_slots(root, slots, ram=None, hold=None):
     if not m or not b or cap is None:
         return 0
     gate, _, _, engines = b
-    room = cap - (slots * gate + engines + staging_kb(root))
-    return min(slots - 1, max(0, math.ceil((int(m.group(1)) - room) / gate)))
+    build = build_kb(root)
+    room = cap - (workers * build + slots * gate + engines + staging_kb(root))
+    return min(workers - 1, max(0, math.ceil((int(m.group(1)) - room) / build)))
 
 
 def tree_kb(pid):
@@ -498,7 +564,7 @@ def measure(root, p):
 
 
 def self_test():
-    global STAGING_FILE
+    global STAGING_FILE, WORKER_BUILD_KB
     STAGING_FILE = os.path.join(tempfile.gettempdir(), "no-staging-%d.toml" % os.getpid())  # the host's staging is not under test
     git = lambda *a, cwd: subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
     now = datetime.datetime(2026, 1, 10, 12, 0, tzinfo=datetime.timezone.utc)
@@ -508,14 +574,47 @@ def self_test():
     assert workers(merged(1, 12), 2, now)["workers"] == 2, "no signal: S"
     rework = "".join("dropped #%d: conflict in the train\n" % n for n in (3, 4, 5)) + "dropped #6: gate red in the train\n"
     w = workers(merged(1, 3) + rework + merged(3, 11), 3, now)
-    assert w["signals"] == ["conflicts 3", "first-run green 6 of 10"] and w["workers"] == 1, w
+    assert w["signals"] == ["conflicts 3"] and w["workers"] == 2, "a conflict drop counts in (a) only, not in (b): %s" % w
+    reds = "".join("dropped #%d: gate red in the train\n" % n for n in (3, 4, 5)) + "".join("dropped #%d: conflict in the train\n" % n for n in (6, 7, 8))
+    w = workers(merged(1, 3) + reds + merged(3, 11), 6, now, 6)
+    assert w["signals"] == ["conflicts 3"] and w["workers"] == 5, "3 gate-red drops in 10 merged: 7 of 10 green, no (b): %s" % w
+    w = workers(merged(1, 3) + reds + merged(3, 8), 6, now, 6)
+    assert w["signals"] == ["conflicts 3", "first-run green 4 of 7"] and w["workers"] == 4, "two signals: max(1, S - 2): %s" % w
+    assert workers(merged(1, 3) + reds + merged(3, 8), 2, now, 6)["workers"] == 1, "two signals at S 2: at least 1"
+    old = "dropped #3: gate red in the train\n" + merged(1, 12)
+    assert workers(old, 6, now, 6)["signals"] == [], "(b) reads the window: a drop before the 10th last merge does not count"
     w = workers(merged(1, 6) + "dropped #9: conflict in the train\nfix #9 abc\n" + merged(6, 16), 6, now)
     assert w["signals"] == [] and w["workers"] == 3 and w["workers_raised"] == 3 and w["merged_since_rework"] == 10, w
     w = workers(merged(1, 40), 6, now)
     assert w["workers_raised"] == 5 and w["workers"] == 3, "39 clean merges: S + 2"
-    gates = "".join("gate: green in %ds (train of 1)\n" % s for s in [10] * 10 + [30] * 10)
+    print("--- worker_start and worker_full_after: start 6, C after 10 merges with no drop; a fix does not reset, a drop does")
+    assert workers("", 12, now, 6, 10)["workers"] == 6 and workers("", 4, now, 6, 10)["workers"] == 4, "S = min(C, 6)"
+    w = workers(merged(1, 10), 12, now, 6, 10)
+    assert (w["workers"], w["workers_raised"], w["merged_since_rework"]) == (6, 6, 9), w
+    w = workers(merged(1, 11), 12, now, 6, 10)
+    assert (w["workers"], w["workers_raised"]) == (6, 12) and "C after n >= 10" in w["worker_rule"], w
+    w = workers(merged(1, 6) + "fix #3 abc\n" + merged(6, 11), 12, now, 6, 10)
+    assert (w["signals"], w["workers_raised"], w["merged_since_rework"]) == ([], 12, 10), "a fix does not reset n"
+    w = workers(merged(1, 12) + "dropped #12: gate red in the train\n" + merged(13, 18), 12, now, 6, 10)
+    assert (w["signals"], w["workers_raised"], w["merged_since_rework"]) == ([], 6, 5), "a drop resets n"
+    w = workers(merged(1, 21) + "fix #20 a\n" * 11, 12, now, 6, 10)
+    assert (w["signals"], w["workers"], w["workers_raised"]) == (["fixes 11 for 10 merged"], 5, 5), "one signal: S - 1"
+    w = workers(merged(1, 3) + reds + merged(3, 8), 12, now, 6, 10)
+    assert len(w["signals"]) == 2 and (w["workers"], w["workers_raised"]) == (4, 4), w
+    print("--- review every: (d) counts only fix lines of a drop or of round 3 and later")
+    line = lambda k, why: "".join("fix #%d h%d round %d: %s\n" % (n, n, k, why) for n in range(1, 12))
+    assert workers(merged(1, 11) + line(1, "must-fix"), 12, now, 6, 10, "every")["signals"] == [], "round 1 and 2 must-fix: the expected case"
+    assert workers(merged(1, 11) + line(1, "must-fix"), 12, now, 6, 10)["signals"] == ["fixes 11 for 10 merged"], "review risk: every fix"
+    assert workers(merged(1, 11) + line(3, "must-fix"), 12, now, 6, 10, "every")["signals"] == ["fixes 11 for 10 merged"], "round 3"
+    assert workers(merged(1, 11) + line(1, "gate failure"), 12, now, 6, 10, "every")["signals"] == ["fixes 11 for 10 merged"], "a drop"
+    assert counted_fix("fix #3 abc", "risk") and not counted_fix("fix #3 abc", "every") and not counted_fix("merged: #3", "risk")
+    gates = "".join("gate: green in %ds, 100 tests (train of 1)\n" % s for s in [10] * 10 + [30] * 10)
     w = workers(gates + merged(1, 11), 3, now)
-    assert w["signals"] == ["gate time 30s, was 10s"] and w["workers"] == 2 and w["ci_signal"], w
+    assert w["signals"] == ["gate time 0.30s per test, was 0.10s"] and w["workers"] == 2 and w["ci_signal"], w
+    grown = "".join("gate: green in %ds, %d tests (train of 1)\n" % (s, s * 10) for s in [10] * 10 + [30] * 10)
+    assert workers(grown + merged(1, 11), 3, now)["signals"] == [], "(c) the gate grew with its tests: no signal"
+    assert workers("".join("gate: green in %ds (train of 1)\n" % s for s in [10] * 10 + [30] * 10) + merged(1, 11), 3, now)["signals"] == [], \
+        "a gate line with no test count is not compared"
     fixes = "".join("fix #%d h%d\nfix #%d g%d\n" % (n, n, n, n) for n in range(1, 4))
     assert workers(merged(1, 3) + fixes, 3, now)["signals"] == ["fixes 6 for 2 merged"], "fixes per merged PR"
     assert limited("--- 2026-01-09T09:00Z limit: usage limit reached\n", now) == "2026-01-09T09:00Z"
@@ -532,9 +631,16 @@ def self_test():
         rows = memory(root, 2, ram=100)
         assert [r[1:] for r in rows] == [(40 + 10 + 6, 90), (55 + 20 + 10 + 6, 90)], rows
         assert sum(r[1] > r[2] for r in rows) == 1, "the long run of 55 does not fit beside a gate: a failure"
-        assert held_slots(root, 3, ram=200, hold="") == 0 and held_slots(root, 3, ram=200, hold="b 55\n") == 0, "room 180 - 76 = 104: no slot"
-        assert held_slots(root, 3, ram=140, hold="b 55\n") == 1, "room 126 - 76 = 50: 55 takes ceil(5 / 20) = 1"
-        assert held_slots(root, 3, ram=100, hold="b 55\n") == 2, "room 14: 55 takes ceil(41 / 20) = 3, at most 2"
+        saved_job, WORKER_BUILD_KB = WORKER_BUILD_KB, 20  # a worker build: 20 KB
+        print("--- worker builds in the budget: they bound C and the gate slots; a long run takes worker builds")
+        assert build_kb(root) == 20 and fit_workers(root, ram=200, staging=6) == 7, "(180 - 10 - 6 - one gate 20) / 20 = 7"
+        assert gate_slots(root, 3, ram=200, staging=6, workers=7) == 1 and gate_slots(root, 3, ram=200, staging=6) == 3, "7 builds leave one gate"
+        assert memory(root, 3, ram=200, staging=6, workers=7)[0] == ("memory: 7 worker builds + 1 gate slots + engines + staging, KB", 176, 180)
+        assert memory(root, 3, ram=200, staging=6, workers=8)[0][1] == 196, "8 builds do not fit: row 1 fails"
+        assert held_slots(root, 3, 1, ram=200, hold="") == 0 and held_slots(root, 3, 1, ram=200, hold="b 55\n") == 0, "room 180 - 96 = 84: none"
+        assert held_slots(root, 3, 1, ram=160, hold="b 55\n") == 1, "room 144 - 96 = 48: 55 takes ceil(7 / 20) = 1"
+        assert held_slots(root, 3, 1, ram=100, hold="b 55\n") == 2, "room -6: 55 takes ceil(61 / 20) = 4, at most 2"
+        WORKER_BUILD_KB = saved_job
         print("--- staging per release: the memory of the staging bigbrotr.toml lowers the gate slots; the long run waits")
         toml = os.path.join(root, "bigbrotr.toml")
         open(toml, "w").write('[collect]\nmemory = "99GB"\n\n[resources]\n# the whole installation\nmemory = "11GB"\n')
@@ -545,7 +651,7 @@ def self_test():
         assert gate_slots(root, 3, ram=200, staging=6) == 3 and gate_slots(root, 3, ram=200, staging=60) == 3, "room 164, 110: 3"
         assert gate_slots(root, 3, ram=200, staging=120) == 2 and gate_slots(root, 3, ram=100, staging=75) == 0, "room 50: 2; room 5: 0"
         rows = memory(root, 3, ram=200, staging=120)
-        assert rows[0] == ("memory: 2 gate slots x gate + engines + staging, KB", 170, 180), rows
+        assert rows[0] == ("memory: 0 worker builds + 2 gate slots + engines + staging, KB", 170, 180), rows
         assert memory(root, 3, ram=100, staging=75)[0][1:] == (105, 90), "not one gate fits: row 1 fails"
         assert waits(root, ram=200, staging=6) is None and waits(root, ram=200, staging=120) == (205, 180, 120), "the long run waits"
         print("--- gate memory: assumed from LIMIT until --measure-host writes gate_kb; then gate_kb x 1.25")
@@ -587,7 +693,7 @@ def self_test():
         assert profile(root, log="", now=now)["open_milestones"] == 4
         assert profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["C"] == 1, "a usage limit: the ceiling 3 falls to 1"
         assert p["protected"] == PROTECTED["high"] and p["owner"] == "o"
-        assert p["models"] == {"coordinator": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
+        assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
                                "critical": "opus/high", "sweeper": "opus/high", "escalation": "opus/xhigh"}, "no models key: the matrix"
         p = dict(p, models=dict(p["models"], workers="sonnet/high", sweeper="sonnet/high"))
         print("--- check before --apply: AGENTS.md, four front matters and the settings fail")
@@ -613,16 +719,24 @@ def self_test():
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
         git("init", "-q", cwd=root)
         p = profile(root, log="", now=now)
-        assert p["models"] == {"coordinator": "opus/high", "deep": "opus/high", "review": "opus/high", "workers": "opus/medium",
+        assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/high", "review": "opus/high", "workers": "opus/medium",
                                "light": "opus/medium", "critical": "opus/medium", "sweeper": "opus/medium", "escalation": "fable/high"}, p["models"]
         assert p["review"] == "every" and p["close"] == ["dogfood", "simplify", "tests", "ci"] and wanted(p)["sweeper"] == "opus/medium"
+        assert p["lane_cap"] == {"default": 1} and "Reviewer PR mode: opus/high (matrix opus/xhigh)" in report(p), "the model in force, not the matrix"
+        for cap, want in ((2, {"default": 2}), ({"default": 2, "store-schema": 1}, {"default": 2, "store-schema": 1}), ({"web": 3}, {"default": 1, "web": 3})):
+            open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, lane_cap=cap)))
+            assert profile(root, log="", now=now)["lane_cap"] == want, cap
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, gate_kb=6000000)))
         assert load(root)["gate_kb"] == 6000000, "gate_kb is an optional key"
-        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, worker_ceiling=12)))
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, worker_ceiling=12, worker_start=6, worker_full_after=10)))
+        p = profile(root, log=merged(1, 11), now=now)
+        assert p["worker_rule"] == "S = min(C, 6), C after n >= 10, n merged since the last drop" and p["S"] == p["C"] == 1, "no lanes: C = 1"
         assert profile(root, log="", now=now)["ceiling"] == 12 and profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["ceiling"] == 10, \
             "worker_ceiling replaces the budget row (6); a usage limit lowers it by 2"
         for key, value in (("models", {"workers": "opus/huge"}), ("models", {"boss": "opus/high"}), ("review", "some"), ("close", ["audit"]), ("extra", 1),
-                           ("gate_kb", 0), ("gate_kb", "6GB"), ("worker_ceiling", 0), ("worker_ceiling", True)):
+                           ("gate_kb", 0), ("gate_kb", "6GB"), ("worker_ceiling", 0), ("worker_ceiling", True),
+                           ("worker_start", 0), ("worker_start", 2.5), ("worker_full_after", -1), ("worker_full_after", "10"),
+                           ("lane_cap", 0), ("lane_cap", True), ("lane_cap", {}), ("lane_cap", {"a": 0}), ("lane_cap", "2"), ("models", {"coordinator_fallback": "x"})):
             open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, **{key: value})))
             try:
                 load(root)

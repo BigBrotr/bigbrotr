@@ -20,11 +20,17 @@ result (else the first commit), TIMEOUT and a memory bound of
 MEM_KB: systemd-run --user --scope -p MemoryMax when it exists, else "ulimit -v" on Linux, else none (macOS has no
 "ulimit -v"); the result line says which. Then it writes one line to .git/longrun/results:
   <UTC time> <job> ok|empty|failed count=<n> limit=<kind> secs=<n> commit=<sha>
-ok only with evidence: exit 0 and the job's pattern counts more than 0 (a match with no number counts 1). empty: exit 0 and no count, so nothing was
-proved. failed: any other exit, or the timeout of the job (TIMEOUT, else DEFAULT_TIMEOUT). A job leaves the queue only when its line is written. A result that
-is not ok opens the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
-tools/profile --check: host_slots full gates + the development engines + STAGING_KB fit in 90% of RAM, and the
-largest job fits beside one full gate, the engines and staging.
+ok only with evidence: an exit of OK_EXIT (default 0) and the job's pattern counts more than 0 (a match with no number
+counts 1). empty: such an exit and no count, so nothing was proved. failed: any other exit, or the timeout of the job
+(TIMEOUT, else DEFAULT_TIMEOUT). A job leaves the queue when it starts (a job that waits for memory stays queued; a
+runner that dies loses the job, and the next "start" queues it again when it is due). A result that is not ok opens
+the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
+mutants: exit 2 (a mutant survived) is ok, a result, not a failure; its "MISSED" lines go as one comment "Mutants: N
+survivors" on the open Close issue of the earliest stage, where the sweeper tests makes each a box.
+A job of a study (STUDY: job -> issue): once its result line is written, the label blocked leaves the study issue
+and a comment gives the line; the study is READY again and its next planner run writes the result.
+tools/profile --check: the worker builds, the gate slots, the development engines and staging fit in 90% of RAM, and
+the largest job fits beside one full gate, the engines and staging; a running job takes worker builds (.git/longrun/hold).
 Tested: --self-test, with fake jobs and a fake gh. Not tested: systemd-run, and a real long job.
 """
 import argparse, datetime, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile, time
@@ -55,6 +61,8 @@ STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multi
                        # computed memory of the whole network, "11GB" (docs/spec/config.md)
 STAGING_KB = 6000000   # the memory limits of the staging stack in /work/staging sum to at most this (start value)
 TIMEOUT = {"multimonth": 96 * 3600}  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
+OK_EXIT = {"mutants": (0, 2)}        # cargo mutants exits 2 when a mutant survives: a result (its docs)
+STUDY = {"density": 523, "multimonth": 950}  # the study issue that waits, with the label blocked, for the job's result
 DEFAULT_TIMEOUT = 12 * 3600           # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
 
@@ -141,6 +149,9 @@ def run_one(job, jobs, gh="gh"):
     hold = os.path.join(home(), "hold")
     with open(hold, "w") as f:
         f.write("%s %d\n" % (job, need(job)))
+    rest = [l for l in lines("queue") if l.split()[1] != job]  # it leaves the queue when it starts: "late" is a wait
+    with open(os.path.join(home(), "queue"), "w") as f:
+        f.write("".join(l + "\n" for l in rest))
     head = git("rev-parse", "--verify", "--quiet", "origin/dev") or git("rev-parse", "HEAD")
     prefix, kind = bound()
     cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
@@ -160,12 +171,24 @@ def run_one(job, jobs, gh="gh"):
             os.path.exists(hold) and os.remove(hold)
     m = re.search(pattern, out)
     count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
-    state = "failed" if code != 0 else "ok" if count > 0 else "empty"
+    state = "failed" if code not in OK_EXIT.get(job, (0,)) else "ok" if count > 0 else "empty"
+    result = "%s %s %s count=%d limit=%s secs=%d commit=%s" % (fmt(now()), job, state, count, kind, time.time() - start, head)
     with open(os.path.join(home(), "results"), "a") as f:
-        f.write("%s %s %s count=%d limit=%s secs=%d commit=%s\n" % (fmt(now()), job, state, count, kind, time.time() - start, head))
-    rest = [l for l in lines("queue") if l.split()[1] != job]
-    with open(os.path.join(home(), "queue"), "w") as f:
-        f.write("".join(l + "\n" for l in rest))
+        f.write(result + "\n")
+    missed = [l.strip() for l in out.splitlines() if l.startswith("MISSED")] if job == "mutants" else []
+    if missed:
+        found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", "Close in:title", "--json", "number,title,milestone"],
+                               capture_output=True, text=True).stdout
+        closes = [i for i in json.loads(found or "[]") if i["title"].startswith("Close ")]
+        stage = lambda i: tuple(int(x) for x in re.findall(r"\d+", (i.get("milestone") or {}).get("title") or "999")[:2])
+        if closes:
+            target = min(closes, key=stage)["number"]
+            subprocess.run([gh, "issue", "comment", str(target), "--body", "Mutants: %d survivors at %s (tools/longrun mutants)\n\n%s" % (
+                len(missed), head[:9], "\n".join("- " + l for l in missed))], capture_output=True, text=True)
+    if job in STUDY:
+        subprocess.run([gh, "issue", "edit", str(STUDY[job]), "--remove-label", "blocked"], capture_output=True, text=True)
+        subprocess.run([gh, "issue", "comment", str(STUDY[job]), "--body", "Measurement done (tools/longrun): `%s`" % result],
+                       capture_output=True, text=True)
     if state != "ok":
         title, body = "longrun/%s failed" % job, "Result %s at %s, exit %s, count %d.\n\n```\n%s\n```" % (state, head[:9], code, count, out[-1500:])
         found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", 'in:title "%s"' % title, "--json", "number,title"],
@@ -190,7 +213,7 @@ def runner(jobs, gh="gh"):
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, available
+    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, STUDY, available
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
@@ -199,7 +222,7 @@ def self_test():
         subprocess.run(["git", "-C", ROOT, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         fake = os.path.join(ROOT, "gh")
         with open(fake, "w") as f:
-            f.write('#!/bin/sh\necho "$*" >> "%s/calls"; [ "$2" = list ] && echo "[]"; exit 0\n' % ROOT)
+            f.write('#!/bin/sh\necho "$*" >> "%s/calls"; [ "$2" = list ] && { cat "%s/list.json" 2>/dev/null || echo "[]"; }; exit 0\n' % (ROOT, ROOT))
         os.chmod(fake, 0o755)
         jobs = {"fuzz": ("echo 'Done 42 runs'", r"Done (\d+) runs", 24), "soak": ("true", r"(\d+) hours", 24),
                 "crash": ("echo boom; exit 1", r"x(\d+)", 24), "slow": ("sleep 5", r"(\d+)", 1)}
@@ -263,7 +286,24 @@ def self_test():
         os.makedirs(os.path.join(ROOT, "crates")); open(os.path.join(ROOT, "crates", "a.rs"), "w").write("x\n")
         subprocess.run(["git", "-C", ROOT, "add", "crates"], check=True); subprocess.run(["git", "-C", ROOT, "commit", "-qm", "c"], check=True)
         assert "mut" in due(gated, git("rev-parse", "HEAD"), later), "a PATHS change: due"
-    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, late, REQUIRES, PATHS, LONGRUN_BASE")
+        print("--- a job leaves the queue when it starts; mutants exit 2 is ok and its survivors go to the Close issue; a study comes back")
+        REQUIRES, PATHS, calls = {}, {}, lambda: open(os.path.join(ROOT, "calls")).read()
+        queue_add("peek")
+        peek = {"peek": ('echo "queued $(grep -c peek %s)"' % os.path.join(home(), "queue"), r"queued (\d+)", 24)}
+        assert run_one("peek", peek, fake) == "empty" and "count=0" in lines("results")[-1] and "peek" not in " ".join(lines("queue")), lines("queue")
+        with open(os.path.join(ROOT, "list.json"), "w") as f:
+            json.dump([{"number": 30, "title": "Close v0.10", "milestone": {"title": "v0.10"}}, {"number": 31, "title": "Close v0.2", "milestone": {"title": "v0.2"}},
+                       {"number": 32, "title": "Closer look", "milestone": {"title": "v0.1"}}], f)
+        mutants = {"mutants": ("echo '12 mutants tested in 3s: 2 missed'; echo 'MISSED   crates/a.rs:3:5: replace f -> bool with true'; "
+                               "echo 'MISSED   crates/b.rs:9:1: delete !'; exit 2", r"(\d+) mutants tested", 24)}
+        assert run_one("mutants", mutants, fake) == "ok", lines("results")[-1]
+        assert "issue comment 31 --body Mutants: 2 survivors" in calls() and "longrun/mutants failed" not in calls(), calls()
+        broken = {"mutants": ("echo 'error: no such command'; exit 1", r"(\d+) mutants tested", 24)}
+        assert run_one("mutants", broken, fake) == "failed" and "longrun/mutants failed" in calls(), "exit 1: failed"
+        STUDY = {"dens": 523}
+        assert run_one("dens", {"dens": ("echo rows 9", r"rows (\d+)", 1)}, fake) == "ok"
+        assert "issue edit 523 --remove-label blocked" in calls() and "issue comment 523 --body Measurement done" in calls(), calls()
+    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, late, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

@@ -1,0 +1,10 @@
+$ bigbrotr event \
+    note1tj8qfdl36zdrcm3tw7svg86c62d7q7jyzmpashc2rvkr6njlvpcsmfw0fu --not-seen
+{b}kind 1{/} {dim}·{/} short text note {dim}·{/} as of 2027-06-03 09:14:03 UTC
+{dim}…{/}
+{b}seen on 7 relays{/} {dim}·{/} first on relay.damus.io
+{dim}…{/}
+{b}not seen on 12 relays{/} {dim}·{/} a history or audit session covered 09:11:40 UTC
+{dim}…{/}
+{b}unknown on 2,085 relays{/} {dim}·{/} no ended session covers 09:11:40 UTC yet
+{dim}…{/}

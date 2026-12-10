@@ -6,17 +6,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Storage levels and provenance · BigBrotr 0.4.0 documents</title>
 <link rel="icon" href="../system/mark/favicon.svg">
+<link rel="preload" href="../system/fonts/AtkinsonHyperlegibleNext.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../system/fonts/IosevkaFixed-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../system/bigbrotr.css">
 <meta name="description" content="Choose how much BigBrotr stores of each kind of event, and whether it records every relay that had each event.">
-<link rel="stylesheet" href="../system/tokens.css">
-<link rel="stylesheet" href="../system/base.css">
-<link rel="stylesheet" href="../system/web.css">
-<link rel="stylesheet" href="../system/docs.css">
 </head>
-<body>
-<a class="skip" href="#main">Skip to the text</a>
+<body class="docs">
+<!-- signs --><svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><symbol id="s-lens-full" viewBox="0 0 12 12"><path d="M11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11Q5.01 11 4.09 10.62Q3.17 10.24 2.46 9.54Q1.76 8.83 1.38 7.91Q1 6.99 1 6Q1 5.01 1.38 4.09Q1.76 3.17 2.46 2.46Q3.17 1.76 4.09 1.38Q5.01 1 6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Z"/></symbol><symbol id="s-lens-half" viewBox="0 0 12 12"><path d="M9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11L6 9.5Q5.3 9.5 4.66 9.23Q4.02 8.97 3.52 8.48Q3.03 7.98 2.76 7.34Q2.5 6.7 2.5 6Q2.5 5.3 2.76 4.66Q3.03 4.02 3.52 3.52Q4.02 3.03 4.66 2.76Q5.3 2.5 6 2.5L6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54ZM6 2.5L6 9.5Q6.7 9.5 7.34 9.23Q7.98 8.97 8.48 8.48Q8.97 7.98 9.23 7.34Q9.5 6.7 9.5 6Q9.5 5.3 9.23 4.66Q8.97 4.02 8.48 3.52Q7.98 3.03 7.34 2.76Q6.7 2.5 6 2.5Z"/></symbol><symbol id="s-lens-ring" viewBox="0 0 12 12"><path d="M9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11Q5.01 11 4.09 10.62Q3.17 10.24 2.46 9.54Q1.76 8.83 1.38 7.91Q1 6.99 1 6Q1 5.01 1.38 4.09Q1.76 3.17 2.46 2.46Q3.17 1.76 4.09 1.38Q5.01 1 6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54ZM8.48 3.52Q7.98 3.03 7.34 2.76Q6.7 2.5 6 2.5Q5.3 2.5 4.66 2.76Q4.02 3.03 3.52 3.52Q3.03 4.02 2.76 4.66Q2.5 5.3 2.5 6Q2.5 6.7 2.76 7.34Q3.03 7.98 3.52 8.48Q4.02 8.97 4.66 9.23Q5.3 9.5 6 9.5Q6.7 9.5 7.34 9.23Q7.98 8.97 8.48 8.48Q8.97 7.98 9.23 7.34Q9.5 6.7 9.5 6Q9.5 5.3 9.23 4.66Q8.97 4.02 8.48 3.52Z"/></symbol><symbol id="s-lens-dots" viewBox="0 0 12 12"><path d="M5 10Q5 10.41 4.71 10.71Q4.41 11 4 11Q3.59 11 3.29 10.71Q3 10.41 3 10Q3 9.59 3.29 9.29Q3.59 9 4 9Q4.41 9 4.71 9.29Q5 9.59 5 10ZM3 8Q3 8.41 2.71 8.71Q2.41 9 2 9Q1.59 9 1.29 8.71Q1 8.41 1 8Q1 7.59 1.29 7.29Q1.59 7 2 7Q2.41 7 2.71 7.29Q3 7.59 3 8ZM11 8Q11 8.41 10.71 8.71Q10.41 9 10 9Q9.59 9 9.29 8.71Q9 8.41 9 8Q9 7.59 9.29 7.29Q9.59 7 10 7Q10.41 7 10.71 7.29Q11 7.59 11 8ZM9 10Q9 10.41 8.71 10.71Q8.41 11 8 11Q7.59 11 7.29 10.71Q7 10.41 7 10Q7 9.59 7.29 9.29Q7.59 9 8 9Q8.41 9 8.71 9.29Q9 9.59 9 10ZM5 2Q5 2.41 4.71 2.71Q4.41 3 4 3Q3.59 3 3.29 2.71Q3 2.41 3 2Q3 1.59 3.29 1.29Q3.59 1 4 1Q4.41 1 4.71 1.29Q5 1.59 5 2ZM3 4Q3 4.41 2.71 4.71Q2.41 5 2 5Q1.59 5 1.29 4.71Q1 4.41 1 4Q1 3.59 1.29 3.29Q1.59 3 2 3Q2.41 3 2.71 3.29Q3 3.59 3 4ZM9 2Q9 2.41 8.71 2.71Q8.41 3 8 3Q7.59 3 7.29 2.71Q7 2.41 7 2Q7 1.59 7.29 1.29Q7.59 1 8 1Q8.41 1 8.71 1.29Q9 1.59 9 2ZM11 4Q11 4.41 10.71 4.71Q10.41 5 10 5Q9.59 5 9.29 4.71Q9 4.41 9 4Q9 3.59 9.29 3.29Q9.59 3 10 3Q10.41 3 10.71 3.29Q11 3.59 11 4Z"/></symbol><symbol id="s-mark-ok" viewBox="0 0 12 12"><path d="M10.39 2.36Q10.65 2.63 10.65 3Q10.65 3.34 10.43 3.59L5.47 9.55Q5.43 9.59 5.39 9.64Q5.12 9.9 4.75 9.9Q4.38 9.9 4.11 9.64L1.61 7.14Q1.35 6.87 1.35 6.5Q1.35 6.13 1.61 5.87Q1.88 5.6 2.25 5.6Q2.62 5.6 2.89 5.86L4.69 7.67L9.03 2.45Q9.07 2.41 9.11 2.36Q9.38 2.1 9.75 2.1Q10.12 2.1 10.39 2.36Z"/></symbol><symbol id="s-mark-err" viewBox="0 0 12 12"><path d="M2.61 3.89Q2.35 3.62 2.35 3.25Q2.35 2.88 2.62 2.62Q2.88 2.35 3.25 2.35Q3.62 2.35 3.89 2.61L6 4.73L8.11 2.61Q8.38 2.35 8.75 2.35Q9.12 2.35 9.38 2.62Q9.65 2.88 9.65 3.25Q9.65 3.62 9.39 3.89L7.27 6L9.39 8.11Q9.65 8.38 9.65 8.75Q9.65 9.12 9.38 9.38Q9.12 9.65 8.75 9.65Q8.38 9.65 8.11 9.39L6 7.27L3.89 9.39Q3.62 9.65 3.25 9.65Q2.88 9.65 2.62 9.38Q2.35 9.12 2.35 8.75Q2.35 8.38 2.61 8.11L4.73 6Z"/></symbol><symbol id="s-mark-warn" viewBox="0 0 12 12"><path d="M7 2L7 6.75Q7 7.16 6.71 7.46Q6.41 7.75 6 7.75Q5.59 7.75 5.29 7.46Q5 7.16 5 6.75L5 2Q5 1.59 5.29 1.29Q5.59 1 6 1Q6.41 1 6.71 1.29Q7 1.59 7 2ZM7 9.75Q7 10.16 6.71 10.46Q6.41 10.75 6 10.75Q5.59 10.75 5.29 10.46Q5 10.16 5 9.75Q5 9.34 5.29 9.04Q5.59 8.75 6 8.75Q6.41 8.75 6.71 9.04Q7 9.34 7 9.75Z"/></symbol><symbol id="s-arrow-right" viewBox="0 0 12 12"><path d="M6.31 3.44Q6.12 3.26 6.12 3Q6.12 2.74 6.3 2.56Q6.49 2.38 6.75 2.38Q7.01 2.38 7.19 2.56L10.69 6.06Q10.88 6.24 10.88 6.5Q10.88 6.76 10.69 6.94L7.19 10.44Q7.01 10.62 6.75 10.62Q6.49 10.62 6.3 10.44Q6.12 10.26 6.12 10Q6.12 9.74 6.31 9.56L8.74 7.12L1.75 7.12Q1.49 7.12 1.31 6.94Q1.12 6.76 1.12 6.5Q1.12 6.24 1.31 6.06Q1.49 5.88 1.75 5.88L8.74 5.88Z"/></symbol><symbol id="s-arrow-down" viewBox="0 0 12 12"><path d="M6.94 1.31Q7.12 1.49 7.12 1.75L7.12 8.74L9.56 6.31Q9.74 6.12 10 6.12Q10.26 6.12 10.44 6.3Q10.62 6.49 10.62 6.75Q10.62 7.01 10.44 7.19L6.94 10.69Q6.76 10.88 6.5 10.88Q6.24 10.88 6.06 10.69L2.56 7.19Q2.38 7.01 2.38 6.75Q2.38 6.49 2.56 6.3Q2.74 6.12 3 6.12Q3.26 6.12 3.44 6.31L5.88 8.74L5.88 1.75Q5.88 1.49 6.06 1.31Q6.24 1.12 6.5 1.12Q6.76 1.12 6.94 1.31Z"/></symbol><symbol id="s-arrow-left" viewBox="0 0 12 12"><path d="M5.69 2.56Q5.88 2.74 5.88 3Q5.88 3.26 5.69 3.44L3.26 5.88L10.25 5.88Q10.51 5.88 10.7 6.06Q10.88 6.24 10.88 6.5Q10.88 6.76 10.7 6.94Q10.51 7.12 10.25 7.12L3.26 7.12L5.69 9.56Q5.88 9.74 5.88 10Q5.88 10.26 5.7 10.44Q5.51 10.62 5.25 10.62Q4.99 10.62 4.81 10.44L1.31 6.94Q1.12 6.76 1.12 6.5Q1.12 6.24 1.31 6.06L4.81 2.56Q4.99 2.38 5.25 2.38Q5.51 2.38 5.69 2.56Z"/></symbol><symbol id="s-arrow-up" viewBox="0 0 12 12"><path d="M6.94 1.31L10.44 4.81Q10.62 4.99 10.62 5.25Q10.62 5.51 10.44 5.7Q10.26 5.88 10 5.88Q9.74 5.88 9.56 5.69L7.12 3.26L7.12 10.25Q7.12 10.51 6.94 10.7Q6.76 10.88 6.5 10.88Q6.24 10.88 6.06 10.7Q5.88 10.51 5.88 10.25L5.88 3.26L3.44 5.69Q3.26 5.88 3 5.88Q2.74 5.88 2.56 5.7Q2.38 5.51 2.38 5.25Q2.38 4.99 2.56 4.81L6.06 1.31Q6.24 1.12 6.5 1.12Q6.76 1.12 6.94 1.31Z"/></symbol><symbol id="s-star" viewBox="0 0 12 12"><path d="M6 1.25L7.29 4.72L10.99 4.88L8.09 7.18L9.09 10.75L6 8.7L2.91 10.75L3.91 7.18L1.01 4.88L4.71 4.72Z"/></symbol></svg><!-- /signs -->
+<a class="skip" href="#main">Skip to content</a>
 <header class="bar"><div class="in">
-  <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="26 9 47 87" aria-hidden="true" focusable="false"><path fill="currentColor" d="M41 96H26.25C29.25 88.75 30 85.5 30 73.75C30 63.5 26 53.5 26 46.75C26 41.25 30.5 35.75 40 35.75C54 35.75 50.45 41.5 55.25 44.5C59.25 47 70.75 45.5 70.75 48.25C70.75 51 67.5 51.5 65 51.5C59 51.8 53 52.15 51 52.25C40.07 52.84 40.45 69.23 40.85 86.32C40.92 89.56 41 92.82 41 96ZM29.64 9.73 71.07 20.09C72.01 20.33 72.58 21.28 72.35 22.22C72.33 22.27 72.32 22.33 72.3 22.38C71.48 24.67 69.82 26.47 67.76 27.51L66.85 27.28C68.89 26.2 70.49 24.32 71.16 21.94C71.16 21.94 71.17 21.93 71.17 21.92C71.27 21.52 71.02 21.11 70.62 21.01L69.77 20.8C68.56 20.5 67.35 20.71 66.36 21.3L59.68 25.31C58.8 25.84 57.72 26.03 56.65 25.76L27.45 18.47C26.92 18.33 26.59 17.79 26.73 17.25L28.42 10.46C28.56 9.93 29.1 9.6 29.64 9.73ZM29.52 20.53 56.9 27.37C56.11 30.14 56.84 32.79 58.65 33.45C60.6 34.16 63.06 32.31 64.14 29.33C64.92 27.21 64.79 25.09 63.95 23.78L66.59 22.2C67.06 24.15 66.9 26.58 66.02 29.01C65.33 30.89 64.31 32.49 63.13 33.67L63.16 33.64C62.32 34.47 61.08 34.86 59.85 34.55L31.88 27.56C29.47 26.96 28 24.51 28.61 22.1L28.91 20.89C28.98 20.62 29.25 20.46 29.52 20.53ZM48.75 44.25C48.75 42.46 47.29 41 45.5 41C43.71 41 42.25 42.46 42.25 44.25C42.25 46.04 43.71 47.5 45.5 47.5C47.29 47.5 48.75 46.04 48.75 44.25ZM44.01 32.14C43.7 32.65 43.14 33 42.5 33H41.75V34.25H38.5V33H38C37.59 33 37.25 32.66 37.25 32.25V30.45ZM63.12 25.15C63.66 26.48 63.36 28.54 62.37 30.15C61.39 31.76 59.99 32.5 58.97 31.95C57.95 31.4 57.58 29.7 58.07 27.82C58.1 27.48 58.62 27.51 58.59 27.86C58.31 29.06 58.6 30.14 59.3 30.51C60.01 30.88 60.95 30.43 61.6 29.43C62.26 28.42 62.46 27.1 62.09 26.21C61.39 25.53 62.41 24.47 63.12 25.15Z"/></svg>BigBrotr</a>
-  <nav aria-label="Site"><a href="docs-article.html" aria-current="page">Documents</a><a href="https://github.com/BigBrotr/bigbrotr/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></nav>
+  <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12.42 32H3.22C2.61 29.18 2 26.62 2 24.55C2 21.17 4.77 17.78 10.62 17.78C19.23 17.78 17.05 21.32 20 23.17C22.46 24.71 29.54 23.78 29.54 25.48C29.54 27.17 27.54 27.48 26 27.48C25.38 27.48 21.08 27.54 19.08 27.54C15.73 27.54 13.64 29.19 12.42 32ZM3.93 1.77 29.43 8.15C30.01 8.29 30.36 8.88 30.21 9.46C30.21 9.49 30.19 9.53 30.18 9.56C29.68 10.97 28.66 12.07 27.39 12.71L26.64 12.53C26.56 12.89 26.45 13.27 26.32 13.64C25.9 14.79 25.27 15.78 24.54 16.51L24.56 16.49C24.04 17 23.28 17.24 22.52 17.05L5.31 12.75C3.83 12.37 2.93 10.87 3.3 9.39L3.47 8.68C3.51 8.51 3.68 8.41 3.85 8.45L20.7 12.67C20.23 14.36 20.68 15.96 21.79 16.37C22.98 16.8 24.5 15.67 25.17 13.83C25.64 12.53 25.56 11.22 25.05 10.42L26.67 9.44C26.87 10.29 26.88 11.27 26.69 12.3C27.75 11.74 28.61 10.8 29.05 9.62C29.06 9.6 29.06 9.58 29.07 9.57C29.13 9.32 28.98 9.07 28.73 9.01L28.16 8.86C27.42 8.68 26.67 8.81 26.06 9.17L22.46 11.33C21.92 11.66 21.26 11.78 20.6 11.61L2.6 7.11C2.27 7.03 2.07 6.69 2.15 6.36L3.18 2.22C3.27 1.89 3.6 1.69 3.93 1.77ZM16 23.02C16 21.91 15.1 21.02 14 21.02C12.9 21.02 12 21.91 12 23.02C12 24.12 12.9 25.02 14 25.02C15.1 25.02 16 24.12 16 23.02ZM12.12 15.48H12.92V16.78H8.62V14.6Z"/></svg>BigBrotr</a>
+  <nav aria-label="Site"><a href="docs-article.html" aria-current="page">Documents</a><a href="https://github.com/BigBrotr/bigbrotr/blob/dev/CHANGELOG.md">Changelog</a><a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></nav>
   <span class="end">documents for 0.4.0</span>
 </div></header>
 
@@ -41,7 +41,7 @@
         <li><a href="#">Relays and networks</a></li>
         <li><a href="docs-article.html" aria-current="page">Storage levels and provenance</a></li>
         <li><a href="#">Memory, disk and bandwidth</a></li>
-        <li><a href="#">Census and NIP-66 <span class="tag since">since <span class="d">v0.4</span></span></a></li>
+        <li><a href="#">Census and NIP-66</a></li>
         <li><a href="#">Who may read: access</a></li>
       </ul>
     </div>
@@ -63,7 +63,7 @@
         <li><a href="#">Not seen and unknown</a></li>
         <li><a href="#">SQL views</a></li>
         <li><a href="api-docs.html">HTTP API</a></li>
-        <li><a href="#">Export and import <span class="tag since">since <span class="d">v0.4</span></span></a></li>
+        <li><a href="#">Export and import</a></li>
       </ul>
     </div>
     <div>
@@ -85,7 +85,7 @@
   <ol class="crumbs" aria-label="Where this page is"><li><a href="#">Documents</a></li><li><a href="#">Configure</a></li><li aria-current="page">Storage levels and provenance</li></ol>
   <h1>Storage levels and provenance</h1>
   <p class="lede">For each kind of event, you choose how much BigBrotr stores: all of it, all but the content, only the facts that count and date it, or nothing. Separately, you choose whether BigBrotr records every relay that had each event. Both choices are lines in <code>bigbrotr.toml</code>. A change applies to new rows. No change of the file deletes a row.</p>
-  <ul class="pagefacts">
+  <ul class="inline pagefacts">
     <li>describes BigBrotr <span class="d">0.4.0</span></li>
     <li>keys <span class="d">collect.kinds</span>, <span class="d">collect.provenance</span>, <span class="d">collect.keep</span></li>
     <li>changed <span class="d"><span class="nowrap">2027-05-30</span></span></li>
@@ -104,8 +104,8 @@
     <li><a href="#reference">Reference</a></li>
   </ol>
   <div class="aside">
-    <p>Applies to <span class="d">0.4.0</span>. For 0.3, see <a href="#">0.3 documents</a>.</p>
-    <p><a href="https://github.com/BigBrotr/bigbrotr/blob/main/docs/configure/levels.md">Edit this page</a></p>
+    <p>Applies to <span class="d">0.4.0</span>.</p>
+    <p><a href="https://github.com/BigBrotr/bigbrotr/blob/dev/docs/configure/levels.md">Edit this page</a></p>
   </div>
 </aside>
 
@@ -117,46 +117,46 @@
 <table class="tbl rows">
   <thead><tr><th>Level</th><th>Stored</th><th>What you can still do</th><th class="num">In <code>bb.event</code></th></tr></thead>
   <tbody>
-    <tr><td class="lead">full</td><td class="w br" data-k="stored">every field</td><td class="w br" data-k="you can">return the signed event; compute the id again; read the text</td><td class="num br" data-k="in bb.event">about <span class="d">1,150</span> <span class="unit">B</span></td></tr>
-    <tr><td class="lead">lean</td><td class="w br" data-k="stored">every field except <code>content</code>; <code>content_bytes</code> keeps its size</td><td class="w br" data-k="you can">see who, when, which kind, and the tags (replies, mentions, hashtags); verify the signature again</td><td class="num br" data-k="in bb.event">about <span class="d">106</span> <span class="unit">B, plus the tags</span></td></tr>
-    <tr><td class="lead">meta</td><td class="w br" data-k="stored"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code> only</td><td class="w br" data-k="you can">count and date events per kind and per author</td><td class="num br" data-k="in bb.event">about <span class="d">42</span> <span class="unit">B</span></td></tr>
-    <tr><td class="lead">skip</td><td class="w br" data-k="stored">nothing; the session counts the events, then drops them</td><td class="w br" data-k="you can">nothing; coverage of the kind is <code>unknown</code>, reason <code>kind_skipped</code></td><td class="num br" data-k="in bb.event"><span class="d">0</span> <span class="unit">B</span></td></tr>
+    <tr><td class="lead">full</td><td class="w br" data-k="stored">every field</td><td class="w br" data-k="you can">return the signed event; compute the id again; read the text</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 1,150<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">lean</td><td class="w br" data-k="stored">every field except <code>content</code>; <code>content_bytes</code> keeps its size</td><td class="w br" data-k="you can">see who, when, which kind, and the tags (replies, mentions, hashtags); verify the signature again</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 106<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">meta</td><td class="w br" data-k="stored"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code> only</td><td class="w br" data-k="you can">count and date events per kind and per author</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 42<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">skip</td><td class="w br" data-k="stored">nothing; the session counts the events, then drops them</td><td class="w br" data-k="you can">nothing; coverage of the kind is <code>unknown</code>, reason <code>kind_skipped</code></td><td class="num br kv" data-k="bb.event">0<span class="unit">&nbsp;B</span></td></tr>
   </tbody>
 </table>
-<p class="cap">Bytes per event in the table of events, before sightings and derived tables. Estimates from the plan, not measured on 0.4.0. <span class="tag mock">mockup</span></p>
+<p class="cap">Bytes per event in the table of events, before sightings and derived tables. A lean event also stores its tags. Estimates, not measured on 0.4.0. <span class="tag mock">mockup</span></p>
 
 <p>The levels are ordered: <code>full</code>, then <code>lean</code>, then <code>meta</code>. When one event arrives again at another level, the richer row is kept.</p>
 
-<div class="notice"><span class="mark">·</span><div><p><b>meta keeps no signature.</b> Without it, nobody can check later that this key signed this id. If you may need that proof, use <code>lean</code>: it keeps the tags and the signature and drops only the content.</p></div></div>
+<div class="notice"><div><p><b>meta keeps no signature.</b> Without it, nobody can check later that this key signed this id. If you may need that proof, use <code>lean</code>: it keeps the tags and the signature and drops only the content.</p></div></div>
 
 <h2 id="rules">Choose a level per kind<a class="hash" href="#rules" aria-label="Link to this section">#</a></h2>
 <p>Levels are set in the table <a href="#" title="Configuration key"><code>collect.kinds</code></a>. On the left of each line is a kind (<code>"7"</code>), a closed range (<code>"30000-30099"</code>), or a NIP-01 class: <code>regular</code>, <code>replaceable</code>, <code>ephemeral</code> or <code>addressable</code>. The key <code>default</code> sets the level of every kind that no line names.</p>
 
-<figure class="file">
-  <figcaption><span class="fn">bigbrotr.toml</span><span>TOML · excerpt</span></figcaption>
-<pre class="code">[<span class="k">collect.kinds</span>]
-default = <span class="s">"lean"</span>           <span class="c"># a kind that no line names</span>
-<span class="s">"0"</span> = <span class="s">"full"</span>               <span class="c"># profiles</span>
-<span class="s">"1"</span> = <span class="s">"full"</span>               <span class="c"># notes</span>
-<span class="s">"3"</span> = <span class="s">"full"</span>               <span class="c"># follow lists</span>
-<span class="s">"10002"</span> = <span class="s">"full"</span>           <span class="c"># relay lists</span>
-<span class="s">"7"</span> = <span class="s">"meta"</span>               <span class="c"># reactions: who, when, which kind</span>
-ephemeral = <span class="s">"skip"</span>         <span class="c"># 20000-29999: counted, never stored</span></pre>
+<figure class="code">
+  <figcaption><span>bigbrotr.toml</span><span class="lang">TOML&nbsp;· excerpt</span></figcaption>
+<pre class="code">[collect.kinds]
+default = "lean"           <span class="c"># a kind that no line names</span>
+"0" = "full"               <span class="c"># profiles</span>
+"1" = "full"               <span class="c"># notes</span>
+"3" = "full"               <span class="c"># follow lists</span>
+"10002" = "full"           <span class="c"># relay lists</span>
+"7" = "meta"               <span class="c"># reactions: who, when, which kind</span>
+ephemeral = "skip"         <span class="c"># 20000-29999: counted, never stored</span></pre>
 </figure>
 
 <p>The most specific line wins. A kind is more specific than a range, a narrow range more than a wide one, a range more than a class, and every line more than <code>default</code>. So the order of the lines does not matter. Two ranges that overlap, where neither holds the other, are an error.</p>
 <p>To see which line decides a kind, give the kinds to <a href="#" title="Command reference"><code>bigbrotr config check</code></a>:</p>
 
-<pre class="term"><span class="p">$&nbsp;</span><span class="cmd">bigbrotr config check --kind 1,4,7,1059,30023,20001</span>
+<!-- term:docs-kinds:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr config check --kind 1,4,7,1059,30023,20001
 <span class="ok">✓</span> <b>bigbrotr.toml is valid.</b> 14 keys set, 38 from defaults <span class="dim">·</span> hash 3c1f9a02
 
-  <span class="dim">kind   level  line                  class</span>
+  kind   level  line                  class
   1      full   "1" = "full"          regular
   4      lean   default = "lean"      regular
   7      meta   "7" = "meta"          regular
   1059   lean   default = "lean"      regular
   30023  lean   default = "lean"      addressable
-  20001  skip   ephemeral = "skip"    ephemeral</pre>
+  20001  skip   ephemeral = "skip"    ephemeral</pre><!-- /term -->
 
 <h2 id="change">Change the level of a kind<a class="hash" href="#change" aria-label="Link to this section">#</a></h2>
 <p>This example starts from a file that stores kind 4 at <code>full</code> (<code>"4" = "full"</code>). It lowers kind 4 to <code>lean</code>, then frees the space that the old content used.</p>
@@ -167,7 +167,7 @@ ephemeral = <span class="s">"skip"</span>         <span class="c"># 20000-29999:
   </li>
   <li>
     <p><b>Check the file.</b> <code>config check</code> prints the effect of each change on the rows already stored. It writes nothing.</p>
-<pre class="term"><span class="p">$&nbsp;</span><span class="cmd">bigbrotr config check</span>
+<!-- term:docs-level-change:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr config check
 <span class="ok">✓</span> <b>bigbrotr.toml is valid.</b> 14 keys set, 38 from defaults <span class="dim">·</span> hash 3c1f9a02
 <span class="warn">!</span> <b>It changes what is collected.</b> The roles still run 5b7d20e8.
 
@@ -179,23 +179,23 @@ ephemeral = <span class="s">"skip"</span>         <span class="c"># 20000-29999:
     docker compose restart collect
                             apply the file
     bigbrotr prune --kind 4 --to lean --dry-run
-                            what deleting the old content frees</pre>
+                            what deleting the old content frees</pre><!-- /term -->
   </li>
   <li>
     <p><b>Restart collect.</b> The role reads the file when it starts. Open live sessions end as <code>interrupted</code>, and collect asks the relays again for the gap, so no event is lost.</p>
-<pre class="term"><span class="p">$&nbsp;</span><span class="cmd">docker compose restart collect</span></pre>
+<!-- term:docs-restart:colour --><pre class="term cols-80 l69"><span class="p">$</span> docker compose restart collect</pre><!-- /term -->
   </li>
   <li>
-    <p><b>Free the space, if you want it back.</b> <span class="tag since">since <span class="d">v0.4</span></span> <a href="#" title="Command reference"><code>bigbrotr prune</code></a> shows what it would delete, then asks you to type the object it touches: here the kind.</p>
-<pre class="term"><span class="p">$&nbsp;</span><span class="cmd">bigbrotr prune --kind 4 --to lean</span>
-<b>prune</b> · kind 4 full → lean · 12,804,117 rows
-  frees     about 9.8 GB of content <span class="dim">(from part statistics)</span>
+    <p><b>Free the space, if you want it back.</b> <a href="#" title="Command reference"><code>bigbrotr prune</code></a> shows what it would delete, then asks you to type the object it touches: here the kind.</p>
+<!-- term:docs-prune:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
+<b>prune</b> <span class="dim">·</span> kind 4 full → lean <span class="dim">·</span> 12,804,117 rows
+  frees     about 9.8 GB of content (from part statistics)
   keeps     id, pubkey, kind, created_at, tags, sig, content_bytes
   runs      one partition at a time, when the governor gives credit
 
 Type the kind to confirm: 4
-<span class="ok">✓</span> queued · job 8812 · follow it: <b>bigbrotr status maintain</b></pre>
-    <div class="notice warn"><span class="mark">!</span><div><p><b>prune is the only command that deletes rows.</b> It stops while <code>bigbrotr.toml</code> still stores the kind at the old level, because the rows would come back full the next time each event arrives. Outside a terminal it needs <code>--confirm=&lt;object&gt;</code>, the object it touches: here <code>--confirm=4</code>. With <code>--until</code>, which sets the upper bound of the rows it deletes, the object is the <code>--until</code> value.</p></div></div>
+<span class="ok">✓</span> queued <span class="dim">·</span> job 8812 <span class="dim">·</span> follow it: <b>bigbrotr status maintain</b></pre><!-- /term -->
+    <div class="notice warn"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>prune is the only command that deletes rows.</b> It stops while <code>bigbrotr.toml</code> still stores the kind at the old level, because the rows would come back full the next time each event arrives. Outside a terminal it needs <code>--confirm=&lt;object&gt;</code>, the object it touches: here <code>--confirm=4</code>. With <code>--until</code>, which sets the upper bound of the rows it deletes, the object is the <code>--until</code> value.</p></div></div>
   </li>
 </ol>
 
@@ -205,31 +205,31 @@ Type the kind to confirm: 4
 <h2 id="provenance">Provenance: all or off<a class="hash" href="#provenance" aria-label="Link to this section">#</a></h2>
 <p>Provenance is the set of sightings of an event: which relay had it, first seen when, and how (<code>live</code>, <code>req</code>, <code>neg</code> or <code>import</code>). With <a href="#" title="Configuration key"><code>collect.provenance</code></a> at <code>"all"</code>, the default, BigBrotr writes one sighting per event, relay and method. With <code>"off"</code>, it writes no sighting and keeps no link between an event and a relay.</p>
 
-<table class="tbl rows">
+<table class="tbl rows eq">
   <thead><tr><th>Question</th><th><code>"all"</code></th><th><code>"off"</code></th></tr></thead>
   <tbody>
-    <tr><td class="w lead">Which relays had this event, and since when?</td><td class="state ok br w" data-k="all"><i class="lens"></i>answered</td><td class="state unknown br w" data-k="off"><i class="lens"></i>not recorded</td></tr>
-    <tr><td class="w lead">Did this relay not have it?</td><td class="state ok br w" data-k="all"><i class="lens"></i>answered where a session covered the time</td><td class="state unknown br w" data-k="off"><i class="lens"></i>not recorded</td></tr>
-    <tr><td class="w lead">Did the event leave a relay, or come back?</td><td class="state ok br w" data-k="all"><i class="lens"></i>answered by the audit</td><td class="state unknown br w" data-k="off"><i class="lens"></i>not recorded</td></tr>
-    <tr><td class="w lead">The event itself, at its level</td><td class="state ok br w" data-k="all"><i class="lens"></i>stored</td><td class="state ok br w" data-k="off"><i class="lens"></i>stored</td></tr>
+    <tr><td class="w lead">Which relays had this event, and since when?</td><td class="state ok br w" data-k="all"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>answered</td><td class="state unknown br w" data-k="off"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>not recorded</td></tr>
+    <tr><td class="w lead">Did this relay not have it?</td><td class="state ok br w" data-k="all"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>answered where a session covered the time</td><td class="state unknown br w" data-k="off"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>not recorded</td></tr>
+    <tr><td class="w lead">Did the event leave a relay, or come back?</td><td class="state ok br w" data-k="all"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>answered by the audit</td><td class="state unknown br w" data-k="off"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>not recorded</td></tr>
+    <tr><td class="w lead">The event itself, at its level</td><td class="state ok br w" data-k="all"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>stored</td><td class="state ok br w" data-k="off"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>stored</td></tr>
   </tbody>
 </table>
 
 <p>You can turn provenance off and on again. Sightings that exist stay. For the time when it was off, every surface says <em>not recorded</em>, never <code>0</code> relays: in the API, <code>coverage</code> is <code>null</code> and each relay has the reason <code>not_recorded</code>.</p>
 
-<div class="notice"><span class="mark">·</span><div><p><b>Off is a choice for people who want only the events.</b> <code>bigbrotr config check</code> prints a warning that lists what the web pages and the API will show as not recorded.</p></div></div>
+<div class="notice"><div><p><b>Off is a choice for people who want only the events.</b> <code>bigbrotr config check</code> prints a warning that lists what the web pages and the API will show as not recorded.</p></div></div>
 
-<h2 id="keep">Keep fewer months <span class="tag since">since <span class="d">v0.4</span></span><a class="hash" href="#keep" aria-label="Link to this section">#</a></h2>
+<h2 id="keep">Keep fewer months<a class="hash" href="#keep" aria-label="Link to this section">#</a></h2>
 <p>The file never deletes rows, with one exception that is off by default: <a href="#" title="Configuration key"><code>collect.keep</code></a>. When you set it, the <code>maintain</code> role deletes whole months that ended more than that long ago.</p>
 
-<figure class="file">
-  <figcaption><span class="fn">bigbrotr.toml</span><span>TOML · excerpt</span></figcaption>
-<pre class="code">[<span class="k">collect</span>]
-keep = <span class="s">"180d"</span>     <span class="c"># delete whole months older than 180 days</span>
-             <span class="c"># absent: keep every month</span></pre>
+<figure class="code">
+  <figcaption><span>bigbrotr.toml</span><span class="lang">TOML&nbsp;· excerpt</span></figcaption>
+<pre class="code">[collect]
+keep = "180d"     <span class="c"># delete whole months older than 180 days</span>
+                  <span class="c"># absent: keep every month</span></pre>
 </figure>
 
-<div class="notice warn"><span class="mark">!</span><div><p><b>keep deletes rows without asking.</b> A shorter value removes the months that fall out at the next run of <code>maintain</code>. A longer value brings nothing back. Run <code>bigbrotr config check</code> first: it lists the months that would go.</p></div></div>
+<div class="notice warn"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>keep deletes rows without asking.</b> A shorter value removes the months that fall out at the next run of <code>maintain</code>. A longer value brings nothing back. Run <code>bigbrotr config check</code> first: it lists the months that would go.</p></div></div>
 
 <h2 id="read">What a reader sees<a class="hash" href="#read" aria-label="Link to this section">#</a></h2>
 <p>Every answer names the level, so that a reader never takes a missing field for an empty one. A field that is not stored is <code>null</code>, never an empty string.</p>
@@ -240,23 +240,23 @@ keep = <span class="s">"180d"</span>     <span class="c"># delete whole months o
   <li><a href="#" title="Command reference"><code>bigbrotr event</code></a> prints the level in its first line.</li>
 </ul>
 
-<figure class="file">
-  <figcaption><span class="fn">GET /v1/events/9f1e2a7c…</span><span>JSON · excerpt, a kind 7 event at meta</span></figcaption>
-<div class="scroll-x"><pre class="code">{
-  <span class="k">"event"</span>: {
-    <span class="k">"id"</span>: <span class="s">"9f1e2a7c40d1b58e3f6a92c07d4e1b3a85c6f2097e1d4ab3c58f60e2d7a1b20c"</span>,
-    <span class="k">"pubkey"</span>: <span class="s">"82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2"</span>,
-    <span class="k">"created_at"</span>: <span class="v">1812013977</span>,
-    <span class="k">"kind"</span>: <span class="v">7</span>,
-    <span class="k">"tags"</span>: <span class="v">null</span>,
-    <span class="k">"content"</span>: <span class="v">null</span>,
-    <span class="k">"sig"</span>: <span class="v">null</span>
+<figure class="code">
+  <figcaption><span>GET /v1/events/9f1e2a7c…</span><span class="lang">JSON&nbsp;· excerpt, a kind 7 event at meta</span></figcaption>
+<pre class="code">{
+  "event": {
+    "id": "9f1e2a7c40d1b58e3f6a92c07d4e1b3a85c6f2097e1d4ab3c58f60e2d7a1b20c",
+    "pubkey": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
+    "created_at": 1812013977,
+    "kind": 7,
+    "tags": null,
+    "content": null,
+    "sig": null
   },
-  <span class="k">"level"</span>: <span class="s">"meta"</span>,
-  <span class="k">"content_bytes"</span>: <span class="v">null</span>,
+  "level": "meta",
+  "content_bytes": null,
   <span class="c">…</span>
-  <span class="k">"as_of"</span>: <span class="s">"2027-06-03T09:14:03.104Z"</span>
-}</pre></div>
+  "as_of": "2027-06-03T09:14:03.104Z"
+}</pre>
 </figure>
 
 <h2 id="reference">Reference<a class="hash" href="#reference" aria-label="Link to this section">#</a></h2>
@@ -273,15 +273,15 @@ keep = <span class="s">"180d"</span>     <span class="c"># delete whole months o
   <a class="prev" href="#"><span>Previous</span><b>Relays and networks</b></a>
   <a class="next" href="#"><span>Next</span><b>Memory, disk and bandwidth</b></a>
 </nav>
-<p class="edit">Something wrong or not clear on this page? <a href="https://github.com/BigBrotr/bigbrotr/blob/main/docs/configure/levels.md">Edit <code>docs/configure/levels.md</code></a> or <a href="https://github.com/BigBrotr/bigbrotr/issues/new">open an issue</a>.</p>
+<p class="edit">Something wrong or not clear on this page? <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/docs/configure/levels.md">Edit <code>docs/configure/levels.md</code></a> or <a href="https://github.com/BigBrotr/bigbrotr/issues/new">open an issue</a>.</p>
 
 </article>
 </div>
 
 <footer class="foot-web"><div class="wrap">
-  <p class="ver">This page describes <b>BigBrotr <span class="d">0.4.0</span></b> · other versions: <a href="#">0.3</a></p>
-  <p>Built from <code>docs/</code> at <span class="d">3f2a9c1</span> · MIT licence · <a href="https://github.com/BigBrotr/bigbrotr/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></p>
+  <p class="ver">This page describes <b>BigBrotr <span class="d">0.4.0</span></b></p>
+  <p>Built from <code>docs/</code> at <span class="d">3f2a9c1</span>&nbsp;· MIT licence&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/CHANGELOG.md">Changelog</a>&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></p>
+  <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
-<div class="flag">specimen · every number is a mockup</div>
 </body>
 </html>

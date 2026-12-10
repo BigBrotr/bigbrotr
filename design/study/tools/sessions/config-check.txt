@@ -5,7 +5,7 @@ $ bigbrotr config check
   levels      full: 0, 1, 3, 10002 {dim}·{/} meta: 7 {dim}·{/} skip: 20000-29999
               lean: every other kind
   provenance  all
-  memory      32GB: collect 12.8 GB {dim}·{/} ClickHouse 14.7 GB {dim}·{/} serve 1.6 GB
+  memory      "32GB": collect 12.8 GB {dim}·{/} ClickHouse 14.7 GB {dim}·{/} serve 1.6 GB
               census 1.3 GB {dim}·{/} maintain 1.3 GB {dim}·{/} PostgreSQL 0.3 GB
   roles       collect, census, serve and maintain run this file (3c1f9a02)
 
