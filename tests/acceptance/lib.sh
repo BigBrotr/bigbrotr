@@ -140,11 +140,14 @@ down_all() {
   for d in $ACC_DIRS; do (cd "$d" && docker compose down --remove-orphans > /dev/null 2>&1) || true; done
 }
 
-# run_migrate DIR [ARGS]: the service `migrate` of that installation, as `docker compose up -d` runs it (it has every
-# engine secret, docs/spec/deploy.md#secrets), at most 1,800 s; returns its exit code, its output on stdout.
+# run_migrate DIR [ARGS]: the service `migrate` of that installation with its own command, as `docker compose up -d`
+# runs it (it has every engine secret, docs/spec/deploy.md#secrets), at most 1,800 s; returns its exit code, its output
+# on stdout. ARGS replace the command. --no-deps: the engines must already run (start them with `up DIR clickhouse
+# postgres` or `docker compose up -d --wait clickhouse postgres` first); compose never recreates an engine here, so an
+# engine setting such as SYSTEM STOP MERGES stays.
 run_migrate() {
   d=$1; shift
-  (cd "$d" && timeout 1800 docker compose run --rm -T migrate migrate "$@" < /dev/null 2>&1)
+  (cd "$d" && timeout 1800 docker compose run --rm --no-deps -T migrate "$@" < /dev/null 2>&1)
 }
 
 # bb DIR ARGS: a command of the product in that installation, through its wrapper.
