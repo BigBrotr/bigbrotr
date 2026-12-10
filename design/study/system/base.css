@@ -90,7 +90,7 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
    the same tile is the pattern of the charts. It is never a texture and never a value. */
 .hatch { background: var(--hatch); }
 /* Words on a hatch stand on a solid ground of the full height: the hatch starts cleanly after the words. */
-.on-hatch { display: inline-block; background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); margin-right: var(--s-5); }   /* at least 24 px of hatch after the words */
+.on-hatch { display: inline-block; vertical-align: top; background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); margin-right: var(--s-5); }   /* at least 24 px of hatch after the words */
 .tbl td.hatch > .on-hatch { padding-top: var(--cell); padding-bottom: var(--cell); }
 .tbl.dense td.hatch > .on-hatch { padding-top: var(--s-1); padding-bottom: var(--s-1); }
 /* a phrase for "not known": the text face, muted, upright */

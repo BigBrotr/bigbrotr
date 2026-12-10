@@ -92,7 +92,7 @@ python3 study/tools/build.py --check                  # the checks only: what th
 uv run --with fonttools --with skia-pathops --with uharfbuzz study/tools/mark.py   # the mark, the wordmark, the lockups
 uv run --with cairosvg --with pillow --with numpy --with playwright --with fonttools --with skia-pathops --with uharfbuzz \
     study/tools/mark_px.py --overlap --share                                       # the pixel views, the overlap with the original, the share image
-uv run --with fonttools brand/tools/build.py                                       # after the mark changes: the files of brand/svg/
+python3 brand/tools/build.py                                                      # after the mark changes: the copies in brand/ (--check: are they current?)
 uv run --with playwright python3 study/tools/frames.py                             # after a product page changes: the height of each frame
 uv run --with playwright --with pillow python3 study/tools/screens.py              # the screenshots in screens/: this file, the page cards, the picture on the web page
 ```

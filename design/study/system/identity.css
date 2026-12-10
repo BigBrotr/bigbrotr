@@ -28,7 +28,7 @@
 @media (max-width: 640px) {
   .id-cons-fig, .id-cam { padding: var(--s-3); }
   .id-cons-fig svg { min-width: 560px; }
-  .id-cam svg { min-width: 760px; }
+  .id-cam svg { min-width: 800px; }   /* labels of 1.25 units in a view of 83: 12 px at 800 px */
 }
 .id-changed { min-width: 640px; }
 
@@ -46,7 +46,10 @@
 .id-sizes img, .id-apps img, .id-mins img { display: block; }
 .id-sizes figcaption, .id-apps figcaption, .id-mins figcaption { font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); margin-top: var(--s-2); }
 .id-sizes figcaption .w, .id-apps figcaption .w { font-family: var(--font-text); }
-.id-sizes .under figcaption .w { color: var(--err); }
+/* every caption box of a ladder holds two lines, so that the tiles of a row stand on one line */
+.id-sizes figure { display: grid; grid-template-rows: auto calc(2 * var(--lh-xs) + var(--s-2)); }
+/* under the minimum: the cross mark carries the colour, the words stay muted */
+.id-sizes figcaption .sign { margin-right: var(--s-1); }
 
 /* pixel views: one square is one screen pixel */
 .id-px { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--s-5) var(--s-4); margin-top: var(--s-4); }
@@ -55,10 +58,11 @@
 /* clear space */
 .id-clear { display: flex; flex-wrap: wrap; gap: var(--s-5); align-items: center; }
 .id-clear .box { position: relative; padding: 28px; outline: var(--hair) dashed var(--line-strong); outline-offset: 0; line-height: 0; flex: none; }
-.id-clear .box img { display: block; outline: var(--hair) solid var(--accent); }
+.id-clear .box img { display: block; }
 .id-clear .box i { position: absolute; font: 400 var(--text-xs)/1 var(--font-mono); font-style: normal; color: var(--accent); white-space: nowrap; }
-.id-clear .box .t { top: 10px; left: 50%; transform: translateX(-50%); }
-.id-clear .box .l { left: 2px; top: 50%; transform: rotate(-90deg) translateX(50%); transform-origin: left top; }
+/* each label sits in the middle of its band of clear space */
+.id-clear .box .t { top: 14px; left: 50%; transform: translate(-50%, -50%); }
+.id-clear .box .l { left: 14px; top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
 .id-clear p { flex: 1 1 200px; color: var(--ink-2); max-width: 40ch; }
 
 /* one colour */
@@ -71,20 +75,18 @@
 .id-one .violet { background: var(--bb-white); color: var(--bb-violet); }
 @media (max-width: 640px) { .id-one { grid-template-columns: minmax(0, 1fr); } }
 
-/* a busy ground, made from the data colours: the busiest thing the mark will sit on is a chart */
+/* a busy ground in greys: it stands for a photo (light, shadow, edges). It does not use the hatch or the data
+   colours, which keep their own meaning. */
 .id-busy .ground {
   height: 176px; color: var(--bb-white);
   background:
-    radial-gradient(circle at 18% 30%, transparent 0 22px, var(--d2) 22px 24px, transparent 24px),
-    radial-gradient(circle at 70% 64%, transparent 0 30px, var(--d4) 30px 32px, transparent 32px),
-    radial-gradient(circle at 46% 22%, var(--d6) 0 9px, transparent 10px),
-    radial-gradient(circle at 84% 24%, transparent 0 14px, var(--d3) 14px 16px, transparent 16px),
-    radial-gradient(circle at 30% 78%, var(--d5) 0 12px, transparent 13px),
-    radial-gradient(circle at 58% 48%, transparent 0 44px, var(--q3) 44px 46px, transparent 46px),
-    radial-gradient(ellipse 30% 22% at 52% 46%, color-mix(in srgb, var(--bb-white) 70%, transparent) 0 60%, transparent 62%),
-    radial-gradient(circle at 40% 70%, color-mix(in srgb, var(--bb-white) 55%, transparent) 0 18px, transparent 19px),
-    repeating-linear-gradient(115deg, transparent 0 9px, color-mix(in srgb, var(--bb-white) 45%, transparent) 9px 11px),
-    linear-gradient(160deg, var(--q5), var(--bb-night));
+    radial-gradient(ellipse 26% 40% at 50% 52%, color-mix(in srgb, var(--bb-white) 80%, transparent), transparent 75%),
+    radial-gradient(ellipse 38% 30% at 24% 30%, color-mix(in srgb, var(--bb-white) 50%, transparent), transparent 70%),
+    radial-gradient(ellipse 30% 44% at 76% 70%, color-mix(in srgb, var(--bb-white) 38%, transparent), transparent 72%),
+    radial-gradient(circle at 58% 24%, color-mix(in srgb, var(--bb-night) 55%, transparent) 0 18px, transparent 34px),
+    radial-gradient(ellipse 22% 16% at 18% 80%, color-mix(in srgb, var(--bb-night) 60%, transparent), transparent 80%),
+    linear-gradient(118deg, transparent 0 46%, color-mix(in srgb, var(--bb-white) 30%, transparent) 46% 49%, transparent 49%),
+    linear-gradient(160deg, color-mix(in srgb, var(--bb-white) 34%, var(--bb-night)), var(--bb-night));
 }
 .id-busy .ground .id-glyph svg { height: 120px; }
 .id-busy .ground img { display: block; }
@@ -143,21 +145,21 @@
 @media (max-width: 640px) { .id-specs { grid-template-columns: minmax(0, 1fr); } }
 .id-mins { gap: var(--s-5) var(--s-6); }
 .id-barlike {
-  display: inline-flex; align-items: center; gap: var(--s-2); padding: 12px var(--s-4);
-  background: var(--bar-bg); color: var(--bar-ink); font-weight: 700; font-size: var(--text-lg); letter-spacing: -0.01em; border-radius: var(--radius);
+  display: inline-flex; align-items: center; gap: var(--s-2); padding: var(--s-3) var(--s-4);
+  background: var(--bar-bg); color: var(--bar-ink); font-weight: 700; font-size: var(--text-lg); line-height: var(--lh-lg); letter-spacing: -0.02em; border-radius: var(--radius);
 }
 
 /* the lens and the four states */
 .id-lens { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-5) var(--s-6); margin-top: var(--s-4); }
 .id-lens .src-lens { margin: 0; display: grid; justify-items: center; gap: var(--s-2); text-align: center; font-size: var(--text-sm); color: var(--muted); }
 .id-lens .src-lens svg { display: block; width: 112px; height: 112px; color: var(--ink); }
-.id-lens .arrow { font-size: var(--text-h1); color: var(--muted); }
+.id-lens .arrow { font-size: var(--text-h1); line-height: var(--lh-h1); color: var(--muted); }
 .id-lens .states { list-style: none; padding: 0; margin: 0; flex: 1 1 480px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-5) var(--s-4); }
 .id-lens .states li { display: grid; justify-items: start; align-content: start; gap: var(--s-1); }
 .id-lens .states .state { font-size: var(--text-lg); font-weight: 650; display: grid; justify-items: start; gap: var(--s-2); white-space: normal; }
-.id-lens .states .lens { width: 56px; height: 56px; margin: 0; }
+.id-lens .states .lens { width: 48px; height: 48px; margin: 0 0 0 -4px; }   /* 4 px a unit; the disc starts one unit in */
 .id-lens .states small { color: var(--muted); }
-@media (max-width: 640px) { .id-lens .arrow { transform: rotate(90deg); } .id-lens .states { grid-template-columns: repeat(2, minmax(0, 1fr)); } .id-lens .states .lens { width: 40px; height: 40px; } }
+@media (max-width: 640px) { .id-lens .arrow { transform: rotate(90deg); } .id-lens .states { grid-template-columns: repeat(2, minmax(0, 1fr)); } .id-lens .states .lens { width: 36px; height: 36px; margin-left: -3px; } }
 
 /* share image and README */
 .id-share img { width: 100%; border: var(--hair) solid var(--line); border-radius: var(--radius); }
@@ -166,4 +168,6 @@
 .sec .id-readme + pre, .sec pre.code { margin-top: var(--s-4); }
 .id-cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin: var(--s-2) 0 var(--s-5); max-width: var(--measure); }
 .id-cap:last-child { margin-bottom: 0; }
-@media (max-width: 640px) { .id-specs figure { overflow-x: auto; } .id-specs svg { min-width: 520px; } }
+/* The labels of a lockup figure stay at 12 px or more: under 640 px the horizontal figure scrolls in its box,
+   the stacked one fits the width of a phone. */
+@media (max-width: 640px) { .id-specs .stage { padding: var(--s-3); } .id-specs > figure:first-child .scroll-x > svg { min-width: 540px; } }

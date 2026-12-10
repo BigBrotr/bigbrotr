@@ -1,5 +1,5 @@
 /* Extra styles of the foundations page of the specimen. Tokens only. */
-.chip { display: inline-block; width: 12px; height: 12px; border: var(--hair) solid var(--line); border-radius: 1px; margin-right: 0.5em; vertical-align: -1px; }
+.chip { display: inline-block; width: 12px; height: 12px; border: var(--hair) solid var(--line); margin-right: var(--s-2); vertical-align: -1px; }
 .chip.hatch { background-color: var(--well); }
 .sw > .chip { display: block; width: auto; margin-right: 0; }
 .stage h4 { margin: var(--s-4) 0 var(--s-2); color: var(--muted); font-weight: 400; font-size: var(--text-sm); }
@@ -7,13 +7,14 @@
 
 table.contrast { font-size: var(--text-sm); margin-top: 0; }
 table.contrast td, table.contrast th { padding-top: 4px; padding-bottom: 4px; }
+table.contrast td:first-child, table.contrast td:nth-child(6) { white-space: nowrap; }   /* a chip and its token, a sign and its word, never part */
 table.contrast td:nth-child(3) { color: var(--muted); }
 table.contrast td.pass, table.contrast td.fail { white-space: nowrap; font-family: var(--font-mono); }
 table.contrast td.each { color: var(--muted); white-space: normal; }
 table.contrast td.each b { font-weight: 400; color: var(--ink); }
-.contrast-stage { margin-top: var(--s-4); overflow-x: auto; }
+.contrast-stage { margin-top: var(--s-4); }
 .contrast-stage + .contrast-stage { margin-top: 0; border-top: 0; }
-.contrast-stage table { min-width: 860px; }
+.contrast-stage .scroll-x > table { min-width: 860px; }
 
 .type-big { font-size: var(--text-h1); font-weight: 700; letter-spacing: -0.02em; line-height: var(--lh-h1); margin-bottom: var(--s-3); }
 .type-big.d { font-weight: 400; letter-spacing: 0; }
@@ -24,8 +25,8 @@ table.contrast td.each b { font-weight: 400; color: var(--ink); }
 .lens-row h4 { margin: var(--s-2) 0 var(--s-1); }
 .lens-row p { color: var(--ink-2); }
 .lens-row p.d { margin-top: var(--s-2); }
-.lens-big { font-size: 64px; line-height: 1; }
-.lens-big .lens { margin: 0; }
+.lens-big { line-height: 0; }
+.lens-big .sign { margin-left: -4px; }   /* 4 px a unit: the disc starts one unit in, so it stands on the text edge */
 @media (max-width: 800px) { .lens-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .lens-map td { line-height: var(--lh-read); }
 .lens-map { min-width: 760px; }
@@ -34,11 +35,11 @@ table.contrast td.each b { font-weight: 400; color: var(--ink); }
 .hatch-band .on-hatch { padding: 0 var(--s-2); color: var(--muted); font-style: italic; font-size: var(--text-sm); }
 .stage.surface { --hatch-ground: var(--surface); }
 /* a result: the mark takes the colour, the word stays in ink */
-.scroll-x > .spec:has(td.num) { min-width: 640px; }
+.scroll-x > .spec.compare { min-width: 640px; }
 .spec td.pass, .spec td.fail { white-space: nowrap; color: var(--ink); }
 
 .anatomy { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); margin-top: var(--s-4); }
-.anatomy-notes { margin: 0; padding-left: 1.4em; color: var(--ink-2); font-size: var(--text-sm); }
+.anatomy-notes { margin: 0; padding-left: 1.4em; color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-sm); max-width: var(--measure); }
 .anatomy-notes li + li { margin-top: var(--s-1); }
 .steps td { vertical-align: middle; }
 .step { display: block; height: 10px; background: var(--ink); }
@@ -61,7 +62,8 @@ table.contrast td.each b { font-weight: 400; color: var(--ink); }
   .mx.c3 { grid-template-columns: 5.5em repeat(2, minmax(0, 1fr)); }
 }
 .mx > dd > :is(.tabs, .pager, details, .src, .scroll-x, .comp-row, .field-note) { justify-self: stretch; }
-.mx > dd:last-child, .mx > dd:nth-child(3n) { padding-right: 0; }
+/* the last value of a row has no space at its right, so every row of a matrix has one width */
+.mx:not(.c3) > dd, .mx.c3 > dd:nth-child(3n) { padding-right: 0; }
 .mx > .h { padding-top: 0; border-top: 0; font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); }
 .mx .field { width: 100%; max-width: 300px; }
 .mx .pager, .mx .src, .mx details.fold { margin-top: 0; }
@@ -73,7 +75,7 @@ table.contrast td.each b { font-weight: 400; color: var(--ink); }
 .stage > .mx:not(:first-child), .stage > .block + .mx { margin-top: var(--s-4); }
 .stage .block { border-top-color: var(--ink); }
 .notice-stack { display: grid; gap: var(--s-3); }
-.code-pair { display: grid; gap: var(--s-4); }
+.code-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); }
 .code-pair pre { margin: 0; }
 
 /* the focus ring, drawn three times larger: the real rules of base.css under CSS zoom */
@@ -86,6 +88,4 @@ table.contrast td.each b { font-weight: 400; color: var(--ink); }
 /* the four lens blocks end on one line: the glyph and its ASCII form sit at the bottom of each block */
 .lens-row > .block { display: flex; flex-direction: column; }
 .lens-row > .block > p:last-child { margin-top: auto; padding-top: var(--s-2); }
-@media (max-width: 640px) {
-  .contrast-stage::before { content: "scrolls sideways \2192"; display: block; position: sticky; left: 0; width: max-content; padding-bottom: var(--s-1); font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); }
-}
+
