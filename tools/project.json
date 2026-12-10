@@ -9,7 +9,7 @@
   "owner": "VincenzoImp",
   "models": {
     "coordinator": "opus/high",
-    "deep": "opus/high",
+    "deep": "fable/high",
     "review": "opus/high",
     "workers": "opus/medium",
     "light": "opus/medium",
