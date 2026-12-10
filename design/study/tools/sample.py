@@ -37,7 +37,7 @@ ALIASES = 27
 COVERAGE_MONTH = {"month": MONTH, "relays_collected": 1604, "relays_covered": 1301, "partial": 151, "refused": 96,
                   "paused": 11, "not_asked": 45, "weighted_ratio": 0.91, "low_coverage": False, "events": 58212004}
 assert sum(COVERAGE_MONTH[k] for k in ("relays_covered", "partial", "refused", "paused", "not_asked")) == 1604
-RELAYS_COVERED = 1294        # relays_covered of the month for the kind-less form of seen_only_here
+RELAYS_COVERED = 1301        # relays_covered of the month for the kind-less form of seen_only_here
 
 # ---------------------------------------------------------------- the example event
 EID = "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b"

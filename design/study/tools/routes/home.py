@@ -31,7 +31,7 @@ CHARTS = {
 }
 API = {
     "home-events-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
-                        "SELECT day, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
+                        "SELECT day, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
                         "GROUP BY day\nORDER BY day;"),
 }
 
@@ -67,7 +67,7 @@ def overview(operator=True, snapshot=False):
                 "A kind that this installation does not collect is not in the counts."),
         aside=f"complete to {W.day(S.COMPLETE_TO)}", span=6,
         source=W.src(["bb.kind_day"], json="/v1/stats/events?period=month&month=2026-11",
-                     sql="SELECT kind, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-01' AND day < '2026-12-01'\n"
+                     sql="SELECT kind, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-01' AND day < '2026-12-01'\n"
                          "GROUP BY kind\nORDER BY events DESC;"))
     per_day = W.block("ov-days", a("/stats/events?period=day", "Events per day, last 30 days"), W.chart("home-events-day"),
                       aside=f"by <code>created_at</code> day{SEP}complete to {W.day(S.COMPLETE_TO)}")
@@ -79,7 +79,7 @@ def overview(operator=True, snapshot=False):
                 "Each wrap is signed by a fresh random key, so such a key is not a person."),
         aside=f"complete to {W.day(S.COMPLETE_TO)}", span=6,
         source=W.src(["bb.active_authors"], json="/v1/stats/active-authors?period=month&month=2026-11",
-                     sql="SELECT period, start, authors\nFROM bb.active_authors\nWHERE start >= '2026-11-01'\nORDER BY period, start;"))
+                     sql="SELECT period, start, n AS authors\nFROM bb.active_authors\nWHERE start >= '2026-11-01'\nORDER BY period, start;"))
     parts = [("relays_covered", "covered the month", "ok"), ("partial", "partly", "warn"),
              ("refused", "refused", "unknown"), ("paused", "paused", "unknown"), ("not_asked", "not asked", "unknown")]
     meter = "".join(f'<i class="{c}" style="flex:{CM[k]} 1 0" title="{w} {CM[k]:,}"></i>' for k, w, c in parts)

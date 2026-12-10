@@ -18,7 +18,7 @@
   <nav aria-label="Places"><a href="relays.html">Relays</a><a href="events.html">Events</a><a href="coverage.html">Coverage</a><a href="stats.html" aria-current="page">Statistics</a><a href="map.html">Map</a><a href="status.html">Status</a><a href="config.html">Config</a></nav>
   <form class="find" action="/go" role="search"><label class="sr" for="q">Event id, npub, naddr or relay URL</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off"><button>Go</button></form>
 </div></header>
-<div class="ctx"><div class="wrap"><span class="v">BigBrotr <span class="d">0.6.0</span>&nbsp;· config <span class="d">3c1f9a02</span>&nbsp;· data as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17 UTC</span></span><span class="who"><a class="verdict" href="status.html">status <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</span></a>&nbsp;· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span></div></div>
+<div class="ctx"><div class="wrap"><span class="v">BigBrotr <span class="d">0.6.0</span>&nbsp;· config <span class="d">3c1f9a02</span>&nbsp;· data as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><span class="who"><a class="verdict" href="status.html">status <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</span></a>&nbsp;· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span></div></div>
 <main id="main" class="wrap">
 <div class="title">
   <h1>Active authors per day, week and month</h1>
@@ -38,7 +38,7 @@ ORDER BY start;
 <section class="block c-6" id="weeks" aria-labelledby="h-weeks">
   <div class="head"><h2 id="h-weeks">Weekly, the last five weeks</h2></div>
   <table class="tbl dense"><caption>A week starts on Monday, UTC.</caption><thead><tr><th>Week from</th><th class="num">Authors</th></tr></thead><tbody><tr><td><span class="d nowrap">2026-11-02</span></td><td class="num"><span class="d">151,220</span></td></tr><tr><td><span class="d nowrap">2026-11-09</span></td><td class="num"><span class="d">153,904</span></td></tr><tr><td><span class="d nowrap">2026-11-16</span></td><td class="num"><span class="d">155,117</span></td></tr><tr><td><span class="d nowrap">2026-11-23</span></td><td class="num"><span class="d">157,092</span></td></tr><tr><td><span class="d nowrap">2026-11-30</span></td><td class="num"><span class="d">158,330</span></td></tr></tbody></table>
-  <div class="src"><span>bb.active_authors</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17 UTC</span></span><a href="/v1/stats/active-authors?period=week&amp;since=2026-11-02&amp;until=2026-12-06">JSON</a><details><summary>SQL</summary><pre>SELECT start, n AS authors
+  <div class="src"><span>bb.active_authors</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/stats/active-authors?period=week&amp;since=2026-11-02&amp;until=2026-12-06">JSON</a><details><summary>SQL</summary><pre>SELECT start, n AS authors
 FROM bb.active_authors
 WHERE period = &#x27;week&#x27; AND start &gt;= &#x27;2026-11-02&#x27;
 ORDER BY start;</pre></details></div>
