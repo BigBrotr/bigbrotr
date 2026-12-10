@@ -709,8 +709,11 @@ def main():
             sys.exit(0)
         stale_trains(".")
         day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-        done = run("gh", "pr", "list", "--state", "closed", "--base", "dev", "--limit", "200", "--json", "number,headRefName,headRefOid", check=False)
-        if done.returncode == 0:
+        mark = os.path.join(git("rev-parse", "--git-common-dir", cwd="."), "cleanup-day")
+        swept = os.path.exists(mark) and open(mark).read().strip() == day  # the gh call only once a day
+        done = run("gh", "pr", "list", "--state", "closed", "--base", "dev", "--limit", "200", "--json", "number,headRefName,headRefOid",
+                   check=False) if not swept else None
+        if done and done.returncode == 0:
             for path in sweep(".", json.loads(done.stdout or "[]"), day):
                 print("removed the worktree %s: its PR is merged or closed" % path)
         p = run(os.path.join("tools", "promote"), check=False)
