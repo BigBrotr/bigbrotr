@@ -1,28 +1,29 @@
 #!/bin/sh
 # v0.3 exit, row 3 of docs/EXIT.md#v0.3: upgrade and rollback on a data set of minutes.
-#   1. this build installed (init --yes, a file:// backup target), 10 minutes of collect, a backup (backup run);
+#   1. this build (CI artefact `candidate`, docs/spec/code.md#artefacts) installed with `init --yes` and a file://
+#      backup target, 10 minutes of collect, a backup (`backup run`);
 #   2. the documented upgrade (docs/spec/deploy.md#upgrade): `upgrade --from <dir>` to this build with one added
-#      `online` test migration (CANDIDATE_NEXT: the folder with its compose.yaml and SHA256SUMS), config env,
-#      migrate --plan, docker compose up -d, doctor;
+#      `online` test migration (CI artefact `candidate-next`), config env, migrate --plan, docker compose up -d, doctor;
 #   3. the documented rollback (docs/spec/deploy.md#restore): docker compose down, the kept compose.yaml.<old>, a new
 #      data folder (BIGBROTR_DATA=./data-rollback), config env, the engines, `restore` of the backup tagged pre-<new>,
 #      docker compose up -d, doctor.
-# Pass: `doctor` exits 0 after the upgrade and after the rollback, and the row count of each scan view of bb, by the
-# script's own SQL, equals its count at the backup, after the upgrade and after the rollback.
-# So that counts can be equal, collect and census stop before the backup and stay stopped to the end: the script puts
-# them in a Compose profile that is never turned on (compose.override.yaml, the operator's own file).
+# Pass: `doctor` exits 0 after the upgrade and after the rollback, and the count of each scan view of bb of the rows
+# inserted before the backup (`ins` at or before `epoch.ins` of its BACKUP.json; a view with no `ins` column counts
+# every row), by the script's own SQL, equals its count at the backup, after the upgrade and after the rollback.
+# collect and census stop before the backup and stay stopped (the operator's own compose.override.yaml puts them in a
+# profile that is never turned on), so the insert day of the backup holds no row written after it.
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
+# Tools: docker, docker compose, jq, gh, git, sha256sum.
 set -eu
 ACC_NAME=v0.3-upgrade
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
+need docker "docker compose" jq
 ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/upgrade}
-candidate
-test -s "${CANDIDATE_NEXT:-}/compose.yaml" \
-  || acc_fail "no CANDIDATE_NEXT/compose.yaml: set CANDIDATE_NEXT to the folder of this build with one added online test migration"
-new=$(sed -n '1s/.*BigBrotr \([0-9][0-9.]*\).*/\1/p' "$CANDIDATE_NEXT/compose.yaml")
-old=$(sed -n '1s/.*BigBrotr \([0-9][0-9.]*\).*/\1/p' "$CANDIDATE/compose.yaml")
-{ test -n "$new" && test -n "$old"; } || acc_fail "the first line of a compose.yaml names no BigBrotr version"
+nx=$(artefact candidate-next)
+candidate "$nx"; next=$CANDIDATE; new=$VERSION
+candidate ""; old=$VERSION
+[ "$new" != "$old" ] || acc_fail "the candidate-next build has the version of the candidate ($old)"
 trap down_all EXIT
 
 install upgrade; a=$DIR
@@ -33,7 +34,20 @@ sleep 600
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1)
 printf 'services:\n  clickhouse:\n    ports: !reset []\n  collect:\n    profiles: [held]\n  census:\n    profiles: [held]\n' > "$a/compose.override.yaml"
 bb "$a" backup run > "$a/backup.out" || acc_fail "backup run exited $?"
-bb_counts "$a" > "$a/counts.backup"
+bid=$(bb "$a" backup list --json | jq -r '.items | sort_by(.id) | last | .id // empty')
+cut=$(jq -r 'select(.format == "bigbrotr.backup/1") | .epoch.ins // empty' "$ACC_BACKUP/backups/$bid/BACKUP.json" 2> /dev/null || true)
+echo "$cut" | grep -qxE '[0-9]+' || acc_fail "no epoch.ins in BACKUP.json of the backup $bid"
+counts() {  # counts DIR: "<view> <rows>" of each scan view of bb, rows with ins <= cut where the view has ins
+  for v in $(ch "$1" "SELECT name FROM system.tables WHERE database = 'bb' AND engine = 'View'
+                       AND position(create_table_query, '{') = 0 ORDER BY name"); do
+    if [ "$(ch "$1" "SELECT count() FROM system.columns WHERE database = 'bb' AND table = '$v' AND name = 'ins'")" = 1 ]; then
+      echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\` WHERE ins <= $cut")"
+    else
+      echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\`")"
+    fi
+  done
+}
+counts "$a" > "$a/counts.backup"
 test -s "$a/counts.backup" || acc_fail "the database bb has no scan view"
 grep -qv ' 0$' "$a/counts.backup" || acc_fail "every bb view is empty after 10 minutes of collect"
 
@@ -44,14 +58,14 @@ same() {  # same FILE: every view of counts.backup has the same count in FILE
   done < "$a/counts.backup"
 }
 
-mkdir -p "$a/next" && cp "$CANDIDATE_NEXT/compose.yaml" "$CANDIDATE_NEXT/SHA256SUMS" "$a/next/"
+mkdir -p "$a/next" && cp "$next/compose.yaml" "$next/SHA256SUMS" "$a/next/"
 bb "$a" upgrade --from next > "$a/upgrade.out" || acc_fail "upgrade --from exited $?"
 test -s "$a/compose.yaml.$old" || acc_fail "upgrade kept no compose.yaml.$old"
 bb "$a" config env > /dev/null || acc_fail "config env after the upgrade failed"
 bb "$a" migrate --plan > "$a/migrate-plan.out" || acc_fail "migrate --plan failed"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the upgrade failed"
 bb "$a" doctor > "$a/doctor-upgrade.out" || acc_fail "doctor after the upgrade exited $? (want 0)"
-bb_counts "$a" > "$a/counts.upgrade"
+counts "$a" > "$a/counts.upgrade"
 same "after the upgrade" "$a/counts.upgrade" || exit 1
 echo "$ACC_NAME: upgrade $old -> $new: doctor 0, bb counts equal"
 
@@ -65,6 +79,6 @@ bb "$a" config env > /dev/null || acc_fail "config env for the rollback failed"
 bb "$a" restore "pre-$new" --confirm="$id" > "$a/restore.out" || acc_fail "restore pre-$new exited $?"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the rollback failed"
 bb "$a" doctor > "$a/doctor-rollback.out" || acc_fail "doctor after the rollback exited $? (want 0)"
-bb_counts "$a" > "$a/counts.rollback"
+counts "$a" > "$a/counts.rollback"
 same "after the rollback" "$a/counts.rollback" || exit 1
 echo "$ACC_NAME: rollback to $old from backup $id (pre-$new): doctor 0, bb counts equal"

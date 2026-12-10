@@ -11,20 +11,20 @@
 #    (the 3-tick clock of maintain);
 # 3. none in `fail`: collect stopped until status/1 says `fail` (RoleDown), then 10 minutes in `fail`: 0 GETs;
 # 4. none after `docker compose stop`: 10 minutes after it, 0 requests of any kind;
-# 5. notify_url gets `firing` and `resolved` for a forced BackupLate: a bigbrotr.notify/1 body with type firing,
-#    alert BackupLate, its verdict, instance, version, since, value, fix and doc; then `backup run`, and within 5 min
-#    the same alert with type resolved.
-# Step 5 has no defined way to force the alert: BackupLate fires 26 h after the target is set with no backup
-# (docs/spec/flow.md#alerts), and the specification names no clock or test switch of a release build. The script
-# waits BACKUP_LATE_WAIT seconds (default 600) for the firing body, then fails with that line.
+# 5. notify_url gets `firing` and `resolved` for BackupLate, by a drill on this installation: after a backup the
+#    script sets `ended` of the newest `done` job row `backup` 27 h back with its own SQL, so the rule (last successful
+#    backup over 26 h, docs/spec/flow.md#alerts) holds; the firing body is a bigbrotr.notify/1 document with its
+#    verdict, instance, version, since, value, fix and doc; then the script puts the row back and the alert resolves.
+#    The product has no switch for it. Each body is awaited for 10 min at most (the rules run on the 30 s tick).
+# Tools: docker, docker compose, jq, curl, tcpdump, nsenter, sudo, awk.
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
 set -eu
 ACC_NAME=v0.3-alerts
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/alerts}
-{ command -v tcpdump > /dev/null && command -v nsenter > /dev/null; } || acc_fail "tcpdump and nsenter are needed on the host"
-candidate
+need docker "docker compose" jq curl tcpdump nsenter sudo awk
+candidate ""
 sink=acc-alerts-sink
 cleanup() { docker rm -f "$sink" > /dev/null 2>&1 || true; down_all; }
 trap cleanup EXIT
@@ -118,26 +118,31 @@ n=$(count "$s0" "$s1" . .)
 echo "$ACC_NAME: 0 requests in 10 minutes after docker compose stop"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the stop failed"
 
-# 5. A forced BackupLate: firing, then resolved.
-end=$(($(date +%s) + ${BACKUP_LATE_WAIT:-600}))
-fired=""
-while [ "$(date +%s)" -lt "$end" ]; do
-  fired=$(awk -F '\t' '$2 == "POST" && $3 ~ /^\/notify/ { print $4 }' "$a/requests.tsv" \
-    | jq -c 'select(.alert == "BackupLate" and .type == "firing")' 2> /dev/null | head -n 1)
-  [ -n "$fired" ] && break
-  sleep 15
-done
-test -n "$fired" || acc_fail "notify_url got no firing BackupLate: the specification defines no way to force BackupLate in a release build (it fires 26 h after the target is set with no backup)"
-echo "$fired" | jq -e '.format == "bigbrotr.notify/1" and (.verdict | IN("warn", "fail")) and (.instance | length) > 0
-  and (.bigbrotr | length) > 0 and (.since | length) > 0 and (.value | length) > 0 and (.fix | length) > 0 and (.doc | length) > 0' > /dev/null \
-  || acc_fail "the firing BackupLate body is not a full bigbrotr.notify/1 document"
+# 5. BackupLate by a drill (docs/EXIT.md#v0.3 row 15): a backup, then the script sets `ended` of the newest `done`
+#    `backup` job row 27 h back with its own SQL (the rule reads it: docs/spec/flow.md#alerts), waits for the firing
+#    body, puts the row back and waits for the resolved body.
 bb "$a" backup run > /dev/null || acc_fail "backup run exited $?"
-end=$(($(date +%s) + 300)); resolved=""
-while [ "$(date +%s)" -lt "$end" ]; do
-  resolved=$(awk -F '\t' '$2 == "POST" && $3 ~ /^\/notify/ { print $4 }' "$a/requests.tsv" \
-    | jq -c 'select(.format == "bigbrotr.notify/1" and .alert == "BackupLate" and .type == "resolved")' 2> /dev/null | head -n 1)
-  [ -n "$resolved" ] && break
-  sleep 15
-done
-test -n "$resolved" || acc_fail "notify_url got no resolved BackupLate within 5 min of backup run"
+row=$(pg "$a" "SELECT id, ended FROM job WHERE name = 'backup' AND state = 'done' ORDER BY ended DESC LIMIT 1")
+job=${row%% *}; ended=${row#* }
+{ [ -n "$job" ] && [ "$job" != "$row" ]; } || acc_fail "backup run left no done job row 'backup' (docs/spec/data.md#postgresql)"
+restore_row() { pg "$a" "UPDATE job SET ended = '$ended'::timestamptz WHERE id = $job" > /dev/null; }
+trap 'restore_row || true; cleanup' EXIT
+pg "$a" "UPDATE job SET ended = ended - interval '27 hours' WHERE id = $job" > /dev/null || acc_fail "the drill could not set the backup job row back"
+notified() {  # notified TYPE SECONDS: the first bigbrotr.notify/1 body of BackupLate with that type, within SECONDS
+  end=$(($(date +%s) + $2))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    b=$(awk -F '\t' '$2 == "POST" && $3 ~ /^\/notify/ { print $4 }' "$a/requests.tsv" \
+      | jq -c --arg t "$1" 'select(.format == "bigbrotr.notify/1" and .alert == "BackupLate" and .type == $t)' 2> /dev/null | head -n 1)
+    [ -n "$b" ] && { echo "$b"; return 0; }
+    sleep 15
+  done
+  return 1
+}
+fired=$(notified firing 600) || acc_fail "notify_url got no firing BackupLate within 10 min of the backup row set 27 h back"
+echo "$fired" | jq -e '(.verdict | IN("warn", "fail")) and (.instance | length) > 0 and (.bigbrotr | length) > 0
+  and (.since | length) > 0 and (.value | length) > 0 and (.fix | length) > 0 and (.doc | length) > 0' > /dev/null \
+  || acc_fail "the firing BackupLate body is not a full bigbrotr.notify/1 document"
+restore_row || acc_fail "the drill could not put the backup job row back"
+trap cleanup EXIT
+notified resolved 600 > /dev/null || acc_fail "notify_url got no resolved BackupLate within 10 min of the backup row put back"
 echo "$ACC_NAME: notify_url got firing and resolved for BackupLate"

@@ -1,45 +1,50 @@
 #!/bin/sh
 # v0.3 exit, row 7 of docs/EXIT.md#v0.3: the header of the shipped seed list and of the CDN ranges
 # (docs/spec/census.md#seeds). The files are read as shipped; nothing of the product runs. Pass:
-# - config/seeds.txt and config/cdn-ranges.txt: the date in the header (the first YYYY-MM-DD of the comment lines at
-#   the top) is at most 60 days before the tag, and not after it. The tag date: TAG_DATE (YYYY-MM-DD), else the date
-#   of the git tag v0.3.0, else today (the check before the tag);
-# - the seed header names the staging instance, a validation pass of at least 6 h (a header line of the window or the
-#   pass with its length in h or days), the criteria (a line that names them, with the 90% answer share), the network
-#   rate (a number of events per day), the relays per event over the whole staging registry (a number), and the bytes
-#   per kind (header lines that give a kind, its share in % and its bytes per event);
-# - each URL line ends with `# <cumulative share> <mean relays per event>`: the share in (0, 1] and never lower than the
-#   line above, the mean at least 1;
-# - each range line of config/cdn-ranges.txt is an address range with a comment that names its source.
-# The specification fixes the content of the header, not the form of its lines: the patterns above are this
-# script's reading of the content list.
+# - the `# date: YYYY-MM-DD` line of config/seeds.txt and the first line `# date: YYYY-MM-DD` of config/cdn-ranges.txt
+#   are at most 60 days before the tag and not after it (the date of the tag v0.3.0, before it today);
+# - the seed header has the lines of census.md#seeds, in this order, each `# <key>: <value>`: date, staging, criteria,
+#   window (`<start>/<end>`, UTC, at least 6 h), network_rate (a number), relays_per_event (a number), then the
+#   `bytes` lines `<group> <share> <bytes per event>` of the kind groups and `total`;
+# - each URL line ends with `# <cumulative share> <mean relays per event>`: cumulative, so in (0, 1] and never lower
+#   than the line above; a mean over the relays that served an event, so at least 1;
+# - each range line of config/cdn-ranges.txt is `<CIDR> <provider> <source URL>`.
+# Tools: awk, git, date.
 set -eu
-fail() { echo "v0.3-seeds: $*" >&2; exit 1; }
+ACC_NAME=v0.3-seeds
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need awk git date
 for f in config/seeds.txt config/cdn-ranges.txt; do
-  test -s "$f" || fail "no $f: the seed list and the CDN ranges are not shipped yet (gates/seeds/, lane census)"
+  test -s "$f" || acc_fail "no $f: the seed list and the CDN ranges are not shipped yet (gates/seeds/, lane census)"
 done
-tag=${TAG_DATE:-$(git log -1 --format=%cs v0.3.0 2> /dev/null || date -u +%F)}
-header() { awk '/^#/ { print; next } { exit }' "$1"; }
-for f in config/seeds.txt config/cdn-ranges.txt; do
-  d=$(header "$f" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | head -n 1)
-  test -n "$d" || fail "$f: the header has no date"
-  age=$(( ($(date -u -d "$tag" +%s) - $(date -u -d "$d" +%s)) / 86400 ))
-  echo "$f: header date $d, $age days before the tag date $tag"
-  { [ "$age" -ge 0 ] && [ "$age" -le 60 ]; } || fail "$f: the header date is not within 60 days before the tag"
-done
-
-h=$(header config/seeds.txt)
-echo "$h" | grep -qi 'staging' || fail "the seed header does not name the staging instance"
-hours=$(echo "$h" | grep -iE 'window|pass' | grep -oiE '[0-9]+(\.[0-9]+)? ?(h|hours?|d|days?)\b' | head -n 1 \
-  | awk '{ n = $0 + 0; print ($0 ~ /d/ ? n * 24 : n) }')
-test -n "$hours" || fail "the seed header gives no length of the validation pass"
-awk -v h="$hours" 'BEGIN { exit !(h >= 6) }' || fail "the validation pass is $hours h (want at least 6 h)"
-echo "$h" | grep -i 'criteria' | grep -q '90 *%' || fail "the seed header does not name the criteria (with the 90% answer share)"
-echo "$h" | grep -qiE '[0-9][0-9,.]* *(distinct )?events (per|a|/) *day' || fail "the seed header gives no network rate in events per day"
-echo "$h" | grep -qiE 'relays per event[^0-9]*[0-9]+(\.[0-9]+)?' || fail "the seed header gives no relays per event over the staging registry"
-{ echo "$h" | grep -qiE 'bytes' && echo "$h" | grep -qiE 'kind[^0-9]*[0-9]+.*[0-9.]+ *%.*[0-9][0-9,.]* *(B|bytes)\b'; } \
-  || fail "the seed header gives no bytes per kind (a kind, its share in %, its bytes per event)"
-
+tag=$(git log -1 --format=%cs v0.3.0 2> /dev/null || date -u +%F)
+h=$(awk '/^#/ { print; next } { exit }' config/seeds.txt)
+keys=$(echo "$h" | sed -n 's/^# \([a-z_]*\): .*/\1/p' | uniq | tr '\n' ' ')
+[ "$keys" = "date staging criteria window network_rate relays_per_event bytes " ] \
+  || acc_fail "the seed header keys are '$keys', want 'date staging criteria window network_rate relays_per_event bytes'"
+val() { echo "$h" | sed -n "s/^# $1: //p"; }
+age() {  # age FILE DATE: fail unless DATE is within 60 days before the tag
+  echo "$2" | grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || acc_fail "$1: the date '$2' is not YYYY-MM-DD"
+  a=$(( ($(date -u -d "$tag" +%s) - $(date -u -d "$2" +%s)) / 86400 ))
+  { [ "$a" -ge 0 ] && [ "$a" -le 60 ]; } || acc_fail "$1: dated $2, $a days before the tag date $tag (want 0 to 60)"
+}
+age config/seeds.txt "$(val date)"
+first=$(head -n 1 config/cdn-ranges.txt)
+case $first in "# date: "*) age config/cdn-ranges.txt "${first#\# date: }" ;; *) acc_fail "the first line of config/cdn-ranges.txt is not '# date: <YYYY-MM-DD>'" ;; esac
+[ -n "$(val staging)" ] || acc_fail "the seed header names no staging instance"
+[ -n "$(val criteria)" ] || acc_fail "the seed header names no criteria"
+w=$(val window)
+utc() { echo "$1" | grep -qE 'Z$' && date -u -d "$1" +%s 2> /dev/null; }
+from=$(utc "${w%%/*}") || from=""
+to=$(utc "${w#*/}") || to=""
+{ [ -n "$from" ] && [ -n "$to" ]; } || acc_fail "the window '$w' is not <start>/<end> in UTC"
+check "$(( to - from ))" ">=" 21600 "the validation window in s"
+val network_rate | grep -qxE '[0-9]+' || acc_fail "network_rate '$(val network_rate)' is not a number of events per day"
+val relays_per_event | grep -qxE '[0-9]+(\.[0-9]+)?' || acc_fail "relays_per_event '$(val relays_per_event)' is not a number"
+val bytes | awk '!/^(encrypted|app|social|other|total) [0-9.]+ [0-9.]+$/ { print "bad bytes line: " $0; bad = 1 }
+                 { seen[$1] = 1 } END { if (!seen["total"]) { print "no bytes line total"; bad = 1 } exit bad }' >&2 \
+  || acc_fail "a '# bytes:' line is not '<group> <share> <bytes per event>' of a kind group of data.md#kind-group-ids, or total is missing"
 grep -E '^wss?://' config/seeds.txt | awk '
   { n++ }
   !match($0, /#[ \t]*[0-9.]+[ \t]+[0-9.]+[ \t]*$/) { printf "line %d has no share and mean\n", n; bad = 1; next }
@@ -47,8 +52,8 @@ grep -E '^wss?://' config/seeds.txt | awk '
     if (s <= 0 || s > 1 || s < last || m < 1) { printf "line %d: share %s, mean %s\n", n, v[1], v[2]; bad = 1 }
     last = s }
   END { if (n == 0) { print "no URL line"; bad = 1 } exit bad }' >&2 \
-  || fail "a URL line of config/seeds.txt lacks a cumulative share in (0, 1] that never falls, or a mean relays per event of at least 1"
-grep -vE '^(#|[[:space:]]*$)' config/cdn-ranges.txt | awk '
-  !/^[0-9a-fA-F:.]+\/[0-9]+[ \t]+#[ \t]*[^ \t]/ { print "no source: " $0; bad = 1 } END { exit bad }' >&2 \
-  || fail "a range of config/cdn-ranges.txt does not name its source"
-echo "v0.3-seeds: $(grep -cE '^wss?://' config/seeds.txt) seed lines, $(grep -cvE '^(#|[[:space:]]*$)' config/cdn-ranges.txt) CDN ranges"
+  || acc_fail "a URL line of config/seeds.txt does not end with '# <cumulative share> <mean relays per event>': a share in (0, 1] that never falls (it is cumulative) and a mean of at least 1"
+sed 1d config/cdn-ranges.txt | grep -vE '^[[:space:]]*$' | awk '
+  !/^[0-9a-fA-F:.]+\/[0-9]+[ \t]+[^ \t]+[ \t]+https?:\/\/[^ \t]+[ \t]*$/ { print "bad range line: " $0; bad = 1 } END { exit bad }' >&2 \
+  || acc_fail "a range line of config/cdn-ranges.txt is not '<CIDR> <provider> <source URL>'"
+echo "$ACC_NAME: $(grep -cE '^wss?://' config/seeds.txt) seed lines, $(sed 1d config/cdn-ranges.txt | grep -cvE '^[[:space:]]*$') CDN ranges"

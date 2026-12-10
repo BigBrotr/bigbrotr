@@ -6,20 +6,24 @@
 # documented steps 3 to 9. Pass:
 # - `backup verify` exits 0;
 # - B's engine passwords differ from A's;
-# - `restore` exits 0 and prints how many events without a restored sighting it removed;
+# - `restore --json` exits 0 and prints bigbrotr.restore/1 with `orphans_removed` (docs/spec/cli.md#backup);
+# - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
+#   restored rows (count() of that partition on B, before any role starts), those of `events` less `orphans_removed`
+#   (over the table: the removed events lie in any partition, and no partition holds more than the manifest); each
+#   PostgreSQL table of `postgres[]` equals its `rows` (docs/spec/deploy.md#backup);
 # - `doctor` exits 0 on B;
-# - the restored rows equal the manifest less that count: for each record table that BACKUP.json names, the rows of
-#   the table on B (the script's own count, the measure of the manifest: rows of active parts) equal the rows that
-#   the manifest names, and events equal them less the removed count;
-# - collect fetches the gap: 10 minutes after B starts, B holds events with created_at between the backup and the
-#   restore, fetched again by req or neg.
+# - collect fetches the gap: 10 minutes after B starts, B holds sightings of this installation (src 0) of events with
+#   created_at between the end of the backup and the start of the restore, written after the restore (their insert day
+#   `ins` at or after the restore day and their first_seen after the restore start).
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
+# Tools: docker, docker compose, jq, gh, git, sha256sum.
 set -eu
 ACC_NAME=v0.3-restore
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
+need docker "docker compose" jq
 ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/restore}
-candidate
+candidate ""
 trap down_all EXIT
 
 install restore-a; a=$DIR
@@ -46,28 +50,42 @@ bb "$b" config env > /dev/null || acc_fail "config env on the new host failed"
 { (cd "$b" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1); } || acc_fail "the engines of the new host did not start"
 bb "$b" restore --list > /dev/null || acc_fail "restore --list exited $?"
 restore_start=$(date +%s)
-rc=0; bb "$b" restore "$id" --confirm="$id" > "$b/restore.out" 2>&1 || rc=$?
-[ "$rc" -eq 0 ] || { tail -n 20 "$b/restore.out" >&2; acc_fail "restore $id exited $rc (want 0)"; }
-removed=$(sed -n 's/.*[^0-9,]\([0-9][0-9,]*\) events without a restored sighting.*/\1/p' "$b/restore.out" | tr -d , | head -n 1)
-test -n "$removed" || acc_fail "restore does not print how many events without a restored sighting it removed"
+rc=0; bb "$b" restore "$id" --confirm="$id" --json > "$b/restore.json" 2> "$b/restore.err" || rc=$?
+[ "$rc" -eq 0 ] || { tail -n 20 "$b/restore.err" >&2; acc_fail "restore $id --json exited $rc (want 0)"; }
+removed=$(jq -r 'select(.format == "bigbrotr.restore/1") | .orphans_removed // empty' "$b/restore.json")
+echo "$removed" | grep -qxE '[0-9]+' || acc_fail "restore --json printed no bigbrotr.restore/1 with orphans_removed"
 echo "$ACC_NAME: restore of $id removed $removed events without a restored sighting"
+
+jq -e '(.tables | length) > 0 and ([.tables[].table] | index("events")) != null and (.postgres | length) > 0' "$manifest" > /dev/null \
+  || acc_fail "BACKUP.json names no partition of events, or no PostgreSQL table"
+jq -r '.tables[] | "\(.table) \(.partition) \(.rows)"' "$manifest" > "$b/manifest-rows.txt"
+ev_want=0; ev_got=0
+while read -r t p want; do
+  if [ -n "$p" ]; then where="WHERE _partition_id = '$p'"; else where=""; fi
+  got=$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\` $where") || acc_fail "count of $t partition $p on B failed"
+  if [ "$t" = events ]; then
+    ev_want=$((ev_want + want)); ev_got=$((ev_got + got))
+    [ "$got" -le "$want" ] || acc_fail "restored events partition $p has $got rows, more than the $want of BACKUP.json"
+  else
+    [ "$got" = "$want" ] || acc_fail "restored $t partition '$p' has $got rows, BACKUP.json $want"
+  fi
+done < "$b/manifest-rows.txt"
+[ "$ev_got" = $((ev_want - removed)) ] || acc_fail "restored events: $ev_got rows, BACKUP.json $ev_want less orphans_removed $removed"
+jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > "$b/manifest-pg.txt"
+while read -r t want; do
+  got=$(pg "$b" "SELECT count(*) FROM \"$t\"") || acc_fail "count of PostgreSQL $t on B failed"
+  [ "$got" = "$want" ] || acc_fail "restored PostgreSQL $t has $got rows, BACKUP.json $want"
+done < "$b/manifest-pg.txt"
+echo "$ACC_NAME: every table and partition of BACKUP.json restored ($(wc -l < "$b/manifest-rows.txt") partitions), events less $removed"
 mv "$b/bigbrotr.toml.restored" "$b/bigbrotr.toml"
 { bb "$b" config check > /dev/null && bb "$b" config env > /dev/null; } || acc_fail "config check or config env with the restored bigbrotr.toml failed"
-
-for t in $(jq -r '[.. | objects | select(has("table") and has("partition") and has("rows")) | .table] | unique | .[]' "$manifest"); do
-  want=$(jq --arg t "$t" '[.. | objects | select(has("table") and has("partition") and has("rows") and .table == $t) | .rows] | add' "$manifest")
-  [ "$t" = events ] && want=$((want - removed))
-  got=$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\`")
-  [ "$got" = "$want" ] || acc_fail "restored $t has $got rows, the manifest less the removed events $want"
-done
-jq -e '[.. | objects | select(has("table") and has("partition") and has("rows")) | .table] | index("events") != null' "$manifest" > /dev/null \
-  || acc_fail "the manifest names no partition of events with its rows"
 
 { (cd "$b" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the restore failed"
 bb "$b" doctor > "$b/doctor.out" || acc_fail "doctor on the new host exited $? (want 0)"
 sleep 600
-gap=$(ch "$b" "SELECT uniqExact(id) FROM bigbrotr.sightings WHERE src = 0 AND method IN ('req', 'neg', 'req_auth', 'neg_auth')
-                 AND created_at >= $backup_end AND created_at < $restore_start
-                 AND first_seen >= fromUnixTimestamp64Milli(toInt64($restore_start * 1000))")
-echo "$ACC_NAME: events of the gap ($backup_end to $restore_start) fetched again by req or neg: $gap"
+gap=$(ch "$b" "SELECT count() FROM (SELECT created_at, id, relay, method, min(first_seen) AS fs, min(ins) AS i
+                 FROM bigbrotr.sightings WHERE src = 0 AND created_at >= $backup_end AND created_at < $restore_start
+                 GROUP BY created_at, id, relay, method, src)
+               WHERE fs >= fromUnixTimestamp64Milli(toInt64($restore_start * 1000)) AND i >= toUInt16(intDiv($restore_start, 86400))")
+echo "$ACC_NAME: sightings of the gap ($backup_end to $restore_start) written after the restore: $gap"
 [ "$gap" -gt 0 ] || acc_fail "collect did not fetch the gap between the backup and the restore"

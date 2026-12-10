@@ -572,7 +572,7 @@ def connections(rows):
 def judge_relay(rounds, rows, health, outcome, nfail, last_answered):
     """The (round, health, round outcome) changes of one active relay, as the census must write them.
     rounds: (round, started_ms, finished_ms, status) in time order, the judged slices; rows: its checks rows (dicts).
-    Readings of the rule, where docs/spec/census.md leaves a choice (each named in the pull request of this check):
+    The rules of docs/spec/census.md#health-evidence and #life-cycle:
     - a census connection belongs to the round its `round` column names; a collect row to the slice that holds `at`;
       a live row counts for every slice that overlaps [at, last_at];
     - every fresh connection is one round outcome, in the order of `at`; a slice with a live row and no fresh
@@ -580,7 +580,8 @@ def judge_relay(rounds, rows, health, outcome, nfail, last_answered):
     - three failed collect connections in a row are one failed round (each further three one more); an answered or
       limited round, and an unknown slice, end that run;
     - a failed or refused connection while a live row overlaps the slice is limited, unless the dial guard refused it;
-    - only an answered round ends a run of failed rounds toward down; limited, refused and unknown rounds leave it."""
+    - "In a row": a failed round adds to the run toward down; an answered or limited round ends it, and so does an
+      unknown round; a refused round neither adds to it nor ends it."""
     out, run = [], 0
     for rid, a, b, status in rounds:
         events = []
@@ -620,6 +621,8 @@ def judge_relay(rounds, rows, health, outcome, nfail, last_answered):
             elif o == "failed":
                 nfail = 1 if health in ("up", "unknown") else nfail + 1
                 new = "flaky" if health in ("up", "unknown") else "down" if nfail >= 3 else health
+            elif o in ("limited", "unknown"):
+                nfail = 0
             if (new, o) != (health, outcome):
                 out.append((rid, new, o))
             health, outcome = new, o
@@ -735,6 +738,16 @@ def self_test():
     b503 = [row("open", 1210000, 5, 1, status="fail", reason="http", http=503, sockets=2)]
     assert judge_relay(rds[4:5], b503, "up", "answered", 0, 1000000) == [(5, "up", "limited")], "503 with a socket: limited"
     assert judge_relay(rds[4:5], b503, "up", "answered", 0, None) == [(5, "flaky", "failed")], "503 after 7 days: failed"
+    # In a row (docs/spec/census.md#life-cycle): a limited round ends the run toward down, a refused round does not.
+    r3 = rds[3:5] + [(6, 1500000, 1800000, "ok")]
+    c = lambda at, rnd, **k: row("open", at, rnd, 1, status="fail", **k)
+    lim = [c(910000, 4, reason="timeout"), c(1210000, 5, reason="timeout"), row("live", 1250000, last=1260000),
+           c(1510000, 6, reason="timeout")]
+    assert judge_relay(r3, lim, "flaky", "failed", 1, None) == [(5, "flaky", "limited"), (6, "flaky", "failed")], \
+        "a limited round ends the run: no down"
+    ref = [c(910000, 4, reason="timeout"), c(1210000, 5, reason="http", http=429), c(1510000, 6, reason="timeout")]
+    assert judge_relay(r3, ref, "flaky", "failed", 1, None) == [(5, "flaky", "refused"), (6, "down", "failed")], \
+        "a refused round leaves the run"
     print("oracle self-test ok")
 
 def main():
