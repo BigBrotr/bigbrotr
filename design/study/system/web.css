@@ -25,6 +25,9 @@
   .bar nav a { padding: var(--s-2); }
 }
 
+/* the snapshot names a JSON resource as text: a long address breaks anywhere */
+.src .json-text { min-width: 0; overflow-wrap: anywhere; }
+
 /* a plain note has no mark: its words take the whole width */
 .notice:not(:has(> .mark)) { grid-template-columns: minmax(0, 1fr); }
 .notice:not(:has(> .mark)) > * { grid-column: 1; }

@@ -448,6 +448,7 @@ class Page:
     state: str = None               # the state this file shows (web.html lists it)
     status: int = 200               # the HTTP status of the page
     footer_extra: str = None
+    snapshot: str = None            # the demo snapshot (web.md#demo): its date; static files, no operator, no search
 
 
 def bar(p):
@@ -460,7 +461,7 @@ def bar(p):
         else:
             links.append(f'<a href="{esc(href(path))}"{cur}>{label}</a>')
     find = ""
-    if not p.home:
+    if not p.home and not p.snapshot:
         find = ('<form class="find" action="/go" role="search"><label class="sr" for="q">Event id, npub, naddr or relay URL</label>'
                 '<input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off">'
                 '<button>Go</button></form>')
@@ -480,14 +481,20 @@ def context(p):
         reason = f" {d(p.verdict_reason)}" if p.verdict_reason else ""
         right = (f'<span class="who"><a class="verdict" href="{href("/status")}">status {lens("verdict", p.verdict, word)}{reason}</a>'
                  f'{SEP}operator <form class="out" action="/logout" method="post"><button>log out</button></form></span>')
+    elif p.snapshot:
+        right = f'<span class="who"><b>snapshot of {day(p.snapshot)}, not live</b></span>'
     elif p.public:
         right = '<span class="who">public mode</span>'
     return f'<div class="ctx"><div class="wrap">{left}{right}</div></div>'
 
 
 def footer(p):
-    lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{SEP}served by <code>serve</code> on {d(S.LISTEN)}"
-             f"{SEP}{'public' if p.public else 'private'} mode</p>"]
+    if p.snapshot:
+        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
+                 "<code>bigbrotr serve snapshot</code></p>"]
+    else:
+        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{SEP}served by <code>serve</code> on {d(S.LISTEN)}"
+                 f"{SEP}{'public' if p.public else 'private'} mode</p>"]
     twin = []
     if p.json:
         twin.append(f'this page as JSON: <a href="{esc(p.json)}"><code>{esc(p.json)}</code></a>')
@@ -496,7 +503,7 @@ def footer(p):
     if twin:
         lines.append("<p>" + SEP.join(twin) + "</p>")
     ends = [a("/about", "About this instance"), '<a href="/docs">API reference</a>']
-    if not p.operator:
+    if not p.operator and not p.snapshot:
         ends.append(a("/login", "operator login"))
     if p.footer_extra:
         ends.append(p.footer_extra)
@@ -509,6 +516,15 @@ THEME_SCRIPT = ('<script>/* specimen only: lets a frame force a theme; the produ
                 'var t=new URLSearchParams(location.search).get("theme");if(t)document.documentElement.dataset.theme=t</script>')
 
 
+def snapshot_body(p):
+    """A snapshot is static files: a JSON twin is not among them, so the source line names its resource as text,
+    and every "as of" is the moment of the snapshot."""
+    if not p.snapshot:
+        return p.body
+    body = re.sub(r'<a href="(/v1/[^"]*)">JSON</a>', r'<span class="json-text">JSON \1</span>', p.body)
+    return body.replace(f"as of {asof()}", f"as of {p.as_of}")
+
+
 def render(p):
     head_script = THEME_SCRIPT
     status_js = '\n<script src="../system/status.js" defer></script>' if p.script else ""
@@ -518,4 +534,4 @@ def render(p):
             + status_js + "\n</head>\n<body>\n"
             '<a class="skip" href="#main">Skip to content</a>\n'
             + bar(p) + "\n" + context(p) + "\n"
-            + f'<main id="main" class="wrap">\n{p.body}\n</main>\n' + footer(p) + "\n</body>\n</html>\n")
+            + f'<main id="main" class="wrap">\n{snapshot_body(p)}\n</main>\n' + footer(p) + "\n</body>\n</html>\n")

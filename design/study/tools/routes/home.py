@@ -40,7 +40,7 @@ KINDS = [(7, "reaction", 23_904_112), (1, "short text note", 15_120_448), (1059,
 CM = S.COVERAGE_MONTH
 
 
-def overview(operator=True):
+def overview(operator=True, snapshot=False):
     h = S.HEALTH
     relays = W.block(
         "ov-relays", a("/relays", "Relays"),
@@ -54,10 +54,11 @@ def overview(operator=True):
                 f"{a('/relays?health=down', W.lens('relay_health', 'down') + ' ' + n(h['down']))}{SEP}"
                 f"{a('/relays?health=unknown', W.lens('relay_health', 'unknown') + ' ' + n(S.HEALTH_UNKNOWN))}. "
                 "A word, not a score: latency never enters it."),
-        aside=f"as of {d('10:42Z')}", span=6,
+        aside=f"as of {d('23:59Z') if snapshot else d('10:42Z')}", span=6,
         source=W.src(["bb.relay"], json="/v1/relays/counts?by=health",
                      sql="SELECT health, count() AS relays\nFROM bb.relay\nWHERE state = 'active'\nGROUP BY health;"))
-    kinds = SEP.join(f"{a(f'/events?kinds={k}', d(k))} {W.big(v)}" for k, nm, v in KINDS[:3])
+    # the snapshot holds no event list: a kind is a plain value there
+    kinds = SEP.join(f"{d(k) if snapshot else a(f'/events?kinds={k}', d(k))} {W.big(v)}" for k, nm, v in KINDS[:3])
     events = W.block(
         "ov-events", a("/stats/events", "Events"),
         W.figs([("Stored, created in " + d(S.MONTH), a("/stats/events?period=month&month=2026-11", W.big(CM["events"])),
@@ -101,12 +102,12 @@ def overview(operator=True):
                     "covered.") + "\n</section>")
 
 
-def box_head(public=False):
+def box_head(public=False, snapshot=False):
     return (W.title("Open any event, author or relay")
-            + W.ubox()
-            + '<p class="hint">Takes 64 hex characters, <code>note1</code>, <code>nevent1</code>, <code>naddr1</code>, '
+            + W.ubox(disabled="search needs a running instance" if snapshot else None)
+            + ("" if snapshot else '<p class="hint">Takes 64 hex characters, <code>note1</code>, <code>nevent1</code>, <code>naddr1</code>, '
               '<code>kind:pubkey:d</code>, <code>npub1</code>, <code>nprofile1</code>, a <code>wss://</code> URL or a host '
-              'name. Never paste a secret key: <code>nsec1</code> is refused and not stored.</p>')
+              'name. Never paste a secret key: <code>nsec1</code> is refused and not stored.</p>'))
 
 
 def first_start_list():
@@ -122,6 +123,11 @@ def pages():
         W.Page("home-public.html", "/", "Home", box_head(True) + "\n" + overview(False), home=True, operator=False,
                public=True, state="an anonymous visitor, public mode"),
     ]
+    out.append(W.Page("home-demo.html", "/", "Home", box_head(snapshot=True) + "\n" + overview(False, True), home=True,
+                      operator=False, snapshot=S.COMPLETE_TO,
+                      disabled={"Events": "not in the snapshot: the event list needs a running instance",
+                                "Map": "not in the snapshot"}, as_of=W.at("2026-12-08 23:59:58 UTC"),
+                      state="the demo snapshot on the project site (web.md#demo)"))
     first = (box_head() + "\n"
              + W.notice("note", "The overview appears after the first complete insert day",
                         f"Expected {W.at('2026-12-10 00:30Z')}: the statistics job closes the day "
