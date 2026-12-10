@@ -425,7 +425,7 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
   .gh-box .md th, .gh-box .md td { border: 1px solid var(--gh-line); padding: 6px 13px; text-align: left; vertical-align: top; }
   .gh-box .md th { font-weight: 600; }
   .gh-box .md tr:nth-child(2n) td { background: var(--gh-pre); }
-  .gh-box .md .scroll-x::before { color: var(--gh-muted); }
+  .gh-box .md .scroll-x::before { content: none; }   /* GitHub draws no "scrolls sideways" line over a table either */
   .gh-box .md > .scroll-x { margin-inline: -12px; }   /* the air of a box that scrolls (base.css) stays outside the column */
   </style>
   <!-- /palette-data -->
@@ -455,7 +455,7 @@ docker compose up -d
 docker compose run --rm cli status</pre>
           <p><code>init</code> writes <code>bigbrotr.toml</code>, <code>secrets/</code> and <code>.env</code> in this folder. It never overwrites them. Then open <a href="#readme">http://127.0.0.1:7070</a> on the same machine. With Compose, run any command as <code>docker compose run <span class="nowrap">--rm</span> cli &lt;command&gt;</code>.</p>
           <h2>Surfaces</h2>
-          <div class="scroll-x"><table>
+          <div class="scroll-x" data-check-skip="boxes"><table>
             <thead><tr><th>Surface</th><th>What you get</th><th>Start with</th></tr></thead>
             <tbody>
               <tr><td>Command line</td><td>status, events, relays, SQL, backup, export</td><td><code>bigbrotr --help</code></td></tr>
@@ -498,7 +498,7 @@ docker compose up -d
 docker compose run --rm cli status</pre>
           <p><code>init</code> writes <code>bigbrotr.toml</code>, <code>secrets/</code> and <code>.env</code> in this folder. It never overwrites them. Then open <a href="#readme">http://127.0.0.1:7070</a> on the same machine. With Compose, run any command as <code>docker compose run <span class="nowrap">--rm</span> cli &lt;command&gt;</code>.</p>
           <h2>Surfaces</h2>
-          <div class="scroll-x"><table>
+          <div class="scroll-x" data-check-skip="boxes"><table>
             <thead><tr><th>Surface</th><th>What you get</th><th>Start with</th></tr></thead>
             <tbody>
               <tr><td>Command line</td><td>status, events, relays, SQL, backup, export</td><td><code>bigbrotr --help</code></td></tr>

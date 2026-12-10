@@ -156,7 +156,9 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 .tbl tbody th[scope="rowgroup"] .muted { font-weight: 400; }
 .tbl td .meter { margin-top: var(--s-2); min-width: 96px; }
 .scroll-x { -webkit-overflow-scrolling: touch; }
-.scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; background: var(--bg); }
+/* the first column stays; its ground also covers the 12 px of air at the left of the box (base.css), so that
+   no cell shows there while the table scrolls */
+.scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; background: var(--bg); box-shadow: -12px 0 0 var(--bg); }
 
 /* A relay address: the scheme, then the host. A long host (an onion address) breaks once, after its 28th
    character (fmt.relay writes the <wbr>), and its second line starts under the first letter of the host. */

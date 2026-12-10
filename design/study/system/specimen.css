@@ -173,10 +173,14 @@ header.bar nav { order: 0; flex: 1 1 auto; flex-wrap: wrap; align-content: stret
 header.bar nav a { padding: var(--s-2); }
 header.bar .end { order: 0; flex: none; text-align: left; }
 .bar nav .s { display: none; }
-@media (max-width: 900px) { .bar nav .l { display: none; } .bar nav .s { display: inline; } header.bar:has(nav[aria-label="Specimen pages"]) .end { display: none; } }
+@media (max-width: 900px) { .bar nav .l { display: none; } .bar nav .s { display: inline; } }
+/* the way back to the root page stays at every width: on a narrow screen it stands at the right of the name */
+@media (max-width: 900px) { header.bar .brand { order: 0; } header.bar .end { display: block; order: 1; margin-left: auto; } header.bar nav { order: 2; flex-basis: 100%; } }
 
 /* a long document keeps its sections in reach: a strip that stays under the top of the window */
 .secnav { position: sticky; top: 0; z-index: 4; background: var(--bg); border-bottom: var(--hair) solid var(--line-strong); margin-top: var(--s-5); }
+/* where the strip needs more than one row it does not stay over the text */
+@media (max-width: 900px) { .secnav { position: static; } }
 /* one row of 34 px where the sections fit; on a narrow screen they wrap to more rows, so every section stays in
    view (the strip never hides a section past its edge). No mark for the current section: that needs a script. */
 .secnav ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0 var(--s-4); font-size: var(--text-sm); line-height: var(--lh-sm); counter-reset: secnav; }
