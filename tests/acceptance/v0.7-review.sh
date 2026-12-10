@@ -8,9 +8,11 @@
 # vX.Y) from its stage up to v0.7 (a comment on the Close issue of an earlier stage is not accepted), takes the newest
 # comment whose first line starts "Record review: <mechanism>:" and checks:
 # - the first line is "Record review: <mechanism>: no must-fix";
-# - its line "Head: <commit>" names a commit of this repository;
-# - each path of its line "Paths: <path> ..." exists at that commit;
-# - `git diff --stat <Head>..<tag> -- <Paths>` is empty. The tag is v0.7.0; before it exists, the commit under test.
+# - its line "Head: <commit>" is a hex object name (7 to 40 digits, no ref name such as HEAD or a tag) that resolves
+#   to a commit of this repository; the full sha is used below;
+# - each path of its line "Paths: <path> ..." exists at that commit; paths are literal (no glob, no pathspec magic);
+# - `git diff --stat <Head>..<tag> -- <Paths>` is empty. The tag is v0.7.0, after `git fetch --tags origin` (the script
+#   fails when the fetch fails); before the tag exists, the commit under test.
 # Tools: gh, jq, git.
 set -eu
 ACC_NAME=v0.7-review
@@ -32,7 +34,8 @@ git show "$s:docs/spec/code.md" | awk '/<a id="review-rule"><\/a>/ { r = 1; next
   r && h { exit }' > "$work/table" || acc_fail "the table under code.md#review-rule does not start with '| Mechanism | Stage | Lane |'"
 stage_of() { awk -F '|' -v m="\`$1\`" '{ gsub(/^ +| +$/, "", $2); gsub(/^ +| +$/, "", $3) } $2 == m { print $3; exit }' "$work/table"; }
 
-if git rev-parse -q --verify "refs/tags/v0.7.0^{commit}" > /dev/null; then ref=v0.7.0; else ref=$s; echo "$ACC_NAME: no tag v0.7.0 yet: checking against $s"; fi
+git fetch -q --tags origin > /dev/null 2>&1 || acc_fail "git fetch --tags origin failed: the tag v0.7.0 cannot be checked"
+if ref=$(git rev-parse -q --verify "refs/tags/v0.7.0^{commit}"); then :; else ref=$s; echo "$ACC_NAME: no tag v0.7.0 yet: checking against $s"; fi
 # The comments of the Close issues of v0.1 to v0.7, one file per stage.
 i=1
 while [ $i -le $LAST ]; do
@@ -60,13 +63,17 @@ for m in $mechs; do
   if [ -z "$r" ]; then echo "$m: no Record review comment on the Close issues of $st to v0.7"; bad="$bad $m"; continue; fi
   first=$(echo "$r" | jq -r .first); head=$(echo "$r" | jq -r .head); paths=$(echo "$r" | jq -r .paths); url=$(echo "$r" | jq -r .url)
   if [ "$first" != "Record review: $m: no must-fix" ]; then echo "$m: the newest review is '$first' ($url)"; bad="$bad $m"; continue; fi
-  if [ -z "$head" ] || ! git cat-file -e "$head^{commit}" 2> /dev/null; then echo "$m: no Head line with a commit of this repository ($url)"; bad="$bad $m"; continue; fi
+  if ! echo "$head" | grep -qxE '[0-9a-f]{7,40}' || ! head=$(git rev-parse -q --verify "$head^{commit}"); then
+    echo "$m: no Head line with the hex name of a commit of this repository ($url)"; bad="$bad $m"; continue
+  fi
   if [ -z "$paths" ]; then echo "$m: no Paths line ($url)"; bad="$bad $m"; continue; fi
   gone=""
+  set -f  # the paths are literal words: no glob of the shell
   for p in $paths; do git cat-file -e "$head:$p" 2> /dev/null || gone="$gone $p"; done
-  if [ -n "$gone" ]; then echo "$m: Paths that do not exist at $head:$gone ($url)"; bad="$bad $m"; continue; fi
+  if [ -n "$gone" ]; then set +f; echo "$m: Paths that do not exist at $head:$gone ($url)"; bad="$bad $m"; continue; fi
   # shellcheck disable=SC2086 # the paths are separate arguments
-  changed=$(git diff --stat "$head..$ref" -- $paths)
+  changed=$(git --literal-pathspecs diff --stat "$head..$ref" -- $paths)
+  set +f
   if [ -n "$changed" ]; then echo "$m: files of its Paths changed between $head and $ref, so the review runs again ($url)"; bad="$bad $m"; continue; fi
   echo "$m: no must-fix at $(git rev-parse --short "$head"), no file of its Paths changed since ($url)"
 done
