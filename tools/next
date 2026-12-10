@@ -24,7 +24,8 @@ held    = dependencies closed, but a lane is full (its cap) or a lock is taken: 
           FLIGHT issue counts once), or by READY issues before it ("queue"). The diff of a PR whose body says
           "Refs #<a Close issue>" (a sweeper or close-pass PR) holds nothing: the train settles an overlap. The diff of
           the PR of a Study issue holds only locks.
-FLIGHT  = assigned, or an open PR closes it: a worker is on it. "stale" = assigned for STALE_HOURS with no PR.
+FLIGHT  = assigned, or an open PR closes it or says "Refs #N" (a Hardening issue takes several PRs; a Close issue
+          is never FLIGHT by Refs): a worker is on it. "stale" = assigned for STALE_HOURS with no PR.
 blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or has the label blocked. Only the
           current milestone's are listed; one line counts those of later milestones (--all lists them).
 LOOSE   = open with no milestone: no session sees it; give it a milestone.
@@ -73,10 +74,11 @@ sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close iss
 soak    = the staging instance exists (BB_STAGING, default /work/staging/current/bigbrotr.toml) and the Close issue
           has no "Soak:" comment in the last SOAK_HOURS: the sweeper reads staging and opens one correctness issue
           per defect (docs/LOOP.md). None while fixes come first.
+A failed gh call runs again, up to TRIES times, PAUSE seconds apart (about one call in 60 times out); then exit 1.
 --locks prints the lanes and locks that FLIGHT issues hold: a maintenance agent leaves those paths alone.
 --all lists the blocked issues of later milestones too.
 """
-import argparse, datetime, json, os, re, subprocess, sys
+import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
@@ -86,6 +88,7 @@ SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two swee
 SOAK_HOURS = 6        # hours between two soak passes: a choice
 STAGING = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the soak instance (deploy.md#staging)
 DEFECT_HOURS, LAG_HOURS = 24, 6   # choices
+TRIES, PAUSE = 3, 10  # a failed gh call: tries and seconds between them (choices)
 TARGETS = ("code", "drift", "rules", "tests", "ci")
 PREFIX = {"dogfood": "Dogfood:", "simplify": "Simplify:", "tests": "Tests:", "ci": "CI:"}
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}
@@ -204,8 +207,10 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     the screen. trusted: the trusted logins (None: all); touched: "lane X"/"lock Y" -> "PR #N", or a list of them, from
     open PR diffs; cap: lane_cap of tools/profile, lane -> issues at once ({"default": 1} when None; a lock holds one)."""
     known = set(closed) | {i["number"] for i in issues}
-    pr_of = {c["number"]: p["number"] for p in prs for c in p.get("closingIssuesReferences") or []}
-    closes = {p["number"]: {c["number"] for c in p.get("closingIssuesReferences") or []} for p in prs}
+    shut = {i["number"] for i in issues if (i.get("title") or "").startswith("Close ")}
+    closes = {p["number"]: {c["number"] for c in p.get("closingIssuesReferences") or []} | {int(n) for n in re.findall(
+              r"(?i)\brefs?\s+#(\d+)", p.get("body") or "") if int(n) not in shut} for p in prs}  # closes, or Refs a non-Close issue
+    pr_of = {n: p for p, ns in sorted(closes.items(), reverse=True) for n in ns}
     red = lambda i: is_red(i, trusted)
     cap = cap or {"default": 1}
     limit = lambda k: cap.get(k[5:], cap.get("default", 1)) if k.startswith("lane ") else 1
@@ -474,8 +479,15 @@ def locks(rows):
 def roadmap(text):  # (the milestone titles of the release train in order, the lanes)
     return [re.match(r"[`*]*([^\s`*,]+)", c).group(1) for c in table(text, "Release train")], table(text, "Lanes")
 
+def call(args, tries=TRIES, pause=PAUSE):  # gh with args; a failure runs again, up to tries times
+    for n in range(tries):
+        run = subprocess.run(("gh",) + tuple(args), capture_output=True, text=True)
+        if run.returncode == 0 or n == tries - 1:
+            return run
+        time.sleep(pause)
+
 def gh(limit, *args):
-    run = subprocess.run(("gh",) + args, capture_output=True, text=True)
+    run = call(args)
     if run.returncode != 0:
         sys.exit("tools/next: gh %s failed: %s" % (args[0], run.stderr.strip()))
     rows = json.loads(run.stdout)
@@ -668,6 +680,22 @@ def self_test():
     real = os.path.join(ROOT, "docs", "spec", "code.md")
     if os.path.exists(real):
         assert all(re.fullmatch(r"v\d+\.\d+", st) for _, st, _ in mechanism_table(open(real, encoding="utf-8").read())), "the table of code.md parses"
+    print("--- a PR that says Refs #N (not a Close issue) makes N FLIGHT; a failed gh call runs again")
+    hard = [{"number": 50, "title": "Hardening v0.1: net", "body": "Lane: net", "labels": [], "milestone": M1, "assignees": [{"login": "a"}],
+             "updatedAt": "2026-01-01T00:00:00Z"}, {"number": 51, "title": "Close v0.1", "body": "", "labels": [], "milestone": M1}]
+    refs = plan(hard, set(), "v0.1", [{"number": 60, "body": "Refs #50, refs #51"}], now)
+    assert {r[1]["number"]: (r[0], r[2]) for r in refs} == {50: ("FLIGHT", "  <- PR #60"), 51: ("READY", "")}, refs
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "gh"), "w") as f:  # fails twice, then prints its arguments
+            f.write('#!/bin/sh\necho x >> "%s/n"\n[ "$(wc -l < "%s/n")" -gt 2 ] || exit 1\necho "$@"\n' % (tmp, tmp))
+        os.chmod(os.path.join(tmp, "gh"), 0o755)
+        path, os.environ["PATH"] = os.environ["PATH"], tmp + os.pathsep + os.environ["PATH"]
+        try:
+            assert call(["api", "user"], pause=0).stdout.strip() == "api user", "the third try succeeds"
+            os.remove(os.path.join(tmp, "n"))
+            assert call(["api", "user"], tries=2, pause=0).returncode == 1, "two tries fail: the failure is returned"
+        finally:
+            os.environ["PATH"] = path
     print("self-test ok")
 
 def main():
@@ -688,7 +716,7 @@ def main():
     if run.returncode:
         sys.exit("tools/next: tools/profile failed: " + (run.stderr or run.stdout).strip())
     prof = json.loads(run.stdout)
-    me = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True).stdout.strip()
+    me = call(["api", "user", "--jq", ".login"]).stdout.strip()
     trusted = {x for x in (prof.get("owner"), me) if x}
     path = "repos/%s/milestones?state=open&per_page=100" % (opt.repo or "{owner}/{repo}")
     milestones = sorted(gh(0, "api", path), key=lambda m: m["number"])
@@ -706,7 +734,7 @@ def main():
         for p in prs:
             if p.get("isCrossRepository") or login(p) not in trusted:
                 continue
-            files = subprocess.run(["gh", "pr", "diff", str(p["number"]), *repo, "--name-only"], capture_output=True, text=True).stdout.split()
+            files = call(["pr", "diff", str(p["number"]), *repo, "--name-only"]).stdout.split()
             for k in diff_keys(p, files, table_keys, close_issues, studies):
                 touched.setdefault(k, []).append("PR #%d" % p["number"])
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -725,8 +753,8 @@ def main():
     seen = {}  # milestone -> the comments of its Close issue, oldest first
     def view(m):
         if m not in seen:
-            seen[m] = json.loads(subprocess.run(["gh", "issue", "view", str(finals[m]["number"]), *repo, "--json", "comments"],
-                                                capture_output=True, text=True).stdout or '{"comments": []}')["comments"] if m in finals else []
+            seen[m] = json.loads(call(["issue", "view", str(finals[m]["number"]), *repo, "--json", "comments"]).stdout
+                                 or '{"comments": []}')["comments"] if m in finals else []
         return seen[m]
     said = lambda m, prefix: any((c.get("body") or "").startswith(prefix) for c in view(m))
     alone = lambda m: m in closes and not [r for r in rows if r[1]["number"] != closes[m]["number"] and (r[1].get("milestone") or {}).get("title") == m]
