@@ -39,7 +39,7 @@ flowchart LR
   end
   subgraph REC[ClickHouse record, fsync]
     events[(events)] --> sightings[(sightings)]
-    sightings --- sessions[(sessions)] --- loss[(transitions / retention, v0.5)]
+    sightings --- sessions[(sessions)] --- removal[(transitions / retention, v0.5)]
     checks[(rounds / checks / docs / certs / ip_info / alias_tests)]
     relays[(relays / hosts / relay_state_log / relay_canon)]
   end

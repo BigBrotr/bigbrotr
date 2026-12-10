@@ -366,7 +366,7 @@ What `off` costs and what it loses:
 |---|---|---|
 | Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add about 1.25 B per sighting (estimate), about 64 B per event in total (estimate) | 0 |
 | Which relays had an event, presence and absence, replication, overlap, arrival spread, respect of deletions | yes | "not recorded" for the period |
-| Relay statistics (`relay_day`, `exclusive`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
+| Relay statistics (`relay_day`, `seen_only_here`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
 | History and audit with NIP-77 | a local set per relay: only differences travel, about 66 B per id once (estimate) | no set per relay: each full audit round downloads the ids of every relay again (about 3.2 TB per round at 1.4 G events, estimate) |
 | `gone` and `back` transitions | yes | no |
 

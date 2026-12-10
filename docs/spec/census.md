@@ -983,7 +983,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
 
 `open_success` gives counts, not an "uptime" percentage: census rounds attempted, answered (`ok`), refused and unknown (both left out of any judgement). The check history is under `/-/checks` with the envelope `{items, next, plan, as_of_ms}` ([api.md#pagination](api.md#pagination)).
 
-**Web** (relay page, [web.md](web.md)): URL, health, network, software, discovery date and source; a strip of the last 4 hours of rounds (answered, failed, refused, unknown); the latest `open`, `read` and `write` values; certificate and DNS (host-level, with the count of relays on the host); what NIP-11 declares; the aliases of the relay; the collection facts from the record (sightings, events only here, history covered, method).
+**Web** (relay page, [web.md](web.md)): URL, health, network, software, discovery date and source; a strip of the last 4 hours of rounds (answered, failed, refused, unknown); the latest `open`, `read` and `write` values; certificate and DNS (host-level, with the count of relays on the host); what NIP-11 declares; the aliases of the relay; the collection facts from the record (sightings, events seen only here, history covered, method).
 
 Release: v0.3 (`census status`, `relay show`, `relay list`, `bb.relay_check_latest` with `open` and `read`), v0.4 (`relay show --checks`), v0.5 (every check on these surfaces, `bb.relay_health_day`), v0.6 (HTTP and web).
 Decides: C-CEN-21.

@@ -526,7 +526,7 @@ The rule, in every session and for every access:
 1. **No spot check samples them** ([#spot-checks](#spot-checks)): not as need ids, not as have ids, not as missing known ids, not as ids held elsewhere, not in the probe.
 2. **Absence is never claimed for them.** Presence answers `unknown` with the reason `restricted_kind` for (E, R) when `kind(E)` is in the set and there is no sighting of E on R ([data.md#presence](data.md#presence)). A sighting still answers `served` or `announced`.
 3. **No `gone` row and no `retention` effect** is written for them ([#audit](#audit)); an id of the set in a `have` list is dropped.
-4. **Loss statistics leave them out** ([statistics.md#relay-loss-month](statistics.md#relay-loss-month)).
+4. **Removal statistics leave them out** ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
 Collection is not changed: these kinds are asked, verified and stored at their level like any kind. A relay that serves them to anyone gives sightings like any other. Which relays serve them to an anonymous reader is itself an observation: recipe 14 of [api.md#sql-recipes](api.md#sql-recipes) lists them per relay and kind.
 
@@ -752,9 +752,9 @@ What an `ok` audit session records, after its spot checks pass:
 - **Retention.** When the relay keeps only recent events, most of our ids in its old windows are gone together. The session writes one `retention` row with `t_min`, the oldest `created_at` that the relay still holds in the window: "relay R holds none of our ids with `created_at` below `t_min` in this window". No row is written per id below `t_min`.
 - **Holes.** A have id at or above `t_min` (gone from a range the relay still serves) becomes one `gone` row of `transitions`: `(created_at, id, relay, at, session)`.
 - **Returns.** The local set excludes the ids recorded as gone and the ids below the latest `t_min`, so the next audit sees a return as a need and writes a `back` row.
-- **Denominator.** The session writes the size of the local set it compared in `sessions.compared`.
+- **Denominator.** The session writes the size of the local set it compared in `sessions.compared`. The removal statistics count ids from it, one pass per window, never the sum of all passes ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
-The table forms are in [data.md#transitions](data.md#transitions); the loss statistics read these records and `sessions.compared` ([statistics.md#relay-loss-month](statistics.md#relay-loss-month)).
+The table forms are in [data.md#transitions](data.md#transitions); the removal statistics read these records and `sessions.compared`, and class each gone copy by cause ([statistics.md#removal-causes](statistics.md#removal-causes)).
 
 Rules:
 
