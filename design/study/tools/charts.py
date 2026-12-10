@@ -391,8 +391,13 @@ TOKEN = re.compile(r"`([^`]+)`"
                    r"|(?<![\w.,])[+−-]?\d[\d,]*(?:\.\d+)?(?![\w]))")
 
 
+# A value of a closed list that is no English word is code wherever it stands, marked or not.
+LIST_WORD = re.compile(r"(?<![\w-])(not_seen|no_session|req|neg)(?![\w-])")
+
+
 def rich_parts(s):
     """(text, kind) pieces: kind is "t" for words, "v" for a value, "c" for code."""
+    s = "`".join(LIST_WORD.sub(r"`\1`", part) if n % 2 == 0 else part for n, part in enumerate(s.split("`")))
     out, i = [], 0
     for m in TOKEN.finditer(s):
         if m.start() > i:
@@ -2022,7 +2027,8 @@ def src_line(entry, name=""):
         if sql and "{day}" in sql:
             sql = sql.replace("{day}", f"{entry['data']['day']:%Y-%m-%d}")
         # href None: the API has no resource with these figures yet, so the chart has no JSON link
-        link = (f'<a href="{esc(href)}">JSON</a>' if href else "") + (f"<details><summary>SQL</summary><pre>{esc(sql)}</pre></details>" if sql else "")
+        link = ((f'<a href="{esc(href)}">JSON</a>' if href else '<span class="w">no JSON</span>')
+                + (f"<details><summary>SQL</summary><pre>{esc(sql)}</pre></details>" if sql else '<span class="w">no SQL</span>'))
     else:
         link = '<a href="#">JSON</a>'
     return f'<div class="src">{views}{asof_s}{link}{MOCK_TAG}</div>'
