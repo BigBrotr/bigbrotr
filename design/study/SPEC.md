@@ -49,7 +49,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 - **The mark is redrawn as geometry**, on a grid of 96 units, by `tools/mark.py`. The old vector was a machine trace of the 790 px bitmap: 1,540 nodes, 30,542 bytes. The redraw has 71 nodes in 1,804 bytes (`mark.svg`). The filled areas overlap the owner's drawing at 0.962 (intersection over union): 0.941 for the camera, 0.925 for the front of the camera, 0.976 for the ostrich alone.
 - **One gap**, G = 1.5 units, separates hood, body, mount and head. The camera axis falls 1 in 4. The ostrich is one closed path of nine nodes, with the eye as a hole.
 - **The front of the camera follows the owner's drawing.** The camera is seen from the side and from below. The hood ends in one arc and shows its open underside: a 45° edge, a strip of 1 unit and an inner arc, which leave a pointed hook. The lens is four ovals (cap, hole, ring, glass) that lean 6° more than the camera; the ring is open at the top left and has round ends. Simplified: every curve is an arc or an oval with numbers on the quarter unit, the ovals share one lean, each end of the ring is one curve, and the hood, the body and the mount keep their numbers (the top and the bottom of the camera are 0.25 units from the original). A first redraw had a lens of concentric circles, seen from the front: overlap 0.806 for the camera and 0.462 for its front. The owner rejected it.
-- **Three forms.** The *mark* is the drawing on its violet tile: the default. The *glyph* is the drawing alone in the colour of the text around it: the bar of every page. The *small cut* is the head and the whole camera, enlarged: 20 to 47 px, with the lens as one leaning oval and the mount as one block. The *16 px cut* is simpler again (hood and body are one block): 16 to 19 px and the favicon. The ostrich and the camera both read at 16 px.
+- **Three forms.** The *mark* is the drawing on its violet tile: the default. The *glyph* is the drawing alone in the colour of the text around it, from 48 px up. The *small cut* is the head and the whole camera, enlarged: 20 to 47 px, with the lens as one leaning oval and the mount as one block. The *16 px cut* is simpler again (hood and body are one block): 16 to 19 px and the favicon. The ostrich and the camera both read at 16 px.
 - **Sizes.** The mark holds down to 48 px. Sizes under each minimum are drawn on the page and marked "too small", so that the reason for the rule can be seen.
 - **Colours of the mark** are fixed and do not follow the theme: violet `--bb-violet`, white `--bb-white`, night `--bb-night`. Tiles: violet (default), night (where violet is too loud), white (on violet, on photos, in print).
 - **The wordmark** is "BigBrotr" in the text face at weight 700, tracking −0.02 em, as outlines, so it needs no font. Two capitals, as the owner writes it; `bigbrotr` in lower case is the command, the crate and the file; `bb` is only the SQL database.
@@ -63,7 +63,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 - **Neutrals** are cool greys with a little violet in them. They carry almost every pixel. Light: page `--bg`, raised `--surface`, inset `--well`. Dark has its own values; it is not the light theme inverted.
 - **Violet** (`--accent`) is the brand colour of the mark, used as the one accent. In the dark theme it is a lighter violet so that it keeps 4.5:1 as text.
 - **States** have three colours: `--ok` green, `--warn` amber, `--err` red, each with a soft ground. The colour sits on the lens or the mark, never on the word: the form and the word carry the state, on the web as on the terminal. Unknown has no colour: a muted lens and the hatch.
-- **The bar** at the top of every page is night in both themes. It holds the glyph, the name and the places. It is the only filled area of the interface.
+- **The bar** at the top of every page is night in both themes. It holds the mark, the name and the places. The mark is 24 px there, under the smallest size of the full drawing, so it is the small cut in the ink of the bar; the name stays at every width. The bar is the only large filled area of the interface; small filled areas are the one primary button, the notices and the terminal picture.
 - **The terminal picture** is night in both themes. It shows the output on one dark ground. A real terminal uses the reader's own colours; the terminal page measures the 16 ANSI colours on stock themes.
 - **Data colours** belong to data. Interface parts never borrow them. The palette and its measurements are on the data graphics page.
 - **Measured, not assumed.** `study/tools/build.py` computes the contrast of every pair in its list with the WCAG 2 formula, prints the table into the foundations page, and fails the check when text is below 4.5:1 or a line or data mark is below 3:1. Lowest measured text pair: 5.10:1 (`--ok` on `--well`, light). Lowest line pair: 3.22:1 (`--line-strong` on `--well`, light).
@@ -71,11 +71,13 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 
 ## 5. Type
 
-- **Text face: Atkinson Hyperlegible Next** (variable, 200 to 800; used at 400, 650, 700). **Mono face: Iosevka Fixed** (400 and 600). Both are under the SIL Open Font License 1.1 and are served from `system/fonts/` (four files, 108 KB in all; the files are cut down to the characters the product prints).
-- Why these two: both are drawn so that one character is not taken for another (`0 O`, `1 l I`, `5 S`, `8 B`). The record is full of ids, keys and URLs that people compare by eye. Iosevka is narrow, 0.5 em per character: a 64-character event id is 448 px wide at 14 px (538 px in a 0.6 em mono), and it has every glyph the product prints (lens forms, marks, arrows, bar blocks), so a terminal picture and a table need no fallback font.
+- **Text face: Atkinson Hyperlegible Next** (variable, 200 to 800; used at 400, 650, 700). **Mono face: Iosevka Fixed** (400 and 600). Both are under the SIL Open Font License 1.1 and are served from `system/fonts/` (four files, 108 KB in all; the files are cut down to the characters the product prints). Two more files of about 1 KB each hold the drawn signs (section 6) for the two faces.
+- Why these two: both are drawn so that one character is not taken for another (`0 O`, `1 l I`, `5 S`, `8 B`). The record is full of ids, keys and URLs that people compare by eye. Iosevka is narrow, 0.5 em per character: a 64-character event id is 448 px wide at 14 px (538 px in a 0.6 em mono), and with the sign files it has every character the product prints, so a terminal picture and a table need no fallback font. The build reads every character of every page and fails when a shipped font does not hold it.
 - Sentence case everywhere. No all-caps labels, no letter-spaced labels.
-- Sizes in px: 44 display (documents only), 30 page title and the one large figure of a block, 21 section, 16 reading, 14 interface, 13 labels, 12 source line and tags. Nothing is smaller than 12.
-- Reading text is at most 68 characters wide.
+- Sizes in px, a closed scale: 44 display (documents only), 30 page title and the one large figure of a block, 21 section, 16 reading and sub-section, 14 interface, 13 labels, 12 source line and tags. Nothing is smaller than 12 and no other size exists; mono inside a sentence is 0.94 em, so that its x-height is the x-height of the text face.
+- Line heights are whole pixels, one for each size: 48 for 44, 36 for 30, 26 for 21, 22 for a 16 px heading, 26 for 16 px reading text, 20 for 14, 18 for 13, 16 for 12. A terminal picture and a code block stand on a pitch of 20 px.
+- Mono has two weights, 400 and 600, and never takes the tracking of a heading.
+- Reading text is at most 68 characters wide: the measure is 31 em of the text face (`--measure`), which gives 62 to 70 characters in a line. The build measures the longest line of every text and fails over 75.
 - Mono never uses ligatures.
 - Numbers, units, times, ids: see the table "Numbers, units, times, ids" on the foundations page. In short: exact counts with separators; a unit after a space, in the text face; times in UTC that say so; an id in full on its own page and cut only at the end in a list; `0` for a counted zero; a word for unknown; `–` only for not applicable.
 
@@ -95,16 +97,21 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 - The word beside the lens is the value of the list, written exactly as it is stored: `not_seen`, `rate_limited`. A reader can type what they read into a filter. A sentence or a heading uses plain words ("not seen on 12 relays").
 - A `method` (`live`, `req`, `neg`, `import`) is not a state. It is a mono word, and a marker shape in a chart.
 - Three marks for messages, the same on the terminal and the web: `✓` done, `!` warning, `✗` error or refusal.
-- The hatch (1 px lines at 135°, 5 px apart) means "BigBrotr did not look". It never stands without its words. It is never a texture and never a value.
+- **Every sign is drawn once.** `tools/signs.py` holds the lens in its four forms, the three marks, the arrows and the star, on a box of 12 units, as filled shapes. A web page uses them as SVG (`system/signs.svg`, 1 unit is 1 px), a chart uses the same symbols, and the two faces take the same shapes for the characters `● ◐ ○ ◌ ✓ ✗ ← → ↑ ↓ ★` from two small font files. So a sign is never a character of a font of the reader's system, it prints with grounds off, and it takes the text colour in forced colours.
+- **The colour of the ring.** Red for a relay that is down, a check that failed, a session that was refused and a role that an error stopped. No colour for a relay that was asked and did not have the event, and for a lookup that found nothing: not found is an answer, not an error. Muted for a dormant relay and for what the operator stopped.
+- The hatch means "BigBrotr did not look". It is one tile of 6 × 6 px with a 1 px line on the diagonal in `--line-strong` (`--hatch`), so its lines are even at 1× and at 2×; the charts use the same tile. A hatched area is at least 24 px wide after its words. It never stands without its words. It is never a texture and never a value.
 
 ## 7. Space, lines, shape, motion
 
 - Space moves in steps of 4 px: 4, 8, 12, 16, 24, 32, 48, 72.
 - The widest content is 1160 px. A wider window gets more margin. At 390 px a page has one column; a table of more than four columns becomes rows of facts or scrolls inside its own box. The page never scrolls sideways.
-- Three lines: the ink rule (1.5 px) starts a block; the strong line (1 px, 3:1) is under a table head and around a control; the hairline (1 px) is between rows and above the source line.
+- Three lines: the ink rule (2 px, a whole number so that it is heavier than a hairline on every screen; a softer ink in the dark theme) starts a block; the strong line (1 px, 3:1) is under a table head and around a control; the hairline (1 px) is between rows and above the source line.
 - Radius: 2 px on controls, code and notices. Blocks, tables and charts have square ends.
 - No shadow. Nothing floats: the interface has no menus, no dialogs and no toasts.
-- Focus: a 2 px violet outline, 2 px away, on every link and control.
+- Focus: a 2 px violet outline, 2 px away, on every link and control; 2 px inside where a box would cut it (the bar, tabs, a side list). On the night bar it is the light violet.
+- Selected has one sign: ink words and a violet line of 2 px (under a tab, a filter or a place; at the left edge of a table row, inside the table, on the soft violet ground). No fill and no change of weight, so nothing moves.
+- A box that scrolls sideways says "scrolls sideways" inside itself, and only while it can scroll.
+- Paper: signs are shapes and print; a part that forces a theme prints on its own ground; a terminal picture prints as ink in a line.
 - Motion: only a colour change of 120 ms under the pointer. Nothing slides, fades, spins or blinks. A page that refreshes says "as of".
 - The system has no card, pill, filled badge, icon set, avatar, modal, dropdown, toast, spinner, skeleton or toggle. If a later surface needs one, it is designed then, with its states.
 
@@ -332,7 +339,7 @@ The names page has 14 more open points that depend on a measurement or on a late
 | `system/base.css`, `charts.css`, `web.css` | The product stylesheet in parts; `system/bigbrotr.css` is the one generated file |
 | `system/specimen.css` and the other `system/*.css` | Styles of the specimen pages only |
 | `system/fonts/`, `system/mark/` | The fonts with their licences; the mark in every form |
-| `screens/` | Screenshots of the pages, made by `tools/screens.py`, for `README.md` and the page cards |
+| `screens/` | Screenshots of the pages, made by `tools/screens.py`, for `README.md` |
 | `tools/` | The generators: `build.py` (contrast tables, the product stylesheet, the checks), `mark.py` (the mark), `term.py` (the terminal sessions in three ways), `charts.py` (the charts as SVG), `screens.py` (the screenshots) |
 
 Checks, from `design/`: `python3 study/tools/build.py --check` runs the checks of the specimen. It fails when: a text pair is below 4.5:1 or a line or data mark below 3:1; a stylesheet or a page holds a colour literal outside `tokens.css`; a terminal line is longer than 80 columns; a page does not hold the current transcripts or charts; a local link is broken; a generated file is stale.
