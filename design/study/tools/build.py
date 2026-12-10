@@ -221,7 +221,7 @@ def foot(page_name):
     if i < len(NAV) - 1:
         links.append(f'<a href="{NAV[i + 1][0]}">{NAV[i + 1][1]} \u2192</a>')
     return ('<footer class="foot"><span>BigBrotr product design \u00b7 specimen \u00b7 every number is a mockup '
-            'unless it is marked measured \u00b7 <a href="https://github.com/BigBrotr/bigbrotr/blob/main/design/study/SPEC.md">'
+            'unless it is marked measured \u00b7 <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md">'
             'the written spec</a></span><span>' + " \u00b7 ".join(links) + "</span></footer>")
 
 

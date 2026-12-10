@@ -46,8 +46,8 @@ Why this direction and not another: the three things that only this product has 
 
 The subject is the owner's drawing: the ostrich of Nostr with a camera on its head. It is the one joke of the product. The foundations page shows the construction, the sizes and the wrong uses.
 
-- **The mark is redrawn as geometry**, on a grid of 96 units, by `tools/mark.py`. The old vector was a machine trace of the 790 px bitmap: 1,540 nodes, 30,542 bytes. The redraw has 71 nodes in 1,804 bytes (`mark.svg`). The filled areas overlap the owner's drawing at 0.962 (intersection over union): 0.941 for the camera, 0.925 for the front of the camera, 0.976 for the ostrich alone.
-- **One gap**, G = 1.5 units, separates hood, body, mount and head. The camera axis falls 1 in 4. The ostrich is one closed path of nine nodes, with the eye as a hole.
+- **The mark is redrawn as geometry**, on a grid of 96 units, by `tools/mark.py`. The old vector was a machine trace of the 790 px bitmap: 1,540 nodes, 30,542 bytes. The redraw has 70 nodes in 1,771 bytes (`mark.svg`). The filled areas overlap the owner's drawing at 0.971 (intersection over union): 0.941 for the camera, 0.925 for the front of the camera, 0.987 for the ostrich alone. The foundations page takes these numbers from the files.
+- **One gap**, G = 1.5 units, separates hood, body and mount; half of it stands between the stem of the mount and the head, so that the stem still shows at 48 px. The camera axis falls 1 in 4. The ostrich is one closed path of nine nodes, with the eye as a hole.
 - **The front of the camera follows the owner's drawing.** The camera is seen from the side and from below. The hood ends in one arc and shows its open underside: a 45° edge, a strip of 1 unit and an inner arc, which leave a pointed hook. The lens is four ovals (cap, hole, ring, glass) that lean 6° more than the camera; the ring is open at the top left and has round ends. Simplified: every curve is an arc or an oval with numbers on the quarter unit, the ovals share one lean, each end of the ring is one curve, and the hood, the body and the mount keep their numbers (the top and the bottom of the camera are 0.25 units from the original). A first redraw had a lens of concentric circles, seen from the front: overlap 0.806 for the camera and 0.462 for its front. The owner rejected it.
 - **Three forms.** The *mark* is the drawing on its violet tile: the default. The *glyph* is the drawing alone in the colour of the text around it, from 48 px up. The *small cut* is the head and the whole camera, enlarged: 20 to 47 px, with the lens as one leaning oval and the mount as one block. The *16 px cut* is simpler again (hood and body are one block): 16 to 19 px and the favicon. The ostrich and the camera both read at 16 px.
 - **Sizes.** The mark holds down to 48 px. Sizes under each minimum are drawn on the page and marked "too small", so that the reason for the rule can be seen.
@@ -88,10 +88,12 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 
 | List | Full | Half | Ring | Dotted | No lens |
 |---|---|---|---|---|---|
-| relay `state` | active | flaky | down; dormant (muted) | candidate | blocked, alias, expired |
+| relay `state` | active | flaky | down (red); dormant (muted) | candidate | blocked, alias, expired |
 | check `result` | ok | | fail | skip, unknown | |
-| `coverage` | seen | | not_seen | unknown | |
-| role `state` | running, idle | starting, paused | stopped | unknown | |
+| `coverage`, and a lookup | seen | | not_seen, not found (no colour) | unknown | |
+| role `state` | running, idle | starting, paused | stopped (muted; red when its exit code is not 0) | unknown | |
+| job `state` | running, idle | | off (muted) | | |
+| engine `state` | ok | | down (red) | | |
 | session `outcome` | ok | interrupted, saturated, rate_limited; open (no colour) | refused_auth, refused_size, refused_age, violation; stopped (muted) | | |
 
 - The word beside the lens is the value of the list, written exactly as it is stored: `not_seen`, `rate_limited`. A reader can type what they read into a filter. A sentence or a heading uses plain words ("not seen on 12 relays").
@@ -131,7 +133,7 @@ The page `terminal.html` shows every rule on a real session. In short:
 - **One source, three ways.** Each session is one file in `tools/sessions/`. `tools/term.py` renders it with colour and Unicode, with no colour, and in ASCII. The second and the third must be complete on their own.
 - **80 columns always fit.** The generator counts the longest line of each way and fails on 81. A line that is redrawn stops at column 78. A wider terminal gets more columns, never wider ones. JSON and tab-separated rows are never cut.
 - **Colour is an extra.** The command sends six attributes: reset, bold, faint, and red, green, yellow. Colour sits on a mark, never on a word; the generator refuses a session that colours a word. No background, no exact colour, no blue, cyan, magenta or bright colour. The brand violet is not in the terminal: it does not exist in 16 colours.
-- **Thirteen marks, one meaning each**, each with an ASCII fallback of the same width: the four lens forms `● ◐ ○ ◌`, the three message marks `✓ ! ✗`, and `… · → – █ ░`. No box drawing, no emoji, no spinner, no banner.
+- **Thirteen marks, one meaning each**, each with an ASCII fallback of the same width: the four lens forms `● ◐ ○ ◌`, the three message marks `✓ ! ✗`, and `… · → – █ ▁`. The empty cell of a progress bar is a low line, never a shade: a shade would read as the hatch. `…` alone on a line means that lines were left out. No box drawing, no emoji, no spinner, no banner.
 - **Which way you get.** Colour: `--color always`, or `--color auto` on a terminal with `NO_COLOR` unset and `TERM` not `dumb`. ASCII: a locale that is not UTF-8 (`LC_ALL=C`). No new flag.
 - **An answer has one shape.** The first line names the object and says "as of" the time. Blocks follow, each with a bold heading at column 0 and its rows at column 2. A table header is the column name in plain words. An id is shown in full on its own line in the view of one object; in a list a long value is cut at the end with `…`.
 - **A message has one form.** `✓` done, `!` warning, `✗` error or refusal. Then: what happened; why, with the numbers; "Ways forward" as commands that exist, each on its own line; and the state that was left ("Nothing was deleted."). A suggested command is not coloured; its place (column 4) finds it.
@@ -146,17 +148,20 @@ The pages are real HTML documents in `product/`. The page `web.html` shows them 
 
 - **Made by the server.** HTML from `serve`, one stylesheet (`system/bigbrotr.css`), charts as SVG drawn by the server, no script, no request to a third party. The pages only read: links, one search field, pages by cursor.
 - **Every page has a twin in `/v1`.** The footer gives the version, "as of", and the JSON address of the page. A block gives the JSON address of its own data and its SQL in a disclosure.
-- **One skeleton.** The night bar: the glyph and the name, five places (Overview, Relays, Events, Coverage, Status), one search field for an event id, an npub or a relay URL. Then the title line, one line of short facts, up to four figures, the blocks, the footer.
-- **The title line** is the kind of thing in words and its id in mono: "Event 5c8e04b7…". A 64-character id is one line when it fits, else two lines of 32. It is never cut on its own page.
-- **A block** is: one ink rule, a head (a name and a short aside), the content, the source line. A chart carries its own source line.
-- **One width.** Content is at most 1160 px on 12 columns. Under 900 px each block takes the full width in source order. Under 640 px a table of things or of text becomes a list: each row is a block, its first cell is its name, and a later cell says which column it is. A table that compares numbers across columns keeps its columns and scrolls inside its own box, and the box says "scrolls sideways". The page never scrolls sideways.
+- **One skeleton.** The night bar: the mark and the name, five places (Overview, Relays, Events, Coverage, Status), one search field for an event id, an npub or a relay URL. Then the title line, one line of short facts, up to four figures, the blocks, the footer.
+- **The title line** is the kind of thing in words and its id in mono: "Event 5c8e04b7…". A 64-character id is one line when it fits, else two lines of 32 (at 16 px under 400 px, so that 32 characters fit). It is never cut on its own page.
+- **A block** is: one ink rule, a head (a name and a short aside), the content, the source line. A chart carries its own source line. The source line has one order: the view, "as of" in one form (`2027-06-03 09:14:03 UTC`), JSON, SQL. A block with no twin says "no JSON"; a block read from PostgreSQL says "no SQL"; a block of steps has no source line. The links of the source line are violet like every link. The large figure of a block is 30 px (21 px under 560 px).
+- **One width.** Content is at most 1160 px on 12 columns. Under 900 px a page has one column: each block takes the full width in source order. A table of things becomes a list when its block is narrower than the table needs (under 480, 620 or 960 px of block width, by the class of the table), not by the width of the window: each row is a block, its first cell is its name, and a later cell says which column it is. A value cell is one line; only words wrap. A table that compares numbers across columns keeps its columns and scrolls inside its own box, and the box says "scrolls sideways". The page never scrolls sideways.
 - **States.** A lens and the value; colour is an extra. A zero is `0`. Unknown is a word with its reason. A dash means "cannot exist". A period that was not recorded is a hatched row in the table, never an empty list.
 - **Cut by a link, never by a script.** "Show all 12 relays" is a URL with a twin in `/v1`. The row named by the URL is selected with CSS `:target`.
-- **Content from strangers** is escaped text in mono with its line breaks. URLs in it are text, not links. No image is loaded. Invisible and control characters show their code.
+- **Content from strangers** is escaped text in mono with its line breaks. Each line takes the direction of its first strong letter. A script that the two faces do not hold falls to a font of the reader's system: it is the one place where that may happen. URLs in it are text, not links. No image is loaded. Invisible and control characters show their code.
 - **Errors are pages.** Empty, error, not found and "provenance was off" are designed: what happened, what still works, as of when, the next step as commands, the HTTP status and the problem type of the JSON twin. "Not in this record" (404) is not "the index is incomplete" (503) and not "not an id" (400).
 - **The operator view** reads PostgreSQL, so it answers when ClickHouse is down, and it says which figures are unknown then.
 - **Documents and API.** A name is in mono, exactly as a person types it, and links to its entry. The API reference is made from `/openapi.json`. `/v1` always answers JSON; the page for people has its own address. JSON has one form: 2-space indent, `as_of` last, `null` for unknown.
-- **Sizes.** The product stylesheet is about 50 KB (about 12 KB compressed). The four font files are 108 KB.
+- **Sizes.** The product stylesheet is about 91 KB (about 21 KB compressed): tokens, base, signs, charts, web and documents in one file, and a product page links nothing else. Every rule for the document pages is under the class `docs`. The six font files are 111 KB.
+- **Frames.** `web.html` and `docs.html` show the pages in frames. A frame is at scale 1 from a 1420 px window; a smaller frame says its scale in its label. A frame is exactly as tall as its page. The README is drawn with the values of GitHub in both themes, beside its source.
+- **The API index** lists full paths, and the entry that the URL names is marked.
+- **A specimen says so once.** The footer of every page says that every number is a mockup; a block marks only what is measured.
 - **Not designed yet**: the coverage page, the author page, search results, the full session list, print (rules exist, pages were not printed).
 
 ## 11. Data graphics
@@ -189,6 +194,8 @@ The page `names.html` is the contract. It has the vocabulary, the closed lists, 
 - **Configuration.** `bigbrotr.toml`: tables named after the roles and the things (`[collect]`, `[collect.kinds]`, `[census]`, `[serve]`); a key is a noun; a closed-list value is the word of the list. No command writes the file after `init`.
 - **Metrics, logs, alarms.** `bigbrotr_<area>_<what>_<unit>`; labels are vocabulary words; a log event is `<area>.<what>` (`chain.epoch_acknowledged`) with typed fields; an alarm is `<thing>_<condition>` and has the same name in `status`, `doctor`, the web page and the Prometheus rules.
 - **Code.** Crates `bigbrotr-core`, `-net`, `-store`, `-query`, `-jobs`, `-census`, `-serve`, `-replay` and the binary `bigbrotr`. A type has the vocabulary word (`Sighting`, `Session`, `Level`). The public interfaces between crates are few and named on the page.
+- **Written once.** The tables that the terminal page and the names page share (exit codes, numbers and units, the closed lists with their lens, the forms of a message) come from `tools/names.py`, and the lens of each state value comes from one mapping.
+- An id or a sequence number (a session, an epoch, a round) has no separators: `9121877`. A relay address in a list is whole, with one break after the scheme and one after character 28 of the host; in a chart or a sentence it is the first 16 characters of the host and `…`.
 - The review decisions stand: levels `full`, `lean`, `meta`, `skip`; provenance `all` or `off`; `bigbrotr prune`; only 0.x releases.
 
 ## 13. Decisions
@@ -212,7 +219,7 @@ Each row: the choice, the reason, what was rejected.
 | D-13 | Sentence case; no all-caps or letter-spaced labels; nothing under 12 px | All-caps mono labels were the hardest text on the old pages | Uppercase mono stamps |
 | D-14 | Three message marks, `✓ ! ✗`, and one message form: what, why with the numbers, ways forward as commands, the state left | The operator needs the facts most when something is wrong; a fixed form can be tested | Free-form errors; emoji; colour words |
 | D-15 | No motion and no script in the web interface; charts are SVG from the server | The binary serves the pages with no Node build; every state of a page is a URL | A single-page app; client charts; live refresh without "as of" |
-| D-16 | The mark is redrawn as geometry (71 nodes); the front of the camera follows the owner's drawing: a pointed hood and a lens of leaning ovals | The trace was 1,540 nodes of stair steps; the view from the side and from below is what makes it a camera that looks at something | Keep the trace; a lens of concentric circles seen from the front (the first redraw, rejected by the owner); draw a new subject |
+| D-16 | The mark is redrawn as geometry (70 nodes); the front of the camera follows the owner's drawing: a pointed hood and a lens of leaning ovals | The trace was 1,540 nodes of stair steps; the view from the side and from below is what makes it a camera that looks at something | Keep the trace; a lens of concentric circles seen from the front (the first redraw, rejected by the owner); draw a new subject |
 | D-17 | The small cut keeps the ostrich: head and camera, with a simpler cut for 16 px | The subject of the mark is the ostrich with the camera; a favicon with only a camera is another brand | The old small cut (camera only) |
 | D-18 | The terminal is designed first, in three ways from one source, in 80 columns, with red, green, yellow on marks only | Colour is an extra that fails on stock themes (yellow on white xterm is 1.7:1); the generator proves that nothing is lost without it | Colour on words; the brand violet in a terminal; box drawing; a spinner |
 | D-19 | One exit code table: 0, 1, 2, 3, 4, 130; "not found" is 4 | A script must tell "not there" from "could not look" | Per-command codes; 1 for everything |
@@ -336,10 +343,17 @@ The names page has 14 more open points that depend on a measurement or on a late
 | `docs.html`, `README.sample.md` | A documents page, the API reference and its error types as real pages; the README |
 | `names.html` | The vocabulary and the grammar of CLI, API, SQL, configuration, metrics and code; every changed name |
 | `system/tokens.css` | Every value |
-| `system/base.css`, `charts.css`, `web.css` | The product stylesheet in parts; `system/bigbrotr.css` is the one generated file |
+| `system/base.css`, `signs.css`, `charts.css`, `web.css`, `docs.css` | The product stylesheet in parts; `system/bigbrotr.css` is the one generated file |
+| `system/signs.svg` | The drawn signs, made by `tools/signs.py` |
 | `system/specimen.css` and the other `system/*.css` | Styles of the specimen pages only |
 | `system/fonts/`, `system/mark/` | The fonts with their licences; the mark in every form |
 | `screens/` | Screenshots of the pages, made by `tools/screens.py`, for `README.md` |
-| `tools/` | The generators: `build.py` (contrast tables, the product stylesheet, the checks), `mark.py` (the mark), `term.py` (the terminal sessions in three ways), `charts.py` (the charts as SVG), `screens.py` (the screenshots) |
+| `tools/` | The generators: `build.py` (contrast tables, the product stylesheet, the head and the bar of every page, the checks), `render.py` (the checks in a browser), `signs.py` (the signs), `fmt.py` (one form for a quantity, a time, an id, a relay address), `names.py` (the tables that two pages share), `mark.py` (the mark), `term.py` (the terminal sessions in three ways), `charts.py` (the charts as SVG), `frames.py` and `screens.py` (the screenshots) |
 
-Checks, from `design/`: `python3 study/tools/build.py --check` runs the checks of the specimen. It fails when: a text pair is below 4.5:1 or a line or data mark below 3:1; a stylesheet or a page holds a colour literal outside `tokens.css`; a terminal line is longer than 80 columns; a page does not hold the current transcripts or charts; a local link is broken; a generated file is stale.
+Checks, from `design/`: `python3 study/tools/build.py --check` runs the checks of the specimen. It needs no setup: it gets its browser (Chromium, one pinned version) and its libraries on the first run.
+
+The checks on the files fail when: a text pair is below 4.5:1 or a line or data mark below 3:1; a stylesheet or a page holds a colour literal outside `tokens.css`; a font size or a line height in a stylesheet is not a token; a terminal line is longer than 80 columns (JSON and tab-separated rows are never cut); a terminal picture has no session file; a page does not hold the current transcripts, charts or signs; a page has no title, no icon, no viewport or no language; a sign is not on its 12-unit grid or is not in the drawn set; a local link is broken; a generated file is stale; a page, a stylesheet or a session holds a word of the list of dropped words (`python`, `corpus`, `legacy`; the list of exceptions is empty).
+
+The checks in the browser draw every page, light and dark, and fail when: a page scrolls sideways at any width from 320 to 1440 px, or a box that scrolls does not say so; a text line in the text face is longer than 75 characters; a font size is off the scale or under 12 px; a line height is not whole pixels or is smaller than its text; a character is not in the shipped fonts; a date, a time or a grouped number is in the text face, or a unit is in mono; a word is in a state colour; a sign is not a whole multiple of 12 px, does not match the state beside it, or is under 3:1 on the ground it stands on; a text is under 4.5:1 on the ground it stands on; a sign is gone on paper (grounds removed); a sign is gone in forced colours.
+
+An element leaves one of these checks only with `data-check-skip` and the name of the check (a wrong example shown on purpose, the values of another product such as a stock terminal theme or GitHub). `build.py` prints how many do.

@@ -128,12 +128,15 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 .bar > .in { max-width: var(--page); margin: 0 auto; padding: 0 var(--s-5); min-height: 48px; display: flex; align-items: stretch; gap: var(--s-5); }
 .bar .brand { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--bar-ink); text-decoration: none; font-weight: 700; font-size: var(--text-lg); line-height: var(--lh-lg); letter-spacing: -0.02em; flex: none; }
 .bar .brand img, .bar .brand svg { width: 24px; height: 24px; display: block; }
-.bar nav { display: flex; gap: var(--s-4); overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: none; }
-.bar nav a { display: flex; align-items: center; color: var(--bar-muted); text-decoration: none; border-top: 2px solid transparent; border-bottom: 2px solid transparent; white-space: nowrap; }
+/* A place has 8 px of air at each side, so that its focus ring does not touch its word; the line of the current
+   place is as wide as the word. */
+.bar nav { display: flex; gap: 0; margin-left: calc(-1 * var(--s-2)); overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: none; }
+.bar nav a { display: flex; align-items: center; padding: 0 var(--s-2); color: var(--bar-muted); text-decoration: none; border-top: 2px solid transparent; border-bottom: 2px solid transparent; white-space: nowrap; }
 .bar nav a:hover, .bar nav a.is-hover { color: var(--bar-ink); }
 .bar :focus-visible, .bar .is-focus { outline-color: var(--bar-accent); }
 .bar nav a:focus-visible, .bar nav a.is-focus { outline-offset: -2px; }
-.bar nav a[aria-current] { color: var(--bar-ink); border-bottom-color: var(--bar-ink); }
+.bar nav a[aria-current] { color: var(--bar-ink); background: linear-gradient(var(--bar-ink), var(--bar-ink)) border-box center bottom / calc(100% - 2 * var(--s-2)) 2px no-repeat; }
+@media (forced-colors: active) { .bar nav a[aria-current] { border-bottom-color: CanvasText; } }
 .bar .end { align-self: center; margin-left: auto; color: var(--bar-muted); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); white-space: nowrap; flex: none; }
 @media (max-width: 560px) { .bar > .in { padding: 0 var(--s-4); gap: var(--s-4); } .bar .end { display: none; } }
 

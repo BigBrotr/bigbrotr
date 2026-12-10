@@ -21,8 +21,8 @@
   .bar .brand { order: 1; }
   .find, .bar .end { order: 2; flex: 1; justify-content: flex-end; text-align: right; }
   .find .field { width: auto; flex: 1; max-width: 360px; }
-  .bar nav { order: 3; flex-basis: 100%; gap: var(--s-4); }
-  .bar nav a { padding: var(--s-2) 0; }
+  .bar nav { order: 3; flex-basis: 100%; }
+  .bar nav a { padding: var(--s-2); }
 }
 
 /* ---------- page and grid ---------- */

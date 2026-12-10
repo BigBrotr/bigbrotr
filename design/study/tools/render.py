@@ -166,6 +166,8 @@ CENSUS = r"""
     const flush = () => { if (count > best) { best = count; bestText = text; } };
     for (let tn = tw.nextNode(); tn; tn = tw.nextNode()) {
       const pe = tn.parentElement; if (!pe || getComputedStyle(pe).display === 'none') continue;
+      // a code block inside the text is not running text: it ends the line and is not counted
+      if (pe.closest('pre')) { flush(); count = 0; text = ''; lineTop = null; continue; }
       const v = tn.nodeValue;
       for (let i = 0; i < v.length; i++) {
         range.setStart(tn, i); range.setEnd(tn, i + 1);
