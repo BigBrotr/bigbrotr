@@ -681,7 +681,7 @@ def first_start_page():
                        f"Events are already stored: {a('/events', 'the event list')} shows them as they arrive.",
                        ways=["bigbrotr status"]))
     return W.Page("stats-first-start.html", "/stats", "Statistics", body, place="Statistics",
-                  as_of=W.at("2026-12-09 10:41:30 UTC"),
+                  as_of=W.at("2026-12-09 10:41:30Z"),
                   state="before the first complete insert day")
 
 
