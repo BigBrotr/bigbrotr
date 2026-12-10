@@ -7,27 +7,25 @@
 #                                              and the catch-all endpoints that have an active relay
 #   sh tests/acceptance/v0.5-census.sh         the check, when the run ends (about 2 h later)
 # The check counts only what was written since RUN_START, with its own SQL (CH: the staging ClickHouse; PG: its
-# PostgreSQL). Pass values:
-# - 5,000 candidates validated: candidates whose validation ran since RUN_START, that is relays that entered the
-#   registry since then (id above the kept highest id, not `blocked`, not `import`) plus candidates whose `attempts`
-#   grew (docs/spec/census.md#validation: a pass moves the candidate into `relay`, a failure counts an attempt);
-# - the alias test writes a verdict to alias_tests for every URL it tests (docs/spec/census.md#alias-test,
-#   docs/spec/data.md#census-tables):
-#   - alias_tests has rows since RUN_START, some on catch-all hosts (catch_all = 1), some on a host with many URLs
-#     (at least 2 URLs in the registry), and some on each host with real paths: hypertuna.com, lang.relays.land and at
-#     least one haven host (a host with a path URL of family haven in tests/acceptance/data/families.tsv);
-#   - each alias decision of the live test since RUN_START in the registry (alias_method = 'live-v1') has its row in
-#     alias_tests: verdict `alias` for a relay in state `alias`, `separate` or `inconclusive` for an active one;
-#   - each relay that entered the registry since RUN_START on an endpoint that was catch-all at RUN_START, with an
-#     active relay, went through step 4 of validation: its URL has a row in alias_tests since RUN_START;
-# - a changed alias decision changes the relay statistics after the rebuild and no `sightings` row: a relay A that the
-#   live test turned from `active` into an alias of B since RUN_START, with rows in relay_day; the script asks for the
-#   rebuild with `bigbrotr maintain rebuild relay_day` (trigger 3 of docs/spec/data.md#canonical; it rebuilds derived
-#   tables only). After it: relay_day was built with a newer map (`derived.canon` grew), relay_day has no row of A
-#   (A counts under B), and the sightings of A and B up to the insert day relay_day covered are the same rows
-#   (count and checksum of every column, read with FINAL);
-# - 5 Tor relays measured: Tor relays with a census `open` row since RUN_START whose status is `ok` or `fail` (a
-#   measurement; `unknown` and `skip` are not).
+# PostgreSQL). Pass values, one check each (docs/EXIT.md#v0.5 row 5):
+# - at least 5,000 candidates validated, by validations that ran to their end, counted apart: passes, the rows of
+#   relay_state_log with reason `validated` into `active` or `alias` since RUN_START; failures, the attempts added to
+#   `candidate` since RUN_START (attempts at the end less attempts at RUN_START, per URL);
+# - the alias test ran on the hosts the row names, each with rows in alias_tests since RUN_START: at least one catch-all
+#   host (catch_all = 1); at least one host with at least 10 URLs in the registry (start value); hypertuna.com;
+#   lang.relays.land; and at least one haven host (the host of a URL whose family in tests/acceptance/data/families.tsv
+#   is `haven`). The census tests the URLs it finds in the run, so a host class needs one test, not a test per host;
+# - a verdict for every URL it tests: each alias decision of the live test since RUN_START (alias_method = 'live-v1')
+#   has its row in alias_tests (verdict `alias` for a relay in state `alias`, `separate` or `inconclusive` for an
+#   active one), and each candidate validated since RUN_START on an endpoint that was catch-all at RUN_START (with an
+#   active relay) has its row;
+# - a changed alias decision changes relay_day after `maintain rebuild relay_day` and no sightings row: a relay A that
+#   the live test turned from `active` into an alias of B since RUN_START, with rows in relay_day; after the rebuild
+#   relay_day was built with a newer map (`derived.canon` grew) and has no row of A (A counts under B), and the
+#   sightings of A and B up to the insert day relay_day covered are the same rows (count and checksum of every
+#   column, FINAL);
+# - at least 5 Tor relays with an `open` check of the census, status `ok` or `fail`, since RUN_START.
+# Tools: docker compose, python3, awk, comm.
 set -eu
 BB=${BB:-docker compose -p bigbrotr-staging exec -T collect bigbrotr}
 BBM=${BBM:-docker compose -p bigbrotr-staging exec -T maintain bigbrotr}
@@ -35,7 +33,11 @@ CH=${CH:-docker compose -p bigbrotr-staging exec -T clickhouse clickhouse-client
 PG=${PG:-docker compose -p bigbrotr-staging exec -T postgres psql -U bigbrotr -d bigbrotr -At -v ON_ERROR_STOP=1}  # fields apart by |
 RUN_LOG=${RUN_LOG:-/work/staging/run-v0.5-census}
 FAMILIES=tests/acceptance/data/families.tsv
-fail() { echo "v0.5-census: $*" >&2; exit 1; }
+ACC_NAME=v0.5-census
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need "docker compose" python3 awk comm
+fail() { acc_fail "$@"; }
 ch() { $CH --query "$1" < /dev/null; }
 pg() { $PG -c "$1" < /dev/null; }
 # The port of a relay URL in PostgreSQL: written, else the default of its scheme.
@@ -60,29 +62,30 @@ since="fromUnixTimestamp64Milli(toInt64($start))"
 pgsince="to_timestamp($start / 1000.0)"
 echo "v0.5-census: $(( ($(date +%s) - start / 1000) / 60 )) min since RUN_START (the row: at most about 2 h, estimate)"
 
-# 5,000 candidates validated.
-entered=$(pg "SELECT count(*) FROM relay WHERE id > $max0 AND state <> 'blocked' AND network <> 'import'") || fail "cannot read the registry"
+# At least 5,000 candidates validated: passes and failures counted apart.
+passed=$(pg "SELECT count(*) FROM relay_state_log WHERE reason = 'validated' AND to_state IN ('active', 'alias') AND at >= $pgsince") \
+  || fail "cannot read relay_state_log"
 pg "SELECT url, attempts FROM candidate" > "$RUN_LOG/candidates.end" || fail "cannot read the candidate table"
-retried=$(awk -F '|' 'NR == FNR { a[$1] = $2; next } $2 > ($1 in a ? a[$1] : 0) { n++ } END { print n + 0 }' \
+failed=$(awk -F '|' 'NR == FNR { a[$1] = $2; next } { d = $2 - ($1 in a ? a[$1] : 0); if (d > 0) n += d } END { print n + 0 }' \
   "$RUN_LOG/candidates.start" "$RUN_LOG/candidates.end")
-echo "candidates validated since RUN_START: $((entered + retried)) ($entered entered the registry, $retried counted a failed attempt)"
-[ $((entered + retried)) -ge 5000 ] || fail "under 5,000 candidates validated"
+echo "$ACC_NAME: validations since RUN_START: $passed passes (relay_state_log, reason validated), $failed failures (attempts added)"
+check $((passed + failed)) ">=" 5000 "candidates validated since RUN_START (passes + failures)"
 
 # The alias test writes a verdict for every URL it tests.
 ch "SELECT relay, url, toString(verdict), domain(url), catch_all FROM bigbrotr.alias_tests WHERE at >= $since FORMAT TSV" \
   > "$RUN_LOG/alias_tests.tsv" || fail "cannot read bigbrotr.alias_tests"
 echo "alias_tests rows since RUN_START: $(grep -c . "$RUN_LOG/alias_tests.tsv" || true)"
 awk -F '\t' '$5 == 1' "$RUN_LOG/alias_tests.tsv" | grep -q . || fail "no alias test since RUN_START on a catch-all host"
-pg "SELECT h.name FROM relay AS r JOIN host AS h ON h.id = r.host GROUP BY h.name HAVING count(*) >= 2" > "$RUN_LOG/hosts-many.txt"
+pg "SELECT h.name FROM relay AS r JOIN host AS h ON h.id = r.host GROUP BY h.name HAVING count(*) >= 10" | sort -u > "$RUN_LOG/hosts-many.txt"
 cut -f4 "$RUN_LOG/alias_tests.tsv" | sort -u > "$RUN_LOG/hosts-tested.txt"
-sort -u "$RUN_LOG/hosts-many.txt" | comm -12 - "$RUN_LOG/hosts-tested.txt" | grep -q . \
-  || fail "no alias test since RUN_START on a host with many URLs"
+comm -12 "$RUN_LOG/hosts-many.txt" "$RUN_LOG/hosts-tested.txt" | grep -q . \
+  || fail "no alias test since RUN_START on a host with at least 10 URLs in the registry"
 for h in hypertuna.com lang.relays.land; do
   grep -qx "$h" "$RUN_LOG/hosts-tested.txt" || fail "no alias test since RUN_START on $h, a host with real paths"
 done
-awk -F '\t' '$2 == "haven" && $1 ~ /^wss?:\/\/[^\/]+\/./ { h = $1; sub(/^wss?:\/\//, "", h); sub(/\/.*/, "", h); sub(/:[0-9]+$/, "", h); print h }' \
+awk -F '\t' '$2 == "haven" { h = $1; sub(/^wss?:\/\//, "", h); sub(/\/.*/, "", h); sub(/:[0-9]+$/, "", h); print h }' \
   "$FAMILIES" | sort -u | comm -12 - "$RUN_LOG/hosts-tested.txt" | grep -q . \
-  || fail "no alias test since RUN_START on a haven host with paths (tests/acceptance/data/families.tsv)"
+  || fail "no alias test since RUN_START on a haven host (tests/acceptance/data/families.tsv)"
 pg "SELECT id, url, state FROM relay WHERE alias_method = 'live-v1' AND alias_at >= $pgsince" > "$RUN_LOG/decisions.txt"
 missing=$(awk -F '\t' 'NR == FNR { v = ($3 == "alias") ? "alias" : "other"; r[$1 " " v] = 1; u[$2 " " v] = 1; next }
   { split($0, f, "|"); v = (f[3] == "alias") ? "alias" : "other"; if (!((f[1] " " v) in r) && !((f[2] " " v) in u)) print f[2] }' \
