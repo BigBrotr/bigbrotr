@@ -1,0 +1,226 @@
+"""Search (`/search?q=`, v0.9): the box with the grammar of api.md#search, the items of `/v1/events?search=` in the
+order of the API, and the state of the text index from `/v1/meta` (web.md#search, web.md#states).
+
+Files: search.html (index ready), search-lagging.html, search-building.html, search-off.html (index disabled: the
+accepted forms of the box), search-over-budget.html (422 query-too-broad), search-empty-query.html (an empty query
+is refused), search-no-results.html (the search ran and no stored event matches), go-search.html (free text from
+the universal box ends here).
+"""
+from urllib.parse import quote_plus
+
+import sample as S
+import web as W
+from routes import errors as ER
+from routes import events as EV
+from routes import go as GO
+from web import C, SEP, d, n, q
+
+V = "0.9.0"
+ANALYZER = f"<code>bigbrotr</code> v{d(1)}"
+SRC_WORDS = "no SQL view: NIP-50 search reads the text index; a substring search over content is SQL recipe 10"
+ORDER = "whole match, phrase match, distinct terms, then created_at DESC, then id"
+
+
+def path(qtext, extra=""):
+    return f"/search?q={quote_plus(qtext)}{extra}"
+
+
+def api(qtext, extra=""):
+    return f"/v1/events?search={quote_plus(qtext)}{extra}"
+
+
+def cli(qtext):
+    return "bigbrotr query '" + '{"search":"' + qtext.replace('"', '\\"') + '"}' + "'"
+
+
+def box(value="", invalid=None):
+    """The search field, then the grammar in four lines: what the person can type and what the index does with it."""
+    v = f' value="{W.esc(value)}"' if value else ""
+    inv = ' aria-invalid="true" aria-describedby="s-err"' if invalid else ""
+    err = f'<p class="field-note" id="s-err">{W.mark("err")}<span>{invalid}</span></p>' if invalid else ""
+    grammar = W.marks([
+        ("·", [f"Terms are joined by AND: <code>relay overlap</code> finds events that hold both."]),
+        ("·", ["<code>\"…\"</code> is a phrase: <code>\"relay overlap\"</code> finds the two words in this order."]),
+        ("·", ["An unknown <code>key:value</code> token is ignored. An empty query is refused."]),
+        ("·", [f"Analyzer {ANALYZER}: Unicode NFKC, then lower case, then a split on every character that is not a "
+               "letter or a digit. No stemming and no stop words: <code>relays</code> does not find <code>relay</code>."]),
+    ])
+    return (f'<form class="ubox search" action="/search" role="search"><label class="sr" for="s-q">Words to search in the '
+            f'content of events</label><input class="field" id="s-q" name="q" type="search"{v}{inv} '
+            f'placeholder="Words or a &quot;phrase&quot;" spellcheck="false" autocomplete="off">'
+            f'<button class="btn primary">Search</button></form>{err}'
+            f'<details class="grammar"><summary>What the box takes</summary>{grammar}</details>')
+
+
+def index_line(state, words):
+    """The state of the text index, read from /v1/meta: surfaces.search and search_analyzer."""
+    lens = {"ready": W.lens("check_status", "ok", "ready"), "lagging": W.lens("verdict", "warn", "lagging"),
+            "building": W.lens("verdict", "warn", "building"), "disabled": W.lens("check_status", "skip", "disabled")}[state]
+    return (f'<p class="index-state"><span class="k">text index</span> {lens}{SEP}{words}'
+            f'{SEP}<a href="/v1/meta"><code>/v1/meta</code></a></p>')
+
+
+def head(value="", invalid=None):
+    return W.title("Search", sub=["NIP-50 text search over the content of the stored events"]) + box(value, invalid)
+
+
+# ---------------------------------------------------------------- the results of "relay overlap"
+QTEXT = "relay overlap"
+OTHER = [(S.npub_of("tamsin")[0], "tamsin"), (S.npub_of("search-anon")[0], None), (S.npub_of("orchid")[0], "orchid")]
+ROWS = [
+    # id, created_at, kind, content, author (npub, name)
+    (EV.hid("addr-current"), 1796123460, 30023,
+     "# Relay overlap, November 2026 · This month I counted, for each note of kind 1, how many of the collected relays served it.",
+     (S.NPUB, S.NAME)),
+    (S.EID, S.CREATED_AT, 1,
+     "Ran the relay overlap numbers again on last month. Most notes are on five relays or fewer, and the three largest relays hold about half of them.",
+     (S.NPUB, S.NAME)),
+    (EV.hid("s-tamsin"), 1795812004, 1,
+     "relay overlap is the wrong question if half the relays refuse reads. Ask what a reader can get back.", OTHER[0]),
+    (EV.hid("addr-draft"), 1795530000, 30023,
+     "# Relay overlap, November 2026 (draft) · This month I counted, for each note of kind 1, how many relays served it.",
+     (S.NPUB, S.NAME)),
+    (EV.hid("s-anon"), 1796630511, 1,
+     "The overlap between my paid relay and the big free one is 98 %. So what does the paid relay give me? A relay that answers.",
+     OTHER[1]),
+    (EV.hid("s-orchid"), 1795001876, 1,
+     "Overlap of my follows' notes across relays: 3 relays hold 90 % of them. My relay list had 9.", OTHER[2]),
+]
+CURSOR = "eyJzIjpbMiwxLDIsMTc5NTAwMTg3Nl0sImYiOiI3YjE5In0"
+
+
+def results_table(rows):
+    cols = [C("created_at", "time", k="created_at"), C("Kind", "val", r=True), C("Author", "val"),
+            C("Content", "words", br=True, k=""), C("Id", "val")]
+    out = []
+    for eid, ts, kind, text, (npub, name) in rows:
+        out.append([EV.when(ts), f"{d(kind)} <span class=\"muted\">{EV.KIND_NAME.get(kind, '')}</span>",
+                    EV.author_cell(npub, name), EV.content_cell(text, "full"), EV.short_link(eid)])
+    return W.table(cols, out, size="wide")
+
+
+SCOPE = ("Search reads the content of the events this installation stored, from the relays it collects. Content not "
+         "kept (level <code>lean</code> or <code>meta</code>) is not searched. The whole candidate set is ranked before "
+         "the first page: no page re-ranks a recent part.")
+
+
+def results_block(qtext, rows, pager_next=None, note=None):
+    body = ((note or "") + results_table(rows)
+            + W.pager(f"results {d(1)} to {d(len(rows))}{SEP}plan {d('search')}",
+                      path(qtext, f"&cursor={CURSOR}") if pager_next else None)
+            + W.cap(SCOPE))
+    return W.block("results", "Results", body, aside=f"ordered as the API orders them: {ORDER}",
+                   source=W.src(["bb.event"], json=api(qtext), words=SRC_WORDS))
+
+
+def ready_page(file="search.html", qtext=QTEXT, state="index ready: the items of /v1/events?search= in the API's order",
+               lead=None):
+    body = (head(qtext)
+            + index_line("ready", f"analyzer {ANALYZER}{SEP}every stored event of a kind at level <code>full</code>")
+            + results_block(qtext, ROWS, pager_next=True, note=lead))
+    return W.Page(file, path(qtext), f"Search: {qtext}", body, json=api(qtext), cli=cli(qtext), version=V, state=state)
+
+
+def lagging_page():
+    note = W.notice("warn", "The text index is behind the record",
+                    f"Events stored since {W.at('2026-12-09 09:58:40Z')} are not in the text index yet, so they are not "
+                    "in these results. The results that are shown are complete for the events the index holds.",
+                    sr="Warning")
+    body = (head(QTEXT)
+            + index_line("lagging", f"analyzer {ANALYZER}{SEP}indexed to {W.at('2026-12-09 09:58:40Z')}")
+            + note + results_block(QTEXT, ROWS, pager_next=True))
+    return W.Page("search-lagging.html", path(QTEXT), f"Search: {QTEXT}", body, json=api(QTEXT), cli=cli(QTEXT),
+                  version=V, state="index lagging: results, with the time the index is complete to")
+
+
+def building_page():
+    body = (head(QTEXT)
+            + index_line("building", f"{d('41')} % built{SEP}analyzer {ANALYZER}")
+            + W.notice("note", f"Search index building ({d(41)} %)",
+                       f"The search for <code>{W.esc(QTEXT)}</code> did not run: an index that is not complete would "
+                       "return part of the matches as if they were all of them. This is not “no results”.",
+                       f"Until the index is ready, a substring "
+                       f"search over content runs in SQL: {W.a('/docs/sql#recipe-10', 'recipe 10')}, always with a kind and a "
+                       "time range.")
+            + ER.problem({"type": "/docs/problems#index-incomplete", "title": "The text index is not complete",
+                          "status": 503, "detail": "search index building (41 %)", "fix": ["wait for Retry-After"]}))
+    return W.Page("search-building.html", path(QTEXT), "Search: index building", body, json=api(QTEXT), status=503,
+                  version=V, state="index building (41 %): the search did not run, never “no results”")
+
+
+def off_page():
+    rows = [[f, w, t] for f, w, t in GO.FORMS]
+    tbl = W.table([C("Form", "key"), C("What it is", "words"), C("Opens", "words", br=True)], rows, size="mid")
+    body = (W.title("Search", sub=["NIP-50 text search over the content of the stored events"])
+            + index_line("disabled", "no text index on this installation")
+            + W.notice("note", "Search off",
+                       "This installation keeps no text index, so no search runs here. The box at the top opens any "
+                       "event, author or relay by its identifier, in the forms below.",
+                       f"A substring search over content runs in SQL: {W.a('/docs/sql#recipe-10', 'recipe 10')}, always "
+                       "with a kind and a time range.")
+            + W.block("forms", "The forms the box takes", tbl, aside="<code>nsec1…</code> is refused, never stored",
+                      source=W.src(["PostgreSQL: configuration"], json="/v1/meta", pg=True,
+                                   words="surfaces.search: disabled")))
+    return W.Page("search-off.html", "/search", "Search off", body, json="/v1/meta", version=V,
+                  state="search disabled: “search off” and the accepted forms of the box")
+
+
+def over_budget_page():
+    qtext = "gm"
+    body = (head(qtext)
+            + index_line("ready", f"analyzer {ANALYZER}")
+            + W.notice("warn", "The query needs more than one request budget",
+                       f"The term <code>gm</code> is in about {q('41', 'M')} events: ranking all of them would read more "
+                       f"than the budget of {q('20', 'M')} rows or {q(5, 's')}. Search ranks the whole candidate set or "
+                       "nothing: it never shows the most recent part as if it were the top.",
+                       "Add a term or a phrase, so that fewer events hold all of them. For counts of a word over a "
+                       f"period, SQL has no request budget: {W.a('/docs/sql#recipe-10', 'recipe 10')}.",
+                       sr="Refused")
+            + ER.problem({"type": "/docs/problems#query-too-broad",
+                          "title": "The filter needs more than one request budget", "status": 422,
+                          "detail": "the plan would read about 41 M rows; the budget is 20 M rows or 5 s",
+                          "budget": {"max_rows_to_read": 20000000, "max_time_ms": 5000},
+                          "estimate": {"rows": 41200000, "plan": "search"},
+                          "fix": ["add a term or a phrase", "use SQL for scans"]}))
+    return W.Page("search-over-budget.html", path(qtext), "Search: query too broad", body, json=api(qtext), status=422,
+                  version=V, state="422 query-too-broad: the text of the answer, no partial list")
+
+
+def empty_query_page():
+    body = (head("", invalid="Type at least one word. An empty query is refused.")
+            + index_line("ready", f"analyzer {ANALYZER}")
+            + ER.problem({"type": "/docs/problems#invalid-filter", "title": "The filter is not valid", "status": 400,
+                          "detail": "search: an empty query is refused",
+                          "errors": [{"field": "search", "detail": "empty query"}], "fix": ["type at least one word"]}))
+    return W.Page("search-empty-query.html", "/search?q=", "Search: empty query", body, json=api(""), status=400,
+                  version=V, state="an empty query: refused, with the field marked")
+
+
+def no_results_page():
+    qtext = "\"outbox relay\" negentropy"
+    body = (head(qtext)
+            + index_line("ready", f"analyzer {ANALYZER}{SEP}every stored event of a kind at level <code>full</code>")
+            + W.block("results", "Results",
+                      W.lede("<b>No stored event matches.</b> None holds the phrase <code>\"outbox relay\"</code> "
+                             "together with the term <code>negentropy</code>.")
+                      + W.marks([
+                          ("·", [f"Searched: the content of the events stored here, from the {n(S.COLLECTED)} relays this "
+                                 f"installation collects, at level <code>full</code>."]),
+                          ("·", [f"Not searched: content not kept (levels <code>lean</code> and <code>meta</code>), and "
+                                 "events that no collected relay gave this installation."]),
+                          ("·", ["The analyzer does no stemming: <code>relays</code> and <code>relay</code> are two "
+                                 "terms. Fewer terms, or no phrase, find more."])]),
+                      source=W.src(["bb.event"], json=api(qtext), words=SRC_WORDS)))
+    return W.Page("search-no-results.html", path(qtext), "Search: no results", body, json=api(qtext), cli=cli(qtext),
+                  version=V, state="the search ran and no stored event matches: what was searched")
+
+
+def go_search_page():
+    lead = W.say("The box at the top took <code>relay overlap</code> as text, not as an identifier, and sent it here.")
+    return ready_page("go-search.html", QTEXT, "free text from the universal box (303 from /go): the search page",
+                      lead=lead)
+
+
+def pages():
+    return [ready_page(), lagging_page(), building_page(), off_page(), over_budget_page(), empty_query_page(),
+            no_results_page(), go_search_page()]

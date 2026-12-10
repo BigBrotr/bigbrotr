@@ -174,3 +174,34 @@ NO_GEO = (33, 26)                      # clearnet relays whose address has no an
 CDN = (118, 58)                        # relays on addresses in the shipped CDN ranges, and those addresses
 assert sum(c[2] for c in COUNTRIES) + OTHER_COUNTRIES[1] + NO_GEO[0] + CDN[0] == NETWORKS[0][1]
 assert sum(c[3] for c in COUNTRIES) + OTHER_COUNTRIES[2] + NO_GEO[1] == NETWORKS[0][2]
+
+
+# ---------------------------------------------------------------- search, rank
+def npub_of(label):
+    """A made-up public key for a label, as a valid bech32 npub (NIP-19): the specimen keeps it at every build."""
+    import hashlib
+    data = hashlib.sha256(label.encode()).digest()
+    cs = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    acc, bits, five = 0, 0, []
+    for b in data:
+        acc, bits = (acc << 8) | b, bits + 8
+        while bits >= 5:
+            bits -= 5
+            five.append((acc >> bits) & 31)
+    if bits:
+        five.append((acc << (5 - bits)) & 31)
+    gen = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3]
+    chk = 1
+    for v in [ord(c) >> 5 for c in "npub"] + [0] + [ord(c) & 31 for c in "npub"] + five + [0] * 6:
+        top, chk = chk >> 25, (chk & 0x1FFFFFF) << 5 ^ v
+        for i in range(5):
+            chk ^= gen[i] if (top >> i) & 1 else 0
+    chk ^= 1
+    return "npub1" + "".join(cs[v] for v in five) + "".join(cs[(chk >> 5 * (5 - i)) & 31] for i in range(6)), data.hex()
+
+
+DRAWN.update({
+    "/search": "search.html",
+    "/rank": "rank.html",
+    f"/rank?from={NPUB}": "rank-from.html",
+})

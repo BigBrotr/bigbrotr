@@ -451,6 +451,7 @@ class Page:
     status: int = 200               # the HTTP status of the page
     footer_extra: str = None
     snapshot: str = None            # the demo snapshot (web.md#demo): its date; static files, no operator, no search
+    version: str = None             # a page of a later stage shows the version that brings it (search 0.9.0, rank 0.10.0)
 
 
 def bar(p):
@@ -479,7 +480,7 @@ def bar(p):
 def context(p):
     """The context line under the bar: version, configuration hash, data as of; the verdict for a token holder."""
     when = p.as_of_words or f"data as of {p.as_of or asof()}"
-    left = f'<span class="v">BigBrotr {d(S.VERSION)}{SEP}config {d(S.CONFIG)}{SEP}{when}</span>'
+    left = f'<span class="v">BigBrotr {d(p.version or S.VERSION)}{SEP}config {d(S.CONFIG)}{SEP}{when}</span>'
     right = ""
     if p.operator:
         word = {"ok": "ok", "warn": "warn", "fail": "fail"}[p.verdict]
@@ -495,10 +496,10 @@ def context(p):
 
 def footer(p):
     if p.snapshot:
-        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
+        lines = [f"<p><b>BigBrotr {d(p.version or S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
                  "<code>bigbrotr serve snapshot</code></p>"]
     else:
-        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{SEP}served by <code>serve</code> on {d(S.LISTEN)}"
+        lines = [f"<p><b>BigBrotr {d(p.version or S.VERSION)}</b>{SEP}read-only{SEP}served by <code>serve</code> on {d(S.LISTEN)}"
                  f"{SEP}{'public' if p.public else 'private'} mode</p>"]
     twin = []
     if p.json:

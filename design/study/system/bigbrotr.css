@@ -1401,6 +1401,22 @@ main > .cap { margin-top: var(--s-4); }
 }
 
 
+/* ---------- pages of v0.9: search ---------- */
+/* the grammar under the search field, then the state of the text index */
+details.grammar { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+details.grammar .marks { max-width: var(--measure); }
+.index-state { margin-top: var(--s-3); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.index-state .k { color: var(--ink-2); }
+/* the ranking: the seed keys of a run, one per line under their count */
+dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
+
+
+/* ---------- pages of v0.8: the analytics pages and their relay blocks ---------- */
+
+
+/* ---------- pages of v0.10: reach, zaps, rank, the author's rank and follows ---------- */
+
+
 /* ---------- end of the pages of the routes ---------- */
 
 /* BigBrotr product stylesheet, part 3: documents and the API reference.
