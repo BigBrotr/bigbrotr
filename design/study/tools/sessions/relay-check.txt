@@ -1,0 +1,9 @@
+$ bigbrotr relay check relay.damus.io
+{b}wss://relay.damus.io{/} {dim}·{/} as of 2027-06-03 09:16:40 UTC
+
+  check   result       rtt
+  dns     {ok}●{/} ok       14 ms
+  tls     {ok}●{/} ok       31 ms
+  open    {ok}●{/} ok       88 ms
+  read    {ok}●{/} ok      121 ms
+  asn     {dim}◌{/} skip         –  no_database

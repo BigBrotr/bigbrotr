@@ -19,8 +19,8 @@ issue but in soak: the rest are boxes in the comment.
 Bounds. Run `gh pr list --state open --json files --jq '.[].files[].path'`
 and `tools/next --locks`. Never touch a file of an open PR; a path under a
 lock only when no in-flight issue holds it; never a settled or frozen format
-(`docs/ARCHITECTURE.md`) or the owner's paths (`tests/acceptance/`,
-`.claude/`, `.github/`, `tools/`): those are boxes. Behaviour does not
+(`docs/ARCHITECTURE.md`) or an owner's path (`PROTECTED` in
+`tools/profile`): those are boxes. Behaviour does not
 change: the gate passes before and after. No test is weakened. A move or a
 split shows the same test list and equal outputs before and after.
 
@@ -50,17 +50,17 @@ defect); many examples of one rule (one table or property); a test over its
 time budget (smaller input, or the nightly run, with the delay stated); a
 sleep or wall-clock assertion. A deletion needs proof in the PR: the test
 that still fails for the same defect, shown by one seeded bug or mutant.
-With "mutants": the daily `mutants` results of `tools/longrun status` cover
-the critical commits since the previous tag; each survivor is a box; the PR
-kills the first ones with independent expected values.
+With "mutants": the `MISSED` lines that `tools/longrun` posted on this issue
+(`docs/spec/code.md#mutants`); each is a box; the PR kills the first ones with
+independent expected values.
 
 **ci**: `tools/signs <date of the last close>` (copy it; a number over its
 threshold is a finding); the "gate:" and "flaky" lines of `.git/loop.log`;
 hosted runs: runner-minutes, queue wait, hours `dev` had no verdict; what each check
 caught since the last close (caught nothing: a finding with its cost, never
 a deletion); tests that failed then passed with no change. A test flaky
-twice or more: one PR that puts it in quarantine with a date at most 14 days
-ahead and a box "fix or delete <test> by <date>". The gate and the
+twice or more: one PR that puts it in quarantine and a box "fix or delete
+<test> within 25 merged PRs". The gate and the
 workflows are the owner's: a change to them is a box.
 
 **soak** (no PR): read the staging instance, never change it:
