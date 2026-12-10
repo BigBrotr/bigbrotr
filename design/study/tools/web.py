@@ -394,7 +394,7 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
             if c.cls:
                 cl.append(c.cls)
             label = ""
-            if form == "list" and i > 0 and not c.r:
+            if form == "list" and i > 0 and not c.r and c.k != "":      # k="": a cell that needs no label
                 label = f' data-k="{esc(c.k if c.k is not None else re.sub("<[^>]+>", "", c.head).lower())}"'
             content = f'<span class="say">{v}</span>' if c.kind == "words" and v else v
             ca = f' class="{" ".join(cl)}"' if cl else ""
