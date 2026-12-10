@@ -668,6 +668,8 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | New connections | at most 12 an hour per relay and 60 an hour per host, from all roles together; census lengthens its interval for a crowded host; a `refused` pause wins over the budget ([collect.md#limits](collect.md#limits)) | a polite crawler on hosts that carry many relays |
 | Requests per host | at most 20 a minute, halved on a refusal, raised slowly | the khatru default is 20 filters a minute per address (audit study 4) |
 | Refusal pause | `Retry-After` when present, else 60 s, doubling to 6 h, shared by collect and census per host; a `refused` answer never changes health | a rate limit is "slow down", not "broken" |
+| Relay life cycle | `flaky` after 1 failed round, `down` after 3 in a row, `dormant` after 7 days `down` (reason `down-7d`); "paused (rate limit)" for a run of refused rounds shorter than 7 days, "refuses this installation" from 7 days, `dormant` after 30 days (reason `refused-30d`); an HTTP 503 without `Retry-After` is `limited` for at most 7 days after the last answered round ([census.md#life-cycle](census.md#life-cycle)) | one rule on every surface; the 7-day run of v1.0 sets the values |
+| Published RTT | `rtt-open` and `rtt-read` are the medians of the `ok` census checks of the 24 h before `created_at` ([nip66.md](nip66.md)) | one slow round must not move a published value |
 | Census check rhythm | a fresh `open` + `read` every 30 min per `active` relay; the write probe's `h` slot every 6 h | how fast `down` is known, against politeness; the collect socket gives the fast signal |
 | `User-Agent` | `bigbrotr/<version> (+https://bigbrotr.com/operators)`, plus `; <contact>` when `[identity] contact` is set; the URL is the operators page of the documentation site ([product.md#smaller-outputs](product.md#smaller-outputs)) | a relay operator can see who connects and how to reach or block them |
 | Live per relay | 500 events/s, burst 5,000; more than 1% invalid ids or signatures: disconnect, wait from 15 min | a hostile relay does not slow the others |
@@ -854,7 +856,7 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 
 | Form | Deletes | How space returns | From |
 |---|---|---|---|
-| `--before YYYY-MM` | events, sightings and transitions of whole `created_at` months before that month | at once: whole partitions are dropped | v0.3 |
+| `--before YYYY-MM` | events, sightings and transitions of whole `created_at` months before that month, and the `samples` of the `asked_at` months before it | at once: whole partitions are dropped | v0.3 |
 | `--provenance --before YYYY-MM` | sightings of whole months before that month; events stay | at once: whole partitions are dropped | v0.5 |
 | `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, tags and signature (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
 | `--author <pubkey>` | every stored event of one author, with its sightings | when maintain compacts each partition it touched | v0.5 |
@@ -886,7 +888,7 @@ Release: v0.3 (`--before`), v0.5 (the other forms)
 - **A duration** (`keep = "18 months"`): once a day maintain removes whole `created_at` months older than the duration.
 - **A size** (`keep = "390GB"`): once a day maintain removes the oldest whole `created_at` month while all ClickHouse data of the installation on disk (record, locators and statistics tables, as `system.parts` counts them) is above the size. So the size maps to the disk the user knows. The statistics tables are never removed and keep growing slowly (about 41 B per event, estimate, [data.md#prune](data.md#prune)), so over the years the same size holds a little fewer months of record. Bitcoin Core states pruning as a size the same way.
 
-Both remove from events, sightings and transitions, with the same marker as `prune`. Protections:
+Both remove from events, sightings and transitions, and the `samples` of the `asked_at` months before the first kept month, with the same marker as `prune`. Protections:
 
 - `config check` prints the first kept month and the date of the next removal, and the limit of `keep` for the entity statistics tables: after a rebuild (for example after a change of the relay map) `relay_span`, `author_kind` and `author_relay` cover only the months still in the record, and their views print "since <oldest kept month>"; the period tables keep the removed months ([statistics.md#rebuild](statistics.md#rebuild));
 - maintain removes at most one month per round, and `status` announces it 24 h before;
@@ -1054,7 +1056,18 @@ memory = "11GB"                      # the whole installation; computed need for
 # surfaces = ["web", "api"]
 ```
 
-Release: v0.3
+From v0.10 `init` also writes these lines, after `[census.publish]`:
+
+```toml
+[census.nip85]
+# enabled = false                    # publish NIP-85 rank assertions with nip85_key; needs [rank] seeds and [census.publish] relays
+# top = 1000                         # the keys with the highest score that get an assertion
+
+[rank]
+# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+```
+
+Release: v0.3; the `[census.nip85]` and `[rank]` lines v0.10
 
 <a id="example-small-disk"></a>
 ### A small disk

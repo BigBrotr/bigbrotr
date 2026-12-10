@@ -463,7 +463,7 @@ Decides: C-OUT-7.
 | v0.6 | layout and CSS, home with the universal box and the overview, status with first start, relay list, relay page, event page with the author's write relays and the presence line, event list, author page, coverage, statistics pages with "cite this", map, configuration, about; token login with the signed cookie; `public` mode pages; demo snapshot |
 | v0.8 | the analytics pages (arrival spread, id checks, deletion compliance, no holder left, selective absence) and their blocks on the relay page |
 | v0.9 | search; the universal box sends unrecognized input to it |
-| v0.10 | reach on the relay list and the relay page, the zaps page, the rank block of the author page, the ranking page |
+| v0.10 | reach on the relay list and the relay page, the relay reach page, the zaps page, the rank block of the author page, the ranking page |
 
 | Part | Lines (estimate) |
 |---|---|
