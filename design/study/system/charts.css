@@ -1,0 +1,136 @@
+/* BigBrotr product stylesheet, part: charts. The server draws each chart as inline SVG with classes only;
+   every colour, face and size comes from tokens.css, so one SVG works in light and dark.
+   Load after base.css. Generator and data: study/tools/charts.py, study/tools/chart_data.py. */
+
+/* ---------- the figure ---------- */
+.chart { margin: 0; min-width: 0; container-type: inline-size; --ch-ground: var(--bg); }
+.on-surface .chart, .stage.surface .chart, .chart.on-surface { --ch-ground: var(--surface); }
+.chart-n { display: none; }
+@container (max-width: 599px) {
+  .chart-w { display: none; }
+  .chart-n { display: block; }
+}
+.chart-key { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); margin-bottom: var(--s-3);
+  font-size: var(--text-xs); color: var(--muted); }
+.chart-key > .kp { white-space: nowrap; margin-right: var(--s-3); }
+.chart-key > .kp > svg { margin-right: var(--s-1); }
+.chart-cap { font-size: var(--text-xs); color: var(--muted); margin-top: var(--s-2); max-width: var(--measure); }
+.chart-nums { margin-top: var(--s-2); font-size: var(--text-sm); }
+.chart-nums > summary { cursor: pointer; color: var(--muted); font-size: var(--text-xs); width: max-content; }
+.chart-nums > summary:hover { color: var(--accent); }
+.chart-nums[open] > summary { margin-bottom: var(--s-2); }
+.chart-nums .scroll-x + .scroll-x { margin-top: var(--s-3); }
+.chart-nums .tbl { font-size: var(--text-sm); }
+
+/* ---------- the SVG: the plot is the content box; labels live in its padding ---------- */
+.ch { display: block; overflow: visible; font-family: var(--font-mono); font-size: var(--text-xs);
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+.ch text { fill: var(--muted); }
+.ch rect, .ch line { shape-rendering: crispEdges; }
+
+/* text: mono is the record, the text face is words about it */
+.ch .lab { fill: var(--ink); font-size: var(--text-sm); }
+.ch .lab.sm, .ch .sm { font-size: var(--text-xs); }
+.ch .val { fill: var(--ink); }
+.ch .meth { fill: var(--muted); }
+.ch .tick { fill: var(--muted); }
+.ch .tick.sub { fill: var(--ink-2); }
+.ch .word, .ch .note, .ch .axt { font-family: var(--font-text); fill: var(--muted); }
+.ch .msg { font-family: var(--font-text); font-size: var(--text-md); font-weight: 650; fill: var(--ink); }
+.ch .halo { paint-order: stroke; stroke: var(--ch-ground); stroke-width: 5px; stroke-linejoin: round; }
+.ch .plate { fill: var(--ch-ground); }
+.ch .sel-t { fill: var(--accent); }
+
+/* lines: hairlines, solid; the grid is quieter than the axis */
+.ch .grid { stroke: var(--line); stroke-width: 1; }
+.ch .axis { stroke: var(--line-strong); stroke-width: 1; }
+.ch .track { stroke: var(--line); stroke-width: 1; }
+.ch .lead { stroke: var(--line-strong); stroke-width: 1; }
+.ch .pct { stroke: var(--ink-2); stroke-width: 1; }
+.ch .sel { stroke: var(--accent); stroke-width: 1; }
+
+/* the hatch: "BigBrotr did not look" (the same 135° hairline as base.css) */
+.ch .hl { stroke: var(--line-strong); stroke-width: 1; shape-rendering: auto; }
+
+/* categories: each keeps one colour everywhere (tokens.css, data palette) */
+.ch .c-live, .c-live { --c: var(--d1); }
+.ch .c-req, .c-req { --c: var(--d2); }
+.ch .c-neg, .c-neg { --c: var(--d3); }
+.ch .c-import, .c-import { --c: var(--d4); }
+.ch .c-clearnet, .c-clearnet { --c: var(--d5); }
+.ch .c-tor, .c-tor { --c: var(--d6); }
+.ch .c-other, .c-other { --c: var(--d-other); }
+.ch .c-ink, .c-ink { --c: var(--ink); }
+
+/* marks */
+.ch .mk { fill: var(--c, var(--ink)); }
+.ch .line { fill: none; stroke: var(--c, var(--ink)); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.ch .l-p50 { stroke: var(--ink); stroke-width: 2; }
+.ch .l-p95 { stroke: var(--muted); stroke-width: 1.5; }
+.ch .dot-p50 { fill: var(--ink); }
+.ch .dot-p95 { fill: var(--muted); }
+.ch .area { fill: var(--c, var(--ink)); fill-opacity: 0.07; stroke: none; }
+.ch .band { fill: var(--c, var(--ink)); }
+.ch .bar { fill: var(--c, var(--ink-2)); }
+.ch .bar-part { fill: none; stroke: var(--ink-2); stroke-width: 1; }
+
+.ch .band-out { fill: none; stroke: var(--c, var(--ink)); stroke-width: 2; }
+
+/* rows: the URL can name a row (:target); the specimen shows it with .is-sel. The band stays inside the chart box. */
+.ch .rowband, .ch .rowbar { visibility: hidden; }
+.ch .rowband { fill: var(--accent-soft); }
+.ch .rowbar { fill: var(--accent); }
+.ch .row:target .rowband, .ch .row:target .rowbar, .ch .row.is-sel .rowband, .ch .row.is-sel .rowbar { visibility: visible; }
+.ch .row:target .halo, .ch .row.is-sel .halo { stroke: var(--accent-soft); }
+.ch .row:target .plate, .ch .row.is-sel .plate { fill: var(--accent-soft); }
+/* the relay name is a link: the focus ring is the one of base.css (2 px violet, 2 px away), drawn as a rect */
+.ch a { outline: none; text-decoration: none; }
+.ch a:hover .lab { fill: var(--accent); text-decoration: underline; }
+.ch .lfocus { fill: none; stroke: var(--accent); stroke-width: 2; visibility: hidden; }
+.ch a:focus-visible .lfocus, .ch .row.kf .lfocus { visibility: visible; }
+.ch .lab-more { fill: var(--muted); font-size: var(--text-sm); }
+
+/* states: the lens forms, never the categorical palette (full = ok, half = partly, ring = failed, hatch = not looked at) */
+.ch .cell-full { fill: var(--ok); }
+.ch .cell-ring { fill: none; stroke: var(--err); stroke-width: 1.5; }
+.ch .cell-half { fill: none; stroke: var(--warn); stroke-width: 1; }
+.ch .cell-halffill { fill: var(--warn); }
+.ch .st-ok { color: var(--ok); }
+.ch .st-part { color: var(--warn); }
+.ch .st-none { color: var(--err); }
+.ch .st-unknown { color: var(--muted); }
+.ch .ln-full { fill: currentColor; }
+.ch .ln-ring, .ch .ln-dots { fill: var(--ch-ground); stroke: currentColor; stroke-width: 1.5; }
+.ch .ln-dots { stroke-dasharray: 1.4 2.1; }
+
+/* the drawn mistakes of the data page (colour-only cells) */
+.ch .w-ok { fill: var(--ok); }
+.ch .w-err { fill: var(--err); }
+.ch .w-unk { fill: var(--line); }
+
+/* small pieces */
+.ch-key { display: inline-block; vertical-align: middle; }
+.ch-meter { margin-top: var(--s-1); }
+.meter-key { margin: var(--s-2) 0 0; gap: var(--s-1) var(--s-4); font-size: var(--text-sm); }
+.meter-key .state { margin-right: var(--s-1); }
+.ch-sparks td.spark { width: 128px; padding-top: 4px; padding-bottom: 2px; }
+.ch-spark { display: block; }
+.ch-state { margin: 0; }
+
+/* the overlap matrix: an HTML table with the sequential ramp */
+.ch-matrix { border-collapse: separate; border-spacing: 2px; font: 400 var(--text-sm)/1.2 var(--font-mono); }
+.ch-matrix th { font: 400 var(--text-xs)/1.3 var(--font-text); color: var(--muted); text-align: left; padding: 4px 8px 4px 0; white-space: nowrap; }
+.ch-matrix thead th.num { text-align: center; padding-right: 0; }
+.ch-matrix tbody th { font: 400 var(--text-sm)/1.3 var(--font-mono); color: var(--ink); }
+.ch-matrix td { width: 52px; height: 32px; text-align: center; padding: 0; }
+.ch-matrix td.diag { background: var(--well); }
+.ch-matrix td.ev, .ch-matrix th.ev { width: auto; text-align: right; padding-left: var(--s-3); color: var(--ink-2); }
+.q { font-family: var(--font-mono); }
+.q.q1 { background: var(--q1); color: var(--q1-ink); }
+.q.q2 { background: var(--q2); color: var(--q2-ink); }
+.q.q3 { background: var(--q3); color: var(--q3-ink); }
+.q.q4 { background: var(--q4); color: var(--q4-ink); }
+.q.q5 { background: var(--q5); color: var(--q5-ink); }
+.ramp-key { margin: var(--s-2) 0 0; }
+.ramp-key .q { display: inline-block; padding: 1px 8px; font-size: var(--text-xs); }
+@media (max-width: 560px) { .ch-matrix td { width: 44px; height: 30px; padding: 0 6px; } .ch-matrix td.ev { padding-left: var(--s-3); } } /* the cells keep room between the numbers; the table scrolls sideways */

@@ -1,0 +1,26 @@
+$ bigbrotr status --why disk
+{b}disk{/} {dim}·{/} as of 2027-06-03 09:14:03 UTC
+
+  volume     /srv/bigbrotr {dim}·{/} 5.6 TB {dim}·{/} 2.2 TB free (39 %)
+  used by    BigBrotr 0.3 TB {dim}·{/} other data 3.1 TB
+  growth     +10.4 GB/day over 7 days {dim}·{/} the most on 2027-06-02: +31 GB
+
+  in ClickHouse              size    share
+    events                 127 GB   42.3 %
+    derived tables          93 GB   31.0 %
+    sessions                48 GB   16.0 %
+    checks and documents    18 GB    6.0 %
+    sightings               14 GB    4.7 %
+
+  when free space is      what happens                 room before it
+    below 25 % (1.4 TB)   history stops                0.8 TB, about 77 d
+    below 20 % (1.1 TB)   collection stops, live too   1.1 TB
+    below 15 % (0.8 TB)   ClickHouse refuses inserts   1.4 TB
+  At 10.4 GB/day: history stops near 2027-08-19, the disk is full in about
+  212 d. Nothing is deleted at any step. Collection goes on above 20 %.
+
+  Ways forward:
+    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
+                            what deleting old reactions frees; deletes nothing
+    bigbrotr config check
+                            what a lower level in [collect.kinds] changes

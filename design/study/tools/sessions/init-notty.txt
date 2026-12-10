@@ -1,0 +1,25 @@
+$ bigbrotr init < /dev/null
+{err}✗{/} {b}init asks questions only on a terminal, and stdin is not one.{/}
+
+  Ways forward:
+    bigbrotr init --preset starter
+                            20 seed relays, live and 7 days
+    bigbrotr init --preset observatory
+                            every discovered relay since 2026
+  The presets: starter, home, relay-watch, archive, observatory, service.
+
+Nothing was written.
+$ echo $?
+2
+$ bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
+{ok}✓{/} wrote bigbrotr.toml   34 lines {dim}·{/} hash 3c1f9a02
+{ok}✓{/} wrote secrets/        4 passwords: collect, census, reader, admin {dim}·{/} mode 600
+{ok}✓{/} wrote .env            COMPOSE_PROFILES=census,serve,tor
+$ bigbrotr init --preset observatory
+{err}✗{/} {b}bigbrotr.toml already exists{/} (hash 3c1f9a02). init never overwrites a file.
+
+  Ways forward:
+    mv bigbrotr.toml bigbrotr.toml.old
+                            then run init again
+
+Nothing was written.

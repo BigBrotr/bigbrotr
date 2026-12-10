@@ -1,32 +1,100 @@
-# Style study
+# The product design specimen (stage 1)
 
-Three identities for BigBrotr on the same logo and the same content. The owner picks one; its canons then become the design system, and every page of the site is rebuilt in it. This folder is temporary and is removed after the choice.
+One direction for the design of BigBrotr itself: how the product looks on every surface, and how it is named and shaped below the surface. It is shown at real depth for a small set of cases. The owner approves it or corrects it; then stage 2 builds the full system and rebuilds the site in it. This specimen replaces the three style directions A, B and C.
 
 Browse the pages on the site: https://bigbrotr.github.io/bigbrotr/study/
 
-## A · Viewfinder (evolution of the current style)
+The rules, the decisions with what was rejected, and the critique of the earlier material are in [`SPEC.md`](SPEC.md). Every number on the pages is a mockup unless it is marked measured.
 
-A surveillance monitor that keeps a careful log: warm paper and night, viewfinder corners, every fact stamped with source and time, an amber recording light for what is live.
+![The cover of the specimen](screens/study-index-cover-light.webp)
 
-![A, cover](../screens/study-a-0.webp)
-![A, canons](../screens/study-a-1.webp)
-![A, colour and type](../screens/study-a-2.webp)
-![A, the product](../screens/study-a-3.webp)
+## The direction
 
-## B · Signal
+BigBrotr watches what is in plain sight and shows it plainly: it says what it saw, where, when and how, and it says just as clearly what it did not see.
 
-A control room: dark first, a measuring grid, scales on every reading, data drawn as traces, one phosphor violet and a cyan second channel.
+1. **Mono is the record.** A stored or measured value is in the mono face; the words about it are in the text face.
+2. **Unknown is not zero.** The lens has four states: seen, partly, looked and saw nothing, did not look. They are the same on the terminal, on the web and in a chart.
+3. **Every figure names its source.** A block ends with the public view it reads, the time it is true for, and a link to the query.
+4. **One violet.** The brand and the only accent: a link, the focus, the selected thing.
+5. **Rules, not boxes.** One ink rule starts a block; hairlines inside.
+6. **Text first.** The terminal is the first surface; a web page works with no script; an id is shown in full.
+7. **Plain words.** What happened, why with the numbers, what to do next as commands.
 
-![B, cover](../screens/study-b-0.webp)
-![B, canons](../screens/study-b-1.webp)
-![B, colour and type](../screens/study-b-2.webp)
-![B, the product](../screens/study-b-3.webp)
+![One fact on every surface](screens/study-index-one.webp)
 
-## C · Ledger
+## The pages
 
-The archive as a catalogue: paper and ink, serif headings, catalogue numbers, rules instead of boxes, status as an inked stamp, provenance as a footnote.
+| Page | What it settles |
+|---|---|
+| [`index.html`](index.html) | The overview: the direction, the rules, one fact on every surface, the questions for the owner |
+| [`foundations.html`](foundations.html) | The mark redrawn, the wordmark, colour with measured contrast, type, the lens and the marks, space and lines, the base components, tone |
+| [`terminal.html`](terminal.html) | What the `bigbrotr` command prints: sessions in colour, without colour and in ASCII; an error and a refusal; output for scripts; the rules |
+| [`web.html`](web.html) | The event page with its provenance, the relay page and the operator view as real pages (`product/`), at 390 and 1400 px, light and dark; states; the page rules |
+| [`data.html`](data.html) | The chart forms the product needs, drawn as the server will draw them; the measured palette; what a chart never does |
+| [`docs.html`](docs.html) | A page of the documents site, the API reference that the binary serves, the API as a person sees it, the README |
+| [`names.html`](names.html) | The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code; every name that changes from the preview pages, with the reason |
 
-![C, cover](../screens/study-c-0.webp)
-![C, canons](../screens/study-c-1.webp)
-![C, colour and type](../screens/study-c-2.webp)
-![C, the product](../screens/study-c-3.webp)
+### Identity and foundations
+
+![The mark and its construction](screens/study-foundations-identity.webp)
+
+![Colour with measured contrast](screens/study-foundations-colour.webp)
+
+![Type](screens/study-foundations-type.webp)
+
+![The lens and the marks](screens/study-foundations-lens.webp)
+
+### Terminal
+
+![One transcript in three ways](screens/study-terminal-three.webp)
+
+![A refusal, an error, a warning](screens/study-terminal-messages.webp)
+
+### Web interface
+
+The event page with its provenance, the relay page and the operator view. Each is a real HTML document in [`product/`](product/).
+
+| 1400 px, light | 1400 px, dark |
+|---|---|
+| ![](screens/study-product-event-1400-light.webp) | ![](screens/study-product-event-1400-dark.webp) |
+| ![](screens/study-product-relay-1400-light.webp) | ![](screens/study-product-relay-1400-dark.webp) |
+| ![](screens/study-product-status-1400-light.webp) | ![](screens/study-product-status-1400-dark.webp) |
+
+| Event, 390 px | Relay, 390 px | Operator view, 390 px | Event, 390 px, dark |
+|---|---|---|---|
+| ![](screens/study-product-event-390-light.webp) | ![](screens/study-product-relay-390-light.webp) | ![](screens/study-product-status-390-light.webp) | ![](screens/study-product-event-390-dark.webp) |
+
+A screenshot shows the top 2000 px of a page. The other product pages (the relay list, the overview, the empty, error and not-found states, the documents page, the API reference) are on the site.
+
+### Data graphics
+
+![The chart forms](screens/study-data-forms.webp)
+
+![The measured palette](screens/study-data-palette.webp)
+
+### Documents and API
+
+![The API reference](screens/study-docs-reference.webp)
+
+### Names and interfaces
+
+![The vocabulary](screens/study-names-vocabulary.webp)
+
+![The changes against the preview](screens/study-names-changes.webp)
+
+## Build and check
+
+Run from the `design/` folder.
+
+```sh
+python3 study/tools/build.py                          # contrast tables, the one product stylesheet, transcripts, charts; then the checks
+python3 study/tools/build.py --check                  # the checks only: what the Pages workflow and tools/gate run
+uv run --with fonttools --with skia-pathops --with uharfbuzz study/tools/mark.py   # the mark, the wordmark, the lockups
+uv run --with cairosvg --with pillow --with numpy --with playwright --with fonttools --with skia-pathops --with uharfbuzz \
+    study/tools/mark_px.py --overlap --share                                       # the pixel views, the overlap with the original, the share image
+uv run --with fonttools brand/tools/build.py                                       # after the mark changes: the files of brand/svg/
+uv run --with playwright python3 study/tools/frames.py                             # after a product page changes: the height of each frame
+uv run --with playwright --with pillow python3 study/tools/screens.py              # the screenshots in screens/: this file, the page cards, the picture on the web page
+```
+
+Never edit by hand: `screens/*`, `system/bigbrotr.css`, `system/tokens.json`, `system/mark/*` (but `source/`, the owner's bitmap and the old trace, and `px/camera-before.png`, the camera before its front was redrawn, which `mark_px.py --before` made once), and the parts of the pages between generator markers (`<!-- term:… -->`, `<!-- chart:… -->`, `<!-- contrast:… -->`, `<!-- swatches:… -->`).

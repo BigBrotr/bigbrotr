@@ -1,0 +1,29 @@
+$ bigbrotr relay --help
+The registry: every relay address BigBrotr knows, each with a state.
+
+{b}Usage:{/} bigbrotr relay [OPTIONS] <COMMAND>
+
+{b}Commands:{/}
+  list                List relays: state, history, open rtt, sightings 24 h
+  show <URL>          One relay: state by day, last checks, sessions
+  add <URL>...        Add addresses as candidates; - reads them from stdin
+  block <URL>         Stop collecting and checking it; its past rows stay
+  unblock <URL>       Make a blocked relay a candidate again
+  normalize <URL>...  Print the canonical form; writes nothing
+  discover            Run one discovery pass now
+  check <URL>         Run the census checks on one relay now
+
+{b}Options of list:{/}
+      --state <S>     candidate, active, flaky, down, dormant, blocked,
+                      alias, expired [default: all but alias and expired]
+      --network <N>   clearnet, tor, i2p, loki
+      --nip <N>       Only relays whose NIP-11 lists this NIP
+      --collected     Only relays that collect connects to
+      --limit <N>     Rows per page, at most 500 [default: 100]
+      --cursor <C>    The next page: the cursor printed under the last one
+
+{b}Examples:{/}
+  bigbrotr relay list --state down,flaky --network tor
+  bigbrotr relay show relay.damus.io
+  bigbrotr relay block spam.example.net --confirm=spam.example.net
+  bigbrotr relay list --state down -q | xargs -n1 bigbrotr relay check

@@ -1,0 +1,23 @@
+%% width: 120
+$ bigbrotr relay list --collected --limit 10
+state        relay                         network   software              history   open rtt  sightings 24 h
+{ok}●{/} active     relay.damus.io                clearnet  strfry 1.1.0          neg          88 ms       1,881,204
+{ok}●{/} active     nos.lol                       clearnet  strfry 1.1.0          neg         104 ms       1,612,330
+{ok}●{/} active     relay.primal.net              clearnet  strfry 1.0.4          neg          71 ms       1,540,918
+{ok}●{/} active     relay.snort.social            clearnet  nostr-rs-relay 0.9.0  req         132 ms         702,114
+{warn}◐{/} flaky      offchain.pub                  clearnet  strfry 1.0.4          neg         612 ms         580,442
+{ok}●{/} active     nostr.wine                    clearnet  nostr.wine 0.3.2      req          96 ms         391,006
+{ok}●{/} active     nostr.mom                     clearnet  strfry 1.1.0          neg         143 ms         288,517
+{ok}●{/} active     ws://oxtrdevav64z64yb7x6rjg…  tor       strfry 1.1.0          neg       1,940 ms          41,203
+{ok}●{/} active     purplepag.es                  clearnet  strfry 1.1.0          neg         118 ms          32,880
+{ok}●{/} active     ws://ujzdegxdncf32epf3dhodz…  tor       nostr-rs-relay 0.9.0  req       4,800 ms          31,077
+10 of 2,104 relays {dim}·{/} collected {dim}·{/} most sightings first {dim}·{/} as of 2027-06-03 09:14:03 UTC
+next page: bigbrotr relay list --collected --limit 10 --cursor c1.MTB8MzEwNzc
+
+$ bigbrotr relay list --network tor --state down
+state        relay                         network   software              history   open rtt  sightings 24 h
+{err}○{/} down       ws://k3vd2oplbqzt6xk4fsmd5e…  tor       strfry 1.0.4          neg  fail: timeout           2,118
+{err}○{/} down       ws://w6tpczhm2nfrsdyqa7jx3u…  tor       nostr-rs-relay 0.8.9  req  fail: timeout      no session
+2 of 2 relays {dim}·{/} network tor {dim}·{/} state down {dim}·{/} most sightings first {dim}·{/} as of 2027-06-03 09:14:03 UTC
+no session: no session was open on the relay in the last 24 h, so it counted nothing
+

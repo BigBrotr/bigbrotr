@@ -1,0 +1,16 @@
+$ bigbrotr restore 2027-06-01 --from file:///mnt/backup
+{err}✗{/} {b}restore refused: the engines are not empty.{/}
+
+  ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay
+  addresses. restore writes only into empty engines. It never merges a
+  backup into a record that is running.
+
+  Ways forward:
+    bigbrotr backup verify 2027-06-01 --from file:///mnt/backup
+                            checks the backup in a scratch database
+    on a new host: install, start only the engines, then restore
+      docker compose up -d clickhouse postgres
+
+Nothing was changed.
+$ echo $?
+1

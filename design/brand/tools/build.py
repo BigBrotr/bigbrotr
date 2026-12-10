@@ -1,12 +1,13 @@
-"""Build every BigBrotr brand file from one source: the vector trace of the original logo.
+"""Build every BigBrotr brand file from one drawing: the redraw of the original logo.
 
 Run: uv run --with fonttools brand/tools/build.py   (from the design/ folder)
 
-Source: brand/source/trace-paths.txt, the potrace output of the original drawing
-(brand/source/original-logo-790.png): first line the potrace transform, then five paths.
-Paths 0-3 are the camera (hood, body, lens, mount), path 4 is the ostrich (head and neck,
-with the eye as a hole). Every colour comes from COLOURS below, which mirrors system/tokens.css.
+Source: the paths of study/system/mark/ (glyph.svg, small.svg, small-16.svg), which
+study/tools/mark.py draws on a grid of 96 units from the owner's drawing
+(brand/source/original-logo-790.png). Run that tool first when the drawing changes.
+Every colour comes from COLOURS below; brand/README.md lists the values.
 """
+import re
 from pathlib import Path
 
 from fontTools.pens.svgPathPen import SVGPathPen
@@ -16,6 +17,7 @@ from fontTools.varLib import instancer
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "svg"
+MARK = ROOT.parent / "study" / "system" / "mark"
 COLOURS = {
     "violet": "#5B2391",   # the logo tile, sampled from the original and cleaned
     "cream": "#F7F3EC",    # the drawing
@@ -23,19 +25,18 @@ COLOURS = {
     "ink": "#1A1424",      # one-colour on light
     "white": "#FFFFFF",    # one-colour on dark or on photos
 }
-SIZE = 3160                # the trace's own coordinate space (790 px original x 4)
-RADIUS = 80                # the original tile's corner: 16-20 px of 790, measured on its alpha channel
-
-lines = (ROOT / "source" / "trace-paths.txt").read_text().split("\n")
-TRANSFORM, PATHS = lines[0], [l for l in lines[1:] if l.strip()]
-CAMERA, BIRD = PATHS[:4], PATHS[4:]
-# bounding boxes in the 3160 space, measured on the trace
-CAMERA_BOX = (880, 324, 2380, 1152)
+RADIUS = 0.025             # the corner of the tile, as a share of its side: measured on the original
 
 
-def drawing(paths, fill):
-    body = "".join(f'<path d="{d}"/>' for d in paths)
-    return f'<g transform="{TRANSFORM}" fill="{fill}">{body}</g>'
+def source(name):
+    """The view box and the path of a file of the redraw."""
+    text = (MARK / name).read_text()
+    return re.search(r'viewBox="([^"]+)"', text).group(1), re.search(r'<path[^>]* d="([^"]+)"', text).group(1)
+
+
+GLYPH_VIEW, DRAWING = source("glyph.svg")       # the whole drawing, on the grid of 96
+_, SMALL = source("small.svg")                  # the head and the camera, on a grid of 32
+_, SMALL16 = source("small-16.svg")             # the same for 16 px, on a grid of 16
 
 
 def svg(view, inner, title):
@@ -43,18 +44,9 @@ def svg(view, inner, title):
             f'<title>{title}</title>{inner}</svg>\n')
 
 
-def tile(ground):
-    return f'<rect width="{SIZE}" height="{SIZE}" rx="{RADIUS}" fill="{ground}"/>'
-
-
-def camera_tile(ground, fg):
-    """The small cut: the original camera, centred and enlarged in the tile."""
-    x0, y0, x1, y1 = CAMERA_BOX
-    w, h = x1 - x0, y1 - y0
-    scale = (SIZE * 0.78) / w
-    tx = (SIZE - w * scale) / 2 - x0 * scale
-    ty = (SIZE - h * scale) / 2 - y0 * scale
-    return tile(ground) + f'<g transform="translate({tx:.1f} {ty:.1f}) scale({scale:.4f})">{drawing(CAMERA, fg)}</g>'
+def tiled(side, d, ground, fg):
+    r = f"{side * RADIUS:g}"
+    return f'<rect width="{side}" height="{side}" rx="{r}" fill="{ground}"/><path fill="{fg}" d="{d}"/>'
 
 
 def wordmark(text, font_path, weight, fill, size=1000):
@@ -79,37 +71,35 @@ def wordmark(text, font_path, weight, fill, size=1000):
 
 def main():
     OUT.mkdir(exist_ok=True)
-    full = f"0 0 {SIZE} {SIZE}"
+    c = COLOURS
     files = {
         # the logo on its tile
-        "mark.svg": svg(full, tile(COLOURS["violet"]) + drawing(PATHS, COLOURS["cream"]), "BigBrotr"),
-        "mark-cream.svg": svg(full, tile(COLOURS["cream"]) + drawing(PATHS, COLOURS["violet"]), "BigBrotr"),
-        "mark-night.svg": svg(full, tile(COLOURS["night"]) + drawing(PATHS, COLOURS["cream"]), "BigBrotr"),
+        "mark.svg": svg("0 0 96 96", tiled(96, DRAWING, c["violet"], c["cream"]), "BigBrotr"),
+        "mark-cream.svg": svg("0 0 96 96", tiled(96, DRAWING, c["cream"], c["violet"]), "BigBrotr"),
+        "mark-night.svg": svg("0 0 96 96", tiled(96, DRAWING, c["night"], c["cream"]), "BigBrotr"),
         # the drawing alone, no tile
-        "glyph.svg": svg("760 220 1720 2940", drawing(PATHS, "currentColor"), "BigBrotr"),
-        "glyph-ink.svg": svg("760 220 1720 2940", drawing(PATHS, COLOURS["ink"]), "BigBrotr"),
-        "glyph-white.svg": svg("760 220 1720 2940", drawing(PATHS, COLOURS["white"]), "BigBrotr"),
-        # the small cut for 32 px and below
-        "camera.svg": svg(full, camera_tile(COLOURS["violet"], COLOURS["cream"]), "BigBrotr"),
-        "camera-cream.svg": svg(full, camera_tile(COLOURS["cream"], COLOURS["violet"]), "BigBrotr"),
-        "camera-night.svg": svg(full, camera_tile(COLOURS["night"], COLOURS["cream"]), "BigBrotr"),
+        "glyph.svg": svg(GLYPH_VIEW, f'<path fill="currentColor" d="{DRAWING}"/>', "BigBrotr"),
+        "glyph-ink.svg": svg(GLYPH_VIEW, f'<path fill="{c["ink"]}" d="{DRAWING}"/>', "BigBrotr"),
+        "glyph-white.svg": svg(GLYPH_VIEW, f'<path fill="{c["white"]}" d="{DRAWING}"/>', "BigBrotr"),
+        # the small cut for 47 px and below: the head and the camera
+        "camera.svg": svg("0 0 32 32", tiled(32, SMALL, c["violet"], c["cream"]), "BigBrotr"),
+        "camera-cream.svg": svg("0 0 32 32", tiled(32, SMALL, c["cream"], c["violet"]), "BigBrotr"),
+        "camera-night.svg": svg("0 0 32 32", tiled(32, SMALL, c["night"], c["cream"]), "BigBrotr"),
+        # the 16 px cut
+        "favicon.svg": svg("0 0 16 16", tiled(16, SMALL16, c["violet"], c["cream"]), "BigBrotr"),
     }
-    files["favicon.svg"] = files["camera.svg"]
     font = ROOT / "fonts" / "BricolageGrotesque[opsz,wdth,wght].ttf"
     for name, fill, ground in (("wordmark.svg", COLOURS["ink"], None), ("wordmark-cream.svg", COLOURS["cream"], None),
                                ("wordmark-violet.svg", COLOURS["violet"], None)):
         g, w, h = wordmark("BigBrotr", font, 750, fill)
         files[name] = svg(f"0 0 {w:.0f} {h:.0f}", g, "BigBrotr")
-    # horizontal lockup: mark, name, tagline space reserved for HTML; the SVG holds mark + name
-    g, w, h = wordmark("BigBrotr", font, 750, COLOURS["ink"])
+    # horizontal lockup: the mark and the name
     gap = 260
-    lock = (f'<g transform="scale({h / SIZE:.4f})">{tile(COLOURS["violet"])}{drawing(PATHS, COLOURS["cream"])}</g>'
-            f'<g transform="translate({h + gap} 0)">{g}</g>')
-    files["lockup.svg"] = svg(f"0 0 {h + gap + w:.0f} {h:.0f}", lock, "BigBrotr")
-    g, w, h = wordmark("BigBrotr", font, 750, COLOURS["cream"])
-    lock = (f'<g transform="scale({h / SIZE:.4f})">{tile(COLOURS["violet"])}{drawing(PATHS, COLOURS["cream"])}</g>'
-            f'<g transform="translate({h + gap} 0)">{g}</g>')
-    files["lockup-cream.svg"] = svg(f"0 0 {h + gap + w:.0f} {h:.0f}", lock, "BigBrotr")
+    for name, fill in (("lockup.svg", c["ink"]), ("lockup-cream.svg", c["cream"])):
+        g, w, h = wordmark("BigBrotr", font, 750, fill)
+        lock = (f'<g transform="scale({h / 96:g})">{tiled(96, DRAWING, c["violet"], c["cream"])}</g>'
+                f'<g transform="translate({h + gap} 0)">{g}</g>')
+        files[name] = svg(f"0 0 {h + gap + w:.0f} {h:.0f}", lock, "BigBrotr")
     for name, text in files.items():
         (OUT / name).write_text(text)
     print("\n".join(sorted(files)))

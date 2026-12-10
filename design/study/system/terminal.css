@@ -1,0 +1,207 @@
+:root {
+  /* new tokens: the line pitch of a terminal picture (not --term-line, which is the colour of its edge).
+     The notes beside a picture use the same pitch, so a note sits on its line. */
+  --term-pitch: 20px;
+  --term-pitch-small: 17px;
+}
+
+/* The terminal page of the specimen: the pictures of what `bigbrotr` prints, set large,
+   and the figures around them. Tokens only. The stock palettes on the page are data and
+   live as inline values inside <!-- palette-data --> blocks, written by tools/term.py. */
+
+/* ---------- a terminal picture: as wide as its column limit, never wider than its box ---------- */
+.tw { min-width: 0; }
+.tw > .label {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 var(--s-3);
+  font-size: var(--text-sm); color: var(--muted); margin-bottom: var(--s-2);
+}
+.tw > .label b { color: var(--ink); font-weight: 650; }
+.tw > .label .c { font: 400 var(--text-xs)/1.4 var(--font-mono); white-space: nowrap; }
+.tw pre.term, .anat pre.term, .ruled pre.term {
+  font-size: var(--text-md); line-height: var(--term-pitch); max-width: 100%;
+  padding: var(--s-4) var(--s-4); white-space: pre; tab-size: 8;
+}
+/* the right edge of the text area is the last column: 1ch is one cell of the mono face */
+pre.term.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
+pre.term.cols-60 { width: calc(60ch + 2 * var(--s-4) + 2px); }
+pre.term.cols-120 { width: calc(120ch + 2 * var(--s-4) + 2px); }
+pre.term.cols-machine { width: 100%; }
+pre.term .p { margin-right: 0; }
+
+/* the other two ways, folded under the colour picture */
+details.ways { margin-top: var(--s-3); }
+details.ways > summary {
+  cursor: pointer; font-size: var(--text-sm); color: var(--muted); padding: var(--s-1) 0;
+  list-style-position: inside;
+}
+details.ways > summary:hover { color: var(--ink); }
+details.ways > summary .c { font: 400 var(--text-xs)/1.4 var(--font-mono); margin-left: var(--s-2); }
+details.ways[open] > summary { color: var(--ink); }
+details.ways .tw { margin-top: var(--s-3); }
+
+/* ---------- an example: the picture, and the rules that it shows beside it ---------- */
+.ex {
+  display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: var(--s-6); align-items: start; margin-top: var(--s-4);
+}
+.ex + .ex { margin-top: var(--s-7); }
+.ex > .notes { font-size: var(--text-md); color: var(--ink-2); max-width: 52ch; padding-top: 26px; }
+.ex > .notes h3 { margin: 0 0 var(--s-2); font-size: var(--text-h3); color: var(--ink); }
+.ex > .notes h3 code { font-size: 0.94em; }
+.ex > .notes p + p, .ex > .notes p + ul, .ex > .notes ul + p { margin-top: var(--s-2); }
+.ex > .notes ul { padding-left: 1.1em; margin: var(--s-2) 0 0; }
+.ex > .notes li + li { margin-top: var(--s-1); }
+.ex > .notes .first {
+  border-left: 2px solid var(--ink); padding-left: var(--s-3); color: var(--ink); margin-bottom: var(--s-3);
+}
+.ex.wide { grid-template-columns: minmax(0, 1fr); }
+/* the 120-column picture is narrower than the wide row: its label ends at the picture's right edge */
+.ex.wide .tw:has(> pre.term.cols-120) { width: fit-content; max-width: 100%; }
+.ex.wide > .notes { padding-top: 0; max-width: var(--measure); }
+@media (max-width: 1180px) {
+  .ex { grid-template-columns: minmax(0, 1fr); gap: var(--s-3); }
+  .ex > .notes { padding-top: 0; }
+}
+
+/* the first picture, three ways, two by two */
+.three { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: var(--s-5) var(--s-5); margin-top: var(--s-4); }
+.three > .aside { max-width: 60ch; }
+@media (max-width: 1180px) { .three { grid-template-columns: minmax(0, 1fr); } }
+
+/* key figures of the hero */
+.figs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-5); margin-top: var(--s-6); }
+@media (max-width: 900px) { .figs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---------- the anatomy of a message: a note beside each line ---------- */
+.anat {
+  display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  column-gap: var(--s-4); margin-top: var(--s-4); overflow-x: auto;
+}
+.anat pre.anat-notes {
+  font: 400 var(--text-sm)/var(--term-pitch) var(--font-text); color: var(--ink-2);
+  padding: calc(var(--s-4) + 1px) 0; margin: 0; white-space: pre;
+}
+.anat pre.term { max-width: none; }
+
+/* ---------- column spans under a picture ---------- */
+.ruled { min-width: 0; overflow-x: auto; }
+.ruled pre.term { max-width: none; }
+.ruler { position: relative; height: 40px; font: 400 var(--text-md)/1 var(--font-mono); }
+.ruler.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
+.ruler > span {
+  position: absolute; top: 0; height: 10px; box-sizing: border-box;
+  /* 1ch here is a cell of the picture: the span has the same mono face and size as the pre.
+     1px in from each side, so two brackets side by side keep a gap */
+  left: calc(var(--s-4) + var(--hair) + var(--a) * 1ch + 1px); width: calc(var(--w) * 1ch - 2px);
+  border: var(--hair) solid var(--line-strong); border-top: 0; text-align: center;
+}
+.ruler > span > i {
+  display: block; padding-top: 14px; font: 400 var(--text-xs)/1 var(--font-mono); font-style: normal;
+  color: var(--muted);
+}
+.legend { list-style: none; padding: 0; margin: var(--s-2) 0 0; max-width: 72ch; counter-reset: lg; }
+.legend > li { counter-increment: lg; position: relative; padding: var(--s-1) 0 var(--s-1) 2em; color: var(--ink-2); }
+.legend > li::before { content: counter(lg); position: absolute; left: 0; font-family: var(--font-mono); color: var(--muted); }
+ul.legend > li::before { content: "·"; }
+.legend b { color: var(--ink); }
+
+/* a column ruler of the mono face, above a picture */
+pre.colruler {
+  font-size: var(--text-md); line-height: 16px; color: var(--muted);
+  padding: 0 var(--s-4); margin: var(--s-4) 0 var(--s-1); border-left: var(--hair) solid transparent;
+  overflow-x: auto; max-width: 100%;
+}
+pre.colruler.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
+
+/* ---------- tables of the page ---------- */
+.spec code { font-size: 0.94em; }
+.spec.symbols td { vertical-align: baseline; }
+/* a mark at one and a half times the picture size, each in a cell of the same width,
+   so all thirteen stand on the baseline of their row */
+.spec.symbols td.mk > span {
+  display: inline-block; width: 1ch; text-align: center;
+  font: 400 calc(var(--text-md) * 1.5)/1 var(--font-mono);
+}
+.spec.contrast { font-size: var(--text-sm); }
+.spec.contrast th { white-space: nowrap; }
+.spec.contrast th[scope="row"] { font: 650 var(--text-sm)/1.35 var(--font-text); color: var(--ink); padding-right: var(--s-4); white-space: normal; min-width: 15ch; }
+.spec.contrast td { white-space: nowrap; vertical-align: middle; }
+.spec.contrast .swatch { display: inline-block; font: 400 var(--text-md)/1 var(--font-mono); padding: var(--s-1) var(--s-2); border-radius: var(--radius); border: var(--hair) solid var(--line); }
+.spec.contrast .ratio { font-family: var(--font-mono); margin-left: var(--s-1); }
+.spec.contrast .na { color: var(--muted); }
+.need { font: 400 var(--text-xs)/1.4 var(--font-text); color: var(--muted); }
+.need code { font-size: 1em; }
+
+/* stock palettes, side by side */
+.pals { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: var(--s-5); margin-top: var(--s-4); }
+/* six pictures side by side: one step smaller, so two 80-column pictures fit the page */
+.pals pre.term { font-size: var(--text-xs); line-height: var(--term-pitch-small); }
+@media (max-width: 1180px) { .pals { grid-template-columns: minmax(0, 1fr); } }
+
+/* where each byte goes: stdout and stderr */
+.streams { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin-top: var(--s-4); border-top: var(--rule) solid var(--ink); }
+.streams > div { padding: var(--s-3) var(--s-4) var(--s-3) 0; border-right: var(--hair) solid var(--line); }
+.streams > div + div { padding-left: var(--s-4); }
+.streams > div:last-child { border-right: 0; }
+.streams h4 { margin: 0 0 var(--s-2); }
+.streams ul { padding-left: 1.1em; margin: 0; color: var(--ink-2); }
+.streams li + li { margin-top: var(--s-1); }
+@media (max-width: 800px) {
+  .streams { grid-template-columns: minmax(0, 1fr); }
+  .streams > div { border-right: 0; border-bottom: var(--hair) solid var(--line); padding-left: 0; }
+  .streams > div + div { padding-left: 0; }
+}
+
+/* right and wrong, side by side */
+.tone { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); margin-top: var(--s-3); }
+.tone > div { padding: 0 0 var(--s-3); min-width: 0; }
+.tone > .why { grid-column: 1 / -1; font-weight: 650; padding: var(--s-3) 0 var(--s-1); border-top: var(--hair) solid var(--line); }
+.tone code { white-space: normal; }
+.tone code.nw { white-space: nowrap; }   /* a flag stays on one line */
+.tone .do, .tone .dont { margin-top: 0; font-size: var(--text-md); }
+@media (max-width: 700px) { .tone { grid-template-columns: minmax(0, 1fr); } }
+
+
+/* ---------- a box wider than the screen scrolls sideways, and says so ----------
+   The cue sits outside the picture: next to the column count of a picture, or above a
+   table or a picture with notes. Each box shows it below the width where it stops fitting
+   (measured in Chromium with the page fonts, with a margin). Machine output is wider than
+   any screen, so its cue is always on. */
+.tw:has(> pre.term.cols-machine) > .label .c::after { content: " · scrolls sideways \2192"; }
+@media (max-width: 845px) { .tw:has(> pre.term.cols-120) > .label .c::after { content: " · scrolls sideways \2192"; } }
+/* an 80-column picture stops fitting at a width that depends on its longest line (class lNN from term.py) */
+@media (max-width: 640px) { .tw:not(.pals > .tw):has(> pre.term.l80) > .label .c::after { content: " · scrolls sideways \2192"; } }
+@media (max-width: 619px) { .tw:not(.pals > .tw):has(> pre.term.l77) > .label .c::after { content: " · scrolls sideways \2192"; } }
+@media (max-width: 591px) { .tw:not(.pals > .tw):has(> pre.term.l73) > .label .c::after { content: " · scrolls sideways \2192"; } }
+@media (max-width: 557px) { .tw:not(.pals > .tw):has(> pre.term.l69) > .label .c::after { content: " · scrolls sideways \2192"; } }
+@media (max-width: 538px) { .pals > .tw:has(> pre.term.cols-80) > .label .c::after { content: " · scrolls sideways \2192"; } }
+@media (max-width: 470px) { .tw:has(> pre.term.cols-60) > .label .c::after { content: " · scrolls sideways \2192"; } }
+/* the column ruler cannot follow a picture that scrolls: below that width it is left out */
+@media (max-width: 640px) { pre.colruler { display: none; } }
+.sx { overflow-x: auto; max-width: 100%; }
+/* a table with many columns keeps a readable width and scrolls, rather than squeeze its text */
+.sx::before {
+  content: "scrolls sideways \2192"; display: none; position: sticky; left: 0; width: max-content;
+  grid-column: 1 / -1; padding-bottom: var(--s-1);
+  font: 400 var(--text-xs)/1.4 var(--font-text); color: var(--muted);
+}
+@media (max-width: 1075px) { .sx-1075::before { display: block; } }
+@media (max-width: 910px) { .sx-910::before { display: block; } }
+@media (max-width: 645px) { .sx-645::before { display: block; } }
+/* a table that must fit a narrow screen: long values may break */
+@media (max-width: 640px) { .spec.fit code { overflow-wrap: anywhere; } }
+
+/* In the dark theme the ground of a picture is close to the page ground: its edge is drawn
+   in --line-strong there, so the box stays clear. The stock palettes keep their own edge. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) pre.term:not(.pal):not(.light) { border-color: var(--line-strong); }
+}
+[data-theme="dark"] pre.term:not(.pal):not(.light) { border-color: var(--line-strong); }
+
+/* Under 640 px specimen.css reads a table of text as a list and hides its head.
+   A cell that has data-label then says which column it is; a cell with no value is left out. */
+@media (max-width: 640px) {
+  table.spec > tbody > tr > td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-size: var(--text-sm); font-weight: 400; }
+  .spec.lists > tbody > tr > td.na { display: none; }
+  .spec.symbols td.mk > span { width: auto; }
+}

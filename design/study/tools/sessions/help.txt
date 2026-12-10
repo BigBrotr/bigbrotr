@@ -1,0 +1,50 @@
+$ bigbrotr --help
+Discover, monitor and archive the Nostr network, with provenance.
+
+{b}Usage:{/} bigbrotr [OPTIONS] <COMMAND>
+
+{b}Roles{/} (run until stopped, one per Compose service):
+  collect      Connect to relays, admit events, write the record
+  census       Discover and check relays; publish NIP-66 when on
+  serve        HTTP API and web pages on 127.0.0.1:7070
+  maintain     Backup, scrub, compaction, rebuild, prune
+{b}Set up:{/}
+  init         Write bigbrotr.toml, secrets/ and .env (--preset)
+  config       check | env | grants | clickhouse
+  migrate      Apply pending schema migrations, then exit
+  completions  Print shell completions
+{b}Watch:{/}
+  status       What each role does now
+  doctor       Check the whole installation; exit 3 on a problem
+  ready        Exit 0 when a role is ready (Compose healthcheck)
+  alarms       Alarms now and in the last 7 days
+{b}Relays:{/}
+  relay        list | show | add | block | unblock | normalize | ...
+{b}Read{/} (read-only):
+  event        One event with its sightings (hex, note1, nevent1)
+  author       Events of one author (hex, npub1, nprofile1)
+  coverage     Sessions per relay and month
+  query        Run a NIP-01 filter
+  sql          Run SQL as the reader user
+{b}Data in and out:{/}
+  import       corpus | jsonl | export
+  export       Write Parquet or JSONL with a manifest
+  backup       run | list | verify
+  restore      Restore a backup into empty engines
+  prune        Delete rows; shows what, then asks
+  reconcile    Rebuild positions from the record
+  scrub        Recompute ids and signatures of stored rows
+  schema       docs | json
+
+{b}Options:{/}
+  -c, --config <FILE>  bigbrotr.toml [default: ./bigbrotr.toml]
+                       [env: BIGBROTR_CONFIG]
+      --json           One JSON document on stdout; NDJSON for lists
+  -q, --quiet          Only results and errors
+  -v, --verbose...     More detail; -vv adds the engine queries
+      --color <WHEN>   auto | always | never [default: auto]
+  -h, --help           Print help
+  -V, --version        Print version
+
+{b}Exit codes:{/} 0 done · 1 environment or refusal · 2 usage or configuration
+            3 problem found · 4 not found · 130 interrupted

@@ -1,0 +1,26 @@
+$ bigbrotr config check
+{ok}✓{/} {b}bigbrotr.toml is valid.{/} 14 keys set, 38 from defaults {dim}·{/} hash 3c1f9a02
+
+  collect     discovered relays {dim}·{/} clearnet, tor {dim}·{/} since 2026-01-01
+  levels      full: 0, 1, 3, 10002 {dim}·{/} meta: 7 {dim}·{/} skip: 20000-29999
+              lean: every other kind
+  provenance  all
+  memory      32GB: collect 12.8 GB {dim}·{/} ClickHouse 14.7 GB {dim}·{/} serve 1.6 GB
+              census 1.3 GB {dim}·{/} maintain 1.3 GB {dim}·{/} PostgreSQL 0.3 GB
+  roles       collect, census, serve and maintain run this file (3c1f9a02)
+
+$ bigbrotr config check
+{ok}✓{/} {b}bigbrotr.toml is valid.{/} 15 keys set, 37 from defaults {dim}·{/} hash 9e04d117
+{warn}!{/} {b}It changes what is collected.{/} The roles still run 3c1f9a02.
+
+  collect.kinds."30023"   lean → skip
+    New events of kind 30023 are counted and dropped, not stored.
+    The 4,118,220 rows already stored stay: the file never deletes.
+
+  Ways forward:
+    docker compose restart collect
+                            apply the file
+    bigbrotr prune --kind 30023 --to skip --dry-run
+                            what deleting the old rows frees
+$ echo $?
+0

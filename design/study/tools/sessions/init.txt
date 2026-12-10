@@ -1,0 +1,33 @@
+$ bigbrotr init
+{b}bigbrotr init{/} writes bigbrotr.toml, secrets/ and .env in /srv/bigbrotr
+This machine: 16 cores {dim}·{/} 64 GB of memory {dim}·{/} /srv 5.6 TB, 2.5 TB free
+Three questions. Enter keeps the default in [brackets].
+
+Preset: what is this installation for?
+  1  starter      20 seed relays, live and 7 days of history, every kind full
+  2  home         the relays you name, light storage levels
+  3  relay-watch  one relay: every event it serves, its checks, its sessions
+  4  archive      the full history of the relays you name
+  5  observatory  every discovered relay, clearnet and tor, since 2026
+  6  service      many relays and the HTTP API
+Preset [1]: 5
+History from: a date, an age such as 90d, or none [2026-01-01]:
+Networks: clearnet, tor [clearnet,tor]:
+
+  preset      observatory
+  collect     discovered relays {dim}·{/} clearnet, tor {dim}·{/} since 2026-01-01
+  levels      full: 0, 1, 3, 10002 {dim}·{/} meta: 7 {dim}·{/} skip: 20000-29999
+              lean: every other kind {dim}·{/} provenance all
+  resources   memory 32GB, half of this machine {dim}·{/} 15 % disk kept free
+  disk        about 0.4 TB in the first month, then about 0.3 TB a month
+              (estimate: the first month also fetches the history)
+
+{ok}✓{/} wrote bigbrotr.toml   34 lines {dim}·{/} hash 3c1f9a02
+{ok}✓{/} wrote secrets/        4 passwords: collect, census, reader, admin {dim}·{/} mode 600
+{ok}✓{/} wrote .env            COMPOSE_PROFILES=census,serve,tor
+
+  The same, without questions:
+    bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
+  Next:
+    bigbrotr config check
+    docker compose up -d

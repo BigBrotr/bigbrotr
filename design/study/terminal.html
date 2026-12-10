@@ -1,0 +1,2383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terminal · BigBrotr specimen</title>
+<link rel="icon" href="system/mark/favicon.svg">
+<link rel="stylesheet" href="system/tokens.css">
+<link rel="stylesheet" href="system/base.css">
+<link rel="stylesheet" href="system/specimen.css">
+<link rel="stylesheet" href="system/terminal.css">
+</head>
+<body>
+<header class="bar"><div class="in">
+  <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="26 9 47 87" aria-hidden="true" focusable="false"><path fill="currentColor" d="M41 96H26.25C29.25 88.75 30 85.5 30 73.75C30 63.5 26 53.5 26 46.75C26 41.25 30.5 35.75 40 35.75C54 35.75 50.45 41.5 55.25 44.5C59.25 47 70.75 45.5 70.75 48.25C70.75 51 67.5 51.5 65 51.5C59 51.8 53 52.15 51 52.25C40.07 52.84 40.45 69.23 40.85 86.32C40.92 89.56 41 92.82 41 96ZM29.64 9.73 71.07 20.09C72.01 20.33 72.58 21.28 72.35 22.22C72.33 22.27 72.32 22.33 72.3 22.38C71.48 24.67 69.82 26.47 67.76 27.51L66.85 27.28C68.89 26.2 70.49 24.32 71.16 21.94C71.16 21.94 71.17 21.93 71.17 21.92C71.27 21.52 71.02 21.11 70.62 21.01L69.77 20.8C68.56 20.5 67.35 20.71 66.36 21.3L59.68 25.31C58.8 25.84 57.72 26.03 56.65 25.76L27.45 18.47C26.92 18.33 26.59 17.79 26.73 17.25L28.42 10.46C28.56 9.93 29.1 9.6 29.64 9.73ZM29.52 20.53 56.9 27.37C56.11 30.14 56.84 32.79 58.65 33.45C60.6 34.16 63.06 32.31 64.14 29.33C64.92 27.21 64.79 25.09 63.95 23.78L66.59 22.2C67.06 24.15 66.9 26.58 66.02 29.01C65.33 30.89 64.31 32.49 63.13 33.67L63.16 33.64C62.32 34.47 61.08 34.86 59.85 34.55L31.88 27.56C29.47 26.96 28 24.51 28.61 22.1L28.91 20.89C28.98 20.62 29.25 20.46 29.52 20.53ZM48.75 44.25C48.75 42.46 47.29 41 45.5 41C43.71 41 42.25 42.46 42.25 44.25C42.25 46.04 43.71 47.5 45.5 47.5C47.29 47.5 48.75 46.04 48.75 44.25ZM44.01 32.14C43.7 32.65 43.14 33 42.5 33H41.75V34.25H38.5V33H38C37.59 33 37.25 32.66 37.25 32.25V30.45ZM63.12 25.15C63.66 26.48 63.36 28.54 62.37 30.15C61.39 31.76 59.99 32.5 58.97 31.95C57.95 31.4 57.58 29.7 58.07 27.82C58.1 27.48 58.62 27.51 58.59 27.86C58.31 29.06 58.6 30.14 59.3 30.51C60.01 30.88 60.95 30.43 61.6 29.43C62.26 28.42 62.46 27.1 62.09 26.21C61.39 25.53 62.41 24.47 63.12 25.15Z"/></svg>BigBrotr</a>
+  <nav aria-label="Specimen pages"><a href="index.html">Overview</a><a href="foundations.html">Foundations</a><a href="terminal.html" aria-current="page">Terminal</a><a href="web.html">Web</a><a href="data.html"><span class="l">Data graphics</span><span class="s">Data</span></a><a href="docs.html"><span class="l">Documents and API</span><span class="s">Docs</span></a><a href="names.html"><span class="l">Names and interfaces</span><span class="s">Names</span></a></nav>
+  <span class="end">specimen · stage 1</span>
+</div></header>
+<main class="page">
+  <div class="hero">
+    <p class="over">Terminal · everything the <code>bigbrotr</code> command prints</p>
+    <h1>Plain text in 80 columns; colour is an extra</h1>
+    <p class="lede">The terminal is the first surface of BigBrotr: the web pages show the same facts with links. This page settles what the command prints: the sessions an operator meets, the messages when something goes wrong, the forms for scripts, and the rules under all of them.</p>
+    <p class="lede">Each picture comes from one source file, rendered by <code>tools/term.py</code> in three ways: with colour and Unicode, with no colour, and in ASCII only. The second and the third must be complete on their own. The generator counts the longest line of each way and fails the check when a line passes its limit, when a word is coloured, or when a mark is not in the declared set.</p>
+    <div class="figs">
+      <div class="block"><p class="fig-label">Columns</p><p class="fig-num">80</p><p class="fig-sub">always fit; a wider terminal gets more columns, not wider ones</p></div>
+      <div class="block"><p class="fig-label">ANSI colours used</p><p class="fig-num">3 <span class="unit">of 16</span></p><p class="fig-sub">red, green, yellow, on marks only; contrast measured on 6 stock themes</p></div>
+      <div class="block"><p class="fig-label">Marks</p><p class="fig-num">13</p><p class="fig-sub">one meaning each, each with an ASCII fallback that keeps its width</p></div>
+      <div class="block"><p class="fig-label">Exit codes</p><p class="fig-num">6</p><p class="fig-sub"><span class="d">0 1 2 3 4 130</span>, the same in every command</p></div>
+    </div>
+    <ol class="toc">
+      <li><a href="#three">One transcript, three ways</a></li>
+      <li><a href="#sessions">The sessions</a></li>
+      <li><a href="#messages">When it refuses, errs or warns</a></li>
+      <li><a href="#scripts">For scripts</a></li>
+      <li><a href="#rules">The rules</a></li>
+      <li><a href="#logs">Logs</a></li>
+      <li><a href="#other">On other terminals</a></li>
+    </ol>
+  </div>
+
+  <section class="sec" id="three"><h2><span class="n">1</span>One transcript, three ways</h2>
+  <p class="lede"><code>bigbrotr event</code> with <code>--not-seen</code> is the command that says most plainly what BigBrotr saw, and what it did not see. Here it is three times, from one file: <code>tools/sessions/event-not-seen.txt</code>. Read the second picture: no state is lost without colour, because each mark has its word beside it. Read the third: no column moves, because each fallback keeps its width. <span class="tag mock">mockup</span></p>
+  <div class="ex"><div><div class="tw"><div class="label"><b>Colour and Unicode</b><span class="c"><!-- cols:event-not-seen:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:event-not-seen:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 --not-seen
+<b>kind 1</b> <span class="dim">·</span> short text note <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+
+  id          5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+  author      npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
+  created_at  2027-06-03 09:11:40 UTC
+  level       full <span class="dim">·</span> id <span class="ok">✓</span> <span class="dim">·</span> signature <span class="ok">✓</span> checked at admission
+  content     Running a relay on a Raspberry Pi for a year: 2.1 M events,
+              41 GB, no downtime except two power cuts.
+
+<b>seen on 7 relays</b> <span class="dim">·</span> first on relay.damus.io
+    relay                         method  first seen (UTC)              offset
+  <span class="ok">●</span> relay.damus.io                live    2027-06-03 09:11:40.418        first
+  <span class="ok">●</span> nos.lol                       live    2027-06-03 09:11:41.030     +0.612 s
+  <span class="ok">●</span> relay.primal.net              live    2027-06-03 09:11:41.322     +0.904 s
+  <span class="ok">●</span> nostr.wine                    live    2027-06-03 09:11:42.728     +2.310 s
+  <span class="ok">●</span> relay.snort.social            req     2027-06-03 09:11:51.498    +11.080 s
+  <span class="ok">●</span> ws://oxtrdevav64z64yb7x6rjg…  live    2027-06-03 09:11:52.318    +11.900 s
+  <span class="ok">●</span> offchain.pub                  neg     2027-06-03 09:13:16.418  +1 min 36 s
+                                  announced in a NIP-77 set, not served
+
+<b>not seen on 12 relays</b> <span class="dim">·</span> a history or audit session covered 09:11:40 UTC
+    relay                         method  window of the session (UTC)
+  <span class="err">○</span> nostr.mom                     req     2027-06-03 09:05:00 → 09:13:00
+  <span class="err">○</span> purplepag.es                  neg     2027-06-03 08:00:00 → 09:12:30
+  <span class="err">○</span> nostr-pub.wellorder.net       req     2027-06-03 09:10:00 → 09:13:20
+  and 9 more <span class="dim">·</span> the full list: add --json
+
+<b>unknown on 2,085 relays</b> <span class="dim">·</span> no ended session covers 09:11:40 UTC yet
+    relay                         reason      detail
+  <span class="dim">◌</span> relay.nostr.bg                no_session  down since 2027-06-01 08:20 UTC
+  <span class="dim">◌</span> nostr.bitcoiner.social        no_session  history has not reached 09:11 yet
+  <span class="dim">◌</span> relay.current.fyi             no_session  history has not reached 09:11 yet
+  and 2,082 more <span class="dim">·</span> all 2,085 for the same reason: no_session
+  The history pass asks for this time later, so this count falls.
+  A live session proves that an event arrived, never that it did not.</pre><!-- /term --></div></div><div class="notes">
+      <p class="first">The full form. Green, yellow and red sit on the marks only; bold on the three headings and the kind; faint on the separators and the dotted lens.</p>
+      <h3>Which one you get</h3>
+      <table class="spec">
+        <thead><tr><th>Way</th><th>When</th></tr></thead>
+        <tbody>
+          <tr><td>Colour and Unicode</td><td>The output is a terminal, <code>NO_COLOR</code> is unset or empty, <code>TERM</code> is not <code>dumb</code>, and the locale is UTF-8.</td></tr>
+          <tr><td>No colour</td><td><code>NO_COLOR</code> has a value, <code>--color never</code>, <code>TERM=dumb</code>, or the output is not a terminal.</td></tr>
+          <tr><td>ASCII only</td><td>The locale is not UTF-8 (for example <code>LC_ALL=C</code>), or <code>TERM=dumb</code>.</td></tr>
+          <tr><td>Not a terminal</td><td>stdout is a pipe or a file: no colour, no bars, no redraw; lists become tab-separated rows (<a href="#scripts">4</a>).</td></tr>
+        </tbody>
+      </table>
+      <p class="cap">Colour and marks are decided apart, so a fourth way exists: colour with ASCII marks. Each stream is decided on its own: data piped from stdout loses its colour while messages on stderr keep theirs. <code>--color always</code> keeps colour in a pipe, for example into <code>less -R</code>.</p>
+  </div></div>
+  <div class="ex"><div><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:event-not-seen:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:event-not-seen:plain --><pre class="term cols-80 l80">$ bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 --not-seen
+kind 1 · short text note · as of 2027-06-03 09:14:03 UTC
+
+  id          5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+  author      npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
+  created_at  2027-06-03 09:11:40 UTC
+  level       full · id ✓ · signature ✓ checked at admission
+  content     Running a relay on a Raspberry Pi for a year: 2.1 M events,
+              41 GB, no downtime except two power cuts.
+
+seen on 7 relays · first on relay.damus.io
+    relay                         method  first seen (UTC)              offset
+  ● relay.damus.io                live    2027-06-03 09:11:40.418        first
+  ● nos.lol                       live    2027-06-03 09:11:41.030     +0.612 s
+  ● relay.primal.net              live    2027-06-03 09:11:41.322     +0.904 s
+  ● nostr.wine                    live    2027-06-03 09:11:42.728     +2.310 s
+  ● relay.snort.social            req     2027-06-03 09:11:51.498    +11.080 s
+  ● ws://oxtrdevav64z64yb7x6rjg…  live    2027-06-03 09:11:52.318    +11.900 s
+  ● offchain.pub                  neg     2027-06-03 09:13:16.418  +1 min 36 s
+                                  announced in a NIP-77 set, not served
+
+not seen on 12 relays · a history or audit session covered 09:11:40 UTC
+    relay                         method  window of the session (UTC)
+  ○ nostr.mom                     req     2027-06-03 09:05:00 → 09:13:00
+  ○ purplepag.es                  neg     2027-06-03 08:00:00 → 09:12:30
+  ○ nostr-pub.wellorder.net       req     2027-06-03 09:10:00 → 09:13:20
+  and 9 more · the full list: add --json
+
+unknown on 2,085 relays · no ended session covers 09:11:40 UTC yet
+    relay                         reason      detail
+  ◌ relay.nostr.bg                no_session  down since 2027-06-01 08:20 UTC
+  ◌ nostr.bitcoiner.social        no_session  history has not reached 09:11 yet
+  ◌ relay.current.fyi             no_session  history has not reached 09:11 yet
+  and 2,082 more · all 2,085 for the same reason: no_session
+  The history pass asks for this time later, so this count falls.
+  A live session proves that an event arrived, never that it did not.</pre><!-- /term --></div></div><div class="notes">
+      <p class="first">Bold, faint and the three colours are gone. Nothing else changes, and nothing is lost.</p>
+      <ul>
+        <li>Each mark has its word beside it: <code>●</code> seen, <code>○</code> not_seen, <code>◌</code> unknown. The shape tells the three apart even without the word.</li>
+        <li>The headings were bold; they still start at column 0, and their rows at column 2.</li>
+        <li>This is the form for <code>NO_COLOR</code>, for a pager without <code>-R</code>, and for a terminal with a theme where a colour is weak (<a href="#colour">5.1</a>).</li>
+      </ul>
+  </div></div>
+  <div class="ex"><div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:event-not-seen:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:event-not-seen:ascii --><pre class="term cols-80 l80">$ bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 --not-seen
+kind 1 | short text note | as of 2027-06-03 09:14:03 UTC
+
+  id          5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+  author      npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
+  created_at  2027-06-03 09:11:40 UTC
+  level       full | id + | signature + checked at admission
+  content     Running a relay on a Raspberry Pi for a year: 2.1 M events,
+              41 GB, no downtime except two power cuts.
+
+seen on 7 relays | first on relay.damus.io
+    relay                         method  first seen (UTC)              offset
+  * relay.damus.io                live    2027-06-03 09:11:40.418        first
+  * nos.lol                       live    2027-06-03 09:11:41.030     +0.612 s
+  * relay.primal.net              live    2027-06-03 09:11:41.322     +0.904 s
+  * nostr.wine                    live    2027-06-03 09:11:42.728     +2.310 s
+  * relay.snort.social            req     2027-06-03 09:11:51.498    +11.080 s
+  * ws://oxtrdevav64z64yb7x6r...  live    2027-06-03 09:11:52.318    +11.900 s
+  * offchain.pub                  neg     2027-06-03 09:13:16.418  +1 min 36 s
+                                  announced in a NIP-77 set, not served
+
+not seen on 12 relays | a history or audit session covered 09:11:40 UTC
+    relay                         method  window of the session (UTC)
+  o nostr.mom                     req     2027-06-03 09:05:00 -&gt; 09:13:00
+  o purplepag.es                  neg     2027-06-03 08:00:00 -&gt; 09:12:30
+  o nostr-pub.wellorder.net       req     2027-06-03 09:10:00 -&gt; 09:13:20
+  and 9 more | the full list: add --json
+
+unknown on 2,085 relays | no ended session covers 09:11:40 UTC yet
+    relay                         reason      detail
+  ? relay.nostr.bg                no_session  down since 2027-06-01 08:20 UTC
+  ? nostr.bitcoiner.social        no_session  history has not reached 09:11 yet
+  ? relay.current.fyi             no_session  history has not reached 09:11 yet
+  and 2,082 more | all 2,085 for the same reason: no_session
+  The history pass asks for this time later, so this count falls.
+  A live session proves that an event arrived, never that it did not.</pre><!-- /term --></div></div><div class="notes">
+      <p class="first">Each mark becomes its fallback, and no column moves.</p>
+      <ul>
+        <li><code>*</code> seen, <code>o</code> not_seen, <code>?</code> unknown, <code>|</code> between facts, <code>+</code> for a passed check.</li>
+        <li>The cut onion address becomes <code>...</code> and gives up two more characters, so it keeps its 28 cells.</li>
+        <li>The arrow becomes <code>-&gt;</code>; where its cell has room, it takes one space from the gap after it.</li>
+        <li>No new flag is needed: <code>LC_ALL=C bigbrotr …</code> gives this form. The generator checks that every ASCII picture is pure ASCII and fits its limit.</li>
+      </ul>
+  </div></div>
+  </section>
+
+  <section class="sec" id="sessions"><h2><span class="n">2</span>The sessions</h2>
+  <p class="lede">One session for each thing an operator does, in the order an operator meets them. All figures belong to one installation: BigBrotr 0.4.0 on one host, started 2027-05-12, looked at on 2027-06-03 at 09:14:03 UTC. Every number is a mockup unless it is marked measured. Open <em>Two more ways</em> under a picture to see it with no colour and in ASCII.</p>
+  <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status</code></b><span class="c"><!-- cols:status:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:status:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr status
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC <span class="dim">·</span> up 5 h 48 min <span class="dim">·</span> config 3c1f9a02
+
+  collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
+                           live lag 2.1 s (p95) <span class="dim">·</span> history credit 0.62
+  census      <span class="ok">●</span> running    round 6,274 ended 09:11:20 UTC <span class="dim">·</span> canary 3 of 3
+                           1,503 active <span class="dim">·</span> 212 flaky <span class="dim">·</span> 389 down
+  serve       <span class="ok">●</span> running    127.0.0.1:7070 <span class="dim">·</span> 41 requests/min <span class="dim">·</span> 38 ms (p95)
+  maintain    <span class="ok">●</span> idle       next: backup at 2027-06-04 01:00 UTC
+
+  clickhouse  <span class="ok">●</span> ok         26.8 <span class="dim">·</span> answers in 3 ms
+  postgresql  <span class="ok">●</span> ok         18.1 <span class="dim">·</span> answers in 1 ms
+  disk                     3.4 of 5.6 TB used (61 %) <span class="dim">·</span> +10.4 GB/day over 7 d
+
+<span class="warn">!</span> <b>clock_offset_high</b>  The host clock is 140 ms off; the limit is 100 ms.
+                     since 08:51:20 UTC <span class="dim">·</span> first_seen can be off by 140 ms
+                     timedatectl timesync-status</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:status:plain --><pre class="term cols-80 l80">$ bigbrotr status
+bigbrotr 0.4.0 · as of 2027-06-03 09:14:03 UTC · up 5 h 48 min · config 3c1f9a02
+
+  collect     ● running    1,482 relays live · 510 sightings/s
+                           live lag 2.1 s (p95) · history credit 0.62
+  census      ● running    round 6,274 ended 09:11:20 UTC · canary 3 of 3
+                           1,503 active · 212 flaky · 389 down
+  serve       ● running    127.0.0.1:7070 · 41 requests/min · 38 ms (p95)
+  maintain    ● idle       next: backup at 2027-06-04 01:00 UTC
+
+  clickhouse  ● ok         26.8 · answers in 3 ms
+  postgresql  ● ok         18.1 · answers in 1 ms
+  disk                     3.4 of 5.6 TB used (61 %) · +10.4 GB/day over 7 d
+
+! clock_offset_high  The host clock is 140 ms off; the limit is 100 ms.
+                     since 08:51:20 UTC · first_seen can be off by 140 ms
+                     timedatectl timesync-status</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:status:ascii --><pre class="term cols-80 l80">$ bigbrotr status
+bigbrotr 0.4.0 | as of 2027-06-03 09:14:03 UTC | up 5 h 48 min | config 3c1f9a02
+
+  collect     * running    1,482 relays live | 510 sightings/s
+                           live lag 2.1 s (p95) | history credit 0.62
+  census      * running    round 6,274 ended 09:11:20 UTC | canary 3 of 3
+                           1,503 active | 212 flaky | 389 down
+  serve       * running    127.0.0.1:7070 | 41 requests/min | 38 ms (p95)
+  maintain    * idle       next: backup at 2027-06-04 01:00 UTC
+
+  clickhouse  * ok         26.8 | answers in 3 ms
+  postgresql  * ok         18.1 | answers in 1 ms
+  disk                     3.4 of 5.6 TB used (61 %) | +10.4 GB/day over 7 d
+
+! clock_offset_high  The host clock is 140 ms off; the limit is 100 ms.
+                     since 08:51:20 UTC | first_seen can be off by 140 ms
+                     timedatectl timesync-status</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">The eye goes down the left edge: four full lenses for the roles, two for the engines, then one warning sign. <span class="tag mock">mockup</span></p>
+<ul>
+<li>The header line carries the version, the time the figures are <em>as of</em>, the uptime and the hash of the file the roles run.</li>
+<li>One row per role: lens, state word, then the three or four figures that say whether it is healthy. For collect: relays live, sightings per second, live lag, and history credit as a ratio.</li>
+<li>An engine answers or it does not; its row has the same lens and word.</li>
+<li>Disk has no state of its own: it is a figure. Its reasons are one command away: <code>status --why disk</code>.</li>
+<li>An alarm starts at column 0 with its mark and its name, the same name as in <code>doctor</code> and in Prometheus, then one sentence and the command to look further.</li>
+<li><code>status</code> exits 0 even with alarms: it worked, and it reports. For pass or fail in a script, use <code>doctor</code>.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status --why disk</code></b><span class="c"><!-- cols:status-why-disk:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr status --why disk
+<b>disk</b> <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+
+  volume     /srv/bigbrotr <span class="dim">·</span> 5.6 TB <span class="dim">·</span> 2.2 TB free (39 %)
+  used by    BigBrotr 0.3 TB <span class="dim">·</span> other data 3.1 TB
+  growth     +10.4 GB/day over 7 days <span class="dim">·</span> the most on 2027-06-02: +31 GB
+
+  in ClickHouse              size    share
+    events                 127 GB   42.3 %
+    derived tables          93 GB   31.0 %
+    sessions                48 GB   16.0 %
+    checks and documents    18 GB    6.0 %
+    sightings               14 GB    4.7 %
+
+  when free space is      what happens                 room before it
+    below 25 % (1.4 TB)   history stops                0.8 TB, about 77 d
+    below 20 % (1.1 TB)   collection stops, live too   1.1 TB
+    below 15 % (0.8 TB)   ClickHouse refuses inserts   1.4 TB
+  At 10.4 GB/day: history stops near 2027-08-19, the disk is full in about
+  212 d. Nothing is deleted at any step. Collection goes on above 20 %.
+
+  Ways forward:
+    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
+                            what deleting old reactions frees; deletes nothing
+    bigbrotr config check
+                            what a lower level in [collect.kinds] changes</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-why-disk:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:plain --><pre class="term cols-80 l80">$ bigbrotr status --why disk
+disk · as of 2027-06-03 09:14:03 UTC
+
+  volume     /srv/bigbrotr · 5.6 TB · 2.2 TB free (39 %)
+  used by    BigBrotr 0.3 TB · other data 3.1 TB
+  growth     +10.4 GB/day over 7 days · the most on 2027-06-02: +31 GB
+
+  in ClickHouse              size    share
+    events                 127 GB   42.3 %
+    derived tables          93 GB   31.0 %
+    sessions                48 GB   16.0 %
+    checks and documents    18 GB    6.0 %
+    sightings               14 GB    4.7 %
+
+  when free space is      what happens                 room before it
+    below 25 % (1.4 TB)   history stops                0.8 TB, about 77 d
+    below 20 % (1.1 TB)   collection stops, live too   1.1 TB
+    below 15 % (0.8 TB)   ClickHouse refuses inserts   1.4 TB
+  At 10.4 GB/day: history stops near 2027-08-19, the disk is full in about
+  212 d. Nothing is deleted at any step. Collection goes on above 20 %.
+
+  Ways forward:
+    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
+                            what deleting old reactions frees; deletes nothing
+    bigbrotr config check
+                            what a lower level in [collect.kinds] changes</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-why-disk:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:ascii --><pre class="term cols-80 l80">$ bigbrotr status --why disk
+disk | as of 2027-06-03 09:14:03 UTC
+
+  volume     /srv/bigbrotr | 5.6 TB | 2.2 TB free (39 %)
+  used by    BigBrotr 0.3 TB | other data 3.1 TB
+  growth     +10.4 GB/day over 7 days | the most on 2027-06-02: +31 GB
+
+  in ClickHouse              size    share
+    events                 127 GB   42.3 %
+    derived tables          93 GB   31.0 %
+    sessions                48 GB   16.0 %
+    checks and documents    18 GB    6.0 %
+    sightings               14 GB    4.7 %
+
+  when free space is      what happens                 room before it
+    below 25 % (1.4 TB)   history stops                0.8 TB, about 77 d
+    below 20 % (1.1 TB)   collection stops, live too   1.1 TB
+    below 15 % (0.8 TB)   ClickHouse refuses inserts   1.4 TB
+  At 10.4 GB/day: history stops near 2027-08-19, the disk is full in about
+  212 d. Nothing is deleted at any step. Collection goes on above 20 %.
+
+  Ways forward:
+    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
+                            what deleting old reactions frees; deletes nothing
+    bigbrotr config check
+                            what a lower level in [collect.kinds] changes</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first"><code>--why</code> explains one figure: where the space goes, how fast it goes, and what happens at each step down.</p>
+<ul>
+<li>Text left, numbers right, under a plain-word header; one decimal for every share in the column.</li>
+<li>The steps say what stops, in which order, and the room before each one. <em>about 77 d</em> is a projection from the measured 7-day rate, and says so with <em>about</em>.</li>
+<li>One sentence answers the fear: nothing is deleted at any step.</li>
+<li>Both ways forward change nothing until the operator decides: a dry run, then a check of the file.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay list</code></b><span class="c"><!-- cols:relay-list:colour -->76 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay list --limit 8
+state        relay                         history  open rtt  sightings 24 h
+<span class="ok">●</span> active     relay.damus.io                neg         88 ms       1,881,204
+<span class="ok">●</span> active     nos.lol                       neg        104 ms       1,612,330
+<span class="ok">●</span> active     relay.primal.net              neg         71 ms       1,540,918
+<span class="ok">●</span> active     relay.snort.social            req        132 ms         702,114
+<span class="warn">◐</span> flaky      offchain.pub                  neg        612 ms         580,442
+<span class="ok">●</span> active     nostr.wine                    req         96 ms         391,006
+<span class="ok">●</span> active     nostr.mom                     neg        143 ms         288,517
+<span class="ok">●</span> active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
+8 of 3,135 relays <span class="dim">·</span> most sightings first <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+next page: bigbrotr relay list --limit 8 --cursor c1.OHw0MTIwMw
+
+<span class="p">$</span> bigbrotr relay list --network tor --limit 4
+state        relay                         history  open rtt  sightings 24 h
+<span class="ok">●</span> active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
+<span class="ok">●</span> active     ws://ujzdegxdncf32epf3dhodz…  req      4,800 ms          31,077
+<span class="ok">●</span> active     ws://h2kvj72ceuvw75efr6edt4…  neg      2,604 ms           9,410
+<span class="ok">●</span> active     ws://oa7lqsaj2xuid5zzzzg6zd…  req      3,122 ms           6,215
+4 of 43 relays <span class="dim">·</span> network tor <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:relay-list:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:plain --><pre class="term cols-80 l77">$ bigbrotr relay list --limit 8
+state        relay                         history  open rtt  sightings 24 h
+● active     relay.damus.io                neg         88 ms       1,881,204
+● active     nos.lol                       neg        104 ms       1,612,330
+● active     relay.primal.net              neg         71 ms       1,540,918
+● active     relay.snort.social            req        132 ms         702,114
+◐ flaky      offchain.pub                  neg        612 ms         580,442
+● active     nostr.wine                    req         96 ms         391,006
+● active     nostr.mom                     neg        143 ms         288,517
+● active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
+8 of 3,135 relays · most sightings first · as of 2027-06-03 09:14:03 UTC
+next page: bigbrotr relay list --limit 8 --cursor c1.OHw0MTIwMw
+
+$ bigbrotr relay list --network tor --limit 4
+state        relay                         history  open rtt  sightings 24 h
+● active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
+● active     ws://ujzdegxdncf32epf3dhodz…  req      4,800 ms          31,077
+● active     ws://h2kvj72ceuvw75efr6edt4…  neg      2,604 ms           9,410
+● active     ws://oa7lqsaj2xuid5zzzzg6zd…  req      3,122 ms           6,215
+4 of 43 relays · network tor · as of 2027-06-03 09:14:03 UTC
+the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:relay-list:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:ascii --><pre class="term cols-80 l77">$ bigbrotr relay list --limit 8
+state        relay                         history  open rtt  sightings 24 h
+* active     relay.damus.io                neg         88 ms       1,881,204
+* active     nos.lol                       neg        104 ms       1,612,330
+* active     relay.primal.net              neg         71 ms       1,540,918
+* active     relay.snort.social            req        132 ms         702,114
+~ flaky      offchain.pub                  neg        612 ms         580,442
+* active     nostr.wine                    req         96 ms         391,006
+* active     nostr.mom                     neg        143 ms         288,517
+* active     ws://oxtrdevav64z64yb7x6r...  neg      1,940 ms          41,203
+8 of 3,135 relays | most sightings first | as of 2027-06-03 09:14:03 UTC
+next page: bigbrotr relay list --limit 8 --cursor c1.OHw0MTIwMw
+
+$ bigbrotr relay list --network tor --limit 4
+state        relay                         history  open rtt  sightings 24 h
+* active     ws://oxtrdevav64z64yb7x6r...  neg      1,940 ms          41,203
+* active     ws://ujzdegxdncf32epf3dho...  req      4,800 ms          31,077
+* active     ws://h2kvj72ceuvw75efr6ed...  neg      2,604 ms           9,410
+* active     ws://oa7lqsaj2xuid5zzzzg6...  req      3,122 ms           6,215
+4 of 43 relays | network tor | as of 2027-06-03 09:14:03 UTC
+the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">State comes first, so a scan of the left edge finds the flaky and down relays. <span class="tag mock">mockup</span></p>
+<ul>
+<li>76 columns: state, relay, history method, open rtt, sightings in 24 h. Two spaces between columns; no rules, no boxes.</li>
+<li>The relay column holds 28 cells. A longer URL is cut at its end with <code>…</code>. For an onion address the start is the part that differs, so the cut keeps it. <code>-q</code> and <code>--json</code> give the full URLs.</li>
+<li><em>open rtt</em> holds a time in ms. When the check failed, it holds the result and its reason as stored: <code>fail: dns</code> (section 7, at 120 columns).</li>
+<li>A relay with no session in the window reads <code>no session</code>, never <code>0</code>, and sorts last. <code>0</code> is a count: a session was open and saw nothing.</li>
+<li>The footer gives the count of the total, the order and the time: 3,135 relays, every state but <code>alias</code> and <code>expired</code>. The next page is a command.</li>
+<li>The second list asks for 4 of the 41 Tor relays. The onion addresses are cut; <code>-q</code> prints them in full.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay show relay.damus.io</code></b><span class="c"><!-- cols:relay-show:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr relay show relay.damus.io
+<b>wss://relay.damus.io</b> <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+
+  state        <span class="ok">●</span> active since 2027-05-27 14:20 UTC, after 10 min flaky
+  network      clearnet <span class="dim">·</span> 1 host for 3 URLs <span class="dim">·</span> 4 addresses
+  software     strfry 1.1.0 <span class="dim">·</span> from its NIP-11 document
+  discovered   2027-05-12 14:21:07 UTC from the seed file
+  history      neg (NIP-77) <span class="dim">·</span> live since 2027-06-03 03:25 UTC
+  sightings    1,881,204 in 24 h <span class="dim">·</span> first 24 h: 31.0 %
+
+state by day <span class="dim">·</span> one mark a day
+  2027-05-12  <span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="dim">◌</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="warn">◐</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="dim">◌</span>  2027-06-03
+  <span class="dim">◌</span> 2027-05-20  unknown 02:00 to 06:00 UTC <span class="dim">·</span> local_network
+  <span class="warn">◐</span> 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  <span class="dim">◌</span> 2027-06-03  unknown 02:40 to 03:25 UTC <span class="dim">·</span> the host restarted
+
+last checks <span class="dim">·</span> round 6,274 <span class="dim">·</span> 2027-06-03 09:10:02 UTC
+  check           result       rtt  detail
+  dns             <span class="ok">●</span> ok       14 ms  4 addresses: A 2, AAAA 2
+  tls             <span class="ok">●</span> ok       31 ms  Let's Encrypt <span class="dim">·</span> valid until 2027-08-21
+  asn             <span class="dim">◌</span> skip         –  no_database
+  location        <span class="dim">◌</span> skip         –  no_database
+  open            <span class="ok">●</span> ok       88 ms
+  read            <span class="ok">●</span> ok      121 ms  one event, then EOSE
+  write_retained  <span class="dim">◌</span> skip         –  off
+  write_accepted  <span class="dim">◌</span> skip         –  off
+  write_stored    <span class="dim">◌</span> skip         –  off
+  nip11           <span class="ok">●</span> ok       96 ms  strfry 1.1.0 <span class="dim">·</span> 10 NIPs <span class="dim">·</span> limit 500 events
+  http            <span class="ok">●</span> ok       90 ms  101 Switching Protocols
+  dns, tls, asn, location, nip11, http: once an hour, last at 09:00:02 UTC
+
+sessions <span class="dim">·</span> the last 4 of 1,204 <span class="dim">·</span> started on 2027-06-03 (UTC)
+    session  stream   window                     start  outcome          events
+  9,121,950  history  2026-04-12 → 2026-04-19    09:12  <span class="ok">●</span> ok            175,447
+  9,120,612  history  2027-06-03 08:00 → 09:00   09:01  <span class="ok">●</span> ok             71,066
+  9,119,560  history  2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
+  9,119,551  history  2026-11-03 → 2026-11-04    08:51  <span class="err">○</span> refused_size        0
+  all sessions: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:relay-show:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:plain --><pre class="term cols-80 l80">$ bigbrotr relay show relay.damus.io
+wss://relay.damus.io · as of 2027-06-03 09:14:03 UTC
+
+  state        ● active since 2027-05-27 14:20 UTC, after 10 min flaky
+  network      clearnet · 1 host for 3 URLs · 4 addresses
+  software     strfry 1.1.0 · from its NIP-11 document
+  discovered   2027-05-12 14:21:07 UTC from the seed file
+  history      neg (NIP-77) · live since 2027-06-03 03:25 UTC
+  sightings    1,881,204 in 24 h · first 24 h: 31.0 %
+
+state by day · one mark a day
+  2027-05-12  ●●●●●●●●◌●●●●●●◐●●●●●●◌  2027-06-03
+  ◌ 2027-05-20  unknown 02:00 to 06:00 UTC · local_network
+  ◐ 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  ◌ 2027-06-03  unknown 02:40 to 03:25 UTC · the host restarted
+
+last checks · round 6,274 · 2027-06-03 09:10:02 UTC
+  check           result       rtt  detail
+  dns             ● ok       14 ms  4 addresses: A 2, AAAA 2
+  tls             ● ok       31 ms  Let's Encrypt · valid until 2027-08-21
+  asn             ◌ skip         –  no_database
+  location        ◌ skip         –  no_database
+  open            ● ok       88 ms
+  read            ● ok      121 ms  one event, then EOSE
+  write_retained  ◌ skip         –  off
+  write_accepted  ◌ skip         –  off
+  write_stored    ◌ skip         –  off
+  nip11           ● ok       96 ms  strfry 1.1.0 · 10 NIPs · limit 500 events
+  http            ● ok       90 ms  101 Switching Protocols
+  dns, tls, asn, location, nip11, http: once an hour, last at 09:00:02 UTC
+
+sessions · the last 4 of 1,204 · started on 2027-06-03 (UTC)
+    session  stream   window                     start  outcome          events
+  9,121,950  history  2026-04-12 → 2026-04-19    09:12  ● ok            175,447
+  9,120,612  history  2027-06-03 08:00 → 09:00   09:01  ● ok             71,066
+  9,119,560  history  2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
+  9,119,551  history  2026-11-03 → 2026-11-04    08:51  ○ refused_size        0
+  all sessions: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:relay-show:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:ascii --><pre class="term cols-80 l80">$ bigbrotr relay show relay.damus.io
+wss://relay.damus.io | as of 2027-06-03 09:14:03 UTC
+
+  state        * active since 2027-05-27 14:20 UTC, after 10 min flaky
+  network      clearnet | 1 host for 3 URLs | 4 addresses
+  software     strfry 1.1.0 | from its NIP-11 document
+  discovered   2027-05-12 14:21:07 UTC from the seed file
+  history      neg (NIP-77) | live since 2027-06-03 03:25 UTC
+  sightings    1,881,204 in 24 h | first 24 h: 31.0 %
+
+state by day | one mark a day
+  2027-05-12  ********?******~******?  2027-06-03
+  ? 2027-05-20  unknown 02:00 to 06:00 UTC | local_network
+  ~ 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  ? 2027-06-03  unknown 02:40 to 03:25 UTC | the host restarted
+
+last checks | round 6,274 | 2027-06-03 09:10:02 UTC
+  check           result       rtt  detail
+  dns             * ok       14 ms  4 addresses: A 2, AAAA 2
+  tls             * ok       31 ms  Let's Encrypt | valid until 2027-08-21
+  asn             ? skip         -  no_database
+  location        ? skip         -  no_database
+  open            * ok       88 ms
+  read            * ok      121 ms  one event, then EOSE
+  write_retained  ? skip         -  off
+  write_accepted  ? skip         -  off
+  write_stored    ? skip         -  off
+  nip11           * ok       96 ms  strfry 1.1.0 | 10 NIPs | limit 500 events
+  http            * ok       90 ms  101 Switching Protocols
+  dns, tls, asn, location, nip11, http: once an hour, last at 09:00:02 UTC
+
+sessions | the last 4 of 1,204 | started on 2027-06-03 (UTC)
+    session  stream   window                     start  outcome          events
+  9,121,950  history  2026-04-12 -&gt; 2026-04-19   09:12  * ok            175,447
+  9,120,612  history  2027-06-03 08:00 -&gt; 09:00  09:01  * ok             71,066
+  9,119,560  history  2026-11-03 14:00 -&gt; 22:00  08:52  ~ open            3,118
+  9,119,551  history  2026-11-03 -&gt; 2026-11-04   08:51  o refused_size        0
+  all sessions: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Identity, the state by day, the last checks and the sessions: everything known about one relay on one screen. <span class="tag mock">mockup</span></p>
+<ul>
+<li>Sub-headings start at column 0, their rows at column 2.</li>
+<li>The day strip uses the lens. A dotted day is not a failure. On 2027-05-20 the census had no network for 4 hours (<code>local_network</code>); on 2027-06-03 the host restarted. Those checks are unknown, not failed. Each day that is not full has its own line.</li>
+<li>A <code>skip</code> always has its reason (<code>off</code>, <code>no_database</code>), printed as stored. Its rtt is <code>–</code>: the check did not run.</li>
+<li>The last 4 sessions by number, with each outcome as stored. An <code>open</code> session is in progress: its half lens has no colour. <code>refused_size</code> has the red ring: the relay refused the request.</li>
+<li>The window column is one cell wider than its widest value, so the ASCII arrow <code>-&gt;</code> takes that cell and the columns after it stay in place.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr event 5c8e04b7…</code></b><span class="c"><!-- cols:event:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:event:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+<b>kind 1</b> <span class="dim">·</span> short text note <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+
+  id          5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+  author      npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
+  created_at  2027-06-03 09:11:40 UTC
+  level       full <span class="dim">·</span> id <span class="ok">✓</span> <span class="dim">·</span> signature <span class="ok">✓</span> checked at admission
+  content     Running a relay on a Raspberry Pi for a year: 2.1 M events,
+              41 GB, no downtime except two power cuts.
+
+<b>seen on 7 relays</b> <span class="dim">·</span> first on relay.damus.io
+    relay                         method  first seen (UTC)              offset
+  <span class="ok">●</span> relay.damus.io                live    2027-06-03 09:11:40.418        first
+  <span class="ok">●</span> nos.lol                       live    2027-06-03 09:11:41.030     +0.612 s
+  <span class="ok">●</span> relay.primal.net              live    2027-06-03 09:11:41.322     +0.904 s
+  <span class="ok">●</span> nostr.wine                    live    2027-06-03 09:11:42.728     +2.310 s
+  <span class="ok">●</span> relay.snort.social            req     2027-06-03 09:11:51.498    +11.080 s
+  <span class="ok">●</span> ws://oxtrdevav64z64yb7x6rjg…  live    2027-06-03 09:11:52.318    +11.900 s
+  <span class="ok">●</span> offchain.pub                  neg     2027-06-03 09:13:16.418  +1 min 36 s
+                                  announced in a NIP-77 set, not served
+
+  where it was not seen: add --not-seen</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:event:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:event:plain --><pre class="term cols-80 l80">$ bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+kind 1 · short text note · as of 2027-06-03 09:14:03 UTC
+
+  id          5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+  author      npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
+  created_at  2027-06-03 09:11:40 UTC
+  level       full · id ✓ · signature ✓ checked at admission
+  content     Running a relay on a Raspberry Pi for a year: 2.1 M events,
+              41 GB, no downtime except two power cuts.
+
+seen on 7 relays · first on relay.damus.io
+    relay                         method  first seen (UTC)              offset
+  ● relay.damus.io                live    2027-06-03 09:11:40.418        first
+  ● nos.lol                       live    2027-06-03 09:11:41.030     +0.612 s
+  ● relay.primal.net              live    2027-06-03 09:11:41.322     +0.904 s
+  ● nostr.wine                    live    2027-06-03 09:11:42.728     +2.310 s
+  ● relay.snort.social            req     2027-06-03 09:11:51.498    +11.080 s
+  ● ws://oxtrdevav64z64yb7x6rjg…  live    2027-06-03 09:11:52.318    +11.900 s
+  ● offchain.pub                  neg     2027-06-03 09:13:16.418  +1 min 36 s
+                                  announced in a NIP-77 set, not served
+
+  where it was not seen: add --not-seen</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:event:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:event:ascii --><pre class="term cols-80 l80">$ bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+kind 1 | short text note | as of 2027-06-03 09:14:03 UTC
+
+  id          5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+  author      npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
+  created_at  2027-06-03 09:11:40 UTC
+  level       full | id + | signature + checked at admission
+  content     Running a relay on a Raspberry Pi for a year: 2.1 M events,
+              41 GB, no downtime except two power cuts.
+
+seen on 7 relays | first on relay.damus.io
+    relay                         method  first seen (UTC)              offset
+  * relay.damus.io                live    2027-06-03 09:11:40.418        first
+  * nos.lol                       live    2027-06-03 09:11:41.030     +0.612 s
+  * relay.primal.net              live    2027-06-03 09:11:41.322     +0.904 s
+  * nostr.wine                    live    2027-06-03 09:11:42.728     +2.310 s
+  * relay.snort.social            req     2027-06-03 09:11:51.498    +11.080 s
+  * ws://oxtrdevav64z64yb7x6r...  live    2027-06-03 09:11:52.318    +11.900 s
+  * offchain.pub                  neg     2027-06-03 09:13:16.418  +1 min 36 s
+                                  announced in a NIP-77 set, not served
+
+  where it was not seen: add --not-seen</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">The id and the author are shown in full: they are what an operator copies. Both fit: 14 + 64 = 78 columns. <span class="tag mock">mockup</span></p>
+<ul>
+<li>A 64-character id after <code>$ bigbrotr event </code> needs 81 columns, so the documents write that command on two lines with <code>\</code>.</li>
+<li>Sightings are in the order of <code>first_seen</code>. Offsets keep milliseconds below one minute so the column aligns (<code>+11.080 s</code>, not <code>+11.08 s</code>); from one minute on, minutes and seconds.</li>
+<li><code>neg</code> means announced in a NIP-77 set, not served. The line under it says so in words.</li>
+<li>Content is printed as stored, with control characters escaped (<code>\x1b</code>), so an event can never move the cursor or change a colour.</li>
+<li>With <code>--not-seen</code> (section 1) two more blocks follow: relays that were covered and did not have it, and relays where it is unknown, each with the reason.</li>
+<li><code>not_seen</code> needs a history or audit session that ended <code>ok</code> and whose window covers <code>created_at</code>. A live session proves that an event arrived, never that it did not. So a two-minute-old event is mostly unknown (2,085 of the 2,104 collected relays), and the count falls as the history pass asks.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, valid, then with a warning</b><span class="c"><!-- cols:config-check:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr config check
+<span class="ok">✓</span> <b>bigbrotr.toml is valid.</b> 14 keys set, 38 from defaults <span class="dim">·</span> hash 3c1f9a02
+
+  collect     discovered relays <span class="dim">·</span> clearnet, tor <span class="dim">·</span> since 2026-01-01
+  levels      full: 0, 1, 3, 10002 <span class="dim">·</span> meta: 7 <span class="dim">·</span> skip: 20000-29999
+              lean: every other kind
+  provenance  all
+  memory      32GB: collect 12.8 GB <span class="dim">·</span> ClickHouse 14.7 GB <span class="dim">·</span> serve 1.6 GB
+              census 1.3 GB <span class="dim">·</span> maintain 1.3 GB <span class="dim">·</span> PostgreSQL 0.3 GB
+  roles       collect, census, serve and maintain run this file (3c1f9a02)
+
+<span class="p">$</span> bigbrotr config check
+<span class="ok">✓</span> <b>bigbrotr.toml is valid.</b> 15 keys set, 37 from defaults <span class="dim">·</span> hash 9e04d117
+<span class="warn">!</span> <b>It changes what is collected.</b> The roles still run 3c1f9a02.
+
+  collect.kinds."30023"   lean → skip
+    New events of kind 30023 are counted and dropped, not stored.
+    The 4,118,220 rows already stored stay: the file never deletes.
+
+  Ways forward:
+    docker compose restart collect
+                            apply the file
+    bigbrotr prune --kind 30023 --to skip --dry-run
+                            what deleting the old rows frees
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l77">$ bigbrotr config check
+✓ bigbrotr.toml is valid. 14 keys set, 38 from defaults · hash 3c1f9a02
+
+  collect     discovered relays · clearnet, tor · since 2026-01-01
+  levels      full: 0, 1, 3, 10002 · meta: 7 · skip: 20000-29999
+              lean: every other kind
+  provenance  all
+  memory      32GB: collect 12.8 GB · ClickHouse 14.7 GB · serve 1.6 GB
+              census 1.3 GB · maintain 1.3 GB · PostgreSQL 0.3 GB
+  roles       collect, census, serve and maintain run this file (3c1f9a02)
+
+$ bigbrotr config check
+✓ bigbrotr.toml is valid. 15 keys set, 37 from defaults · hash 9e04d117
+! It changes what is collected. The roles still run 3c1f9a02.
+
+  collect.kinds."30023"   lean → skip
+    New events of kind 30023 are counted and dropped, not stored.
+    The 4,118,220 rows already stored stay: the file never deletes.
+
+  Ways forward:
+    docker compose restart collect
+                            apply the file
+    bigbrotr prune --kind 30023 --to skip --dry-run
+                            what deleting the old rows frees
+$ echo $?
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l77">$ bigbrotr config check
++ bigbrotr.toml is valid. 14 keys set, 38 from defaults | hash 3c1f9a02
+
+  collect     discovered relays | clearnet, tor | since 2026-01-01
+  levels      full: 0, 1, 3, 10002 | meta: 7 | skip: 20000-29999
+              lean: every other kind
+  provenance  all
+  memory      32GB: collect 12.8 GB | ClickHouse 14.7 GB | serve 1.6 GB
+              census 1.3 GB | maintain 1.3 GB | PostgreSQL 0.3 GB
+  roles       collect, census, serve and maintain run this file (3c1f9a02)
+
+$ bigbrotr config check
++ bigbrotr.toml is valid. 15 keys set, 37 from defaults | hash 9e04d117
+! It changes what is collected. The roles still run 3c1f9a02.
+
+  collect.kinds."30023"   lean -&gt; skip
+    New events of kind 30023 are counted and dropped, not stored.
+    The 4,118,220 rows already stored stay: the file never deletes.
+
+  Ways forward:
+    docker compose restart collect
+                            apply the file
+    bigbrotr prune --kind 30023 --to skip --dry-run
+                            what deleting the old rows frees
+$ echo $?
+0</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">The first line answers the question: is the file valid. The rest says what was understood from it.</p>
+<ul>
+<li><code>config check</code> never writes the file: the file belongs to the operator.</li>
+<li>A change to what is collected is a warning, not an error. The roles still run the old hash until they restart; the warning says so.</li>
+<li>It names the key, the old and new value, what happens to new events and what happens to the rows already stored: nothing. Freeing space is a separate, explicit command.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr init</code>, on a terminal</b><span class="c"><!-- cols:init:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:init:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr init
+<b>bigbrotr init</b> writes bigbrotr.toml, secrets/ and .env in /srv/bigbrotr
+This machine: 16 cores <span class="dim">·</span> 64 GB of memory <span class="dim">·</span> /srv 5.6 TB, 2.5 TB free
+Three questions. Enter keeps the default in [brackets].
+
+Preset: what is this installation for?
+  1  starter      20 seed relays, live and 7 days of history, every kind full
+  2  home         the relays you name, light storage levels
+  3  relay-watch  one relay: every event it serves, its checks, its sessions
+  4  archive      the full history of the relays you name
+  5  observatory  every discovered relay, clearnet and tor, since 2026
+  6  service      many relays and the HTTP API
+Preset [1]: 5
+History from: a date, an age such as 90d, or none [2026-01-01]:
+Networks: clearnet, tor [clearnet,tor]:
+
+  preset      observatory
+  collect     discovered relays <span class="dim">·</span> clearnet, tor <span class="dim">·</span> since 2026-01-01
+  levels      full: 0, 1, 3, 10002 <span class="dim">·</span> meta: 7 <span class="dim">·</span> skip: 20000-29999
+              lean: every other kind <span class="dim">·</span> provenance all
+  resources   memory 32GB, half of this machine <span class="dim">·</span> 15 % disk kept free
+  disk        about 0.4 TB in the first month, then about 0.3 TB a month
+              (estimate: the first month also fetches the history)
+
+<span class="ok">✓</span> wrote bigbrotr.toml   34 lines <span class="dim">·</span> hash 3c1f9a02
+<span class="ok">✓</span> wrote secrets/        4 passwords: collect, census, reader, admin <span class="dim">·</span> mode 600
+<span class="ok">✓</span> wrote .env            COMPOSE_PROFILES=census,serve,tor
+
+  The same, without questions:
+    bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
+  Next:
+    bigbrotr config check
+    docker compose up -d</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:init:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:init:plain --><pre class="term cols-80 l80">$ bigbrotr init
+bigbrotr init writes bigbrotr.toml, secrets/ and .env in /srv/bigbrotr
+This machine: 16 cores · 64 GB of memory · /srv 5.6 TB, 2.5 TB free
+Three questions. Enter keeps the default in [brackets].
+
+Preset: what is this installation for?
+  1  starter      20 seed relays, live and 7 days of history, every kind full
+  2  home         the relays you name, light storage levels
+  3  relay-watch  one relay: every event it serves, its checks, its sessions
+  4  archive      the full history of the relays you name
+  5  observatory  every discovered relay, clearnet and tor, since 2026
+  6  service      many relays and the HTTP API
+Preset [1]: 5
+History from: a date, an age such as 90d, or none [2026-01-01]:
+Networks: clearnet, tor [clearnet,tor]:
+
+  preset      observatory
+  collect     discovered relays · clearnet, tor · since 2026-01-01
+  levels      full: 0, 1, 3, 10002 · meta: 7 · skip: 20000-29999
+              lean: every other kind · provenance all
+  resources   memory 32GB, half of this machine · 15 % disk kept free
+  disk        about 0.4 TB in the first month, then about 0.3 TB a month
+              (estimate: the first month also fetches the history)
+
+✓ wrote bigbrotr.toml   34 lines · hash 3c1f9a02
+✓ wrote secrets/        4 passwords: collect, census, reader, admin · mode 600
+✓ wrote .env            COMPOSE_PROFILES=census,serve,tor
+
+  The same, without questions:
+    bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
+  Next:
+    bigbrotr config check
+    docker compose up -d</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:init:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:init:ascii --><pre class="term cols-80 l80">$ bigbrotr init
+bigbrotr init writes bigbrotr.toml, secrets/ and .env in /srv/bigbrotr
+This machine: 16 cores | 64 GB of memory | /srv 5.6 TB, 2.5 TB free
+Three questions. Enter keeps the default in [brackets].
+
+Preset: what is this installation for?
+  1  starter      20 seed relays, live and 7 days of history, every kind full
+  2  home         the relays you name, light storage levels
+  3  relay-watch  one relay: every event it serves, its checks, its sessions
+  4  archive      the full history of the relays you name
+  5  observatory  every discovered relay, clearnet and tor, since 2026
+  6  service      many relays and the HTTP API
+Preset [1]: 5
+History from: a date, an age such as 90d, or none [2026-01-01]:
+Networks: clearnet, tor [clearnet,tor]:
+
+  preset      observatory
+  collect     discovered relays | clearnet, tor | since 2026-01-01
+  levels      full: 0, 1, 3, 10002 | meta: 7 | skip: 20000-29999
+              lean: every other kind | provenance all
+  resources   memory 32GB, half of this machine | 15 % disk kept free
+  disk        about 0.4 TB in the first month, then about 0.3 TB a month
+              (estimate: the first month also fetches the history)
+
++ wrote bigbrotr.toml   34 lines | hash 3c1f9a02
++ wrote secrets/        4 passwords: collect, census, reader, admin | mode 600
++ wrote .env            COMPOSE_PROFILES=census,serve,tor
+
+  The same, without questions:
+    bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
+  Next:
+    bigbrotr config check
+    docker compose up -d</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Three questions, each with a default and a flag. At the end, the same command without questions. <span class="tag mock">mockup</span></p>
+<ul>
+<li>Questions come only on a terminal and only without <code>--preset</code>.</li>
+<li>The preset names are a proposal; the owner decides them. <span class="tag mock">mockup</span></li>
+<li>Each question uses a flag that already exists: <code>--preset</code>, <code>--since</code>, <code>--network</code>. Memory is read from the machine (half of it) and written in the file; it is not asked.</li>
+<li>Before the files, a summary: what will be collected and what it costs. The disk figure says it is an estimate.</li>
+<li>Each file written is a result line with its figures. The last block is the command for the second install and the next two steps.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr init</code>, without a terminal</b><span class="c"><!-- cols:init-notty:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr init &lt; /dev/null
+<span class="err">✗</span> <b>init asks questions only on a terminal, and stdin is not one.</b>
+
+  Ways forward:
+    bigbrotr init --preset starter
+                            20 seed relays, live and 7 days
+    bigbrotr init --preset observatory
+                            every discovered relay since 2026
+  The presets: starter, home, relay-watch, archive, observatory, service.
+
+Nothing was written.
+<span class="p">$</span> echo $?
+2
+<span class="p">$</span> bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
+<span class="ok">✓</span> wrote bigbrotr.toml   34 lines <span class="dim">·</span> hash 3c1f9a02
+<span class="ok">✓</span> wrote secrets/        4 passwords: collect, census, reader, admin <span class="dim">·</span> mode 600
+<span class="ok">✓</span> wrote .env            COMPOSE_PROFILES=census,serve,tor
+<span class="p">$</span> bigbrotr init --preset observatory
+<span class="err">✗</span> <b>bigbrotr.toml already exists</b> (hash 3c1f9a02). init never overwrites a file.
+
+  Ways forward:
+    mv bigbrotr.toml bigbrotr.toml.old
+                            then run init again
+
+Nothing was written.</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:init-notty:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:plain --><pre class="term cols-80 l80">$ bigbrotr init &lt; /dev/null
+✗ init asks questions only on a terminal, and stdin is not one.
+
+  Ways forward:
+    bigbrotr init --preset starter
+                            20 seed relays, live and 7 days
+    bigbrotr init --preset observatory
+                            every discovered relay since 2026
+  The presets: starter, home, relay-watch, archive, observatory, service.
+
+Nothing was written.
+$ echo $?
+2
+$ bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
+✓ wrote bigbrotr.toml   34 lines · hash 3c1f9a02
+✓ wrote secrets/        4 passwords: collect, census, reader, admin · mode 600
+✓ wrote .env            COMPOSE_PROFILES=census,serve,tor
+$ bigbrotr init --preset observatory
+✗ bigbrotr.toml already exists (hash 3c1f9a02). init never overwrites a file.
+
+  Ways forward:
+    mv bigbrotr.toml bigbrotr.toml.old
+                            then run init again
+
+Nothing was written.</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:init-notty:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:ascii --><pre class="term cols-80 l80">$ bigbrotr init &lt; /dev/null
+x init asks questions only on a terminal, and stdin is not one.
+
+  Ways forward:
+    bigbrotr init --preset starter
+                            20 seed relays, live and 7 days
+    bigbrotr init --preset observatory
+                            every discovered relay since 2026
+  The presets: starter, home, relay-watch, archive, observatory, service.
+
+Nothing was written.
+$ echo $?
+2
+$ bigbrotr init --preset observatory --since 2026-01-01 --network clearnet,tor
++ wrote bigbrotr.toml   34 lines | hash 3c1f9a02
++ wrote secrets/        4 passwords: collect, census, reader, admin | mode 600
++ wrote .env            COMPOSE_PROFILES=census,serve,tor
+$ bigbrotr init --preset observatory
+x bigbrotr.toml already exists (hash 3c1f9a02). init never overwrites a file.
+
+  Ways forward:
+    mv bigbrotr.toml bigbrotr.toml.old
+                            then run init again
+
+Nothing was written.</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Without a terminal, init does not wait for an answer that cannot come.</p>
+<ul>
+<li>Exit 2, a usage error, and the presets as commands to copy.</li>
+<li>The preset names are a proposal; the owner decides them. <span class="tag mock">mockup</span></li>
+<li>The second run is the scripted form; the third shows that init never overwrites a file.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr doctor</code>, with a problem</b><span class="c"><!-- cols:doctor:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr doctor
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC <span class="dim">·</span> config 3c1f9a02
+
+<span class="ok">✓</span> engines     ClickHouse 26.8 <span class="dim">·</span> PostgreSQL 18.1 <span class="dim">·</span> 4 users answer
+              users collect, census, reader, admin
+<span class="ok">✓</span> schema      ClickHouse 0008 <span class="dim">·</span> PostgreSQL 0005 <span class="dim">·</span> hashes match
+<span class="ok">✓</span> config      valid <span class="dim">·</span> every role runs 3c1f9a02
+<span class="err">✗</span> positions   41 past the acknowledged record
+<span class="ok">✓</span> invariants  0 sightings without event <span class="dim">·</span> 0 events without sighting
+              0 sessions past the acknowledged record
+<span class="ok">✓</span> derived     id index complete to 09:13:58 UTC, 5 s behind
+<span class="ok">✓</span> disk        39 % free <span class="dim">·</span> history stops below 25 %
+<span class="warn">!</span> clock       offset 140 ms; the limit is 100 ms
+<span class="ok">✓</span> census      canary 3 of 3 <span class="dim">·</span> round 6,274 ended 09:11:20 UTC
+<span class="ok">✓</span> backup      the last good one is 8 h old <span class="dim">·</span> 2027-06-03 01:00:04 UTC
+
+<span class="err">✗</span> <b>1 problem, 1 warning, 8 ok.</b>
+
+<span class="err">✗</span> <b>41 positions are past the acknowledged record.</b>
+  They claim history that the record does not hold: the host stopped at
+  02:40:09 UTC without a clean stop. No row is wrong; 41 relays would skip
+  a part of their history.
+
+  Ways forward:
+    bigbrotr reconcile      moves the 41 positions back; the gap is fetched
+                            again, nothing is deleted
+    bigbrotr doctor         then shows 0
+
+<span class="warn">!</span> <b>clock_offset_high: the host clock is 140 ms off.</b>
+  The limit is 100 ms. Since 08:51:20 UTC, first_seen times can be off by
+  as much. No row is changed.
+
+  Ways forward:
+    timedatectl timesync-status
+                            is the time service in sync?
+<span class="p">$</span> echo $?
+3</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l77">$ bigbrotr doctor
+bigbrotr 0.4.0 · as of 2027-06-03 09:14:03 UTC · config 3c1f9a02
+
+✓ engines     ClickHouse 26.8 · PostgreSQL 18.1 · 4 users answer
+              users collect, census, reader, admin
+✓ schema      ClickHouse 0008 · PostgreSQL 0005 · hashes match
+✓ config      valid · every role runs 3c1f9a02
+✗ positions   41 past the acknowledged record
+✓ invariants  0 sightings without event · 0 events without sighting
+              0 sessions past the acknowledged record
+✓ derived     id index complete to 09:13:58 UTC, 5 s behind
+✓ disk        39 % free · history stops below 25 %
+! clock       offset 140 ms; the limit is 100 ms
+✓ census      canary 3 of 3 · round 6,274 ended 09:11:20 UTC
+✓ backup      the last good one is 8 h old · 2027-06-03 01:00:04 UTC
+
+✗ 1 problem, 1 warning, 8 ok.
+
+✗ 41 positions are past the acknowledged record.
+  They claim history that the record does not hold: the host stopped at
+  02:40:09 UTC without a clean stop. No row is wrong; 41 relays would skip
+  a part of their history.
+
+  Ways forward:
+    bigbrotr reconcile      moves the 41 positions back; the gap is fetched
+                            again, nothing is deleted
+    bigbrotr doctor         then shows 0
+
+! clock_offset_high: the host clock is 140 ms off.
+  The limit is 100 ms. Since 08:51:20 UTC, first_seen times can be off by
+  as much. No row is changed.
+
+  Ways forward:
+    timedatectl timesync-status
+                            is the time service in sync?
+$ echo $?
+3</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l77">$ bigbrotr doctor
+bigbrotr 0.4.0 | as of 2027-06-03 09:14:03 UTC | config 3c1f9a02
+
++ engines     ClickHouse 26.8 | PostgreSQL 18.1 | 4 users answer
+              users collect, census, reader, admin
++ schema      ClickHouse 0008 | PostgreSQL 0005 | hashes match
++ config      valid | every role runs 3c1f9a02
+x positions   41 past the acknowledged record
++ invariants  0 sightings without event | 0 events without sighting
+              0 sessions past the acknowledged record
++ derived     id index complete to 09:13:58 UTC, 5 s behind
++ disk        39 % free | history stops below 25 %
+! clock       offset 140 ms; the limit is 100 ms
++ census      canary 3 of 3 | round 6,274 ended 09:11:20 UTC
++ backup      the last good one is 8 h old | 2027-06-03 01:00:04 UTC
+
+x 1 problem, 1 warning, 8 ok.
+
+x 41 positions are past the acknowledged record.
+  They claim history that the record does not hold: the host stopped at
+  02:40:09 UTC without a clean stop. No row is wrong; 41 relays would skip
+  a part of their history.
+
+  Ways forward:
+    bigbrotr reconcile      moves the 41 positions back; the gap is fetched
+                            again, nothing is deleted
+    bigbrotr doctor         then shows 0
+
+! clock_offset_high: the host clock is 140 ms off.
+  The limit is 100 ms. Since 08:51:20 UTC, first_seen times can be off by
+  as much. No row is changed.
+
+  Ways forward:
+    timedatectl timesync-status
+                            is the time service in sync?
+$ echo $?
+3</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">One mark per area at the left edge, the summary line, then each finding in the message form. <span class="tag mock">mockup</span></p>
+<ul>
+<li>Severity is <code>problem</code> (<code>✗</code>) or <code>warning</code> (<code>!</code>). Exit 3 on a problem. A warning alone keeps exit 0; <code>--strict</code> counts it.</li>
+<li>A problem says how many, what it means for the record, and a fix that deletes nothing.</li>
+<li><code>doctor</code> changes nothing; that is why it has no closing state line.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr import corpus</code>, running</b><span class="c"><!-- cols:import:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:import:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr import corpus /srv/bigbrotr/corpus
+<b>corpus</b> <span class="dim">·</span> BigBrotr (Python) Parquet <span class="dim">·</span> manifest ok <span class="dim">·</span> 111 GB
+
+  holds      167,425,709 events <span class="dim">·</span> 3,864,316,584 sightings <span class="dim">·</span> 19,286 relay URLs
+  relays     the 19,286 URLs are 1,969 hosts: aliases are merged per host
+  method     import <span class="dim">·</span> first_seen is the crawl time, in whole seconds
+  coverage   unknown for 2026-03-15 → 2026-06-15: the corpus has no sessions
+  checks     every event: id computed again, signature verified
+  disk       needs about 0.23 TB <span class="dim">·</span> 2.2 TB free <span class="dim">·</span> history stops at 1.4 TB free
+  pace       only while history credit is above 0.5; live is never slowed
+
+  relays      <span class="dim">████████████████</span>  19,286 URLs → 2,312 relays                 3 s
+  events      ██████<span class="dim">░░░░░░░░░░</span>  42 % <span class="dim">·</span> about 1 h 40 min left        1 h 14 min
+              16,020 events/s over 5 min <span class="dim">·</span> credit 0.74 <span class="dim">·</span> live lag 2.2 s (p95)
+  sightings   <span class="dim">░░░░░░░░░░░░░░░░</span>  after events
+  check       <span class="dim">░░░░░░░░░░░░░░░░</span></pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:import:plain --><pre class="term cols-80 l80">$ bigbrotr import corpus /srv/bigbrotr/corpus
+corpus · BigBrotr (Python) Parquet · manifest ok · 111 GB
+
+  holds      167,425,709 events · 3,864,316,584 sightings · 19,286 relay URLs
+  relays     the 19,286 URLs are 1,969 hosts: aliases are merged per host
+  method     import · first_seen is the crawl time, in whole seconds
+  coverage   unknown for 2026-03-15 → 2026-06-15: the corpus has no sessions
+  checks     every event: id computed again, signature verified
+  disk       needs about 0.23 TB · 2.2 TB free · history stops at 1.4 TB free
+  pace       only while history credit is above 0.5; live is never slowed
+
+  relays      ████████████████  19,286 URLs → 2,312 relays                 3 s
+  events      ██████░░░░░░░░░░  42 % · about 1 h 40 min left        1 h 14 min
+              16,020 events/s over 5 min · credit 0.74 · live lag 2.2 s (p95)
+  sightings   ░░░░░░░░░░░░░░░░  after events
+  check       ░░░░░░░░░░░░░░░░</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:import:ascii --><pre class="term cols-80 l80">$ bigbrotr import corpus /srv/bigbrotr/corpus
+corpus | BigBrotr (Python) Parquet | manifest ok | 111 GB
+
+  holds      167,425,709 events | 3,864,316,584 sightings | 19,286 relay URLs
+  relays     the 19,286 URLs are 1,969 hosts: aliases are merged per host
+  method     import | first_seen is the crawl time, in whole seconds
+  coverage   unknown for 2026-03-15 -&gt; 2026-06-15: the corpus has no sessions
+  checks     every event: id computed again, signature verified
+  disk       needs about 0.23 TB | 2.2 TB free | history stops at 1.4 TB free
+  pace       only while history credit is above 0.5; live is never slowed
+
+  relays      ################  19,286 URLs -&gt; 2,312 relays                3 s
+  events      ######..........  42 % | about 1 h 40 min left        1 h 14 min
+              16,020 events/s over 5 min | credit 0.74 | live lag 2.2 s (p95)
+  sightings   ................  after events
+  check       ................</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">What it understood, what it will do and what that costs; then one line per phase. <span class="tag mock">mockup</span> <span class="tag measured">measured</span></p>
+<ul>
+<li>The plan is printed before any row is read: the source counts, how relays and sightings are mapped, what stays unknown, the disk it needs. <code>--dry-run</code> stops there.</li>
+<li>The source counts are measured from the corpus manifest: 167,425,709 events, 3,864,316,584 sightings, 19,286 relay URLs on 1,969 hosts.</li>
+<li>The running phase has a second line: the measured rate, and its pace against live collection.</li>
+<li>Time left appears only after 5 minutes of steady rate, and says <em>about</em>. The plan never predicts a time.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>Ctrl-C during a phase</b><span class="c"><!-- cols:import-interrupt:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:colour --><pre class="term cols-80 l80">  relays      <span class="dim">████████████████</span>  19,286 URLs → 2,312 relays                 3 s
+  events      ██████<span class="dim">░░░░░░░░░░</span>  42 % <span class="dim">·</span> about 1 h 40 min left        1 h 14 min
+              16,020 events/s over 5 min <span class="dim">·</span> credit 0.74 <span class="dim">·</span> live lag 2.2 s (p95)
+^C
+<b>Stopped at your request, during events.</b>
+
+  kept      2,312 relays <span class="dim">·</span> 71,204,118 events, each admitted and on disk
+  lost      nothing: the stop waited for the last epoch to be acknowledged
+  not yet   the rest of events, then sightings and the check
+
+  go on     bigbrotr import corpus /srv/bigbrotr/corpus
+            it goes on from the last acknowledged epoch; no row is written twice
+<span class="p">$</span> echo $?
+130</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-interrupt:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:plain --><pre class="term cols-80 l80">  relays      ████████████████  19,286 URLs → 2,312 relays                 3 s
+  events      ██████░░░░░░░░░░  42 % · about 1 h 40 min left        1 h 14 min
+              16,020 events/s over 5 min · credit 0.74 · live lag 2.2 s (p95)
+^C
+Stopped at your request, during events.
+
+  kept      2,312 relays · 71,204,118 events, each admitted and on disk
+  lost      nothing: the stop waited for the last epoch to be acknowledged
+  not yet   the rest of events, then sightings and the check
+
+  go on     bigbrotr import corpus /srv/bigbrotr/corpus
+            it goes on from the last acknowledged epoch; no row is written twice
+$ echo $?
+130</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-interrupt:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:ascii --><pre class="term cols-80 l80">  relays      ################  19,286 URLs -&gt; 2,312 relays                3 s
+  events      ######..........  42 % | about 1 h 40 min left        1 h 14 min
+              16,020 events/s over 5 min | credit 0.74 | live lag 2.2 s (p95)
+^C
+Stopped at your request, during events.
+
+  kept      2,312 relays | 71,204,118 events, each admitted and on disk
+  lost      nothing: the stop waited for the last epoch to be acknowledged
+  not yet   the rest of events, then sightings and the check
+
+  go on     bigbrotr import corpus /srv/bigbrotr/corpus
+            it goes on from the last acknowledged epoch; no row is written twice
+$ echo $?
+130</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Stopping is not an error and has no mark. The command says what it kept, what was lost, what is not done, and how to go on.</p>
+<ul>
+<li>Nothing is lost: the stop waits for the epoch in flight to be acknowledged. A second Ctrl-C stops at once and names the epoch it dropped.</li>
+<li>Exit 130, as for every interrupted command.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>The same command again</b><span class="c"><!-- cols:import-resume:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr import corpus /srv/bigbrotr/corpus
+<b>corpus</b> <span class="dim">·</span> BigBrotr (Python) Parquet <span class="dim">·</span> manifest ok <span class="dim">·</span> 111 GB
+  Going on from the stop at 2027-06-03 10:28 UTC: the manifest has not changed.
+
+  relays      <span class="dim">████████████████</span>  2,312 relays                              kept
+  events      <span class="dim">████████████████</span>  167,425,709 <span class="dim">·</span> 0 rejected            1 h 41 min
+  sightings   <span class="dim">████████████████</span>  669,702,836 after merging           4 h 03 min
+  check       <span class="dim">████████████████</span>  counts equal the manifest                2 min
+
+<span class="ok">✓</span> <b>corpus imported</b> <span class="dim">·</span> 167,425,709 events <span class="dim">·</span> 669,702,836 sightings <span class="dim">·</span> 5 h 46 min
+  The 3,864,316,584 sightings of the corpus are 669,702,836 once aliases merge.
+  next: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-resume:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:plain --><pre class="term cols-80 l80">$ bigbrotr import corpus /srv/bigbrotr/corpus
+corpus · BigBrotr (Python) Parquet · manifest ok · 111 GB
+  Going on from the stop at 2027-06-03 10:28 UTC: the manifest has not changed.
+
+  relays      ████████████████  2,312 relays                              kept
+  events      ████████████████  167,425,709 · 0 rejected            1 h 41 min
+  sightings   ████████████████  669,702,836 after merging           4 h 03 min
+  check       ████████████████  counts equal the manifest                2 min
+
+✓ corpus imported · 167,425,709 events · 669,702,836 sightings · 5 h 46 min
+  The 3,864,316,584 sightings of the corpus are 669,702,836 once aliases merge.
+  next: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-resume:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:ascii --><pre class="term cols-80 l80">$ bigbrotr import corpus /srv/bigbrotr/corpus
+corpus | BigBrotr (Python) Parquet | manifest ok | 111 GB
+  Going on from the stop at 2027-06-03 10:28 UTC: the manifest has not changed.
+
+  relays      ################  2,312 relays                              kept
+  events      ################  167,425,709 | 0 rejected            1 h 41 min
+  sightings   ################  669,702,836 after merging           4 h 03 min
+  check       ################  counts equal the manifest                2 min
+
++ corpus imported | 167,425,709 events | 669,702,836 sightings | 5 h 46 min
+  The 3,864,316,584 sightings of the corpus are 669,702,836 once aliases merge.
+  next: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">It goes on, and says why it may: the manifest has not changed.</p>
+<ul>
+<li>A phase done before shows <code>kept</code> in place of its time. The time on the result line is this run's.</li>
+<li>The result line holds the counts that matter. The note under it explains the one that surprises: 3,864,316,584 sightings become 669,702,836 when aliases merge per host, 4.0 per event, measured on a sample of 2.6 M events. <span class="tag measured">measured</span></li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>Not a terminal</b><span class="c"><!-- cols:import-piped:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr import corpus /srv/bigbrotr/corpus &gt; import.log 2&gt;&amp;1 &amp;
+<span class="p">$</span> head -12 import.log
+corpus · BigBrotr (Python) Parquet · manifest ok · 111 GB
+
+  holds      167,425,709 events · 3,864,316,584 sightings · 19,286 relay URLs
+  relays     the 19,286 URLs are 1,969 hosts: aliases are merged per host
+  method     import · first_seen is the crawl time, in whole seconds
+  coverage   unknown for 2026-03-15 → 2026-06-15: the corpus has no sessions
+  checks     every event: id computed again, signature verified
+  disk       needs about 0.23 TB · 2.2 TB free · history stops at 1.4 TB free
+  pace       only while history credit is above 0.5; live is never slowed
+
+2027-06-03 09:14:07 UTC  relays     done  2,312 relays, 19,286 URLs         3 s
+2027-06-03 09:24:07 UTC  events      6 %  9,612,000 of 167,425,709       10 min
+2027-06-03 09:34:07 UTC  events     11 %  19,224,000 of 167,425,709      20 min
+<span class="p">$</span> tail -4 import.log
+2027-06-03 12:08:18 UTC  events     done  167,425,709 · 0 rejected   2 h 54 min
+2027-06-03 16:11:30 UTC  sightings  done  669,702,836 after merging  4 h 03 min
+2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
+✓ corpus imported · 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-piped:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:plain --><pre class="term cols-80 l80">$ bigbrotr import corpus /srv/bigbrotr/corpus &gt; import.log 2&gt;&amp;1 &amp;
+$ head -12 import.log
+corpus · BigBrotr (Python) Parquet · manifest ok · 111 GB
+
+  holds      167,425,709 events · 3,864,316,584 sightings · 19,286 relay URLs
+  relays     the 19,286 URLs are 1,969 hosts: aliases are merged per host
+  method     import · first_seen is the crawl time, in whole seconds
+  coverage   unknown for 2026-03-15 → 2026-06-15: the corpus has no sessions
+  checks     every event: id computed again, signature verified
+  disk       needs about 0.23 TB · 2.2 TB free · history stops at 1.4 TB free
+  pace       only while history credit is above 0.5; live is never slowed
+
+2027-06-03 09:14:07 UTC  relays     done  2,312 relays, 19,286 URLs         3 s
+2027-06-03 09:24:07 UTC  events      6 %  9,612,000 of 167,425,709       10 min
+2027-06-03 09:34:07 UTC  events     11 %  19,224,000 of 167,425,709      20 min
+$ tail -4 import.log
+2027-06-03 12:08:18 UTC  events     done  167,425,709 · 0 rejected   2 h 54 min
+2027-06-03 16:11:30 UTC  sightings  done  669,702,836 after merging  4 h 03 min
+2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
+✓ corpus imported · 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-piped:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:ascii --><pre class="term cols-80 l80">$ bigbrotr import corpus /srv/bigbrotr/corpus &gt; import.log 2&gt;&amp;1 &amp;
+$ head -12 import.log
+corpus | BigBrotr (Python) Parquet | manifest ok | 111 GB
+
+  holds      167,425,709 events | 3,864,316,584 sightings | 19,286 relay URLs
+  relays     the 19,286 URLs are 1,969 hosts: aliases are merged per host
+  method     import | first_seen is the crawl time, in whole seconds
+  coverage   unknown for 2026-03-15 -&gt; 2026-06-15: the corpus has no sessions
+  checks     every event: id computed again, signature verified
+  disk       needs about 0.23 TB | 2.2 TB free | history stops at 1.4 TB free
+  pace       only while history credit is above 0.5; live is never slowed
+
+2027-06-03 09:14:07 UTC  relays     done  2,312 relays, 19,286 URLs         3 s
+2027-06-03 09:24:07 UTC  events      6 %  9,612,000 of 167,425,709       10 min
+2027-06-03 09:34:07 UTC  events     11 %  19,224,000 of 167,425,709      20 min
+$ tail -4 import.log
+2027-06-03 12:08:18 UTC  events     done  167,425,709 | 0 rejected   2 h 54 min
+2027-06-03 16:11:30 UTC  sightings  done  669,702,836 after merging  4 h 03 min
+2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
++ corpus imported | 167,425,709 events | 669,702,836 sightings | 6 h 59 min</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">No bars, no redraw, no colour: a line when a phase ends, and one every 10 minutes in a long phase.</p>
+<ul>
+<li>Each line stands alone: the time, the phase, the share, the count and the elapsed time. <code>tail</code> and <code>grep</code> work on it.</li>
+<li>The same lines go to a job log under systemd or cron.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr --help</code></b><span class="c"><!-- cols:help:colour -->72 of 80 columns<!-- /cols --></span></div><!-- term:help:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr --help
+Discover, monitor and archive the Nostr network, with provenance.
+
+<b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
+
+<b>Roles</b> (run until stopped, one per Compose service):
+  collect      Connect to relays, admit events, write the record
+  census       Discover and check relays; publish NIP-66 when on
+  serve        HTTP API and web pages on 127.0.0.1:7070
+  maintain     Backup, scrub, compaction, rebuild, prune
+<b>Set up:</b>
+  init         Write bigbrotr.toml, secrets/ and .env (--preset)
+  config       check | env | grants | clickhouse
+  migrate      Apply pending schema migrations, then exit
+  completions  Print shell completions
+<b>Watch:</b>
+  status       What each role does now
+  doctor       Check the whole installation; exit 3 on a problem
+  ready        Exit 0 when a role is ready (Compose healthcheck)
+  alarms       Alarms now and in the last 7 days
+<b>Relays:</b>
+  relay        list | show | add | block | unblock | normalize | ...
+<b>Read</b> (read-only):
+  event        One event with its sightings (hex, note1, nevent1)
+  author       Events of one author (hex, npub1, nprofile1)
+  coverage     Sessions per relay and month
+  query        Run a NIP-01 filter
+  sql          Run SQL as the reader user
+<b>Data in and out:</b>
+  import       corpus | jsonl | export
+  export       Write Parquet or JSONL with a manifest
+  backup       run | list | verify
+  restore      Restore a backup into empty engines
+  prune        Delete rows; shows what, then asks
+  reconcile    Rebuild positions from the record
+  scrub        Recompute ids and signatures of stored rows
+  schema       docs | json
+
+<b>Options:</b>
+  -c, --config &lt;FILE&gt;  bigbrotr.toml [default: ./bigbrotr.toml]
+                       [env: BIGBROTR_CONFIG]
+      --json           One JSON document on stdout; NDJSON for lists
+  -q, --quiet          Only results and errors
+  -v, --verbose...     More detail; -vv adds the engine queries
+      --color &lt;WHEN&gt;   auto | always | never [default: auto]
+  -h, --help           Print help
+  -V, --version        Print version
+
+<b>Exit codes:</b> 0 done · 1 environment or refusal · 2 usage or configuration
+            3 problem found · 4 not found · 130 interrupted</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help:plain -->72 of 80 columns<!-- /cols --></span></div><!-- term:help:plain --><pre class="term cols-80 l73">$ bigbrotr --help
+Discover, monitor and archive the Nostr network, with provenance.
+
+Usage: bigbrotr [OPTIONS] &lt;COMMAND&gt;
+
+Roles (run until stopped, one per Compose service):
+  collect      Connect to relays, admit events, write the record
+  census       Discover and check relays; publish NIP-66 when on
+  serve        HTTP API and web pages on 127.0.0.1:7070
+  maintain     Backup, scrub, compaction, rebuild, prune
+Set up:
+  init         Write bigbrotr.toml, secrets/ and .env (--preset)
+  config       check | env | grants | clickhouse
+  migrate      Apply pending schema migrations, then exit
+  completions  Print shell completions
+Watch:
+  status       What each role does now
+  doctor       Check the whole installation; exit 3 on a problem
+  ready        Exit 0 when a role is ready (Compose healthcheck)
+  alarms       Alarms now and in the last 7 days
+Relays:
+  relay        list | show | add | block | unblock | normalize | ...
+Read (read-only):
+  event        One event with its sightings (hex, note1, nevent1)
+  author       Events of one author (hex, npub1, nprofile1)
+  coverage     Sessions per relay and month
+  query        Run a NIP-01 filter
+  sql          Run SQL as the reader user
+Data in and out:
+  import       corpus | jsonl | export
+  export       Write Parquet or JSONL with a manifest
+  backup       run | list | verify
+  restore      Restore a backup into empty engines
+  prune        Delete rows; shows what, then asks
+  reconcile    Rebuild positions from the record
+  scrub        Recompute ids and signatures of stored rows
+  schema       docs | json
+
+Options:
+  -c, --config &lt;FILE&gt;  bigbrotr.toml [default: ./bigbrotr.toml]
+                       [env: BIGBROTR_CONFIG]
+      --json           One JSON document on stdout; NDJSON for lists
+  -q, --quiet          Only results and errors
+  -v, --verbose...     More detail; -vv adds the engine queries
+      --color &lt;WHEN&gt;   auto | always | never [default: auto]
+  -h, --help           Print help
+  -V, --version        Print version
+
+Exit codes: 0 done · 1 environment or refusal · 2 usage or configuration
+            3 problem found · 4 not found · 130 interrupted</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help:ascii -->72 of 80 columns<!-- /cols --></span></div><!-- term:help:ascii --><pre class="term cols-80 l73">$ bigbrotr --help
+Discover, monitor and archive the Nostr network, with provenance.
+
+Usage: bigbrotr [OPTIONS] &lt;COMMAND&gt;
+
+Roles (run until stopped, one per Compose service):
+  collect      Connect to relays, admit events, write the record
+  census       Discover and check relays; publish NIP-66 when on
+  serve        HTTP API and web pages on 127.0.0.1:7070
+  maintain     Backup, scrub, compaction, rebuild, prune
+Set up:
+  init         Write bigbrotr.toml, secrets/ and .env (--preset)
+  config       check | env | grants | clickhouse
+  migrate      Apply pending schema migrations, then exit
+  completions  Print shell completions
+Watch:
+  status       What each role does now
+  doctor       Check the whole installation; exit 3 on a problem
+  ready        Exit 0 when a role is ready (Compose healthcheck)
+  alarms       Alarms now and in the last 7 days
+Relays:
+  relay        list | show | add | block | unblock | normalize | ...
+Read (read-only):
+  event        One event with its sightings (hex, note1, nevent1)
+  author       Events of one author (hex, npub1, nprofile1)
+  coverage     Sessions per relay and month
+  query        Run a NIP-01 filter
+  sql          Run SQL as the reader user
+Data in and out:
+  import       corpus | jsonl | export
+  export       Write Parquet or JSONL with a manifest
+  backup       run | list | verify
+  restore      Restore a backup into empty engines
+  prune        Delete rows; shows what, then asks
+  reconcile    Rebuild positions from the record
+  scrub        Recompute ids and signatures of stored rows
+  schema       docs | json
+
+Options:
+  -c, --config &lt;FILE&gt;  bigbrotr.toml [default: ./bigbrotr.toml]
+                       [env: BIGBROTR_CONFIG]
+      --json           One JSON document on stdout; NDJSON for lists
+  -q, --quiet          Only results and errors
+  -v, --verbose...     More detail; -vv adds the engine queries
+      --color &lt;WHEN&gt;   auto | always | never [default: auto]
+  -h, --help           Print help
+  -V, --version        Print version
+
+Exit codes: 0 done | 1 environment or refusal | 2 usage or configuration
+            3 problem found | 4 not found | 130 interrupted</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Headings are bold and nothing else is styled, so help reads the same in a pager.</p>
+<ul>
+<li>The groups follow the command tree: roles, set up, watch, relays, read, data in and out.</li>
+<li>One line per command, no full stop. A value is in angle brackets (<code>&lt;FILE&gt;</code>); <code>...</code> means one or more (the <code>…</code> mark only means a cut).</li>
+<li>A flag shows its default and its variable. The exit codes close the page.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay --help</code></b><span class="c"><!-- cols:help-relay:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay --help
+The registry: every relay address BigBrotr knows, each with a state.
+
+<b>Usage:</b> bigbrotr relay [OPTIONS] &lt;COMMAND&gt;
+
+<b>Commands:</b>
+  list                List relays: state, history, open rtt, sightings 24 h
+  show &lt;URL&gt;          One relay: state by day, last checks, sessions
+  add &lt;URL&gt;...        Add addresses as candidates; - reads them from stdin
+  block &lt;URL&gt;         Stop collecting and checking it; its past rows stay
+  unblock &lt;URL&gt;       Make a blocked relay a candidate again
+  normalize &lt;URL&gt;...  Print the canonical form; writes nothing
+  discover            Run one discovery pass now
+  check &lt;URL&gt;         Run the census checks on one relay now
+
+<b>Options of list:</b>
+      --state &lt;S&gt;     candidate, active, flaky, down, dormant, blocked,
+                      alias, expired [default: all but alias and expired]
+      --network &lt;N&gt;   clearnet, tor, i2p, loki
+      --nip &lt;N&gt;       Only relays whose NIP-11 lists this NIP
+      --collected     Only relays that collect connects to
+      --limit &lt;N&gt;     Rows per page, at most 500 [default: 100]
+      --cursor &lt;C&gt;    The next page: the cursor printed under the last one
+
+<b>Examples:</b>
+  bigbrotr relay list --state down,flaky --network tor
+  bigbrotr relay show relay.damus.io
+  bigbrotr relay block spam.example.net --confirm=spam.example.net
+  bigbrotr relay list --state down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help-relay:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:plain --><pre class="term cols-80 l77">$ bigbrotr relay --help
+The registry: every relay address BigBrotr knows, each with a state.
+
+Usage: bigbrotr relay [OPTIONS] &lt;COMMAND&gt;
+
+Commands:
+  list                List relays: state, history, open rtt, sightings 24 h
+  show &lt;URL&gt;          One relay: state by day, last checks, sessions
+  add &lt;URL&gt;...        Add addresses as candidates; - reads them from stdin
+  block &lt;URL&gt;         Stop collecting and checking it; its past rows stay
+  unblock &lt;URL&gt;       Make a blocked relay a candidate again
+  normalize &lt;URL&gt;...  Print the canonical form; writes nothing
+  discover            Run one discovery pass now
+  check &lt;URL&gt;         Run the census checks on one relay now
+
+Options of list:
+      --state &lt;S&gt;     candidate, active, flaky, down, dormant, blocked,
+                      alias, expired [default: all but alias and expired]
+      --network &lt;N&gt;   clearnet, tor, i2p, loki
+      --nip &lt;N&gt;       Only relays whose NIP-11 lists this NIP
+      --collected     Only relays that collect connects to
+      --limit &lt;N&gt;     Rows per page, at most 500 [default: 100]
+      --cursor &lt;C&gt;    The next page: the cursor printed under the last one
+
+Examples:
+  bigbrotr relay list --state down,flaky --network tor
+  bigbrotr relay show relay.damus.io
+  bigbrotr relay block spam.example.net --confirm=spam.example.net
+  bigbrotr relay list --state down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help-relay:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:ascii --><pre class="term cols-80 l77">$ bigbrotr relay --help
+The registry: every relay address BigBrotr knows, each with a state.
+
+Usage: bigbrotr relay [OPTIONS] &lt;COMMAND&gt;
+
+Commands:
+  list                List relays: state, history, open rtt, sightings 24 h
+  show &lt;URL&gt;          One relay: state by day, last checks, sessions
+  add &lt;URL&gt;...        Add addresses as candidates; - reads them from stdin
+  block &lt;URL&gt;         Stop collecting and checking it; its past rows stay
+  unblock &lt;URL&gt;       Make a blocked relay a candidate again
+  normalize &lt;URL&gt;...  Print the canonical form; writes nothing
+  discover            Run one discovery pass now
+  check &lt;URL&gt;         Run the census checks on one relay now
+
+Options of list:
+      --state &lt;S&gt;     candidate, active, flaky, down, dormant, blocked,
+                      alias, expired [default: all but alias and expired]
+      --network &lt;N&gt;   clearnet, tor, i2p, loki
+      --nip &lt;N&gt;       Only relays whose NIP-11 lists this NIP
+      --collected     Only relays that collect connects to
+      --limit &lt;N&gt;     Rows per page, at most 500 [default: 100]
+      --cursor &lt;C&gt;    The next page: the cursor printed under the last one
+
+Examples:
+  bigbrotr relay list --state down,flaky --network tor
+  bigbrotr relay show relay.damus.io
+  bigbrotr relay block spam.example.net --confirm=spam.example.net
+  bigbrotr relay list --state down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">A group lists its commands, the flags of the one used most, then examples.</p>
+<ul>
+<li>A flag shows its values and its default.</li>
+<li>The first example is the most common case; the last one is the form for a script.</li>
+</ul></div></div>
+
+  </section>
+
+  <section class="sec" id="messages"><h2><span class="n">3</span>When it refuses, errs or warns</h2>
+  <p class="lede">Four message forms, the same in every command and on the web: result, warning, error, refusal. A message says what happened, why with the numbers, what to do next as commands that can be copied, and the state that was left.</p>
+  <h3>The four forms, line by line</h3>
+  <!-- term:anatomy:anno --><div class="anat sx sx-910"><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr backup run
+<span class="ok">✓</span> <b>backup 2027-06-03 is written.</b> increment <span class="dim">·</span> 17.6 GB <span class="dim">·</span> 14 min 36 s
+  next: bigbrotr backup verify 2027-06-03
+
+<span class="p">$</span> bigbrotr relay add wss://relay.example.org
+<span class="warn">!</span> <b>collect does not connect to a candidate.</b>
+  It connects when the census finds the relay active, in its next round.
+
+<span class="p">$</span> bigbrotr relay list
+<span class="err">✗</span> <b>Cannot reach ClickHouse at http://clickhouse:8123.</b>
+
+  Connection refused, 3 tries in 6 s. PostgreSQL answers.
+  relay list reads its counts from ClickHouse.
+
+  Ways forward:
+    docker compose ps clickhouse
+                            is it running?
+    docker compose logs clickhouse --tail 50
+                            its last error
+    bigbrotr status         reads PostgreSQL only, so it answers now
+    bigbrotr doctor         engines, users, disk
+
+Collection resumes by itself when ClickHouse answers.
+
+<span class="p">$</span> bigbrotr restore 2027-06-01 --from file:///mnt/backup
+<span class="err">✗</span> <b>restore refused: the engines are not empty.</b>
+
+  ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay
+  addresses. restore writes only into empty engines. It never merges a
+  backup into a record that is running.
+
+  Ways forward:
+    bigbrotr backup verify 2027-06-01 --from file:///mnt/backup
+                            checks the backup in a scratch database
+    on a new host: install, start only the engines, then restore
+      docker compose up -d clickhouse postgres
+
+Nothing was changed.</pre><pre class="anat-notes" aria-label="What each line is">the command
+result: mark, what was made, its figures
+the next command, ready to copy
+
+
+warning: mark and what to know
+why, and what it means for you
+the command goes on: exit 0
+
+error: mark and what happened
+
+why, with the numbers
+
+
+always these words
+a command, most likely first
+what it gives, at column 29
+
+
+a way that works now
+at most four
+
+the state left, from a closed list
+
+
+refusal: mark, verb, the rule
+
+why, with the numbers
+
+
+
+
+a way that is always safe
+
+a plain action, only when no command exists
+
+
+the state: nothing happened</pre></div><!-- /term -->
+  <p class="cap">The notes are placed by the generator from the same file, one per line. <!-- cols:anatomy:colour -->72 of 80 columns<!-- /cols -->.</p>
+  <ol class="legend">
+    <li><b>The mark at column 0.</b> <code>✓</code> result, <code>!</code> warning, <code>✗</code> error or refusal. Everything else starts at column 2.</li>
+    <li><b>The headline: one sentence, with a full stop, in bold.</b> A refusal says <em>refused</em> and the rule. Bold is on the headline alone.</li>
+    <li><b>Why, with the numbers.</b> The threshold, the value now, what is left. Short sentences.</li>
+    <li><b><code>Ways forward:</code></b> always these words. Each way is a command at column 4, with what it gives after two spaces or more; the most likely first. Never "contact your administrator".</li>
+    <li><b>The state that was left, at column 0.</b> <em>Nothing was changed.</em>, <em>Nothing was deleted.</em>, <em>Nothing was written.</em> A refusal always has it.</li>
+    <li><b>The exit code.</b> Result and warning 0; error and refusal 1; usage and configuration 2; a problem found 3; not found 4.</li>
+  </ol>
+  <div class="ex"><div><div class="tw"><div class="label"><b>An error: ClickHouse cannot be reached</b><span class="c"><!-- cols:error-engine:colour -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr relay list
+<span class="err">✗</span> <b>Cannot reach ClickHouse at http://clickhouse:8123.</b>
+
+  Connection refused, 3 tries in 6 s. PostgreSQL answers.
+  relay list reads its counts from ClickHouse.
+
+  Ways forward:
+    docker compose ps clickhouse
+                            is it running?
+    docker compose logs clickhouse --tail 50
+                            its last error
+    bigbrotr status         reads PostgreSQL only, so it answers now
+    bigbrotr doctor         engines, users, disk
+
+Collection resumes by itself when ClickHouse answers.
+<span class="p">$</span> echo $?
+1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:error-engine:plain -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:plain --><pre class="term cols-80 l69">$ bigbrotr relay list
+✗ Cannot reach ClickHouse at http://clickhouse:8123.
+
+  Connection refused, 3 tries in 6 s. PostgreSQL answers.
+  relay list reads its counts from ClickHouse.
+
+  Ways forward:
+    docker compose ps clickhouse
+                            is it running?
+    docker compose logs clickhouse --tail 50
+                            its last error
+    bigbrotr status         reads PostgreSQL only, so it answers now
+    bigbrotr doctor         engines, users, disk
+
+Collection resumes by itself when ClickHouse answers.
+$ echo $?
+1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:error-engine:ascii -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:ascii --><pre class="term cols-80 l69">$ bigbrotr relay list
+x Cannot reach ClickHouse at http://clickhouse:8123.
+
+  Connection refused, 3 tries in 6 s. PostgreSQL answers.
+  relay list reads its counts from ClickHouse.
+
+  Ways forward:
+    docker compose ps clickhouse
+                            is it running?
+    docker compose logs clickhouse --tail 50
+                            its last error
+    bigbrotr status         reads PostgreSQL only, so it answers now
+    bigbrotr doctor         engines, users, disk
+
+Collection resumes by itself when ClickHouse answers.
+$ echo $?
+1</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Error: something in the environment failed. Exit 1.</p>
+<ul>
+<li>The headline names the engine and the address it tried. It is the same sentence as the <code>title</code> of the JSON error.</li>
+<li>The numbers: refused, 3 tries in 6 s. And the fact that rules out half the causes: PostgreSQL answers.</li>
+<li>The ways forward are the commands an operator types first, the most likely first. <code>bigbrotr status</code> reads PostgreSQL only, so it still answers.</li>
+<li>The state line says what the system does meanwhile.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>A refusal: <code>prune</code> of what the file still collects</b><span class="c"><!-- cols:refusal-prune:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr prune --kind 7 --until 2027-01-01
+<span class="err">✗</span> <b>prune refused: the file still collects kind 7 for this period.</b>
+
+  bigbrotr.toml:18 stores kind 7 at level meta, since 2026-01-01. prune
+  would delete 48,204,117 rows of kind 7 created before 2027-01-01, about
+  2.9 GB, and history would fetch them again. The record would then show a
+  hole that reads "no reactions" but means "deleted".
+
+  Ways forward:
+    set "7" = "skip" in [collect.kinds], then:
+      bigbrotr config check
+      docker compose restart collect
+      bigbrotr prune --kind 7 --until 2027-01-01
+    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
+                            shows the rows and the space; deletes nothing
+
+Nothing was deleted.
+<span class="p">$</span> echo $?
+1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:refusal-prune:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:plain --><pre class="term cols-80 l77">$ bigbrotr prune --kind 7 --until 2027-01-01
+✗ prune refused: the file still collects kind 7 for this period.
+
+  bigbrotr.toml:18 stores kind 7 at level meta, since 2026-01-01. prune
+  would delete 48,204,117 rows of kind 7 created before 2027-01-01, about
+  2.9 GB, and history would fetch them again. The record would then show a
+  hole that reads "no reactions" but means "deleted".
+
+  Ways forward:
+    set "7" = "skip" in [collect.kinds], then:
+      bigbrotr config check
+      docker compose restart collect
+      bigbrotr prune --kind 7 --until 2027-01-01
+    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
+                            shows the rows and the space; deletes nothing
+
+Nothing was deleted.
+$ echo $?
+1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:refusal-prune:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:ascii --><pre class="term cols-80 l77">$ bigbrotr prune --kind 7 --until 2027-01-01
+x prune refused: the file still collects kind 7 for this period.
+
+  bigbrotr.toml:18 stores kind 7 at level meta, since 2026-01-01. prune
+  would delete 48,204,117 rows of kind 7 created before 2027-01-01, about
+  2.9 GB, and history would fetch them again. The record would then show a
+  hole that reads "no reactions" but means "deleted".
+
+  Ways forward:
+    set "7" = "skip" in [collect.kinds], then:
+      bigbrotr config check
+      docker compose restart collect
+      bigbrotr prune --kind 7 --until 2027-01-01
+    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
+                            shows the rows and the space; deletes nothing
+
+Nothing was deleted.
+$ echo $?
+1</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Refusal: the command would break a rule, and says which one. Exit 1. <span class="tag mock">mockup</span></p>
+<ul>
+<li>Why, with the numbers: the line of the file, the rows, the size, and the consequence in plain words: a hole that reads "no reactions" but means "deleted".</li>
+<li>The ways forward are a sequence that works, then a way that is always safe.</li>
+<li>It ends with the state: <em>Nothing was deleted.</em></li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>A refusal: <code>restore</code> into engines that are not empty</b><span class="c"><!-- cols:refusal-restore:colour -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr restore 2027-06-01 --from file:///mnt/backup
+<span class="err">✗</span> <b>restore refused: the engines are not empty.</b>
+
+  ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay
+  addresses. restore writes only into empty engines. It never merges a
+  backup into a record that is running.
+
+  Ways forward:
+    bigbrotr backup verify 2027-06-01 --from file:///mnt/backup
+                            checks the backup in a scratch database
+    on a new host: install, start only the engines, then restore
+      docker compose up -d clickhouse postgres
+
+Nothing was changed.
+<span class="p">$</span> echo $?
+1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:refusal-restore:plain -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:plain --><pre class="term cols-80 l73">$ bigbrotr restore 2027-06-01 --from file:///mnt/backup
+✗ restore refused: the engines are not empty.
+
+  ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay
+  addresses. restore writes only into empty engines. It never merges a
+  backup into a record that is running.
+
+  Ways forward:
+    bigbrotr backup verify 2027-06-01 --from file:///mnt/backup
+                            checks the backup in a scratch database
+    on a new host: install, start only the engines, then restore
+      docker compose up -d clickhouse postgres
+
+Nothing was changed.
+$ echo $?
+1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:refusal-restore:ascii -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:ascii --><pre class="term cols-80 l73">$ bigbrotr restore 2027-06-01 --from file:///mnt/backup
+x restore refused: the engines are not empty.
+
+  ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay
+  addresses. restore writes only into empty engines. It never merges a
+  backup into a record that is running.
+
+  Ways forward:
+    bigbrotr backup verify 2027-06-01 --from file:///mnt/backup
+                            checks the backup in a scratch database
+    on a new host: install, start only the engines, then restore
+      docker compose up -d clickhouse postgres
+
+Nothing was changed.
+$ echo $?
+1</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">A restore never merges into a running record. The refusal says what the engines hold.</p>
+<ul>
+<li>The safe way first: verify the backup in a scratch database.</li>
+<li>A way forward may be a short sequence, indented under its sentence.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>A warning: <code>relay add</code> of a relay that collect does not read yet</b><span class="c"><!-- cols:warning-relay-add:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay add wss://relay.example.org
+<span class="ok">✓</span> <b>relay.example.org is in the registry as a candidate.</b>
+<span class="warn">!</span> <b>collect does not connect to a candidate.</b>
+  bigbrotr.toml has relays = "discovered": collect connects to a relay when
+  the census finds it active. The census checks candidates in its next
+  round, at 09:15:02 UTC.
+
+  Ways forward:
+    bigbrotr relay check relay.example.org
+                            run the checks now
+    bigbrotr relay show relay.example.org
+                            its state after the checks
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:warning-relay-add:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:plain --><pre class="term cols-80 l77">$ bigbrotr relay add wss://relay.example.org
+✓ relay.example.org is in the registry as a candidate.
+! collect does not connect to a candidate.
+  bigbrotr.toml has relays = "discovered": collect connects to a relay when
+  the census finds it active. The census checks candidates in its next
+  round, at 09:15:02 UTC.
+
+  Ways forward:
+    bigbrotr relay check relay.example.org
+                            run the checks now
+    bigbrotr relay show relay.example.org
+                            its state after the checks
+$ echo $?
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:warning-relay-add:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:ascii --><pre class="term cols-80 l77">$ bigbrotr relay add wss://relay.example.org
++ relay.example.org is in the registry as a candidate.
+! collect does not connect to a candidate.
+  bigbrotr.toml has relays = "discovered": collect connects to a relay when
+  the census finds it active. The census checks candidates in its next
+  round, at 09:15:02 UTC.
+
+  Ways forward:
+    bigbrotr relay check relay.example.org
+                            run the checks now
+    bigbrotr relay show relay.example.org
+                            its state after the checks
+$ echo $?
+0</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Warning: the command did its work, and there is something the operator must know. Exit 0.</p>
+<ul>
+<li>The result line comes first, then the warning.</li>
+<li>The why names the key of the file and the time of the next round.</li>
+<li>The ways forward do not wait for that round: check the relay now, then look at its state.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>Errors in the file</b><span class="c"><!-- cols:config-error:colour -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr config check
+<span class="err">✗</span> <b>bigbrotr.toml has 2 errors and 1 warning.</b>
+
+<span class="err">✗</span> bigbrotr.toml:18:7  collect.kinds."7" = "header"
+    "header" is not a level. The levels are full, lean, meta and skip.
+    The old name "header" is now "lean".
+<span class="err">✗</span> bigbrotr.toml:28:10  resources.memory = "32G"
+    "G" is not a unit. Write "32GB" (10^9 bytes) or "29.8GiB".
+<span class="warn">!</span> bigbrotr.toml:9:14  collect.provenance = "off"
+    From now on the relays of each event are not recorded. That period
+    will read "not recorded", never "0 relays".
+
+  Ways forward:
+    "7" = "lean"            on line 18
+    memory = "32GB"         on line 28
+    bigbrotr config check again after the edit
+
+Nothing was started.
+<span class="p">$</span> echo $?
+2</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-error:plain -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:plain --><pre class="term cols-80 l73">$ bigbrotr config check
+✗ bigbrotr.toml has 2 errors and 1 warning.
+
+✗ bigbrotr.toml:18:7  collect.kinds."7" = "header"
+    "header" is not a level. The levels are full, lean, meta and skip.
+    The old name "header" is now "lean".
+✗ bigbrotr.toml:28:10  resources.memory = "32G"
+    "G" is not a unit. Write "32GB" (10^9 bytes) or "29.8GiB".
+! bigbrotr.toml:9:14  collect.provenance = "off"
+    From now on the relays of each event are not recorded. That period
+    will read "not recorded", never "0 relays".
+
+  Ways forward:
+    "7" = "lean"            on line 18
+    memory = "32GB"         on line 28
+    bigbrotr config check again after the edit
+
+Nothing was started.
+$ echo $?
+2</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-error:ascii -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:ascii --><pre class="term cols-80 l73">$ bigbrotr config check
+x bigbrotr.toml has 2 errors and 1 warning.
+
+x bigbrotr.toml:18:7  collect.kinds."7" = "header"
+    "header" is not a level. The levels are full, lean, meta and skip.
+    The old name "header" is now "lean".
+x bigbrotr.toml:28:10  resources.memory = "32G"
+    "G" is not a unit. Write "32GB" (10^9 bytes) or "29.8GiB".
+! bigbrotr.toml:9:14  collect.provenance = "off"
+    From now on the relays of each event are not recorded. That period
+    will read "not recorded", never "0 relays".
+
+  Ways forward:
+    "7" = "lean"            on line 18
+    memory = "32GB"         on line 28
+    bigbrotr config check again after the edit
+
+Nothing was started.
+$ echo $?
+2</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Each finding names the place as <code>file:line:column</code>, the key and the value as written; then the rule; then the fix.</p>
+<ul>
+<li>All findings at once, errors first. A warning in the same run changes neither the order nor the exit code.</li>
+<li>The ways forward are the values to paste, with their lines.</li>
+<li>No role starts on a file with an error: exit 2, and a role that tries prints the same text.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>Not found, and cannot say</b><span class="c"><!-- cols:not-found:colour -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr event \
+    ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+<span class="err">○</span> <b>No event with this id in the record.</b>
+
+  The id index is complete to 09:13:58 UTC, 5 s behind the record.
+  The record holds what bigbrotr.toml collects: created since 2026-01-01;
+  kinds at level skip (20000-29999) are never stored.
+<span class="p">$</span> echo $?
+4
+<span class="p">$</span> bigbrotr event \
+    ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+<span class="dim">◌</span> <b>Cannot say now: the id index is being rebuilt after a restore (62 %).</b>
+
+  The record may hold this event. A "not found" now could be false.
+
+  Ways forward:
+    bigbrotr status maintain
+                            how far the rebuild is
+    the same command again after the rebuild
+
+Nothing was changed.
+<span class="p">$</span> echo $?
+1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:not-found:plain -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:plain --><pre class="term cols-80 l73">$ bigbrotr event \
+    ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+○ No event with this id in the record.
+
+  The id index is complete to 09:13:58 UTC, 5 s behind the record.
+  The record holds what bigbrotr.toml collects: created since 2026-01-01;
+  kinds at level skip (20000-29999) are never stored.
+$ echo $?
+4
+$ bigbrotr event \
+    ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+◌ Cannot say now: the id index is being rebuilt after a restore (62 %).
+
+  The record may hold this event. A "not found" now could be false.
+
+  Ways forward:
+    bigbrotr status maintain
+                            how far the rebuild is
+    the same command again after the rebuild
+
+Nothing was changed.
+$ echo $?
+1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:not-found:ascii -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:ascii --><pre class="term cols-80 l73">$ bigbrotr event \
+    ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+o No event with this id in the record.
+
+  The id index is complete to 09:13:58 UTC, 5 s behind the record.
+  The record holds what bigbrotr.toml collects: created since 2026-01-01;
+  kinds at level skip (20000-29999) are never stored.
+$ echo $?
+4
+$ bigbrotr event \
+    ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+? Cannot say now: the id index is being rebuilt after a restore (62 %).
+
+  The record may hold this event. A "not found" now could be false.
+
+  Ways forward:
+    bigbrotr status maintain
+                            how far the rebuild is
+    the same command again after the rebuild
+
+Nothing was changed.
+$ echo $?
+1</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Not found is an answer, not an error: the ring, <em>looked and saw nothing</em>, and exit 4.</p>
+<ul>
+<li>It says how complete the look was: the index is 5 s behind; kinds that are older than <code>since</code> or skipped are never stored.</li>
+<li>When the index is being rebuilt the command cannot look, and says so with the dotted lens, the words <em>Cannot say now</em> and exit 1. It never prints "not found" when it did not look.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>Usage errors</b><span class="c"><!-- cols:usage:colour -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay lsit
+<span class="err">✗</span> <b>relay has no command "lsit".</b> Did you mean "list"?
+
+  Ways forward:
+    bigbrotr relay list
+    bigbrotr relay --help
+<span class="p">$</span> echo $?
+2
+<span class="p">$</span> bigbrotr relay list --sort rtt
+<span class="err">✗</span> <b>relay list has no flag --sort.</b>
+
+  Lists come sorted by sightings in the last 24 h. relay list takes --state,
+  --network, --nip, --collected, --limit, --cursor and the global flags.
+
+  Ways forward:
+    bigbrotr relay list --json | jq -s 'sort_by(.rtt_open_seconds)'
+    bigbrotr relay list --help
+<span class="p">$</span> echo $?
+2</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:usage:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:plain --><pre class="term cols-80 l77">$ bigbrotr relay lsit
+✗ relay has no command "lsit". Did you mean "list"?
+
+  Ways forward:
+    bigbrotr relay list
+    bigbrotr relay --help
+$ echo $?
+2
+$ bigbrotr relay list --sort rtt
+✗ relay list has no flag --sort.
+
+  Lists come sorted by sightings in the last 24 h. relay list takes --state,
+  --network, --nip, --collected, --limit, --cursor and the global flags.
+
+  Ways forward:
+    bigbrotr relay list --json | jq -s 'sort_by(.rtt_open_seconds)'
+    bigbrotr relay list --help
+$ echo $?
+2</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:usage:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:ascii --><pre class="term cols-80 l77">$ bigbrotr relay lsit
+x relay has no command "lsit". Did you mean "list"?
+
+  Ways forward:
+    bigbrotr relay list
+    bigbrotr relay --help
+$ echo $?
+2
+$ bigbrotr relay list --sort rtt
+x relay list has no flag --sort.
+
+  Lists come sorted by sightings in the last 24 h. relay list takes --state,
+  --network, --nip, --collected, --limit, --cursor and the global flags.
+
+  Ways forward:
+    bigbrotr relay list --json | jq -s 'sort_by(.rtt_open_seconds)'
+    bigbrotr relay list --help
+$ echo $?
+2</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Exit 2, the nearest valid word, and what the command does take.</p>
+<ul>
+<li>A missing flag gets a way that works today: <code>--json</code> and <code>jq</code>.</li>
+<li>No state line here: the command did not start, so there is nothing to say about what was written.</li>
+</ul></div></div>
+<div class="ex"><div><div class="tw"><div class="label"><b>Alarms in <code>status</code>, later the same day</b><span class="c"><!-- cols:status-alarm:colour -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr status
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
+
+  collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
+  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
+  maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
+  import      ██████<span class="dim">░░░░░░░░░░</span>  corpus: 42 % <span class="dim">·</span> 1 h 14 min so far
+
+<span class="err">✗</span> <b>role_down</b>          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+<span class="warn">!</span> <b>clock_offset_high</b>  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-alarm:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:plain --><pre class="term cols-80 l80">$ bigbrotr status
+bigbrotr 0.4.0 · as of 2027-06-03 10:28:12 UTC · up 7 h 2 min · config 3c1f9a02
+
+  collect     ● running    1,482 relays live · 510 sightings/s
+  census      ◐ starting   next round 6,290 at 10:30:02 UTC · 2,104 relays
+  serve       ○ stopped    since 10:21 UTC · exit code 1
+  maintain    ◌ unknown    no status row for more than 60 s
+  import      ██████░░░░░░░░░░  corpus: 42 % · 1 h 14 min so far
+
+✗ role_down          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+! clock_offset_high  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+$ echo $?
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-alarm:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:ascii --><pre class="term cols-80 l80">$ bigbrotr status
+bigbrotr 0.4.0 | as of 2027-06-03 10:28:12 UTC | up 7 h 2 min | config 3c1f9a02
+
+  collect     * running    1,482 relays live | 510 sightings/s
+  census      ~ starting   next round 6,290 at 10:30:02 UTC | 2,104 relays
+  serve       o stopped    since 10:21 UTC | exit code 1
+  maintain    ? unknown    no status row for more than 60 s
+  import      ######..........  corpus: 42 % | 1 h 14 min so far
+
+x role_down          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+! clock_offset_high  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+$ echo $?
+0</pre><!-- /term --></div></details></div><div class="notes">
+<p class="first">Every lens of the role states in one picture, and the two alarm severities. <span class="tag mock">mockup</span></p>
+<ul>
+<li>The time is 10:28:12 UTC, 74 minutes after the other sessions: the import of the corpus started at 09:14:07 and is at 42 %.</li>
+<li>A role reads <code>unknown</code> when it has written no status row for 60 s.</li>
+<li>A problem alarm (<code>✗</code>) comes before a warning (<code>!</code>).</li>
+<li><code>status</code> still exits 0: it reports what it saw.</li>
+</ul></div></div>
+
+  </section>
+
+  <section class="sec" id="scripts"><h2><span class="n">4</span>For scripts</h2>
+  <p class="lede">The same facts for programs: one versioned JSON document with <code>--json</code>, tab-separated rows in a pipe, one exit code for each outcome, and data kept apart from messages.</p>
+  <div class="streams">
+    <div><h4>stdout: the answer</h4><ul><li>Tables, the view of one object, the report of <code>doctor</code> and <code>config check</code>.</li><li>With <code>--json</code>: one document, or NDJSON for a list.</li><li>Nothing else, so a pipe gets only data.</li></ul></div>
+    <div><h4>stderr: what is said about the work</h4><ul><li>The plan, progress, the <code>✓</code> lines of actions.</li><li>Warnings, errors, refusals, Ctrl-C.</li><li>The logs of the roles.</li></ul></div>
+    <div><h4>The exit code: the outcome</h4><ul><li>The same six codes in every command (table below).</li><li>A script reads the code first, then the data.</li></ul></div>
+  </div>
+  <table class="spec">
+    <thead><tr><th class="num">Code</th><th>Meaning</th><th>Examples on this page</th></tr></thead>
+    <tbody>
+      <tr><td class="num">0</td><td>Done; warnings allowed.</td><td><code>status</code> with alarms; <code>relay add</code> with a warning; <code>config check</code> with a warning.</td></tr>
+      <tr><td class="num">1</td><td>Environment error or refusal.</td><td>ClickHouse cannot be reached; <code>prune</code> and <code>restore</code> refused; the id index is being rebuilt.</td></tr>
+      <tr><td class="num">2</td><td>Usage or configuration.</td><td>An unknown command or flag; an error in <code>bigbrotr.toml</code>; <code>init</code> without a terminal.</td></tr>
+      <tr><td class="num">3</td><td>The command ran and found a problem.</td><td><code>doctor</code> with 41 positions past the record.</td></tr>
+      <tr><td class="num">4</td><td>Not found.</td><td><code>event</code> with an id the record does not hold.</td></tr>
+      <tr><td class="num">130</td><td>Interrupted.</td><td>Ctrl-C during <code>import corpus</code>.</td></tr>
+    </tbody>
+  </table>
+  <div class="ex wide"><div><div class="tw"><div class="label"><b><code>--json</code>: the document</b><span class="c"><!-- cols:json-event:colour -->476 columns · machine output is not cut<!-- /cols --></span></div><!-- term:json-event:colour --><pre class="term cols-machine"><span class="p">$</span> bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 --raw
+{"id":"5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071","pubkey":"82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2","created_at":1812013900,"kind":1,"tags":[["t","relay"],["t","raspberrypi"]],"content":"Running a relay on a Raspberry Pi for a year: 2.1 M events, 41 GB, no downtime except two power cuts.","sig":"a4abd4448c49562d828115d13a1fccea927f52b4d5459297f8b43e42da89238bc13626e43dcb38ddb082488927ec904fb42057443983e88585179d50551afe62"}
+<span class="p">$</span> bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 \
+    --json | jq '.items |= .[0:2]'
+{
+  "format": "bigbrotr.event/1",
+  "ok": true,
+  "items": [
+    {
+      "relay": "wss://relay.damus.io",
+      "method": "live",
+      "first_seen": "2027-06-03T09:11:40.418Z",
+      "delay_seconds": 0.418,
+      "session": 9100331,
+      "transitions": []
+    },
+    {
+      "relay": "wss://nos.lol",
+      "method": "live",
+      "first_seen": "2027-06-03T09:11:41.030Z",
+      "delay_seconds": 1.03,
+      "session": 9100402,
+      "transitions": []
+    }
+  ],
+  "provenance": "all",
+  "coverage": {
+    "seen": 7,
+    "not_seen": 12,
+    "unknown": 2085
+  },
+  "read_path": "sightings",
+  "next_cursor": null,
+  "exact": true,
+  "as_of": "2027-06-03T09:14:03.104Z"
+}
+<span class="p">$</span> bigbrotr event \
+    5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 \
+    --not-seen --json | jq -c '.items[0]'
+{"relay":"wss://nostr.mom","coverage":"not_seen","proof":{"session":9121877,"method":"req","access":"anon","since":1812013500,"until":1812013980,"outcome":"ok","ended_at":"2027-06-03T09:13:21.640Z"}}</pre><!-- /term --></div></div><div class="notes">
+<p class="first"><code>--raw</code> prints the signed event as received, on one line. <code>--json</code> prints one document: <code>format</code> and <code>ok</code>, then the keys of <code>GET /v1/events/{id}/sightings</code>, with <code>as_of</code> last.</p>
+<ul>
+<li><code>format</code> is <code>bigbrotr.&lt;command&gt;/&lt;major&gt;</code>. Within a major version keys are only added.</li>
+<li><code>coverage</code> counts over the 2,104 collected relays: 7 + 12 + 2,085. With <code>--not-seen</code> each item carries its <code>proof</code>: the session that covered the time and ended <code>ok</code>.</li>
+<li><code>null</code> means unknown or not measured, never 0: here <code>next_cursor</code>, because all 7 sightings fit on one page.</li>
+<li><code>created_at</code> in integer seconds, as in Nostr; every other instant RFC 3339 UTC with milliseconds. Ids and the author in hex.</li>
+<li>A document is printed on one line; <code>jq</code> makes it readable, and <code>jq '.items |= .[0:2]'</code> keeps two items here.</li>
+</ul></div></div>
+
+  <div class="ex wide"><div><div class="tw"><div class="label"><b>Pipes, <code>-q</code>, NDJSON, and <code>--json</code> on failure</b><span class="c"><!-- cols:pipes:colour -->311 columns · machine output is not cut<!-- /cols --></span></div><!-- term:pipes:colour --><pre class="term cols-machine"><span class="p">$</span> bigbrotr relay list --limit 3 | cat
+wss://relay.damus.io	active	neg	0.088	1881204
+wss://nos.lol	active	neg	0.104	1612330
+wss://relay.primal.net	active	neg	0.071	1540918
+<span class="p">$</span> bigbrotr relay list --network tor --limit 2 | cut -f1,4
+ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion	1.940
+ws://ujzdegxdncf32epf3dhodzdocis2jhtlgmxgedn73u55xtplpft7v4se.onion	4.800
+<span class="p">$</span> bigbrotr relay list --state blocked --limit 1
+wss://spam.example.net	blocked	null	null	null
+<span class="p">$</span> bigbrotr relay list --state flaky -q | head -1
+wss://offchain.pub
+<span class="p">$</span> bigbrotr relay list --limit 1 --json
+{"type":"relay","url":"wss://relay.damus.io","network":"clearnet","state":"active","collected":true,"history_method":"neg","rtt_open_seconds":0.088,"sightings_24h":1881204,"first_ratio_24h":0.31,"discovered_at":"2027-05-12T14:21:07.000Z","discovered_from":"seed","first_collected_at":"2027-05-12T14:21:12.000Z"}
+{"type":"summary","format":"bigbrotr.relay.list/1","count":1,"next_cursor":"c1.MXwxODgxMjA0","as_of":"2027-06-03T09:14:03.104Z"}
+<span class="p">$</span> bigbrotr relay show relay.damus.io --json | jq .
+{
+  "format": "bigbrotr.relay.show/1",
+  "ok": false,
+  "error": {
+    "type": "engine_unreachable",
+    "title": "Cannot reach ClickHouse at http://clickhouse:8123.",
+    "status": 503,
+    "detail": "Connection refused, 3 tries in 6 s. PostgreSQL answers.",
+    "fix": [
+      "docker compose ps clickhouse",
+      "docker compose logs clickhouse --tail 50",
+      "bigbrotr status",
+      "bigbrotr doctor"
+    ]
+  }
+}
+<span class="p">$</span> echo $?
+1</pre><!-- /term --></div></div><div class="notes">
+<p class="first">In a pipe, without <code>--json</code>: tab-separated, no header, bare numbers.</p>
+<ul>
+<li>Bare numbers use the JSON units: <code>0.088</code> is seconds. URLs are complete: machine output is never cut.</li>
+<li>A value that is unknown or cannot exist is <code>null</code>, as in JSON, so a script can test for it: a blocked relay has no history method, no rtt and no sightings.</li>
+<li><code>-q</code> prints only the identifiers, one per line, for <code>xargs</code>.</li>
+<li>NDJSON has a <code>type</code> on every line and ends with a <code>summary</code> line. A list without it was cut short.</li>
+<li>When a command fails, <code>--json</code> still prints a document: <code>format</code>, <code>"ok": false</code> and <code>error</code>, the error object, with <code>type</code>, <code>title</code>, <code>status</code> (the HTTP status the API gives for this type), <code>detail</code> and <code>fix</code>, the same commands as the ways forward, in the same order. No <code>as_of</code>: nothing was read. <code>jq .</code> shows it whole here; the command prints one line. The message for people goes to stderr; the exit code does not change.</li>
+</ul></div></div>
+
+  </section>
+
+  <section class="sec" id="rules"><h2><span class="n">5</span>The rules</h2>
+  <p class="lede">Each rule is short, has its reason, and points at a picture that shows it.</p>
+
+  <h3 id="colour">5.1 Colour: an extra, never the carrier</h3>
+  <p>The command sends six attributes and nothing else: reset, bold, faint, and red, green, yellow on the marks. It never sets a background and never sends an exact colour, so the terminal's theme decides the hues. Every mark has its word beside it, so the picture with no colour says the same.</p>
+  <table class="spec">
+    <thead><tr><th>Attribute</th><th>SGR</th><th>Used for</th><th>Never for</th></tr></thead>
+    <tbody>
+      <tr><td>bold</td><td data-label="SGR"><code>1</code></td><td data-label="Used for">The headline of a message; the object a block is about; help headings.</td><td data-label="Never for">A whole table; a coloured mark (xterm and others turn bold into the bright colour).</td></tr>
+      <tr><td>faint</td><td data-label="SGR"><code>2</code></td><td data-label="Used for"><code>◌</code>, <code>·</code>, empty bar cells, the bar of a finished phase, the ring of dormant and stopped.</td><td data-label="Never for">Words: faint text fails 4.5:1 on all six stock themes below.</td></tr>
+      <tr><td>green</td><td data-label="SGR"><code>32</code></td><td data-label="Used for"><code>●</code> <code>✓</code></td><td data-label="Never for">Words.</td></tr>
+      <tr><td>yellow</td><td data-label="SGR"><code>33</code></td><td data-label="Used for"><code>◐</code> <code>!</code></td><td data-label="Never for">Words.</td></tr>
+      <tr><td>red</td><td data-label="SGR"><code>31</code></td><td data-label="Used for"><code>○</code> <code>✗</code></td><td data-label="Never for">Words.</td></tr>
+      <tr><td>blue, cyan, magenta, the bright colours, backgrounds</td><td data-label="SGR">–</td><td data-label="Used for">Nothing.</td><td data-label="Never for">Blue fails on four of six themes. The brand violet does not exist in 16 colours, and magenta is not the brand.</td></tr>
+    </tbody>
+  </table>
+  <p class="cap">When colour is on: <code>--color always</code>; or <code>--color auto</code> (the default) and the stream is a terminal and <code>NO_COLOR</code> is unset or empty and <code>TERM</code> is not <code>dumb</code>. <code>--color never</code> and <code>NO_COLOR</code> turn it off. The generator refuses a session that puts colour on a word.</p>
+
+  <h4>Measured on stock terminal themes</h4>
+  <p>The command only names colours; these are the hues that widespread default themes give them, against their own background. Text needs 4.5:1. A single mark is a graphic and needs 3:1 (WCAG 2.2, 1.4.3 and 1.4.11). Faint is modelled as an even mix of the text colour and the background, as xterm and VTE draw it. Blue and cyan are measured as text, the use they would have had.</p>
+  <!-- palette-data -->
+  <!-- gen:contrast --><div class="sx sx-1075"><table class="spec contrast"><thead><tr><th>Terminal</th><th>Text<br><span class="need">needs 4.5:1</span></th><th>Faint<br><span class="need">needs 3:1</span></th><th>Green 32<br><span class="need">needs 3:1</span></th><th>Yellow 33<br><span class="need">needs 3:1</span></th><th>Red 31<br><span class="need">needs 3:1</span></th><th>Blue 34<br><span class="need">needs 4.5:1</span></th><th>Cyan 36<br><span class="need">needs 4.5:1</span></th></tr></thead><tbody><tr><th scope="row">xterm, its own default (black on white)<br><span class="need">light · <code>#ffffff</code></span></th><td class="num"><span class="swatch" style="background:#ffffff;color:#000000">Aa 12</span> <span class="ratio">21.0:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#808080">◌ · ░</span> <span class="ratio">3.9:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#00cd00">● ✓</span> <span class="ratio">2.2:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#cdcd00">◐ !</span> <span class="ratio">1.7:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#cd0000">○ ✗</span> <span class="ratio">5.8:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#0000ee">Aa 12</span> <span class="ratio">9.4:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#00cdcd">Aa 12</span> <span class="ratio">2.0:1</span> <span class="fail">✗</span></td></tr><tr><th scope="row">macOS Terminal, Basic<br><span class="need">light · <code>#ffffff</code></span></th><td class="num"><span class="swatch" style="background:#ffffff;color:#000000">Aa 12</span> <span class="ratio">21.0:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#808080">◌ · ░</span> <span class="ratio">3.9:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#00a600">● ✓</span> <span class="ratio">3.3:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#999900">◐ !</span> <span class="ratio">3.0:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#990000">○ ✗</span> <span class="ratio">8.9:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#0000b2">Aa 12</span> <span class="ratio">12.8:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#00a6b2">Aa 12</span> <span class="ratio">3.0:1</span> <span class="fail">✗</span></td></tr><tr><th scope="row">Solarized Light<br><span class="need">light · <code>#fdf6e3</code></span></th><td class="num"><span class="swatch" style="background:#fdf6e3;color:#657b83">Aa 12</span> <span class="ratio">4.1:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#fdf6e3;color:#b1b8b3">◌ · ░</span> <span class="ratio">1.9:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#fdf6e3;color:#859900">● ✓</span> <span class="ratio">3.0:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#fdf6e3;color:#b58900">◐ !</span> <span class="ratio">3.0:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#fdf6e3;color:#dc322f">○ ✗</span> <span class="ratio">4.3:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#fdf6e3;color:#268bd2">Aa 12</span> <span class="ratio">3.4:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#fdf6e3;color:#2aa198">Aa 12</span> <span class="ratio">2.9:1</span> <span class="fail">✗</span></td></tr><tr><th scope="row">GNOME Terminal (VTE), GNOME dark<br><span class="need">dark · <code>#171421</code></span></th><td class="num"><span class="swatch" style="background:#171421;color:#d0cfcc">Aa 12</span> <span class="ratio">11.6:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#171421;color:#747276">◌ · ░</span> <span class="ratio">3.8:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#171421;color:#26a269">● ✓</span> <span class="ratio">5.6:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#171421;color:#a2734c">◐ !</span> <span class="ratio">4.4:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#171421;color:#c01c28">○ ✗</span> <span class="ratio">3.0:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#171421;color:#12488b">Aa 12</span> <span class="ratio">2.0:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#171421;color:#2aa1b3">Aa 12</span> <span class="ratio">5.9:1</span> <span class="pass">✓</span></td></tr><tr><th scope="row">Windows Terminal, Campbell<br><span class="need">dark · <code>#0c0c0c</code></span></th><td class="num"><span class="swatch" style="background:#0c0c0c;color:#cccccc">Aa 12</span> <span class="ratio">12.2:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0c0c0c;color:#6c6c6c">◌ · ░</span> <span class="ratio">3.7:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0c0c0c;color:#13a10e">● ✓</span> <span class="ratio">5.7:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0c0c0c;color:#c19c00">◐ !</span> <span class="ratio">7.5:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0c0c0c;color:#c50f1f">○ ✗</span> <span class="ratio">3.2:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0c0c0c;color:#0037da">Aa 12</span> <span class="ratio">2.4:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#0c0c0c;color:#3a96dd">Aa 12</span> <span class="ratio">6.1:1</span> <span class="pass">✓</span></td></tr><tr><th scope="row">Solarized Dark<br><span class="need">dark · <code>#002b36</code></span></th><td class="num"><span class="swatch" style="background:#002b36;color:#839496">Aa 12</span> <span class="ratio">4.7:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#002b36;color:#426066">◌ · ░</span> <span class="ratio">2.2:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#002b36;color:#859900">● ✓</span> <span class="ratio">4.7:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#002b36;color:#b58900">◐ !</span> <span class="ratio">4.7:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#002b36;color:#dc322f">○ ✗</span> <span class="ratio">3.2:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#002b36;color:#268bd2">Aa 12</span> <span class="ratio">4.1:1</span> <span class="fail">✗</span></td><td class="num"><span class="swatch" style="background:#002b36;color:#2aa198">Aa 12</span> <span class="ratio">4.8:1</span> <span class="pass">✓</span></td></tr><tr><th scope="row">This page, the terminal picture<br><span class="need">dark · <code>#0a0810</code></span></th><td class="num"><span class="swatch" style="background:#0a0810;color:#e4e1ec">Aa 12</span> <span class="ratio">15.4:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0a0810;color:#9b94ad">◌ · ░</span> <span class="ratio">6.9:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0a0810;color:#6fd3a3">● ✓</span> <span class="ratio">10.9:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0a0810;color:#e8bc62">◐ !</span> <span class="ratio">11.2:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#0a0810;color:#ff8f9a">○ ✗</span> <span class="ratio">9.1:1</span> <span class="pass">✓</span></td><td class="num na">–</td><td class="num na">–</td></tr><tr><th scope="row">This page, the light picture<br><span class="need">light · <code>#ffffff</code></span></th><td class="num"><span class="swatch" style="background:#ffffff;color:#16131e">Aa 12</span> <span class="ratio">18.3:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#625b72">◌ · ░</span> <span class="ratio">6.4:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#17704a">● ✓</span> <span class="ratio">6.1:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#885400">◐ !</span> <span class="ratio">6.3:1</span> <span class="pass">✓</span></td><td class="num"><span class="swatch" style="background:#ffffff;color:#b0233a">○ ✗</span> <span class="ratio">6.7:1</span> <span class="pass">✓</span></td><td class="num na">–</td><td class="num na">–</td></tr></tbody></table></div><!-- /gen -->
+  <!-- /palette-data -->
+  <ul class="legend">
+    <li><b>Faint fails 4.5:1 everywhere</b> (1.9:1 to 4.0:1). So faint is used on marks only, never on words; table headers and labels stay in the text colour.</li>
+    <li><b>The worst mark is yellow on xterm's own default, 1.7:1</b>; green there is 2.2:1. Both Solarized themes and GNOME dark put one colour just under 3:1. The mark and its word still carry the state, which is why colour is never the only carrier; on such a theme <code>NO_COLOR=1</code> loses nothing.</li>
+    <li><b>Blue would fail as text</b> on GNOME dark (2.0:1), Campbell (2.4:1) and both Solarized themes. A suggested command is not coloured: it is set on its own line at column 4, which is enough to find it.</li>
+    <li><b>The pictures on this page</b> use the tokens <code>--term-*</code>; every colour there passes 6:1.</li>
+  </ul>
+
+  <h3 id="marks">5.2 Marks: one meaning each, and an ASCII fallback</h3>
+  <p>Thirteen marks, all one cell wide in the mono face and in common terminal fonts. The table is written by the generator from its declared set, the same set it checks every session against.</p>
+  <!-- gen:symbols --><table class="spec symbols"><thead><tr><th>Mark</th><th>ASCII</th><th>Meaning</th><th>Colour</th><th>Code point</th><th>Cells</th></tr></thead><tbody><tr><td class="mk"><span>●</span></td><td data-label="ASCII"><code>*</code></td><td>Full lens: seen, ok, active, running.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+25CF</code></td><td data-label="Cells">1 · ambiguous</td></tr><tr><td class="mk"><span>◐</span></td><td data-label="ASCII"><code>~</code></td><td>Half lens: partly, flaky, starting, paused; an open session.</td><td data-label="Colour">yellow; none for an open session</td><td data-label="Code point"><code>U+25D0</code></td><td data-label="Cells">1 · ambiguous</td></tr><tr><td class="mk"><span>○</span></td><td data-label="ASCII"><code>o</code></td><td>Ring: looked and saw nothing. Down, fail, not seen, not found.</td><td data-label="Colour">red; faint for dormant and stopped</td><td data-label="Code point"><code>U+25CB</code></td><td data-label="Cells">1 · ambiguous</td></tr><tr><td class="mk"><span>◌</span></td><td data-label="ASCII"><code>?</code></td><td>Dotted lens: did not look. Unknown, skip, candidate.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+25CC</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span>✓</span></td><td data-label="ASCII"><code>+</code></td><td>Done; a check passed.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+2713</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span>!</span></td><td data-label="ASCII"><code>!</code></td><td>Warning: it goes on, but there is something to know.</td><td data-label="Colour">yellow</td><td data-label="Code point"><code>U+0021</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span>✗</span></td><td data-label="ASCII"><code>x</code></td><td>Error or refusal; a check found a problem.</td><td data-label="Colour">red</td><td data-label="Code point"><code>U+2717</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span>…</span></td><td data-label="ASCII"><code>...</code></td><td>Cut here: the value goes on. Never inside an id, only at its end.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2026</code></td><td data-label="Cells">1 · ambiguous</td></tr><tr><td class="mk"><span>·</span></td><td data-label="ASCII"><code>|</code></td><td>Separates facts on one line.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+00B7</code></td><td data-label="Cells">1 · ambiguous</td></tr><tr><td class="mk"><span>→</span></td><td data-label="ASCII"><code>-&gt;</code></td><td>From, to: a range, a change, a merge.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2192</code></td><td data-label="Cells">1 · ambiguous</td></tr><tr><td class="mk"><span>–</span></td><td data-label="ASCII"><code>-</code></td><td>Not applicable: the value cannot exist.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2013</code></td><td data-label="Cells">1 · ambiguous</td></tr><tr><td class="mk"><span>█</span></td><td data-label="ASCII"><code>#</code></td><td>A filled cell of a progress bar.</td><td data-label="Colour">none; faint when the phase is done</td><td data-label="Code point"><code>U+2588</code></td><td data-label="Cells">1 · ambiguous</td></tr><tr><td class="mk"><span>░</span></td><td data-label="ASCII"><code>.</code></td><td>An empty cell of a progress bar.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+2591</code></td><td data-label="Cells">1</td></tr></tbody></table><!-- /gen -->
+  <p class="cap">Most fallbacks are one cell, so columns stay aligned. Two are wider: <code>…</code> becomes <code>...</code> and takes the two characters before it, so a cut value keeps its width; <code>→</code> becomes <code>-&gt;</code> and takes one space from the gap that ends its cell. A mark with the East Asian width "ambiguous" is drawn two cells wide by a terminal set to treat ambiguous characters as wide (some CJK setups); there, <code>LC_ALL=C</code> gives the ASCII form. No box drawing, no emoji, no spinner, no banner.</p>
+  <h4>The lens and the closed lists</h4>
+  <p>The four lens marks say what BigBrotr saw. The word beside them is always the closed-list value, printed exactly as stored: <code>not_seen</code>, <code>no_session</code>, <code>rate_limited</code>. Only a heading sentence uses plain words ("not seen on 12 relays").</p>
+  <table class="spec lists">
+<thead><tr><th>List</th><th><code>●</code> green</th><th><code>◐</code> yellow</th><th><code>○</code> red</th><th><code>◌</code> faint</th><th>Other</th></tr></thead>
+<tbody>
+<tr><td>relay <code>state</code></td><td data-label="● green"><code>active</code></td><td data-label="◐ yellow"><code>flaky</code></td><td data-label="○ red"><code>down</code></td><td data-label="◌ faint"><code>candidate</code></td><td data-label="Other"><code>dormant</code>: faint ring. <code>blocked</code>, <code>alias</code>, <code>expired</code>: the word alone</td></tr>
+<tr><td>check <code>result</code></td><td data-label="● green"><code>ok</code></td><td class="na" data-label="◐ yellow">–</td><td data-label="○ red"><code>fail</code></td><td data-label="◌ faint"><code>skip</code>, <code>unknown</code>, with the reason</td><td data-label="Other"></td></tr>
+<tr><td><code>coverage</code></td><td data-label="● green"><code>seen</code></td><td class="na" data-label="◐ yellow">–</td><td data-label="○ red"><code>not_seen</code></td><td data-label="◌ faint"><code>unknown</code>, with the reason</td><td data-label="Other"></td></tr>
+<tr><td>role <code>state</code></td><td data-label="● green"><code>running</code>, <code>idle</code></td><td data-label="◐ yellow"><code>starting</code>, <code>paused</code></td><td data-label="○ red"><code>stopped</code></td><td data-label="◌ faint"><code>unknown</code></td><td data-label="Other"></td></tr>
+<tr><td>session <code>outcome</code></td><td data-label="● green"><code>ok</code></td><td data-label="◐ yellow"><code>interrupted</code>, <code>saturated</code>, <code>rate_limited</code>; <code>open</code> with no colour</td><td data-label="○ red"><code>refused_auth</code>, <code>refused_size</code>, <code>refused_age</code>, <code>violation</code></td><td class="na" data-label="◌ faint">–</td><td data-label="Other"><code>stopped</code>: faint ring</td></tr>
+<tr><td>a lookup</td><td class="na" data-label="● green">–</td><td class="na" data-label="◐ yellow">–</td><td data-label="○ red">Not found (exit 4)</td><td data-label="◌ faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr>
+</tbody></table>
+
+  <h3 id="width">5.3 Width: 80 columns always fit</h3>
+  <div class="ex">
+    <div>
+      <!-- gen:ruler:80 --><pre class="colruler cols-80" aria-hidden="true">        10        20        30        40        50        60        70        80
+····:····|····:····|····:····|····:····|····:····|····:····|····:····|····:····|</pre><!-- /gen -->
+      <div class="tw"><div class="label"><b>The right edge of the picture is column 80</b><span class="c"><!-- cols:relay-list:colour -->76 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay list --limit 8
+state        relay                         history  open rtt  sightings 24 h
+<span class="ok">●</span> active     relay.damus.io                neg         88 ms       1,881,204
+<span class="ok">●</span> active     nos.lol                       neg        104 ms       1,612,330
+<span class="ok">●</span> active     relay.primal.net              neg         71 ms       1,540,918
+<span class="ok">●</span> active     relay.snort.social            req        132 ms         702,114
+<span class="warn">◐</span> flaky      offchain.pub                  neg        612 ms         580,442
+<span class="ok">●</span> active     nostr.wine                    req         96 ms         391,006
+<span class="ok">●</span> active     nostr.mom                     neg        143 ms         288,517
+<span class="ok">●</span> active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
+8 of 3,135 relays <span class="dim">·</span> most sightings first <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+next page: bigbrotr relay list --limit 8 --cursor c1.OHw0MTIwMw
+
+<span class="p">$</span> bigbrotr relay list --network tor --limit 4
+state        relay                         history  open rtt  sightings 24 h
+<span class="ok">●</span> active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
+<span class="ok">●</span> active     ws://ujzdegxdncf32epf3dhodz…  req      4,800 ms          31,077
+<span class="ok">●</span> active     ws://h2kvj72ceuvw75efr6edt4…  neg      2,604 ms           9,410
+<span class="ok">●</span> active     ws://oa7lqsaj2xuid5zzzzg6zd…  req      3,122 ms           6,215
+4 of 43 relays <span class="dim">·</span> network tor <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --></div>
+    </div>
+    <div class="notes">
+      <ol class="legend">
+        <li><b>Every line fits 80 columns</b> in all three ways. <code>term.py --check</code> fails on a line of 81.</li>
+        <li><b>A redrawn line stops at column 78.</b> A line that fills the last column makes some terminals wrap, and the redraw then goes wrong.</li>
+        <li><b>A wider terminal gets more columns, never wider ones</b> (section 7: at 120 columns the list adds the network and the software).</li>
+        <li><b>Cut at the end with <code>…</code>, never in the middle.</b> In the view of one object an id is shown in full on its own line.</li>
+        <li><b>Below 80 columns</b> a progress line drops its bar, then its detail; a table drops its last columns.</li>
+        <li><b>Machine output is never cut.</b> JSON and tab-separated rows are as long as the data.</li>
+        <li><b>A command in a document that passes 80 columns</b> breaks with <code>\</code> and goes on four spaces in.</li>
+      </ol>
+    </div>
+  </div>
+
+  <h3 id="tables">5.4 Tables</h3>
+  <ol class="rules">
+    <li><div>The header is the column's name in plain words (<code>sightings 24 h</code>), aligned like its column, in the text colour.</div></li>
+    <li><div>Text is left-aligned, numbers right-aligned, so digits of the same weight sit under each other. A column of decimals has the same number of decimals on every row.</div></li>
+    <li><div>Two spaces between columns. No rules, no boxes, no stripes.</div></li>
+    <li><div>A state column starts with the lens, then the word.</div></li>
+    <li><div>A footer line: the count of the total, the order, the time. The next page is a command.</div></li>
+    <li><div>A cell is never blank: <code>unknown</code> or the reason when BigBrotr did not see; <code>0</code> when it counted none; <code>–</code> when the value cannot exist.</div></li>
+  </ol>
+
+  <h3 id="numbers">5.5 Numbers, units, times</h3>
+  <table class="spec fit">
+    <thead><tr><th>What</th><th>For people</th><th>In JSON</th></tr></thead>
+    <tbody>
+      <tr><td>Count</td><td><code>3,864,316,584</code> in results; <em>about 3.9 billion</em> only in running text</td><td data-label="In JSON">integer</td></tr>
+      <tr><td>Size</td><td><code>3.4 TB</code>, <code>17.6 GB</code>: powers of ten; <code>GiB</code> only where the file uses it</td><td data-label="In JSON"><code>_bytes</code>, integer</td></tr>
+      <tr><td>Rate</td><td><code>510 sightings/s</code>, <code>+10.4 GB/day</code>, <code>41 requests/min</code></td><td data-label="In JSON"><code>_per_second</code></td></tr>
+      <tr><td>Share</td><td>A share of rows, relays or time: <code>31.0 %</code>, <code>100.0 %</code>, a space before <code>%</code>, one decimal; two only when one would hide a real difference (<code>99.95 %</code>). A gauge read against whole limits stays whole: disk used <code>61 %</code>, disk free <code>39 %</code>, a progress <code>42 %</code>.</td><td data-label="In JSON"><code>_ratio</code>, 0 to 1</td></tr>
+      <tr><td>Duration</td><td><code>47 s</code>, <code>1 min 36 s</code>, <code>2 h 54 min</code>, <code>1.8 s</code>: as it is said, no zero padding. An rtt is always in ms: <code>1,940 ms</code></td><td data-label="In JSON"><code>_seconds</code>, decimals</td></tr>
+      <tr><td>Offset</td><td><code>+0.612 s</code>, <code>+11.080 s</code>, <code>+1 min 36 s</code>: always with a sign</td><td data-label="In JSON"><code>_seconds</code></td></tr>
+      <tr><td>Time</td><td><code>2027-06-03 09:14:03 UTC</code>; milliseconds where they are stored; <code>09:11:20 UTC</code> alone only in a block whose header has the date</td><td data-label="In JSON">RFC 3339, milliseconds, <code>Z</code></td></tr>
+      <tr><td>Event id</td><td>64 hex characters; in full in a view, cut at the end in a list</td><td data-label="In JSON">hex</td></tr>
+      <tr><td>Author</td><td><code>npub1…</code></td><td data-label="In JSON">hex <code>pubkey</code></td></tr>
+      <tr><td>Relay</td><td><code>relay.damus.io</code> for <code>wss</code>; <code>ws://</code> and onion keep the scheme</td><td data-label="In JSON">the full URL</td></tr>
+      <tr><td>Unknown</td><td><code>unknown</code>, <code>not recorded</code>, or the reason (<code>timeout</code>)</td><td data-label="In JSON"><code>null</code></td></tr>
+      <tr><td>Not applicable</td><td><code>–</code></td><td data-label="In JSON"><code>null</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3 id="progress">5.6 Progress</h3>
+  <!-- term:progress:ruler --><div class="ruled sx sx-645"><pre class="term cols-80 l80">  relays      <span class="dim">████████████████</span>  19,286 URLs → 2,312 relays                 3 s
+  events      ██████<span class="dim">░░░░░░░░░░</span>  42 % <span class="dim">·</span> about 1 h 40 min left        1 h 14 min
+              16,020 events/s over 5 min <span class="dim">·</span> credit 0.74 <span class="dim">·</span> live lag 2.2 s (p95)
+  sightings   <span class="dim">░░░░░░░░░░░░░░░░</span>  after events
+  check       <span class="dim">░░░░░░░░░░░░░░░░</span></pre><div class="ruler cols-80" aria-hidden="true"><span style="--a:0;--w:2"><i>1</i></span><span style="--a:2;--w:10"><i>2</i></span><span style="--a:14;--w:16"><i>3</i></span><span style="--a:32;--w:34"><i>4</i></span><span style="--a:68;--w:10"><i>5</i></span></div></div><!-- /term -->
+  <ol class="legend">
+    <li><b>Indent, 2 columns.</b> Phases belong to the command above them.</li>
+    <li><b>Phase name, 10 columns.</b> One lower-case word.</li>
+    <li><b>Bar, 16 cells.</b> A cell fills when its sixteenth is done. Whole cells only: no partial blocks, no spinner. Faint once the phase is done; a phase still to come is all empty cells.</li>
+    <li><b>Detail.</b> While running: the share, and the time left once the rate has been steady for 5 minutes, with <em>about</em>. When done: the exact count. The running phase has a second line with the measured rate.</li>
+    <li><b>Elapsed time, right-aligned to column 78.</b> Units written out on every line.</li>
+  </ol>
+  <p class="cap">On a terminal only the running lines are redrawn, a few times a second; the lines above never move. Not a terminal: one line per phase, and one every 10 minutes in a long phase (<a href="#sessions">2</a>, <em>Not a terminal</em>).</p>
+
+  <h3 id="tone">5.7 Tone</h3>
+  <p>Simple Technical English: short sentences, common words, one term per concept. A message says what happened, why with the numbers, and what to do next.</p>
+  <div class="tone"><div class="why">Say what happened, with its object.</div><div><p class="dont"><code>Oops! Something went wrong.</code></p></div><div><p class="do"><code>Cannot reach ClickHouse at http://clickhouse:8123.</code></p></div><div class="why">Name the key, the value and the fix.</div><div><p class="dont"><code>error: invalid configuration</code></p></div><div><p class="do"><code>bigbrotr.toml:28:10  resources.memory = "32G": "G" is not a unit. Write "32GB".</code></p></div><div class="why">Give the numbers that decided it.</div><div><p class="dont"><code>Not enough disk space.</code></p></div><div><p class="do"><code>The import needs about 0.23 TB; 2.2 TB are free; history stops at 1.4 TB.</code></p></div><div class="why">Ways forward are commands, not advice.</div><div><p class="dont"><code>Please contact your administrator.</code></p></div><div><p class="do"><code>Ways forward: docker compose ps clickhouse</code></p></div><div class="why">Unknown is a word with its reason, never zero.</div><div><p class="dont"><code>seen on 0 relays</code></p></div><div><p class="do"><code>unknown on 2,085 relays · all for the same reason: no_session</code></p></div><div class="why">Sentence case, no exclamation marks, no capitals for effect.</div><div><p class="dont"><code>ERROR: IMPORT FAILED!!</code></p></div><div><p class="do"><code>The import stopped: the corpus manifest does not match its files.</code></p></div><div class="why">No filler, no praise of the product.</div><div><p class="dont"><code>Blazing-fast import complete!</code> with a party emoji after it</p></div><div><p class="do"><code>corpus imported · 167,425,709 events · 5 h 46 min</code></p></div><div class="why">Do not tell the reader it is easy.</div><div><p class="dont"><code>Simply run the command again.</code></p></div><div><p class="do"><code>Run the same command again: it goes on from the last acknowledged epoch.</code></p></div><div class="why">A refusal ends with the state that was left.</div><div><p class="dont"><code>prune: refused</code></p></div><div><p class="do"><code>prune refused: the file still collects kind 7 … Nothing was deleted.</code></p></div><div class="why">Confirm by naming the object, not by yes.</div><div><p class="dont"><code>Are you sure? [y/N]</code></p></div><div><p class="do"><code>Type the host to confirm: spam.example.net</code> and outside a terminal <code class="nw">--confirm=spam.example.net</code></p></div></div>
+  </section>
+
+  <section class="sec" id="logs"><h2><span class="n">6</span>Logs</h2>
+  <p class="lede">The roles write logs on stderr. On a terminal, one readable line per event; elsewhere (Compose, systemd), one JSON object per line. The fields are the same, with the same names as the JSON of the commands.</p>
+  <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr collect</code> on a terminal</b><span class="c"><!-- cols:logs-tty:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:logs-tty:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr collect -v
+2027-06-02 UTC <span class="dim">·</span> bigbrotr 0.4.0 <span class="dim">·</span> collect <span class="dim">·</span> config 3c1f9a02
+09:14:01.871  DEBUG  chain.epoch_acknowledged  epoch=918230 rows=1022
+09:14:02.551  WARN   chain.insert_failed       epoch=918231 engine=clickhouse
+                                               error=engine_unreachable
+                                               retry_seconds=1
+09:14:02.560  WARN   engine.unreachable        engine=clickhouse
+                                               error=engine_unreachable
+09:14:07.602  WARN   chain.blocked             epoch=918231 permits=0
+09:14:49.877  INFO   engine.reachable          engine=clickhouse
+                                               duration_seconds=47.3
+09:14:50.312  DEBUG  chain.epoch_acknowledged  epoch=918231 rows=24108</pre><!-- /term --></div></div><div class="notes">
+<p class="first">Time, level, name, fields. The name is <code>&lt;area&gt;.&lt;what&gt;</code>: what an operator searches for and what an alert matches.</p>
+<ul>
+<li>The time of day in UTC with milliseconds; the date and the version on their own line at the start and when the date changes.</li>
+<li>Levels in upper case, as in the JSON: <code>ERROR</code>, <code>WARN</code>, <code>INFO</code>, <code>DEBUG</code>, <code>TRACE</code>. <code>-v</code> adds <code>DEBUG</code>. No colour: logs are read in pagers and files.</li>
+<li>Fields are <code>key=value</code> with the JSON names and bare numbers: <code>duration_seconds=47.3</code>. A field that does not fit goes on under the first one. <code>msg</code> is left out: the name says the same.</li>
+<li><b>No Nostr bytes.</b> Content, tags, NIP-11 text and relay NOTICE messages never reach a log. A relay is named by its <code>relay_id</code>, never by its URL as received.</li>
+</ul></div></div>
+
+  <div class="ex wide"><div><div class="tw"><div class="label"><b>The same role under Compose: stderr is not a terminal</b><span class="c"><!-- cols:logs-json:colour -->238 columns · machine output is not cut<!-- /cols --></span></div><!-- term:logs-json:colour --><pre class="term cols-machine"><span class="p">$</span> docker compose logs collect --no-log-prefix --tail 3
+{"ts":"2027-06-02T09:14:02.551Z","level":"WARN","role":"collect","name":"chain.insert_failed","msg":"ClickHouse did not take epoch 918231; it is retried","epoch":918231,"engine":"clickhouse","error":"engine_unreachable","retry_seconds":1}
+{"ts":"2027-06-02T09:14:02.560Z","level":"WARN","role":"collect","name":"engine.unreachable","msg":"ClickHouse does not answer","engine":"clickhouse","error":"engine_unreachable","fix":"docker compose ps clickhouse"}
+{"ts":"2027-06-02T09:14:49.877Z","level":"INFO","role":"collect","name":"engine.reachable","msg":"ClickHouse answers again after 47.3 s","engine":"clickhouse","duration_seconds":47.3}</pre><!-- /term --></div></div><div class="notes">
+<p class="first">One JSON object per line: <code>ts</code>, <code>level</code>, <code>role</code>, <code>name</code>, <code>msg</code>, then the fields.</p>
+<ul><li>Units are in the names (<code>_seconds</code>); instants are RFC 3339 with milliseconds. <code>error</code> is the error type id, as in the API; <code>fix</code> is the first way forward.</li></ul></div></div>
+
+  </section>
+
+  <section class="sec" id="other"><h2><span class="n">7</span>On other terminals</h2>
+  <p class="lede">The same bytes in six stock themes, three light and three dark, then in a wide window and in a narrow one. Nothing depends on a dark background: no background is set, no colour is named black or white, and faint is an attribute of the text colour.</p>
+  <h3>Six stock themes</h3>
+  <p>The hues each default theme gives to the colours the command names. The figures are in the table of <a href="#colour">5.1</a>: where a colour falls under 3:1 (yellow and green on xterm's white, Solarized), the mark and the word still say the state.</p>
+  <!-- palette-data -->
+  <div class="pals"><div class="tw"><div class="label"><b>xterm, its own default</b><span class="c"><!-- cols:status-alarm:pal-xterm -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-xterm --><pre class="term pal cols-80 l80" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00cd00;--term-warn:#cdcd00;--term-err:#cd0000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
+
+  collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
+  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
+  maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
+  import      ██████<span class="dim">░░░░░░░░░░</span>  corpus: 42 % <span class="dim">·</span> 1 h 14 min so far
+
+<span class="err">✗</span> <b>role_down</b>          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+<span class="warn">!</span> <b>clock_offset_high</b>  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>macOS Terminal, Basic</b><span class="c"><!-- cols:status-alarm:pal-basic -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-basic --><pre class="term pal cols-80 l80" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00a600;--term-warn:#999900;--term-err:#990000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
+
+  collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
+  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
+  maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
+  import      ██████<span class="dim">░░░░░░░░░░</span>  corpus: 42 % <span class="dim">·</span> 1 h 14 min so far
+
+<span class="err">✗</span> <b>role_down</b>          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+<span class="warn">!</span> <b>clock_offset_high</b>  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Light</b><span class="c"><!-- cols:status-alarm:pal-solarized-light -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-light --><pre class="term pal cols-80 l80" style="--term-bg:#fdf6e3;--term-ink:#657b83;--term-dim:#b1b8b3;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#fdf6e3"><span class="p">$</span> bigbrotr status
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
+
+  collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
+  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
+  maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
+  import      ██████<span class="dim">░░░░░░░░░░</span>  corpus: 42 % <span class="dim">·</span> 1 h 14 min so far
+
+<span class="err">✗</span> <b>role_down</b>          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+<span class="warn">!</span> <b>clock_offset_high</b>  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>GNOME Terminal, GNOME dark</b><span class="c"><!-- cols:status-alarm:pal-gnome -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-gnome --><pre class="term pal cols-80 l80" style="--term-bg:#171421;--term-ink:#d0cfcc;--term-dim:#747276;--term-ok:#26a269;--term-warn:#a2734c;--term-err:#c01c28;--term-line:#171421"><span class="p">$</span> bigbrotr status
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
+
+  collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
+  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
+  maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
+  import      ██████<span class="dim">░░░░░░░░░░</span>  corpus: 42 % <span class="dim">·</span> 1 h 14 min so far
+
+<span class="err">✗</span> <b>role_down</b>          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+<span class="warn">!</span> <b>clock_offset_high</b>  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Windows Terminal, Campbell</b><span class="c"><!-- cols:status-alarm:pal-campbell -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-campbell --><pre class="term pal cols-80 l80" style="--term-bg:#0c0c0c;--term-ink:#cccccc;--term-dim:#6c6c6c;--term-ok:#13a10e;--term-warn:#c19c00;--term-err:#c50f1f;--term-line:#0c0c0c"><span class="p">$</span> bigbrotr status
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
+
+  collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
+  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
+  maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
+  import      ██████<span class="dim">░░░░░░░░░░</span>  corpus: 42 % <span class="dim">·</span> 1 h 14 min so far
+
+<span class="err">✗</span> <b>role_down</b>          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+<span class="warn">!</span> <b>clock_offset_high</b>  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Dark</b><span class="c"><!-- cols:status-alarm:pal-solarized-dark -->79 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-dark --><pre class="term pal cols-80 l80" style="--term-bg:#002b36;--term-ink:#839496;--term-dim:#426066;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#002b36"><span class="p">$</span> bigbrotr status
+<b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
+
+  collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
+  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
+  maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
+  import      ██████<span class="dim">░░░░░░░░░░</span>  corpus: 42 % <span class="dim">·</span> 1 h 14 min so far
+
+<span class="err">✗</span> <b>role_down</b>          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
+                     docker compose logs serve --tail 50
+<span class="warn">!</span> <b>clock_offset_high</b>  The host clock is 140 ms off; the limit is 100 ms.
+                     timedatectl timesync-status
+<span class="p">$</span> echo $?
+0</pre><!-- /term --></div></div>
+  <!-- /palette-data -->
+  <h3>A wide terminal: more columns, not wider ones</h3>
+  <div class="ex wide"><div><div class="tw"><div class="label"><b><code>bigbrotr relay list</code> at 120 columns</b><span class="c"><!-- cols:relay-list-wide:colour -->109 of 120 columns<!-- /cols --></span></div><!-- term:relay-list-wide:colour --><pre class="term cols-120"><span class="p">$</span> bigbrotr relay list --collected --limit 10
+state        relay                         network   software              history   open rtt  sightings 24 h
+<span class="ok">●</span> active     relay.damus.io                clearnet  strfry 1.1.0          neg          88 ms       1,881,204
+<span class="ok">●</span> active     nos.lol                       clearnet  strfry 1.1.0          neg         104 ms       1,612,330
+<span class="ok">●</span> active     relay.primal.net              clearnet  strfry 1.0.4          neg          71 ms       1,540,918
+<span class="ok">●</span> active     relay.snort.social            clearnet  nostr-rs-relay 0.9.0  req         132 ms         702,114
+<span class="warn">◐</span> flaky      offchain.pub                  clearnet  strfry 1.0.4          neg         612 ms         580,442
+<span class="ok">●</span> active     nostr.wine                    clearnet  nostr.wine 0.3.2      req          96 ms         391,006
+<span class="ok">●</span> active     nostr.mom                     clearnet  strfry 1.1.0          neg         143 ms         288,517
+<span class="ok">●</span> active     ws://oxtrdevav64z64yb7x6rjg…  tor       strfry 1.1.0          neg       1,940 ms          41,203
+<span class="ok">●</span> active     purplepag.es                  clearnet  strfry 1.1.0          neg         118 ms          32,880
+<span class="ok">●</span> active     ws://ujzdegxdncf32epf3dhodz…  tor       nostr-rs-relay 0.9.0  req       4,800 ms          31,077
+10 of 2,104 relays <span class="dim">·</span> collected <span class="dim">·</span> most sightings first <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+next page: bigbrotr relay list --collected --limit 10 --cursor c1.MTB8MzEwNzc
+
+<span class="p">$</span> bigbrotr relay list --network tor --state down
+state        relay                         network   software              history   open rtt  sightings 24 h
+<span class="err">○</span> down       ws://k3vd2oplbqzt6xk4fsmd5e…  tor       strfry 1.0.4          neg  fail: timeout           2,118
+<span class="err">○</span> down       ws://w6tpczhm2nfrsdyqa7jx3u…  tor       nostr-rs-relay 0.8.9  req  fail: timeout      no session
+2 of 2 relays <span class="dim">·</span> network tor <span class="dim">·</span> state down <span class="dim">·</span> most sightings first <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+no session: no session was open on the relay in the last 24 h, so it counted nothing</pre><!-- /term --></div></div><div class="notes">
+<p class="first">At 120 columns the list adds two columns: the network and the software from NIP-11. The relay column stays 28 cells.</p>
+<ul><li>The second command filters to two relays, so the end of the order is on the screen. A down relay shows its failed check as stored, <code>fail: timeout</code>. The second one had no session in the last 24 h, so its count reads <code>no session</code>, never <code>0</code>, and it sorts last.</li></ul></div></div>
+
+  <h3>A narrow terminal: under 80 columns</h3>
+  <div class="ex"><div><div class="tw"><div class="label"><b>The import at 60 columns</b><span class="c"><!-- cols:import-60:colour -->58 of 60 columns<!-- /cols --></span></div><!-- term:import-60:colour --><pre class="term cols-60">  relays      19,286 URLs → 2,312 relays               3 s
+  events      42 % <span class="dim">·</span> about 1 h 40 min left      1 h 14 min
+              16,020 events/s <span class="dim">·</span> credit 0.74
+  sightings   after events
+  check</pre><!-- /term --></div></div><div class="notes">
+<p class="first">The bars go first; the numbers stay.</p>
+<ul><li>A table under 80 columns drops its last columns. Nothing is cut in the middle.</li></ul></div></div>
+
+  </section>
+
+  <footer class="foot"><span>BigBrotr product design · specimen, stage 1 · every number is a mockup unless it is marked measured · <a href="https://github.com/BigBrotr/bigbrotr/blob/main/design/study/SPEC.md">the written spec</a></span><span><a href="foundations.html">← Foundations</a> · <a href="web.html">Web →</a></span></footer>
+</main>
+<div class="flag">specimen · every number is a mockup</div>
+</body>
+</html>

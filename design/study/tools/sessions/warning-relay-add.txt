@@ -1,0 +1,14 @@
+$ bigbrotr relay add wss://relay.example.org
+{ok}✓{/} {b}relay.example.org is in the registry as a candidate.{/}
+{warn}!{/} {b}collect does not connect to a candidate.{/}
+  bigbrotr.toml has relays = "discovered": collect connects to a relay when
+  the census finds it active. The census checks candidates in its next
+  round, at 09:15:02 UTC.
+
+  Ways forward:
+    bigbrotr relay check relay.example.org
+                            run the checks now
+    bigbrotr relay show relay.example.org
+                            its state after the checks
+$ echo $?
+0
