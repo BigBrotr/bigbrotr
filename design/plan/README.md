@@ -86,7 +86,7 @@ The page `plan/review.html`: the result of the design review of 2026-12-10. Each
 | Part | Content |
 |---|---|
 | In short | Four numbers, the summary and the status words |
-| Engines and data | R-01 to R-08: engines, backup and export, late data, repeats, provenance at scale, modules, more than one host, statistics tables |
+| Engines and data | R-01 to R-09: engines, backup and export, late data, repeats, provenance at scale, modules, more than one host, statistics tables, compaction and exact counts |
 | What is stored | R-10 to R-17: levels per kind, provenance, signature, filters, freeing space, deleted and replaced events, times of a sighting |
 | Collection and verification | R-20 to R-26: every byte is checked, one door to the record, NIP-77, keepalive, bad relay, scale test, reasons to reject an event |
 | Relays, census and NIP-66 | R-30 to R-39: what is a relay, aliases, checks, life cycle, write probe, extended NIP-66, networks, AUTH |
