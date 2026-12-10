@@ -94,7 +94,7 @@ http://localhost:7070/
 BigBrotr · 0.6.0 · config 3c1f9a02 · data as of 2027-06-02 10:41:12Z                 status ●ok · operator
 [ paste an event id, note1, nevent1, naddr1, npub1, nprofile1 or a relay URL                    ] Go
 The network as this installation sees it
-relays     1,482 collected · up 1,301 · flaky 61 · down 120 · 21,604 known          as of 10:41Z
+relays     1,482 collected on 1,103 addresses (+58 CDN) · up 1,301 · flaky 61 · down 120 · 21,604 known   as of 10:41Z
 events     58.2 M stored in 2027-05 · per day (30 d):  ▁▂▂▃▃▃▄▃▃▄▅▄  2027-05 by kind: 7 23.9 M · 1 15.1 M · 1059 3.5 M
 authors    431,877 active in 2027-05 · 61,204 on 2027-06-01 · gift-wrap keys apart   complete to 2027-06-01
 coverage   2027-05: 1,301 of 1,604 collected relays covered the month · 151 partly · 96 refused · 11 paused · 45 not asked
@@ -133,7 +133,7 @@ The operator screen, at `/status`. At the top the verdict and the numbers that m
 | Summary | verdict and its first reason (the name of an alert or a warning of [flow.md#alerts](flow.md#alerts)), the setup line (`backup none · notify off · heartbeat off`, only the gaps; it never sets the verdict), roles running, alerts, relays live, new events per s, copies per s, receive → queryable p95, events and sightings stored | status rows, `alert_state`; `bb.*` exact views for the stored counts, cached per minute |
 | Lag per stage | socket → admitted; admitted → epoch closed; epoch → chain acknowledged; acknowledged → derived; total receive → queryable; with the alert rule | status row of `collect` |
 | Chain | chain time per epoch, repeated bodies, dedupe map hit rate, read pauses in the last 10 min | status row of `collect` |
-| Collect | live sockets, history sockets (NIP-77, paged REQ), relays paused because they refuse this installation, relays collected by the daily revisit only (beyond the live budget or the per-address cap), history download rate, ids waiting for a body, open sessions and those ended in the last hour by status, oldest open history window, hot partitions | status row of `collect` |
+| Collect | live sockets, history sockets (NIP-77, paged REQ), relays paused (rate limit) and relays that refuse this installation ([census.md#refusals](census.md#refusals)), relays collected by the daily revisit only (beyond the live budget or the per-address cap), history download rate, ids waiting for a body, open sessions and those ended in the last hour by status, oldest open history window, hot partitions | status row of `collect` |
 | Governor | history credit and its trend; each input with its two thresholds (halve, zero) | status row of `collect` |
 | Memory | budget and the share of each service; the reading is cgroup `memory.current`, not RSS; `oom_kill` since start | status rows |
 | Disk | used and free on the data volume; the engine refusal and the collection and history guards in bytes ([flow.md#disk](flow.md#disk)); growth over 7 days; days until the history guard (estimate) | status row, ClickHouse system tables |
@@ -180,15 +180,15 @@ Two sets: the relays the installation collects from, and the relays it knows (di
 
 ```text
 http://localhost:7070/relays?scope=collected&state=active&network=clearnet,tor&nip=77&sort=events_30d
-Relays  1,482 collected · 21,604 known                                  open and read checks every 30 min
+Relays  1,482 collected on 1,103 addresses (+58 CDN) · 21,604 known      open and read checks every 30 min, from this installation
 scope collected|known · state active|dormant|alias|blocked · network clearnet|tor|i2p|loki
-health up|flaky|down|unknown · supports NIP-77|NIP-42|NIP-50|NIP-45 · requires auth|payment      411 match · Export CSV
-12 refuse us · 1,184 candidates · 27 aliases
-relay                       health  RTT open  software    NIPs            seen 30 d  seen only here (of covering)  unexplained 2026-11   coverage       last check
-wss://relay.damus.io        up      88 ms     strfry 1.0  11 42 45 50 77  31.4 M     0.4 % (1,294)                 0.00 % of 9.1 M ids   since 2021-01  2 min
-wss://relay.nostr.band      flaky   612 ms    strfry 0.9  11 45 50 77     18.6 M     0.2 % (1,294)                 0.03 % of 4.4 M ids   history 41%    3 min · timeout 10:35Z
-ws://b4voatfe…ct52c63.onion up      1.9 s     strfry 1.0  11 77           0.41 M     7.2 % (1,294)                 0.00 % of 0.38 M ids  since 2024-06  4 min
-wss://nostr.oxtr.dev        down    —         strfry 1.0  11 77           0.38 M     9.1 % (1,294)                 not audited           interrupted    5 min · dns, 4th round in a row
+health up|flaky|down|unknown · NIP-77 tested|NIP-42 tested|NIP-50 declared|NIP-45 declared · requires auth|payment   411 match · Export CSV
+paused (rate limit) 9 · refuse this installation 3 · 1,184 candidates · 27 aliases
+relay                       health  RTT p50 24 h  software    NIPs declared (tested)     seen 30 d  seen only here (of covering)  unexplained 2026-11   coverage       last check
+wss://relay.damus.io        up      88 ms         strfry 1.0  11 42 45 50 77 (11 42 77)  31.4 M     0.4 % (1,294)                 0.00 % of 9.1 M ids   since 2021-01  2 min
+wss://relay.nostr.band      flaky   612 ms        strfry 0.9  11 45 50 77 (11 77)        18.6 M     0.2 % (1,294)                 0.03 % of 4.4 M ids   history 41%    3 min · timeout 10:35Z
+ws://b4voatfe…ct52c63.onion up      1.9 s         strfry 1.0  11 77 (11 77)              0.41 M     7.2 % (1,294)                 0.00 % of 0.38 M ids  since 2024-06  4 min
+wss://nostr.oxtr.dev        down    —             strfry 1.0  11 77 (11)                 0.38 M     9.1 % (1,294)                 not audited           interrupted    5 min · dns, 4th round in a row
 1–4 of 411 · sorted by seen 30 d, then URL                                                       Next page →
 JSON: /v1/relays?scope=collected&state=active&network=clearnet,tor&nip=77&sort=events_30d
 ```
@@ -198,11 +198,13 @@ JSON: /v1/relays?scope=collected&state=active&network=clearnet,tor&nip=77&sort=e
 - "unexplained": the copies of the last complete month that the relay stopped serving with no removal cause in the record (`removals.unexplained`), as a share of the ids that the audit compared there, with that count (v0.5). Removals for the causes that the NIPs allow (older versions, deletions, expiry, retention) are on the relay page, never in this column. A relay with no audit reads "not audited". The column sorts with `sort=unexplained_share`, the parameter of the API.
 - "coverage": a summary of the history sessions of the relay, not of the presence of events.
 - "reach 30 d" (v0.10): the availability share of `/v1/stats/relay-reach` with its judged hours in the title ("97.1 % of 712 h judged, 8 h unknown"), and the median open time in the RTT column's title. The column sorts by availability; latency sorts only inside one network filter, because a Tor circuit adds seconds that say nothing about the relay. No column combines the two.
-- State words are `active`, `dormant`, `alias`, `blocked`; health words `up`, `flaky`, `down`, `unknown` ([census.md](census.md#life-cycle)). Candidates are not in the list. A relay that refuses this installation keeps its health word and shows "refuses us since …" in "last check".
+- State words are `active`, `dormant`, `alias`, `blocked`; health words `up`, `flaky`, `down`, `unknown`, each from this installation; the title of `down` reads "unreachable from this installation" ([census.md](census.md#life-cycle)). Candidates are not in the list. Refusals follow the one rule of [census.md#refusals](census.md#refusals): "paused (rate limit) until …" in "last check" beside the health word for a run shorter than 7 days; "refuses this installation since …" in place of the health word from 7 days; "blocked by the CDN's bot protection since …" for a run of HTTP 403 with `cf-mitigated`. A `dormant` relay shows its reason: "dormant (down since …)" or "dormant (refused since …)".
+- "RTT p50 24 h" is `open_ms_p50`: the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation; it is compared only inside one network (clearnet, Tor), and a relay behind a CDN shows "edge" next to it, because the time is to the CDN edge.
+- "NIPs declared (tested)": the NIP-11 declaration, and in brackets the NIPs this installation saw work ([census.md#checks](census.md#checks)). The NIP filter uses the tested value for 42 and 77 and the declared value for the others, and says which.
 - The interface does not compute health; it reads the word that the census wrote ([census.md](census.md)). API, CLI, SQL and web show the same word for the same relay at the same moment. Latency never enters the word. Health `unknown` is grey, never red. The rule is in the column's title and in the documentation.
 - One rule is added at read time, in the query core, so every surface applies it the same way: when the relay's last census round is older than 3 round intervals (the census stopped or fell behind), the health reads `unknown`, with the time of the last round. A stale `up` never shows as current.
-- Before v0.5 the census runs only the `open` and `read` checks: software, NIPs and country show "—" with "not checked before v0.5 data".
-- "Export CSV" returns the same page as `text/csv` (`format=csv`). The totals in the title come from `/v1/relays/counts`; "411 match" is `matching`; the line under the filters ("12 refuse us · 1,184 candidates · 27 aliases") is `counts`; the "coverage" column comes from the `history` field of each item, "seen 30 d" from `events_30d`, "seen only here" from `seen_only_here`, "unexplained" from `removals`, the "last check" reason from `last_check_reason` ([api.md#res-relays](api.md#res-relays)).
+- Before v0.5 the census runs only the `open` and `read` checks: software, declared NIPs and country show "—" with "not checked before v0.5 data".
+- "Export CSV" returns the same page as `text/csv` (`format=csv`). The totals in the title come from `/v1/relays/counts`; "411 match" is `matching`; the line under the filters ("paused (rate limit) 9 · refuse this installation 3 · 1,184 candidates · 27 aliases") and the addresses in the title are `counts`; the "coverage" column comes from the `history` field of each item, "seen 30 d" from `events_30d`, "seen only here" from `seen_only_here`, "unexplained" from `removals`, the "last check" reason from `last_check_reason` ([api.md#res-relays](api.md#res-relays)).
 
 Release: v0.6.
 
@@ -215,11 +217,11 @@ Four questions about a relay: is it healthy (checks over time), what do I have f
 
 | Block | Content | Reads | Data from |
 |---|---|---|---|
-| Header | URL, state, health, network, collected or not, aliases, known since, discovery source; "refuses us" with the pause in force when it applies; the alert facts about the relay | `/v1/relays/{relay}`: `state`, `health`, `aliases`, `discovered`, `refused`, `alerts` | v0.3 |
-| Numbers | RTT open (median 24 h), open success in 7 d as counts (attempted, ok, unknown left out; `open_success`), the live session and its sockets, copies in 24 h and since start with the rejected ones, events seen by this installation in 30 d, share seen only here in the last complete month with its denominator, unexplained removals in that month with the ids audited (or "not audited"), history covered | `/v1/relays/{relay}`: `latest`, `open_success`, `live`, `copies`, `collection` | v0.3 (open, read, live, copies); v0.4 (collection); v0.5 (removals) |
-| Health, 30 days | RTT open and read, daily median; a strip of rounds ok, failed and unknown per day; days with no checks grey ("census stopped: unknown"); the same page as `bigbrotr relay show <url> --checks --since 30d` | `…/-/checks` | v0.3 |
-| Latest checks | one row per check type with status, reason and detail; host-level checks marked "shared by the host"; the write probe as three facts (retained, accepted, stored) or "write probe off" | `…/-/checks` | v0.5 |
-| NIP-11 document | the current document as escaped text, the time fetched, a diff against the previous version | `…/-/docs` | v0.5 |
+| Header | URL, state with its reason, health, network, collected or not, aliases, known since, discovery source; the refusal words of [census.md#refusals](census.md#refusals) with the pause in force when they apply; the alert facts about the relay | `/v1/relays/{relay}`: `state`, `state_reason`, `health`, `aliases`, `discovered`, `refused`, `alerts` | v0.3 |
+| Numbers | RTT open and read (median 24 h, from this installation, with the vantage), open success in 7 d as counts (attempted, ok; `limited`, refused and unknown left out; `open_success`), the live session and its sockets, copies in 24 h and since start with the rejected ones, events seen by this installation in 30 d, share seen only here in the last complete month with its denominator, unexplained removals in that month with the ids audited (or "not audited"), history covered | `/v1/relays/{relay}`: `latency`, `open_success`, `live`, `copies`, `collection` | v0.3 (open, read, live, copies); v0.4 (collection); v0.5 (removals) |
+| Health, 30 days | RTT open and read, daily median; a strip of rounds answered, `limited`, failed, refused and unknown per day; days with no checks grey ("census stopped: unknown"); the same page as `bigbrotr relay show <url> --checks --since 30d` | `…/-/checks` | v0.3 |
+| Latest checks | one row per check type with status, reason and detail; `open` with its phases (DNS apart, TCP, TLS, upgrade), the family and the TCP outcome of each family; host-level checks marked "shared by the host"; an address in the CDN ranges as "behind CDN <provider>", with no country and its ASN as "edge network"; the write probe as three facts (retained, accepted, stored) or "write probe off" | `…/-/checks` | v0.5 |
+| NIP-11 document | declared NIPs beside tested NIPs; `limitation` and `retention` as the relay states them; the current document as escaped text, the time fetched, a diff against the previous version | `/v1/relays/{relay}`: `latest.nip11`, `tested_nips`; `…/-/docs` | v0.5 |
 | Events seen, 30 days | events seen by this installation on this relay per `created_at` day (`relay_day`); the share seen only here in the last complete month, "seen only here among 1,294 relays that covered 2026-11", split by whether the author declares the relay; for a month older than 30 days, "other relays may have held these events before their retention" | `/v1/relays/{relay}`: `collection.days`, `collection.seen_only_here` | v0.4 |
 | Removals | per month: copies gone by cause (retention, superseded, deleted, expired, not classifiable, unexplained), copies back, ids audited, the unexplained share or "not audited"; the NIP-11 `retention` that the relay declares beside the `retention` count; the link to the list of gone events (`bb.transition`) | `/v1/stats/relays/{relay}` | v0.5 |
 | Arrival delay of copies | per month, the delay of this relay's first live copy behind the first live copy anywhere, in milliseconds, for authors that declare the relay, with the title "measured from this host" | `/v1/stats/relays/{relay}`: `arrival_delay` | v0.5 |
@@ -338,7 +340,7 @@ Decides: C-OUT-3 (page list).
 <a id="map"></a>
 ### Map
 
-Relays by country and by network, from the `geo` check, read through `GET /v1/relays/counts` with `by=country` and `by=network` ([api.md#res-relays](api.md#res-relays)). The page is a table and an SVG chart; a map drawing is a visual design choice made in `design/study/system/`. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split.
+Relays by country and by network, from the `geo` check, read through `GET /v1/relays/counts` with `by=country` and `by=network` ([api.md#res-relays](api.md#res-relays)), each count with its distinct addresses. The page is a table and an SVG chart; a map drawing is a visual design choice made in `design/study/system/`. Relays on addresses in the shipped CDN ranges are one group outside the map, "behind a CDN: N relays on M addresses", never in the country of the CDN edge ([census.md#geo](census.md#geo)). The page says that every place is the place of the address the relay answered on, seen from this installation. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split and the CDN group.
 
 Release: v0.6.
 
@@ -392,7 +394,8 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 | Kind stored `lean` or `meta` | `level` on the row | the stored fields, "content not kept for kind 7", "this event cannot be served as a valid Nostr event" | an empty content as if it were real |
 | Lookup table rebuilt for an insert day | `503 index-incomplete` | "Not found yet, index incomplete for insert day D (73%). The event may be stored." | "not found" |
 | Census stopped or behind | last round older than 3 round intervals | "health unknown · last round at T", grey | `down` in red |
-| Relay refuses this installation | `refused` on the relay | "refuses us since T · next try at T2"; health unchanged | `down` |
+| Relay refuses this installation | `refused` on the relay | the words of [census.md#refusals](census.md#refusals): "paused (rate limit) until T2" before 7 days, "refuses this installation since T · next try at T2" after; health unchanged | `down`, or a word that claims what the operator wants |
+| New connections fail while a socket answers | `open_success.limited` | "limited: N rounds in 24 h, new connections fail while the sockets of this installation get answers"; health unchanged | a failure |
 | ClickHouse down | `503 store-unavailable` | the last known value with its time; role status still from PostgreSQL | numbers at zero |
 | Window never asked | no `ok` session covers it | "unknown, not zero: no history session has covered this window yet (queue position N)" | empty bars as absence |
 | Low coverage | `low_coverage` in the document | the number, with "low coverage" and the denominator | the number alone, or no number |

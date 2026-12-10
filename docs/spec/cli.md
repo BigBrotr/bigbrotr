@@ -67,7 +67,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `doctor [--full] [--strict]` | full check: engines, schema, invariants, detached parts, disk, memory, clock, census, backup, keys, alerts ([doctor](#doctor)) | v0.1 |
 | `health <role>` | exit 0 when the role is ready; the Compose healthcheck | v0.1 |
 | **Relays** | | |
-| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--sort events_30d\|url\|open_ms\|last_check\|unexplained_share`, `--limit`, `--cursor`, `--candidates`, `--aliases`) | v0.3; `--sort unexplained_share` v0.5 |
+| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--sort events_30d\|url\|open_ms_p50\|last_check\|unexplained_share`, `--limit`, `--cursor`, `--candidates`, `--aliases`) | v0.3; `--sort unexplained_share` v0.5 |
 | `relay show <url> [--sessions] [--checks [--type T] [--since D] [--until D]]` | one relay: the fields of `bigbrotr.relay/1`; `--sessions` lists its sessions, `--checks` its checks | v0.3 |
 | `relay alias <url> --of <url>` · `relay alias <url> --none` | make an address an alias of a relay, or a relay of its own again (a new relay map version) | v0.4 |
 | `relay add <url>… [--file F\|-]` | add URLs as candidates and run their first validation attempt now | v0.3 |
@@ -472,12 +472,12 @@ verdict   warn · BackupLate: last backup 31 h ago · fix: ./bigbrotr backup run
 setup     heartbeat off
 bigbrotr 0.5.0 · config 5e1d07c2 applied · generated files current · up 6 d 3 h · schema ch 0014 pg 0009
 collect   running   1,642 relays live · 0 beyond the live budget · 3 connecting
-                    155 backoff · 12 refuse this installation
+                    155 backoff · 9 paused (rate limit) · 3 refuse this installation
           ingest    34.7 events/s new · 336 copies/s · copies resolved in RAM 99.6 % · repeated bodies 0.02 %
           lag       live p95 1.9 s · chain 0.31 s of the 2 s epoch (16 %)
           history   since all · 1,211 of 1,812 relays done · open windows 2026-11 → 2027-05
           governor  credit 100 % · parts max 87 · merges 0.31 · wanted 12,408
-census    running   last check 12 min ago · 1,812 active: up 1,644 · flaky 41 · down 127
+census    running   last check 12 min ago · 1,812 active on 1,240 addresses and 61 CDN addresses: up 1,641 · flaky 41 · down 127 · refuse 3
 maintain  idle      next: backup in 2 h 10 min · verify step in 2 h 40 min · compaction in 12 min
 disk      clickhouse 412 GB · 3.19 TB free on ./data · history guard at 52 GB free: about 6 years at +1.4 GB/day
 memory    collect 2.1 / 2.48 GB · clickhouse 4.6 / 5.49 GB · postgres 0.2 / 0.27 GB
@@ -492,7 +492,7 @@ notify    on · last alert sent 08:12 ✓ · heartbeat off
 | setup | the parts of the installation that are not set up: `backup none` (no backup target), `notify off`, `heartbeat off`, `ranking off` (no `[rank] seeds`, v0.10); not printed when every part is set. `--json` gives each with the steps that close it ([deploy.md#setup-gaps](deploy.md#setup-gaps)) |
 | generated files | `current`, or `stale` when `bigbrotr.toml`, your lines of `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env` |
 | live · beyond the live budget | relays with an open live subscription and an EOSE received; relays that the memory cannot give a live socket, which get the daily `req` revisit ([collect.md#relays](collect.md#relays)). With `memory` at the computed need, as here, no relay is beyond the live budget; the other active relays are connecting, in backoff or refusing |
-| refuse this installation | relays in the class `refused` (HTTP 429 or 403 on the upgrade, 503 with `Retry-After`, `rate-limited:`; a 503 without `Retry-After` is a failed round); it never changes health ([census.md#refused](census.md#refused)) |
+| paused (rate limit) · refuse this installation | relays whose host is paused after an answer of the class `refused` (HTTP 429 or 403 on the upgrade, 503 with `Retry-After`, `rate-limited:`), split by the one rule of [census.md#refusals](census.md#refusals): run of refused rounds shorter than 7 days, or 7 days or more; it never changes health ([census.md#refused](census.md#refused)) |
 | new · copies | new events and sightings per second, 1-minute average |
 | copies resolved in RAM | the share of copies of known ids that the dedupe map answered without a read of the engine, since collect started; target at least 99% ([collect.md#dedupe-map](collect.md#dedupe-map)) |
 | repeated bodies | bodies already written that the dedupe map did not recognize, since collect started; above 1% the alert `RepeatedBodies` fires |
@@ -529,12 +529,13 @@ $ ./bigbrotr status --json
   "schema": { "clickhouse": 14, "postgres": 9 },
   "roles": {
     "collect": { "state": "running", "since_ms": 1809583262000, "heartbeat_age_s": 4,
-      "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "refused": 12,
+      "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9, "refusing": 3,
                   "history": 1812, "history_done": 1211 },
       "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996, "repeated_bodies_ratio": 0.0002 },
       "governor": { "credit_ratio": 1.0, "parts_max": 87, "merge_pool_ratio": 0.31, "wanted": 12408 } },
     "census": { "state": "running", "since_ms": 1809583262000, "heartbeat_age_s": 7,
-      "last_check_ms": 1810111323000, "relays": { "up": 1644, "flaky": 41, "down": 127, "unknown": 0 } },
+      "last_check_ms": 1810111323000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
+                                                  "addresses": 1240, "addresses_cdn": 61 } },
     "maintain": { "state": "idle", "since_ms": 1809583262000, "heartbeat_age_s": 9,
       "next": [ { "job": "backup", "at_ms": 1810119843000 }, { "job": "backup_verify", "at_ms": 1810121643000 } ] } },
   "lag": { "admit_s": 0.03, "epoch_s": 2.0, "chain_s": 0.31, "derived_s": 0.9, "live_p95_s": 1.9 },
@@ -559,13 +560,13 @@ Decides: C-CFG-17
 <a id="relay"></a>
 ## relay
 
-The registry and its rules (URL rules v1, candidates, validation, aliases, state and health) are in [census.md](census.md). State words: `active`, `dormant`, `alias`, `blocked`; health words, only inside `active`: `up`, `flaky`, `down`, `unknown`; a candidate is `waiting` or `expired`. A relay that refuses this installation is shown as such, never as `down`.
+The registry and its rules (URL rules v1, candidates, validation, aliases, state and health) are in [census.md](census.md). State words: `active`, `dormant`, `alias`, `blocked`; health words, only inside `active`: `up`, `flaky`, `down`, `unknown`; a candidate is `waiting` or `expired`. A relay that refuses this installation is shown as such, never as `down`. Every count of relays carries the count of their distinct addresses, CDN addresses apart ([census.md#reading](census.md#reading)).
 
 `relay list` reads the registry (PostgreSQL), the per-relay status row of collect and the statistics tables. Every column and the footer are fields of `bigbrotr.relays/1` ([api.md#res-relays](api.md#res-relays)):
 
 ```
 $ ./bigbrotr relay list
-URL                       STATE   HEALTH CLASS RTT      SEEN 30D     SEEN ONLY HERE 2026-11
+URL                       STATE   HEALTH CLASS RTT P50  SEEN 30D     SEEN ONLY HERE 2026-11
 wss://relay.damus.io      active  up     nip77 121 ms   18,204,118   3.1 % (of 1,294 covering)
 wss://nos.lol             active  up     nip77 143 ms   16,912,005   1.9 % (of 1,294 covering)
 wss://relay.primal.net    active  up     paged 188 ms   14,880,417   4.4 % (of 1,294 covering)
@@ -573,23 +574,23 @@ wss://relay.nostr.bg      active  flaky  paged 402 ms    2,901,330   0.8 % (of 1
 wss://relay.noswhere.com  active  up     live  347 ms      611,020   0.2 % (of 1,294 covering)
 wss://relay.example.net   active  down   —     —                 0   —
 … 1,476 more
-1,482 matching · collected 1,482 · known 21,604 · refused 12 · candidates 1,184 (--candidates) · aliases 27 (--aliases)
+1,482 matching · collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604 · paused (rate limit) 9 · refuse this installation 3 · candidates 1,184 (--candidates) · aliases 27 (--aliases)
 seen 30d: events of the last 30 days seen by this installation on the relay.
 seen only here: events of 2026-11 seen on this relay and on no other collected relay, restricted kinds
 left out, as a share of its events that month; "of 1,294 covering" is relays_covered, the collected
 relays that covered the month and could have held its events (statistics.md#coverage).
 ```
 
-`CLASS` is the relay class found by `relay probe` (`live`: the relay gives no history). `SEEN 30D` (`events_30d`) and `SEEN ONLY HERE` (`seen_only_here`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `SEEN ONLY HERE` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_ratio` of that month is below `low_coverage_ratio`, the header reads `SEEN ONLY HERE 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr census status`.
+`CLASS` is the relay class found by `relay probe` (`live`: the relay gives no history). `RTT P50` is `open_ms_p50`: the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `SEEN 30D` (`events_30d`) and `SEEN ONLY HERE` (`seen_only_here`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `SEEN ONLY HERE` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_ratio` of that month is below `low_coverage_ratio`, the header reads `SEEN ONLY HERE 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr census status`.
 
-Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip`, `--software`, `--requires auth|payment`, `--sort events_30d|url|open_ms|last_check`, and from v0.5 `--sort unexplained_share` (the `unexplained` removals as a share of the ids audited in the last complete month, highest first; relays that are not audited last), `--limit`, `--cursor`. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
+Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip` (tested where a test exists, else declared, [census.md#checks](census.md#checks)), `--software`, `--requires auth|payment`, `--sort events_30d|url|open_ms_p50|last_check`, and from v0.5 `--sort unexplained_share` (the `unexplained` removals as a share of the ids audited in the last complete month, highest first; relays that are not audited last), `--limit`, `--cursor`. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
 
 ```
 $ ./bigbrotr relay list --health down,flaky -q
 wss://relay.nostr.bg
 wss://relay.example.net
 $ ./bigbrotr relay list --json | jq -c '{format, n: (.items | length), counts, next}'
-{"format":"bigbrotr.relays/1","n":100,"counts":{"collected":1482,"known":21604,"refused":12,"candidates":1184,"aliases":27},"next":"c1.MTgxMjoxMDA"}
+{"format":"bigbrotr.relays/1","n":100,"counts":{"collected":1482,"known":21604,"paused":9,"refusing":3,"candidates":1184,"aliases":27,"addresses":{"collected":1103,"collected_cdn":58,"known":11870,"known_cdn":476}},"next":"c1.MTgxMjoxMDA"}
 ```
 
 `relay show` gives everything known about one relay. It prints the fields of `bigbrotr.relay/1` and nothing else ([api.md#res-relay](api.md#res-relay), content fixed by [census.md#reading](census.md#reading)). The example is the document of [api.md#res-relay](api.md#res-relay), at v0.5:
@@ -604,11 +605,15 @@ copies      544,918 in the sessions of the last 24 h · 1,733,207 in all session
 history     from 2021-01-01 · 98.0 % of the window covered by ok sessions · last history session ok
 collection  seen 30 d 38,204,117 · seen only here 2026-11: 0.4 % (of 1,294 covering; declared by the author 64 %)
 removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0 · unexplained 112 (0.009 % of 1,220,400 audited) · back 12
-checks      14:05 UTC · open 187 ms ok · read 243 ms ok · write — · open 333 of 336 rounds ok in 7 d
+checks      14:05 UTC · open 187 ms ok (dns 18 · tcp 61 · tls 72 · upgrade 54) v4 · read 243 ms ok · write —
+latency     24 h median from this installation: open 188 ms · read 240 ms (48 checks)
+rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
 pace        open + read every 30 min
-nip11       strfry 1.0.4 · NIPs 1 2 4 9 11 22 28 40 70 77 · fetched 14:00 UTC
+nip11       strfry 1.0.4 · declared NIPs 1 2 4 9 11 22 28 40 70 77 · tested 11 77 · fetched 14:00 UTC
+            limitation max_limit 500 · max_message_length 131072 · auth_required false
+            retention kinds 1 7: 90 d · all: 365 d (as declared)
 ssl         verify ok · Let's Encrypt · expires 2027-01-28 (50 days)
-dns · http  203.0.113.45 · http 101 · nginx/1.26.2
+dns · http  203.0.113.45 · no AAAA · http 101 · nginx/1.26.2
 alerts      none
 ```
 
@@ -622,9 +627,11 @@ alerts      none
 | history | `collection.history` | v0.3 |
 | collection | `collection.events_30d`, `collection.seen_only_here` | v0.4 |
 | removals | `collection.removals`, by cause; "not audited" when `audited` is 0 | v0.5 |
-| checks | `latest.open`, `latest.read`, `latest.write`, `open_success` | v0.3 (`open`, `read`); `write` v0.5 |
-| refused, pace | `refused`, `pace`, in the exact text of [census.md#reading](census.md#reading), only when they apply | v0.3 |
-| nip11, ssl, dns · http | `latest.nip11`, `latest.ssl`, `latest.dns`, `latest.http` | v0.5 |
+| checks | `latest.open` (with `phases_ms`, `family`), `latest.read`, `latest.write` | v0.3 (`open`, `read`); `write` v0.5 |
+| latency | `latency` | v0.3 |
+| rounds | `open_success` | v0.3 |
+| refused, limited, pace | `refused`, `open_success.limited` over 24 h, `pace`, in the exact text of [census.md#reading](census.md#reading), only when they apply | v0.3 |
+| nip11, ssl, dns · http | `latest.nip11` (with `declared_nips`, `limitation`, `retention`), `tested_nips`, `latest.ssl`, `latest.dns`, `latest.http`; for an address in the CDN ranges `dns · http` adds "behind CDN <provider>" and `geo · net` prints the ASN as "edge network" | v0.5 |
 | alerts | `alerts` | v0.3 (`SoleSourceHigh`, `ListedRelayDown`); census facts v0.5 |
 
 No line says which events reached this installation first from a relay: no table keeps it. For an alias the document holds `alias_of` and no measurements, and so does the text:
@@ -634,11 +641,21 @@ $ ./bigbrotr relay show wss://relay.example.com/inbox
 wss://relay.example.com/inbox · clearnet · state alias of wss://relay.example.com
 no measurements: its sightings count under wss://relay.example.com
 $ ./bigbrotr relay show wss://paid.example.org
-wss://paid.example.org · clearnet · state active · health up · class paged
+wss://paid.example.org · clearnet · state active · refuses this installation · class paged
 refused   refuses this installation since 2026-11-02 (HTTP 429 with Retry-After; host paused until 14:32:10)
 pace      checked every 60 min, not 30: host paid.example.org has 40 active relays (host ceiling 60 new connections an hour)
 …
+$ ./bigbrotr relay show wss://busy.example.net
+wss://busy.example.net · clearnet · state active · health up · class nip77
+limited   12 rounds in 24 h: new connections fail while the sockets of this installation get answers (HTTP 503 without Retry-After)
+…
+$ ./bigbrotr relay show wss://gone.example.com
+wss://gone.example.com · clearnet · state dormant (refused since 2026-10-02) · re-checked daily
+refused   blocked by the CDN's bot protection since 2026-10-02 (HTTP 403, cf-mitigated challenge; one connection a day)
+…
 ```
+
+A relay whose run of refused rounds is 7 days or more shows "refuses this installation" in place of its health word, and before that "paused (rate limit)" in its `refused` line beside the health word ([census.md#refusals](census.md#refusals)). `down` reads "unreachable from this installation".
 
 `--sessions` lists the relay's sessions, newest first, as a `bigbrotr.sessions/1` page (the body of `GET /v1/relays/{relay}/-/sessions`). `--checks` lists its checks, newest first, as a `bigbrotr.checks/1` page (the body of `GET /v1/relays/{relay}/-/checks`), with `--type`, `--since`, `--until` and `--limit`; it is the CLI path of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). At v0.3 and v0.4 the page holds the `open` and `read` checks; from v0.5 every check.
 
@@ -703,7 +720,7 @@ Decides: C-CLI-5, C-CLI-6, C-PRD-14, R-30, R-32, R-33
 <a id="census"></a>
 ## census
 
-`census status` prints the census loop (the last `open` and `read` checks, the next ones), the registry counts by state and health, the relays that refuse this installation, the canary; from v0.5 also the counts per network, the last 24 hours of discovery, the write probe and publication. `census discover` (v0.5) runs one discovery pass now; `--dry-run --since 24h` writes nothing and prints what each source found, the URLs the rules rejected and the per-event and per-host caps. Both outputs, and their JSON form `bigbrotr.census.status/1`, are fixed in [census.md#reading](census.md#reading) and [census.md#sources](census.md#sources).
+`census status` prints the census loop (the last `open` and `read` checks, the next ones), the registry counts by state and health with their addresses, the relays paused (rate limit) and those that refuse this installation, the `limited` rounds, the vantage, the canary; from v0.5 also the counts per network, the last 24 hours of discovery, the write probe and publication. `census discover` (v0.5) runs one discovery pass now; `--dry-run --since 24h` writes nothing and prints what each source found, the URLs the rules rejected and the per-event and per-host caps. Both outputs, and their JSON form `bigbrotr.census.status/1`, are fixed in [census.md#reading](census.md#reading) and [census.md#sources](census.md#sources).
 
 Release: v0.3 (`status`), v0.5 (`discover`, the full status)
 

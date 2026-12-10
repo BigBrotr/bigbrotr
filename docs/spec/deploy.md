@@ -787,7 +787,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | An upgrade stops at `migrate` | `migrate` exit 1: roles still hold the schema lock after 300 s | maintain was cancelling a long backup or verify step; the old roles run on | `docker compose up -d` again a few minutes later ([Upgrade](#upgrade)) |
 | Clock offset | `ClockOffset` | no NTP on the host | install chrony or systemd-timesyncd; first-seen times are comparable again from then on |
 | Generated files stale | `status`, `config check` | `bigbrotr.toml`, `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env` | `./bigbrotr config env`, then `docker compose up -d` |
-| A relay gives no events | `./bigbrotr relay show <url>` | AUTH required, the relay refuses this installation (class `refused`), down | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
+| A relay gives no events | `./bigbrotr relay show <url>` | AUTH required, paused (rate limit) or refuses this installation (class `refused`), unreachable from this installation (`down`) | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
 | Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" on purpose |
 | `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `./bigbrotr reconcile`, then `./bigbrotr scrub`; open an issue with `doctor --json` |
 
