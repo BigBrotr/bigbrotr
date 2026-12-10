@@ -265,7 +265,7 @@ pre.mdsrc { white-space: pre-wrap; overflow-wrap: anywhere; }   /* the source wr
 .shot .pins { position: relative; }   /* the pins are placed on the picture, not on the picture and its caption */
 .shot .pins > img { display: block; width: 100%; height: auto; border: var(--hair) solid var(--line-strong); }
 .shot .pin { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border-radius: 50%; background: var(--ink); color: var(--bg); border: var(--hair) solid var(--bg); font: 600 var(--text-xs)/22px var(--font-mono); text-align: center; }
-.shot > figcaption { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.shot > figcaption { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
 .anat { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); }
 .anat > li { display: grid; grid-template-columns: 2em minmax(0, 1fr); padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
 .anat > li > div { max-width: var(--measure); }

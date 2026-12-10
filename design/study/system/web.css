@@ -320,6 +320,8 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .foot-web p.specimen { margin-top: var(--s-2); }
 .foot-web .d { color: var(--ink-2); }
 .foot-web a, .foot-web code { overflow-wrap: anywhere; white-space: normal; }
+/* the JSON address of a page with a 64-character id is one line where the page has room for it */
+@media (min-width: 640px) { .foot-web a > code { white-space: nowrap; } }
 
 /* ---------- print: the record on paper ---------- */
 @media print {

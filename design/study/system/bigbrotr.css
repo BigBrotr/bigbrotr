@@ -333,7 +333,7 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
    the same tile is the pattern of the charts. It is never a texture and never a value. */
 .hatch { background: var(--hatch); }
 /* Words on a hatch stand on a solid ground of the full height: the hatch starts cleanly after the words. */
-.on-hatch { display: inline-block; vertical-align: top; background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); margin-right: var(--s-5); }   /* at least 24 px of hatch after the words */
+.on-hatch { display: inline-block; vertical-align: top; max-width: var(--measure); background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); margin-right: var(--s-5); }   /* at least 24 px of hatch after the words */
 .tbl td.hatch > .on-hatch { padding-top: var(--cell); padding-bottom: var(--cell); }
 .tbl.dense td.hatch > .on-hatch { padding-top: var(--s-1); padding-bottom: var(--s-1); }
 /* a phrase for "not known": the text face, muted, upright */
@@ -1130,6 +1130,8 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .foot-web p.specimen { margin-top: var(--s-2); }
 .foot-web .d { color: var(--ink-2); }
 .foot-web a, .foot-web code { overflow-wrap: anywhere; white-space: normal; }
+/* the JSON address of a page with a 64-character id is one line where the page has room for it */
+@media (min-width: 640px) { .foot-web a > code { white-space: nowrap; } }
 
 /* ---------- print: the record on paper ---------- */
 @media print {

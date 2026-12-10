@@ -6,7 +6,8 @@ build.py --check runs them. Each check exists because a defect of its class was 
                breakpoint, one pixel under and over), in the light and in the dark scheme
     boxes      a box that scrolls sideways is a .scroll-x, a pre.code or a pre.term (or a row of links),
                and it shows the words "scrolls sideways"
-    measure    a text of more than one line (p, li, dd in the text face) has at most 75 characters in a line
+    measure    a text of more than one line (p, li, dd, a caption, a footer line, in the text face) has at most 75
+               characters in a line; a cell of a table is not measured
     sizes      every font size is a step of the scale (inline code: 0.94 em), nothing is under 12 px
                (SVG text after its scale), every line height is a whole number of pixels and not under the size
     fonts      every character of every page, with the words of ::before, ::after and data-label, is in a
@@ -154,8 +155,8 @@ CENSUS = r"""
   }
   // the measure: the characters of the longest line of running text
   const em = v => v;
-  for (const el of document.querySelectorAll('p, li, dd')) {
-    if (el.closest('pre, table, svg, nav, [data-check-skip~="measure"]')) continue;
+  for (const el of document.querySelectorAll('p, li, dd, figcaption, .foot > span, footer span')) {
+    if (el.closest('pre, table, svg, nav, [data-check-skip~="measure"]')) continue;    // a cell of a table is not running text
     const cs = getComputedStyle(el);
     if (face(cs) !== 'text' || cs.display === 'none') continue;
     const size = parseFloat(cs.fontSize);
