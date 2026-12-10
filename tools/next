@@ -48,8 +48,12 @@ close   = the first milestone, in stage order, whose only open issue is its "Clo
           such milestone, the Close issue of the current one holds the sweep and soak comments.
           model= names a model above the agent's own (docs/LOOP.md).
 record  = with the close: the mechanisms of the exit row that starts with "Independent review of" of the milestone in
-          docs/EXIT.md (the backticked names after "for") with no "Record review: <mechanism>:" comment on the Close
-          issue: one reviewer run in mode record for each (docs/LOOP.md).
+          docs/EXIT.md (the backticked names after "for") with no accepted review: one reviewer run in mode record for
+          each (docs/LOOP.md). The last "Record review: <mechanism>:" comment on the Close issues of this and earlier
+          milestones, closed ones too, decides (docs/spec/code.md#review-rule). It needs a "Head: <commit>" line with a
+          commit of the repository and a "Paths: <path> ..." line, and no file of its paths changed since its head
+          (git diff Head..HEAD); else the mechanism is listed. "no must-fix": accepted. "must-fix": not listed while it
+          waits for its fix (a fix changes a path), and the close pass is not done.
 ci      = tools/profile has a CI signal (gate time doubled, a flaky train) and the Close issue has no "CI:" comment:
           at most once a milestone.
 sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close issue was opened or since the last
@@ -63,6 +67,8 @@ soak    = the staging instance exists (BB_STAGING, default /work/staging/current
 --all lists the blocked issues of later milestones too.
 """
 import argparse, datetime, json, os, re, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
 STALE_HOURS = 6       # a choice, not a measurement
 STARTABLE_DAYS = 3    # a choice
@@ -302,11 +308,30 @@ def mechanisms(exit_text, milestone):  # the backticked names after "for" in the
             return re.findall(r"`([^`]+)`", cells[1].split(" for ", 1)[1]) if " for " in cells[1] else []
     return []
 
+def changed(head, files):  # the files of files changed between the commit head and HEAD; None: head is not a commit
+    run = subprocess.run(["git", "-C", ROOT, "diff", "--name-only", head + "^{commit}", "HEAD", "--", *files], capture_output=True, text=True)
+    return run.stdout.split() if run.returncode == 0 else None
+
+def reviews(names, comments, diff=changed):
+    """mechanism -> "accepted", "must-fix" (waits for its fix) or "due" (a reviewer runs). comments: of the Close issues of
+    this and earlier milestones, in stage order, oldest first. The last "Record review: <m>:" comment of a mechanism
+    decides; it counts with a "Head: <commit>" and a "Paths: <path> ..." line and diff(head, paths) == []."""
+    out = {}
+    for m in names:
+        body = ([c.get("body") or "" for c in comments if (c.get("body") or "").startswith("Record review: %s:" % m)] or [""])[-1]
+        head = re.search(r"^Head: *([0-9a-f]{7,40})\s*$", body, re.M)
+        files = re.search(r"^Paths: *(.*)$", body, re.M)
+        files = [f.strip("`,") for f in files.group(1).split() if f.strip("`,")] if files else []
+        word = body.splitlines()[0][len("Record review: %s:" % m):].strip() if body else ""
+        same = bool(head and files) and word in ("no must-fix", "must-fix") and diff(head.group(1), files) == []
+        out[m] = ("accepted" if word == "no must-fix" else "must-fix") if same else "due"
+    return out
+
 def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restructure=False, days=0, first=False,
             spec=(), record=(), soak=False):
     """The action lines. milestone: the milestone of close; close: its open "Close" issue; comments: its comments,
     oldest first; merged, days: PRs merged and days since the last sweep or close-pass comment, or since close was
-    opened; first: "fixes first" is on; spec: conflicts(); record: mechanisms(); soak: the staging instance exists."""
+    opened; first: "fixes first" is on; spec: conflicts(); record: the "due" names of reviews(); soak: the staging instance exists."""
     out, model = [], prof["models"]
     flight = sum(r[0] == "FLIGHT" for r in rows)
     study = [r for r in rows if r[0] == "READY" and r[1]["title"].startswith("Study:")]
@@ -341,9 +366,8 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
                 "tests": mutants, "ci": ""}
         if lacking:
             out.append("  close   %s #%d  <- %s" % (milestone, close["number"], ", ".join(k + args[k] for k in lacking)))
-        reviews = [m for m in record if not said("Record review: %s:" % m)] if not rest else []
-        if reviews:
-            out.append("  record  %s #%d  <- %s model=%s" % (milestone, close["number"], ", ".join(reviews), model["deep"]))
+        if record and not rest:
+            out.append("  record  %s #%d  <- %s model=%s" % (milestone, close["number"], ", ".join(record), model["deep"]))
         if prof["ci_signal"] and not said("CI:") and "ci" not in lacking:
             out.append("  ci      #%d  <- %s" % (close["number"], ", ".join(prof["signals"]) or "a flaky train"))
         idle = prof.get("C", 2) > 1 or not [r for r in rows if r[0] == "READY"]
@@ -480,13 +504,25 @@ def self_test():
     v07 = ("## v0.7 stable\n| # | Check | Pass |\n|---|---|---|\n| 4 | Independent review of the critical mechanisms: reviewer mode "
            "`record` for `walk`, `nip77`, `dial-guard` ([code.md](spec/code.md#critical)) | `Record review: <m>: no must-fix` |\n")
     assert mechanisms(v07, "v0.7") == ["walk", "nip77", "dial-guard"], mechanisms(v07, "v0.7")
-    done = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0", "Record review: chain: no must-fix\nHead: abc")]
+    done = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0")]
     alone = plan([wave[0]], set(), "v0.1", [], now)
-    assert act(alone, close=wave[0], comments=done, record=["chain", "backup"], restructure=True)[1:] == [
-        "record  v0.1 #30  <- backup model=opus/xhigh"], act(alone, close=wave[0], comments=done, record=["chain", "backup"])
+    assert act(alone, close=wave[0], comments=done, record=["backup"], restructure=True)[1:] == [
+        "record  v0.1 #30  <- backup model=opus/xhigh"], act(alone, close=wave[0], comments=done, record=["backup"])
     busy = plan([wave[0], issue(35, "open work", body="Lane: core")], set(), "v0.1", [], now)
     assert not [l for l in act(busy, close=wave[0], comments=done, record=["backup"], restructure=True) if l.startswith("record")], \
         "open issues in the milestone: no record review yet"
+    print("--- a record review counts from the Close issue of an earlier stage while no file of its Paths: changed")
+    edits = {"abc1234": [], "def5678": ["src/store/chain.rs"]}  # head -> the files changed since; no key: not a commit
+    diff = lambda head, files: edits.get(head) if head in edits else None
+    review = lambda m, word, head="abc1234", files="src/store/chain.rs src/store/epoch.rs": {"body": "Record review: %s: %s%s%s" % (
+        m, word, "\nHead: " + head if head else "", "\nPaths: " + files if files else "")}
+    v01 = [review("chain", "no must-fix"), review("backup", "no must-fix", head="def5678"), review("dedupe", "no must-fix", files="")]
+    v02 = [review("restore", "no must-fix", head="0123456"), review("url-identity", "must-fix"), review("walk", "no must-fix"), review("walk", "must-fix", head="def5678")]
+    got = reviews(["chain", "backup", "dedupe", "restore", "url-identity", "walk", "keys"], v01 + done + v02, diff)
+    assert got == {"chain": "accepted", "backup": "due", "dedupe": "due", "restore": "due", "url-identity": "must-fix", "walk": "due", "keys": "due"}, \
+        "accepted from an earlier Close; a path changed, no Paths:, a Head: that is no commit: due; must-fix waits; the last decides\n%s" % got
+    head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert changed(head, ["tools/next"]) == [] and changed("0" * 40, ["tools/next"]) is None, "git: HEAD is a commit; 000... is not"
     print("self-test ok")
 
 def main():
@@ -514,7 +550,7 @@ def main():
     titles = [opt.milestone] if opt.milestone else order(train, [m["title"] for m in milestones])
     titles = titles or ["none"]  # no open milestone: the screen still shows RED, LOOSE and correctness issues
     issues = gh(1000, "issue", "list", *repo, "--state", "open", "--limit", "1000", "--json", "number,title,body,labels,milestone,assignees,updatedAt,createdAt,author")
-    shut = gh(10000, "issue", "list", *repo, "--state", "closed", "--limit", "10000", "--json", "number,closedAt")
+    shut = gh(10000, "issue", "list", *repo, "--state", "closed", "--limit", "10000", "--json", "number,closedAt,title,milestone")
     closed, closed_at = {i["number"] for i in shut}, {i["number"]: i.get("closedAt") for i in shut}
     prs = gh(0, "pr", "list", *repo, "--state", "open", "--limit", "100", "--json", "number,title,body,comments,closingIssuesReferences,author,isCrossRepository")
     touched = {}
@@ -536,15 +572,21 @@ def main():
     later = gh(1000, "issue", "list", *repo, "--state", "all", "--limit", "1000", "--search", 'milestone:"%s"' % after, "--json", "title,body") if after else []
     planned = {l for i in later for l in field(i.get("body"), "lane")}
     exit_text = open("docs/EXIT.md", encoding="utf-8").read() if os.path.exists("docs/EXIT.md") else ""
+    finals = {i["milestone"]["title"]: i for i in sorted(shut, key=lambda i: i["number"], reverse=True)
+              if (i.get("title") or "").startswith("Close ") and i.get("milestone")}
+    finals.update(closes)  # every milestone's Close issue, the open one first: the record reviews of earlier stages
     seen = {}  # milestone -> the comments of its Close issue, oldest first
     def view(m):
         if m not in seen:
-            seen[m] = json.loads(subprocess.run(["gh", "issue", "view", str(closes[m]["number"]), *repo, "--json", "comments"],
-                                                capture_output=True, text=True).stdout or '{"comments": []}')["comments"] if m in closes else []
+            seen[m] = json.loads(subprocess.run(["gh", "issue", "view", str(finals[m]["number"]), *repo, "--json", "comments"],
+                                                capture_output=True, text=True).stdout or '{"comments": []}')["comments"] if m in finals else []
         return seen[m]
     said = lambda m, prefix: any((c.get("body") or "").startswith(prefix) for c in view(m))
     alone = lambda m: m in closes and not [r for r in rows if r[1]["number"] != closes[m]["number"] and (r[1].get("milestone") or {}).get("title") == m]
-    done = lambda m: all(said(m, PREFIX[k]) for k in prof["close"]) and all(said(m, "Record review: %s:" % x) for x in mechanisms(exit_text, m))
+    def state(m):  # reviews() of the mechanisms of m, from the Close issues of m and earlier milestones
+        names = mechanisms(exit_text, m)
+        return reviews(names, [c for x in sorted(finals, key=stage) if stage(x) <= stage(m) for c in view(x)]) if names else {}
+    done = lambda m: all(said(m, PREFIX[k]) for k in prof["close"]) and all(s == "accepted" for s in state(m).values())
     # the close pass of the first milestone whose only open issue is its Close issue; later work goes on beside it
     target = closing(titles, alone, done)
     close, comments, merged, days = closes.get(target), view(target), 0, 0
@@ -567,7 +609,7 @@ def main():
     shown = render(rows, titles[0], lanes, train, planned, whole, inversions(issues, train, closed), sum("later" in labels(i) for i in issues),
                    after, opt.all)
     print("\n".join([shown] + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
-                                                            conflicts(prs, trusted), mechanisms(exit_text, target), os.path.exists(STAGING))))
+                                                            conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close else [], os.path.exists(STAGING))))
 
 if __name__ == "__main__":
     main()

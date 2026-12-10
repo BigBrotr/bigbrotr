@@ -1326,7 +1326,7 @@ ORDER BY relay_url, kind;
 Live `first_seen` is the local receive time: the clock offset alert `ClockOffset` (above 100 ms, [flow.md](flow.md)) bounds the error of recipe 8. Recipe 7 reads the statistics table in milliseconds (all months 19 ms, measured); the raw form over `bb.sighting` reads one month in about 6 min (estimate) and is kept only as the test that the table is right. A recipe over a whole archive with no kind and no range hits the profile time limit by design. The view names of recipes 7 and 9 are those of [data.md#views](data.md#views). Recipe 14 shows which relays serve the restricted kinds to a reader without AUTH; that is itself an observation, and collection never leaves these kinds out ([collect.md#restricted](collect.md#restricted)). It scans one month of `bb.sighting`, like recipe 13.
 
 <a id="reference-analyses"></a>
-**The reference analyses A01 to A08.** They are the eight query shapes of the project's first analysis, exposed private keys (the string `nsec1` in events), from the earlier studies of the project. They read only `bb.event`, `bb.sighting`, `bb.current_profile` and `bb.current_follows`, which an export folder holds in its DuckDB form, so each runs in ClickHouse and in DuckDB. They count no `bb.relay` row and never split sightings by `method` or `src`, because an import changes both by design ([data.md#import](data.md#import)). The set `S` is the authors of the events that A02 or A03 find. `T` is the cut of the export (`cut.as_of_ms / 1000` of its manifest), so a run gives the same numbers on both sides.
+**The reference analyses A01 to A08.** They are the eight query shapes of the project's first analysis, exposed private keys (the string `nsec1` in events), from the earlier studies of the project. They read only `bb.event`, `bb.sighting`, `bb.current_profile` and `bb.current_follows`, which an export folder holds in its DuckDB form, so each runs in ClickHouse and in DuckDB. They count no `bb.relay` row and never split sightings by `method` or `src`, because an import changes both by design ([data.md#import](data.md#import)). The set `S` is the authors of the events that A02 or A03 find. `T` is the cut of the export (`cut.as_of_ms / 1000` of its manifest), so a run gives the same numbers on both sides; a script puts `T` in place of the number 1796813892 in A08. Each analysis has one result: its rows in the order of its `ORDER BY`. Two runs agree when each of A01 to A08 returns the same rows.
 
 ```sql
 -- A01. Snapshot counts: events, relays with a sighting, event-relay pairs
@@ -1363,8 +1363,13 @@ SELECT t[2] AS pubkey, count(DISTINCT f.pubkey) AS followers
 FROM bb.current_follows AS f ARRAY JOIN f.tags AS t
 WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s)
 GROUP BY pubkey ORDER BY pubkey;
--- DuckDB form of the FROM line: FROM (SELECT pubkey AS follower, unnest(tags) AS t FROM bb.current_follows),
--- then count(DISTINCT follower) and GROUP BY t[2]
+
+-- A06, DuckDB form: the same rows
+WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
+SELECT t[2] AS pubkey, count(DISTINCT follower) AS followers
+FROM (SELECT pubkey AS follower, unnest(tags) AS t FROM bb.current_follows)
+WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s)
+GROUP BY t[2] ORDER BY pubkey;
 
 -- A07. The current profile of each key of S
 WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
@@ -1380,7 +1385,7 @@ FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s)
 GROUP BY pubkey ORDER BY pubkey;
 ```
 
-A06 is the one query with two forms: an array join has no spelling that both engines share, and a join by `LIKE` does not scale to 1 G events. Both forms give equal results (checked on ClickHouse 26.8 and DuckDB over the same rows). A02 to A08 scan every content and tags column, so at 1 G events a script runs them with `max_execution_time = 3600`, the most that the `reader` profile allows. About 1 event in 10,000 of the test corpus holds `nsec1` (17 k of 167 M; estimate from the earlier studies), so a small record can give an empty `S`: a script reports the size of `S` beside the numbers.
+A06 is the one analysis with two forms and one result: an array join has no spelling that both engines share, and a join by `LIKE` does not scale to 1 G events. Both forms give equal results (checked on ClickHouse 26.8 and DuckDB over the same rows). A test that compares two installations ([EXIT v0.4](../EXIT.md#v0.4) row 3) runs the ClickHouse form on both; a test that compares ClickHouse with DuckDB ([EXIT v1.0](../EXIT.md#v1.0) row 18) runs the form of each engine. A02 to A08 scan every content and tags column, so at 1 G events a script runs them with `max_execution_time = 3600`, the most that the `reader` profile allows. About 1 event in 10,000 of the test corpus holds `nsec1` (17 k of 167 M; estimate from the earlier studies), so a small record can give an empty `S`, and then A04 to A08 compare nothing. A test that uses `S` defines its record so that `S` is not empty ([EXIT v0.4](../EXIT.md#v0.4) row 3), and fails when `S` is empty; a script reports the size of `S` beside the numbers.
 
 Release: v0.3 (user, base views, recipes 1, 2, 4, 5, 6, 8, 10, 14); v0.4 (recipes 3, 7, 9, 11, 12, 13, the statistics and current-state views, A01 to A08).
 

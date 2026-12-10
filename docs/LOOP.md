@@ -50,7 +50,7 @@ by the one rule of `DECISIONS.md`, the critical model for a `critical` issue.
 | `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR |
 | `replan PR #P #N <- Spec conflict: ...` | Start the `planner` with the line: a plan PR with the erratum or the `DECISIONS.md` row if the reason holds, and a `Spec answer:` comment on P. Once that plan PR merges, P shows step `fix`, reason `spec answer` |
 | `close M #N` | Start each agent the line names, in parallel, on issue N: `dogfood` = `reviewer` mode `milestone` (post its report on N); `simplify T` = `sweeper` targets T, word `Simplify:`; `tests` = `sweeper` target `tests`, word `Tests:`; `ci` = as the next row |
-| `record M #N <- names` | For each name, a fresh `reviewer` in mode `record` with that mechanism and issue N, never one that built it; post each report on N, first line `Record review: <mechanism>: no must-fix` or `must-fix`, with its `Head:` line |
+| `record M #N <- names` | For each name, a fresh `reviewer` in mode `record` with that mechanism and issue N, never one that built it; post each report on N, first line `Record review: <mechanism>: no must-fix` or `must-fix`, with its `Head:` and `Paths:` lines |
 | `ci #N` | Start the `sweeper` with target `ci`, issue N and the word `CI:` |
 | `soak #N` | Start the `sweeper` with target `soak`, issue N and the word `Soak:`: it reads staging and opens one `correctness` issue per new defect |
 | `plan M: lanes` | Start the `planner` with the milestone and the lanes, or "all" |
