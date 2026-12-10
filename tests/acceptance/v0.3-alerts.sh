@@ -4,11 +4,13 @@
 # container on the Compose network of the installation, outside the project, that logs each request (time, method,
 # path, body). It stays up when the installation stops. Pass, in this order:
 # 1. with neither secrets/notify_url nor secrets/heartbeat_url, nothing leaves: for 10 minutes, collect stopped for
-#    the second half (RoleDown fires), tcpdump in the network namespace of maintain sees no TCP SYN to an address
-#    outside the project network, and bb_jobs_heartbeat_sent_total of maintain stays 0;
+#    the second half (status/1 must show RoleDown inside that half, so an alert really fired), tcpdump in the network
+#    namespace of maintain sees no TCP SYN (IPv4 or IPv6) and no UDP datagram to an address outside the project
+#    network, loopback, link-local and multicast addresses, and bb_jobs_heartbeat_sent_total of maintain stays 0;
 # 2. both files set (config env, docker compose up -d maintain): while the verdict is not `fail`, heartbeat_url gets
-#    one GET each 5 min: over 20 minutes, at least 3 requests, each interval 300 s within one tick of 30 s
-#    (the 3-tick clock of maintain);
+#    one GET each 5 min: over 20 minutes, each interval between two GETs, and from the start of the 20 minutes to the
+#    first GET and from the last GET to their end, at most 300 s plus one tick of 30 s (the 3-tick clock of
+#    maintain), each interval between two GETs at least 300 s less one tick, so 3 or 4 GETs;
 # 3. none in `fail`: collect stopped until status/1 says `fail` (RoleDown), then 10 minutes in `fail`: 0 GETs;
 # 4. none after `docker compose stop`: 10 minutes after it, 0 requests of any kind;
 # 5. notify_url gets `firing` and `resolved` for BackupLate, by a drill on this installation: after a backup the
@@ -35,8 +37,9 @@ sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$ACC_BACKUP|" "$a/.
 rm -f "$a/secrets/notify_url" "$a/secrets/heartbeat_url"
 up "$a"
 net=acc-alerts_default
-subnet=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$net" | awk '{ print $1 }')
-test -n "$subnet" || acc_fail "no subnet for the network $net"
+subnets=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$net")
+test -n "$subnets" || acc_fail "no subnet for the network $net"
+local_dst=""; for n in $subnets 127.0.0.0/8 ::1/128 fe80::/10 224.0.0.0/4 ff00::/8; do local_dst="$local_dst and not dst net $n"; done
 cat > "$a/sink.py" <<'EOF'
 import http.server, json, sys, time
 class H(http.server.BaseHTTPRequestHandler):
@@ -72,15 +75,22 @@ maintain_metric() {
 
 # 1. Neither file set: nothing leaves.
 pid=$(docker inspect -f '{{.State.Pid}}' "$(cd "$a" && docker compose ps -q maintain)")
+# A new TCP connection (SYN without ACK; for IPv6 the TCP header right after the fixed header) or any UDP datagram.
+out="((ip and tcp[tcpflags] & tcp-syn != 0 and tcp[tcpflags] & tcp-ack == 0) or (ip6 and ip6[6] == 6 and ip6[53] & 0x12 == 0x02) or udp)$local_dst"
 # shellcheck disable=SC2024 # the file is the script's own, written as the user; only tcpdump needs root
-sudo timeout 600 nsenter -t "$pid" -n tcpdump -i any -nn -l "tcp[tcpflags] & tcp-syn != 0 and tcp[tcpflags] & tcp-ack == 0 and not dst net $subnet and not dst net 127.0.0.0/8" \
-  > "$a/egress.txt" 2> /dev/null &
+sudo timeout 600 nsenter -t "$pid" -n tcpdump -Q out -i any -nn -l "$out" > "$a/egress.txt" 2> "$a/tcpdump.err" &
 dump=$!
 sleep 300
 (cd "$a" && docker compose stop collect > /dev/null 2>&1)
-sleep 300
+end=$(($(date +%s) + 290)); rd=0
+while [ "$(date +%s)" -lt "$end" ]; do
+  [ $rd = 1 ] || { bb "$a" status --json 2> /dev/null | jq -e '.alerts[]? | select(.name == "RoleDown")' > /dev/null && rd=1; }
+  sleep 10
+done
 wait "$dump" || true
 (cd "$a" && docker compose start collect > /dev/null 2>&1)
+grep -q 'listening on' "$a/tcpdump.err" || { cat "$a/tcpdump.err" >&2; acc_fail "tcpdump did not listen in the network namespace of maintain"; }
+[ $rd = 1 ] || acc_fail "RoleDown did not fire in the 5 minutes with collect stopped: the capture tested no alert"
 if [ -s "$a/egress.txt" ]; then head -n 5 "$a/egress.txt" >&2; acc_fail "with neither alert target set, maintain opened a connection out of the host"; fi
 [ "$(maintain_metric bb_jobs_heartbeat_sent_total)" = 0 ] || acc_fail "with heartbeat_url not set, bb_jobs_heartbeat_sent_total is above 0"
 [ "$(count 0 9999999999 . .)" -eq 0 ] || acc_fail "the receiver got a request with neither target set"
@@ -96,7 +106,9 @@ awk -F '\t' -v a="$t0" -v b="$t1" '$1 >= a && $1 < b && $2 == "GET" && $3 ~ /^\/
 n=$(wc -l < "$a/heartbeats.txt")
 echo "$ACC_NAME: heartbeat GETs in 20 minutes not in fail: $n"
 [ "$n" -ge 3 ] || acc_fail "heartbeat_url got $n requests in 20 minutes (want one each 5 min)"
-awk 'NR > 1 { d = $1 - p; if (d < 270 || d > 330) { printf "interval %d s\n", d; bad = 1 } } { p = $1 } END { exit bad }' "$a/heartbeats.txt" \
+awk -v a="$t0" -v b="$t1" 'NR == 1 && $1 - a > 330 { printf "first GET %d s after the start\n", $1 - a; bad = 1 }
+  NR > 1 { d = $1 - p; if (d < 270 || d > 330) { printf "interval %d s\n", d; bad = 1 } } { p = $1 }
+  END { if (b - p > 330) { printf "last GET %d s before the end\n", b - p; bad = 1 }; exit bad }' "$a/heartbeats.txt" >&2 \
   || acc_fail "the heartbeat interval is not 5 min"
 
 # 3. None in fail.

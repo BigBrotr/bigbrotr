@@ -50,7 +50,7 @@ check "$(m 4 sessions_not_ended_at_stop)" == 0 "row 4: live sessions not ended w
 check "$(m 4 resume_s)" "<" 30 "row 4: resume s"
 check "$(m 4 epochs_lost)" == 0 "row 4: confirmed epochs lost"
 # Row 5
-check "$(m 5 others_live_p95_change)" "<" 0.10 "row 5: others' live p95 change"
+x=$(m 5 others_live_p95_change); check "${x#-}" "<" 0.10 "row 5: others' live p95 change, absolute (it was $x)"
 check "$(m 5 others_lag_s)" "<" 5 "row 5: others' lag s"
 check "$(m 5 sightings_false_sig)" == 0 "row 5: sightings from false signatures"
 check "$(m 5 sightings_unserved)" == 0 "row 5: sightings from unserved announcements"

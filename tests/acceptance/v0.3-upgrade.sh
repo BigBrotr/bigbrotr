@@ -7,7 +7,12 @@
 #   3. the documented rollback (docs/spec/deploy.md#restore): docker compose down, the kept compose.yaml.<old>, a new
 #      data folder (BIGBROTR_DATA=./data-rollback), config env, the engines, `restore` of the backup tagged pre-<new>,
 #      docker compose up -d, doctor.
-# Pass: `doctor` exits 0 after the upgrade and after the rollback, and the count of each scan view of bb of the rows
+# Pass: each step took effect: after the upgrade the first line of compose.yaml names the version of candidate-next,
+# every running BigBrotr service runs its image, `bigbrotr --version` prints that version and the ClickHouse ledger
+# holds tests/upgrade/probe.sql of the commit under test (by its sha256); after the rollback the first line names the
+# version of candidate, every running BigBrotr service runs its image, `--version` prints it and the ledger of each
+# engine equals the migration files of the commit under test again (no probe row). And `doctor` exits 0 after the
+# upgrade and after the rollback, and the count of each scan view of bb of the rows
 # inserted before the backup (`ins` at or before `epoch.ins` of its BACKUP.json; a view with no `ins` column counts
 # every row), by the script's own SQL, equals its count at the backup, after the upgrade and after the rollback.
 # collect and census stop before the backup and stay stopped (the operator's own compose.override.yaml puts them in a
@@ -18,11 +23,14 @@ set -eu
 ACC_NAME=v0.3-upgrade
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker "docker compose" jq
+need docker "docker compose" jq git sha256sum
 ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/upgrade}
 nx=$(artefact candidate-next)
-candidate "$nx"; next=$CANDIDATE; new=$VERSION
-candidate ""; old=$VERSION
+candidate "$nx"; next=$CANDIDATE; new=$VERSION; new_image=$IMAGE
+candidate ""; old=$VERSION; old_image=$IMAGE
+s=$(sha)
+git cat-file -e "$s:tests/upgrade/probe.sql" 2> /dev/null || acc_fail "the commit under test has no tests/upgrade/probe.sql (docs/spec/code.md#artefacts)"
+probe=$(git show "$s:tests/upgrade/probe.sql" | sha256sum | cut -c1-64)
 [ "$new" != "$old" ] || acc_fail "the candidate-next build has the version of the candidate ($old)"
 trap down_all EXIT
 
@@ -58,6 +66,22 @@ same() {  # same FILE: every view of counts.backup has the same count in FILE
   done < "$a/counts.backup"
 }
 
+# runs VERSION IMAGE WHEN: the installation runs that build: the first line of compose.yaml, the image of every
+# running BigBrotr service, and the version that `bigbrotr --version` prints.
+runs() {
+  v=$(sed -n '1s/.*[Bb]ig[Bb]rotr \([0-9][0-9a-z.-]*\).*/\1/p' "$a/compose.yaml")
+  [ "$v" = "$1" ] || acc_fail "$3: the first line of compose.yaml names '${v:-no version}', not $1"
+  k=0
+  for c in $(cd "$a" && docker compose ps -q); do
+    i=$(docker inspect -f '{{.Config.Image}}' "$c")
+    case $i in *clickhouse*|*postgres*|*caddy*|*prometheus*) continue ;; esac
+    [ "$i" = "$2" ] || acc_fail "$3: a service runs $i, not $2"
+    k=$((k + 1))
+  done
+  [ "$k" -gt 0 ] || acc_fail "$3: no BigBrotr service runs"
+  bb "$a" --version | grep -qF "$1" || acc_fail "$3: bigbrotr --version does not print $1"
+}
+
 mkdir -p "$a/next" && cp "$next/compose.yaml" "$next/SHA256SUMS" "$a/next/"
 bb "$a" upgrade --from next > "$a/upgrade.out" || acc_fail "upgrade --from exited $?"
 test -s "$a/compose.yaml.$old" || acc_fail "upgrade kept no compose.yaml.$old"
@@ -65,6 +89,9 @@ bb "$a" config env > /dev/null || acc_fail "config env after the upgrade failed"
 bb "$a" migrate --plan > "$a/migrate-plan.out" || acc_fail "migrate --plan failed"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the upgrade failed"
 bb "$a" doctor > "$a/doctor-upgrade.out" || acc_fail "doctor after the upgrade exited $? (want 0)"
+runs "$new" "$new_image" "after the upgrade"
+[ "$(ch "$a" "SELECT count() FROM bigbrotr.schema_migrations WHERE sha256 = '$probe'")" = 1 ] \
+  || acc_fail "after the upgrade the ClickHouse ledger has no row of tests/upgrade/probe.sql"
 counts "$a" > "$a/counts.upgrade"
 same "after the upgrade" "$a/counts.upgrade" || exit 1
 echo "$ACC_NAME: upgrade $old -> $new: doctor 0, bb counts equal"
@@ -79,6 +106,8 @@ bb "$a" config env > /dev/null || acc_fail "config env for the rollback failed"
 bb "$a" restore "pre-$new" --confirm="$id" > "$a/restore.out" || acc_fail "restore pre-$new exited $?"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the rollback failed"
 bb "$a" doctor > "$a/doctor-rollback.out" || acc_fail "doctor after the rollback exited $? (want 0)"
+runs "$old" "$old_image" "after the rollback"
+ledger_equal "$a"
 counts "$a" > "$a/counts.rollback"
 same "after the rollback" "$a/counts.rollback" || exit 1
 echo "$ACC_NAME: rollback to $old from backup $id (pre-$new): doctor 0, bb counts equal"

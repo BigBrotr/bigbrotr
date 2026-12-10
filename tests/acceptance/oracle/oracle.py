@@ -2,9 +2,11 @@
 """The independent oracle of the held-out checks: a Nostr client and checker with no product code.
 
 It shares no code with BigBrotr: the WebSocket client, the NIP-01 id and the BIP-340 signature check are written here
-with the Python standard library only. It reads the record with its own SQL through clickhouse-client (env CH, default
-the ClickHouse of the staging stack) and never through a product command. Software families come from the fixture
-tests/acceptance/data/families.tsv (env FAMILIES), built once from the test corpus by gates/corpus/families.sh. It
+with the Python standard library only. It reads the record with its own SQL through clickhouse-client (env CH; default:
+the ClickHouse of the staging stack in its install folder STAGING, default /work/staging/current when that holds a
+compose.yaml, else /work/staging, as the user admin with the password of STAGING/secrets/ch_admin, as an operator does)
+and never through a product command. Software families come from the fixture tests/acceptance/data/families.tsv (env
+FAMILIES), built once from the test corpus by gates/corpus/families.sh. It
 prints counts and event ids only, never the bytes of an event; the raw events it logs stay in its own log folder.
 
   listen  --relays FILE --count N --seconds S --out DIR    hold a live subscription ({"limit":0}) to the first N relays
@@ -32,9 +34,11 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           checks rows from v0.3; the largest copy of a day counts), the relays with refusals above the share
           of their connection attempts on any day are at most the relay share of the relays of the run; per family.
   check-states --run DIR                                    the census part of the v0.3 run: the relay_state_log rows
-          written since RUN_START by census rounds equal the health and round outcome that this file computes again
-          from the `rounds` and `checks` rows (census and collect writers, `live` rows included), with the life cycle
-          rule of docs/spec/census.md#health-evidence (see judge_relay for each reading of that rule).
+          of the census rounds since RUN_START equal the state, health, round outcome and dormant reason that this
+          file computes again from the `rounds` and `checks` rows (census and collect writers, `live` rows included),
+          with the rules of docs/spec/census.md#life-cycle and #health-evidence: health changes, down-7d,
+          refused-30d and the return of a dormant relay included (see judge_relay for each reading of the rules). A
+          relay with a transition of the user in the run is left out and counted.
   software                                                  for each relay URL on stdin: its software family
   self-test                                                 the id, signature, serializer and judging vectors, offline
 """
@@ -42,7 +46,9 @@ import argparse, asyncio, hashlib, json, os, random, re, shlex, ssl, struct, sub
 
 MAX_EVENT = 512 * 1024         # max_event_size, on the canonical compact serialization (docs/spec/config.md#event-size)
 MAX_MESSAGE = MAX_EVENT + 1024  # the WebSocket message limit: max_event_size + 1 KiB
-CH = os.environ.get("CH", "docker compose -p bigbrotr-staging exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr")
+STAGING = os.environ.get("STAGING") or \
+    ("/work/staging/current" if os.path.exists("/work/staging/current/compose.yaml") else "/work/staging")
+CH = os.environ.get("CH", "docker compose exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin")
 DB = os.environ.get("DB", "bigbrotr")
 NOTHING = ("refused_auth", "refused_size", "refused_age", "violation", "inconsistent")  # statuses that cover nothing
 LIVE = ("live", "live_auth")  # the methods of a live arrival
@@ -235,7 +241,14 @@ def sql(query, external=None):
         name, structure, rows = external
         cmd += ["--external", "--file=-", "--name=" + name, "--structure=" + structure]
         data = "".join("\t".join(str(x) for x in r) + "\n" for r in rows)
-    p = subprocess.run(cmd, input=data or "", capture_output=True, text=True)  # never the caller's stdin: the client would read it
+    env, cwd = None, None
+    if "CH" not in os.environ:   # the staging stack: its folder, and the admin password from its secrets/ch_admin
+        try:
+            env = dict(os.environ, CLICKHOUSE_PASSWORD=open(os.path.join(STAGING, "secrets", "ch_admin")).read().rstrip("\n"))
+        except OSError as e:
+            sys.exit("oracle: no staging stack in %s (%s): set STAGING or CH" % (STAGING, e.strerror))
+        cwd = STAGING
+    p = subprocess.run(cmd, input=data or "", capture_output=True, text=True, env=env, cwd=cwd)  # never the caller's stdin: the client would read it
     if p.returncode != 0:
         sys.exit("oracle: clickhouse-client failed: %s" % (p.stderr.strip().splitlines() or ["?"])[-1])
     return [l.split("\t") for l in p.stdout.splitlines() if l]
@@ -528,10 +541,14 @@ def refusal(opt):
         len(over), len(run), 100 * opt.share, 100 * opt.relays))
     sys.exit(0 if ok else 1)
 
-# --- check-states: the life cycle computed again (docs/spec/census.md#health-evidence) -----------------------
+# --- check-states: the life cycle computed again (docs/spec/census.md#life-cycle, #health-evidence) -------------
 ANSWERS = ("auth-required", "payment-required", "pow", "restricted", "blocked", "invalid", "unsupported", "duplicate",
            "mute", "error")  # CLOSED prefixes other than rate-limited: the relay answered NIP-01
-WEEK_MS = 7 * 86400 * 1000
+DAY_MS = 86400 * 1000
+WEEK_MS = 7 * DAY_MS          # the 503 rule and down-7d
+REFUSED_MS = 30 * DAY_MS      # refused-30d
+TOL_MS = 600 * 1000           # the spec does not fix to the minute which time a day rule reads (the connection, the
+                              # start or the end of the round): inside this margin of a limit both answers pass
 
 def connection_outcome(op, rd):
     """The outcome of one fresh connection from its open row and its read row (or None): answered, failed, refused,
@@ -569,77 +586,244 @@ def connections(rows):
             out[-1][1] = r
     return out
 
-def judge_relay(rounds, rows, health, outcome, nfail, last_answered):
-    """The (round, health, round outcome) changes of one active relay, as the census must write them.
-    rounds: (round, started_ms, finished_ms, status) in time order, the judged slices; rows: its checks rows (dicts).
-    The rules of docs/spec/census.md#health-evidence and #life-cycle:
+def age_rule(now, ref, limit):
+    """A day rule "ref is `limit` old or more" at time now, with ref an interval (lo, hi) or None (not known):
+    "yes", "no" or "either" (inside TOL_MS of the limit, or ref not known)."""
+    if ref is None:
+        return "either"
+    if now - ref[1] >= limit + TOL_MS:
+        return "yes"
+    if now - ref[0] < limit - TOL_MS:
+        return "no"
+    return "either"
+
+def start_state(state, health, outcome, nfail=(0,), run=(0,), last=None, valid=None, refused=None, since=0):
+    """The life cycle of a relay at the start of the judged rounds. nfail and run: the values it can have (failed
+    rounds toward down, failed collect connections toward the next failed round: relay_state_log does not keep them);
+    last: (lo, hi) of its last answered round, or None; valid: (lo, hi) of its validation, or None; refused: (lo, hi)
+    of the first refused round of its current run of refusals, or None; since: no row before this time counts."""
+    return {"state": state, "health": health, "outcome": outcome, "nfail": nfail, "run": run, "last": last,
+            "valid": valid, "refused": refused, "since": since}
+
+def judge_relay(rounds, rows, start, want=None):
+    """The relay_state_log rows (round, to_state, health, round outcome, reason) that the rules of
+    docs/spec/census.md#life-cycle and #health-evidence write for one relay. Each place where the rules allow two
+    answers (the values the log does not keep, a day rule inside TOL_MS, the time a state rule is read at) is a branch;
+    the function returns the distinct row lists of every branch. With want, a branch that writes a row other than the
+    next row of want stops, so the result is [want] when the log is one answer of the rules, else [].
+    rounds: (round, started_ms, finished_ms, status) in time order; rows: the relay's checks rows (dicts); start: see
+    start_state. The readings of the rules:
     - a census connection belongs to the round its `round` column names; a collect row to the slice that holds `at`;
       a live row counts for every slice that overlaps [at, last_at];
     - every fresh connection is one round outcome, in the order of `at`; a slice with a live row and no fresh
-      connection is one answered round;
+      connection is one answered round; a slice stored as unknown is one unknown round for every active relay, and
+      for a dormant relay only when the census checked it in that slice (else either);
     - three failed collect connections in a row are one failed round (each further three one more); an answered or
       limited round, and an unknown slice, end that run;
     - a failed or refused connection while a live row overlaps the slice is limited, unless the dial guard refused it;
+      a 503 without Retry-After with a host socket open is limited when the last answered round is at most 7 days old;
     - "In a row": a failed round adds to the run toward down; an answered or limited round ends it, and so does an
-      unknown round; a refused round neither adds to it nor ends it."""
-    out, run = [], 0
-    for rid, a, b, status in rounds:
-        events = []
-        if status == "unknown":
-            events.append((a, "unknown"))
-            run = 0
-        else:
-            live = any(r["type"] == "live" and r["at"] <= b and r["last_at"] >= a for r in rows)
-            census = [r for r in rows if r["method"] < 128 and r["round"] == rid and r["type"] != "live"]
-            collect = [r for r in rows if r["method"] >= 128 and a <= r["at"] < b and r["type"] != "live"]
-            conns = [(c, False) for c in connections(census)] + [(c, True) for c in connections(collect)]
-            for (op, rd), by_collect in sorted(conns, key=lambda c: c[0][0]["at"]):
-                o = connection_outcome(op, rd)
-                if o is None:
-                    continue
-                if o == "503":
-                    o = "limited" if last_answered is not None and op["at"] - last_answered <= WEEK_MS else "failed"
-                if o == "failed" and by_collect:
-                    run += 1
-                    if run % 3:
-                        continue
-                if o in ("failed", "refused") and live:
-                    o = "limited"
-                o = "failed" if o == "guard" else o
-                if o in ("answered", "limited"):
-                    run = 0
-                if o == "answered":
-                    last_answered = op["at"]
-                events.append((op["at"], o))
-            if not conns and live:
-                events.append((a, "answered"))
-                last_answered = a
-        for _, o in events:
-            new = health
+      unknown round; a refused round neither adds to it nor ends it;
+    - the run of refusals starts at the first refused round; an answered, limited or failed round ends it, an unknown
+      round does not;
+    - at the end of a slice, an active relay goes dormant: `down-7d` when its health is down and its last answered
+      round (else its validation) is 7 days old or more; `refused-30d` when the first refused round of its run is 30
+      days old or more. In a slice where the relay had a round that is not unknown the change must happen; in a slice
+      with no round of the relay, or an unknown one, it may. The change row leaves `active` with health unknown; it may
+      also be the row of the slice's last outcome change (one row for both changes);
+    - a dormant relay: its outcome changes are written with health unknown; an answered round makes it active and up;
+    - an alias or blocked relay is never judged by a round: no row."""
+    since = start["since"]
+    rows = [r for r in rows if r["at"] >= since]
+    branches = {}
+    for nf in start["nfail"]:
+        for rn in start["run"]:
+            b = (start["state"], start["health"], start["outcome"], nf, rn, start["last"], start["refused"], ())
+            branches[b] = b
+    valid = start["valid"]
+
+    def emit(b, row):
+        st, h, o, nf, rn, last, ref, out = b
+        out = out + (row,)
+        if want is not None and (len(out) > len(want) or want[len(out) - 1] != row):
+            return None
+        return (row[1], row[2], row[3], nf, rn, last, ref, out)
+
+    def outcome(b, rid, at, o):
+        """b after one round outcome o at time at (the effects of the life cycle table), or None."""
+        st, h, old, nf, rn, last, ref, out = b
+        if st == "dormant":
             if o == "answered":
-                new, nfail = "up", 0
-            elif o == "failed":
-                nfail = 1 if health in ("up", "unknown") else nfail + 1
-                new = "flaky" if health in ("up", "unknown") else "down" if nfail >= 3 else health
-            elif o in ("limited", "unknown"):
-                nfail = 0
-            if (new, o) != (health, outcome):
-                out.append((rid, new, o))
-            health, outcome = new, o
-    return out
+                return emit((st, h, old, 0, 0, (at, at), None, out), (rid, "active", "up", "answered", ""))
+            if o == old:
+                return b
+            return emit((st, h, old, nf, rn, last, ref, out), (rid, "dormant", "unknown", o, ""))
+        new = h
+        if o == "answered":
+            new, nf, rn, last, ref = "up", 0, 0, (at, at), None
+        elif o == "failed":
+            nf = 1 if h in ("up", "unknown") else nf + 1
+            new = "flaky" if h in ("up", "unknown") else "down" if nf >= 3 else h
+            ref = None
+        elif o == "limited":
+            nf, rn, ref = 0, 0, None
+        elif o == "unknown":
+            nf, rn = 0, 0
+        elif o == "refused" and ref is None:
+            ref = (at, at)
+        b = (st, h, old, nf, rn, last, ref, out)
+        if (new, o) == (h, old):
+            return (st, new, o, nf, rn, last, ref, out)
+        return emit(b, (rid, "active", new, o, ""))
+
+    def dormant(b, rid, b_end, must):
+        """The branches after the state rules at the end of a slice; must: a missed change is wrong."""
+        st, h, o, nf, rn, last, ref, out = b
+        if st != "active":
+            return [b]
+        reasons = []
+        down = age_rule(b_end, last if last is not None else valid, WEEK_MS) if h == "down" else "no"
+        refd = age_rule(b_end, ref, REFUSED_MS) if ref is not None else "no"
+        for reason, verdict in (("down-7d", down), ("refused-30d", refd)):
+            if verdict != "no":
+                reasons.append((reason, verdict == "yes" and must))
+        if not reasons:
+            return [b]
+        res = [] if any(m for _, m in reasons) else [b]
+        for reason, _ in reasons:
+            row = (rid, "dormant", "unknown", o, reason)
+            moved = (st, h, o, 0, 0, last, ref, out)
+            for c in (emit(moved, row),
+                      emit((st, h, o, 0, 0, last, ref, out[:-1]), row) if out and out[-1][0] == rid else None):
+                if c is not None:
+                    res.append(c)
+        return res
+
+    for rid, a, b_end, status in rounds:
+        if b_end <= since:
+            continue
+        live = any(r["type"] == "live" and r["at"] <= b_end and r["last_at"] >= a for r in rows)
+        census = [r for r in rows if r["method"] < 128 and r["round"] == rid and r["type"] != "live"]
+        collect = [r for r in rows if r["method"] >= 128 and a <= r["at"] < b_end and r["type"] != "live"]
+        conns = sorted([(c, False) for c in connections(census)] + [(c, True) for c in connections(collect)],
+                       key=lambda c: c[0][0]["at"])
+        nxt = {}
+        for b in branches.values():
+            st = b[0]
+            if st in ("alias", "blocked"):
+                nxt[b] = b
+                continue
+            cur, own = [b], False
+            if status == "unknown":
+                own = st == "active" or bool(census)
+                cur = [c for c in (outcome(b, rid, a, "unknown"),) if c is not None]
+                if not own:
+                    cur.append(b)
+                ends = []
+                for c in cur:
+                    ends += dormant(c, rid, b_end, False)
+            else:
+                for (op, rd), by_collect in conns:
+                    o = connection_outcome(op, rd)
+                    if o is None:
+                        continue
+                    step = []
+                    for c in cur:
+                        os_ = [o]
+                        if o == "503":
+                            v = age_rule(op["at"], c[5], WEEK_MS + 1) if c[5] is not None else "yes"
+                            os_ = {"yes": ["failed"], "no": ["limited"], "either": ["failed", "limited"]}[v]
+                        for o2 in os_:
+                            cc = c
+                            if o2 == "failed" and by_collect:
+                                rn = cc[4] + 1
+                                cc = cc[:4] + (rn,) + cc[5:]
+                                if rn % 3:
+                                    step.append(cc)
+                                    continue
+                            if o2 in ("failed", "refused") and live:
+                                o2 = "limited"
+                            o2 = "failed" if o2 == "guard" else o2
+                            n = outcome(cc, rid, op["at"], o2)
+                            if n is not None:
+                                step.append(n)
+                    cur = step
+                    own = True
+                if not conns and live:
+                    cur = [c for c in (outcome(c, rid, a, "answered") for c in cur) if c is not None]
+                    own = True
+                ends = []
+                for c in cur:
+                    ends += dormant(c, rid, b_end, own)
+            for e in ends:
+                nxt[e] = e
+        branches = nxt
+        if not branches:
+            break
+    outs = sorted({b[7] for b in branches.values()})
+    if want is not None:
+        return [list(o) for o in outs if len(o) == len(want)]
+    return [list(o) for o in outs]
+
+def life_cycle_before(entries, start, evidence):
+    """The start_state of a relay at RUN_START from its relay_state_log rows before it (at, from, to, health, outcome,
+    reason, round) and evidence: (newest answered read row, newest answered read or live row) of the 8 days before
+    RUN_START, outside unknown slices, or (None, None)."""
+    at, _, st, h, o, _, _ = entries[-1]
+    nfail = (1, 2) if h == "flaky" else (3,) if h == "down" else (0,)
+    run = (0, 1, 2) if st == "active" else (0,)
+    # The last answered round: after the newest log row with outcome answered, before the row after it (or RUN_START).
+    last = None
+    idx = [i for i, e in enumerate(entries) if e[4] == "answered"]
+    if idx:
+        i = idx[-1]
+        lo, hi = entries[i][0], entries[i + 1][0] if i + 1 < len(entries) else start
+        e_read, e_all = evidence
+        lo = max(lo, e_read or lo)
+        hi = min(hi, e_all) if e_all else min(hi, start - 8 * DAY_MS)
+        last = (lo, max(lo, hi))
+    valid = next(((e[0], e[0]) for e in reversed(entries) if e[5] == "validated"), None)
+    # The first refused round of the current run of refusals: unknown rounds neither end nor clear it.
+    refused = None
+    for e in reversed(entries):
+        if e[2] != "active" or e[4] not in ("refused", "unknown"):
+            break
+        if e[4] == "refused":
+            refused = (e[0], e[0])
+    return start_state(st, h, o, nfail, run, last, valid, refused)
 
 def check_states(opt):
     start = run_start(opt.run)
-    rounds = [(int(r), int(a), int(b), st) for r, a, b, st in sql(
+    rounds_all = [(int(r), int(a), int(b), st) for r, a, b, st in sql(
         "SELECT round, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(finished), toString(status) FROM %s.rounds "
-        "WHERE started >= fromUnixTimestamp64Milli(toInt64(%d)) AND finished > started ORDER BY started" % (DB, start))]
+        "WHERE started >= fromUnixTimestamp64Milli(toInt64(%d)) - %d AND finished > started ORDER BY started"
+        % (DB, start, 8 * DAY_MS))]
+    rounds = [r for r in rounds_all if r[1] >= start]
     if not rounds:
         sys.exit("oracle: no finished census round since RUN_START: the census part of the run cannot be judged")
+    judged_ids = {r[0] for r in rounds}
+    horizon = max(r[2] for r in rounds)
+    earlier = {r[0] for r in rounds_all if r[1] < start}
+    # The newest answer of each relay in the 8 days before RUN_START (the 503 rule and down-7d), outside unknown slices.
+    unk = [(a, b) for rid, a, b, st in rounds_all if st == "unknown" and a < start]
+    outside = " AND ".join("NOT (t >= %d AND t < %d)" % (a, b) for a, b in unk) or "1"
+    evidence = {}
+    for relay, e_read, e_all in sql(
+            "SELECT relay, maxIf(t, type = 'read'), max(t) FROM (SELECT relay, toString(type) AS type, "
+            "toUnixTimestamp64Milli(if(type = 'live', ifNull(last_at, at), at)) AS t FROM %s.checks "
+            "WHERE relay != 0 AND at >= fromUnixTimestamp64Milli(toInt64(%d)) - %d AND at < fromUnixTimestamp64Milli(toInt64(%d)) "
+            "AND (type = 'live' OR (type = 'read' AND (toString(status) = 'ok' OR auth_challenge "
+            "OR (toString(status) = 'fail' AND toString(reason) IN (%s))))) "
+            "AND round NOT IN (SELECT round FROM %s.rounds WHERE toString(status) = 'unknown')) WHERE %s GROUP BY relay"
+            % (DB, start, 8 * DAY_MS, start, ", ".join(quote(x) for x in ANSWERS), DB, outside)):
+        evidence[int(relay)] = (int(e_read) or None, int(e_all) or None)
     log = {}
-    for relay, at, f, t, h, o, rid in sql(
+    for relay, at, f, t, h, o, reason, rid in sql(
             "SELECT relay, toUnixTimestamp64Milli(at), toString(from_state), toString(to_state), toString(health), "
-            "toString(round_outcome), round FROM %s.relay_state_log ORDER BY relay, at" % DB):
-        log.setdefault(int(relay), []).append((int(at), f, t, h, o, int(rid)))
+            "toString(round_outcome), reason, round FROM %s.relay_state_log ORDER BY relay, at" % DB):
+        e = log.setdefault(int(relay), [])
+        if not e or e[-1][0] != int(at):   # (relay, at) is the key of the PostgreSQL table: a copy twice is one row
+            e.append((int(at), f, t, h, o, reason, int(rid)))
     rows = {}
     for f in sql("SELECT relay, toString(type), toUnixTimestamp64Milli(at), round, method, toString(status), toString(reason), "
                  "ifNull(http_status, 0), ifNull(retry_after, ''), host_sockets, auth_challenge, "
@@ -649,23 +833,40 @@ def check_states(opt):
         rows.setdefault(int(f[0]), []).append({"type": f[1], "at": int(f[2]), "round": int(f[3]), "method": int(f[4]),
             "status": f[5], "reason": f[6], "http": int(f[7]), "retry": f[8] != "", "sockets": int(f[9]),
             "auth": f[10] == "1", "last_at": int(f[11])})
-    judged, skipped, bad = 0, 0, []
+    judged, user, nostart, changes, bad = 0, 0, 0, {}, []
     for relay, entries in sorted(log.items()):
-        before = [e for e in entries if e[0] < start]
-        during = [e for e in entries if e[0] >= start]
-        if not before or before[-1][2] != "active" or any(e[5] == 0 or e[1] != e[2] or e[2] != "active" for e in during):
-            skipped += 1   # not active at RUN_START, or a state change during the run (validation, a user transition)
+        # Before: the rows before RUN_START and those of the round that ran across it; during: the rows of the judged
+        # rounds and the rows of no round (round 0) since RUN_START. Rows of a round that had not finished are not read.
+        before = [e for e in entries if (e[0] < start and e[6] not in judged_ids) or (e[6] in earlier)]
+        during = [e for e in entries if e[6] in judged_ids or (e[6] == 0 and e[0] >= start)]
+        during = [e for e in during if e[6] != 0 or e[0] <= horizon]
+        since = 0
+        if not before and during and during[0][6] == 0 and during[0][2] == "active" and during[0][5] == "validated":
+            first, during = during[0], during[1:]   # validated in the run: active and unknown from then on
+            st0 = start_state("active", "unknown", "", (0,), (0,), None, (first[0], first[0]), None, first[0])
+        elif before:
+            st0 = life_cycle_before(before, start, evidence.get(relay, (None, None)))
+        else:
+            nostart += 1
             continue
-        h, o = before[-1][3], before[-1][4]
-        answered = [e[0] for e in before if e[4] == "answered"]
-        last = start if o == "answered" else (answered[-1] if answered else None)
-        want = [(e[5], e[3], e[4]) for e in during if e[5] != 0]
-        tries = [judge_relay(rounds, rows.get(relay, []), h, o, n, last) for n in ((1, 2) if h == "flaky" else (0,))]
+        if any(e[6] == 0 for e in during):
+            user += 1   # a transition of the user in the run (relay add, block, unblock): no rule of a round computes it
+            continue
+        want = [(e[6], e[2], e[3], e[4], e[5] if e[2] == "dormant" and e[1] == "active" else "") for e in during]
         judged += 1
-        if want not in tries:
-            bad.append((relay, want, tries[0]))
-    print("oracle states: %d census rounds since RUN_START (%d unknown); %d active relays judged, %d left out (not active at "
-          "RUN_START or a state change in the run); %d differ" % (len(rounds), sum(r[3] == "unknown" for r in rounds), judged, skipped, len(bad)))
+        prev = st0["state"]
+        for w in want:
+            if w[1] != prev:
+                k = w[4] or "%s to %s" % (prev, w[1])
+                changes[k] = changes.get(k, 0) + 1
+            prev = w[1]
+        if not judge_relay(rounds, rows.get(relay, []), st0, want):
+            got = judge_relay(rounds, rows.get(relay, []), st0)
+            bad.append((relay, want, got[0] if got else []))
+    print("oracle states: %d census rounds since RUN_START (%d unknown); %d relays judged, state changes judged: %s; left "
+          "out: %d with a transition of the user in the run, %d with no state before RUN_START; %d differ"
+          % (len(rounds), sum(r[3] == "unknown" for r in rounds), judged,
+             ", ".join("%s %d" % kv for kv in sorted(changes.items())) or "none", user, nostart, len(bad)))
     for relay, want, got in bad[:20]:
         print("differ   relay %d: relay_state_log %s · computed %s" % (relay, want[:6], got[:6]))
     sys.exit(0 if judged and not bad else 1)
@@ -721,33 +922,76 @@ def self_test():
     def row(t, at, rnd=0, method=128, status="ok", reason="", http=0, retry=False, sockets=0, auth=False, last=None):
         return {"type": t, "at": at, "round": rnd, "method": method, "status": status, "reason": reason, "http": http,
                 "retry": retry, "sockets": sockets, "auth": auth, "last_at": at if last is None else last}
+    def jr(rounds, rows, health, outcome, nfail, last):
+        """The one row list of the rules, as (round, health, outcome)."""
+        outs = judge_relay(rounds, rows, start_state("active", health, outcome, (nfail,), (0,),
+                                                     None if last is None else (last, last), (0, 0)))
+        assert len(outs) == 1, outs
+        return [(r[0], r[2], r[3]) for r in outs[0]]
     fail3 = [row("open", 10000 * i, status="fail", reason="timeout") for i in (1, 2, 3)]
-    assert judge_relay(rds[:1], fail3, "up", "answered", 0, None) == [(1, "flaky", "failed")], "3 collect failures are one round"
-    assert judge_relay(rds[:1], fail3[:2], "up", "answered", 0, None) == [], "2 collect failures are no round"
+    assert jr(rds[:1], fail3, "up", "answered", 0, None) == [(1, "flaky", "failed")], "3 collect failures are one round"
+    assert jr(rds[:1], fail3[:2], "up", "answered", 0, None) == [], "2 collect failures are no round"
     census = [row("open", 310000, 2, 1), row("read", 310500, 2, 1, status="fail", reason="auth-required")]
-    assert judge_relay(rds[:2], fail3 + census, "up", "answered", 0, None) == [(1, "flaky", "failed"), (2, "up", "answered")]
+    assert jr(rds[:2], fail3 + census, "up", "answered", 0, None) == [(1, "flaky", "failed"), (2, "up", "answered")]
     unknown = [row("open", 610000 + 1000 * i, status="fail", reason="timeout") for i in range(9)]
-    assert judge_relay(rds[2:3], unknown, "up", "answered", 0, None) == [(3, "up", "unknown")], "an unknown slice judges nothing"
+    assert jr(rds[2:3], unknown, "up", "answered", 0, None) == [(3, "up", "unknown")], "an unknown slice judges nothing"
     refused = [row("open", 910000, 4, 1, status="fail", reason="http", http=429)]
-    assert judge_relay(rds[3:4], refused, "up", "answered", 0, None) == [(4, "up", "refused")], "a refusal moves no health"
+    assert jr(rds[3:4], refused, "up", "answered", 0, None) == [(4, "up", "refused")], "a refusal moves no health"
     live = [row("live", 1000000, last=1100000)]
-    assert judge_relay(rds[3:4], refused + live, "up", "answered", 0, None) == [(4, "up", "limited")], "a live row makes it limited"
-    assert judge_relay(rds[3:4], live, "flaky", "failed", 1, None) == [(4, "up", "answered")], "a live slice is answered"
+    assert jr(rds[3:4], refused + live, "up", "answered", 0, None) == [(4, "up", "limited")], "a live row makes it limited"
+    assert jr(rds[3:4], live, "flaky", "failed", 1, None) == [(4, "up", "answered")], "a live slice is answered"
     downs = [row("open", 1210000 + 1000 * i, status="fail", reason="port-closed") for i in range(6)]
-    assert judge_relay(rds[4:5], downs, "flaky", "failed", 1, None) == [(5, "down", "failed")], "flaky to down at 3 rounds"
+    assert jr(rds[4:5], downs, "flaky", "failed", 1, None) == [(5, "down", "failed")], "flaky to down at 3 rounds"
     b503 = [row("open", 1210000, 5, 1, status="fail", reason="http", http=503, sockets=2)]
-    assert judge_relay(rds[4:5], b503, "up", "answered", 0, 1000000) == [(5, "up", "limited")], "503 with a socket: limited"
-    assert judge_relay(rds[4:5], b503, "up", "answered", 0, None) == [(5, "flaky", "failed")], "503 after 7 days: failed"
+    assert jr(rds[4:5], b503, "up", "answered", 0, 1000000) == [(5, "up", "limited")], "503 with a socket: limited"
+    assert jr(rds[4:5], b503, "up", "answered", 0, None) == [(5, "flaky", "failed")], "503 after 7 days: failed"
     # In a row (docs/spec/census.md#life-cycle): a limited round ends the run toward down, a refused round does not.
     r3 = rds[3:5] + [(6, 1500000, 1800000, "ok")]
     c = lambda at, rnd, **k: row("open", at, rnd, 1, status="fail", **k)
     lim = [c(910000, 4, reason="timeout"), c(1210000, 5, reason="timeout"), row("live", 1250000, last=1260000),
            c(1510000, 6, reason="timeout")]
-    assert judge_relay(r3, lim, "flaky", "failed", 1, None) == [(5, "flaky", "limited"), (6, "flaky", "failed")], \
+    assert jr(r3, lim, "flaky", "failed", 1, None) == [(5, "flaky", "limited"), (6, "flaky", "failed")], \
         "a limited round ends the run: no down"
     ref = [c(910000, 4, reason="timeout"), c(1210000, 5, reason="http", http=429), c(1510000, 6, reason="timeout")]
-    assert judge_relay(r3, ref, "flaky", "failed", 1, None) == [(5, "flaky", "refused"), (6, "down", "failed")], \
+    assert jr(r3, ref, "flaky", "failed", 1, None) == [(5, "flaky", "refused"), (6, "down", "failed")], \
         "a refused round leaves the run"
+    # State changes (docs/spec/census.md#life-cycle): down-7d, refused-30d, the return of a dormant relay.
+    T = 40 * DAY_MS   # the rounds of these cases start 40 days after the epoch of the test
+    rd = [(7, T, T + 300000, "ok"), (8, T + 300000, T + 600000, "ok")]
+    fail_c = [c(T + 10000, 7, reason="timeout")]
+    st = lambda **k: start_state(**dict({"state": "active", "health": "down", "outcome": "failed", "nfail": (3,)}, **k))
+    d7 = [(7, "dormant", "unknown", "failed", "down-7d")]
+    assert judge_relay(rd[:1], fail_c, st(last=(T - 8 * DAY_MS,) * 2)) == [d7], "down 8 days after its last answer: dormant"
+    assert judge_relay(rd[:1], fail_c, st(last=(T - DAY_MS,) * 2)) == [[]], "down a day after its last answer: active"
+    assert judge_relay(rd[:1], fail_c, st(last=(T - DAY_MS,) * 2), want=d7) == [], "a down-7d after one day is wrong"
+    assert judge_relay(rd[:1], [], st(last=(T - 8 * DAY_MS,) * 2)) == [[], d7], "no round of its own in the slice: either"
+    assert judge_relay(rd[:1], fail_c, st(last=None, valid=(T - 9 * DAY_MS,) * 2)) == [d7], "never answered: from validation"
+    assert judge_relay(rd[:1], fail_c, st(last=(T - 7 * DAY_MS + 60000,) * 2)) == [[], d7], "inside the margin: either"
+    two = judge_relay(rd[:1], fail_c, st(health="flaky", nfail=(2,), last=(T - 8 * DAY_MS,) * 2))
+    assert two == [[(7, "active", "down", "failed", ""), d7[0]], d7], "one row for both changes, or two rows"
+    r30 = [(7, "dormant", "unknown", "refused", "refused-30d")]
+    ref_c = [c(T + 10000, 7, reason="http", http=429)]
+    up = lambda **k: st(health="up", outcome="refused", nfail=(0,), **k)
+    assert judge_relay(rd[:1], ref_c, up(refused=(T - 31 * DAY_MS,) * 2)) == [r30], "refused for 31 days: dormant"
+    assert judge_relay(rd[:1], ref_c, up(refused=(T - DAY_MS,) * 2), want=r30) == [], "a refused-30d after one day is wrong"
+    assert judge_relay(rd[:1], fail_c, up(refused=(T - 31 * DAY_MS,) * 2)) == [[(7, "active", "flaky", "failed", "")]], \
+        "a failed round ends the run of refusals"
+    unk = [(7, T, T + 300000, "unknown"), (8, T + 300000, T + 600000, "ok")]
+    assert judge_relay(unk, [c(T + 310000, 8, reason="http", http=429)], up(refused=(T - 31 * DAY_MS,) * 2)) \
+        == [[(7, "active", "up", "unknown", ""), (7, "dormant", "unknown", "unknown", "refused-30d"),
+             (8, "dormant", "unknown", "refused", "")],
+            [(7, "active", "up", "unknown", ""), (8, "active", "up", "refused", ""), (8, "dormant", "unknown", "refused", "refused-30d")],
+            [(7, "active", "up", "unknown", ""), (8, "dormant", "unknown", "refused", "refused-30d")],
+            [(7, "dormant", "unknown", "unknown", "refused-30d"), (8, "dormant", "unknown", "refused", "")]], \
+        "an unknown round keeps the run of refusals; in it the change may come, in the next refused round it must"
+    dor = lambda **k: start_state(**dict({"state": "dormant", "health": "unknown", "outcome": "failed"}, **k))
+    ok_c = [row("open", T + 10000, 7, 1), row("read", T + 10500, 7, 1)]
+    assert judge_relay(rd[:1], ok_c, dor()) == [[(7, "active", "up", "answered", "")]], "a dormant relay that answers is active"
+    assert judge_relay(rd[:1], fail_c, dor()) == [[]], "a dormant relay that fails again writes nothing"
+    assert judge_relay(rd[:1], ref_c, dor()) == [[(7, "dormant", "unknown", "refused", "")]], "a new outcome of a dormant relay"
+    assert judge_relay(rd, ok_c + fail_c, start_state("alias", "unknown", "")) == [[]], "an alias is never judged by a round"
+    assert judge_relay(rd[:1], fail_c, st(health="flaky", nfail=(1, 2), last=(T - DAY_MS,) * 2)) == \
+        [[], [(7, "active", "down", "failed", "")]], "the failed rounds of a flaky relay: the log does not keep them"
     print("oracle self-test ok")
 
 def main():
