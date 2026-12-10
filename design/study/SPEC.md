@@ -1,10 +1,10 @@
-# BigBrotr product design: the specimen (stage 1)
+# BigBrotr product design: the specimen
 
 Working name of the design: **Plain Sight**. The name is internal. It never appears in the product.
 
 This file holds the rules behind the specimen pages, the decisions with their reasons, and the critique of the earlier material. The pages show the rules; they must not contradict this file. Values are in `system/tokens.css`. Names and interfaces are on the page `names.html`, which is the contract for them.
 
-Status: a proposal for the owner. Nothing here is approved yet. Every number on the pages is a mockup unless it is marked measured.
+Status: the owner approved the direction. Stage 2 builds the full system in it. Every number on the pages is a mockup unless it is marked measured.
 
 - [1. The direction](#1-the-direction)
 - [2. The seven rules](#2-the-seven-rules)
@@ -161,22 +161,22 @@ The pages are real HTML documents in `product/`. The page `web.html` shows them 
 - **Sizes.** The product stylesheet is about 91 KB (about 21 KB compressed): tokens, base, signs, charts, web and documents in one file, and a product page links nothing else. Every rule for the document pages is under the class `docs`. The six font files are 111 KB.
 - **Frames.** `web.html` and `docs.html` show the pages in frames. A frame is at scale 1 from a 1420 px window; a smaller frame says its scale in its label. A frame is exactly as tall as its page. The README is drawn with the values of GitHub in both themes, beside its source.
 - **The API index** lists full paths, and the entry that the URL names is marked.
-- **A specimen says so once.** The footer of every page says that every number is a mockup; a block marks only what is measured.
+- **A product page says once that it is a specimen**, in its footer: "every number on this page is a mockup". Its blocks carry no tag. A specimen page mixes measured and designed numbers, so each block there says which it is.
 - **Not designed yet**: the coverage page, the author page, search results, the full session list, print (rules exist, pages were not printed).
 
 ## 11. Data graphics
 
 The page `data.html` shows each chart form with its rules, at the wide and the narrow form, light and dark. `tools/charts.py` draws every chart as SVG from `tools/chart_data.py`, as the server will; a page holds a marker `<!-- chart:NAME -->` and the build fills it. In short:
 
-- **A chart answers one question**, written above it. The forms are few: the arrival strip (when each relay first had an event), the time series (one or a few series), columns per day, coverage bands (which sessions cover which time), relay health (check × day, with the lens forms), distributions (bins that double; small multiples on a log axis), the overlap matrix, the meter, the sparkline in a table cell.
+- **A chart answers one question**, written above it. The forms are few: the arrival strip (when each relay first had an event), the time series (one or a few series), columns per day, coverage bands (which sessions cover which time), relay health (check × day, with the lens forms), distributions (bins that double; small multiples on a log axis), the overlap matrix, the meter, the sparkline in a table cell. There is one meter: 8 px, square, with the parts ok (solid), none (outline) and unknown (hatch); the share is in the text. A chart draws unknown time as one hatched shape per run, at least 10 px wide.
 - **Not recorded is hatched and named.** A time with no session is never zero and never a line across the gap. The reason stands on the hatch.
 - **Nothing is smoothed.** A line joins the measured points. Counts start at zero. A log scale says "log scale".
 - **Arrival is measured from the first sighting**, a time BigBrotr measured, not from `created_at`, a time the author wrote. The x axis is `log10(1 + t / 0.1 s)`, so the first sighting has a place at 0. Offsets read as on the terminal: `first`, `+0.612 s`, `+11.080 s`, `+1 min 36 s`.
 - **The method is a shape**: `live` circle, `req` square, `neg` diamond, `import` triangle, all filled. Colour repeats the shape; it never works alone.
 - **Coverage**: `seen` when the relay had the event; `not_seen` only when a `req` or `neg` session ended `ok` over the event's `created_at`; else `unknown` with its reason. A live session proves arrival, not absence.
-- **Direct labels, no legend box.** The last value of a series has its exact figure. Text is ink or muted, never a data colour. Violet marks only the selected thing. Time is UTC and the axis says so. Horizontal hairlines only.
+- **Direct labels, no legend box.** The last value of a series has its exact figure. Text is ink or muted, never a data colour. Violet marks only the selected thing. Time is UTC and the axis says so. Grid lines cross the value axis only: horizontal for a value on y, vertical for time on x in a chart of rows. Never both.
 - **Every chart has "The numbers"**: a table with the same data in a disclosure, and a source line with the views, "as of", the JSON address and the SQL.
-- **One name, two forms.** A container query at 600 px switches the wide form to the narrow one, which is drawn for 390 px and is not the wide one made small.
+- **One name, two forms.** A container query at 720 px switches the wide form to the narrow one, which holds from a box of 236 px and is not the wide one made small. The words of a chart (the question, the axis names, the caption) are HTML, so they wrap; `charts.py` fails when two texts of a chart overlap or a text leaves its figure.
 - **The palette is measured.** Six data colours and one for "other", per theme, in `tokens.css`. `charts.py --palette` computes the difference of each pair (OKLab ΔE × 100) for normal vision and for protan, deutan and tritan simulation (Machado, Oliveira, Fernandes 2009, severity 1.0), and the contrast on both grounds. Floors: 15 for normal vision, 8 under simulation, 6 among the four methods (which also differ by shape); every colour is at least 3:1 on the page and the surface. Worst adjacent pair: tritan `--d2` and `--d3`, 8.5 in light and 9.1 in dark. No data colour is a violet: `--d6` (tor) is a blue, 30° of hue from the accent in light and 26° in dark. Of the 21 pairs, some are under the floor and never sit next to each other: in light 2 for normal vision, 1 protan, 2 deutan, 1 tritan; in dark 5, 1, 2, 2 (the data page prints them). The page says "passes these measured floors", never "colour-blind safe".
 - **The ramp** `--q1` to `--q5` is a slate grey with even steps of lightness, so that a step is never read as one of the data colours (at least 8 apart from each of them); text on a step uses `--qN-ink` and keeps 4.5:1.
 - **A chart has states**, drawn on the data page: one row, the normal case, dense (the first rows, then a count of the rest), a row selected by the URL, keyboard focus, provenance off, the id index incomplete, an engine that does not answer, and empty.

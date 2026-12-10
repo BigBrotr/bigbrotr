@@ -2025,7 +2025,7 @@ def src_line(entry, name=""):
         link = (f'<a href="{esc(href)}">JSON</a>' if href else "") + (f"<details><summary>SQL</summary><pre>{esc(sql)}</pre></details>" if sql else "")
     else:
         link = '<a href="#">JSON</a>'
-    return f'<div class="src">{views}{asof_s}{link}<span class="tag mock">mockup</span></div>'
+    return f'<div class="src">{views}{asof_s}{link}{MOCK_TAG}</div>'
 
 
 def split_name(name):
@@ -2068,7 +2068,12 @@ def figure(name, counter):
 MARK_RE = re.compile(r"(<!-- chart:([a-z0-9-]+) -->)(.*?)(<!-- /chart:\2 -->)", re.S)
 
 
-def render_page(text):
+MOCK_TAG = '<span class="tag mock">mockup</span>'
+
+
+def render_page(text, product=False):
+    """A product page says once, in its footer, that its numbers are a mockup: its charts carry no tag.
+    A specimen page mixes measured and designed numbers: each chart says which it is."""
     unknown = []
     counter = [0]
 
@@ -2078,7 +2083,7 @@ def render_page(text):
         if body is None:
             unknown.append(mo.group(2))
             return mo.group(0)
-        return mo.group(1) + "\n" + body + "\n" + mo.group(4)
+        return mo.group(1) + "\n" + (body.replace(MOCK_TAG, "") if product else body) + "\n" + mo.group(4)
     return MARK_RE.sub(rep, text), unknown
 
 
@@ -2209,7 +2214,7 @@ def main(argv):
     stale, bad = [], []
     for p in pages():
         old = p.read_text()
-        new, unknown = render_page(old)
+        new, unknown = render_page(old, product=p.parent.name == "product")
         bad += [f"{p.relative_to(STUDY)}: unknown chart '{u_}'" for u_ in unknown]
         bad += [f"{p.relative_to(STUDY)}: id '{i}' is not unique" for i in duplicate_ids(new)]
         if new != old:
