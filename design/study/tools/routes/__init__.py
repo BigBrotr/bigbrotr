@@ -7,7 +7,9 @@ head and the sheet of signs. A product page that no module makes fails the check
 import importlib
 
 MODULES = ["home", "go", "status", "relays", "relay", "event", "events", "author", "coverage", "stats", "places",
-           "operator", "errors"]
+           "operator", "errors",
+           # the routes of later stages: search (v0.9), the analytics pages (v0.8), reach, zaps and rank (v0.10)
+           "search", "analytics", "graph"]
 DOCS = {"api-docs.html", "api-problems.html", "docs-article.html"}
 
 

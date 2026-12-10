@@ -699,7 +699,7 @@ ENDS = [(1, "1 s"), (10, "10 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"),
         (3600, "1 h"), (6 * 3600, "6 h"), (86400, "1 d"), (7 * 86400, "7 d"), (30 * 86400, "30 d")]
 LOG_TICKS = [(0, "0"), (0.1, "0.1 s"), (1, "1 s"), (10, "10 s"), (60, "1 min"), (600, "10 min"), (3600, "1 h"),
              (86400, "1 d"), (7 * 86400, "7 d")]
-COV_STATE = {"served": "ok", "announced": "part", "absent": "none", "unknown": "unknown"}
+COV_STATE = {"served": "ok", "announced": "open", "absent": "none", "unknown": "unknown"}
 # the timeline of the event page (web.md#event): time after created_at, ticks at 1 s, 1 min, 1 h, 1 d, live only
 CREATED_TICKS = [(0, "0"), (1, "1 s"), (60, "1 min"), (3600, "1 h"), (86400, "1 d")]
 
@@ -804,7 +804,7 @@ def arrival(d, uid, narrow):
             out.append(row_open(uid + "w", relay, d, TOP + i * RH, RH, PL, PR, yc + 4.5, labels[i]))
             if unrec:                                   # the time with no provenance, hatched on the strip of every row
                 out.append(span_rect(f(unrec[0]), f(unrec[1]), yc - 8, 16, "hatchbox", (0, 0), hatch(uid), unrec[2]))
-            if cov in ("served", "announced"):
+            if cov in ("served", "announced") or (cov == "absent" and off is not None):
                 x = f(off)
                 when = d["first_seen"] if origin == "first" else d["created_at"]
                 tip = f"{relay} · {method} · first seen {stamp_ms(when + timedelta(seconds=off))} · {o_text(off)}"
@@ -865,7 +865,7 @@ def arrival(d, uid, narrow):
         k_note = len(wrap_rich(note, WN)) if note else 0
         row_h = RH + (k_note * 16 + 6 if note else 0)
         fy = y + 13                         # the figures stand beside the name; under it when both do not fit at 236 px
-        if cov in ("served", "announced"):
+        if cov in ("served", "announced") or (cov == "absent" and off is not None):
             fw = sum(tw(a, 12, "mono") + tw(" " + b, 12, "text") for a, b in (o_parts(off) or [])) + tw("  " + method, 12, "mono")
             fw += tw("first", 12, "text") if not o_parts(off) else tw(" ", 12, "mono") * (len(o_parts(off)) - 1)
             if tw(lab, 13, "mono") + 12 + fw > NARROW_MIN:
@@ -873,7 +873,7 @@ def arrival(d, uid, narrow):
         body.append(row_open(uid + "n", relay, d, y, row_h, M, M, y + 13, lab, edge=True))
         if unrec:
             body.append(span_rect(f(unrec[0]), f(unrec[1]), ys - 6, 12, "hatchbox", (0, 0), hatch(uid), unrec[2]))
-        if cov in ("served", "announced"):
+        if cov in ("served", "announced") or (cov == "absent" and off is not None):
             x = f(off)
             body.append(T("text", o_svg(off) + span("  " + method, "meth"), x=R, dx=str(M), y=num(fy), text_anchor="end"))
             body.append(track(ys))
@@ -1369,14 +1369,14 @@ def columns(d, uid, narrow):
     pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
     TOP, PH = 24 if narrow else 12, d.get("height", 150) if not narrow else 120
     top, step = nice_max(max(vals) * 1.04, 3)
-    scale, unit = (1e6, "M") if top >= 3e6 else ((1e3, "k") if top >= 3e3 else (1, ""))
+    scale, unit = (1e6, "M") if top >= 1e6 else ((1e3, "k") if top >= 3e3 else (1, ""))
     sy = lambda v: TOP + PH - v / top * PH
     out = []
     for i in range(int(round(top / step)) + 1):
         v = i * step
         yy = math.floor(sy(v)) + .5
         out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
-        lab = "0" if v == 0 else (qsvg(f"{v / scale:,.0f}", unit, None) if unit else f"{v:,.0f}")
+        lab = "0" if v == 0 else (qsvg(f"{v / scale:,.1f}".removesuffix(".0"), unit, None) if unit else f"{v:,.0f}")
         out.append(T("text", lab, x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
     first_part, last_part = d.get("partial_first"), d.get("partial_last")
     for i, (day, v) in enumerate(zip(days, vals)):
@@ -1846,7 +1846,7 @@ def meter_html(d, uid):
     seen, ann, ns, unk = d["served"], d.get("announced", 0), d["absent"], d["unknown"]
     tot = seen + ann + ns + unk
     why = ", ".join(f"{k} {n(v)}" for k, v in d.get("reasons", {}).items())
-    parts = [("ok", seen, f"served {seen:,}"), ("part", ann, f"announced {ann:,}"), ("none", ns, f"absent {ns:,}"),
+    parts = [("ok", seen, f"served {seen:,}"), ("open", ann, f"announced {ann:,}"), ("none", ns, f"absent {ns:,}"),
              ("unknown", unk, f"unknown {unk:,}" + (f" · {why}" if why else ""))]
     bar = "".join(f'<i class="{c}" style="flex:{v} 1 0" title="{esc(t)}"></i>' for c, v, t in parts if v)
     s = f'<div class="meter" role="img" aria-label="Presence over {tot:,} collected relays">{bar}</div>'
@@ -1856,7 +1856,7 @@ def meter_html(d, uid):
                 f'<span class="unit">(</span>{q(f"{v / tot * 100:.1f}", "%")}<span class="unit">)</span></span>')
     reasons = "".join(f'<span class="kp"><code>{esc(k)}</code> <span class="d">{n(v)}</span></span>' for k, v in d.get("reasons", {}).items())
     legend = (f'<p class="chart-key meter-key">{item("ok", "served", seen)}'
-              + (item("part", "announced", ann) if ann else "") + f'{item("none", "absent", ns)}'
+              + (item("open", "announced", ann) if ann else "") + f'{item("none", "absent", ns)}'
               f'{item("unknown", "unknown", unk)}</p>'
               + (f'<p class="chart-key meter-key"><span class="unit">unknown, by reason:</span> {reasons}</p>' if reasons else ""))
     return s + legend
@@ -2195,16 +2195,288 @@ def palette_ramp(m):
 # =====================================================================================
 # forms of the event, events and author pages
 # =====================================================================================
+def months(d, uid, narrow):
+    """Columns per month (the activity of an author): a tick at each January, and the last month always."""
+    ms, vals = d["months"], d["values"]
+    nm = len(ms)
+    PL = 44 if not narrow else 40
+    PR = 0 if narrow else 64
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    TOP, PH = (24, 110) if narrow else (12, d.get("height", 120))
+    top, step = nice_max(max(vals) * 1.04, 3)
+    sy = lambda v: TOP + PH - v / top * PH
+    out = []
+    for i in range(int(round(top / step)) + 1):
+        v = i * step
+        yy = math.floor(sy(v)) + .5
+        out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
+        out.append(T("text", f"{v:,.0f}", x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    for i, (m, v) in enumerate(zip(ms, vals)):
+        c = (i + .5) / nm
+        half = "calc(%s * 0.62)" % pc(.5 / nm)
+        st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
+        if v:
+            out.append(T("rect", title(f"{m} · {v:,} {d.get('tip', 'events')}"), style=st, y=num(sy(v)), height=num(v / top * PH), cls="bar"))
+    last = vals[-1]
+    if narrow:
+        out.append(T("text", span(f"{last:,}", "val"), x="100%", dx="-1", y=num(TOP - 8), text_anchor="end"))
+    else:
+        out.append(T("text", span(f"{last:,}", "val"), x="100%", dx="10", y=num(sy(last) + 4)))
+    base = TOP + PH + .5
+    ticks = []
+    for i, m in enumerate(ms[:-1]):
+        if m.endswith("-01") and (nm - 1 - i) * pmin / nm >= 56:
+            ticks.append(((i + .5) / nm, m[:4], "middle"))
+    ticks.append(((nm - .5) / nm, ms[-1], tick_anchor((nm - .5) / nm, ms[-1], pmin), True))
+    out.append(axis_time(ticks, base))
+    return svg("".join(out), base + 22, (PL, PR), "ch-cols" + (" n" if narrow else ""), d.get("what", "Events per month"), uid,
+               above=d.get("above", "events"), below=rich_html(d.get("below", "created_at month (UTC)")))
+
+
+def months_parts(d):
+    rows = [[m, n(v)] for m, v in zip(d["months"], d["values"])]
+    return {"table": table([d.get("col_month", "Month"), d.get("col_value", "Events")], rows, num_cols=(1,))}
+
 
 
 # =====================================================================================
 # forms of the relays, relay, coverage and map pages
 # =====================================================================================
+OUTCOMES = [("answered", "seg-ans"), ("limited", "seg-lim"), ("refused", "seg-ref"), ("failed", "seg-fail")]
+SEG_MIN = 2     # a part of a day that is not zero is at least 2 px high
+
+
+def relay_health(d, uid, narrow):
+    """The health of one relay over 30 days (web.md#relay): the census rounds of each day by outcome (answered,
+    limited, refused, failed; unknown is hatched), then the daily medians of the open and read checks. A day with no
+    rounds is hatched whole: the census did not look, so nothing is drawn that could read as a failure."""
+    days, rounds = d["days"], d["rounds"]
+    nd = len(days)
+    PL, PR = (44, 112) if not narrow else (40, 0)
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    SH, TOP = 40, 4
+    out = []
+    for i, r in enumerate(rounds):
+        f0, f1 = i / nd, (i + 1) / nd
+        x = f"calc({pc((f0 + f1) / 2)} - {pc(.31 / nd)})"
+        w = f"calc({pc(.62 / nd)})"
+        if r is None:
+            out.append(span_rect(f0, f1, TOP, SH, "plate", (0, 0), None, None, minw=HATCH_MIN))
+            out.append(span_rect(f0, f1, TOP, SH, "hatchbox", (0, 0), hatch(uid + "a"), f"{days[i]:%Y-%m-%d} · {d['stopped']}", minw=HATCH_MIN))
+            continue
+        total = sum(r.values())
+        tip = f"{days[i]:%Y-%m-%d} · " + " · ".join(f"{k} {r[k]}" for k in ("answered", "limited", "refused", "failed", "unknown"))
+        parts = [(k, c, r[k]) for k, c in OUTCOMES + [("unknown", "seg-unk")] if r[k]]
+        hs = [max(SEG_MIN, v / total * SH) if k != "answered" else v / total * SH for k, c, v in parts]
+        extra = sum(hs) - SH                         # the small parts took their 2 px from the answered part
+        if extra > 0 and parts[0][0] == "answered":
+            hs[0] -= extra
+        y = TOP + SH
+        for (k, c, v), h in zip(parts, hs):
+            y -= h
+            out.append(T("rect", title(tip), style=f"x:{x};width:{w}", y=num(y), height=num(h), cls=c))
+    base = TOP + SH + .5
+    out.append(hline(base, "0", "100%", "axis"))
+    if not narrow:
+        out.append(T("text", "rounds", x=num(-PL), y=num(TOP + SH / 2 + 4), cls="lab sm"))
+        last = rounds[-1]
+        out.append(T("text", span(f"{last['answered']}", "val") + span(f" of {sum(last.values())}", "word"), x="100%", dx="12", y=num(TOP + 12)))
+        out.append(T("text", span("answered", "word"), x="100%", dx="12", y=num(TOP + 28)))
+    strip = svg("".join(out), base + 4, (PL, PR), "ch-rh" + (" n" if narrow else ""), f"Census rounds of {d['relay']} per day", uid + "a",
+                above="census rounds per day, by outcome" if narrow else "")
+
+    out = []
+    y0, PH = 8, 84
+    vals = [v for s in ("open", "read") for v in d[s] if v is not None]
+    top, step = nice_max(max(vals) * 1.05, 3)
+    sy = lambda v: y0 + PH - v / top * PH
+    for k in range(int(round(top / step)) + 1):
+        v = k * step
+        yy = math.floor(sy(v)) + .5
+        out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
+        out.append(txt(num(-8), yy + 4, f"{v:,.0f}", "tick", "end"))
+    i = 0
+    while i < nd:
+        if d["open"][i] is None:
+            j = i
+            while j < nd and d["open"][j] is None:
+                j += 1
+            out.append(span_rect(i / nd, j / nd, y0, PH, "hatchbox", (0, 0), hatch(uid + "b"), f"{days[i]:%Y-%m-%d} · {d['stopped']}",
+                                 minw=HATCH_MIN))
+            i = j
+        i += 1
+
+    def path(series):
+        segs, cur = [], []
+        for k, v in enumerate(series):
+            if v is None:
+                if cur:
+                    segs.append(cur)
+                cur = []
+            else:
+                cur.append((k + .5, top - v))
+        if cur:
+            segs.append(cur)
+        return " ".join("M" + " L".join(f"{x:.2f} {yv:.1f}" for x, yv in s) for s in segs)
+    out.append(f'<svg x="0" y="{num(y0)}" width="100%" height="{PH}" viewBox="0 0 {nd} {top:.0f}" preserveAspectRatio="none" overflow="visible">'
+               f'<path d="{path(d["read"])}" class="line l-read"/><path d="{path(d["open"])}" class="line l-open"/></svg>')
+    xl = pc((nd - .5) / nd)
+    have_last = d["open"][-1] is not None
+    if have_last:
+        yo, yr = sy(d["open"][-1]), sy(d["read"][-1])
+        out.append(at(xl, yr, '<circle r="3" class="dot-read"/>'))
+        out.append(at(xl, yo, '<circle r="3.5" class="dot-open"/>'))
+    if not narrow and have_last:
+        a_, b_ = yr + 4, yo + 4
+        if b_ - a_ < 14:
+            a_ = b_ - 14
+        out.append(T("text", span("read ", "word") + qsvg(f"{d['read'][-1]:,}", "ms"), x="100%", dx="12", y=num(a_)))
+        out.append(T("text", span("open ", "word") + qsvg(f"{d['open'][-1]:,}", "ms"), x="100%", dx="12", y=num(b_)))
+    base = y0 + PH + .5
+    out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
+    above = "<code>open</code> and <code>read</code>, median per day, in ms"
+    if narrow and have_last:
+        above += f'; on <span class="d">{days[-1]:%m-%d}</span> open {q(d["open"][-1], "ms")}, read {q(d["read"][-1], "ms")}'
+    rtt_svg = svg("".join(out), base + 22, (PL, PR), "ch-rh" + (" n" if narrow else ""), f"Open and read times of {d['relay']}", uid + "b",
+                  above=above, below=rich_html(d["below"]))
+    return strip + rtt_svg
+
+
+def relay_health_parts(d, uid):
+    def sw(cls):
+        if cls == "hatch":
+            return (f'<svg class="ch ch-key" width="12" height="12" aria-hidden="true">{pattern(uid + "k")}'
+                    f'<rect width="12" height="12" class="hatchbox" fill="{hatch(uid + "k")}"/></svg>')
+        return f'<svg class="ch ch-key" width="12" height="12" aria-hidden="true"><rect width="12" height="12" class="{cls}"/></svg>'
+
+    def ln(cls):
+        return f'<svg class="ch ch-key" width="20" height="12" aria-hidden="true"><path d="M0 6H20" class="line {cls}"/></svg>'
+    key = ('<p class="chart-key">' + "".join(f'<span class="kp">{sw(c)}{k}</span>' for k, c in OUTCOMES + [("unknown", "seg-unk")])
+           + f'<span class="kp">{sw("hatch")}no round: the census did not run</span>'
+           + f'<span class="kp">{ln("l-open")}<code>open</code></span><span class="kp">{ln("l-read")}<code>read</code></span></p>')
+    rows = []
+    for day, r, o, rd in zip(d["days"], d["rounds"], d["open"], d["read"]):
+        if r is None:
+            rows.append([day.strftime("%Y-%m-%d"), ("–", "num"), ("–", "num"), ("–", "num"), ("–", "num"), ("–", "num"), ("–", "num"),
+                         (esc(d["stopped"]), "w unk"), ""])
+            continue
+        rows.append([day.strftime("%Y-%m-%d"), n(sum(r.values())), n(r["answered"]), n(r["limited"]), n(r["refused"]), n(r["failed"]),
+                     n(r["unknown"]), q(f"{o:,}", "ms") if o is not None else ("–", "num"),
+                     q(f"{rd:,}", "ms") if rd is not None else ("–", "num")])
+    return {"key": key,
+            "table": table(["Day", "Rounds", "Answered", "Limited", "Refused", "Failed", "Unknown", "Open, p50", "Read, p50"], rows,
+                           num_cols=(1, 2, 3, 4, 5, 6, 7, 8), caption=rich_html(d["caption"]))}
+
+
+def country_bars(d, uid, narrow):
+    """Relays by country (web.md#map): one bar per country, the relays and their distinct addresses beside it."""
+    rows = d["rows"]
+    top = max(r[2] for r in rows)
+    out = []
+    if not narrow:
+        PL = int(max(tw(f"{c} {nm}", 13, "text") for c, nm, *_ in rows)) + 16
+        PR = 176
+        RH, y = 24, 4
+        for code_, nm, relays, addrs in rows:
+            yc = y + RH / 2
+            out.append(T("text", span(code_, "v") + span(" " + nm, "word ink"), x=num(-PL), y=num(yc + 4), cls="lab"))
+            out.append(span_rect(0, relays / top, yc - 6, 12, "bar", (0, 0), None, f"{code_} {nm} · {relays:,} relays on {addrs:,} addresses"))
+            out.append(T("text", span(f"{relays:,}", "val") + span(" on ", "word") + span(f"{addrs:,}", "val") + span(" addresses", "word"),
+                         x="100%", dx="12", y=num(yc + 4)))
+            y += RH
+        return svg("".join(out), y + 4, (PL, PR), "ch-geo", d["what"], uid, below=rich_html(d["below"]))
+    RH, y = 36, 0
+    for code_, nm, relays, addrs in rows:
+        out.append(T("text", span(code_, "v") + span(" " + nm, "word ink"), x="0", y=num(y + 14), cls="lab"))
+        out.append(T("text", span(f"{relays:,}", "val"), x="100%", y=num(y + 14), text_anchor="end"))
+        out.append(span_rect(0, relays / top, y + 20, 8, "bar", (0, 0), None, f"{code_} {nm} · {relays:,} relays on {addrs:,} addresses"))
+        y += RH
+    return svg("".join(out), y, (0, 0), "ch-geo n", d["what"], uid, above="relays; the addresses are in the numbers below",
+               below=rich_html(d["below"]))
+
+
+def country_bars_parts(d, uid):
+    return {"caption": d["caption"]}       # the numbers: the table of the page, under the chart
+
 
 
 # =====================================================================================
 # forms of the statistics pages
 # =====================================================================================
+def hbars(d, uid, narrow):
+    """Bars per period or per bin, one row each: the name on the left, the bar from zero, the exact count at its
+    end. A row may be marked: "low" (low coverage: the bar hatched in its outline, with the words), "open" (the
+    period so far: the outline only), "nr" (not recorded: a hatch over the whole row, never a zero)."""
+    rows = d["rows"]                       # (label, value or None, mark, note)
+
+    def worded(s):                         # a label with words: the text face, its numbers in mono
+        return re.search(r"[a-z<]", s.replace("`", "")) is not None
+
+    def lw(s):
+        return rich_w(s) if worded(s) else tw(s, 13, "mono")
+    labw = max(lw(r[0]) for r in rows)
+    PL = int(labw) + 14
+
+    def vtext(r):
+        return "not recorded" if r[2] == "nr" else f"{r[1]:,}"
+
+    def vw(r):
+        return tw(vtext(r), 12, "text" if r[2] == "nr" else "mono")
+    valw = max(vw(r) for r in rows)
+    notes = [r[3] for r in rows if r[3] and r[2] != "nr"]
+    notew = max((rich_w(x) for x in notes), default=0)
+    PR = int(valw) + 10 if narrow else int(valw + (notew + 12 if notew else 0)) + 10
+    top = max(r[1] for r in rows if r[1] is not None)
+    RH, BH, TOP = 24, 14, 2
+    out, y = [], TOP
+    for label, v, mark, note in rows:
+        yb = y + (RH - BH) / 2
+        yt = y + RH / 2 + 4.5
+        tip = f"{label} · " + ("not recorded" if mark == "nr" else f"{v:,} {d.get('tip', 'events')}") + (f" · {note}" if note else "")
+        below = narrow and note and mark != "nr"
+        out.append(vline("0", y, yb + BH + 3 if below else y + RH, "axis"))   # the zero line stops before a note under a bar
+        out.append(T("text", title(tip.replace("`", "")) + (rich_svg(label) if worded(label) else esc(label)), x=num(-PL), y=num(yt),
+                     cls="word ink" if worded(label) else "lab"))
+        if mark == "nr":
+            out.append(hrect((0, 0), (1, 0), yb, BH, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
+            out.append(T("text", esc("not recorded"), x="100%", dx="8", y=num(yt), cls="note"))
+        else:
+            f = v / top
+            if mark == "low":
+                out.append(hrect((0, 0), (f, 0), yb, BH, "hatchbox").replace("/>", f' fill="{hatch(uid)}"/>'))
+                out.append(hrect((0, .5), (f, -.5), yb + .5, BH - 1, "bar-part"))
+            elif mark == "open":
+                out.append(hrect((0, .5), (f, -.5), yb + .5, BH - 1, "bar-part"))
+            else:
+                out.append(hrect((0, 0), (f, 0), yb, BH, "bar"))
+            out.append(T("text", esc(f"{v:,}"), x="100%", dx="8", y=num(yt), cls="val"))
+            if note and not narrow:
+                out.append(T("text", rich_svg(note), x="100%", dx=num(8 + vw((label, v, mark)) + 12), y=num(yt), cls="note"))
+            elif note:
+                y += 18
+                out.append(T("text", rich_svg(note), x="0", y=num(y + RH / 2 + 4.5), cls="note"))
+        y += RH
+    return svg("".join(out), y + 2, (PL, PR), "ch-hbars" + (" n" if narrow else ""), d["what"], uid,
+               above=rich_html(d.get("above", "")), below=rich_html(d.get("below", "")))
+
+
+def hbars_parts(d):
+    rows = []
+    for label, v, mark, note in d["rows"]:
+        val = "–" if mark == "nr" else n(v)
+        words = "not recorded" if mark == "nr" else (note or "")
+        rows.append([rich_html(label), val, (rich_html(words), "w muted")])
+    return {"table": table([d.get("col_label", "Period"), d.get("col_value", "Events"), "Note"], rows, num_cols=(1,),
+                           caption=rich_html(d["caption"]) if d.get("caption") else None)}
+
+
+# =====================================================================================
+# forms of the pages of later stages (v0.8, v0.9, v0.10)
+# =====================================================================================
+# -- v0.8
+
+
+# -- v0.10
 
 
 # =====================================================================================
@@ -2223,10 +2495,18 @@ FORMS = {
     "mini-arrival": (mini_arrival, None),
     "mini-cells": (mini_cells, None),
     # forms of the event, events and author pages
+    "months": (months, lambda d, uid: months_parts(d)),
 
     # forms of the relays, relay, coverage and map pages
+    "relay-health": (relay_health, relay_health_parts),
+    "country-bars": (country_bars, country_bars_parts),
 
     # forms of the statistics pages
+    "hbars": (hbars, lambda d, uid: hbars_parts(d)),
+
+    # forms of v0.8
+
+    # forms of v0.10
 
 }
 WHOLE = {   # forms that are one piece of HTML in every width
@@ -2240,9 +2520,8 @@ PALETTE = {"palette-swatches": palette_swatches, "palette-measured": palette_mea
 
 
 def asof_html(ts):
-    """"as of" in its one form (fmt.stamp), written as the source lines of the web pages write it."""
-    s = fmt.stamp(ts)
-    return f'as of <span class="nowrap">{s[:10]}</span> {s[11:]}'
+    """"as of" in its one form, as web.md#conventions writes an absolute time: 2026-11-28 14:03:11Z."""
+    return f'as of <span class="nowrap">{ts:%Y-%m-%d}</span> {ts:%H:%M:%S}Z'
 
 
 def host_cell(relay):
@@ -2326,7 +2605,11 @@ def render_page(text, product=False):
         if body is None:
             unknown.append(mo.group(2))
             return mo.group(0)
-        return mo.group(1) + "\n" + (body.replace(MOCK_TAG, "") if product else body) + "\n" + mo.group(4)
+        if product:                 # on a product page a link to a route that the specimen draws opens its file
+            import sample
+            body = re.sub(r'href="(/relays/[^"]+)"', lambda m: f'href="{sample.DRAWN.get(m.group(1), m.group(1))}"',
+                          body.replace(MOCK_TAG, ""))
+        return mo.group(1) + "\n" + body + "\n" + mo.group(4)
     return MARK_RE.sub(rep, text), unknown
 
 

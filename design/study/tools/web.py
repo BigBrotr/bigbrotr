@@ -80,7 +80,7 @@ def at(s):
 
 def asof(dt=None):
     """The one form of "as of"."""
-    return at(fmt.stamp(dt or S.AS_OF))
+    return at(f"{dt or S.AS_OF:%Y-%m-%d %H:%M:%S}Z")       # web.md#conventions: 2026-11-28 14:03:11Z
 
 
 def ident(v):
@@ -292,8 +292,10 @@ def chart(name):
 
 def cite(text):
     """The "cite this" line: the cite string of the document, printed unchanged. A click selects it whole, so
-    it copies with no script."""
-    return (f'<div class="cite"><p class="cite-h">Cite this</p><p class="cite-s"><code>{esc(text)}</code></p>'
+    it copies with no script. The word before each dot keeps the dot on its line: the dot never starts a line, and
+    the copied text keeps its plain spaces."""
+    body = re.sub(r"(\S+ ·)", r'<span class="nowrap">\1</span>', esc(text))
+    return (f'<div class="cite"><p class="cite-h">Cite this</p><p class="cite-s"><code>{body}</code></p>'
             '<p class="cap">One click selects the whole line.</p></div>')
 
 
@@ -392,7 +394,7 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
             if c.cls:
                 cl.append(c.cls)
             label = ""
-            if form == "list" and i > 0 and not c.r:
+            if form == "list" and i > 0 and not c.r and c.k != "":      # k="": a cell that needs no label
                 label = f' data-k="{esc(c.k if c.k is not None else re.sub("<[^>]+>", "", c.head).lower())}"'
             content = f'<span class="say">{v}</span>' if c.kind == "words" and v else v
             ca = f' class="{" ".join(cl)}"' if cl else ""
@@ -448,10 +450,14 @@ class Page:
     state: str = None               # the state this file shows (web.html lists it)
     status: int = 200               # the HTTP status of the page
     footer_extra: str = None
+    snapshot: str = None            # the demo snapshot (web.md#demo): its date; static files, no operator, no search
 
 
 def bar(p):
-    places = list(PLACES) + (OPERATOR_PLACES if p.operator else [])
+    """The navigation hides what the visitor cannot open (web.md#access): an anonymous visitor in private mode can
+    open only /login, so the bar holds the brand alone."""
+    anon_private = not p.operator and not p.public and not p.snapshot
+    places = [] if anon_private else list(PLACES) + (OPERATOR_PLACES if p.operator else [])
     links = []
     for label, path in places:
         cur = ' aria-current="page"' if p.place == label else ""
@@ -460,14 +466,14 @@ def bar(p):
         else:
             links.append(f'<a href="{esc(href(path))}"{cur}>{label}</a>')
     find = ""
-    if not p.home:
+    if not p.home and not p.snapshot and not anon_private:
         find = ('<form class="find" action="/go" role="search"><label class="sr" for="q">Event id, npub, naddr or relay URL</label>'
                 '<input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off">'
                 '<button>Go</button></form>')
     return ('<header class="bar"><div class="in">\n'
             f'  <a class="brand" href="{href("/")}"><svg></svg>BigBrotr</a>\n'
-            f'  <nav aria-label="Places">{"".join(links)}</nav>\n'
-            f"  {find}\n</div></header>")
+            + (f'  <nav aria-label="Places">{"".join(links)}</nav>\n' if links else "")
+            + f"  {find}\n</div></header>")
 
 
 def context(p):
@@ -480,14 +486,20 @@ def context(p):
         reason = f" {d(p.verdict_reason)}" if p.verdict_reason else ""
         right = (f'<span class="who"><a class="verdict" href="{href("/status")}">status {lens("verdict", p.verdict, word)}{reason}</a>'
                  f'{SEP}operator <form class="out" action="/logout" method="post"><button>log out</button></form></span>')
+    elif p.snapshot:
+        right = f'<span class="who"><b>snapshot of {day(p.snapshot)}, not live</b></span>'
     elif p.public:
         right = '<span class="who">public mode</span>'
     return f'<div class="ctx"><div class="wrap">{left}{right}</div></div>'
 
 
 def footer(p):
-    lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{SEP}served by <code>serve</code> on {d(S.LISTEN)}"
-             f"{SEP}{'public' if p.public else 'private'} mode</p>"]
+    if p.snapshot:
+        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}snapshot of {day(p.snapshot)}, not live{SEP}static files made by "
+                 "<code>bigbrotr serve snapshot</code></p>"]
+    else:
+        lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{SEP}served by <code>serve</code> on {d(S.LISTEN)}"
+                 f"{SEP}{'public' if p.public else 'private'} mode</p>"]
     twin = []
     if p.json:
         twin.append(f'this page as JSON: <a href="{esc(p.json)}"><code>{esc(p.json)}</code></a>')
@@ -496,7 +508,7 @@ def footer(p):
     if twin:
         lines.append("<p>" + SEP.join(twin) + "</p>")
     ends = [a("/about", "About this instance"), '<a href="/docs">API reference</a>']
-    if not p.operator:
+    if not p.operator and not p.snapshot:
         ends.append(a("/login", "operator login"))
     if p.footer_extra:
         ends.append(p.footer_extra)
@@ -509,6 +521,15 @@ THEME_SCRIPT = ('<script>/* specimen only: lets a frame force a theme; the produ
                 'var t=new URLSearchParams(location.search).get("theme");if(t)document.documentElement.dataset.theme=t</script>')
 
 
+def snapshot_body(p):
+    """A snapshot is static files: a JSON twin is not among them, so the source line names its resource as text,
+    and every "as of" is the moment of the snapshot."""
+    if not p.snapshot:
+        return p.body
+    body = re.sub(r'<a href="(/v1/[^"]*)">JSON</a>', r'<span class="json-text">JSON \1</span>', p.body)
+    return body.replace(f"as of {asof()}", f"as of {p.as_of}")
+
+
 def render(p):
     head_script = THEME_SCRIPT
     status_js = '\n<script src="../system/status.js" defer></script>' if p.script else ""
@@ -518,4 +539,4 @@ def render(p):
             + status_js + "\n</head>\n<body>\n"
             '<a class="skip" href="#main">Skip to content</a>\n'
             + bar(p) + "\n" + context(p) + "\n"
-            + f'<main id="main" class="wrap">\n{p.body}\n</main>\n' + footer(p) + "\n</body>\n</html>\n")
+            + f'<main id="main" class="wrap">\n{snapshot_body(p)}\n</main>\n' + footer(p) + "\n</body>\n</html>\n")
