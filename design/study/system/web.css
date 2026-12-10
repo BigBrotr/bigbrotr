@@ -565,6 +565,18 @@ main > .cap { margin-top: var(--s-4); }
 
 
 /* ---------- pages of v0.10: reach, zaps, rank, the author's rank and follows ---------- */
+/* a part of a block with its own heading: the rank after the measured counts */
+.block .sub-h { margin-top: var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); font-weight: 650; }
+.block .sub-h + .figs { margin-top: var(--s-2); }
+/* the 720 hours of the reach window: one meter, its key under it; each swatch is the part it names */
+.meter.reach { margin-top: var(--s-4); }
+.meter-key .sw { display: inline-block; width: 12px; height: 8px; margin-right: var(--s-1); background: var(--ink); vertical-align: baseline; }
+.meter-key .sw.ok { background: var(--ok); }
+.meter-key .sw.err { background: var(--err); }
+.meter-key .sw.unknown { background: var(--hatch); }
+.meter-key .sw.none { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
+/* the zaps page: the claim of the receipts stays under the title */
+.title + .say.claim { margin-top: var(--s-2); }
 
 
 /* ---------- end of the pages of the routes ---------- */

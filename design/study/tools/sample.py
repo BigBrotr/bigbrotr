@@ -174,3 +174,29 @@ NO_GEO = (33, 26)                      # clearnet relays whose address has no an
 CDN = (118, 58)                        # relays on addresses in the shipped CDN ranges, and those addresses
 assert sum(c[2] for c in COUNTRIES) + OTHER_COUNTRIES[1] + NO_GEO[0] + CDN[0] == NETWORKS[0][1]
 assert sum(c[3] for c in COUNTRIES) + OTHER_COUNTRIES[2] + NO_GEO[1] == NETWORKS[0][2]
+
+
+# reach, zaps, author rank
+DRAWN.update({
+    "/stats/relay-reach": "stats-relay-reach.html",
+    "/stats/zaps": "stats-zaps.html",
+})
+# relay reach of the last 30 closed days (bb.relay_reach(30)), clearnet: url, reachable, unreachable, unknown, refused
+# hours, checks, open p50 ms, read p50 ms, latency values. The four hours add up to the 720 h of the window.
+REACH_DAYS = ("2026-11-09", "2026-12-08")
+REACH = [
+    ("wss://relay.snort.social", 718.0, 0.0, 2.0, 0.0, 1438, 96, 140, 1436),
+    ("wss://nos.lol", 716.5, 1.5, 2.0, 0.0, 1438, 104, 150, 1435),
+    ("wss://offchain.pub", 712.0, 2.0, 6.0, 0.0, 1436, 31, 44, 1431),
+    ("wss://relay.nostr.bg", 340.0, 2.0, 18.0, 360.0, 683, 118, 171, 679),
+    ("wss://nostr.mom", 690.0, 6.0, 4.0, 20.0, 1398, 120, 166, 1390),
+    ("wss://relay.primal.net", 709.0, 9.0, 2.0, 0.0, 1436, 74, 96, 1433),
+    ("wss://nostr.wine", 705.0, 12.0, 3.0, 0.0, 1437, 142, 201, 1430),
+    ("wss://relay.damus.io", 691.4, 20.6, 8.0, 0.0, 1392, 92, 128, 1371),
+    ("wss://relay.nostr.band", 540.2, 171.8, 8.0, 0.0, 1430, 598, 1210, 1102),
+    ("wss://nostr.oxtr.dev", 402.0, 298.0, 20.0, 0.0, 1420, 133, 188, 801),
+    ("wss://relay.example.net", 31.0, 0.0, 689.0, 0.0, 3, 210, 260, 3),
+]
+for _r in REACH:
+    assert abs(sum(_r[1:5]) - 720) < 1e-6, _r
+REACH_TOR = [(ONION, 701.0, 11.0, 8.0, 0.0, 1431, 1904, 2402, 1398)]
