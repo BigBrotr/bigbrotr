@@ -25,7 +25,6 @@ ACC_NAME=v0.4-export
 need "docker compose" gh git jq duckdb sha256sum
 candidate ""  # the CI artefact `candidate` of the commit under test (docs/spec/code.md#artefacts)
 trap down_all EXIT
-held='services:\n  clickhouse:\n    ports: !reset []\n  collect:\n    profiles: [held]\n  census:\n    profiles: [held]\n'
 
 install export-a; a=$DIR
 up "$a"
@@ -67,7 +66,7 @@ echo "$ACC_NAME: two exports of the same cut: equal file lists and checksums"
 
 # Import into an empty installation.
 install export-b; b=$DIR
-printf '%b' "$held" > "$b/compose.override.yaml"
+hold "$b" collect census
 up "$b"
 [ "$(ch "$b" "SELECT count() FROM bigbrotr.events") $(ch "$b" "SELECT count() FROM bigbrotr.sightings")" = "0 0" ] \
   || acc_fail "installation B is not empty before the import"

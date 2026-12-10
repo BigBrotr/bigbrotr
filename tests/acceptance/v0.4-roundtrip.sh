@@ -42,7 +42,6 @@ test -n "$rimg" || acc_fail "no image ghcr.io/bigbrotr/bigbrotr-replay:dev-<sha>
 replay="acc-replay-$$"
 cleanup() { docker rm -f "$replay" > /dev/null 2>&1 || true; down_all; }
 trap cleanup EXIT
-held='services:\n  clickhouse:\n    ports: !reset []\n  collect:\n    profiles: [held]\n  census:\n    profiles: [held]\n'
 
 # 1 and 2. The made events and the replay relay.
 install roundtrip-a; a=$DIR
@@ -79,7 +78,7 @@ t=$(jq '.cut.as_of_ms / 1000 | floor' "$ex/MANIFEST.json")
 
 # 4. Installation B, the same test-dial build.
 install roundtrip-b; b=$DIR
-printf '%b' "$held" > "$b/compose.override.yaml"
+hold "$b" collect census
 up "$b"
 # shellcheck disable=SC2046 # two URLs, one word each
 set -- $(pg "$a" "SELECT url FROM relay WHERE state = 'active' AND network = 'clearnet' AND url != '$url' ORDER BY id DESC LIMIT 2")

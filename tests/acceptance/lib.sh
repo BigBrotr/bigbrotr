@@ -6,10 +6,12 @@
 # before it sources this file, and names its tools in a line "# Tools: ..." at its top.
 #   COMMIT    the commit under test (default: the head of origin/dev); its artefacts come from its newest green push run
 #   ACC_WORK  where the install folders and the downloaded artefacts go (default /work/scratch/acceptance)
-# Every install folder is its own Compose project (COMPOSE_PROJECT_NAME in the user's lines of .env) and publishes no
-# port (compose.override.yaml), so several installations and the staging stacks run side by side on one host.
+# Every install folder is its own Compose project (COMPOSE_PROJECT_NAME in the user's lines of .env), publishes no
+# port and has its own `edge` subnet, which its serve trusts (compose.override.yaml), so several installations and the
+# staging stacks run side by side on one host.
 ACC_WORK=${ACC_WORK:-/work/scratch/acceptance}
 ACC_DIRS=""
+ACC_SUBNETS=""
 
 acc_fail() { echo "$ACC_NAME: $*" >&2; exit 1; }
 
@@ -79,13 +81,47 @@ install() {
   fi
   mkdir -p "$dir"
   cp "$CANDIDATE/compose.yaml" "$dir/compose.yaml"
-  printf 'services:\n  clickhouse:\n    ports: !reset []\n' > "$dir/compose.override.yaml"
+  sub=$(edge_subnet) || exit 1
+  ACC_SUBNETS="$ACC_SUBNETS $sub"
+  {
+    echo "services:"
+    echo "  clickhouse: {ports: !reset []}"
+    if grep -q '^  serve:' "$dir/compose.yaml"; then
+      echo "  serve: {ports: !reset [], environment: {BIGBROTR_EDGE_SUBNET: \"$sub\"}}"
+    fi
+    if grep -q '^  edge:' "$dir/compose.yaml"; then
+      echo "networks:"
+      echo "  edge: {ipam: {config: !override [{subnet: \"$sub\"}]}}"
+    fi
+  } > "$dir/compose.override.yaml"
   docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work "$IMAGE" init --yes "$@" > "$dir/init.out" 2>&1 \
     || { tail -n 20 "$dir/init.out" >&2; acc_fail "init --yes in $dir failed"; }
-  echo "COMPOSE_PROJECT_NAME=acc-$(basename "$dir")" >> "$dir/.env"
+  echo "COMPOSE_PROJECT_NAME=acc-$(basename "$dir" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_\n-' '-')" >> "$dir/.env"
   ACC_DIRS="$ACC_DIRS $dir"
   # shellcheck disable=SC2034 # DIR is read by the script that sources this file
   DIR=$dir
+}
+
+# edge_subnet: a /28 for the `edge` network of a new install that no Docker network of this host uses
+# (172.31.N.0/28, N from 1 to 254, and none that this script gave already; the default 172.31.255.0/28 stays for
+# the staging stack), so installs run side by side.
+edge_subnet() {
+  used="$(docker network ls -q | xargs -r docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2> /dev/null) $ACC_SUBNETS"
+  n=1
+  while [ $n -le 254 ]; do
+    case " $used " in *" 172.31.$n.0/28 "*) n=$((n + 1)) ;; *) echo "172.31.$n.0/28"; return 0 ;; esac
+  done
+  acc_fail "no free 172.31.N.0/28 subnet for the edge network"
+}
+
+# hold DIR SERVICE...: put the services in a Compose profile that is never turned on, in the operator's own
+# compose.override.yaml of that install (docs/spec/deploy.md#compose-override), keeping its other lines; so
+# `docker compose up -d` leaves them stopped.
+hold() {
+  d=$1; shift
+  for v in "$@"; do
+    sed -i "/^services:\$/a\\  $v: {profiles: [held]}" "$d/compose.override.yaml"
+  done
 }
 
 # up DIR [SERVICE...]: config check, config env, then docker compose up -d --wait (of the services named, else all).
@@ -165,11 +201,12 @@ ledger_equal() {
   done
 }
 
-# report KIND FLAGS: print the path of the newest report.json of the load test (KIND loadtest) or of the crash drill
+# report KIND FLAGS [COMMAND]: print the path of the newest report.json of the load test (KIND loadtest) or of the crash drill
 # (KIND crash-drill) whose `flags` equal FLAGS and whose commit has the code of the commit under test (no change in
 # crates/, migrations/ or compose.yaml between them). The reports are under the git common directory, so they outlive
 # the checkout of a tools/longrun job (docs/spec/code.md#load-report). With no such report, the script runs the harness
-# now: tests/load/run FLAGS, or tests/load/crash-drill FLAGS.
+# now: COMMAND (default tests/load/run FLAGS for loadtest, tests/load/crash-drill FLAGS for crash-drill), for example
+# gates/density/run for a report whose FLAGS are empty.
 report() {
   need jq git
   s=$(sha) || exit 1
@@ -187,11 +224,12 @@ report() {
   }
   if f=$(pick "$1" "$2"); then echo "$f"; return 0; fi
   case $1 in
-    loadtest) h=tests/load/run ;;
-    crash-drill) h=tests/load/crash-drill ;;
+    loadtest) h=${3:-tests/load/run} ;;
+    crash-drill) h=${3:-tests/load/crash-drill} ;;
     *) acc_fail "report: unknown kind $1" ;;
   esac
   [ -x "$h" ] || acc_fail "$h does not exist yet and no report of '$1 $2' has the code of $s: not built, so not passed"
+  mkdir -p "$ACC_WORK"
   # shellcheck disable=SC2086 # FLAGS are words
   "$h" $2 > "$ACC_WORK/$ACC_NAME.harness.log" 2>&1 || { tail -n 20 "$ACC_WORK/$ACC_NAME.harness.log" >&2; acc_fail "$h $2 failed"; }
   f=$(pick "$1" "$2") || acc_fail "$h $2 wrote no report.json with these flags and commit $s"
