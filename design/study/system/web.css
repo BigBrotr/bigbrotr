@@ -21,9 +21,13 @@
   .bar .brand { order: 1; }
   .find, .bar .end { order: 2; flex: 1; justify-content: flex-end; text-align: right; }
   .find .field { width: auto; flex: 1; max-width: 360px; }
-  .bar nav { order: 3; flex-basis: 100%; }
+  .bar nav { order: 3; flex-basis: 100%; flex-wrap: wrap; overflow: visible; }   /* every place stays in sight: no hidden scroll */
   .bar nav a { padding: var(--s-2); }
 }
+
+/* a plain note has no mark: its words take the whole width */
+.notice:not(:has(> .mark)) { grid-template-columns: minmax(0, 1fr); }
+.notice:not(:has(> .mark)) > * { grid-column: 1; }
 
 /* a place whose data does not exist yet: shown, muted, with the reason in its title; it is not a link */
 .bar nav a.off { color: var(--bar-muted); opacity: 1; cursor: default; text-decoration: line-through; text-decoration-thickness: 1px; }
@@ -414,3 +418,21 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 /* On a narrow screen an inline list of facts is one fact per line. */
 @media (max-width: 560px) { .inline { display: block; clip-path: none; } .inline > li { display: block; margin-right: 0; } .inline > li + li { margin-top: var(--s-1); } .inline > li + li::before { content: none; } }
+
+/* ====================================================================================================
+   The pages of the routes. Each group of pages adds its own rules under its own heading; the shared rules
+   stay above. */
+
+/* ---------- pages: event, events, author ---------- */
+
+
+/* ---------- pages: relays, relay, coverage, map ---------- */
+
+
+/* ---------- pages: status, config, about, login, go, errors ---------- */
+
+
+/* ---------- pages: statistics ---------- */
+
+
+/* ---------- end of the pages of the routes ---------- */

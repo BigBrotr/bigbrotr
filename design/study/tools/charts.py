@@ -2190,6 +2190,21 @@ def palette_ramp(m):
 
 
 # =====================================================================================
+# forms of the event, events and author pages
+# =====================================================================================
+
+
+# =====================================================================================
+# forms of the relays, relay, coverage and map pages
+# =====================================================================================
+
+
+# =====================================================================================
+# forms of the statistics pages
+# =====================================================================================
+
+
+# =====================================================================================
 # the figure: forms, key, numbers, source line
 # =====================================================================================
 FORMS = {
@@ -2204,6 +2219,12 @@ FORMS = {
     "mini-gap": (mini_gap, None),
     "mini-arrival": (mini_arrival, None),
     "mini-cells": (mini_cells, None),
+    # forms of the event, events and author pages
+
+    # forms of the relays, relay, coverage and map pages
+
+    # forms of the statistics pages
+
 }
 WHOLE = {   # forms that are one piece of HTML in every width
     "overlap": lambda d, uid: overlap_html(d),
