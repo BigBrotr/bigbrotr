@@ -72,7 +72,7 @@ Decides: R-41, C-WEB-13, C-WEB-14, R-54.
 | `/authors/{pubkey}` | one author | `/v1/authors/{pubkey}`, `/v1/events?authors=` | v0.4 |
 | `/coverage` | history coverage of the collected relays | `/v1/coverage` | v0.4 |
 | `/stats`, `/stats/{question}` | statistics pages, one per question | `/v1/stats/*` | v0.4; delay, arrival delay of copies and removals v0.5; the analytics questions v0.8; relay reach and zaps v0.10 |
-| `/rank` | the ranking: the newest converged run and its keys | `/v1/rank` | v0.10 |
+| `/rank` | the ranking: the newest converged run and its keys; the estimate from one key | `/v1/rank`, `/v1/rank?from=` | v0.10 |
 | `/map` | relays by country and network | `/v1/relays/counts?by=country`, `?by=network` | v0.5 (country) |
 | `/config` | configuration, read-only (operator) | `/v1/config` | v0.3 |
 | `/about` | this installation: version, access mode, provenance, levels, imports, surfaces, statistics state | `/v1/meta` | v0.3 |
@@ -312,7 +312,8 @@ For one pubkey: the current profile, what it published and where.
 | Outbox check | each relay of the current kind 10002 with its marker and `seen_90d` of `expected_90d`: the author's events of the last 90 days that the relay was expected to hold (declared at their `created_at`, inside its covered windows, above its retention horizon) and was seen holding; when nothing was expected, the reason (not collected, not covered, below retention, no events, a read relay); the relays not declared that hold 90% or more of the author's events, only when most of their events come from authors who declare them (`declared_share` at least 0.5): an aggregator or an inbox relay is not listed | `relay_list`, `found_on` (`relay_list`, `write_relay_span`, `coverage_span`, `retention`, `author_relay`, `relay_declared`) |
 | Activity | events per month by `created_at` | `months` (`by_author`) |
 | Latest events | a page of the author's events | `/v1/events?authors=` (`by_author`) |
-| Rank (v0.10) | the percentile and the score in the newest converged run, with the run line (time, seeds hash, nodes, edges, passes); "no ranking: [rank] seeds is not set", "no converged run yet" or "not in the follow graph" in place of a number | `rank` (`rank`, `rank_runs`) |
+| Rank and counts (v0.10) | the measured counts first: followers, muted by, reports received and sent, posts, replies, reactions received, first `created_at`, the cut; then the rank (0 to 100), its position and score, with the run line (cut, seeds, nodes, with a stored list, with no out-edge, edges) and the sentence "an opinion from the point of view of these seeds"; "no ranking: set [rank] seeds, for example your own key", "no converged run yet", "the follow graph is over the memory bound" or "not in the follow graph" in place of a rank; the counts stay | `counts`, `rank` (`author_counts`, `mutes`, `rank`, `rank_runs`) |
+| Follows gained and lost (v0.10) | followers gained and lost in the last 30 days, with "only the follow lists this installation stored" | `follows_change` (`follow_span`) |
 
 A kind stored `lean` says "counts are exact, content is not kept". A gift-wrap key (`gift_wrap_key`) says "every event of this key is a kind 1059 gift wrap: it is in no author statistic".
 
@@ -331,7 +332,7 @@ One page per statistics question of [api.md#res-stats](api.md#res-stats), each a
 - The deletions page prints `requests` per month and kind (5, 62), and under it `targets` and `marked` as totals, with the sentence "events in the whole record that requests mark: SQL recipe 11".
 - The overlap page lists pairs with their Jaccard index and both containments, "the events of A are also on B" for a one-way containment, and the distinct content groups (connected components of the pairs contained both ways) formed with the thresholds in the form (defaults containment 0.99 both ways, 10,000 shared events, start values); changing a threshold changes the URL, never a stored fact.
 - The analytics pages of v0.8 ([statistics.md#v08](statistics.md#v08)): `/stats/arrival-spread` (a histogram of the buckets per band of k, one band per chart, never pooled, "live arrivals at this host only"); `/stats/id-checks` (the two rates per relay, sortable, each with its counts); `/stats/deletion-compliance` (per relay: told, still served, still announced, removed, unknown); `/stats/no-holder-left` (per month and kind: none left, caused, not audited, with the line "relays outside this installation may still hold these events"); `/stats/selective-absence` (per relay and kind with denominators, then the author cells; the page heading is "Author-selective absence", the list of other explanations is under the heading, and the words "censorship" and "evidence" appear on no number).
-- `/stats/relay-reach` and `/stats/zaps` arrive at v0.10. The zaps page is titled "Receipt amounts (unverified)" and says under the title that receipts are claims of their publishers.
+- `/stats/relay-reach` and `/stats/zaps` arrive at v0.10. The zaps page is titled "Receipt amounts (unverified)" and says under the title that receipts are claims of their publishers. Every sum has its median beside it; the implausible, self and receiver-signed receipts are shown apart with their counts, and the line "N% of these receipts were signed by 10 servers" heads the page.
 
 Release: v0.6; v0.8; v0.10.
 
@@ -367,7 +368,7 @@ Decides: C-OUT-3 (page list).
 <a id="rank"></a>
 ### Ranking
 
-One page for the ranking of [statistics.md#rank](statistics.md#rank): the run first (time, seed keys with their profiles, seeds hash, nodes, edges, passes, the last L1 change, converged), then a page of keys by score with percentile, profile name and follow count, and a field to find one key. Under the run: "This is personalized PageRank over kind 3 follows from the point of view of these seeds, on the record of this installation; it is not a measure of trust." When NIP-85 publication is on, the service key and the count of published assertions. With no seeds the page shows the setup line of `status` and the config key, not an empty table. No graph drawing.
+One page for the ranking of [statistics.md#rank](statistics.md#rank): the run first (cut, seed keys with their profiles, seeds hash, nodes, with a stored list, with no out-edge, edges, lists older than one year, passes, the last L1 change, converged, the floor), then a page of keys by position with rank, profile name and followers, and a field to find one key. Under the run: "Personalized PageRank over the kind 3 follows that this installation stored, from the point of view of these seeds. It is an opinion of the seeds." A second field, "From another key", shows the estimate of `/v1/rank?from=` with the line "estimate by 1,000,000 walks". When NIP-85 publication is on, the service key, where its events go (served, pushed) and the number of stored assertions. With no seeds the page shows the setup line of `status`, not an empty table; over the memory bound it shows the counts, the need and the bound. No graph drawing: the edges are in the export.
 
 Release: v0.10.
 
@@ -407,7 +408,7 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 | Provenance off, then on; provenance months pruned | provenance periods in `/v1/meta` | each period apart: numbers where provenance was on, "not recorded" for the other months, drawn hatched; a total across both says "provenance recorded for 7 of 12 months" | one line drawn through the months without provenance, or a drop at the switch |
 | A relay list in place of the registry | `collection.scope` is `list` in `/v1/meta` | every network-wide word becomes "of the N relays this installation collects" (replication, seen only here, overlap, reach); a relay outside the list: "not collected" | "the network", "on no other relay" |
 | Census off | `surfaces.census` is `"off"` | health, checks and reach: "not measured by this installation"; collection data stay | health `down` or `unknown` as a measurement |
-| A surface or job off | `surfaces` in `/v1/meta`: `nip66`, `nip85`, `rank`, `search`, `relay` | the about page lists each with its state; the block that needs it says which: "no ranking: [rank] seeds is not set", "search index building (41 %)" or "search off", "NIP-85 publication off", "NIP-66 publication off", "archive relay off" | an empty table, a zero rank, "no results" for a search that did not run |
+| A surface or job off | `surfaces` in `/v1/meta`: `nip66`, `nip85`, `rank`, `search`, `relay` | the about page lists each with its state; the block that needs it says which: "no ranking: set [rank] seeds, for example your own key", "the follow graph is over the memory bound (N keys, M edges; need X, bound Y)", "search index building (41 %)" or "search off", "NIP-85 publication off", "NIP-66 publication off", "archive relay off"; the measured counts of the author page stay with no ranking | an empty table, a zero rank, "no results" for a search that did not run |
 | Imported data only | `collection.roles` empty, `imports` set | the data with "imported from <source> on <day>"; presence words from the import only; coverage, loss, health and reach: "not collected" or "not measured by this installation" | "absent", "0 % covered", "lost" |
 
 ```text
@@ -463,7 +464,7 @@ Decides: C-OUT-7.
 | v0.6 | layout and CSS, home with the universal box and the overview, status with first start, relay list, relay page, event page with the author's write relays and the presence line, event list, author page, coverage, statistics pages with "cite this", map, configuration, about; token login with the signed cookie; `public` mode pages; demo snapshot |
 | v0.8 | the analytics pages (arrival spread, id checks, deletion compliance, no holder left, selective absence) and their blocks on the relay page |
 | v0.9 | search; the universal box sends unrecognized input to it |
-| v0.10 | reach on the relay list and the relay page, the zaps page, the rank block of the author page, the ranking page |
+| v0.10 | reach on the relay list and the relay page, the zaps page, the rank and counts block and follows gained and lost of the author page, the ranking page with the estimate from one key |
 
 | Part | Lines (estimate) |
 |---|---|
@@ -476,9 +477,9 @@ Decides: C-OUT-7.
 | Login with token, signed cookie | 150 |
 | Search (v0.9) | 100 |
 | Analytics pages and relay blocks (v0.8) | 350 |
-| Reach, zaps, rank block and ranking page (v0.10) | 250 |
+| Reach, zaps, rank and counts block, follows gained and lost, ranking page (v0.10) | 300 |
 
-The sum is about 4,400 lines; about 3,700 at v0.6 (estimate).
+The sum is about 4,450 lines; about 3,700 at v0.6 (estimate).
 
 Out of the interface by choice: configuration editing, user management, admin actions, user-configurable charts (SQL and any BI tool connected as `reader` cover them).
 

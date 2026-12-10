@@ -33,7 +33,7 @@ Decides: R-08, C-DATA-14
 
 **Discovery.** The same job runs the census pass "links in events" over the new events of day *d* ([census.md#sources](census.md#sources)).
 
-**Order.** Let L be the last closed day. For each day *x* from the lowest `done_ins + 1` of all tables up to L: build the three working tables for *x* once (the day pass below), run the invariant checks of *x*, then run the step of every table whose `done_ins = x − 1`, each followed by its checkpoint ([#checkpoint](#checkpoint)). A table never runs a day at or below its `done_ins`. Inside a day the steps run in the order of this file, with these dependencies: `active_authors` after `author_day`; `follows`, `relay_list` and `write_relay_span` after `current`; `relay_declared` after `relay_list` and `author_relay`; `relay_lag` after `write_relay_span`; `delay_first` before `coverage_span` and `coverage_month`, because it reads the coverage of the days before *d* ([#delay-first](#delay-first)). A table in state `rebuilding` is left out until its rebuild ends.
+**Order.** Let L be the last closed day. For each day *x* from the lowest `done_ins + 1` of all tables up to L: build the three working tables for *x* once (the day pass below), run the invariant checks of *x*, then run the step of every table whose `done_ins = x − 1`, each followed by its checkpoint ([#checkpoint](#checkpoint)). A table never runs a day at or below its `done_ins`. Inside a day the steps run in the order of this file, with these dependencies: `active_authors` after `author_day`; `follows`, `relay_list` and `write_relay_span` after `current`, and from v0.10 `follow_span` and `mutes` after `current`; `relay_declared` after `relay_list` and `author_relay`; `relay_lag` after `write_relay_span`; `delay_first` before `coverage_span` and `coverage_month`, because it reads the coverage of the days before *d* ([#delay-first](#delay-first)). A table in state `rebuilding` is left out until its rebuild ends.
 
 **Lock.** The step of each table runs under the job lock of that table ([data.md#postgresql](data.md#postgresql)); the roll-up of the table takes the same lock ([#roll-up](#roll-up)), so the two never write the table at the same time.
 
@@ -162,13 +162,13 @@ Decides: R-18
 
 | Form | Tables | Why a re-run is safe |
 |---|---|---|
-| `ReplacingMergeTree` with `ins` in the key | `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month` | a re-run writes the same key with the same value |
+| `ReplacingMergeTree` with `ins` in the key | `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts` | a re-run writes the same key with the same value |
 | `ReplacingMergeTree` keyed by the day of the fact | `relay_reach` | the day is closed when its step runs; a re-run writes the same row |
 | Idempotent aggregates or sets | `relay_span`, `deletion`, `author_day`, `active_authors`, `zap_invoice` | `min`, `max` and a set of the same rows give the same result |
 | `sum` with an insert token and a pinned block size | `author_kind`, `current` | the second insert with the same token is skipped ([#rules](#rules)) |
 | Recomputed for the cells a day touches | `coverage_span`, `coverage_month` | the latest `as_of` replaces the cell |
-| Rebuilt as a whole | `follows`, `relay_list`, `write_relay_span`, `relay_declared`, and per month `overlap`, `seen_only_here`, `replication_month`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author` | a full rewrite after its input changes; the latest `as_of` replaces the cell |
-| One partition per run | `rank` (with its row in `rank_runs`) | a run that stops writes no partition; a new run takes a new number |
+| Rebuilt as a whole | `follows`, `relay_list`, `write_relay_span`, `relay_declared`, `follow_span`, `mutes`, and per month `overlap`, `seen_only_here`, `replication_month`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author` | a full rewrite after its input changes; the latest `as_of` replaces the cell |
+| One partition per run | `rank` (with its row in `rank_runs`) | a run that stops writes no partition; a new run takes a new number; the scores of a run at the same `as_of` are equal ([#rank](#rank)) |
 
 Measured replay tests:
 
@@ -253,7 +253,7 @@ GROUP BY relay, day, rolled_ins(mi);
 -- readded is 0: step 4 never reads a month that step 5 copies
 ```
 
-The token matters only on the tables with `non_replicated_deduplication_window` (the `sum` tables); elsewhere it is ignored and a repeated month replaces itself. A rebuild that stops is started again from step 1 with a new epoch. `overlap`, `seen_only_here` and `replication_month` are rebuilt by running the monthly job for every month; `follows`, `relay_list`, `write_relay_span` and `relay_declared` by their own step.
+The token matters only on the tables with `non_replicated_deduplication_window` (the `sum` tables); elsewhere it is ignored and a repeated month replaces itself. A rebuild that stops is started again from step 1 with a new epoch. `overlap`, `seen_only_here` and `replication_month` are rebuilt by running the monthly job for every month; `follows`, `relay_list`, `write_relay_span`, `relay_declared`, `follow_span` and `mutes` by their own step.
 
 **Locators** (`id_index`, `tags`, `by_time`, `by_author`) take steps 1, 3, 4 and 7 directly on the table (after a `TRUNCATE`) with two changes: step 4 reads every row of `events` in the month, with no `ins` limit and no token, because the chain keeps writing the locators during the rebuild (a duplicate row merges away); and their `derived` row is used only for `state`. While `state = 'rebuilding'`, a miss in the locator answers "index incomplete", as with an open mark ([data.md#locators](data.md#locators)).
 
@@ -265,7 +265,7 @@ When a table is rebuilt:
 |---|---|
 | a migration adds or changes the table | that table |
 | a relay map reload ([data.md#canonical](data.md#canonical)) | every table with a relay column: `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `seen_only_here`, `replication_month`, `author_relay`, `relay_declared`, `relay_lag`, `overlap`, `coverage_span`, `coverage_month`, `relay_removal_month`, `arrival_spread`, `id_checks`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author` |
-| a level raise from `meta` ([A level raise](#level-raise)) | `current`, `deletion` |
+| a level raise from `meta` ([A level raise](#level-raise)) | `current`, `deletion`, `author_counts` |
 | a restore | every table |
 | `prune --import N` ([data.md#prune](data.md#prune)) | every table |
 | a broken part of the table set aside by the engine ([data.md#unclean-stop](data.md#unclean-stop)) | that table |
@@ -287,7 +287,7 @@ A table keyed by `(…, ins)` grows with the insert days times the cells each da
 
 Once a month `maintain` rolls each per-period table up. It rolls only whole insert months that ended before today − 90 days (start value): the rows with `ins` in such a month become one row per key and insert month, with `ins` = the last day of that month. The cut is always a month end: `rolled` in the table's `derived` row is set to the last day of the newest rolled month. It builds `<table>_next` with the rolled rows and the newer rows unchanged, swaps it in with `EXCHANGE TABLES`, and holds the job lock of the table's day step from the build of `<table>_next` to the swap, so no day is written into the old table between the two ([#day-job](#day-job)). Signed deltas and counts sum correctly; no token is needed, because the swap replaces the whole table.
 
-Tables: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`.
+Tables: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts` (its counts are summed and `first_ca` takes the minimum).
 
 What it keeps: a value "as of insert day T" stays exact for any T after `rolled`, so for any T in the last 90 days, and for the last day of every month up to `rolled` ([#reads](#reads)). A cut in the middle of a month would break this: rows of the days before the cut would get the month end as `ins`, after a T that falls between the cut and the month end. A rebuild writes the same rolled rows ([#rebuild](#rebuild)), so the history survives a rebuild at the same grain.
 
@@ -312,6 +312,8 @@ A raise from `meta` to `lean` or `full` gives tags to rows that had none. No der
 | `deletion` | kinds 5 (`e` and `a` tags) and 62 (`relay` tags) | marked for rebuild when K is 5 or 62 |
 | `follows` | kind 3 winners, from `events` | no mark: rebuilt from `events` after each `current` step, so a richer winner enters at the next step |
 | `relay_list` | kind 10002 winners, from `events` | no mark: as `follows` |
+| `follow_span`, `mutes` | kind 3 versions and kind 10000 winners, from `events` | no mark: as `follows` |
+| `author_counts` | kinds 1 (`e` tags), 7 and 1984 (`p` tags), from `events` | marked for rebuild when K is 1, 7 or 1984 |
 | `tags` (locator) | every kind | no mark: the chain writes the locator rows of every body row it writes, a richer row of a stored id included ([data.md#locators](data.md#locators)) |
 
 A table added later that reads tags or content from `day_new` joins the first two rows of this table, in the issue that adds it.
@@ -376,7 +378,7 @@ Two sets, by release. Every table reads only the record, so a set follows what i
 | first | v0.4 | `kind_day`, `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `author_kind`, `coverage_span`, `coverage_month`, `author_day`, `active_authors`, `current`, `deletion`, `follows`, `relay_list`, `write_relay_span`, `author_relay`, `relay_declared`; monthly: `overlap`, `seen_only_here`, `replication_month` (its `content_groups` count) | 6.80 GB, 40.6 B per event (measured on the earlier set, which held a daily `exclusive` table of 0.42 MB in place of `seen_only_here`, and `author_day` with kind 1059 rows; coverage tables, `write_relay_span`, `relay_declared`, `seen_only_here` and `replication_month` not measured) | shared pass 45.4 s + steps 7.22 s (measured on the earlier set: 0.05 + 0.43 + 0.55 + 0.13 + 0.07 + 0.02 + 0.67 + 0.47 + 1.31 + 0.55 + 2.97, the 0.02 s of the daily `exclusive` step included), plus 26 s to rebuild `follows` and `relay_list` after `current` (measured); `write_relay_span` and `relay_declared` not measured |
 | second | v0.5 | `delay_first`, `relay_lag`, `relay_removal_month`; the `held_at_last_audit` count of `replication_month` | 0.02 GB, 0.1 B per event (measured on the earlier definitions of `delay_first` and `relay_lag`; `relay_removal_month` not measured) | steps 1.65 s (measured on the earlier definitions: 0.03 + 1.62) |
 | third | v0.8 | `arrival_spread`, `id_checks` (daily); `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author` (monthly) | not measured | not measured; the monthly steps read whole months ([#monthly](#monthly)) |
-| fourth | v0.10 | `relay_reach`, `zap_invoice`, `zap_month` (daily); `rank`, `rank_runs` (the daily ranking job) | not measured | not measured; one ranking run under 15 min (start value) |
+| fourth | v0.10 | `relay_reach`, `zap_invoice`, `zap_month`, `zap_signer_month`, `author_counts` (daily); `follow_span`, `mutes` (after `current`); `rank`, `rank_runs` (the daily ranking job) | `follow_span` about 124 M rows and 7.0 GB (estimate: 8 × a measured 1/8 sample of the kind 3 versions); the others not measured | `follow_span` rebuild about 10 min (estimate: 8 × 73 s on the 1/8 sample, measured); one ranking run within 2 min (start value) |
 
 Why `follows`, `relay_list`, `write_relay_span`, `author_relay` and `relay_declared` are in the first set: the v0.4 author document and its outbox check read them ([api.md#res-author](api.md#res-author)), and they cost little: `author_relay` 2.97 s per day, `follows` and `relay_list` 26 s per `current` step (measured). `delay_first` and `relay_lag` stay in the second set, so `stats delay` and the lag part of `stats relay` are v0.5.
 
@@ -750,12 +752,13 @@ WHERE e.kind = 3
   AND (e.kind, e.pubkey, e.created_at, e.id) IN
       (SELECT 3, pubkey, w.1, bitNot(w.2)
        FROM (SELECT pubkey, max(w) AS w FROM bigbrotr.current WHERE kind = 3 GROUP BY pubkey))
-  AND t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$') AND unhex(t[2]) != e.pubkey;
+  AND t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$') AND t[2] != repeat('0', 64)
+  AND unhex(t[2]) != e.pubkey;
 EXCHANGE TABLES bigbrotr.follows_next AND bigbrotr.follows;
 DROP TABLE bigbrotr.follows_next;
 ```
 
-Rebuilt after each `current` step from the current kind 3 winners: valid 64-hex `p` tags, no self-follows. Mutes are not subtracted: a follow is what the author declared. Questions: q-27, q-81, q-82, q-86 (with `author_relay`). Needs: `lean` or `full` for kind 3. Measured: 50,676,158 edges, 1.64 GB; rebuild 23.0 s; followers of the top pubkey 2–3 ms (direct 6.0 s), 2,259,849 both ways. Followers per pubkey p50 1, p90 48, p99 431, max 2,259,849.
+Rebuilt after each `current` step from the current kind 3 winners: valid 64-hex `p` tags, no self-follows, no key of 32 zero bytes (no secp256k1 point has x = 0, because 7 is not a square modulo the field prime; `follow_span` uses that key for the row of a version). Mutes are not subtracted: a follow is what the author declared. Questions: q-27, q-81, q-82, q-86 (with `author_relay`). Needs: `lean` or `full` for kind 3. Measured: 50,676,158 edges, 1.64 GB; rebuild 23.0 s; followers of the top pubkey 2–3 ms (direct 6.0 s), 2,259,849 both ways. Followers per pubkey p50 1, p90 48, p99 431, max 2,259,849.
 
 Release: v0.4 (first set)
 
@@ -1543,7 +1546,7 @@ Decides: —
 <a id="v010"></a>
 ## The tables of v0.10
 
-Relay reach, the ranking and the zap receipt amounts. None is a score of a relay or of a person: each is a measurement of this installation, named for what it measured ([#rules](#rules)).
+Relay reach, the follow history, the counts per key, the ranking and the zap receipt amounts, in that order of need: facts first, then the rank, which is an opinion of the seeds. None is a score of a relay or of a person: each is a measurement of this installation, named for what it measured ([#rules](#rules)).
 
 Release: v0.10
 
@@ -1597,44 +1600,242 @@ Release: v0.10
 
 Decides: —
 
+<a id="follow-span"></a>
+### follow_span
+
+The follow history: which list of an author named which key, and from when to when. It has the shape of `write_relay_span` ([#write-relay-span](#write-relay-span)): one row per (kind 3 version, followed key), plus one row for the version itself. It serves the graph at a cut of the ranking ([#rank](#rank)), the follows gained and lost on the author page, and the edge export ([data.md#export](data.md#export)).
+
+```sql
+CREATE TABLE bigbrotr.follow_span (
+  author     FixedString(32),
+  target     FixedString(32),  -- a followed key; 32 zero bytes on the row of the version itself
+  t_from     UInt64,           -- created_at of the version
+  t_to       UInt64,           -- created_at of the author's next competing version; 18446744073709551615: none
+  list       FixedString(32),  -- id of the version
+  ins        UInt16,           -- insert day of the version: the day this installation first stored it
+  tags_known UInt8             -- 0: the version is stored at meta, so its follows are not known
+) ENGINE = MergeTree ORDER BY (target, author, t_from)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+
+-- after each current step, into follow_span_next, then EXCHANGE TABLES as for follows
+INSERT INTO bigbrotr.follow_span_next
+WITH v AS (
+  SELECT e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, argMax(e.tags, e.level) AS tags,
+         max(e.level) AS level, min(e.ins) AS ins
+  FROM bigbrotr.events AS e WHERE e.kind = 3
+  GROUP BY e.pubkey, e.created_at, e.id),
+a AS (
+  SELECT created_at, id, min(first_seen) AS fs FROM bigbrotr.sightings
+  WHERE (created_at, id) IN (SELECT created_at, id FROM v)
+  GROUP BY created_at, id),
+c AS (
+  SELECT v.pubkey AS pubkey, v.created_at AS created_at, v.id AS id, v.tags AS tags, v.level AS level, v.ins AS ins,
+         leadInFrame(v.created_at, 1, toUInt64(18446744073709551615))
+           OVER (PARTITION BY v.pubkey ORDER BY v.created_at ASC, v.id DESC
+                 ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS t_to
+  FROM v LEFT JOIN a ON a.created_at = v.created_at AND a.id = v.id
+  WHERE v.created_at <= toUInt64(toUnixTimestamp(ifNull(a.fs, toDateTime64(toDate(v.ins) + 1, 3, 'UTC')))) + 86400)
+SELECT pubkey, toFixedString(unhex(repeat('00', 32)), 32), created_at, t_to, id, ins, toUInt8(level != 'meta') FROM c
+UNION ALL
+SELECT DISTINCT pubkey, toFixedString(unhex(t[2]), 32), created_at, t_to, id, ins, 1 FROM c ARRAY JOIN tags AS t
+WHERE level != 'meta' AND t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$')
+  AND t[2] != repeat('0', 64) AND unhex(t[2]) != pubkey
+SETTINGS join_use_nulls = 1;
+```
+
+The rules of a version are those of `write_relay_span`: the future rule and the order at equal `created_at` (the lowest id wins; the other version gets an empty span, `t_to = t_from`). The edge filters are those of `follows`. The key of 32 zero bytes marks the row of the version: it can never be a followed key ([#follows](#follows)), and with the key order `(target, author, t_from)` the version rows lie together at the start. A version with no `p` tag has only its version row, so an empty list can win and end every follow of its author. With no cut, the edges of the newest competing version of each author equal `follows` (fixture below, measured).
+
+`ins` is the first insert day of the version, never a sighting time: `events.ins` never moves back, while `first_seen` moves back when an import adds an older sighting and does not exist with provenance `off`. So the graph at a past cut is the same when it is read again ([#rank](#rank)).
+
+Followers gained and lost by key P in the window [t0, t1), for the author page:
+
+```sql
+WITH unhex({P:String}) AS p,
+ s AS (SELECT author, t_from, t_to FROM bigbrotr.follow_span WHERE target = p AND t_from < t_to),
+ v AS (SELECT author, t_to FROM bigbrotr.follow_span
+       WHERE target = toFixedString(unhex(repeat('00', 32)), 32) AND t_from < t_to)
+SELECT (SELECT count() FROM s WHERE t_from >= {t0:UInt64} AND t_from < {t1:UInt64}
+          AND (author, t_from) IN (SELECT author, t_to FROM v)            -- a list of the author existed before
+          AND (author, t_from) NOT IN (SELECT author, t_to FROM s)) AS gained,
+       (SELECT count() FROM s WHERE t_to >= {t0:UInt64} AND t_to < {t1:UInt64}
+          AND (author, t_to) NOT IN (SELECT author, t_from FROM s)) AS lost;
+```
+
+A follow is gained when a version names P and the version before it of the same author did not; the first list of an author is not a gain, because nothing tells when the author first followed. A follow is lost when the next version does not name P, an empty list included. **Limit, stated wherever the table is used: only the kind 3 versions that this installation stored count;** a version that no relay served is not known, and the follows of the version before it hold longer.
+
+Fixture (`follow_span_equals_direct`, measured on ClickHouse 26.8.59.11): author A with three versions (B and C; then B and D with a duplicate, a value that is not hex, a self-follow and the zero key; then an empty list), author E with a version stored two days after its `created_at`, two versions of one author at the same `created_at`, a version at `meta`, a version dated in the future, and keys with no list (B, C, D). At the cuts 2026-11-10, 11-11, 11-12 and 11-13 the graph has 5, 5, 3 and 4 edges, each equal to a direct query on `events` and `sightings`; with no cut, 4 edges equal to `follows`; gained and lost of B are 1 and 1, of C 0 and 1, of D 1 and 1.
+
+Questions: q-27 (gained and lost), q-81, q-97. Needs: `lean` or `full` for kind 3. Measured on a 1/8 sample of the kind 3 versions of the test corpus (by a hash of the author, 855,441 versions): 15,489,063 rows, 0.87 GB on disk, built in 73 s; the graph at a cut read in 1.7 s with 6,302,904 edges. Full size about 124 M rows and 7.0 GB, rebuild about 10 min, graph read about 14 s (estimates, × 8).
+
+Release: v0.10
+
+Decides: —
+
+<a id="mutes"></a>
+### mutes
+
+```sql
+CREATE TABLE bigbrotr.mutes (dst FixedString(32), src FixedString(32))
+ENGINE = MergeTree ORDER BY (dst, src)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+```
+
+Rebuilt after each `current` step with the SQL and the swap of `follows`, with kind 10000 in place of kind 3: the public `p` tags of each current kind 10000 winner (NIP-51). The private part of a mute list is encrypted in `content` and is never read. It serves "muted by N" beside the rank. Mutes are not edges of the ranking. Questions: q-22. Needs: `lean` or `full` for kind 10000. Size not measured.
+
+Release: v0.10
+
+Decides: —
+
+<a id="author-counts"></a>
+### author_counts
+
+Per key and insert day, the counts that the author document and the NIP-85 assertions show beside the rank. One step per insert day; the sum over `ins ≤ C` is the count at cut C, so an assertion of a run keeps its bytes.
+
+```sql
+CREATE TABLE bigbrotr.author_counts (
+  pubkey         FixedString(32),
+  ins            UInt16,
+  first_ca       UInt64,   -- smallest created_at of the new events of the key, kind 1059 left out; 18446744073709551615: none
+  posts          UInt64,   -- kind 1 of the key with no e tag
+  replies        UInt64,   -- kind 1 of the key with at least one e tag
+  reactions_recd UInt64,   -- kind 7 of another author whose last p tag is the key
+  reports_recd   UInt64,   -- kind 1984 of another author with a p tag that names the key
+  reports_sent   UInt64    -- kind 1984 of the key
+) ENGINE = ReplacingMergeTree ORDER BY (pubkey, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+
+INSERT INTO bigbrotr.author_counts
+WITH n AS (SELECT kind, pubkey, created_at, id FROM bigbrotr.day_new WHERE readded = 0),
+e AS (SELECT e.kind AS kind, e.pubkey AS pubkey, argMax(e.tags, e.level) AS tags
+      FROM bigbrotr.events AS e
+      WHERE e.ins = {d} AND e.kind IN (1, 7, 1984)
+        AND (e.kind, e.pubkey, e.created_at, e.id) IN (SELECT kind, pubkey, created_at, id FROM n WHERE kind IN (1, 7, 1984))
+      GROUP BY e.kind, e.pubkey, e.created_at, e.id
+      HAVING max(e.level) != 'meta'),
+p AS (SELECT kind, pubkey, arrayFilter(t -> t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$'), tags) AS pt,
+             arrayExists(t -> t[1] = 'e', tags) AS has_e FROM e),
+x AS (
+  SELECT pubkey AS k, min(created_at) AS f, 0 AS po, 0 AS re, 0 AS rr, 0 AS pr, 0 AS ps FROM n WHERE kind != 1059 GROUP BY k
+  UNION ALL SELECT pubkey, 18446744073709551615, countIf(kind = 1 AND NOT has_e), countIf(kind = 1 AND has_e), 0, 0,
+                   countIf(kind = 1984) FROM p GROUP BY pubkey
+  UNION ALL SELECT unhex(pt[-1][2]), 18446744073709551615, 0, 0, 1, 0, 0 FROM p
+            WHERE kind = 7 AND length(pt) > 0 AND unhex(pt[-1][2]) != pubkey
+  UNION ALL SELECT k1, 18446744073709551615, 0, 0, 0, 1, 0      -- each key once per report
+            FROM (SELECT pubkey, arrayJoin(arrayDistinct(arrayMap(t -> unhex(t[2]), pt))) AS k1 FROM p WHERE kind = 1984)
+            WHERE k1 != pubkey)
+SELECT toFixedString(k, 32), {d}, min(f), sum(po), sum(re), sum(rr), sum(pr), sum(ps) FROM x GROUP BY k;
+```
+
+Rules: a reply is a kind 1 with an `e` tag (NIP-10 marks and positional replies alike); a reaction counts for the key of its last `p` tag (NIP-25), whatever its content (`+`, `-`, an emoji); self-reactions and self-reports do not count. A key with no stored event has no `first_ca`. A kind stored at `meta` has no tags, so its events count only in `first_ca`; `config check` says so for kinds 1, 7 and 1984. Questions: q-7, q-21, q-22. Needs: `lean` or `full` for kinds 1, 7 and 1984. Size and step time not measured. Test: `author_counts_equals_direct` (a fixture with a reply, a mention by `e`, a reaction with two `p` tags, a self-reaction, two reports of one author against one key, a gift wrap, an event re-added in a removed month).
+
+Release: v0.10
+
+Decides: —
+
 <a id="rank"></a>
 ### rank and rank_runs
 
-A personalized PageRank over the follow graph, from the seed keys that the user declares in `[rank] seeds` ([config.md#rank](config.md#rank)). It says how close a key is to the seeds in the declared follows of this record, from the point of view of the seeds; it is not a measure of trust or of worth. With no seeds there is no ranking, and `status` names the key on its `setup` line.
+A personalized PageRank over the follow graph, from the seed keys that the user declares in `[rank] seeds` ([config.md#rank](config.md#rank)). It says how close a key is to the seeds in the declared follows of this record, from the point of view of the seeds. It is an opinion of the seeds, shown beside measured counts (followers, muted by, reports, the age of lists), never in place of them. With no seeds there is no rank, and the `setup` line of `status` says: "set `[rank] seeds`, for example your own key".
 
-**The graph.** One edge per row of `follows` (the current kind 3 of each author, [#follows](#follows)): from the follower `src` to the followed `dst`, unweighted; a node's mass is split evenly over its out-edges. The nodes are the keys of `follows` and the seeds. A node with no out-edge gives its mass back to the seeds. Other edge kinds (mutes, zaps, reposts) are a later row ([#later](#later)).
+**The cut.** A run reads the graph at a cut: an insert day C (`as_of`). T is the first second of day C + 1 in Unix seconds. The kind 3 winner of an author at the cut is its version with the greatest `created_at` (at equal `created_at` the lowest id) among the versions of `follow_span` with `t_from < T` and `ins ≤ C`. A run of the day takes C = the last closed day whose `follow_span` is built. The same C gives the same graph when it is read again later, except after a `prune` or `keep` that removed kind 3 versions, or an import that set back the first sighting of a version dated more than a day ahead of it (the future rule, [#follow-span](#follow-span)).
 
-**The computation.** r₀ = s, the uniform vector over the seeds; r_{t+1} = α · M · r_t + (1 − α) · s, with α = 0.85. It stops when the L1 change ‖r_{t+1} − r_t‖₁ is below 10⁻⁸, or after 256 passes. Without convergence the run row says so and no `rank` row is written. The percentile of a key is 100 × the share of nodes whose score is at most its score, rounded down (an integer from 0 to 100; the top key has 100).
+```sql
+-- the edges of the graph at cut {C}: the follows of each author's winner at the cut
+WITH toUInt64(toUnixTimestamp(toDateTime(toDate({C:UInt16}) + 1, 'UTC'))) AS T,
+w AS (SELECT author, argMax((list, tags_known), (t_from, bitNot(list))) AS win
+      FROM bigbrotr.follow_span
+      WHERE target = toFixedString(unhex(repeat('00', 32)), 32) AND t_from < T AND ins <= {C:UInt16}
+      GROUP BY author)
+SELECT f.author AS src, f.target AS dst FROM bigbrotr.follow_span AS f
+WHERE f.target != toFixedString(unhex(repeat('00', 32)), 32)
+  AND (f.author, f.list) IN (SELECT author, win.1 FROM w WHERE win.2 = 1);
+```
 
-**The job.** One run a day in maintain, after the `follows` step of the day, under the governor like every maintain job. The graph is held in memory in compressed rows: an offset array, the edge targets as 4-byte node numbers, two `f64` score arrays and the 32-byte keys, about 56 B per node and 4 B per edge (estimate). The bound is 1/16 of `memory` (start value), counted as a fixed amount of maintain when `[rank] seeds` is set ([config.md#shares](config.md#shares)). Before it loads the graph the job counts nodes and edges; over the bound it does not run, and `status` prints the reason with both numbers and the bound. One computation ends in less than 15 minutes (start value) on a graph of the size of the test corpus (50,676,158 edges, measured, [#follows](#follows)).
+**The graph.** One edge per row of that answer, from the follower to the followed key, unweighted; the mass of a node is split evenly over its out-edges. The nodes are the keys of an edge and the seeds, numbered 0 to n − 1 in ascending byte order of the key. A winner at `meta` or an empty winner gives no edge. A node with no out-edge is *dangling*: its mass goes back to the seeds. Mutes and reports are not edges ([#later](#later)). ClickHouse gives the job the edges as pairs of node numbers, sorted by (target, source), so the job holds no keys.
+
+**The computation.** s is the uniform vector over the seeds; r₀ = s; r_{t+1} = α · M · r_t + ((1 − α) + α · D_t) · s, where α = 0.85, M moves the score of each node evenly to its out-edges, and D_t is the score of the dangling nodes in r_t. The scores sum to 1. It stops when the L1 change ‖r_{t+1} − r_t‖₁ is below 10⁻⁸, or after 256 passes. Without convergence the run row says so and no `rank` row is written. Each pass is a pull over the in-edges of each node in source order, and every sum is taken in chunks of 65,536 nodes whose sums are added in chunk order, so the result is the same bytes for any number of threads.
+
+**The scale.** The scaled rank of a key with score s, with n the nodes and s_max the largest score of the run:
+
+```
+rank = 0                                          when s ≤ 1/n
+rank = 100                                        when s = s_max
+rank = ⌊100 × ln(n × s) / ln(n × s_max)⌋          otherwise
+```
+
+0 means "no closer than a key picked at random", 100 the closest key of the run, and each step is the same factor of score. Worked values, run of the test corpus graph with 10 seeds (n = 6,728,225, s_max = 1.902 × 10⁻², ln(n × s_max) = 11.760, measured):
+
+| Score | n × score | rank |
+|---|---|---|
+| 1.486 × 10⁻⁷ (1/n) | 1.00 | 0 |
+| 2.973 × 10⁻⁷ | 2.00 | 5 |
+| 10⁻⁶ | 6.73 | 16 |
+| 10⁻⁵ | 67.3 | 35 |
+| 10⁻⁴ | 673 | 55 |
+| 10⁻³ | 6,728 | 74 |
+| 1.902 × 10⁻² | 127,983 | 100 |
+
+On that run the keys at positions 1, 10, 100, 1,000 and 10,000 have rank 100, 99, 74, 58 and 34; 78,171 keys have a rank of 1 or more, and 81,855 a score above 1/n (measured). Why not a percentile: an integer percentile gives 99 or 100 to 67,305 keys of that run, so the top 1,000 cannot be told apart; the scale spreads them over 33 values (measured).
+
+**The job.** One run a day in maintain, after the `follow_span` step, under the governor. Before it loads the graph the job counts nodes and edges in SQL. The memory is 4 B per edge (sources), 4 B per node for the offsets and the out-degrees, and two `f64` score arrays: about 0.37 GB for the test corpus graph (estimate; the study measured 0.635 GB with 64-bit offsets). The bound is 1/16 of `memory` (start value), counted as a fixed amount of maintain when `[rank] seeds` is set ([config.md#shares](config.md#shares)). Over the bound the job does not run, and `status` prints the reason with both numbers and the bound. One computation ends within 2 min (start value): 80 passes in 16 to 18 s on the test corpus graph in the study (numpy, one thread, measured), and the graph read about 14 s (estimate, [#follow-span](#follow-span)). The job writes the scores by node number; one `INSERT … SELECT` joins the keys, the position, the scale, `followers` (the in-degree in the run's graph) and the counts of `author_counts` with `ins ≤ C` ([#author-counts](#author-counts)) into `rank`.
 
 ```sql
 CREATE TABLE bigbrotr.rank_runs (                -- one row per computation, kept for ever
-  run           UInt32,                          -- a PostgreSQL sequence, never reused
-  started       DateTime64(3),
-  ended         DateTime64(3),
-  seeds         Array(FixedString(32)),          -- sorted
-  seeds_hash    FixedString(32),                 -- sha256 of the sorted seed bytes
-  follows_as_of UInt16,                          -- done_ins of current when follows was built
-  nodes         UInt32,
-  edges         UInt64,
-  passes        UInt16,
-  l1            Float64,                         -- the last L1 change
-  converged     UInt8,
-  service_key   FixedString(32)                  -- pubkey of nip85_key that signed this run's assertions; zeros: none
+  run          UInt32,                           -- a PostgreSQL sequence, never reused
+  as_of        UInt16,                           -- the cut C: an insert day
+  started      DateTime64(3),
+  ended        DateTime64(3),
+  seeds        Array(FixedString(32)),           -- sorted in byte order, no duplicates
+  seeds_hash   FixedString(32),                  -- sha256 of the concatenated sorted seeds
+  algorithm    UInt16,                           -- 1: this section
+  nodes        UInt32,                           -- n: keys of an edge and the seeds
+  listed       UInt32,                           -- nodes whose winner at the cut has known tags
+  dangling     UInt32,                           -- nodes with no out-edge
+  edges        UInt64,
+  old_lists    UInt32,                           -- listed winners with created_at before T - 365 days
+  passes       UInt16,
+  l1           Float64,                          -- the last L1 change
+  converged    UInt8,
+  floor        UInt32,                           -- keys with a score above 1/n
+  max_score    Float64,                          -- s_max
+  service_key  FixedString(32)                   -- NIP-85 service key of this view; zeros: publication is off
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in full
-  run        UInt32,
-  pubkey     FixedString(32),
-  score      Float64,
-  percentile UInt8
+  run            UInt32,
+  pubkey         FixedString(32),
+  node           UInt32,                         -- the node number: position of the key in byte order
+  score          Float64,
+  rank           UInt8,                          -- the scaled rank, 0 to 100
+  position       UInt32,                         -- 1 = the largest score; ties by pubkey ascending
+  followers      UInt32,                         -- in-degree in the run's graph
+  first_ca       UInt64,                         -- author_counts at the cut; 18446744073709551615: none
+  posts          UInt64,
+  replies        UInt64,
+  reactions_recd UInt64,
+  reports_recd   UInt64,
+  reports_sent   UInt64
 ) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
-After a converged run is written, maintain drops every `rank` partition but the two newest. `rank_runs` is never truncated or rebuilt: a run cannot be computed again on a record that changed, so the backup copies it with the statistics tables and a restore brings it back. Every surface that prints a rank prints its run (time, seed hash, nodes, edges, passes, converged): a rank without its seeds and time cannot be cited. A history of the rank of one key beyond the two runs is a later row. Questions: q-83, q-97 (`export` writes `follows`, `rank` and `rank_runs`). Needs: `lean` or `full` for kind 3. Tests: `rank_equals_reference` (the job equals a reference power iteration written apart, on a fixture graph with a dangling node, a cycle and two seeds), `rank_no_output_without_convergence`, `rank_over_bound_does_not_run`.
+After a converged run is written, maintain drops every `rank` partition but the two newest. `rank_runs` is never truncated or rebuilt; the backup copies it with the statistics tables. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`old_lists`), and 527,115 nodes are dangling.
+
+**From another key, on request.** `GET /v1/rank?from=<pubkey>` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr rank --from <key>` estimate the personalized PageRank from one key over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
+
+1. The graph: the out-edges of each node, sorted by target number, at the `as_of` of the run (the SQL above). serve loads it once per run: about 230 MB for the test corpus graph (estimate: 4 B per edge and per node).
+2. The generator is SplitMix64 on 64-bit words with wrapping arithmetic: `state += 0x9E3779B97F4A7C15; z = state; z = (z ^ (z >> 30)) × 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) × 0x94D049BB133111EB; output z ^ (z >> 31)`.
+3. The seed s₀ is the first 8 bytes, read little-endian, of SHA-256(`"bigbrotr/rank-walk/1"` ‖ the source key, 32 bytes ‖ the run, 4 bytes big-endian). Walk w (from 0) uses its own SplitMix64 whose state starts at output w of a SplitMix64 started at s₀.
+4. Walk: v = the source. Repeat: add 1 to `visits[v]`; stop when this walk has 1,000 visits; draw r₁ and stop when r₁ < 2,767,011,611,056,432,742 (⌊0.15 × 2⁶⁴⌋, an integer constant); if v has no out-edge, v = the source with no draw; else draw r₂ and go to out-edge ⌊r₂ × d / 2⁶⁴⌋ of v (128-bit product), d being its out-degree.
+5. 1,000,000 walks. The score of a key is its visits over all visits. The counters are integers and the walks are fixed by their number, so any split of the walks over threads gives the same counts.
+6. The rank of an answer uses the scale above with n of the run and s_max of the answer.
+
+The document says "estimate by 1,000,000 walks". Error against the exact computation from one source on the test corpus graph (Python implementation of this rule, measured): overlap of the top 100 98%, of the top 1,000 98.8%, of the top 10,000 96.3%; median relative error of the score 0.5% for scores of 10⁻³ or more, 1.7% from 10⁻⁴, 5.4% from 10⁻⁵, 15.7% from 10⁻⁶; the scaled rank of the exact top 1,000 differs by at most 1; the walks split in 7 parts give equal counts. Time 0.39 s (numpy, measured); counters 27 MB per request (estimate). At most 2 requests run at once per instance (start value); a third gets `429 rate-limited` with `Retry-After`.
+
+**The module.** The graph, the power iteration, the scale and the walks are one pure module, `core::rank`, with no I/O ([code.md#workspace](code.md#workspace)): the job and serve feed it node-number pairs.
+
+Questions: q-83, q-97. Needs: `lean` or `full` for kind 3. Tests: `rank_equals_reference` (the job equals a dense reference written apart, on fixture graphs with a dangling node, a cycle, a node with no list and two seeds, to 10⁻¹² per score), `rank_at_past_cut` (a run at an earlier `as_of` after more days were stored gives the same scores as the run made on that day), `rank_no_output_without_convergence`, `rank_over_bound_does_not_run`, `rank::threads_same_bytes` (1, 2 and 8 threads give equal score bytes), `rank::walk_vectors` (the SplitMix64 and seed vectors of [code.md#unit](code.md#unit)), `rank::walks_threads_same_counts`.
 
 Release: v0.10
 
@@ -1652,6 +1853,28 @@ Decides: —
 3. Its `bolt11` string (lower case) was not counted before: one invoice counts once, at the first receipt that names it (the smallest `(created_at, id)` of the insert day on which the invoice first appeared).
 
 The receiver is the receipt's `p` tag, the zapped event its `e` tag, the stated sender the receipt's `P` tag, else the `pubkey` of the embedded request. A receipt that fails 1 or 2 counts in `invalid`; one that fails 3 counts in `repeated`.
+
+**Classes counted apart.** A receipt that passes 1 to 3 goes into exactly one class, checked in this order; only `counts` enters `receipts`, `msat` and the median:
+
+| Class | Rule | Why apart |
+|---|---|---|
+| `implausible` | the invoice amount is above 1,000,000 sats (10⁹ msat, start value) | the sum of all receipts of the test corpus is 2.77 × 10¹⁵ sats, more than all bitcoin, because a few receipts state absurd amounts (measured); Primal caps a zap at 1.1 M sats (study) |
+| `self` | the stated sender equals the receiver | a self-zap moves no value between two people (57,278 on the test corpus, measured) |
+| `receiver_signed` | the receipt's `pubkey` equals the receiver | the receiver signed the claim of its own income (154,299, measured) |
+| `counts` | every other receipt | — |
+
+```sql
+-- the class of one receipt; msat by the amount rule; sender = P, else the pubkey of the request
+multiIf(msat IS NULL OR req_p != p OR (req_amount IS NOT NULL AND req_amount != msat), 'invalid',
+        msat > 1000000000, 'implausible',
+        sender = p, 'self',
+        pubkey = p, 'receiver_signed',
+        'counts') AS class
+```
+
+On a fixture of 8 receipts (a counted receipt, a self-zap, a receipt signed by the receiver, 2,000,000 sats, exactly 1,000,000 sats, a receipt with no `P`, a request whose `p` differs, a request whose `amount` differs) the classes are `counts`, `self`, `receiver_signed`, `implausible`, `counts`, `counts`, `invalid`, `invalid` (measured, ClickHouse 26.8.59.11).
+
+**Concentration of signers.** `zap_signer_month` counts the receipts that count per month and receipt `pubkey` (the LNURL server that signed). Every surface prints, beside the sums, the share of the receipts of the period signed by the 10 largest signers: 87% of the receipts of the test corpus come from 10 of 2,256 signers (measured), so the sums say more about those servers than about the network.
 
 **The amount rule.** The amount is read from the human-readable part of the invoice (BOLT 11): the text before the last `1` of the string, which is the bech32 separator (the data part has no `1`). The string must be all lower or all upper case. The human-readable part must be `lnbc`, then an amount with no leading zero, then at most one multiplier: none = 10¹¹ msat (1 BTC), `m` = 10⁸, `u` = 10⁵, `n` = 10², `p` = 0.1 msat; a `p` amount that does not end in 0 is a fraction of a millisatoshi and invalid. Mainnet only: `lntb`, `lntbs` and `lnbcrt` do not match. An amount above 21,000,000 BTC is invalid. The checksum and the invoice signature are not checked: the receipt's truth already rests on its publisher. No Rust parser and no dependency: the job SQL holds the rule.
 
@@ -1682,33 +1905,51 @@ CREATE TABLE bigbrotr.zap_month (
   target_type Enum8('p' = 1, 'e' = 2, 'P' = 3),   -- receiver, zapped event, stated sender
   target      FixedString(32),
   ins         UInt16,
-  receipts    UInt64,                             -- receipts that count
+  receipts    UInt64,                             -- receipts of the class counts
   msat        UInt64,                             -- their amounts
+  amounts     Array(UInt64),                      -- the same amounts, for the median
   invalid     UInt64,                             -- receipts that fail rule 1 or 2
-  repeated    UInt64                              -- receipts of an invoice counted before
+  repeated    UInt64,                             -- receipts of an invoice counted before
+  implausible UInt64,                             -- receipts of the class implausible: not in msat
+  self_n      UInt64,                             -- receipts of the class self
+  self_msat   UInt64,
+  recv_n      UInt64,                             -- receipts of the class receiver_signed
+  recv_msat   UInt64
 ) ENGINE = ReplacingMergeTree ORDER BY (month, target_type, target, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+
+CREATE TABLE bigbrotr.zap_signer_month (
+  month    UInt32,
+  signer   FixedString(32),                       -- the receipt's pubkey
+  ins      UInt16,
+  receipts UInt64                                 -- receipts of the class counts
+) ENGINE = ReplacingMergeTree ORDER BY (month, signer, ins)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
-The step of day *d* reads the kind 9735 rows of `day_new` (from v0.10 `day_new.tags` holds kind 9735 too, so the table joins the level-raise rule of [#level-raise](#level-raise) for kind 9735), adds their invoices to `zap_invoice` (idempotent: `min`), and counts a receipt as the first of its invoice when the invoice's `first_ins` is *d* and its `(created_at, id)` is the smallest of that invoice among the receipts of day *d*. A re-run writes the same rows. Questions: q-84. Needs: `lean` or `full` for kind 9735. Tests: `zap_amount_vectors` (the vectors below, in ClickHouse), `zap_month_equals_direct` (a fixture with one invoice in two receipts, a request whose `p` differs, a request whose `amount` differs, a receipt with no `P`, and a receipt of `lntb`).
+The step of day *d* reads the kind 9735 rows of `day_new` (from v0.10 `day_new.tags` holds kind 9735 too, so the table joins the level-raise rule of [#level-raise](#level-raise) for kind 9735), adds their invoices to `zap_invoice` (idempotent: `min`), and counts a receipt as the first of its invoice when the invoice's `first_ins` is *d* and its `(created_at, id)` is the smallest of that invoice among the receipts of day *d*. A re-run writes the same rows. The view `bb.zap_month` gives beside each sum the median of the concatenated `amounts` (nearest rank) and the counts of the other classes. Questions: q-84. Needs: `lean` or `full` for kind 9735. Tests: `zap_amount_vectors` (the vectors below, in ClickHouse), `zap_month_equals_direct` (a fixture with one invoice in two receipts, a request whose `p` differs, a request whose `amount` differs, a receipt with no `P`, a receipt of `lntb`, a self-zap, a receipt signed by the receiver, and an invoice of 2,000,000 sats).
 
-| bolt11 (shortened after the separator) | msat | Why |
-|---|---|---|
-| `lnbc1pvjluez…` | NULL | no amount |
-| `lnbc21pvjluez…` | 200,000,000,000 | 2 BTC, no multiplier |
-| `lnbc20m1pvjluez…` | 2,000,000,000 | `m` |
-| `lnbc2500u1pvjluez…` | 250,000,000 | `u` |
-| `lnbc10n1pvjluez…` | 1,000 | `n` |
-| `lnbc9678785340p1pwmna7l…` | 967,878,534 | `p` ending in 0 (BOLT 11 test vector) |
-| `lnbc25p1pvjluez…` | NULL | `p` not ending in 0: a fraction of a msat |
-| `LNBC2500U1PVJLUEZ…` | 250,000,000 | all upper case |
-| `lnBC2500u1pvjluez…` | NULL | mixed case |
-| `lntb20m1pvjluez…` | NULL | testnet |
-| `lnbcrt50u1pvjluez…` | NULL | regtest |
-| `lnbc0u1pvjluez…` | NULL | leading zero |
-| `lnbc2500x1pvjluez…` | NULL | unknown multiplier |
-| `lnbc999999999999999999991pv…` | NULL | above 21,000,000 BTC |
-| `hello`, empty, `lnbc` | NULL | garbage |
+| bolt11 (shortened after the separator) | msat | Class | Why |
+|---|---|---|---|
+| `lnbc1pvjluez…` | NULL | invalid | no amount |
+| `lnbc21pvjluez…` | 200,000,000,000 | implausible | 2 BTC, no multiplier |
+| `lnbc20m1pvjluez…` | 2,000,000,000 | implausible | `m`: 2,000,000 sats |
+| `lnbc10m1pvjluez…` | 1,000,000,000 | counts | exactly 1,000,000 sats: the limit counts |
+| `lnbc10000010n1pvjluez…` | 1,000,001,000 | implausible | 1 sat above the limit |
+| `lnbc2500u1pvjluez…` | 250,000,000 | counts | `u` |
+| `lnbc10n1pvjluez…` | 1,000 | counts | `n` |
+| `lnbc9678785340p1pwmna7l…` | 967,878,534 | counts | `p` ending in 0 (BOLT 11 test vector) |
+| `lnbc25p1pvjluez…` | NULL | invalid | `p` not ending in 0: a fraction of a msat |
+| `LNBC2500U1PVJLUEZ…` | 250,000,000 | counts | all upper case |
+| `lnBC2500u1pvjluez…` | NULL | invalid | mixed case |
+| `lntb20m1pvjluez…` | NULL | invalid | testnet |
+| `lnbcrt50u1pvjluez…` | NULL | invalid | regtest |
+| `lnbc0u1pvjluez…` | NULL | invalid | leading zero |
+| `lnbc2500x1pvjluez…` | NULL | invalid | unknown multiplier |
+| `lnbc999999999999999999991pv…` | NULL | invalid | above 21,000,000 BTC |
+| `hello`, empty, `lnbc` | NULL | invalid | garbage |
+
+Every row is measured with the amount rule and the class rule in ClickHouse 26.8.59.11 (the class of a valid amount assumes a request that matches and a sender other than the receiver).
 
 Release: v0.10
 
@@ -1770,10 +2011,14 @@ Each row has its trigger; nothing here is built before it. The rows that change 
 | Multi-letter tags, client usage | a job on the tags of the day (`client`, `expiration`, `bolt11`, `alt`) | a user asks |
 | The relay's own `OK` answer to an event sent again | it would tell "never sent" from "refused" for selective absence; BigBrotr never writes another person's event to a relay | never as a default; a user who runs a relay study asks, with the relays' consent |
 | LNURL check of zap receipts | fetches the receiver's LNURL-pay endpoint to check the receipt's signer; a new outbound connection class | a user asks |
+| Zap tags in NIP-85 assertions (`zap_amt_recd` and the other `zap_*` tags) | receipt amounts are unverified claims of their publishers | the LNURL check exists |
 | Loss estimate on paged relays from `sessions.missing_known` | the missing known ids of a walk, beside the sampled count, give an estimate with an interval in place of a count capped at 20 | the first months of v0.8 data |
 | Rank history of one key beyond two runs | `rank` keeps the last 2 runs in full; `rank_runs` keeps every run | a user asks |
 | Other edge kinds of the ranking (mutes, zaps, reposts, weights) | each changes what the rank means and needs its own service key | a user asks |
-| A page that draws the follow graph | a node-link picture of millions of edges answers no question | a user asks with a question it answers |
+| A page that draws the follow graph | a node-link picture of millions of edges answers no question; the edges are in the export | a user asks with a question it answers |
+| NIP-85 event, address and identifier assertions (kinds 30383, 30384, 30385) | no count of this record is defined for them yet | a user asks, with the counts it needs |
+| A NIP-85 service key per user (the view byte 0x02 of [nip85.md#service-key](nip85.md#service-key), a rank from the user's own key) | the NIP asks for one key per user point of view, and each user's floor set is a full run | a user asks |
+| NIP-85 tags for facts only this archive has (for example first seen by an archive, relays that hold a key's events) | the NIP defines no such tag; a proposal is the owner step of v1.0 ([ROADMAP.md](../../ROADMAP.md)) | the proposal is merged upstream |
 
 Release: later
 
@@ -1807,12 +2052,12 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-19 | Tag plus kind plus author | `tags` key, then `kind` and `pk4` | v0.1 |
 | q-20 | Full thread of root X | direct: `tags` #e, then bodies (NIP-10 markers in the body) | v0.1 |
 | q-21 | Interaction counts; most followed events per day | `tags` #e count (2–3 ms) | v0.1 |
-| q-22 | Reports and mutes against P | `tags` #p with kind 1984 or 10000 | v0.1 |
+| q-22 | Reports and mutes against P | `tags` #p with kind 1984 or 10000 (v0.1); the counts beside the rank: reports received and sent from `author_counts`, muted by N from `mutes` (v0.10) | v0.1, v0.10 |
 | q-23 | Latest kind 0 / 3 / 10002 of P | direct with the future rule (1–4 ms); `current` | v0.1, v0.4 |
 | q-24 | Latest for 10 k–100 k pubkeys | `current` (22–26 ms for 10 k) | v0.4 |
 | q-25 | Latest addressable | direct; `current` | v0.1, v0.4 |
 | q-26 | All current kind 0 / 3 / 10002 | `current` | v0.4 |
-| q-27 | Followers of P | `follows` (2–3 ms) | v0.4 |
+| q-27 | Followers of P | `follows` (2–3 ms); followers gained and lost in a window from `follow_span` ([#follow-span](#follow-span), v0.10) | v0.4, v0.10 |
 | q-28 | Profile history of P | direct, `events` key | v0.1 |
 | q-29 | Deleted, expired, vanished | direct through `tags` (one event); `deletion` + `current` (all) | v0.1, v0.4 |
 | q-30 | Relays that still serve deleted events | `deletion_compliance`, only on relays with a sighting of the request ([#deletion-compliance](#deletion-compliance)) | v0.8 |
@@ -1867,10 +2112,10 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-78 | Reproducible numbers at an instant | sums with `ins ≤ T` over `kind_day`, `relay_day` | v0.4 |
 | q-79 | Byte share of each kind | `kind_day` | v0.4 |
 | q-80 | Concentration of authors per relay or kind | direct on `author_relay`, `author_kind` without kind 1059; not measured | v0.4 |
-| q-81 | Follow edges | `follows`; the followed list from the kind 3 winner | v0.4 |
+| q-81 | Follow edges | `follows`; the followed list from the kind 3 winner; the history of each edge in `follow_span` (v0.10) | v0.4, v0.10 |
 | q-82 | Mutuals, 2-hop set | `follows` by key | v0.4 |
-| q-83 | PageRank, NIP-85 | `rank`, `rank_runs` ([#rank](#rank)); NIP-85 ([nip85.md](nip85.md)) | v0.10 |
-| q-84 | Zaps received and sent | receipt counts: `tags` #p and #e with kind 9735 (v0.1); receipt amounts (unverified) by receiver, event and stated sender: `zap_month` ([#zap-month](#zap-month), v0.10) | v0.1 |
+| q-83 | PageRank, NIP-85 | personalized PageRank from `[rank] seeds`: `rank`, `rank_runs` ([#rank](#rank)); from any key on request by walks; NIP-85 assertions of the floor set ([nip85.md](nip85.md)) | v0.10 |
+| q-84 | Zaps received and sent | receipt counts: `tags` #p and #e with kind 9735 (v0.1); receipt amounts (unverified) by receiver, event and stated sender, with the median, the classes counted apart and the share of the 10 largest signers: `zap_month`, `zap_signer_month` ([#zap-month](#zap-month), v0.10) | v0.1, v0.10 |
 | q-85 | Quality score and ranking of relays | no score: availability and latency apart, from this installation, `relay_reach` ([#relay-reach](#relay-reach)) | v0.10 |
 | q-86 | Recommended relays | `follows` + `author_relay`; not measured | v0.4 |
 | q-87 | Attestation of a compromised key | `tags` #p with the attestation kind | v0.1 |
@@ -1882,7 +2127,7 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-93 | Daily delta by insert day | `bigbrotr export --after` | v0.4 |
 | q-94 | Custom slice, JSONL | `bigbrotr export` | v0.4 |
 | q-95 | Provenance of a relay in a file | `bigbrotr export` of `sightings` for one relay | v0.4 |
-| q-97 | Graph and ranking in Parquet | export of `follows`, `rank` and `rank_runs` | v0.10 |
+| q-97 | Graph and ranking in Parquet | export of the edge tables `follows` and `follow_span`, and of `rank` and `rank_runs` ([data.md#export](data.md#export)) | v0.10 |
 | q-102 | Lifetime classes of authors | `author_kind` (first, last) without kind 1059 | v0.4 |
 | q-103 | Events per author; authors with one event | direct on `author_kind` without kind 1059 (0.82 s, measured with it); on the test corpus 20,845,965 keys have one event, 8,572,499 of them gift-wrap keys (measured with DuckDB) | v0.4 |
 | q-104 | Coverage of the top N relays | direct per month on `sightings` with the top N from `relay_day`; not measured | v0.4 |

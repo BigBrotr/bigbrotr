@@ -69,7 +69,7 @@ Twelve rules. When two proposals conflict, the principle decides.
 | P9 | One engine, one job | The crawler of the test corpus kept data and indexes in one PostgreSQL, with 9 index inserts per row and one writer. | ClickHouse is the store of record and the read engine; PostgreSQL holds coordination (megabytes); Parquet is only an export format. No RocksDB, no DuckLake. |
 | P10 | Numbers only if measured, with their status | The README, blog and tools of the crawler of the test corpus gave three different relay counts. | Documentation and output write "estimate" next to an estimate (`config check`, `init`); `init` reads the network rate from the header of the seed list, never from a constant. |
 | P11 | Command line first | The original Rust plan wrote 3,912 lines of interface before it connected to the first relay. | Every operator flow exists as a command with `--json` before a web page shows it. The HTTP API and the web pages arrive at v0.6, on the same query core as the CLI reads of v0.4 ([web.md](web.md)). |
-| P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It publishes NIP-66 only with the identity key (or the user's `key_file`) and an explicit setting ([nip66.md#enable](nip66.md#enable)), and NIP-85 (v0.10) only with its own service key, made on request, and an explicit setting ([nip85.md#enable](nip85.md#enable)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
+| P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It signs NIP-66 only with the identity key (or the user's `key_file`) and an explicit setting ([nip66.md#enable](nip66.md#enable)), and NIP-85 (v0.10) only with a service key derived from a secret made on request, and an explicit setting ([nip85.md#enable](nip85.md#enable)). Signed events are pushed only to relays the operator lists, and served only by the installation's own relay interface ([What leaves and what is served](#outbound)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
 
 Release: v0.1
 
@@ -117,15 +117,15 @@ Where the 15 services of the original Rust plan went:
 | discoverer | census discovery (record, seeds, operator, optional directories) | v0.5 |
 | validator | census candidate validation and the alias test | v0.3 (validation steps 1 to 3), v0.5 (alias test) |
 | monitor | census checks per relay and per host | v0.3 (`open` + `read`), v0.5 (every check) |
-| nip66-publisher | census publication with the identity key, outbox in PostgreSQL | v0.5 |
-| nip85-publisher | census publication of the ranking's assertions, signed with the NIP-85 service key (`nip85_key`, never the identity key), through the same outbox | v0.10 |
+| nip66-publisher | census: NIP-66 signed with the identity key, kept as own events in PostgreSQL, pushed to the listed relays; served by the relay interface from v0.9 | v0.5 |
+| nip85-publisher | maintain: the assertions of each ranking run, signed only on change by a service key derived from `nip85_key` (never the identity key), kept as own events; census pushes them, serve serves them | v0.10 |
 | synchronizer | collect: live, paged REQ, NIP-77, revisits, audit, `refetch` | v0.1 to v0.5 |
 | ingest owner | collect write chain: at-least-once, 2 s epochs, content keys | v0.1 |
 | indexer | no separate role: the chain writes ClickHouse; maintain rebuilds `id_index` and `tags` | v0.2 |
 | importer | the command `bigbrotr import` (export folders, JSONL) | v0.4 |
 | exporter | the command `bigbrotr export` | v0.4 |
 | deriver | maintain: the statistics job per insert day; the query core reads current state | v0.4 (first set), v0.5 (second set), v0.8 |
-| ranker | maintain job | v0.10 |
+| ranker | maintain job, and the estimate from one key in serve | v0.10 |
 | api, dashboard | serve: `/v1` and the web interface | v0.6 |
 | archive-relay, search | serve | v0.9 |
 | mcp | a later row; until then the documentation shows the official ClickHouse MCP server with the reader user | later |
@@ -236,7 +236,7 @@ The stages are tagged `0.x.0` (v0.1 to v0.10) and `1.0.0` (v1.0). Each serves on
 | v0.7 | stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify attested releases with an SBOM; every critical mechanism outside the record path reviewed by someone who did not build it (the record path at v1.0) |
 | v0.8 | analytics | read the arrival spread of events across relays, the answers of relays to id checks (two rates), deletion compliance on relays that received the request, the events that no audited holder still has, and author-selective absence with its denominators and other explanations |
 | v0.9 | protocols | read and sync the archive as a Nostr relay (REQ, COUNT, NIP-77 server), and search text with NIP-50 |
-| v0.10 | graph | read relay reach (availability and latency apart, from this installation), a ranking (personalized PageRank from declared seeds) and zap receipt amounts (unverified), and publish NIP-85 assertions with a service key of their own |
+| v0.10 | graph | read the follow history (follows gained and lost) and measured counts per key, relay reach (availability and latency apart, from this installation), a ranking (personalized PageRank from declared seeds, recomputable at a past cut) beside those counts, the rank from any key on request, and zap receipt amounts (unverified, with medians and the classes counted apart); export the edge tables; publish NIP-85 assertions of the floor set with a derived service key, served and, when listed, pushed |
 | v1.0 | validate | install for real use and keep the data: every long proof has passed (the 72 h and 7-day runs, the multi-month test, the full-density and scale runs, the run on the target disks, the upgrade and rollback with data kept from the v0.10 tag, the restore drill at size, the seed list validated over days, the security review of the whole, the estimate check); the logical model and the physical layout are frozen; upgrades are supported from the release before; the first production install ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
 
 Later rows, each with the event that brings it back:
@@ -263,6 +263,33 @@ Release: per row
 
 Decides: C-OUT-1, C-RMP-1, C-RMP-2, C-RMP-3, C-RMP-10, R-25, R-38, R-43, R-45
 
+<a id="outbound"></a>
+## What leaves and what is served
+
+Everything that leaves the installation, and everything it serves, with the key that signs, the setting that turns it on and its default. Nothing else leaves the host ([security.md#outbound](security.md#outbound)).
+
+| What | Direction | Signed by | Turned on by | Default | From |
+|---|---|---|---|---|---|
+| Reads: `REQ` and NIP-77 to relays, NIP-11 and directory GETs | out | — (the `User-Agent` `bigbrotr/<version> (+https://bigbrotr.com/operators)`, with `[identity] contact` when set) | collect, census | on | v0.1; NIP-11 v0.5 |
+| AUTH (NIP-42) | out | the identity key | `[collect] auth = "on"` | off | v0.5 |
+| The write probe: test events to the probed relay | out | the probe key | `[census] write_probe = true` | off | v0.5 |
+| NIP-66: 30166, 10166, the kind 10002 and kind 0 of the signing key | out (pushed) and served | the identity key or `[census.publish] key_file` | `[census.publish] enabled = true`; pushed to `[census.publish] relays`; served from v0.9 with `"relay"` in `[serve] surfaces` | off; no relay | v0.5; served v0.9 |
+| NIP-85: 30382 of the floor set, kind 5 on leaving it, the kind 0 of the service key | out (pushed) and served | the service key of the view, derived from `nip85_key` | `[rank.publish] enabled = true` with `[rank] seeds`; pushed to `[rank.publish] relays`; served with `"relay"` in `[serve] surfaces` | off; no relay | v0.10 |
+| Alerts, heartbeat, backup to S3, the upgrade check | out | — | the secret files `notify_url`, `heartbeat_url`; `BIGBROTR_BACKUP_URL`; `bigbrotr upgrade` | off | v0.3 |
+| The CLI | served on the host | — | always | on | v0.1 |
+| SQL (`bigbrotr sql`, the reader user, `bb.*` views) | served on the host | — | always | on | v0.3 |
+| Export (Parquet, JSONL) | files on the host | — | `bigbrotr export` | on request | v0.4 |
+| The HTTP API (`/v1`) | served | — | `"api"` in `[serve] surfaces`; `[serve] access` | on; `private` (a token) | v0.6 |
+| The web pages | served | — | `"web"` in `[serve] surfaces`; `[serve] access` | on; `private` | v0.6 |
+| The relay interface: the archive (read-only) and own events | served | own events keep the signature of their publication | `"relay"` in `[serve] surfaces`; `[serve] access` | on; `private` | v0.9 |
+| The demo snapshot | the project site | one example event by a project test key | the project, at each release | — | v0.6 |
+
+The same table is on the documentation page "What this installation sends and serves".
+
+Release: per row.
+
+Decides: —
+
 <a id="not"></a>
 ## What BigBrotr is not
 
@@ -275,7 +302,7 @@ Decides: C-OUT-1, C-RMP-1, C-RMP-2, C-RMP-3, C-RMP-10, R-25, R-38, R-43, R-45
 | A cluster | One host, vertical scaling. | Many independent installations for more points of view. |
 | A spam or moderation filter | At entry only the signature and the user's filters (relays, kinds, levels) decide. Ranking (v0.10) is a calculation, not a filter. | Lists and reputation in clients; `relay block`. |
 | A decryptor | Encrypted kinds are stored without the ciphertext (`lean`, the default) or as they arrive (`encrypted = "full"`). Never decrypted. | — |
-| A writer to Nostr on the user's behalf | It publishes only NIP-66, with the identity key, and from v0.10 NIP-85, with its own service key; each only with an explicit setting. | [nip66.md#enable](nip66.md#enable), [nip85.md#enable](nip85.md#enable) |
+| A writer to Nostr on the user's behalf | It signs only NIP-66, with the identity key, and from v0.10 NIP-85, with a derived service key; each only with an explicit setting, pushed only to listed relays. | [What leaves and what is served](#outbound) |
 | A settings panel | Configuration is one TOML file; run-time state changes through the CLI. The web interface writes nothing. | `bigbrotr config check`, git on the file |
 | A box of knobs | Four questions; every other key has one default with its reason; everything else is a written constant. | An issue, if a constant does not suit everyone. |
 | A Nostr library | The crates serve the product; their interfaces are internal. | The crates nostr, negentropy and similar. |
