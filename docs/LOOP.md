@@ -10,10 +10,10 @@ ceiling `C` of `tools/profile`:
 - **C ≥ 2:** `tools/tick --supervise`, under tmux or a user service, runs one
   interactive session whose first prompt is a self-paced `/loop` of turns.
   Agents run in the background: reviews never wait for a long agent.
-  When the session ends, the supervisor starts a fresh one.
+  When the session ends, or runs no turn for 75 minutes, the supervisor
+  starts a fresh one.
 
-Codex has no `/loop`: use the C = 1 form. Periodic checks:
-`tools/status --cadence`.
+Periodic checks: `tools/status --cadence`.
 
 ## Order of work
 
@@ -39,7 +39,7 @@ the ceiling falls by two for 7 days.
 
 ## A turn
 
-Read `tools/status`, no code, no plan; at least 2 minutes between two turns.
+Read `tools/status`, no code, no plan; 2 to 20 minutes between two turns.
 A `model=` on a line is the model and effort to pass to that agent
 (`tools/project.json`): the escalation model by the one rule of
 `DECISIONS.md`, the critical model for a `critical` issue and its fixes.
@@ -53,14 +53,14 @@ A `model=` on a line is the model and effort to pass to that agent
 | `study #N` | Claim it, start the `planner`. A queued measurement: `gh issue edit N --add-label blocked --remove-assignee @me`; its result removes the label |
 | `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR |
 | `replan PR #P #N <- Spec conflict: ...` | Start the `planner` with the line: a plan PR with the erratum or the `DECISIONS.md` row if the reason holds, and a `Spec answer:` comment on P. Once that plan PR merges, P shows step `fix`, reason `spec answer` |
-| `close M #N` | Start each agent the line names, in parallel, on issue N: `dogfood` = `reviewer` mode `milestone` (post its report on N); `simplify T` = `sweeper` targets T, word `Simplify:`; `tests` = `sweeper` target `tests`, word `Tests:`; `ci` = as the next row |
+| `close M #N` | Start each agent the line names, in parallel, on issue N: `dogfood` = `reviewer` mode `milestone` (post its report on N); `simplify T` = `sweeper` targets T, word `Simplify:`; `tests` = `sweeper` target `tests`, word `Tests:`; `ci` = as the `ci #N` row |
 | `record M #N <- names` | For each name, a fresh `reviewer` in mode `record` with that mechanism and issue N, never one that built it; post each report on N as it is |
 | `ci #N` | Start the `sweeper` with target `ci`, issue N and the word `CI:` |
 | `soak #N` | Start the `sweeper` with target `soak`, issue N and the word `Soak:` |
 | `plan M: lanes` | Start the `planner` with the milestone and the lanes, or "all" |
 | `sweep T #N` | Start the `sweeper` with target T, issue N and the word `Sweep T:` |
-| `FLIGHT ... stale`, or an implementer ended with no PR | Dead worker: `gh issue edit N --remove-assignee @me` in the same turn; the next implementer goes on with its pushed branch |
-| `fixes`, `OWNER`, `blocked`, `held`, `LOOSE`, `dry`, `inversion`, `later` | Nothing |
+| `FLIGHT ... stale`; `FLIGHT ... assigned` on a session's first turn; an implementer ended with no PR | Dead worker: `gh issue edit N --remove-assignee @me` in the same turn; the next implementer goes on with its pushed branch |
+| `fixes`, `OWNER`, `blocked`, `held`, `LOOSE`, `dry`, `inversion`, `later`, `lanes` | Nothing |
 
 Your judgement: the reason you give a fix, and the first
 line of a review comment. A subagent that ends on its model's usage limit
@@ -85,8 +85,7 @@ the session (C = 1):
 - a milestone close.
 
 To reach one, start no new agent. After one hour with no quiet point,
-restart anyway: first remove the assignee of each issue whose agent is still
-in flight.
+restart anyway.
 
 ## Handoff
 
@@ -122,8 +121,8 @@ last named milestone is closed.
 
 The one list: `tools/merge-train` exits 3 (the gate is red on `dev` itself
 twice in a row, and its `gate/dev failed` issue is over a day old); the
-checkout cannot follow `dev`; the run is complete; a line you cannot act on
-by the table. Then `tools/tick --stop "REASON"`. `tools/tick` stops the run
+checkout cannot follow `dev`; the run is complete; a tool failed in three
+turns in a row (once: run it again next turn). Then `tools/tick --stop "REASON"`. `tools/tick` stops the run
 itself when the session ends twice within five minutes, and once more with
 the fallback model.
 

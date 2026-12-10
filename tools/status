@@ -22,18 +22,30 @@ plan   lanes with no open issue, or "all" after the close pass, and the mileston
        while a "Plan ..." PR is open, while the close pass runs, while fixes come first, or when the run does not name
        that milestone.
 Then the output of tools/next, with its fixes line and its action lines (start, study, replan, close, ci, sweep, soak).
+Each run touches .git/loop.beat (tools/tick restarts a session with no beat for its BEAT seconds). A failed gh call, or
+tools/merge-train --steps, runs again up to TRIES times, PAUSE seconds apart; then the failure.
 --cadence: the periodic checks, one row each, only the rows whose condition holds in this project: what runs, when,
        the last run. This is the one home of the cadence; docs/LOOP.md names this command.
 """
-import argparse, datetime, json, os, re, subprocess, sys
+import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
 
 OWNER_HOURS = 4   # a PR waits for the owner this long before the screen names it (DECISIONS.md, acting owner)
+TRIES, PAUSE = 3, 10  # a failed gh call: tries and seconds between them (choices; about one call in 60 times out)
 
-def sh(*cmd, fail=None):
-    p = subprocess.run(cmd, capture_output=True, text=True)
+def sh(*cmd, fail=None, tries=None, pause=PAUSE):
+    """The output of cmd, "" when it fails; fail: exit with that text instead. A gh call tries TRIES times."""
+    for n in range(tries or (TRIES if cmd[0] == "gh" else 1)):
+        n and time.sleep(pause)
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode == 0:
+            break
     if p.returncode != 0 and fail:
         sys.exit("tools/status: %s\n%s" % (fail, (p.stderr or p.stdout).strip()))
     return p.stdout.strip() if p.returncode == 0 else ""
+
+def beat(path):  # the time of this run in the mtime of path (.git/loop.beat): the coordinator is alive
+    with open(path, "a"):
+        os.utime(path)
 
 def pace(title, milestones, today):
     """The pace line: closed of all and per day, for the milestone `title` and for all milestones (GitHub API rows)."""
@@ -185,6 +197,21 @@ def self_test():
                   "PR     #24   owner  gate none     closes no issue: Plan the wave v0.3", "PR     #25   owner  gate none     closes #8: ci job (protected path)",
                   "OWNER  PR #24 waits 5 h at step owner (plan): Plan the wave v0.3", "lanes  conflict drops in the last 10 merges: app 3 (over 2: lane_cap 1), core 1"], "\n".join(pr)
     assert conflicts("") == {} and conflicts("dropped #2: conflict in the train\n") == {}, "no lanes on the line: nothing"
+    print("--- a failed gh call runs again; each run touches the beat")
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "gh"), "w") as f:  # fails twice, then prints its arguments
+            f.write('#!/bin/sh\necho x >> "%s/n"\n[ "$(wc -l < "%s/n")" -gt 2 ] || exit 1\necho "$@"\n' % (tmp, tmp))
+        os.chmod(os.path.join(tmp, "gh"), 0o755)
+        path, os.environ["PATH"] = os.environ["PATH"], tmp + os.pathsep + os.environ["PATH"]
+        try:
+            assert sh("gh", "api", "user", pause=0) == "api user", "the third try succeeds"
+            os.remove(os.path.join(tmp, "n"))
+            assert sh("gh", "api", "user", tries=1, pause=0) == "" and sh("gh", "api", "user", tries=1, pause=0) == "", "one try: the failure"
+        finally:
+            os.environ["PATH"] = path
+        mark = os.path.join(tmp, "loop.beat")
+        beat(mark); os.utime(mark, (0, 0)); beat(mark)
+        assert time.time() - os.path.getmtime(mark) < 60, "the beat is now"
     print("self-test ok")
 
 def main():
@@ -197,16 +224,17 @@ def main():
     os.chdir(sh("git", "rev-parse", "--show-toplevel") or ".")
     git_dir = sh("git", "rev-parse", "--git-common-dir")
     at = lambda name: os.path.join(git_dir, name)
+    beat(at("loop.beat"))
     pid = open(at("loop.pid")).read().strip() if os.path.exists(at("loop.pid")) else ""
     alive = pid.isdigit() and "tick" in sh("ps", "-p", pid, "-o", "command=")
     loop = ("STOPPED: " + (open(at("loop.stop")).read().strip() or "by hand") if os.path.exists(at("loop.stop"))
             else "supervised: tools/tick pid %s keeps one coordinator session" % pid if alive else "no supervisor: one interactive session")
     run = open(at("loop.run")).read().split() if os.path.exists(at("loop.run")) else []
     wave = sh("tools/next", fail="tools/next failed:")
-    prs = json.loads(sh("tools/merge-train", "--steps", fail="tools/merge-train --steps failed:"))
+    prs = json.loads(sh("tools/merge-train", "--steps", fail="tools/merge-train --steps failed:", tries=TRIES))
     head = sh("gh", "api", "repos/{owner}/{repo}/commits/dev", "--jq", ".sha")
     runs = json.loads(sh("gh", "run", "list", "--branch", "dev", "--limit", "10", "--json", "status,conclusion,headSha,updatedAt") or "[]")
-    verified = sh("gh", "api", "repos/{owner}/{repo}/compare/main...dev", "--jq", '"\\(.base_commit.sha) \\(.ahead_by)"').split()
+    verified = sh("gh", "api", "repos/{owner}/{repo}/compare/main...dev", "--jq", '"\\(.base_commit.sha) \\(.ahead_by)"', tries=1).split()  # no main: fails
     verified = (verified[0], int(verified[1])) if len(verified) == 2 else None
     prof = json.loads(sh("tools/profile", "--json", fail="tools/profile failed:"))
     milestones = json.loads(sh("gh", "api", "repos/{owner}/{repo}/milestones?state=all&per_page=100") or "[]")
