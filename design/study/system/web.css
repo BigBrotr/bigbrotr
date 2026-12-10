@@ -436,11 +436,14 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
    stay above. */
 
 /* ---------- pages: event, events, author ---------- */
-/* the author of an event: the avatar is drawn from the pubkey, never fetched */
-.author-line { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-2); font-size: var(--text-md); line-height: var(--lh-md); }
-.author-line > span { min-width: 0; overflow-wrap: anywhere; }
-.avatar { flex: none; color: var(--ink-2); border-radius: var(--radius); background: var(--well); padding: 2px; box-sizing: content-box; }
-.avatar rect { fill: currentColor; }
+/* the author of an event: name, npub, NIP-05 as written; no image */
+.author-line { margin-top: var(--s-2); font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
+/* an naddr breaks every 32 characters */
+dl.facts .d.long { white-space: normal; }
+/* a long id in a command breaks only at its middle */
+.ways > code:has(wbr) { overflow-wrap: normal; }
+/* words of a cell that read as one unit */
+.tbl .nowrap { white-space: nowrap; }
 /* the answer: a part in parentheses is quieter than the claim */
 .answer .aside-w { font-weight: 400; color: var(--ink-2); }
 .answer > .src { margin-top: var(--s-1); }
@@ -452,19 +455,23 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 pre.code.signed { user-select: all; -webkit-user-select: all; }
 /* a block whose data was not recorded: the hatch is its ground, the words sit on a plate */
 .unrec-box { padding: var(--s-4); border-radius: var(--radius); }
-.unrec-box > p { max-width: var(--measure); }
+.unrec-box > .on-hatch { padding: var(--s-2) var(--s-3); margin: 0; }
 /* the order of an event list: two choices, each a word and its parameter value */
 .form fieldset.order { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--s-1); align-items: flex-start; min-width: 0; }
 .form fieldset.order > legend { padding: 0; margin-bottom: var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
 .form .opt { display: inline-flex; align-items: center; gap: var(--s-1); font-size: var(--text-md); line-height: var(--lh-md); }
 .form .opt code { color: var(--muted); }
 .form .opt input { margin: 0; }
+/* the filter of an event list: folded into one line that names it; the list stays in the first screen */
+details.filters { display: block; margin-top: var(--s-4); }
+details.filters > summary { cursor: pointer; font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; max-width: var(--measure); }
+details.filters > summary .d { white-space: normal; }
+details.filters > .form { margin-top: var(--s-3); }
 /* the fields a too-broad filter needs: each a link that adds it */
 .notice ul.adds { margin: var(--s-1) 0 var(--s-2); padding-left: var(--s-5); }
 .notice ul.adds > li { max-width: var(--measure); }
-/* the profile of an author: the avatar is drawn from the pubkey */
-.profile { display: flex; gap: var(--s-4); align-items: flex-start; margin-top: var(--s-3); }
-.profile > div { min-width: 0; }
+/* the profile of an author: words only, no image */
+.profile { margin-top: var(--s-3); min-width: 0; }
 .profile .p-name { font-size: var(--text-h3); line-height: var(--lh-h3); font-weight: 650; }
 .profile .p-key { overflow-wrap: anywhere; }
 .profile .p-key .d { white-space: normal; }

@@ -11,11 +11,17 @@ from datetime import datetime, timezone
 import sample as S
 import web as W
 from routes import events as E
+from routes.event import break_ways, nothing, npub1
 from web import C, SEP, a, d, n, q
 
 UTC = timezone.utc
 PATH = f"/authors/{S.NPUB}"
 JSON = f"/v1/authors/{S.NPUB}"
+
+
+def full(npub):
+    """An npub on its own page: in full, in two halves that break only at the middle."""
+    return f'<span class="id64"><span class="d">{npub[:32]}</span><span class="d">{npub[32:]}</span></span>'
 
 
 def when(ts, time=True):
@@ -75,20 +81,14 @@ API = {
 
 def header():
     about = ("Relays, graphs and the numbers behind them. I count what the relays serve, not what they promise.")
-    body = (f'<div class="profile">{E_avatar()}<div>'
+    body = (f'<div class="profile">'
             f'<p class="p-name">{W.esc(S.NAME)}</p>'
-            f'<p class="p-key"><span class="d">{W.fmt.ident(S.NPUB, 32)}</span></p>'
             f'<p class="p-nip05"><span class="d">{W.esc(S.NIP05)}</span> <span class="muted">NIP-05 as written, not checked</span></p>'
-            f'<p class="p-about">{W.esc(about)}</p></div></div>'
+            f'<p class="p-about">{W.esc(about)}</p></div>'
             + W.cap(f"Profile: the kind {d(0)} of {when(1795012003)}, the current one of {n(4)} versions stored here."))
     return W.block("profile", "Profile", body, aside=f"kind {d(0)}{SEP}{a('/events/' + E.hid('profile-v4'), 'event ' + E.hid('profile-v4')[:4] + '…')}",
                    span=7, source=W.src(["bb.current_profile"], json=JSON,
                                         sql=f"SELECT created_at, id, content\nFROM bb.current_profile\nWHERE pubkey = '{S.PUBKEY}';"))
-
-
-def E_avatar():
-    from routes import event
-    return event.avatar(S.PUBKEY).replace('width="24" height="24"', 'width="48" height="48"')
 
 
 def numbers():
@@ -122,15 +122,15 @@ def outbox_block():
     for url, marker, seen, exp, reason in OUTBOX:
         mk = d(marker) if marker else '<span class="muted">none</span>'
         if reason is None:
-            share = W.pct(seen / exp, 0)
+            share = W.pct(seen / exp, 1)
             val = f"{share} <span class=\"muted\">{n(seen)} of {n(exp)}</span>"
             words = ""
         else:
             val = W.unknown("no share")
             words = f"<code>{reason}</code>: {REASON_WORDS[reason]}"
         rows.append([W.relay(url), mk, val, words])
-    found = "".join(f"<li>{W.relay(u)}{SEP}{n(ev)} of {n(TOTAL)} events ({W.pct(ev / TOTAL, 0)}){SEP}"
-                    f"{W.pct(ds, 0)} of the events it holds come from authors who declare it</li>" for u, ev, ds, listed in FOUND if listed)
+    found = "".join(f"<li>{W.relay(u)}{SEP}{n(ev)} of {n(TOTAL)} events ({W.pct(ev / TOTAL, 1)}){SEP}"
+                    f"{W.pct(ds, 1)} of the events it holds come from authors who declare it</li>" for u, ev, ds, listed in FOUND if listed)
     return W.block(
         "outbox", "Outbox check",
         W.say(f"For each relay of the current kind {d(10002)}: the author’s events of the last {q(90, 'days')} that the "
@@ -141,10 +141,11 @@ def outbox_block():
         + "<h4>Not declared, holds 90 % or more</h4>"
         + f'<ul class="found">{found}</ul>'
         + W.cap("A relay that holds most of the author’s events is listed only when most of its events come from "
-                "authors who declare it: an aggregator or an inbox relay holds them because other clients send them there."),
+                "authors who declare it: an aggregator or an inbox relay holds them because other clients send them there. "
+                "The whole query is the outbox check in SQL of <code>api.md</code>."),
         aside=f"last {q(90, 'days')}{SEP}to {W.day(S.COMPLETE_TO)}",
         source=W.src(["bb.current_relay_list", "bb.write_relay_span", "bb.coverage", "bb.retention", "bb.author_relay"],
-                     json=JSON, words="the query: api.md, the outbox check in SQL"))
+                     json=JSON))
 
 
 def activity_block():
@@ -165,7 +166,7 @@ def latest_block():
 
 def author_page():
     body = (W.title("Author", f'<span class="d">{W.esc(S.NAME)}</span>', json=JSON,
-                    sub=[f'<span class="d" title="{S.NPUB}">{S.NPUB[:17]}…{S.NPUB[-7:]}</span>',
+                    sub=[full(S.NPUB),
                          f"pubkey {W.short(S.PUBKEY)}", f"{n(TOTAL)} events stored"])
             + "\n" + W.grid(header(), numbers())
             + "\n" + W.grid(kinds_block())
@@ -178,50 +179,58 @@ def author_page():
 
 # ---------------------------------------------------------------- a gift-wrap key
 GW_PUB = E.hid("gift-wrap-key")
-GW_NPUB = "npub1" + E.hid("gw")[:58]
+GW_NPUB = npub1(GW_PUB)
+
+
+GW_KINDS_SQL = f"SELECT kind, sum(n) AS events\nFROM bb.author_kind\nWHERE pubkey = '{GW_PUB}'\nGROUP BY kind;"
 
 
 def gift_wrap_page():
-    body = (W.title("Author", f'<span class="d">{GW_NPUB[:17]}…{GW_NPUB[-7:]}</span>', json=f"/v1/authors/{GW_NPUB}",
+    body = (W.title("Author", full(GW_NPUB), json=f"/v1/authors/{GW_NPUB}",
                     sub=[f"pubkey {W.short(GW_PUB)}", f"{n(3)} events stored"])
             + "\n" + W.notice("note", f"Every event of this key is a kind {d(1059)} gift wrap: it is in no author statistic",
                               "Each gift wrap is signed by a fresh random key, so such a key is not a person. Its events are "
                               "kept; the active authors, the follows and the outbox check leave it out.")
             + "\n" + W.grid(
-                W.block("profile", "Profile", W.say(W.unknown("no profile stored") + f": no kind {d(0)} of this key is "
+                W.block("profile", "Profile", W.say(nothing("no profile stored") + f": no kind {d(0)} of this key is "
                                                     "stored here."), span=6,
-                        source=W.src(["bb.current_profile"], json=f"/v1/authors/{GW_NPUB}")),
+                        source=W.src(["bb.current_profile"], json=f"/v1/authors/{GW_NPUB}",
+                                     sql=f"SELECT created_at, id, content\nFROM bb.current_profile\nWHERE pubkey = '{GW_PUB}';")),
                 W.block("kinds", "Events by kind",
                         W.table([C("Kind", "key"), C("Name", "words"), C("Events", "num", r=True), C("Level", "val")],
                                 [[d(1059), "gift wrap", n(3), d("lean")]], size="mid")
                         + W.say(f"Level <code>lean</code> by the rule <code>encrypted = \"lean\"</code>: counts are exact, "
                                 "content is not kept."),
-                        span=6, source=W.src(["bb.author_kind"], json=f"/v1/authors/{GW_NPUB}")))
+                        span=6, source=W.src(["bb.author_kind"], json=f"/v1/authors/{GW_NPUB}", sql=GW_KINDS_SQL)))
             + "\n" + W.grid(
                 W.block("numbers", "Numbers",
-                        W.figs([("Events stored", n(3), f"{n(1)} kind"), ("Follows", W.unknown("none stored"), f"no kind {d(3)}")],
+                        W.figs([("Events stored", n(3), f"{n(1)} kind"), ("Follows", nothing("none stored"), f"no kind {d(3)}")],
                                "The key in numbers")
                         + W.facts([("first created_at", when(1795310402)), ("last created_at", when(1796640988))]),
                         aside=f"as of {W.day('2026-12-09')}", span=6,
-                        source=W.src(["bb.author_kind"], json=f"/v1/authors/{GW_NPUB}")),
+                        source=W.src(["bb.author_kind"], json=f"/v1/authors/{GW_NPUB}", sql=GW_KINDS_SQL)),
                 W.block("latest", "Latest events",
                         E.events_table([(E.hid(f"gw{i}"), ts, 1059, "", "lean") for i, ts in
                                         enumerate((1796640988, 1795902117, 1795310402))], with_author=False),
                         aside="newest first", span=6,
-                        source=W.src(["bb.events_of(author, kinds)"], json=f"/v1/events?authors={GW_NPUB}")))
+                        source=W.src(["bb.events_of(author, kinds)"], json=f"/v1/events?authors={GW_NPUB}",
+                                     sql=f"SELECT id, created_at, kind\nFROM bb.events_of(author = '{GW_PUB}', kinds = [])\n"
+                                         "ORDER BY created_at DESC, id\nLIMIT 10;")))
             + "\n" + W.grid(W.block("rest", "Follows and relay list",
-                                    W.say(W.unknown("none stored") + f": no kind {d(3)} and no kind {d(10002)} of this key, so "
+                                    W.say(nothing("none stored") + f": no kind {d(3)} and no kind {d(10002)} of this key, so "
                                           "there is no follow count and no outbox check."),
-                                    source=W.src(["bb.current_follows", "bb.current_relay_list"], json=f"/v1/authors/{GW_NPUB}"))))
+                                    source=W.src(["bb.current_follows", "bb.current_relay_list"], json=f"/v1/authors/{GW_NPUB}",
+                                                 sql=f"SELECT count() FROM bb.current_follows WHERE pubkey = '{GW_PUB}';\n"
+                                                     f"SELECT count() FROM bb.current_relay_list WHERE pubkey = '{GW_PUB}';"))))
     return W.Page("author-gift-wrap.html", f"/authors/{GW_NPUB}", "Author: gift-wrap key", body,
                   json=f"/v1/authors/{GW_NPUB}", cli=f"bigbrotr author {GW_NPUB}",
                   state="a gift-wrap key: every event is a kind 1059 gift wrap, no profile")
 
 
 def not_found_page():
-    npub = "npub1" + E.hid("missing-author")[:58]
-    body = (W.title("Author", f'<span class="d">{npub[:17]}…{npub[-7:]}</span>', json=f"/v1/authors/{npub}")
-            + "\n" + W.notice("note", "Not found here",
+    npub = npub1(E.hid("missing-author"))
+    body = (W.title("Author", full(npub), json=f"/v1/authors/{npub}")
+            + "\n" + W.notice("note", nothing("Not found here"),
                               "No event of this key is stored in this installation, and the index is complete. The key may "
                               "publish on relays that this installation does not collect.")
             + "\n" + W.ubox(npub)
@@ -231,14 +240,14 @@ def not_found_page():
 
 
 def index_incomplete_page():
-    npub = "npub1" + E.hid("indexing-author")[:58]
-    body = (W.title("Author", f'<span class="d">{npub[:17]}…{npub[-7:]}</span>', json=f"/v1/authors/{npub}")
-            + "\n" + W.notice("warn", f"Not found yet: the index is incomplete for insert day {W.day('2026-12-08')} ({q(73, '%')})",
+    npub = npub1(E.hid("indexing-author"))
+    body = (W.title("Author", full(npub), json=f"/v1/authors/{npub}")
+            + "\n" + break_ways(W.notice("warn", f"Not found yet: the index is incomplete for insert day {W.day('2026-12-08')} ({q(73, '%')})",
                               "The author may have stored events. The author index of that day is being rebuilt, and a key is "
                               "found only when its day is complete. \u201cNot found\u201d would be wrong now.",
                               f"Try again in {q(30, 's')} (the answer carries <code>Retry-After: 30</code>), or follow the "
                               f"rebuild on the {a('/status', 'status page')} (the derived line).",
-                              ways=[f"bigbrotr author {npub}", "bigbrotr status"])
+                              ways=[f"bigbrotr author {npub}", "bigbrotr status"]), npub)
             + "\n" + W.cap(f"HTTP {d(503)} <code>index-incomplete</code>"))
     return W.Page("author-index-incomplete.html", f"/authors/{npub}", "Author: not found yet", body,
                   json=f"/v1/authors/{npub}", status=503,

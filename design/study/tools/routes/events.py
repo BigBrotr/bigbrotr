@@ -52,7 +52,7 @@ ROWS = [
     (hid("n9"), 1795402211, 1, "Ok, the arrival order walk works: every new event once, even the old ones that history finds.", "full"),
     (hid("n10"), 1795240077, 1, "Moving my relay list today. If you see this on the old relays, they still work.", "full"),
 ]
-FILTER = {"authors": S.NPUB, "kinds": "1,30023", "since": "1793491200", "limit": "10"}
+FILTER = {"authors": S.NPUB, "kinds": "1, 30023", "since": "1793491200", "limit": "10"}
 QS = f"authors={S.NPUB}&kinds=1,30023&since=1793491200&limit=10"
 QUERY = f'bigbrotr query \'{{"authors":["{S.PUBKEY}"],"kinds":[1,30023],"since":1793491200}}\' --limit 10'
 CURSOR = "eyJrIjpbMTc5NTI0MDA3NywiOWI0MiJdLCJmIjoiNDRlMCJ9"
@@ -65,6 +65,10 @@ def content_cell(text, level):
     return W.esc(cut)
 
 
+def kind_cell(kind):
+    return f"{d(kind)} <span class=\"muted\">{KIND_NAME.get(kind, '')}</span>"
+
+
 def events_table(rows, with_author=True):
     cols = [C("created_at", "time", k="created_at"), C("Kind", "val", r=True), C("Content", "words", br=True, k="")]
     if with_author:
@@ -72,7 +76,7 @@ def events_table(rows, with_author=True):
     cols += [C("Level", "val"), C("Id", "val")]
     out = []
     for eid, ts, kind, text, level in rows:
-        cells = [when(ts), f"{d(kind)} <span class=\"muted\">{KIND_NAME.get(kind, '')}</span>"]
+        cells = [when(ts), kind_cell(kind)]
         if with_author:
             cells.append(author_cell())
         cells += [content_cell(text, level), d(level), short_link(eid)]
@@ -91,18 +95,25 @@ def filter_form(values, order="created"):
     v = values
     tag = next((k for k in v if k.startswith("#")), "#t")       # the tag letter of the filter, #t when it has none
     fields = [
-        W.field("ids", "Event ids", v.get("ids", ""), "hex, note1 or nevent1, comma list"),
-        W.field("addresses", "Addresses", v.get("addresses", ""), "naddr1 or kind:pubkey:d"),
-        W.field("authors", "By authors", v.get("authors", ""), "hex, npub1 or nprofile1", wide=True),
-        W.field("kinds", "Kinds", v.get("kinds", ""), "1,30023"),
-        W.field(tag, "Tag value", v.get(tag, ""), "one value per field"),
-        W.field("since", "Created from", v.get("since", ""), "created_at, seconds"),
-        W.field("until", "Created before", v.get("until", ""), "created_at, seconds"),
+        W.field("ids", "By id", v.get("ids", ""), "hex, note1, nevent1"),
+        W.field("addresses", "By address", v.get("addresses", ""), "naddr1, kind:pubkey:d"),
+        W.field("authors", "By author", v.get("authors", ""), "hex, npub1, nprofile1", wide=True),
+        W.field("kinds", "Of kind", v.get("kinds", ""), "1, 30023"),
+        W.field(tag, "With tag value", v.get(tag, ""), "one value"),
+        W.field("since", "Created from", v.get("since", ""), "seconds"),
+        W.field("until", "Created before", v.get("until", ""), "seconds"),
         W.field("relay", "Seen on relay", v.get("relay", ""), "wss://…"),
-        W.field("limit", "Rows per page", v.get("limit", ""), "100, at most 500"),
+        W.field("limit", "Rows per page", v.get("limit", ""), "100, max 500"),
         order_field(order),
     ]
-    return W.form("/events", fields, "Show events")
+    # web.md#events: the URL is the filter. The fields fold into one line that names the active filter, so the list is
+    # in the first screen at every width; no script opens it.
+    active = [f"<code>{W.esc(k)}</code> " + d(f"{val[:17]}…{val[-7:]}" if len(val) > 40 else val)
+              for k, val in v.items()]
+    active.append(f"<code>order</code> {d(order)}")
+    summary = "Filter: " + SEP.join(active)
+    return (f'<details class="filters"><summary>{summary}</summary>'
+            + W.form("/events", fields, "Show events") + "</details>")
 
 
 def count_line(count, basis, extra="", count_qs=None):
@@ -149,7 +160,7 @@ ARR_CURSOR = "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ"
 def arrival_page():
     rows_html = W.table([C("created_at", "time", k="created_at"), C("Kind", "val", r=True), C("Author", "val"),
                          C("Content", "words", br=True, k=""), C("Level", "val"), C("Id", "val")],
-                        [[when(ts), d(k), author_cell(f"npub1{hid(eid)[:58]}", None), content_cell(t, lv), d(lv), short_link(eid)]
+                        [[when(ts), kind_cell(k), author_cell(f"npub1{hid(eid)[:58]}", None), content_cell(t, lv), d(lv), short_link(eid)]
                          for eid, ts, k, t, lv in ARRIVAL], size="wide")
     check = (f'<div class="pager"><span>the end of the data at {W.asof()}{SEP}{d(5)} events on this page{SEP}plan '
              f'{d("arrival")}</span><a class="btn" href="/events?{ARR_QS}&amp;cursor={ARR_CURSOR}">Check for new events '
@@ -160,10 +171,10 @@ def arrival_page():
                         "today. A client that follows new data keeps the last cursor and asks again.")
                   + rows_html + check
                   + W.cap(f"The next page is empty until new events arrive; it keeps the same cursor. Asking more often than "
-                          f"the write epoch ({q(2, 's')}) gets nothing new."),
+                          f"the write epoch ({q(2, 's')}) gets nothing new. No SQL view walks by arrival: the API reads "
+                          "the <code>by_arrival</code> locator."),
                   aside=f"insert epoch, then id{SEP}oldest first",
-                  source=W.src([], json=f"/v1/events?{ARR_QS}&cursor={ARR_CURSOR}",
-                               words="no SQL view: the walk by arrival reads the by_arrival locator"))
+                  source=W.src([], json=f"/v1/events?{ARR_QS}&cursor={ARR_CURSOR}"))
     body = (W.title("Events", None, json=f"/v1/events?{ARR_QS}", sub=["by filter", "by arrival"])
             + "\n" + filter_form({"kinds": "1"}, order="arrival") + "\n" + blk)
     return W.Page("events-arrival.html", f"/events?{ARR_QS}&cursor=…", "Events by arrival", body, place="Events",
@@ -182,15 +193,16 @@ def too_broad_page():
             ("use SQL for scans", "/docs", "a <code>bb.*</code> view with a kind and a <code>created_at</code> range "
              "(<code>bigbrotr sql</code>), inside the same limits")]
     links = "".join(f"<li>{a(p, W.esc(w))}<span class=\"muted\">{SEP}{why}</span></li>" for w, p, why in adds)
-    note = W.notice("warn", "The filter needs more than one request budget",
+    note = W.notice("err", "Refused: the filter needs more than one request budget",
                     f"The plan would read about {q('1.9', 'G')} rows; the budget is {q('200', 'M')} rows or {q(10, 's')}. "
                     "BigBrotr refuses before it reads: it never returns part of a list as if it were the whole.",
-                    f'Add one of these fields:</p><ul class="adds">{links}</ul><p class="muted">'
-                    f"HTTP {d(422)} <code>query-too-broad</code>{SEP}estimate {d('1,900,000,000')} rows, plan "
-                    f"{d('tags')}", sr="Refused")
+                    f'Add one of these fields:</p><ul class="adds">{links}</ul><p>'
+                    "Or open the filter above, change it and show the events again.", sr="Refused")
     body = (W.title("Events", None, json=f"/v1/events?{BROAD_QS}", sub=["by filter"])
             + "\n" + filter_form({"kinds": "1", "#x": "y", "since": "1577836800", "until": "1796083200", "limit": "500"})
-            + "\n" + note)
+            + "\n" + note
+            + "\n" + W.cap(f"HTTP {d(422)} <code>query-too-broad</code>{SEP}estimate {d('1,900,000,000')} rows{SEP}plan "
+                           f"{d('tags')}"))
     return W.Page("events-too-broad.html", f"/events?{BROAD_QS}", "Events: filter too broad", body, place="Events",
                   json=f"/v1/events?{BROAD_QS}", status=422,
                   state="422 query-too-broad: the fields to add, as links that add them")
@@ -206,9 +218,9 @@ def skip_kind_page():
                     f"The levels of this installation are on the {a('/about', 'about page')}.")
     blk = W.block("list", "Events",
                   W.say(W.unknown("not collected") + f": no count, no table. Kind {d(20001)} is not in the counts and in no "
-                        "statistic by kind."),
-                  source=W.src(["bb.feed(kind)"], json=f"/v1/events?{qs}",
-                               words="missing: items = “not collected”"))
+                        "statistic by kind. The document says so in <code>missing</code>: <code>items</code> is "
+                        "“not collected”."),
+                  source=W.src(["bb.feed(kind)"], json=f"/v1/events?{qs}"))
     body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=["by filter"])
             + "\n" + filter_form({"kinds": "20001"}) + "\n" + note + "\n" + blk)
     return W.Page("events-skip-kind.html", f"/events?{qs}", "Events: kind not collected", body, place="Events",
@@ -221,7 +233,7 @@ def cursor_mismatch_page():
     qs = f"authors={S.NPUB}&kinds=1&since=1793491200&limit=10&cursor={CURSOR}"
     note = W.notice("err", "This cursor belongs to another filter",
                     f"The cursor holds the hash of the filter it came from, and this filter differs: the kinds are now "
-                    f"{d('1')}, the cursor was made for {d('1,30023')}. A page of one filter cannot continue another.",
+                    f"{d('1')}, the cursor was made for {d('1, 30023')}. A page of one filter cannot continue another.",
                     f"{a(f'/events?authors={S.NPUB}&kinds=1&since=1793491200&limit=10', 'Start again without the cursor')}.",
                     sr="Error")
     body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=["by filter"])

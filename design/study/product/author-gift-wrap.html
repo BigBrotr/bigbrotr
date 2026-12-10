@@ -21,46 +21,58 @@
 <div class="ctx"><div class="wrap"><span class="v">BigBrotr <span class="d">0.6.0</span>&nbsp;· config <span class="d">3c1f9a02</span>&nbsp;· data as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><span class="who"><a class="verdict" href="status.html">status <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</span></a>&nbsp;· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span></div></div>
 <main id="main" class="wrap">
 <div class="title">
-  <h1>Author <span class="ent"><span class="d">npub19716536f62c8…d2b72a9</span></span></h1>
-  <a class="twin" href="/v1/authors/npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9">JSON</a>
+  <h1>Author <span class="ent"><span class="id64"><span class="d">npub1y70xgw7d5j063kk8ymtrsv4znsf</span><span class="d">a7yqejj2xjcmqp4cw0r0x24ls5mqx5c</span></span></span></h1>
+  <a class="twin" href="/v1/authors/npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c">JSON</a>
 </div>
 <ul class="inline sub"><li>pubkey <span class="d" title="279e643bcda49fa8dac726d63832a29c13df101994946963600d70e78de6557f">279e…557f</span></li><li><span class="d">3</span> events stored</li></ul>
 <div class="notice"><div><p><b>Every event of this key is a kind <span class="d">1059</span> gift wrap: it is in no author statistic</b></p><p>Each gift wrap is signed by a fresh random key, so such a key is not a person. Its events are kept; the active authors, the follows and the outbox check leave it out.</p></div></div>
 <div class="grid">
 <section class="block c-6" id="profile" aria-labelledby="h-profile">
   <div class="head"><h2 id="h-profile">Profile</h2></div>
-  <p class="say"><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>no profile stored</span>: no kind <span class="d">0</span> of this key is stored here.</p>
-  <div class="src"><span>bb.current_profile</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9">JSON</a></div>
+  <p class="say"><span class="state none w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>no profile stored</span>: no kind <span class="d">0</span> of this key is stored here.</p>
+  <div class="src"><span>bb.current_profile</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c">JSON</a><details><summary>SQL</summary><pre>SELECT created_at, id, content
+FROM bb.current_profile
+WHERE pubkey = &#x27;279e643bcda49fa8dac726d63832a29c13df101994946963600d70e78de6557f&#x27;;</pre></details></div>
 </section>
 <section class="block c-6" id="kinds" aria-labelledby="h-kinds">
   <div class="head"><h2 id="h-kinds">Events by kind</h2></div>
   <table class="tbl rows mid"><thead><tr><th>Kind</th><th>Name</th><th class="num">Events</th><th>Level</th></tr></thead><tbody><tr><td class="lead"><span class="d">1059</span></td><td class="w" data-k="name"><span class="say">gift wrap</span></td><td class="num r"><span class="d">3</span></td><td data-k="level"><span class="d">lean</span></td></tr></tbody></table><p class="say">Level <code>lean</code> by the rule <code>encrypted = "lean"</code>: counts are exact, content is not kept.</p>
-  <div class="src"><span>bb.author_kind</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9">JSON</a></div>
+  <div class="src"><span>bb.author_kind</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c">JSON</a><details><summary>SQL</summary><pre>SELECT kind, sum(n) AS events
+FROM bb.author_kind
+WHERE pubkey = &#x27;279e643bcda49fa8dac726d63832a29c13df101994946963600d70e78de6557f&#x27;
+GROUP BY kind;</pre></details></div>
 </section>
 </div>
 <div class="grid">
 <section class="block c-6" id="numbers" aria-labelledby="h-numbers">
   <div class="head"><h2 id="h-numbers">Numbers</h2><span class="aside">as of <span class="d nowrap">2026-12-09</span></span></div>
-  <section class="figs n2" aria-label="The key in numbers"><div><p class="fig-label">Events stored</p><p class="fig-num"><span class="d">3</span></p><p class="fig-sub"><span class="d">1</span> kind</p></div><div><p class="fig-label">Follows</p><p class="fig-num unk"><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>none stored</span></p><p class="fig-sub">no kind <span class="d">3</span></p></div></section><dl class="facts"><dt>first created_at</dt><dd><span class="d"><span class="nowrap">2026-11-22</span> 01:20:02Z</span></dd><dt>last created_at</dt><dd><span class="d"><span class="nowrap">2026-12-07</span> 10:56:28Z</span></dd></dl>
-  <div class="src"><span>bb.author_kind</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9">JSON</a></div>
+  <section class="figs n2" aria-label="The key in numbers"><div><p class="fig-label">Events stored</p><p class="fig-num"><span class="d">3</span></p><p class="fig-sub"><span class="d">1</span> kind</p></div><div><p class="fig-label">Follows</p><p class="fig-num"><span class="state none w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>none stored</span></p><p class="fig-sub">no kind <span class="d">3</span></p></div></section><dl class="facts"><dt>first created_at</dt><dd><span class="d"><span class="nowrap">2026-11-22</span> 01:20:02Z</span></dd><dt>last created_at</dt><dd><span class="d"><span class="nowrap">2026-12-07</span> 10:56:28Z</span></dd></dl>
+  <div class="src"><span>bb.author_kind</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c">JSON</a><details><summary>SQL</summary><pre>SELECT kind, sum(n) AS events
+FROM bb.author_kind
+WHERE pubkey = &#x27;279e643bcda49fa8dac726d63832a29c13df101994946963600d70e78de6557f&#x27;
+GROUP BY kind;</pre></details></div>
 </section>
 <section class="block c-6" id="latest" aria-labelledby="h-latest">
   <div class="head"><h2 id="h-latest">Latest events</h2><span class="aside">newest first</span></div>
   <table class="tbl rows wide"><thead><tr><th>created_at</th><th>Kind</th><th>Content</th><th>Level</th><th>Id</th></tr></thead><tbody><tr><td class="lead"><span class="d"><span class="nowrap">2026-12-07</span> 10:56:28Z</span></td><td class="r"><span class="d">1059</span> <span class="muted">gift wrap</span></td><td class="w br"><span class="say"><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>content not kept (level lean)</span></span></td><td data-k="level"><span class="d">lean</span></td><td data-k="id"><a href="/events/ed035ea54e12ab4d9369fc472db87c25edad23548e384177df483213f7b81272"><span class="d" title="ed035ea54e12ab4d9369fc472db87c25edad23548e384177df483213f7b81272">ed03…1272</span></a></td></tr><tr><td class="lead"><span class="d"><span class="nowrap">2026-11-28</span> 21:41:57Z</span></td><td class="r"><span class="d">1059</span> <span class="muted">gift wrap</span></td><td class="w br"><span class="say"><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>content not kept (level lean)</span></span></td><td data-k="level"><span class="d">lean</span></td><td data-k="id"><a href="/events/548bde871843b762a33793b6314e939e85d9144b072300a9a545118f5ca75ac1"><span class="d" title="548bde871843b762a33793b6314e939e85d9144b072300a9a545118f5ca75ac1">548b…5ac1</span></a></td></tr><tr><td class="lead"><span class="d"><span class="nowrap">2026-11-22</span> 01:20:02Z</span></td><td class="r"><span class="d">1059</span> <span class="muted">gift wrap</span></td><td class="w br"><span class="say"><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>content not kept (level lean)</span></span></td><td data-k="level"><span class="d">lean</span></td><td data-k="id"><a href="/events/eb2f1e337753cbae99bebcd5fe7ee682bb0144b1772e5c78405cbd9dde9a4722"><span class="d" title="eb2f1e337753cbae99bebcd5fe7ee682bb0144b1772e5c78405cbd9dde9a4722">eb2f…4722</span></a></td></tr></tbody></table>
-  <div class="src"><span>bb.events_of(author, kinds)</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/events?authors=npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9">JSON</a></div>
+  <div class="src"><span>bb.events_of(author, kinds)</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/events?authors=npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c">JSON</a><details><summary>SQL</summary><pre>SELECT id, created_at, kind
+FROM bb.events_of(author = &#x27;279e643bcda49fa8dac726d63832a29c13df101994946963600d70e78de6557f&#x27;, kinds = [])
+ORDER BY created_at DESC, id
+LIMIT 10;</pre></details></div>
 </section>
 </div>
 <div class="grid">
 <section class="block" id="rest" aria-labelledby="h-rest">
   <div class="head"><h2 id="h-rest">Follows and relay list</h2></div>
-  <p class="say"><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>none stored</span>: no kind <span class="d">3</span> and no kind <span class="d">10002</span> of this key, so there is no follow count and no outbox check.</p>
-  <div class="src"><span>bb.current_follows</span><span>bb.current_relay_list</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9">JSON</a></div>
+  <p class="say"><span class="state none w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>none stored</span>: no kind <span class="d">3</span> and no kind <span class="d">10002</span> of this key, so there is no follow count and no outbox check.</p>
+  <div class="src"><span>bb.current_follows</span><span>bb.current_relay_list</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/authors/npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c">JSON</a><details><summary>SQL</summary><pre>SELECT count() FROM bb.current_follows WHERE pubkey = &#x27;279e643bcda49fa8dac726d63832a29c13df101994946963600d70e78de6557f&#x27;;
+SELECT count() FROM bb.current_relay_list WHERE pubkey = &#x27;279e643bcda49fa8dac726d63832a29c13df101994946963600d70e78de6557f&#x27;;</pre></details></div>
 </section>
 </div>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode</p>
-  <p>this page as JSON: <a href="/v1/authors/npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9"><code>/v1/authors/npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9</code></a>&nbsp;· in a terminal: <code><span class="nowrap">bigbrotr</span> <span class="nowrap">author</span> npub19716536f62c81fe13e7c21c8807af96fd93f677e905e53817a0d2b72a9</code></p>
+  <p>this page as JSON: <a href="/v1/authors/npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c"><code>/v1/authors/npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c</code></a>&nbsp;· in a terminal: <code><span class="nowrap">bigbrotr</span> <span class="nowrap">author</span> npub1y70xgw7d5j063kk8ymtrsv4znsfa7yqejj2xjcmqp4cw0r0x24ls5mqx5c</code></p>
   <p><a href="about.html">About this instance</a>&nbsp;· <a href="/docs">API reference</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
