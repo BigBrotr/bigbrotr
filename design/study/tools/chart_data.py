@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 UTC = timezone.utc
 NOW = datetime(2027, 6, 3, 9, 14, 3, tzinfo=UTC)
-ASOF = "2027-06-03T09:14:03.104Z"          # epoch 961,430 acknowledged at 09:14:03.104 UTC
+ASOF = datetime(2027, 6, 3, 9, 14, 3, tzinfo=UTC)          # epoch 961,430 acknowledged at 09:14:03.104 UTC
 START = datetime(2027, 5, 12, 14, 20, tzinfo=UTC)          # the installation started here
 
 ONION = "ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion"
@@ -46,8 +46,8 @@ ARRIVAL_EVENT = {
         ("relay.snort.social", "seen", "req", 11.08, None),
         (ONION, "seen", "live", 11.90, None),
         ("offchain.pub", "seen", "neg", 96.0, "announced, not served"),
-        ("nostr.mom", "not_seen", None, None, "req session 9,121,877, window 09:05:00 to 09:13:00, ended ok without it"),
-        ("relay.nostr.bg", "unknown", None, None, "no session covers 09:11:40 (down since 06-01 08:20)"),
+        ("nostr.mom", "not_seen", None, None, "req session 9121877, window 09:05:00 to 09:13:00, ended ok without it"),
+        ("relay.nostr.bg", "unknown", None, None, "no session covers 09:11:40 (down since 2027-06-01 08:20 UTC)"),
     ],
 }
 
@@ -250,7 +250,7 @@ def _cov():
         ("relay.damus.io", [("live", C0, t("2027-05-30 03:10"), "interrupted"),
                             ("live", t("2027-05-30 03:14"), r0, "interrupted"),     # session 7,611,277
                             ("live", r1, C1, "open"),                                # session 9,100,331
-                            ("neg", t("2027-06-03 08:00"), t("2027-06-03 09:00"), "ok")]),   # session 9,120,612, ran 09:01:02 to 09:01:09
+                            ("neg", t("2027-06-03 08:00"), t("2027-06-03 09:00"), "ok")]),   # session 9120612, ran 09:01:02 to 09:01:09
         ("nos.lol", [("live", C0, r0, "interrupted"), ("live", r1, C1, "open")]),
         ("relay.primal.net", [("live", C0, t("2027-06-01 12:00"), "interrupted"), ("req", t("2027-06-01 12:00"), t("2027-06-01 12:40"), "ok"),
                               ("live", t("2027-06-01 12:40"), r0, "interrupted"), ("live", r1, C1, "open")]),
@@ -260,7 +260,7 @@ def _cov():
                           ("neg", t("2027-05-31 07:00"), r0, "interrupted", "neg windows"),
                           ("neg", r1, t("2027-06-03 09:13"), "ok", "neg windows")]),
         ("nostr.mom", [("live", C0, r0, "interrupted"), ("live", r1, t("2027-06-03 08:58"), "interrupted"),
-                       ("req", t("2027-06-03 09:05"), t("2027-06-03 09:13"), "ok")]),           # session 9,121,877
+                       ("req", t("2027-06-03 09:05"), t("2027-06-03 09:13"), "ok")]),           # session 9121877
         ("relay.nostr.bg", [("live", C0, t("2027-06-01 08:20"), "interrupted")]),               # down since 06-01 08:20
         (ONION, [("live", C0, t("2027-05-29 18:00"), "interrupted"), ("live", t("2027-05-29 21:30"), r0, "interrupted"),
                  ("live", r1, C1, "open")]),
@@ -290,22 +290,25 @@ def _rtt():
 RTT = _rtt()
 
 # ---------------------------------------------------------------- overlap of the top relays
-OVERLAP = {
-    "relays": ["relay.damus.io", "nos.lol", "relay.primal.net", "nostr.wine", "relay.snort.social", "offchain.pub"],
-    # share[r][c]: of the events seen on relay r since 2027-05-12, the share also seen on relay c
-    "share": [
-        [None, 0.61, 0.57, 0.18, 0.32, 0.15],
-        [0.72, None, 0.66, 0.20, 0.35, 0.16],
-        [0.69, 0.68, None, 0.20, 0.35, 0.16],
-        [0.93, 0.88, 0.85, None, 0.58, 0.31],
-        [0.81, 0.77, 0.74, 0.29, None, 0.23],
-        [0.58, 0.55, 0.52, 0.24, 0.35, None],
-    ],
-    # sightings of each relay since the start, 2027-05-12 14:20 UTC (21.8 days). Provenance was off from 05-18 10:00
-    # to 05-22 16:30, so 17.5 days hold sightings: the mean per day of SPARK_CELLS times 17.5. About 772 M in all.
-    "sightings": [31_405_812, 26_851_507, 25_993_236, 6_143_580, 12_277_644, 7_909_511],
-    "window": "since 2027-05-12, 22 d",
-}
+def _overlap():
+    """One table of intersections (events on both relays, since the start) gives every share: share(i, j) = |i and j| / N_i,
+    so the two shares of one pair and the counts beside them agree. The rows are in the order of N, the events of each
+    relay. Provenance was off from 05-18 10:00 to 05-22 16:30, so 17.5 of the 21.8 days hold sightings: N is the mean
+    per day of SPARK_CELLS times 17.5."""
+    relays = ["relay.damus.io", "nos.lol", "relay.primal.net", "relay.snort.social", "offchain.pub", "nostr.wine"]
+    N = [31_405_812, 26_851_507, 25_993_236, 12_277_644, 7_909_511, 6_143_580]
+    both = {(0, 1): 19_326_118, (0, 2): 17_964_207, (0, 3): 10_101_376, (0, 4): 4_652_085, (0, 5): 5_686_013,
+            (1, 2): 17_538_092, (1, 3): 9_355_871, (1, 4): 4_374_902, (1, 5): 5_394_420,
+            (2, 3): 9_077_160, (2, 4): 4_131_758, (2, 5): 5_219_541,
+            (3, 4): 2_809_301, (3, 5): 3_566_108,
+            (4, 5): 1_802_413}
+    share = [[None if r == c else round(both[(min(r, c), max(r, c))] / N[r], 3) for c in range(6)] for r in range(6)]
+    for (a, b), v in both.items():
+        assert v <= min(N[a], N[b])
+    return {"relays": relays, "share": share, "sightings": N, "both": both, "window": "since 2027-05-12, 22 d"}
+
+
+OVERLAP = _overlap()
 
 # ---------------------------------------------------------------- small forms
 SPARKS = [
@@ -320,8 +323,10 @@ SPARKS = [
     ("relay.nostr.bg", "down", "neg", [None, None, None, 0.49, 0.51, 0.47, 0.44, 0.40, 0.36, 0.31, 0.29, 0.27, 0.09, None], None),
 ]
 
-# one sparkline per table cell (the relays list): sightings per day, 14 days to 2027-06-02; None = not recorded
-# (05-20 to 05-22: provenance was off until 05-22 16:30; relay.nostr.bg: down since 06-01 08:20)
+# one sparkline per table cell (the relays list): sightings per day, 14 days, 2027-05-20 to 2027-06-02 (the strip ends on
+# the last whole day; "24 h" is the column beside it); None = not recorded. 05-20 to 05-22 on every relay: provenance
+# was off until 05-22 16:30. The two tor relays had no session before their first collection: ...oxtrdevav....onion from
+# 2027-05-25, ...ujzdegxd....onion from 2027-05-27. relay.nostr.bg: down since 2027-06-01 08:20 UTC.
 SPARK_CELLS = {
     "spark-damus": [None, None, None, 1687000, 1821000, 1772000, 1723000, 1796000, 1760000, 1833000, 1784000, 1808000, 1857000, 1881000],
     "spark-nos-lol": [None, None, None, 1477000, 1498000, 1467000, 1519000, 1488000, 1550000, 1508000, 1581000, 1560000, 1602000, 1612000],
@@ -377,16 +382,17 @@ ARRIVAL_DENSE = {  # a relay list (kind 10002) on 64 relays: the first 10 rows b
     "rows": _first([("relay.damus.io", "live", 0.0), ("relay.primal.net", "live", 0.311), ("nos.lol", "live", 0.524),
                     ("purplepag.es", "live", 0.880), ("nostr.wine", "live", 1.902), ("nostr.mom", "live", 3.415),
                     ("nostr-pub.wellorder.net", "live", 6.208), ("nostr.bitcoiner.social", "req", 9.760),
-                    ("relay.snort.social", "req", 14.604), ("offchain.pub", "neg", 37.150)])
-            + [("54 more seen", "more", None, None, "the last at +8 min 12 s; all 64 are in the JSON, by first sighting"),
+                    ("relay.snort.social", "req", 14.604), ("nostr.oxtr.dev", "import", 21.377),
+                    ("offchain.pub", "neg", 37.150)])
+            + [("53 more seen", "more", None, None, "the last at +8 min 12 s; all 64 are in the JSON, by first sighting"),
                ("2,040 more", "more", None, None, "not_seen 31 · unknown 2,009 (no_session)")],
-    "caption": "Dense: a relay list (kind 10002) on 64 of 2,104 collected relays. The chart keeps the first 10 rows by first "
-               "sighting. One row counts the other 54 seen relays and gives the last offset; one row counts not_seen and "
-               "unknown. Nothing is cut silently: the full list is in the JSON.",
+    "caption": "Dense: a relay list (kind 10002) on 64 of 2,104 collected relays. The chart keeps the first 11 rows by first "
+               "sighting; nostr.oxtr.dev has it from an `import` (the triangle). One row counts the other 53 seen relays and "
+               "gives the last offset; one row counts `not_seen` and `unknown`. Nothing is cut silently: the full list is in the JSON.",
 }
 ARRIVAL_SELECTED = dict(ARRIVAL_EVENT, sel="relay.snort.social",
                         caption="Selected by the URL (…/events/5c8e04b7…#relay.snort.social, :target): the row has the violet band "
-                                "and a 2 px violet bar at the left edge, inside the chart box. Nothing else changes.")
+                                "and a 2 px violet bar at its left end, before the relay name. Nothing else changes.")
 ARRIVAL_FOCUS = dict(ARRIVAL_EVENT, focus="nostr.wine",
                      caption="Keyboard focus on the relay link of a row: the 2 px violet ring of every link, 2 px away from the "
                              "name. Tab goes from row to row in the order of the first sighting; Enter opens the relay.")
@@ -412,9 +418,9 @@ ARRIVAL_EMPTY = {"state": "empty", "caption": "No relay collected yet, just afte
 _D = "relay.damus.io"
 COV_NORMAL = {"t0": C0, "t1": C1, "event": t("2027-06-03 09:11:40"), "rows": [r for r in COVERAGE["rows"] if r[0] == _D],
               "caption": "Normal: live sessions of relay.damus.io for 7 days, a short break on 05-30, the restart gap, and the neg "
-                         "window 08:00 to 09:00 of session 9,120,612. The event is seen."}
+                         "window 08:00 to 09:00 of session 9120612. The event is seen."}
 COV_NOSESSION = {"t0": C0, "t1": C1, "event": t("2027-06-03 09:11:40"), "rows": [r for r in COVERAGE["rows"] if r[0] == "relay.nostr.bg"],
-                 "caption": "A relay with no session: relay.nostr.bg is down since 06-01 08:20 UTC. From there the row is hatched, "
+                 "caption": "A relay with no session: relay.nostr.bg is down since 2027-06-01 08:20 UTC. From there the row is hatched, "
                             "so the answer for the event is unknown (no_session), not not_seen."}
 COV_REFUSED = {"t0": t("2026-11-02 00:00"), "t1": t("2026-11-06 00:00"), "event": None,
                "rows": [(_D, [("neg", t("2026-11-02 00:00"), t("2026-11-03 00:00"), "ok", "neg windows"),
@@ -472,7 +478,7 @@ API = {
 }
 _SA = ["bb.sighting", "bb.session"]
 STATE_CHARTS = {
-    "state-arrival-one": {"form": "arrival", "src": _SA, "data": ARRIVAL_ONE, "asof": "2027-06-03T09:11:40.918Z", "api": "arrival-event"},
+    "state-arrival-one": {"form": "arrival", "src": _SA, "data": ARRIVAL_ONE, "asof": datetime(2027, 6, 3, 9, 11, 40, tzinfo=UTC), "api": "arrival-event"},
     "state-arrival-normal": {"form": "arrival", "src": _SA, "data": dict(ARRIVAL_EVENT, caption="Normal: 7 sightings, one not_seen row "
                              "with its proof, one unknown row with its reason. The offsets are text at the right."), "api": "arrival-event"},
     "state-arrival-dense": {"form": "arrival", "src": _SA, "data": ARRIVAL_DENSE, "api": "dense"},
@@ -491,11 +497,12 @@ CHARTS = {
     "arrival-event": {"form": "arrival", "src": ["bb.sighting", "bb.session"], "data": ARRIVAL_EVENT},
     "health-relay": {"form": "health", "src": ["bb.check"], "data": HEALTH_RELAY},
     "rate-24h": {"form": "series", "src": ["bb.sighting"],
-                 "data": {"series": [("all", RATE)], "gaps": [GAP], "unit": "per s", "what": "sightings per second, 5 min average",
+                 "data": {"series": [("all", RATE)], "gaps": [GAP], "unit": "per s", "what": "sightings per second, 5 min average", "y": "per second, 5 min average",
                           "t0": RATE[0][0], "t1": NOW, "ticks_h": 3}},
     "rate-24h-method": {"form": "series", "src": ["bb.sighting"],
                         "data": {"series": [(m, RATE_METHOD[m]) for m in ("live", "req", "neg")], "gaps": [GAP], "unit": "per s",
-                                 "what": "sightings per second by method, 5 min average", "t0": RATE[0][0], "t1": NOW, "ticks_h": 3}},
+                                 "what": "sightings per second by method, 5 min average", "y": "per second, 5 min average",
+                                 "y_narrow": "per second, 5 min average; the unit of every end label", "t0": RATE[0][0], "t1": NOW, "ticks_h": 3}},
     "ins-days": {"form": "columns", "src": ["bb.event"], "data": INS},
     "coverage-relays": {"form": "coverage", "src": ["bb.session"], "data": COVERAGE},
     "relays-per-event": {"form": "hist", "src": ["bb.sighting"], "data": RELAYS_PER_EVENT},

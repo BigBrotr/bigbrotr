@@ -1,0 +1,39 @@
+/* The drawn signs: the lens in four forms, the three marks of a message, the arrows and the star.
+   One drawing in study/tools/signs.py. A page holds the sheet of symbols once, after <body>, and each sign is
+   <svg class="sign ..."><use href="#s-NAME"/></svg>. The sign takes the colour of the text (fill: currentColor),
+   so it prints and it takes the system colour in forced colours. Tokens only in this file. */
+
+/* --sign is 12 px: 1 unit of the drawing is 1 px. The disc sits on the baseline and is 10 px high. */
+.sign {
+  display: inline-block; width: var(--sign); height: var(--sign); flex: none;
+  fill: currentColor; vertical-align: -1px; overflow: visible;
+}
+/* A lens stands before its word with no space in the HTML: the gap is the margin. */
+.sign.lens { margin-right: var(--s-1); }
+
+/* The lens form is chosen in the HTML (signs.STATE_FORM); the colour sits on the lens, never on the word. */
+.state.ok .sign { color: var(--ok); }
+.state.part .sign { color: var(--warn); }
+.state.none .sign { color: var(--ink-2); }     /* looked and saw nothing: not an error */
+.state.down .sign { color: var(--err); }       /* down, fail, refused */
+.state.unknown .sign, .state.off .sign, .state.plain .sign { color: var(--muted); }
+
+/* The marks of a message: the colour is on the mark; the word beside it stays in ink. */
+.sign.ok { color: var(--ok); }
+.sign.warn { color: var(--warn); }
+.sign.err { color: var(--err); }
+
+/* Large lenses on the foundations page: 4 px per unit. */
+.lens-big .sign { width: 48px; height: 48px; margin: 0; vertical-align: top; }
+
+/* On paper the sign is a shape in the text colour: no background is needed, so it prints with backgrounds off. */
+@media print {
+  .sign { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+/* In forced colours the sign takes the forced text colour. An SVG element keeps its own colour by default
+   (preserve-parent-color), and a state colour can be weak on the system ground: so the fill is the system
+   text colour. The form carries the state; in forced colours the colour is not needed. */
+@media (forced-colors: active) {
+  .sign { forced-color-adjust: none; fill: CanvasText; }
+  a .sign { fill: LinkText; }
+}

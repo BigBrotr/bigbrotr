@@ -1,0 +1,18 @@
+%% machine
+$ u="http://127.0.0.1:7070/v1/events/$id/sightings?limit=3"
+$ q='.items[].relay, .next_cursor'
+$ curl -s "$u" | jq -c "$q"
+"wss://relay.damus.io"
+"wss://nos.lol"
+"wss://relay.primal.net"
+"eyJrIjpbMTgxMjAxMzkwMTMyMiwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiN2MxYSJ9"
+$ c=eyJrIjpbMTgxMjAxMzkwMTMyMiwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiN2MxYSJ9
+$ curl -s "$u&cursor=$c" | jq -c "$q"
+"wss://nostr.wine"
+"wss://relay.snort.social"
+"ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion"
+"eyJrIjpbMTgxMjAxMzkxMjMxOCwid3M6Ly9veHRyZGV2YXY2NHo2NHliN3g2cmpnNG50enFqaGVkbTViNXpqcXVsdWdrbmh6cjQ2bnkycWJhZC5vbmlvbiJdLCJmIjoiN2MxYSJ9"
+$ c=$(curl -s "$u&cursor=$c" | jq -r .next_cursor)
+$ curl -s "$u&cursor=$c" | jq -c "$q"
+"wss://offchain.pub"
+{b}null{/}

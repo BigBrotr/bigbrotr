@@ -22,7 +22,7 @@ You need Docker with Compose, and a Linux host with at least 8 GB of memory (est
 ```sh
 mkdir bigbrotr && cd bigbrotr
 curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/latest/download/compose.yaml
-docker compose run --rm cli init --preset starter
+docker compose run --rm cli init
 docker compose up -d
 docker compose run --rm cli status
 ```
@@ -40,13 +40,9 @@ docker compose run --rm cli status
 | Files | Parquet or JSONL with a manifest (from v0.4) | `bigbrotr export --out ./export` |
 | NIP-66 | relay checks published on Nostr, off by default (from v0.4) | `[census.publish]` in `bigbrotr.toml` |
 
-## Where it comes from
-
-BigBrotr 1.0 to 6.6.9 was written in Python and is archived at [BigBrotr/bigbrotr-python](https://github.com/BigBrotr/bigbrotr-python). Its corpus holds 167,425,709 events and 3,864,316,584 sightings from 19,286 relay URLs on 1,969 hosts (measured). This version is a new implementation in Rust, designed for 5,000 relays and 2,500 live connections on one host (design target, not measured yet).
-
 ## Status
 
-Design phase. Versions start again at 0.1. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The design system, the product preview and the plan are published at https://bigbrotr.github.io/bigbrotr/.
+Design phase. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The design is published at https://bigbrotr.github.io/bigbrotr/. The plan is in [ROADMAP.md](ROADMAP.md).
 
 ## License
 
