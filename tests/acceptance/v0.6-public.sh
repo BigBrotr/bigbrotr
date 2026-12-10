@@ -12,10 +12,11 @@
 # The internal CA (docs/spec/deploy.md#public): `local/caddy/tls.caddy` holds `tls internal`, which the generated
 # Caddyfile imports; the client trusts only the root at ${BIGBROTR_DATA}/caddy/caddy/pki/authorities/local/root.crt
 # (Caddy runs as root and keeps that folder mode 700, so the script reads it through the Caddy image).
-# compose.override.yaml (the operator's file, docs/spec/deploy.md#compose-override) removes the host ports of clickhouse
-# and serve, publishes the proxy on 127.0.0.1 only and moves the edge subnet, so the install meets nothing of this host;
-# curl reaches the name with --resolve.
-# Pass: `/` 200 and `/v1/status` 401 as above; the test xff_ignored_from_edge_gateway passes (cargo test).
+# compose.override.yaml (the operator's file, docs/spec/deploy.md#compose-override) is the one of lib.sh `install` (no
+# host port for clickhouse and serve, its own free edge subnet) plus one line that publishes the proxy on 127.0.0.1 only,
+# on ports that Docker picks; curl reaches the name with --resolve on the port of 443.
+# Pass: `/` 200 and `/v1/status` 401 as above; the test xff_ignored_from_edge_gateway (exact name, in any module) of the
+# commit under test passes: cargo test in a scratch worktree of that commit, which the script removes after.
 # Tools: docker, docker compose, gh, git, sha256sum, curl, cargo.
 set -eu
 ACC_NAME=v0.6-public
@@ -23,15 +24,21 @@ ACC_NAME=v0.6-public
 . tests/acceptance/lib.sh
 need docker "docker compose" gh git sha256sum curl cargo
 DOMAIN=bigbrotr.test
-HTTP_PORT=18080
-HTTPS_PORT=18443
-EDGE_SUBNET=172.31.254.0/28
+T=xff_ignored_from_edge_gateway
 
-src=$(grep -rls "fn xff_ignored_from_edge_gateway" crates/ 2> /dev/null | head -n 1 || true)
-[ -n "$src" ] || acc_fail "the test xff_ignored_from_edge_gateway does not exist yet (lane serve): not built, so not passed"
-crate=$(sed -n 's/^name = "\(.*\)"/\1/p' "$(echo "$src" | cut -d/ -f1-2)/Cargo.toml" | head -n 1)
-out=$(cargo test --locked -q -p "$crate" xff_ignored_from_edge_gateway 2>&1) || { echo "$out" | tail -n 20 >&2; acc_fail "xff_ignored_from_edge_gateway fails"; }
-echo "$out" | grep -q 'test result: ok. [1-9]' || acc_fail "xff_ignored_from_edge_gateway did not run"
+s=$(sha)
+src=$(git grep -l -w -F "fn $T" "$s" -- crates/ 2> /dev/null | head -n 1 | cut -d: -f2- || true)
+[ -n "$src" ] || acc_fail "the test $T does not exist yet in $s (lane serve): not built, so not passed"
+crate=$(git show "$s:$(echo "$src" | cut -d/ -f1-2)/Cargo.toml" | sed -n 's/^name = "\(.*\)"/\1/p' | head -n 1)
+[ -n "$crate" ] || acc_fail "no crate name for $src in $s"
+src_dir=/work/scratch/acc-v06-public-src.$$
+rmsrc() { git worktree remove --force "$src_dir" > /dev/null 2>&1 || rm -rf "$src_dir"; git worktree prune; }
+trap rmsrc EXIT
+git worktree add -q --detach "$src_dir" "$s" > /dev/null 2>&1 || acc_fail "cannot check out $s in $src_dir"
+code=0; out=$(cd "$src_dir" && CARGO_TARGET_DIR="$ACC_WORK/cargo-target" cargo test --locked -p "$crate" "$T" 2>&1) || code=$?
+rmsrc; trap - EXIT
+[ "$code" = 0 ] || { echo "$out" | tail -n 20 >&2; acc_fail "$T fails at $s"; }
+echo "$out" | grep -qE "^test ([A-Za-z0-9_]+::)*$T \.\.\. ok\$" || acc_fail "the test $T did not run at $s (no line 'test ...$T ... ok')"
 
 # shellcheck disable=SC2119 # no argument: the CI artefact `candidate`
 candidate
@@ -44,14 +51,8 @@ rmcaddy() { if [ -d "$dir/data/caddy" ]; then docker run --rm -v "$dir/data:/d" 
 [ -d "$dir" ] && { (cd "$dir" && docker compose down -v --remove-orphans > /dev/null 2>&1) || true; rmcaddy; }
 trap 'down_all; rmcaddy' EXIT
 install v06-public --relays seeds:20 --since none; i=$DIR
-cat > "$i/compose.override.yaml" <<OVR
-services:
-  clickhouse: {ports: !reset []}
-  serve: {ports: !reset [], environment: {BIGBROTR_EDGE_SUBNET: "$EDGE_SUBNET"}}
-  proxy: {ports: !override ["127.0.0.1:$HTTP_PORT:80", "127.0.0.1:$HTTPS_PORT:443"]}
-networks:
-  edge: {ipam: {config: !override [{subnet: "$EDGE_SUBNET"}]}}
-OVR
+grep -q '^services:$' "$i/compose.override.yaml" || acc_fail "the compose.override.yaml of install has no services: line"
+sed -i '/^services:$/a\  proxy: {ports: !override ["127.0.0.1::80", "127.0.0.1::443"]}' "$i/compose.override.yaml"
 mkdir -p "$i/local/caddy" && echo "tls internal" > "$i/local/caddy/tls.caddy"
 
 # 1. .env: the domain and the proxy profile, in the operator's lines.
@@ -64,6 +65,8 @@ bb "$i" config check > "$i/config-check.log" 2>&1 || { tail -n 20 "$i/config-che
 # 3. config env, docker compose up -d.
 bb "$i" config env > "$i/config-env.log" 2>&1 || { tail -n 20 "$i/config-env.log" >&2; acc_fail "config env failed"; }
 (cd "$i" && docker compose up -d > up.log 2>&1) || { tail -n 20 "$i/up.log" >&2; acc_fail "docker compose up -d failed"; }
+port=$(cd "$i" && docker compose port proxy 443 | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -n 1)
+[ -n "$port" ] || acc_fail "the proxy publishes no port for 443 on 127.0.0.1"
 # 4. An anonymous client that trusts only the root of the internal CA of Caddy, at its place in the data folder.
 data=$(sed -n 's/^BIGBROTR_DATA=//p' "$i/.env" | tail -n 1)
 data=$(cd "$i" && cd "$data" && pwd) || acc_fail "the data folder of the install is not found"
@@ -71,11 +74,11 @@ ca=$i/root.crt; n=0
 until docker run --rm -v "$data/caddy:/c:ro" --entrypoint cat "$caddy" /c/caddy/pki/authorities/local/root.crt > "$ca" 2> /dev/null && [ -s "$ca" ]; do
   n=$((n + 1)); [ $n -lt 60 ] || acc_fail "no root certificate at \${BIGBROTR_DATA}/caddy/caddy/pki/authorities/local/root.crt after 180 s"; sleep 3
 done
-get() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" --resolve "$DOMAIN:$HTTPS_PORT:127.0.0.1" "$@" || true; }
+get() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 --cacert "$ca" --resolve "$DOMAIN:$port:127.0.0.1" "$@" || true; }
 n=0
-until [ "$(get -I "https://$DOMAIN:$HTTPS_PORT/")" = 200 ]; do
-  n=$((n + 1)); [ $n -lt 60 ] || acc_fail "https://$DOMAIN/ does not give 200 to an anonymous client (last: $(get -I "https://$DOMAIN:$HTTPS_PORT/"))"; sleep 3
+until [ "$(get -I "https://$DOMAIN:$port/")" = 200 ]; do
+  n=$((n + 1)); [ $n -lt 60 ] || acc_fail "https://$DOMAIN/ does not give 200 to an anonymous client (last: $(get -I "https://$DOMAIN:$port/"))"; sleep 3
 done
-code=$(get "https://$DOMAIN:$HTTPS_PORT/v1/status")
+code=$(get "https://$DOMAIN:$port/v1/status")
 [ "$code" = 401 ] || acc_fail "https://$DOMAIN/v1/status gives $code to an anonymous client, want 401"
 echo "$ACC_NAME: through Caddy with its internal CA, / gives 200 and /v1/status gives 401 to an anonymous client; xff_ignored_from_edge_gateway passes"

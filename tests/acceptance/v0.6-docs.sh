@@ -1,21 +1,25 @@
 #!/bin/sh
 # v0.6 exit, row 8 of docs/EXIT.md#v0.6: documentation and pages (docs/spec/web.md#demo, docs/spec/api.md#openapi).
-# Three parts; each must pass:
-# 1. Every `$ curl` line of docs/spec/api.md, run against a real instance, validates against its schema
-#    (docs/spec/api.md#openapi): the instance is the staging serve (http://127.0.0.1:7070, /work/staging); each request
-#    carries the `ops` token of the staging tokens file in an `authorization: Bearer` header (the instance may run in
-#    `private` mode) and the example's own headers. Its HTTP status must be a response of the operation in the
-#    instance's /openapi.json (its code or `default`), and its JSON body must validate against that response's schema
-#    (JSON Schema 2020-12, python jsonschema). Ids in the examples need not exist: a documented error with its schema
-#    passes. An elided example ("…") fails: it does not run as written.
+# The instance of parts 1 and 2 is the staging stack (/work/staging, project bigbrotr-staging): its serve and the image
+# of its `cli` service must be the build of the commit under test (label org.opencontainers.image.revision, lib.sh
+# `same_build`, docs/spec/code.md#artefacts), else the script fails. Three parts; each must pass:
+# 1. Every `$ curl` line of docs/spec/api.md of the commit under test (git show, not the working tree), run against a
+#    real instance, validates against its schema (docs/spec/api.md#openapi): the staging serve (http://127.0.0.1:7070);
+#    each request carries the `ops` token of the staging tokens file in an `authorization: Bearer` header (the
+#    instance may run in `private` mode) and the example's own headers. Its HTTP status must be a response of the
+#    operation in the instance's /openapi.json (its code or `default`), and its JSON body must validate against that
+#    response's schema (JSON Schema 2020-12, python jsonschema). Ids in the examples need not exist: a documented 4xx
+#    error with its schema passes. A 5xx fails: the instance did not serve the example. An elided example ("…") fails:
+#    it does not run as written.
 # 2. The demo snapshot made by `bigbrotr serve snapshot --out <dir>` on staging has 0 errors in the Nu HTML Checker
 #    (vnu-jar $VNU_VERSION, offline, `--errors-only`) and 0 violations of the WCAG 2.2 A and AA rules in axe-core
 #    (@axe-core/cli $AXE_VERSION in headless Chromium, tags wcag2a, wcag2aa, wcag21a, wcag21aa, wcag22aa) on every page.
 # 3. Each image of the release compose.yaml (the CI artefact `candidate` of the commit under test,
-#    docs/spec/code.md#artefacts) starts for linux/arm64 under QEMU (binfmt) on this amd64 host: the pulled image is
-#    arm64; the BigBrotr image prints `bigbrotr <version>`; ClickHouse answers `SELECT 1` and PostgreSQL `pg_isready`;
-#    every other image, run with its own command, is still running after 15 s or has exited 0.
-# Tools: curl, uv, docker, docker compose, gh, git, sha256sum, java, npx, chromium, chromedriver, tar.
+#    docs/spec/code.md#artefacts) starts for linux/arm64 under QEMU (binfmt) on this amd64 host: the pulled image has
+#    a linux/arm64 variant (`docker image inspect --platform linux/arm64`); the BigBrotr image prints
+#    `bigbrotr <version>`; ClickHouse answers `SELECT 1` and PostgreSQL `pg_isready`; every other image, run with its
+#    own command, is still running after 15 s or has exited 0.
+# Tools: curl, uv, docker, docker compose, gh, git, jq, sha256sum, java, npx, chromium, chromedriver, tar.
 set -eu
 ACC_NAME=v0.6-docs
 # shellcheck source=tests/acceptance/lib.sh
@@ -29,13 +33,24 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/acc-v06-docs.XXXXXX")
 cleanup() { [ -z "${c:-}" ] || docker rm -f $c > /dev/null 2>&1 || true; rm -rf "$work"; }
 trap cleanup EXIT
 
+# The staging stack runs the build of the commit under test.
+need docker "docker compose" git jq
+s=$(sha)
+[ -f "$STAGING/compose.yaml" ] || acc_fail "no staging install in $STAGING"
+(export COMPOSE_PROJECT_NAME=bigbrotr-staging; same_build "$STAGING" serve) || exit 1
+cli_img=$(cd "$STAGING" && docker compose -p bigbrotr-staging --profile '*' config --format json 2> /dev/null | jq -r '.services.cli.image // empty')
+[ -n "$cli_img" ] || acc_fail "the staging compose.yaml has no cli service with an image"
+r=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$cli_img" 2> /dev/null || true)
+[ "$r" = "$s" ] || acc_fail "the cli image of staging ($cli_img) is the build of '${r:-no revision label}', not of the commit under test $s"
+
 # 1. The documentation examples against the staging instance.
 need curl uv
+git show "$s:docs/spec/api.md" > "$work/api.md" || acc_fail "no docs/spec/api.md in $s"
 ops=$(awk '$1 == "ops" { print $2 }' "$STAGING/secrets/serve_tokens" 2> /dev/null || true)
 [ -n "$ops" ] || acc_fail "no ops token in $STAGING/secrets/serve_tokens: no staging instance to run the examples on"
 curl -fs --max-time 10 -H "authorization: Bearer $ops" "$BASE/openapi.json" -o "$work/openapi.json" \
   || acc_fail "no /openapi.json at $BASE: serve does not run on staging, so the examples have no instance"
-OPS=$ops BASE=$BASE uv run --no-project --quiet --with 'jsonschema==4.26.0' python3 - docs/spec/api.md "$work/openapi.json" <<'PY' \
+OPS=$ops BASE=$BASE uv run --no-project --quiet --with 'jsonschema==4.26.0' python3 - "$work/api.md" "$work/openapi.json" <<'PY' \
   || acc_fail "a documentation example of api.md does not validate against its schema"
 import json, os, re, shlex, sys, urllib.error, urllib.parse, urllib.request
 from jsonschema import Draft202012Validator
@@ -120,6 +135,8 @@ for lineno, cmd in examples:
     except urllib.error.HTTPError as e:
         code, body, ctype = e.code, e.read(), e.headers.get("content-type", "")
     ran += 1
+    if code >= 500:
+        print(f"FAIL {where}: status {code}: the instance did not serve the example"); bad += 1; continue
     op = spec["paths"][tpl][method if method != "head" else "get"]
     responses = op.get("responses", {})
     key = str(code) if str(code) in responses else ("default" if "default" in responses else None)
@@ -145,8 +162,7 @@ sys.exit(1 if bad or ran == 0 else 0)
 PY
 
 # 2. The demo snapshot of staging: Nu HTML Checker and axe-core.
-need docker "docker compose" java npx chromium chromedriver curl tar
-[ -f "$STAGING/compose.yaml" ] || acc_fail "no staging install in $STAGING"
+need java npx chromium chromedriver curl tar
 rel=acc-v06-snapshot-$$
 (cd "$STAGING" && docker compose -p bigbrotr-staging run --rm cli serve snapshot --out "$rel" > "$work/snapshot.log" 2>&1) \
   || { tail -n 20 "$work/snapshot.log" >&2; rm -rf "${STAGING:?}/$rel"; acc_fail "bigbrotr serve snapshot failed on staging"; }
@@ -178,8 +194,8 @@ images=$(sed -n 's/^ *image: *\([^ #]*\).*/\1/p' "$CANDIDATE/compose.yaml" | sor
 c=""
 for img in $images; do
   docker pull -q --platform linux/arm64 "$img" > /dev/null 2>&1 || acc_fail "the image $img has no linux/arm64 variant"
-  arch=$(docker image inspect --format '{{.Architecture}}' "$img")
-  [ "$arch" = arm64 ] || acc_fail "the pulled image $img is $arch, not arm64"
+  arch=$(docker image inspect --platform linux/arm64 --format '{{.Os}}/{{.Architecture}}' "$img" 2> /dev/null || true)
+  [ "$arch" = linux/arm64 ] || acc_fail "the image $img has no local linux/arm64 variant after the pull (got '${arch:-none}')"
   n=acc-v06-arm64-$$-$(echo "$img" | cksum | cut -d' ' -f1)
   case $img in
     "$IMAGE")
