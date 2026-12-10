@@ -66,23 +66,21 @@ Decides: R-41, C-WEB-13, C-WEB-14, R-54.
 | `/go?q=…` | the target of the universal box: a redirect to the page of the input | the resolver of the core | v0.3 |
 | `/status` | operator status, linked from the header | `/v1/status` | v0.3 |
 | `/relays` | relay list with filters | `/v1/relays`, `/v1/relays/counts` | v0.3; checks v0.5 |
-| `/relays/{scheme}/{host}[/path]` | one relay; sub-views by `?view=` (`checks`, `sessions`, `docs`) | `/v1/relays/{relay}`, `…/-/sessions`, `…/-/checks`, `…/-/docs` | v0.3; checks and loss v0.5 |
+| `/relays/{scheme}/{host}[/path]` | one relay; sub-views by `?view=` (`checks`, `sessions`, `docs`) | `/v1/relays/{relay}`, `…/-/sessions`, `…/-/checks`, `…/-/docs` | v0.3; checks and removals v0.5 |
 | `/events/{id}` | one event with its provenance; `{id}` is any id form, an `naddr` or a coordinate | `/v1/events/{id}`, `…/sightings` | v0.3 |
 | `/events?…` | event list by filter, newest first or by arrival | `/v1/events` | v0.4 |
 | `/authors/{pubkey}` | one author | `/v1/authors/{pubkey}`, `/v1/events?authors=` | v0.4 |
 | `/coverage` | history coverage of the collected relays | `/v1/coverage` | v0.4 |
-| `/stats`, `/stats/{question}` | statistics pages, one per question | `/v1/stats/*` | v0.4; delay, lag and loss v0.5; more at v0.8 |
+| `/stats`, `/stats/{question}` | statistics pages, one per question | `/v1/stats/*` | v0.4; delay, arrival delay of copies and removals v0.5; the analytics questions v0.8; relay reach and zaps v0.10 |
+| `/rank` | the ranking: the newest converged run and its keys; the estimate from one key | `/v1/rank`, `/v1/rank?from=` | v0.10 |
 | `/map` | relays by country and network | `/v1/relays/counts?by=country`, `?by=network` | v0.5 (country) |
 | `/config` | configuration, read-only (operator) | `/v1/config` | v0.3 |
 | `/about` | this installation: version, access mode, provenance, levels, imports, surfaces, statistics state | `/v1/meta` | v0.3 |
 | `/login`, `/logout` | token login, session cookie | — | — |
 | `/search` | NIP-50 search | `/v1/events?search=` | v0.9 |
-| analytics pages | propagation, availability | `/v1/stats/*` of v0.8 | v0.8 |
-| graph pages | follow graph, ranking | designed in the v0.10 plan | v0.10 |
+Every route of the table arrives at v0.6, except `/search` (v0.9), `/rank` (v0.10) and the statistics pages of later questions, which arrive with their data. No page draws the follow graph ([statistics.md#later](statistics.md#later)). The column "Data from" is the release whose data the page needs. A relay page keeps the relay URL as path segments, as the API does ([api.md#relay-path](api.md#relay-path)); its sub-views are query parameters, so a relay path can never be read as a sub-view.
 
-Every route of the table except search, analytics and graph pages arrives at v0.6. The column "Data from" is the release whose data the page needs. A relay page keeps the relay URL as path segments, as the API does ([api.md#relay-path](api.md#relay-path)); its sub-views are query parameters, so a relay path can never be read as a sub-view.
-
-Release: v0.6; search v0.9; analytics pages v0.8; graph pages v0.10.
+Release: v0.6; the analytics pages v0.8; search v0.9; relay reach, zaps and the ranking page v0.10.
 
 Decides: C-OUT-3 (the page list), C-WEB-4 (replaced by C-OUT-3).
 
@@ -96,14 +94,14 @@ http://localhost:7070/
 BigBrotr · 0.6.0 · config 3c1f9a02 · data as of 2027-06-02 10:41:12Z                 status ●ok · operator
 [ paste an event id, note1, nevent1, naddr1, npub1, nprofile1 or a relay URL                    ] Go
 The network as this installation sees it
-relays     1,482 collected · up 1,301 · flaky 61 · down 120 · 21,604 known          as of 10:41Z
+relays     1,482 collected on 1,103 addresses (+58 CDN) · up 1,301 · flaky 61 · down 120 · 21,604 known   as of 10:41Z
 events     58.2 M stored in 2027-05 · per day (30 d):  ▁▂▂▃▃▃▄▃▃▄▅▄  2027-05 by kind: 7 23.9 M · 1 15.1 M · 1059 3.5 M
-authors    431,877 active in 2027-05 · 61,204 on 2027-06-01                         complete to 2027-06-01
+authors    431,877 active in 2027-05 · 61,204 on 2027-06-01 · gift-wrap keys apart   complete to 2027-06-01
 coverage   2027-05: 1,301 of 1,604 collected relays covered the month · 151 partly · 96 refused · 11 paused · 45 not asked
 Each number links to its page and its JSON. Counts are what this installation saw, among the relays it covered.
 ```
 
-- The overview reads four resources through the core: relays per health (`/v1/relays/counts`), events per day of the last 30 days and per kind of the last complete month (`/v1/stats/events` with `period=day` and `period=month`), active authors of the last complete day and month (`/v1/stats/active-authors`), and coverage of the last complete month (`/v1/coverage?by=month`). Every number on the page is a field of one of these documents. The coverage line uses the words of the coverage resource ([api.md#res-coverage](api.md#res-coverage)); its parts add up to `relays_collected` of that month, which counts every relay collected at any time in the month and so can be larger than today's collected relays. Each block shows its own "complete to" or "as of" and links to its statistics page.
+- The overview reads four resources through the core: relays per health (`/v1/relays/counts`), events per day of the last 30 days and per kind of the last complete month (`/v1/stats/events` with `period=day` and `period=month`), active authors of the last complete day and month, gift-wrap keys left out (`/v1/stats/active-authors`), and coverage of the last complete month (`/v1/coverage?by=month`). Every number on the page is a field of one of these documents. The coverage line uses the words of the coverage resource ([api.md#res-coverage](api.md#res-coverage)); its parts add up to `relays_collected` of that month, which counts every relay collected at any time in the month and so can be larger than today's collected relays. Each block shows its own "complete to" or "as of" and links to its statistics page.
 - The header carries the verdict of `/v1/status` ("status ●ok") for a token holder, linked to `/status`; an anonymous visitor in `public` mode sees no status.
 - On a new installation, before the first complete insert day, the overview block says "the overview appears after the first complete insert day (expected 2027-06-03 00:30Z)", and a token holder sees the first-start list of [Status](#status) in its place.
 
@@ -135,7 +133,7 @@ The operator screen, at `/status`. At the top the verdict and the numbers that m
 | Summary | verdict and its first reason (the name of an alert or a warning of [flow.md#alerts](flow.md#alerts)), the setup line (`backup none · notify off · heartbeat off`, only the gaps; it never sets the verdict), roles running, alerts, relays live, new events per s, copies per s, receive → queryable p95, events and sightings stored | status rows, `alert_state`; `bb.*` exact views for the stored counts, cached per minute |
 | Lag per stage | socket → admitted; admitted → epoch closed; epoch → chain acknowledged; acknowledged → derived; total receive → queryable; with the alert rule | status row of `collect` |
 | Chain | chain time per epoch, repeated bodies, dedupe map hit rate, read pauses in the last 10 min | status row of `collect` |
-| Collect | live sockets, history sockets (NIP-77, paged REQ), relays paused because they refuse this installation, relays collected by the daily revisit only (beyond the live budget or the per-address cap), history download rate, ids waiting for a body, open sessions and those ended in the last hour by status, oldest open history window, hot partitions | status row of `collect` |
+| Collect | live sockets, history sockets (NIP-77, paged REQ), relays paused (rate limit) and relays that refuse this installation ([census.md#refusals](census.md#refusals)), relays collected by the daily revisit only (beyond the live budget or the per-address cap), history download rate, ids waiting for a body, open sessions and those ended in the last hour by status, oldest open history window, hot partitions | status row of `collect` |
 | Governor | history credit and its trend; each input with its two thresholds (halve, zero) | status row of `collect` |
 | Memory | budget and the share of each service; the reading is cgroup `memory.current`, not RSS; `oom_kill` since start | status rows |
 | Disk | used and free on the data volume; the engine refusal and the collection and history guards in bytes ([flow.md#disk](flow.md#disk)); growth over 7 days; days until the history guard (estimate) | status row, ClickHouse system tables |
@@ -182,27 +180,31 @@ Two sets: the relays the installation collects from, and the relays it knows (di
 
 ```text
 http://localhost:7070/relays?scope=collected&state=active&network=clearnet,tor&nip=77&sort=events_30d
-Relays  1,482 collected · 21,604 known                                  open and read checks every 30 min
+Relays  1,482 collected on 1,103 addresses (+58 CDN) · 21,604 known      open and read checks every 30 min, from this installation
 scope collected|known · state active|dormant|alias|blocked · network clearnet|tor|i2p|loki
-health up|flaky|down|unknown · supports NIP-77|NIP-42|NIP-50|NIP-45 · requires auth|payment      411 match · Export CSV
-12 refuse us · 1,184 candidates · 27 aliases
-relay                       health  RTT open  software    NIPs            events 30 d  only here (of covering)   lost 2026-11      coverage       last check
-wss://relay.damus.io        up      88 ms     strfry 1.0  11 42 45 50 77  31.4 M       0.4 % (1,294)            0.0 % of 9.1 M    since 2021-01  2 min
-wss://relay.nostr.band      flaky   612 ms    strfry 0.9  11 45 50 77     18.6 M       0.2 % (1,294)            0.3 % of 4.4 M    history 41%    3 min · timeout 10:35Z
-ws://b4voatfe…ct52c63.onion up      1.9 s     strfry 1.0  11 77           0.41 M       7.2 % (1,294)            0.0 % of 0.38 M   since 2024-06  4 min
-wss://nostr.oxtr.dev        down    —         strfry 1.0  11 77           0.38 M       9.1 % (1,294)            —                 interrupted    5 min · dns, 4th round in a row
-1–4 of 411 · sorted by events 30 d, then URL                                                    Next page →
+health up|flaky|down|unknown · NIP-77 tested|NIP-42 tested|NIP-50 declared|NIP-45 declared · requires auth|payment   411 match · Export CSV
+paused (rate limit) 9 · refuse this installation 3 · 1,184 candidates · 27 aliases
+relay                       health  RTT p50 24 h  software    NIPs declared (tested)     seen 30 d  seen only here (of covering)  unexplained 2026-11   coverage       last check
+wss://relay.damus.io        up      88 ms         strfry 1.0  11 42 45 50 77 (11 42 77)  31.4 M     0.4 % (1,294)                 0.00 % of 9.1 M ids   since 2021-01  2 min
+wss://relay.nostr.band      flaky   612 ms        strfry 0.9  11 45 50 77 (11 77)        18.6 M     0.2 % (1,294)                 0.03 % of 4.4 M ids   history 41%    3 min · timeout 10:35Z
+ws://b4voatfe…ct52c63.onion up      1.9 s         strfry 1.0  11 77 (11 77)              0.41 M     7.2 % (1,294)                 0.00 % of 0.38 M ids  since 2024-06  4 min
+wss://nostr.oxtr.dev        down    —             strfry 1.0  11 77 (11)                 0.38 M     9.1 % (1,294)                 not audited           interrupted    5 min · dns, 4th round in a row
+1–4 of 411 · sorted by seen 30 d, then URL                                                       Next page →
 JSON: /v1/relays?scope=collected&state=active&network=clearnet,tor&nip=77&sort=events_30d
 ```
 
-- "only here": share of the relay's events of the last complete month seen on no other collected relay; the number of relays that covered that month, `relays_covered`, is in brackets ([api.md#denominators](api.md#denominators), definitions in [statistics.md#coverage](statistics.md#coverage)). The coverage rule is month-wide, so every row of one month has the same bracket. When the month has low coverage every cell says "low coverage" next to the number; the number is never hidden. Only provenance can give it: it says how much a relay cannot be replaced.
-- "lost": the `gone` transitions of the last complete month as a share of the events the audit checked there, with that count (v0.5). The column sorts with `sort=loss_share`, the parameter of the API, so "which relays lose the most" is one click.
+- "seen 30 d": `events_30d`, the events of the last 30 days seen by this installation on the relay; the column title says "seen by this installation", because the number depends on what this installation could read there.
+- "seen only here": share of the relay's events of the last complete month seen on no other collected relay, restricted kinds left out; the number of relays that covered that month, `relays_covered`, is in brackets ([api.md#denominators](api.md#denominators), definitions in [statistics.md#coverage](statistics.md#coverage)). The cell's title splits it by whether the author declares the relay (`seen_only_here.declared`). The coverage rule is month-wide, so every row of one month has the same bracket. When the month has low coverage every cell says "low coverage" next to the number; the number is never hidden. It counts what this installation saw: a copy on a relay it does not collect, an event that other relays refused, and, for an old month, a copy that other relays dropped before this installation asked are all "seen only here".
+- "unexplained": the copies of the last complete month that the relay stopped serving with no removal cause in the record (`removals.unexplained`), as a share of the ids that the audit compared there, with that count (v0.5). Removals for the causes that the NIPs allow (older versions, deletions, expiry, retention) are on the relay page, never in this column. A relay with no audit reads "not audited". The column sorts with `sort=unexplained_share`, the parameter of the API.
 - "coverage": a summary of the history sessions of the relay, not of the presence of events.
-- State words are `active`, `dormant`, `alias`, `blocked`; health words `up`, `flaky`, `down`, `unknown` ([census.md](census.md#life-cycle)). Candidates are not in the list. A relay that refuses this installation keeps its health word and shows "refuses us since …" in "last check".
+- "reach 30 d" (v0.10): the availability share of `/v1/stats/relay-reach` with its judged hours in the title ("97.1 % of 712 h judged, 8 h unknown"), and the median open time in the RTT column's title. The column sorts by availability; latency sorts only inside one network filter, because a Tor circuit adds seconds that say nothing about the relay. No column combines the two.
+- State words are `active`, `dormant`, `alias`, `blocked`; health words `up`, `flaky`, `down`, `unknown`, each from this installation; the title of `down` reads "unreachable from this installation" ([census.md](census.md#life-cycle)). Candidates are not in the list. Refusals follow the one rule of [census.md#refusals](census.md#refusals): "paused (rate limit) until …" in "last check" beside the health word for a run shorter than 7 days; "refuses this installation since …" in place of the health word from 7 days; "blocked by the CDN's bot protection since …" for a run of HTTP 403 with `cf-mitigated`. A `dormant` relay shows its reason: "dormant (down since …)" or "dormant (refused since …)".
+- "RTT p50 24 h" is `open_ms_p50`: the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation; it is compared only inside one network (clearnet, Tor), and a relay behind a CDN shows "edge" next to it, because the time is to the CDN edge.
+- "NIPs declared (tested)": the NIP-11 declaration, and in brackets the NIPs this installation saw work ([census.md#checks](census.md#checks)). The NIP filter uses the tested value for 42 and 77 and the declared value for the others, and says which.
 - The interface does not compute health; it reads the word that the census wrote ([census.md](census.md)). API, CLI, SQL and web show the same word for the same relay at the same moment. Latency never enters the word. Health `unknown` is grey, never red. The rule is in the column's title and in the documentation.
 - One rule is added at read time, in the query core, so every surface applies it the same way: when the relay's last census round is older than 3 round intervals (the census stopped or fell behind), the health reads `unknown`, with the time of the last round. A stale `up` never shows as current.
-- Before v0.5 the census runs only the `open` and `read` checks: software, NIPs and country show "—" with "not checked before v0.5 data".
-- "Export CSV" returns the same page as `text/csv` (`format=csv`). The totals in the title come from `/v1/relays/counts`; "411 match" is `matching`; the line under the filters ("12 refuse us · 1,184 candidates · 27 aliases") is `counts`; the "coverage" column comes from the `history` field of each item, the "last check" reason from `last_check_reason` ([api.md#res-relays](api.md#res-relays)).
+- Before v0.5 the census runs only the `open` and `read` checks: software, declared NIPs and country show "—" with "not checked before v0.5 data".
+- "Export CSV" returns the same page as `text/csv` (`format=csv`). The totals in the title come from `/v1/relays/counts`; "411 match" is `matching`; the line under the filters ("paused (rate limit) 9 · refuse this installation 3 · 1,184 candidates · 27 aliases") and the addresses in the title are `counts`; the "coverage" column comes from the `history` field of each item, "seen 30 d" from `events_30d`, "seen only here" from `seen_only_here`, "unexplained" from `removals`, the "last check" reason from `last_check_reason` ([api.md#res-relays](api.md#res-relays)).
 
 Release: v0.6.
 
@@ -211,19 +213,24 @@ Decides: C-WEB-7, C-WEB-8.
 <a id="relay"></a>
 ### Relay page
 
-Four questions about a relay: is it healthy (checks over time), what do I have from it (events seen, how many only there), what does it lose (events gone after an audit), how much do I know of it (history coverage, window by window). A relay without history sessions is "not asked", not "empty".
+Four questions about a relay: is it healthy (checks over time), what do I have from it (events seen, how many seen only there), which copies did it stop serving and why (removals after an audit, by cause), how much do I know of it (history coverage, window by window). A relay without history sessions is "not asked", not "empty".
 
 | Block | Content | Reads | Data from |
 |---|---|---|---|
-| Header | URL, state, health, network, collected or not, aliases, known since, discovery source; "refuses us" with the pause in force when it applies; the alert facts about the relay | `/v1/relays/{relay}`: `state`, `health`, `aliases`, `discovered`, `refused`, `alerts` | v0.3 |
-| Numbers | RTT open (median 24 h), open success in 7 d as counts (attempted, ok, unknown left out; `open_success`), the live session and its sockets, copies in 24 h and since start with the rejected ones, events seen here in 30 d, share only here in the last complete month with its denominator, events lost in that month with the number audited, history covered | `/v1/relays/{relay}`: `latest`, `open_success`, `live`, `copies`, `collection` | v0.3 (open, read, live, copies); v0.4 (collection); v0.5 (loss) |
-| Health, 30 days | RTT open and read, daily median; a strip of rounds ok, failed and unknown per day; days with no checks grey ("census stopped: unknown"); the same page as `bigbrotr relay show <url> --checks --since 30d` | `…/-/checks` | v0.3 |
-| Latest checks | one row per check type with status, reason and detail; host-level checks marked "shared by the host"; the write probe as three facts (retained, accepted, stored) or "write probe off" | `…/-/checks` | v0.5 |
-| NIP-11 document | the current document as escaped text, the time fetched, a diff against the previous version | `…/-/docs` | v0.5 |
-| Events seen, 30 days | events seen on this relay per `created_at` day (`relay_day`); the share only here in the last complete month, "only here among 1,294 relays that covered 2026-11" | `/v1/relays/{relay}`: `collection.days`, `collection.only_here` | v0.4 |
-| Loss | per month: events gone, events back, events audited; the link to the list of gone events (`bb.transition`) | `/v1/stats/relays/{relay}` | v0.5 |
+| Header | URL, state with its reason, health, network, collected or not, aliases, known since, discovery source; the refusal words of [census.md#refusals](census.md#refusals) with the pause in force when they apply; the alert facts about the relay | `/v1/relays/{relay}`: `state`, `state_reason`, `health`, `aliases`, `discovered`, `refused`, `alerts` | v0.3 |
+| Numbers | RTT open and read (median 24 h, from this installation, with the vantage), open success in 7 d as counts (attempted, ok; `limited`, refused and unknown left out; `open_success`), the live session and its sockets, copies in 24 h and since start with the rejected ones, events seen by this installation in 30 d, share seen only here in the last complete month with its denominator, unexplained removals in that month with the ids audited (or "not audited"), history covered | `/v1/relays/{relay}`: `latency`, `open_success`, `live`, `copies`, `collection` | v0.3 (open, read, live, copies); v0.4 (collection); v0.5 (removals) |
+| Health, 30 days | RTT open and read, daily median; a strip of rounds answered, `limited`, failed, refused and unknown per day; days with no checks grey ("census stopped: unknown"); the same page as `bigbrotr relay show <url> --checks --since 30d` | `…/-/checks` | v0.3 |
+| Latest checks | one row per check type with status, reason and detail; `open` with its phases (DNS apart, TCP, TLS, upgrade), the family and the TCP outcome of each family; host-level checks marked "shared by the host"; an address in the CDN ranges as "behind CDN <provider>", with no country and its ASN as "edge network"; the write probe as three facts (retained, accepted, stored) or "write probe off" | `…/-/checks` | v0.5 |
+| NIP-11 document | declared NIPs beside tested NIPs; `limitation` and `retention` as the relay states them; the current document as escaped text, the time fetched, a diff against the previous version | `/v1/relays/{relay}`: `latest.nip11`, `tested_nips`; `…/-/docs` | v0.5 |
+| Events seen, 30 days | events seen by this installation on this relay per `created_at` day (`relay_day`); the share seen only here in the last complete month, "seen only here among 1,294 relays that covered 2026-11", split by whether the author declares the relay; for a month older than 30 days, "other relays may have held these events before their retention" | `/v1/relays/{relay}`: `collection.days`, `collection.seen_only_here` | v0.4 |
+| Removals | per month: copies gone by cause (retention, superseded, deleted, expired, not classifiable, unexplained), copies back, ids audited, the unexplained share or "not audited"; the NIP-11 `retention` that the relay declares beside the `retention` count; the link to the list of gone events (`bb.transition`) | `/v1/stats/relays/{relay}` | v0.5 |
+| Arrival delay of copies | per month, the delay of this relay's first live copy behind the first live copy anywhere, in milliseconds, for authors that declare the relay, with the title "measured from this host" | `/v1/stats/relays/{relay}`: `arrival_delay` | v0.5 |
 | History coverage | one band per method (`req`, `neg`) on the `created_at` axis, coloured by session result; the gaps left empty with the legend "never asked = unknown, not empty"; the percentage next to the band | `…/-/sessions` (v0.3 data); `/v1/coverage?relay=` from the coverage tables (v0.4 data) | v0.3; v0.4 |
 | Sessions by status, 7 days | a table method × status with the meaning of each status (`inconsistent` and `refused` included) | `…/-/sessions` | v0.3 |
+| Answers to id checks | the two rates of `id_checks` per month, each with its counts and `not_checkable` beside it; "fewer than 20 answers" in place of a rate | `/v1/stats/id-checks?relay=` | v0.8 |
+| Deletion compliance | per month: targets told, still served, still announced, removed, unknown | `/v1/stats/deletion-compliance?relay=` | v0.8 |
+| Selective absence | per kind: expected, missing as never or refused and as removed, with denominators; the author cells that pass the thresholds, each with the list of other explanations; the relay's stated limits | `/v1/stats/selective-absence?relay=` | v0.8 |
+| Reach, 30 days | availability with reachable, unreachable, unknown and refused hours, the open and read medians with the number of values, the network of the relay | `/v1/stats/relay-reach?relay=` | v0.10 |
 
 The page of an alias address shows "alias of <relay>" with the link and the date of the test, and nothing else.
 
@@ -239,9 +246,9 @@ The page that no other Nostr tool gives: one event, whether it is where its auth
 ```text
 http://localhost:7070/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b
 Event · kind 1 (text note)   id recomputed ✓  signature ✓  level: full   note1n5ku2g4lx5m8…p4sp9yzg7
-On 3 of the author's 4 write relays (their kind 10002 of 2026-10-02) · absent with proof on 1: wss://nostr.example.org
-Of 1,482 collected relays, at 2026-12-02 10:42Z: served by 24 · announced by 2 · absent with proof on 1,204 · not asked 230 · unknown: refused 14 · cannot be proved 8
-0.41 s first live sighting after created_at · 1 relay stopped serving it · cited by 14 notes · reactions 31 · reposts 3 · zaps 2
+On 3 of the author's 4 write relays (their kind 10002 of 2026-10-02, the list of that time stored here) · absent as of 2026-12-01 on 1: wss://nostr.example.org
+Of 1,482 collected relays, at 2026-12-02 10:42Z: served by 24 · announced by 2 · absent at the last check on 1,204 · not asked 230 · unknown: refused 14 · cannot be proved 8
+< 2 s first live sighting after created_at · 1 relay stopped serving it (no cause in the record) · cited by 14 notes · reactions 31 · reposts 3 · zaps 2
 Content (plain text · links not followed)
   mara · npub1wj67tmnqhygm8…q7gemf6 · mara@example.org (NIP-05 not checked)
   Ran the relay overlap numbers again on last month. …
@@ -250,19 +257,19 @@ Signed event (exactly as received) · copy
 Provenance timeline: x = time after created_at, log scale · live sightings
 Seen on 26 relays: served 24 · announced 2 · first seen per relay and method
 relay                     presence  method  first seen                 after created_at  later                  session
-wss://relay.damus.io      served    live    2026-11-28 14:03:11.412Z   0.41 s            —                      #81,204,331
+wss://relay.damus.io      served    live    2026-11-28 14:03:11.412Z   < 2 s             —                      #81,204,331
 wss://relay.nostr.bg      served    req     2026-11-28 17:15:02.118Z   found by history  —                      #81,266,012
 wss://nostr.oxtr.dev      announced neg     2026-11-30 18:01:44.530Z   listed by NIP-77  —                      #81,402,118
-Absent with proof: 1,204 relays · list them with their proofs       Unknown: 252 relays · list them with the reason
-wss://relay.snort.social  absent    live    2026-11-28 14:03:11.902Z   0.90 s            gone 2026-12-02 15:10Z #81,630,044
+Absent at the last check: 1,204 relays · list them with their proofs       Unknown: 252 relays · list them with the reason
+wss://relay.snort.social  absent    live    2026-11-28 14:03:11.902Z   < 2 s             gone 2026-12-02 15:10Z, unexplained #81,630,044
 JSON: /v1/events/9d2d…f06b · /v1/events/9d2d…f06b/sightings   SQL: bb.sightings_of(id = '9d2d…')   CLI: bigbrotr event 9d2d…f06b
 ```
 
-- The first line after the title answers the question a person has first: is the event on the relays where its author writes? It reads `write_relays` of the event document ([api.md#res-event](api.md#res-event)), names the author's kind 10002 it used, and names each declared relay where the event is `absent` or `unknown`. Without a stored kind 10002 it says "the author's relay list is not stored here".
-- The second line is the presence line in words, with its denominator and its instant: "served by", "announced by", "absent with proof on", then `unknown` split by its reason from `presence.unknown_by_reason` ([api.md#presence](api.md#presence)): "not asked" (`not_asked`), "unknown: refused", "unknown: cannot be proved" (`not_provable`), "unknown: restricted kind" (`restricted_kind`), "unknown: removed here" (`removed`). A reason with 0 relays is not printed. The parts add up to the denominator. The page never says that a relay lacks the event only because it is missing from the list.
-- The third line takes each number from one field: "first live sighting after created_at" is `sightings.first_live_ms` minus `created_at` ("no live sighting" when it is `null`); "relays stopped serving it" is `presence.lost`; the counts after it are `references`.
-- The timeline has a logarithmic x axis of time after `created_at`, with ticks at 1 s, 1 min, 1 h, 1 d. It shows only `live` sightings: their time is propagation. `req` and `neg` sightings are in the table as "found by history" or "listed by NIP-77" with their first-seen time, never as a delay.
-- "Seen on" is only a heading; it always splits into served and announced. The table lists the served and announced relays; the two links open the absent relays with their proofs (a session or a `gone` transition) and the unknown relays with their reasons. A relay that served the event and lost it later is listed under "absent" with its first sighting and the `gone` row, and it is one of `presence.lost`.
+- The first line after the title answers the question a person has first: is the event on the relays where its author writes? It reads `write_relays` of the event document ([api.md#res-event](api.md#res-event)): the author's kind 10002 version that held at the event's `created_at`, never the current list. It names that version with its date, says that only the versions stored here count, and names each declared relay where the event is `absent` (with its date, "absent as of D") or `unknown`. Without a stored version for that time it says "the author's relay list of that time is not stored here".
+- The second line is the presence line in words, with its denominator and its instant: "served by", "announced by", "absent with proof on", "absent at the last check on" (each relay's proof has its own date, `absent_as_of_ms`), then `unknown` split by its reason from `presence.unknown_by_reason` ([api.md#presence](api.md#presence)): "not asked" (`not_asked`), "unknown: refused", "unknown: cannot be proved" (`not_provable`), "unknown: restricted kind" (`restricted_kind`), "unknown: removed here" (`removed`). A reason with 0 relays is not printed. The parts add up to the denominator. The page never says that a relay lacks the event only because it is missing from the list.
+- The third line takes each number from one field: "first live sighting after created_at" is `sightings.first_live_ms` minus `created_at` ("no live sighting" when it is `null`; "< 2 s" under 2 s, because `created_at` has whole seconds and client clocks differ by seconds); "relays stopped serving it" is `presence.stopped`, with its causes from `presence.stopped_by_cause` (only `unexplained` has no cause in the record); the counts after it are `references`.
+- The timeline has a logarithmic x axis of time after `created_at`, with ticks at 1 s, 1 min, 1 h, 1 d. It shows only `live` sightings: their time is the arrival at this host. `req` and `neg` sightings are in the table as "found by history" or "listed by NIP-77" with their first-seen time, never as a delay.
+- "Seen on" is only a heading; it always splits into served and announced. The table lists the served and announced relays; the two links open the absent relays with their proofs (a session or a `gone` transition) and the unknown relays with their reasons. A relay that served the event and stopped serving it later is listed under "absent" with its first sighting, the `gone` row and its removal cause, and it is one of `presence.stopped`.
 - "cited by 14 notes · reactions · reposts · zaps" are the exact counts of `references` ([api.md#res-event](api.md#res-event)), through `tags` (`#e`). "Cited by notes" counts kind 1 events that tag the event: replies, mentions and quotes alike.
 - Content is plain escaped text. Links are visible as text and not followed. No remote images or avatars: the avatar is generated from the pubkey. Content over 4 KB is cut, with "show all" as a separate URL. NIP-05 is shown as written and never fetched.
 - The signed event block shows the event exactly as stored, as escaped JSON text, with a copy link. For `lean` and `meta` it says which fields were not kept.
@@ -270,7 +277,7 @@ JSON: /v1/events/9d2d…f06b · /v1/events/9d2d…f06b/sightings   SQL: bb.sight
 - In `public` mode an anonymous visitor of an event marked deleted, vanished or expired sees its metadata and the mark, without content, tags or signature.
 - The author line shows the npub, and the name and NIP-05 from `/v1/authors/{pubkey}`.
 
-Release: v0.6 ("relays stopped serving it" needs `presence.lost`, v0.5).
+Release: v0.6 ("relays stopped serving it" needs `presence.stopped`, v0.5).
 
 Decides: C-WEB-10, C-WEB-11, C-PRD-11.
 
@@ -302,11 +309,13 @@ For one pubkey: the current profile, what it published and where.
 | Header | name, npub, about, NIP-05 as written (not checked), the date of the profile version and the number of stored versions | `/v1/authors/{pubkey}`: `profile` (`current`) |
 | Numbers | events stored, first and last `created_at`, kinds, follows | `events`, `kinds`, `follows` (`author_kind`, `follows`) |
 | Events by kind | kind, name, events, storage level of the kind | `kinds` (`author_kind`) |
-| Outbox check | each relay of the current kind 10002 with its marker and the share of the author's events found there in 90 days; "unknown" when the relay is not collected; the relays not declared that hold 90% or more of the author's events | `relay_list`, `found_on` (`relay_list`, `author_relay`) |
+| Outbox check | each relay of the current kind 10002 with its marker and `seen_90d` of `expected_90d`: the author's events of the last 90 days that the relay was expected to hold (declared at their `created_at`, inside its covered windows, above its retention horizon) and was seen holding; when nothing was expected, the reason (not collected, not covered, below retention, no events, a read relay); the relays not declared that hold 90% or more of the author's events, only when most of their events come from authors who declare them (`declared_share` at least 0.5): an aggregator or an inbox relay is not listed | `relay_list`, `found_on` (`relay_list`, `write_relay_span`, `coverage_span`, `retention`, `author_relay`, `relay_declared`) |
 | Activity | events per month by `created_at` | `months` (`by_author`) |
 | Latest events | a page of the author's events | `/v1/events?authors=` (`by_author`) |
+| Rank and counts (v0.10) | the measured counts first: followers, muted by, reports received and sent, posts, replies, reactions received, first `created_at`, the cut; then the rank (0 to 100), its position and score, with the run line (cut, seeds, nodes, with a stored list, with no out-edge, edges) and the sentence "an opinion from the point of view of these seeds"; "no ranking: set [rank] seeds, for example your own key", "no converged run yet", "the follow graph is over the memory bound" or "not in the follow graph" in place of a rank; the counts stay | `counts`, `rank` (`author_counts`, `mutes`, `rank`, `rank_runs`) |
+| Follows gained and lost (v0.10) | followers gained and lost in the last 30 days, with "only the follow lists this installation stored" | `follows_change` (`follow_span`) |
 
-A kind stored `lean` says "counts are exact, content is not kept".
+A kind stored `lean` says "counts are exact, content is not kept". A gift-wrap key (`gift_wrap_key`) says "every event of this key is a kind 1059 gift wrap: it is in no author statistic".
 
 Release: v0.6.
 
@@ -315,23 +324,24 @@ Decides: C-WEB-12 (the timeline reads the lookup table `by_author`).
 <a id="stats"></a>
 ### Statistics
 
-One page per statistics question of [api.md#res-stats](api.md#res-stats), each a chart with its table: events per day and per month and kind (`/stats/events`), relays per event with the relays that covered each month (`/stats/replication`), daily, weekly and monthly active authors (`/stats/active-authors`), deletion and vanish requests per month with the targets and the current events they mark (`/stats/deletions`), overlap between relays (`/stats/overlap`), delay of the first live arrival (`/stats/delay`, data from v0.5). Relay statistics are on the relay page.
+One page per statistics question of [api.md#res-stats](api.md#res-stats), each a chart with its table: events per day and per month and kind (`/stats/events`), relays seen holding each event at any time, held at the last audit or over distinct content groups, with the relays that covered each month (`/stats/replication`), daily, weekly and monthly active authors with the gift-wrap keys apart (`/stats/active-authors`), deletion and vanish requests per month with the targets and the current events they mark (`/stats/deletions`), overlap between relays (`/stats/overlap`), delay of the first live arrival by kind with the late first live arrivals by class (`/stats/delay`, data from v0.5). Relay statistics are on the relay page.
 
-- The form fields are the parameters of the question with the same names: `since`, `until`, `month`, `kinds`, `period`, `as_of`, and on the overlap page `group_jaccard`, `group_containment`, `group_min_shared`. A question that does not take a field does not show it.
+- The form fields are the parameters of the question with the same names: `since`, `until`, `month`, `kinds`, `period`, `as_of`, on the replication page `count_by`, and on the overlap page `group_containment`, `group_min_shared`. A question that does not take a field does not show it.
 - Each page says "complete to <insert day>" and ends with a "cite this" line: the `cite` string of the document, printed unchanged, with a copy link ([api.md#cut](api.md#cut)). The form field `as_of` shows the numbers as they were at an earlier insert day; on the active-authors and overlap pages it is not offered, and the page links the SQL recipe instead ([api.md#sql-recipes](api.md#sql-recipes)).
-- The replication, events and active-authors pages print the denominator of each month under the chart from `coverage`: "1,294 of 1,482 collected relays covered 2026-11 for kind 1"; a month with low coverage is drawn hatched with the words "low coverage".
+- The replication, events and active-authors pages print the denominator of each month under the chart from `coverage`: "1,294 of 1,482 collected relays covered 2026-11 for kind 1, 91 % weighted by events"; a month with low coverage is drawn hatched with the words "low coverage".
 - The deletions page prints `requests` per month and kind (5, 62), and under it `targets` and `marked` as totals, with the sentence "events in the whole record that requests mark: SQL recipe 11".
-- The overlap page lists pairs with their Jaccard index and both containments, and the groups (connected components of the passing pairs) formed with the thresholds in the form (defaults Jaccard 0.99, containment 0.99, 10,000 shared events, start values); changing a threshold changes the URL, never a stored fact.
-- Propagation and availability pages arrive at v0.8 with their tables ([statistics.md](statistics.md)).
+- The overlap page lists pairs with their Jaccard index and both containments, "the events of A are also on B" for a one-way containment, and the distinct content groups (connected components of the pairs contained both ways) formed with the thresholds in the form (defaults containment 0.99 both ways, 10,000 shared events, start values); changing a threshold changes the URL, never a stored fact.
+- The analytics pages of v0.8 ([statistics.md#v08](statistics.md#v08)): `/stats/arrival-spread` (a histogram of the buckets per band of k, one band per chart, never pooled, "live arrivals at this host only"); `/stats/id-checks` (the two rates per relay, sortable, each with its counts); `/stats/deletion-compliance` (per relay: told, still served, still announced, removed, unknown); `/stats/no-holder-left` (per month and kind: none left, caused, not audited, with the line "relays outside this installation may still hold these events"); `/stats/selective-absence` (per relay and kind with denominators, then the author cells; the page heading is "Author-selective absence", the list of other explanations is under the heading, and the words "censorship" and "evidence" appear on no number).
+- `/stats/relay-reach` and `/stats/zaps` arrive at v0.10. The zaps page is titled "Receipt amounts (unverified)" and says under the title that receipts are claims of their publishers. Every sum has its median beside it; the implausible, self and receiver-signed receipts are shown apart with their counts, and the line "N% of these receipts were signed by 10 servers" heads the page.
 
-Release: v0.6; v0.8.
+Release: v0.6; v0.8; v0.10.
 
 Decides: C-OUT-3 (page list).
 
 <a id="map"></a>
 ### Map
 
-Relays by country and by network, from the `geo` check, read through `GET /v1/relays/counts` with `by=country` and `by=network` ([api.md#res-relays](api.md#res-relays)). The page is a table and an SVG chart; a map drawing is a visual design choice made in `design/study/system/`. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split.
+Relays by country and by network, from the `geo` check, read through `GET /v1/relays/counts` with `by=country` and `by=network` ([api.md#res-relays](api.md#res-relays)), each count with its distinct addresses. The page is a table and an SVG chart; a map drawing is a visual design choice made in `design/study/system/`. Relays on addresses in the shipped CDN ranges are one group outside the map, "behind a CDN: N relays on M addresses", never in the country of the CDN edge ([census.md#geo](census.md#geo)). The page says that every place is the place of the address the relay answered on, seen from this installation. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split and the CDN group.
 
 Release: v0.6.
 
@@ -355,6 +365,15 @@ Release: v0.6.
 
 Decides: C-OUT-3 (page list).
 
+<a id="rank"></a>
+### Ranking
+
+One page for the ranking of [statistics.md#rank](statistics.md#rank): the run first (cut, seed keys with their profiles, seeds hash, nodes, with a stored list, with no out-edge, edges, lists older than one year, passes, the last L1 change, converged, the floor), then a page of keys by position with rank, profile name and followers, and a field to find one key. Under the run: "Personalized PageRank over the kind 3 follows that this installation stored, from the point of view of these seeds. It is an opinion of the seeds." A second field, "From another key", shows the estimate of `/v1/rank?from=` with the line "estimate by 1,000,000 walks". When NIP-85 publication is on, the service key, where its events go (served, pushed) and the number of stored assertions. With no seeds the page shows the setup line of `status`, not an empty table; over the memory bound it shows the counts, the need and the bound. No graph drawing: the edges are in the export.
+
+Release: v0.10.
+
+Decides: —
+
 <a id="search"></a>
 ### Search
 
@@ -376,13 +395,21 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 | Kind stored `lean` or `meta` | `level` on the row | the stored fields, "content not kept for kind 7", "this event cannot be served as a valid Nostr event" | an empty content as if it were real |
 | Lookup table rebuilt for an insert day | `503 index-incomplete` | "Not found yet, index incomplete for insert day D (73%). The event may be stored." | "not found" |
 | Census stopped or behind | last round older than 3 round intervals | "health unknown · last round at T", grey | `down` in red |
-| Relay refuses this installation | `refused` on the relay | "refuses us since T · next try at T2"; health unchanged | `down` |
+| Relay refuses this installation | `refused` on the relay | the words of [census.md#refusals](census.md#refusals): "paused (rate limit) until T2" before 7 days, "refuses this installation since T · next try at T2" after; health unchanged | `down`, or a word that claims what the operator wants |
+| New connections fail while a socket answers | `open_success.limited` | "limited: N rounds in 24 h, new connections fail while the sockets of this installation get answers"; health unchanged | a failure |
 | ClickHouse down | `503 store-unavailable` | the last known value with its time; role status still from PostgreSQL | numbers at zero |
 | Window never asked | no `ok` session covers it | "unknown, not zero: no history session has covered this window yet (queue position N)" | empty bars as absence |
 | Low coverage | `low_coverage` in the document | the number, with "low coverage" and the denominator | the number alone, or no number |
 | Statistics behind | `complete_to` older than yesterday | the chart with "complete to D" and the lag | a recent drop that is only missing data |
 | Stale role | heartbeat older than 3 ticks | the role as "no sign of life since T" | the last values as current |
 | Deleted, vanished or expired, `public` mode | marks | metadata and the mark | content, tags, signature |
+| Monitor only | `collection.roles` is `["census"]` | relay pages with checks and health; on every event, sighting and statistics block: "not collected: this installation runs only the census" | "0 events", "0 relays", an empty chart |
+| Kind not collected (`skip`) | `levels` in `/v1/meta` | "kind 20001 is not collected by this installation (level `skip`)" on the event list, the counts and every statistic by kind | "0 events" for that kind |
+| Provenance off, then on; provenance months pruned | provenance periods in `/v1/meta` | each period apart: numbers where provenance was on, "not recorded" for the other months, drawn hatched; a total across both says "provenance recorded for 7 of 12 months" | one line drawn through the months without provenance, or a drop at the switch |
+| A relay list in place of the registry | `collection.scope` is `list` in `/v1/meta` | every network-wide word becomes "of the N relays this installation collects" (replication, seen only here, overlap, reach); a relay outside the list: "not collected" | "the network", "on no other relay" |
+| Census off | `surfaces.census` is `"off"` | health, checks and reach: "not measured by this installation"; collection data stay | health `down` or `unknown` as a measurement |
+| A surface or job off | `surfaces` in `/v1/meta`: `nip66`, `nip85`, `rank`, `search`, `relay` | the about page lists each with its state; the block that needs it says which: "no ranking: set [rank] seeds, for example your own key", "the follow graph is over the memory bound (N keys, M edges; need X, bound Y)", "search index building (41 %)" or "search off", "NIP-85 publication off", "NIP-66 publication off", "archive relay off"; the measured counts of the author page stay with no ranking | an empty table, a zero rank, "no results" for a search that did not run |
+| Imported data only | `collection.roles` empty, `imports` set | the data with "imported from <source> on <day>"; presence words from the import only; coverage, loss, health and reach: "not collected" or "not measured by this installation" | "absent", "0 % covered", "lost" |
 
 ```text
 /events/c49f…40d5   Level: lean
@@ -394,7 +421,9 @@ Unknown, not zero. No history session has covered 2020-01 → 2023-12 on this re
 0 sightings in that range means "not asked", not "absent".
 ```
 
-Release: v0.6.
+The words are three, on every surface: "not recorded" (provenance was off), "not collected" (this installation did not ask: a role, a kind, a relay or a period outside its scope), "not measured by this installation" (the census or a job that would measure it is off). The API and the CLI use the same three words for the same cases, and all three surfaces read the case from `/v1/meta` ([api.md#res-meta](api.md#res-meta), [cli.md#stats](cli.md#stats)). The matrix test `web_states_matrix` renders each page on each installation shape of `crates/serve/src/web/shapes.toml` and checks the words ([code.md#integration](code.md#integration)).
+
+Release: v0.6; the rows of v0.8 and v0.10 surfaces as they arrive.
 
 Decides: R-15 (provenance off reads "not recorded"), R-09 (counts are exact: no "estimated" count state).
 
@@ -433,9 +462,9 @@ Decides: C-OUT-7.
 | Release | Pages |
 |---|---|
 | v0.6 | layout and CSS, home with the universal box and the overview, status with first start, relay list, relay page, event page with the author's write relays and the presence line, event list, author page, coverage, statistics pages with "cite this", map, configuration, about; token login with the signed cookie; `public` mode pages; demo snapshot |
-| v0.8 | propagation and availability pages |
+| v0.8 | the analytics pages (arrival spread, id checks, deletion compliance, no holder left, selective absence) and their blocks on the relay page |
 | v0.9 | search; the universal box sends unrecognized input to it |
-| v0.10 | graph and ranking pages |
+| v0.10 | reach on the relay list and the relay page, the relay reach page, the zaps page, the rank and counts block and follows gained and lost of the author page, the ranking page with the estimate from one key |
 
 | Part | Lines (estimate) |
 |---|---|
@@ -447,8 +476,10 @@ Decides: C-OUT-7.
 | Author, event list, statistics pages, map | 800 |
 | Login with token, signed cookie | 150 |
 | Search (v0.9) | 100 |
+| Analytics pages and relay blocks (v0.8) | 350 |
+| Reach, zaps, rank and counts block, follows gained and lost, ranking page (v0.10) | 300 |
 
-The sum is about 3,800 lines; about 3,700 at v0.6 (estimate).
+The sum is about 4,450 lines; about 3,700 at v0.6 (estimate).
 
 Out of the interface by choice: configuration editing, user management, admin actions, user-configurable charts (SQL and any BI tool connected as `reader` cover them).
 

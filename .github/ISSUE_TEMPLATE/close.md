@@ -7,8 +7,8 @@ about: The checklist that closes a milestone. One per milestone; the owner close
 **Goal.** <milestone> is tagged, its artefact runs, and the owner has run it.
 
 Findings, ideas, the close pass, the sweeps and the soak passes of this milestone are comments
-here (`Dogfood:`, `Simplify:`, `Tests:`, `CI:`, `Sweep <target>:`, `Soak:`, and before the v1.0 tag one
-`Record review: <mechanism>:` per mechanism of the exit row "Independent review of the record path").
+here (`Dogfood:`, `Simplify:`, `Tests:`, `CI:`, `Sweep <target>:`, `Soak:`, and before the v0.7 and v1.0 tags one
+`Record review: <mechanism>:` per mechanism of the exit row that starts with "Independent review of").
 The close pass runs beside the work of later stages; nothing waits for it.
 The PRs of the close say `Refs #<this issue>`; the owner closes the issue.
 
@@ -25,6 +25,8 @@ The PRs of the close say `Refs #<this issue>`; the owner closes the issue.
       its script and its result on the real target (`tests/acceptance/run
       <milestone>` runs the scripts of the stage); what slipped and why; the
       open risks.
+- [ ] `host_slots` measured again on this workspace (`tools/profile --measure-host`; the gate grows with the
+      code), and `tools/project.json` committed.
 - [ ] The owner ran the product for its purpose on the real target, and read
       `git diff --stat <previous tag>..origin/main -- tests/acceptance .claude tools .github`:
       the owner knows every change.

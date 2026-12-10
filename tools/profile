@@ -31,12 +31,14 @@ Optional keys (BigBrotr: DECISIONS.md, the process rows):
   review       "risk" (default: the playbook) or "every": every PR gets the reviewer, a must-fix is reviewed again after
                its fix, and fix rounds never block the issue (tools/merge-train).
   close        the close-pass agents, over the scale row: a list of dogfood, simplify, tests, ci.
-Workers (W): C = min(lanes, the worker ceiling of the budget, host_slots), S = min(C, 3). After a "limit:" line of
-.git/loop.log (tools/tick --limit writes it) the ceiling is 2 lower, at least 1, for 7 days. The window is the last
-10 merged PRs in .git/loop.log, which tools/merge-train writes. Signals: (a) more than 2 conflicts; (b) under 70% of
-the PRs merged with no drop by the train; (c) the median gate time of the last 10 trains over twice the median of
-the 10 before; (d) more than 1 fix per merged PR. Two or more signals: W = 1. One: W = S - 1, at least 1. None:
-W = S; while READY issues wait, min(C, S + floor((n - 10) / 10)), n = merged PRs since the last drop or fix.
+  worker_ceiling  the worker ceiling of this project, a positive integer, over the "Worker ceiling" row of the budget
+Workers (W): C = min(lanes, the worker ceiling, host_slots), S = min(C, 3); the ceiling is worker_ceiling, else the
+"Worker ceiling" row of the budget. After a "limit:" line of .git/loop.log (tools/tick --limit writes it) the ceiling
+is 2 lower, at least 1, for 7 days. The window is the last 10 merged PRs in .git/loop.log, which tools/merge-train
+writes. Signals: (a) more than 2 conflicts; (b) under 70% of the PRs merged with no drop by the train; (c) the median
+gate time of the last 10 trains over twice the median of the 10 before; (d) more than 1 fix per merged PR. Two or
+more signals: W = 1. One: W = S - 1, at least 1. None: W = S; while READY issues wait,
+min(C, S + floor((n - 10) / 10)), n = merged PRs since the last drop or fix.
 Staging is the `memory` of the [resources] table of the staging bigbrotr.toml (BB_STAGING, default
 /work/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. gate_slots =
 min(host_slots, floor((90% of RAM - engines - staging) / gate)): C uses it, and tools/gate runs at most that many.
@@ -55,7 +57,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAGING_FILE = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the size of staging, per release
 VALUES = {"scale": ("small", "medium", "large"), "budget": ("low", "mid", "high"), "stakes": ("normal", "high")}
 KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "owner"}
-OPTIONAL = {"models", "review", "close", "gate_kb"}
+OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling"}
 GATE_MARGIN = 1.25    # gate = the measured peak of one full gate x this (start value)
 SAMPLE_S = 0.2        # the sampling interval of the gate's memory
 ROLES = ("coordinator", "deep", "review", "workers", "sweeper", "light", "critical", "escalation")
@@ -92,7 +94,7 @@ PROTECTED = {"normal": ["tests/acceptance", ".claude/settings.json", ".claude/ho
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 # Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
 # docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone (DECISIONS.md, word caps).
-WORDS = {"AGENTS.md": 900, "docs/LOOP.md": 1300, "ROADMAP.md": 1700, "docs/ARCHITECTURE.md": 2600}
+WORDS = {"AGENTS.md": 900, "docs/LOOP.md": 1300, "ROADMAP.md": 1900, "docs/ARCHITECTURE.md": 2600}
 OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
 AGENT_WORDS = 900     # each file of .claude/agents/
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
@@ -122,8 +124,7 @@ def load(root):
     bad += ["%s=%r" % (k, own[k]) for k in ("host_slots", "open_issues", "project") if not isinstance(own[k], int) or own[k] < 0]
     if own["host_slots"] == 0:
         bad.append("host_slots=0")
-    if "gate_kb" in own and (not isinstance(own["gate_kb"], int) or own["gate_kb"] <= 0):
-        bad.append("gate_kb=%r" % own["gate_kb"])
+    bad += ["%s=%r" % (k, own[k]) for k in ("gate_kb", "worker_ceiling") if k in own and (type(own[k]) is not int or own[k] <= 0)]
     if not isinstance(own["owner"], str) or not re.fullmatch(r"[A-Za-z0-9-]+", own["owner"]):
         bad.append("owner=%r" % own["owner"])
     models = own.get("models", {})
@@ -207,7 +208,7 @@ def profile(root, log=None, now=None):
         log = open(path, encoding="utf-8", errors="replace").read() if path and os.path.exists(path) else ""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     limit = limited(log, now)
-    ceiling = int(cell("budget", "Worker ceiling", own["budget"]))
+    ceiling = own.get("worker_ceiling") or int(cell("budget", "Worker ceiling", own["budget"]))
     ceiling = max(1, ceiling - 2) if limit else ceiling
     slots = gate_slots(root, own["host_slots"])
     c = min(max(len(lane_list), 1), ceiling, slots)
@@ -617,8 +618,11 @@ def self_test():
         assert p["review"] == "every" and p["close"] == ["dogfood", "simplify", "tests", "ci"] and wanted(p)["sweeper"] == "opus/medium"
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, gate_kb=6000000)))
         assert load(root)["gate_kb"] == 6000000, "gate_kb is an optional key"
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, worker_ceiling=12)))
+        assert profile(root, log="", now=now)["ceiling"] == 12 and profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["ceiling"] == 10, \
+            "worker_ceiling replaces the budget row (6); a usage limit lowers it by 2"
         for key, value in (("models", {"workers": "opus/huge"}), ("models", {"boss": "opus/high"}), ("review", "some"), ("close", ["audit"]), ("extra", 1),
-                           ("gate_kb", 0), ("gate_kb", "6GB")):
+                           ("gate_kb", 0), ("gate_kb", "6GB"), ("worker_ceiling", 0), ("worker_ceiling", True)):
             open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, **{key: value})))
             try:
                 load(root)

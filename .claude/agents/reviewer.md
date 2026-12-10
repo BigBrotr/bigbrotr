@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one mechanism of the record path before the v1.0 tag).
+description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one critical mechanism: of the record path before the v1.0 tag, any other before the v0.7 tag).
 tools: Read, Grep, Glob, Bash, Agent
 model: opus
 effort: high
@@ -63,11 +63,12 @@ ran, what happened, what you expected. A capability that a user cannot reach
 is a finding.
 
 **Mode record** (a mechanism name and the number of the "Close" issue; the
-names are in the exit row "Independent review of the record path" of
-`docs/EXIT.md`): you did not build it. Read the mechanism at `origin/dev`
+names are in an exit row of `docs/EXIT.md` that starts with "Independent
+review of"): you did not build it. Read the mechanism at `origin/dev`
 against `docs/spec/code.md#critical` and the spec sections it cites: every
 path from a relay byte to a stored row, or from a backup to a restored row,
-that the mechanism owns. For each, name the test that proves it and the
+that the mechanism owns. A mechanism outside the record path: read it
+against its own spec sections, every path it owns. For each, name the test that proves it and the
 input that would break it. Report: first line `Record review: <mechanism>:
 no must-fix` or `Record review: <mechanism>: must-fix`; second line
 `Head: <the sha of origin/dev you reviewed>`; then must-fix items as in mode

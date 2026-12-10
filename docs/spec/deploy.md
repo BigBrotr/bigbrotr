@@ -415,7 +415,7 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 
 Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.6 B per copy (64 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
 
-The smallest supported memory is an error, not a warning: `config check` exits 2 below `"6GB"`, and `init` exits 2 without writing on a machine whose available memory is below it ([cli.md#init](cli.md#init)). Its value comes from the smallest-memory load test, a fast row on replay at v0.3 ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 14), and a 72 h run at that memory is a row of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The other load test is the whole network with the computed memory (the scale run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
+The smallest supported memory is an error, not a warning: `config check` exits 2 below `"6GB"`, and `init` exits 2 without writing on a machine whose available memory is below it ([cli.md#init](cli.md#init)). Its value comes from the smallest-memory load test, a fast row on replay at v0.3 ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 14), and a 72 h run at that memory is a row of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 17). The other load test is the whole network with the computed memory (the scale run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
 **Check of the estimate.** One check, in the 7-day run, a row of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, each within ±30% of what `init` printed. The whole test corpus (167.4 M events, 1.62 G sightings with aliases mapped) takes 83.6 GB of record (447 + 52 B per event) plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics (measured). One sighting per address (3.86 G rows), as an import keeps them, is 69 B of sightings per event, about 2.9 GB more on the whole test corpus ([data.md#sizes](data.md#sizes)).
 
@@ -495,8 +495,8 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 | What | How | When |
 |---|---|---|
-| ClickHouse record (events, sightings, sessions, transitions from v0.5, relays, checks, documents) and statistics tables | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
-| PostgreSQL (registry, cursors, jobs, outbox, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
+| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `transitions` and `retention` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
+| PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
 | Secrets and keys | never in a backup | — |
@@ -530,7 +530,7 @@ A partition is copied when it changed since the backup of the newest complete ma
 
 **One writer at the target.** Every command that writes or deletes at the target holds the PostgreSQL job lock `backup`: maintain's daily backup and expiry, maintain's verify step, `backup run`, `backup verify`, `restore` and the pre-upgrade backup of `upgrade`. maintain's daily jobs wait for the lock; a command waits at most 60 s (start value), then exits 1 and names the job that holds it. So expiry never deletes a piece that another run is writing and has not yet named in a manifest.
 
-**Order across tables.** maintain backs up the record tables in the reverse order of the write chain: `sessions` first, then `sightings` and `transitions`, then `events`. A restored backup therefore has no sighting without its event and no session beyond the data. The opposite case remains: an event written while `sightings` and `events` were being copied is in the restored `events` with no sighting. `restore` removes those events ([Restore](#restore), [data.md#write-chain](data.md#write-chain)).
+**Order across tables.** maintain backs up the record tables in the reverse order of the write chain: `sessions` and `samples` first, then `sightings` and `transitions`, then `events`. A restored backup therefore has no sighting without its event and no session beyond the data. The opposite case remains: an event written while `sightings` and `events` were being copied is in the restored `events` with no sighting. `restore` removes those events ([Restore](#restore), [data.md#write-chain](data.md#write-chain)).
 
 **Retention that never deletes a base in use.** Expiry runs after each backup, and also before it, so the pieces of an interrupted backup go first. Three steps:
 
@@ -636,7 +636,7 @@ $ ./bigbrotr doctor
 3. `migrate` waits at most 300 s (start value). When it has the lock, it applies the migrations, deletes the row and exits 0; Compose then starts the new roles.
 4. When the 300 s pass first, `migrate` deletes the row, exits 1, and names the roles that still hold the lock and the statement maintain is cancelling. The old roles see that the row is gone and resume as before; nothing waits for a person. Compose does not start the new roles, and `docker compose up -d` a few minutes later tries again.
 
-A cancel is not instant: ClickHouse 26.8 stops a running `BACKUP` only between files, and one large column file is copied to its end (measured on 26.8.59.11 with a 1.6 GiB partition: `KILL QUERY … SYNC` returned after 81 s and 97 s, and one of the two backups finished anyway). The wait of 300 s holds these cancels, so one `docker compose up -d` applies the migrations; step 4 is the path when a cancel takes longer. Test `upgrade_during_backup` (the gate at v0.3, on a small partition throttled so that the cancel takes 100 s): an upgrade started while a base backup runs applies the migrations in one `docker compose up -d`; a second case throttled past 300 s shows step 4: `migrate` exits 1, the row is gone, collect writes again within 2 ticks, and a second `docker compose up -d` applies them; the next backup and a restore pass. The exit row U2 ([../EXIT.md](../EXIT.md#upgrades)) passes only with the migrations applied in one `docker compose up -d`.
+A cancel is not instant: ClickHouse 26.8 stops a running `BACKUP` only between files, and one large column file is copied to its end (measured on 26.8.59.11 with a 1.6 GiB partition: `KILL QUERY … SYNC` returned after 81 s and 97 s, and one of the two backups finished anyway). The wait of 300 s holds these cancels, so one `docker compose up -d` applies the migrations; step 4 is the path when a cancel takes longer. Test `upgrade_during_backup` (the gate at v0.3, on a small partition throttled so that the cancel takes 100 s): an upgrade started while a base backup runs applies the migrations in one `docker compose up -d`; a second case throttled past 300 s shows step 4: `migrate` exits 1, the row is gone, collect writes again within 2 ticks, and a second `docker compose up -d` applies them; the next backup and a restore pass. The exit row of the upgrade during a backup ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 12) passes only with the migrations applied in one `docker compose up -d`.
 
 At start each role compares the last migration applied in each engine, and the fingerprint of each applied migration, with its own list:
 
@@ -658,13 +658,13 @@ At start each role compares the last migration applied in each engine, and the f
 - `--json`: the `format` field changes version when a field is renamed, removed or changes meaning ([cli.md#json-contract](cli.md#json-contract)).
 - Everything else (commands, metrics, pages) can change; the release notes say what changed.
 
-**How it is proven.** The commands and mechanisms of this section (`upgrade`, the schema lock, `migration_announce`, the backup check) are built at v0.3, each with a fast proof on a small data set at its stage: the gate tests named here, `upgrade_during_backup` included. The long proofs are rows of the v1.0 exit in [../EXIT.md#v1.0](../EXIT.md#v1.0): the upgrade and rollback chain across the tags of the stages, with the rollback steps of [Restore](#restore) in the same job; the upgrade during a backup at size; `config check` on the `bigbrotr.toml` of the stage before. Their pass values live there.
+**How it is proven.** The commands and mechanisms of this section (`upgrade`, the schema lock, `migration_announce`, the backup check) are built at v0.3, each with a fast proof on a small data set at its stage: the gate tests named here, `upgrade_during_backup` included. From v0.4 each stage table tests the mechanism only: `migrate` applies every migration to an empty database, and on a database of the stage before it exits 2, writes nothing and names the rebuild ([../EXIT.md#upgrades](../EXIT.md#upgrades)). The proofs with data kept are rows of the v1.0 exit in [../EXIT.md#v1.0](../EXIT.md#v1.0), from the v0.10 tag: the upgrade and the rollback, with the rollback steps of [Restore](#restore) in the same job; the upgrade during a backup at size. Their pass values live there.
 
 Before v1.0 the tags and release notes of a stage say "for trying the stage", and the binary says so at start.
 
 The release notes have four sections: what you can do now, upgrade (migrations with type and estimate, new keys, Compose changes, which roles restart, "downgrade: restore the backup taken before the upgrade"), measured (the close numbers with their marks), known limits. They are written by hand. A release title is the number and the name of the release (`v0.3.0 · keep`); the tag is `v0.3.0`, and the program prints only the number (`bigbrotr 0.3.0`).
 
-Release: v0.1 (forward-only migrations), v0.3 (`upgrade`, the schema lock and `migration_announce`, the backup check, background heavy migrations, each with its fast proof); v1.0 (the upgrade promise, the upgrade and rollback chain across the stages)
+Release: v0.1 (forward-only migrations), v0.3 (`upgrade`, the schema lock and `migration_announce`, the backup check, background heavy migrations, each with its fast proof); v1.0 (the upgrade promise, the upgrade and rollback with data kept from the v0.10 tag)
 
 Decides: C-DEP-7, C-DEP-8, C-SYS-8, C-RMP-6, C-RMP-7, C-RMP-11, C-RMP-12, R-45
 
@@ -709,7 +709,7 @@ A person alone with an installation for a year must learn about a full disk, a d
 - **Without `notify_url`** no alert leaves the host; without `heartbeat_url` nobody learns that the host is down. `status` and `doctor` name each one that is off on their `setup` line.
 
 <a id="setup-gaps"></a>
-**Setup gaps.** Three parts of an installation are choices of the operator that the default install leaves open: the backup target, `notify_url` and `heartbeat_url`. A missing one is a setup gap, not a fault: `status` and `doctor` print it on their own `setup` line, and `status --json` gives each with the steps that close it. A gap never sets the verdict or a `doctor` warning. Without this rule the default install would answer `warn` for ever and hide a real warning. With every part set, the line is not printed.
+**Setup gaps.** Four parts of an installation are choices of the operator that the default install leaves open: the backup target, `notify_url`, `heartbeat_url` and, from v0.10, the seeds of the ranking (`[rank] seeds`, [config.md#rank](config.md#rank)); its line reads "ranking off: set [rank] seeds, for example your own key". A missing one is a setup gap, not a fault: `status` and `doctor` print it on their own `setup` line, and `status --json` gives each with the steps that close it. A gap never sets the verdict or a `doctor` warning. Without this rule the default install would answer `warn` for ever and hide a real warning. With every part set, the line is not printed.
 
 ```
 setup     backup none · notify off · heartbeat off
@@ -787,8 +787,8 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | An upgrade stops at `migrate` | `migrate` exit 1: roles still hold the schema lock after 300 s | maintain was cancelling a long backup or verify step; the old roles run on | `docker compose up -d` again a few minutes later ([Upgrade](#upgrade)) |
 | Clock offset | `ClockOffset` | no NTP on the host | install chrony or systemd-timesyncd; first-seen times are comparable again from then on |
 | Generated files stale | `status`, `config check` | `bigbrotr.toml`, `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env` | `./bigbrotr config env`, then `docker compose up -d` |
-| A relay gives no events | `./bigbrotr relay show <url>` | AUTH required, the relay refuses this installation (class `refused`), down | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
-| Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" on purpose |
+| A relay gives no events | `./bigbrotr relay show <url>` | AUTH required, paused (rate limit) or refuses this installation (class `refused`), unreachable from this installation (`down`) | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
+| Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" by design |
 | `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `./bigbrotr reconcile`, then `./bigbrotr scrub`; open an issue with `doctor --json` |
 
 Release: v0.3
@@ -831,7 +831,7 @@ The operator paths of this file are proven by rows of the exit tables: fast chec
 | Going public behind the proxy | [v0.6](../EXIT.md#v0.6), row "Going public behind the proxy" | — | the steps of [Going public](#public) |
 | Engine tests on the target disk class | — | [v1.0](../EXIT.md#v1.0), the owner's run on the target disks | the load, crash, merge and restore tests on the disks of the owner; their times go into the release notes |
 | Security and containers | [v0.3](../EXIT.md#v0.3), row "Security exit tests" | [v1.0](../EXIT.md#v1.0), the security review of the whole | `secrets_readable_under_compose`, the container settings check ([security.md#exit-tests](security.md#exit-tests)) |
-| Upgrade, rollback, upgrade during a backup | [v0.3](../EXIT.md#v0.3), row "Upgrade and rollback" and the gate; rows U1 to U3 of each stage from [v0.4](../EXIT.md#v0.4) | [v1.0](../EXIT.md#v1.0), the upgrade and rollback chain across the stages | [Upgrade](#upgrade) and the rollback steps of [Restore](#restore) |
+| Upgrade, rollback, upgrade during a backup | [v0.3](../EXIT.md#v0.3), row "Upgrade and rollback" and the gate; rows U1 and U2 of each stage from [v0.4](../EXIT.md#v0.4) | [v1.0](../EXIT.md#v1.0), the upgrade and rollback with data kept from the v0.10 tag, and the upgrade during a backup at size | [Upgrade](#upgrade) and the rollback steps of [Restore](#restore) |
 
 The tests named in this file that the gate runs: `backup_expiry_keeps_bases`, `backup_after_killed_piece`, `backup_lock_single_writer` ([Backup](#backup)), `upgrade_during_backup` ([Upgrade](#upgrade)).
 
@@ -839,7 +839,7 @@ Release: v0.3, v0.4 and v0.6 (the fast checks), v1.0 (the long proofs)
 
 Open: a restore time objective is written after the restore test on the target disks (v1.0).
 
-Open: the study "Parquet types" tests the types on one test corpus partition in parallel with the build, and a type it rejects changes the logical model by a plan pull request; the full-density round trip is a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6) (R-02, R-25).
+The study "Parquet types" measured every type of `events` and `sightings` on one test corpus month: each round-trips through Parquet with equal per-column digests ([../../DECISIONS.md](../../DECISIONS.md)). Open: the full-density round trip, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6) (R-02, R-25).
 
 Decides: R-02, R-25
 
@@ -932,6 +932,8 @@ The project runs a staging instance on the development VM, under `/work/staging`
 
 These are start values. The project's host budget reads the size from the staging `bigbrotr.toml` (`memory`) in `/work/staging/current`: `tools/profile --check` takes it as the staging share and lowers the number of parallel gate slots (`host_slots`) so that the gates, the engines of the gates and staging fit in the host together (for example 2 gate slots while staging holds 16 GB).
 
-Release: v0.1 (the instance, the soak and the collect check), v0.3 (install, backup, verify, restore, upgrade on staging), v1.0 (the long runs)
+**Cores.** During the build, staging runs on cores 24-27 (cores 0-15 hold the gates, 16-23 `tools/longrun`). In v1.0 no gate needs the cores, so up to three staging stacks run at once, each its own Compose project, on cores 0-7, 8-15 and 16-27, the memory of each from its own `bigbrotr.toml` ([../EXIT.md](../EXIT.md), Runs).
+
+Release: v0.1 (the instance, the soak and the collect check), v0.3 (install, backup, verify, restore, upgrade on staging), v1.0 (the long runs, up to three stacks)
 
 Decides: C-OUT-7

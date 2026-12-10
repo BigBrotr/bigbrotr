@@ -64,7 +64,7 @@ A relay is a canonical URL with its path (URL rules v1, [census.md#url-rules](ce
 | `blocked` | Only the user blocks and unblocks. Past rows stay. |
 | `alias` | An address proved to be a copy of another relay on the same scheme, host and port. Recorded, never connected, never measured; its past sightings keep their own relay id ([census.md](census.md)). |
 | `network = import` | A placeholder relay for imported data ([data.md](data.md)). |
-| the instance's own archive relay URL (from v0.9) | A sighting on our own mirror would distort every replication count. |
+| the instance's own archive relay URL (from v0.9) | A sighting on our own archive relay would distort every replication count. |
 
 There is no author filter and no tag filter (a later row; trigger: a user asks), and no list of blocked authors: only a relay can be blocked. Spam is data for an observatory.
 
@@ -121,7 +121,7 @@ wss://nos.lol · relay 17 · clearnet
   class    nip77 (was nip77) · access anon · page 500 · broad filters served · next probe 2026-12-16
 ```
 
-`relay probe` prints no `nip-11` line before v0.5. From v0.5 it adds one line from the census's latest `nip11` check (software, `supported_nips`, `max_limit`), marked as declared, not measured.
+`relay probe` prints no `nip-11` line before v0.5. From v0.5 it adds one line from the census's latest `nip11` check (software, `declared_nips`, `max_limit`), marked as declared, not measured ([census.md#checks](census.md#checks)).
 
 Names: the method values in the data are `live`, `req`, `neg` (like the `NEG-*` messages); the relay classes in the CLI are `nip77`, `paged`, `live`. A class is a property of a relay; a method is a proof about data.
 
@@ -142,8 +142,8 @@ Procedure for one connection (clearnet):
 2. Check every answer against the address table of [census.md](census.md#dial-guard) (mapped and NAT64 forms by their embedded IPv4).
 3. If any answer is in a blocked range, the connection is refused with reason `blocked-address`; the relay goes on the failure ladder ([#backoff](#backoff)). Why all answers: a name that returns one public and one private address is a rebinding attempt.
 4. Check the per-host and per-address budgets and the host's refusal pause ([#limits](#limits), [#backoff](#backoff)); a connection that has no room waits.
-5. Connect to a checked address. TLS SNI and the HTTP `Host` header keep the host name. The connection never resolves the name again.
-6. The WebSocket upgrade carries the `User-Agent` of [#user-agent](#user-agent) and must return `101`. HTTP 429 or 403, and HTTP 503 with a `Retry-After` header, are refusals: the host pauses, and health does not change ([#backoff](#backoff)). HTTP 503 without `Retry-After`, and any other status, are failures with reason `http <status>`: a dead relay behind a proxy that answers 503 still becomes `down` and then `dormant`. collect does not follow redirects on a relay socket: a `3xx` is a failure with reason `http 3xx`. Why: the URL is the relay's identity. (census follows NIP-11 redirects with the same guard on each target, [census.md](census.md).)
+5. Connect to a checked address, both families by RFC 8305: the first IPv6 address first, the first IPv4 address 250 ms later when no TCP connection exists yet; the first that completes wins ([census.md#health-evidence](census.md#health-evidence)). A broken AAAA record costs 250 ms, not the connection. TLS SNI and the HTTP `Host` header keep the host name. The connection never resolves the name again.
+6. The WebSocket upgrade carries the `User-Agent` of [#user-agent](#user-agent) and must return `101`. HTTP 429 or 403, and HTTP 503 with a `Retry-After` header, are refusals: the host pauses, and health does not change ([#backoff](#backoff)). HTTP 503 without `Retry-After`, and any other status, are failures with reason `http <status>` on the failure ladder. The census reads a 503 without `Retry-After` as `limited` while this installation holds a socket to the host and the relay answered in the last 7 days, and as a failed round otherwise, so a relay whose process is gone behind a proxy that answers 503 still becomes `down` and then `dormant` ([census.md#refused](census.md#refused)). collect does not follow redirects on a relay socket: a `3xx` is a failure with reason `http 3xx`. Why: the URL is the relay's identity. (census follows NIP-11 redirects with the same guard on each target, [census.md](census.md).)
 7. `wss` needs a valid certificate chain for the host name, checked against the `webpki-roots` trust roots compiled into the binary, never the system store. Why compiled in: the static musl binary has no dependable system store, and the same roots give the same result on every host. A certificate error is a connection failure with reason `tls: <cause>`. Why: an attacker in the middle could omit events and make a false absence. census records certificate facts separately ([census.md](census.md)).
 
 Test vectors specific to collect (`net::dial`, each one a test; the address vectors are in [census.md](census.md#dial-guard)):
@@ -161,14 +161,15 @@ Test vectors specific to collect (`net::dial`, each one a test; the address vect
 | `wss://relay.example.com` | `93.184.215.14`, then `127.0.0.1` on a second lookup | the second lookup never happens: one resolution per connection |
 | `wss://relay.example.com` | `93.184.215.14`; upgrade answers `301 Location: ws://127.0.0.1/` | refused: `http 3xx`, no redirect followed |
 | `wss://relay.example.com` | `93.184.215.14`; upgrade answers `429`, `Retry-After: 120` | refused class: host paused 120 s, no failure counted |
-| `wss://relay.example.com` | `93.184.215.14`; upgrade answers `503` without `Retry-After` | failure `http 503`: the failure ladder, a failed round for the census |
+| `wss://relay.example.com` | `93.184.215.14`; upgrade answers `503` without `Retry-After` | failure `http 503`: the failure ladder; for the census a `limited` round while collect holds a socket to the host, else a failed round |
+| `wss://relay.example.com` | AAAA `2a01:4f8::1` (no answer), A `93.184.215.14` | IPv4 starts 250 ms after IPv6 and wins; the `open` row records `family = v4` |
 | `ws://<56-char v3>.onion` | — | the name goes to the SOCKS5 proxy unresolved; no public DNS query (v0.5; before v0.5 collect connects to clearnet only and refuses an overlay URL before any dial) |
 
 Overlay names never touch public DNS: the full name goes to the SOCKS5 proxy (`socks5h`). The proxy address is infrastructure from the environment, not a relay URL, so the guard does not apply to it.
 
 The release binary has no switch to allow blocked ranges. Tests that talk to the replay server on loopback or on a Compose network, the load test included, use a build with the Cargo feature `test-dial`. That build differs from a release build only in the allow list of the guard: loopback and the Compose test network are allowed, every other rule stays. The release build job of hosted CI checks the release binary without the feature: it adds `127.0.0.1 loopback.bigbrotr.test` to `/etc/hosts`, gives the binary `wss://loopback.bigbrotr.test`, and expects the refusal `blocked-address` from the guard at dial time (the resolver of the guard reads `/etc/hosts`). A literal loopback URL such as `wss://127.0.0.1` would prove nothing about the guard: URL rule R10 refuses it before any dial ([census.md#url-rules](census.md#url-rules)).
 
-Connection limits: open timeout 10 s on clearnet, 30 s on Tor. WebSocket limits (message 512 KiB, 2 MiB inside a NIP-77 session, send buffer 1 MiB, `SO_RCVBUF` 128 KiB) are in [flow.md#path](flow.md#path). `permessage-deflate` is not used (the WebSocket crate does not implement it); it is a later row with the trigger "history stuck at `bandwidth` for 7 days".
+Connection limits: open timeout 10 s on clearnet, 30 s on Tor. WebSocket limits (message `max_event_size` + 1 KiB, 2 MiB inside a NIP-77 session, send buffer 1 MiB, `SO_RCVBUF` 128 KiB) are in [flow.md#path](flow.md#path). `permessage-deflate` is not used (the WebSocket crate does not implement it); it is a later row with the trigger "history stuck at `bandwidth` for 7 days".
 
 Release: v0.1 (guard, vectors), v0.2 (refused upgrade answers), v0.5 (Tor).
 
@@ -186,7 +187,7 @@ User-Agent: bigbrotr/0.3.0 (+https://bigbrotr.com/operators)
 User-Agent: bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)
 ```
 
-- The URL is one constant in `net`: the operators page `https://bigbrotr.com/operators` of the documentation site `https://bigbrotr.com` ([product.md#project-choices](product.md#project-choices)). That page says what BigBrotr asks of a relay and how often (the budget table of [#limits](#limits)), how to slow it down (HTTP 429 with `Retry-After`, or `CLOSED rate-limited:`; both are obeyed per host, [#backoff](#backoff)), how to block it (by this `User-Agent` token, with HTTP 403), and what a block costs the relay after that: a relay that answers only 403 for 7 days gets no connection from collect, only one census check a day ([#backoff](#backoff), rule 7).
+- The URL is one constant in `net`: the operators page `https://bigbrotr.com/operators` of the documentation site `https://bigbrotr.com` ([product.md#project-choices](product.md#project-choices)). That page says what BigBrotr asks of a relay and how often (the budget table of [#limits](#limits)), how to slow it down (HTTP 429 with `Retry-After`, or `CLOSED rate-limited:`; both are obeyed per host, [#backoff](#backoff)), how to block it (by this `User-Agent` token, with HTTP 403), and what a block costs the relay after that: a relay that answers only 403 for 7 days gets no new connection from collect, only one census check a day, and after 30 days of refusals it is `dormant` with the reason `refused` ([#backoff](#backoff), rules 6 and 7).
 - With `[identity] contact` set (from v0.5, [config.md#identity](config.md#identity)), the contact follows after `; `. Without it the header names the software and the operators page only, and `config check` prints `relays see: bigbrotr <version>, no operator contact`.
 - Never a browser value, never a random value, never a value per session. A relay operator must be able to recognise, rate-limit or block the installation; an installation that hides leaves the operator only an IP ban, and the product only the signal "down".
 
@@ -208,16 +209,17 @@ Two levels, never mixed:
 
 **collect's evidence for the census.** From v0.3 collect writes the outcome of each new connection it opens as rows of the census table `checks` ([data.md#census-tables](data.md#census-tables)), through its own writer, in its own epochs (chain step 3, [flow.md#epoch](flow.md#epoch)), with `method` = `collect-v1` (the check definition of collect's connections, [census.md#checks](census.md#checks)):
 
-- one `open` row for every new connection (live, history, audit, body fetch): `ok`, or `fail` with its reason (`timeout`, `dns`, `tls`, `http`, `blocked-address`, …), or the refused answer (`rate-limited`, `http` with its status), with `ms` and the address used;
-- for a new live connection, one `read` row from the answer of its live `REQ`: `ok` on `EOSE` or an event, `CLOSED` with its prefix, or an `AUTH` challenge (an answer, [census.md#health-evidence](census.md#health-evidence)).
+- one `open` row for every new connection (live, history, audit, body fetch): `ok`, or `fail` with its reason (`timeout`, `dns`, `tls`, `http`, `blocked-address`, …), or the refused answer (`rate-limited`, `http` with its status), with `ms` and the phase times on the clock of [census.md#checks](census.md#checks), the address and family used, `cdn`, `host_sockets`, and the kept headers of an answer other than 101;
+- for a new live connection, one `read` row from the answer of its live `REQ`: `ok` on `EOSE` or an event, `CLOSED` with its prefix, or an `AUTH` challenge (an answer, [census.md#health-evidence](census.md#health-evidence)), with `auth_challenge`;
+- one `live` row per relay and 5-min UTC bucket in which a socket of collect to the relay (live, history or audit) received an `EVENT`, an `EOSE`, an `OK`, a `NEG-MSG` or a pong: `at` the first, `last_at` the last, `events` the `EVENT` count. It is written when the bucket ends, and at a clean stop for the bucket in progress.
 
-The census judges the rows of each round by `at`, together with its own checks: a reconnect whose live `REQ` got an answer is an answered round, three failed reconnects in a row are one failed round, and a refused reconnect never counts. A round that the canary makes `unknown` discards the collect rows of its time too, so a local outage of the host never turns collected relays `down`. So the socket that collect already holds gives the fast signal, the census needs no extra connection to a relay that collect reads, and every health change has its evidence in kept rows. The status row (`relay_status`, [data.md#postgresql](data.md#postgresql)) keeps the last outcome and `failed_run` only as counters for `status`; the census never reads them as evidence. At v0.2 there is no census and no `checks` table: the status row holds the outcome alone.
+The census judges the rows of each round by `at`, together with its own checks: a reconnect whose live `REQ` got an answer is an answered round, three failed reconnects in a row are one failed round, and a refused reconnect never counts. A `live` row makes every failed or refused fresh connection of its round a `limited` round: a relay that answers on a socket of collect is never judged by the connections it limits. A round that the canary makes `unknown` discards the collect rows of its time too, so a local outage of the host never turns collected relays `down`. So the socket that collect already holds gives the fast signal, the census needs no extra connection to a relay that collect reads, and every health change has its evidence in kept rows. The status row (`relay_status`, [data.md#postgresql](data.md#postgresql)) keeps the last outcome and `failed_run` only as counters for `status`; the census never reads them as evidence. At v0.2 there is no census and no `checks` table: the status row holds the outcome alone.
 
 **Three classes, one function.** `core::retry` gives the next wait for each class of close. collect and the census use the same function.
 
 | Class | Answers | Wait (start values, ±20% random spread) | Health |
 |---|---|---|---|
-| failure | socket closed, TLS error, DNS error, timeout, `blocked-address`, `http 3xx`, HTTP 503 without `Retry-After` or another HTTP status outside the refused class on the upgrade, other `CLOSED`, two missed pongs, 3 silences in a row, `tor: proxy not reachable` | the failure ladder below | the census counts it ([census.md#health-evidence](census.md#health-evidence)), except `tor: proxy not reachable`, a local fault |
+| failure | socket closed, TLS error, DNS error, timeout, `blocked-address`, `http 3xx`, HTTP 503 without `Retry-After` or another HTTP status outside the refused class on the upgrade, other `CLOSED`, two missed pongs, 3 silences in a row, `tor: proxy not reachable` | the failure ladder below | the census counts it ([census.md#health-evidence](census.md#health-evidence)), except `tor: proxy not reachable`, a local fault, and except when the round is `limited` (a socket of collect to the relay delivered in it, or the 503 rule) |
 | refused | HTTP 429 or 403 on the upgrade, or HTTP 503 with a `Retry-After` header; `CLOSED` with `rate-limited:`; a `NOTICE` that contains `rate`, `limit` or `slow` and no other answer to the request ([census.md#refused](census.md#refused)) | the host pause: the first pause is the larger of 60 s and the relay's own value (`Retry-After`, or the `rate-limited` milliseconds parameter of NIP-01), and a relay's own value is obeyed up to 24 h; each further refusal in a row doubles the pause, up to 6 h | never changes |
 | violation | the 1% rule ([#verification](#verification)); a sampled announced id not served ([#spot-checks](#spot-checks)) | 15 min, doubling up to 24 h | never changes; only the user blocks |
 
@@ -231,7 +233,7 @@ The spread keeps 1,000 relays that fail together (one provider, one network) fro
 | from 1 h to 24 h | 1 h |
 | from 24 h | 6 h |
 
-collect follows the whole ladder for every relay it reads; its reconnects are the census rounds for that relay, so a dead relay gets one schedule from one installation, not two. The census uses the same ladder only for the `down` relays that collect does not read ([census.md#cadence](census.md#cadence)). After 7 days down the census makes the relay `dormant`; collect drops its actor and never connects to it again until the census brings it back.
+collect follows the whole ladder for every relay it reads; its reconnects are the census rounds for that relay, so a relay that does not answer gets one schedule from one installation, not two. The census uses the same ladder only for the `down` relays that collect does not read ([census.md#cadence](census.md#cadence)). After 7 days down the census makes the relay `dormant`; collect drops its actor and never connects to it again until the census brings it back.
 
 **The refusal pause is per host and shared by both roles.** The limits of the common relay software are per IP address or per process, not per URL and not per role: khatru by default allows 1 new connection per 5 min per IP after a burst of 100 and answers HTTP 429 beyond it, and answers more than 20 filters a minute per IP with `CLOSED rate-limited:` (from its code, audit study 4). So a refusal pauses the whole host:
 
@@ -240,8 +242,8 @@ collect follows the whole ladder for every relay it reads; its reconnects are th
 3. A session whose next request cannot go out ends `refused` at the point reached ([#sessions](#sessions)). A live subscription closed with `rate-limited:` ends `refused`; after the pause the actor subscribes again and asks the gap as `req` ([#live](#live)).
 4. collect's request rate to that host halves at each refusal ([#limits](#limits)).
 5. A `NOTICE` counts as a refusal only by its words. Its text is relay input: it is counted, never logged.
-6. A relay whose every round was refused for 7 days in a row is shown as "refuses this installation", never as `down` or `dormant` ([census.md#life-cycle](census.md#life-cycle)). The rule is per relay, not per host. A round in which the relay's live session received events counts as an answered round, so a relay that streams on its live socket while it refuses new connections stays `up`.
-7. A relay whose every refused round for 7 days was HTTP 403 on the upgrade is blocked by its operator: the census sets the pause of its host to 24 h (`refused_wait` = 86,400 s) and renews it at each further 403; collect drops the actors of that host's relays while the pause is longer than 6 h, so the census's daily re-check is the only connection ([census.md#life-cycle](census.md#life-cycle)). The first answer that is not a 403 ends the block, and collect takes the relays up again from the probe. Why: the pause doubles only up to 6 h, so without this rule a relay that blocks the installation would still get about 4 connections a day for ever. The operators page states it ([#user-agent](#user-agent)).
+6. The words follow one rule on every surface ([census.md#refusals](census.md#refusals)): "paused (rate limit)" while the relay's run of refused rounds is shorter than 7 days, "refuses this installation" from 7 days, never `down`; after 30 days of refusals the census makes the relay `dormant` with the reason `refused-30d`, and collect drops its actor. The rule is per relay, not per host. A round in which a socket of collect to the relay delivered is `limited`, not refused, so a relay that streams on its live socket while it refuses new connections stays `up` and is never shown as refusing.
+7. A relay whose every refused round for 7 days was HTTP 403 on the upgrade: the census sets the pause of its host to 24 h (`refused_wait` = 86,400 s) and renews it at each further 403; while the pause is longer than 6 h, collect drops the actors of that host's relays that hold no open socket, so the census's daily re-check is the only new connection ([census.md#refusals](census.md#refusals)). A socket that is open and delivers is never closed by this rule. The first answer that is not a 403 ends the rule, and collect takes the relays up again from the probe. Why: the pause doubles only up to 6 h, so without this rule a relay that refuses the installation would still get about 4 connections a day for ever. The operators page states it ([#user-agent](#user-agent)).
 
 Why a refusal never changes health: a rate limit is the relay operator's polite "slow down", not "down". Read as a failure, it makes a live relay `flaky`, `down` and `dormant`, and a retry every few seconds spends a new token each time and keeps the limit on. How common: the crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 in three months (measured, audit study 4, test corpus 2026-03-15 to 2026-06-15).
 
@@ -261,9 +263,9 @@ wss://busy.example.com    active  up      refused  2 h 40 m     52 m  CLOSED rat
 
 STATE and HEALTH come from the registry; SOCKET, ATTEMPTS, NEXT and the last error come from the per-relay status row that collect writes ([flow.md#status](flow.md#status)).
 
-Tests: `retry::ladder` (case table: wait after n failures and t since the first), `retry::refused_never_changes_health`, `retry::retry_after_honoured` (a replay relay answers 429 with `Retry-After: 120`: no connection and no request from either role to that host for 120 s), `retry::pause_shared_by_roles`, `retry::notice_words`, `retry::violation_ladder`, `retry::blocked_403_drops_actor` (a replay relay that answers 403 for 7 simulated days: the host pause is 86,400 s and collect drops the actor; one census check a day; an answer that is not a 403 gives it back), `evidence::collect_rows_are_checks` (every new connection of collect writes one `open` row, every new live connection one `read` row; the census recomputes health from `checks` and `rounds` alone).
+Tests: `retry::ladder` (case table: wait after n failures and t since the first), `retry::refused_never_changes_health`, `retry::retry_after_honoured` (a replay relay answers 429 with `Retry-After: 120`: no connection and no request from either role to that host for 120 s), `retry::pause_shared_by_roles`, `retry::notice_words`, `retry::violation_ladder`, `retry::blocked_403_drops_actor` (a replay relay that answers 403 for 7 simulated days: the host pause is 86,400 s and collect drops the actor; one census check a day; an answer that is not a 403 gives it back; a relay of the same host whose live socket delivers keeps it), `evidence::collect_rows_are_checks` (every new connection of collect writes one `open` row, every new live connection one `read` row, every 5-min bucket with a delivery one `live` row; the census recomputes health from `checks` and `rounds` alone).
 
-Release: v0.1 (failure ladder), v0.2 (the refused class with the shared host pause, the violation ladder), v0.3 (the census executes the life cycle from collect's `checks` rows; collect writes no state; rules 6 and 7).
+Release: v0.1 (failure ladder), v0.2 (the refused class with the shared host pause, the violation ladder), v0.3 (the census executes the life cycle from collect's `checks` rows, `live` rows included; collect writes no state; rules 6 and 7).
 
 Decides: C-COL-2, R-24, R-35, C-CEN-10 (one executor)
 
@@ -306,7 +308,7 @@ Why 10 s in 60 s: at the live rate cap of 500 events/s, 10 s is 5,000 events, un
 
 **Recovery after a gap.** When a live subscription comes back, the actor asks `req` for the gap: `since` = the end of the previous live session − 120 s (after a crash: W − 120 s, or the relay's `pinned` time if earlier), `until` = the time of the request. The 120 s margin covers the usual clock error of relays and authors; the dedupe map recognises the repeated copies. A relay that already sent events out of order also gets `req` visits of the last 48 h. Events of the gap get method `req` and lose only their arrival seconds. The recovery request counts in the host's request budget like any other ([#limits](#limits)).
 
-**Live rate per relay.** A token bucket per relay: 500 events/s, burst 5,000. The unit is events because events cost CPU (one id and, if new, one signature each); the 512 KiB message limit already bounds bytes. 500/s is about 4 times all new events of the network at the planning rate (116/s, estimate). A relay that stays above the bucket loses its live session by the pause rule, then its live subscription for an hour at a time by the no-thrash rule, and its excess comes in by history, under `bandwidth`. An internal constant, 100 to 2,000, not a configuration key.
+**Live rate per relay.** A token bucket per relay: 500 events/s, burst 5,000. The unit is events because events cost CPU (one id and, if new, one signature each); the message limit (`max_event_size` + 1 KiB) already bounds bytes. 500/s is about 4 times all new events of the network at the planning rate (116/s, estimate). A relay that stays above the bucket loses its live session by the pause rule, then its live subscription for an hour at a time by the no-thrash rule, and its excess comes in by history, under `bandwidth`. An internal constant, 100 to 2,000, not a configuration key.
 
 Tests: `live::keepalive`, `live::recovery_from_gap`, `live::pause_ends_session` (a replay relay with a 16,384-event buffer that drops for a slow reader; a 60 s stall of the chain: the live session ends at the stall start, and every event the relay dropped arrives as `req`), `live::guard_closes_subscriptions` (at each disk guard no live socket is held unread; resume asks every gap), `live::no_thrash_above_bucket` (a replay relay sends 600 events/s for 1 h: at most 3 live sessions ended by the pause limit, then `CLOSE` for 1 h and one recovery `req` for the span; row 0 of the load test passes for it).
 
@@ -461,6 +463,7 @@ A session claims two kinds of fact about a relay: "it has E" (an `EVENT`, a NIP-
 | NIP-77 have: "I no longer have E" | have ids | `REQ {"ids":[…]}`, once | a sampled id is served | `inconsistent` |
 | REQ walk: "nothing more in this stretch" | the missing known ids: known ids of that relay in the walked stretch, of an asked kind, that the walk did not return | `REQ {"ids":[…]}`, once, at the end of the walk and every 100 pages (start value) | a sampled id is served | `inconsistent` |
 | REQ walk and NIP-77: "absence of ids held elsewhere" | ids of the window, of an asked kind, that the archive holds from other relays (the most replicated first) and that are in neither the relay's local set, its need list, nor the walk's pages | `REQ {"ids":[…]}`, once, right after the walk or the reconciliation ends | a sampled id is served | `inconsistent` |
+| deletion: "I no longer have E" after its author's request (v0.8) | targets that this relay held, of a kind 5 or kind 62 request of the same author that this relay served: the `e` targets, the versions of an `a` target at or before the request, and for a kind 62 scoped to the relay or to all relays the author's events at or before it (at most 20, random) | `REQ {"ids":[…]}`, once, at the first history session of the relay at least 1 h (start value) after the request's first sighting there | never: it measures compliance, it tests no claim of the session | `samples` rows of claim `deleted_target` only ([statistics.md#deletion-compliance](statistics.md#deletion-compliance)) |
 | probe: "nothing older than 1 h" | the newest known id of that relay; with no known id, the ids held elsewhere of the last 24 h, at most `now − 1 h` | `REQ {"ids":[…]}`, once | an id is served | flag `broad filters refused` ([#class](#class)) |
 
 Why ids held elsewhere: a relay that hides an event from its NIP-77 set or from broad `REQ` answers, and still serves it by id, hides it best when this installation never saw it there. Such an id is in no local set of that relay, so the other samples never test it, and presence would answer `absent`. The same row tests a relay that refuses deep `until` values on an installation with no old sightings there. Cost: one `REQ` by ids per session.
@@ -481,9 +484,28 @@ What a failed check does:
 - 3 sessions in a row of one method that end `violation` or `inconsistent` move the relay down one class for that method until the next probe: `nip77` → `paged`, `paged` → `live`. Why: a deterministic policy (a kind filtered in `REQ` but not in NEG, a relay that ignores `until`) would otherwise fail the same way every visit, at the cost of a full download each time.
 - **Depth limit.** An `inconsistent` `req` session whose window is older than the window of an `ok` `req` session of the same relay in the last 7 days shows a relay that serves recent windows and refuses deeper scans. It does not count toward the 3 in a row. The scheduler writes the top of that window as the relay's depth limit (`depth_limit`) in its status row ([data.md#postgresql](data.md#postgresql)) and asks no history below it until the next probe; the windows below stay unknown. The relay keeps its class and its daily 48 h walk. `relay show` names the depth limit.
 
-Tests: `spot::need_sample_not_served_is_violation`, `spot::have_sample_served_is_inconsistent`, `spot::walk_missing_known_id_served_is_inconsistent`, `spot::walk_missing_known_id_gone_is_ok`, `spot::absent_elsewhere_served_is_inconsistent` (a replay relay leaves an event out of its NIP-77 set and out of broad `REQ` answers and serves it by id; this installation holds it from another relay only: the session ends `inconsistent`), `spot::restricted_never_sampled` (a replay relay that serves kinds 4 and 1059 only to a party, as strfry's shipped configuration does, in an anonymous and in an authenticated session: no id of the restricted set is sampled, both sessions end `ok`, no absence is claimed for them), `spot::auth_refusal_not_checkable`, `spot::three_in_a_row_move_down`, `spot::depth_limit_keeps_class` (a replay relay that serves 30 days and answers deeper windows with an empty `EOSE` while it serves old ids by id: the recent windows stay `ok`, the class stays `paged`, a depth limit is written), `probe::broad_filters_refused`. The hostile relays of load test row 5 include one of each case ([flow.md#load-test](flow.md#load-test)).
+What each check writes, from v0.3: one `samples` row per id asked ([data.md#samples](data.md#samples)), in the chain step of the session's final row ([flow.md#epoch](flow.md#epoch)). Collect holds the outcomes in RAM until the session closes. The rows hold every case, also the cases that change no other row:
 
-Release: v0.2.
+| Check | Id | `claim` | `outcome` | Other rows it writes |
+|---|---|---|---|---|
+| NIP-77 need | served within 3 attempts | `announced` | `served` | the `req` sighting of the body |
+| NIP-77 need | not served after 3 attempts, or a body that fails verification | `announced` | `not_served` | none: the session ends `violation` |
+| NIP-77 have | served | `known` | `served` | the `req` sighting; the session ends `inconsistent` |
+| NIP-77 have | not served | `known` | `not_served` | none |
+| REQ walk, missing known id | served | `known` | `served` | the `req` sighting; the session ends `inconsistent` |
+| REQ walk, missing known id | not served | `known` | `not_served` | from v0.5, a `gone` row when the session ends `ok` ([data.md#transitions](data.md#transitions)) |
+| Held elsewhere, after a walk or a reconciliation | served | `elsewhere` | `served` | the `req` sighting; the session ends `inconsistent` |
+| Held elsewhere | not served | `elsewhere` | `not_served` | none |
+| Any of the above | `CLOSED auth-required:` or `restricted:`; no `EOSE` (timeout, socket closed, another `CLOSED`) | as above | `not_checkable` | none |
+| Deleted target (v0.8) | served | `deleted_target` | `served` | none: the status of the session does not change |
+| Deleted target (v0.8) | not served | `deleted_target` | `not_served` | none |
+| Probe step 4 | any | — | — | no row: the probe is not a session; it sets only the flag |
+
+An id whose request never went out (a host pause began, the session ended first) has no row. A `req` session also writes `missing_known`, the count of all missing known ids of its stretches, of which the check samples at most 20 ([data.md#sessions](data.md#sessions)).
+
+Tests: `spot::need_sample_not_served_is_violation`, `spot::have_sample_served_is_inconsistent`, `spot::walk_missing_known_id_served_is_inconsistent`, `spot::walk_missing_known_id_gone_is_ok`, `spot::absent_elsewhere_served_is_inconsistent` (a replay relay leaves an event out of its NIP-77 set and out of broad `REQ` answers and serves it by id; this installation holds it from another relay only: the session ends `inconsistent`), `spot::restricted_never_sampled` (a replay relay that serves kinds 4 and 1059 only to a party, as strfry's shipped configuration does, in an anonymous and in an authenticated session: no id of the restricted set is sampled, both sessions end `ok`, no absence is claimed for them), `spot::auth_refusal_not_checkable`, `spot::three_in_a_row_move_down`, `spot::depth_limit_keeps_class` (a replay relay that serves 30 days and answers deeper windows with an empty `EOSE` while it serves old ids by id: the recent windows stay `ok`, the class stays `paged`, a depth limit is written), `probe::broad_filters_refused`, `spot::samples_rows_match_outcomes` (v0.3: for each row of the table above, a replay relay gives that outcome and the `samples` row has that claim and outcome), `spot::missing_known_counts_all` (v0.3: a walk misses 57 known ids; 20 are sampled and `missing_known` is 57), `spot::deleted_target_after_request` (v0.8: a replay relay serves a kind 5 and keeps its target; the next session at least 1 h later writes a `deleted_target` row `served`; a relay that never served the request is not asked; a target of kind 1059 is never asked). The hostile relays of load test row 5 include one of each case ([flow.md#load-test](flow.md#load-test)).
+
+Release: v0.2; the `samples` rows and `missing_known` v0.3; the check of deleted targets v0.8.
 
 Decides: —
 
@@ -506,7 +528,7 @@ The rule, in every session and for every access:
 1. **No spot check samples them** ([#spot-checks](#spot-checks)): not as need ids, not as have ids, not as missing known ids, not as ids held elsewhere, not in the probe.
 2. **Absence is never claimed for them.** Presence answers `unknown` with the reason `restricted_kind` for (E, R) when `kind(E)` is in the set and there is no sighting of E on R ([data.md#presence](data.md#presence)). A sighting still answers `served` or `announced`.
 3. **No `gone` row and no `retention` effect** is written for them ([#audit](#audit)); an id of the set in a `have` list is dropped.
-4. **Loss statistics leave them out** ([statistics.md#relay-loss-month](statistics.md#relay-loss-month)).
+4. **Removal statistics leave them out** ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
 Collection is not changed: these kinds are asked, verified and stored at their level like any kind. A relay that serves them to anyone gives sightings like any other. Which relays serve them to an anonymous reader is itself an observation: recipe 14 of [api.md#sql-recipes](api.md#sql-recipes) lists them per relay and kind.
 
@@ -514,22 +536,22 @@ The set is part of the logical model: it is settled at the v0.2 close and frozen
 
 Tests: `spot::restricted_never_sampled` ([#spot-checks](#spot-checks)), `presence::restricted_is_unknown` (a closed `ok` history session covers a kind 1059 event of another relay: presence on this relay answers `unknown` with `restricted_kind`, under `anon` and `auth`).
 
-Release: v0.2 (the set and the rule; settled at the v0.2 close; frozen at v1.0).
+Release: v0.2 (the set and the rule; settled at the v0.2 close; frozen at v1.0); v0.3 (`presence::restricted_is_unknown`, with the presence rule).
 
 Decides: —
 
 <a id="verification"></a>
 ## Verification chain
 
-Every message from a relay passes these steps, in this order. A message that fails leaves **no row**: only a counter per relay and reason.
+Every message from a relay passes these steps, in this order. A message that fails leaves **no row**: only a counter per relay and reason. Before step 1 the WebSocket message limit (`max_event_size` + 1 KiB) bounds the message: a larger message is a message-limit gap of the session ([#limits](#limits)), not a reject.
 
 | # | Check | Reject reason (counter) |
 |---|---|---|
-| 1 | Message size ≤ the event size limit (`max_event_size`, 512 KiB (start value), equal to the WebSocket message limit; [config.md](config.md#event-size)) | `too_large` |
-| 2 | Valid UTF-8 and valid JSON | `bad_json` |
-| 3 | No key appears twice in the event object | `duplicate_key` |
-| 4 | All seven fields present: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig` | `missing_field` |
-| 5 | Field forms: `id`, `pubkey` lower-case hex of 64 characters, `sig` lower-case hex of 128; `kind` an integer 0 to 65535; `created_at` a non-negative integer that fits UInt64; `tags` a list of lists of strings; `content` a string | `bad_field` |
+| 1 | Valid UTF-8 and valid JSON | `bad_json` |
+| 2 | No key appears twice in the event object | `duplicate_key` |
+| 3 | All seven fields present: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig` | `missing_field` |
+| 4 | Field forms: `id`, `pubkey` lower-case hex of 64 characters, `sig` lower-case hex of 128; `kind` an integer 0 to 65535; `created_at` a non-negative integer that fits UInt64; `tags` a list of lists of strings; `content` a string | `bad_field` |
+| 5 | Canonical size ≤ the event size limit (`max_event_size`, 512 KiB (start value); [config.md](config.md#event-size)): the length of the canonical compact NIP-01 serialization, the bytes that the id hash covers plus `id`, `pubkey` and `sig`, never the bytes as received; counted per kind | `too_large` |
 | 6 | The id is computed again from the received bytes, **always, also for copies**: SHA-256 of `[0, pubkey, created_at, kind, tags, content]` (NIP-01 serialization) equals `id` | `bad_id` |
 | 7 | New id (not in the dedupe map): full Schnorr check of `sig` | `bad_sig` |
 | 8 | Known id: the 8-byte fingerprint of `sig` equals the fingerprint of the signature that was verified; a different fingerprint gets a full Schnorr check | `bad_sig` |
@@ -542,7 +564,7 @@ Accepted with a note: an event with an extra unknown key; the key is dropped and
 
 **The 1% rule.** Per session, when invalid ids and signatures (`bad_id` + `bad_sig`) are more than 1% of the copies received and at least 10, the actor closes the session as `violation` and the relay gets the violation wait, from 15 min doubling up to 24 h ([#backoff](#backoff)). The registry state does not change.
 
-**Where counters go.** Each session row carries its counts by reason. The per-relay totals of the day are in the per-relay status row ([flow.md#status](flow.md#status)). The metric `bb_bigbrotr_admitted_total{result}` (result: `new`, `known`, `skipped`, `out_of_filter`, `extra_key`, or a reject reason) has no relay label.
+**Where counters go.** Each session row carries its counts by reason; `too_large` is counted per kind, with the key `too_large:<kind>`. The per-relay totals of the day are in the per-relay status row ([flow.md#status](flow.md#status)). The metric `bb_bigbrotr_admitted_total{result}` (result: `new`, `known`, `skipped`, `out_of_filter`, `extra_key`, or a reject reason) has no relay label.
 
 **The `Admitted` type.** Only `core::verify::admit` returns an `Admitted`: the event, its relay, method and receive time, the signature fingerprint and the level, all in private fields ([code.md#admitted](code.md#admitted)). It applies the level of the kind after the checks: verification always happens on the full event, before content is removed ([#levels](#levels)).
 
@@ -698,8 +720,8 @@ An absence count always says for which access it holds. Absence is never claimed
 ```sql
 -- seconds of created_at covered by method and status, one relay (reader user)
 SELECT method, status, count() AS sessions, sum(t_to - t_from) AS seconds
-FROM sessions FINAL
-WHERE relay = (SELECT id FROM relays WHERE url = 'wss://nos.lol') AND method IN ('req', 'neg')
+FROM bigbrotr.sessions FINAL
+WHERE relay = (SELECT id FROM bigbrotr.relays WHERE url = 'wss://nos.lol') AND method IN ('req', 'neg')
 GROUP BY method, status ORDER BY method, status;
 ```
 
@@ -732,9 +754,9 @@ What an `ok` audit session records, after its spot checks pass:
 - **Retention.** When the relay keeps only recent events, most of our ids in its old windows are gone together. The session writes one `retention` row with `t_min`, the oldest `created_at` that the relay still holds in the window: "relay R holds none of our ids with `created_at` below `t_min` in this window". No row is written per id below `t_min`.
 - **Holes.** A have id at or above `t_min` (gone from a range the relay still serves) becomes one `gone` row of `transitions`: `(created_at, id, relay, at, session)`.
 - **Returns.** The local set excludes the ids recorded as gone and the ids below the latest `t_min`, so the next audit sees a return as a need and writes a `back` row.
-- **Denominator.** The session writes the size of the local set it compared in `sessions.compared`.
+- **Denominator.** The session writes the size of the local set it compared in `sessions.compared`. The removal statistics count ids from it, one pass per window, never the sum of all passes ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
-The table forms are in [data.md#transitions](data.md#transitions); the loss statistics read these records and `sessions.compared` ([statistics.md#relay-loss-month](statistics.md#relay-loss-month)).
+The table forms are in [data.md#transitions](data.md#transitions); the removal statistics read these records and `sessions.compared`, and class each gone copy by cause ([statistics.md#removal-causes](statistics.md#removal-causes)).
 
 Rules:
 
@@ -743,7 +765,7 @@ Rules:
 - A sighting keeps one time (first seen) and its method; it is never updated. "Is it still there?" is answered by sessions and gone records, never by a last-seen time.
 - Paged relays get no deep re-verification: no audit cycle, only the gone rows of their walks' spot checks.
 - With `provenance = "off"`: no gone records.
-- Asking a paged relay "do you still serve these ids?" (an availability job by id) is a later row with a trigger ([../../ROADMAP.md](../../ROADMAP.md)).
+- Asking a paged relay "do you still serve these ids?" (an id-check job) is a later row with a trigger ([../../ROADMAP.md](../../ROADMAP.md)).
 
 Tests: `audit::walk_gone_rows` (a paged replay relay deletes 5 known ids: an `ok` walk whose check samples them writes 5 `gone` rows; an `inconsistent` walk writes none; a kind 1059 id writes none).
 
@@ -805,7 +827,7 @@ Shared CDN addresses are exempt from the socket caps, not from the open rate, be
 | Sockets | 1 live + 1 history; body fetch connections when the fetcher asks there | history waits its turn |
 | History subscriptions | 1, at most one request in flight | the next page waits |
 | Live rate | 500 events/s, burst 5,000 | the socket is not read until tokens return; a pause over 10 s in 60 s ends the live session ([#live](#live)) |
-| Message | 512 KiB; 2 MiB inside a NIP-77 session | request closed, named gap |
+| Message | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | request closed, message-limit gap of the session |
 | Silence inside a request | 30 s without bytes (90 s on Tor) | request closed `interrupted`, named gap |
 | Keepalive | ping every 60 s; 2 missed pongs | socket closed, session `interrupted` |
 | Invalid ids or signatures | > 1% of copies and ≥ 10, per session | close, `violation`, violation wait |

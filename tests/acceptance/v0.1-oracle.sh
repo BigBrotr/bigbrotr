@@ -9,7 +9,8 @@
 #   end; a session covers up to the point reached, and refused_auth, refused_size, refused_age, violation and
 #   inconsistent cover nothing: docs/spec/data.md#sessions) has a sighting of method live or live_auth: 0 missing, and
 #   0 found only by another method (a copy fetched again by req hides a lost arrival time);
-#   left out and counted: events that fail the id or signature check, are over 512 KiB, or have an ephemeral kind;
+#   left out and counted: events that fail the id or signature check, are over 512 KiB in canonical form or came in a
+#   message over the message limit (513 KiB), or have an ephemeral kind;
 # - every relay the oracle reached has sightings since the oracle started;
 # - covered pairs at least 90% of the logged pairs (start value): the oracle and collect leave from one address, so a
 #   relay that drops collect but not the oracle for more than 6 minutes of the hour is a defect to read.

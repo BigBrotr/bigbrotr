@@ -15,7 +15,8 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           (2 s margin at each end) has a sighting of method live or live_auth (0 missing, 0 found only by another
           method: a copy fetched again later by req hides a lost arrival time); every relay with a logged pair has
           sightings since the start; covered pairs are at least the share given. A missing pair whose event fails the
-          id or signature check, is over 512 KiB or has an ephemeral kind (20000-29999) is left out and counted.
+          id or signature check, is over 512 KiB in its canonical compact form (max_event_size), came in a message over
+          513 KiB (the message limit) or has an ephemeral kind (20000-29999) is left out and counted.
   check-windows --method req|neg --relays N --families F [--run DIR] [--in-run] [--fresh S --wait S] [--bytes-per-id B]
           the history and NIP-77 oracles: for N relays with an `ok` session of the method, a paged REQ walk of a random
           sub-window (at most --hour s) of the closed part of its window (older than 1 day); every id it returns is in
@@ -35,7 +36,8 @@ prints counts and event ids only, never the bytes of an event; the raw events it
 """
 import argparse, asyncio, hashlib, json, os, random, re, shlex, ssl, struct, subprocess, sys, time, urllib.parse, urllib.request
 
-MAX_EVENT = 512 * 1024
+MAX_EVENT = 512 * 1024         # max_event_size, on the canonical compact serialization (docs/spec/config.md#event-size)
+MAX_MESSAGE = MAX_EVENT + 1024  # the WebSocket message limit: max_event_size + 1 KiB
 CH = os.environ.get("CH", "docker compose -p bigbrotr-staging exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr")
 DB = os.environ.get("DB", "bigbrotr")
 NOTHING = ("refused_auth", "refused_size", "refused_age", "violation", "inconsistent")  # statuses that cover nothing
@@ -62,6 +64,11 @@ def serial(e):
         return "[0,%s,%d,%d,[%s],%s]" % (jstr(e["pubkey"]), e["created_at"], e["kind"], tags, jstr(e["content"]))
     except (KeyError, TypeError):
         return None
+
+def canonical_size(e):
+    """The bytes of the canonical compact event object: the id preimage plus 253 B (id, pubkey, sig and the keys)."""
+    s = serial(e)
+    return None if s is None else len(s.encode()) + 253
 
 def add(p1, p2):
     if p1 is None:
@@ -340,7 +347,8 @@ def check_live(opt):
     left_out, real = [], []
     for u, i in missing:
         e, (_, _, kind, size) = events.get(i), pairs[(u, i)]
-        (left_out if e is None or size > MAX_EVENT or 20000 <= kind < 30000 or not valid(e) else real).append((u, i))
+        (left_out if e is None or size > MAX_MESSAGE or (canonical_size(e) or 0) > MAX_EVENT or 20000 <= kind < 30000 or not valid(e)
+         else real).append((u, i))
     per_relay = dict(sql("SELECT r.nurl, toString(count()) FROM %s.sightings AS s INNER JOIN %s AS r ON r.id = s.relay "
                          "WHERE r.nurl IN (%s) AND s.src = 0 AND s.first_seen >= fromUnixTimestamp64Milli(toInt64(%d)) GROUP BY r.nurl"
                          % (DB, RELAYS, urls, meta["start_ms"])))
@@ -532,6 +540,8 @@ def self_test():
     assert serial(e) == '[0,"aa",1,1,[["t","a\\"b"]],"x\\ny \u0001"]', serial(e)
     assert serial(dict(e, created_at=1.0)) is None and serial(dict(e, tags=[["t", 1]])) is None
     assert not valid(dict(e, id="00" * 32, sig="00" * 64)), "a wrong id is not valid"
+    full = {"id": "cd" * 32, "pubkey": "ab" * 32, "created_at": 1700000000, "kind": 1, "tags": [["t", "x"]], "content": "hi é", "sig": "ef" * 64}
+    assert canonical_size(full) == len(json.dumps(full, separators=(",", ":"), ensure_ascii=False).encode()), canonical_size(full)
     # check-live: a covered pair with only a req sighting is not found live.
     a, b, c = ("r", "1"), ("r", "2"), ("r", "3")
     assert live_verdict({a, b, c}, {a: True, b: False}) == ([c], [b]), "missing c; b found only by another method"
