@@ -197,7 +197,7 @@ Decides: —
 <a id="checkpoint"></a>
 ## Checkpoint
 
-Each table has a row in the PostgreSQL table `derived` (`tbl`, `done_ins`, `epoch`, `canon`, `canon_removed`, `rolled`, `state`) ([data.md#postgresql](data.md#postgresql)). After each step the job writes the new values first to ClickHouse, then commits them to PostgreSQL, which is the authority. The statistics tables and `derived_state` sync the files and the rename of each part on insert ([data.md#engines](data.md#engines)), so after a power loss a committed `done_ins` never points past rows that were lost. The insert tokens of the two `sum` tables are not synced by the engine, so after a host restart `maintain` rebuilds `author_kind` and `current` ([data.md#unclean-stop](data.md#unclean-stop)).
+Each table has a row in the PostgreSQL table `derived` (`tbl`, `done_ins`, `epoch`, `canon`, `canon_removed`, `kept_months`, `rolled`, `state`) ([data.md#postgresql](data.md#postgresql)). After each step the job writes the new values first to ClickHouse, then commits them to PostgreSQL, which is the authority. The statistics tables and `derived_state` sync the files and the rename of each part on insert ([data.md#engines](data.md#engines)), so after a power loss a committed `done_ins` never points past rows that were lost. The insert tokens of the two `sum` tables are not synced by the engine, so after a host restart `maintain` rebuilds `author_kind` and `current` ([data.md#unclean-stop](data.md#unclean-stop)).
 
 ```sql
 CREATE TABLE bigbrotr.derived_state (
@@ -206,6 +206,7 @@ CREATE TABLE bigbrotr.derived_state (
   epoch    UInt32,
   canon    UInt32,                         -- relay map version the table was built with
   canon_removed UInt32,                    -- oldest map version of the rows kept for removed months; 0: none
+  kept_months Array(UInt32),               -- months (YYYYMM) a monthly job keeps because their source was removed (#month-kept)
   state    Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3),
   updated  DateTime64(3)
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY tbl
@@ -366,6 +367,8 @@ Three tables need the whole set of relays of each event of a month, so one job b
 4. `TRUNCATE TABLE <table>_next`.
 
 No insert token is needed: only step 3 writes into the table, and a repeated run replaces the month again. Test `month_replace_leaves_no_old_row`: a run for M writes a key that the next run of M does not write; after the second run the key is gone, and a third run that writes nothing for M leaves the partition empty.
+
+<a id="month-kept"></a>**A month whose source was removed is never computed again.** A run for M replaces the month with what the record holds now. After a removal of whole months that would erase what was observed, against rule 10 ([#rules](#rules)). So before step 1 the job reads `prune_log` (state `done` or `running`): when a row removed month M as a whole from a table the job reads (`what` = `months` or `keep` for `events` and `sightings`, and `provenance` for `sightings`; the list of step 5 of [#rebuild](#rebuild)), the job does not run M: it keeps the stored rows of M, adds M to `kept_months` of the table's `derived` row (and its copy in `derived_state`), and its output names the month with "kept: source removed (prune <id>)". A rebuild does the same: step 5 copies the month unchanged. A read of M from such a table carries the note "computed on <as_of>, before the removal of its source", from `kept_months`. The partial forms of `prune` follow rule 10: their months are computed again. Test `month_kept_after_source_removed`: a month of `overlap` and of `seen_only_here` is computed, then `prune --before` removes it from the record, then the re-run threshold is passed with re-added rows: the job and a rebuild leave its rows byte-equal, `kept_months` names it, and the read prints the note.
 
 Measured: top 1,000, densest month 2026-03, direct pair count 9.9 s and 12.8 GB; top 200, all 267 months, 83.5 s. At 10 G events a dense month has about 18 times the sightings of 2026-03: about 3 min (estimate, linear).
 
@@ -588,7 +591,8 @@ CREATE TABLE bigbrotr.coverage_span (        -- the merged covering windows of o
   relay  UInt32,                             -- canonical
   access Enum8('anon' = 1, 'auth' = 2),
   method Enum8('req' = 2, 'neg' = 3),
-  spans  Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(UInt16))),  -- sorted, disjoint; skipped kinds
+  spans  Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(UInt16), kept UInt8)),  -- sorted, disjoint; skipped kinds
+                                             -- kept = 1: skipped holds the kept kinds, every other kind is skipped
   holes  Array(UInt64),                      -- saturated seconds inside the spans
   failed Array(Tuple(t_from UInt64, t_to UInt64, status LowCardinality(String))),  -- asked windows that did not cover, by final status
   as_of  UInt16
@@ -603,6 +607,7 @@ CREATE TABLE bigbrotr.coverage_month (
   covered_s UInt32,                          -- seconds of the month inside the covered windows, removed windows kept
   window_s  UInt32,                          -- seconds of the month inside the configured time window (since) and before the end of day as_of
   kinds_skipped Array(UInt16),               -- kinds skipped by any session that covered part of the month
+  kinds_kept UInt8,                          -- 1: kinds_skipped holds the only kinds no such session skipped
   statuses  Map(LowCardinality(String), UInt32),  -- sessions that asked the month, by final status
   as_of     UInt16
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, month, access, method)
@@ -613,7 +618,7 @@ The step of day *d*: the relays (mapped to canonical) of the sessions whose fina
 
 Reads: the coverage line of an event reads `coverage_span` (one row per relay, access and method: about 10,000 rows for 5,000 relays) and tests `created_at` against the spans and the `failed` windows; it never scans `sessions`. An event whose second is in `holes` is tested against `sessions` directly. `relays_collected(M)` reads `sessions` and the `checks` rows of collect since the start of M. Coverage at an earlier cut, and so the denominators of a count with `as_of`, is computed again from `sessions` with `ended` before the cut: sessions are never pruned. Test `coverage_tables_equal_sessions` (v0.4, [code.md#release-tests](code.md#release-tests)) compares both tables, the `failed` windows and the presence reasons with a computation from `sessions`.
 
-**The SQL of the denominators.** One query (`denominators.sql`) gives the denominators of one month at one cut. Parameters: `{M}`, the month (YYYYMM); `{K}`, the kind, or `NULL` for the kind-less form; `{T}`, the cut, an insert day. Two more come from `config_log` at the cut: `{since}`, the oldest `created_at` that history asks for, in Unix seconds (0 for `all`), and `{cfg_skipped}`, the kinds at level `skip`, as `Array(UInt16)`. At the current cut, `{T}` is the `done_ins` of `coverage_month`, and `cov` reads that table. At an earlier cut, `cov` is computed again from `sessions` with `ended` before the cut (the second block); the rest of the query does not change.
+**The SQL of the denominators.** One query (`denominators.sql`) gives the denominators of one month at one cut. Parameters: `{M}`, the month (YYYYMM); `{K}`, the kind, or `NULL` for the kind-less form; `{T}`, the cut, an insert day. Three more come from `config_log` at the cut: `{since}`, the oldest `created_at` that history asks for, in Unix seconds (0 for `all`), `{cfg_skipped}`, the kinds at level `skip`, as `Array(UInt16)`, and `{cfg_kept}`, 0; with `default = "skip"` `{cfg_skipped}` holds the kinds at another level and `{cfg_kept}` is 1 (the form of `sessions.filter`, [collect.md#sessions](collect.md#sessions)). At the current cut, `{T}` is the `done_ins` of `coverage_month`, and `cov` reads that table. At an earlier cut, `cov` is computed again from `sessions` with `ended` before the cut (the second block); the rest of the query does not change.
 
 ```sql
 WITH
@@ -631,11 +636,16 @@ WITH
           SELECT relay AS addr FROM bigbrotr.checks
           WHERE method = 128 AND relay != 0 AND at >= toDateTime64(m_day, 3, 'UTC') AND at < cut)),
   cov AS (         -- one row per (relay, access, method) for M; {T} = done_ins of coverage_month
-    SELECT relay, covered_s, kinds_skipped FROM bigbrotr.coverage_month FINAL WHERE month = {M}),
+    SELECT relay, covered_s, kinds_skipped, kinds_kept FROM bigbrotr.coverage_month FINAL WHERE month = {M}),
   covered AS (     -- relays_covered(M, K)
     SELECT DISTINCT relay FROM cov
     WHERE window_s > 0 AND covered_s >= 0.9 * window_s
-      AND if({K} IS NULL, hasAll({cfg_skipped}, kinds_skipped), NOT has(kinds_skipped, {K}))
+      AND if({K} IS NULL,
+             multiIf(kinds_kept = 0 AND {cfg_kept} = 0, hasAll({cfg_skipped}, kinds_skipped),
+                     kinds_kept = 0, NOT hasAny({cfg_skipped}, kinds_skipped),
+                     {cfg_kept} = 1, hasAll(kinds_skipped, {cfg_skipped}),
+                     length(arrayDistinct(arrayConcat(kinds_skipped, {cfg_skipped}))) = 65536),
+             has(kinds_skipped, {K}) = kinds_kept)
       AND relay IN (SELECT relay FROM collected)
       AND relay IN (SELECT relay FROM bigbrotr.relay_day FINAL         -- an event of M or older, at the cut
                     WHERE ins <= {T} AND day < m_next AND n > 0)
@@ -661,10 +671,15 @@ HAVING window_s > 0;    -- no row: M is outside the configured time window, so i
 -- cov at an earlier cut: replaces the cov above. Same rows, from the sessions
   cov AS (         -- the same rows, from the closed req and neg sessions that ended before the cut
     SELECT r AS relay, sum(greatest(0, toInt64(b) - toInt64(greatest(a, prev_b)))) AS covered_s,  -- union length
-           groupUniqArrayArrayIf(skipped, b > a) AS kinds_skipped     -- of the sessions that covered part of M
+           maxIf(kept, b > a) AS kinds_kept,                           -- of the sessions that covered part of M
+           if(kinds_kept = 1,
+              arrayFilter(x -> NOT has(groupUniqArrayArrayIf(skipped, b > a AND kept = 0), x),
+                          groupArrayIntersectIf(skipped, b > a AND kept = 1)),
+              groupUniqArrayArrayIf(skipped, b > a)) AS kinds_skipped
     FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, access, method,
                  greatest(t_from, m_from) AS a, least(t_to, m_to) AS b,    -- the written window, cut to M
-                 JSONExtract(filter, 'skipped', 'Array(UInt16)') AS skipped,
+                 JSONHas(filter, 'kept') AS kept,
+                 JSONExtract(filter, if(kept, 'kept', 'skipped'), 'Array(UInt16)') AS skipped,
                  max(b) OVER (PARTITION BY r, access, method ORDER BY a, b
                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_b
           FROM bigbrotr.sessions FINAL
@@ -680,12 +695,13 @@ What the SQL fixes, where the words above leave a choice:
 - **`window_s`** is the seconds of M inside `[since, end of day T)`, computed once from the configuration at the cut, for both forms. So the month that is still running is judged up to the cut. `covered_s` is the seconds of M inside the union of the written windows. Saturated seconds (`holes`) are not taken out: a few seconds in a month never change the 0.9 test.
 - **An earlier cut.** A session counts for coverage when its final row is closed and `ended` is before the end of day T. A session still open at the cut covers nothing at that cut, but its relay is collected (`started` is before the cut). The filter is correct before or after `FINAL`: the open row fails `status != 'open'` and the final row fails `ended < cut`. The session form writes no row for a relay that covered nothing of M; such a row never passes the test, so the result is the same.
 - **The kind-less form.** No stored kind is in `kinds_skipped` when every kind in `kinds_skipped` is also at level `skip` in the configuration at the cut (`hasAll`). A kind that was skipped then and is stored now makes the relay not covered for counts with no kind.
+- **The kept form.** With `default = "skip"` the skipped kinds are nearly every kind, so a session row, the spans and `coverage_month` hold the kept kinds and a flag instead (`kept`, `kinds_kept`): a kind is skipped when it is not in the list. Over several sessions the skipped kinds are a union, so the kept kinds are the kinds every kept list holds, less the kinds that a session without one skipped. The four branches of the kind-less test are the four pairs of forms; the last is true when the kinds of the month and the kept kinds of the configuration together are all 65,536 kinds.
 - **Retention.** Any access. A row counts when its `at` is before the cut, and when `[t_from, t_min)` is not empty and meets M.
 - **Weights.** `n` of `relay_day` (never `readded`), `ins ≤ T`, for the days of the 3 months before M (start value). A collected relay with no row has weight 0.
 - **Empty cases.** With no collected relay, the ratio is `null` and the month is low coverage. With `weighted_ratio` `null`, only the relay ratio decides. With `window_s = 0` the query returns no row: the month has no denominator.
 - **Relays are canonical.** `sessions`, `checks` and `retention` hold addresses, so the query maps them through the loaded relay map ([data.md#canonical](data.md#canonical)). `coverage_month` and `relay_day` are already canonical.
 
-The query was run on ClickHouse 26.8.59.11 on the DDL of this specification, with a fixture of the cases of `coverage_tables_equal_sessions` (40 collected relays: a large relay that refused M, 30 small relays that covered it, a relay whose first event is younger than M, a relay with a horizon inside M, a relay with only a collect check, a live-only relay, an alias address): at the current cut 40 collected, 34 covered, ratio 0.85, `weighted_ratio` 0.142, low coverage set by the weighted ratio only; both forms gave the same values; at an earlier cut another set of 34 relays; every value equalled the count by hand (measured, 2026-12-10). This shows what the query computes, not its cost at size.
+The query was run on ClickHouse 26.8.59.11 on the DDL of this specification, with a fixture of the cases of `coverage_tables_equal_sessions` (40 collected relays: a large relay that refused M, 30 small relays that covered it, a relay whose first event is younger than M, a relay with a horizon inside M, a relay with only a collect check, a live-only relay, an alias address): at the current cut 40 collected, 34 covered, ratio 0.85, `weighted_ratio` 0.142, low coverage set by the weighted ratio only; both forms gave the same values; at an earlier cut another set of 34 relays; every value equalled the count by hand (measured, 2026-12-10). This shows what the query computes, not its cost at size. The kept form was run the same way (ClickHouse 26.8.59.11, 2026-12-10) on four relays: a kept list, a skipped list, a kept half and a skipped half of M, no skipped kind; for kinds 1, 3, 7 and the kind-less form under a kept and a skipped configuration, both forms gave the same counts, each equal to the count by hand.
 
 Questions: q-58, q-59, q-60. Needs: any level, any provenance. Not measured: the size (relays × months × 4 rows, small), the read of the event coverage line, the read of `relays_collected(M)`, and the cost of the denominators at an earlier cut; all are measured before v0.4.
 
@@ -1019,7 +1035,7 @@ covered AS (   -- backdated: a session of another relay covered created_at and e
   SELECT DISTINCT e.created_at, e.id
   FROM e CROSS JOIN (SELECT relay, spans, holes FROM bigbrotr.coverage_span FINAL) AS c
   WHERE e.delay >= 3600 AND c.relay != e.fl_relay AND NOT has(c.holes, e.created_at)
-    AND arrayExists(sp -> sp.1 <= e.created_at AND e.created_at < sp.2 AND NOT has(sp.3, e.kind), c.spans))
+    AND arrayExists(sp -> sp.1 <= e.created_at AND e.created_at < sp.2 AND has(sp.3, e.kind) = sp.4, c.spans))
 SELECT toYYYYMM(toDateTime(least(e.created_at, 4294967295))) AS month, e.kind AS kind,
        multiIf(e.delay < 0, toInt8(-1), e.delay = 0, toInt8(0), toInt8(floor(log2(e.delay)) + 1)) AS b,
        multiIf(e.delay < 3600, 'no',

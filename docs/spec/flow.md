@@ -251,7 +251,7 @@ Open: the chain with 4 hot months, cold parts, `tags`, `sessions` and the Postgr
 <a id="governor"></a>
 ## The governor
 
-The governor is one loop inside collect, every 10 s. It reads the engine, not the processes, so every role sees the same truth, also when the load comes from an import started by hand. It sets the history credit, the epoch length, the live state and the go-ahead for bulk work. It writes the result in the `governor` row in PostgreSQL every tick; maintain and the import read that row before each block, and treat a row older than 30 s as "no go-ahead".
+The governor is one loop inside collect, every 10 s. It reads the engine, not the processes, so every role sees the same truth, also when the load comes from an import started by hand. It sets the history credit, the epoch length, the live state and the go-ahead for bulk work. It writes the result in the `governor` row in PostgreSQL every tick; maintain and the import read that row before each block, and treat a row older than 30 s as "no go-ahead". One exception: when no session holds the collect lock ([data.md#postgresql](data.md#postgresql); `pg_locks`), no live collection is there to protect, so the job runs one governor tick itself before each block and goes ahead by its result: the disk guards and the parts limit hold the same. So an import into an installation with collect stopped runs ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3).
 
 **Inputs, every 10 s:**
 
@@ -542,7 +542,7 @@ Each rule is defined once in the code, with its condition, its severity, what it
 | `ClockOffset` | `warn` | absolute offset > 100 ms | first-seen times can no longer be compared across relays | check time synchronisation on the host (`timedatectl status`) |
 | `SoleSourceHigh` | `warn` | one relay gives more than 25% of the day's new bodies | past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the person decides | `bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so |
 | `RefusedHigh` | `warn` | more than 5% of active hosts refused this installation more than once in the last 24 h | relays rate-limit or block this installation; coverage falls where they do | `bigbrotr relay list --socket refused`; the operators page says what relays see |
-| `BackupLate` | `warn` | a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist | the backup schedule fails | `bigbrotr backup run` shows the error; `bigbrotr backup list` |
+| `BackupLate` | `warn` | a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist. The rule reads the `job` rows `backup` ([data.md#postgresql](data.md#postgresql)): the `ended` of the newest one in state `done`, else the `started` of the row in state `queued` that maintain writes when it first sees the target | the backup schedule fails | `bigbrotr backup run` shows the error; `bigbrotr backup list` |
 | `RoleDown` | `critical` | a role's status row is older than 3 ticks (30 s), or a role restarted more than 3 times in 10 min | the role is down or restarts again and again | `docker compose ps`; `docker compose logs <role>` |
 | `ListedRelayDown` | `warn` | with an explicit `[collect] relays` list: a listed relay is `flaky` or `down` for 5 min | the relay does not answer NIP-01 on a fresh connection | `bigbrotr relay show <url>` gives the reason |
 | `BackupVerifyFailed` | `warn` | a `backup verify` step found a piece that does not restore, or counts that differ ([deploy.md#backup-verify](deploy.md#backup-verify)) | a backup is damaged at the target; the record itself is not touched | the failed verify marks the backup chain of that partition bad, and the next backup starts a new base for it: `./bigbrotr backup run` does it now; `bigbrotr backup verify <id> --all` checks the other pieces; delete nothing |
@@ -602,7 +602,7 @@ derived     id_index, tags   1.4 s    —               marked days 0
 bottleneck now: history bandwidth (60 MB/s). Idle: 24 cores, 81% of disk write.
 ```
 
-`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle.
+`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle. `status --json` carries it as `roles.collect.bottleneck`: the stage that limits now (a name of the `STAGE` column, or `bandwidth` for the history bandwidth), or `none`; and `relays.history_done` below `relays.history`, or `governor.wanted` above 0, means history work is left ([cli.md#status](cli.md#status)).
 
 `bigbrotr status relay <url>` shows one relay's sockets and limits:
 
@@ -644,6 +644,10 @@ Setup: real sockets, real engines, the real binary built with `test-dial`, which
 | 5 | Hostile relays: 242 months at 5,000 events/s; one 64 MiB message; 10,000 false signatures/s; one at 1 B/s; 600 events in one second; one that announces 1 M ids and serves none; one that announces popular ids it does not hold; one that answers broad filters with an empty `EOSE` and serves ids; one that leaves ids out of its NIP-77 set and serves them by `REQ`; one that drops live events for a slow reader beyond 16,384; one that answers the upgrade with 429 and `Retry-After: 120`; one that answers more than 20 requests a minute with `CLOSED rate-limited:`; one that leaves an event out of its NIP-77 set and out of broad `REQ` answers and serves it by id, while this installation holds it from another relay only; one that serves kinds 4 and 1059 only to a party; one that ignores `until` (`IgnoreUntil`); one that serves 30 days and answers deeper windows with an empty `EOSE` while it serves old ids by id (`DepthLimit`); the replay modes of each are in [code.md#replay](code.md#replay) | the pass values of row 5 of [../EXIT.md#load-test](../EXIT.md#load-test) ([collect.md#live](collect.md#live), [collect.md#spot-checks](collect.md#spot-checks)) |
 | 6 | `id_index` rebuild at 10 × live | live p95 ≤ 5 s |
 | 7 | ClickHouse data on an 8 GiB volume | history guard: credit 0 within 2 ticks and the live subscriptions of the relays above the sole-source value closed; collection guard: every live subscription closed (none held unread), 0 inserts rejected; `prune --before` frees space under the collection guard; space freed: resume under 60 s and every gap returns as `req` (row 0) |
+
+<a id="credit-settles"></a>**Credit settles within 5 min inside 25%.** One meaning wherever a row says it: in each window of 3,600 s from the start of the load (the start of history, or `RUN_START` of a run), the governor's credit samples of the 10 s tick after the first 300 s of the window each lie within ±25% of the median of those samples. The measure `credit_spread` is the largest |sample − median| ÷ median over the windows; it passes at most 0.25.
+
+A held-out script that needs relays with events it made itself runs the replay server on a file of events ([code.md#replay-serve](code.md#replay-serve)) beside an installation of the `test-dial` build; no script sends an event to a public relay.
 
 Next to it:
 

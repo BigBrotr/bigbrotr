@@ -288,7 +288,11 @@ Rules:
 | `bigbrotr.sql/1` | `bigbrotr sql` | — | [cli.md#sql](cli.md#sql) |
 | `bigbrotr.backup.list/1` | `bigbrotr backup list` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
-| `bigbrotr.<command>/1` | `init`, `import`, `restore`, `prune`, `migrate`, `backup verify`, `key` | — | [cli.md](cli.md) |
+| `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
+| `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import`, `events`, `sightings`, `relays`, `conflicts`, `manifest` | [cli.md#import](cli.md#import) |
+| `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
+| `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
+| `bigbrotr.<command>/1` | `prune`, `migrate`, `backup verify`, `key` | — | [cli.md](cli.md) |
 
 Tests: `text_renders_from_document` renders the text of every read command from a saved document and compares it with the text the command prints on the same database (v0.3). From v0.6, `cli_equals_http` runs each CLI command of the table and the HTTP request on the same database and compares the two documents byte for byte, after the volatile keys (`as_of_ms`, `heartbeat_age_s`) are removed.
 
@@ -343,8 +347,8 @@ History sync writes old events every day. A client that polls by `since=<last cr
 ```text
 $ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=2'
 { "format": "bigbrotr.events/1", "items": [ … ], "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ", "plan": "arrival", "as_of_ms": 1796812937104 }
-$ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=500&cursor=eyJrIjpbMTI5MDQ0MSwi…'
-{ "format": "bigbrotr.events/1", "items": [], "next": "eyJrIjpbMTI5MDQ0MSwi…", "plan": "arrival", "as_of_ms": 1796812939104 }
+$ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=500&cursor=eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ'
+{ "format": "bigbrotr.events/1", "items": [], "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ", "plan": "arrival", "as_of_ms": 1796812939104 }
 ```
 
 - The sort key is (insert epoch, id), oldest first. The cursor holds the last epoch and id returned. The locator `by_arrival` is written in the same step of the chain as the body rows and is never skipped: an epoch is not acknowledged without its `by_arrival` rows ([data.md#locators](data.md#locators)). An epoch is read only after it is acknowledged, so a row never appears after a cursor that has passed its epoch: a client that keeps the last `next` gets every new row once, also across a day on which the other locators were skipped and rebuilt.
@@ -472,7 +476,7 @@ Decides: —
 ### Sightings of an event
 
 ```text
-$ curl -s 'http://localhost:7070/v1/events/9d2dc522…f06b/sightings?limit=2'
+$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings?limit=2'
 {
   "format": "bigbrotr.sightings/1",
   "at_ms": 1796812937104,
@@ -490,10 +494,10 @@ $ curl -s 'http://localhost:7070/v1/events/9d2dc522…f06b/sightings?limit=2'
   "plan": "id_index",
   "as_of_ms": 1796812937104
 }
-$ curl -s '…/sightings?presence=absent&limit=2' | jq -c '.items[]'
+$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings?presence=absent&limit=2' | jq -c '.items[]'
 {"relay":"wss://relay.snort.social","presence":"absent","absent_as_of_ms":1796224200000,"proof":{"transition":{"state":"gone","at_ms":1796224200000,"session":81630044,"cause":"unexplained"},"served_before":{"method":"live","first_seen_ms":1795874591902}}}
 {"relay":"wss://nostr.einundzwanzig.space","presence":"absent","absent_as_of_ms":1796302818004,"proof":{"session":{"id":81388120,"method":"neg","access":"anon","t_from":1795824000,"t_to":1795910400,"status":"ok","ended_ms":1796302818004}}}
-$ curl -s '…/sightings?presence=unknown&limit=1' | jq -c '.items[]'
+$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings?presence=unknown&limit=1' | jq -c '.items[]'
 {"relay":"wss://relay.example.net","presence":"unknown","reason":"not_asked"}
 ```
 
@@ -807,7 +811,7 @@ cov AS (    -- inside a covered window of the relay (any access, method), not a 
   INNER JOIN (SELECT relay, spans, holes FROM bigbrotr.coverage_span FINAL
               WHERE relay IN (SELECT relay FROM lst)) AS c ON c.relay = d.relay
   WHERE NOT has(c.holes, d.created_at)
-    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2 AND NOT has(sp.3, d.kind), c.spans)),
+    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2 AND has(sp.3, d.kind) = sp.4, c.spans)),
 low AS (    -- below a retention horizon of the relay that an audit wrote before the cut
   SELECT DISTINCT d.created_at AS created_at, d.id AS id, d.relay AS relay
   FROM dec AS d
@@ -1220,7 +1224,7 @@ components:
       required: [items, next, plan, as_of_ms]
 ```
 
-A test runs every example of the documentation against a real instance and validates the response against the schema.
+A test runs every example of the documentation against a real instance and validates the response against the schema. A documentation example is a line of this file that starts with `$ curl`; [EXIT v0.6](../EXIT.md#v0.6) row 8 runs each as written, with the host and port of the instance and the `ops` token in an `authorization: Bearer` header (the instance may run in `private` mode), and checks that its HTTP status is a response of the operation in `/openapi.json` and its body validates against that response's schema (JSON Schema 2020-12). Ids in the examples need not exist: a documented error with its schema passes.
 
 Release: v0.6.
 
@@ -1662,6 +1666,10 @@ t      dir  message
 ```
 
 Exit tests of v0.9: strfry syncs from the archive relay with NIP-77; the relay equals HTTP on 1,000 filters; a `REQ` by the identity key returns the newest 30166 and 10166, byte-equal to the pushed ones.
+
+<a id="relay-equals-http"></a>**The relay equals HTTP.** `crates/serve/tests/data/filters-1000.jsonl` holds 1,000 lines, each one NIP-01 filter object with a `limit` of at most 500, over the read paths of [Read paths](#read-paths). For a filter, the events the relay sends up to `EOSE` equal, field by field and in order, the items of `POST /v1/events/query` with the same filter, after the items whose event document (`GET /v1/events/{id}`) has a `level` other than `full`, or `marks.deleted`, `marks.vanished`, `marks.expired` or `marks.replaced` true, are taken out; the relay's `CLOSED` answers a filter that HTTP refuses. The held-out check runs on a stack whose collect is stopped, so both reads see the same record ([EXIT v0.9](../EXIT.md#v0.9) row 3).
+
+**The NIP-77 cap.** A `NEG-OPEN` over the cap gets `NEG-ERR` with the text `blocked: <n> records, limit <cap>; narrow the filter`, so a client reads the cap of the server from the answer. The cap is a constant ([config.md#constants](config.md#constants)); the v0.9 close lowers it when 16 sessions at the cap do not fit the serve share of the smallest memory ([EXIT v0.9](../EXIT.md#v0.9) row 5).
 
 Open: the NIP-77 limits keep their start values (1,000,000 records per session, 2 per connection, 16 per instance). The issue that builds the server side measures the memory of one session at the cap and of 16 at once; when the measured memory is above the serve share ([config.md#shares](config.md#shares)), the v0.9 close corrects the cap and writes the measured number here. No separate study.
 
