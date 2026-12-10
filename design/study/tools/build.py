@@ -247,7 +247,15 @@ def label_cells(html, every):
             return re.sub(r"<td([^>]*)>", cell, r.group(0))
         head, sep, rest = body.partition("<tbody>")
         return head + sep + re.sub(r"<tr[^>]*>.*?</tr>", row, rest, flags=re.S)
-    return re.sub(r"<table[^>]*>.*?</table>", table, html, flags=re.S)
+    # A part that another generator writes (a chart, the palette tables) is left as that generator wrote it.
+    made = re.compile(r"<!-- chart:[\w-]+ -->.*?<!-- /chart:[\w-]+ -->|<!-- palette-data -->.*?<!-- /palette-data -->", re.S)
+    out, at = [], 0
+    for m in made.finditer(html):
+        out.append(re.sub(r"<table[^>]*>.*?</table>", table, html[at:m.start()], flags=re.S))
+        out.append(m.group(0))
+        at = m.end()
+    out.append(re.sub(r"<table[^>]*>.*?</table>", table, html[at:], flags=re.S))
+    return "".join(out)
 
 
 def glyph_svg():

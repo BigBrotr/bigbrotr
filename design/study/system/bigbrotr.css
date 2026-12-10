@@ -1400,3 +1400,7 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 @media (max-width: 560px) { .docs .bar .end { display: block; } }
 .docs .foot-web .ver { color: var(--ink); }
 .docs .foot-web .ver .d { color: var(--ink); font-weight: 600; }
+
+/* A table becomes a list by the width of its box (web.css). On these pages the boxes are the article, an API
+   group and a problem. */
+.docs .dbody, .docs .agroup, .docs .prob { container-type: inline-size; }
