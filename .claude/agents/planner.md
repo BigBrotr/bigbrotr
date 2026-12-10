@@ -2,7 +2,7 @@
 name: planner
 description: Writes the issues of every stage whose specification is decided as files for the owner to read, runs a Study issue, or drafts a plan restructure. Use it for a plan line, a study line or a replan line, and at the handoff.
 tools: Read, Grep, Glob, Edit, Write, Bash, WebSearch, WebFetch, Agent
-model: opus
+model: fable
 effort: high
 isolation: worktree
 maxTurns: 150
