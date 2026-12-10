@@ -529,7 +529,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
   "schema": { "clickhouse": 14, "postgres": 9 }, "epoch": { "last_acked": 1290441, "ins": 20486 },
   "tables": [ { "table": "events", "partition": "202701", "rows": 51872310,
                 "piece": "pieces/events/202701/2027-02-02T0300Z", "chain": ["pieces/events/202701/2027-01-05T0300Z"] } ],
-  "postgres": [ { "table": "relays", "rows": 19286, "file": "postgres/relays.copy.zst",
+  "postgres": [ { "table": "relay", "rows": 19286, "file": "postgres/relay.copy.zst",
                   "blake3": "3b1f6a2e9c0d47b85e1a6f3c2d9b8e7a4c5f60718293a4b5c6d7e8f9a0b1c2d3" } ],
   "config": [ "config/bigbrotr.toml", "config/env" ] }
 ```
