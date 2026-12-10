@@ -11,9 +11,13 @@
 #   (docs/spec/deploy.md#backup);
 # - `doctor` exit 0 on the restored install;
 # - collect fetches the gap: within 3,600 s of the start of the restored install, its record holds events whose
-#   created_at lies between the cut of the backup and that start, first seen after that start.
-# The empty host is a new install folder under /work/staging with its own Compose project, made with `init --yes` of
-# the image that staging runs (new engine passwords: no engine secret of the new install equals the file of staging).
+#   created_at lies between the cut of the backup and that start, first seen after that start by a history method
+#   (req or neg, with or without auth), so a live arrival does not count.
+# Staging (project bigbrotr-staging, its install folder from the label com.docker.compose.project.working_dir of its
+# collect container) must run the build of the commit under test (same_build), so the backup and the restore are of
+# that build. The empty host is the install folder $ACC_WORK/restore-v1.0, made by `install` of lib.sh from staging's
+# compose.yaml and image: its own Compose project, no published port, its own `edge` subnet, so it runs beside staging;
+# `init --yes` gives new engine passwords (no engine secret of the new install equals the file of staging).
 # It reads the backup from staging's target and writes nothing there; before its roles start, its backup target is
 # turned off, so its maintain never writes at staging's target. It copies no key of staging: a drill must not act
 # under the staging identity. Staging's record is never written; only its backup target gets the new backup. The drill
@@ -24,21 +28,24 @@ ACC_NAME=v1.0-restore
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need "docker compose" jq cmp
-STAGING=/work/staging/current
+P=bigbrotr-staging
 RUN_LOG=/work/staging/run7d
 GAP_WAIT_S=3600
 name=$ACC_NAME
 fail() { acc_fail "$@"; }
 
-{ [ -x "$STAGING/bigbrotr" ] && [ -f "$STAGING/compose.yaml" ]; } \
-  || fail "no staging install at $STAGING (bigbrotr, compose.yaml): nothing to back up, so not passed"
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: the 7-day run of row 2 has not run, so there is no 7-day record"
 start=$(cat "$RUN_LOG/RUN_START")
 [ $(($(date +%s) - start / 1000)) -ge 604800 ] || fail "the 7-day run started under 7 days ago: no 7-day record yet"
+cid=$(docker compose -p "$P" ps -q collect 2> /dev/null | head -n 1)
+[ -n "$cid" ] || fail "no collect service on the staging stack (project $P): nothing to back up, so not passed"
+STAGING=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid")
+{ [ -x "$STAGING/bigbrotr" ] && [ -f "$STAGING/compose.yaml" ]; } || fail "no staging install folder at '$STAGING' (bigbrotr, compose.yaml)"
+same_build "$STAGING" collect
 migrated() {  # the exit code of the one-shot migrate service that `docker compose up -d` started (at most 600 s)
   i=0
   while [ $i -lt 120 ]; do
-    s=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$(docker compose ps -a -q migrate)" 2> /dev/null || true)
+    s=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$(docker compose ps -a -q migrate | head -n 1)" 2> /dev/null || true)
     case "$s" in exited*) echo "${s#exited }"; return 0 ;; esac
     i=$((i + 1)); sleep 5
   done
@@ -46,8 +53,6 @@ migrated() {  # the exit code of the one-shot migrate service that `docker compo
 }
 sbb() { bb "$STAGING" "$@"; }
 sbb --version > /dev/null 2>&1 || fail "the staging bigbrotr does not run"
-cid=$(docker compose -p bigbrotr-staging ps -q collect 2> /dev/null || true)
-[ -n "$cid" ] || fail "no collect service on the staging stack (project bigbrotr-staging)"
 image=$(docker inspect --format '{{.Config.Image}}' "$cid")
 echo "$name: staging build $(sbb --version) · $image · commit $(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$cid")"
 target=$(sed -n 's/^BIGBROTR_BACKUP_URL=//p' "$STAGING/.env" | tail -n 1)
@@ -70,19 +75,16 @@ jq -e '(.tables | length) > 0 and ([.tables[].table] | index("events")) != null 
 cut=$(echo "$id" | sed 's/^\(....-..-..\)T\(..\)\(..\)Z$/\1 \2:\3Z/')
 cut_s=$(date -u -d "$cut" +%s) || fail "the backup id $id is not a UTC time to the minute"
 
-# The empty host.
-dir=$(mktemp -d /work/staging/restore-drill.XXXXXX)
-COMPOSE_PROJECT_NAME="bbacc-v10-restore-$$"
-export COMPOSE_PROJECT_NAME
+# The empty host: staging's compose.yaml and image, through install (own project, no port, own edge subnet).
+CANDIDATE=$STAGING IMAGE=$image
+install restore-v1.0
+dir=$DIR
 cleanup() {
   (cd "$dir" && docker compose down --volumes --remove-orphans > /dev/null 2>&1) || true
   rm -rf "$dir" 2> /dev/null || echo "$name: remove $dir by hand" >&2
 }
 trap cleanup EXIT
-cp "$STAGING/compose.yaml" "$dir/"
 cd "$dir"
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work "$image" init --yes > init.log 2>&1 \
-  || { tail -n 20 init.log >&2; fail "init --yes failed"; }
 for s in ch_admin ch_collect ch_census ch_reader pg_bigbrotr; do
   [ -f "secrets/$s" ] || fail "init wrote no secrets/$s"
   ! cmp -s "$STAGING/secrets/$s" "secrets/$s" || fail "secrets/$s equals staging's: not a new engine password"
@@ -132,9 +134,9 @@ echo "$name: doctor exit 0"
 gap=0; end=$((up + GAP_WAIT_S))
 while [ "$(date +%s)" -lt "$end" ]; do
   gap=$(ch "$dir" "SELECT uniqExact(id) FROM bigbrotr.sightings WHERE src = 0 AND created_at >= $cut_s AND created_at < $up
-            AND first_seen >= fromUnixTimestamp64Milli(toInt64($up * 1000))")
+            AND method IN ('req', 'neg', 'req_auth', 'neg_auth') AND first_seen >= fromUnixTimestamp64Milli(toInt64($up * 1000))")
   [ "$gap" -gt 0 ] && break
   sleep 60
 done
-[ "$gap" -gt 0 ] || fail "in $GAP_WAIT_S s collect fetched no event of the gap ($cut to the start)"
+[ "$gap" -gt 0 ] || fail "in $GAP_WAIT_S s collect fetched no event of the gap ($cut to the start) by req or neg"
 echo "$name: collect fetched $gap events of the gap since the start"

@@ -14,10 +14,14 @@
 #    BACKUP statement of it that copies a base (a `BACKUP TABLE` with no `base_backup` setting, system.processes); a
 #    backup that ends before it copies a base fails the check, because the row needs a base in progress;
 # 4. one `docker compose up -d`, while that base copy runs:
-#    - the migrations apply in this one `docker compose up -d`: the migrate service exits 0 (an exit 1, migrate gave
-#      up after its wait, fails the row), and the ledger of each engine equals the migration files of the commit under
-#      test (`ledger_equal`, docs/spec/data.md#migrations);
-#    - collect resumes within 300 s (start value) of the `docker compose up -d`: a sighting first seen after it;
+#    - `docker compose up -d` exits 0;
+#    - the migrations apply in this one `docker compose up -d`: the migrate container that it started (not one of
+#      before it: another container id, started after the command began) exits 0 (an exit 1, migrate gave up after its
+#      wait, fails the row), and the ledger of each engine equals the migration files of the commit under test
+#      (`ledger_equal`, docs/spec/data.md#migrations);
+#    - collect resumes within 300 s (start value) of the `docker compose up -d`: the collect container is a new one,
+#      and a sighting is first seen after its StartedAt (the old collect flushes its last epoch when it stops, so a
+#      sighting after the command alone is no proof);
 #    - the next backup (`backup run`) and `backup verify` exit 0.
 # Tools: docker, docker compose, gh, git, jq, sha256sum, python3.
 set -eu
@@ -56,14 +60,23 @@ echo "$ACC_NAME: candidate $VERSION, $IMAGE (commit $(sha))"
 ACC_DIRS=$a
 trap down_all EXIT
 cd "$a"
-migrated() {  # the exit code of the one-shot migrate service that `docker compose up -d` started (at most 600 s)
+started_ms() {  # started_ms CONTAINER: its State.StartedAt in Unix ms
+  python3 -c 'import sys, datetime as d; t = sys.argv[1]; b, _, f = t.rstrip("Z").partition("."); f = (f + "000000")[:6]
+print(int(d.datetime.strptime(b, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=d.timezone.utc).timestamp() * 1000) + int(f) // 1000)' \
+    "$(docker inspect -f '{{.State.StartedAt}}' "$1")"
+}
+migrated() {  # the exit code of the migrate container that the `docker compose up -d` at $up started (at most 600 s)
   i=0
   while [ $i -lt 120 ]; do
-    s=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$(docker compose ps -a -q migrate)" 2> /dev/null || true)
-    case "$s" in exited*) echo "${s#exited }"; return 0 ;; esac
+    for c in $(docker compose ps -a -q migrate); do
+      case " $old_migrate " in *" $c "*) continue ;; esac
+      [ "$(started_ms "$c")" -ge "$up" ] || continue
+      s=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$c" 2> /dev/null || true)
+      case "$s" in exited*) echo "${s#exited }"; return 0 ;; esac
+    done
     i=$((i + 1)); sleep 5
   done
-  echo "still running after 600 s"
+  echo "not started or still running after 600 s"
 }
 
 # 1. The upgrade up to the start of the new stack.
@@ -97,19 +110,25 @@ done
 echo "$ACC_NAME: backup run copies a base; docker compose up -d now"
 
 # 4. One docker compose up -d.
+old_migrate=$(docker compose ps -a -q migrate | tr '\n' ' ')
+old_collect=$(docker compose ps -q collect)
 up=$(now_ms)
-docker compose up -d > up.out 2>&1 || true
+code=0; docker compose up -d > up.out 2>&1 || code=$?
 m=$(migrated)
 [ "$m" = 0 ] || { tail -n 20 up.out >&2; acc_fail "migrate exited $m in the one docker compose up -d: it gave up, so the row fails"; }
+[ "$code" = 0 ] || { tail -n 20 up.out >&2; acc_fail "docker compose up -d exited $code"; }
 ledger_equal "$a"
 echo "$ACC_NAME: the migrations applied in one docker compose up -d"
+collect=$(docker compose ps -q collect)
+{ [ -n "$collect" ] && [ "$collect" != "$old_collect" ]; } || acc_fail "docker compose up -d started no new collect container"
+cs=$(started_ms "$collect")
 resumed=0
 while [ $(($(now_ms) - up)) -le $((RESUME_S * 1000)) ]; do
-  n=$(ch "$a" "SELECT count() FROM bigbrotr.sightings WHERE src = 0 AND first_seen > fromUnixTimestamp64Milli(toInt64($up))")
+  n=$(ch "$a" "SELECT count() FROM bigbrotr.sightings WHERE src = 0 AND first_seen > fromUnixTimestamp64Milli(toInt64($cs))")
   if [ "$n" -gt 0 ]; then resumed=$(($(now_ms) - up)); break; fi
   sleep 10
 done
-[ "$resumed" -gt 0 ] || acc_fail "collect wrote no sighting within $RESUME_S s of the docker compose up -d"
+[ "$resumed" -gt 0 ] || acc_fail "the new collect wrote no sighting within $RESUME_S s of the docker compose up -d"
 echo "$ACC_NAME: collect resumed after $((resumed / 1000)) s (at most $RESUME_S s)"
 wait "$busy" 2> /dev/null || true
 ./bigbrotr backup run > backup-next.out 2>&1 || { tail -n 20 backup-next.out >&2; acc_fail "the next backup run exited non-zero"; }

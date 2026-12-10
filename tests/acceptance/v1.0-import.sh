@@ -18,9 +18,11 @@
 #   views.sql: each analysis, as written in api.md#reference-analyses (A06 in the form of each engine; T in A08 is
 #   cut.as_of_ms / 1000 of the manifest), returns the same rows in both engines; ClickHouse runs them as `reader` with
 #   max_execution_time = 3600; the set S (the keys of A05) is not empty, else A04 to A08 compare nothing;
+# - `./bigbrotr import export size-export` exited 0;
 # - the import report equals the manifest: in imports/<N>.json of this import (bigbrotr.import/1, the newest report
-#   of the install folder, docs/spec/cli.md#import), `events.new` equals `manifest.events` and `sightings.written`
-#   equals `manifest.sightings`;
+#   of the install folder, docs/spec/cli.md#import), `manifest.events` and `manifest.sightings` equal
+#   `tables.events.rows` and `tables.sightings.rows` of MANIFEST.json, `events.new` equals `manifest.events` and
+#   `sightings.written` equals `manifest.sightings`;
 # - reported: the events of each part of the data set (part 2: events with a sighting on a pseudo relay import:...,
 #   from DuckDB on the folder; part 1: the rest), the size of S, the import time and the peak disk (the largest growth
 #   of the data folder over its size before the import).
@@ -63,6 +65,7 @@ test -s "$RUN_LOG/import.end" || fail "no $RUN_LOG/import.end: run the start mod
 echo "$name: build $(./bigbrotr --version 2> /dev/null | head -n 1);" \
   "export written by $(jq -r '.software | "\(.version) (\(.commit))"' "$EXPORT/MANIFEST.json"); import exit $(cat "$RUN_LOG/import.exit")"
 
+check "$(cat "$RUN_LOG/import.exit")" == 0 "exit code of ./bigbrotr import export size-export"
 m_events=$(jq -e '.tables.events.rows' "$EXPORT/MANIFEST.json") || fail "the manifest has no tables.events.rows"
 T=$(jq -e '.cut.as_of_ms / 1000 | floor' "$EXPORT/MANIFEST.json") || fail "the manifest has no cut.as_of_ms"
 echo "$name: manifest: events $m_events, T $T"
@@ -79,6 +82,8 @@ done
 jq -e '.format == "bigbrotr.import/1"' "$rep_f" > /dev/null || fail "$rep_f is not bigbrotr.import/1"
 echo "$name: report $rep_f: events.new $(jq .events.new "$rep_f"), sightings.written $(jq .sightings.written "$rep_f"), manifest $(jq -c .manifest "$rep_f")"
 check "$(jq -r '.manifest.events' "$rep_f")" == "$m_events" "manifest.events of the report against tables.events.rows of MANIFEST.json"
+m_sightings=$(jq -e '.tables.sightings.rows' "$EXPORT/MANIFEST.json") || fail "the manifest has no tables.sightings.rows"
+check "$(jq -r '.manifest.sightings' "$rep_f")" == "$m_sightings" "manifest.sightings of the report against tables.sightings.rows of MANIFEST.json"
 check "$(jq -r '.events.new' "$rep_f")" == "$(jq -r '.manifest.events' "$rep_f")" "events.new of $rep_f against its manifest.events"
 check "$(jq -r '.sightings.written' "$rep_f")" == "$(jq -r '.manifest.sightings' "$rep_f")" "sightings.written of $rep_f against its manifest.sightings"
 

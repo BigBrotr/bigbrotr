@@ -28,7 +28,10 @@ ACC_NAME=v1.0-seeds
 . tests/acceptance/lib.sh
 need "docker compose" git date awk
 P=bigbrotr-staging
-sch() { docker compose -p "$P" exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr "$@"; }
+# sch ARGS: clickhouse-client as admin of the staging ClickHouse (secrets/ch_admin of the install folder of $P, the label
+# com.docker.compose.project.working_dir of its collect container).
+sdir() { docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$(docker compose -p "$P" ps -q collect | head -n 1)"; }
+sch() { CLICKHOUSE_PASSWORD=$(cat "$(sdir)/secrets/ch_admin") docker compose -p "$P" exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin "$@"; }
 spg() { docker compose -p "$P" exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' ' "$@"; }
 RUN_LOG=/work/staging/run7d
 SEEDS=config/seeds.txt

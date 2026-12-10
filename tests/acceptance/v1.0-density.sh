@@ -25,7 +25,7 @@ ACC_NAME=v1.0-density
 need jq git
 # pick_row ROW HARNESS [ARGS]: the newest loadtest report.json under the git common directory that holds measures of row ROW
 # (the jobs density and multimonth take no flags, so their row names them; docs/spec/code.md#load-report) and whose
-# commit has the code under test (no change in crates/, migrations/ or compose.yaml), else the path after running
+# commit has the code under test (no change in a build path, ACC_BUILD_PATHS of lib.sh), else the path after running
 # HARNESS ARGS now.
 pick_row() {
   s=$(sha) || exit 1
@@ -36,7 +36,8 @@ pick_row() {
       jq -e --arg r "$1" '.format == "loadtest/1" and any(.measures[]; .row == $r)' "$f" > /dev/null 2>&1 || continue
       c=$(jq -r '.commit // ""' "$f")
       git merge-base --is-ancestor "$c" "$s" 2> /dev/null || continue
-      [ -z "$(git diff --name-only "$c" "$s" -- crates migrations compose.yaml)" ] || continue
+      # shellcheck disable=SC2086 # the paths are words
+      [ -z "$(git diff --name-only "$c" "$s" -- $ACC_BUILD_PATHS)" ] || continue
       echo "$f"; return 0
     done
     return 1

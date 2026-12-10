@@ -17,6 +17,7 @@
 #   row 3: live_p95_s <= 5, credit_spread <= 0.25, collector_memory_last_first <= 1.1, history_mb_s 18 to 21,
 #          parts_max < 600, inserts_delayed 0, inserts_rejected 0;
 #   row 4: sessions_not_ended_at_stop 0, resume_s < 30, epochs_lost 0;
+#   memory passes on the cgroup: every value of `oom_kill` of the report is 0 (docs/EXIT.md#load-test);
 # - event by id p95 cold at most 200 ms over at least 1,000 ids: the script computes the p95 (nearest rank) of cold.tsv
 #   itself, and every id was answered 200;
 # - the crash drill passes: 20 cycles, each with lost unsynced bytes above 0, every acknowledged epoch present, 0
@@ -66,6 +67,7 @@ check "$(m 3 inserts_rejected)" == 0 "row 3: rejected inserts"
 check "$(m 4 sessions_not_ended_at_stop)" == 0 "row 4: live sessions not ended where reading stopped"
 check "$(m 4 resume_s)" "<" 30 "row 4: resume s"
 check "$(m 4 epochs_lost)" == 0 "row 4: confirmed epochs lost"
+check "$(jq -r '[.oom_kill[]] | add' "$lt")" == 0 "memory of rows 1 to 4: oom_kill of the cgroups (docs/EXIT.md#load-test)"
 
 test -s "$dir/cold.tsv" || acc_fail "no $dir/cold.tsv: run tests/acceptance/v1.0-disks-cold.sh probe on the target-disk host"
 n=$(awk 'NF >= 3' "$dir/cold.tsv" | wc -l | tr -d ' ')
