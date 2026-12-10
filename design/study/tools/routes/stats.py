@@ -47,9 +47,9 @@ def qform(action, fields, extra=""):
     return '<div class="qform">' + W.form(action, fields, "Show", extra=extra) + "</div>"
 
 
-def as_of_field():
-    return W.field("as_of", "As of insert day", placeholder=S.COMPLETE_TO,
-                   hint=f"the numbers as they were then; empty: {d(S.COMPLETE_TO)}")
+def as_of_field(value="", hint=None):
+    return W.field("as_of", "As of insert day", value=value, placeholder=S.COMPLETE_TO,
+                   hint=hint or f"the numbers as they were then; empty: {d(S.COMPLETE_TO)}")
 
 
 def cite(question, filt, denom, cmd):
@@ -193,7 +193,8 @@ def replication_page():
         W.field("month", "Created in", value="2026-11"),
         W.field("kinds", "Only these kinds", value="1"),
         select("count_by", "Count by", ["seen_at_any_time", "held_at_last_audit", "content_groups"], "seen_at_any_time"),
-        as_of_field()])
+        # as_of is kept per insert day only for seen_at_any_time (api.md#cut): the field is there only then
+        as_of_field(hint=f"with <code>seen_at_any_time</code> only; empty: {d(S.COMPLETE_TO)}")])
     one = REPL[0][3]
     figs = W.figs([(f"Kind {d(1)}, created in {d(S.MONTH)}", n(KIND1), "events"),
                    ("Seen on one relay only", W.pct(one / KIND1), f"{n(one)} events"),
@@ -216,7 +217,7 @@ def replication_page():
     kinds = W.block(
         "kinds", f"By kind, {d(S.MONTH)}",
         tbl([C("Kind", "key"), C("Name", "words", k="name"), C("Events", "num"), C("On one relay", "num"),
-                 C("Median", "num"), C("Relays covered", "num", k="covered")], rows, size="mid", dense=True,
+                 C("Median", "num"), C("Relays covered", "num", k="covered", cls="w")], rows, size="mid", dense=True,
                 cap="Each kind has its own denominator: a relay that skipped the kind does not cover it.")
         + W.more(a("/stats/replication?month=2026-11", "Every kind")),
         source=W.src(["bb.replication"], json="/v1/stats/replication?month=2026-11",
@@ -369,9 +370,11 @@ def shared(i, j):
 
 OVERLAP = {"relays": TOP6, "sightings": EV6, "window": f"created {S.MONTH}",
            "share": [[None if i == j else shared(i, j) / EV6[i] for j in range(6)] for i in range(6)]}
-GROUPS = 951
 GROUPED = [("r01.fleet.example", 31, 2_210_442), ("a.relays.example.org", 6, 880_117),
            ("nostr-1.example.net", 2, 412_330), ("eu.relay.example.com", 2, 120_904)]
+STORED = 1000
+ALONE = STORED - sum(g[1] for g in GROUPED)          # the relays in no group: each a group of one
+GROUPS = ALONE + len(GROUPED)                        # distinct content groups
 
 
 def pair_row(a_url, b_url, sh, ea, eb, form="table"):
@@ -433,7 +436,7 @@ def overlap_page():
         "groups", "Content groups of more than one relay",
         tbl([C("First relay of the group", "key"), C("Relays", "num"), C("Events", "num")], grows, dense=True,
                 cap=f"A group is a set of relays joined by pairs that each hold at least {d('0.99')} of the other's "
-                        f"events and share at least {n(10_000)}. The other {n(GROUPS - len(GROUPED))} relays of the "
+                        f"events and share at least {n(10_000)}. The other {n(ALONE)} relays of the "
                         "stored set are groups of one. A threshold in the form changes the URL, never a stored fact."),
         span=6,
         source=W.src(["bb.overlap"], json="/v1/stats/overlap?month=2026-11",
@@ -685,6 +688,44 @@ def first_start_page():
                   state="before the first complete insert day")
 
 
+AS_OF_DAY = "2026-12-01"
+# the same months with insert days up to 2026-12-01 only: late rows of history had not arrived yet
+EVENTS_THEN = {m: v for m, v in S.EVENTS_MONTH.items()}
+EVENTS_THEN.update({"2026-09": 54_388_204, "2026-10": 56_802_117, "2026-11": 55_904_330})
+COV_THEN = (1598, 1288, 0.90)          # 2026-11 at that cut, computed again from the sessions that had ended
+
+
+def as_of_page():
+    form = qform("/stats/events", [
+        select("period", "One row per", ["day", "month"], "month"),
+        W.field("since", "Created from", value="2025-12", hint="a day or a month"),
+        W.field("until", "Created to", value="2026-11"),
+        W.field("month", "Only one month", placeholder="2026-11"),
+        W.field("kinds", "Only these kinds", placeholder="1,7", hint="empty: every kind"),
+        as_of_field(AS_OF_DAY, hint=f"the newest is {d(S.COMPLETE_TO)}")])
+    note = W.notice("note", f"As of insert day {d(AS_OF_DAY)}: the numbers as they were then",
+                    f"Only rows inserted up to the end of {W.day(AS_OF_DAY)} are counted, and the denominators are "
+                    "computed again from the sessions that had ended by then. Rows that arrived later, mostly history, "
+                    f"are in the numbers of today: {a('/stats/events', 'complete to ' + W.day(S.COMPLETE_TO))}.",
+                    f"{d(S.MONTH)}: {n(EVENTS_THEN[S.MONTH])} then, {n(S.EVENTS_MONTH[S.MONTH])} now.")
+    months = W.block(
+        "per-month", "Per month",
+        W.chart("stats-events-as-of")
+        + W.say(f"Denominator: {n(COV_THEN[1])} of {n(COV_THEN[0])} collected relays covered {d(S.MONTH)} at that cut, "
+                f"{W.pct(COV_THEN[2], 0)} weighted by events. {low_words(['2025-12', '2026-03'])}"),
+        aside=f"by <code>created_at</code> month{SEP}cut ins ≤ {d(AS_OF_DAY)}")
+    body = (W.title("Events per day, per month and kind", json=f"/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of={AS_OF_DAY}",
+                    sub=[a("/stats", "Statistics"), f"as of insert day {W.day(AS_OF_DAY)}", "by <code>created_at</code>"])
+            + form + note + W.grid(months)
+            + W.cite(f"bigbrotr {S.VERSION} · events 2025-12..2026-11, period month · cut ins ≤ {AS_OF_DAY} · map 14 · "
+                     f"imports none · config 3c1f9a02e7d4 · schema 9 · relays covered {COV_THEN[1]:,} of {COV_THEN[0]:,} "
+                     f"(2026-11) · ./bigbrotr stats events --period month --since 2025-12 --until 2026-11 --as-of {AS_OF_DAY}"))
+    return W.Page("stats-events-as-of.html", "/stats/events", "Events", body, place="Statistics",
+                  json=f"/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of={AS_OF_DAY}",
+                  cli=f"bigbrotr stats events --period month --since 2025-12 --until 2026-11 --as-of {AS_OF_DAY}",
+                  state="the numbers as of an earlier insert day")
+
+
 # ---------------------------------------------------------------- the charts of these pages
 def _months_chart(values, open_value, what, above, col_value, tip):
     return {"rows": month_rows(values, open_value), "what": what, "above": above, "tip": tip,
@@ -699,6 +740,10 @@ CHARTS = {
                            "data": _months_chart(S.EVENTS_MONTH, DEC_SO_FAR, "Events per created_at month",
                                                  "events per `created_at` month; hatched: low coverage; "
                                                  + OPEN, "Events", "events")},
+    "stats-events-as-of": {"form": "hbars", "src": ["bb.kind_day", "bb.session"], "asof": S.AS_OF,
+                           "data": _months_chart(EVENTS_THEN, None, "Events per created_at month, as of insert day 2026-12-01",
+                                                 "events per `created_at` month, rows inserted up to 2026-12-01; hatched: "
+                                                 "low coverage", "Events", "events")},
     "stats-events-day": {"form": "columns", "src": ["bb.kind_day"], "api": "stats-events-day", "asof": S.AS_OF,
                          "data": dict(H.DAYS, what="Events per created_at day, last 30 days", above="events (M)",
                                       below="created_at day (UTC), 2026", tip="events", col_day="Day",
@@ -742,6 +787,11 @@ CHARTS = {
                                         "tip": "events", "col_label": "Relays", "col_value": "Events"}},
 }
 API = {
+    "stats-events-as-of": ("/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of=2026-12-01",
+                           "SELECT toStartOfMonth(day) AS month, sum(n) AS events\nFROM bigbrotr.kind_day FINAL\n"
+                           "WHERE ins <= toUInt16(toDate('2026-12-01')) AND day >= '2025-12-01' AND day < '2026-12-01'\n"
+                           "GROUP BY month\nORDER BY month;\n-- the denominators at that cut: denominators.sql with cov from "
+                           "the sessions (statistics.md#coverage)"),
     "stats-events-month": ("/v1/stats/events?period=month&since=2025-12&until=2026-12",
                            "SELECT toStartOfMonth(day) AS month, sum(n) AS events\nFROM bb.kind_day\n"
                            "WHERE day >= '2025-12-01' AND day <= '2026-12-08'\nGROUP BY month\nORDER BY month;\n" + SQL_DENOM),
@@ -776,5 +826,5 @@ API = {
 
 def pages():
     return [index_page(), events_page(), replication_page(), authors_page(), deletions_page(), overlap_page(),
-            delay_page(), behind_page(), provenance_page(), list_page(), rebuilding_page(), monitor_page(),
+            delay_page(), as_of_page(), behind_page(), provenance_page(), list_page(), rebuilding_page(), monitor_page(),
             first_start_page()]
