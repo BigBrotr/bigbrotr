@@ -919,6 +919,8 @@ Decides: —
 
 Five questions about what relays give and keep, each answered only on events that the relay was expected to hold or was asked for, each with its denominator ([#rules](#rules)). Two tables are per period (`arrival_spread`, `id_checks`) and run in the job per insert day. Four are recomputed per month by the monthly job ([#monthly](#monthly)): `deletion_compliance`, `no_holder_left`, `selective_absence` and `selective_absence_author`; they keep only their latest state, so a request with `as_of` gets `422 invalid-filter`, as for `overlap` ([api.md#cut](api.md#cut)). Three shared blocks are inputs and are defined once elsewhere: the declared write relays of an author at a time (the block `write_relay_span` of this file), the removal causes (the section on removal causes of this file) and the author (the vocabulary row "author" of [README.md#vocabulary](README.md#vocabulary)). Every step `INSERT` names the pinned block size ([#rules](#rules)); the examples leave it out where it does not matter.
 
+Each step below ran on a small fixture in the design pass (ClickHouse 26.8.59.11): `arrival_spread` and `id_checks` equal their direct queries in both directions, also after a step ran twice; the four month tables equal a fresh run at a later `as_of`, and their classes match the cases the fixture was built with (measured; condition 5 of selective absence, the NIP-11 limits, was not in the fixture). Sizes and times are not measured.
+
 Start values of this section: k = 3 other relays, the horizon H = 7 days, the margin of 1 h, the list-honour rate 0.8, 20 expected events on 5 distinct days, the selective shares 0.9 and 0.1, the grace of 1 h after a deletion request.
 
 Release: v0.8
@@ -1071,9 +1073,12 @@ WITH
            FROM held AS h3
            INNER JOIN (SELECT * FROM bigbrotr.sessions FINAL WHERE method = 'neg' AND status = 'ok' AND compared > 0) AS a
              ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.relay), a.relay) = h3.r
+           LEFT JOIN (SELECT created_at, id, session FROM bigbrotr.transitions FINAL WHERE state = 'gone') AS g
+             ON g.created_at = h3.created_at AND g.id = h3.id AND g.session = a.id
+           LEFT JOIN bigbrotr.retention AS rt2 ON rt2.session = a.id
            WHERE h3.created_at >= a.t_from AND h3.created_at < a.t_to
-             AND (h3.created_at, h3.id, a.id) NOT IN (SELECT created_at, id, session FROM bigbrotr.transitions FINAL WHERE state = 'gone')
-             AND a.id NOT IN (SELECT session FROM bigbrotr.retention WHERE h3.created_at >= t_from AND h3.created_at < t_min)
+             AND g.session = 0                                                     -- no gone row of this audit for the target
+             AND NOT (h3.created_at >= rt2.t_from AND h3.created_at < rt2.t_min)   -- and no horizon of this audit over it
          ) AS x ON x.created_at = h.created_at AND x.id = h.id AND x.r = h.r
          WHERE x.at > h.t_req + toIntervalSecond(3600) AND h.kind NOT IN (4, 1059, 78, 30078))
 SELECT {m}, h.r, h.kind, count(), countIf(c = 'served'), countIf(c = 'announced'), countIf(c = 'removed'), {d}
@@ -1261,7 +1266,7 @@ FROM iv GROUP BY relay;
 -- refused_s is taken out of the health column it overlaps
 ```
 
-`relay_health_day` of the census ([census.md](census.md)) keeps the state at the end of each day and the daily medians; `relay_reach` keeps the seconds per health and the latency values, so the share and the median of a window are exact. The read shows the row of the canonical relay; an alias address keeps the rows of the time before it became an alias, so no second is counted twice. A refusal interval runs from a `checks` row of the refused class (census or collect) to the next `checks` row of that relay that is not of that class. The view `bb.relay_reach(days)` reads the trailing window (30 days, start value): the availability share with its four second counts, and the nearest-rank median of `open_ms` and of `read_ms` with the number of values. A share needs at least 5 checks in the window; with fewer it reads "not measured". "Online on day D" (q-49) is a day with at least one answered round; its hours come from this table. Questions: q-85 (what replaces a quality score), q-52. Needs: the census (v0.3 for `open` and `read`). Test: `relay_reach_equals_direct` (a fixture with a census gap, a refusal pause, a round with status `unknown`, a Tor relay, and collect's evidence of an outage that the census did not see).
+The health seconds of the step equal a direct count of the health of each second of the day on a fixture with sub-second change times, a relay with no row before the day and a relay down all day (measured, ClickHouse 26.8.59.11). `relay_health_day` of the census ([census.md](census.md)) keeps the state at the end of each day and the daily medians; `relay_reach` keeps the seconds per health and the latency values, so the share and the median of a window are exact. The read shows the row of the canonical relay; an alias address keeps the rows of the time before it became an alias, so no second is counted twice. A refusal interval runs from a `checks` row of the refused class (census or collect) to the next `checks` row of that relay that is not of that class. The view `bb.relay_reach(days)` reads the trailing window (30 days, start value): the availability share with its four second counts, and the nearest-rank median of `open_ms` and of `read_ms` with the number of values. A share needs at least 5 checks in the window; with fewer it reads "not measured". "Online on day D" (q-49) is a day with at least one answered round; its hours come from this table. Questions: q-85 (what replaces a quality score), q-52. Needs: the census (v0.3 for `open` and `read`). Test: `relay_reach_equals_direct` (a fixture with a census gap, a refusal pause, a round with status `unknown`, a Tor relay, and collect's evidence of an outage that the census did not see).
 
 Release: v0.10
 
