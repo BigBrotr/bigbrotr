@@ -6,18 +6,33 @@
 #   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
 #                                    of this checkout), then the commit status "gate/full" on GitHub.
 #   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
+#   tools/gate self-test             the slot locks, the signal traps and the removal of stale checkouts.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
 # fast: format, clippy with -D warnings, no tracked home path, the design site check. Under one minute when warm.
 # full: fast, the engines up and at their pinned versions, cargo test of the whole workspace (unit, property,
 # integration on the engines, the layer table), the profile caps and every tool self-test. No release build: hosted
-# CI builds the artefact once (release-build).
+# CI builds the artefact once (release-build). The last line says the seconds and the tests run ("N passed" of
+# cargo test, summed); tools/merge-train logs both, and tools/profile compares seconds per test.
+# The train runs full gates; an agent never runs one in a worktree (AGENTS.md).
 # The checkout is clean; the build cache is not: one warm target directory per running full gate, so that
 # gate slots do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
+# Slots: slot i is the file $CACHE/gate-slot-i.lock, held with flock by the shell that runs "full" while the gate runs;
+# the file holds that PID. The kernel frees the lock when that shell dies, even by KILL: the slot of a dead gate is
+# free. The checks run with the lock closed, so a process they leave behind holds no slot.
+# The clean checkout is a temporary worktree under $CACHE (not /tmp, which is RAM), with a file <dir>.pid. Traps on
+# EXIT, INT, TERM and HUP remove it; a checkout whose PID is not alive (a gate killed by KILL) is removed at the start
+# of the next full gate.
+# The compiler cache: a full gate unsets RUSTC_WRAPPER (sccache, set for agents in .claude/settings.json). Its warm
+# slot target directories already hold every dependency, and the shared sccache server would run the gate's compiles
+# outside LIMIT and the cores of the gate (measured: DECISIONS.md, process audit P5).
 # LIMIT bounds each process of a full gate: 16 GB of address space, a hard limit. The memory budget of tools/profile
 # counts one full gate as its measured peak (gate_kb of tools/project.json, tools/profile --measure-host) x 1.25,
-# and as LIMIT while nothing is measured. Engines run in containers with their own limits (compose.yaml). At most gate_slots of tools/profile full gates run at once: host_slots of
-# tools/project.json, lowered so that the gates, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and builds; 16-23 for tools/longrun; 24-27 for staging.
+# and as LIMIT while nothing is measured. Engines run in containers with their own limits (compose.yaml). At most
+# gate_slots of tools/profile full gates run at once: host_slots of tools/project.json, lowered so that the gates,
+# the worker builds, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
+# builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. RUST_TEST_THREADS
+# is 8 unless set: one test process does not take every core of the shared engines.
 # Log of the last full run: .git/gate.log.
 set -eu
 
@@ -29,20 +44,48 @@ CACHE=${BB_CACHE_DIR:-/work/cache}
 export BB_TEST_CLICKHOUSE=${BB_TEST_CLICKHOUSE:-http://bigbrotr:bigbrotr@127.0.0.1:18123}
 export BB_TEST_POSTGRES=${BB_TEST_POSTGRES:-postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres}
 
-target_slot() {
+target_slot() {  # $1: the clean checkout (its tools/profile and tools/project.json). Sets CARGO_TARGET_DIR; holds fd 9.
   if [ -n "${GATE_TARGET_DIR:-}" ]; then CARGO_TARGET_DIR=$GATE_TARGET_DIR; export CARGO_TARGET_DIR; return; fi
   mkdir -p "$CACHE"
-  # GATE_SLOTS: tools/profile --measure-host; else gate_slots of tools/profile (host_slots lowered by the staging size)
-  slots=${GATE_SLOTS:-$(tools/profile --json 2>/dev/null | sed -n 's/.*"gate_slots": *\([0-9][0-9]*\).*/\1/p')}
-  slots=${slots:-$(sed -n 's/.*"host_slots": *\([0-9][0-9]*\).*/\1/p' tools/project.json 2>/dev/null)}
+  # GATE_SLOTS: tools/profile --measure-host; else gate_slots of tools/profile (host_slots lowered by the memory budget)
+  slots=${GATE_SLOTS:-$(cd "$1" && tools/profile --json 2>/dev/null | sed -n 's/.*"gate_slots": *\([0-9][0-9]*\).*/\1/p')}
+  slots=${slots:-$(sed -n 's/.*"host_slots": *\([0-9][0-9]*\).*/\1/p' "$1/tools/project.json" 2>/dev/null)}
   [ "${slots:-0}" -ge 1 ] || slots=1
-  for i in $(seq 1 "${slots:-1}"); do
-    if mkdir "$CACHE/gate-slot-$i.lock" 2>/dev/null; then
-      trap 'rmdir "$CACHE/gate-slot-'"$i"'.lock"' EXIT
+  for i in $(seq 1 "$slots"); do
+    exec 9>>"$CACHE/gate-slot-$i.lock"
+    if flock -n 9; then
+      echo $$ > "$CACHE/gate-slot-$i.lock"
       CARGO_TARGET_DIR=$CACHE/target-gate-$i; export CARGO_TARGET_DIR; return
     fi
+    exec 9>&-
   done
-  echo "tools/gate: $slots full gates already run (gate_slots of tools/profile)" >&2; exit 1
+  echo "tools/gate: $slots full gates already run (gate_slots of tools/profile)" >&2; return 1
+}
+
+# The checkouts of full gates that died with no trap (KILL): their PID is not alive. $1: the repository.
+stale() {
+  for f in "$CACHE"/gate-wt.*.pid; do
+    [ -f "$f" ] || continue
+    pid=$(cat "$f" 2>/dev/null || true)
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+      git -C "$1" worktree remove --force "${f%.pid}" 2>/dev/null || true
+      rm -rf "${f%.pid}" "$f"
+    fi
+  done
+  git -C "$1" worktree prune 2>/dev/null || true
+}
+
+# A clean checkout of commit $2 of repository $1 in $dir, removed by the traps.
+checkout() {
+  { mkdir -p "$CACHE" 2>/dev/null && [ -w "$CACHE" ]; } || CACHE=${TMPDIR:-/tmp}  # hosted CI has no /work
+  stale "$1"
+  dir=$(mktemp -d -p "$CACHE" gate-wt.XXXXXX)
+  echo $$ > "$dir.pid"
+  trap 'git -C "'"$1"'" worktree remove --force "$dir" 2>/dev/null; rm -rf "$dir" "$dir.pid"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  git -C "$1" worktree add --quiet --detach "$dir" "$2"
 }
 
 fast() {
@@ -78,7 +121,6 @@ prune() {
 }
 
 full() {
-  target_slot
   fast
   engines
   prune || echo "tools/gate: prune of old test databases failed" >&2
@@ -88,11 +130,42 @@ full() {
   for t in profile next status merge-train promote publish-issues tick signs longrun; do
     if [ -f "tools/$t" ]; then python3 "tools/$t" --self-test > /dev/null; fi
   done
+  sh tools/gate self-test > /dev/null
   python3 .claude/hooks/protect-tests.py --self-test > /dev/null
   PYTHONDONTWRITEBYTECODE=1 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null  # the oracle's id and signature vectors
 }
 
-usage() { sed -n '2,8p' "$0"; exit 2; }
+usage() { sed -n '2,9p' "$0"; exit 2; }
+
+# The cases of "tools/gate self-test", in a temporary $CACHE with two slots.
+self_test() {
+  self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  CACHE=$(mktemp -d); export BB_CACHE_DIR=$CACHE GATE_SLOTS=2; unset GATE_TARGET_DIR  # hosted CI sets it: the slots are under test
+  repo=$CACHE/repo
+  git init -q "$repo" && git -C "$repo" -c user.name=t -c user.email=t@e commit -q --allow-empty -m x
+  started() { n=0; until [ -s "$CACHE/$1" ] || [ $n -ge 50 ]; do sleep 0.1; n=$((n + 1)); done; [ -s "$CACHE/$1" ]; }
+  fail() { echo "tools/gate self-test: $1" >&2; rm -rf "$CACHE"; exit 1; }
+  sh "$self" __hold "$repo" & h1=$!; started "held.$h1" || fail "no first slot"
+  sh "$self" __hold "$repo" & h2=$!; started "held.$h2" || fail "no second slot"
+  [ "$(cat "$CACHE/held.$h1")" = "$CACHE/target-gate-1" ] && [ "$(cat "$CACHE/held.$h2")" = "$CACHE/target-gate-2" ] || fail "1. slots 1 and 2"
+  if sh "$self" __hold "$repo" 2>/dev/null; then fail "1. a third gate took a slot"; fi
+  kill -9 "$h1"; wait "$h1" 2>/dev/null || true
+  sh "$self" __hold "$repo" & h3=$!; started "held.$h3" || fail "2. the slot of a killed gate stays taken"
+  [ "$(cat "$CACHE/held.$h3")" = "$CACHE/target-gate-1" ] && [ "$(cat "$CACHE/gate-slot-1.lock")" = "$h3" ] || fail "2. slot 1, with the PID"
+  kill "$h2" "$h3"; wait "$h2" "$h3" 2>/dev/null || true
+  for sig in TERM HUP; do
+    sh "$self" __checkout "$repo" & c=$!; started "dir.$c" || fail "3. no checkout"
+    d=$(cat "$CACHE/dir.$c"); kill -"$sig" "$c"; wait "$c" 2>/dev/null || true
+    [ ! -e "$d" ] && [ ! -e "$d.pid" ] && [ "$(git -C "$repo" worktree list | wc -l)" -eq 1 ] || fail "3. $sig left the checkout $d"
+  done
+  sh "$self" __checkout "$repo" & c=$!; started "dir.$c" || fail "4. no checkout"
+  d=$(cat "$CACHE/dir.$c"); kill -9 "$c"; wait "$c" 2>/dev/null || true
+  [ -d "$d" ] && [ -f "$d.pid" ] || fail "4. KILL runs no trap: the checkout stays"
+  stale "$repo"
+  [ ! -e "$d" ] && [ ! -e "$d.pid" ] && [ "$(git -C "$repo" worktree list | wc -l)" -eq 1 ] || fail "4. the next gate did not remove a dead checkout"
+  rm -rf "$CACHE"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed"
+}
 
 mode=${1:-}
 [ $# -gt 0 ] && shift
@@ -105,7 +178,19 @@ case "$mode" in
     if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then
       GATE_PINNED=1 exec taskset -c "$GATE_CPUS" sh "$0" __full
     fi
+    unset RUSTC_WRAPPER
+    export RUST_TEST_THREADS=${RUST_TEST_THREADS:-8}
     full ;;
+  __hold)                      # internal, self-test: take a slot of the repository $1 and hold it
+    target_slot "$1" || exit 1
+    echo "$CARGO_TARGET_DIR" > "$CACHE/held.$$"
+    exec sleep 30 ;;
+  __checkout)                  # internal, self-test: a checkout of the repository $1 with its traps, then wait
+    checkout "$1" HEAD
+    echo "$dir" > "$CACHE/dir.$$"
+    sleep 5 & wait $! ;;
+  self-test)
+    self_test ;;
   full)
     status=yes
     [ "${1:-}" = --no-status ] && { status=no; shift; }
@@ -113,14 +198,20 @@ case "$mode" in
     self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
     sha=$(git rev-parse --verify --quiet "${1:-HEAD}^{commit}") || usage
     log=$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd)/gate.log
-    dir=$(mktemp -d)
-    trap 'git -C "$root" worktree remove --force "$dir" 2>/dev/null; rm -rf "$dir"' EXIT
-    git -C "$root" worktree add --quiet --detach "$dir" "$sha"
+    child=
+    checkout "$root" "$sha"
+    trap 'kill $child 2>/dev/null; exit 130' INT
+    trap 'kill $child 2>/dev/null; exit 143' TERM
+    trap 'kill $child 2>/dev/null; exit 129' HUP
+    target_slot "$dir" || exit 1
     start=$(date +%s)
-    if (cd "$dir" && sh "$self" __full) > "$log" 2>&1; then state=success; else state=failure; fi
+    (cd "$dir" && exec sh "$self" __full) > "$log" 2>&1 9>&- &
+    child=$!
+    if wait "$child"; then state=success; else state=failure; fi
     took=$(( $(date +%s) - start ))
+    tests=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')
     [ "$state" = success ] || tail -n 30 "$log"
-    echo "gate/full $state for $sha in ${took}s"
+    echo "gate/full $state for $sha in ${took}s, $tests tests"
     if [ "$status" = yes ]; then
       (cd "$root" && gh api "repos/{owner}/{repo}/statuses/$sha" -f state="$state" \
         -f context=gate/full -f description="tools/gate full, ${took}s" > /dev/null)
