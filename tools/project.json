@@ -7,6 +7,7 @@
   "worker_ceiling": 12,
   "worker_start": 6,
   "worker_full_after": 10,
+  "limit_days": 0,
   "lane_cap": {
     "default": 2,
     "store-schema": 1

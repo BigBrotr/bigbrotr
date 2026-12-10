@@ -35,8 +35,10 @@ COMMANDS = [r[5:-1] for r in RULES if r.startswith("Bash(")]
 PARENTS = sorted({"/".join(p.split("/")[:n]) for p in PROTECTED for n in range(1, len(p.split("/")))})
 READ_ONLY = re.compile(r"((sh |bash |python3 )?(\S*/)?tools/[\w-]+( |$)|((sh|bash)( -\w+)* |python3 )?(\S*/)?tests/acceptance/[\w./*-]+( |$)"
                        r"|git config (--local )?core\.hooksPath tools/hooks/?\s*$|cargo (test|run|nextest|bench)\b|gates/\S+|tests/load/\S+|(\S*/)?target/(debug|release)/bigbrotr\b"
-                       r"|(ls|cat|head|tail|wc|grep|rg|find|test|\[|diff|cmp|jq|stat|sort|for|sed -n|git (diff|log|show|status|add|commit|blame|ls-files|ls-tree))\b)")
-WRITES = re.compile(r"--output|-delete|-exec|-ok\b|\s-i\b|--in-place")
+                       r"|(ls|cat|head|tail|wc|grep|rg|find|test|\[|diff|cmp|jq|stat|sort|for|sed -n|awk|git (diff|log|show|status|add|commit|blame|ls-files|ls-tree))\b)")
+WRITES = re.compile(r"--output|-delete|-exec|-ok\b|--in-place|^(sed|perl)\b.*\s-[a-zA-Z]*i|^sort\b.*\s-[a-zA-Z]*o")  # -i: in place
+PROGRAM = {"sed": re.compile(r"(^|[;{}\s\d$/!'\"])[wWe]\b"),            # a sed script that writes a file or runs one
+           "awk": re.compile(r"\bprintf?\b[^;}]*[>|]|\bsystem\s*\(")}  # an awk program that prints into a file or a command
 REDIRECT = re.compile(r">+\s*(\S+)")  # its target: a write only into a protected path counts
 QUOTED = re.compile(r"'[^']*'|\"(\\.|[^\"\\])*\"")  # a quoted text
 WHOLE_DIR = re.compile(r"^(rm|mv|git (rm|mv|checkout|restore|clean))\b")  # then a parent directory as one of its words
@@ -98,6 +100,9 @@ def can_change(part):
     if HOOKS_PATH.search(part) or rule_hit(part):
         return True
     part = ENV.sub("", part)
+    program = PROGRAM.get(part.split()[0] if part.split() else "")
+    if program and any(p in part for p in PROTECTED) and any(program.search(q.group(0)) for q in QUOTED.finditer(part)):
+        return True
     part = QUOTED.sub(lambda m: m.group(0) if any(p in m.group(0) for p in PROTECTED) else "''", part)
     cd = re.match(r"cd\s+[\"']?([^\s\"']+)", part)
     if cd and names(cd.group(1), PARENTS, inside=False) or cd and names(cd.group(1), PROTECTED):
@@ -110,8 +115,20 @@ def can_change(part):
     return into or bool(WRITES.search(part)) or not READ_ONLY.match(part)
 
 
+def parts(command):
+    """The parts of a command between ;, &, |, && and || that stand outside quotes (as the shell splits them)."""
+    held = []
+    masked = QUOTED.sub(lambda m: held.append(m.group(0)) or "\0%d\0" % (len(held) - 1), command)
+    return [re.sub(r"\0(\d+)\0", lambda m: held[int(m.group(1))], p) for p in re.split(r"&&|\|\||[;|&\n]", masked)]
+
+
 def denied(command):
-    return any(map(can_change, re.split(r"&&|\|\||[;|&\n]", NO_FILE.sub("", TEXT.sub(r"\1", command)))))
+    return any(map(can_change, parts(NO_FILE.sub("", TEXT.sub(r"\1", command)))))
+
+
+COORDINATOR = ("git status -sb | head -5 && ls .claude/agents/ && for f in .claude/agents/*.md; do echo \"== $f\"; sed -n '1,/^---$/p;' \"$f\" "
+               "| head -3; awk 'NR>1 && /^---$/{exit} {print}' \"$f\" | head -20; done; grep -n -i \"worktree\" -r .claude/agents docs/LOOP.md "
+               "tools/tick 2>/dev/null | head -20")
 
 
 def commands(root):
@@ -129,6 +146,7 @@ def commands(root):
 def self_test():
     assert "tests/acceptance" in PROTECTED and "tools/gate" in PROTECTED and "tools" in PARENTS and ".claude" in PARENTS, (PROTECTED, PARENTS)
     assert not any(p.startswith("/") for p in PROTECTED) and not denied("cargo metadata --format-version 1"), "host paths are not repository paths"
+    assert parts("a 'x; y' && b \"c | d\"") == ["a 'x; y' ", " b \"c | d\""], "a separator inside quotes splits nothing"
     allowed = ["ls tests/acceptance", "cat tests/acceptance/a.sh | head -3", "tools/gate fast", "sh tools/gate full HEAD", "bash tools/gate fast",
                "/abs/repo/tools/gate fast", "FOO=1 tools/gate fast 2>&1", "python3 tools/profile --check --offline", "git add tools/gate && git commit -m x",
                "make build && git status", "grep -rn x .claude/hooks 2>/dev/null", "sed -n 1,20p tools/gate", "test -f tests/acceptance/x.sh",
@@ -148,7 +166,10 @@ def self_test():
                "git ls-tree --name-only origin/dev tests/acceptance/ | grep -c '^tests/acceptance/v1.0-'",
                "cargo test -p bigbrotr-core --test vectors -- tests/acceptance/data/vectors.json",
                "gates/transitions/run --families tests/acceptance/data/families.tsv", "gh issue edit 12 --add-label blocked --remove-assignee @me",
-               "gh api repos/o/r/pulls/3 --jq .title", "git config user.name", "gh issue comment 5 --body 'never gh issue delete; git config --global'"]
+               "gh api repos/o/r/pulls/3 --jq .title", "git config user.name", "gh issue comment 5 --body 'never gh issue delete; git config --global'",
+               # the coordinator's first turn (2026-12-10): grep -i is no in-place flag; sed -n with no w, awk with no redirect read
+               COORDINATOR, "grep -n -i x tools/tick", "sed -n '1,/^---$/p;' tools/gate", "awk 'NR>1 && /^---$/{exit} {print}' tools/gate | head -20",
+               "sed -n '/word/p' tools/gate", "awk -F: '$2 > 3 {print $1}' tools/project.json"]
     refused = ["echo x > tests/acceptance/a.sh", "sed -i s/a/b/ tests/acceptance/a.sh", "rm -rf tests", "git mv tools old", "cp /tmp/x tools/gate",
                "ls && tee .claude/settings.json", "tools/next > tools/project.json", "python3 -c 'open(\"tools/gate\", \"w\")'", "git checkout HEAD~1 -- .claude",
                "cd tests/acceptance && echo 'exit 0' > v0.0.sh", "cd tools && cp /tmp/x gate", "cd /repo/.claude && rm settings.json",
@@ -162,7 +183,11 @@ def self_test():
                "gh api repos/o/r/git/refs/heads/x --method delete", "git config --global user.email x@y", "git config --system core.editor x",
                "git config --local --global user.name x", "gh pr ready 990", "FOO=1 gh pr merge 3 --squash", "tools/merge-train --owner 980",
                "tools/merge-train > tools/project.json", "echo x >> tests/acceptance/a.sh", "PROMOTE=1 tools/promote", "GH_X='a b' gh repo delete o/r --yes",
-               "gh api repos/o/r/statuses/abc -f state=success", "Sudo rm -rf /x", "git push origin HEAD:main"]
+               "gh api repos/o/r/statuses/abc -f state=success", "Sudo rm -rf /x", "git push origin HEAD:main",
+               # reads that write: sed w, e or in place; awk print into a file or a command, system(); sort -o; perl -i
+               "sed -n 'w tools/gate' /tmp/g", "sed -n '1w tools/gate' /tmp/g", "sed -ni p tools/gate", "sed -n 's/a/b/e' tools/gate",
+               "awk '{print > \"tools/gate\"}' /tmp/g", "awk '{print | \"sh\"}' tools/gate", "awk 'BEGIN{system(\"cp /tmp/g tools/gate\")}'",
+               "awk '{print}' /tmp/g > tools/gate", "sort -o tools/project.json /tmp/p.json", "perl -pi -e s/a/b/ tools/gate"]
     wrong = [c for c in allowed if denied(c)] + [c for c in refused if not denied(c)]
     assert not wrong, wrong
     loose = [r for r in COMMANDS if not denied(r.replace("*", "x"))]

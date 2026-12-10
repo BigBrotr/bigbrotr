@@ -37,10 +37,11 @@ Optional keys (BigBrotr: DECISIONS.md, the process rows):
   worker_ceiling  the worker ceiling of this project, a positive integer, over the "Worker ceiling" row of the budget
   worker_start    the start count, a positive integer (default 3): S = min(C, worker_start)
   worker_full_after  a non-negative integer: W rises to C after this many merged PRs with no drop (default: slow ramp)
+  limit_days   a non-negative integer (default 7): a usage limit lowers the ceiling for this many days; 0: never
 Workers (W): C = min(lanes, the worker ceiling, the worker builds that fit in memory), S = min(C, worker_start); the
 ceiling is worker_ceiling, else the "Worker ceiling" row of the budget. Gate slots do not bound C: they bound only how
 many full gates tools/gate runs at once (the train runs them). After a "limit:" line of .git/loop.log (tools/tick
---limit writes it) the ceiling is 2 lower, at least 1, for 7 days. The window is the last 10 merged PRs in
+--limit writes it) the ceiling is 2 lower, at least 1, for limit_days days (default 7; 0: a limit never lowers it). The window is the last 10 merged PRs in
 .git/loop.log, which tools/merge-train writes. Signals: (a) more than 2 conflict drops in the window; (b) under 70% of
 the last merged PRs with no "gate red in the train" drop in the window (conflicts count only in (a)); (c) the median
 gate seconds per test of the last 10 trains over twice the median of the 10 before (gate lines with a test count);
@@ -72,7 +73,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAGING_FILE = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the size of staging, per release
 VALUES = {"scale": ("small", "medium", "large"), "budget": ("low", "mid", "high"), "stakes": ("normal", "high")}
 KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "owner"}
-OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_start", "worker_full_after", "lane_cap"}
+OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_start", "worker_full_after", "lane_cap", "limit_days"}
 GATE_MARGIN = 1.25    # gate = the measured peak of one full gate x this (start value)
 SAMPLE_S = 0.2        # the sampling interval of the gate's memory
 # The memory of one worker build, KB: measured on the probe; measured again with #960. memory.peak of a systemd-run
@@ -120,7 +121,7 @@ WORDS = {"AGENTS.md": 900, "docs/LOOP.md": 1300, "ROADMAP.md": 1900, "docs/ARCHI
 OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
 AGENT_WORDS = 900     # each file of .claude/agents/
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
-LIMIT_DAYS = 7        # a usage limit lowers the ceiling by 2 for this many days: about one quota week
+LIMIT_DAYS = 7        # default of limit_days: a usage limit lowers the ceiling by 2 for this many days (a quota week)
 STAMP = re.compile(r"^--- (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) (.*)")
 
 
@@ -147,8 +148,7 @@ def load(root):
     if own["host_slots"] == 0:
         bad.append("host_slots=0")
     bad += ["%s=%r" % (k, own[k]) for k in ("gate_kb", "worker_ceiling", "worker_start") if k in own and (type(own[k]) is not int or own[k] <= 0)]
-    bad += ["worker_full_after=%r" % own["worker_full_after"]] if "worker_full_after" in own and (
-        type(own["worker_full_after"]) is not int or own["worker_full_after"] < 0) else []
+    bad += ["%s=%r" % (k, own[k]) for k in ("worker_full_after", "limit_days") if k in own and (type(own[k]) is not int or own[k] < 0)]
     if not isinstance(own["owner"], str) or not re.fullmatch(r"[A-Za-z0-9-]+", own["owner"]):
         bad.append("owner=%r" % own["owner"])
     models = own.get("models", {})
@@ -233,11 +233,11 @@ def workers(log, c, now, worker_start=3, full_after=None, review="risk"):
             "worker_rule": rule, "ci_signal": bool(flaky or any(x.startswith("gate time") for x in signals))}
 
 
-def limited(log, now):
-    """The time of the last "limit:" line of the log when it is under LIMIT_DAYS old, else None."""
+def limited(log, now, days=LIMIT_DAYS):
+    """The time of the last "limit:" line of the log when it is under days old, else None (days 0: always None)."""
     hits = [t for t, l in events(log) if l.startswith("limit:") and t]
     last = max(hits) if hits else None
-    return last if last and now - datetime.datetime.strptime(last, "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc) < datetime.timedelta(days=LIMIT_DAYS) else None
+    return last if last and now - datetime.datetime.strptime(last, "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc) < datetime.timedelta(days=days) else None
 
 
 def profile(root, log=None, now=None):
@@ -248,7 +248,8 @@ def profile(root, log=None, now=None):
         path = os.path.join(root, git_dir, "loop.log") if git_dir else ""
         log = open(path, encoding="utf-8", errors="replace").read() if path and os.path.exists(path) else ""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    limit = limited(log, now)
+    days = own.get("limit_days", LIMIT_DAYS)
+    limit = limited(log, now, days)
     ceiling = own.get("worker_ceiling") or int(cell("budget", "Worker ceiling", own["budget"]))
     ceiling = max(1, ceiling - 2) if limit else ceiling
     fit = fit_workers(root)
@@ -268,7 +269,7 @@ def profile(root, log=None, now=None):
     cap = own.get("lane_cap", 1)
     lane_cap = dict({"default": 1}, **cap) if isinstance(cap, dict) else {"default": cap}
     return dict(own, **w, lanes=len(lane_list), ceiling=ceiling, fit=fit, builds=budget, gate_slots=slots, C=c, S=min(c, own.get("worker_start", 3)),
-                limit=limit, held_slots=taken, review=own.get("review", "risk"), lane_cap=lane_cap,
+                limit=limit, limit_days=days, held_slots=taken, review=own.get("review", "risk"), lane_cap=lane_cap,
                 protected=PROTECTED[own["stakes"]], owner_paths=OWNER_PATHS,
                 open_issues=own["open_issues"] or int(model("scale", "Open issues, the whole train (open_issues 0)")),
                 open_milestones=len(lanes(root, "Release train")) or OPEN_MILESTONES, close=own.get("close") or CLOSE[own["scale"]],
@@ -288,8 +289,10 @@ def report(p):
         ", %d taken by a long run" % p["held_slots"] if p.get("held_slots") else "", p["gate_slots"], p["host_slots"], ", ".join(p["signals"]) or "none")
     rows.append("workers  %d now (%d while READY issues wait), C %d: %s; n = %d; rule: %s" % (
         p["workers"], p["workers_raised"], p["C"], reason, p["merged_since_rework"], p["worker_rule"]))
-    rows.append("limit    " + ("none in the last %d days" % LIMIT_DAYS if not p["limit"] else
-                               "usage limit at %s: the ceiling is 2 lower for %d days" % (p["limit"], LIMIT_DAYS)))
+    days = p["limit_days"]
+    rows.append("limit    " + ("limit_days 0: a usage limit never lowers the worker ceiling" if not days else
+                               "none in the last %d days (a usage limit lowers the ceiling by 2 for %d days)" % (days, days) if not p["limit"] else
+                               "usage limit at %s: the ceiling is 2 lower for %d days" % (p["limit"], days)))
     kb, source = gate_memory(ROOT)
     rows.append("memory   " + ("gate memory: none (tools/gate sets no LIMIT)" if kb is None else
                                "gate memory: %s, %d KB per full gate%s" % (source, kb, "" if source == "measured" else
@@ -733,9 +736,14 @@ def self_test():
         assert p["worker_rule"] == "S = min(C, 6), C after n >= 10, n merged since the last drop" and p["S"] == p["C"] == 1, "no lanes: C = 1"
         assert profile(root, log="", now=now)["ceiling"] == 12 and profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["ceiling"] == 10, \
             "worker_ceiling replaces the budget row (6); a usage limit lowers it by 2"
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, worker_ceiling=12, limit_days=0)))
+        never = profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)
+        assert never["ceiling"] == 12 and never["limit"] is None and "never lowers" in report(never), "limit_days 0: a limit never lowers it"
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, worker_ceiling=12, limit_days=30)))
+        assert profile(root, log="--- 2025-12-20T09:00Z limit: x\n", now=now)["ceiling"] == 10, "limit_days 30: a limit 20 days old still holds"
         for key, value in (("models", {"workers": "opus/huge"}), ("models", {"boss": "opus/high"}), ("review", "some"), ("close", ["audit"]), ("extra", 1),
                            ("gate_kb", 0), ("gate_kb", "6GB"), ("worker_ceiling", 0), ("worker_ceiling", True),
-                           ("worker_start", 0), ("worker_start", 2.5), ("worker_full_after", -1), ("worker_full_after", "10"),
+                           ("worker_start", 0), ("worker_start", 2.5), ("worker_full_after", -1), ("worker_full_after", "10"), ("limit_days", -1), ("limit_days", True),
                            ("lane_cap", 0), ("lane_cap", True), ("lane_cap", {}), ("lane_cap", {"a": 0}), ("lane_cap", "2"), ("models", {"coordinator_fallback": "x"})):
             open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, **{key: value})))
             try:

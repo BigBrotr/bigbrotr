@@ -35,7 +35,7 @@ never holds back a start.
 8. `plan` for a dry lane; then a due `sweep` or `soak`.
 
 Never a `later` issue. After a usage limit, `tools/tick --limit "TEXT"`:
-the ceiling falls by two for 7 days.
+the ceiling falls by two for `limit_days` days (`tools/profile`).
 
 ## A turn
 
@@ -124,10 +124,10 @@ twice in a row, and its `gate/dev failed` issue is over a day old); the
 checkout cannot follow `dev`; the run is complete; a tool failed in three
 turns in a row (once: run it again next turn). Then `tools/tick --stop "REASON"`. `tools/tick` stops the run
 itself when the session ends twice within five minutes, and once more with
-the fallback model.
+the fallback model; a timer resumes it (`tools/tick --resume`).
 
-A red hosted run stops nothing: each failed job opens its reporter issue and
-`main` stays at the last green commit. Never wait: a denied action follows
-the hard rule of `AGENTS.md`, and the run goes on.
+A red hosted run stops nothing: its reporter issue opens and `main` stays
+at the last green commit. Never wait: a denied action follows the hard rule
+of `AGENTS.md`.
 
 Stop by hand: `tools/tick --stop "by hand"`. Resume: `tools/tick --start A,B`.

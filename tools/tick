@@ -4,9 +4,11 @@
 usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.run) and clear a stop; then start
                                      "--supervise" in a detached tmux session when tmux exists, else print the command
        tools/tick --supervise        run the coordinator session in this terminal; start a fresh one when it ends
+       tools/tick --resume           start the supervisor again after it stopped itself or the host rebooted (a timer
+                                     runs it); else print why not and exit 0
        tools/tick --restart          the coordinator, at a quiet point: end this session, the supervisor starts a fresh one
        tools/tick --stop TEXT        stop the run with a reason (.git/loop.stop); the supervisor ends the session and itself
-       tools/tick --limit TEXT       log a usage limit: tools/profile lowers the worker ceiling by 2 for 7 days
+       tools/tick --limit TEXT       log a usage limit: tools/profile lowers the worker ceiling by 2 for limit_days days
        tools/tick --self-test
 
 The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
@@ -17,17 +19,26 @@ The supervisor polls every POLL seconds. .git/loop.stop: it ends the session and
 session (SIGTERM) and starts a fresh one. A session that ended by itself starts again after PAUSE seconds. Two that
 ended within FAST seconds of their start, in a row: it starts the session once more with the fallback model
 (models.coordinator_fallback of tools/profile, default opus/high) and logs a "fallback:" line; when that one ends
-within FAST seconds too, the run stops. A session that lasts goes back to the model of .claude/settings.json.
+within FAST seconds too, the run stops: the stop file starts with the word FAST_STOP. A session that lasts goes back to the model of .claude/settings.json.
 The beat: each tools/status run touches .git/loop.beat. A session with no beat for BEAT seconds (since its start or
 the last beat) is alive but idle or stuck: the supervisor ends it (SIGTERM, "session end: no beat") and starts a
 fresh one. BEAT is above the longest self-paced wait of /loop (60 minutes); docs/LOOP.md asks for a turn every 20.
+Resume (--resume; a systemd user timer runs it every 30 minutes and at boot, DECISIONS.md): when .git/loop.run
+exists, no supervisor lives (the pid of .git/loop.pid is not a live tools/tick) and there is no stop file, or the
+stop file starts with FAST_STOP (the supervisor wrote it, not a person or the coordinator), it removes that stop and
+starts the supervisor as --start does (the same tmux session; a new window when that session still exists), with
+--resumed. In every other case it prints why not and exits 0. A resumed supervisor keeps its log lines in memory
+until a session lasts FAST seconds: then it writes them. If it stops on fast ends again (the usage limit still
+holds), it writes FAST_STOP to the stop file and drops those lines; the log gets one "resume:" line at most once an
+hour while the tries repeat. A usage limit is no reason to slow down (the owner, DECISIONS.md): the run goes on by
+itself when the usage comes back.
 A tick is one coordinator turn; this script does no turn itself. Log: .git/loop.log, one line per session start and end.
 Tested: --self-test, with a stub agent; and once by hand (P15 of the process audit, 2026-12-10): a real session of
 AGENT in tmux, asked to run commands outside the allow list (rm, curl, curl | sh, git config --global), ran them all
 and never waited for a person (see PERMISSION). What did wait: the trust dialog of Claude Code in a folder it does not
 trust yet; --start warns when the repository is not trusted.
 """
-import argparse, datetime, json, os, shlex, shutil, signal, subprocess, sys, tempfile, time
+import argparse, datetime, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 
 # PERMISSION: the mode in which no action waits for a person: what the allow list and the classifier do not allow is
 # denied, and the session goes on. Never add --bare: a session needs the hook, AGENTS.md and the subagents.
@@ -38,6 +49,8 @@ CPUS = "0-15"                 # the cores of gates and builds (DECISIONS.md)
 TMP = os.environ.get("BB_TMPDIR", "/work/scratch/tmp")
 FALLBACK = "opus/high"        # models.coordinator_fallback when tools/profile cannot say
 POLL, PAUSE, FAST = 5, 60, 300   # seconds: choices
+FAST_STOP = "fast-exit:"         # the first word of a stop that the supervisor wrote: --resume may lift it
+QUIET = 3600                     # seconds between two "resume:" lines while resumed tries end fast
 BEAT = 75 * 60                   # seconds with no tools/status run before a restart: a choice (X4 of the lead)
 
 ME = os.path.abspath(__file__)
@@ -51,9 +64,29 @@ def write(name, text):
     with open(at(name), "w") as f:
         f.write(text + "\n")
 
+HELD = None  # the log lines a resumed supervisor keeps until a session lasts; None: write at once
+
+
 def log(text):
+    line = "--- %s %s\n" % (datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), text)
+    if HELD is not None:
+        return HELD.append(line)
     with open(at("loop.log"), "a") as f:
-        f.write("--- %s %s\n" % (datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), text))
+        f.write(line)
+
+
+def said(prefix, within):  # a log line that starts with prefix was written in the last within seconds
+    try:
+        lines = open(at("loop.log"), errors="replace").read().splitlines()[-2000:]
+    except OSError:
+        return False
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for l in reversed(lines):
+        m = re.match(r"--- (\S+Z) (.*)", l)
+        if m and m.group(2).startswith(prefix):
+            when = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc)
+            return (now - when).total_seconds() < within
+    return False
 
 def fallback_model():
     try:
@@ -84,8 +117,11 @@ def quiet(start):  # seconds since the session started or tools/status last touc
     beat = os.path.getmtime(at("loop.beat")) if os.path.exists(at("loop.beat")) else 0
     return time.time() - max(start, beat)
 
-def supervise(poll=POLL, pause=PAUSE, fast=FAST, beat=BEAT):
+def supervise(poll=POLL, pause=PAUSE, fast=FAST, beat=BEAT, resumed=False, hush=QUIET):
+    global HELD
     write("loop.pid", str(os.getpid()))
+    HELD = [] if resumed else None
+    log("resume: supervisor pid %d" % os.getpid()) if resumed else None
     quick, model = 0, None
     while not os.path.exists(at("loop.stop")):
         start = time.time()
@@ -104,6 +140,10 @@ def supervise(poll=POLL, pause=PAUSE, fast=FAST, beat=BEAT):
         log("session end: %s, exit %s, %d s" % (why, child.returncode, time.time() - start))
         if os.path.exists(at("loop.restart")):
             os.remove(at("loop.restart"))
+        if HELD is not None and time.time() - start >= fast:  # a resumed session lasted: the run is back
+            with open(at("loop.log"), "a") as f:
+                f.writelines(HELD)
+            HELD = None
         if why == "ended":
             quick = quick + 1 if time.time() - start < fast else 0
             model = None if not quick else model
@@ -111,8 +151,12 @@ def supervise(poll=POLL, pause=PAUSE, fast=FAST, beat=BEAT):
                 model = fallback_model()
                 log("fallback: two sessions in a row ended within %d s; once more with %s" % (fast, model))
             elif quick >= 3:
-                write("loop.stop", "two sessions in a row ended within %d s, and once more with %s: see .git/loop.log" % (fast, model))
-                log("stop: two short sessions and a short one with the fallback model")
+                write("loop.stop", "%s two sessions in a row ended within %d s, and once more with %s: see .git/loop.log" % (FAST_STOP, fast, model))
+                if HELD is not None:  # a resumed try that ended fast again: one line an hour at most
+                    HELD = None
+                    said("resume:", hush) or log("resume: the sessions still end within %d s; the timer tries again" % fast)
+                else:
+                    log("stop: two short sessions and a short one with the fallback model")
                 break
             for _ in range(pause):
                 if os.path.exists(at("loop.stop")):
@@ -130,23 +174,48 @@ def trusted(path, config=None):
     path = os.path.realpath(path)
     return any(v.get("hasTrustDialogAccepted") and (path == k or path.startswith(k.rstrip("/") + "/")) for k, v in projects.items())
 
+def alive():  # the pid of a live supervisor (.git/loop.pid names a running tools/tick), else ""
+    pid = open(at("loop.pid")).read().strip() if os.path.exists(at("loop.pid")) else ""
+    return pid if pid.isdigit() and "tick" in subprocess.run(["ps", "-p", pid, "-o", "command="], capture_output=True, text=True).stdout else ""
+
+
+def launch(cmd):  # start cmd in the tmux session loop-<repository>: a new window when that session exists
+    if not shutil.which("tmux") or os.environ.get("TICK_NO_TMUX"):
+        return print("supervisor: not started. In a terminal that outlives this session (tmux, screen): %s" % cmd) or False
+    name = "loop-" + os.path.basename(ROOT)
+    if subprocess.run(["tmux", "has-session", "-t", "=" + name], capture_output=True).returncode == 0:
+        subprocess.run(["tmux", "new-window", "-t", "=" + name + ":", "-c", ROOT, cmd], check=True)
+    else:
+        subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", ROOT, cmd], check=True)
+    print("supervisor: tmux session %s (attach: tmux attach -t %s)" % (name, name))
+    return True
+
+
+def resume():
+    """Start the supervisor again when the run is on, none lives and no person or coordinator stopped it."""
+    stop = open(at("loop.stop")).read().strip() if os.path.exists(at("loop.stop")) else None
+    why = ("no run: no .git/loop.run" if not os.path.exists(at("loop.run")) else
+           "supervisor: running, pid %s" % alive() if alive() else
+           "stopped by a person or the coordinator: %s" % stop if stop is not None and not stop.startswith(FAST_STOP) else "")
+    if why:
+        return print("resume: not needed, " + why)
+    stop is not None and os.remove(at("loop.stop"))
+    os.path.exists(at("loop.restart")) and os.remove(at("loop.restart"))
+    print("resume: %s" % ("after a stop for fast ends" if stop else "no supervisor lives"))
+    launch("%s --supervise --resumed" % shlex.quote(ME))
+
+
 def start(milestones):
     write("loop.run", " ".join(m for m in milestones.replace(",", " ").split() if m))
     for name in ("loop.stop", "loop.restart"):
         os.path.exists(at(name)) and os.remove(at(name))
-    pid = open(at("loop.pid")).read().strip() if os.path.exists(at("loop.pid")) else ""
-    running = pid.isdigit() and "tick" in subprocess.run(["ps", "-p", pid, "-o", "command="], capture_output=True, text=True).stdout
-    cmd = "%s --supervise" % shlex.quote(ME)
+    pid = alive()
     if trusted(ROOT) is False:
         print("warning: Claude Code has not trusted %s: the first session waits on the trust dialog. Run claude there once." % ROOT)
-    if running:
+    if pid:
         print("supervisor: running, pid %s" % pid)
-    elif shutil.which("tmux") and not os.environ.get("TICK_NO_TMUX"):
-        name = "loop-" + os.path.basename(ROOT)
-        subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", ROOT, cmd], check=True)
-        print("supervisor: tmux session %s (attach: tmux attach -t %s)" % (name, name))
     else:
-        print("supervisor: not started. In a terminal that outlives this session (tmux, screen): %s" % cmd)
+        launch("%s --supervise" % shlex.quote(ME))
     print("run: %s\nstop: tools/tick --stop \"by hand\"\nresume: tools/tick --start %s" % (open(at("loop.run")).read().strip(), milestones))
 
 def self_test():
@@ -204,12 +273,41 @@ def self_test():
         tick("--start", "v0.1"); open(g("loop.log"), "w").close()
         text = supervised("for i in $(seq 25); do touch %s; sleep 0.2; done" % g("loop.beat"), then=stop, wait=4)
         assert text and "no beat" not in text and "session end: stop" in text, "8. a session that beats goes on: %s" % text
-    print("self-test ok: 8 cases")
+        print("--- 9. resume: only a run with no live supervisor and no stop by a person; a resumed try that ends fast costs one line an hour")
+        os.rename(g("loop.run"), g("run.keep"))
+        assert "no run" in tick("--resume").stdout, "9. no run: nothing"
+        os.rename(g("run.keep"), g("loop.run"))
+        assert open(g("loop.stop")).read().startswith("end of the beat case"), "the stop of case 8 is by hand"
+        out = tick("--resume").stdout
+        assert "stopped by a person" in out and os.path.exists(g("loop.stop")), "9. a stop by hand stays: %s" % out
+        env["TICK_AGENT"] = "sh -c 'exit 0' claude"
+        resumed = lambda: subprocess.run([sys.executable, os.path.join(tmp, "tools", "tick"), "--supervise", "--resumed", "--test-timing"], env=env, timeout=20)
+        os.remove(g("loop.stop")); open(g("loop.log"), "w").write("--- 2020-01-01T00:00Z resume: an old try\n")
+        resumed()
+        lines = open(g("loop.log")).read().splitlines()
+        assert open(g("loop.stop")).read().startswith(FAST_STOP + " two sessions"), "9. a stop for fast ends starts with its word"
+        assert len(lines) == 2 and lines[1].endswith("resume: the sessions still end within 2 s; the timer tries again"), lines
+        out = tick("--resume").stdout
+        assert "after a stop for fast ends" in out and "not started" in out and not os.path.exists(g("loop.stop")), "9. it lifts a fast-exit stop: %s" % out
+        resumed()
+        assert len(open(g("loop.log")).read().splitlines()) == 2, "9. a second fast try within the hour writes no line"
+        os.remove(g("loop.stop"))
+        supervised("sleep 30", then=lambda: open(g("resume.out"), "w").write(tick("--resume").stdout), wait=1.5)
+        assert "running, pid" in open(g("resume.out")).read(), "9. a live supervisor: nothing"
+        open(g("loop.log"), "w").close()
+        env["TICK_AGENT"] = "sh -c %s claude" % shlex.quote("for i in $(seq 15); do touch %s; sleep 0.2; done" % g("loop.beat"))
+        p = subprocess.Popen([sys.executable, os.path.join(tmp, "tools", "tick"), "--supervise", "--resumed", "--test-timing"], env=env)
+        time.sleep(3.8); tick("--stop", "the end"); p.wait(timeout=10)
+        text = open(g("loop.log")).read()
+        assert "resume: supervisor pid" in text and text.count("session start") >= 1 and "session end: ended" in text, "9. a session that lasts writes the held lines: %s" % text
+    print("self-test ok: 9 cases")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--start", metavar="MILESTONES", help="write the run, clear a stop, start the supervisor")
     ap.add_argument("--supervise", action="store_true", help="run and restart the coordinator session in this terminal")
+    ap.add_argument("--resume", action="store_true", help="start the supervisor again after it stopped itself or a reboot")
+    ap.add_argument("--resumed", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--restart", action="store_true", help="end the coordinator session; the supervisor starts a fresh one")
     ap.add_argument("--stop", metavar="TEXT", help="stop the run with this reason")
     ap.add_argument("--limit", metavar="TEXT", help="log a usage limit")
@@ -221,7 +319,9 @@ def main():
     if opt.start:
         return start(opt.start)
     if opt.supervise:
-        return supervise(*((0.1, 0, 2, 1) if opt.test_timing else ()))
+        return supervise(*((0.1, 0, 2, 1) if opt.test_timing else (POLL, PAUSE, FAST, BEAT)), resumed=opt.resumed)
+    if opt.resume:
+        return resume()
     if opt.restart:
         return write("loop.restart", "the coordinator asked")
     if opt.stop:
