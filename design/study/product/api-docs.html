@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="../system/bigbrotr.css">
 <link rel="alternate" type="application/json" href="/openapi.json">
 </head>
-<body>
+<body class="docs">
 <!-- signs --><svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><symbol id="s-lens-full" viewBox="0 0 12 12"><path d="M11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11Q5.01 11 4.09 10.62Q3.17 10.24 2.46 9.54Q1.76 8.83 1.38 7.91Q1 6.99 1 6Q1 5.01 1.38 4.09Q1.76 3.17 2.46 2.46Q3.17 1.76 4.09 1.38Q5.01 1 6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Z"/></symbol><symbol id="s-lens-half" viewBox="0 0 12 12"><path d="M9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11L6 9.5Q5.3 9.5 4.66 9.23Q4.02 8.97 3.52 8.48Q3.03 7.98 2.76 7.34Q2.5 6.7 2.5 6Q2.5 5.3 2.76 4.66Q3.03 4.02 3.52 3.52Q4.02 3.03 4.66 2.76Q5.3 2.5 6 2.5L6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54ZM6 2.5L6 9.5Q6.7 9.5 7.34 9.23Q7.98 8.97 8.48 8.48Q8.97 7.98 9.23 7.34Q9.5 6.7 9.5 6Q9.5 5.3 9.23 4.66Q8.97 4.02 8.48 3.52Q7.98 3.03 7.34 2.76Q6.7 2.5 6 2.5Z"/></symbol><symbol id="s-lens-ring" viewBox="0 0 12 12"><path d="M9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11Q5.01 11 4.09 10.62Q3.17 10.24 2.46 9.54Q1.76 8.83 1.38 7.91Q1 6.99 1 6Q1 5.01 1.38 4.09Q1.76 3.17 2.46 2.46Q3.17 1.76 4.09 1.38Q5.01 1 6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54ZM8.48 3.52Q7.98 3.03 7.34 2.76Q6.7 2.5 6 2.5Q5.3 2.5 4.66 2.76Q4.02 3.03 3.52 3.52Q3.03 4.02 2.76 4.66Q2.5 5.3 2.5 6Q2.5 6.7 2.76 7.34Q3.03 7.98 3.52 8.48Q4.02 8.97 4.66 9.23Q5.3 9.5 6 9.5Q6.7 9.5 7.34 9.23Q7.98 8.97 8.48 8.48Q8.97 7.98 9.23 7.34Q9.5 6.7 9.5 6Q9.5 5.3 9.23 4.66Q8.97 4.02 8.48 3.52Z"/></symbol><symbol id="s-lens-dots" viewBox="0 0 12 12"><path d="M5 10Q5 10.41 4.71 10.71Q4.41 11 4 11Q3.59 11 3.29 10.71Q3 10.41 3 10Q3 9.59 3.29 9.29Q3.59 9 4 9Q4.41 9 4.71 9.29Q5 9.59 5 10ZM3 8Q3 8.41 2.71 8.71Q2.41 9 2 9Q1.59 9 1.29 8.71Q1 8.41 1 8Q1 7.59 1.29 7.29Q1.59 7 2 7Q2.41 7 2.71 7.29Q3 7.59 3 8ZM11 8Q11 8.41 10.71 8.71Q10.41 9 10 9Q9.59 9 9.29 8.71Q9 8.41 9 8Q9 7.59 9.29 7.29Q9.59 7 10 7Q10.41 7 10.71 7.29Q11 7.59 11 8ZM9 10Q9 10.41 8.71 10.71Q8.41 11 8 11Q7.59 11 7.29 10.71Q7 10.41 7 10Q7 9.59 7.29 9.29Q7.59 9 8 9Q8.41 9 8.71 9.29Q9 9.59 9 10ZM5 2Q5 2.41 4.71 2.71Q4.41 3 4 3Q3.59 3 3.29 2.71Q3 2.41 3 2Q3 1.59 3.29 1.29Q3.59 1 4 1Q4.41 1 4.71 1.29Q5 1.59 5 2ZM3 4Q3 4.41 2.71 4.71Q2.41 5 2 5Q1.59 5 1.29 4.71Q1 4.41 1 4Q1 3.59 1.29 3.29Q1.59 3 2 3Q2.41 3 2.71 3.29Q3 3.59 3 4ZM9 2Q9 2.41 8.71 2.71Q8.41 3 8 3Q7.59 3 7.29 2.71Q7 2.41 7 2Q7 1.59 7.29 1.29Q7.59 1 8 1Q8.41 1 8.71 1.29Q9 1.59 9 2ZM11 4Q11 4.41 10.71 4.71Q10.41 5 10 5Q9.59 5 9.29 4.71Q9 4.41 9 4Q9 3.59 9.29 3.29Q9.59 3 10 3Q10.41 3 10.71 3.29Q11 3.59 11 4Z"/></symbol><symbol id="s-mark-ok" viewBox="0 0 12 12"><path d="M10.39 2.36Q10.65 2.63 10.65 3Q10.65 3.34 10.43 3.59L5.47 9.55Q5.43 9.59 5.39 9.64Q5.12 9.9 4.75 9.9Q4.38 9.9 4.11 9.64L1.61 7.14Q1.35 6.87 1.35 6.5Q1.35 6.13 1.61 5.87Q1.88 5.6 2.25 5.6Q2.62 5.6 2.89 5.86L4.69 7.67L9.03 2.45Q9.07 2.41 9.11 2.36Q9.38 2.1 9.75 2.1Q10.12 2.1 10.39 2.36Z"/></symbol><symbol id="s-mark-err" viewBox="0 0 12 12"><path d="M2.61 3.89Q2.35 3.62 2.35 3.25Q2.35 2.88 2.62 2.62Q2.88 2.35 3.25 2.35Q3.62 2.35 3.89 2.61L6 4.73L8.11 2.61Q8.38 2.35 8.75 2.35Q9.12 2.35 9.38 2.62Q9.65 2.88 9.65 3.25Q9.65 3.62 9.39 3.89L7.27 6L9.39 8.11Q9.65 8.38 9.65 8.75Q9.65 9.12 9.38 9.38Q9.12 9.65 8.75 9.65Q8.38 9.65 8.11 9.39L6 7.27L3.89 9.39Q3.62 9.65 3.25 9.65Q2.88 9.65 2.62 9.38Q2.35 9.12 2.35 8.75Q2.35 8.38 2.61 8.11L4.73 6Z"/></symbol><symbol id="s-mark-warn" viewBox="0 0 12 12"><path d="M7 2L7 6.75Q7 7.16 6.71 7.46Q6.41 7.75 6 7.75Q5.59 7.75 5.29 7.46Q5 7.16 5 6.75L5 2Q5 1.59 5.29 1.29Q5.59 1 6 1Q6.41 1 6.71 1.29Q7 1.59 7 2ZM7 9.75Q7 10.16 6.71 10.46Q6.41 10.75 6 10.75Q5.59 10.75 5.29 10.46Q5 10.16 5 9.75Q5 9.34 5.29 9.04Q5.59 8.75 6 8.75Q6.41 8.75 6.71 9.04Q7 9.34 7 9.75Z"/></symbol><symbol id="s-arrow-right" viewBox="0 0 12 12"><path d="M6.31 3.44Q6.12 3.26 6.12 3Q6.12 2.74 6.3 2.56Q6.49 2.38 6.75 2.38Q7.01 2.38 7.19 2.56L10.69 6.06Q10.88 6.24 10.88 6.5Q10.88 6.76 10.69 6.94L7.19 10.44Q7.01 10.62 6.75 10.62Q6.49 10.62 6.3 10.44Q6.12 10.26 6.12 10Q6.12 9.74 6.31 9.56L8.74 7.12L1.75 7.12Q1.49 7.12 1.31 6.94Q1.12 6.76 1.12 6.5Q1.12 6.24 1.31 6.06Q1.49 5.88 1.75 5.88L8.74 5.88Z"/></symbol><symbol id="s-arrow-down" viewBox="0 0 12 12"><path d="M6.94 1.31Q7.12 1.49 7.12 1.75L7.12 8.74L9.56 6.31Q9.74 6.12 10 6.12Q10.26 6.12 10.44 6.3Q10.62 6.49 10.62 6.75Q10.62 7.01 10.44 7.19L6.94 10.69Q6.76 10.88 6.5 10.88Q6.24 10.88 6.06 10.69L2.56 7.19Q2.38 7.01 2.38 6.75Q2.38 6.49 2.56 6.3Q2.74 6.12 3 6.12Q3.26 6.12 3.44 6.31L5.88 8.74L5.88 1.75Q5.88 1.49 6.06 1.31Q6.24 1.12 6.5 1.12Q6.76 1.12 6.94 1.31Z"/></symbol><symbol id="s-arrow-left" viewBox="0 0 12 12"><path d="M5.69 2.56Q5.88 2.74 5.88 3Q5.88 3.26 5.69 3.44L3.26 5.88L10.25 5.88Q10.51 5.88 10.7 6.06Q10.88 6.24 10.88 6.5Q10.88 6.76 10.7 6.94Q10.51 7.12 10.25 7.12L3.26 7.12L5.69 9.56Q5.88 9.74 5.88 10Q5.88 10.26 5.7 10.44Q5.51 10.62 5.25 10.62Q4.99 10.62 4.81 10.44L1.31 6.94Q1.12 6.76 1.12 6.5Q1.12 6.24 1.31 6.06L4.81 2.56Q4.99 2.38 5.25 2.38Q5.51 2.38 5.69 2.56Z"/></symbol><symbol id="s-arrow-up" viewBox="0 0 12 12"><path d="M6.94 1.31L10.44 4.81Q10.62 4.99 10.62 5.25Q10.62 5.51 10.44 5.7Q10.26 5.88 10 5.88Q9.74 5.88 9.56 5.69L7.12 3.26L7.12 10.25Q7.12 10.51 6.94 10.7Q6.76 10.88 6.5 10.88Q6.24 10.88 6.06 10.7Q5.88 10.51 5.88 10.25L5.88 3.26L3.44 5.69Q3.26 5.88 3 5.88Q2.74 5.88 2.56 5.7Q2.38 5.51 2.38 5.25Q2.38 4.99 2.56 4.81L6.06 1.31Q6.24 1.12 6.5 1.12Q6.76 1.12 6.94 1.31Z"/></symbol><symbol id="s-star" viewBox="0 0 12 12"><path d="M6 1.25L7.29 4.72L10.99 4.88L8.09 7.18L9.09 10.75L6 8.7L2.91 10.75L3.91 7.18L1.01 4.88L4.71 4.72Z"/></symbol></svg><!-- /signs -->
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar"><div class="in">
@@ -48,7 +48,7 @@
       <h2>Events</h2>
       <ul>
         <li><a href="#get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li>
-        <li><a href="#get-v1-events-id-sightings" aria-current="true"><span class="m">GET</span><span class="p">/v1/events/{id}/sightings</span></a></li>
+        <li><a href="#get-v1-events-id-sightings"><span class="m">GET</span><span class="p">/v1/events/{id}/sightings</span></a></li>
         <li><a href="#get-v1-events"><span class="m">GET</span><span class="p">/v1/events</span></a></li>
         <li><a href="#post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li>
         <li><a href="#get-v1-count"><span class="m">GET</span><span class="p">/v1/count</span></a></li>
@@ -58,10 +58,10 @@
       <h2>Relays</h2>
       <ul>
         <li><a href="#get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays</span></a></li>
-        <li><a href="#get-v1-relay"><span class="m">GET</span><span class="p">/v1/relays/{scheme}/{host}[:port][/path]</span></a></li>
-        <li><a href="#get-v1-relay-checks"><span class="m">GET</span><span class="p">…/{relay}/checks</span></a></li>
-        <li><a href="#get-v1-relay-sessions"><span class="m">GET</span><span class="p">…/{relay}/sessions</span></a></li>
-        <li><a href="#get-v1-relay-nip11"><span class="m">GET</span><span class="p">…/{relay}/nip11</span></a></li>
+        <li><a href="#get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/<wbr>{scheme}/{host}[:port][/path]</span></a></li>
+        <li><a href="#get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/<wbr>{relay}/checks</span></a></li>
+        <li><a href="#get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/<wbr>{relay}/sessions</span></a></li>
+        <li><a href="#get-v1-relays-relay-nip11"><span class="m">GET</span><span class="p">/v1/relays/<wbr>{relay}/nip11</span></a></li>
       </ul>
     </div>
     <div>
@@ -117,7 +117,7 @@
     <div class="ep-body">
 
       <h3>Parameters</h3>
-      <table class="tbl params rows">
+      <table class="tbl params rows g4">
         <thead><tr><th>Name</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
         <tbody>
           <tr><td class="lead">id<span class="req">in the path</span></td><td class="ty">string</td><td class="w" data-k="default">required</td><td class="w br">The event id: 64 lowercase hex, or <code>note1…</code>, <code>nevent1…</code>.</td></tr>
@@ -128,7 +128,7 @@
       </table>
 
       <h3>Response <code>200</code> <span class="aside"><code>application/json</code> · schema <a href="/openapi.json#/components/schemas/SightingPage"><code>SightingPage</code></a></span></h3>
-      <table class="tbl fields rows">
+      <table class="tbl fields rows g4">
         <thead><tr><th>Field</th><th>Type</th><th>Unit or form</th><th>Meaning</th></tr></thead>
         <tbody>
           <tr><th scope="rowgroup" colspan="4">The page</th></tr>
@@ -159,87 +159,95 @@
       </table>
 
       <h3>Example <span class="aside">the first page, three relays</span></h3>
-<div class="scroll-x"><pre class="term cont"><span class="p">$&nbsp;</span><span class="cmd">id=5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071</span>
-<span class="p">$&nbsp;</span><span class="cmd">curl -s "http://127.0.0.1:7070/v1/events/$id/sightings?limit=3"</span></pre></div>
-<div class="scroll-x"><pre class="code" data-lang="json">{
-  <span class="k">"items"</span>: [
+<!-- term:api-sightings:colour --><pre class="term cols-80 l69"><span class="p">$</span> id=5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+<span class="p">$</span> curl -s "http://127.0.0.1:7070/v1/events/$id/sightings?limit=3"</pre><!-- /term -->
+<figure class="code"><figcaption><span>the answer, the first page</span><span class="lang">JSON</span></figcaption>
+<pre class="code">{
+  "items": [
     {
-      <span class="k">"relay"</span>: <span class="s">"wss://relay.damus.io"</span>,
-      <span class="k">"method"</span>: <span class="s">"live"</span>,
-      <span class="k">"first_seen"</span>: <span class="s">"2027-06-03T09:11:40.418Z"</span>,
-      <span class="k">"delay_seconds"</span>: <span class="v">0.418</span>,
-      <span class="k">"session"</span>: <span class="v">9100331</span>,
-      <span class="k">"transitions"</span>: []
+      "relay": "wss://relay.damus.io",
+      "method": "live",
+      "first_seen": "2027-06-03T09:11:40.418Z",
+      "delay_seconds": 0.418,
+      "session": 9100331,
+      "transitions": []
     },
     {
-      <span class="k">"relay"</span>: <span class="s">"wss://nos.lol"</span>,
-      <span class="k">"method"</span>: <span class="s">"live"</span>,
-      <span class="k">"first_seen"</span>: <span class="s">"2027-06-03T09:11:41.030Z"</span>,
-      <span class="k">"delay_seconds"</span>: <span class="v">1.03</span>,
-      <span class="k">"session"</span>: <span class="v">9100402</span>,
-      <span class="k">"transitions"</span>: []
+      "relay": "wss://nos.lol",
+      "method": "live",
+      "first_seen": "2027-06-03T09:11:41.030Z",
+      "delay_seconds": 1.03,
+      "session": 9100402,
+      "transitions": []
     },
     {
-      <span class="k">"relay"</span>: <span class="s">"wss://relay.primal.net"</span>,
-      <span class="k">"method"</span>: <span class="s">"live"</span>,
-      <span class="k">"first_seen"</span>: <span class="s">"2027-06-03T09:11:41.322Z"</span>,
-      <span class="k">"delay_seconds"</span>: <span class="v">1.322</span>,
-      <span class="k">"session"</span>: <span class="v">9100377</span>,
-      <span class="k">"transitions"</span>: []
+      "relay": "wss://relay.primal.net",
+      "method": "live",
+      "first_seen": "2027-06-03T09:11:41.322Z",
+      "delay_seconds": 1.322,
+      "session": 9100377,
+      "transitions": []
     }
   ],
-  <span class="k">"provenance"</span>: <span class="s">"all"</span>,
-  <span class="k">"coverage"</span>: { <span class="k">"seen"</span>: <span class="v">7</span>, <span class="k">"not_seen"</span>: <span class="v">12</span>, <span class="k">"unknown"</span>: <span class="v">2085</span> },
-  <span class="k">"read_path"</span>: <span class="s">"sightings"</span>,
-  <span class="k">"next_cursor"</span>: <span class="s">"eyJrIjpbMTgxMjAxMzkwMTMyMiwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiN2MxYSJ9"</span>,
-  <span class="k">"exact"</span>: <span class="v">true</span>,
-  <span class="k">"as_of"</span>: <span class="s">"2027-06-03T09:14:03.104Z"</span>
-}</pre></div>
+  "provenance": "all",
+  "coverage": { "seen": 7, "not_seen": 12, "unknown": 2085 },
+  "read_path": "sightings",
+  "next_cursor": "eyJrIjpbMTgxMjAxMzkwMTMyMiwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiN2MxYSJ9",
+  "exact": true,
+  "as_of": "2027-06-03T09:14:03.104Z"
+}</pre>
+</figure>
       <p class="cap">The next page: the same request with <code>&amp;cursor=</code> and the value of <code>next_cursor</code>. <span class="tag mock">mockup</span></p>
 
       <h3>Example <span class="aside">relays that did not have it, and relays that nobody can speak for</span></h3>
-<div class="scroll-x"><pre class="term cont"><span class="p">$&nbsp;</span><span class="cmd">curl -s "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=not_seen&amp;limit=1"</span></pre></div>
-<div class="scroll-x"><pre class="code" data-lang="json">{
-  <span class="k">"items"</span>: [
+<!-- term:api-sightings-not-seen:colour --><pre class="term cols-80 l77"><span class="p">$</span> curl -s \
+    "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=not_seen&amp;limit=1"</pre><!-- /term -->
+<figure class="code"><figcaption><span>the answer</span><span class="lang">JSON</span></figcaption>
+<pre class="code">{
+  "items": [
     {
-      <span class="k">"relay"</span>: <span class="s">"wss://nostr.mom"</span>,
-      <span class="k">"coverage"</span>: <span class="s">"not_seen"</span>,
-      <span class="k">"proof"</span>: {
-        <span class="k">"session"</span>: <span class="v">9121877</span>,
-        <span class="k">"method"</span>: <span class="s">"req"</span>,
-        <span class="k">"access"</span>: <span class="s">"anon"</span>,
-        <span class="k">"since"</span>: <span class="v">1812013500</span>,
-        <span class="k">"until"</span>: <span class="v">1812013980</span>,
-        <span class="k">"outcome"</span>: <span class="s">"ok"</span>,
-        <span class="k">"ended_at"</span>: <span class="s">"2027-06-03T09:13:21.640Z"</span>
+      "relay": "wss://nostr.mom",
+      "coverage": "not_seen",
+      "proof": {
+        "session": 9121877,
+        "method": "req",
+        "access": "anon",
+        "since": 1812013500,
+        "until": 1812013980,
+        "outcome": "ok",
+        "ended_at": "2027-06-03T09:13:21.640Z"
       }
     }
   ],
   <span class="c">…</span>
-}</pre></div>
-<div class="scroll-x"><pre class="term cont"><span class="p">$&nbsp;</span><span class="cmd">curl -s "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=unknown&amp;limit=1"</span></pre></div>
-<div class="scroll-x"><pre class="code" data-lang="json">{
-  <span class="k">"items"</span>: [
-    { <span class="k">"relay"</span>: <span class="s">"wss://relay.nostr.bg"</span>, <span class="k">"coverage"</span>: <span class="s">"unknown"</span>, <span class="k">"reason"</span>: <span class="s">"no_session"</span>, <span class="k">"proof"</span>: <span class="v">null</span> }
+}</pre>
+</figure>
+<!-- term:api-sightings-unknown:colour --><pre class="term cols-80 l77"><span class="p">$</span> curl -s \
+    "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=unknown&amp;limit=1"</pre><!-- /term -->
+<figure class="code"><figcaption><span>the answer</span><span class="lang">JSON</span></figcaption>
+<pre class="code">{
+  "items": [
+    { "relay": "wss://relay.nostr.bg", "coverage": "unknown", "reason": "no_session", "proof": null }
   ],
   <span class="c">…</span>
-}</pre></div>
+}</pre>
+</figure>
       <p class="cap">The rest of each answer is the same as in the first example: <code>provenance</code>, <code>coverage</code>, <code>read_path</code>, <code>next_cursor</code>, <code>exact</code>, <code>as_of</code>.</p>
 
       <h3><code>null</code> and <code>0</code> in this answer</h3>
-      <table class="tbl rows">
+      <table class="tbl rows g3">
         <thead><tr><th>Field</th><th><code>0</code> means</th><th><code>null</code> means</th></tr></thead>
         <tbody>
-          <tr><td class="lead">coverage</td><td class="w br" data-k="0:">–</td><td class="w br" data-k="null:">provenance was off when the event arrived</td></tr>
-          <tr><td class="lead">coverage.not_seen</td><td class="w br" data-k="0:">no session covered a relay that lacked the event</td><td class="w br" data-k="null:">–</td></tr>
-          <tr><td class="lead">coverage.unknown</td><td class="w br" data-k="0:">every collected relay had it or was covered</td><td class="w br" data-k="null:">–</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>proof</td><td class="w br" data-k="0:">–</td><td class="w br" data-k="null:">no session covers the time</td></tr>
-          <tr><td class="lead">next_cursor</td><td class="w br" data-k="0:">–</td><td class="w br" data-k="null:">this is the last page</td></tr>
+          <tr><td class="lead">coverage</td><td class="w br kv" data-k="0:">–</td><td class="w br kv" data-k="null:">provenance was off when the event arrived</td></tr>
+          <tr><td class="lead">coverage.not_seen</td><td class="w br kv" data-k="0:">no session covered a relay that lacked the event</td><td class="w br kv" data-k="null:">–</td></tr>
+          <tr><td class="lead">coverage.unknown</td><td class="w br kv" data-k="0:">every collected relay had it or was covered</td><td class="w br kv" data-k="null:">–</td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>proof</td><td class="w br kv" data-k="0:">–</td><td class="w br kv" data-k="null:">no session covers the time</td></tr>
+          <tr><td class="lead">next_cursor</td><td class="w br kv" data-k="0:">–</td><td class="w br kv" data-k="null:">this is the last page</td></tr>
         </tbody>
       </table>
 
       <h3>Errors <span class="aside">each type links to its entry in <a href="api-problems.html"><code>/docs/problems</code></a></span></h3>
-      <table class="tbl errs rows">
+      <table class="tbl errs rows g3">
         <thead><tr><th>Status</th><th>Type</th><th>When, for this path</th></tr></thead>
         <tbody>
           <tr><td class="r">400</td><td class="lead"><a href="api-problems.html#invalid_filter"><code>invalid_filter</code></a></td><td class="w br">The id is not 64 hex, <code>note1</code> or <code>nevent1</code>; <code>coverage</code> has an unknown value; <code>limit</code> is above 500.</td></tr>
@@ -284,19 +292,19 @@
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays</span></p><p class="say">A page of relays of the registry, by <code>state</code>, <code>network</code>, <code>nip</code> and <code>collected</code>.</p></summary>
     
   </details>
-  <details class="ep" id="get-v1-relay">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{scheme}</var>/<var>{host}</var>[/<var>path</var>]</span></p><p class="say">One relay: identity, state, the last result of each check, and a summary of collection.</p></summary>
+  <details class="ep" id="get-v1-relays-relay">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{scheme}</var>/<var>{host}</var>[:<var>port</var>][/<var>path</var>]</span></p><p class="say">One relay: identity, state, the last result of each check, and a summary of collection.</p></summary>
     
   </details>
-  <details class="ep" id="get-v1-relay-checks">
+  <details class="ep" id="get-v1-relays-relay-checks">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/checks</span></p><p class="say">A page of the check rows of one relay, by <code>check</code>, <code>result</code> and <code>since</code>.</p><span class="rel tag since">since <span class="d">v0.4</span></span></summary>
     
   </details>
-  <details class="ep" id="get-v1-relay-sessions">
+  <details class="ep" id="get-v1-relays-relay-sessions">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/sessions</span></p><p class="say">A page of the sessions of one relay, by <code>stream</code>, <code>method</code> and <code>outcome</code>.</p></summary>
     
   </details>
-  <details class="ep" id="get-v1-relay-nip11">
+  <details class="ep" id="get-v1-relays-relay-nip11">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/nip11</span></p><p class="say">The NIP-11 documents of one relay, each once, with when it was first and last fetched.</p><span class="rel tag since">since <span class="d">v0.4</span></span></summary>
     
   </details>
