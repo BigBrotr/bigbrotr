@@ -2,7 +2,7 @@
   "scale": "medium",
   "budget": "high",
   "stakes": "high",
-  "host_slots": 3,
+  "host_slots": 15,
   "open_issues": 450,
   "worker_ceiling": 12,
   "project": 0,
@@ -18,5 +18,11 @@
     "escalation": "fable/high"
   },
   "review": "every",
-  "close": ["dogfood", "simplify", "tests", "ci"]
+  "close": [
+    "dogfood",
+    "simplify",
+    "tests",
+    "ci"
+  ],
+  "gate_kb": 228060
 }
