@@ -1,11 +1,11 @@
-$ bigbrotr import corpus /srv/bigbrotr/corpus > import.log 2>&1 &
+$ bigbrotr import export /srv/exports/bigbrotr-2027-05 > import.log 2>&1 &
 $ head -12 import.log
-corpus · BigBrotr (Python) Parquet · manifest ok · 111 GB
+export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 GB
 
-  holds      167,425,709 events · 3,864,316,584 sightings · 19,286 relay URLs
-  relays     the 19,286 URLs are 1,969 hosts: aliases are merged per host
-  method     import · first_seen is the crawl time, in whole seconds
-  coverage   unknown for 2026-03-15 → 2026-06-15: the corpus has no sessions
+  holds      167,425,709 events · 669,702,836 sightings · 19,286 relay URLs
+  import     number 1 · every sighting gets src = 1 · shown as imported
+  relays     each URL goes through the URL rules; alias states follow the import
+  method     as exported · a first_seen of this installation never changes
   checks     every event: id computed again, signature verified
   disk       needs about 0.23 TB · 2.2 TB free · history stops at 1.4 TB free
   pace       only while history credit is above 0.5; live is never slowed
@@ -15,6 +15,6 @@ corpus · BigBrotr (Python) Parquet · manifest ok · 111 GB
 2027-06-03 09:34:07 UTC  events     11 %  19,224,000 of 167,425,709      20 min
 $ tail -4 import.log
 2027-06-03 12:08:18 UTC  events     done  167,425,709 · 0 rejected   2 h 54 min
-2027-06-03 16:11:30 UTC  sightings  done  669,702,836 after merging  4 h 03 min
+2027-06-03 16:11:30 UTC  sightings  done  669,702,836 · src = 1      4 h 03 min
 2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
-✓ corpus imported · 167,425,709 events · 669,702,836 sightings · 6 h 59 min
+✓ import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min
