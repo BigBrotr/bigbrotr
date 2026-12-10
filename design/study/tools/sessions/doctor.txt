@@ -11,7 +11,7 @@ $ bigbrotr doctor
 {ok}✓{/} derived     id index complete to 09:13:58 UTC, 5 s behind
 {ok}✓{/} disk        39 % free {dim}·{/} history stops below 25 %
 {warn}!{/} clock       offset 140 ms; the limit is 100 ms
-{ok}✓{/} census      canary 3 of 3 {dim}·{/} round 6,274 ended 09:11:20 UTC
+{ok}✓{/} census      canary 3 of 3 {dim}·{/} round 6274 ended 09:11:20 UTC
 {ok}✓{/} backup      the last good one is 8 h old {dim}·{/} 2027-06-03 01:00:04 UTC
 
 {err}✗{/} {b}1 problem, 1 warning, 8 ok.{/}

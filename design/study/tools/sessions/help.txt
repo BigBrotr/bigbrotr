@@ -27,7 +27,7 @@ Discover, monitor and archive the Nostr network, with provenance.
   query        Run a NIP-01 filter
   sql          Run SQL as the reader user
 {b}Data in and out:{/}
-  import       corpus | jsonl | export
+  import       export | jsonl
   export       Write Parquet or JSONL with a manifest
   backup       run | list | verify
   restore      Restore a backup into empty engines

@@ -54,7 +54,7 @@ flowchart LR
 | 3 | Actor → verify pool → writer | byte permits, two pools ([#permits](#permits)) | that actor stops reading; a live pause over 10 s in 60 s ends its live session | live arrival times of the gap (the events return as `req`) |
 | 4 | Verify pool | one thread per core; what waits is already under a permit | the actor waits for the result | nothing |
 | 5 | Dedupe fallback reads | 50,000 ids in queue | history waits; only a live copy is written again | some repeated bodies (target < 0.1%) |
-| 6 | Cold partition buffer | 512 MB in total (smaller on small machines, [#permits](#permits)); 32 MB per relay; 4 cold parts per epoch | credit 0; the relay over its quota is not read; a live pause over the limit ends its live session | live arrival times of that relay's gap; its live cursor stays pinned |
+| 6 | Cold partition buffer | 512 MB in total (smaller on small machines, [#permits](#permits)); 32 MB per relay; 4 cold parts per epoch | total: no new history permit, and the cold buffers go out at once ([#epoch](#epoch)); per relay: that relay is not read, and a live pause over the limit ends its live session | live arrival times of that relay's gap; its live cursor stays pinned |
 | 7 | Epoch and chain | 2 s, or 128 MB of `events` rows, or 1,000,000 rows in one buffer; one chain in flight | the next epoch waits; permits stay taken; actors slow down | nothing |
 | 8 | Writer → PostgreSQL | one transaction per epoch, timeout 5 s | no confirmation; sockets stop | nothing (at least once) |
 | 9 | Parts waiting for merge | governor thresholds 150 · 300 · 600 parts per partition | credit halved, then 0; then a longer epoch | nothing |
@@ -183,7 +183,7 @@ The writer collects rows in RAM for one **epoch**: 2 s, or 128 MB of `events` ro
 1. `relays` rows of relays that have no row yet (before their first sighting).
 2. `events`: one INSERT per month partition; in parallel, from v0.4, `by_arrival`, one INSERT ([data.md#locators](data.md#locators)). `by_arrival` is written in the same step as the bodies, synced like the record tables, with no deadline and no skip: an epoch is never acknowledged without its `by_arrival` rows, so a client that walks by arrival never misses a row (about 11 B per event, estimate). Why: a skipped row would be rebuilt later under an older epoch, behind the cursor of a client that already walked past it ([api.md#arrival](api.md#arrival)).
 3. In parallel: `sightings`, `transitions` (from v0.5), the `checks` rows of collect's own new connections (from v0.3, [collect.md#backoff](collect.md#backoff)), and the derived locators `id_index`, `tags`, `by_time` and `by_author` (from v0.3) ([data.md#locators](data.md#locators)). From v0.2, each locator insert has a 2 s deadline and is skipped while its table has more than 300 parts in a partition; the insert day is then marked in `marked_day` and rebuilt by maintain; a read that misses while a mark is open answers "index incomplete". At v0.1 a locator insert has no deadline and no skip: the chain waits for it like any other step.
-4. `sessions` (a session row is coverage evidence, so it comes after the data it covers) and, in parallel from v0.3, `samples`: the spot-check outcomes of each session whose final row is in the epoch ([data.md#samples](data.md#samples)). A sample is the proof of a final status, so it is written with that row and never before it.
+4. `sessions` (a session row is coverage evidence, so it comes after the data it covers) and, in parallel from v0.3, `samples`: the spot-check outcomes of each session whose final row is in the epoch ([data.md#samples](data.md#samples)). A sample is the proof of a final status, so it is written with that row and never before it. A final row waits for the cold rows of its relay ([Hot and cold months](#cold-wait)).
 5. One PostgreSQL transaction: the `batch` row (W of all relays), the history cursors that moved, `pinned` updates, the deleted `wanted` rows.
 
 Only after the commit is the epoch acknowledged and its permits free. With `provenance = "all"`, a new body and at least one sighting of it are always in the same epoch, so every stored event has a sighting (the statistics jobs rely on it, [statistics.md](statistics.md)). `async_insert = 0`. Every row gets the insert day `ins` = the UTC day of the epoch seal; it is the only axis that moves forward ([data.md](data.md)).
@@ -214,6 +214,16 @@ One `batch` row per epoch is the live watermark for all relays and, as a series,
 
 **Hot and cold months.** Each partition an epoch touches adds a part per table. At most 4 months are **hot**: the current month, the previous month, and at most 2 months of history windows ([collect.md#scheduler](collect.md#scheduler)). All other months are **cold**: their rows wait in a buffer and go out at 8,192 rows or after 300 s, at most 4 cold parts per epoch, oldest first. The cold buffer has two quotas: 512 MB in total (or 1/8 of the rest, [#permits](#permits)) and 32 MB per relay. A relay over its 32 MB is not read until its rows go out; a pause over 10 s in 60 s ends its live session and its gap returns as `req` ([collect.md#live](collect.md#live)). In the same epoch transaction its live cursor gets `pinned` = the receive time of its oldest unconfirmed row, so after a crash only that relay resumes from there. Why: a relay can serve valid events spread over 242 months (with the two overflow partitions); without these quotas one relay would stall the chain for everyone. A cold row can wait up to 300 s before it is readable.
 
+<a id="cold-quota"></a>**The total cold quota.** A row that enters a cold buffer moves its bytes from its permit to the cold quota. The writer publishes the cold bytes, per relay and in total, on a `watch` channel at each change, and collect acts on it at once. The governor does not read it: its 10 s tick is too slow for a memory bound. While the total is at its quota:
+
+1. The history pool gives no new permit: the effective credit is 0. The governor's credit keeps its value, so history does not pay the 200 s climb again after the hold.
+2. The cold buffers go out without waiting for 8,192 rows or 300 s, still at most 4 parts per epoch, oldest first.
+3. A new cold row, live or history, keeps its permit until it is written. So the pools bound what arrives after the quota, and the quota is never passed.
+
+The hold ends when the total is below 3/4 of the quota (start value). `status --why credit` names it. Why this way: the quota protects memory, so it acts before the next tick; history can be fetched again, so it stops first; live is given up last ([#give-up-order](#give-up-order)): a live row of a cold month still enters, under its live permit.
+
+<a id="cold-wait"></a>**A session waits for its cold rows.** The final row of a session, the rows that go out only with it (its samples, its `transitions` and `retention` rows) and its history cursor move wait in the writer while its relay has a cold row received before the session's `ended`. They go out in the first epoch after which the relay's oldest unwritten cold row (its `pinned`) is absent or received after `ended`. Why: a final row is coverage evidence. If it were acknowledged first, a crash would lose the cold rows while the row claims them, and no visit would ask them again. Until then the open row stands, and a crash closes it at the relay's `pinned` time as `interrupted` ([collect.md#start-stop-crash](collect.md#start-stop-crash)). Cost: a final row waits up to the 300 s flush (estimate); coverage reads see the session a few minutes later.
+
 **Measured chain times** (development disk: a virtual disk on two SATA SSDs, not the named disk class; ClickHouse 26.8; fsync on; 2 s epochs; one INSERT per partition for 2 months of `events`, measured with 2 partitions per month, where the layout now has one; then `sightings` and `id_index` in parallel; a reader running; no `tags`, no `sessions`, no PostgreSQL step, no real sockets):
 
 | Load (sightings/s + events/s) | Reached | Chain p50 / p95 / max | Parts max per partition |
@@ -230,7 +240,7 @@ In every step: 0 delayed and 0 rejected inserts; ClickHouse tracked memory at mo
 
 **Disk stall.** On the development disk, a first run of 34 GB of buffered writes stalled every fsync for about 8 minutes (one fsync took 12 to 17 s), then recovered (measured). Bulk work must not build large dirty buffers: import runs in blocks of at most 1,000,000 rows and waits for the governor between blocks. A bulk import runs with fsync off and one final sync, because with fsync on one import stream reaches only about 30,000 events/s (measured; [cli.md](cli.md)).
 
-Tests: `chain::by_arrival_never_skipped` (the other locators have more than 300 parts in a partition and skip; `by_arrival` holds a row for every body row of every acknowledged epoch, also after a page-cache loss; a client cursor over `order=arrival` misses no row).
+Tests: `chain::by_arrival_never_skipped` (the other locators have more than 300 parts in a partition and skip; `by_arrival` holds a row for every body row of every acknowledged epoch, also after a page-cache loss; a client cursor over `order=arrival` misses no row); `chain::cold_total_holds_history` (v0.2: the total quota set to 64 MB, 40 replay relays serve 242 months by history and live: the cold bytes never pass the quota, no history permit is given while it holds, permits return below 3/4 of it, the buffers go out without the 300 s wait, and no live session ends while the live pool has room); `chain::cold_flush_and_session_order` (v0.2: a cold month goes out at 8,192 rows or after 300 s, oldest first; a final session row and its cursor move land only with the older cold rows of its relay; a crash before that leaves the open row, closed at `pinned`; sessions beyond data and cursors beyond acknowledged stay 0 over 200 random epochs with failures).
 
 Release: v0.1 (chain, epoch), v0.2 (hot and cold months, quotas, derived deadline), v0.3 (the repair of the derived tables after an unclean stop of the engine or the host; collect's `checks` rows in step 3; `samples` in step 4), v0.4 (`by_arrival` in step 2). The fsync policy is settled with the physical layout at the v0.3 close; frozen at v1.0.
 
@@ -241,7 +251,7 @@ Open: the chain with 4 hot months, cold parts, `tags`, `sessions` and the Postgr
 <a id="governor"></a>
 ## The governor
 
-The governor is one loop inside collect, every 10 s. It reads the engine, not the processes, so every role sees the same truth, also when the load comes from an import started by hand. It sets the history credit, the epoch length, the live state and the go-ahead for bulk work. It writes the result in the `governor` row in PostgreSQL every tick; maintain and the import read that row before each block, and treat a row older than 30 s as "no go-ahead".
+The governor is one loop inside collect, every 10 s. It reads the engine, not the processes, so every role sees the same truth, also when the load comes from an import started by hand. It sets the history credit, the epoch length, the live state and the go-ahead for bulk work. It writes the result in the `governor` row in PostgreSQL every tick; maintain and the import read that row before each block, and treat a row older than 30 s as "no go-ahead". One exception: when no session holds the collect lock ([data.md#postgresql](data.md#postgresql); `pg_locks`), no live collection is there to protect, so the job runs one governor tick itself before each block and goes ahead by its result: the disk guards and the parts limit hold the same. So an import into an installation with collect stopped runs ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3).
 
 **Inputs, every 10 s:**
 
@@ -254,7 +264,7 @@ The governor is one loop inside collect, every 10 s. It reads the engine, not th
 | disk | `system.disks`: lowest free space of the policy, against the thresholds of [#disk](#disk); with `"auto"` the thresholds are recomputed in the same tick from the partition sizes in `system.parts` | [#disk](#disk) |
 | wanted | PostgreSQL: `SELECT count(*) FROM wanted` | ids waiting for a body |
 
-These names were read on ClickHouse 26.8 in the engine probe.
+These names were read on ClickHouse 26.8 in the engine probe. The cold quota is not a signal: it acts at once, outside the tick ([#cold-quota](#cold-quota)).
 
 **The rule, in order of evaluation** (`crates/store/src/governor.rs`, a pure function tested with case tables, without engines):
 
@@ -532,11 +542,12 @@ Each rule is defined once in the code, with its condition, its severity, what it
 | `ClockOffset` | `warn` | absolute offset > 100 ms | first-seen times can no longer be compared across relays | check time synchronisation on the host (`timedatectl status`) |
 | `SoleSourceHigh` | `warn` | one relay gives more than 25% of the day's new bodies | past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the person decides | `bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so |
 | `RefusedHigh` | `warn` | more than 5% of active hosts refused this installation more than once in the last 24 h | relays rate-limit or block this installation; coverage falls where they do | `bigbrotr relay list --socket refused`; the operators page says what relays see |
-| `BackupLate` | `warn` | a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist | the backup schedule fails | `bigbrotr backup run` shows the error; `bigbrotr backup list` |
+| `BackupLate` | `warn` | a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist. The rule reads the `job` rows `backup` ([data.md#postgresql](data.md#postgresql)): the `ended` of the newest one in state `done`, else the `started` of the row in state `queued` that maintain writes when it first sees the target | the backup schedule fails | `bigbrotr backup run` shows the error; `bigbrotr backup list` |
 | `RoleDown` | `critical` | a role's status row is older than 3 ticks (30 s), or a role restarted more than 3 times in 10 min | the role is down or restarts again and again | `docker compose ps`; `docker compose logs <role>` |
 | `ListedRelayDown` | `warn` | with an explicit `[collect] relays` list: a listed relay is `flaky` or `down` for 5 min | the relay does not answer NIP-01 on a fresh connection | `bigbrotr relay show <url>` gives the reason |
 | `BackupVerifyFailed` | `warn` | a `backup verify` step found a piece that does not restore, or counts that differ ([deploy.md#backup-verify](deploy.md#backup-verify)) | a backup is damaged at the target; the record itself is not touched | the failed verify marks the backup chain of that partition bad, and the next backup starts a new base for it: `./bigbrotr backup run` does it now; `bigbrotr backup verify <id> --all` checks the other pieces; delete nothing |
 | `RecordPartBroken` | `critical` | `system.detached_parts` holds a broken or unexpected part of a record table ([data.md#unclean-stop](data.md#unclean-stop)) | the engine set record rows aside; a record row cannot be rebuilt | delete nothing; `bigbrotr doctor --json` into an issue; if the rows matter, restore into a new data folder ([deploy.md#restore](deploy.md#restore)) |
+| `ScrubFailed` | `critical` | maintain's daily scrub sample found a stored event whose id or signature does not verify ([code.md#roles](code.md#roles)) | record rows are damaged: the disk, memory or a bug | delete nothing; `bigbrotr scrub` over every row, then open an issue with its `--json` output |
 | `RelayMapCycle` | `warn` | the relay map holds an alias chain longer than 8 steps or a cycle ([data.md#canonical](data.md#canonical)) | the addresses of that chain map to themselves, so their sightings count apart | `bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --json` |
 
 maintain evaluates every rule; collect evaluates only `RoleDown` for maintain, so the death of the evaluator is shown in `status`. Only maintain sends to `notify_url`, so off the host a dead maintain is reported only by the heartbeat, which stops.
@@ -591,7 +602,7 @@ derived     id_index, tags   1.4 s    —               marked days 0
 bottleneck now: history bandwidth (60 MB/s). Idle: 24 cores, 81% of disk write.
 ```
 
-`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle.
+`cps` = copies per second. The last line answers the question of this file: what limits now, and what stays idle. `status --json` carries it as `roles.collect.bottleneck`: the stage that limits now (a name of the `STAGE` column, or `bandwidth` for the history bandwidth), or `none`; and `relays.history_done` below `relays.history`, or `governor.wanted` above 0, means history work is left ([cli.md#status](cli.md#status)).
 
 `bigbrotr status relay <url>` shows one relay's sockets and limits:
 
@@ -634,6 +645,10 @@ Setup: real sockets, real engines, the real binary built with `test-dial`, which
 | 6 | `id_index` rebuild at 10 × live | live p95 ≤ 5 s |
 | 7 | ClickHouse data on an 8 GiB volume | history guard: credit 0 within 2 ticks and the live subscriptions of the relays above the sole-source value closed; collection guard: every live subscription closed (none held unread), 0 inserts rejected; `prune --before` frees space under the collection guard; space freed: resume under 60 s and every gap returns as `req` (row 0) |
 
+<a id="credit-settles"></a>**Credit settles within 5 min inside 25%.** One meaning wherever a row says it: in each window of 3,600 s from the start of the load (the start of history, or `RUN_START` of a run), the governor's credit samples of the 10 s tick after the first 300 s of the window each lie within ±25% of the median of those samples. The measure `credit_spread` is the largest |sample − median| ÷ median over the windows; it passes at most 0.25.
+
+A held-out script that needs relays with events it made itself runs the replay server on a file of events ([code.md#replay-serve](code.md#replay-serve)) beside an installation of the `test-dial` build; no script sends an event to a public relay.
+
 Next to it:
 
 - **Crash drill** ([code.md#crash-drill](code.md#crash-drill), [../EXIT.md#v0.2](../EXIT.md#v0.2) row 3): 20 cycles at 10 × live, each ended by the loss of the page cache. At v0.2, after each cycle: no acknowledged event is lost, every locator gap is inside a marked day, and the start repair left no cursor ahead of its sessions. From v0.3, after maintain's repair: `id_index` covers every acknowledged event (a row of the v0.3 exit). From v0.4: every statistics table equals its rebuild. `kill -9` alone does not test fsync.
@@ -666,7 +681,7 @@ row  test                               result
 1    1 x and 10 x live                  PASS   1 x: collector 0.31 core, clickhouse 1.4 · 10 x: p95 3.1 s, chain 31%, parts 58, 0 pauses
 2    saturation                         PASS   6,016 ≥ 3,858 events/s · 138,900 ≥ 135,000 sightings/s · oom_kill 0
 …
-report target/loadtest/2026-12-09T1042Z/report.md · metrics.parquet
+report .git/loadtest/2026-12-09T1042Z/report.md · metrics.parquet
 ```
 
 The output above fixes the content of the report: one line per step with the stage measures, the first stage that saturates, then the verdict per row. Its numbers are invented until the test runs. Read pauses at the 100 × step are expected: it is past saturation; row 0 still passes there, because each pause ends its live session and the gap returns as `req`.

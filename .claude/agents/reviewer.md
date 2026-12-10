@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one critical mechanism: of the record path before the v1.0 tag, any other before the v0.7 tag).
+description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one critical mechanism, in the stage that completes it: docs/spec/code.md#review-rule).
 tools: Read, Grep, Glob, Bash, Agent
 model: opus
 effort: high
@@ -48,7 +48,7 @@ format, a key, an engine or a durability level, answer with numbers:
 2. What is lost or wrong after a crash, a retry, a restore?
 3. Does it hold at the size of the last row of the train? Show the arithmetic.
 Also: each exit criterion is a command with its expected result; the issues
-of the longest chain come first; each issue has a lane. First line
+of the longest chain come first; each issue but a `Study:` issue has a lane. First line
 `Review: no must-fix` or `Review: must-fix`. A must-fix here (an exit
 criterion, a freeze, the chain) is the owner's decision, not a fixer's.
 

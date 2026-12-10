@@ -5,20 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Documents and API · BigBrotr specimen</title>
 <link rel="icon" href="system/mark/favicon.svg">
+<link rel="preload" href="system/fonts/AtkinsonHyperlegibleNext.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="system/fonts/IosevkaFixed-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="system/tokens.css">
 <link rel="stylesheet" href="system/base.css">
+<link rel="stylesheet" href="system/signs.css">
 <link rel="stylesheet" href="system/specimen.css">
 <link rel="stylesheet" href="system/docs.css">
+<meta property="og:title" content="Documents and API · BigBrotr specimen">
+<meta property="og:image" content="https://bigbrotr.github.io/bigbrotr/study/system/mark/share.png">
 </head>
 <body>
+<!-- signs --><svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><symbol id="s-lens-full" viewBox="0 0 12 12"><path d="M11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11Q5.01 11 4.09 10.62Q3.17 10.24 2.46 9.54Q1.76 8.83 1.38 7.91Q1 6.99 1 6Q1 5.01 1.38 4.09Q1.76 3.17 2.46 2.46Q3.17 1.76 4.09 1.38Q5.01 1 6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Z"/></symbol><symbol id="s-lens-half" viewBox="0 0 12 12"><path d="M9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11L6 9.5Q5.3 9.5 4.66 9.23Q4.02 8.97 3.52 8.48Q3.03 7.98 2.76 7.34Q2.5 6.7 2.5 6Q2.5 5.3 2.76 4.66Q3.03 4.02 3.52 3.52Q4.02 3.03 4.66 2.76Q5.3 2.5 6 2.5L6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54ZM6 2.5L6 9.5Q6.7 9.5 7.34 9.23Q7.98 8.97 8.48 8.48Q8.97 7.98 9.23 7.34Q9.5 6.7 9.5 6Q9.5 5.3 9.23 4.66Q8.97 4.02 8.48 3.52Q7.98 3.03 7.34 2.76Q6.7 2.5 6 2.5Z"/></symbol><symbol id="s-lens-ring" viewBox="0 0 12 12"><path d="M9.54 9.54Q8.83 10.24 7.91 10.62Q6.99 11 6 11Q5.01 11 4.09 10.62Q3.17 10.24 2.46 9.54Q1.76 8.83 1.38 7.91Q1 6.99 1 6Q1 5.01 1.38 4.09Q1.76 3.17 2.46 2.46Q3.17 1.76 4.09 1.38Q5.01 1 6 1Q6.99 1 7.91 1.38Q8.83 1.76 9.54 2.46Q10.24 3.17 10.62 4.09Q11 5.01 11 6Q11 6.99 10.62 7.91Q10.24 8.83 9.54 9.54ZM8.48 3.52Q7.98 3.03 7.34 2.76Q6.7 2.5 6 2.5Q5.3 2.5 4.66 2.76Q4.02 3.03 3.52 3.52Q3.03 4.02 2.76 4.66Q2.5 5.3 2.5 6Q2.5 6.7 2.76 7.34Q3.03 7.98 3.52 8.48Q4.02 8.97 4.66 9.23Q5.3 9.5 6 9.5Q6.7 9.5 7.34 9.23Q7.98 8.97 8.48 8.48Q8.97 7.98 9.23 7.34Q9.5 6.7 9.5 6Q9.5 5.3 9.23 4.66Q8.97 4.02 8.48 3.52Z"/></symbol><symbol id="s-lens-dots" viewBox="0 0 12 12"><path d="M5 10Q5 10.41 4.71 10.71Q4.41 11 4 11Q3.59 11 3.29 10.71Q3 10.41 3 10Q3 9.59 3.29 9.29Q3.59 9 4 9Q4.41 9 4.71 9.29Q5 9.59 5 10ZM3 8Q3 8.41 2.71 8.71Q2.41 9 2 9Q1.59 9 1.29 8.71Q1 8.41 1 8Q1 7.59 1.29 7.29Q1.59 7 2 7Q2.41 7 2.71 7.29Q3 7.59 3 8ZM11 8Q11 8.41 10.71 8.71Q10.41 9 10 9Q9.59 9 9.29 8.71Q9 8.41 9 8Q9 7.59 9.29 7.29Q9.59 7 10 7Q10.41 7 10.71 7.29Q11 7.59 11 8ZM9 10Q9 10.41 8.71 10.71Q8.41 11 8 11Q7.59 11 7.29 10.71Q7 10.41 7 10Q7 9.59 7.29 9.29Q7.59 9 8 9Q8.41 9 8.71 9.29Q9 9.59 9 10ZM5 2Q5 2.41 4.71 2.71Q4.41 3 4 3Q3.59 3 3.29 2.71Q3 2.41 3 2Q3 1.59 3.29 1.29Q3.59 1 4 1Q4.41 1 4.71 1.29Q5 1.59 5 2ZM3 4Q3 4.41 2.71 4.71Q2.41 5 2 5Q1.59 5 1.29 4.71Q1 4.41 1 4Q1 3.59 1.29 3.29Q1.59 3 2 3Q2.41 3 2.71 3.29Q3 3.59 3 4ZM9 2Q9 2.41 8.71 2.71Q8.41 3 8 3Q7.59 3 7.29 2.71Q7 2.41 7 2Q7 1.59 7.29 1.29Q7.59 1 8 1Q8.41 1 8.71 1.29Q9 1.59 9 2ZM11 4Q11 4.41 10.71 4.71Q10.41 5 10 5Q9.59 5 9.29 4.71Q9 4.41 9 4Q9 3.59 9.29 3.29Q9.59 3 10 3Q10.41 3 10.71 3.29Q11 3.59 11 4Z"/></symbol><symbol id="s-mark-ok" viewBox="0 0 12 12"><path d="M10.39 2.36Q10.65 2.63 10.65 3Q10.65 3.34 10.43 3.59L5.47 9.55Q5.43 9.59 5.39 9.64Q5.12 9.9 4.75 9.9Q4.38 9.9 4.11 9.64L1.61 7.14Q1.35 6.87 1.35 6.5Q1.35 6.13 1.61 5.87Q1.88 5.6 2.25 5.6Q2.62 5.6 2.89 5.86L4.69 7.67L9.03 2.45Q9.07 2.41 9.11 2.36Q9.38 2.1 9.75 2.1Q10.12 2.1 10.39 2.36Z"/></symbol><symbol id="s-mark-err" viewBox="0 0 12 12"><path d="M2.61 3.89Q2.35 3.62 2.35 3.25Q2.35 2.88 2.62 2.62Q2.88 2.35 3.25 2.35Q3.62 2.35 3.89 2.61L6 4.73L8.11 2.61Q8.38 2.35 8.75 2.35Q9.12 2.35 9.38 2.62Q9.65 2.88 9.65 3.25Q9.65 3.62 9.39 3.89L7.27 6L9.39 8.11Q9.65 8.38 9.65 8.75Q9.65 9.12 9.38 9.38Q9.12 9.65 8.75 9.65Q8.38 9.65 8.11 9.39L6 7.27L3.89 9.39Q3.62 9.65 3.25 9.65Q2.88 9.65 2.62 9.38Q2.35 9.12 2.35 8.75Q2.35 8.38 2.61 8.11L4.73 6Z"/></symbol><symbol id="s-mark-warn" viewBox="0 0 12 12"><path d="M7 2L7 6.75Q7 7.16 6.71 7.46Q6.41 7.75 6 7.75Q5.59 7.75 5.29 7.46Q5 7.16 5 6.75L5 2Q5 1.59 5.29 1.29Q5.59 1 6 1Q6.41 1 6.71 1.29Q7 1.59 7 2ZM7 9.75Q7 10.16 6.71 10.46Q6.41 10.75 6 10.75Q5.59 10.75 5.29 10.46Q5 10.16 5 9.75Q5 9.34 5.29 9.04Q5.59 8.75 6 8.75Q6.41 8.75 6.71 9.04Q7 9.34 7 9.75Z"/></symbol><symbol id="s-arrow-right" viewBox="0 0 12 12"><path d="M6.31 3.44Q6.12 3.26 6.12 3Q6.12 2.74 6.3 2.56Q6.49 2.38 6.75 2.38Q7.01 2.38 7.19 2.56L10.69 6.06Q10.88 6.24 10.88 6.5Q10.88 6.76 10.69 6.94L7.19 10.44Q7.01 10.62 6.75 10.62Q6.49 10.62 6.3 10.44Q6.12 10.26 6.12 10Q6.12 9.74 6.31 9.56L8.74 7.12L1.75 7.12Q1.49 7.12 1.31 6.94Q1.12 6.76 1.12 6.5Q1.12 6.24 1.31 6.06Q1.49 5.88 1.75 5.88L8.74 5.88Z"/></symbol><symbol id="s-arrow-down" viewBox="0 0 12 12"><path d="M6.94 1.31Q7.12 1.49 7.12 1.75L7.12 8.74L9.56 6.31Q9.74 6.12 10 6.12Q10.26 6.12 10.44 6.3Q10.62 6.49 10.62 6.75Q10.62 7.01 10.44 7.19L6.94 10.69Q6.76 10.88 6.5 10.88Q6.24 10.88 6.06 10.69L2.56 7.19Q2.38 7.01 2.38 6.75Q2.38 6.49 2.56 6.3Q2.74 6.12 3 6.12Q3.26 6.12 3.44 6.31L5.88 8.74L5.88 1.75Q5.88 1.49 6.06 1.31Q6.24 1.12 6.5 1.12Q6.76 1.12 6.94 1.31Z"/></symbol><symbol id="s-arrow-left" viewBox="0 0 12 12"><path d="M5.69 2.56Q5.88 2.74 5.88 3Q5.88 3.26 5.69 3.44L3.26 5.88L10.25 5.88Q10.51 5.88 10.7 6.06Q10.88 6.24 10.88 6.5Q10.88 6.76 10.7 6.94Q10.51 7.12 10.25 7.12L3.26 7.12L5.69 9.56Q5.88 9.74 5.88 10Q5.88 10.26 5.7 10.44Q5.51 10.62 5.25 10.62Q4.99 10.62 4.81 10.44L1.31 6.94Q1.12 6.76 1.12 6.5Q1.12 6.24 1.31 6.06L4.81 2.56Q4.99 2.38 5.25 2.38Q5.51 2.38 5.69 2.56Z"/></symbol><symbol id="s-arrow-up" viewBox="0 0 12 12"><path d="M6.94 1.31L10.44 4.81Q10.62 4.99 10.62 5.25Q10.62 5.51 10.44 5.7Q10.26 5.88 10 5.88Q9.74 5.88 9.56 5.69L7.12 3.26L7.12 10.25Q7.12 10.51 6.94 10.7Q6.76 10.88 6.5 10.88Q6.24 10.88 6.06 10.7Q5.88 10.51 5.88 10.25L5.88 3.26L3.44 5.69Q3.26 5.88 3 5.88Q2.74 5.88 2.56 5.7Q2.38 5.51 2.38 5.25Q2.38 4.99 2.56 4.81L6.06 1.31Q6.24 1.12 6.5 1.12Q6.76 1.12 6.94 1.31Z"/></symbol><symbol id="s-star" viewBox="0 0 12 12"><path d="M6 1.25L7.29 4.72L10.99 4.88L8.09 7.18L9.09 10.75L6 8.7L2.91 10.75L3.91 7.18L1.01 4.88L4.71 4.72Z"/></symbol></svg><!-- /signs -->
 <header class="bar"><div class="in">
-  <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="26 9 47 87" aria-hidden="true" focusable="false"><path fill="currentColor" d="M41 96H26.25C29.25 88.75 30 85.5 30 73.75C30 63.5 26 53.5 26 46.75C26 41.25 30.5 35.75 40 35.75C54 35.75 50.45 41.5 55.25 44.5C59.25 47 70.75 45.5 70.75 48.25C70.75 51 67.5 51.5 65 51.5C59 51.8 53 52.15 51 52.25C40.07 52.84 40.45 69.23 40.85 86.32C40.92 89.56 41 92.82 41 96ZM29.64 9.73 71.07 20.09C72.01 20.33 72.58 21.28 72.35 22.22C72.33 22.27 72.32 22.33 72.3 22.38C71.48 24.67 69.82 26.47 67.76 27.51L66.85 27.28C68.89 26.2 70.49 24.32 71.16 21.94C71.16 21.94 71.17 21.93 71.17 21.92C71.27 21.52 71.02 21.11 70.62 21.01L69.77 20.8C68.56 20.5 67.35 20.71 66.36 21.3L59.68 25.31C58.8 25.84 57.72 26.03 56.65 25.76L27.45 18.47C26.92 18.33 26.59 17.79 26.73 17.25L28.42 10.46C28.56 9.93 29.1 9.6 29.64 9.73ZM29.52 20.53 56.9 27.37C56.11 30.14 56.84 32.79 58.65 33.45C60.6 34.16 63.06 32.31 64.14 29.33C64.92 27.21 64.79 25.09 63.95 23.78L66.59 22.2C67.06 24.15 66.9 26.58 66.02 29.01C65.33 30.89 64.31 32.49 63.13 33.67L63.16 33.64C62.32 34.47 61.08 34.86 59.85 34.55L31.88 27.56C29.47 26.96 28 24.51 28.61 22.1L28.91 20.89C28.98 20.62 29.25 20.46 29.52 20.53ZM48.75 44.25C48.75 42.46 47.29 41 45.5 41C43.71 41 42.25 42.46 42.25 44.25C42.25 46.04 43.71 47.5 45.5 47.5C47.29 47.5 48.75 46.04 48.75 44.25ZM44.01 32.14C43.7 32.65 43.14 33 42.5 33H41.75V34.25H38.5V33H38C37.59 33 37.25 32.66 37.25 32.25V30.45ZM63.12 25.15C63.66 26.48 63.36 28.54 62.37 30.15C61.39 31.76 59.99 32.5 58.97 31.95C57.95 31.4 57.58 29.7 58.07 27.82C58.1 27.48 58.62 27.51 58.59 27.86C58.31 29.06 58.6 30.14 59.3 30.51C60.01 30.88 60.95 30.43 61.6 29.43C62.26 28.42 62.46 27.1 62.09 26.21C61.39 25.53 62.41 24.47 63.12 25.15Z"/></svg>BigBrotr</a>
+  <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12.42 32H3.22C2.61 29.18 2 26.62 2 24.55C2 21.17 4.77 17.78 10.62 17.78C19.23 17.78 17.05 21.32 20 23.17C22.46 24.71 29.54 23.78 29.54 25.48C29.54 27.17 27.54 27.48 26 27.48C25.38 27.48 21.08 27.54 19.08 27.54C15.73 27.54 13.64 29.19 12.42 32ZM3.93 1.77 29.43 8.15C30.01 8.29 30.36 8.88 30.21 9.46C30.21 9.49 30.19 9.53 30.18 9.56C29.68 10.97 28.66 12.07 27.39 12.71L26.64 12.53C26.56 12.89 26.45 13.27 26.32 13.64C25.9 14.79 25.27 15.78 24.54 16.51L24.56 16.49C24.04 17 23.28 17.24 22.52 17.05L5.31 12.75C3.83 12.37 2.93 10.87 3.3 9.39L3.47 8.68C3.51 8.51 3.68 8.41 3.85 8.45L20.7 12.67C20.23 14.36 20.68 15.96 21.79 16.37C22.98 16.8 24.5 15.67 25.17 13.83C25.64 12.53 25.56 11.22 25.05 10.42L26.67 9.44C26.87 10.29 26.88 11.27 26.69 12.3C27.75 11.74 28.61 10.8 29.05 9.62C29.06 9.6 29.06 9.58 29.07 9.57C29.13 9.32 28.98 9.07 28.73 9.01L28.16 8.86C27.42 8.68 26.67 8.81 26.06 9.17L22.46 11.33C21.92 11.66 21.26 11.78 20.6 11.61L2.6 7.11C2.27 7.03 2.07 6.69 2.15 6.36L3.18 2.22C3.27 1.89 3.6 1.69 3.93 1.77ZM16 23.02C16 21.91 15.1 21.02 14 21.02C12.9 21.02 12 21.91 12 23.02C12 24.12 12.9 25.02 14 25.02C15.1 25.02 16 24.12 16 23.02ZM12.12 15.48H12.92V16.78H8.62V14.6Z"/></svg>BigBrotr</a>
   <nav aria-label="Specimen pages"><a href="index.html">Overview</a><a href="foundations.html">Foundations</a><a href="terminal.html">Terminal</a><a href="web.html">Web</a><a href="data.html"><span class="l">Data graphics</span><span class="s">Data</span></a><a href="docs.html" aria-current="page"><span class="l">Documents and API</span><span class="s">Docs</span></a><a href="names.html"><span class="l">Names and interfaces</span><span class="s">Names</span></a></nav>
-  <span class="end">specimen · stage 1</span>
+  <span class="end"><a href="../index.html">specimen</a></span>
 </div></header>
 <main class="page">
   <div class="hero">
-    <p class="over">Documents and API</p>
+    <p class="over">BigBrotr specimen&nbsp;· documents and API</p>
     <h1>Where a person learns the product</h1>
     <p class="lede">The documents site teaches how to install, configure, run and query. The binary serves its own API reference at <code>/docs</code>, made from <code>/openapi.json</code>. The API answers in JSON that a person can read in a terminal. The README is the first page most people see. All four use the same names as the command line, the SQL views and the configuration file.</p>
     <p class="lede">Every page below is a real HTML file, shown in a real viewport. Each frame has a link that opens the page alone. Every number is a mockup.</p>
@@ -37,37 +43,37 @@
   <p class="lede">One real page, whole: <a href="product/docs-article.html">Storage levels and provenance</a>, in the section Configure. Static HTML built from Markdown in <code>docs/</code>, one set of pages per release, no script. Three columns from 1100 px: the pages, the text at reading size in one measure, and "on this page".</p>
 
   <!-- frames:docs-article -->
-  <!-- Frame heights (--h): the height of the page at that width, measured with Playwright (document.documentElement.scrollHeight, with the viewport as tall as the page), plus 2 %. tools/frames.py writes them. -->
-  <div class="frames bleed"><div class="frame wide" style="--h:5655px"><p class="label"><span>/docs/configure/levels · 1400 px · dark</span><a href="product/docs-article.html?theme=dark">open alone</a></p><div class="view"><iframe src="product/docs-article.html?theme=dark" title="Documents page, 1400 px, dark"></iframe></div></div></div>
-  <div class="frames bleed"><div class="frame narrow" style="--h:7671px"><p class="label"><span>/docs/configure/levels · 390 px · light</span><a href="product/docs-article.html?theme=light">open alone</a></p><div class="view"><iframe src="product/docs-article.html?theme=light" title="Documents page, 390 px, light"></iframe></div></div></div>
+  <!-- Frame heights (--h): the height of the page at that width, measured with Playwright (document.documentElement.scrollHeight, with the viewport as tall as the page), with no slack. tools/frames.py writes them. -->
+  <div class="frames bleed"><div class="frame wide" style="--h:6135px"><p class="label"><span><span class="d">/docs/configure/levels</span>&nbsp;· 1400 px&nbsp;· dark<span class="at"><span class="s88">, shown at 88 %</span><span class="s78">, shown at 78 %</span><span class="s67">, shown at 67 %</span><span class="s57">, shown at 57 %</span><span class="s42">, shown at 42 %</span><span class="s0">, not drawn on a narrow screen</span></span></span><a href="product/docs-article.html?theme=dark">open alone</a></p><div class="view"><iframe src="product/docs-article.html?theme=dark" title="Documents page, 1400 px, dark"></iframe></div></div></div>
+  <div class="frames bleed"><div class="frame narrow" style="--h:7354px;--hn:8215px"><p class="label"><span><span class="d">/docs/configure/levels</span><span class="px">&nbsp;· 390 px</span>&nbsp;· light</span><a href="product/docs-article.html?theme=light">open alone</a></p><div class="view"><iframe src="product/docs-article.html?theme=light" title="Documents page, 390 px, light"></iframe></div></div></div>
   <p class="cap">The whole page, at 1400 px in the dark theme and at 390 px in the light theme. At 390 px, "Show" at the top opens the list of pages.</p>
   <!-- /frames:docs-article -->
 
   <h3>What the page is made of</h3>
-  <ul class="how">
-    <li><span>The pages, in five sections</span><span>Start, Configure, Run, Query, Reference. The current page has the violet rule and a soft ground. A page added in this release carries "since v0.4".</span></li>
-    <li><span>The head</span><span>Where the page is, the title, a one-paragraph summary that answers the page alone, and the facts of the page: the release it describes, the names it covers, the day it changed.</span></li>
-    <li><span>Running text</span><span><code>--text-lg</code> (16 px) at <code>--lh-read</code> (1.6), at most <code>--measure</code> (68 characters). A section starts with a hairline and a heading; a hash after the heading links to it.</span></li>
-    <li><span>A procedure</span><span>Numbered steps with a hairline between them. Each step starts with the action in bold, then says why, then shows the command or the file. Output appears where the step makes it.</span></li>
-    <li><span>A file</span><span>The file name in mono and the language over the code. "excerpt" when the file is longer. The code sits on the inset ground with the four token colours, small, so it does not shout.</span></li>
-    <li><span>A terminal session</span><span>The night picture of the terminal page: the prompt cannot be selected, so a copy takes only the command. The output is the real form of the command, with its marks.</span></li>
-    <li><span>A note and a warning</span><span>The notice of the base: <code>·</code> for a note, <code>!</code> for a warning. The first sentence is bold and says the thing; the rest says why.</span></li>
-    <li><span>"since v0.4"</span><span>The tag of the base with the release in mono, after a heading, a step or a page name. Only for things that arrived after v0.3, the first release to install.</span></li>
-    <li><span>Previous, next, edit</span><span>Two links on one ink rule, then the file of the page in the repository and a link to open an issue.</span></li>
-    <li><span>The footer</span><span>The release that the page describes, the other releases, the commit it was built from.</span></li>
-  </ul>
+  <dl class="how">
+    <dt>The pages, in five sections</dt><dd>Start, Configure, Run, Query, Reference. The current page has the violet rule and a soft ground. A page added in this release carries "since v0.4".</dd>
+    <dt>The head</dt><dd>Where the page is, the title, a one-paragraph summary that answers the page alone, and the facts of the page: the release it describes, the names it covers, the day it changed.</dd>
+    <dt>Running text</dt><dd><code>--text-lg</code> (16 px) on lines of <code>--lh-read</code> (26 px), at most <code>--measure</code> wide (about 70 characters). A section starts with a hairline and a heading; a hash after the heading links to it.</dd>
+    <dt>A procedure</dt><dd>Numbered steps with a hairline between them. Each step starts with the action in bold, then says why, then shows the command or the file. Output appears where the step makes it.</dd>
+    <dt>A file</dt><dd>The file name in mono and the language over the code. "excerpt" when the file is longer. The code sits on the inset ground in two tones, ink for the code and muted for a comment, small, so it does not shout.</dd>
+    <dt>A terminal session</dt><dd>The night picture of the terminal page: the prompt cannot be selected, so a copy takes only the command. The output is the real form of the command, with its marks.</dd>
+    <dt>A note and a warning</dt><dd>The notice of the base: a plain note has no mark, a warning starts with its mark. The first sentence is bold and says the thing; the rest says why.</dd>
+    <dt>"since v0.4"</dt><dd>The tag of the base with the release in mono, after a heading, a step or a page name. Only for things that arrived after v0.3, the first release to install.</dd>
+    <dt>Previous, next, edit</dt><dd>Two links on one ink rule, then the file of the page in the repository and a link to open an issue.</dd>
+    <dt>The footer</dt><dd>The release that the page describes, the other releases, the commit it was built from.</dd>
+  </dl>
 
   <h3>How a document names a thing</h3>
   <p>Always in mono, always the exact name a person can copy, never translated, plural or shortened. The first time a name appears in a section, it links to its reference entry. The form of the name says what it is, so no icon is needed.</p>
   <div class="scroll-x"><table class="spec">
     <thead><tr><th>Thing</th><th>Written</th><th>Links to</th></tr></thead>
     <tbody>
-      <tr><td>A command</td><td><code>bigbrotr prune</code>, with flags only when they matter: <code>bigbrotr prune --kind 4 --to lean</code></td><td>Reference, Command line, <code>#prune</code></td></tr>
-      <tr><td>A configuration key</td><td>The table and the key with a dot: <code>collect.provenance</code>, the same form that <code>config check --json</code> prints. In a file, the TOML form.</td><td>Reference, Configuration keys, <code>#collect.provenance</code></td></tr>
-      <tr><td>An API path</td><td>The method word and the path, parameters in braces: <code>GET /v1/events/{id}/sightings</code></td><td><code>/docs#get-v1-events-id-sightings</code>, on the installation and in the documents</td></tr>
-      <tr><td>A SQL view or column</td><td><code>bb.sighting</code>, <code>bb.event.level</code></td><td>Reference, SQL views, <code>#bb.sighting</code></td></tr>
-      <tr><td>An error type</td><td><code>query_too_broad</code></td><td><code>/docs/problems#query_too_broad</code></td></tr>
-      <tr><td>A closed-list value</td><td><code>not_seen</code> in a sentence about the record; "not seen" in words for people</td><td>no link: the field that holds it explains it</td></tr>
+      <tr><td>A command</td><td data-label="Written"><code>bigbrotr prune</code>, with flags only when they matter: <code>bigbrotr prune --kind 4 --to lean</code></td><td data-label="Links to">Reference, Command line, <code>#prune</code></td></tr>
+      <tr><td>A configuration key</td><td data-label="Written">The table and the key with a dot: <code>collect.provenance</code>, the same form that <code>config check --json</code> prints. In a file, the TOML form.</td><td data-label="Links to">Reference, Configuration keys, <code>#collect.provenance</code></td></tr>
+      <tr><td>An API path</td><td data-label="Written">The method word and the path, parameters in braces: <code>GET /v1/events/{id}/sightings</code></td><td data-label="Links to"><code>/docs#get-v1-events-id-sightings</code>, on the installation and in the documents</td></tr>
+      <tr><td>A SQL view or column</td><td data-label="Written"><code>bb.sighting</code>, <code>bb.event.level</code></td><td data-label="Links to">Reference, SQL views, <code>#bb.sighting</code></td></tr>
+      <tr><td>An error type</td><td data-label="Written"><code>query_too_broad</code></td><td data-label="Links to"><code>/docs/problems#query_too_broad</code></td></tr>
+      <tr><td>A closed-list value</td><td data-label="Written"><code>not_seen</code> in a sentence about the record; "not seen" in words for people</td><td data-label="Links to">no link: the field that holds it explains it</td></tr>
     </tbody>
   </table></div>
 
@@ -75,8 +81,8 @@
   <div class="scroll-x"><table class="spec">
     <thead><tr><th>Choice</th><th>Decision</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td>The pages at 390 px</td><td>A closed details element at the top. Its summary says where you are ("Configure / Storage levels and provenance"); one tap opens the full list in two columns.</td><td>A list at the top pushes the text down by two screens on every page. The details element needs no script. It is the same element at every width: on wide screens <code>::details-content</code> shows it always open, so the page has one list, not two. A browser without that selector shows the toggle on wide screens too: nothing is lost.</td></tr>
-      <tr><td>Search</td><td>No search field on the documents site. Reference has an "Index of names": every command, key, path, view, error type and word, each linked to its entry. The API reference is one page.</td><td>Search on a static site needs a script or a server. The things people look for are names, and a list of names with the browser's find answers that without either.</td></tr>
+      <tr><td>The pages at 390 px</td><td data-label="Decision">A closed details element at the top. Its summary says where you are ("Configure / Storage levels and provenance"); one tap opens the full list in two columns.</td><td data-label="Why">A list at the top pushes the text down by two screens on every page. The details element needs no script. It is the same element at every width: on wide screens <code>::details-content</code> shows it always open, so the page has one list, not two. A browser without that selector shows the toggle on wide screens too: nothing is lost.</td></tr>
+      <tr><td>Search</td><td data-label="Decision">No search field on the documents site. Reference has an "Index of names": every command, key, path, view, error type and word, each linked to its entry. The API reference is one page.</td><td data-label="Why">Search on a static site needs a script or a server. The things people look for are names, and a list of names with the browser's find answers that without either.</td></tr>
     </tbody>
   </table></div>
   </section>
@@ -86,46 +92,47 @@
   <p class="lede"><code>serve</code> renders this page from <code>/openapi.json</code> at build time: plain HTML in the product style, no third-party viewer, no script, no request to another host. It uses the bar and the footer of the web interface, because it is a page of the same binary. All 16 paths are on one page, grouped by resource; each is a details element, and <a href="product/api-docs.html#get-v1-events-id-sightings"><code>GET /v1/events/{id}/sightings</code></a> is drawn open.</p>
 
   <!-- frames:api-docs -->
-  <div class="frames bleed"><div class="frame wide" style="--h:6735px"><p class="label"><span>/docs · 1400 px · light</span><a href="product/api-docs.html?theme=light">open alone</a></p><div class="view"><iframe src="product/api-docs.html?theme=light" title="API reference, 1400 px, light"></iframe></div></div></div>
-  <div class="frames bleed"><div class="frame narrow" style="--h:9460px"><p class="label"><span>/docs · 390 px · dark</span><a href="product/api-docs.html?theme=dark">open alone</a></p><div class="view"><iframe src="product/api-docs.html?theme=dark" title="API reference, 390 px, dark"></iframe></div></div></div>
+  <div class="frames bleed"><div class="frame wide" style="--h:7424px"><p class="label"><span><span class="d">/docs</span>&nbsp;· 1400 px&nbsp;· light<span class="at"><span class="s88">, shown at 88 %</span><span class="s78">, shown at 78 %</span><span class="s67">, shown at 67 %</span><span class="s57">, shown at 57 %</span><span class="s42">, shown at 42 %</span><span class="s0">, not drawn on a narrow screen</span></span></span><a href="product/api-docs.html?theme=light">open alone</a></p><div class="view"><iframe src="product/api-docs.html?theme=light" title="API reference, 1400 px, light"></iframe></div></div></div>
+  <div class="frames bleed"><div class="frame narrow" style="--h:8893px;--hn:9717px"><p class="label"><span><span class="d">/docs</span><span class="px">&nbsp;· 390 px</span>&nbsp;· dark</span><a href="product/api-docs.html?theme=dark">open alone</a></p><div class="view"><iframe src="product/api-docs.html?theme=dark" title="API reference, 390 px, dark"></iframe></div></div></div>
   <p class="cap">The whole page, at 1400 px in the light theme and at 390 px in the dark theme. One entry is open: <code>GET /v1/events/{id}/sightings</code>.</p>
   <!-- /frames:api-docs -->
 
   <h3>One entry, in the order a person asks</h3>
-  <ul class="how">
-    <li><span>The path line</span><span>The method word in a hairline frame, then the path in mono. A parameter in the path is underlined with dots. A path added after v0.3 has "since v0.4" on the right.</span></li>
-    <li><span>One sentence</span><span>What the path returns, in the words of the record. Closed, the entry shows only this line; open, it starts a block with the ink rule.</span></li>
-    <li><span>Parameters</span><span>Name (and where it goes), type, default, meaning. "required" is a word; a default is a value in mono.</span></li>
-    <li><span>Fields</span><span>Field, type, unit or form, meaning: the type and the unit are in their own columns, so they are found in one look. Nested fields are written in full (<code>items[].first_seen</code>) so the browser's find reaches them. What <code>null</code> means sits under the meaning, in small text.</span></li>
-    <li><span>Examples</span><span>The <code>curl</code> line to copy, then the real body. The id is set once in a shell variable, so the line fits and can be pasted.</span></li>
-    <li><span><code>null</code> and <code>0</code></span><span>A small table for the fields of this answer where the two differ.</span></li>
-    <li><span>Errors</span><span>Each status and type id this path can give, with when, linked to <code>/docs/problems</code>.</span></li>
-    <li><span>The same answer elsewhere</span><span>The command, the SQL and the web page that give the same rows.</span></li>
-  </ul>
+  <dl class="how">
+    <dt>The path line</dt><dd>The method word in a hairline frame, then the path in mono. A parameter in the path is underlined with dots. A path added after v0.3 has "since v0.4" on the right.</dd>
+    <dt>One sentence</dt><dd>What the path returns, in the words of the record. Closed, the entry shows only this line; open, it starts a block with the ink rule.</dd>
+    <dt>Parameters</dt><dd>Name (and where it goes), type, default, meaning. "required" is a word; a default is a value in mono.</dd>
+    <dt>Fields</dt><dd>Field, type, unit or form, meaning: the type and the unit are in their own columns, so they are found in one look. Nested fields are written in full (<code>items[].first_seen</code>) so the browser's find reaches them. What <code>null</code> means sits under the meaning, in small text.</dd>
+    <dt>Examples</dt><dd>The <code>curl</code> line to copy, then the real body. The id is set once in a shell variable, so the line fits and can be pasted.</dd>
+    <dt><code>null</code> and <code>0</code></dt><dd>A small table for the fields of this answer where the two differ.</dd>
+    <dt>Errors</dt><dd>Each status and type id this path can give, with when, linked to <code>/docs/problems</code>.</dd>
+    <dt>The same answer elsewhere</dt><dd>The command, the SQL and the web page that give the same rows.</dd>
+  </dl>
   </section>
 
   <!-- 3 ------------------------------------------------------------------ -->
   <section class="sec" id="problems"><h2><span class="n">3</span>Error types at <code>/docs/problems</code></h2>
   <p class="lede">The closed list of the 8 error types: status, when, the exit code of the command line, then one entry per type with its title, its own fields, its headers and what to do. The <code>type</code> of every error is the id of its entry here.</p>
   <!-- frames:api-problems -->
-  <div class="frames bleed"><div class="frame wide" style="--h:4305px"><p class="label"><span>/docs/problems · 1400 px · dark</span><a href="product/api-problems.html?theme=dark">open alone</a></p><div class="view"><iframe src="product/api-problems.html?theme=dark" title="Error types, 1400 px, dark"></iframe></div></div></div>
-  <div class="frames bleed"><div class="frame narrow" style="--h:6394px"><p class="label"><span>/docs/problems · 390 px · light</span><a href="product/api-problems.html?theme=light">open alone</a></p><div class="view"><iframe src="product/api-problems.html?theme=light" title="Error types, 390 px, light"></iframe></div></div></div>
+  <div class="frames bleed"><div class="frame wide" style="--h:4751px"><p class="label"><span><span class="d">/docs/problems</span>&nbsp;· 1400 px&nbsp;· dark<span class="at"><span class="s88">, shown at 88 %</span><span class="s78">, shown at 78 %</span><span class="s67">, shown at 67 %</span><span class="s57">, shown at 57 %</span><span class="s42">, shown at 42 %</span><span class="s0">, not drawn on a narrow screen</span></span></span><a href="product/api-problems.html?theme=dark">open alone</a></p><div class="view"><iframe src="product/api-problems.html?theme=dark" title="Error types, 1400 px, dark"></iframe></div></div></div>
+  <div class="frames bleed"><div class="frame narrow" style="--h:6067px;--hn:6535px"><p class="label"><span><span class="d">/docs/problems</span><span class="px">&nbsp;· 390 px</span>&nbsp;· light</span><a href="product/api-problems.html?theme=light">open alone</a></p><div class="view"><iframe src="product/api-problems.html?theme=light" title="Error types, 390 px, light"></iframe></div></div></div>
   <p class="cap">The whole page, at 1400 px in the dark theme and at 390 px in the light theme.</p>
   <!-- /frames:api-problems -->
   </section>
 
   <!-- 4 ------------------------------------------------------------------ -->
   <section class="sec" id="person"><h2><span class="n">4</span>The API as a person sees it</h2>
-  <p class="lede">What <code>curl</code> prints, as it prints it. The answers below are the answers of the specimen installation (BigBrotr 0.4.0, "now" is <span class="nowrap">2027-06-03</span> 09:14:03 UTC). <span class="tag mock">mockup</span></p>
+  <p class="lede">What <code>curl</code> prints, as it prints it. The answers below are the answers of the specimen installation (BigBrotr 0.4.0, "now" is <span class="d">2027-06-03 09:14:03 UTC</span>). <span class="tag mock">mockup</span></p>
 
   <h3>One event</h3>
   <div class="cshow">
     <div>
-<pre class="term cont"><span class="p">$&nbsp;</span>curl -si http://127.0.0.1:7070/v1/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+<!-- term:api-event:colour --><pre class="term cols-machine"><span class="p">$</span> id=5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+<span class="p">$</span> curl -si http://127.0.0.1:7070/v1/events/$id
 <b>HTTP/1.1 200 OK</b>
-<span class="dim">content-type: application/json
+content-type: application/json
 x-request-id: 01MQJ783ZGM9S346Q3D25VT4F5
-link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071&gt;; rel="alternate"; type="text/html"</span>
+link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071&gt;; rel="alternate"; type="text/html"
 
 {
   "event": {
@@ -133,12 +140,18 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
     "pubkey": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
     "created_at": 1812013900,
     "kind": 1,
-    "tags": [["t", "relay"], ["t", "raspberrypi"]],
-    "content": "Running a relay on a Raspberry Pi for a year: 2.1 M events, 41 GB, no downtime except two power cuts.",
+    "tags": [
+      ["e", "9e4a07c1b3d58f26a0e91c7b4d23f68e5a1c9d0b7e2f4a36c8d15b09e7a3f2c4", "", "root"],
+      ["p", "c4f15b2a7d93e8061fa2b4c7d0e9318a5b6c2f7e4d1a09b8c3e5f2a6d7b40e91"],
+      ["r", "https://relay-notes.example/raspberry-pi/power-cuts-and-a-small-ups-for-a-home-relay"],
+      ["t", "relay"],
+      ["t", "raspberrypi"]
+    ],
+    "content": "Running a relay on a Raspberry Pi for a year: 2.1 M events, 41 GB, no downtime except two power cuts.\n\n\u05de\u05de\u05e1\u05e8 \u05e2\u05dc Raspberry Pi \u05d1\u05de\u05e9\u05da \u05e9\u05e0\u05d4, \u05d1\u05dc\u05d9 \u05d4\u05e4\u05e1\u05e7\u05d5\u05ea.\n\u4e00\u5e74\u9593\u3001\u30e9\u30ba\u30d9\u30ea\u30fc\u30d1\u30a4\u3067\u30ea\u30ec\u30fc\u3092\u52d5\u304b\u3057\u307e\u3057\u305f\u3002",
     "sig": "a4abd4448c49562d828115d13a1fccea927f52b4d5459297f8b43e42da89238bc13626e43dcb38ddb082488927ec904fb42057443983e88585179d50551afe62"
   },
   "level": "full",
-  "content_bytes": 101,
+  "content_bytes": 237,
   "ins": "2027-06-03",
   "verified": "admission",
   "sightings": {
@@ -151,7 +164,7 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
   "expired": false,
   "replaced": false,
   "as_of": "2027-06-03T09:14:03.104Z"
-}</pre>
+}</pre><!-- /term -->
     </div>
     <div class="why">
       <h4>JSON for people</h4>
@@ -169,23 +182,23 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
   <h3>A page, and the next request</h3>
   <div class="cshow">
     <div>
-<pre class="term cont"><span class="p">$&nbsp;</span>id=5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
-<span class="p">$&nbsp;</span>u="http://127.0.0.1:7070/v1/events/$id/sightings?limit=3"
-<span class="p">$&nbsp;</span>q='.items[].relay, .next_cursor'
-<span class="p">$&nbsp;</span>curl -s "$u" | jq -c "$q"
+<!-- term:api-pages:colour --><pre class="term cols-machine"><span class="p">$</span> u="http://127.0.0.1:7070/v1/events/$id/sightings?limit=3"
+<span class="p">$</span> q='.items[].relay, .next_cursor'
+<span class="p">$</span> curl -s "$u" | jq -c "$q"
 "wss://relay.damus.io"
 "wss://nos.lol"
 "wss://relay.primal.net"
 "eyJrIjpbMTgxMjAxMzkwMTMyMiwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiN2MxYSJ9"
-<span class="p">$&nbsp;</span>curl -s "$u&amp;cursor=eyJrIjpbMTgxMjAxMzkwMTMyMiwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiN2MxYSJ9" | jq -c "$q"
+<span class="p">$</span> c=eyJrIjpbMTgxMjAxMzkwMTMyMiwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiN2MxYSJ9
+<span class="p">$</span> curl -s "$u&amp;cursor=$c" | jq -c "$q"
 "wss://nostr.wine"
 "wss://relay.snort.social"
 "ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion"
 "eyJrIjpbMTgxMjAxMzkxMjMxOCwid3M6Ly9veHRyZGV2YXY2NHo2NHliN3g2cmpnNG50enFqaGVkbTViNXpqcXVsdWdrbmh6cjQ2bnkycWJhZC5vbmlvbiJdLCJmIjoiN2MxYSJ9"
-<span class="p">$&nbsp;</span>curl -s "$u&amp;cursor=eyJrIjpbMTgxMjAxMzkxMjMxOCwid3M6Ly9veHRyZGV2YXY2NHo2NHliN3g2cmpnNG50enFqaGVkbTViNXpqcXVsdWdrbmh6cjQ2bnkycWJhZC5vbmlvbiJdLCJmIjoiN2MxYSJ9" \
-    | jq -c "$q"
+<span class="p">$</span> c=$(curl -s "$u&amp;cursor=$c" | jq -r .next_cursor)
+<span class="p">$</span> curl -s "$u&amp;cursor=$c" | jq -c "$q"
 "wss://offchain.pub"
-<b>null</b></pre>
+<b>null</b></pre><!-- /term -->
     </div>
     <div class="why">
       <h4>Pages</h4>
@@ -201,35 +214,41 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
   <h3>Three errors</h3>
   <div class="cshow">
     <div>
-<pre class="term cont"><span class="p">$&nbsp;</span>curl -si http://127.0.0.1:7070/v1/events/ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+<!-- term:api-errors:colour --><pre class="term cols-machine"><span class="p">$</span> missing=ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
+<span class="p">$</span> curl -si http://127.0.0.1:7070/v1/events/$missing
 <b>HTTP/1.1 404 Not Found</b>
-<span class="dim">content-type: application/problem+json
-x-request-id: 01MQJ785FA6CQ643DZVMXXQKFB</span>
+content-type: application/problem+json
+x-request-id: 01MQJ785FA6CQ643DZVMXXQKFB
 
 {
   "type": "not_found",
   "title": "No event with this id in the record",
   "status": 404,
-<span class="hang">  "detail": "The id index is complete up to 2027-06-03T09:13:58.000Z, 5 s behind as_of. The record holds 2,104 collected relays, history from 2026-01-01 (collect.since = \"2026-01-01\").",</span>  "fix": [],
+  "detail": "The id index is complete up to 2027-06-03T09:13:58.000Z. The record holds 2,104 collected relays, history from 2026-01-01 (collect.since = \"2026-01-01\").",
+  "fix": [],
   "request_id": "01MQJ785FA6CQ643DZVMXXQKFB"
-}</pre>
-<pre class="term cont"><span class="p">$&nbsp;</span>curl -si 'http://127.0.0.1:7070/v1/events?kinds=1&amp;since=1767225600'
+}
+
+<span class="p">$</span> curl -si 'http://127.0.0.1:7070/v1/events?kinds=1&amp;since=1767225600'
 <b>HTTP/1.1 422 Unprocessable Content</b>
-<span class="dim">content-type: application/problem+json
-x-request-id: 01MQJ7860TF5KZNWJ47TAN9ZT2</span>
+content-type: application/problem+json
+x-request-id: 01MQJ7860TF5KZNWJ47TAN9ZT2
 
 {
   "type": "query_too_broad",
   "title": "The filter needs more than one request budget",
   "status": 422,
-<span class="hang">  "detail": "kinds=[1] since 2026-01-01 has no read path inside a kind ordered by time; the plan reads all 216 M rows of events; the budget is 200 M rows or 10 s.",</span>  "budget": { "rows": 200000000, "time_seconds": 10 },
+  "detail": "kinds=[1] since 2026-01-01 has no read path inside a kind ordered by time; the plan reads all 216 M rows of events; the budget is 200 M rows or 10 s.",
+  "budget": { "rows": 200000000, "time_seconds": 10 },
   "fix": ["add authors", "add a single-letter tag such as #t", "narrow since and until to one day", "use SQL for scans"],
   "request_id": "01MQJ7860TF5KZNWJ47TAN9ZT2"
-}</pre>
-<pre class="term cont"><span class="p">$&nbsp;</span>curl -si "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=absent&amp;limit=1000"
+}
+
+<span class="p">$</span> curl -si \
+    "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=absent&amp;limit=1000"
 <b>HTTP/1.1 400 Bad Request</b>
-<span class="dim">content-type: application/problem+json
-x-request-id: 01MQJ7848MV37E3S3E28JT97KB</span>
+content-type: application/problem+json
+x-request-id: 01MQJ7848MV37E3S3E28JT97KB
 
 {
   "type": "invalid_filter",
@@ -242,7 +261,7 @@ x-request-id: 01MQJ7848MV37E3S3E28JT97KB</span>
   ],
   "fix": ["coverage=not_seen", "limit=500"],
   "request_id": "01MQJ7848MV37E3S3E28JT97KB"
-}</pre>
+}</pre><!-- /term -->
     </div>
     <div class="why">
       <h4>An error is a message</h4>
@@ -260,36 +279,36 @@ x-request-id: 01MQJ7848MV37E3S3E28JT97KB</span>
   <h3>A wrong error body and a right one</h3>
   <div class="cols-2">
     <div>
-      <p class="lab bad">✗ <span class="w">wrong</span></p>
+      <p class="exlab"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg> <span class="w">wrong</span></p>
 <pre class="code">{"error": "Bad Request", "code": 400,
  "message": "Oops! Invalid params, please check your request."}</pre>
-      <p class="dont">No id to compare: a script must parse an English sentence.</p>
-      <p class="dont">Which parameter? Which value? What form is right? No numbers.</p>
-      <p class="dont">"Oops", "please", an exclamation mark: words that say nothing.</p>
-      <p class="dont">No request id: the operator cannot find it in the logs.</p>
-      <p class="dont">The status again under another name, and on one line.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> No id to compare: a script must parse an English sentence.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> Which parameter? Which value? What form is right? No numbers.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> "Oops", "please", an exclamation mark: words that say nothing.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> No request id: the operator cannot find it in the logs.</p>
+      <p class="dont"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Do not:</span> The status again under another name, and on one line.</p>
     </div>
     <div>
-      <p class="lab good">✓ <span class="w">right</span></p>
+      <p class="exlab"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> <span class="w">right</span></p>
 <pre class="code">{
-  <span class="k">"type"</span>: <span class="s">"invalid_filter"</span>,
-  <span class="k">"title"</span>: <span class="s">"The request has invalid parameters"</span>,
-  <span class="k">"status"</span>: <span class="v">400</span>,
-  <span class="k">"detail"</span>: <span class="s">"1 of 2 parameters is invalid. Nothing was read."</span>,
-  <span class="k">"errors"</span>: [
+  "type": "invalid_filter",
+  "title": "The request has invalid parameters",
+  "status": 400,
+  "detail": "1 of 2 parameters is invalid. Nothing was read.",
+  "errors": [
     {
-      <span class="k">"parameter"</span>: <span class="s">"limit"</span>,
-      <span class="k">"value"</span>: <span class="s">"1000"</span>,
-      <span class="k">"rule"</span>: <span class="s">"an integer from 1 to 500"</span>
+      "parameter": "limit",
+      "value": "1000",
+      "rule": "an integer from 1 to 500"
     }
   ],
-  <span class="k">"fix"</span>: [<span class="s">"limit=500"</span>],
-  <span class="k">"request_id"</span>: <span class="s">"01MQJ787VWP1XPA7Z3DJ8FSSZ5"</span>
+  "fix": ["limit=500"],
+  "request_id": "01MQJ787VWP1XPA7Z3DJ8FSSZ5"
 }</pre>
-      <p class="do">A type id from a closed list, with an entry in <code>/docs/problems</code>.</p>
-      <p class="do">Each bad parameter with its value and the rule it breaks.</p>
-      <p class="do">The state left: "Nothing was read."</p>
-      <p class="do">A change to copy, and the id to report.</p>
+      <p class="do"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">Do:</span> A type id from a closed list, with an entry in <code>/docs/problems</code>.</p>
+      <p class="do"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">Do:</span> Each bad parameter with its value and the rule it breaks.</p>
+      <p class="do"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">Do:</span> The state left: "Nothing was read."</p>
+      <p class="do"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">Do:</span> A change to copy, and the id to report.</p>
     </div>
   </div>
 
@@ -297,11 +316,11 @@ x-request-id: 01MQJ7848MV37E3S3E28JT97KB</span>
   <p><code>/v1/…</code> always answers JSON, whatever <code>Accept</code> says, and never redirects. The page for people has its own address, <code>/events/{id}</code>; each points to the other. One address per form keeps scripts safe from HTML and keeps caches simple (no <code>vary: accept</code>).</p>
   <div class="cshow">
     <div>
-<pre class="term cont"><span class="p">$&nbsp;</span>curl -sI -H 'accept: text/html' http://127.0.0.1:7070/v1/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+<!-- term:api-accept-html:colour --><pre class="term cols-machine"><span class="p">$</span> curl -sI -H 'accept: text/html' http://127.0.0.1:7070/v1/events/$id
 <b>HTTP/1.1 200 OK</b>
 content-type: application/json
 x-request-id: 01MQJ788YYAWSH8VHTPRE95B9E
-link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071&gt;; rel="alternate"; type="text/html"</pre>
+link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071&gt;; rel="alternate"; type="text/html"</pre><!-- /term -->
     </div>
     <div class="why">
       <h4>Two addresses, linked both ways</h4>
@@ -311,22 +330,26 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
       </ul>
     </div>
   </div>
-  <p class="cap">The web page of the same event is shown whole on <a href="web.html#p-event">Web</a>. Here, the JSON answer in a browser:</p>
-  <div class="frames">
-    <div class="frame wbrowser"><div class="label"><span>/v1/events/5c8e04b7… · a browser with no JSON viewer</span></div>
-      <div class="browser"><div class="addr">127.0.0.1:7070/v1/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071</div>
-<pre>{
+  <p class="cap" style="margin-bottom:var(--s-3)">The web page of the same event is shown whole on <a href="web.html#p-event">Web</a>. Here, the JSON answer in a browser:</p>
+  <figure class="code"><figcaption><span>/v1/events/5c8e04b7…</span><span class="lang">JSON&nbsp;· in a browser with no JSON viewer</span></figcaption>
+<pre class="code">{
   "event": {
     "id": "5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071",
     "pubkey": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
     "created_at": 1812013900,
     "kind": 1,
-    "tags": [["t", "relay"], ["t", "raspberrypi"]],
-    "content": "Running a relay on a Raspberry Pi for a year: 2.1 M events, 41 GB, no downtime except two power cuts.",
+    "tags": [
+      ["e", "9e4a07c1b3d58f26a0e91c7b4d23f68e5a1c9d0b7e2f4a36c8d15b09e7a3f2c4", "", "root"],
+      ["p", "c4f15b2a7d93e8061fa2b4c7d0e9318a5b6c2f7e4d1a09b8c3e5f2a6d7b40e91"],
+      ["r", "https://relay-notes.example/raspberry-pi/power-cuts-and-a-small-ups-for-a-home-relay"],
+      ["t", "relay"],
+      ["t", "raspberrypi"]
+    ],
+    "content": "Running a relay on a Raspberry Pi for a year: 2.1 M events, 41 GB, no downtime except two power cuts.\n\n\u05de\u05de\u05e1\u05e8 \u05e2\u05dc Raspberry Pi \u05d1\u05de\u05e9\u05da \u05e9\u05e0\u05d4, \u05d1\u05dc\u05d9 \u05d4\u05e4\u05e1\u05e7\u05d5\u05ea.\n\u4e00\u5e74\u9593\u3001\u30e9\u30ba\u30d9\u30ea\u30fc\u30d1\u30a4\u3067\u30ea\u30ec\u30fc\u3092\u52d5\u304b\u3057\u307e\u3057\u305f\u3002",
     "sig": "a4abd4448c49562d828115d13a1fccea927f52b4d5459297f8b43e42da89238bc13626e43dcb38ddb082488927ec904fb42057443983e88585179d50551afe62"
   },
   "level": "full",
-  "content_bytes": 101,
+  "content_bytes": 237,
   "ins": "2027-06-03",
   "verified": "admission",
   "sightings": {
@@ -339,22 +362,21 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
   "expired": false,
   "replaced": false,
   "as_of": "2027-06-03T09:14:03.104Z"
-}</pre></div>
-      <p class="cap">Because the API always indents, the raw answer reads well even here.</p>
-    </div>
-  </div>
+}</pre>
+</figure>
+  <p class="cap">Because the API always indents, the raw answer reads well even here.</p>
 
   <h3>Versions</h3>
   <p>The path starts with <code>/v1</code>. Inside a version, the API only grows. A client ignores fields it does not know, and accepts a value of a closed list that it does not know.</p>
   <div class="scroll-x"><table class="spec">
     <thead><tr><th>Change</th><th>Inside <code>/v1</code></th><th>Example</th></tr></thead>
     <tbody>
-      <tr><td>A new field in an object</td><td class="pass">✓ yes</td><td>a new figure in the answer of a relay</td></tr>
-      <tr><td>A new path</td><td class="pass">✓ yes</td><td><code>POST /v1/events/query</code> and <code>GET /v1/count</code> in 0.4</td></tr>
-      <tr><td>A new query parameter whose default keeps the old answer</td><td class="pass">✓ yes</td><td><code>sort</code> on <code>/v1/relays</code></td></tr>
-      <tr><td>A new value in a list documented as open</td><td class="pass">✓ yes</td><td>a new <code>read_path</code></td></tr>
-      <tr><td>A new value in a closed list</td><td class="pass">✓ yes</td><td>a new <code>outcome</code> or a new error type; clients must accept a value they do not know</td></tr>
-      <tr><td>A rename, a removal, a new type, unit or meaning</td><td class="fail">✗ <code>/v2</code></td><td><code>first_seen</code> in ms as an integer</td></tr>
+      <tr><td>A new field in an object</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example">a new figure in the answer of a relay</td></tr>
+      <tr><td>A new path</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example"><code>POST /v1/events/query</code> and <code>GET /v1/count</code> in 0.4</td></tr>
+      <tr><td>A new query parameter whose default keeps the old answer</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example"><code>sort</code> on <code>/v1/relays</code></td></tr>
+      <tr><td>A new value in a list documented as open</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example">a new <code>read_path</code></td></tr>
+      <tr><td>A new value in a closed list</td><td class="pass" data-label="Inside /v1"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> yes</td><td data-label="Example">a new <code>outcome</code> or a new error type; clients must accept a value they do not know</td></tr>
+      <tr><td>A rename, a removal, a new type, unit or meaning</td><td class="fail" data-label="Inside /v1"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg> <code>/v2</code></td><td data-label="Example"><code>first_seen</code> in ms as an integer</td></tr>
     </tbody>
   </table></div>
   <p class="cap"><code>/v2</code> lives beside <code>/v1</code> for at least two releases. The OpenAPI file is generated from the code and committed; CI fails when the two differ.</p>
@@ -363,12 +385,12 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
   <div class="scroll-x"><table class="spec">
     <thead><tr><th>Header</th><th>When</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td><code>content-type</code></td><td>always</td><td><code>application/json</code> or <code>application/problem+json</code>: success and error are told apart before parsing.</td></tr>
-      <tr><td><code>x-request-id</code></td><td>always</td><td>A ULID. The same as <code>request_id</code> in an error and the id in the logs.</td></tr>
-      <tr><td><code>link</code></td><td>when a web page exists</td><td><code>rel="alternate"; type="text/html"</code>: the page for people.</td></tr>
-      <tr><td><code>retry-after</code></td><td>429, 503</td><td>Seconds to wait before the same request.</td></tr>
-      <tr><td><code>www-authenticate</code></td><td>401</td><td><code>Bearer</code>: how to send the token.</td></tr>
-      <tr><td><code>ratelimit-policy</code>, <code>ratelimit</code></td><td>only for a token with a quota</td><td>Rows per minute and what is left, as in the IETF draft.</td></tr>
+      <tr><td><code>content-type</code></td><td data-label="When">always</td><td data-label="Why"><code>application/json</code> or <code>application/problem+json</code>: success and error are told apart before parsing.</td></tr>
+      <tr><td><code>x-request-id</code></td><td data-label="When">always</td><td data-label="Why">A ULID. The same as <code>request_id</code> in an error and the id in the logs.</td></tr>
+      <tr><td><code>link</code></td><td data-label="When">when a web page exists</td><td data-label="Why"><code>rel="alternate"; type="text/html"</code>: the page for people.</td></tr>
+      <tr><td><code>retry-after</code></td><td data-label="When">429, 503</td><td data-label="Why">Seconds to wait before the same request.</td></tr>
+      <tr><td><code>www-authenticate</code></td><td data-label="When">401</td><td data-label="Why"><code>Bearer</code>: how to send the token.</td></tr>
+      <tr><td><code>ratelimit-policy</code>, <code>ratelimit</code></td><td data-label="When">only for a token with a quota</td><td data-label="Why">Rows per minute and what is left, as in the IETF draft.</td></tr>
     </tbody>
   </table></div>
   <p class="cap">Not sent: a header with the time of the data (it is <code>as_of</code> in the body, once) and cache headers (<code>as_of</code> moves with every epoch, about every 2 s).</p>
@@ -376,14 +398,44 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
 
   <!-- 5 ------------------------------------------------------------------ -->
   <section class="sec" id="readme"><h2><span class="n">5</span>The README</h2>
-  <p class="lede">The first page most people see, rendered by GitHub with GitHub Markdown only: no custom style exists there. The source is in <a href="README.sample.md"><code>design/study/README.sample.md</code></a> for stage 2. On the left, a neutral frame that imitates GitHub's rendering only as far as needed; on the right, the Markdown.</p>
+  <p class="lede">The first page most people see, rendered by GitHub with GitHub Markdown only: no custom style exists there. The source is in <a href="README.sample.md"><code>design/study/README.sample.md</code></a>. Above, the file drawn with GitHub's own faces, sizes and colours, in its light and its dark theme; below, the Markdown.</p>
+  <!-- palette-data -->
+  <style>
+  /* GitHub's own values (data, not this design): the faces, sizes and colours of a README on github.com */
+  .gh { --gh-fg: #1f2328; --gh-bg: #ffffff; --gh-muted: #59636e; --gh-line: #d1d9e0; --gh-code: #eff1f3; --gh-pre: #f6f8fa; --gh-link: #0969da; }
+  .gh.gh-dark { --gh-fg: #f0f6fc; --gh-bg: #0d1117; --gh-muted: #9198a1; --gh-line: #3d444d; --gh-code: #262c36; --gh-pre: #151b23; --gh-link: #4493f8; }
+  .gh > figcaption { margin-bottom: 8px; }
+  .gh-box { border: 1px solid var(--gh-line); border-radius: 6px; background: var(--gh-bg); color: var(--gh-fg); font: 400 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; min-width: 0; }
+  .gh-box > .gh-top { display: flex; justify-content: space-between; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--gh-line); font-size: 14px; line-height: 20px; font-weight: 600; }
+  .gh-box > .gh-top span + span { font-weight: 400; color: var(--gh-muted); }
+  .gh-box .md { padding: 32px; }
+  @media (max-width: 560px) { .gh-box .md { padding: 16px; } }
+  .gh-box .md > * { margin: 0 0 16px; }
+  .gh-box .md > :last-child { margin-bottom: 0; }
+  .gh-box .md h2 { font-size: 24px; line-height: 1.25; font-weight: 600; margin: 24px 0 16px; padding-bottom: 0.3em; border-bottom: 1px solid var(--gh-line); letter-spacing: 0; }
+  .gh-box .md ul { padding-left: 2em; }
+  .gh-box .md li + li { margin-top: 0.25em; }
+  .gh-box .md strong { font-weight: 600; }
+  .gh-box code, .gh-box pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+  .gh-box .md :not(pre) > code { font-size: 85%; padding: 0.2em 0.4em; border-radius: 6px; background: var(--gh-code); color: var(--gh-fg); white-space: break-spaces; }
+  .gh-box .md pre.code { font-size: 85%; line-height: 1.45; padding: 16px; border-radius: 6px; background: var(--gh-pre); color: var(--gh-fg); overflow-x: auto; }
+  .gh-box .md pre.code::before { content: none; }   /* GitHub draws no "scrolls sideways" line */
+  .gh-box a { color: var(--gh-link); text-decoration: none; }
+  .gh-box .md table { border-collapse: collapse; width: max-content; max-width: 100%; }
+  .gh-box .md th, .gh-box .md td { border: 1px solid var(--gh-line); padding: 6px 13px; text-align: left; vertical-align: top; }
+  .gh-box .md th { font-weight: 600; }
+  .gh-box .md tr:nth-child(2n) td { background: var(--gh-pre); }
+  .gh-box .md .scroll-x::before { content: none; }   /* GitHub draws no "scrolls sideways" line over a table either */
+  .gh-box .md > .scroll-x { margin-inline: -12px; }   /* the air of a box that scrolls (base.css) stays outside the column */
+  </style>
+  <!-- /palette-data -->
   <div class="gh-pair">
-    <div>
-      <p class="lab">as GitHub renders it</p>
-      <div class="gh">
+    <figure class="gh gh-light" data-check-skip="sizes fonts measure record contrast">
+      <figcaption>GitHub, light theme</figcaption>
+      <div class="gh-box">
         <div class="gh-top"><span>README.md</span><span>MIT license</span></div>
         <div class="md">
-          <p><picture><source media="(prefers-color-scheme: dark)" srcset="system/mark/lockup-dark.svg"><img src="system/mark/lockup.svg" alt="BigBrotr" height="56"></picture></p>
+          <p><img src="system/mark/lockup.svg" alt="BigBrotr" height="56"></p>
           <p>BigBrotr discovers, checks and archives the Nostr network on your own machine, and records which relay had each event, when, and how.</p>
           <p><strong>Status: design phase.</strong> There is no product code yet. The commands below show the first release to install (v0.3) as it is designed. They do not work today.</p>
           <h2>What it gives you</h2>
@@ -396,14 +448,14 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
           </ul>
           <h2>Quick start</h2>
           <p>You need Docker with Compose, and a Linux host with at least 8 GB of memory (estimate).</p>
-<pre>mkdir bigbrotr &amp;&amp; cd bigbrotr
+<pre class="code" data-check-skip="boxes">mkdir bigbrotr &amp;&amp; cd bigbrotr
 curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/latest/download/compose.yaml
-docker compose run --rm cli init --preset starter
+docker compose run --rm cli init
 docker compose up -d
 docker compose run --rm cli status</pre>
           <p><code>init</code> writes <code>bigbrotr.toml</code>, <code>secrets/</code> and <code>.env</code> in this folder. It never overwrites them. Then open <a href="#readme">http://127.0.0.1:7070</a> on the same machine. With Compose, run any command as <code>docker compose run <span class="nowrap">--rm</span> cli &lt;command&gt;</code>.</p>
           <h2>Surfaces</h2>
-          <div class="scroll-x"><table>
+          <div class="scroll-x" data-check-skip="boxes"><table>
             <thead><tr><th>Surface</th><th>What you get</th><th>Start with</th></tr></thead>
             <tbody>
               <tr><td>Command line</td><td>status, events, relays, SQL, backup, export</td><td><code>bigbrotr --help</code></td></tr>
@@ -414,27 +466,68 @@ docker compose run --rm cli status</pre>
               <tr><td>NIP-66</td><td>relay checks published on Nostr, off by default (from v0.4)</td><td><code>[census.publish]</code> in <code>bigbrotr.toml</code></td></tr>
             </tbody>
           </table></div>
-          <h2>Where it comes from</h2>
-          <p>BigBrotr 1.0 to 6.6.9 was written in Python and is archived at <a href="#readme">BigBrotr/bigbrotr-python</a>. Its corpus holds 167,425,709 events and 3,864,316,584 sightings from 19,286 relay URLs on 1,969 hosts (measured). This version is a new implementation in Rust, designed for 5,000 relays and 2,500 live connections on one host (design target, not measured yet).</p>
           <h2>Status</h2>
-          <p>Design phase. Versions start again at 0.1. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The design system, the product preview and the plan are published at <a href="#readme">https://bigbrotr.github.io/bigbrotr/</a>.</p>
+          <p>Design phase. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The design is published at <a href="#readme">https://bigbrotr.github.io/bigbrotr/</a>. The plan is in <a href="#readme">ROADMAP.md</a>.</p>
           <h2>License</h2>
           <p>MIT. See <a href="#readme">LICENSE</a>.</p>
         </div>
       </div>
-    </div>
-    <div>
-      <p class="lab">README.sample.md · <span class="w">the whole file, as written</span></p>
-<pre class="code mdsrc"><span class="k">&lt;picture&gt;</span>
-  <span class="k">&lt;source</span> media=<span class="s">"(prefers-color-scheme: dark)"</span> srcset=<span class="s">"design/study/system/mark/lockup-dark.svg"</span><span class="k">&gt;</span>
-  <span class="k">&lt;img</span> alt=<span class="s">"BigBrotr"</span> src=<span class="s">"design/study/system/mark/lockup.svg"</span> height=<span class="s">"56"</span><span class="k">&gt;</span>
-<span class="k">&lt;/picture&gt;</span>
+    </figure>
+    <figure class="gh gh-dark" data-check-skip="sizes fonts measure record contrast">
+      <figcaption>GitHub, dark theme</figcaption>
+      <div class="gh-box">
+        <div class="gh-top"><span>README.md</span><span>MIT license</span></div>
+        <div class="md">
+          <p><img src="system/mark/lockup-dark.svg" alt="BigBrotr" height="56"></p>
+          <p>BigBrotr discovers, checks and archives the Nostr network on your own machine, and records which relay had each event, when, and how.</p>
+          <p><strong>Status: design phase.</strong> There is no product code yet. The commands below show the first release to install (v0.3) as it is designed. They do not work today.</p>
+          <h2>What it gives you</h2>
+          <ul>
+            <li><strong>An archive you can check.</strong> Events from the relays you choose. Each id is computed again and each signature verified when the event arrives.</li>
+            <li><strong>Provenance.</strong> For each event: the relays that had it, the first time on each, and how (<code>live</code>, <code>req</code>, <code>neg</code>).</li>
+            <li><strong>Not seen is not unknown.</strong> BigBrotr says that a relay did not have an event only where a session covered the time. Everywhere else it says <code>unknown</code>.</li>
+            <li><strong>A census of relays.</strong> Discovery, checks, and a state for each relay: active, flaky, down or dormant.</li>
+            <li><strong>One query core, five ways in.</strong> The command line, web pages, an HTTP API, SQL views, and export to Parquet or JSONL.</li>
+          </ul>
+          <h2>Quick start</h2>
+          <p>You need Docker with Compose, and a Linux host with at least 8 GB of memory (estimate).</p>
+<pre class="code" data-check-skip="boxes">mkdir bigbrotr &amp;&amp; cd bigbrotr
+curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/latest/download/compose.yaml
+docker compose run --rm cli init
+docker compose up -d
+docker compose run --rm cli status</pre>
+          <p><code>init</code> writes <code>bigbrotr.toml</code>, <code>secrets/</code> and <code>.env</code> in this folder. It never overwrites them. Then open <a href="#readme">http://127.0.0.1:7070</a> on the same machine. With Compose, run any command as <code>docker compose run <span class="nowrap">--rm</span> cli &lt;command&gt;</code>.</p>
+          <h2>Surfaces</h2>
+          <div class="scroll-x" data-check-skip="boxes"><table>
+            <thead><tr><th>Surface</th><th>What you get</th><th>Start with</th></tr></thead>
+            <tbody>
+              <tr><td>Command line</td><td>status, events, relays, SQL, backup, export</td><td><code>bigbrotr --help</code></td></tr>
+              <tr><td>Web pages</td><td>read-only pages for events, relays, coverage and status</td><td><a href="#readme">http://127.0.0.1:7070</a></td></tr>
+              <tr><td>HTTP API</td><td>JSON under <code>/v1</code>, described by OpenAPI 3.1</td><td><a href="#readme">http://127.0.0.1:7070/docs</a></td></tr>
+              <tr><td>SQL</td><td>read-only views: <code>bb.event</code>, <code>bb.sighting</code>, <code>bb.relay</code> and more</td><td><code>bigbrotr sql "SELECT count() FROM bb.event"</code></td></tr>
+              <tr><td>Files</td><td>Parquet or JSONL with a manifest (from v0.4)</td><td><code>bigbrotr export --out ./export</code></td></tr>
+              <tr><td>NIP-66</td><td>relay checks published on Nostr, off by default (from v0.4)</td><td><code>[census.publish]</code> in <code>bigbrotr.toml</code></td></tr>
+            </tbody>
+          </table></div>
+          <h2>Status</h2>
+          <p>Design phase. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The design is published at <a href="#readme">https://bigbrotr.github.io/bigbrotr/</a>. The plan is in <a href="#readme">ROADMAP.md</a>.</p>
+          <h2>License</h2>
+          <p>MIT. See <a href="#readme">LICENSE</a>.</p>
+        </div>
+      </div>
+    </figure>
+  </div>
+  <figure class="code mdsrc-fig"><figcaption><span>README.sample.md</span><span class="lang">Markdown&nbsp;· the whole file, as written</span></figcaption>
+<pre class="code mdsrc">&lt;picture&gt;
+  &lt;source media="(prefers-color-scheme: dark)" srcset="design/study/system/mark/lockup-dark.svg"&gt;
+  &lt;img alt="BigBrotr" src="design/study/system/mark/lockup.svg" height="56"&gt;
+&lt;/picture&gt;
 
 BigBrotr discovers, checks and archives the Nostr network on your own machine, and records which relay had each event, when, and how.
 
 **Status: design phase.** There is no product code yet. The commands below show the first release to install (v0.3) as it is designed. They do not work today.
 
-<span class="k">## What it gives you</span>
+## What it gives you
 
 - **An archive you can check.** Events from the relays you choose. Each id is computed again and each signature verified when the event arrives.
 - **Provenance.** For each event: the relays that had it, the first time on each, and how (`live`, `req`, `neg`).
@@ -442,21 +535,21 @@ BigBrotr discovers, checks and archives the Nostr network on your own machine, a
 - **A census of relays.** Discovery, checks, and a state for each relay: active, flaky, down or dormant.
 - **One query core, five ways in.** The command line, web pages, an HTTP API, SQL views, and export to Parquet or JSONL.
 
-<span class="k">## Quick start</span>
+## Quick start
 
 You need Docker with Compose, and a Linux host with at least 8 GB of memory (estimate).
 
 <span class="c">```sh</span>
 mkdir bigbrotr &amp;&amp; cd bigbrotr
 curl -fsSLO https://github.com/BigBrotr/bigbrotr/releases/latest/download/compose.yaml
-docker compose run --rm cli init --preset starter
+docker compose run --rm cli init
 docker compose up -d
 docker compose run --rm cli status
 <span class="c">```</span>
 
 `init` writes `bigbrotr.toml`, `secrets/` and `.env` in this folder. It never overwrites them. Then open http://127.0.0.1:7070 on the same machine. With Compose, run any command as `docker compose run --rm cli &lt;command&gt;`.
 
-<span class="k">## Surfaces</span>
+## Surfaces
 
 | Surface | What you get | Start with |
 | --- | --- | --- |
@@ -467,30 +560,26 @@ docker compose run --rm cli status
 | Files | Parquet or JSONL with a manifest (from v0.4) | `bigbrotr export --out ./export` |
 | NIP-66 | relay checks published on Nostr, off by default (from v0.4) | `[census.publish]` in `bigbrotr.toml` |
 
-<span class="k">## Where it comes from</span>
+## Status
 
-BigBrotr 1.0 to 6.6.9 was written in Python and is archived at [BigBrotr/bigbrotr-python](https://github.com/BigBrotr/bigbrotr-python). Its corpus holds 167,425,709 events and 3,864,316,584 sightings from 19,286 relay URLs on 1,969 hosts (measured). This version is a new implementation in Rust, designed for 5,000 relays and 2,500 live connections on one host (design target, not measured yet).
+Design phase. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The design is published at https://bigbrotr.github.io/bigbrotr/. The plan is in [ROADMAP.md](ROADMAP.md).
 
-<span class="k">## Status</span>
-
-Design phase. Versions start again at 0.1. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The design system, the product preview and the plan are published at https://bigbrotr.github.io/bigbrotr/.
-
-<span class="k">## License</span>
+## License
 
 MIT. See [LICENSE](LICENSE).</pre>
-    </div>
-  </div>
+  </figure>
+  <p class="cap">The image paths start at the root of the repository, where this file goes as <code>README.md</code>. Opened in its folder of the specimen, the two images do not load on GitHub.</p>
   <h3>Rules of the README</h3>
   <div class="scroll-x"><table class="spec wrap1">
     <thead><tr><th>Rule</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td>One image: the lockup, with its dark form through <code>&lt;picture&gt;</code> and <code>prefers-color-scheme</code>. No badge wall, no screenshot at the top.</td><td>GitHub shows the README in both themes. Badges say nothing a reader needs in the first minute, and they go stale.</td></tr>
-      <tr><td>One sentence says what BigBrotr is, then the status, before anything to install.</td><td>A reader must know at once that nothing installs today.</td></tr>
-      <tr><td>Five lines say what it gives, each with a bold lead of a few words.</td><td>A reader scans the leads; the rest is for the one who stays.</td></tr>
-      <tr><td>Commands in a <code>sh</code> block, one per line, with no <code>$</code> prompt.</td><td>GitHub puts a copy button on the block; a prompt would be copied too.</td></tr>
-      <tr><td>Every number says measured, estimate, or design target.</td><td>The product's own rule: every figure names its source.</td></tr>
-      <tr><td>No emoji, no exclamation mark, sentence case, the names of the product.</td><td>The same words as the product, from the first page.</td></tr>
-      <tr><td>GitHub Markdown only; HTML only for <code>&lt;picture&gt;</code>.</td><td>GitHub drops styles and scripts; what it keeps is all a README has.</td></tr>
+      <tr><td>One image: the lockup, with its dark form through <code>&lt;picture&gt;</code> and <code>prefers-color-scheme</code>. No badge wall, no screenshot at the top.</td><td data-label="Why">GitHub shows the README in both themes. Badges say nothing a reader needs in the first minute, and they go stale.</td></tr>
+      <tr><td>One sentence says what BigBrotr is, then the status, before anything to install.</td><td data-label="Why">A reader must know at once that nothing installs today.</td></tr>
+      <tr><td>Five lines say what it gives, each with a bold lead of a few words.</td><td data-label="Why">A reader scans the leads; the rest is for the one who stays.</td></tr>
+      <tr><td>Commands in a <code>sh</code> block, one per line, with no <code>$</code> prompt.</td><td data-label="Why">GitHub puts a copy button on the block; a prompt would be copied too.</td></tr>
+      <tr><td>Every number says measured, estimate, or design target.</td><td data-label="Why">The product's own rule: every figure names its source.</td></tr>
+      <tr><td>No emoji, no exclamation mark, sentence case, the names of the product.</td><td data-label="Why">The same words as the product, from the first page.</td></tr>
+      <tr><td>GitHub Markdown only; HTML only for <code>&lt;picture&gt;</code>.</td><td data-label="Why">GitHub drops styles and scripts; what it keeps is all a README has.</td></tr>
     </tbody>
   </table></div>
   </section>
@@ -511,8 +600,7 @@ MIT. See [LICENSE](LICENSE).</pre>
   </ol>
   </section>
 
-  <footer class="foot"><span>BigBrotr product design · specimen, stage 1 · every number is a mockup unless it is marked measured · <a href="https://github.com/BigBrotr/bigbrotr/blob/main/design/study/SPEC.md">the written spec</a></span><span><a href="data.html">← Data graphics</a> · <a href="names.html">Names and interfaces →</a></span></footer>
+  <footer class="foot"><span>BigBrotr product design&nbsp;· specimen&nbsp;· every number is a mockup unless it is marked measured&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md">the written spec</a></span><span><a href="data.html">← Data graphics</a>&nbsp;· <a href="names.html">Names and interfaces →</a></span></footer>
 </main>
-<div class="flag">specimen · every number is a mockup</div>
 </body>
 </html>
