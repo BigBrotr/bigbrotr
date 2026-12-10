@@ -1,0 +1,10 @@
+$ bigbrotr relay list --json
+{"format":"bigbrotr.relay.list/1","ok":false,"error":{
+ "type":"engine_unreachable",
+ "title":"Cannot reach ClickHouse at http://clickhouse:8123.","status":503,
+ "detail":"Connection refused, 3 tries in 6 s. PostgreSQL answers.",
+ "fix":["docker compose ps clickhouse",
+ "docker compose logs clickhouse --tail 50","bigbrotr status",
+ "bigbrotr doctor"]}}
+$ echo $?
+1

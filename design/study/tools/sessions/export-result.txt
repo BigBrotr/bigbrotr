@@ -1,0 +1,7 @@
+$ bigbrotr export --kind 1,6,7 --since 2027-05-01 --until 2027-05-31 \
+    --out ./exports/notes-2027-05
+{dim}…{/}
+{ok}✓{/} ./exports/notes-2027-05 {dim}·{/} 2.8 GB {dim}·{/} 31 files {dim}·{/} 2 min 58 s
+  cut: rows inserted up to ins 2027-06-03 {dim}·{/} as_of 2027-06-03T09:10:41.604Z
+  {b}next: bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \{/}
+        {b}--out ./exports/notes-2027-06{/}

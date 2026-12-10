@@ -1,5 +1,5 @@
   relays      {dim}████████████████{/}  19,286 URLs → 2,312 relays                 3 s
-  events      ██████{dim}░░░░░░░░░░{/}  42 % {dim}·{/} about 1 h 40 min left        1 h 14 min
+  events      ██████{dim}▁▁▁▁▁▁▁▁▁▁{/}  42 % {dim}·{/} about 1 h 40 min left        1 h 14 min
               16,020 events/s over 5 min {dim}·{/} credit 0.74 {dim}·{/} live lag 2.2 s (p95)
 ^C
 {b}Stopped at your request, during events.{/}
@@ -8,7 +8,7 @@
   lost      nothing: the stop waited for the last epoch to be acknowledged
   not yet   the rest of events, then sightings and the check
 
-  go on     bigbrotr import corpus /srv/bigbrotr/corpus
+  go on     bigbrotr import export /srv/exports/bigbrotr-2027-05
             it goes on from the last acknowledged epoch; no row is written twice
 $ echo $?
 130
