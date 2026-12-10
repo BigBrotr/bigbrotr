@@ -104,7 +104,7 @@
   /* data palette: begin */
   /* Categorical, fixed meanings (charts.css): d1 live, d2 req, d3 neg, d4 import (methods);
      d5 clearnet, d6 tor (networks); d-other every other value. Sequential: q1 (least) … q5 (most),
-     one hue; --qN-ink is the text on step N. Measured: python3 study/tools/charts.py --palette */
+     one hue; --qN-ink is the text on step N. Measured: study/tools/charts.py --palette */
   --d1: #0097D5;
   --d2: #E56600;
   --d3: #CE63B3;
