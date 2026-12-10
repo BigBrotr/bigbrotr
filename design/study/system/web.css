@@ -436,8 +436,11 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
    stay above. */
 
 /* ---------- pages: event, events, author ---------- */
-/* the author of an event: name, npub, NIP-05 as written; no image */
-.author-line { margin-top: var(--s-2); font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
+/* the author of an event: the avatar is drawn from the pubkey, never fetched */
+.author-line { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-2); font-size: var(--text-md); line-height: var(--lh-md); }
+.author-line > span { min-width: 0; overflow-wrap: anywhere; }
+.avatar { flex: none; color: var(--ink-2); border-radius: var(--radius); background: var(--well); padding: 2px; box-sizing: content-box; }
+.avatar rect { fill: currentColor; }
 /* an naddr breaks every 32 characters */
 dl.facts .d.long { white-space: normal; }
 /* a long id in a command breaks only at its middle */
@@ -470,8 +473,9 @@ details.filters > .form { margin-top: var(--s-3); }
 /* the fields a too-broad filter needs: each a link that adds it */
 .notice ul.adds { margin: var(--s-1) 0 var(--s-2); padding-left: var(--s-5); }
 .notice ul.adds > li { max-width: var(--measure); }
-/* the profile of an author: words only, no image */
-.profile { margin-top: var(--s-3); min-width: 0; }
+/* the profile of an author: the avatar is drawn from the pubkey */
+.profile { display: flex; gap: var(--s-4); align-items: flex-start; margin-top: var(--s-3); }
+.profile > div { min-width: 0; }
 .profile .p-name { font-size: var(--text-h3); line-height: var(--lh-h3); font-weight: 650; }
 .profile .p-key { overflow-wrap: anywhere; }
 .profile .p-key .d { white-space: normal; }
