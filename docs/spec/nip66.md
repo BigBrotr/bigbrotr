@@ -286,7 +286,7 @@ Rules for a reader:
 3. It MAY open the page named in the `extension` tag and show it to a person.
 4. It never treats the absence of extended tags as a result. Only `c` tags carry outcomes.
 
-Open: the namespace names of the ASN and country labels follow the conversation with the NIP-66 author ([upstream](#upstream)); `IANA-asn` and `ISO-3166-1` are the start names, and `bigbrotr-1` is fixed with the agreed names before v0.5 ships.
+**Label namespaces.** The ASN labels use the namespace `IANA-asn` and the country labels `ISO-3166-1`. These names are final for `bigbrotr-1`. Why: each names the registry that owns the values, as `ISO-639-1` already does in live events and in NIP-32. BigBrotr publishes its format without waiting for an upstream agreement: a different name agreed later is a new format version (`bigbrotr-2`), and a reader tells the two apart by the `extension` tag of the 10166.
 
 Release: v0.5.
 Decides: R-37, C-CEN-16.
@@ -517,7 +517,7 @@ Decides: R-37.
 <a id="upstream"></a>
 ## Upstream proposal
 
-One small pull request to `nostr-protocol/nips`, written only after a conversation with the NIP-66 author, and with the label namespaces agreed in that conversation. Why small: upstream removed output definitions deliberately to stop long debates (#2171), and a large PR has had no review in 10 months (#2241).
+One small pull request to `nostr-protocol/nips`, opened by the owner after v0.5 ships. A talk with the NIP-66 author before it is welcome; it is not a condition of any stage, and BigBrotr's own format does not wait for it ([extended tags](#extended)). Why small: upstream removed output definitions deliberately to stop long debates (#2171), and a large PR has had no review in 10 months (#2241).
 
 The PR proposes three things, each with BigBrotr as an implementation:
 
@@ -527,7 +527,7 @@ The PR proposes three things, each with BigBrotr as an implementation:
 
 Not proposed: G1 and the `p` tag (upstream removed both in #1986), the `d` root slash, the `g` precision rule and the CDN rule, the 24 h median and the clock of `rtt-open`, `R pow <bits>`, the 28,800 s age, `source`, the extended tags and the `extension` tag, the size rule. They stay BigBrotr behaviour, documented on this page.
 
-Owner steps: the conversation with the NIP-66 author comes first; the owner closes #2241 when the small PR is ready.
+Owner steps: the owner opens the small PR and closes #2241 when the small PR is ready.
 
 Release: after v0.5 ships (BigBrotr is the implementation the PR points to).
 Decides: R-37.
@@ -537,7 +537,7 @@ Decides: R-37.
 
 1. **Store** every measurement: `open` and `read` from v0.3, every check from v0.5. Nothing published depends on it; every later form is built from it.
 2. **Publish layers 1 and 2** with the identity key (v0.5, opt-in with `enabled = true`). Layer 2 is harmless to old readers and gives BigBrotr's events a meaning that today's events lack. The extended tags go out only with `extended = true`.
-3. **Talk with the NIP-66 author** (owner step), then **open the small PR** with BigBrotr as the implementation.
+3. **Open the small PR** (owner step, after v0.5 ships) with BigBrotr as the implementation.
 4. **Follow review.** If reviewers rename an element of the `c` tag or the `timeout` rule before merge, BigBrotr follows in the next release. A change to the extended format is a new name (`bigbrotr-2`); `bigbrotr-1` stays valid.
 
 Release: v0.5.
@@ -546,7 +546,6 @@ Decides: R-37, C-CEN-16.
 <a id="open"></a>
 ## Open points
 
-- Open: the namespace names of the ASN and country labels of the extended format, after the conversation with the NIP-66 author ([extended tags](#extended)).
 - Open: the probe kind and the probe's AUTH behaviour wait for a live test ([census.md#write-probe](census.md#write-probe)).
 - Open: which `rtt-read` definition and which `timeout` order the main readers (nostr.watch, applesauce, Amethyst) use, and how many publish relays accept a 38-tag, 1.6 KB 30166 from a new key (studies S17, S18).
 

@@ -229,7 +229,7 @@ A statistic changes as late rows arrive. That is correct, and a researcher must 
 
 - `ins_max` is the last insert day included. A request with `as_of=<insert day>` gets the rows as they were with that day as the last one included (`ins ≤ as_of`).
 - **Where `as_of` is exact.** The per-period tables keep `ins` in their key: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month` (the roll-up list of [statistics.md#roll-up](statistics.md#roll-up)). For them the answer is exact for every insert day of the insert months that are not rolled up (at least the last 90 days) and for the last day of each rolled-up insert month, also after a rebuild ([statistics.md#reads](statistics.md#reads)). Another `as_of` gets `422 invalid-filter` naming the days that can be asked. The denominators at an earlier cut (replication and the `coverage` of `events`) are computed again from `sessions` with `ended` before the cut, because sessions are never pruned ([statistics.md#coverage](statistics.md#coverage)).
-- **Where it is not.** `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `deletion`, `current`, the coverage tables, the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`), `relay_reach` (one row per relay and day, no insert day) and `rank` keep only their last state. A request to `/v1/stats/active-authors`, `/v1/stats/overlap`, `/v1/stats/deletion-compliance`, `/v1/stats/no-holder-left`, `/v1/stats/selective-absence`, `/v1/stats/relay-reach` or `/v1/rank`, or to `/v1/stats/replication` with `count_by` other than `seen_at_any_time`, with `as_of` gets `422 invalid-filter` ("not kept per insert day") with a link to the SQL recipe that gives the number at a cut from the record ([Recipes](#sql-recipes), recipes 12 and 13). In the documents of `deletions` and `relays/{relay}`, the parts that read such a table (`targets`, `marked`, `overlap`, `seen_only_here`) are `null` in an answer with `as_of`; the parts from per-period tables are exact.
+- **Where it is not.** `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `deletion`, `current`, the coverage tables, the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`), `relay_reach` (one row per relay and day, no insert day) and `rank` keep only their last state. A request to `/v1/stats/active-authors`, `/v1/stats/overlap`, `/v1/stats/deletion-compliance`, `/v1/stats/no-holder-left`, `/v1/stats/selective-absence`, `/v1/stats/relay-reach` or `/v1/rank`, or to `/v1/stats/replication` with `count_by` other than `seen_at_any_time`, with `as_of` gets `422 invalid-filter` ("not kept per insert day"). The problem links what can answer instead: for `active-authors` and `overlap`, the SQL recipe that gives the number at a cut from the record ([Recipes](#sql-recipes), recipes 12 and 13); for every other resource of this list, which has no such recipe, the section of its table in [statistics.md](statistics.md) (for example `statistics.md#deletion-compliance`), so the problem never points to a recipe that answers another question. In the documents of `deletions` and `relays/{relay}`, the parts that read such a table (`targets`, `marked`, `overlap`, `seen_only_here`) are `null` in an answer with `as_of`; the parts from per-period tables are exact.
 - `canon` is the version of the relay map the tables were built with ([data.md#canonical](data.md#canonical)). `canon_removed` is the map version of the rows of removed months that a rebuild carried over ([statistics.md#rebuild](statistics.md#rebuild)), `null` when no removed month is kept. `imports` lists the import runs (`imports.id`, the `src` values) whose rows are in the counts ([data.md#import](data.md#import)). A map reload or a removed import changes the cut, so the same `as_of` with another cut is a different number, and `cite` says so.
 - **One `cite` format**, defined here: `bigbrotr <version> · <question> <filter> · cut ins ≤ <ins_max> · map <canon>[ (removed months <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI command that repeats the answer>`. The command carries `--as-of <ins_max>`, so a reader who runs it gets the same number. `cite` is a field: the CLI prints it unchanged under every `stats` answer, and the web prints it under every chart.
 - An `as_of` before the first insert day of the installation, or before a `keep` boundary, gets `422 invalid-filter` naming the first day that can be asked.
@@ -288,7 +288,11 @@ Rules:
 | `bigbrotr.sql/1` | `bigbrotr sql` | — | [cli.md#sql](cli.md#sql) |
 | `bigbrotr.backup.list/1` | `bigbrotr backup list` | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
-| `bigbrotr.<command>/1` | `init`, `import`, `restore`, `prune`, `migrate`, `backup verify`, `key` | — | [cli.md](cli.md) |
+| `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
+| `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import`, `events`, `sightings`, `relays`, `conflicts`, `manifest` | [cli.md#import](cli.md#import) |
+| `bigbrotr.restore/1` | `bigbrotr restore` | `orphans_removed` | [cli.md#backup](cli.md#backup) |
+| `bigbrotr.backup/1` | `BACKUP.json`, the backup manifest | `tables`, `postgres` | [deploy.md#backup](deploy.md#backup) |
+| `bigbrotr.<command>/1` | `prune`, `migrate`, `backup verify`, `key` | — | [cli.md](cli.md) |
 
 Tests: `text_renders_from_document` renders the text of every read command from a saved document and compares it with the text the command prints on the same database (v0.3). From v0.6, `cli_equals_http` runs each CLI command of the table and the HTTP request on the same database and compares the two documents byte for byte, after the volatile keys (`as_of_ms`, `heartbeat_age_s`) are removed.
 
@@ -343,8 +347,8 @@ History sync writes old events every day. A client that polls by `since=<last cr
 ```text
 $ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=2'
 { "format": "bigbrotr.events/1", "items": [ … ], "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ", "plan": "arrival", "as_of_ms": 1796812937104 }
-$ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=500&cursor=eyJrIjpbMTI5MDQ0MSwi…'
-{ "format": "bigbrotr.events/1", "items": [], "next": "eyJrIjpbMTI5MDQ0MSwi…", "plan": "arrival", "as_of_ms": 1796812939104 }
+$ curl -s 'http://localhost:7070/v1/events?kinds=1&order=arrival&limit=500&cursor=eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ'
+{ "format": "bigbrotr.events/1", "items": [], "next": "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ", "plan": "arrival", "as_of_ms": 1796812939104 }
 ```
 
 - The sort key is (insert epoch, id), oldest first. The cursor holds the last epoch and id returned. The locator `by_arrival` is written in the same step of the chain as the body rows and is never skipped: an epoch is not acknowledged without its `by_arrival` rows ([data.md#locators](data.md#locators)). An epoch is read only after it is acknowledged, so a row never appears after a cursor that has passed its epoch: a client that keeps the last `next` gets every new row once, also across a day on which the other locators were skipped and rebuilt.
@@ -472,7 +476,7 @@ Decides: —
 ### Sightings of an event
 
 ```text
-$ curl -s 'http://localhost:7070/v1/events/9d2dc522…f06b/sightings?limit=2'
+$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings?limit=2'
 {
   "format": "bigbrotr.sightings/1",
   "at_ms": 1796812937104,
@@ -490,10 +494,10 @@ $ curl -s 'http://localhost:7070/v1/events/9d2dc522…f06b/sightings?limit=2'
   "plan": "id_index",
   "as_of_ms": 1796812937104
 }
-$ curl -s '…/sightings?presence=absent&limit=2' | jq -c '.items[]'
+$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings?presence=absent&limit=2' | jq -c '.items[]'
 {"relay":"wss://relay.snort.social","presence":"absent","absent_as_of_ms":1796224200000,"proof":{"transition":{"state":"gone","at_ms":1796224200000,"session":81630044,"cause":"unexplained"},"served_before":{"method":"live","first_seen_ms":1795874591902}}}
 {"relay":"wss://nostr.einundzwanzig.space","presence":"absent","absent_as_of_ms":1796302818004,"proof":{"session":{"id":81388120,"method":"neg","access":"anon","t_from":1795824000,"t_to":1795910400,"status":"ok","ended_ms":1796302818004}}}
-$ curl -s '…/sightings?presence=unknown&limit=1' | jq -c '.items[]'
+$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings?presence=unknown&limit=1' | jq -c '.items[]'
 {"relay":"wss://relay.example.net","presence":"unknown","reason":"not_asked"}
 ```
 
@@ -733,6 +737,137 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
 - `months` counts the author's events per `created_at` month through `by_author`, inside the request budget.
 - An author with no stored event: `404 not-found` (with the index complete).
 
+**The outbox check in SQL.** The core runs this query for one author `{P}` at the cut. `{now}` is the end of the cut's last insert day, in seconds: `(ins_max + 1) × 86400`. The window is the 90 days (start value) before `{now}`. An event dated after `{now}` is not in it. The query gives one row per relay of the current `relay_list`. Each relay is read as its canonical relay: `relay_list`, `write_relay_span`, `sessions`, `checks`, `retention` and `sightings` name addresses, and the query maps them through `relays` and the relay map ([data.md#canonical](data.md#canonical)). `coverage_span` is already canonical.
+
+The read stays bounded for an author with many events. `by_author` gives the kinds of the author in the window. The query then reads `events` by its key (kind, pubkey, created_at) with the full pubkey, so a `pk8` collision adds no event. It reads `sightings` by its key `(created_at, id)`, and the other tables by their relay or pubkey key. So the rows read grow with the author's events of the 90 days, not with the record. The core still estimates them first and answers `422 query-too-broad` over the budget ([#budget](#budget)).
+
+Each event of the window whose kind is not in the `restricted` set passes four tests, in this order:
+
+1. declared: R is a write relay of the version that held at `created_at` (`write_relay_span`);
+2. covered: `created_at` is inside a span of a `coverage_span` row of R (any access, any method), it is not in the row's `holes`, and the kind is not in the span's skipped kinds;
+3. expected: no `retention` row of R that an audit wrote before the cut has `t_from ≤ created_at < t_min`;
+4. seen: a sighting of the event on R before the cut, with any method and any source.
+
+A saturated second (`holes`) is left out. It is not tested against `sessions` here: this can only take an event out of `expected_90d`, never add a false miss.
+
+`reason` is decided in this order. The first row that holds wins:
+
+| Order | `reason` | Holds when | `expected_90d`, `seen_90d` |
+|---|---|---|---|
+| 1 | `not_declared_for_writes` | the current list gives R the `read` marker | `null` |
+| 2 | `not_collected` | no session of R was open between the window start and the cut, and no check of collect (`method` 128 or more) is in that time: the 90-day form of `relays_collected` ([statistics.md#coverage](statistics.md#coverage)) | `null` |
+| 3 | `null` | `expected_90d > 0`; then `share_90d = seen_90d / expected_90d` | the counts |
+| 4 | `no_events` | no event of the window has R as a declared write relay | 0 |
+| 5 | `not_covered` | such events exist, and none is in a covered window of R | 0 |
+| 6 | `below_retention` | covered events exist, and all are below a horizon of R | 0 |
+
+Why this order: rows 1 and 2 are facts of the relay. They hold for every author, so they come first. Rows 4 to 6 follow the tests of `expected_90d`: the reason names the first test that left no event, so each word is true. For example, `not_covered` for an author with no events there would say that events exist outside the covered windows, and that is false. A relay that is not collected has no covered window in the 90 days, because a session that covers a time in the window ends after that time. So row 2 never hides an expected event.
+
+A kind 10002 version is an event of its author too. So a relay that a version of the window adds is expected to hold at least that version, when R covers its time. `no_events` for a relay of the current list needs a current version older than 90 days.
+
+```sql
+-- The outbox check of author {P} at the cut: one row per relay of the current relay_list.
+-- {now}: the end of the cut's last insert day, in seconds: (ins_max + 1) × 86400.
+WITH
+  toUInt64({now}) - 7776000 AS w_from,               -- the last 90 days (start value)
+  toDateTime64({now}, 3, 'UTC') AS now_ms,
+  toDateTime64(w_from, 3, 'UTC') AS from_ms,
+lst AS (    -- the current list; each url as its canonical relay, 0 when the registry has no such url
+  SELECT l.url AS url, l.marker AS marker,
+         if(r.id = 0, toUInt32(0), dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)) AS relay
+  FROM bigbrotr.relay_list AS l
+  LEFT JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r ON r.url = l.url
+  WHERE l.pubkey = {P}),
+addr AS (   -- every address that the relay map counts as a relay of the list
+  SELECT id FROM bigbrotr.relays
+  WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN (SELECT relay FROM lst)),
+col AS (    -- collected from w_from to the cut: a session open in that time, or a check of collect
+  SELECT DISTINCT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay
+  FROM (SELECT relay FROM bigbrotr.sessions FINAL
+        WHERE relay IN (SELECT id FROM addr) AND started < now_ms
+          AND (ended = toDateTime64(0, 3, 'UTC') OR ended >= from_ms)
+        UNION ALL
+        SELECT relay FROM bigbrotr.checks
+        WHERE relay IN (SELECT id FROM addr) AND method >= 128 AND at >= from_ms AND at < now_ms)),
+ev AS (     -- the author's events of the 90 days, kind not restricted: kinds from by_author, then the events key
+  SELECT DISTINCT created_at, id, kind FROM bigbrotr.events
+  WHERE kind IN (SELECT DISTINCT kind FROM bigbrotr.by_author
+                 WHERE pk8 = toFixedString(substring({P}, 1, 8), 8)
+                   AND created_at >= w_from AND created_at < {now})
+    AND pubkey = {P} AND created_at >= w_from AND created_at < {now}   -- the full pubkey: no pk8 collision
+    AND kind NOT IN (4, 78, 1059, 30078)),                             -- restricted: served only to a party
+dec AS (    -- (event, relay): the relay is a write relay of the version that held at created_at
+  SELECT DISTINCT ev.created_at AS created_at, ev.id AS id, ev.kind AS kind,
+         dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id) AS relay
+  FROM ev
+  CROSS JOIN (SELECT url, t_from, t_to FROM bigbrotr.write_relay_span
+              WHERE pubkey = {P} AND url != '') AS w        -- url = '': the row of the version itself
+  INNER JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r ON r.url = w.url
+  WHERE w.t_from <= ev.created_at AND ev.created_at < w.t_to
+    AND relay IN (SELECT relay FROM lst)),
+cov AS (    -- inside a covered window of the relay (any access, method), not a saturated second, kind not skipped
+  SELECT DISTINCT d.created_at AS created_at, d.id AS id, d.relay AS relay
+  FROM dec AS d
+  INNER JOIN (SELECT relay, spans, holes FROM bigbrotr.coverage_span FINAL
+              WHERE relay IN (SELECT relay FROM lst)) AS c ON c.relay = d.relay
+  WHERE NOT has(c.holes, d.created_at)
+    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2 AND has(sp.3, d.kind) = sp.4, c.spans)),
+low AS (    -- below a retention horizon of the relay that an audit wrote before the cut
+  SELECT DISTINCT d.created_at AS created_at, d.id AS id, d.relay AS relay
+  FROM dec AS d
+  INNER JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay, t_from, t_min
+              FROM bigbrotr.retention
+              WHERE relay IN (SELECT id FROM addr) AND at < now_ms) AS t ON t.relay = d.relay
+  WHERE t.t_from <= d.created_at AND d.created_at < t.t_min),
+seen AS (   -- a sighting on the relay before the cut: any method, any source
+  SELECT DISTINCT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay
+  FROM bigbrotr.sightings
+  WHERE (created_at, id) IN (SELECT created_at, id FROM ev)    -- the sightings key
+    AND relay IN (SELECT id FROM addr) AND first_seen < now_ms),
+n AS (      -- per relay: declared, then covered, then expected (above retention), then seen
+  SELECT relay, count() AS declared, countIf(c) AS covered, countIf(c AND NOT b) AS expected,
+         countIf(c AND NOT b AND s) AS seen
+  FROM (SELECT relay,
+               (created_at, id, relay) IN (SELECT created_at, id, relay FROM cov) AS c,
+               (created_at, id, relay) IN (SELECT created_at, id, relay FROM low) AS b,
+               (created_at, id, relay) IN (SELECT created_at, id, relay FROM seen) AS s
+        FROM dec)
+  GROUP BY relay)
+SELECT url, marker,
+       if(reason IN ('not_declared_for_writes', 'not_collected'), NULL, expected) AS expected_90d,
+       if(reason IN ('not_declared_for_writes', 'not_collected'), NULL, seen) AS seen_90d,
+       if(reason IS NULL, round(seen / expected, 4), NULL) AS share_90d,
+       reason
+FROM (SELECT lst.url AS url, lst.marker AS marker, n.expected AS expected, n.seen AS seen,
+             multiIf(lst.marker = 'read', 'not_declared_for_writes',
+                     lst.relay NOT IN (SELECT relay FROM col), 'not_collected',
+                     n.expected > 0, NULL,
+                     n.declared = 0, 'no_events',      -- no event of the 90 days named the relay at its created_at
+                     n.covered = 0, 'not_covered',     -- events named it; none in a covered window
+                     'below_retention') AS reason      -- covered ones exist; all below a horizon
+      FROM lst LEFT JOIN n ON n.relay = lst.relay)     -- no row in n: 0 in each count
+ORDER BY url;
+```
+
+The listing rule of `found_on`, in SQL. The web lists a relay that the author does not declare and that holds 90% or more of the author's events (start value) only when its `declared_share` is at least 0.5 (start value). The share held is the `author_relay` pairs of the relay over the author's events in `author_kind`, kind 1059 left out in both. `author_relay` is keyed by `pk8`, so a `pk8` collision adds the pairs of the other key ([statistics.md#author-relay](statistics.md#author-relay)).
+
+```sql
+-- found_on of author {P}: where its events are, and whether the web lists an undeclared relay
+WITH (SELECT sum(n) FROM bigbrotr.author_kind WHERE pubkey = {P} AND kind != 1059) AS total
+SELECT a.relay AS relay, a.events AS events, round(a.events / total, 4) AS held_share,
+       a.relay IN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)
+                   FROM bigbrotr.relay_list AS l INNER JOIN bigbrotr.relays AS r ON r.url = l.url
+                   WHERE l.pubkey = {P}) AS declared,
+       if(d.events = 0, NULL, round(d.declared / d.events, 4)) AS declared_share,
+       declared OR held_share < 0.9 OR ifNull(declared_share, 0) >= 0.5 AS listed_on_web  -- 0.9, 0.5: start values
+FROM (SELECT relay, sum(n) AS events FROM bigbrotr.author_relay
+      WHERE pk8 = toFixedString(substring({P}, 1, 8), 8) GROUP BY relay) AS a
+LEFT JOIN bigbrotr.relay_declared AS d ON d.relay = a.relay
+ORDER BY events DESC, relay;
+```
+
+Both queries were run on ClickHouse 26.8.59 on the fixture of `outbox_share_direct` ([statistics.md#claim-tests](statistics.md#claim-tests)), with the tables as this specification writes them. The fixture holds: a list change (a relay with the `read` marker in the old version and no marker in the new one: only the events of the new version are expected there), a kind 4 event (not expected), an event in a gap of the covered windows and an event of a skipped kind (not expected), an event below a horizon (not expected) and a horizon written after the cut (not applied), a saturated second (not expected), a sighting after the cut (not seen), an alias address (it counts for its canonical relay), another key with the same `pk8` (not counted), a relay with only a census check (`not_collected`), a relay that refuses reads (`not_covered`), a relay with all events below a horizon (`below_retention`), a second author whose only event of the window is kind 4 (`no_events`), and a relay that holds 92% of the author's events with `declared_share` 0.3 (not listed) beside one with 0.6 (listed). Each row equalled the value computed by hand from the fixture rows (measured, 2026-12-10). This shows what the queries compute, not their cost at size: time and rows read are not measured.
+
 Release: v0.4 (CLI); v0.6 (HTTP).
 
 Decides: —
@@ -764,6 +899,8 @@ Parameters, with the words of [Conventions](#conventions): `since`, `until` (day
 `/v1/stats/overlap` adds two read parameters (start values, the rule of [statistics.md#overlap](statistics.md#overlap)): `group_containment` (default 0.99) and `group_min_shared` (default 10,000 events). A pair of relays of one month joins one group when both containments (`a_in_b` and `b_in_a`) are at least `group_containment` and it shares at least `group_min_shared` events. The groups are the connected components of the graph of these pairs; a relay in no such pair is a group of one. `groups` lists them with `distinct_content_groups` (the number of groups) and the parameters used. One-way containment joins no group: a pair with only `a_in_b` at least `group_containment` reads "the events of relay_a are also on relay_b". Why: a small relay whose users' clients also write to a large relay is contained in it with no copy between the two, and one aggregator would join every relay it contains into one group. The thresholds are read parameters, never stored facts. An overlap item says `"form": "table"` when it comes from the stored pairs and `"form": "direct"` when the relay is outside the stored set and the pair count ran for that one relay.
 
 Read parameters of v0.8 and v0.10, with their start values ([statistics.md#v08](statistics.md#v08)): `id-checks` `min_answers` (20); `selective-absence` `author_share` (0.9), `relay_share` (0.1); `relay-reach` `days` (30), `min_checks` (5), `network` (latency is compared only inside one network). Every v0.8 and v0.10 document carries, beside its numbers, the words of its section: `selective-absence` lists the other explanations and never prints "censorship" or "evidence"; `no-holder-left` says "no audited holder still has it", never "lost from Nostr"; `zaps` says "unverified".
+
+Three fields carry them, beside the rows of each v0.8 and v0.10 document: `meaning`, the sentence of its section that says what the number counts (a string, the same in every answer of one release); `params`, an object with every read parameter the answer used and its value, defaults included (`{"min_answers": 20}`; `{}` for a question without read parameters), so `cite` and the text need nothing else; and, in `selective-absence` only, `explanations`, the list of the other explanations of [statistics.md#selective-absence](statistics.md#selective-absence) in its order. The CLI text and the page print `meaning` and `explanations` unchanged, and `stats_words_v08` reads them.
 
 Every statistics document has `complete_to` (the last insert day the job finished), `cut` and `cite` ([Citing a number](#cut)). A document whose numbers depend on what was asked carries `coverage`, one item per month `{month, relays_covered, relays_collected, low_coverage}` (per month and kind for `replication`), with the definitions of [Denominators](#denominators). Statistics count what was observed: rows later removed by `prune` or `keep` stay in the counts until a rebuild is asked for ([statistics.md#rebuild](statistics.md#rebuild)). One exception: an import is not an observation, so `prune --import N` starts a rebuild of the statistics tables without the rows of import N, and the cut then no longer lists N. A question of a later release: `404 not-found`. A table that is being rebuilt: `503 index-incomplete` with the age of the last good state.
 
@@ -1087,7 +1224,7 @@ components:
       required: [items, next, plan, as_of_ms]
 ```
 
-A test runs every example of the documentation against a real instance and validates the response against the schema.
+A test runs every example of the documentation against a real instance and validates the response against the schema. A documentation example is a line of this file that starts with `$ curl`; [EXIT v0.6](../EXIT.md#v0.6) row 8 runs each as written, with the host and port of the instance and the `ops` token in an `authorization: Bearer` header (the instance may run in `private` mode), and checks that its HTTP status is a response of the operation in `/openapi.json` and its body validates against that response's schema (JSON Schema 2020-12). Ids in the examples need not exist: a documented error with its schema passes.
 
 Release: v0.6.
 
@@ -1529,6 +1666,10 @@ t      dir  message
 ```
 
 Exit tests of v0.9: strfry syncs from the archive relay with NIP-77; the relay equals HTTP on 1,000 filters; a `REQ` by the identity key returns the newest 30166 and 10166, byte-equal to the pushed ones.
+
+<a id="relay-equals-http"></a>**The relay equals HTTP.** `crates/serve/tests/data/filters-1000.jsonl` holds 1,000 lines, each one NIP-01 filter object with a `limit` of at most 500, over the read paths of [Read paths](#read-paths). For a filter, the events the relay sends up to `EOSE` equal, field by field and in order, the items of `POST /v1/events/query` with the same filter, after the items whose event document (`GET /v1/events/{id}`) has a `level` other than `full`, or `marks.deleted`, `marks.vanished`, `marks.expired` or `marks.replaced` true, are taken out; the relay's `CLOSED` answers a filter that HTTP refuses. The held-out check runs on a stack whose collect is stopped, so both reads see the same record ([EXIT v0.9](../EXIT.md#v0.9) row 3).
+
+**The NIP-77 cap.** A `NEG-OPEN` over the cap gets `NEG-ERR` with the text `blocked: <n> records, limit <cap>; narrow the filter`, so a client reads the cap of the server from the answer. The cap is a constant ([config.md#constants](config.md#constants)); the v0.9 close lowers it when 16 sessions at the cap do not fit the serve share of the smallest memory ([EXIT v0.9](../EXIT.md#v0.9) row 5).
 
 Open: the NIP-77 limits keep their start values (1,000,000 records per session, 2 per connection, 16 per instance). The issue that builds the server side measures the memory of one session at the cap and of 16 at once; when the measured memory is above the serve share ([config.md#shares](config.md#shares)), the v0.9 close corrects the cap and writes the measured number here. No separate study.
 

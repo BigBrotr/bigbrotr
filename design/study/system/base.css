@@ -5,6 +5,14 @@
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; font-style: italic; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Italic.woff2") format("woff2"); }
 @font-face { font-family: "Iosevka Fixed"; font-weight: 400; font-display: swap; src: url("fonts/IosevkaFixed-Regular.woff2") format("woff2"); }
 @font-face { font-family: "Iosevka Fixed"; font-weight: 600; font-display: swap; src: url("fonts/IosevkaFixed-SemiBold.woff2") format("woff2"); }
+/* signs-faces: begin */
+/* The drawn signs as extra faces of the same two families (tools/signs.py). Each rule has the same weight and
+   style as the face it joins, so the browser takes these characters from it and not from the face above. */
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; font-style: normal; font-display: swap; src: url("fonts/BigBrotrSigns.woff2") format("woff2"); unicode-range: U+0394, U+2190-2193, U+25CB-25CC, U+25CF-25D0, U+2605, U+2713, U+2717; }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; font-style: italic; font-display: swap; src: url("fonts/BigBrotrSigns.woff2") format("woff2"); unicode-range: U+0394, U+2190-2193, U+25CB-25CC, U+25CF-25D0, U+2605, U+2713, U+2717; }
+@font-face { font-family: "Iosevka Fixed"; font-weight: 400; font-display: swap; src: url("fonts/BigBrotrSignsMono.woff2") format("woff2"); unicode-range: U+2190-2193, U+25CB-25CC, U+25CF-25D0, U+2605, U+2713, U+2717; }
+@font-face { font-family: "Iosevka Fixed"; font-weight: 600; font-display: swap; src: url("fonts/BigBrotrSignsMono.woff2") format("woff2"); unicode-range: U+2190-2193, U+25CB-25CC, U+25CF-25D0, U+2605, U+2713, U+2717; }
+/* signs-faces: end */
 
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -12,41 +20,53 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 400 var(--text-md)/var(--lh-ui) var(--font-text);
+  font: 400 var(--text-md)/var(--lh-md) var(--font-text);
   text-rendering: optimizeLegibility;
 }
 
 /* ---------- type ---------- */
-h1, h2, h3, h4 { margin: 0; font-weight: 700; line-height: var(--lh-tight); text-wrap: balance; }
-h1 { font-size: var(--text-h1); letter-spacing: -0.02em; word-spacing: -0.04em; }
-h2 { font-size: var(--text-h2); letter-spacing: -0.01em; }
-h3 { font-size: var(--text-h3); font-weight: 650; line-height: 1.3; }
-h4 { font-size: var(--text-md); font-weight: 650; line-height: 1.3; }
+/* Every rule that sets a size sets its line height: a whole number of pixels from tokens.css. */
+h1, h2, h3, h4 { margin: 0; font-weight: 700; text-wrap: balance; }
+h1 { font-size: var(--text-h1); line-height: var(--lh-h1); letter-spacing: -0.02em; word-spacing: -0.04em; }
+h2 { font-size: var(--text-h2); line-height: var(--lh-h2); letter-spacing: -0.01em; }
+h3 { font-size: var(--text-h3); line-height: var(--lh-h3); font-weight: 650; }
+h4 { font-size: var(--text-md); line-height: var(--lh-md); font-weight: 650; }
 p, ul, ol, dl, pre, table, figure { margin: 0; }
+p, li, dd, figcaption, caption { text-wrap: pretty; }
 p + p { margin-top: var(--s-3); }
 b, strong { font-weight: 650; }
-small { font-size: var(--text-xs); }
+small { font-size: var(--text-xs); line-height: var(--lh-xs); }
 hr { border: 0; border-top: var(--hair) solid var(--line); margin: var(--s-5) 0; }
 
 a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
 a:hover, a.is-hover { color: var(--accent-strong); text-decoration-thickness: 2px; }
 /* A visited link does not change: a record page is opened again and again, and the colour would say nothing. */
-/* The focus ring: 2 px, violet, 2 px away, on every link and control. On the night bar it is the bar ink.
+/* The focus ring: 2 px, violet, 2 px away, on every link and control. Where a box clips its content (the bar,
+   tabs, a side list) the ring sits 2 px inside, so that it is whole.
    The specimen shows states that need the pointer or the keyboard with .is-hover, .is-focus and .is-active:
    each one sits beside the real pseudo-class in the same rule, so it shows exactly this stylesheet. */
 :focus-visible, .is-focus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius); }
 
-/* Mono is the record: a value that BigBrotr stored or measured. The text face is the words about it. */
-code, kbd, samp, pre, .d, .num {
+/* Mono is the record: a value that BigBrotr stored or measured. The text face is the words about it.
+   Mono has two weights, 400 and 600, and never takes the tracking of a heading. */
+code, kbd, samp, pre, .d, .q, .num, .fig-num {
   font-family: var(--font-mono);
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
+  letter-spacing: 0;
 }
-code { font-size: 1em; }
-:not(pre) > code { background: var(--well); padding: 0 0.25em; border-radius: var(--radius); white-space: nowrap; }
+b code, strong code, h1 code, h2 code, h3 code, h4 code, b .d, strong .d, h1 .d, h2 .d, h3 .d, h4 .d { font-weight: 600; }
+/* Mono in a sentence is 0.94 em: at this size its x-height is the x-height of the text face. In a mono cell it is 1 em. */
+code { font-size: 0.94em; }
+pre code, code code, .d code, .tbl td:not(.w) code, dl.facts > dd:not(.w) code { font-size: 1em; }
+/* Code in a line of text has no ground: the mono face alone marks it, so a comma or a bracket stands beside it as
+   beside a word. */
+:not(pre) > code { white-space: nowrap; }
 a > code { background: none; padding: 0; color: inherit; }
-kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--radius); padding: 0 0.35em; font-size: 0.92em; }
+kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--radius); padding: 0 var(--s-1); font-size: var(--text-sm); }
 .num { text-align: right; white-space: nowrap; }
+/* A quantity: the digits are mono, the unit is in the text face, and the two never part. */
+.q { white-space: nowrap; }
 .unit { font-family: var(--font-text); color: var(--muted); }
 .muted { color: var(--muted); }
 .id { font-family: var(--font-mono); overflow-wrap: anywhere; }
@@ -59,133 +79,173 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 .prose h3 { margin: var(--s-5) 0 var(--s-2); }
 .prose ul, .prose ol { padding-left: 1.2em; margin: var(--s-3) 0; }
 .prose li + li { margin-top: var(--s-1); }
-.over { font-size: var(--text-sm); color: var(--muted); letter-spacing: 0.01em; }
+.over { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
 
-/* ---------- the lens: four states of what was seen ---------- */
-/* full: seen · half: partly · ring: looked, saw nothing · dotted: did not look. Always with a word. */
-.lens {
-  display: inline-block; width: 0.72em; height: 0.72em; flex: none;
-  background: currentColor; vertical-align: -0.02em; margin-right: 0.45em;
-  -webkit-mask: var(--lens-full) center / contain no-repeat; mask: var(--lens-full) center / contain no-repeat;
-}
-:root {
-  --lens-full: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='5.2'/%3E%3C/svg%3E");
-  --lens-half: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='4.45' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3Cpath d='M6 1.55a4.45 4.45 0 0 0 0 8.9z'/%3E%3C/svg%3E");
-  --lens-ring: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='4.45' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
-  --lens-dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='4.45' fill='none' stroke='%23000' stroke-width='1.5' stroke-dasharray='1.4 2.095' stroke-linecap='butt'/%3E%3C/svg%3E");
-}
-:root, [data-theme] { --hatch: repeating-linear-gradient(135deg, var(--line-strong) 0 1px, transparent 1px 5px); }
+/* ---------- states: a sign and a word ---------- */
+/* The signs (the lens in four forms, the three message marks, the arrows) are drawn once: signs.css.
+   full: seen · half: partly · ring: looked, saw nothing · dotted: did not look. Always with a word. */
 .state { white-space: nowrap; font-family: var(--font-mono); color: var(--ink); }   /* the word is a value of a closed list, in ink */
 .state.w { font-family: var(--font-text); }                       /* a phrase about the record, not a value */
-/* The colour sits on the lens, never on the word: the form and the word carry the state, the colour is an extra. */
-.state.ok .lens { color: var(--ok); }
-.state.part .lens { color: var(--warn); -webkit-mask-image: var(--lens-half); mask-image: var(--lens-half); }
-.state.none .lens { color: var(--err); -webkit-mask-image: var(--lens-ring); mask-image: var(--lens-ring); }
-.state.unknown .lens { color: var(--muted); -webkit-mask-image: var(--lens-dots); mask-image: var(--lens-dots); }
-/* three forms without a verdict: "open" (in progress), "off" (not in use: dormant, stopped by choice), "plain" (a neutral word) */
-.state.open .lens { -webkit-mask-image: var(--lens-half); mask-image: var(--lens-half); }
-.state.off .lens, .state.plain .lens { color: var(--muted); -webkit-mask-image: var(--lens-ring); mask-image: var(--lens-ring); }
+.state.nolens { padding-left: calc(var(--sign) + var(--s-1)); }   /* a value with no sign keeps the left edge of the words beside a sign */
 
-/* "Unknown is not zero": the hatch means that BigBrotr did not look. */
-.hatch { background-image: var(--hatch); }
-/* Words on a hatch sit on a solid ground: wrap them in .on-hatch. */
-.on-hatch { background: var(--hatch-ground, var(--bg)); padding: 0 var(--s-1); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.unk { color: var(--muted); font-family: var(--font-text); font-style: italic; }
+/* "Unknown is not zero": the hatch means that BigBrotr did not look. One tile on whole pixels (tokens.css);
+   the same tile is the pattern of the charts. It is never a texture and never a value. */
+.hatch { background: var(--hatch); }
+/* Words on a hatch stand on a solid ground of the full height: the hatch starts cleanly after the words. */
+.on-hatch { display: inline-block; vertical-align: top; max-width: var(--measure); background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); margin-right: var(--s-5); }   /* at least 24 px of hatch after the words */
+.tbl td.hatch > .on-hatch { padding-top: var(--cell); padding-bottom: var(--cell); }
+.tbl.dense td.hatch > .on-hatch { padding-top: var(--s-1); padding-bottom: var(--s-1); }
+/* a phrase for "not known": the text face, muted, upright */
+.unk { color: var(--muted); font-family: var(--font-text); }
 
 /* tags: where a number comes from */
 .tag {
-  display: inline-block; font: 400 var(--text-xs)/1.5 var(--font-text); color: var(--muted);
-  border: var(--hair) solid var(--line-strong); border-radius: var(--radius); padding: 0 0.4em; white-space: nowrap;
-  vertical-align: 0.08em;
+  display: inline-block; font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted);
+  border: var(--hair) solid var(--line-strong); border-radius: var(--radius); padding: 0 var(--s-1); white-space: nowrap;
+  vertical-align: 1px;
 }
 .tag.mock { border-style: dashed; }
 .tag.measured { color: var(--ink); border-color: var(--ink); }
 
 /* ---------- the block: one ink rule on top, hairlines inside ---------- */
-.block { border-top: var(--rule) solid var(--ink); padding-top: var(--s-3); }
+/* A block is the box that its tables measure: a table becomes a list by the width of its block, not of the window. */
+.block { border-top: var(--rule) solid var(--rule-ink); padding-top: var(--s-3); container-type: inline-size; min-width: 0; }
 .block > .head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-4); margin-bottom: var(--s-3); flex-wrap: wrap; }
-.block > .head h2, .block > .head h3 { font-size: var(--text-h3); font-weight: 650; }
-.block > .head .aside { font-size: var(--text-sm); color: var(--muted); }
+.block > .head h2, .block > .head h3 { font-size: var(--text-h3); line-height: var(--lh-h3); font-weight: 650; letter-spacing: 0; margin: 0; }
+.block > .head .aside { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
 
-/* the source line: every block says where its figures come from and as of when */
+/* the source line: every block says where its figures come from and as of when.
+   Its parts, always in this order: the view · as of (one form: 2027-06-03 09:14:03 UTC) · JSON · SQL. */
 .src {
   margin-top: var(--s-3); padding-top: var(--s-2); border-top: var(--hair) solid var(--line);
-  font: 400 var(--text-xs)/1.5 var(--font-mono); color: var(--muted);
+  font: 400 var(--text-xs)/var(--lh-sm) var(--font-mono); color: var(--ink-2);
   display: flex; flex-wrap: wrap; gap: 0 var(--s-3);
 }
-.src a { color: inherit; }
-.src a:hover, .src a.is-hover { color: var(--accent); }
+.src .w { font-family: var(--font-text); color: var(--muted); }
+/* the SQL that gives the same rows opens in place, with no script. It opens like a link, so it is violet like the
+   JSON link beside it. A long line of SQL goes on in the next line: the box never scrolls and never widens the page */
+.src details { display: inline; }
+.src details[open] { flex-basis: 100%; min-width: 0; }
+.src summary { display: inline; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+.src summary::before { text-decoration: none; display: inline-block; }
+.src summary:hover { color: var(--accent-strong); }
+.src details pre { margin-top: var(--s-2); padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---------- the bar: night in both themes; the mark, the name, the places ---------- */
+/* A row of 48 px. The mark is the small cut in the ink of the bar; the name stays at every width. The places
+   scroll sideways when they do not fit. The order is the order of the HTML: mark and name, places, the end. */
 .bar { background: var(--bar-bg); color: var(--bar-ink); border-bottom: var(--hair) solid var(--bar-line); }
-.bar > .in { max-width: var(--page); margin: 0 auto; padding: 0 var(--s-5); min-height: 48px; display: flex; align-items: center; gap: var(--s-5); }
-.bar .brand { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--bar-ink); text-decoration: none; font-weight: 700; font-size: var(--text-lg); letter-spacing: -0.01em; flex: none; }
+.bar > .in { max-width: var(--page); margin: 0 auto; padding: 0 var(--s-5); min-height: 48px; display: flex; align-items: stretch; gap: var(--s-5); }
+.bar .brand { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--bar-ink); text-decoration: none; font-weight: 700; font-size: var(--text-lg); line-height: var(--lh-lg); letter-spacing: -0.02em; flex: none; }
 .bar .brand img, .bar .brand svg { width: 24px; height: 24px; display: block; }
-.bar nav { display: flex; gap: var(--s-4); overflow-x: auto; flex: 1; scrollbar-width: none; }
-.bar nav a { color: var(--bar-muted); text-decoration: none; padding: 14px 0 12px; border-bottom: 2px solid transparent; white-space: nowrap; }
+/* A place has 8 px of air at each side, so that its focus ring does not touch its word; the line of the current
+   place is as wide as the word. */
+.bar nav { display: flex; gap: 0; margin-left: calc(-1 * var(--s-2)); overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: none; }
+.bar nav a { display: flex; align-items: center; padding: 0 var(--s-2); color: var(--bar-muted); text-decoration: none; border-top: 2px solid transparent; border-bottom: 2px solid transparent; white-space: nowrap; }
 .bar nav a:hover, .bar nav a.is-hover { color: var(--bar-ink); }
-.bar :focus-visible, .bar .is-focus { outline-color: var(--bar-ink); }
-.bar nav a[aria-current] { color: var(--bar-ink); border-bottom-color: var(--bar-ink); }
-.bar .end { color: var(--bar-muted); font: 400 var(--text-xs)/1.4 var(--font-mono); white-space: nowrap; flex: none; }
+.bar :focus-visible, .bar .is-focus { outline-color: var(--bar-accent); }
+.bar nav a:focus-visible, .bar nav a.is-focus { outline-offset: -2px; }
+.bar nav a[aria-current] { color: var(--bar-ink); background: linear-gradient(var(--bar-ink), var(--bar-ink)) border-box center bottom / calc(100% - 2 * var(--s-2)) 2px no-repeat; }
+@media (forced-colors: active) { .bar nav a[aria-current] { border-bottom-color: CanvasText; } }
+.bar .end { align-self: center; margin-left: auto; color: var(--bar-muted); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); white-space: nowrap; flex: none; }
+.bar .end a { color: inherit; }
+.bar .end a:hover { color: var(--bar-ink); }
 @media (max-width: 560px) { .bar > .in { padding: 0 var(--s-4); gap: var(--s-4); } .bar .end { display: none; } }
 
 /* ---------- facts: a key and its value ---------- */
-dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s-5); }
-dl.facts > dt { color: var(--muted); padding: 6px 0; border-top: var(--hair) solid var(--line); }
-dl.facts > dd { margin: 0; padding: 6px 0; border-top: var(--hair) solid var(--line); font-family: var(--font-mono); overflow-wrap: anywhere; }
+/* The label column has one width on every list, so the values of lists that stand under each other share an edge.
+   One hairline runs under the label and the value. */
+dl.facts { display: grid; grid-template-columns: var(--facts-label, 128px) minmax(0, 1fr); }
+dl.facts > dt { color: var(--muted); padding: var(--cell) var(--s-4) var(--cell) 0; border-top: var(--hair) solid var(--line); }
+dl.facts > dt code { background: none; padding: 0; font-size: 1em; }   /* a key that is a stored name is mono */
+dl.facts > dd { margin: 0; padding: var(--cell) 0; border-top: var(--hair) solid var(--line); font-family: var(--font-mono); overflow-wrap: anywhere; }
 dl.facts > dt:first-of-type, dl.facts > dd:first-of-type { border-top: 0; }
 dl.facts > dd.w { font-family: var(--font-text); }
 @media (max-width: 560px) {
-  dl.facts { grid-template-columns: 1fr; }
-  dl.facts > dt { padding-bottom: 0; font-size: var(--text-sm); }
+  dl.facts { grid-template-columns: minmax(0, 1fr); }
+  dl.facts > dt { padding-bottom: 0; padding-right: 0; font-size: var(--text-sm); line-height: var(--lh-sm); }
   dl.facts > dd { border-top: 0; padding-top: 0; }
   dl.facts > dt:first-of-type { border-top: 0; }
 }
 
 /* ---------- tables ---------- */
-.tbl { width: 100%; border-collapse: collapse; font-size: var(--text-md); }
+/* A value never wraps inside its cell: a mono cell is one line. Words (td.w) wrap. Rows are 37 px.
+   The last row has no line: the source line or the next rule closes the table. */
+.tbl { width: 100%; border-collapse: collapse; font-size: var(--text-md); line-height: var(--lh-md); }
 .tbl th {
-  text-align: left; font: 400 var(--text-sm)/1.3 var(--font-text); color: var(--muted);
-  padding: 6px var(--s-4) 6px 0; border-bottom: var(--hair) solid var(--line-strong); vertical-align: bottom; white-space: nowrap;
+  text-align: left; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted);
+  padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line-strong); vertical-align: bottom; white-space: nowrap;
 }
-.tbl td { padding: 7px var(--s-4) 7px 0; border-bottom: var(--hair) solid var(--line); vertical-align: top; font-family: var(--font-mono); }
-.tbl td.w, .tbl td.state.w { font-family: var(--font-text); }
+.tbl td { padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); vertical-align: top; font-family: var(--font-mono); white-space: nowrap; }
+.tbl td.w, .tbl td.state.w { font-family: var(--font-text); white-space: normal; overflow-wrap: anywhere; }
+.tbl td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: calc(14ch + var(--s-4)); }   /* a long stored value (a tag value, a URL) breaks anywhere, in a column that holds 14 letters at least */
 .tbl th:last-child, .tbl td:last-child { padding-right: 0; }
 .tbl th.num, .tbl td.num { text-align: right; }
-/* the row that the URL names (#anchor, :target) is selected; .sel is the same row in a picture */
+.tbl > tbody:last-child > tr:last-child > td { border-bottom: 0; }
+/* The row that the URL names (#anchor, :target) is selected; .sel is the same row in a picture.
+   The sign is the soft ground and a violet edge of 2 px. Its text stays in the columns of the other rows: the
+   ground goes on 10 px past the first and the last cell, and the edge stands 12 px left of the text, in the air
+   that a box that scrolls keeps at each side (below). */
 .tbl tr.sel > td, .tbl tr:target > td { background: var(--accent-soft); }
-.tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { box-shadow: -8px 0 0 var(--accent-soft), -10px 0 0 var(--accent); }
-.tbl tr.sel > td:last-child, .tbl tr:target > td:last-child { box-shadow: 8px 0 0 var(--accent-soft); }
-.tbl td.hatch { color: var(--muted); }
-.tbl caption { caption-side: bottom; text-align: left; font-size: var(--text-sm); color: var(--muted); padding-top: var(--s-2); }
-.tbl.dense td { padding-top: 4px; padding-bottom: 4px; }
-.scroll-x { overflow-x: auto; }
-/* On a narrow screen a box that scrolls sideways says so. */
-@media (max-width: 640px) {
-  .scroll-x::before { content: "scrolls sideways \2192"; display: block; position: sticky; left: 0; width: max-content; padding-bottom: var(--s-1); font: 400 var(--text-xs)/1.4 var(--font-text); color: var(--muted); }
+.tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { box-shadow: -10px 0 0 var(--accent-soft), -12px 0 0 var(--accent); }
+.tbl tr.sel > td:last-child, .tbl tr:target > td:last-child { box-shadow: 10px 0 0 var(--accent-soft); }
+.tbl caption { caption-side: bottom; text-align: left; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); padding-top: var(--s-2); }
+/* under a table that scrolls the caption is as wide as the box, not as the table, and it stays while the table
+   scrolls: its sentences are read without scrolling (100cqw: the width of the block or the figure around the box) */
+.scroll-x > .tbl > caption { position: sticky; left: 0; max-width: 100cqw; }
+.tbl.dense td { padding-top: var(--s-1); padding-bottom: var(--s-1); }
+.tbl td.hatch, .tbl.dense td.hatch { padding-top: 0; padding-bottom: 0; color: var(--muted); }   /* after the rules above: the words fill the height */
+
+/* ---------- a box that scrolls sideways says so ---------- */
+/* The sign is the first line inside the box, on the box's own ground, and it shows only while the box can
+   scroll. Where the browser cannot tell (no scroll timeline), the sign shows on a narrow screen. */
+.scroll-x, pre.code, pre.term { overflow-x: auto; }
+.scroll-x { position: relative; }   /* a visually hidden word (.sr) inside stays inside the box, not at the far right of the page */
+/* 12 px of air at each side, outside the column: the focus ring of a link in the first column and the edge of a
+   selected row are whole, and the text keeps the edge of the column. */
+.scroll-x { padding-inline: 12px; margin-inline: -12px; }
+.scroll-x::before, pre.code::before, pre.term::before {
+  content: "scrolls sideways \2192"; display: block; position: sticky; left: 0; width: max-content; overflow: hidden;
+  height: calc(var(--scrolls, 0) * var(--lh-xs)); margin-bottom: calc(var(--scrolls, 0) * var(--s-1));
+  font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); white-space: nowrap;
+}
+pre.term::before { color: var(--term-dim); }
+@keyframes scrolls { from, to { --scrolls: 1; } }
+@keyframes scrolled { from { --scrolled: 0; } 1%, to { --scrolled: 1; } }   /* 1 when the box is not at its start */
+@supports (animation-timeline: scroll()) {
+  .scroll-x, pre.code, pre.term { animation: scrolls linear both; animation-timeline: scroll(self inline); }
+  .scroll-x { animation: scrolls linear both, scrolled linear both; animation-timeline: scroll(self inline), scroll(self inline); }
+}
+@supports not (animation-timeline: scroll()) {
+  @media (max-width: 640px) {
+    .scroll-x, pre.code, pre.term { --scrolls: 1; }
+    .scroll-x:has(> .tbl:not(:has(tr > :nth-child(4)))) { --scrolls: 0; }   /* a table of two or three columns fits */
+  }
 }
 .scroll-x > .tbl { min-width: 640px; }
+/* a table of two or three columns needs no such width: it fits a phone as it is, and nothing is out of sight */
+.scroll-x > .tbl:not(:has(tr > :nth-child(4))) { min-width: 0; }
 
-/* ---------- code and terminal ---------- */
-pre { font-size: var(--text-sm); line-height: 1.5; tab-size: 2; }
-pre.code {
-  background: var(--well); color: var(--ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius);
-  overflow-x: auto; position: relative;
-}
-/* the language is a line above the code; it stays in place when the code scrolls sideways */
-pre.code[data-lang]::before {
-  content: attr(data-lang); display: block; position: sticky; left: 0; width: max-content; margin: -2px 0 var(--s-1);
-  font: 400 var(--text-xs)/1.5 var(--font-text); color: var(--muted);
-}
-/* Code has two tones and no syntax colours: colour means a state, and violet means a link. */
-pre.code .k, pre.code .v { color: var(--ink); }      /* key, keyword, number */
-pre.code .s { color: var(--ink-2); }                 /* string */
-pre.code .c { color: var(--muted); font-style: italic; }   /* comment */
+/* ---------- code ---------- */
+/* Code has two tones and no syntax colours: ink for the code, muted for a comment. Colour means a state, and
+   violet means a link. No italic: the mono face has no italic, and a slanted one is a fake. */
+pre { font-size: var(--text-sm); line-height: var(--lh-md); tab-size: 2; }
+pre.code { background: var(--well); color: var(--ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius); }
+pre.code .c { color: var(--muted); }
+/* a block of code with a name: the name at the left in mono, the language at the right, a hairline, the code */
+figure.code { background: var(--well); border-radius: var(--radius); }
+figure.code > figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--s-4); padding: var(--s-2) var(--s-4); border-bottom: var(--hair) solid var(--line); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--ink-2); }
+figure.code > figcaption > :first-child { overflow-wrap: anywhere; min-width: 0; }
+figure.code > figcaption > .lang { font-family: var(--font-text); color: var(--muted); margin-left: auto; }
+figure.code > pre.code { background: none; border-radius: 0; }
 
+/* ---------- the terminal picture ---------- */
+/* 14 px on a 20 px pitch, tab stops of 8, at most 80 columns. Every picture comes from a session file. */
 pre.term {
   background: var(--term-bg); color: var(--term-ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius);
-  overflow-x: auto; line-height: 1.45; border: var(--hair) solid var(--term-line);
+  font-size: var(--text-md); line-height: var(--lh-md); tab-size: 8; border: var(--hair) solid var(--term-line);
 }
+pre.term.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); max-width: 100%; }
 pre.term b { font-weight: 600; }
 pre.term .dim { color: var(--term-dim); }
 pre.term .ok { color: var(--term-ok); }
@@ -193,6 +253,10 @@ pre.term .warn { color: var(--term-warn); }
 pre.term .err { color: var(--term-err); }
 pre.term .acc { color: var(--term-accent); }
 pre.term .p { color: var(--term-dim); -webkit-user-select: none; user-select: none; }   /* the prompt */
+/* In the dark scheme the ground of a picture is close to the page ground: its edge is --line-strong there,
+   so the box stays clear. A stock palette and the light picture keep their own edge. */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) pre.term:not(.pal):not(.light) { border-color: var(--line-strong); } }
+[data-theme="dark"] pre.term:not(.pal):not(.light) { border-color: var(--line-strong); }
 pre.term.light { background: var(--surface); color: var(--ink); border: var(--hair) solid var(--line); }
 pre.term.light .dim, pre.term.light .p { color: var(--muted); }
 pre.term.light .ok { color: var(--ok); }
@@ -201,8 +265,11 @@ pre.term.light .err { color: var(--err); }
 pre.term.light .acc { color: var(--accent); }
 
 /* ---------- notices ---------- */
-.notice { display: grid; grid-template-columns: auto 1fr; gap: 0 var(--s-3); padding: var(--s-3) var(--s-4); border-radius: var(--radius); background: var(--well); }
-.notice > .mark { font-family: var(--font-mono); font-weight: 600; font-size: 1.15em; line-height: 1.25; }
+/* A warning, an error and a good result start with their mark. A plain note has no mark: its ground and its
+   bold lead are enough. A name in a notice is mono with no chip: a chip would be a second ground. */
+.notice { display: grid; grid-template-columns: var(--s-5) minmax(0, 1fr); padding: var(--s-3) var(--s-4); border-radius: var(--radius); background: var(--well); }
+.notice > .mark { grid-column: 1; margin-top: var(--s-1); }
+.notice > :not(.mark) { grid-column: 2; }
 .notice.warn { background: var(--warn-soft); }
 .notice.warn > .mark { color: var(--warn); }
 .notice.err { background: var(--err-soft); }
@@ -210,6 +277,7 @@ pre.term.light .acc { color: var(--accent); }
 .notice.ok { background: var(--ok-soft); }
 .notice.ok > .mark { color: var(--ok); }
 .notice p + p { margin-top: var(--s-1); }
+.notice code { background: none; padding: 0; }
 
 /* ---------- controls (the product reads only: links, one search field, pages) ---------- */
 .btn {
@@ -231,52 +299,103 @@ pre.term.light .acc { color: var(--accent); }
   background: var(--surface); border: var(--hair) solid var(--line-strong); border-radius: var(--radius);
 }
 .field::placeholder { color: var(--muted); font-family: var(--font-text); opacity: 1; }
-.field:focus-visible, .field.is-focus { outline-offset: 0; }
 .field[aria-invalid="true"] { border-color: var(--err); }
 .field:disabled { color: var(--muted); background: var(--well); border-color: var(--line); cursor: default; }
 /* the message under a field: the mark takes the colour, the words stay in ink */
-.field-note { display: flex; gap: var(--s-2); margin-top: var(--s-1); font-size: var(--text-sm); color: var(--ink); max-width: var(--measure); }
-.field-note > .mark { font-family: var(--font-mono); font-weight: 600; color: var(--err); flex: none; }
+.field-note { display: flex; align-items: baseline; gap: var(--s-2); margin-top: var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--ink); max-width: var(--measure); }
+.field-note > .mark { color: var(--err); flex: none; }
 
-/* tabs: links to views of one thing, with a count; the box scrolls sideways, so the focus ring sits 2 px inside */
-.tabs { display: flex; gap: var(--s-2); border-bottom: var(--hair) solid var(--line); overflow-x: auto; margin-inline: calc(-1 * var(--s-2)); }
-.tabs a { padding: var(--s-2) var(--s-2); color: var(--muted); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+/* "Selected" has one sign: ink words and a violet line of 2 px under them. No fill, no weight change, so
+   nothing moves when the selection changes. Used by tabs, filters and the places of the bar (there in bar ink). */
+/* A tab has 4 px of air at each side, so that its focus ring (inside, the box clips) does not touch its words;
+   the line of the selected tab is as wide as the words. */
+.tabs { display: flex; gap: var(--s-2); border-bottom: var(--hair) solid var(--line); overflow-x: auto; }
+.tabs a { padding: var(--s-2) var(--s-1); color: var(--muted); text-decoration: none; white-space: nowrap; }
 .tabs a:hover, .tabs a.is-hover { color: var(--ink); }
 .tabs a:focus-visible, .tabs a.is-focus { outline-offset: -2px; }
-.tabs a .d { margin-left: 0.35em; font-size: var(--text-sm); font-weight: 400; color: var(--muted); }
-.tabs a[aria-current] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 650; }
+.tabs a .d { margin-left: var(--s-1); font-size: var(--text-sm); color: var(--muted); }
+.tabs a[aria-current] { color: var(--ink); background: linear-gradient(var(--accent), var(--accent)) center bottom / calc(100% - 2 * var(--s-1)) 2px no-repeat; }
 
 /* ---------- disclosure: more of the record, folded; it opens with no script ---------- */
 details.fold { border-top: var(--hair) solid var(--line); }
-/* One disclosure sign everywhere: + when closed, the minus sign when open. */
+/* One disclosure sign everywhere: + when closed, the minus sign when open. The sign hangs in the text edge. */
 summary { list-style: none; cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 summary::before { content: "+"; font-family: var(--font-mono); color: var(--muted); margin-right: 0.5ch; }
 details[open] > summary::before { content: "\2212"; color: var(--ink); }
-details.fold > summary { display: flex; align-items: baseline; gap: var(--s-2); width: max-content; max-width: 100%; padding: var(--s-2) var(--s-2); margin-left: calc(-1 * var(--s-2)); cursor: pointer; list-style: none; color: var(--ink); }
+details.fold > summary { display: flex; align-items: baseline; gap: var(--s-2); width: max-content; max-width: 100%; padding: var(--s-2) 0; cursor: pointer; list-style: none; color: var(--ink); }
 details.fold > summary::before { width: 1ch; margin-right: 0; }
 details.fold > summary:hover, details.fold > summary.is-hover { color: var(--accent); }
 details.fold > summary .d { font-size: var(--text-sm); color: var(--muted); }
 details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 
-.pager { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); margin-top: var(--s-3); font-size: var(--text-sm); color: var(--muted); flex-wrap: wrap; }
+.pager { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); margin-top: var(--s-3); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); flex-wrap: wrap; }
 .pager > :last-child { margin-left: auto; }
 
 /* ---------- a figure: a number with its label ---------- */
-.fig-num { font: 400 var(--text-h1)/1.1 var(--font-mono); letter-spacing: -0.01em; white-space: nowrap; }
-.fig-num .unit { font-size: 0.55em; margin-left: 0.15em; }
-.fig-label { color: var(--muted); font-size: var(--text-sm); margin-bottom: var(--s-1); }
-.fig-sub { color: var(--muted); font-size: var(--text-sm); margin-top: var(--s-1); }
+.fig-num { font: 400 var(--text-h1)/var(--lh-h1) var(--font-mono); white-space: nowrap; }
+.fig-num .unit { font-size: var(--text-sm); margin-left: 0.25em; }
+.fig-label { color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); margin-bottom: var(--s-1); }
+.fig-sub { color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); margin-top: var(--s-1); }
 .fig-sub .d { color: var(--ink-2); }
 
-/* ---------- meter: a share of a whole; the hatch is the part that was not looked at ---------- */
-.meter { display: flex; height: 8px; background: var(--well); border-radius: 1px; overflow: hidden; }
-.meter > i { display: block; background: var(--ink); }
+/* ---------- meter: a share of a whole ---------- */
+/* One meter, on the web and in the charts: 8 px high, square. A part is solid (.ok, .warn, .err, or ink),
+   an outline (.none: looked, nothing there), the hatch (.unknown: did not look) or the rest of the whole
+   (.rest). A part that is not zero is at least 6 px wide, and a hatched part 10 px (two strokes), so the
+   smallest share can be seen; the exact share stands in the text. The parts are 1 px apart and always fill
+   exactly the width of the meter: a small part takes its minimum from the large ones (they shrink). */
+.meter { display: flex; gap: 1px; height: 8px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.meter > i { display: block; flex: 0 1 auto; min-width: 6px; background: var(--ink); }
 .meter > i.ok { background: var(--ok); }
 .meter > i.warn { background: var(--warn); }
 .meter > i.err { background: var(--err); }
-.meter > i.unknown { background: var(--well) var(--hatch); }
+.meter > i.none { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
+.meter > i.unknown { background: var(--hatch); min-width: 10px; }
+.meter > i.rest { background: var(--well); min-width: 0; flex: 1 1 0; }
 
+/* ---------- other media ---------- */
 @media (prefers-reduced-motion: no-preference) {
   a, .btn, .field, summary { transition: color var(--fast) var(--ease), border-color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+}
+/* Paper: the signs are drawings, so they print. Grounds that carry a meaning keep their colour. A terminal
+   picture prints as ink on paper inside a line. A block, a notice and a figure stay on one page. */
+@media print {
+  /* a part that forces a theme, and the bar, print on their own ground: light ink on white paper cannot be read */
+  .hatch, .tbl tr.sel > td, .tbl tr:target > td, .notice, .bar, [data-theme] { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  /* a short thing stays whole: a notice, a chart, a code block with a name line, a row, an item. A card, a long
+     picture and a bare code block are not short: a card breaks between its rows and its head stays with the first
+     of them; a code block breaks between lines, six at least on each sheet */
+  .notice, figure.chart, figure.code, tr, li, dt, dd { break-inside: avoid; }   /* figure.code: a code block with its name line */
+  pre { orphans: 6; widows: 6; }   /* so a block of fewer than 12 lines stays whole; the hold under a heading (240 px) is taller than such a block */
+  /* a heading stays with what it names, a caption with its picture: both sides say so, because one side alone
+     does not hold in every browser */
+  h1, h2, h3, h4, figcaption:first-child, .label { break-after: avoid; }
+  :is(h1, h2, h3, h4) + *, .block > .head + *, pre + figcaption, pre + p, .scroll-x + p, img + figcaption, .cap { break-before: avoid; }
+  .head > *, .title > * { break-before: auto; }   /* not a thing in the row of a heading: there the rule parts the page before the row */
+  /* and a heading holds 240 px of the page under it, which the next thing then takes: a heading is never the last
+     line of a page. The head of a card does the same */
+  :is(h2, h3, h4), .block > .head { break-inside: avoid; }
+  :is(h2, h3, h4)::after { content: ""; display: block; height: 240px; margin-bottom: -240px; }
+  .block > .head { break-after: avoid; padding-bottom: 240px; margin-bottom: calc(var(--s-3) - 240px); }
+  .block > .head :is(h2, h3, h4)::after { content: none; }
+  .scroll-x, pre.code, pre.term { overflow: visible; --scrolls: 0; animation: none; }
+  pre.code, pre.term { white-space: pre-wrap; }
+  pre.term { background: none; color: var(--ink); border-color: var(--line-strong); }
+  pre.term .dim, pre.term .p { color: var(--muted); }
+  pre.term .ok { color: var(--ok); }
+  pre.term .warn { color: var(--warn); }
+  pre.term .err { color: var(--err); }
+  pre.term .acc { color: var(--ink); }
+}
+/* Forced colours: a part of a meter and the hatch are drawn with the text colour of the system. */
+@media (forced-colors: active) {
+  .meter > i { forced-color-adjust: none; background: CanvasText; }
+  .meter > i.none { background: none; box-shadow: inset 0 0 0 1.5px CanvasText; }
+  .meter > i.unknown, .hatch { forced-color-adjust: none; }
+  .meter > i.rest { background: none; box-shadow: inset 0 -1px 0 CanvasText; }
+  /* a shadow is not drawn here: the selected row has an outline of the system highlight, which moves no
+     column, and words on the hatch take the ground of the page */
+  .tbl tr.sel, .tbl tr:target { outline: 2px solid Highlight; outline-offset: 2px; }   /* in the air around the row, clear of its first and last letter */
+  .on-hatch { forced-color-adjust: auto; background: Canvas; color: CanvasText; }
 }

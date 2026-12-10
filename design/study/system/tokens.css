@@ -1,4 +1,4 @@
-/* BigBrotr product design, specimen (stage 1). Working name: Plain Sight.
+/* BigBrotr product design. Working name: Plain Sight.
    Every value of the system is in this file. Other stylesheets use var(--…) only.
    Light values are on :root. Dark values apply with prefers-color-scheme: dark.
    data-theme="light" or data-theme="dark" forces a theme on a page or on any element. */
@@ -20,9 +20,17 @@
   --text-h2: 21px;
   --text-h1: 30px;
   --text-display: 44px;
-  --lh-tight: 1.15;
-  --lh-ui: 1.45;
-  --lh-read: 1.6;
+  /* The scale is closed: 44, 30, 21, 16, 14, 13, 12. No other size, nothing under 12. Inline code in a sentence is 0.94 em. */
+  /* line heights: whole pixels, so every row and every sign sits on the pixel grid */
+  --lh-xs: 16px;      /* 12 px text, tight: labels, the source line */
+  --lh-sm: 18px;      /* 13 px text; 12 px text with air */
+  --lh-md: 20px;      /* 14 px text: the interface */
+  --lh-lg: 24px;      /* 16 px text in the interface */
+  --lh-read: 26px;    /* 16 px text for reading */
+  --lh-h3: 22px;      /* 16 px head */
+  --lh-h2: 26px;      /* 21 px */
+  --lh-h1: 36px;      /* 30 px */
+  --lh-display: 48px; /* 44 px */
 
   /* space: a 4 px step */
   --s-1: 4px;
@@ -36,10 +44,12 @@
 
   /* shape */
   --radius: 2px;
-  --rule: 1.5px;      /* the ink rule that starts a block */
+  --rule: 2px;        /* the ink rule that starts a block: whole pixels at 1x, 1.5x and 2x */
   --hair: 1px;        /* the line between rows */
   --control: 32px;
-  --measure: 68ch;    /* longest line of running text */
+  --cell: 8px;        /* above and under the text of a table row or a fact: rows of 37 px */
+  --sign: 12px;       /* the box of a sign (lens, mark, arrow) beside 13 to 16 px text */
+  --measure: 31em;    /* longest line of running text: about 70 characters of the text face (a ch is the wide zero, so 68ch held 100) */
   --page: 1160px;     /* widest content */
 
   /* motion */
@@ -56,6 +66,9 @@
   /* lines */
   --line: #DAD6E4;
   --line-strong: #857F96;
+  --rule-ink: #16131E;   /* the ink rule */
+  /* the hatch: "BigBrotr did not look". One tile of 6 x 6 px that repeats on whole pixels; its lines are --line-strong */
+  --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 7L7 -1M-1 1L1 -1M5 7L7 5' stroke='%23857F96' stroke-width='1' fill='none'/%3E%3C/svg%3E") 0 0 / 6px 6px;
   /* text */
   --ink: #16131E;
   --ink-2: #453F54;
@@ -77,8 +90,9 @@
   --bar-ink: #EAE7F2;
   --bar-muted: #A29AB4;
   --bar-line: #2F2A3D;
-  /* terminal picture */
-  --term-bg: #14111C;
+  --bar-accent: #C3ADFA;   /* the focus ring on the bar */
+  /* terminal picture: one ground in both themes, so one set of measured colours */
+  --term-bg: #0A0810;
   --term-ink: #E4E1EC;
   --term-dim: #9B94AD;
   --term-ok: #6FD3A3;
@@ -89,7 +103,7 @@
   /* data palette: begin */
   /* Categorical, fixed meanings (charts.css): d1 live, d2 req, d3 neg, d4 import (methods);
      d5 clearnet, d6 tor (networks); d-other every other value. Sequential: q1 (least) … q5 (most),
-     one hue; --qN-ink is the text on step N. Measured: python3 study/tools/charts.py --palette */
+     one hue; --qN-ink is the text on step N. Measured: study/tools/charts.py --palette */
   --d1: #0097D5;
   --d2: #E56600;
   --d3: #CE63B3;
@@ -118,6 +132,8 @@
     --well: #221E2D;
     --line: #2F2A3D;
     --line-strong: #7D7692;
+    --rule-ink: #C6C0D4;
+    --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 7L7 -1M-1 1L1 -1M5 7L7 5' stroke='%237D7692' stroke-width='1' fill='none'/%3E%3C/svg%3E") 0 0 / 6px 6px;
     --ink: #EAE7F2;
     --ink-2: #C6C0D4;
     --muted: #A29AB4;
@@ -135,6 +151,7 @@
     --bar-ink: #EAE7F2;
     --bar-muted: #A29AB4;
     --bar-line: #2F2A3D;
+    --bar-accent: #C3ADFA;
     --term-bg: #0A0810;
     --term-ink: #E4E1EC;
     --term-dim: #9B94AD;
@@ -172,6 +189,8 @@
   --well: #221E2D;
   --line: #2F2A3D;
   --line-strong: #7D7692;
+  --rule-ink: #C6C0D4;
+  --hatch: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='6'%3E%3Cpath d='M-1 7L7 -1M-1 1L1 -1M5 7L7 5' stroke='%237D7692' stroke-width='1' fill='none'/%3E%3C/svg%3E") 0 0 / 6px 6px;
   --ink: #EAE7F2;
   --ink-2: #C6C0D4;
   --muted: #A29AB4;
@@ -189,6 +208,7 @@
   --bar-ink: #EAE7F2;
   --bar-muted: #A29AB4;
   --bar-line: #2F2A3D;
+  --bar-accent: #C3ADFA;
   --term-bg: #0A0810;
   --term-ink: #E4E1EC;
   --term-dim: #9B94AD;

@@ -5,7 +5,7 @@
 #   the commit status "gate/full", which tools/gate writes on the development host.
 # - One run per branch in progress, one waiting; a newer push replaces the waiting one: the batch.
 # - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
-#   the fuzz targets. By hand, on one branch: gh workflow run ci.yml --ref BRANCH
+#   the fuzz targets, one job per target. By hand, on one branch: gh workflow run ci.yml --ref BRANCH
 # tools/promote moves main to a commit whose push run is green; the artefact of that run is
 # the release artefact. A push to dev also publishes design/ (pages.yml). Each failed job opens one
 # reporter issue "ci/JOB failed" with the suspects (the commits of dev that main does not have), or adds a
@@ -108,23 +108,45 @@ jobs:
       - name: Known advisories in Cargo.lock (RUSTSEC)
         run: cargo audit
 
-  fuzz:
+  fuzz-targets:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
     steps:
       - uses: actions/checkout@v7
-      - name: The parser fuzz targets, 25 minutes each; a target whose directory is missing is skipped
+      - id: list
+        name: Every fuzz target under crates/*/fuzz/fuzz_targets, as crate and target
         run: |
-          [ -d crates/core/fuzz ] || [ -d crates/net/fuzz ] || { echo "no fuzz targets yet"; exit 0; }
+          targets=$(for f in crates/*/fuzz/fuzz_targets/*.rs; do
+            [ -f "$f" ] || continue
+            crate=${f#crates/}; crate=${crate%%/*}; target=$(basename "$f" .rs)
+            printf '{"crate":"%s","target":"%s"}\n' "$crate" "$target"
+          done | jq -sc .)
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    needs: fuzz-targets
+    if: needs.fuzz-targets.outputs.targets != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45                       # one target: 25 minutes of fuzzing, the nightly toolchain, cargo-fuzz, the build
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
+    name: fuzz ${{ matrix.crate }}/${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: One parser fuzz target, 25 minutes
+        run: |
           rustup toolchain install nightly --profile minimal
           cargo install --locked cargo-fuzz
-          if [ -d crates/core/fuzz ]; then (cd crates/core && cargo +nightly fuzz run event_parse -- -max_total_time=1500); fi
-          if [ -d crates/net/fuzz ]; then (cd crates/net && cargo +nightly fuzz run relay_msg -- -max_total_time=1500); fi
+          cd crates/${{ matrix.crate }} && cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=1500
 
   report:
     if: failure() && github.ref == 'refs/heads/dev'
-    needs: [gate, release-build, long, fuzz]
+    needs: [gate, release-build, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
     steps:
       - name: One reporter issue per failed job

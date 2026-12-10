@@ -12,8 +12,12 @@ profile the values of tools/project.json, the workers now and a usage limit of t
 pace   no date: issues closed of all and closed per day, for the current milestone (since it opened) and for every
        milestone, open or closed (since the first opened).
 PR     one line per open PR: its step (tools/merge-train defines them), the reason of a fix or an owner step, the
-       round of a fix; model= when the step needs a model above the agent's own: a plan review (the deep model), or
-       a fix whose row names a role in "escalate" (tools/merge-train reads the one escalation rule of DECISIONS.md).
+       round of a fix; model= when the step needs a model above the agent's own: a plan review (the deep model), a
+       fix whose row names a role in "escalate" (tools/merge-train reads the one escalation rule of DECISIONS.md), or
+       a fix or review of a PR that closes or refers to a critical issue (the critical model).
+OWNER  a PR at step owner for over OWNER_HOURS (since its last review comment or commit): the lead acts as owner.
+lanes  the conflict drops per lane over the last 10 merges (.git/loop.log, "dropped ... conflict ...; lanes ..."):
+       a lane with more than 2 goes back to lane_cap 1 (DECISIONS.md, the lead sets it).
 plan   lanes with no open issue, or "all" after the close pass, and the milestone to plan for them. Not shown
        while a "Plan ..." PR is open, while the close pass runs, while fixes come first, or when the run does not name
        that milestone.
@@ -22,6 +26,8 @@ Then the output of tools/next, with its fixes line and its action lines (start, 
        the last run. This is the one home of the cadence; docs/LOOP.md names this command.
 """
 import argparse, datetime, json, os, re, subprocess, sys
+
+OWNER_HOURS = 4   # a PR waits for the owner this long before the screen names it (DECISIONS.md, acting owner)
 
 def sh(*cmd, fail=None):
     p = subprocess.run(cmd, capture_output=True, text=True)
@@ -38,9 +44,21 @@ def pace(title, milestones, today):
     mine = [m for m in milestones if m["title"] == title]
     return "pace   " + "; ".join(([part(title, mine)] if mine else []) + [part("all milestones", milestones)])
 
-def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milestones=(), today=None):
+def conflicts(log):
+    """lane -> conflict drops over the last 10 merged PRs of the log text (the window of tools/profile)."""
+    lines = log.splitlines()
+    merges = [i for i, l in enumerate(lines) if l.startswith("merged: ") for _ in l[8:].split(";")[0].split()]
+    out = {}
+    for l in lines[merges[-10] if len(merges) >= 10 else 0:]:
+        m = re.match(r"dropped \S+: conflict.*; lanes (.*)$", l)
+        for lane in (m.group(1).split(", ") if m else []):
+            out[lane] = out.get(lane, 0) + 1
+    return out
+
+def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milestones=(), today=None, now=None, log=""):
     """The screen as a list of lines, from data that main() reads or the self-test gives. verified: (commit, ahead) or None;
-    prof: the JSON of tools/profile; milestones: every milestone, open or closed, from the GitHub API."""
+    prof: the JSON of tools/profile; milestones: every milestone, open or closed, from the GitHub API; now: the time
+    (None: no OWNER line); log: the text of .git/loop.log."""
     done = next((r for r in runs if r.get("status") == "completed"), None)
     verdict = "no hosted run yet" if not done else "hosted CI %s at %s, finished %s UTC" % (done["conclusion"], done["headSha"][:7], done["updatedAt"][5:16].replace("T", " "))
     late = "" if not done or done["headSha"] == head else " (the head has no verdict yet)"
@@ -62,10 +80,21 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
     for p in prs:
         closes = ", ".join("#%d" % n for n in p["closes"]) or "no issue"
         why = " (%s%s)" % (p.get("reason"), ", round %d" % p["round"] if p["step"] == "fix" and p.get("round") else "") if p.get("reason") else ""
-        role = p.get("escalate") if p["step"] == "fix" else "deep" if p["step"] == "review" and p["title"].startswith("Plan ") else ""
+        plan = p["title"].startswith("Plan ")
+        role = (p.get("escalate") if p["step"] == "fix" and p.get("escalate") else "deep" if p["step"] == "review" and plan else
+                "critical" if p["step"] in ("fix", "review") and p.get("critical") and not plan else "")
         up = models.get(role) if role else None
         lines.append("PR     #%-4d %-6s gate %-8s closes %s: %s%s%s" % (p["number"], p["step"], p["gate"], closes, p["title"], why,
                                                                    " model=%s" % up if up else ""))
+    for p in prs:
+        since = p.get("since") and datetime.datetime.fromisoformat(p["since"].replace("Z", "+00:00"))
+        hours = (now - since).total_seconds() / 3600 if since and now else 0
+        if p["step"] == "owner" and hours > OWNER_HOURS:
+            lines.append("OWNER  PR #%d waits %d h at step owner (%s): %s" % (p["number"], hours, p.get("reason") or "plan", p["title"]))
+    drops = conflicts(log)
+    if drops:
+        lines.append("lanes  conflict drops in the last 10 merges: " + ", ".join(
+            "%s %d%s" % (k, v, " (over 2: lane_cap 1)" * (v > 2)) for k, v in sorted(drops.items(), key=lambda kv: (-kv[1], kv[0]))))
     dry = re.search(r"^  dry +(.*?)  <- .*: (\S+)$", wave, re.M)
     closing = re.search(r"^  close |^  fixes   first", wave, re.M)
     if dry and dry.group(2) != "none" and (not run or dry.group(2) in run) and not closing and not any(p["title"].startswith("Plan ") for p in prs):
@@ -138,6 +167,24 @@ def self_test():
     soaked = cadence(runs, None, None, wave + "\n  soak    #2  <- no Soak: comment yet", prof, staging=True)
     assert soaked[4].startswith("soak") and soaked[4].endswith("due: soak    #2  <- no Soak: comment yet"), soaked
     assert not any(r.startswith("soak") for r in rows), "no staging: no soak row"
+    print("--- the critical model on fix and review lines; a PR at step owner over 4 h; conflict drops per lane")
+    now = datetime.datetime(2026, 12, 9, 12, 0, tzinfo=datetime.timezone.utc)
+    models = {"deep": "fable/high", "critical": "opus/high", "escalation": "fable/high"}
+    crit = [{"number": 20, "step": "review", "gate": "none", "closes": [7], "title": "chain", "critical": True},
+            {"number": 21, "step": "fix", "gate": "failure", "closes": [7], "title": "chain fix", "reason": "must-fix", "round": 1, "critical": True},
+            {"number": 22, "step": "fix", "gate": "failure", "closes": [7], "title": "late", "reason": "must-fix", "round": 3, "critical": True, "escalate": "escalation"},
+            {"number": 23, "step": "train", "gate": "none", "closes": [7], "title": "ready", "critical": True},
+            {"number": 24, "step": "owner", "gate": "none", "closes": [], "title": "Plan the wave v0.3", "since": "2026-12-09T07:00:00Z"},
+            {"number": 25, "step": "owner", "gate": "none", "closes": [8], "title": "ci job", "reason": "protected path", "since": "2026-12-09T09:00:00Z"}]
+    log = ("merged: #1; dev = a\ndropped #2: conflict in the train; lanes app, core\n" + "merged: #%d; dev = a\n" * 9 % tuple(range(3, 12))
+           + "dropped #12: conflict in the train; lanes app\ndropped #13: gate red in the train; lanes web\ndropped #14: conflict in the train; lanes app\n")
+    got = screen("bbbbbbbb", runs, None, crit, "idle", "tools/hooks", ["v0.1"], wave, dict(prof, models=models), now=now, log=log)
+    pr = [l for l in got if l.startswith(("PR", "OWNER", "lanes"))]
+    assert pr == ["PR     #20   review gate none     closes #7: chain model=opus/high", "PR     #21   fix    gate failure  closes #7: chain fix (must-fix, round 1) model=opus/high",
+                  "PR     #22   fix    gate failure  closes #7: late (must-fix, round 3) model=fable/high", "PR     #23   train  gate none     closes #7: ready",
+                  "PR     #24   owner  gate none     closes no issue: Plan the wave v0.3", "PR     #25   owner  gate none     closes #8: ci job (protected path)",
+                  "OWNER  PR #24 waits 5 h at step owner (plan): Plan the wave v0.3", "lanes  conflict drops in the last 10 merges: app 3 (over 2: lane_cap 1), core 1"], "\n".join(pr)
+    assert conflicts("") == {} and conflicts("dropped #2: conflict in the train\n") == {}, "no lanes on the line: nothing"
     print("self-test ok")
 
 def main():
@@ -169,7 +216,9 @@ def main():
         longrun = sh("tools/longrun", "status") if os.path.exists("tools/longrun") else None
         staging = os.path.exists(os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml"))
         return print("\n".join(cadence(runs, nightly[0] if nightly else None, longrun, wave, prof, os.path.exists(".github/workflows/ci.yml"), staging)))
-    print("\n".join(screen(head, runs, verified, prs, loop, sh("git", "config", "core.hooksPath"), run, wave, prof, milestones, today)))
+    log = open(at("loop.log"), errors="replace").read() if os.path.exists(at("loop.log")) else ""
+    print("\n".join(screen(head, runs, verified, prs, loop, sh("git", "config", "core.hooksPath"), run, wave, prof, milestones, today,
+                            datetime.datetime.now(datetime.timezone.utc), log)))
 
 if __name__ == "__main__":
     main()
