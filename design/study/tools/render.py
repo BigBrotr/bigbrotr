@@ -351,7 +351,15 @@ async def run(names=None, jobs=4):
 
 
 def main(argv):
-    fails, note = asyncio.run(run([a for a in argv if not a.startswith("--")] or None))
+    try:
+        fails, note = asyncio.run(run([a for a in argv if not a.startswith("--")] or None))
+    except Exception as e:
+        # No browser is a failed check, with the reason in one line. Measured: a bare ubuntu:24.04 container has
+        # no libatomic.so.1, so the driver of Playwright does not start there (apt-get install libatomic1).
+        print(f"rendered checks: no browser: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}\n"
+              "  The checks need Chromium of the pinned Playwright, or Chrome. On a minimal system the driver of\n"
+              "  Playwright needs libatomic1, and Chromium needs: python3 -m playwright install-deps chromium")
+        return 1
     print(note)
     if fails:
         print("FAIL\n  " + "\n  ".join(fails))
