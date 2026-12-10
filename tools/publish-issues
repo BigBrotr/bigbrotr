@@ -7,7 +7,7 @@ usage: tools/publish-issues [--dry-run] DIR [--milestone TITLE] [--project NUMBE
 One file per issue, <slug>.md. The header lines come first, then an empty line, then the body:
     Title: A file of one word prints one line
     Type: Task                      optional: Bug, Feature or Task
-    Labels: critical, pull-ahead    optional: needs-owner, blocked, critical, pull-ahead, correctness, later
+    Labels: critical                optional: needs-owner, blocked, critical, correctness, later
     Milestone: v0.2                 optional; the default is --milestone
     Lane: storage                   optional: a lane of ROADMAP.md; several for a change that must land in one PR
     Locks: format                   optional
@@ -18,11 +18,11 @@ needs-owner, "Hardening ...", "Close ..." or "Study: ..." issue; a later issue: 
 milestone but its own Milestone line, no dependency), no cycle, no closed issue with the same title,
 open issues plus new issues inside open_issues of tools/profile, and at stakes high the label critical on every
 issue of a lane whose "Critical" cell in ROADMAP.md says yes.
-Order: needs-owner issues first, "*" issues last, each issue after its dependencies. The milestone of
---milestone is created before any other, with a due date: "Exit criteria of <milestone>, due <date>" in
-ROADMAP.md, else today plus the wave length of tools/profile.
+Order: needs-owner issues first, "*" issues last, each issue after its dependencies. Each milestone that does
+not exist is created first, in stage order (v0.2 < v0.10 < v1.0), with a title only: a milestone has no due date.
 The published body starts with the Lane, Locks and Depends on lines: tools/next reads them there.
-A slug becomes #N on the Depends on line, and where the body says "#<slug>".
+A slug becomes #N on the Depends on line, and where the body says "#<slug>". A body that names "#<slug>" (a lower-case
+word after #) with no file of that slug in the folder is refused: GitHub would show it as plain text.
 - An open issue with the same title is skipped and its number is used: a second run finishes a run that failed.
 - --project (default: "project" of tools/project.json; 0 = none) adds each issue to that Project and sets its
   field Lane. It needs the owner's login with the project scope: gh auth refresh -s project.
@@ -31,10 +31,15 @@ A slug becomes #N on the Depends on line, and where the body says "#<slug>".
 After a real run, delete the files in the same PR: GitHub is the only home of an issue.
 Tested: --self-test, with a fake gh. Not tested: the calls against GitHub.
 """
-import argparse, datetime, json, os, pathlib, re, subprocess, sys, tempfile
+import argparse, json, os, pathlib, re, subprocess, sys, tempfile
 
 HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Locks", "Depends on")
-TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "pull-ahead", "correctness", "later")
+TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "correctness", "later")
+SLUG = re.compile(r"(?<![\w/.#&`])#([a-z][\w-]*)")  # "#slug" in a body; not a path anchor (docs/x.md#a), code (`#a`) or "#12"
+
+def stage(title):  # "v0.10" -> (0, 10); a title with no number after every stage (as tools/next orders them)
+    m = re.fullmatch(r"v?(\d+)\.(\d+)(?:\.\d+)?", title.strip())
+    return (int(m.group(1)), int(m.group(2))) if m else (10 ** 6, 0)
 
 def split(text):
     return [v.strip() for v in (text or "").split(",") if v.strip()]
@@ -57,13 +62,15 @@ def parse(path):
 
 def check(issues, lanes, critical=()):
     """Exit with every header or size error of the files. critical: the critical lanes at stakes high."""
-    lines = []
+    lines, slugs = [], {i["slug"] for i in issues}
     for i in issues:
         head, words, boxes = i["head"], len(i["body"].split()), len(re.findall(r"^\s*- \[ \]", i["body"], re.M))
+        bad_refs = sorted({m for m in SLUG.findall(i["body"]) if m not in slugs})
         bad = ["Type %r is not one of %s" % (head.get("Type"), ", ".join(TYPES))] * (head.get("Type", "Task") not in TYPES)
         bad += ["label %r is not one of %s" % (l, ", ".join(LABELS)) for l in split(head.get("Labels")) if l not in LABELS]
         bad += ["lane %r is not in ROADMAP.md" % l for l in split(head.get("Lane")) if lanes and l not in lanes]
         bad += ["%d words; the limit is 400" % words] * (words > 400)
+        bad += ["#%s names no file of this folder: write its issue number" % r for r in bad_refs]
         bad += ["lane %r is critical (stakes high): add the label critical" % l for l in split(head.get("Lane"))
                 if l in critical and "critical" not in split(head.get("Labels"))]
         light = "needs-owner" in split(head.get("Labels")) or head["Title"].startswith(("Hardening ", "Close ", "Study:"))
@@ -138,10 +145,9 @@ def publish(issues, opt, gh):
     if used:
         sys.exit("tools/publish-issues: nothing was published\n  " + "\n  ".join(used))
     wanted = [opt.milestone] * (bool(opt.milestone) and any(not i.get("later") and not i["head"].get("Milestone") for i in issues)) + [i["head"]["Milestone"] for i in issues if i["head"].get("Milestone")]
-    for milestone in dict.fromkeys(m for m in wanted if m not in milestones):
-        due = (opt.due or {}).get(milestone) or (datetime.date.today() + datetime.timedelta(days=opt.wave_days or 14)).isoformat()
-        print("milestone %s: %s, due %s" % (milestone, "to create" if opt.dry_run else "created", due))
-        opt.dry_run or gh("api", api + "milestones", "-f", "title=" + milestone, "-f", "due_on=%sT23:59:59Z" % due)
+    for milestone in sorted(dict.fromkeys(m for m in wanted if m not in milestones), key=stage):
+        print("milestone %s: %s, no due date" % (milestone, "to create" if opt.dry_run else "created"))
+        opt.dry_run or gh("api", api + "milestones", "-f", "title=" + milestone)
     number = {}
     for count, issue in enumerate(issues, 1):
         head, slug = issue["head"], issue["slug"]
@@ -187,33 +193,38 @@ def self_test():
     box = "\n- [ ] `x` exits 0\n"
     boxes = box + "- [ ] `y` exits 0\n- [ ] `z` exits 0\n"
     files = {"b-reader": "Title: Reader\nType: Task\nLane: io\nDepends on: a-format, old, #3\n\n**Goal.** Read. See #a-format and #3, not docs/spec.md#a-format." + boxes,
-             "a-format": "Title: Format\nType: Feature\nLabels: critical, pull-ahead\nMilestone: v0.2\nLocks: format\n\n**Goal.** Write." + boxes,
+             "a-format": "Title: Format\nType: Feature\nLabels: critical\nMilestone: v0.10\nLocks: format\n\n**Goal.** Write." + boxes,
+             "d-later": "Title: Later stage\nMilestone: v0.2\nLane: io\n\n**Goal.** Next." + boxes,
              "old": "Title: Old one\nLane: io\n\nBody." + boxes,
              "c-board": "Title: Flash the board\nLabels: needs-owner\n\nDo." + box,
              "close": "Title: Close v0.1\nLabels: needs-owner\nLocks: plan\nDepends on: *\n\nClose." + box,
              "idea": "Title: An idea\nLabels: later\n\nFrom a sweep, 2026-12-09.\n"}
+    try:  # a reference to a slug that no file has is refused; a path anchor and an issue number are not references
+        check([{"slug": "s", "head": {"Title": "S"}, "body": "See #wire-url and docs/spec/census.md#url-rules, #12." + boxes}], [])
+        raise AssertionError("an unresolved #slug was accepted")
+    except SystemExit as error:
+        assert "s: #wire-url names no file" in str(error) and "url-rules" not in str(error), error
     with tempfile.TemporaryDirectory() as tmp:
         for slug, text in files.items():
             pathlib.Path(tmp, slug + ".md").write_text(text, encoding="utf-8")
         issues = [parse(p) for p in sorted(pathlib.Path(tmp).glob("*.md"))]
         check(issues, ["io"])
         issues = order(issues, "v0.1")
-        opt = argparse.Namespace(repo="o/r", owner=None, milestone="v0.1", project=3, dry_run=False, cap=6, due={"v0.1": "2026-01-09"}, wave_days=14)
+        opt = argparse.Namespace(repo="o/r", owner=None, milestone="v0.1", project=3, dry_run=False, cap=7)
         number = publish(issues, opt, fake_gh)
-        assert [i["slug"] for i in issues] == ["c-board", "a-format", "old", "b-reader", "idea", "close"], [i["slug"] for i in issues]
-        assert number == {"c-board": 21, "a-format": 22, "old": 7, "b-reader": 23, "idea": 24, "close": 25}, number
-        assert made[1] == "Locks: format\n\n**Goal.** Write." + boxes and made[4] == "Locks: plan\nDepends on: #23, #21, #7\n\nClose." + box, made
+        assert [i["slug"] for i in issues] == ["c-board", "a-format", "old", "b-reader", "d-later", "idea", "close"], [i["slug"] for i in issues]
+        assert number == {"c-board": 21, "a-format": 22, "old": 7, "b-reader": 23, "d-later": 24, "idea": 25, "close": 26}, number
+        assert made[1] == "Locks: format\n\n**Goal.** Write." + boxes and made[5] == "Locks: plan\nDepends on: #23, #21, #7\n\nClose." + box, made
         idea = next(c for c in calls if c[:2] == ("issue", "create") and "An idea" in c)
         assert "--milestone" not in idea and idea[-2:] == ("--label", "later"), idea  # a later issue: no milestone
         assert made[2] == "Lane: io\nDepends on: #22, #7, #3\n\n**Goal.** Read. See #22 and #3, not docs/spec.md#a-format." + boxes, made[2]
-        created = [c[3:] for c in calls if c[0] == "api" and len(c) == 6]
-        later = (datetime.date.today() + datetime.timedelta(days=14)).isoformat()
-        assert created == [("title=v0.1", "-f", "due_on=2026-01-09T23:59:59Z"), ("title=v0.2", "-f", "due_on=%sT23:59:59Z" % later)], created
+        created = [c[2:] for c in calls if c[0] == "api" and len(c) > 2]
+        assert created == [("-f", "title=v0.1"), ("-f", "title=v0.2"), ("-f", "title=v0.10")], "stage order, no due date: %s" % created
         create = next(c for c in calls if c[:2] == ("issue", "create") and "Format" in c)
-        assert create[8:] == ("--milestone", "v0.2", "--type", "Feature", "--label", "critical", "--label", "pull-ahead"), create
+        assert create[8:] == ("--milestone", "v0.10", "--type", "Feature", "--label", "critical"), create
         edits = [c[6] for c in calls if c[:2] == ("project", "item-edit")]
-        assert edits == ["https://github.com/o/r/issues/7", "https://github.com/o/r/issues/23"], edits  # the skipped issue too
-        for change, want in ((lambda: setattr(opt, "cap", 4), "1 open issues + 5 new = 6"), (lambda: files.update(close=files["close"].replace("v0.1", "v0.0")), "closed #5")):
+        assert edits == ["https://github.com/o/r/issues/7", "https://github.com/o/r/issues/23", "https://github.com/o/r/issues/24"], edits  # the skipped issue too
+        for change, want in ((lambda: setattr(opt, "cap", 4), "1 open issues + 6 new = 7"), (lambda: files.update(close=files["close"].replace("v0.1", "v0.0")), "closed #5")):
             change()
             pathlib.Path(tmp, "close.md").write_text(files["close"], encoding="utf-8")
             try:
@@ -221,7 +232,7 @@ def self_test():
                 raise AssertionError("no refusal: " + want)
             except SystemExit as error:
                 assert want in str(error), error
-            opt.cap = 6
+            opt.cap = 7
         try:
             check([{"slug": "x", "head": {"Title": "X", "Type": "Epic", "Labels": "big", "Lane": "moon"}, "body": "no box"},
                    {"slug": "y", "head": {"Title": "Y"}, "body": box}, {"slug": "w", "head": {"Title": "W", "Labels": "later"}, "body": box}, {"slug": "z", "head": {"Title": "Hardening v0.1: io", "Lane": "io"}, "body": box}],
@@ -229,7 +240,7 @@ def self_test():
             raise AssertionError("no refusal")
         except SystemExit as error:
             assert all(w in str(error) for w in ("Epic", "big", "moon", "0 boxes; this issue has 3 to 6", "y: 1 boxes", "z: lane 'io' is critical", "w: a later issue has no box")), error
-    print("self-test ok (fake gh: 5 issues created, a later one with no milestone, 1 skipped, 2 milestones created in order, 3 refusals)")
+    print("self-test ok (fake gh: 6 issues created, a later one with no milestone, 1 skipped, 3 milestones created in stage order with no due date, 3 refusals)")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -248,9 +259,8 @@ def main():
         sys.exit("tools/publish-issues: no .md file in %r" % opt.dir)
     run = subprocess.run([str(pathlib.Path(__file__).resolve().parent / "profile"), "--json"], capture_output=True, text=True)
     prof = json.loads(run.stdout) if run.returncode == 0 else sys.exit("tools/publish-issues: tools/profile failed: " + run.stderr.strip())
-    opt.cap, opt.wave_days, opt.project = prof["open_issues"], prof["wave_days"], opt.project if opt.project is not None else prof["project"]
+    opt.cap, opt.project = prof["open_issues"], opt.project if opt.project is not None else prof["project"]
     roadmap = pathlib.Path("ROADMAP.md").read_text(encoding="utf-8") if os.path.exists("ROADMAP.md") else ""
-    opt.due = dict(re.findall(r"^## Exit criteria of (\S+), due (\d{4}-\d{2}-\d{2})", roadmap, re.M))
     if opt.project and not opt.repo:
         opt.repo = real_gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     issues = [parse(p) for p in files]

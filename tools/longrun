@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The host queue of long checks (fuzzing, soak, mutants): one job at a time, off the critical path. Optional.
+"""The host queue of long checks (fuzzing, long runs, mutants): one job at a time, off the critical path. Optional.
 
 usage: tools/longrun start        queue each job that is due, then start the runner in the background if none runs
        tools/longrun add JOB      queue one job now (for example mutants, when the queue is idle)
@@ -9,7 +9,11 @@ usage: tools/longrun start        queue each job that is due, then start the run
 
 tools/merge-train runs "start" after tools/promote; no agent waits on a run. A job is due when its cadence has passed
 since its last result and origin/dev moved since then, its REQUIRES path exists in origin/dev, and one of its PATHS
-changed since its last result. The runner takes the oldest queued job, runs it in a clean checkout of origin/dev
+changed since its last result. Memory: a job needs MEM_KB for its own processes plus STACK_KB[job] for the containers
+it starts (their compose limits). It starts only when the host has that much available (MemAvailable of /proc/meminfo);
+else it stays queued, the runner stops, and the next "start" tries again ("late" reports a job that waits over twice
+its cadence). While it runs, .git/longrun/hold holds "<job> <KB>": tools/profile lowers the workers by the full-gate
+slots that the job takes. The runner takes the oldest queued job, runs it in a clean checkout of origin/dev
 under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
 children of dockerd: their compose files set the same cpuset), with LONGRUN_BASE = the commit of the job's last ok
 result (else the first commit), TIMEOUT and a memory bound of
@@ -17,31 +21,42 @@ MEM_KB: systemd-run --user --scope -p MemoryMax when it exists, else "ulimit -v"
 "ulimit -v"); the result line says which. Then it writes one line to .git/longrun/results:
   <UTC time> <job> ok|empty|failed count=<n> limit=<kind> secs=<n> commit=<sha>
 ok only with evidence: exit 0 and the job's pattern counts more than 0 (a match with no number counts 1). empty: exit 0 and no count, so nothing was
-proved. failed: any other exit, or the timeout. A job leaves the queue only when its line is written. A result that
+proved. failed: any other exit, or the timeout of the job (TIMEOUT, else DEFAULT_TIMEOUT). A job leaves the queue only when its line is written. A result that
 is not ok opens the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
-tools/profile --check adds MEM_KB to the full gates against the memory of the host.
+tools/profile --check: host_slots full gates + the development engines + STAGING_KB fit in 90% of RAM, and the
+largest job fits beside one full gate, the engines and staging.
 Tested: --self-test, with fake jobs and a fake gh. Not tested: systemd-run, and a real long job.
 """
 import argparse, datetime, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile, time
 
 JOBS = {  # name: (command, a regex whose first group counts what ran, hours between two runs). Fill in or delete.
     # BigBrotr: each line is live now; a job is due only once its REQUIRES path is in origin/dev (DECISIONS.md, longrun).
-    "density": ("gates/density/run --max-hours 11", r"rows (\d+)", 24 * 365),               # v0.2 freeze study: a full-density month
+    "density": ("gates/density/run --max-hours 11", r"rows (\d+)", 24 * 365),               # study (gates nothing): a full-density month
     # Daily, on the critical crates changed since the last ok result ($LONGRUN_BASE); -j 2 keeps it under MEM_KB.
     "mutants": ('git diff "$LONGRUN_BASE" HEAD -- crates/core crates/net crates/store > ../mutants.diff && '
                 '{ [ -s ../mutants.diff ] || { echo "no mutants to test"; exit 0; }; } && '
                 "cargo mutants --in-diff ../mutants.diff -p bigbrotr-core -p bigbrotr-net -p bigbrotr-store -j 2 --timeout 300",
                 r"(\d+) mutants tested|[Nn]o mutants", 24),
     "crash": ("tests/load/crash-drill --cycles 20", r"acked_epochs_checked (\d+)", 24),       # v0.2
-    "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each release that touches writes
+    "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each stage that touches writes
+    "scale": ("tests/load/run --scale", r"rows_passed (\d+)", 168),                           # 5,000 relays, 2,500 live sockets (EXIT v1.0)
+    "multimonth": ("gates/multimonth/run", r"months (\d+)", 24 * 365),                        # study, then EXIT v1.0: 6 full months
 }
 REQUIRES = {"density": "gates/density/run", "mutants": "crates/core/src/lib.rs", "crash": "tests/load/crash-drill",
-            "loadtest": "tests/load/run"}  # a job is due only when this path exists in origin/dev
+            "loadtest": "tests/load/run", "scale": "tests/load/run", "multimonth": "gates/multimonth/run"}  # a job is
+            # due only when this path exists in origin/dev
 PATHS = {"mutants": ["crates/core", "crates/net", "crates/store"], "crash": ["crates", "migrations"],
-         "loadtest": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
-CPUS = "16-27"         # the cores of measurements; tools/gate takes 0-15
+         "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
+CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
-TIMEOUT = 12 * 3600    # seconds: a full-density month, 10 G sightings at 300,000 rows/s, is about 9.3 h (estimate)
+STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multimonth": 24000000, "scale": 11000000}
+                       # the compose limits of the containers a job starts: memory = "24GB" of the load test
+                       # (docs/spec/flow.md), the same bound for density, crash and multimonth; scale runs at the
+                       # computed memory of the whole network, "11GB" (docs/spec/config.md)
+STAGING_KB = 6000000   # the memory limits of the staging stack in /work/staging sum to at most this (start value)
+TIMEOUT = {"multimonth": 96 * 3600}  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
+DEFAULT_TIMEOUT = 12 * 3600           # (estimate); every other job: a full-density month, 10 G sightings at 300,000
+                                      # rows/s, is about 9.3 h (estimate)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 now = lambda: datetime.datetime.now(datetime.timezone.utc)
@@ -107,8 +122,25 @@ def bound():
         return "ulimit -v %d; " % MEM_KB, "ulimit"
     return "", "none"
 
+def available():
+    """KB of memory the host has available now, or None where /proc/meminfo does not exist (no check)."""
+    try:
+        return int(re.search(r"^MemAvailable:\s+(\d+) kB", open("/proc/meminfo").read(), re.M).group(1))
+    except (OSError, AttributeError):
+        return None
+
+def need(job):
+    return MEM_KB + STACK_KB.get(job, 0)
+
 def run_one(job, jobs, gh="gh"):
+    """Run one job and write its result line; "waiting" (no line, still queued) when its memory is not free."""
     command, pattern, _ = jobs[job]
+    free = available()
+    if free is not None and free < need(job):
+        return "waiting"
+    hold = os.path.join(home(), "hold")
+    with open(hold, "w") as f:
+        f.write("%s %d\n" % (job, need(job)))
     head = git("rev-parse", "--verify", "--quiet", "origin/dev") or git("rev-parse", "HEAD")
     prefix, kind = bound()
     cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
@@ -119,12 +151,13 @@ def run_one(job, jobs, gh="gh"):
         start = time.time()
         try:
             cmd = "%s%snice -n 19 sh -c %s" % (prefix, cpus, shlex.quote(command))
-            p = subprocess.run(cmd, shell=True, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT)
+            p = subprocess.run(cmd, shell=True, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT.get(job, DEFAULT_TIMEOUT))
             code, out = p.returncode, p.stdout + p.stderr
         except subprocess.TimeoutExpired as e:
             code, out = "timeout", str(e)
         finally:
             git("worktree", "remove", "--force", wt)
+            os.path.exists(hold) and os.remove(hold)
     m = re.search(pattern, out)
     count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
     state = "failed" if code != 0 else "ok" if count > 0 else "empty"
@@ -151,14 +184,13 @@ def runner(jobs, gh="gh"):
     try:
         while True:
             queued = [l.split()[1] for l in lines("queue") if l.split()[1] in jobs]
-            if not queued:
+            if not queued or run_one(queued[0], jobs, gh) == "waiting":
                 return
-            run_one(queued[0], jobs, gh)
     finally:
         os.rmdir(lock)
 
 def self_test():
-    global ROOT, TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB
+    global ROOT, TIMEOUT, DEFAULT_TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB, STACK_KB, available
     with tempfile.TemporaryDirectory() as tmp:
         ROOT = os.path.realpath(tmp)
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
@@ -172,6 +204,7 @@ def self_test():
         jobs = {"fuzz": ("echo 'Done 42 runs'", r"Done (\d+) runs", 24), "soak": ("true", r"(\d+) hours", 24),
                 "crash": ("echo boom; exit 1", r"x(\d+)", 24), "slow": ("sleep 5", r"(\d+)", 1)}
         REQUIRES, PATHS, CPUS = {}, {}, ""
+        available = lambda: None  # the memory of this host is not under test until its own case below
         t0 = now()
         assert due(jobs, "abc", t0) == list(jobs), "no result yet: every job is due"
         for j in ("fuzz", "soak", "crash"):
@@ -186,9 +219,26 @@ def self_test():
         assert calls.count("issue create --title longrun/soak failed") == 1 and "longrun/crash failed" in calls and "fuzz" not in calls, calls
         head = git("rev-parse", "HEAD")
         assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == ["slow"], "ran within its cadence: not due"
-        TIMEOUT = 1
+        print("--- memory: a job whose stack is not free waits in the queue; the hold file names it while it runs")
+        saved_available, STACK_KB = available, {"big": 50}
+        big = {"big": ("cat %s" % os.path.join(home(), "hold"), r"big (\d+)", 24)}
+        available = lambda: MEM_KB + 49
+        queue_add("big")
+        assert run_one("big", big, fake) == "waiting" and [l.split()[1] for l in lines("queue")] == ["big"], lines("queue")
+        runner(big, fake)
+        assert "big" not in [l.split()[1] for l in lines("results")], "a waiting job writes no result"
+        available = lambda: MEM_KB + 50
+        assert run_one("big", big, fake) == "ok" and lines("queue") == [], "it runs once its memory is free"
+        assert lines("results")[-1].split()[3] == "count=%d" % (MEM_KB + 50) and not os.path.exists(os.path.join(home(), "hold")), lines("results")
+        available, STACK_KB = saved_available, {}
+        TIMEOUT = {"slow": 1}
         queue_add("slow")
         assert run_one("slow", jobs, fake) == "failed" and lines("queue") == [], "a timeout is failed, and leaves the queue"
+        print("--- the timeout is per job: a job with its own value runs past the default")
+        DEFAULT_TIMEOUT, TIMEOUT = 1, {"long": 10}
+        long = {"long": ("sleep 2; echo 'months 6'", r"months (\d+)", 24)}
+        assert run_one("long", long, fake) == "ok", "the job's own timeout of 10 s holds, the default of 1 s does not apply"
+        DEFAULT_TIMEOUT, TIMEOUT = 12 * 3600, {}
         with open(os.path.join(home(), "queue"), "w") as f:
             f.write("%s slow\n" % fmt(t0 - datetime.timedelta(hours=3)))
         assert late(jobs, t0) == ["late slow 3 h"], late(jobs, t0)
@@ -197,7 +247,7 @@ def self_test():
         MEM_KB = saved
         print("--- REQUIRES, PATHS, LONGRUN_BASE, a match with no number")
         first = git("rev-parse", "HEAD")
-        TIMEOUT = 60
+        TIMEOUT = {}
         gated = {"dens": ("echo rows 7", r"rows (\d+)", 1), "mut": ('echo "base $LONGRUN_BASE"; echo "no mutants to test"', r"(\d+) mutants tested|[Nn]o mutants", 1)}
         REQUIRES, PATHS = {"dens": "gates/c/density"}, {"mut": ["crates"]}
         assert due(gated, first, t0) == ["mut"], "the command of dens is not in head: not due"
@@ -213,7 +263,7 @@ def self_test():
         os.makedirs(os.path.join(ROOT, "crates")); open(os.path.join(ROOT, "crates", "a.rs"), "w").write("x\n")
         subprocess.run(["git", "-C", ROOT, "add", "crates"], check=True); subprocess.run(["git", "-C", ROOT, "commit", "-qm", "c"], check=True)
         assert "mut" in due(gated, git("rev-parse", "HEAD"), later), "a PATHS change: due"
-    print("self-test ok: ok, empty, failed, timeout, queue once, due, late, REQUIRES, PATHS, LONGRUN_BASE")
+    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, late, REQUIRES, PATHS, LONGRUN_BASE")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

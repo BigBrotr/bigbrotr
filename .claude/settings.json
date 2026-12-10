@@ -18,7 +18,7 @@
       "Bash(target/debug/bigbrotr *)",
       "Bash(target/release/bigbrotr *)",
       "Bash(curl -s http://127.0.0.1*)",
-      "Bash(python3 design/system/build.py*)",
+      "Bash(python3 design/study/tools/build.py*)",
       "Bash(uv run *)",
       "Bash(tools/next *)",
       "Bash(tools/status *)",

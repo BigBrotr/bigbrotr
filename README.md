@@ -11,9 +11,16 @@ You choose what to collect and store, and how many resources to use.
 
 ## Status
 
-**Design done, code starts.** The specification is complete; the first release, v0.1, is a tracer:
-live collection from 20 relays into a verified record. Nothing here is installable yet; the first
-installable release is v0.3. Versions are `0.x`; see [`ROADMAP.md`](ROADMAP.md).
+**Design done, code starts.** The specification is complete, and the issues of v0.1 are open. The stages:
+
+- **v0.1 tracer**: live collection from 20 relays into a verified record that an independent oracle confirms.
+- **v0.2 engine**: live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical data model is settled.
+- **v0.3 keep**: the first stage that installs: Docker Compose on one host, collection from every relay of the registry, backup and restore, the minimal census; the physical layout is settled.
+- **v0.4 to v0.10**: reads, the observatory, the web surfaces, stable, analytics, protocols, the graph.
+- **v1.0 validate**: every long proof at size; the data model and the layout freeze; the first release that keeps data and supports upgrades.
+
+Nothing here is installable before v0.3, and no stage before v1.0 keeps data. Each stage has its exit table in
+[`docs/EXIT.md`](docs/EXIT.md); the train is in [`ROADMAP.md`](ROADMAP.md).
 
 The previous implementation, in Python (versions 1.0 to 6.6.9), is archived with its full history,
 releases and documentation at [BigBrotr/bigbrotr-python](https://github.com/BigBrotr/bigbrotr-python).
@@ -24,8 +31,9 @@ The Python package `bigbrotr` on PyPI stays installable.
 | What | Where |
 |---|---|
 | Specification of every mechanism | [`docs/spec/`](docs/spec/) |
-| What freezes and why | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
-| Release train, lanes, exit criteria | [`ROADMAP.md`](ROADMAP.md) |
+| What is settled, what freezes, and why | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| Release train, lanes, studies | [`ROADMAP.md`](ROADMAP.md) |
+| Exit table of each stage | [`docs/EXIT.md`](docs/EXIT.md) |
 | Decisions and their reasons | [`DECISIONS.md`](DECISIONS.md) |
 | Design system and site | [`design/`](design/README.md), published at https://bigbrotr.github.io/bigbrotr/ |
 | Rules for contributors and agents | [`AGENTS.md`](AGENTS.md) |
@@ -43,4 +51,7 @@ The toolchain is pinned in `rust-toolchain.toml` (rustup installs it).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+
+Unless you state otherwise, any contribution you submit for inclusion in this work, as defined in the Apache-2.0
+license, is licensed as above, with no additional terms or conditions.

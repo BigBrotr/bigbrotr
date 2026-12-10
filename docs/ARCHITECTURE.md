@@ -1,24 +1,32 @@
 # Architecture
 
-Lock: `plan`. Only what must be decided before the first row of data to keep, and what code cannot state yet. A section is deleted when code or a test states it. The mechanisms are in [spec/](spec/); the decisions with their studies are in [../DECISIONS.md](../DECISIONS.md).
+Lock: `plan`. Only what the lanes build against and what must be fixed before the first row of data to keep. A section is deleted when code or a test states it. The mechanisms are in [spec/](spec/); the decisions with their studies are in [../DECISIONS.md](../DECISIONS.md).
 
+<a id="what-freezes"></a>
 ## What freezes
 
-The data of v0.1 and v0.2 is disposable. The data to keep starts at v0.3. After the freeze, a change to the keys of `sightings` at the size below rewrites about 97 G rows (estimate).
+The data of v0.1 to v0.10 is disposable. These are build stages: the development and staging databases are dropped and built again when the schema changes, and no stage promises kept data or an upgrade path. The data to keep starts at v1.0 (validate), the first release for real use. Each item of the record has two times:
 
-| What | Frozen from | Size at the last row of the train |
-|---|---|---|
-| The set of engines: ClickHouse 26.8 holds the record and answers reads; PostgreSQL 18 coordinates | v0.1 | 6.4 to 14.4 TB in ClickHouse at 10 G events (estimate); megabytes in PostgreSQL |
-| `events`: key `(kind, pubkey, created_at, id)`, partition (class, month of `created_at`), types, codecs, version rule `65536 × level + (65535 − ins)` | v0.2 | 10 G rows, 4.5 to 11.5 TB; a rewrite takes about 8.5 h plus 14.3 h of merge (estimate from 328,600 rows/s measured) |
-| The class 1 kind list (4, 334, 445, 1000, 1059, 30078, 31234) | v0.2 | in the partition expression of `events` |
-| `sightings`: key `(created_at, id, relay, method)`, one time per sighting (`first_seen`, ms), `method` values | v0.2 | 97 to 231 G rows, 0.6 to 1.5 TB; a rewrite takes about 8.1 h plus the merge (estimate from 3.32 M rows/s measured) |
-| `level` values `full`, `lean`, `meta`, `skip`; `lean` keeps tags and signature | v0.2 | decides the surviving row in every merge |
-| `ins`: the first insert day (UTC) of a row, in `events` and `sightings` | v0.2 | every statistic, export delta and rebuild selects by it |
-| Time units: `created_at` UInt64 seconds, `first_seen` DateTime64(3) | v0.2 | in the keys and every delay statistic |
-| The meaning of `sessions` and of the presence rule (unknown is not zero) | v0.2 | every coverage and absence answer |
-| Relay identity: canonical URL with path, URL rules v1, ids never reused, aliases merged into their relay | v0.3 | the relay id is in the key of every sighting |
+- **Settled**: the logical model from the v0.2 close (what a row means), the physical layout from the v0.3 close (how rows lie on disk). The lanes build against a settled item. A change needs a plan pull request with a `DECISIONS.md` row, and that pull request updates every consumer: the migrations, the DDL of [spec/data.md](spec/data.md), the pinned hash, the code and the tests. No data migration is needed, because the databases are rebuilt.
+- **Frozen**: both at the v1.0 tag. From then on a change needs a migration that keeps data, and an upgrade is supported from the release before only ([spec/deploy.md#upgrade](spec/deploy.md#upgrade)).
 
-Free after the freeze: every derived table (rebuilt from the record), the census tables until v0.4, the `bb.*` views until v0.5, the codecs of small tables. Details: [spec/data.md#freeze](spec/data.md#freeze), [spec/data.md#migrations](spec/data.md#migrations).
+The gate tests `schema::tables_match_data_md` and `schema::frozen_ddl_hash` pin the settled DDL: the logical hash from the v0.2 close, the physical hash from the v0.3 close. So every change of a settled item is a decided one. A stage settles an item with fast checks only. The long proofs that the layout holds at size are rows of the v1.0 exit ([EXIT.md#v1.0](EXIT.md#v1.0)). The studies run in parallel with the build and inform the layout; a result that changes an item arrives before v1.0 as a plan pull request. Nothing in a stage v0.1 to v0.10 waits for a study or a long run.
+
+After the freeze, a change to the key of `sightings` at the size below rewrites about 97 G rows (estimate).
+
+| What | Settled from | Frozen at | Gate: fast at the settle; long at v1.0 | Size at the last row of the train |
+|---|---|---|---|---|
+| The set of engines: ClickHouse 26.8 holds the record and answers reads; PostgreSQL 18 coordinates | v0.1 | v1.0 tag | settle: engine probe (done) | 4.8 to 14.4 TB in ClickHouse at 10 G events (estimate); megabytes in PostgreSQL |
+| `events`: columns, types, key `(kind, pubkey, created_at, id)`, `level` values `meta = 10`, `lean = 20`, `full = 30`, version rule `65536 × level + (65535 − ins)` | v0.2 close | v1.0 tag | settle: key and version rule measured on the corpus; load test row 0 (no copy lost, none extra); the independent live oracle of v0.1 | 10 G rows, 2.8 to 11.5 TB; a rewrite takes about 8.5 h plus 14.3 h of merge (estimate from 328,600 rows/s measured) |
+| `sightings`: columns, types, key `(created_at, id, relay, method, src)`; `relay` is the address that produced the row; one time per sighting (`first_seen`, ms); `method` values; `src` (`0` local, `N` an import run) | v0.2 close | v1.0 tag | settle: as above, plus the oracle's history part: every `ok` session over 20 real relays of 5 software families holds every id that an independent paged `REQ` returns | 97 to 231 G rows, 0.6 to 1.5 TB; a rewrite takes about 8.1 h plus the merge (estimate from 3.32 M rows/s measured) |
+| `ins`: the first insert day (UTC) of a row, in `events` and `sightings`; time units: `created_at` UInt64 seconds, `first_seen` DateTime64(3) | v0.2 close | v1.0 tag | settle: replay tests r1 to r3 (measured) | every statistic, export delta and rebuild selects by it |
+| The meaning and statuses of `sessions` (with `inconsistent`, `remote_ids`); the presence rule (unknown is not zero) with the `restricted` set (kinds 4, 1059, 78, 30078) | v0.2 close | v1.0 tag | settle: the oracle's history part; NIP-77 against real relays | every coverage and absence answer |
+| Relay identity: canonical URL with path, URL rules v1, ids never reused, one id per address in every sighting; the canonical relay applied at read time through the relay map | v0.2 close | v1.0 tag | settle: URL rules on the 19,286 corpus URLs with 0 collisions; a store test: the map over address rows gives the merged count ([spec/data.md#canonical](spec/data.md#canonical)) | the relay id is in the key of every sighting; alias decisions live in the map, never in the record |
+| Partition granularity: `events` and `sightings` by month of `created_at` (no kind list) | v0.3 close | v1.0 tag | settle: the gate test pins the expression; v1.0: the full-density run (one month at 10 G sightings, with one `OPTIMIZE FINAL`), the multi-month test (6 months, then a history sync into all 6) and the owner's run on a disk of the target class ([spec/data.md#freeze](spec/data.md#freeze)) | a month: about 85 GB of `events` in the base case, 345 GB in the heavy case, kept in a few parts below the engine merge limit (150 GiB) |
+| Fsync policy: record, statistics and `by_arrival` synced with the part directory; other locators not | v0.3 close | v1.0 tag | settle: the crash drill; v1.0: chain p95 at 1 s on the target disk class | the chain time and what a power loss can lose |
+| Codecs and index granularity of `events`, `sightings`, `sessions` | v0.3 close | v1.0 tag | settle: codec table on the corpus (measured); v1.0: sessions bytes per day in the 72 h run | a codec change rewrites the parts |
+
+Items with their own settle time, frozen at v1.0 too: `transitions` and `retention` (created and settled at v0.5; the study "transitions per sighting on 20 live relays for 14 days" informs them and gates nothing); the census tables (settled at the v0.5 close); the `bb.*` views (settled at v0.7, then additive only). Never frozen: every derived table (rebuilt from the record) and the codecs of small tables. Details: [spec/data.md#freeze](spec/data.md#freeze), [spec/data.md#migrations](spec/data.md#migrations).
 
 ## Data model
 
@@ -27,22 +35,23 @@ flowchart LR
   subgraph PG[PostgreSQL: coordination]
     relay[relay / host / endpoint / candidate] --- cursor[cursor]
     batch[batch: one row per acknowledged epoch] --- derived[derived: checkpoint per table]
-    wanted[wanted] --- job[job] --- gov[governor / relay_status] --- outbox[outbox]
+    wanted[wanted] --- job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
   end
   subgraph REC[ClickHouse record, fsync]
     events[(events)] --> sightings[(sightings)]
-    sightings --- sessions[(sessions)] --- transitions[(transitions)]
+    sightings --- sessions[(sessions)] --- loss[(transitions / retention, v0.5)]
     checks[(rounds / checks / docs / certs / ip_info / alias_tests)]
-    relays[(relays / hosts / relay_state_log)]
+    relays[(relays / hosts / relay_state_log / relay_canon)]
   end
   subgraph DER[ClickHouse derived, rebuilt by SQL]
     loc[id_index / tags / by_time / by_author]
-    stats[statistics tables]
+    stats[statistics and coverage tables]
     census[relay_latest / relay_health_day]
   end
   events --> loc
   events --> stats
   sightings --> stats
+  relays -. relay map .-> stats
   checks --> census
   batch -. closes insert days .-> stats
 ```
@@ -50,51 +59,56 @@ flowchart LR
 | Table | One row is | Key | Rows per event |
 |---|---|---|---|
 | `events` | a signed event at the level of its kind | `(kind, pubkey, created_at, id)` | 1 |
-| `sightings` | relay R served or announced event E, first time, by method | `(created_at, id, relay, method)` | 9.69 (measured, corpus) |
+| `sightings` | the address of relay R served or announced event E, first time, by method and source | `(created_at, id, relay, method, src)` | 9.69 per canonical relay, 23.08 per address (measured, corpus) |
 | `sessions` | one request to one relay: method, access, window, result | `(relay, method, id)` | ≪ 1 |
-| `transitions` | relay R stopped (`gone`) or resumed (`back`) serving E | `(created_at, id, relay, at)` | ≪ 1 |
+| `transitions`, `retention` | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit | `(created_at, id, relay, at)`; `(relay, at)` | not measured (v0.5) |
+| `relay_canon` | one version of the canonical relay of an address | `(relay, version)` | — |
 | `checks` | one census check of one subject in one round | `(type, host, relay, at)` | — |
 | `id_index`, `tags`, `by_time`, `by_author` | locators into the `events` key | by id, tag, kind and time, author and time | 1, 2.86, 1, 1 |
 | statistics tables | counts per insert day, exact by `FINAL` or `GROUP BY` | see [spec/statistics.md](spec/statistics.md) | — |
 
 Rules that hold the model together:
 
-- **Order instead of foreign keys.** Every 2 s the writer writes `events`, then `sightings`, `transitions` and the locators, then `sessions`, then one PostgreSQL transaction. A sighting never exists without its body; progress is never newer than the data ([spec/data.md#write-chain](spec/data.md#write-chain)).
-- **Exact counts only through the merge rules.** Rows repeat until a merge. Public counts read `FINAL` or `GROUP BY` the key through `bb.*` views; `maintain` compacts each partition that received rows ([spec/data.md#exact-counts](spec/data.md#exact-counts)).
-- **Statistics per insert day.** One job per closed insert day fills every statistics table; a re-run writes the same rows ([spec/statistics.md#day-job](spec/statistics.md#day-job)).
+- **Order instead of foreign keys.** Every 2 s the writer writes `events`, then `sightings` and the locators (and from v0.5 `transitions` and `retention`), then `sessions`, then one PostgreSQL transaction. A sighting never exists without its body; progress is never newer than the data ([spec/data.md#write-chain](spec/data.md#write-chain)).
+- **Exact counts only through the merge rules.** Rows repeat until a merge. Public counts read `FINAL` (per partition) or `GROUP BY` the key through `bb.*` views. Exact reads never depend on compaction; `maintain` compacts a partition only on harm: too many parts or known repeated rows ([spec/data.md#compaction](spec/data.md#compaction)).
+- **The record names addresses; reads name relays.** A sighting keeps the address that produced it, imports included; the canonical relay comes from the versioned relay map, applied by the day pass, the rebuilds and the views ([spec/data.md#canonical](spec/data.md#canonical)).
+- **Statistics per insert day, and they keep what they observed.** One job per closed insert day fills every statistics table; a re-run writes the same rows. `prune` and `keep` never remove counts ([spec/statistics.md#day-job](spec/statistics.md#day-job)).
 
 Full DDL: [spec/data.md](spec/data.md) and [spec/statistics.md](spec/statistics.md).
 
 ## Size budget
 
-Measured on the whole corpus (167,425,709 events, 1,621,771,175 sightings after the alias merge) in the final DDL, after `OPTIMIZE FINAL`, on the development disk ([spec/data.md#sizes](spec/data.md#sizes)):
+Measured on the whole corpus (167.4 M events, 1.62 G pairs of an event and a canonical relay) in the final DDL, after `OPTIMIZE FINAL`, on the development disk ([spec/data.md#sizes](spec/data.md#sizes)):
 
-| Part | Bytes per event (measured) |
+| Part | Bytes per event |
 |---|---|
-| `events` (`full`) | 447.1 |
-| `sightings` | 52.1 (5.38 B per row × 9.69) |
-| locators | 75.8 (`id_index` 16.3, `tags` 37, `by_time` 11.2, `by_author` 11.3) |
-| statistics, v0.3 and v0.4 sets | 40.8 |
+| `events`, every kind `full` | 447.1 (measured) |
+| `events`, the default levels (`encrypted = "lean"`) | about 282 (estimate from measured shares, [spec/data.md#kind-groups](spec/data.md#kind-groups)) |
+| `sightings`, one row per canonical relay | 52.1 (measured: 5.38 B per row × 9.69) |
+| `sightings`, one row per address, as the corpus import writes them | 69.3 (measured: 3.00 B per row × 23.08) |
+| locators | 75.8 (measured: `id_index` 16.3, `tags` 37, `by_time` 11.2, `by_author` 11.3) |
+| statistics, first and second sets | 40.8 (measured: 6.82 GB on the corpus) |
 
 Planning size of the last row of the train: 10 G events at about 10 M new events per day (estimate). Arithmetic in [spec/data.md#projection](spec/data.md#projection):
 
 | Case | Per event | At 10 G events | Record only |
 |---|---|---|---|
-| base: corpus bodies, 9.69 relays per event, ms times (+1.25 B per sighting, estimate) | 643 B | 6.43 TB | 5.26 TB |
-| heavy: 1,150 B bodies, 23.08 relays per event | 1,435 B | 14.35 TB | 13.18 TB |
+| base: default levels on corpus bodies, 9.69 relays per event, ms times (+1.25 B per sighting, estimate) | 478 B | 4.78 TB | 3.61 TB |
+| all full: the same with every kind `full` | 643 B | 6.43 TB | 5.26 TB |
+| heavy: 1,150 B bodies at `full`, 23.08 rows per event | 1,435 B | 14.35 TB | 13.18 TB |
 
 Against the target machine:
 
 | Resource | Need | Source |
 |---|---|---|
-| Disk growth | 6.4 GB per day in the base case | 643 B × 10 M (estimate) |
-| Free space for compaction | the largest partition: about 134 GB of `events` and 19 GB of `sightings` for a month of 300 M events | estimate |
+| Disk growth | 4.8 GB per day in the base case | 478 B × 10 M (estimate) |
+| Free space for compaction and the disk guard | the largest record partition: a month of 300 M events is about 85 GB of `events` (base), 345 GB (heavy) | estimate ([spec/data.md#partitions](spec/data.md#partitions)) |
 | Write rate | 300,000 sightings/s peak in a history sync; the chain wrote 2 M sightings/s with fsync | measured, engine probe |
-| Statistics job | 54.3 s per corpus day for all tables of the v0.3 and v0.4 sets (sum of the step medians of 14 days); about 10.5 min for the pass of one wide day at 10 G events | measured; estimate, linear |
+| Statistics job | 54.3 s per corpus day for all tables of both sets; 10.5 to 21 min for a day that touches every month at 10 G events | measured; estimate, linear |
 | Collector memory | dedupe map 1.28 GB for 48 h at 10 M events per day | estimate ([spec/collect.md#dedupe-map](spec/collect.md#dedupe-map)) |
 | Read latency | event by id p95 20.5 ms cold; statistics reads 2 to 20 ms | measured |
 
-Machine sizes per preset are in [spec/deploy.md#sizing](spec/deploy.md#sizing).
+Sizing for an installation: [spec/deploy.md#sizing](spec/deploy.md#sizing).
 
 ## Reserved
 
@@ -102,10 +116,11 @@ Nothing is built for these now. Each has its trigger.
 
 | What | Room kept by the freeze | Trigger |
 |---|---|---|
-| `method` values `live_auth`, `req_auth`, `neg_auth` | values 5 to 7 of the `sightings` enum | AUTH to relays is turned on ([spec/collect.md#auth](spec/collect.md#auth)) |
+| `method` values `live_auth`, `req_auth`, `neg_auth` in use | values 5 to 7 of the `sightings` enum | `[collect] auth = "on"` ([spec/collect.md#auth](spec/collect.md#auth)) |
+| A level between two levels | the gaps of 10 between `meta`, `lean` and `full` in the version rule | a user needs a storage depth that no level gives |
 | Bitmaps of events per relay | none needed: built from `sightings` | a question that needs set operations on many relays at once; measured cost today 8.3 GB of state for no speed gain |
-| An id store in front of `events` | none needed: built from `events` | event by id p95 above 200 ms cold on a production disk |
-| Cold volume for old partitions | the `record` storage policy can take a second volume; class 1 partitions move whole ([spec/data.md#class-1](spec/data.md#class-1)) | a user with a second disk class asks |
-| A ClickHouse object storage disk | the `record` storage policy can take an S3 disk (backups already go to object storage when the user names it) | an installation outgrows its local disks (R-07) |
+| An id store in front of `events` | none needed: built from `events` | event by id p95 above 200 ms cold on a disk of the target class |
+| Cold volume for old months | the `record` storage policy can take a second volume; whole months move by age (`TTL ... TO VOLUME` or `MOVE PARTITION`) | a user with a second disk class asks |
+| A ClickHouse object storage disk | the `record` storage policy can take an S3 disk | an installation outgrows its local disks (R-07) |
 | A read replica | the reader user and the `bb.*` views are the only read contract | reads slow the writer under the limits of [spec/flow.md#reader-limits](spec/flow.md#reader-limits) |
 | The partition overflow values `0` and `1` | dates before 2020 and from 2040 | none: they are the rule for absurd dates |
