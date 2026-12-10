@@ -9,6 +9,8 @@ from routes import coverage as COV
 from web import C, SEP, a, d, n, q
 
 QUERY = "scope=collected&state=active&network=clearnet,tor&sort=events_30d"
+KNOWN_QUERY = "scope=known&health=up&network=tor&nip=77"
+SORT_UNEXPLAINED = "/relays?scope=collected&state=active&network=clearnet,tor&sort=unexplained_share"
 MATCH = S.COLLECTED - 5                     # the active collected relays on clearnet and Tor: not the 4 i2p and 1 loki
 
 
@@ -41,16 +43,28 @@ def rtt_cell(r):
 
 
 def soh_cell(r):
-    events, share = r["soh"]
-    return (f'<span title="{events:,} events; declared by the author: see the relay page">{W.pct(share)}</span> '
+    events, share, (yes, no, unk) = r["soh"]
+    tip = f"{events:,} events: author declares the relay {yes:,} · does not {no:,} · unknown {unk:,}"
+    return (f'<span title="{tip}">{W.pct(share)}</span> '
             f'<span class="muted">({n(S.RELAYS_COVERED)})</span>')
 
 
+def small_pct(ratio):
+    """A small share with two significant digits, so a share above zero never reads as zero."""
+    if ratio == 0:
+        return q("0", "%")
+    v = ratio * 100
+    places = max(1, 1 - int(f"{v:e}".split("e")[1]))
+    return q(f"{v:.{places}f}", "%")
+
+
 def removals_cell(r):
+    """The unexplained share of the ids audited, with its denominator; the count in the title (web.md#relay-list)."""
     if r["removals"] is None:
         return W.unknown("not audited")
     unexplained, audited = r["removals"]
-    return f'<span title="{unexplained / audited:.4%} of the ids audited">{n(unexplained)} of {W.big(audited)}</span>'
+    return (f'<span title="{unexplained:,} unexplained of {audited:,} ids audited">{small_pct(unexplained / audited)}</span> '
+            f'<span class="muted">of {W.big(audited)} ids</span>')
 
 
 def history_cell(r):
@@ -83,7 +97,7 @@ def head(scope, total_line=True):
     coll_link = a("/relays", f'{n(S.COLLECTED)} collected')
     big = (f'{n(S.COLLECTED)} collected on {n(S.ADDRESSES)} addresses (+{n(S.ADDRESSES_CDN)} CDN){SEP}{known_link}' if scope == "collected"
            else f'{n(S.KNOWN)} known on {n(S.KNOWN_ADDRESSES)} addresses (+{n(S.KNOWN_ADDRESSES_CDN)} CDN){SEP}{coll_link}')
-    return W.title("Relays", json=f"/v1/relays?{QUERY}" if scope == "collected" else "/v1/relays?scope=known&network=tor&health=up",
+    return W.title("Relays", json=f"/v1/relays?{QUERY}" if scope == "collected" else f"/v1/relays?{KNOWN_QUERY}",
                    sub=[big, "open and read checks every 30 min, from this installation"])
 
 
@@ -116,9 +130,18 @@ def match_line(match, csv):
     return W.say(f'{n(match)} match{SEP}<a href="{W.esc(csv)}">Export CSV</a>')
 
 
-COLS = [C("Relay", "key"), C("Health", "words", r=True), C("RTT p50<br>24 h", "val", k="RTT p50 24 h"),
-        C("Seen 30 d", "num", k="seen 30 d"), C("Seen only here<br>(of covering)", "val", k="seen only here"),
-        C(f"Unexplained<br>{S.MONTH}", "val", k="unexplained"), C("History", "words", k="history"),
+def th(words, tip):
+    return f'<span title="{tip}">{words}</span>'
+
+
+COLS = [C("Relay", "key"),
+        C(th("Health", "from this installation: up when the last round answered; flaky after 1 failed round; "
+                       "down after 3 failed rounds in a row"), "words", k="health", r=True),
+        C("RTT p50<br>24 h", "val", k="RTT p50 24 h"),
+        C(th("Seen 30 d", "seen by this installation"), "num", k="seen 30 d"), C("Seen only here<br>(of covering)", "val", k="seen only here"),
+        C(a(SORT_UNEXPLAINED, th(f"Unexplained<br>{S.MONTH}", "copies the relay stopped serving with no removal cause, "
+                                                                "as a share of the ids audited; sorts by that share")),
+          "val", k="unexplained"), C("History", "words", k="history"),
         C("Last check", "words", k="last check"), C("Software, NIPs declared (tested)", "words", k="software")]
 
 
@@ -128,9 +151,9 @@ def collected_table(census=True):
         cells = [relay_cell(r["url"]), health_cell(r), rtt_cell(r), W.big(r["events_30d"]), soh_cell(r), removals_cell(r),
                  history_cell(r), check_cell(r), f'{d(W.esc(r["software"]))}{SEP}{nips(r)}']
         if not census:
-            cells = [cells[0]] + cells[3:7] + [cells[8]]
+            cells = [cells[0]] + cells[3:7]
         rows.append(cells)
-    cols = COLS if census else [COLS[0]] + COLS[3:7] + [COLS[8]]
+    cols = COLS if census else [COLS[0]] + COLS[3:7]
     return W.table(cols, rows, form="list", size="xl", dense=True, extra_cls="relays")
 
 
@@ -138,7 +161,7 @@ def heads_note():
     return W.cap("Seen 30 d: the events of the last 30 days that this installation saw on the relay; it depends on what it "
                  f"could read there. Seen only here: the share of the relay's events of {d(S.MONTH)} that no other collected "
                  f"relay had, restricted kinds left out; in brackets the relays that covered {d(S.MONTH)}. Unexplained: the copies "
-                 f"of {d(S.MONTH)} that the relay stopped serving with no removal cause, of the ids the audit compared there. "
+                 f"of {d(S.MONTH)} that the relay stopped serving with no removal cause, as a share of the ids the audit compared there. "
                  "Health is the word the census wrote, from this installation; latency never enters it, and the RTT compares "
                  "only inside one network.")
 
@@ -146,8 +169,8 @@ def heads_note():
 def collected():
     src = W.src(["bb.relay", "bb.relay_check_latest"], json=f"/v1/relays?{QUERY}",
                 sql="SELECT r.url, r.state, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
-                    "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.url AND l.type = 'open'\n"
-                    "WHERE r.state = 'active'\nORDER BY r.url;")
+                    "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
+                    "WHERE r.state = 'active' AND r.url = r.canonical_url\nORDER BY r.url;")
     body = (head("collected")
             + filter_rows("collected", current={"state": ["active"], "network": ["clearnet", "tor"]})
             + counts_line()
@@ -170,7 +193,7 @@ KNOWN_ROWS = [
 
 
 def known():
-    query = "scope=known&health=up&network=tor&nip=77"
+    query = KNOWN_QUERY
     rows = []
     for url, health, rtt, sw, dec, tes, check in KNOWN_ROWS:
         r = {"declared": dec, "tested": tes}
@@ -179,8 +202,8 @@ def known():
             C("NIPs declared (tested)", "words", k="NIPs"), C("Last check", "val", k="last check")]
     src = W.src(["bb.relay", "bb.relay_check_latest"], json=f"/v1/relays?{query}",
                 sql="SELECT r.url, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
-                    "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.url AND l.type = 'open'\n"
-                    "WHERE r.network = 'tor' AND r.health = 'up'\nORDER BY r.url;")
+                    "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
+                    "WHERE r.network = 'tor' AND r.health = 'up' AND r.url = r.canonical_url\nORDER BY r.url;")
     body = (head("known")
             + filter_rows("known", current={"health": ["up"], "network": ["tor"], "nip": ["77"]})
             + counts_line()
@@ -201,8 +224,9 @@ def known():
 def census_off():
     src = W.src(["bb.relay"], json=f"/v1/relays?{QUERY}",
                 sql="SELECT url, state, network\nFROM bb.relay\nWHERE state = 'active'\nORDER BY url;")
-    note = W.notice("note", "Health, RTT and checks: not measured by this installation",
-                    "The census is off (<code>[census] enabled = false</code>), so no relay is checked from here. The "
+    note = W.notice("note", "Health, RTT, checks, software and NIPs: not measured by this installation",
+                    "The census is off (<code>[census] enabled = false</code>), so no relay is checked from here and no "
+                    "NIP-11 document is fetched. The "
                     "collection data stay: what this installation saw on each relay, and its history sessions.",
                     ways=["bigbrotr config check", "bigbrotr census status"])
     body = (W.title("Relays", json=f"/v1/relays?{QUERY}",

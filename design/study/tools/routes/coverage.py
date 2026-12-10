@@ -122,29 +122,30 @@ def key():
             'never asked: unknown, not empty</span></p>')
 
 
-MONTHS = [  # by=month: collected, covered, partly, refused, paused, not asked, weighted ratio, low coverage, events
-    ("2026-06", 1391, 1204, 102, 41, 9, 35, 0.90, False, 51_204_118),
-    ("2026-07", 1433, 1236, 109, 44, 8, 36, 0.90, False, 53_118_402),
-    ("2026-08", 1478, 1270, 118, 49, 6, 35, 0.91, False, 54_902_331),
-    ("2026-09", 1522, 1281, 127, 63, 12, 39, 0.90, False, 55_610_884),
-    ("2026-10", 1571, 1290, 140, 81, 15, 45, 0.89, False, 57_022_190),
-]
+# by=month for 2026-03..2026-11: (month, partly, refused, paused, not asked). Collected, covered, weighted ratio and
+# low coverage come from S.COVERAGE_MONTHS, events from S.EVENTS_MONTH, so every page shows the same months.
+PARTS = [("2026-03", 210, 214, 19, 48), ("2026-04", 170, 112, 14, 46), ("2026-05", 165, 107, 13, 47),
+         ("2026-06", 161, 104, 12, 48), ("2026-07", 158, 101, 12, 46), ("2026-08", 156, 99, 11, 45),
+         ("2026-09", 154, 97, 10, 44), ("2026-10", 152, 96, 9, 44),
+         (S.MONTH, S.COVERAGE_MONTH["partial"], S.COVERAGE_MONTH["refused"], S.COVERAGE_MONTH["paused"],
+          S.COVERAGE_MONTH["not_asked"])]
 CM = S.COVERAGE_MONTH
 
 
-def month_table(low=None):
+def month_table():
     rows = []
-    for m, col, cov, part, ref, pau, nas, w, lowc, ev in MONTHS + [(CM["month"], CM["relays_collected"], CM["relays_covered"], CM["partial"],
-                                                                 CM["refused"], CM["paused"], CM["not_asked"], CM["weighted_ratio"],
-                                                                 CM["low_coverage"], CM["events"])]:
-        assert cov + part + ref + pau + nas == col
-        lw = f'{W.pct(w, 0)}' + (f'{SEP}<b>low coverage</b>' if lowc else "")
-        rows.append([a(f"/coverage?by=month&month={m}", d(m)), n(col), n(cov), n(part), n(ref), n(pau), n(nas), lw, W.big(ev)])
+    for m, part, ref, pau, nas in PARTS:
+        _, col, cov, w = next(c for c in S.COVERAGE_MONTHS if c[0] == m)
+        assert cov + part + ref + pau + nas == col, m
+        lw = f'{W.pct(w, 0)}' + (f'{SEP}<b>low coverage</b>' if S.low_coverage(m) else "")
+        rows.append([a(f"/coverage?by=month&month={m}", d(m)), n(col), n(cov), n(part), n(ref), n(pau), n(nas), lw,
+                     W.big(S.EVENTS_MONTH[m])])
     cols = [C("Month", "key"), C("Collected", "num"), C("Covered", "num"), C("Partly", "num"), C("Refused", "num"),
             C("Paused", "num"), C("Not asked", "num"), C("Weighted", "val"), C("Events", "num")]
     return W.table(cols, rows, form="compare", dense=True,
-                   caption=f"Months by <code>created_at</code>. Each collected relay of a month is counted once, in the first "
-                           "column that holds for it, so the five parts add up to the relays collected in that month. "
+                   caption=f"Months by <code>created_at</code>. Collected: the relays read at any time from the start of "
+                           "the month to the cut, so an older month has more. Each of them is counted once, in the first "
+                           "column that holds for it, so the five parts add up to collected. "
                            "Weighted: the covered share weighted by events.")
 
 
@@ -173,18 +174,20 @@ def normal():
                     sub=["how much of the past each collected relay gave, by method", f"complete to {W.day(S.COMPLETE_TO)}"])
             + W.block("months", "By month",
                       month_table()
-                      + W.say(f"These months are the denominators of every statistic: {a('/stats/replication', 'replication')}, "
-                              "seen only here, overlap. A month with low coverage says so beside each number that rests on it."),
+                      + W.say(f"These months are the denominators of {a('/stats/replication', 'replication')}, "
+                              f"seen only here, {a('/stats/events', 'events')} and {a('/stats/active-authors', 'active authors')}. A month with low coverage says so beside each number that rests on it."),
                       aside=f"complete to {W.day(S.COMPLETE_TO)}",
-                      source=W.src(["bb.coverage_month"], json="/v1/coverage?by=month&since=2026-06&until=2026-11",
-                                   sql="SELECT month, relays_collected, relays_covered, partial, refused, paused, not_asked,\n"
-                                       "       weighted_ratio, low_coverage, events\nFROM bb.coverage_month\n"
-                                       "WHERE month >= '2026-06'\nORDER BY month;"))
+                      source=W.src(["bb.coverage_month"], json="/v1/coverage?by=month&since=2026-03&until=2026-11",
+                                   sql="-- one row per relay, access and method; the five parts follow from these rows\n"
+                                       "-- by the rule of the denominators (api.md#denominators)\n"
+                                       "SELECT relay_url, access, method, covered_s / window_s AS covered, kinds_skipped, statuses\n"
+                                       "FROM bb.coverage_month WHERE month = 202611\nORDER BY relay_url, access, method;"))
             + W.filters([("network", [("clearnet", "/coverage?network=clearnet", True, None), ("tor", "/coverage?network=tor", True, None),
                                       ("i2p", "/coverage?network=i2p", False, None), ("loki", "/coverage?network=loki", False, None)]),
                          ("state", [(s, f"/coverage?state={s}", s == "active", None) for s in ("active", "dormant", "blocked")]),
                          ("method", [(m, f"/coverage?method={m}", False, None) for m in ("req", "neg")]),
-                         ("status", [(s, f"/coverage?status={s}", False, None) for s in ("ok", "interrupted", "saturated", "refused", "refused_age", "budget")])])
+                         ("status", [(s, f"/coverage?status={s}", False, None) for s in ("ok", "interrupted", "saturated", "refused_auth", "refused_size",
+                                                                                   "refused_age", "refused", "violation", "budget", "inconsistent")])])
             + W.block("relays", "By relay and method",
                       key() + W.table(COLS, relay_rows(), form="list", size="wide", dense=True, extra_cls="relays")
                       + W.cap(f"Each band runs on <code>created_at</code> from {W.day('2020-01-01')} to now; a thin line marks each new year. "
