@@ -1,0 +1,320 @@
+//! The machine checks of docs/spec/code.md#dependency-rules.
+//! Rules 1, 2, 4, 6: every crate has a row in ALLOWED and every edge between workspace crates is in it.
+//! Rule 3: `core` has no I/O or async dependency and its source names no I/O or async item.
+//! Rule 5: only the writer of `store` holds an INSERT into `events` or `sightings`.
+//! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md, R-06).
+//! Source of truth: the tables below (lock `plan`), not the manifests and sources they check.
+
+// clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const ALLOWED: &[(&str, &[&str])] = &[
+    ("bigbrotr-core", &[]),
+    ("bigbrotr-net", &["bigbrotr-core"]),
+    ("bigbrotr-store", &["bigbrotr-core"]),
+    ("bigbrotr-query", &["bigbrotr-core", "bigbrotr-store"]),
+    (
+        "bigbrotr-census",
+        &["bigbrotr-core", "bigbrotr-net", "bigbrotr-store"],
+    ),
+    ("bigbrotr-jobs", &["bigbrotr-core", "bigbrotr-store"]),
+    (
+        "bigbrotr-serve",
+        &["bigbrotr-core", "bigbrotr-net", "bigbrotr-query"],
+    ),
+    ("bigbrotr-replay", &["bigbrotr-core"]),
+    (
+        "bigbrotr",
+        &[
+            "bigbrotr-core",
+            "bigbrotr-net",
+            "bigbrotr-store",
+            "bigbrotr-query",
+            "bigbrotr-census",
+            "bigbrotr-serve",
+            "bigbrotr-jobs",
+        ],
+    ),
+];
+
+const ENGINE_CLIENTS: &[&str] = &[
+    "clickhouse",
+    "tokio-postgres",
+    "postgres",
+    "sqlx",
+    "klickhouse",
+];
+const ENGINE_CRATES: &[&str] = &["bigbrotr-store", "bigbrotr-query", "bigbrotr-jobs"];
+
+fn packages() -> Vec<serde_json::Value> {
+    let out = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--offline",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let meta: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    meta["packages"].as_array().unwrap().clone()
+}
+
+/// The normal (not dev, not build) dependencies of a package.
+fn normal_deps(pkg: &serde_json::Value) -> Vec<String> {
+    pkg["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["kind"].is_null())
+        .map(|d| d["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn crate_edges_point_down() {
+    let pkgs = packages();
+    // ALLOWED also holds the crates of later releases (query, serve, jobs at v0.3, census at v0.4).
+    assert!(
+        pkgs.iter().any(|p| p["name"] == "bigbrotr"),
+        "cargo metadata lists no workspace crates"
+    );
+    for pkg in &pkgs {
+        let name = pkg["name"].as_str().unwrap();
+        let allowed = ALLOWED
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, a)| *a)
+            .unwrap_or_else(|| panic!("{name}: a new crate needs a row in ALLOWED"));
+        for dep in normal_deps(pkg)
+            .iter()
+            .filter(|d| d.starts_with("bigbrotr"))
+        {
+            assert!(
+                allowed.contains(&dep.as_str()),
+                "{name} -> {dep} is not an allowed edge"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_three_crates_know_the_engines() {
+    for pkg in &packages() {
+        let name = pkg["name"].as_str().unwrap();
+        for dep in normal_deps(pkg) {
+            if ENGINE_CLIENTS.contains(&dep.as_str()) {
+                assert!(
+                    ENGINE_CRATES.contains(&name),
+                    "{name} depends on the engine client {dep}"
+                );
+            }
+        }
+    }
+}
+
+/// Rule 3: crates that do I/O or run async code. `core` must not depend on any of them.
+const IO_CRATES: &[&str] = &[
+    "tokio",
+    "async-std",
+    "smol",
+    "mio",
+    "socket2",
+    "futures-io",
+    "hyper",
+    "reqwest",
+    "tungstenite",
+    "tokio-tungstenite",
+    "clickhouse",
+    "tokio-postgres",
+    "postgres",
+    "sqlx",
+];
+/// Rule 3: source text that means I/O or async code inside `core`.
+const IO_TOKENS: &[&str] = &[
+    "std::fs",
+    "std::net",
+    "std::process",
+    "std::os::",
+    "tokio::",
+    "async fn",
+    "async move",
+    ".await",
+    "TcpStream",
+    "UdpSocket",
+    "File::",
+];
+/// Rule 5: the only files that may insert into `events` or `sightings`.
+const WRITER_FILES: &[&str] = &["crates/store/src/writer.rs", "crates/store/src/writer/"];
+const RECORD_TABLES: &[&str] = &["events", "sightings"];
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Every file under `dir` with one of the extensions, as paths relative to `root`, with forward slashes.
+fn files(root: &Path, dir: &str, exts: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.join(dir)];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| exts.contains(&x))
+            {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+/// Code lines only: line comments and doc comments are not code.
+fn code_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l))
+        .filter(|(_, l)| !l.trim_start().starts_with("//"))
+}
+
+/// Rule 3 on a tree: each finding is "file:line: token".
+fn core_io_findings(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files(root, "crates/core/src", &["rs"]) {
+        for (n, line) in code_lines(&text) {
+            for tok in IO_TOKENS {
+                if line.contains(tok) {
+                    found.push(format!("{path}:{n}: {tok}"));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Rule 5 on a tree: an insert into a record table outside the writer files, as SQL text
+/// (`INSERT INTO events`) or as a call of the `clickhouse` crate (`client.insert::<Row>("events")`).
+fn record_insert_findings(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut sources = files(root, "crates", &["rs", "sql"]);
+    sources.retain(|(p, _)| p.contains("/src/") || p.contains("/sql/"));
+    for (path, text) in sources {
+        if WRITER_FILES.iter().any(|w| path.starts_with(w)) {
+            continue;
+        }
+        let lower = text.to_lowercase();
+        let spaced = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+        let packed: String = lower.split_whitespace().collect();
+        for table in RECORD_TABLES {
+            for name in [table.to_string(), format!("bigbrotr.{table}")] {
+                let sql = format!("insert into {name}");
+                for (i, _) in spaced.match_indices(&sql) {
+                    let next = spaced[i + sql.len()..].chars().next();
+                    if !next.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                        found.push(format!("{path}: {sql}"));
+                    }
+                }
+                let call = format!("(\"{name}\")");
+                for (i, _) in packed.match_indices(&call) {
+                    let before = &packed[i.saturating_sub(80)..i];
+                    if before
+                        .rsplit(';')
+                        .next()
+                        .is_some_and(|s| s.contains(".insert"))
+                    {
+                        found.push(format!("{path}: insert(\"{name}\")"));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn core_does_no_io() {
+    for pkg in &packages() {
+        if pkg["name"] == "bigbrotr-core" {
+            for dep in normal_deps(pkg) {
+                assert!(
+                    !IO_CRATES.contains(&dep.as_str()),
+                    "bigbrotr-core depends on the I/O crate {dep}"
+                );
+            }
+        }
+    }
+    let found = core_io_findings(&workspace_root());
+    assert!(found.is_empty(), "I/O or async code in core: {found:?}");
+}
+
+#[test]
+fn only_the_writer_inserts_events_and_sightings() {
+    let found = record_insert_findings(&workspace_root());
+    assert!(
+        found.is_empty(),
+        "an INSERT into the record outside store::Writer: {found:?}"
+    );
+}
+
+/// The two scanners find a planted violation and pass on clean code (fixtures in a temporary tree).
+#[test]
+fn scanners_find_planted_violations() {
+    let root = std::env::temp_dir().join(format!("layers-{}", std::process::id()));
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "crates/core/src/lib.rs",
+        "//! No I/O here: std::fs is named only in a comment.\npub fn id() -> u8 { 1 }\n",
+    );
+    write(
+        "crates/store/src/writer.rs",
+        "const Q: &str = \"INSERT INTO bigbrotr.events FORMAT RowBinary\";\n",
+    );
+    write(
+        "crates/jobs/sql/kind_day.sql",
+        "INSERT INTO bigbrotr.kind_day SELECT kind FROM bigbrotr.events_x;\n",
+    );
+    assert!(core_io_findings(&root).is_empty());
+    assert!(record_insert_findings(&root).is_empty());
+
+    write(
+        "crates/core/src/load.rs",
+        "pub fn load() { let _ = std::fs::read(\"x\"); }\n",
+    );
+    write(
+        "crates/jobs/sql/bad.sql",
+        "INSERT  INTO\n  sightings SELECT * FROM t;\n",
+    );
+    let io = core_io_findings(&root);
+    let ins = record_insert_findings(&root);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(io, vec!["crates/core/src/load.rs:1: std::fs".to_owned()]);
+    assert_eq!(
+        ins,
+        vec!["crates/jobs/sql/bad.sql: insert into sightings".to_owned()]
+    );
+}

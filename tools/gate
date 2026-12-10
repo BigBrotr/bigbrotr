@@ -1,0 +1,123 @@
+#!/bin/sh
+# The gate: the checks that a push and a merge require, run on this host.
+#
+#   tools/gate fast                  tier 1: the working tree as it is. Seconds, with a warm build cache.
+#                                    The pre-push hook (tools/hooks/pre-push) runs it.
+#   tools/gate full [commit]         tier 2: every check, in a clean checkout of the commit (default: HEAD
+#                                    of this checkout), then the commit status "gate/full" on GitHub.
+#   tools/gate full --no-status [commit]   the same, with no status (tools/merge-train).
+#
+# BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
+# fast: format, clippy with -D warnings, no tracked home path, the design site check. Under one minute when warm.
+# full: fast, the engines up and at their pinned versions, cargo test of the whole workspace (unit, property,
+# integration on the engines, the layer table), the profile caps and every tool self-test. No release build: hosted
+# CI builds the artefact once (release-build).
+# The checkout is clean; the build cache is not: one warm target directory per running full gate, so that
+# host_slots gates do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
+# LIMIT bounds what one full gate may take from the host: 16 GB of address space. Engines run in containers with their
+# own limits (compose.yaml). Cores 0-15 are for gates and builds; 16-27 for measurements and tools/longrun.
+# Log of the last full run: .git/gate.log.
+set -eu
+
+LIMIT='ulimit -v 16000000'
+GATE_CPUS=0-15
+CACHE=${BB_CACHE_DIR:-/work/cache}
+
+# The engines of the tests. Each test makes its own database t_UNIXSECONDS_RANDOM (AGENTS.md).
+export BB_TEST_CLICKHOUSE=${BB_TEST_CLICKHOUSE:-http://bigbrotr:bigbrotr@127.0.0.1:18123}
+export BB_TEST_POSTGRES=${BB_TEST_POSTGRES:-postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres}
+
+target_slot() {
+  if [ -n "${GATE_TARGET_DIR:-}" ]; then CARGO_TARGET_DIR=$GATE_TARGET_DIR; export CARGO_TARGET_DIR; return; fi
+  mkdir -p "$CACHE"
+  for i in 1 2 3 4 5 6; do
+    if mkdir "$CACHE/gate-slot-$i.lock" 2>/dev/null; then
+      trap 'rmdir "$CACHE/gate-slot-'"$i"'.lock"' EXIT
+      CARGO_TARGET_DIR=$CACHE/target-gate-$i; export CARGO_TARGET_DIR; return
+    fi
+  done
+  echo "tools/gate: six full gates already run" >&2; exit 1
+}
+
+fast() {
+  cargo fmt --all --check
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  # No absolute home path in tracked files.
+  if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
+  (cd design && python3 system/build.py --check > /dev/null)
+}
+
+engines() {
+  # --no-recreate: a gate from another checkout must not recreate the engines that running tests use.
+  docker compose up -d --wait --no-recreate clickhouse postgres
+  ch=$(curl -sf "$BB_TEST_CLICKHOUSE/?query=SELECT%20version()")
+  pg=$(docker compose exec -T postgres psql -U bigbrotr -d postgres -Atc 'SHOW server_version')
+  case "$ch" in 26.8.*) ;; *) echo "tools/gate: ClickHouse $ch, want 26.8" >&2; exit 1 ;; esac
+  case "$pg" in 18.*) ;; *) echo "tools/gate: PostgreSQL $pg, want 18" >&2; exit 1 ;; esac
+  echo "engines: ClickHouse $ch, PostgreSQL $pg"
+}
+
+# Test databases older than 24 h are dropped. A failure here fails nothing. Hosted CI starts empty engines.
+prune() {
+  [ -z "${CI:-}" ] || return 0
+  old=$(( $(date +%s) - 86400 ))
+  for d in $(curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary \
+      "SELECT name FROM system.databases WHERE match(name, '^t_[0-9]+_') AND toUInt64(extract(name, '^t_([0-9]+)_')) < $old"); do
+    curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary "DROP DATABASE IF EXISTS \`$d\`" > /dev/null
+  done
+  for d in $(docker compose exec -T postgres psql -U bigbrotr -d postgres -Atc \
+      "SELECT datname FROM pg_database WHERE datname ~ '^t_[0-9]+_' AND split_part(datname, '_', 2)::bigint < $old"); do
+    docker compose exec -T postgres psql -U bigbrotr -d postgres -qc "DROP DATABASE IF EXISTS \"$d\""
+  done
+}
+
+full() {
+  target_slot
+  fast
+  engines
+  prune || echo "tools/gate: prune of old test databases failed" >&2
+  cargo test --workspace --locked
+  python3 tools/profile --check --offline
+  # The tools change with no owner step at stakes normal: their self-tests are part of the gate.
+  for t in profile next status merge-train promote publish-issues tick signs longrun; do
+    if [ -f "tools/$t" ]; then python3 "tools/$t" --self-test > /dev/null; fi
+  done
+  python3 .claude/hooks/protect-tests.py --self-test > /dev/null
+}
+
+usage() { sed -n '2,8p' "$0"; exit 2; }
+
+mode=${1:-}
+[ $# -gt 0 ] && shift
+case "$mode" in
+  fast)
+    cd "$(git rev-parse --show-toplevel)"
+    fast ;;
+  __full)                      # internal: the checks, inside the clean checkout
+    case "$LIMIT" in none*) ;; *) [ -n "${CI:-}" ] || eval "$LIMIT" ;; esac
+    if [ -z "${CI:-}" ] && [ -z "${GATE_PINNED:-}" ] && command -v taskset > /dev/null; then
+      GATE_PINNED=1 exec taskset -c "$GATE_CPUS" sh "$0" __full
+    fi
+    full ;;
+  full)
+    status=yes
+    [ "${1:-}" = --no-status ] && { status=no; shift; }
+    root=$(git rev-parse --show-toplevel)
+    self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+    sha=$(git rev-parse --verify --quiet "${1:-HEAD}^{commit}") || usage
+    log=$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd)/gate.log
+    dir=$(mktemp -d)
+    trap 'git -C "$root" worktree remove --force "$dir" 2>/dev/null; rm -rf "$dir"' EXIT
+    git -C "$root" worktree add --quiet --detach "$dir" "$sha"
+    start=$(date +%s)
+    if (cd "$dir" && sh "$self" __full) > "$log" 2>&1; then state=success; else state=failure; fi
+    took=$(( $(date +%s) - start ))
+    [ "$state" = success ] || tail -n 30 "$log"
+    echo "gate/full $state for $sha in ${took}s"
+    if [ "$status" = yes ]; then
+      (cd "$root" && gh api "repos/{owner}/{repo}/statuses/$sha" -f state="$state" \
+        -f context=gate/full -f description="tools/gate full, ${took}s" > /dev/null)
+    fi
+    [ "$state" = success ] ;;
+  *) usage ;;
+esac

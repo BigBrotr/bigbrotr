@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+# Dependencies point down only; crates/bigbrotr/tests/layers.rs holds the allowed edges (lock `plan`).
+# query, serve and jobs join at v0.3, census at v0.4 (docs/spec/code.md#workspace).
+members = ["crates/core", "crates/net", "crates/store", "crates/replay", "crates/bigbrotr"]
+exclude = ["crates/core/fuzz", "crates/net/fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"   # equals rust-toolchain.toml; raised only by the dependency sweep
+license = "MIT"
+repository = "https://github.com/BigBrotr/bigbrotr"
+publish = false
+
+# Exact versions only (`=x.y.z`), one list. A new entry needs a DECISIONS.md row and the lock `deps`.
+[workspace.dependencies]
+bigbrotr-core = { path = "crates/core" }
+bigbrotr-net = { path = "crates/net" }
+bigbrotr-store = { path = "crates/store" }
+serde_json = "=1.0.157"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"        # allowed in tests by clippy.toml
+expect_used = "deny"
+panic = "deny"              # a relay byte must never reach a panic
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "deny"       # the CLI writes through one output type
+as_conversions = "deny"     # TryFrom, never a silent cut
+await_holding_lock = "deny"
+large_futures = "warn"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"             # a stuck process is worse than a restart

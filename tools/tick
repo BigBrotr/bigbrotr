@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""The supervisor of the coordinator session (docs/LOOP.md), and the small writes the coordinator needs.
+
+usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.run) and clear a stop; then start
+                                     "--supervise" in a detached tmux session when tmux exists, else print the command
+       tools/tick --supervise        run the coordinator session in this terminal; start a fresh one when it ends
+       tools/tick --restart          the coordinator, at a quiet point: end this session, the supervisor starts a fresh one
+       tools/tick --stop TEXT        stop the run with a reason (.git/loop.stop); the supervisor ends the session and itself
+       tools/tick --limit TEXT       log a usage limit: tools/profile lowers the worker ceiling by 2 for 7 days
+       tools/tick --self-test
+
+The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
+turn. It needs a terminal that outlives the owner's: run --supervise under tmux, screen or a systemd user unit.
+The supervisor polls every POLL seconds. .git/loop.stop: it ends the session and exits. .git/loop.restart: it ends the
+session (SIGTERM) and starts a fresh one. A session that ended by itself starts again after PAUSE seconds; two that
+ended within FAST seconds of their start, in a row, stop the run. A tick is one coordinator turn; this script
+does no turn itself. Log: .git/loop.log, one line per session start and end.
+Tested: --self-test, with a stub agent. Not tested: a real interactive session under this supervisor; the help of
+claude documents --permission-prompts for --print only, so a prompt in this session may wait for a person.
+"""
+import argparse, datetime, os, shlex, shutil, signal, subprocess, sys, tempfile, time
+
+# auto: a classifier reviews each action; "--permission-prompts none" denies what would wait for a person. Never add
+# --bare: a session needs the hook, AGENTS.md and the subagents of this repository.
+AGENT = 'claude --permission-mode auto --permission-prompts none "/loop Read docs/LOOP.md and run one turn."'
+POLL, PAUSE, FAST = 5, 60, 300   # seconds: choices
+
+ME = os.path.abspath(__file__)
+ROOT = os.path.dirname(os.path.dirname(ME))
+
+def at(name):
+    common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return os.path.join(ROOT, common or ".git", name)
+
+def write(name, text):
+    with open(at(name), "w") as f:
+        f.write(text + "\n")
+
+def log(text):
+    with open(at("loop.log"), "a") as f:
+        f.write("--- %s %s\n" % (datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), text))
+
+def supervise(poll=POLL, pause=PAUSE, fast=FAST):
+    write("loop.pid", str(os.getpid()))
+    quick = 0
+    while not os.path.exists(at("loop.stop")):
+        start = time.time()
+        child = subprocess.Popen(shlex.split(os.environ.get("TICK_AGENT", AGENT)), cwd=ROOT)
+        log("session start: pid %d" % child.pid)
+        why = "ended"
+        while child.poll() is None:
+            for name, reason in (("loop.stop", "stop"), ("loop.restart", "restart")):
+                if os.path.exists(at(name)) and why == "ended":
+                    why = reason
+                    child.send_signal(signal.SIGTERM)
+            time.sleep(poll)
+        log("session end: %s, exit %s, %d s" % (why, child.returncode, time.time() - start))
+        if os.path.exists(at("loop.restart")):
+            os.remove(at("loop.restart"))
+        if why == "ended":
+            quick = quick + 1 if time.time() - start < fast else 0
+            if quick >= 2:
+                write("loop.stop", "two sessions in a row ended within %d s: see .git/loop.log" % fast)
+                log("stop: two short sessions")
+                break
+            for _ in range(pause):
+                if os.path.exists(at("loop.stop")):
+                    break
+                time.sleep(1)
+    os.path.exists(at("loop.pid")) and os.remove(at("loop.pid"))
+
+def start(milestones):
+    write("loop.run", " ".join(m for m in milestones.replace(",", " ").split() if m))
+    for name in ("loop.stop", "loop.restart"):
+        os.path.exists(at(name)) and os.remove(at(name))
+    pid = open(at("loop.pid")).read().strip() if os.path.exists(at("loop.pid")) else ""
+    running = pid.isdigit() and "tick" in subprocess.run(["ps", "-p", pid, "-o", "command="], capture_output=True, text=True).stdout
+    cmd = "%s --supervise" % shlex.quote(ME)
+    if running:
+        print("supervisor: running, pid %s" % pid)
+    elif shutil.which("tmux") and not os.environ.get("TICK_NO_TMUX"):
+        name = "loop-" + os.path.basename(ROOT)
+        subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", ROOT, cmd], check=True)
+        print("supervisor: tmux session %s (attach: tmux attach -t %s)" % (name, name))
+    else:
+        print("supervisor: not started. In a terminal that outlives this session (tmux, screen): %s" % cmd)
+    print("run: %s\nstop: tools/tick --stop \"by hand\"\nresume: tools/tick --start %s" % (open(at("loop.run")).read().strip(), milestones))
+
+def self_test():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = os.path.realpath(tmp)
+        subprocess.run(["git", "init", "--quiet", tmp], check=True)
+        os.mkdir(os.path.join(tmp, "tools"))
+        shutil.copy(ME, os.path.join(tmp, "tools", "tick"))
+        g = lambda name: os.path.join(tmp, ".git", name)
+        env = dict(os.environ, TICK_NO_TMUX="1")
+        tick = lambda *a: subprocess.run([sys.executable, os.path.join(tmp, "tools", "tick"), *a], env=env, capture_output=True, text=True)
+        def supervised(agent, then=None, wait=3.0):
+            env["TICK_AGENT"] = "sh -c %s" % shlex.quote(agent)
+            p = subprocess.Popen([sys.executable, os.path.join(tmp, "tools", "tick"), "--supervise", "--test-timing"], env=env)
+            if then:
+                time.sleep(0.6); then()
+            try:
+                p.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                p.kill(); p.wait()
+                return None
+            return open(g("loop.log")).read()
+        out = tick("--start", "v0.1,v0.2")
+        assert out.returncode == 0 and open(g("loop.run")).read().strip() == "v0.1 v0.2" and "not started" in out.stdout, out
+        text = supervised("exit 0")
+        assert text and text.count("session start") == 2 and "two sessions in a row" in open(g("loop.stop")).read(), "1. two short sessions stop the run"
+        tick("--start", "v0.1")
+        assert not os.path.exists(g("loop.stop")), "2. --start clears a stop"
+        text = supervised("sleep 30", then=lambda: tick("--restart"), wait=2.5)
+        assert text is None and open(g("loop.log")).read().count("session end: restart") == 1, "3. a restart ends the session and starts a fresh one"
+        assert not os.path.exists(g("loop.restart")), "3. the restart file is consumed"
+        tick("--start", "v0.1")
+        text = supervised("sleep 30", then=lambda: tick("--stop", "the run is complete"), wait=3)
+        assert text and "session end: stop" in text and open(g("loop.stop")).read().strip() == "the run is complete", "4. a stop ends both"
+        assert not os.path.exists(g("loop.pid")), "4. the pid file goes"
+        tick("--limit", "usage limit reached")
+        assert "limit: usage limit reached" in open(g("loop.log")).read(), "5. a usage limit is logged for tools/profile"
+    print("self-test ok: 5 cases")
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--start", metavar="MILESTONES", help="write the run, clear a stop, start the supervisor")
+    ap.add_argument("--supervise", action="store_true", help="run and restart the coordinator session in this terminal")
+    ap.add_argument("--restart", action="store_true", help="end the coordinator session; the supervisor starts a fresh one")
+    ap.add_argument("--stop", metavar="TEXT", help="stop the run with this reason")
+    ap.add_argument("--limit", metavar="TEXT", help="log a usage limit")
+    ap.add_argument("--test-timing", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--self-test", action="store_true", help="offline test with a stub agent in a temporary directory")
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    if opt.start:
+        return start(opt.start)
+    if opt.supervise:
+        return supervise(*((0.1, 0, 2) if opt.test_timing else ()))
+    if opt.restart:
+        return write("loop.restart", "the coordinator asked")
+    if opt.stop:
+        write("loop.stop", opt.stop)
+        return log("stop: " + opt.stop)
+    if opt.limit:
+        return log("limit: " + opt.limit)
+    ap.print_help()
+    sys.exit(2)
+
+if __name__ == "__main__":
+    main()

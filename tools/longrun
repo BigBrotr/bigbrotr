@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""The host queue of long checks (fuzzing, soak, mutants): one job at a time, off the critical path. Optional.
+
+usage: tools/longrun start        queue each job that is due, then start the runner in the background if none runs
+       tools/longrun add JOB      queue one job now (for example mutants, when the queue is idle)
+       tools/longrun status       the last result of each job and the queue
+       tools/longrun late         "late <job> <hours> h" for each job queued for over twice its cadence
+       tools/longrun --self-test
+
+tools/merge-train runs "start" after tools/promote; no agent waits on a run. A job is due when its cadence has passed
+since its last result and origin/dev moved since then, its REQUIRES path exists in origin/dev, and one of its PATHS
+changed since its last result. The runner takes the oldest queued job, runs it in a clean checkout of origin/dev
+under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
+children of dockerd: their compose files set the same cpuset), with LONGRUN_BASE = the commit of the job's last ok
+result (else the first commit), TIMEOUT and a memory bound of
+MEM_KB: systemd-run --user --scope -p MemoryMax when it exists, else "ulimit -v" on Linux, else none (macOS has no
+"ulimit -v"); the result line says which. Then it writes one line to .git/longrun/results:
+  <UTC time> <job> ok|empty|failed count=<n> limit=<kind> secs=<n> commit=<sha>
+ok only with evidence: exit 0 and the job's pattern counts more than 0 (a match with no number counts 1). empty: exit 0 and no count, so nothing was
+proved. failed: any other exit, or the timeout. A job leaves the queue only when its line is written. A result that
+is not ok opens the issue "longrun/<job> failed", or comments on the open one: tools/next counts it as RED.
+tools/profile --check adds MEM_KB to the full gates against the memory of the host.
+Tested: --self-test, with fake jobs and a fake gh. Not tested: systemd-run, and a real long job.
+"""
+import argparse, datetime, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile, time
+
+JOBS = {  # name: (command, a regex whose first group counts what ran, hours between two runs). Fill in or delete.
+    # BigBrotr: each line is live now; a job is due only once its REQUIRES path is in origin/dev (DECISIONS.md, longrun).
+    "density": ("gates/density/run --max-hours 11", r"rows (\d+)", 24 * 365),               # v0.2 freeze study: a full-density month
+    # Daily, on the critical crates changed since the last ok result ($LONGRUN_BASE); -j 2 keeps it under MEM_KB.
+    "mutants": ('git diff "$LONGRUN_BASE" HEAD -- crates/core crates/net crates/store > ../mutants.diff && '
+                '{ [ -s ../mutants.diff ] || { echo "no mutants to test"; exit 0; }; } && '
+                "cargo mutants --in-diff ../mutants.diff -p bigbrotr-core -p bigbrotr-net -p bigbrotr-store -j 2 --timeout 300",
+                r"(\d+) mutants tested|[Nn]o mutants", 24),
+    "crash": ("tests/load/crash-drill --cycles 20", r"acked_epochs_checked (\d+)", 24),       # v0.2
+    "loadtest": ("tests/load/run", r"rows_passed (\d+)", 168),                                # v0.2, then each release that touches writes
+}
+REQUIRES = {"density": "gates/density/run", "mutants": "crates/core/src/lib.rs", "crash": "tests/load/crash-drill",
+            "loadtest": "tests/load/run"}  # a job is due only when this path exists in origin/dev
+PATHS = {"mutants": ["crates/core", "crates/net", "crates/store"], "crash": ["crates", "migrations"],
+         "loadtest": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
+CPUS = "16-27"         # the cores of measurements; tools/gate takes 0-15
+MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
+TIMEOUT = 12 * 3600    # seconds: a full-density month, 10 G sightings at 300,000 rows/s, is about 9.3 h (estimate)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+now = lambda: datetime.datetime.now(datetime.timezone.utc)
+fmt = lambda t: t.strftime("%Y-%m-%dT%H:%MZ")
+parse = lambda s: datetime.datetime.strptime(s, "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc)
+
+def git(*args, cwd=None):
+    return subprocess.run(("git",) + args, cwd=cwd or ROOT, capture_output=True, text=True).stdout.strip()
+
+def home():
+    path = os.path.join(ROOT, git("rev-parse", "--git-common-dir") or ".git", "longrun")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+def lines(name):
+    path = os.path.join(home(), name)
+    return open(path).read().splitlines() if os.path.exists(path) else []
+
+def last(jobs):  # job -> its last result line, split
+    out = {}
+    for l in lines("results"):
+        f = l.split()
+        if len(f) >= 3 and f[1] in jobs:
+            out[f[1]] = f
+    return out
+
+def queue_add(job):
+    if job not in [l.split()[1] for l in lines("queue")]:
+        with open(os.path.join(home(), "queue"), "a") as f:
+            f.write("%s %s\n" % (fmt(now()), job))
+
+def exists(head, path):
+    return subprocess.run(["git", "cat-file", "-e", "%s:%s" % (head, path)], cwd=ROOT, capture_output=True).returncode == 0
+
+def changed(head, since, paths):
+    return subprocess.run(["git", "diff", "--quiet", since, head, "--", *paths], cwd=ROOT, capture_output=True).returncode != 0
+
+def due(jobs, head, at):
+    """The jobs whose command exists in head, whose cadence has passed since their last result, whose last result is
+    not of this commit, and one of whose PATHS changed since that result."""
+    done = last(jobs)
+    ready = [j for j in jobs if j not in REQUIRES or exists(head, REQUIRES[j])]
+    return [j for j in ready if j not in done or
+            (at - parse(done[j][0]) >= datetime.timedelta(hours=jobs[j][2]) and not done[j][-1].endswith("=" + head)
+             and (j not in PATHS or changed(head, done[j][-1].split("=", 1)[1], PATHS[j])))]
+
+def base(job, head):
+    """The commit of the job's last ok result, else the first commit of head."""
+    ok = [f[-1].split("=", 1)[1] for f in (l.split() for l in lines("results")) if len(f) >= 3 and f[1] == job and f[2] == "ok"]
+    return ok[-1] if ok else git("rev-list", "--max-parents=0", head).splitlines()[-1]
+
+def late(jobs, at):
+    return ["late %s %d h" % (j, (at - parse(t)).total_seconds() // 3600) for t, j in (l.split() for l in lines("queue"))
+            if j in jobs and at - parse(t) > datetime.timedelta(hours=2 * jobs[j][2])]
+
+def bound():
+    """(the shell prefix that bounds memory, its name)."""
+    if not MEM_KB:
+        return "", "none"
+    if shutil.which("systemd-run"):
+        return "systemd-run --user --scope --quiet -p MemoryMax=%dK " % MEM_KB, "systemd"
+    if platform.system() == "Linux":
+        return "ulimit -v %d; " % MEM_KB, "ulimit"
+    return "", "none"
+
+def run_one(job, jobs, gh="gh"):
+    command, pattern, _ = jobs[job]
+    head = git("rev-parse", "--verify", "--quiet", "origin/dev") or git("rev-parse", "HEAD")
+    prefix, kind = bound()
+    cpus = "taskset -c %s " % CPUS if CPUS and shutil.which("taskset") else ""
+    env = dict(os.environ, LONGRUN_BASE=base(job, head))
+    with tempfile.TemporaryDirectory() as tmp:
+        wt = os.path.join(tmp, "job")
+        git("worktree", "add", "--quiet", "--detach", wt, head)
+        start = time.time()
+        try:
+            cmd = "%s%snice -n 19 sh -c %s" % (prefix, cpus, shlex.quote(command))
+            p = subprocess.run(cmd, shell=True, cwd=wt, env=env, capture_output=True, text=True, timeout=TIMEOUT)
+            code, out = p.returncode, p.stdout + p.stderr
+        except subprocess.TimeoutExpired as e:
+            code, out = "timeout", str(e)
+        finally:
+            git("worktree", "remove", "--force", wt)
+    m = re.search(pattern, out)
+    count = (int(m.group(1)) if m.group(1) and m.group(1).isdigit() else 1) if m else 0
+    state = "failed" if code != 0 else "ok" if count > 0 else "empty"
+    with open(os.path.join(home(), "results"), "a") as f:
+        f.write("%s %s %s count=%d limit=%s secs=%d commit=%s\n" % (fmt(now()), job, state, count, kind, time.time() - start, head))
+    rest = [l for l in lines("queue") if l.split()[1] != job]
+    with open(os.path.join(home(), "queue"), "w") as f:
+        f.write("".join(l + "\n" for l in rest))
+    if state != "ok":
+        title, body = "longrun/%s failed" % job, "Result %s at %s, exit %s, count %d.\n\n```\n%s\n```" % (state, head[:9], code, count, out[-1500:])
+        found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", 'in:title "%s"' % title, "--json", "number,title"],
+                               capture_output=True, text=True).stdout
+        n = next((i["number"] for i in json.loads(found or "[]") if i["title"] == title), None)
+        subprocess.run([gh, "issue", "comment", str(n), "--body", body] if n else [gh, "issue", "create", "--title", title, "--body", body],
+                       capture_output=True, text=True)
+    return state
+
+def runner(jobs, gh="gh"):
+    lock = os.path.join(home(), "lock")
+    try:
+        os.mkdir(lock)
+    except FileExistsError:
+        return
+    try:
+        while True:
+            queued = [l.split()[1] for l in lines("queue") if l.split()[1] in jobs]
+            if not queued:
+                return
+            run_one(queued[0], jobs, gh)
+    finally:
+        os.rmdir(lock)
+
+def self_test():
+    global ROOT, TIMEOUT, REQUIRES, PATHS, CPUS, MEM_KB
+    with tempfile.TemporaryDirectory() as tmp:
+        ROOT = os.path.realpath(tmp)
+        env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+        os.environ.update(env)
+        subprocess.run(["git", "init", "-q", ROOT], check=True)
+        subprocess.run(["git", "-C", ROOT, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        fake = os.path.join(ROOT, "gh")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "%s/calls"; [ "$2" = list ] && echo "[]"; exit 0\n' % ROOT)
+        os.chmod(fake, 0o755)
+        jobs = {"fuzz": ("echo 'Done 42 runs'", r"Done (\d+) runs", 24), "soak": ("true", r"(\d+) hours", 24),
+                "crash": ("echo boom; exit 1", r"x(\d+)", 24), "slow": ("sleep 5", r"(\d+)", 1)}
+        REQUIRES, PATHS, CPUS = {}, {}, ""
+        t0 = now()
+        assert due(jobs, "abc", t0) == list(jobs), "no result yet: every job is due"
+        for j in ("fuzz", "soak", "crash"):
+            queue_add(j)
+        queue_add("fuzz")
+        assert len(lines("queue")) == 3, "a job is queued once"
+        runner(jobs, fake)
+        got = {f[1]: f[2] for f in (l.split() for l in lines("results"))}
+        assert got == {"fuzz": "ok", "soak": "empty", "crash": "failed"} and lines("queue") == [], got
+        assert all("limit=" in l and "commit=" in l for l in lines("results"))
+        calls = open(os.path.join(ROOT, "calls")).read()
+        assert calls.count("issue create --title longrun/soak failed") == 1 and "longrun/crash failed" in calls and "fuzz" not in calls, calls
+        head = git("rev-parse", "HEAD")
+        assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == ["slow"], "ran within its cadence: not due"
+        TIMEOUT = 1
+        queue_add("slow")
+        assert run_one("slow", jobs, fake) == "failed" and lines("queue") == [], "a timeout is failed, and leaves the queue"
+        with open(os.path.join(home(), "queue"), "w") as f:
+            f.write("%s slow\n" % fmt(t0 - datetime.timedelta(hours=3)))
+        assert late(jobs, t0) == ["late slow 3 h"], late(jobs, t0)
+        saved, MEM_KB = MEM_KB, 0
+        assert bound()[1] == "none", "MEM_KB 0: no bound"
+        MEM_KB = saved
+        print("--- REQUIRES, PATHS, LONGRUN_BASE, a match with no number")
+        first = git("rev-parse", "HEAD")
+        TIMEOUT = 60
+        gated = {"dens": ("echo rows 7", r"rows (\d+)", 1), "mut": ('echo "base $LONGRUN_BASE"; echo "no mutants to test"', r"(\d+) mutants tested|[Nn]o mutants", 1)}
+        REQUIRES, PATHS = {"dens": "gates/c/density"}, {"mut": ["crates"]}
+        assert due(gated, first, t0) == ["mut"], "the command of dens is not in head: not due"
+        os.makedirs(os.path.join(ROOT, "gates", "c")); open(os.path.join(ROOT, "gates", "c", "density"), "w").write("x\n")
+        subprocess.run(["git", "-C", ROOT, "add", "gates"], check=True); subprocess.run(["git", "-C", ROOT, "commit", "-qm", "d"], check=True)
+        second = git("rev-parse", "HEAD")
+        assert due(gated, second, t0) == ["dens", "mut"], "its command merged: due"
+        assert run_one("mut", gated, fake) == "ok", "a match with no number counts 1"
+        assert base("mut", second) == second and base("dens", second) == first, "LONGRUN_BASE: the last ok result, else the first commit"
+        later = t0 + datetime.timedelta(hours=3)
+        subprocess.run(["git", "-C", ROOT, "commit", "-q", "--allow-empty", "-m", "e"], check=True)
+        assert "mut" not in due(gated, git("rev-parse", "HEAD"), later), "no PATHS change since its result: not due"
+        os.makedirs(os.path.join(ROOT, "crates")); open(os.path.join(ROOT, "crates", "a.rs"), "w").write("x\n")
+        subprocess.run(["git", "-C", ROOT, "add", "crates"], check=True); subprocess.run(["git", "-C", ROOT, "commit", "-qm", "c"], check=True)
+        assert "mut" in due(gated, git("rev-parse", "HEAD"), later), "a PATHS change: due"
+    print("self-test ok: ok, empty, failed, timeout, queue once, due, late, REQUIRES, PATHS, LONGRUN_BASE")
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("what", nargs="?", choices=("start", "add", "status", "late", "run"))
+    ap.add_argument("job", nargs="?")
+    ap.add_argument("--self-test", action="store_true", help="offline test with fake jobs")
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    if opt.what == "start":
+        git("fetch", "--quiet", "origin", "dev")
+        for job in due(JOBS, git("rev-parse", "--verify", "--quiet", "origin/dev"), now()):
+            queue_add(job)
+        if lines("queue") and not os.path.isdir(os.path.join(home(), "lock")):
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), "run"], cwd=ROOT, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    elif opt.what == "run":
+        runner(JOBS)
+    elif opt.what == "add":
+        if opt.job not in JOBS:
+            sys.exit("tools/longrun: no job %r in JOBS" % opt.job)
+        queue_add(opt.job)
+    elif opt.what == "status":
+        done = last(JOBS)
+        print("\n".join(["%s %s" % (j, " ".join(done[j][2:]) + " at " + done[j][0] if j in done else "no result yet") for j in JOBS]
+                        + ["queued %s since %s" % (j, t) for t, j in (l.split() for l in lines("queue"))]))
+    elif opt.what == "late":
+        print("\n".join(late(JOBS, now())))
+    else:
+        ap.print_help()
+        sys.exit(2)
+
+if __name__ == "__main__":
+    main()

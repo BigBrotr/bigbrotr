@@ -1,0 +1,142 @@
+# Tier 3: hosted CI, only for what the development host cannot do. The model: docs/7-speed.md
+# of the playbook, "Two branches". Linux amd64 is the only platform until v0.3 adds arm64, so this adds
+# a clean runner, a cold build, the release artefact, the image and the advisories.
+# - Push to dev: every job, no job or path selection. Never on a pull request: a merge needs
+#   the commit status "gate/full", which tools/gate writes on the development host.
+# - One run per branch in progress, one waiting; a newer push replaces the waiting one: the batch.
+# - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
+#   the fuzz targets. By hand, on one branch: gh workflow run ci.yml --ref BRANCH
+# tools/promote moves main to a commit whose push run is green; the artefact of that run is
+# the release artefact. A push to main also publishes design/ (pages.yml). Each failed job opens one
+# reporter issue "ci/JOB failed" with the suspects (the commits of dev that main does not have), or adds a
+# comment to the open one. The fix PR says "Closes #N". A red dev stops no merge; main waits at the last
+# green commit.
+# A job's timeout-minutes: about 1.5 times its slowest run seen. A step that needs the network is
+# retried once. A flaky test goes into quarantine with an issue, never into a retry loop.
+# Not run yet. Action tags: checkout and upload-artifact from the playbook template (checked there on
+# 2026-12-05); rust-cache v2 and install-action v2 (checked on GitHub on 2026-12-09).
+name: ci
+
+on:
+  push:
+    branches: [dev]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  actions: read          # job changed reads the push runs
+  contents: read
+  issues: write
+  packages: write
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        name: A scheduled run repeats nothing that a green push run proved on the same commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          green=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
+          if [ "${{ github.event_name }}" = schedule ] && [ "$green" = "${{ github.sha }}" ]; then echo run=false; else echo run=true; fi >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
+        with:
+          cache-on-failure: false
+      - name: The full gate of the development host, on a clean runner, with no status
+        env:
+          GATE_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          git config --global user.name ci && git config --global user.email ci@example.com
+          tools/gate full --no-status
+
+  release-build:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the real artefact, with no cache
+        run: |
+          cargo build --release --locked -p bigbrotr
+          ./target/release/bigbrotr --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bigbrotr-linux-amd64
+          path: target/release/bigbrotr
+      - name: Build the image and push dev-SHA (once a Dockerfile exists; never latest)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f Dockerfile ] || { echo "no Dockerfile yet"; exit 0; }
+          tag=ghcr.io/bigbrotr/bigbrotr:dev-$(git rev-parse --short=12 HEAD)
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -t "$tag" . && docker push "$tag"
+
+  long:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2        # a prebuilt binary, not a build from source
+        with:
+          tool: cargo-audit
+      - name: Known advisories in Cargo.lock (RUSTSEC)
+        run: cargo audit
+
+  fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - name: The parser fuzz targets, 25 minutes each; a target whose directory is missing is skipped
+        run: |
+          [ -d crates/core/fuzz ] || [ -d crates/net/fuzz ] || { echo "no fuzz targets yet"; exit 0; }
+          rustup toolchain install nightly --profile minimal
+          cargo install --locked cargo-fuzz
+          if [ -d crates/core/fuzz ]; then (cd crates/core && cargo +nightly fuzz run event_parse -- -max_total_time=1500); fi
+          if [ -d crates/net/fuzz ]; then (cd crates/net && cargo +nightly fuzz run relay_msg -- -max_total_time=1500); fi
+
+  report:
+    if: failure() && github.ref == 'refs/heads/dev'
+    needs: [gate, release-build, long, fuzz]
+    runs-on: ubuntu-latest
+    steps:
+      - name: One reporter issue per failed job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          BODY: "Red run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} at ${{ github.sha }} (${{ github.event_name }}). Suspects, main..${{ github.sha }}: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ github.sha }}"
+        run: |
+          for job in $(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result == "failure") | .key'); do
+            title="ci/$job failed"
+            n=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")
+            if [ -n "$n" ]; then gh issue comment "$n" --body "$BODY"
+            else gh issue create --title "$title" --body "$BODY"; fi
+          done

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Versioned git hook: the fast gate before every push of a branch, and no push to main but tools/promote.
+# Enable it once per clone (worktrees share the setting):
+#   git config core.hooksPath tools/hooks
+# It checks the working tree, not the pushed commit. A push that skips it loses
+# one early catch only: the merge still needs the status of "tools/gate full".
+# A push to main passes only with PROMOTE=1, which tools/promote sets. This stops
+# a mistake, not an attack: the ruleset on main forbids force-push and deletion.
+other=no
+while read -r _ _ ref _; do
+  case "$ref" in
+    refs/heads/main)
+      [ "${PROMOTE:-}" = 1 ] || { echo "pre-push: only tools/promote moves main" >&2; exit 1; } ;;
+    refs/tags/*) ;;              # a tag names a commit of main: the working tree is not what is pushed
+    *) other=yes ;;
+  esac
+done
+[ "$other" = yes ] || exit 0
+exec "$(git rev-parse --show-toplevel)/tools/gate" fast

@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""List the issues of the wave: what can start now, in which lane, and what waits. Read-only: the gh CLI, ROADMAP.md and tools/profile.
+
+The current milestone = the first row of the release train in ROADMAP.md whose milestone is open; the title
+of a milestone is the first word of its row. An open milestone that is not in the train comes last, by number.
+With no open milestone the first line says "none": the wave is then the issues with the label pull-ahead.
+The wave = the open issues of the current milestone, plus the open issues of a later milestone with the label pull-ahead.
+An issue with the label later is never in the wave: one line counts them. Trusted authors: the owner of
+tools/project.json and the login of gh; the title of an issue by another author is shown as "[data from @login]".
+Lines of the issue body: "Depends on: #N, #M"; "Lane: <name>, <name>" (no line: no lane); "Locks: <name>, <name>".
+
+RED     = a reporter issue: its title ends in " failed" and hosted CI or a trusted login wrote it. First, with or
+          without a milestone.
+OWNER   = ready, with the label needs-owner: the owner does it, and it goes first.
+READY   = dependencies closed, lanes free, locks free. A worker can start every READY line at the same time.
+          Order: the label correctness first, then "blocks N" (open issues that wait for it), then number.
+          A correctness issue with no milestone is in the wave.
+held    = dependencies closed, but a lane or a lock is taken: by a FLIGHT issue, by an open PR whose diff touches its
+          paths ("Paths" of the tables "Lanes" and "Locks" of ROADMAP.md; checked with two lanes or more), or by a
+          READY issue before it ("queue").
+FLIGHT  = assigned, or an open PR closes it: a worker is on it. "stale" = assigned for STALE_HOURS with no PR.
+blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or has the label blocked.
+LOOSE   = open with no milestone: no session sees it; give it a milestone.
+dry     = the lanes of ROADMAP.md with no open issue in the wave and no issue, open or closed, in the next row
+          of the train: plan that row for them. One issue of that row with the lane is enough to end it.
+          "all" once the close pass is done and the next row has no "Close" issue: plan the whole next wave.
+inversion = an issue waits on an issue of a later milestone that has no pull-ahead: re-order or pull it ahead.
+later   = the count of issues with the label later.
+fixes   = the defects: RED and correctness issues, "late <job>" of tools/longrun, main behind dev. One item over
+          DEFECT_HOURS old, or main behind dev by over LAG_HOURS: "fixes first", and no line below start but RED and
+          correctness issues starts.
+Then the action lines, in the order of work of docs/LOOP.md:
+start   = RED and READY issues a worker starts now: up to the workers of tools/profile minus the FLIGHT issues
+          (more while READY issues wait). RED always starts. "model=" on a light issue (no lane, only the locks
+          docs or plan), and on an issue with the label critical when the critical model of tools/profile is not the
+          workers' model.
+study   = a READY issue whose title starts with "Study:": it is claimed, and the planner does it, not an implementer.
+          Once claimed it is FLIGHT, so it shows no study line and starts no replan.
+replan  = (1) the issue that blocks the most others has the label blocked, or has been startable for over
+          STARTABLE_DAYS and nobody works on it; (2) the milestone is past its due date (ROADMAP.md "Exit criteria of
+          <milestone>, due <date>", else the milestone on GitHub) by over half a wave. None while a PR "Plan
+          restructure" is open.
+close   = only the "Close" issue is left in the milestone: the close-pass comments it lacks (Dogfood:, Simplify:,
+          Tests:, CI:; which ones: tools/profile), each with its arguments: the sweeper targets, "mutants" at
+          stakes high. model= names a model above the agent's own (docs/LOOP.md).
+ci      = tools/profile has a CI signal (gate time doubled, a flaky train) and the Close issue has no "CI:" comment:
+          at most once a milestone.
+sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close issue was opened or since the last
+          comment of a sweep or of the close pass (Sweep <target>:, Dogfood:, Simplify:, Tests:); the targets rotate:
+          code, drift, rules, tests, ci. None while the close pass is due; with one worker (C = 1), only when no
+          issue is READY.
+--locks prints the lanes and locks that FLIGHT issues hold: a maintenance agent leaves those paths alone.
+"""
+import argparse, datetime, json, os, re, subprocess, sys
+
+STALE_HOURS = 6       # a choice, not a measurement
+STARTABLE_DAYS = 3    # a choice
+SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
+DEFECT_HOURS, LAG_HOURS = 24, 6   # choices
+TARGETS = ("code", "drift", "rules", "tests", "ci")
+PREFIX = {"dogfood": "Dogfood:", "simplify": "Simplify:", "tests": "Tests:", "ci": "CI:"}
+REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}
+LIGHT = {"docs", "plan"}
+GROUP = {"RED": 0, "OWNER": 0, "READY": 0, "held": 1, "FLIGHT": 2, "blocked": 3, "LOOSE": 4}
+ROADMAP = ("## Release train\n| Release | A user can |\n|---|---|\n| `v0.1` first | a |\n| v0.2 | b |\n## Lanes\n| Lane | Paths |\n|---|---|\n"
+           "| core | `src/core/`, `tests/core/` |\n| ui | b |\n| io | c |\n| net | d |\n| docs | e |\n| ops | f |\n"
+           "## Locks\n| Lock | Paths |\n|---|---|\n| deps | `Cargo.lock` |\n")
+M1, M2 = {"title": "v0.1"}, {"title": "v0.2"}
+BOT, ME, STRANGER = {"login": "app/github-actions"}, {"login": "o"}, {"login": "x"}
+FIXTURE = [
+    {"number": 2, "title": "flash", "body": "Depends on: #1", "labels": [{"name": "needs-owner"}], "milestone": M1},
+    {"number": 3, "title": "sign", "body": "Lane: core\n**Depends on** #1, #2\nSee #9.", "labels": [{"name": "critical"}], "milestone": M1},
+    {"number": 4, "title": "pane", "body": "Lane: ui\nNo dependency line; mentions #3.", "labels": [{"name": "critical"}], "milestone": M1},
+    {"number": 5, "title": "far", "body": "", "labels": [], "milestone": M2},
+    {"number": 6, "title": "typo", "body": "- depends on #77", "labels": [], "milestone": M1},
+    {"number": 7, "title": "parked", "body": None, "labels": [{"name": "blocked"}], "milestone": M1},
+    {"number": 8, "title": "loose", "body": "Depends on: #1", "labels": [], "milestone": None, "author": STRANGER},
+    {"number": 9, "title": "parse", "body": "Lane: core\nLocks: format\nDepends on: #1", "labels": [], "milestone": M1},
+    {"number": 10, "title": "index", "body": "Lane: core", "labels": [], "milestone": M1},
+    {"number": 11, "title": "export", "body": "Lane: io\nLocks: format, deps", "labels": [], "milestone": M1},
+    {"number": 12, "title": "head", "body": "Lane: io", "labels": [{"name": "pull-ahead"}], "milestone": M2,
+     "assignees": [{"login": "a"}], "updatedAt": "2026-01-01T02:00:00Z"},
+    {"number": 13, "title": "chain", "body": "Lane: net", "labels": [], "milestone": M1},
+    {"number": 14, "title": "mid", "body": "Lane: net\nDepends on: #13", "labels": [], "milestone": M1},
+    {"number": 15, "title": "end", "body": "Depends on: #14", "labels": [], "milestone": M2},
+    {"number": 16, "title": "bump", "body": "Lane: ui\nLocks: deps", "labels": [], "milestone": M1},
+    {"number": 17, "title": "both", "body": "Lane: ui, net", "labels": [], "milestone": M1},
+    {"number": 18, "title": "ci/platforms failed", "body": "Red run: x", "labels": [], "milestone": None, "author": BOT},
+    {"number": 19, "title": "pin", "body": "Locks: deps", "labels": [], "milestone": M1},
+    {"number": 20, "title": "dead", "body": "", "labels": [], "milestone": M1, "assignees": [{"login": "a"}], "updatedAt": "2026-01-01T00:00:00Z"},
+    {"number": 21, "title": "wrong sum", "body": "Lane: ops", "labels": [{"name": "correctness"}], "milestone": None},
+    {"number": 22, "title": "an idea", "body": "From a sweep.", "labels": [{"name": "later"}], "milestone": M2},
+    {"number": 23, "title": "ci/platforms failed", "body": "", "labels": [], "milestone": None, "author": STRANGER},
+    {"number": 24, "title": "early", "body": "Lane: docs\nDepends on: #5", "labels": [], "milestone": M1}]
+WANT = ["v0.1: 6 ready, 4 held, 3 in flight, 5 blocked, 2 loose",
+        "RED     #18   -       ci/platforms failed",
+        "OWNER   #2    -       flash  [blocks 1]",
+        "READY   #21   ops     wrong sum  [correctness]",
+        "READY   #13   net     chain  [blocks 2]",
+        "READY   #4    ui      pane  [critical]",
+        "READY   #19   -       pin",
+        "held    #10   core    index  <- lane core: #9",
+        "held    #11   io      export  <- lane io: #12, lock format: #9",
+        "held    #16   ui      bump  <- queue lane ui: #4",
+        "held    #17   ui,net  both  <- queue lane ui: #4, lane net: #13",
+        "FLIGHT  #9    core    parse  <- PR #31",
+        "FLIGHT  #12   io      head  <- assigned",
+        "FLIGHT  #20   -       dead  <- assigned, no PR after 6 h: stale",
+        "blocked #3    core    sign  <- #2",
+        "blocked #6    -       typo  <- #77?",
+        "blocked #7    -       parked  <- label blocked",
+        "blocked #14   net     mid  <- #13",
+        "blocked #24   docs    early  <- #5",
+        "LOOSE   #8    -       [data from @x] loose  <- no milestone",
+        "LOOSE   #23   -       [data from @x] ci/platforms failed  <- no milestone",
+        "inversion #24 <- waits on #5 of v0.2",
+        "later   1  <- not in the wave; the close gives each a fate"]
+
+def table(text, heading, column=0):  # one cell of each row of the table under "## <heading>"
+    part = re.search(r"^## %s\b[^\n]*\n(.*?)(?=^## |\Z)" % heading, text, re.M | re.S)
+    rows = [[c.strip() for c in l.split("|")[1:-1]] for l in (part.group(1) if part else "").splitlines() if l.startswith("|")][2:]
+    return [r[column] if len(r) > column else "" for r in rows if r and r[0] and not r[0].startswith("<")]
+
+def paths(text):  # "lane X" or "lock Y" -> its paths, from the Paths column of the tables Lanes and Locks
+    out = {}
+    for heading, word in (("Lanes", "lane "), ("Locks", "lock ")):
+        for name, cell in zip(table(text, heading), table(text, heading, 1)):
+            out[word + name] = [p.strip().strip("`") for p in cell.split(",") if p.strip().strip("`") and not p.strip().startswith("<")]
+    return out
+
+def touches(files, keys):  # the keys whose paths hold one of the files
+    inside = lambda f, p: f == p.rstrip("/") or f.startswith(p.rstrip("/") + "/")
+    return sorted({k for k, ps in keys.items() for f in files for p in ps if inside(f, p)})
+
+def order(train, open_titles):  # the open milestones: in train order, then the others as given (by number)
+    return [t for t in train if t in open_titles] + [t for t in open_titles if t not in train]
+
+def stamp(text):  # a GitHub time or a date as an aware datetime
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00") if "T" in text else text + "T00:00:00+00:00")
+
+def field(body, name):  # the values of the first "<name>: a, b" line of an issue body
+    for line in (body or "").splitlines():
+        m = re.match(r"\W*%s\b\W*(.*)" % name, line, re.I)
+        if m:
+            return [v.strip() for v in m.group(1).split(",") if v.strip()]
+    return []
+
+def deps(body):  # issue numbers on the "Depends on" lines of an issue body
+    lines = [l for l in (body or "").splitlines() if re.match(r"\W*depends on\b", l, re.I)]
+    return sorted({int(n) for l in lines for n in re.findall(r"#(\d+)", l)})
+
+labels = lambda i: {l["name"] for l in i.get("labels") or []}
+login = lambda i: (i.get("author") or {}).get("login", "")
+
+def is_red(i, trusted):
+    return i["title"].strip().endswith(" failed") and (login(i) in REPORTERS or trusted is None or login(i) in trusted)
+
+def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=None, touched=None):
+    """One [kind, issue, tail, -blocks shown, blocks] row per open issue of the wave or of no milestone, in the order of
+    the screen. trusted: the trusted logins (None: all); touched: "lane X"/"lock Y" -> "PR #N" from open PR diffs."""
+    known = set(closed) | {i["number"] for i in issues}
+    pr_of = {c["number"]: p["number"] for p in prs for c in p.get("closingIssuesReferences") or []}
+    keys = lambda i: ["lane " + l for l in field(i.get("body"), "lane")] + ["lock " + k for k in field(i.get("body"), "locks")]
+    red = lambda i: is_red(i, trusted)
+    fixing = lambda i: red(i) or "correctness" in labels(i)
+    wave = [i for i in sorted(issues, key=lambda i: i["number"]) if "later" not in labels(i)
+            and ((i.get("milestone") or {}).get("title") in (milestone, None) or "pull-ahead" in labels(i))]
+    waiters = {}  # issue number -> the open issues that name it on their "Depends on" line
+    for i in issues:
+        for d in deps(i.get("body")):
+            waiters.setdefault(d, set()).add(i["number"])
+    def blocks(n, seen):  # every open issue that waits for n, directly or through a chain
+        for w in waiters.get(n, ()):
+            if w not in seen:
+                seen.add(w); blocks(w, seen)
+        return len(seen)
+    flight = [i for i in wave if (i.get("milestone") or fixing(i)) and (i["number"] in pr_of or i.get("assignees"))]
+    taken = dict(touched or {})
+    taken.update({k: "#%d" % i["number"] for i in flight for k in keys(i)})
+    rows = []
+    for i in wave:
+        n = i["number"]
+        if trusted is not None and login(i) and login(i) not in trusted | REPORTERS:
+            i["foreign"] = login(i)
+        ends = [(closed_at or {}).get(d) for d in deps(i.get("body"))]
+        i["startable"] = max([e for e in ends if e] + [i.get("createdAt") or ""]) or None
+        waiting = ["#%d%s" % (d, "" if d in known else "?") for d in deps(i.get("body"))
+                   if d not in closed and d != n] + ["label blocked"] * ("blocked" in labels(i))
+        busy = ["%s: %s" % (k, taken[k]) for k in keys(i) if k in taken]
+        kind = ("FLIGHT" if i in flight else "RED" if red(i) else "LOOSE" if not i.get("milestone") and not fixing(i) else
+                "blocked" if waiting else "OWNER" if "needs-owner" in labels(i) else "held" if busy else "READY")
+        since = i.get("updatedAt") if kind == "FLIGHT" and now else None
+        age = (now - stamp(since)).total_seconds() / 3600 if since else 0
+        note = {"LOOSE": "no milestone", "blocked": ", ".join(waiting), "held": ", ".join(busy),
+                "FLIGHT": "PR #%s" % pr_of[n] if n in pr_of else "assigned" + ", no PR after %d h: stale" % STALE_HOURS * (age >= STALE_HOURS)}
+        b = blocks(n, set())
+        shown = b if kind in ("OWNER", "READY") else 0
+        waited = int((now - stamp(i["createdAt"])).total_seconds() // 86400) if kind == "OWNER" and now and i.get("createdAt") else 0
+        tail = ("  <- " + note[kind] if kind in note else "  [blocks %d]" % shown * (shown > 0) + "  [critical]" * ("critical" in labels(i))
+                + "  [correctness]" * ("correctness" in labels(i)) + "  [waiting %d d]" % waited * (waited > 0))
+        rows.append([kind, i, tail, -shown, b])
+    rank = lambda r: {"RED": 0, "OWNER": 1}.get(r[0], 2 if "correctness" in labels(r[1]) else 3)
+    key = lambda r: (GROUP[r[0]], rank(r), r[3], r[1]["number"])
+    claimed = {}  # two READY issues never share a lane or a lock: the second one waits in the queue
+    for row in sorted(rows, key=key):
+        if row[0] == "READY":
+            queue = ["%s: #%d" % (k, claimed[k]) for k in keys(row[1]) if k in claimed]
+            if queue:
+                row[0], row[2] = "held", "  <- queue " + ", ".join(queue)
+            else:
+                claimed.update(dict.fromkeys(keys(row[1]), row[1]["number"]))
+    return sorted(rows, key=key)
+
+def inversions(issues, train, closed):
+    """(issue, the issue of a later milestone it waits on, that milestone): the later one has no pull-ahead."""
+    by = {i["number"]: i for i in issues}
+    where = lambda i: (i.get("milestone") or {}).get("title")
+    out = []
+    for i in sorted(issues, key=lambda i: i["number"]):
+        for d in deps(i.get("body")):
+            o = by.get(d)
+            if o and d not in closed and where(i) in train and where(o) in train and train.index(where(o)) > train.index(where(i)) \
+                    and "pull-ahead" not in labels(o):
+                out.append((i["number"], d, where(o)))
+    return out
+
+def render(rows, milestone, lanes=(), train=(), planned=(), whole=False, inverted=(), later=0):
+    lane = lambda i: ",".join(field(i.get("body"), "lane")) or "-"
+    title = lambda i: ("[data from @%s] " % i["foreign"] if i.get("foreign") else "") + i["title"]
+    head = "%s: %d ready, %d held, %d in flight, %d blocked, %d loose" % (milestone, *(sum(GROUP[r[0]] == g for r in rows) for g in range(5)))
+    width = max([len(lane(r[1])) for r in rows] + [1])
+    out = [head] + ["  %-7s #%-4d %-*s  %s%s" % (kind, i["number"], width, lane(i), title(i), tail) for kind, i, tail, _, _ in rows]
+    used = {l for kind, i, _, _, _ in rows if kind != "LOOSE" for l in field(i.get("body"), "lane")}
+    dry = ["all"] if whole else [l for l in lanes if l not in used and l not in planned]
+    after = train[train.index(milestone) + 1:][:1] if milestone in train else []
+    out += ["  dry     %s  <- no open issue; next row of the train: %s" % (", ".join(dry), (after or ["none"])[0])] * bool(dry)
+    out += ["  inversion #%d <- waits on #%d of %s" % x for x in inverted]
+    return "\n".join(out + ["  later   %d  <- not in the wave; the close gives each a fate" % later] * bool(later))
+
+def defects(rows, now, late=(), lag=0.0):
+    """(fixes first, the line or None). rows: of plan(); late: (job, hours) of tools/longrun; lag: hours main is behind."""
+    age = lambda i: (now - stamp(i["createdAt"])).total_seconds() / 3600 if i.get("createdAt") else 0
+    items = [("#%d %s" % (r[1]["number"], "red" if r[0] == "RED" or r[1]["title"].endswith(" failed") and "correctness" not in labels(r[1])
+              else "correctness"), age(r[1])) for r in rows if r[0] != "LOOSE" and (r[0] == "RED" or "correctness" in labels(r[1])
+              or r[1]["title"].endswith(" failed") and not r[1].get("milestone"))]
+    items += [("late " + job, hours) for job, hours in late]
+    first = any(h > DEFECT_HOURS for _, h in items) or lag > LAG_HOURS
+    if not items and not lag:
+        return False, None
+    said = ", ".join("%s %d h" % (name, h) for name, h in sorted(items, key=lambda x: -x[1])) or "none"
+    said += ", main %d h behind dev" % lag if lag else ""
+    return first, "  fixes   %s  <- %s" % ("first" if first else "%d open" % len(items), said)
+
+def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, due=None, restructure=False, days=0, first=False):
+    """The action lines. close: the open "Close" issue of the milestone; comments: its comments, oldest first;
+    merged, days: PRs merged and days since the last sweep or close-pass comment, or since close was opened;
+    due: the due date of the milestone; first: "fixes first" is on."""
+    out, model = [], prof["models"]
+    flight = sum(r[0] == "FLIGHT" for r in rows)
+    study = [r for r in rows if r[0] == "READY" and r[1]["title"].startswith("Study:")]
+    ready = [r for r in rows if r[0] in ("RED", "READY") and r not in study and (not first or r[0] == "RED" or "correctness" in labels(r[1]))]
+    lane = lambda i: ",".join(field(i.get("body"), "lane")) or "-"
+    light = lambda i: not field(i.get("body"), "lane") and field(i.get("body"), "locks") and set(field(i.get("body"), "locks")) <= LIGHT
+    w = prof["workers_raised"] if len(ready) > prof["workers"] - flight else prof["workers"]
+    go = [r for r in ready if r[0] == "RED"] + [r for r in ready if r[0] == "READY"][:max(0, w - flight)]
+    why = "fixes first" * first or "workers %d, %d in flight" % (w, flight)
+    hard = lambda i: "critical" in labels(i) and model.get("critical", model.get("workers")) != model.get("workers")
+    up = lambda i: " model=" + model["light"] if light(i) else " model=" + model["critical"] if hard(i) else ""
+    out.append("  start   %s  <- %s" % (", ".join("#%d (%s)%s" % (r[1]["number"], lane(r[1]), up(r[1])) for r in go) or "nothing", why))
+    if first:
+        return out
+    out += ["  study   #%d  <- the planner" % r[1]["number"] for r in study]
+    if not restructure:
+        top = min((r for r in rows if r[0] not in ("LOOSE", "FLIGHT", "OWNER") and r[4] > 0), key=lambda r: (-r[4], r[1]["number"]), default=None)
+        since = top and top[1].get("startable")
+        if top and "blocked" in labels(top[1]):
+            out.append("  replan  bottleneck #%d  <- it blocks %d and has the label blocked model=%s" % (top[1]["number"], top[4], model["deep"]))
+        elif top and top[0] in ("READY", "held") and since and (now - stamp(since)).days > STARTABLE_DAYS:
+            out.append("  replan  bottleneck #%d  <- it blocks %d, startable for %d d, nobody on it model=%s" % (
+                top[1]["number"], top[4], (now - stamp(since)).days, model["deep"]))
+        elif due and (now - stamp(due)).total_seconds() > prof["wave_days"] * 43200:
+            out.append("  replan  late  <- %s was due %s, more than half a wave ago model=%s" % (milestone, due[:10], model["deep"]))
+    said = lambda prefix: any((c.get("body") or "").startswith(prefix) for c in comments)
+    if close:
+        rest = [r for r in rows if r[1]["number"] != close["number"] and (r[1].get("milestone") or {}).get("title") == milestone]
+        lacking = [k for k in prof["close"] if not said(PREFIX[k])] if not rest else []
+        mutants = " mutants" * (prof["stakes"] == "high")
+        args = {"dogfood": " model=" + model.get("escalation", model["deep"]), "simplify": " code+drift+tests" + mutants if prof["scale"] == "small" else " code",
+                "tests": mutants, "ci": ""}
+        if lacking:
+            out.append("  close   %s #%d  <- %s" % (milestone, close["number"], ", ".join(k + args[k] for k in lacking)))
+        if prof["ci_signal"] and not said("CI:") and "ci" not in lacking:
+            out.append("  ci      #%d  <- %s" % (close["number"], ", ".join(prof["signals"]) or "a flaky train"))
+        idle = prof.get("C", 2) > 1 or not [r for r in rows if r[0] == "READY"]
+        if (merged >= SWEEP or days >= SWEEP_DAYS and merged) and not lacking and idle:
+            done = [c["body"].split()[1].rstrip(":") for c in comments if (c.get("body") or "").startswith("Sweep ")]
+            target = TARGETS[(TARGETS.index(done[-1]) + 1) % len(TARGETS)] if done and done[-1] in TARGETS else TARGETS[0]
+            out.append("  sweep   %s #%d  <- %d PRs merged in %d d since the last sweep or close pass" % (target, close["number"], merged, days))
+    return out
+
+def locks(rows):
+    keys = lambda i: ["lane " + l for l in field(i.get("body"), "lane")] + ["lock " + k for k in field(i.get("body"), "locks")]
+    return ["%s: #%d" % (k, r[1]["number"]) for r in rows if r[0] == "FLIGHT" for k in keys(r[1])]
+
+def roadmap(text):  # (the milestone titles of the release train in order, the lanes)
+    return [re.match(r"[`*]*([^\s`*,]+)", c).group(1) for c in table(text, "Release train")], table(text, "Lanes")
+
+def gh(limit, *args):
+    run = subprocess.run(("gh",) + args, capture_output=True, text=True)
+    if run.returncode != 0:
+        sys.exit("tools/next: gh %s failed: %s" % (args[0], run.stderr.strip()))
+    rows = json.loads(run.stdout)
+    if limit and len(rows) >= limit:
+        sys.exit("tools/next: gh %s returned %d rows, the limit: the list is cut" % (" ".join(args[:2]), limit))
+    return rows
+
+PROFILE = {"scale": "medium", "stakes": "normal", "workers": 2, "workers_raised": 3, "C": 3, "close": ["dogfood", "simplify", "tests"],
+           "ci_signal": False, "signals": [], "wave_days": 14, "models": {"deep": "opus/xhigh", "light": "opus/medium"}}
+
+def self_test():
+    train, lanes = roadmap(ROADMAP)
+    assert train == ["v0.1", "v0.2"] and order(train, ["v0.2", "v0.9", "v0.1"]) == ["v0.1", "v0.2", "v0.9"], train
+    keys = paths(ROADMAP)
+    assert keys["lane core"] == ["src/core/", "tests/core/"] and keys["lock deps"] == ["Cargo.lock"], keys
+    assert touches(["src/core/a.rs", "Cargo.lock", "src/corex"], keys) == ["lane core", "lock deps"]
+    now = datetime.datetime(2026, 1, 1, 6, 30, tzinfo=datetime.timezone.utc)
+    pr = [{"number": 31, "closingIssuesReferences": [{"number": 9}]}]
+    rows = plan(FIXTURE, {1}, "v0.1", pr, now, trusted={"o"}, touched={"lane core": "PR #32"})
+    later = sum("later" in labels(i) for i in FIXTURE)
+    text = render(rows, "v0.1", lanes, train, planned={"ops", "docs"}, inverted=inversions(FIXTURE, train, {1}), later=later)
+    assert [l.strip() for l in text.splitlines()] == WANT, text
+    assert locks(rows) == ["lane core: #9", "lock format: #9", "lane io: #12"], locks(rows)
+    held = plan([dict(next(i for i in FIXTURE if i["number"] == 10), number=40)], set(), "v0.1", [], now, touched={"lane core": "PR #32"})
+    assert held[0][0] == "held" and held[0][2] == "  <- lane core: PR #32", "an open PR's diff holds its lanes"
+    none = render(plan(FIXTURE, {1}, "none", [], now), "none", lanes, train)
+    assert none.splitlines()[0] == "none: 3 ready, 0 held, 1 in flight, 0 blocked, 1 loose" and "dry" in none.splitlines()[-1], none
+    act = lambda rows, **more: [l.strip() for l in actions(rows, "v0.1", dict(PROFILE, **more.pop("prof", {})), now, **more)]
+    assert act(rows)[0] == "start   #18 (-)  <- workers 3, 3 in flight", "RED starts beyond the cap"
+    assert act(rows, prof={"workers": 5, "workers_raised": 6})[0] == "start   #18 (-), #21 (ops), #13 (net), #4 (ui)  <- workers 6, 3 in flight", \
+        "READY waits: raised; correctness first"
+    first, line = defects(rows, now, late=[("fuzz", 50)])
+    assert first and line == "  fixes   first  <- late fuzz 50 h, #18 red 0 h, #21 correctness 0 h", line
+    assert defects(rows, now, lag=7)[0] and not defects(rows, now, lag=5)[0] and defects([], now) == (False, None)
+    assert act(rows, prof={"workers": 5, "workers_raised": 6}, first=True) == ["start   #18 (-), #21 (ops)  <- fixes first"], "fixes first: only defects"
+    m1 = {"title": "v0.1"}
+    issue = lambda n, title, **more: dict({"number": n, "title": title, "body": "", "labels": [], "milestone": m1, "createdAt": "2025-12-01T00:00:00Z"}, **more)
+    wave = [issue(30, "Close v0.1", labels=[{"name": "needs-owner"}]), issue(31, "Study: one index or two", body="Lane: core", milestone={"title": "v0.2"}, labels=[{"name": "pull-ahead"}]),
+            issue(32, "later", milestone={"title": "v0.2"}, labels=[{"name": "pull-ahead"}], body="Lane: io\nDepends on: #40"),
+            issue(33, "next", body="Lane: ui\nDepends on: #32", milestone={"title": "v0.2"}, labels=[{"name": "pull-ahead"}]),
+            issue(34, "docs", body="Locks: docs", milestone={"title": "v0.2"}, labels=[{"name": "pull-ahead"}])]
+    rows = plan(wave, {40}, "v0.1", [], now, closed_at={40: "2025-12-20T00:00:00Z"})
+    assert [l for l in render(rows, "v0.1").splitlines() if "OWNER" in l][0].endswith("[waiting 31 d]"), render(rows, "v0.1")
+    got = act(rows, close=wave[0], comments=[{"body": "Simplify: 2 findings"}, {"body": "Sweep drift: none"}], merged=25, prof={"ci_signal": True})
+    assert got == ["start   #32 (io), #34 (-) model=opus/medium  <- workers 2, 0 in flight", "study   #31  <- the planner",
+                   "replan  bottleneck #32  <- it blocks 1, startable for 12 d, nobody on it model=opus/xhigh",
+                   "close   v0.1 #30  <- dogfood model=opus/xhigh, tests", "ci      #30  <- a flaky train"], "the close pass is due: no sweep\n%s" % got
+    done = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0", "Sweep drift: none")]
+    assert act(rows, close=wave[0], comments=done, merged=25, restructure=True)[2:] == ["sweep   rules #30  <- 25 PRs merged in 0 d since the last sweep or close pass"]
+    assert act(rows, close=wave[0], comments=done, merged=1, days=7, restructure=True)[2:][0].startswith("sweep   rules #30"), "7 days with a merge"
+    assert act(rows, close=wave[0], comments=done, merged=0, days=9, restructure=True)[2:] == [], "no merge: no sweep"
+    assert act(rows, close=wave[0], comments=done, merged=25, restructure=True, prof={"C": 1})[2:] == [], "one worker and READY issues: no sweep"
+    assert act(rows, close=wave[0], comments=[{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0")], merged=3, restructure=True)[2:] == []
+    small = act(rows, close=wave[0], prof={"scale": "small", "stakes": "high", "close": ["simplify"], "ci_signal": True}, restructure=True)
+    assert small[2:] == ["close   v0.1 #30  <- simplify code+drift+tests mutants", "ci      #30  <- a flaky train"], small
+    assert render(rows, "v0.1", ["core", "io"], ["v0.1", "v0.2"], whole=True).splitlines()[-1].strip() == "dry     all  <- no open issue; next row of the train: v0.2"
+    started = [issue(60, "Study: one index or two", assignees=[{"login": "a"}], updatedAt="2026-01-01T05:00:00Z"), issue(61, "user", body="Depends on: #60")]
+    got = act(plan(started, set(), "v0.1", [], now))
+    assert not [l for l in got if l.startswith(("study", "replan"))], "a claimed study is FLIGHT: no second planner, no replan"
+    late = plan(wave[:2], set(), "v0.1", [], now)
+    assert act(late, due="2025-12-24")[-1] == "replan  late  <- v0.1 was due 2025-12-24, more than half a wave ago model=opus/xhigh"
+    assert act(late, due="2025-12-26")[-1].startswith("study"), "under half a wave late: no replan"
+    hard = plan([issue(70, "chain", body="Lane: store", labels=[{"name": "critical"}]), issue(71, "cli", body="Lane: app")], set(), "v0.1", [], now)
+    models = {"deep": "opus/high", "light": "opus/medium", "workers": "opus/medium", "critical": "opus/high", "escalation": "fable/high"}
+    assert act(hard, prof={"models": models})[0] == "start   #70 (store) model=opus/high, #71 (app)  <- workers 2, 0 in flight", act(hard, prof={"models": models})
+    assert act(hard)[0] == "start   #70 (store), #71 (app)  <- workers 2, 0 in flight", "no critical model: no model="
+    assert act(rows, close=wave[0], restructure=True, prof={"models": models})[2].startswith("close   v0.1 #30  <- dogfood model=fable/high")
+    blocked = plan([issue(50, "core", labels=[{"name": "blocked"}]), issue(51, "user", body="Depends on: #50")], set(), "v0.1", [], now)
+    assert act(blocked)[-1].startswith("replan  bottleneck #50  <- it blocks 1 and has the label blocked"), act(blocked)
+    print("self-test ok")
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--repo", help="OWNER/REPO (default: the repository of the current directory)")
+    ap.add_argument("--milestone", help="title (default: the first open milestone in the order of the release train)")
+    ap.add_argument("--locks", action="store_true", help="print the lanes and locks that FLIGHT issues hold")
+    ap.add_argument("--self-test", action="store_true", help="offline test on fixture data")
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    repo = ["-R", opt.repo] if opt.repo else []
+    here = os.path.dirname(os.path.abspath(__file__))
+    text = open("ROADMAP.md", encoding="utf-8").read() if os.path.exists("ROADMAP.md") else ""
+    train, lanes = roadmap(text)
+    run = subprocess.run([os.path.join(here, "profile"), "--json"], capture_output=True, text=True)
+    if run.returncode:
+        sys.exit("tools/next: tools/profile failed: " + (run.stderr or run.stdout).strip())
+    prof = json.loads(run.stdout)
+    me = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True).stdout.strip()
+    trusted = {x for x in (prof.get("owner"), me) if x}
+    path = "repos/%s/milestones?state=open&per_page=100" % (opt.repo or "{owner}/{repo}")
+    milestones = sorted(gh(0, "api", path), key=lambda m: m["number"])
+    titles = [opt.milestone] if opt.milestone else order(train, [m["title"] for m in milestones])
+    titles = titles or ["none"]  # no open milestone: the screen still shows RED, LOOSE and pull-ahead issues
+    issues = gh(1000, "issue", "list", *repo, "--state", "open", "--limit", "1000", "--json", "number,title,body,labels,milestone,assignees,updatedAt,createdAt,author")
+    shut = gh(10000, "issue", "list", *repo, "--state", "closed", "--limit", "10000", "--json", "number,closedAt")
+    closed, closed_at = {i["number"] for i in shut}, {i["number"]: i.get("closedAt") for i in shut}
+    prs = gh(0, "pr", "list", *repo, "--state", "open", "--limit", "100", "--json", "number,title,closingIssuesReferences,author,isCrossRepository")
+    touched = {}
+    if len(lanes) > 1:  # with one lane no two workers collide: no diff is read
+        keys = paths(text)
+        for p in prs:
+            if p.get("isCrossRepository") or login(p) not in trusted:
+                continue
+            files = subprocess.run(["gh", "pr", "diff", str(p["number"]), *repo, "--name-only"], capture_output=True, text=True).stdout.split()
+            for k in touches(files, keys):
+                touched.setdefault(k, "PR #%d" % p["number"])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    rows = plan(issues, closed, titles[0], prs, now, closed_at, trusted, touched)
+    if opt.locks:
+        return print("\n".join(locks(rows) + ["%s: %s diff" % kv for kv in touched.items()]) or "no lane or lock is held")
+    after = train[train.index(titles[0]) + 1:][:1] if titles[0] in train else []
+    later = gh(1000, "issue", "list", *repo, "--state", "all", "--limit", "1000", "--search", 'milestone:"%s"' % after[0], "--json", "title,body") if after else []
+    planned = {l for i in later for l in field(i.get("body"), "lane")}
+    close = next((i for i in issues if i["title"].startswith("Close ") and (i.get("milestone") or {}).get("title") == titles[0]), None)
+    comments, merged, days = [], 0, 0
+    if close:
+        comments = json.loads(subprocess.run(["gh", "issue", "view", str(close["number"]), *repo, "--json", "comments"],
+                                             capture_output=True, text=True).stdout or '{"comments": []}')["comments"]
+        marks = [c["createdAt"] for c in comments if (c.get("body") or "").startswith(("Sweep ", "Dogfood:", "Simplify:", "Tests:"))]
+        since = max(marks + [close["createdAt"]])
+        days = (now - stamp(since)).days
+        merged = len(gh(0, "pr", "list", *repo, "--state", "merged", "--limit", "100", "--search", "merged:>=" + since, "--json", "number"))
+    due = re.search(r"^## Exit criteria of %s, due (\d{4}-\d{2}-\d{2})" % re.escape(titles[0]), text, re.M)
+    due = due.group(1) if due else next((m.get("due_on") for m in milestones if m["title"] == titles[0] and m.get("due_on")), None)
+    restructure = any(p["title"].startswith("Plan restructure") for p in prs)
+    said = lambda prefix: any((c.get("body") or "").startswith(prefix) for c in comments)
+    alone = close and not [r for r in rows if r[1]["number"] != close["number"] and (r[1].get("milestone") or {}).get("title") == titles[0]]
+    whole = bool(alone) and all(said(PREFIX[k]) for k in prof["close"]) and not any(i["title"].startswith("Close ") for i in later)
+    late = []
+    if os.path.exists(os.path.join(here, "longrun")):
+        out = subprocess.run([os.path.join(here, "longrun"), "late"], capture_output=True, text=True).stdout
+        late = [(m.group(1), int(m.group(2))) for m in re.finditer(r"^late (\S+) (\d+) h", out, re.M)]
+    run = subprocess.run(["gh", "api", "repos/{owner}/{repo}/compare/main...dev", "--jq", ".commits[0].commit.committer.date // empty"],
+                         capture_output=True, text=True)
+    oldest = run.stdout.strip() if run.returncode == 0 else ""  # no main yet (before the first promote), or no dev
+    lag = (now - stamp(oldest)).total_seconds() / 3600 if oldest else 0.0
+    first, line = defects(rows, now, late, lag)
+    shown = render(rows, titles[0], lanes, train, planned, whole, inversions(issues, train, closed), sum("later" in labels(i) for i in issues))
+    print("\n".join([shown] + [line] * bool(line) + actions(rows, titles[0], prof, now, close, comments, merged, due, restructure, days, first)))
+
+if __name__ == "__main__":
+    main()

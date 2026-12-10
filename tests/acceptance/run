@@ -1,0 +1,11 @@
+#!/bin/sh
+# The held-out checks: every *.sh of this directory, in name order, run from the repository root.
+# One script per exit criterion that is a command. A check fails until its work is done; the gate
+# does not run this file. The owner's directory: an agent runs the checks and never changes them.
+cd "$(dirname "$0")/../.." || exit 2
+fail=0
+for check in tests/acceptance/*.sh; do
+  [ -e "$check" ] || continue
+  if sh "$check"; then echo "ok    $check"; else echo "FAIL  $check"; fail=1; fi
+done
+exit $fail

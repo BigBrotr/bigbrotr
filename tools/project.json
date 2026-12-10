@@ -1,0 +1,21 @@
+{
+  "scale": "medium",
+  "budget": "high",
+  "stakes": "high",
+  "host_slots": 3,
+  "open_issues": 0,
+  "project": 0,
+  "owner": "VincenzoImp",
+  "models": {
+    "coordinator": "opus/high",
+    "deep": "opus/high",
+    "review": "opus/high",
+    "workers": "opus/medium",
+    "light": "opus/medium",
+    "critical": "opus/high",
+    "sweeper": "opus/high",
+    "escalation": "fable/high"
+  },
+  "review": "every",
+  "close": ["dogfood", "simplify", "tests", "ci"]
+}
