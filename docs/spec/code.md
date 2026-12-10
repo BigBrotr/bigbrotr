@@ -1043,7 +1043,7 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 | Name | What it is |
 |---|---|
 | `bigbrotr-linux-amd64` | the release binary |
-| image `ghcr.io/bigbrotr/bigbrotr:dev-<sha>` | the release image; the OCI label `org.opencontainers.image.revision` holds the full commit |
+| image `ghcr.io/bigbrotr/bigbrotr:dev-<sha>` | the release image, `<sha>` the full commit; for `linux/amd64`, and from v0.6 also `linux/arm64` in one manifest, as the release builds it; the OCI label `org.opencontainers.image.revision` holds the full commit |
 | `candidate` | `compose.yaml` (first line: the version; the image pinned by digest) and `SHA256SUMS`: the candidate build of `upgrade --from` ([cli.md#upgrade](cli.md#upgrade)) |
 | `candidate-test-dial` | the same two files for the image `dev-<sha>-test-dial`, built with the feature `test-dial` ([The replay server](#replay)), and the image `ghcr.io/bigbrotr/bigbrotr-replay:dev-<sha>` |
 | `candidate-next` | the same two files for the image `dev-<sha>-next`: this commit with `tests/upgrade/probe.sql` added as the next ClickHouse migration (`online`: it creates one empty table) and the version of the next stage with the suffix `-next` ([EXIT v0.3](../EXIT.md#v0.3) row 3) |
