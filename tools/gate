@@ -33,7 +33,7 @@
 # the worker builds, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and
 # builds (tools/tick pins the agent session there); 16-23 for tools/longrun; 24-27 for staging. RUST_TEST_THREADS
 # is 8 unless set: one test process does not take every core of the shared engines.
-# Log of the last full run: .git/gate.log.
+# Log of the last full run: .git/gate.log (each gate writes <dir>.log, then copies it there).
 set -eu
 
 LIMIT='ulimit -v 16000000'
@@ -69,7 +69,7 @@ stale() {
     pid=$(cat "$f" 2>/dev/null || true)
     if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
       git -C "$1" worktree remove --force "${f%.pid}" 2>/dev/null || true
-      rm -rf "${f%.pid}" "$f"
+      rm -rf "${f%.pid}" "${f%.pid}.log" "$f"
     fi
   done
   git -C "$1" worktree prune 2>/dev/null || true
@@ -81,7 +81,7 @@ checkout() {
   stale "$1"
   dir=$(mktemp -d -p "$CACHE" gate-wt.XXXXXX)
   echo $$ > "$dir.pid"
-  trap 'git -C "'"$1"'" worktree remove --force "$dir" 2>/dev/null; rm -rf "$dir" "$dir.pid"' EXIT
+  trap 'git -C "'"$1"'" worktree remove --force "$dir" 2>/dev/null; rm -rf "$dir" "$dir.pid" "$dir.log"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
@@ -205,12 +205,13 @@ case "$mode" in
     trap 'kill $child 2>/dev/null; exit 129' HUP
     target_slot "$dir" || exit 1
     start=$(date +%s)
-    (cd "$dir" && exec sh "$self" __full) > "$log" 2>&1 9>&- &
+    (cd "$dir" && exec sh "$self" __full) > "$dir.log" 2>&1 9>&- &
     child=$!
     if wait "$child"; then state=success; else state=failure; fi
     took=$(( $(date +%s) - start ))
-    tests=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')
-    [ "$state" = success ] || tail -n 30 "$log"
+    cp "$dir.log" "$log"  # its own log first: gates that run at once must not mix their lines
+    tests=$(sed -n 's/^test result: [A-Za-z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$dir.log" | awk '{ s += $1 } END { print s + 0 }')
+    [ "$state" = success ] || tail -n 30 "$dir.log"
     echo "gate/full $state for $sha in ${took}s, $tests tests"
     if [ "$status" = yes ]; then
       (cd "$root" && gh api "repos/{owner}/{repo}/statuses/$sha" -f state="$state" \
