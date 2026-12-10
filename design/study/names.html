@@ -32,7 +32,7 @@
 <section id="example">
 <h2>One name in every interface</h2>
 <p>Read this first: it shows what the contract does for one name, before the lists.</p>
-<p>The name is <b>sighting</b>: the fact "relay R gave, or announced, event E". The example is the sample event <code>5c8e04b7…</code> of this installation and its first sighting: relay.damus.io, method <code>live</code>, at 2027-06-03 09:11:40.418 UTC. Every interface below uses the same word and the same field names for this one fact.</p>
+<p>The name is <b>sighting</b>: the fact "relay R gave, or announced, event E". The example is the sample event <code>5c8e04b7…</code> of this installation and its first sighting: <code>relay.damus.io</code>, method <code>live</code>, at <code>2027-06-03 09:11:40.418 UTC</code>. Every interface below uses the same word and the same field names for this one fact.</p>
 <!-- term:names-sighting:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
 <span class="dim">…</span>
@@ -45,8 +45,8 @@
 <div class="scroll-x"><table class="k2">
 <thead><tr><th>Interface</th><th>The name</th><th>The same sighting</th></tr></thead>
 <tbody>
-<tr><td>words for people</td><td data-label="The name">"sighting", "seen on N relays"; never "copy"</td><td data-label="The same sighting">seen on 7 relays · first on relay.damus.io</td></tr>
-<tr><td>command line</td><td data-label="The name"><code>bigbrotr event ID</code>; columns <code>relay</code>, <code>method</code>, <code>first seen</code></td><td data-label="The same sighting">relay.damus.io · live · 2027-06-03 09:11:40.418</td></tr>
+<tr><td>words for people</td><td data-label="The name">"sighting", "seen on N relays"; never "copy"</td><td data-label="The same sighting">seen on <code>7</code> relays · first on <code>relay.damus.io</code></td></tr>
+<tr><td>command line</td><td data-label="The name"><code>bigbrotr event ID</code>; columns <code>relay</code>, <code>method</code>, <code>first seen</code></td><td data-label="The same sighting"><code>relay.damus.io</code> · <code>live</code> · <code>2027-06-03 09:11:40.418</code></td></tr>
 <tr><td>JSON (<code>--json</code> and API)</td><td data-label="The name"><code>items[]</code> with <code>relay</code>, <code>method</code>, <code>first_seen</code>, <code>delay_seconds</code>, <code>session</code></td><td data-label="The same sighting"><code>"first_seen": "2027-06-03T09:11:40.418Z"</code>, <code>"session": 9100331</code></td></tr>
 <tr><td>HTTP API</td><td data-label="The name"><code>GET /v1/events/{id}/sightings</code></td><td data-label="The same sighting">the first item of the first page (<code>coverage=seen</code>)</td></tr>
 <tr><td>SQL view</td><td data-label="The name"><code>bb.sighting</code>; <code>bb.sighting_by_id(id = …)</code></td><td data-label="The same sighting">one row: <code>wss://relay.damus.io</code>, <code>live</code>, <code>0.418</code> s after created_at</td></tr>
@@ -300,7 +300,7 @@
 <span class="dim">…</span>
 <b>unknown on 2,085 relays</b> <span class="dim">·</span> no ended session covers 09:11:40 UTC yet
 <span class="dim">…</span></pre><!-- /term -->
-<p><span class="tag mock">mockup</span> The three headings of <code>bigbrotr event ID --not-seen</code>; the whole answer is on the <a href="terminal.html">terminal page</a>. Without <code>--not-seen</code> the answer has the sightings only, and one line that names the flag. 7 + 12 + 2,085 = 2,104, the relays that collect connects to (states <code>active</code>, <code>flaky</code>, <code>down</code>). A live session proves that an event arrived, never that it did not: <code>not_seen</code> needs a history or audit session that ended <code>ok</code> over the created_at of the event.</p>
+<p><span class="tag mock">mockup</span> The three headings of <code>bigbrotr event ID --not-seen</code>; the whole answer is on the <a href="terminal.html">terminal page</a>. Without <code>--not-seen</code> the answer has the sightings only, and one line that names the flag. 7 + 12 + <code>2,085</code> = <code>2,104</code>, the relays that collect connects to (states <code>active</code>, <code>flaky</code>, <code>down</code>). A live session proves that an event arrived, never that it did not: <code>not_seen</code> needs a history or audit session that ended <code>ok</code> over the created_at of the event.</p>
 
 <h3>Roles, alarms, admission, networks</h3>
 <table class="k2 v3">
@@ -321,7 +321,7 @@
 </tbody>
 </table>
 <h3>Alarm names</h3>
-<p>Alarm names are lower snake_case, the same in <code>status</code>, <code>doctor</code>, the web page and the Prometheus rules. The time of an alarm ("from", "since") is the time it was raised, after the wait in its condition: collect stopped at 02:40:09, and <code>role_down</code> was raised at 02:42:09. When doctor finds the same condition, its finding has the same name.</p>
+<p>Alarm names are lower snake_case, the same in <code>status</code>, <code>doctor</code>, the web page and the Prometheus rules. The time of an alarm ("from", "since") is the time it was raised, after the wait in its condition: collect stopped at <code>02:40:09</code>, and <code>role_down</code> was raised at <code>02:42:09</code>. When doctor finds the same condition, its finding has the same name.</p>
 <table class="k2 v2">
 <thead><tr><th>alarm</th><th>severity</th><th>Condition</th></tr></thead>
 <tbody>
@@ -724,7 +724,7 @@ Nothing was started.
 <thead><tr><th>Say</th><th>Not</th></tr></thead>
 <tbody>
 <tr><td><code>not_seen</code> on 12 relays (an ok session covered it)</td><td data-label="Not">absent, missing, not on</td></tr>
-<tr><td><code>unknown</code> on 2,085 relays (<code>no_session</code>)</td><td data-label="Not">0 relays, none</td></tr>
+<tr><td><code>unknown</code> on <code>2,085</code> relays (<code>no_session</code>)</td><td data-label="Not">0 relays, none</td></tr>
 <tr><td>sightings</td><td data-label="Not">copies, hits, seen events</td></tr>
 <tr><td>known event; "the event is already known"</td><td data-label="Not">duplicate, copy</td></tr>
 <tr><td><code>flaky</code>, <code>down</code>, <code>dormant</code></td><td data-label="Not">offline, degraded, dead</td></tr>
@@ -776,7 +776,7 @@ Nothing was started.
 <table class="k3">
 <thead><tr><th>Parameter</th><th>Means</th><th>Form</th></tr></thead>
 <tbody>
-<tr><td><code>ids</code>, <code>authors</code></td><td data-label="Means">NIP-01 lists</td><td data-label="Form">comma list; hex, or <code>note1</code>, <code>nevent1</code>, <code>npub1</code>, <code>nprofile1</code>; at most 1,000 values</td></tr>
+<tr><td><code>ids</code>, <code>authors</code></td><td data-label="Means">NIP-01 lists</td><td data-label="Form">comma list; hex, or <code>note1</code>, <code>nevent1</code>, <code>npub1</code>, <code>nprofile1</code>; at most <code>1,000</code> values</td></tr>
 <tr><td><code>kinds</code></td><td data-label="Means">NIP-01 list</td><td data-label="Form">comma list of integers</td></tr>
 <tr><td><code>#e</code>, <code>#p</code>, <code>#t</code>, …</td><td data-label="Means">single-letter tags, NIP-01</td><td data-label="Form">written <code>%23t=</code> in a URL</td></tr>
 <tr><td><code>since</code>, <code>until</code></td><td data-label="Means">created_at bounds, inclusive</td><td data-label="Form">integer seconds</td></tr>
@@ -885,7 +885,7 @@ x-request-id: 01MQJ784K2V9R7C5N1B0ZD6E3T</pre>
   "exact": true,
   "as_of": "2027-06-03T09:14:03.104Z"
 }</pre>
-<p><span class="tag mock">mockup</span> The sample event. The first page is the default (<code>coverage=seen</code>); <code>delay_seconds</code> is first_seen minus created_at. The second page lists the relays that did not have the event, each with the session that proves it (nostr.mom: a <code>req</code> session over 09:05:00 to 09:13:00 UTC that ended <code>ok</code>), and the relays that nobody can speak for (relay.nostr.bg: down since 2027-06-01 08:20 UTC, so no session). The counts are over the 2,104 collected relays: 7 + 12 + 2,085. With <code>"provenance": "off"</code> for the whole period, <code>items</code> is empty and <code>coverage</code> is <code>null</code>: nobody can say which relays did not have it (<span class="nowrap">R-11</span>, <span class="nowrap">R-15</span>).</p>
+<p><span class="tag mock">mockup</span> The sample event. The first page is the default (<code>coverage=seen</code>); <code>delay_seconds</code> is first_seen minus created_at. The second page lists the relays that did not have the event, each with the session that proves it (nostr.mom: a <code>req</code> session over <code>09:05:00</code> to <code>09:13:00 UTC</code> that ended <code>ok</code>), and the relays that nobody can speak for (relay.nostr.bg: down since <code>2027-06-01 08:20 UTC</code>, so no session). The counts are over the <code>2,104</code> collected relays: 7 + 12 + <code>2,085</code>. With <code>"provenance": "off"</code> for the whole period, <code>items</code> is empty and <code>coverage</code> is <code>null</code>: nobody can say which relays did not have it (<span class="nowrap">R-11</span>, <span class="nowrap">R-15</span>).</p>
 <p class="rule"><code>bigbrotr event ID --json</code> prints the same object as <code>GET /v1/events/{id}/sightings</code>, with <code>format</code> and <code>ok</code> first.</p>
 
 <h3>A relay</h3>
@@ -918,7 +918,7 @@ x-request-id: 01MQJ784K2V9R7C5N1B0ZD6E3T</pre>
   "first_ratio_24h": 0.31,
   "as_of": "2027-06-03T09:14:03.104Z"
 }</pre>
-<p><span class="tag mock">mockup</span> Excerpt: relay.damus.io, the last checks. <code>open</code>, <code>read</code> and the write checks are of round 6,274. <code>dns</code>, <code>tls</code>, <code>asn</code>, <code>location</code>, <code>nip11</code> and <code>http</code> run once an hour, so <code>tls</code> and <code>asn</code> are of 09:00:02. <code>checks</code> has one entry per check name, also for the checks that did not run; a skipped check says why. <code>uptime_ratio_7d</code> is the share of <code>open</code> results that are <code>ok</code> in 7 days, with <code>unknown</code> rounds left out. <code>uptime_ratio_30d</code> is <code>null</code>: BigBrotr has known this relay for 22 days. A relay that is known and not collected has <code>sightings_24h: null</code>, not <code>0</code>.</p>
+<p><span class="tag mock">mockup</span> Excerpt: relay.damus.io, the last checks. <code>open</code>, <code>read</code> and the write checks are of round <code>6,274</code>. <code>dns</code>, <code>tls</code>, <code>asn</code>, <code>location</code>, <code>nip11</code> and <code>http</code> run once an hour, so <code>tls</code> and <code>asn</code> are of <code>09:00:02</code>. <code>checks</code> has one entry per check name, also for the checks that did not run; a skipped check says why. <code>uptime_ratio_7d</code> is the share of <code>open</code> results that are <code>ok</code> in 7 days, with <code>unknown</code> rounds left out. <code>uptime_ratio_30d</code> is <code>null</code>: BigBrotr has known this relay for 22 days. A relay that is known and not collected has <code>sightings_24h: null</code>, not <code>0</code>.</p>
 
 <h3>Errors</h3>
 <p>Every error is <code>application/problem+json</code> (RFC 9457). Every problem has <code>type</code>, <code>title</code>, <code>status</code> and <code>detail</code>, in this order, then the fields of its type. The <code>type</code> is the bare snake_case id from the closed list below, never a URL; <code>/docs/problems#&lt;type&gt;</code> explains each one. The command line uses the same object inside <code>"error"</code>.</p>
@@ -1255,7 +1255,7 @@ connections = 3000              # required with "discovered"; live first, histor
 </table>
 <pre class="code" data-lang="json">{"ts":"2027-06-02T09:14:02.551Z","level":"WARN","role":"collect","name":"chain.insert_failed","msg":"ClickHouse did not take epoch 918231; it is retried","epoch":918231,"engine":"clickhouse","error":"engine_unreachable","retry_seconds":1}
 {"ts":"2027-06-02T09:14:49.877Z","level":"INFO","role":"collect","name":"engine.reachable","msg":"ClickHouse answers again after 47.3 s","engine":"clickhouse","duration_seconds":47.3}</pre>
-<p><span class="tag mock">mockup</span> Two lines of collect on 2027-06-02. The epoch is retried and no acknowledged epoch is lost. ClickHouse answered again before 1 min, so <code>engine_down</code> was not raised.</p>
+<p><span class="tag mock">mockup</span> Two lines of collect on <code>2027-06-02</code>. The epoch is retried and no acknowledged epoch is lost. ClickHouse answered again before 1 min, so <code>engine_down</code> was not raised.</p>
 
 <h3>Log names</h3>
 <p class="rule">A log name is <code>&lt;area&gt;.&lt;what&gt;</code>; <code>&lt;what&gt;</code> is <code style="white-space:normal">&lt;thing&gt;_&lt;past participle or condition&gt;</code>, or one such word. It has the areas of the metrics plus <code>startup</code>, <code>config</code>, <code>registry</code>, <code>session</code>, <code>alarm</code>, <code>import</code>, <code>export</code>, <code>backup</code>.</p>

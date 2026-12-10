@@ -120,8 +120,8 @@ def gen_lists():
                 '<td class="na" data-label="half, yellow">–</td><td class="na" data-label="ring, red">–</td>'
                 '<td data-label="ring, no colour">Not found (exit 4)</td>'
                 '<td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr>')
-    return ('<table class="spec lists"><thead><tr><th>List</th>' + head + "<th>Other</th></tr></thead><tbody>"
-            + "".join(rows) + "</tbody></table>")
+    return ('<div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th>' + head
+            + "<th>Other</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
 
 
 LIST_TABLE_RE = re.compile(r'(<table\b[^>]*\bdata-list="([\w]+)"[^>]*>)(.*?)(</table>)', re.S)

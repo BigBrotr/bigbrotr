@@ -353,21 +353,33 @@ def render(session, way):
     if way == "light":
         return pre("term light", colour_html(session), session)
     if way == "anno":
+        # wide: the notes stand beside their lines and the box scrolls as a whole; narrow (under 700 px): the
+        # notes are a list under the picture, each after the start of its line
         notes = "\n".join(esc(n) for n in session.notes)
-        return (f'<div class="anat sx sx-910">{pre("term", colour_html(session), session)}'
-                f'<pre class="anat-notes" aria-label="What each line is">{notes}</pre></div>')
+        key = []
+        for line, note in zip(session.plain_lines(), session.notes):
+            if not note:
+                continue
+            start = line.strip()
+            start = (start[:26] + "…") if len(start) > 27 else start
+            quoted = f"<code>{esc(start)}</code>" if start else '<span class="muted">an empty line</span>'
+            key.append(f"<li>{quoted} {esc(note)}</li>")
+        return (f'<div class="anat scroll-x">{pre("term", colour_html(session), session)}'
+                f'<pre class="anat-notes" aria-label="What each line is">{notes}</pre></div>'
+                f'<ul class="anat-key" aria-label="What each line is">{"".join(key)}</ul>')
     if way == "ruler":
         # the span keeps the font of the picture, so 1ch is one cell of the line above;
         # only the label inside it is set smaller
         spans = "".join(f'<span style="--a:{a - 1};--w:{b - a + 1}"><i>{esc(label)}</i></span>'
                         for label, a, b in session.ruler)
-        return (f'<div class="ruled sx sx-645">{pre("term", colour_html(session), session)}'
+        return (f'<div class="ruled scroll-x">{pre("term", colour_html(session), session)}'
                 f'<div class="ruler cols-{session.width}" aria-hidden="true">{spans}</div></div>')
     if way.startswith("pal-"):
         r = roles(way[4:])
         style = (f"--term-bg:{r['bg']};--term-ink:{r['fg']};--term-dim:{r['dim']};"
                  f"--term-ok:{r['ok']};--term-warn:{r['warn']};--term-err:{r['err']};--term-line:{r['bg']}")
-        return pre("term pal", colour_html(session), session, style)
+        # a stock theme is a picture of colours that BigBrotr does not choose: the page measures them in 5.1
+        return pre("term pal", colour_html(session), session, style).replace("<pre ", '<pre data-check-skip="contrast" ', 1)
     raise SessionError(f"unknown way {way!r}")
 
 
@@ -388,7 +400,7 @@ def gen_symbols():
         # data-label names a cell when the table is read as a list on a narrow screen
         rows.append(f"<tr><td class=\"mk\"><span class=\"glyph\">{esc(m)}</span></td>"
                     f"<td data-label=\"ASCII\"><code>{esc(a)}</code></td>"
-                    f"<td>{esc(meaning)}</td><td data-label=\"Colour\">{esc(colour)}</td>"
+                    f"<td data-label=\"Meaning\">{esc(meaning)}</td><td data-label=\"Colour\">{esc(colour)}</td>"
                     f"<td data-label=\"Code point\"><code>U+{ord(m):04X}</code></td>"
                     f"<td data-label=\"Cells\">{wide}</td></tr>")
     return ('<table class="spec symbols"><thead><tr><th>Mark</th><th>ASCII</th><th>Meaning</th>'
@@ -427,7 +439,7 @@ def gen_contrast():
         name, kind = names[pid]
         body.append(f'<tr><th scope="row">{esc(name)}<br><span class="need">{kind} · '
                     f'<code>{r["bg"]}</code></span></th>{"".join(cells)}</tr>')
-    return ('<div class="sx sx-1075"><table class="spec contrast compare"><thead><tr><th>Terminal</th>'
+    return ('<div class="scroll-x"><table class="spec contrast compare"><thead><tr><th>Terminal</th>'
             + head + "</tr></thead><tbody>" + "".join(body) + "</tbody></table></div>")
 
 
