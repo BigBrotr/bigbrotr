@@ -6,7 +6,7 @@ Plan, locks and lanes (`gates`, `measure`, `core`, `net`, `store`, `store-schema
 
 ## Order of work
 
-Dependencies only; no dates. Every stage whose specification is decided has its issues. An issue is ready when its `Depends on:` issues are closed, in any stage; `tools/next` puts the earlier stage and `critical` first. A stage closes on fast exit rows (each at most about two hours); every longer proof is a v1.0 row. The close pass, the soak on staging and the studies run beside the work and gate nothing.
+Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered". The close pass and the soak on staging run beside the work and gate nothing. Study issues gate only the v1.0 close.
 
 ## Commands
 
@@ -14,18 +14,17 @@ Dependencies only; no dates. Every stage whose specification is decided has its 
 |---|---|
 | Set up | `docker compose up -d --wait clickhouse postgres`; `git config core.hooksPath tools/hooks` |
 | Fast gate (pre-push) | `tools/gate fast` |
-| Full gate, status `gate/full` | `tools/gate full` |
 | Held-out checks of a release | `tests/acceptance/run vX.Y` |
-| Merge ready PRs | `tools/merge-train` |
+| Merge ready PRs: full gate, status `gate/full` | `tools/merge-train` (the coordinator only) |
 
 ## Worker loop
 
 A session is the coordinator (`docs/LOOP.md`) unless started as the implementer of issue `N`, which:
 
-1. Reads `gh issue view N --comments`. One issue = one branch (`N-slug`, from `origin/dev`) = one PR = one complete mechanism in its lane.
+1. Reads `gh issue view N --comments`. One issue = one branch (`N-slug`: the pushed one of an earlier run, else new from `origin/dev`) = one PR = one complete mechanism in its lane.
 2. Makes it work end to end, then right: tests on real engines, clean code.
-3. Runs `tools/gate fast` and the change's tests; reads its whole diff as the reviewer will (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration) and fixes what it finds; pushes once.
-4. Opens the PR (`--body-file`): `Closes #N`, the boxes, each ticked with evidence; an open box names its leftover issue; a "Spec change:" line per changed spec section.
+3. Runs `tools/gate fast` and the change's tests, never `tools/gate full`: the train runs it and writes `gate/full`; reads its whole diff as the reviewer will (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration) and fixes what it finds; pushes once.
+4. Opens the PR (`--body-file`): `Closes #N`, the boxes, each ticked with evidence (a box "`tools/gate full` passes": ticked, evidence "the train runs it"); an open box names its leftover issue; a "Spec change:" line per changed spec section.
 5. Reports the PR, what is left, turns used. Work beyond boxes, lane or locks: end and say so.
 
 ## Hard rules
@@ -34,7 +33,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 - Never edit an issue after work starts; a leftover is a new issue, same milestone and lane.
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the PR.
 - Never merge or write a status by hand, push with `--no-verify`, or push to `main`.
-- A file outside every lane changes only under its lock. A PR on `tests/acceptance/`, `.claude/`, `.github/` or `tools/` waits for the owner.
+- A file outside every lane changes only under its lock. A PR on an owner's path (`PROTECTED` in `tools/profile`) waits for the owner.
 - The spec is wrong for your issue: change the section it cites in the same PR, with `Spec change: <section>: <reason>`. A settled or frozen item (`docs/ARCHITECTURE.md`) or a `DECISIONS.md` row is wrong: build nothing on it; open the PR as a draft with the line `Spec conflict: <anchor>: <reason>`, label the issue `blocked`, end. The planner answers with an erratum or a row (`tools/next` prints `replan`); then the line goes and the work goes on.
 - A choice costly to reverse (format, key, engine, dependency) needs a `DECISIONS.md` row.
 - Denied, or needs hands: a `needs-owner` issue with the exact command, label `blocked`; end. No secrets anywhere.
@@ -54,7 +53,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 ## Facts an agent cannot read from the code
 
-- Development VM, 28 cores, 70 GB. Scratch: `/work/scratch`; `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
+- Development VM, 28 cores, 70 GB. Scratch and large data: `/work/scratch`, never `/tmp` (RAM); `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
 - The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. Never use `/data` (production). No production credential here.
-- Staging (the soak and the runs) in `/work/staging`. Cores 0-15: gates; 16-23: `tools/longrun`; 24-27: staging. In v1.0, while no gate runs: three staging stacks on cores 0-7, 8-15, 16-27.
+- Staging (the soak and the runs) in `/work/staging`. Cores 0-15: gates and agents' builds; 16-23: `tools/longrun`; 24-27: staging. In v1.0, while no gate runs: three staging stacks on cores 0-7, 8-15, 16-27.
 - Simple Technical English. No AI attribution anywhere.

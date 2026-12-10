@@ -53,7 +53,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## Studies
 
-They run now on this machine, beside the build, and gate no stage. Study issues are in the milestone v1.0 and gate nothing. Each is a `Study:` issue (lane `gates`); a result that changes a decision is a plan PR with a `DECISIONS.md` row. The full-density month and the write path start first: a wrong layout is the costliest error to find late.
+Each study is a `Study:` issue of the milestone v1.0, with no lane and no worker slot. The planner runs it once its `Depends on:` issues are closed; a measurement of hours or days goes to `tools/longrun` or staging, and the planner writes the result later. Study issues gate only the v1.0 close. A result that changes a decision is a plan PR with a `DECISIONS.md` row.
 
 | Study | Question | Informs |
 |---|---|---|
@@ -86,7 +86,7 @@ Also: reader CPU limits (R-27); for v0.5, on live relays: transitions per sighti
 | serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no | v0.4 |
 | web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/static/`, `crates/serve/tests/web/` | the web pages, templates, charts, the demo | no | v0.6 |
 
-A file is in the lane of the longest path that holds it (`crates/bigbrotr/src/collect/` is `collect`, `crates/store/src/ops/` is `store-ops`, `crates/serve/src/web/` is `web`). No file is in two lanes. A sub-lane's first own issue is in the stage of its From cell; its paths are in force from the day this table merges. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
+A file is in the lane of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). No file is in two lanes. A lane takes at most two issues at once, `store-schema` one (`DECISIONS.md`, lane capacity). A sub-lane's first own issue is in the stage of its From cell; its paths are in force now. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
 
 ## Locks
 
@@ -112,7 +112,7 @@ Each comes in when its trigger is measured (threshold: `DECISIONS.md`).
 
 ## Owner steps
 
-Each is a `needs-owner` issue of its stage, with the exact command. Only the production install uses `/data`.
+Each is a `needs-owner` issue of its stage. Only the production install uses `/data`.
 
 | Step | Stage |
 |---|---|
