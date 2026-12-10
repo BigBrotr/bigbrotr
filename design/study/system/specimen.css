@@ -116,7 +116,26 @@
 .doc table { width: 100%; border-collapse: collapse; font-size: var(--text-md); margin: var(--s-3) 0 var(--s-4); }
 .doc table.changes { table-layout: fixed; }
 .doc table.changes col:first-child { width: 10%; }
-@media (min-width: 641px) { .doc table.rw td { width: 33.3%; } }
+/* The column templates of a document table (tools/names.py fails on a table of the names page with none).
+   The first column is 2/12 (k2: short names), 3/12 (k3: flags, metrics, paths) or 4/12 (k4: commands) of the
+   text column. v1, v2, v3 fix the second column, t1 the third, e1 and e2 the last, at 1/12, 2/12 or 3/12.
+   Tables under each other then share their column edges. */
+@media (min-width: 641px) {
+  .doc table:not(.changes) { table-layout: fixed; }
+  .doc table.k2 > thead > tr > th:first-child { width: calc(100% * 2 / 12); }
+  .doc table.k3 > thead > tr > th:first-child { width: calc(100% * 3 / 12); }
+  .doc table.k4 > thead > tr > th:first-child { width: calc(100% * 4 / 12); }
+  .doc table.v1 > thead > tr > th:nth-child(2) { width: calc(100% * 1 / 12); }
+  .doc table.v2 > thead > tr > th:nth-child(2) { width: calc(100% * 2 / 12); }
+  .doc table.v3 > thead > tr > th:nth-child(2) { width: calc(100% * 3 / 12); }
+  .doc table.t1 > thead > tr > th:nth-child(3) { width: calc(100% * 1 / 12); }
+  .doc table.e1 > thead > tr > th:last-child { width: calc(100% * 1 / 12); }
+  .doc table.e2 > thead > tr > th:last-child { width: calc(100% * 2 / 12); }
+}
+/* in a fixed column a long name breaks where it must */
+.doc td code { white-space: normal; overflow-wrap: anywhere; }
+.doc td.num, .doc th.num { text-align: right; }
+.doc td.num { font-family: var(--font-mono); }
 .doc th { text-align: left; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line-strong); vertical-align: bottom; white-space: nowrap; }
 .doc td { padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); vertical-align: top; min-width: 9ch; }
 .doc td:last-child, .doc th:last-child { padding-right: 0; }
@@ -139,7 +158,10 @@
 
 /* a folded group inside a document: the heading is the summary */
 .doc details.fold > summary h3 { display: inline; margin: 0; }
-.doc details.fold > summary { padding: var(--s-3) 0; }
+/* the sign hangs in the gutter, so the title stands on the edge of the text, the tables and the section title */
+.doc details.fold > summary { padding: var(--s-3) 0; margin-left: calc(-2 * var(--s-2)); }
+.doc details.fold > summary::before { width: var(--s-2); }
+.doc details.fold:first-of-type { margin-top: var(--s-5); }
 .doc details.fold > :not(summary) { margin-left: 0; }
 .doc details.fold:last-of-type { border-bottom: var(--hair) solid var(--line); }
 
@@ -163,3 +185,5 @@
 }
 @media (min-width: 641px) { .doc .scroll-x > table.changes { min-width: 960px; } }
 .sec p.cap.links a { white-space: nowrap; }
+
+@media print { .secnav { position: static; } }

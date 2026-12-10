@@ -32,21 +32,21 @@
 <section id="example">
 <h2>One name in every interface</h2>
 <p>Read this first: it shows what the contract does for one name, before the lists.</p>
-<p>The name is <b>sighting</b>: the fact "relay R gave, or announced, event E". The example is the sample event <code>5c8e04b7…</code> of this installation and its first sighting: relay.damus.io, method <code>live</code>, at 2027-06-03 09:11:40.418 UTC. Every interface below uses the same word and the same field names for this one fact.</p>
-<pre class="term"><span class="dim">$</span> bigbrotr event \
+<p>The name is <b>sighting</b>: the fact "relay R gave, or announced, event E". The example is the sample event <code>5c8e04b7…</code> of this installation and its first sighting: <code>relay.damus.io</code>, method <code>live</code>, at <code>2027-06-03 09:11:40.418 UTC</code>. Every interface below uses the same word and the same field names for this one fact.</p>
+<!-- term:names-sighting:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
-...
-seen on 7 relays · first on relay.damus.io
-    relay                  method  first seen (UTC)           offset
-  <span class="ok">●</span> relay.damus.io         live    2027-06-03 09:11:40.418     first
-  <span class="ok">●</span> nos.lol                live    2027-06-03 09:11:41.030  +0.612 s
-  <span class="ok">●</span> relay.primal.net       live    2027-06-03 09:11:41.322  +0.904 s
-  ...</pre>
-<div class="scroll-x"><table>
+<span class="dim">…</span>
+<b>seen on 7 relays</b> <span class="dim">·</span> first on relay.damus.io
+    relay                         method  first seen (UTC)              offset
+  <span class="ok">●</span> relay.damus.io                live    2027-06-03 09:11:40.418        first
+  <span class="ok">●</span> nos.lol                       live    2027-06-03 09:11:41.030     +0.612 s
+  <span class="ok">●</span> relay.primal.net              live    2027-06-03 09:11:41.322     +0.904 s
+  <span class="dim">…</span></pre><!-- /term -->
+<div class="scroll-x"><table class="k2">
 <thead><tr><th>Interface</th><th>The name</th><th>The same sighting</th></tr></thead>
 <tbody>
-<tr><td>words for people</td><td data-label="The name">"sighting", "seen on N relays"; never "copy"</td><td data-label="The same sighting">seen on 7 relays · first on relay.damus.io</td></tr>
-<tr><td>command line</td><td data-label="The name"><code>bigbrotr event ID</code>; columns <code>relay</code>, <code>method</code>, <code>first seen</code></td><td data-label="The same sighting">relay.damus.io · live · 2027-06-03 09:11:40.418</td></tr>
+<tr><td>words for people</td><td data-label="The name">"sighting", "seen on N relays"; never "copy"</td><td data-label="The same sighting">seen on <code>7</code> relays · first on <code>relay.damus.io</code></td></tr>
+<tr><td>command line</td><td data-label="The name"><code>bigbrotr event ID</code>; columns <code>relay</code>, <code>method</code>, <code>first seen</code></td><td data-label="The same sighting"><code>relay.damus.io</code> · <code>live</code> · <code>2027-06-03 09:11:40.418</code></td></tr>
 <tr><td>JSON (<code>--json</code> and API)</td><td data-label="The name"><code>items[]</code> with <code>relay</code>, <code>method</code>, <code>first_seen</code>, <code>delay_seconds</code>, <code>session</code></td><td data-label="The same sighting"><code>"first_seen": "2027-06-03T09:11:40.418Z"</code>, <code>"session": 9100331</code></td></tr>
 <tr><td>HTTP API</td><td data-label="The name"><code>GET /v1/events/{id}/sightings</code></td><td data-label="The same sighting">the first item of the first page (<code>coverage=seen</code>)</td></tr>
 <tr><td>SQL view</td><td data-label="The name"><code>bb.sighting</code>; <code>bb.sighting_by_id(id = …)</code></td><td data-label="The same sighting">one row: <code>wss://relay.damus.io</code>, <code>live</code>, <code>0.418</code> s after created_at</td></tr>
@@ -64,7 +64,7 @@ seen on 7 relays · first on relay.damus.io
 <p>Look up a word here before you name a field, a flag, a column, a metric or a type.</p>
 <p>This is the list of product words. Each concept has one word, and each word has one meaning. The same word appears in the command line, in the HTTP API, in the SQL views, in <code>bigbrotr.toml</code>, in the metrics and in the Rust code. When a page, a message or a column needs a word for one of these concepts, it uses the word in this table and no other. A word that is not in this table is not a product term: it is plain English, and it must not name a field, a flag or a type.</p>
 <h3>The rules of a name, with a right and a wrong example</h3>
-<div class="scroll-x"><table class="rw">
+<div class="scroll-x"><table class="rw k4">
 <thead><tr><th>Rule</th><th>Write</th><th>Not</th></tr></thead>
 <tbody>
 <tr><td>One concept has one word in every interface. A second word for the same concept is a defect.</td><td data-label="Write"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">write</span> <code>sighting</code> in the command, the JSON, the view <code>bb.sighting</code>, the metric label and the type <code>Sighting</code></td><td data-label="Not"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">do not write</span> <code>copy</code> on a page, <code>event_relay</code> in SQL, <code>observation</code> in the code</td></tr>
@@ -77,7 +77,7 @@ seen on 7 relays · first on relay.damus.io
 <tr><td>Inside a Nostr event and in a NIP-01 filter, the NIP-01 names win.</td><td data-label="Write"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">write</span> <code>pubkey</code>, <code>created_at</code>, <code>sig</code>, <code>authors</code>, <code>since</code></td><td data-label="Not"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">do not write</span> <code>author_key</code>, <code>signed_at</code></td></tr>
 </tbody></table></div>
 <h3>The terms</h3>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3 e2">
 <thead><tr><th>Term (field)</th><th>Definition</th><th>Replaces</th><th>Where</th></tr></thead>
 <tbody>
 <tr><td>event</td><td data-label="Definition">A signed Nostr event (NIP-01). Its id is the sha256 of six fields. Two events with the same id are the same event.</td><td data-label="Replaces"></td><td data-label="Where">all</td></tr>
@@ -135,7 +135,7 @@ seen on 7 relays · first on relay.damus.io
 
 <h3>Words kept apart</h3>
 <p>Some pairs sound close. Each word below has one job, and a message must not use one for the other.</p>
-<table>
+<table class="k2">
 <thead><tr><th>Word</th><th>Means only</th><th>Never means</th></tr></thead>
 <tbody>
 <tr><td>budget</td><td data-label="Means only">the read limit of one request</td><td data-label="Never means">memory of a role (that is <code>memory</code>), the history allowance (that is credit)</td></tr>
@@ -164,20 +164,20 @@ seen on 7 relays · first on relay.damus.io
 
 <h3>Relay life cycle: <code>state</code> (<span class="nowrap">R-35</span>, <span class="nowrap">R-30</span>)</h3>
 <p>One field, eight values. The census owns it. Only the user moves a relay to or from <code>blocked</code>. With the census off, collect applies the same 7-day rule for <code>dormant</code> and nothing else.</p>
-<table>
-<thead><tr><th>state</th><th>Meaning</th><th>Collected?</th><th>Checked</th></tr></thead>
+<table class="k2" data-list="relay_state">
+<thead><tr><th>state</th><th>Meaning</th><th>Collected</th><th>Checked</th></tr></thead>
 <tbody>
-<tr><td><code>candidate</code></td><td data-label="Meaning">Found by discovery, by the seed list or by <code>relay add</code>; not yet tested.</td><td data-label="Collected?">no</td><td data-label="Checked">validation with backoff</td></tr>
-<tr><td><code>active</code></td><td data-label="Meaning">The last round succeeded.</td><td data-label="Collected?">yes, if the file collects it</td><td data-label="Checked">every round</td></tr>
-<tr><td><code>flaky</code></td><td data-label="Meaning">1 or 2 failed rounds in a row.</td><td data-label="Collected?">yes, with backoff</td><td data-label="Checked">every round</td></tr>
-<tr><td><code>down</code></td><td data-label="Meaning">3 or more failed rounds in a row.</td><td data-label="Collected?">yes, with backoff</td><td data-label="Checked">every round</td></tr>
-<tr><td><code>dormant</code></td><td data-label="Meaning">7 days <code>down</code>. Never deleted.</td><td data-label="Collected?">no</td><td data-label="Checked">once a day for 30 days, then once a week</td></tr>
-<tr><td><code>blocked</code></td><td data-label="Meaning">The user blocked it. Past rows stay.</td><td data-label="Collected?">no</td><td data-label="Checked">no</td></tr>
-<tr><td><code>alias</code></td><td data-label="Meaning">The same relay as <code>alias_of</code> (<span class="nowrap">R-30</span>). Tested again later.</td><td data-label="Collected?">no</td><td data-label="Checked">the alias test only</td></tr>
-<tr><td><code>expired</code></td><td data-label="Meaning">A candidate that failed 5 validation attempts. A new mention makes it a candidate again.</td><td data-label="Collected?">no</td><td data-label="Checked">no</td></tr>
+<tr><td><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><code>candidate</code></span></td><td data-label="Meaning">Found by discovery, by the seed list or by <code>relay add</code>; not yet tested.</td><td data-label="Collected">no</td><td data-label="Checked">validation with backoff</td></tr>
+<tr><td><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>active</code></span></td><td data-label="Meaning">The last round succeeded.</td><td data-label="Collected">yes, if the file collects it</td><td data-label="Checked">every round</td></tr>
+<tr><td><span class="state part w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>flaky</code></span></td><td data-label="Meaning">1 or 2 failed rounds in a row.</td><td data-label="Collected">yes, with backoff</td><td data-label="Checked">every round</td></tr>
+<tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>down</code></span></td><td data-label="Meaning">3 or more failed rounds in a row.</td><td data-label="Collected">yes, with backoff</td><td data-label="Checked">every round</td></tr>
+<tr><td><span class="state off w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>dormant</code></span></td><td data-label="Meaning">7 days <code>down</code>. Never deleted.</td><td data-label="Collected">no</td><td data-label="Checked">once a day for 30 days, then once a week</td></tr>
+<tr><td><span class="state nolens w"><code>blocked</code></span></td><td data-label="Meaning">The user blocked it. Past rows stay.</td><td data-label="Collected">no</td><td data-label="Checked">no</td></tr>
+<tr><td><span class="state nolens w"><code>alias</code></span></td><td data-label="Meaning">The same relay as <code>alias_of</code> (<span class="nowrap">R-30</span>). Tested again later.</td><td data-label="Collected">no</td><td data-label="Checked">the alias test only</td></tr>
+<tr><td><span class="state nolens w"><code>expired</code></span></td><td data-label="Meaning">A candidate that failed 5 validation attempts. A new mention makes it a candidate again.</td><td data-label="Collected">no</td><td data-label="Checked">no</td></tr>
 </tbody>
 </table>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k2 v2 e2">
 <thead><tr><th>From</th><th>To</th><th>When</th><th>Who</th></tr></thead>
 <tbody>
 <tr><td>candidate</td><td data-label="To">active</td><td data-label="When">the first round succeeds</td><td data-label="Who">census</td></tr>
@@ -192,20 +192,20 @@ seen on 7 relays · first on relay.damus.io
 <tr><td>expired</td><td data-label="To">candidate</td><td data-label="When">a new mention</td><td data-label="Who">census</td></tr>
 </tbody>
 </table></div>
-<p>A round with result <code>unknown</code> (the canary failed: the local network was down) moves nothing. A relay over the 1% invalid limit (<span class="nowrap">R-24</span>) is disconnected for at least 15 minutes, and its state does not change.</p>
+<p>A round with result <code>unknown</code> (the canary failed: the local network was down) moves nothing. A relay over the 1&nbsp;% invalid limit (<span class="nowrap">R-24</span>) is disconnected for at least 15 minutes, and its state does not change.</p>
 <p class="note">This replaces the two fields <code>state</code> (active, dormant, blocked) and <code>health</code> (up, flaky, down, unknown) of <span class="nowrap">C-PRD-14</span>. <span class="nowrap">R-35</span> draws one life cycle, and in it "up" and "active" are the same fact. One field removes the case "active and down" that needed an explanation on every page, and frees the word "health" (see Changes).</p>
 
 <h3>Check results and reasons (<span class="nowrap">R-32</span>, <span class="nowrap">R-33</span>, <span class="nowrap">R-36</span>)</h3>
-<table>
+<table class="k2" data-list="check_result">
 <thead><tr><th>result</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>ok</code></td><td data-label="Meaning">The check ran and passed.</td></tr>
-<tr><td><code>fail</code></td><td data-label="Meaning">The check ran and failed; <code>reason</code> says why.</td></tr>
-<tr><td><code>skip</code></td><td data-label="Meaning">The check did not run on purpose; <code>reason</code> says why.</td></tr>
-<tr><td><code>unknown</code></td><td data-label="Meaning">The check ran but its answer does not say anything about the relay (the canary failed).</td></tr>
+<tr><td><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>ok</code></span></td><td data-label="Meaning">The check ran and passed.</td></tr>
+<tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>fail</code></span></td><td data-label="Meaning">The check ran and failed; <code>reason</code> says why.</td></tr>
+<tr><td><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><code>skip</code></span></td><td data-label="Meaning">The check did not run on purpose; <code>reason</code> says why.</td></tr>
+<tr><td><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><code>unknown</code></span></td><td data-label="Meaning">The check ran but its answer does not say anything about the relay (the canary failed).</td></tr>
 </tbody>
 </table>
-<table>
+<table class="k2 v2">
 <thead><tr><th>check</th><th>Level</th><th>What it measures</th></tr></thead>
 <tbody>
 <tr><td><code>dns</code></td><td data-label="Level">host</td><td data-label="What it measures">the name resolves; addresses and TTL</td></tr>
@@ -221,7 +221,7 @@ seen on 7 relays · first on relay.damus.io
 <tr><td><code>http</code></td><td data-label="Level">relay</td><td data-label="What it measures">the HTTP answer to the upgrade: status code, server</td></tr>
 </tbody>
 </table>
-<table>
+<table class="k2 v2">
 <thead><tr><th>reason</th><th>With result</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>dns</code></td><td data-label="With result">fail</td><td data-label="Meaning">the name did not resolve</td></tr>
@@ -241,7 +241,7 @@ seen on 7 relays · first on relay.damus.io
 </table>
 
 <h3>Sightings, sessions and coverage</h3>
-<table>
+<table class="k2 v3">
 <thead><tr><th>List</th><th>Values</th><th>Meaning of each value</th></tr></thead>
 <tbody>
 <tr><td><code>method</code></td><td data-label="Values"><code>live</code>, <code>req</code>, <code>neg</code>, <code>import</code></td><td data-label="Meaning of each value">live: arrived on an open subscription. req: served on a history request. neg: announced in a NIP-77 set, not served (<span class="nowrap">R-22</span>). import: from an imported archive.</td></tr>
@@ -253,33 +253,33 @@ seen on 7 relays · first on relay.damus.io
 <tr><td><code>level</code></td><td data-label="Values"><code>full</code>, <code>lean</code>, <code>meta</code>, <code>skip</code></td><td data-label="Meaning of each value">full: everything. lean: everything except content; tags and sig stay. meta: id, pubkey, kind, created_at only. skip: not collected (<span class="nowrap">R-10</span>, <span class="nowrap">R-12</span>).</td></tr>
 </tbody>
 </table>
-<table>
-<thead><tr><th>outcome</th><th>What happened</th><th>Covers the window?</th></tr></thead>
+<table class="k2 e2" data-list="outcome">
+<thead><tr><th>outcome</th><th>What happened</th><th>Covers the window</th></tr></thead>
 <tbody>
-<tr><td><code>open</code></td><td data-label="What happened">in progress</td><td data-label="Covers the window?">not yet</td></tr>
-<tr><td><code>ok</code></td><td data-label="What happened">req: the last page was empty; neg: nothing missing</td><td data-label="Covers the window?">yes, all of it</td></tr>
-<tr><td><code>interrupted</code></td><td data-label="What happened">socket dropped, crash, generic CLOSED, ids announced and not served</td><td data-label="Covers the window?">up to the point reached</td></tr>
-<tr><td><code>saturated</code></td><td data-label="What happened">one second held more events than one page, also split by kind</td><td data-label="Covers the window?">all except that second</td></tr>
-<tr><td><code>rate_limited</code></td><td data-label="What happened">CLOSED with <code>rate-limited:</code></td><td data-label="Covers the window?">up to the point reached</td></tr>
-<tr><td><code>refused_auth</code></td><td data-label="What happened">CLOSED with <code>auth-required:</code> or <code>restricted:</code></td><td data-label="Covers the window?">no</td></tr>
-<tr><td><code>refused_size</code></td><td data-label="What happened">NIP-77 refused: too many records even at the smallest window</td><td data-label="Covers the window?">no</td></tr>
-<tr><td><code>refused_age</code></td><td data-label="What happened">NIP-77 refused for the age of the window</td><td data-label="Covers the window?">no</td></tr>
-<tr><td><code>violation</code></td><td data-label="What happened">events outside the filter, over 1% bad ids or signatures, or announced ids not served (<span class="nowrap">R-22</span>)</td><td data-label="Covers the window?">no</td></tr>
-<tr><td><code>stopped</code></td><td data-label="What happened">the governor stopped it: credit, bandwidth or monthly transfer</td><td data-label="Covers the window?">up to the point reached</td></tr>
+<tr><td><span class="state open w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>open</code></span></td><td data-label="What happened">in progress</td><td data-label="Covers the window">not yet</td></tr>
+<tr><td><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>ok</code></span></td><td data-label="What happened">req: the last page was empty; neg: nothing missing</td><td data-label="Covers the window">yes, all of it</td></tr>
+<tr><td><span class="state part w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>interrupted</code></span></td><td data-label="What happened">socket dropped, crash, generic CLOSED, ids announced and not served</td><td data-label="Covers the window">up to the point reached</td></tr>
+<tr><td><span class="state part w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>saturated</code></span></td><td data-label="What happened">one second held more events than one page, also split by kind</td><td data-label="Covers the window">all except that second</td></tr>
+<tr><td><span class="state part w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>rate_limited</code></span></td><td data-label="What happened">CLOSED with <code>rate-limited:</code></td><td data-label="Covers the window">up to the point reached</td></tr>
+<tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>refused_auth</code></span></td><td data-label="What happened">CLOSED with <code>auth-required:</code> or <code>restricted:</code></td><td data-label="Covers the window">no</td></tr>
+<tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>refused_size</code></span></td><td data-label="What happened">NIP-77 refused: too many records even at the smallest window</td><td data-label="Covers the window">no</td></tr>
+<tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>refused_age</code></span></td><td data-label="What happened">NIP-77 refused for the age of the window</td><td data-label="Covers the window">no</td></tr>
+<tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>violation</code></span></td><td data-label="What happened">events outside the filter, over 1&nbsp;% bad ids or signatures, or announced ids not served (<span class="nowrap">R-22</span>)</td><td data-label="Covers the window">no</td></tr>
+<tr><td><span class="state off w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>stopped</code></span></td><td data-label="What happened">the governor stopped it: credit, bandwidth or monthly transfer</td><td data-label="Covers the window">up to the point reached</td></tr>
 </tbody>
 </table>
 
 <h3>The three-state rule: <code>coverage</code></h3>
 <p>For one event E and one relay R there are three answers, never two.</p>
-<table>
+<table class="k2" data-list="coverage">
 <thead><tr><th>coverage</th><th>Means</th><th>Proof shown with it</th></tr></thead>
 <tbody>
-<tr><td><code>seen</code></td><td data-label="Means">BigBrotr has a sighting of E on R.</td><td data-label="Proof shown with it">the sighting: method, <code>first_seen</code></td></tr>
-<tr><td><code>not_seen</code></td><td data-label="Means">A history or audit session of R that ended <code>ok</code> covered the created_at of E, for its kind and access class, and did not have E. A live session never proves <code>not_seen</code>.</td><td data-label="Proof shown with it">the session: number, method, access, window, <code>ended_at</code></td></tr>
-<tr><td><code>unknown</code></td><td data-label="Means">Neither. BigBrotr has no proof either way.</td><td data-label="Proof shown with it">a <code>reason</code> from the list below</td></tr>
+<tr><td><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>seen</code></span></td><td data-label="Means">BigBrotr has a sighting of E on R.</td><td data-label="Proof shown with it">the sighting: method, <code>first_seen</code></td></tr>
+<tr><td><span class="state none w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>not_seen</code></span></td><td data-label="Means">A history or audit session of R that ended <code>ok</code> covered the created_at of E, for its kind and access class, and did not have E. A live session never proves <code>not_seen</code>.</td><td data-label="Proof shown with it">the session: number, method, access, window, <code>ended_at</code></td></tr>
+<tr><td><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><code>unknown</code></span></td><td data-label="Means">Neither. BigBrotr has no proof either way.</td><td data-label="Proof shown with it">a <code>reason</code> from the list below</td></tr>
 </tbody>
 </table>
-<table>
+<table class="k2">
 <thead><tr><th>unknown reason</th><th>Means</th></tr></thead>
 <tbody>
 <tr><td><code>no_session</code></td><td data-label="Means">no ok session covers that time yet, or the relay gives no history</td></tr>
@@ -290,39 +290,39 @@ seen on 7 relays · first on relay.damus.io
 </tbody>
 </table>
 <p class="rule">A count that leaves out unknown relays says so; "on 5 relays" is always followed by "of N collected" or by the three counts.</p>
-<pre class="term"><span class="dim">$</span> bigbrotr event \
+<!-- term:names-coverage:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr event \
     note1tj8qfdl36zdrcm3tw7svg86c62d7q7jyzmpashc2rvkr6njlvpcsmfw0fu --not-seen
-kind 1 · short text note · as of 2027-06-03 09:14:03 UTC
-...
-seen on 7 relays · first on relay.damus.io
-...
-not seen on 12 relays · a history or audit session covered 09:11:40 UTC
-...
-unknown on 2,085 relays · no ended session covers 09:11:40 UTC yet
-...</pre>
-<p><span class="tag mock">mockup</span> The three headings of <code>bigbrotr event ID --not-seen</code>; the whole answer is on the <a href="terminal.html">terminal page</a>. Without <code>--not-seen</code> the answer has the sightings only, and one line that names the flag. 7 + 12 + 2,085 = 2,104, the relays that collect connects to (states <code>active</code>, <code>flaky</code>, <code>down</code>). A live session proves that an event arrived, never that it did not: <code>not_seen</code> needs a history or audit session that ended <code>ok</code> over the created_at of the event.</p>
+<b>kind 1</b> <span class="dim">·</span> short text note <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
+<span class="dim">…</span>
+<b>seen on 7 relays</b> <span class="dim">·</span> first on relay.damus.io
+<span class="dim">…</span>
+<b>not seen on 12 relays</b> <span class="dim">·</span> a history or audit session covered 09:11:40 UTC
+<span class="dim">…</span>
+<b>unknown on 2,085 relays</b> <span class="dim">·</span> no ended session covers 09:11:40 UTC yet
+<span class="dim">…</span></pre><!-- /term -->
+<p><span class="tag mock">mockup</span> The three headings of <code>bigbrotr event ID --not-seen</code>; the whole answer is on the <a href="terminal.html">terminal page</a>. Without <code>--not-seen</code> the answer has the sightings only, and one line that names the flag. 7 + 12 + <code>2,085</code> = <code>2,104</code>, the relays that collect connects to (states <code>active</code>, <code>flaky</code>, <code>down</code>). A live session proves that an event arrived, never that it did not: <code>not_seen</code> needs a history or audit session that ended <code>ok</code> over the created_at of the event.</p>
 
 <h3>Roles, alarms, admission, networks</h3>
-<table>
+<table class="k2 v3">
 <thead><tr><th>List</th><th>Values</th><th>Meaning</th></tr></thead>
 <tbody>
-<tr><td>role <code>state</code></td><td data-label="Values"><code>starting</code>, <code>running</code>, <code>idle</code>, <code>paused</code>, <code>stopped</code>, <code>unknown</code></td><td data-label="Meaning">idle: maintain between runs of its jobs. paused: the role waits for something outside it (the disk guard, an engine that does not answer) and goes on by itself. stopped: the role wrote its stop and its exit code; <code>0</code> is a stop that was asked for. unknown: no status row in PostgreSQL for 60 s; the role may be dead or cut off.</td></tr>
+<tr><td>role <code>state</code></td><td data-list="role_state" data-label="Values"><span class="state part w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>starting</code></span>, <span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>running</code></span>, <span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>idle</code></span>, <span class="state part w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>paused</code></span>, <span class="state off w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>stopped</code></span>, <span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><code>unknown</code></span></td><td data-label="Meaning">idle: maintain between runs of its jobs. paused: the role waits for something outside it (the disk guard, an engine that does not answer) and goes on by itself. stopped: the role wrote its stop and its exit code; <code>0</code> is a stop that was asked for. unknown: no status row in PostgreSQL for 60 s; the role may be dead or cut off.</td></tr>
 <tr><td>alarm and finding <code>severity</code></td><td data-label="Values"><code>warning</code>, <code>problem</code></td><td data-label="Meaning">warning: it goes on, but look. problem: something is wrong now; doctor exits 3.</td></tr>
 <tr><td>admission <code>result</code></td><td data-label="Values"><code>new</code>, <code>known</code>, <code>invalid</code>, <code>skipped</code></td><td data-label="Meaning">new body; known event; rejected (a reject reason); dropped on purpose (kind at skip, outside the filter)</td></tr>
 <tr><td>reject <code>reason</code> (<span class="nowrap">R-26</span>)</td><td data-label="Values"><code>too_large</code>, <code>invalid_json</code>, <code>duplicate_key</code>, <code>missing_field</code>, <code>invalid_field</code>, <code>id_mismatch</code>, <code>invalid_signature</code></td><td data-label="Meaning">no row is written; one counter per relay and reason</td></tr>
 <tr><td>drop <code>reason</code></td><td data-label="Values"><code>kind_skipped</code>, <code>outside_filter</code>, <code>extra_key</code></td><td data-label="Meaning">counted; <code>extra_key</code> keeps the event and drops the key</td></tr>
 <tr><td><code>network</code></td><td data-label="Values"><code>clearnet</code>, <code>tor</code>, <code>i2p</code>, <code>loki</code>, <code>import</code></td><td data-label="Meaning">the NIP-66 <code>n</code> values; <code>import</code> holds the placeholder relay of an imported file</td></tr>
 <tr><td>maintain <code>job</code></td><td data-label="Values"><code>backup</code>, <code>scrub</code>, <code>compaction</code>, <code>rebuild</code>, <code>prune</code></td><td data-label="Meaning">prune runs here only for <code>keep</code></td></tr>
-<tr><td>job <code>state</code></td><td data-label="Values"><code>running</code>, <code>idle</code>, <code>off</code></td><td data-label="Meaning">idle: the job waits for its next run. off: the configuration does not ask for it.</td></tr>
-<tr><td>engine <code>state</code></td><td data-label="Values"><code>ok</code>, <code>down</code></td><td data-label="Meaning">down: the engine did not answer the last question of a role</td></tr>
+<tr><td>job <code>state</code></td><td data-list="job_state" data-label="Values"><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>running</code></span>, <span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>idle</code></span>, <span class="state off w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>off</code></span></td><td data-label="Meaning">idle: the job waits for its next run. off: the configuration does not ask for it.</td></tr>
+<tr><td>engine <code>state</code></td><td data-list="engine_state" data-label="Values"><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>ok</code></span>, <span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>down</code></span></td><td data-label="Meaning">down: the engine did not answer the last question of a role</td></tr>
 <tr><td>export <code>format</code></td><td data-label="Values"><code>parquet</code>, <code>jsonl</code></td><td data-label="Meaning">JSONL holds only <code>full</code> events</td></tr>
 <tr><td>discovered <code>from</code></td><td data-label="Values"><code>seed</code>, <code>event</code>, <code>nip66</code>, <code>directory</code>, <code>user</code></td><td data-label="Meaning">where BigBrotr first learned of a relay</td></tr>
 <tr><td>serve <code>access</code></td><td data-label="Values"><code>loopback</code>, <code>token</code>, <code>public</code></td><td data-label="Meaning">who may read the API and the web pages</td></tr>
 </tbody>
 </table>
 <h3>Alarm names</h3>
-<p>Alarm names are lower snake_case, the same in <code>status</code>, <code>doctor</code>, the web page and the Prometheus rules. The time of an alarm ("from", "since") is the time it was raised, after the wait in its condition: collect stopped at 02:40:09, and <code>role_down</code> was raised at 02:42:09. When doctor finds the same condition, its finding has the same name.</p>
-<table>
+<p>Alarm names are lower snake_case, the same in <code>status</code>, <code>doctor</code>, the web page and the Prometheus rules. The time of an alarm ("from", "since") is the time it was raised, after the wait in its condition: collect stopped at <code>02:40:09</code>, and <code>role_down</code> was raised at <code>02:42:09</code>. When doctor finds the same condition, its finding has the same name.</p>
+<table class="k2 v2">
 <thead><tr><th>alarm</th><th>severity</th><th>Condition</th></tr></thead>
 <tbody>
 <tr><td><code>role_down</code></td><td data-label="severity">problem</td><td data-label="Condition">a role does not answer for 2 min</td></tr>
@@ -330,9 +330,9 @@ unknown on 2,085 relays · no ended session covers 09:11:40 UTC yet
 <tr><td><code>live_lag_high</code></td><td data-label="severity">problem</td><td data-label="Condition">live lag p95 over 5 s for 5 min</td></tr>
 <tr><td><code>history_credit_zero</code></td><td data-label="severity">warning</td><td data-label="Condition">credit 0 for 30 min</td></tr>
 <tr><td><code>insert_rejected</code></td><td data-label="severity">problem</td><td data-label="Condition">ClickHouse refused an insert</td></tr>
-<tr><td><code>repeated_body_high</code></td><td data-label="severity">problem</td><td data-label="Condition">repeated bodies over 1% for 15 min</td></tr>
+<tr><td><code>repeated_body_high</code></td><td data-label="severity">problem</td><td data-label="Condition">repeated bodies over 1&nbsp;% for 15 min</td></tr>
 <tr><td><code>derived_lag_high</code></td><td data-label="severity">warning</td><td data-label="Condition">a derived table is more than 24 h behind</td></tr>
-<tr><td><code>disk_low</code></td><td data-label="severity">warning</td><td data-label="Condition">free disk under 30% for 10 min</td></tr>
+<tr><td><code>disk_low</code></td><td data-label="severity">warning</td><td data-label="Condition">free disk under 30&nbsp;% for 10 min</td></tr>
 <tr><td><code>collect_paused</code></td><td data-label="severity">problem</td><td data-label="Condition">collect is <code>paused</code> by the disk guard</td></tr>
 <tr><td><code>clock_offset_high</code></td><td data-label="severity">warning</td><td data-label="Condition">clock offset over 100 ms for 10 min</td></tr>
 <tr><td><code>backup_target_missing</code></td><td data-label="severity">warning</td><td data-label="Condition">no backup place is set</td></tr>
@@ -354,11 +354,11 @@ unknown on 2,085 relays · no ended session covers 09:11:40 UTC yet
 <p class="rule">A read of one thing is the noun and its id, with no verb: <code>bigbrotr event ID</code>, <code>bigbrotr author PUBKEY</code>; a noun with no id is a list: <code>coverage</code>, <code>alarms</code>.</p>
 <p class="rule">A command has at most two words before its arguments; there is no third level.</p>
 <p class="rule">No command writes <code>bigbrotr.toml</code>; <code>init</code> creates it once and never overwrites it.</p>
-<p><code>import</code> is the one verb with a subcommand, because its three sources take different flags: <code>import corpus</code>, <code>import jsonl</code>, <code>import export</code>. The subcommand names the source, never an action.</p>
+<p><code>import</code> is the one verb with a subcommand, because its two sources take different flags: <code>import export</code>, <code>import jsonl</code>. The subcommand names the source, never an action.</p>
 
 <h3>The command tree</h3>
 <p>Releases follow <span class="nowrap">R-45</span>: v0.3 is the first release to install, v0.4 is complete, v0.5 is the stable release (the old "1.0"). A command marked v0.1 or v0.2 exists in the preview releases and keeps its form. The archive relay and MCP come after v0.5 and are not in this tree.</p>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k4 t1 e2">
 <thead><tr><th>Command</th><th>What it does</th><th>Release</th><th>--json format</th></tr></thead>
 <tbody>
 <tr><td><code>collect</code></td><td data-label="What it does">Connect to relays, admit events, write the record.</td><td data-label="Release">v0.1</td><td data-label="--json format">logs only</td></tr>
@@ -389,7 +389,6 @@ unknown on 2,085 relays · no ended session covers 09:11:40 UTC yet
 <tr><td><code>coverage</code></td><td data-label="What it does">Sessions per relay and month: ok windows, holes, unknown.</td><td data-label="Release">v0.3</td><td data-label="--json format"><code>bigbrotr.coverage/1</code> (NDJSON)</td></tr>
 <tr><td><code>query FILTER</code></td><td data-label="What it does">Run one NIP-01 filter through the query core.</td><td data-label="Release">v0.3</td><td data-label="--json format"><code>bigbrotr.query/1</code> (NDJSON)</td></tr>
 <tr><td><code>sql QUERY</code></td><td data-label="What it does">Run SQL as the reader user. <code>--format parquet|csv|jsonl --out FILE</code>.</td><td data-label="Release">v0.3</td><td data-label="--json format">–</td></tr>
-<tr><td><code>import corpus DIR</code></td><td data-label="What it does">Import the Parquet archive of the Python version; merge alias sightings (<span class="nowrap">R-31</span>).</td><td data-label="Release">v0.3</td><td data-label="--json format"><code>bigbrotr.import/1</code></td></tr>
 <tr><td><code>import jsonl FILE --source NAME</code></td><td data-label="What it does">Import NIP-01 events, one per line.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.import/1</code></td></tr>
 <tr><td><code>import export DIR</code></td><td data-label="What it does">Import a folder written by <code>export</code>.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.import/1</code></td></tr>
 <tr><td><code>export --out DIR</code></td><td data-label="What it does">Write Parquet or JSONL with <code>MANIFEST.json</code>. <code>--after MANIFEST</code> continues an earlier export.</td><td data-label="Release">v0.4</td><td data-label="--json format"><code>bigbrotr.export/1</code></td></tr>
@@ -405,36 +404,36 @@ unknown on 2,085 relays · no ended session covers 09:11:40 UTC yet
 </tbody>
 </table></div>
 <p class="note">Two commands of the preview are folded into others. <code>status relay URL</code> is now part of <code>relay show</code>, which shows the connections of the relay now. <code>census status</code> is <code>status census</code>, and <code>census discover</code> is <code>relay discover</code>. <code>restore --list</code> and <code>restore --drill</code> are <code>backup list</code> and <code>backup verify</code>. <code>relay probe</code> and <code>relay sync</code> (Collection page) have no release yet: not designed into this tree.</p>
-<pre class="term"><span class="dim">$</span> bigbrotr --help
+<!-- term:help:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance.
 
-Usage: bigbrotr [OPTIONS] &lt;COMMAND&gt;
+<b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
 
-Roles (run until stopped, one per Compose service):
+<b>Roles</b> (run until stopped, one per Compose service):
   collect      Connect to relays, admit events, write the record
   census       Discover and check relays; publish NIP-66 when on
   serve        HTTP API and web pages on 127.0.0.1:7070
   maintain     Backup, scrub, compaction, rebuild, prune
-Set up:
+<b>Set up:</b>
   init         Write bigbrotr.toml, secrets/ and .env (--preset)
   config       check | env | grants | clickhouse
   migrate      Apply pending schema migrations, then exit
   completions  Print shell completions
-Watch:
+<b>Watch:</b>
   status       What each role does now
   doctor       Check the whole installation; exit 3 on a problem
   ready        Exit 0 when a role is ready (Compose healthcheck)
   alarms       Alarms now and in the last 7 days
-Relays:
+<b>Relays:</b>
   relay        list | show | add | block | unblock | normalize | ...
-Read (read-only):
+<b>Read</b> (read-only):
   event        One event with its sightings (hex, note1, nevent1)
   author       Events of one author (hex, npub1, nprofile1)
   coverage     Sessions per relay and month
   query        Run a NIP-01 filter
   sql          Run SQL as the reader user
-Data in and out:
-  import       corpus | jsonl | export
+<b>Data in and out:</b>
+  import       export | jsonl
   export       Write Parquet or JSONL with a manifest
   backup       run | list | verify
   restore      Restore a backup into empty engines
@@ -443,7 +442,7 @@ Data in and out:
   scrub        Recompute ids and signatures of stored rows
   schema       docs | json
 
-Options:
+<b>Options:</b>
   -c, --config &lt;FILE&gt;  bigbrotr.toml [default: ./bigbrotr.toml]
                        [env: BIGBROTR_CONFIG]
       --json           One JSON document on stdout; NDJSON for lists
@@ -453,8 +452,8 @@ Options:
   -h, --help           Print help
   -V, --version        Print version
 
-Exit codes: 0 done · 1 environment or refusal · 2 usage or configuration
-            3 problem found · 4 not found · 130 interrupted</pre>
+<b>Exit codes:</b> 0 done · 1 environment or refusal · 2 usage or configuration
+            3 problem found · 4 not found · 130 interrupted</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> The help text comes from the doc comments of the clap types, so it cannot drift from the code.</p>
 
 <h3>Flags</h3>
@@ -462,12 +461,11 @@ Exit codes: 0 done · 1 environment or refusal · 2 usage or configuration
 <p class="rule">Flag names are singular; a flag takes one value or a comma list, and it may repeat: <code>--kind 1,7 --kind 30023</code>.</p>
 <p class="rule">A flag name is the field name with <code>_</code> written as <code>-</code>: <code>--history-method</code> filters <code>history_method</code>.</p>
 <p class="rule">Every question that a command asks on a terminal has a flag that answers it; outside a terminal a command never asks.</p>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3 e2">
 <thead><tr><th>Flag</th><th>Means</th><th>Value form</th><th>Used by</th></tr></thead>
 <tbody>
 <tr><td><code>-c, --config</code></td><td data-label="Means">the configuration file</td><td data-label="Value form">path; env <code>BIGBROTR_CONFIG</code>; default <code>./bigbrotr.toml</code></td><td data-label="Used by">all</td></tr>
 <tr><td><code>--json</code></td><td data-label="Means">one JSON document on stdout; NDJSON for lists</td><td data-label="Value form">–</td><td data-label="Used by">all with a format</td></tr>
-<tr><td><code>--json-format</code></td><td data-label="Means">print an older major of the document, for two releases after a change</td><td data-label="Value form"><code>bigbrotr.doctor/1</code></td><td data-label="Used by">all with a format</td></tr>
 <tr><td><code>-q, --quiet</code></td><td data-label="Means">only the result and errors</td><td data-label="Value form">–</td><td data-label="Used by">all</td></tr>
 <tr><td><code>-v, --verbose</code></td><td data-label="Means">more detail; <code>-vv</code> adds engine queries</td><td data-label="Value form">repeat</td><td data-label="Used by">all</td></tr>
 <tr><td><code>--color</code></td><td data-label="Means">colour on symbols</td><td data-label="Value form"><code>auto</code>, <code>always</code>, <code>never</code>; <code>NO_COLOR</code> is respected</td><td data-label="Used by">all</td></tr>
@@ -506,7 +504,7 @@ Exit codes: 0 done · 1 environment or refusal · 2 usage or configuration
 <p class="note">There is no <code>--yes</code>: a confirmation names the object it touches, so a copied flag cannot confirm something else (<span class="nowrap">C-CLI-6</span>). There is no <code>--profile</code>: it clashes with Compose profiles in the same folder (<span class="nowrap">R-44</span>).</p>
 
 <h3>Input forms</h3>
-<table>
+<table class="k2">
 <thead><tr><th>Thing</th><th>Accepted</th><th>Printed</th></tr></thead>
 <tbody>
 <tr><td>event id</td><td data-label="Accepted">64 hex, <code>note1…</code>, <code>nevent1…</code></td><td data-label="Printed">64 lowercase hex. In a narrow column only, the short form: the first 8 characters and <code>…</code> (<code>5c8e04b7…</code>). An id is never cut in the middle, and a link always holds the full id.</td></tr>
@@ -518,7 +516,7 @@ Exit codes: 0 done · 1 environment or refusal · 2 usage or configuration
 </table>
 
 <h3>Output forms</h3>
-<table>
+<table class="k2">
 <thead><tr><th>Where stdout goes</th><th>stdout</th><th>stderr</th></tr></thead>
 <tbody>
 <tr><td>a terminal</td><td data-label="stdout">text for people: aligned columns, thousands separators, units, symbols and colour</td><td data-label="stderr">warnings and errors as text</td></tr>
@@ -530,46 +528,31 @@ Exit codes: 0 done · 1 environment or refusal · 2 usage or configuration
 <p class="rule">Every JSON document starts with <code>"format": "bigbrotr.&lt;command&gt;/&lt;major&gt;"</code> and <code>"ok"</code>; the format name is the command with dots.</p>
 <p class="rule">A list is NDJSON: one line per item with <code>"type"</code>, and a last line with <code>"type": "summary"</code>, <code>format</code>, <code>count</code>, <code>next_cursor</code> and <code>as_of</code>; without the last line the list is not complete.</p>
 <p class="rule">A JSON document has the same keys as the API object for the same thing; moving from the command to the API needs no new parser.</p>
-<pre class="term"><span class="dim">$</span> bigbrotr relay list --collected --limit 3
-state      relay                history  open rtt  sightings 24 h
-<span class="ok">●</span> active   relay.damus.io       neg         88 ms       1,881,204
-<span class="ok">●</span> active   nos.lol              neg        104 ms       1,612,330
-<span class="ok">●</span> active   relay.primal.net     neg         71 ms       1,540,918
-3 of 2,104 collected relays · most sightings first · as of 2027-06-03 09:14:03 UTC
+<!-- term:output-forms:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay list --collected --limit 3
+state        relay                         history  open rtt  sightings 24 h
+<span class="ok">●</span> active     relay.damus.io                neg         88 ms       1,881,204
+<span class="ok">●</span> active     nos.lol                       neg        104 ms       1,612,330
+<span class="ok">●</span> active     relay.primal.net              neg         71 ms       1,540,918
+3 of 2,104 collected <span class="dim">·</span> most sightings first <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC
 next page: bigbrotr relay list --collected --limit 3 --cursor c1.M3wxNTQwOTE4
 
-<span class="dim">$</span> bigbrotr relay list --collected --limit 3 | cat
+<span class="p">$</span> bigbrotr relay list --collected --limit 3 | cat
 wss://relay.damus.io	active	neg	0.088	1881204
 wss://nos.lol	active	neg	0.104	1612330
 wss://relay.primal.net	active	neg	0.071	1540918
 
-<span class="dim">$</span> bigbrotr relay list --collected --limit 1 --json
+<span class="p">$</span> bigbrotr relay list --collected --limit 1 --json
 {"type":"relay","url":"wss://relay.damus.io","network":"clearnet",
  "state":"active","collected":true,"history_method":"neg",
  "rtt_open_seconds":0.088,"sightings_24h":1881204,"first_ratio_24h":0.31,
  "discovered_at":"2027-05-12T14:21:07.000Z","discovered_from":"seed",
  "first_collected_at":"2027-05-12T14:21:12.000Z"}
 {"type":"summary","format":"bigbrotr.relay.list/1","count":1,
- "next_cursor":"c1.MXwxODgxMjA0","as_of":"2027-06-03T09:14:03.104Z"}</pre>
+ "next_cursor":"c1.MXwxODgxMjA0","as_of":"2027-06-03T09:14:03.104Z"}</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> The JSON lines are wrapped here to fit; the command prints one line per item. A pipe gets tab-separated values with no header line and bare numbers in base units (seconds). Table heads are in lower case, on the terminal too. <code>first_ratio_24h</code> is the share of the new events of the last 24 h that reached this installation first from that relay; its label for people is "first 24 h" (relay.damus.io: first 24 h: 31.0 %). A relay with no session in the window shows "no session" in the sightings column, never <code>0</code>, and sorts last.</p>
 
 <h3>Numbers, units, times</h3>
-<div class="scroll-x"><table>
-<thead><tr><th>What</th><th>For people</th><th>In JSON and SQL</th></tr></thead>
-<tbody>
-<tr><td>counts</td><td data-label="For people">exact with separators in results (<code>216,317,536</code>); rounded in prose (<code>about 9.9 M events a day</code>)</td><td data-label="In JSON and SQL">integer; name is a plural noun: <code>events</code>, <code>sightings</code></td></tr>
-<tr><td>sizes</td><td data-label="For people"><code>17.6 GB</code>; GB = 10^9, GiB = 2^30, as in the file</td><td data-label="In JSON and SQL">integer bytes; name ends <code>_bytes</code></td></tr>
-<tr><td>shares</td><td data-label="For people">percent with one decimal: <code>31.0 %</code>, <code>100.0 %</code>; two only when one would hide a real difference (<code>99.95 %</code>)</td><td data-label="In JSON and SQL">0 to 1; name ends <code>_ratio</code></td></tr>
-<tr><td>rates</td><td data-label="For people"><code>510 sightings/s</code></td><td data-label="In JSON and SQL">decimal; name ends <code>_per_second</code></td></tr>
-<tr><td>durations</td><td data-label="For people"><code>14 min 36 s</code>, <code>2.1 s</code>, <code>+11.080 s</code> (three decimals under 60 s for an offset), <code>88 ms</code>; an rtt is always in ms (<code>1,940 ms</code>)</td><td data-label="In JSON and SQL">decimal seconds; name ends <code>_seconds</code></td></tr>
-<tr><td>Nostr times</td><td data-label="For people"><code>2027-06-03 09:11:40 UTC</code></td><td data-label="In JSON and SQL"><code>created_at</code>, <code>since</code>, <code>until</code>: integer seconds, as signed</td></tr>
-<tr><td>BigBrotr instants</td><td data-label="For people"><code>2027-06-03 09:11:40.418 UTC</code>; ms only where BigBrotr measured them (first_seen, an acknowledged epoch)</td><td data-label="In JSON and SQL">RFC 3339 UTC with ms: <code>"2027-06-03T09:11:40.418Z"</code>; SQL <code>DateTime64(3, 'UTC')</code>; name ends <code>_at</code> or is a vocabulary term (<code>first_seen</code>, <code>as_of</code>)</td></tr>
-<tr><td>days</td><td data-label="For people"><code>2027-06-03</code></td><td data-label="In JSON and SQL"><code>"2027-06-03"</code>; SQL <code>Date</code> (<code>ins</code>)</td></tr>
-<tr><td>windows</td><td data-label="For people"><code>24 h</code>, <code>30 d</code></td><td data-label="In JSON and SQL">suffix <code>_24h</code>, <code>_7d</code>, <code>_30d</code> after the unit</td></tr>
-<tr><td>not measured</td><td data-label="For people">a word with its reason ("no session", "7-day figure after 7 days"), never a dash</td><td data-label="In JSON and SQL"><code>null</code>; never 0, never a missing key</td></tr>
-<tr><td>cannot exist</td><td data-label="For people">"–" (the time of a check that did not run)</td><td data-label="In JSON and SQL"><code>null</code></td></tr>
-</tbody>
-</table></div>
+<!-- gen:numbers --><table class="spec fit numbers k2"><thead><tr><th>What</th><th>For people</th><th>In JSON and SQL</th></tr></thead><tbody><tr><td>Count</td><td data-label="For people"><code>3,864,316,584</code>: exact, with separators, in results. Rounded only in running text, with "about" and a word: about 3.9 billion.</td><td data-label="In JSON and SQL">integer; the name is a plural noun: <code>events</code>, <code>sightings</code></td></tr><tr><td>Size</td><td data-label="For people"><code>3.4 TB</code>, <code>17.6 GB</code>: powers of ten (GB is 10^9 bytes); <code>GiB</code> (2^30) only where the file uses it</td><td data-label="In JSON and SQL">integer bytes; the name ends <code>_bytes</code></td></tr><tr><td>Rate</td><td data-label="For people"><code>510 sightings/s</code>, <code>+10.4 GB/day</code>, <code>41 requests/min</code></td><td data-label="In JSON and SQL">decimal; the name ends <code>_per_second</code></td></tr><tr><td>Share</td><td data-label="For people"><code>31.0 %</code>, <code>100.0 %</code>: a space before <code>%</code>, one decimal; two only when one would hide a real difference (<code>99.95 %</code>). A gauge read against whole limits stays whole: disk free <code>39 %</code>, a progress <code>42 %</code>.</td><td data-label="In JSON and SQL">0 to 1; the name ends <code>_ratio</code></td></tr><tr><td>Duration</td><td data-label="For people"><code>47 s</code>, <code>1 min 36 s</code>, <code>2 h 54 min</code>, <code>1.8 s</code>: as it is said, no zero padding. An rtt is always in ms: <code>1,940 ms</code>.</td><td data-label="In JSON and SQL">decimal seconds; the name ends <code>_seconds</code></td></tr><tr><td>Offset</td><td data-label="For people"><code>+0.612 s</code>, <code>+11.080 s</code>, <code>+1 min 36 s</code>: always with a sign; three decimals under 60 s</td><td data-label="In JSON and SQL">decimal seconds: <code>delay_seconds</code></td></tr><tr><td>Nostr time</td><td data-label="For people"><code>2027-06-03 09:11:40 UTC</code></td><td data-label="In JSON and SQL"><code>created_at</code>, <code>since</code>, <code>until</code>: integer seconds, as signed</td></tr><tr><td>BigBrotr instant</td><td data-label="For people"><code>2027-06-03 09:14:03 UTC</code>; milliseconds only where BigBrotr measured them (<code>first_seen</code>, an acknowledged epoch): <code>2027-06-03 09:11:40.418 UTC</code>. <code>09:11:20 UTC</code> alone only in a block whose header has the date.</td><td data-label="In JSON and SQL">RFC 3339 UTC with milliseconds: <code>"2027-06-03T09:11:40.418Z"</code>; SQL <code>DateTime64(3, 'UTC')</code>; the name ends <code>_at</code> or is a vocabulary term (<code>first_seen</code>, <code>as_of</code>)</td></tr><tr><td>Day</td><td data-label="For people"><code>2027-06-03</code></td><td data-label="In JSON and SQL"><code>"2027-06-03"</code>; SQL <code>Date</code> (<code>ins</code>)</td></tr><tr><td>Window</td><td data-label="For people"><code>24 h</code>, <code>30 d</code></td><td data-label="In JSON and SQL">a suffix after the unit: <code>_24h</code>, <code>_7d</code>, <code>_30d</code></td></tr><tr><td>Event id</td><td data-label="For people">64 hex characters: in full in a view, cut at the end in a list (<code>5c8e04b7…</code>)</td><td data-label="In JSON and SQL">hex</td></tr><tr><td>Author</td><td data-label="For people"><code>npub1…</code></td><td data-label="In JSON and SQL">hex <code>pubkey</code></td></tr><tr><td>Relay</td><td data-label="For people"><code>relay.damus.io</code> for <code>wss</code>; <code>ws://</code> and onion addresses keep the scheme</td><td data-label="In JSON and SQL">the full URL</td></tr><tr><td>Not measured</td><td data-label="For people"><code>unknown</code>, or the reason (<code>no_session</code>, <code>timeout</code>); never <code>0</code>, never a dash</td><td data-label="In JSON and SQL"><code>null</code>; never <code>0</code>, never a missing key</td></tr><tr><td>Cannot exist</td><td data-label="For people"><code>–</code> (the time of a check that did not run)</td><td data-label="In JSON and SQL"><code>null</code></td></tr></tbody></table><!-- /gen -->
 
 <h3>Tone</h3>
 <ul>
@@ -583,17 +566,7 @@ wss://relay.primal.net	active	neg	0.071	1540918
 </ul>
 
 <h3>Exit codes</h3>
-<table>
-<thead><tr><th>Code</th><th>Meaning</th><th>Examples</th></tr></thead>
-<tbody>
-<tr><td>0</td><td data-label="Meaning">done, warnings allowed</td><td data-label="Examples">doctor with a warning; status with an active alarm; a role stopped by SIGTERM after its last epoch</td></tr>
-<tr><td>1</td><td data-label="Meaning">environment error, or a refusal: the command will not start now</td><td data-label="Examples">ClickHouse unreachable; not enough space for an export; prune while the file still collects the kind; index incomplete</td></tr>
-<tr><td>2</td><td data-label="Meaning">usage or configuration</td><td data-label="Examples">unknown flag; invalid <code>bigbrotr.toml</code>; <code>--confirm</code> missing outside a terminal; schema newer than the binary (<code>schema_newer</code>); <code>init</code> without a terminal and without <code>--preset</code></td></tr>
-<tr><td>3</td><td data-label="Meaning">the command ran and found a problem</td><td data-label="Examples">doctor with an invariant above 0; scrub with bad rows; backup verify with other counts; relay add, import with rejected rows</td></tr>
-<tr><td>4</td><td data-label="Meaning">not found, and the answer is complete</td><td data-label="Examples">event, author, relay show, restore with an id that does not exist</td></tr>
-<tr><td>130</td><td data-label="Meaning">interrupted (Ctrl-C)</td><td data-label="Examples">the command says what it already wrote</td></tr>
-</tbody>
-</table>
+<!-- gen:exit --><table class="spec exit k2"><thead><tr><th class="num">Code</th><th>Meaning</th><th>Examples</th></tr></thead><tbody><tr><td class="num">0</td><td data-label="Meaning">Done; warnings allowed.</td><td data-label="Examples"><code>status</code> with alarms; <code>doctor</code>, <code>config check</code> or <code>relay add</code> with a warning; a role stopped by SIGTERM after its last epoch.</td></tr><tr><td class="num">1</td><td data-label="Meaning">An error of the environment, or a refusal: the command does not start now.</td><td data-label="Examples">ClickHouse cannot be reached; not enough space for an export; <code>prune</code> while the file still collects the kind; <code>restore</code> into engines that are not empty; Cannot say now (the id index is being rebuilt).</td></tr><tr><td class="num">2</td><td data-label="Meaning">Usage or configuration.</td><td data-label="Examples">An unknown command or flag; an error in <code>bigbrotr.toml</code>; <code>--confirm</code> missing outside a terminal; a schema newer than the binary (<code>schema_newer</code>); <code>init</code> without a terminal.</td></tr><tr><td class="num">3</td><td data-label="Meaning">The command ran and found a problem.</td><td data-label="Examples"><code>doctor</code> with an invariant above 0 (41 positions past the record); <code>scrub</code> with bad rows; <code>backup verify</code> with other counts; <code>relay add</code> or <code>import</code> with rejected rows.</td></tr><tr><td class="num">4</td><td data-label="Meaning">Not found, and the answer is complete.</td><td data-label="Examples"><code>event</code>, <code>author</code>, <code>relay show</code> or <code>restore</code> with an id that does not exist.</td></tr><tr><td class="num">130</td><td data-label="Meaning">Interrupted (Ctrl-C).</td><td data-label="Examples">Ctrl-C during <code>import export</code>; the command says what it already wrote.</td></tr></tbody></table><!-- /gen -->
 <p class="rule">"Not found" (4, mark <code>○</code>) is printed only when the indexes are complete; while an index is rebuilt the answer is "Cannot say now" (1, mark <code>◌</code>).</p>
 </section>
 
@@ -602,17 +575,8 @@ wss://relay.primal.net	active	neg	0.071	1540918
 <p>Use this section to write any sentence that BigBrotr prints, and to parse the JSON form of an error.</p>
 <p>This is the contract for every sentence that BigBrotr prints to a person: result lines, warnings, errors and refusals. The same text goes to the terminal, to the JSON error object and to the web page; only the layout changes. A message is read under stress and pasted into issues, so it has a fixed form that people learn once.</p>
 
-<h3>The four forms</h3>
-<table>
-<thead><tr><th>Form</th><th>Starts with</th><th>Holds</th></tr></thead>
-<tbody>
-<tr><td>result line</td><td data-label="Starts with"><code>✓</code> (ASCII <code>ok</code>)</td><td data-label="Holds">what was made or changed, its size, its time, then <code>next:</code> with the command that most users run next</td></tr>
-<tr><td>warning</td><td data-label="Starts with"><code>!</code> (ASCII <code>warning:</code>)</td><td data-label="Holds">what to know, why, and the command that removes the warning; the command goes on</td></tr>
-<tr><td>error</td><td data-label="Starts with"><code>✗</code> or <code>error:</code></td><td data-label="Holds">what failed, why with the numbers, <code>Ways forward:</code>, the state left behind</td></tr>
-<tr><td>refusal</td><td data-label="Starts with"><code>✗</code> or <code>error:</code></td><td data-label="Holds">what BigBrotr will not start, the arithmetic that decided it, <code>Ways forward:</code>, the state left behind</td></tr>
-</tbody>
-</table>
-<p>A complete "not found" starts with <code>○</code> (ASCII <code>not found:</code>), and "Cannot say now" starts with <code>◌</code>; both have the parts of an error.</p>
+<h3>The forms of a message</h3>
+<!-- gen:forms --><table class="forms k2 v2"><thead><tr><th>Form</th><th>Starts with</th><th>Holds</th></tr></thead><tbody><tr><td>result line</td><td data-label="Starts with"><code>✓</code> (ASCII <code>+</code>)</td><td data-label="Holds">what was made or changed, its size, its time, then <code>next:</code> with the command that most users run next; exit 0</td></tr><tr><td>warning</td><td data-label="Starts with"><code>!</code> (ASCII <code>!</code>)</td><td data-label="Holds">what to know, why, and the command that removes the warning; the command goes on; exit 0</td></tr><tr><td>error</td><td data-label="Starts with"><code>✗</code> (ASCII <code>x</code>)</td><td data-label="Holds">what failed, why with the numbers, <code>Ways forward:</code>, the state left behind; exit 1, 2 or 3</td></tr><tr><td>refusal</td><td data-label="Starts with"><code>✗</code> (ASCII <code>x</code>)</td><td data-label="Holds">what BigBrotr will not start, the arithmetic that decided it, <code>Ways forward:</code>, the state left behind; exit 1</td></tr><tr><td>not found</td><td data-label="Starts with"><code>○</code> (ASCII <code>o</code>)</td><td data-label="Holds">the parts of an error; printed only when the indexes are complete; exit 4</td></tr><tr><td>cannot say now</td><td data-label="Starts with"><code>◌</code> (ASCII <code>?</code>)</td><td data-label="Holds">the parts of an error; while an index is rebuilt; exit 1</td></tr></tbody></table><!-- /gen -->
 <p class="rule">An error or a refusal has four parts in this order: one sentence of what; the why, with the numbers that decided it; <code>Ways forward:</code> as commands to copy; one sentence of the state left behind.</p>
 <p class="rule">A way forward exists and works now on this installation; a way that does not apply is not printed.</p>
 <p class="rule">Ways forward are commands or file lines to copy, most likely first, at most four; a plain action is allowed only when no command exists; each has a note after two spaces or more, which goes on under itself when it is long.</p>
@@ -620,8 +584,8 @@ wss://relay.primal.net	active	neg	0.071	1540918
 <p>The state sentence comes from a closed list: <code>Nothing was changed.</code> · <code>Nothing was written.</code> · <code>Nothing was deleted.</code> · <code>No acknowledged epoch was lost.</code> · <code>Collection goes on.</code> · <code style="white-space:normal">Collection resumes by itself when ClickHouse answers.</code> · <code>Nothing was started.</code> · <code style="white-space:normal">Wrote N of M; run the same command again to finish.</code></p>
 
 <h3>A refusal with the arithmetic</h3>
-<pre class="term"><span class="dim">$</span> bigbrotr export --out /mnt/usb/bigbrotr-2027-06
-<span class="err">✗</span> Not enough space at /mnt/usb for this export.
+<!-- term:refusal-export:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr export --out /mnt/usb/bigbrotr-2027-06
+<span class="err">✗</span> <b>Not enough space at /mnt/usb for this export.</b>
 
   The export holds every event and sighting up to as_of: about 3.0 TB
   (events 0.74 TB, sightings 2.21 TB, from part statistics). /mnt/usb
@@ -633,8 +597,8 @@ wss://relay.primal.net	active	neg	0.071	1540918
     use a disk with at least 3.0 TB free, then run it again
 
 Nothing was written.
-<span class="dim">$</span> echo $?
-1</pre>
+<span class="p">$</span> echo $?
+1</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> Needed: 0.74 TB + 2.21 TB = 2.95 TB, about 3.0 TB. Free: 1.8 TB. The export does not start, because it cannot finish.</p>
 
 <h3>A refusal that protects data</h3>
@@ -657,14 +621,14 @@ Nothing was written.
 Nothing was deleted.
 <span class="p">$</span> echo $?
 1</pre><!-- /term -->
-<pre class="term"><span class="dim">$</span> bigbrotr prune --kind 4 --to lean
-prune · kind 4 full → lean · 12,804,117 rows
+<!-- term:prune-confirm:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
+prune <span class="dim">·</span> kind 4 full → lean <span class="dim">·</span> 12,804,117 rows
   frees     about 9.8 GB of content (from part statistics)
   keeps     id, pubkey, kind, created_at, tags, sig, content_bytes
   runs      one partition at a time, when the governor gives credit
 
 Type the kind to confirm: 4
-<span class="ok">✓</span> queued · job 8812 · follow it: bigbrotr status maintain</pre>
+<span class="ok">✓</span> queued <span class="dim">·</span> job 8812 <span class="dim">·</span> follow it: bigbrotr status maintain</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> The second prune is allowed: the file stores kind 4 at <code>lean</code> (the default level), so the deleted content does not come back. Outside a terminal the same answer is <code>--confirm=4</code>; with <code>--until</code>, the object is the <code>--until</code> value.</p>
 
 <h3>An error from the environment</h3>
@@ -685,7 +649,7 @@ Type the kind to confirm: 4
 Collection resumes by itself when ClickHouse answers.
 <span class="p">$</span> echo $?
 1</pre><!-- /term -->
-<pre class="term"><span class="dim">$</span> bigbrotr relay list --json
+<!-- term:error-engine-json:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay list --json
 {"format":"bigbrotr.relay.list/1","ok":false,"error":{
  "type":"engine_unreachable",
  "title":"Cannot reach ClickHouse at http://clickhouse:8123.","status":503,
@@ -693,14 +657,14 @@ Collection resumes by itself when ClickHouse answers.
  "fix":["docker compose ps clickhouse",
  "docker compose logs clickhouse --tail 50","bigbrotr status",
  "bigbrotr doctor"]}}
-<span class="dim">$</span> echo $?
-1</pre>
+<span class="p">$</span> echo $?
+1</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> When a command fails, <code>--json</code> prints one document: <code>format</code>, <code>"ok": false</code> and <code>error</code>. <code>title</code> and <code>detail</code> are the sentences of the message for people. The error object has the first four fields of the API problem object (<code>type</code>, <code>title</code>, <code>status</code>, <code>detail</code>) and <code>fix</code>, the ways forward as a list, so one parser reads both. It has no <code>request_id</code> and no <code>as_of</code>: a command is not a request. <code>bigbrotr status</code> reads PostgreSQL only, so it still answers here.</p>
 
 <h3>Not found, and cannot answer</h3>
 <!-- term:not-found:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr event \
     ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
-<span class="err">○</span> <b>No event with this id in the record.</b>
+○ <b>No event with this id in the record.</b>
 
   The id index is complete to 09:13:58 UTC, 5 s behind the record.
   The record holds what bigbrotr.toml collects: created since 2026-01-01;
@@ -729,7 +693,6 @@ Nothing was changed.
 
 <span class="err">✗</span> bigbrotr.toml:18:7  collect.kinds."7" = "header"
     "header" is not a level. The levels are full, lean, meta and skip.
-    The old name "header" is now "lean".
 <span class="err">✗</span> bigbrotr.toml:28:10  resources.memory = "32G"
     "G" is not a unit. Write "32GB" (10^9 bytes) or "29.8GiB".
 <span class="warn">!</span> bigbrotr.toml:9:14  collect.provenance = "off"
@@ -744,24 +707,24 @@ Nothing was changed.
 Nothing was started.
 <span class="p">$</span> echo $?
 2</pre><!-- /term -->
-<p class="rule">A configuration error names the place (<code>file:line:column</code>), the key, the value, the rule and one fix; a renamed key names its new name.</p>
+<p class="rule">A configuration error names the place (<code>file:line:column</code>), the key, the value, the rule and one fix.</p>
 
 <h3>A result line</h3>
-<pre class="term"><span class="dim">$</span> bigbrotr export --kind 1,6,7 --since 2027-05-01 --until 2027-05-31 \
+<!-- term:export-result:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr export --kind 1,6,7 --since 2027-05-01 --until 2027-05-31 \
     --out ./exports/notes-2027-05
-...
-<span class="ok">✓</span> ./exports/notes-2027-05 · 2.8 GB · 31 files · 2 min 58 s
-  cut: rows inserted up to ins 2027-06-03 · as_of 2027-06-03T09:10:41.604Z
-  <b>next: bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
-        --out ./exports/notes-2027-06</b></pre>
+<span class="dim">…</span>
+<span class="ok">✓</span> ./exports/notes-2027-05 <span class="dim">·</span> 2.8 GB <span class="dim">·</span> 31 files <span class="dim">·</span> 2 min 58 s
+  cut: rows inserted up to ins 2027-06-03 <span class="dim">·</span> as_of 2027-06-03T09:10:41.604Z
+  <b>next: bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \</b>
+        <b>--out ./exports/notes-2027-06</b></pre><!-- /term -->
 <p><span class="tag mock">mockup</span> The next command is bold, not coloured.</p>
 
 <h3>Words in messages</h3>
-<table>
+<table class="k4">
 <thead><tr><th>Say</th><th>Not</th></tr></thead>
 <tbody>
 <tr><td><code>not_seen</code> on 12 relays (an ok session covered it)</td><td data-label="Not">absent, missing, not on</td></tr>
-<tr><td><code>unknown</code> on 2,085 relays (<code>no_session</code>)</td><td data-label="Not">0 relays, none</td></tr>
+<tr><td><code>unknown</code> on <code>2,085</code> relays (<code>no_session</code>)</td><td data-label="Not">0 relays, none</td></tr>
 <tr><td>sightings</td><td data-label="Not">copies, hits, seen events</td></tr>
 <tr><td>known event; "the event is already known"</td><td data-label="Not">duplicate, copy</td></tr>
 <tr><td><code>flaky</code>, <code>down</code>, <code>dormant</code></td><td data-label="Not">offline, degraded, dead</td></tr>
@@ -788,7 +751,7 @@ Nothing was started.
 <p class="rule"><code>null</code> means unknown or not measured, <code>0</code> means measured and zero; a key is never left out to mean unknown.</p>
 
 <h3>Paths</h3>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k4 e1">
 <thead><tr><th>Method and path</th><th>Returns</th><th>Release</th></tr></thead>
 <tbody>
 <tr><td><code>GET /v1/status</code></td><td data-label="Returns">roles, lag, disk, alarms; from PostgreSQL, so it answers with ClickHouse down. Not served in public mode (<span class="nowrap">R-54</span>).</td><td data-label="Release">v0.3</td></tr>
@@ -810,10 +773,10 @@ Nothing was started.
 <p class="note">Later than v0.5 and not in this list: <code>/v1/authors/{pubkey}</code> and <code>/v1/stats/…</code> (they wait for the current-state tables and the statistics catalogue, <span class="nowrap">R-08</span>), the archive relay on <code>/relay</code>, and MCP on <code>/mcp</code>. <code>/metrics</code> is not part of the API: it listens on the internal network only.</p>
 
 <h3>Query parameters</h3>
-<table>
+<table class="k3">
 <thead><tr><th>Parameter</th><th>Means</th><th>Form</th></tr></thead>
 <tbody>
-<tr><td><code>ids</code>, <code>authors</code></td><td data-label="Means">NIP-01 lists</td><td data-label="Form">comma list; hex, or <code>note1</code>, <code>nevent1</code>, <code>npub1</code>, <code>nprofile1</code>; at most 1,000 values</td></tr>
+<tr><td><code>ids</code>, <code>authors</code></td><td data-label="Means">NIP-01 lists</td><td data-label="Form">comma list; hex, or <code>note1</code>, <code>nevent1</code>, <code>npub1</code>, <code>nprofile1</code>; at most <code>1,000</code> values</td></tr>
 <tr><td><code>kinds</code></td><td data-label="Means">NIP-01 list</td><td data-label="Form">comma list of integers</td></tr>
 <tr><td><code>#e</code>, <code>#p</code>, <code>#t</code>, …</td><td data-label="Means">single-letter tags, NIP-01</td><td data-label="Form">written <code>%23t=</code> in a URL</td></tr>
 <tr><td><code>since</code>, <code>until</code></td><td data-label="Means">created_at bounds, inclusive</td><td data-label="Form">integer seconds</td></tr>
@@ -838,7 +801,7 @@ Nothing was started.
   "exact": true,
   "as_of": "2027-06-03T09:14:03.104Z"
 }</pre>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k2">
 <thead><tr><th>Key</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>items</code></td><td data-label="Meaning">the rows of this page, in the fixed order of the resource: events by (created_at desc, id asc); relays by <code>sort</code>, then URL</td></tr>
@@ -922,7 +885,7 @@ x-request-id: 01MQJ784K2V9R7C5N1B0ZD6E3T</pre>
   "exact": true,
   "as_of": "2027-06-03T09:14:03.104Z"
 }</pre>
-<p><span class="tag mock">mockup</span> The sample event. The first page is the default (<code>coverage=seen</code>); <code>delay_seconds</code> is first_seen minus created_at. The second page lists the relays that did not have the event, each with the session that proves it (nostr.mom: a <code>req</code> session over 09:05:00 to 09:13:00 UTC that ended <code>ok</code>), and the relays that nobody can speak for (relay.nostr.bg: down since 2027-06-01 08:20 UTC, so no session). The counts are over the 2,104 collected relays: 7 + 12 + 2,085. With <code>"provenance": "off"</code> for the whole period, <code>items</code> is empty and <code>coverage</code> is <code>null</code>: nobody can say which relays did not have it (<span class="nowrap">R-11</span>, <span class="nowrap">R-15</span>).</p>
+<p><span class="tag mock">mockup</span> The sample event. The first page is the default (<code>coverage=seen</code>); <code>delay_seconds</code> is first_seen minus created_at. The second page lists the relays that did not have the event, each with the session that proves it (nostr.mom: a <code>req</code> session over <code>09:05:00</code> to <code>09:13:00 UTC</code> that ended <code>ok</code>), and the relays that nobody can speak for (relay.nostr.bg: down since <code>2027-06-01 08:20 UTC</code>, so no session). The counts are over the <code>2,104</code> collected relays: 7 + 12 + <code>2,085</code>. With <code>"provenance": "off"</code> for the whole period, <code>items</code> is empty and <code>coverage</code> is <code>null</code>: nobody can say which relays did not have it (<span class="nowrap">R-11</span>, <span class="nowrap">R-15</span>).</p>
 <p class="rule"><code>bigbrotr event ID --json</code> prints the same object as <code>GET /v1/events/{id}/sightings</code>, with <code>format</code> and <code>ok</code> first.</p>
 
 <h3>A relay</h3>
@@ -955,7 +918,7 @@ x-request-id: 01MQJ784K2V9R7C5N1B0ZD6E3T</pre>
   "first_ratio_24h": 0.31,
   "as_of": "2027-06-03T09:14:03.104Z"
 }</pre>
-<p><span class="tag mock">mockup</span> Excerpt: relay.damus.io, the last checks. <code>open</code>, <code>read</code> and the write checks are of round 6,274. <code>dns</code>, <code>tls</code>, <code>asn</code>, <code>location</code>, <code>nip11</code> and <code>http</code> run once an hour, so <code>tls</code> and <code>asn</code> are of 09:00:02. <code>checks</code> has one entry per check name, also for the checks that did not run; a skipped check says why. <code>uptime_ratio_7d</code> is the share of <code>open</code> results that are <code>ok</code> in 7 days, with <code>unknown</code> rounds left out. <code>uptime_ratio_30d</code> is <code>null</code>: BigBrotr has known this relay for 22 days. A relay that is known and not collected has <code>sightings_24h: null</code>, not <code>0</code>.</p>
+<p><span class="tag mock">mockup</span> Excerpt: relay.damus.io, the last checks. <code>open</code>, <code>read</code> and the write checks are of round <code>6,274</code>. <code>dns</code>, <code>tls</code>, <code>asn</code>, <code>location</code>, <code>nip11</code> and <code>http</code> run once an hour, so <code>tls</code> and <code>asn</code> are of <code>09:00:02</code>. <code>checks</code> has one entry per check name, also for the checks that did not run; a skipped check says why. <code>uptime_ratio_7d</code> is the share of <code>open</code> results that are <code>ok</code> in 7 days, with <code>unknown</code> rounds left out. <code>uptime_ratio_30d</code> is <code>null</code>: BigBrotr has known this relay for 22 days. A relay that is known and not collected has <code>sightings_24h: null</code>, not <code>0</code>.</p>
 
 <h3>Errors</h3>
 <p>Every error is <code>application/problem+json</code> (RFC 9457). Every problem has <code>type</code>, <code>title</code>, <code>status</code> and <code>detail</code>, in this order, then the fields of its type. The <code>type</code> is the bare snake_case id from the closed list below, never a URL; <code>/docs/problems#&lt;type&gt;</code> explains each one. The command line uses the same object inside <code>"error"</code>.</p>
@@ -968,7 +931,7 @@ x-request-id: 01MQJ784K2V9R7C5N1B0ZD6E3T</pre>
   "fix": ["add authors", "add a single-letter tag such as #t", "narrow since and until to one day", "use SQL for scans"],
   "request_id": "01MQJ7860TF5KZNWJ47TAN9ZT2"
 }</pre>
-<table>
+<table class="k2 v1">
 <thead><tr><th>type</th><th>status</th><th>When</th></tr></thead>
 <tbody>
 <tr><td><code>invalid_filter</code></td><td data-label="status">400</td><td data-label="When">unknown field, invalid id, too many values; <code>errors[]</code> names each field</td></tr>
@@ -988,7 +951,7 @@ x-request-id: 01MQJ784K2V9R7C5N1B0ZD6E3T</pre>
 <p><code>/v1</code> changes only by adding: a new field, a new resource, a new value in a closed list (a client must accept a value it does not know). A rename, a removal or a new meaning makes <code>/v2</code>, and <code>/v1</code> stays beside it for at least two releases. The OpenAPI file is generated from the code and committed; CI fails when the two differ. The same rule holds for the <code>--json</code> formats (<code>bigbrotr.status/1</code> → <code>/2</code>).</p>
 
 <h3>Null and zero</h3>
-<table>
+<table class="k2">
 <thead><tr><th>Field</th><th><code>0</code> means</th><th><code>null</code> means</th></tr></thead>
 <tbody>
 <tr><td><code>sightings_24h</code></td><td data-label="0 means">a session was open in the window and gave no sighting</td><td data-label="null means">not collected, or collected with no session in the window ("no session")</td></tr>
@@ -1012,7 +975,7 @@ x-request-id: 01MQJ784K2V9R7C5N1B0ZD6E3T</pre>
 <p class="rule">A count is a plural noun (<code>events_found</code>); a unit is a suffix (<code>content_bytes</code>, <code>rtt_seconds</code>, <code>uptime_ratio_7d</code>); a column that can be unknown is <code>Nullable</code>, never 0 for unknown.</p>
 
 <h3>Scan views</h3>
-<table>
+<table class="k2">
 <thead><tr><th>View</th><th>Columns</th><th>Rules applied</th></tr></thead>
 <tbody>
 <tr><td><code>bb.event</code></td><td data-label="Columns"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code>, <code>tags</code>, <code>content</code>, <code>sig</code>, <code>level</code>, <code>content_bytes</code>, <code>ins</code>, <code>deleted</code>, <code>expired</code>, <code>replaced</code></td><td data-label="Rules applied">one row per id (the richest level, then the oldest); <code>content</code> NULL unless <code>full</code>; <code>sig</code> NULL at <code>meta</code>; at <code>meta</code> <code>tags</code> is <code>[]</code>, so read <code>level</code> first</td></tr>
@@ -1028,7 +991,7 @@ x-request-id: 01MQJ784K2V9R7C5N1B0ZD6E3T</pre>
 
 <h3>Lookup views</h3>
 <p>A lookup view is a parametric view: it takes a key in hex, converts it once and reads the table key. A <code>WHERE id = '…'</code> on a scan view works but reads everything; the comment at the top of each scan view says so.</p>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3">
 <thead><tr><th>View</th><th>Returns</th><th>Reads</th></tr></thead>
 <tbody>
 <tr><td><code>bb.event_by_id(id)</code></td><td data-label="Returns">like <code>bb.event</code></td><td data-label="Reads"><code>id_index</code>, then the key of events</td></tr>
@@ -1089,12 +1052,12 @@ COMMENT 'One row per event, relay and method: which relay had the event, first s
 <p class="rule">A key is lower snake_case and says what it controls, with its scope when the scope is not obvious: <code>history_bandwidth</code>, not <code>bandwidth</code>.</p>
 <p class="rule">Every size, rate, share and duration carries its unit in the value; a bare number is an error, except a count (<code>connections</code>, <code>geohash_precision</code>).</p>
 <p class="rule">A missing key takes its default; <code>bigbrotr config check</code> prints every value used and says which came from the file and which are defaults.</p>
-<p class="rule">An unknown key is an error; a renamed key is an error that names the new key.</p>
+<p class="rule">An unknown key is an error.</p>
 <p class="rule">A limit that is absent means "no limit"; <code>"0"</code> never means "no limit".</p>
 <p class="rule">The file never deletes data; only <code>bigbrotr prune</code> deletes, and <code>keep</code> is the one automatic form, off by default (<span class="nowrap">R-14</span>).</p>
 
 <h3>Value forms</h3>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k2">
 <thead><tr><th>Form</th><th>Grammar</th><th>Examples</th><th>Errors</th></tr></thead>
 <tbody>
 <tr><td>duration</td><td data-label="Grammar">an integer and one unit: <code>s</code>, <code>min</code>, <code>h</code>, <code>d</code></td><td data-label="Examples"><code>"180d"</code>, <code>"30d"</code>, <code>"15min"</code>, <code>"12h"</code></td><td data-label="Errors"><code>"12 months"</code>: months have no fixed length; write days. <code>"7 days"</code>: write <code>"7d"</code>.</td></tr>
@@ -1110,7 +1073,7 @@ COMMENT 'One row per event, relay and method: which relay had the event, first s
 <p class="note">The preview of the Configuration page asked for long durations ("12 months") and refused <code>"7d"</code>. The review writes <code>keep = "180d"</code> (<span class="nowrap">R-14</span>), and the command line already takes <code>30d</code>: one short form now holds for the file, the flags and the API. <code>keep</code> removes whole months only: the months that end more than 180 days ago.</p>
 
 <h3>Tables and keys</h3>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3 e1">
 <thead><tr><th>Key</th><th>Value</th><th>Default</th><th>Controls</th><th>Release</th></tr></thead>
 <tbody>
 <tr><td><code>[collect] relays</code></td><td data-label="Value">list of URLs, or <code>"discovered"</code></td><td data-label="Default">required</td><td data-label="Controls">which relays collect connects to</td><td data-label="Release">v0.1</td></tr>
@@ -1178,7 +1141,7 @@ connections = 3000              # required with "discovered"; live first, histor
 <p><span class="tag mock">mockup</span> 14 keys are set; every other key takes its default, and <code>bigbrotr config check</code> prints both. Hash 3c1f9a02. <code>config check</code> splits the 32GB as collect 12.8 GB, ClickHouse 14.7 GB, serve 1.6 GB, census 1.3 GB, maintain 1.3 GB, PostgreSQL 0.3 GB.</p>
 
 <h3>Never in the file</h3>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3">
 <thead><tr><th>What</th><th>Where it lives</th><th>Why</th></tr></thead>
 <tbody>
 <tr><td>passwords, the monitor key, the probe key, the AUTH key, tokens</td><td data-label="Where it lives"><code>BIGBROTR_*</code> variables in <code>.env</code>, or <code>BIGBROTR_*_FILE</code> paths</td><td data-label="Why">a secret never goes into a file that people copy, show and back up</td></tr>
@@ -1189,7 +1152,7 @@ connections = 3000              # required with "discovered"; live first, histor
 <tr><td>scheduled exports</td><td data-label="Where it lives">a host timer that runs <code>bigbrotr export</code></td><td data-label="Why">an export is a command with a filter (<span class="nowrap">R-02</span>)</td></tr>
 </tbody>
 </table></div>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3">
 <thead><tr><th>Variable</th><th>Holds</th></tr></thead>
 <tbody>
 <tr><td><code>BIGBROTR_CONFIG</code></td><td data-label="Holds">path of <code>bigbrotr.toml</code></td></tr>
@@ -1206,7 +1169,7 @@ connections = 3000              # required with "discovered"; live first, histor
 <p class="rule">A variable is <code>BIGBROTR_</code> and upper snake_case; a variable that holds the path of a secret ends in <code>_FILE</code>.</p>
 <h3>Engine users</h3>
 <p>BigBrotr uses four engine users. Each has the same name in ClickHouse and in PostgreSQL, and one password. <code>init</code> writes the four passwords to <code>secrets/</code> (mode 600), <code>config grants</code> prints the SQL that creates the users, and <code>doctor</code> checks all four.</p>
-<table>
+<table class="k2">
 <thead><tr><th>User</th><th>Used by</th><th>May</th></tr></thead>
 <tbody>
 <tr><td><code>collect</code></td><td data-label="Used by">the collect role</td><td data-label="May">write the record: events, sightings, sessions, positions</td></tr>
@@ -1227,7 +1190,7 @@ connections = 3000              # required with "discovered"; live first, histor
 <p class="rule">The area is a product word from a closed list, never a crate name: <code>net</code>, <code>admit</code>, <code>chain</code>, <code>engine</code>, <code>governor</code>, <code>census</code>, <code>serve</code>, <code>maintain</code>, <code>clock</code>, <code>build</code>. The area for ClickHouse and PostgreSQL is <code>engine</code>, the product word; the crate <code>bigbrotr-store</code> does not name it.</p>
 <p class="rule">No label has one value per relay, per author or per kind; detail per relay is in <code>relay show</code> and the API.</p>
 <p class="rule">A label name is the field name of the same value, and a label value is a closed-list value.</p>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k4 v1">
 <thead><tr><th>Metric</th><th>Type</th><th>Labels</th><th>Means</th></tr></thead>
 <tbody>
 <tr><td><code>bigbrotr_net_connections</code></td><td data-label="Type">gauge</td><td data-label="Labels"><code>stream</code>, <code>network</code></td><td data-label="Means">connections open now</td></tr>
@@ -1275,7 +1238,7 @@ connections = 3000              # required with "discovered"; live first, histor
 
 <h3>Log fields</h3>
 <p>Roles write one JSON object per line on stderr. On a terminal the same fields print as compact text.</p>
-<table>
+<table class="k3">
 <thead><tr><th>Field</th><th>Holds</th></tr></thead>
 <tbody>
 <tr><td><code>ts</code></td><td data-label="Holds">RFC 3339 UTC with ms</td></tr>
@@ -1292,11 +1255,11 @@ connections = 3000              # required with "discovered"; live first, histor
 </table>
 <pre class="code" data-lang="json">{"ts":"2027-06-02T09:14:02.551Z","level":"WARN","role":"collect","name":"chain.insert_failed","msg":"ClickHouse did not take epoch 918231; it is retried","epoch":918231,"engine":"clickhouse","error":"engine_unreachable","retry_seconds":1}
 {"ts":"2027-06-02T09:14:49.877Z","level":"INFO","role":"collect","name":"engine.reachable","msg":"ClickHouse answers again after 47.3 s","engine":"clickhouse","duration_seconds":47.3}</pre>
-<p><span class="tag mock">mockup</span> Two lines of collect on 2027-06-02. The epoch is retried and no acknowledged epoch is lost. ClickHouse answered again before 1 min, so <code>engine_down</code> was not raised.</p>
+<p><span class="tag mock">mockup</span> Two lines of collect on <code>2027-06-02</code>. The epoch is retried and no acknowledged epoch is lost. ClickHouse answered again before 1 min, so <code>engine_down</code> was not raised.</p>
 
 <h3>Log names</h3>
 <p class="rule">A log name is <code>&lt;area&gt;.&lt;what&gt;</code>; <code>&lt;what&gt;</code> is <code style="white-space:normal">&lt;thing&gt;_&lt;past participle or condition&gt;</code>, or one such word. It has the areas of the metrics plus <code>startup</code>, <code>config</code>, <code>registry</code>, <code>session</code>, <code>alarm</code>, <code>import</code>, <code>export</code>, <code>backup</code>.</p>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3 v1">
 <thead><tr><th>Name</th><th>Level</th><th>When</th></tr></thead>
 <tbody>
 <tr><td><code>startup.ready</code></td><td data-label="Level">INFO</td><td data-label="When">the role is ready</td></tr>
@@ -1307,7 +1270,7 @@ connections = 3000              # required with "discovered"; live first, histor
 <tr><td><code>chain.insert_failed</code></td><td data-label="Level">WARN</td><td data-label="When">an insert failed; the epoch is retried</td></tr>
 <tr><td><code>chain.blocked</code></td><td data-label="Level">WARN</td><td data-label="When">the chain waits on permits</td></tr>
 <tr><td><code>net.connection_opened</code>, <code>net.connection_closed</code></td><td data-label="Level">DEBUG</td><td data-label="When">one connection</td></tr>
-<tr><td><code>net.relay_disconnected</code></td><td data-label="Level">WARN</td><td data-label="When">over 1% invalid; wait from 15 min (<span class="nowrap">R-24</span>)</td></tr>
+<tr><td><code>net.relay_disconnected</code></td><td data-label="Level">WARN</td><td data-label="When">over 1&nbsp;% invalid; wait from 15 min (<span class="nowrap">R-24</span>)</td></tr>
 <tr><td><code>net.address_refused</code></td><td data-label="Level">WARN</td><td data-label="When">the dial guard refused an address (<span class="nowrap">R-51</span>)</td></tr>
 <tr><td><code>session.ended</code></td><td data-label="Level">INFO</td><td data-label="When">a session ended, with its outcome</td></tr>
 <tr><td><code>governor.credit_changed</code></td><td data-label="Level">INFO</td><td data-label="When">the credit moved by more than 10 points</td></tr>
@@ -1327,7 +1290,7 @@ connections = 3000              # required with "discovered"; live first, histor
 <p>This is the contract for names inside the Rust workspace and for the public interfaces between crates. The code uses the same words as the product: a type that carries a closed list has the list's name, and its variants are the list's values. Two doors lead to the engines (<span class="nowrap">R-06</span>), and one type guards the record (<span class="nowrap">R-21</span>). The internal crate APIs are not stable for outside users; this contract keeps them clean for the people and agents who write them.</p>
 
 <h3>Crates</h3>
-<table>
+<table class="k2 e2">
 <thead><tr><th>Crate</th><th>One line</th><th>Knows the engines</th></tr></thead>
 <tbody>
 <tr><td><code>bigbrotr-core</code></td><td data-label="One line">Types that cross crates, parsing and verification of events, kind policy, canonical URLs, permits. No I/O, not async.</td><td data-label="Knows the engines">no</td></tr>
@@ -1345,7 +1308,7 @@ connections = 3000              # required with "discovered"; live first, histor
 <p class="rule">Only <code>store</code>, <code>query</code> and <code>jobs</code> depend on an engine client; a test in the gate fails on any other edge (<span class="nowrap">R-06</span>).</p>
 
 <h3>Names in the code</h3>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k2">
 <thead><tr><th>Thing</th><th>Rule</th><th>Examples</th></tr></thead>
 <tbody>
 <tr><td>types</td><td data-label="Rule">a noun in UpperCamelCase, the product word</td><td data-label="Examples"><code>Event</code>, <code>Sighting</code>, <code>Session</code>, <code>Relay</code>, <code>Epoch</code>, <code>Check</code></td></tr>
@@ -1665,7 +1628,7 @@ pub enum UnknownReason { NoSession, NotRecorded, Removed, KindSkipped, Encrypted
 </details>
 <details class="fold changes-group">
 <summary><h3>Kept on purpose</h3> <span class="d">22 names</span></summary>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3">
 <thead><tr><th>Name</th><th>Looks odd because</th><th>Kept because</th></tr></thead>
 <tbody>
 <tr><td><code>ins</code></td><td data-label="Looks odd because">an abbreviation</td><td data-label="Kept because">the review names it (<span class="nowrap">R-03</span>); it is in every table key and query</td></tr>
@@ -1678,7 +1641,7 @@ pub enum UnknownReason { NoSession, NotRecorded, Removed, KindSkipped, Encrypted
 <tr><td><code>loki</code></td><td data-label="Looks odd because">not the product name Lokinet</td><td data-label="Kept because">the NIP-66 <code>n</code> tag value</td></tr>
 <tr><td><code>import</code> as a network and as a method</td><td data-label="Looks odd because">one word in two lists</td><td data-label="Kept because">both mark data that did not come from a relay observed by this installation; the two lists never share a field</td></tr>
 <tr><td><code>backup run|list|verify</code></td><td data-label="Looks odd because">the review says "bigbrotr backup"</td><td data-label="Kept because">backups are things you list and verify: a noun group; <span class="nowrap">R-02</span> names the family, not the form</td></tr>
-<tr><td><code>import corpus|jsonl|export</code></td><td data-label="Looks odd because">a verb with subcommands</td><td data-label="Kept because">three sources with different flags; the subcommand names the source</td></tr>
+<tr><td><code>import export|jsonl</code></td><td data-label="Looks odd because">a verb with subcommands</td><td data-label="Kept because">two sources with different flags; the subcommand names the source</td></tr>
 <tr><td><code>level</code> (storage) and <code>level</code> (log line)</td><td data-label="Looks odd because">one word, two lists</td><td data-label="Kept because">every log tool reads <code>level</code>; logs never hold storage levels; alarms use <code>severity</code></td></tr>
 <tr><td><code>at</code> in <code style="white-space:normal">bb.presence(relay, at)</code></td><td data-label="Looks odd because">a name without meaning</td><td data-label="Kept because">it is the instant asked; <code style="white-space:normal">presence(relay = …, at = …)</code> reads as a sentence</td></tr>
 <tr><td><code>since</code>, <code>until</code></td><td data-label="Looks odd because">dates or ages on the CLI, seconds in the API</td><td data-label="Kept because">one meaning (created_at bounds, inclusive); the CLI converts the input form</td></tr>
@@ -1699,7 +1662,7 @@ pub enum UnknownReason { NoSession, NotRecorded, Removed, KindSkipped, Encrypted
 <h2>Open points</h2>
 <p>Use this list to see which names can still change, and why.</p>
 <p>Each row asks one question that is not decided yet, or that waits for a measurement, and gives the recommendation of this contract. The whole specimen uses the recommended name now. If a decision goes the other way, the change is one row in this list, not a new vocabulary.</p>
-<div class="scroll-x"><table>
+<div class="scroll-x"><table class="k3">
 <thead><tr><th>Question</th><th>Options</th><th>Recommendation and why</th></tr></thead>
 <tbody>
 <tr><td>Is the relay life cycle one field or two?</td><td data-label="Options">A: one <code>state</code> with eight values (<span class="nowrap">R-35</span>). B: <code>state</code> and <code>health</code> (<span class="nowrap">C-PRD-14 ★</span>, chosen before the review).</td><td data-label="Recommendation and why">A. <span class="nowrap">R-35</span> is one chain of states; in B "up" and "active" are the same fact, and "active and down" needed an explanation on every page.</td></tr>

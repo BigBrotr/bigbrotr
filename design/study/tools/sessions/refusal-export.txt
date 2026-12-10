@@ -1,0 +1,15 @@
+$ bigbrotr export --out /mnt/usb/bigbrotr-2027-06
+{err}✗{/} {b}Not enough space at /mnt/usb for this export.{/}
+
+  The export holds every event and sighting up to as_of: about 3.0 TB
+  (events 0.74 TB, sightings 2.21 TB, from part statistics). /mnt/usb
+  has 1.8 TB free.
+
+  Ways forward:
+    bigbrotr export --out /mnt/usb/bigbrotr-2027-06 --dry-run
+                            the size of each file; writes nothing
+    use a disk with at least 3.0 TB free, then run it again
+
+Nothing was written.
+$ echo $?
+1

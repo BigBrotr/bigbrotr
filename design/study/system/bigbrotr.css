@@ -421,6 +421,7 @@ dl.facts > dd.w { font-family: var(--font-text); }
 /* The sign is the first line inside the box, on the box's own ground, and it shows only while the box can
    scroll. Where the browser cannot tell (no scroll timeline), the sign shows on a narrow screen. */
 .scroll-x, pre.code, pre.term { overflow-x: auto; }
+.scroll-x { position: relative; }   /* a visually hidden word (.sr) inside stays inside the box, not at the far right of the page */
 .scroll-x::before, pre.code::before, pre.term::before {
   content: "scrolls sideways \2192"; display: block; position: sticky; left: 0; width: max-content; overflow: hidden;
   height: calc(var(--scrolls, 0) * var(--lh-xs)); margin-bottom: calc(var(--scrolls, 0) * var(--s-1));
@@ -462,6 +463,10 @@ pre.term .warn { color: var(--term-warn); }
 pre.term .err { color: var(--term-err); }
 pre.term .acc { color: var(--term-accent); }
 pre.term .p { color: var(--term-dim); -webkit-user-select: none; user-select: none; }   /* the prompt */
+/* In the dark scheme the ground of a picture is close to the page ground: its edge is --line-strong there,
+   so the box stays clear. A stock palette and the light picture keep their own edge. */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) pre.term:not(.pal):not(.light) { border-color: var(--line-strong); } }
+[data-theme="dark"] pre.term:not(.pal):not(.light) { border-color: var(--line-strong); }
 pre.term.light { background: var(--surface); color: var(--ink); border: var(--hair) solid var(--line); }
 pre.term.light .dim, pre.term.light .p { color: var(--muted); }
 pre.term.light .ok { color: var(--ok); }

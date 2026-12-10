@@ -5,7 +5,7 @@ $ bigbrotr status
   census      {warn}◐{/} starting   next round 6,290 at 10:30:02 UTC {dim}·{/} 2,104 relays
   serve       {err}○{/} stopped    since 10:21 UTC {dim}·{/} exit code 1
   maintain    {dim}◌{/} unknown    no status row for more than 60 s
-  import      ██████{dim}░░░░░░░░░░{/}  corpus: 42 % {dim}·{/} 1 h 14 min so far
+  import      ██████{dim}▁▁▁▁▁▁▁▁▁▁{/}  import 1: 42 % {dim}·{/} 1 h 14 min so far
 
 {err}✗{/} {b}role_down{/}          serve stopped at 10:21 UTC: 127.0.0.1:7070 is in use.
                      docker compose logs serve --tail 50
