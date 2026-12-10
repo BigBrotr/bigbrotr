@@ -55,10 +55,10 @@ ORDER BY period, start;</pre></details></div>
   <div class="head"><h2 id="h-ov-coverage"><a href="coverage.html">Coverage</a></h2><span class="aside">complete to <span class="d nowrap">2026-12-08</span></span></div>
   <section class="figs n1" aria-label="Coverage in short"><div><p class="fig-label">Covered <span class="d">2026-11</span></p><p class="fig-num"><a href="coverage.html"><span class="d">1,301</span></a></p><p class="fig-sub">of <span class="d">1,604</span> relays collected in the month</p></div></section><div class="meter" role="img" aria-label="Coverage of 2026-11: covered, partly, refused, paused, not asked"><i class="ok" style="flex:1301 1 0" title="covered the month 1,301"></i><i class="open" style="flex:151 1 0" title="partly 151"></i><i class="unknown" style="flex:96 1 0" title="refused 96"></i><i class="unknown" style="flex:11 1 0" title="paused 11"></i><i class="unknown" style="flex:45 1 0" title="not asked 45"></i></div><p class="say"><span class="d">151</span> partly&nbsp;· <span class="d">96</span> refused&nbsp;· <span class="d">11</span> paused&nbsp;· <span class="d">45</span> not asked. The parts add up to the <span class="d">1,604</span> relays collected at any time in <span class="d">2026-11</span>, more than the <span class="d">1,482</span> collected today. These are the denominators of every statistic of the month.</p>
   <div class="src"><span>bb.coverage_month</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17Z</span></span><a href="/v1/coverage?by=month&amp;month=2026-11">JSON</a><details><summary>SQL</summary><pre>-- the covered share of each relay; the parts and their rules: bigbrotr coverage --by month
-SELECT relay, max(covered_s / window_s) AS covered
+SELECT relay_url, max(covered_s / window_s) AS covered
 FROM bb.coverage_month
 WHERE month = 202611
-GROUP BY relay;</pre></details></div>
+GROUP BY relay_url;</pre></details></div>
 </section>
 <section class="block" id="ov-days" aria-labelledby="h-ov-days">
   <div class="head"><h2 id="h-ov-days"><a href="stats-events.html">Events per day, last 30 days</a></h2><span class="aside">by <code>created_at</code> day&nbsp;· complete to <span class="d nowrap">2026-12-08</span></span></div>

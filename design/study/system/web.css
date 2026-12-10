@@ -22,7 +22,8 @@
   .find, .bar .end { order: 2; flex: 1; justify-content: flex-end; text-align: right; }
   .find .field { width: auto; flex: 1; max-width: 360px; }
   .bar nav { order: 3; flex-basis: 100%; flex-wrap: wrap; overflow: visible; }   /* every place stays in sight: no hidden scroll */
-  @media (max-width: 560px) { .bar nav { display: grid; grid-template-columns: repeat(4, max-content); } }   /* two even rows, never one place alone */
+  @media (max-width: 560px) { .bar nav { display: grid; grid-template-columns: repeat(4, max-content); }   /* two even rows, never one place alone */
+    .bar nav:has(> a:nth-child(5):last-child) { grid-template-columns: repeat(3, max-content); } }
   .bar nav a { padding: var(--s-2); }
 }
 
@@ -30,10 +31,13 @@
 .src .w code { font-size: var(--text-xs); background: none; padding: 0; }
 
 /* the snapshot names a JSON resource as text: a long address breaks anywhere */
-.src .json-text { min-width: 0; overflow-wrap: anywhere; }
+.src .json-text { min-width: 0; overflow-wrap: break-word; }   /* it breaks after ? and & */
 
 /* a choice of a form is violet, as every control of the page */
 input[type="radio"], input[type="checkbox"] { accent-color: var(--accent); }
+
+/* a word with no sign in a line of facts starts where the words start */
+.inline .state.nolens { padding-left: 0; }
 
 /* a plain note has no mark: its words take the whole width */
 .notice:not(:has(> .mark)) { grid-template-columns: minmax(0, 1fr); }
@@ -149,7 +153,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .figs .fig-num .unit { margin-left: 0; }
 @media (max-width: 560px) { .figs .fig-num { font-size: var(--text-h2); line-height: var(--lh-h2); } }
 /* the parts of every figure share three rows: when a label wraps, the numbers of a row still line up */
-.figs > div { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; }
+.figs > div { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; row-gap: 0; }
 .figs .fig-sub { overflow-wrap: anywhere; }
 .figs .fig-sub .state { white-space: normal; }
 .figs .lines { list-style: none; padding: 0; margin: 0; font-size: var(--text-md); line-height: var(--lh-md); }

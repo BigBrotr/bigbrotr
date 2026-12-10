@@ -104,8 +104,8 @@ def overview(operator=True, snapshot=False, stale=False):
         aside=f"complete to {W.day(S.COMPLETE_TO)}", span=6,
         source=W.src(["bb.coverage_month"], json="/v1/coverage?by=month&month=2026-11",
                      sql="-- the covered share of each relay; the parts and their rules: bigbrotr coverage --by month\n"
-                         "SELECT relay, max(covered_s / window_s) AS covered\nFROM bb.coverage_month\n"
-                         "WHERE month = 202611\nGROUP BY relay;"))
+                         "SELECT relay_url, max(covered_s / window_s) AS covered\nFROM bb.coverage_month\n"
+                         "WHERE month = 202611\nGROUP BY relay_url;"))
     if stale:                       # every "as of" is the moment of the last read; every aside says it is not current
         out = (relays, events, authors, coverage, per_day)
         relays, events, authors, coverage, per_day = (

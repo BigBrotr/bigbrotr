@@ -7,6 +7,7 @@ version opened by its id), event-lean.html (kind stored lean), event-unrecorded.
 insert period), event-deleted-public.html (an anonymous visitor in public mode, a deleted event),
 event-index-incomplete.html (503 index-incomplete), event-not-found.html (404 not-found).
 """
+import base64
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
@@ -484,7 +485,10 @@ def list_page(file, which):
                       [[W.relay(u), d(rs), w] for u, rs, w in UNKNOWN], size="mid")
         src_sql = (f"SELECT relay_url, reason\nFROM bb.presence_of(id = '{S.EID}', at = now())\n"
                    "WHERE presence = 'unknown'\nORDER BY relay_url;")
-    nxt = f"{EV_PATH}?presence={which}&cursor=eyJrIjpbIndzczovL3JlbGF5LndlbGxvcmRlci5pbyJdLCJmIjoiYzhhMSJ9"
+    # the cursor holds the key of the last row shown (api.md#pagination): the next page starts after it
+    last = (ABSENT if which == "absent" else UNKNOWN)[-1][0]
+    key = base64.urlsafe_b64encode(json.dumps({"k": [last], "f": "c8a1"}, separators=(",", ":")).encode()).decode().rstrip("=")
+    nxt = f"{EV_PATH}?presence={which}&cursor={key}"
     blk = W.block("list", head, W.lede(lede) + tbl
                   + W.pager(f"relays {d(1)} to {d(10)} of {n(count)}{SEP}ordered by relay address", nxt),
                   source=W.src(["bb.presence_of(id, at)"], json=f"{EV_JSON}/sightings?presence={which}", sql=src_sql))

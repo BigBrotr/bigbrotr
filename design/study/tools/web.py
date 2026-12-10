@@ -207,7 +207,7 @@ def src(views, json=None, sql=None, when=None, pg=False, words=None):
     parts.append(f'<a href="{esc(json)}">JSON</a>' if json else '<span class="w">no JSON</span>')
     if sql:
         parts.append(f"<details><summary>SQL</summary><pre>{esc(sql)}</pre></details>")
-    elif pg:
+    elif pg or views:                       # a block that names a source and has no query says so
         parts.append('<span class="w">no SQL</span>')
     return '<div class="src">' + "".join(parts) + "</div>"
 
@@ -518,8 +518,7 @@ def footer(p):
         twin.append(f'this page as JSON: <a href="{esc(p.json)}"><code>{esc(p.json)}</code></a>')
     if p.cli:
         twin.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
-    if twin:
-        lines.append("<p>" + SEP.join(twin) + "</p>")
+    lines += [f"<p>{x}</p>" for x in twin]      # one line each: a long address never pushes the command apart
     # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
     anon_private = not p.operator and not p.public and not p.snapshot
     ends = [] if anon_private else [a("/about", "About this instance"), '<a href="/docs">API reference</a>']
@@ -541,7 +540,8 @@ def snapshot_body(p):
     and every "as of" is the moment of the snapshot."""
     if not p.snapshot:
         return p.body
-    body = re.sub(r'<a href="(/v1/[^"]*)">JSON</a>', r'<span class="json-text">JSON \1</span>', p.body)
+    body = re.sub(r'<a href="(/v1/[^"]*)">JSON</a>',
+                  lambda m: '<span class="json-text">JSON ' + re.sub(r"([?&])", r"\1<wbr>", m.group(1)) + "</span>", p.body)
     return body.replace(f"as of {asof()}", f"as of {p.as_of}")
 
 
