@@ -5,6 +5,8 @@
   "host_slots": 15,
   "open_issues": 450,
   "worker_ceiling": 12,
+  "worker_start": 6,
+  "worker_full_after": 10,
   "project": 0,
   "owner": "VincenzoImp",
   "models": {
