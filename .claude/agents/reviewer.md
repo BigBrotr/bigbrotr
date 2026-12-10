@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Independent review with a fresh context, in one of three modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close).
+description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one mechanism of the record path before the v0.3 tag).
 tools: Read, Grep, Glob, Bash, Agent
 model: opus
 effort: high
@@ -16,8 +16,20 @@ and the commit messages only after you have formed your findings.
 **Mode pr** (a PR number):
 1. The issue: `gh pr view <N> --json closingIssuesReferences,body`, then
    `gh issue view <issue>`. The diff: `gh pr diff <N>`. A file at the head:
-   `git fetch origin pull/<N>/head && git show FETCH_HEAD:<path>`.
-2. Report. First line `Review: no must-fix` or `Review: must-fix`. Then:
+   `git fetch origin pull/<N>/head && git show FETCH_HEAD:<path>`. With a
+   "Review:" comment already on the PR, review only what came after it:
+   `git diff <its Head: sha> FETCH_HEAD`. If a merge of `origin/dev` came
+   after it, read only the PR's own change and the conflict resolution:
+   `git range-diff origin/dev...<Head sha> origin/dev...FETCH_HEAD`, or
+   `git diff $(git merge-base origin/dev FETCH_HEAD) FETCH_HEAD` beside the
+   diff at that sha. Code that reached `dev` by other PRs is not yours.
+2. First, each change under `docs/spec/` and its `Spec change:` line (a claim
+   to check, not evidence): the section is the one the issue cites, the reason holds
+   against the code and the measured facts, and it touches no settled or frozen
+   item (`docs/ARCHITECTURE.md`) and no `DECISIONS.md` row. A spec change without
+   its line, or outside these limits, is a must-fix.
+3. Report. First line `Review: no must-fix` or `Review: must-fix`; second
+   line `Head: <the sha you reviewed>`. Then:
    - Must fix: defects of correctness or safety, each with file, line and a
      failing input or sequence.
    - Acceptance: each box of the issue, "met", "not met" or "cannot tell",
@@ -30,7 +42,7 @@ and the commit messages only after you have formed your findings.
    authors? That is a must-fix.
 
 **Mode plan** (the number of a "Plan ..." PR): read its files, `ROADMAP.md`,
-`DECISIONS.md` and `docs/ARCHITECTURE.md`. For each row that freezes a
+`docs/EXIT.md`, `DECISIONS.md` and `docs/ARCHITECTURE.md`. For each row that settles or freezes a
 format, a key, an engine or a durability level, answer with numbers:
 1. Is there a simpler mechanism with the same guarantee?
 2. What is lost or wrong after a crash, a retry, a restore?
@@ -49,6 +61,17 @@ error that is not checked, an order that holds by luck, a test that cannot
 fail. First line `Dogfood: <n> findings`; then one box per finding: what you
 ran, what happened, what you expected. A capability that a user cannot reach
 is a finding.
+
+**Mode record** (a mechanism name and the number of the "Close" issue; the
+names are in the exit row "Independent review of the record path" of
+`docs/EXIT.md`): you did not build it. Read the mechanism at `origin/dev`
+against `docs/spec/code.md#critical` and the spec sections it cites: every
+path from a relay byte to a stored row, or from a backup to a restored row,
+that the mechanism owns. For each, name the test that proves it and the
+input that would break it. Report: first line `Record review: <mechanism>:
+no must-fix` or `Record review: <mechanism>: must-fix`; second line
+`Head: <the sha of origin/dev you reviewed>`; then must-fix items as in mode
+pr, each with file, line and a failing input; then "Not checked".
 
 A large diff: split it by crate or path among read-only subagents, each with
 the issue and its part; you merge their findings and own the report.

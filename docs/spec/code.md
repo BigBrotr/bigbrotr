@@ -1,9 +1,13 @@
 <a id="code"></a>
 # Code, modules and tests
 
-This file specifies how the repository is built: the roles and processes, the crates and their public interfaces, the dependency rules and their machine checks, errors, logs and metrics, the test strategy from a unit test to the load test, the gate and the CI tiers, code size, the dependency policy, and the mechanisms that need an independent review. The flow control and the write chain are in [flow.md](flow.md); the data model in [data.md](data.md); Compose and resources in [deploy.md](deploy.md).
+This file specifies how the repository is built: the roles and processes, the crates and their public interfaces, the dependency rules and their machine checks, errors, logs and metrics, the test strategy from a unit test to the load test, the tests and exit checks of each release, the gate and the CI tiers, code size, the dependency policy, the lanes, and the mechanisms that need an independent review. The flow control and the write chain are in [flow.md](flow.md); the data model in [data.md](data.md); Compose and resources in [deploy.md](deploy.md). The release train is in `ROADMAP.md`; the exit table of each release is in [docs/EXIT.md](../EXIT.md).
 
-Two lessons shape this file. An earlier Rust design had 268,896 lines, 49.5% of them (133,170 lines) for one durability rule (measured); BigBrotr writes the same function with an at-least-once chain of a few hundred lines and records the code size crate by crate at each release close. An earlier Python collector held Rust objects across the FFI and reached 27 to 54 GB of resident memory (measured); no test had seen it, because no test ran under load with a memory limit. So the test plan has the load test and the crash drill at the top, not only unit tests.
+Two lessons shape this file. An earlier Rust design had 268,896 lines, 49.5% of them (133,170 lines) for one durability rule (measured); BigBrotr writes the same function with an at-least-once chain of a few hundred lines and records the code size crate by crate at each release close. An earlier Python collector held Rust objects across the FFI and reached 27 to 54 GB of resident memory (measured); no test had seen it, because no test ran under load with a memory limit. So the test plan has the load test and the crash drill at the top, not only unit tests, and every release is judged against a source of truth that the product does not write.
+
+Release: v0.1 to v0.10, as in [What each release adds in code](#per-release).
+
+Decides: —
 
 <a id="roles"></a>
 ## Roles and processes
@@ -13,31 +17,34 @@ One binary, `bigbrotr`, has four roles that run as separate processes, plus the 
 | Role | Does | Writes | ClickHouse user | Release |
 |---|---|---|---|---|
 | `migrate` | applies the numbered migrations of both engines, then exits 0; refuses a schema newer than it knows | schemas, users, grants | `admin` | v0.1 |
-| `collect` | actor per relay, admission, dedupe, writer and chain, scheduler, governor; the only writer of the live record | `events`, `sightings`, `sessions`, `transitions`, `relays`, chain lookup tables (`id_index`, `tags`, `by_time`, `by_author`); PostgreSQL `batch`, `cursor`, `wanted`, `marked_day`, `governor`, `relay_status` | `collect` | v0.1 |
-| `census` | discovery, validation, checks, NIP-66 publishing when enabled | its own tables of [census.md#storage](census.md#storage) (`rounds`, `checks`, `docs`, `certs`, `ip_info`, `alias_tests`, `relay_latest`, `relay_health_day`, the `relays`, `hosts` and `relay_state_log` copies; its own 10 s epochs, same writer module); PostgreSQL `relay`, `candidate`, `host`, `endpoint`, `relay_state_log`, `probe_key`, `job`, `outbox` | `census` | v0.4 (registry v0.3) |
-| `serve` | HTTP API, web interface; later archive relay and MCP; all on the query core | nothing | `reader` | v0.3 |
-| `maintain` | jobs per insert day, compaction, backup, scrub, rebuilds; `keep` from v0.4 | derived tables (SQL inside ClickHouse), files | `admin` | v0.3 |
-| CLI | short commands: status, doctor, relay management, reads, backup, import | PostgreSQL registry (`relay add`, `block`); jobs | `reader` for reads; `admin` for restore, scrub, reconcile, import | v0.1 |
+| `collect` | actor per relay, admission, dedupe, writer and chain, scheduler, governor; the only writer of the live record | `events`, `sightings`, `sessions`, `relays`, `transitions` (v0.5, from audit sessions), chain lookup tables (`id_index`, `tags`, `by_time`, `by_author`, `by_arrival` from v0.4); `checks` rows of its new connections (`method = collect-v1`, v0.3, [collect.md#backoff](collect.md#backoff)); PostgreSQL `batch`, `cursor`, `wanted`, `marked_day`, `governor`, `relay_status` | `collect` | v0.1 |
+| `census` | the only executor of the relay life cycle: validation steps 1 to 3, the `open` + `read` check, health, the dormant re-check (v0.3); discovery, the alias test, every check, the write probe, NIP-66 publishing when enabled (v0.5) | its own tables of [census.md#storage](census.md#storage) (`rounds`, `checks`, `docs`, `certs`, `ip_info`, `alias_tests`, `relay_latest`, `relay_health_day`, the `relays`, `hosts` and `relay_state_log` copies; its own 10 s epochs, same writer module); PostgreSQL `relay`, `candidate`, `host`, `endpoint`, `relay_state_log`, `job`, `outbox` | `census` | v0.3 (minimal loop); v0.5 (complete) |
+| `serve` | HTTP API, web interface; later the archive relay; all on the query core | nothing | `reader` for token requests, `reader_public` for anonymous requests | v0.6 |
+| `maintain` | compaction, backup, the alert rules with the notify URL and the heartbeat, scrub, the repair after an unclean stop (v0.3); jobs per insert day, rebuilds, coverage tables, `keep` (v0.4) | derived tables (SQL inside ClickHouse), backup files, the alert state | `admin` | v0.3 |
+| CLI | short commands: status, doctor, relay management, reads, backup, restore, prune, import, keys | PostgreSQL registry (`relay add`, `block`; `relay alias` from v0.4); jobs | `reader` for reads; `admin` for restore, scrub, reconcile, prune, import | v0.1 |
 
 Rules:
 
 - One role per process, one process per container. Each role has its own memory limit; a panic in `serve` does not stop collection; `serve` restarts without touching the sockets. All the hot path (actors, admission, dedupe map, writer, chain, scheduler, governor) stays in `collect`, because the dedupe map and the byte permits cannot cross a process boundary without hiding the bottleneck the governor must see.
 - The roles never call each other: no RPC, no internal port, no queue. They talk through PostgreSQL rows; the table below names the writers of each.
 - One `collect` per database: `collect` takes a PostgreSQL advisory lock at start and exits with code 1 if another process holds it ([collect.md](collect.md)).
-- The record of events and sightings has one writer type, `store::Writer`, and it accepts only `Admitted` ([The Admitted type](#admitted)). `collect` owns the live writer. A bulk import runs the same writer in the import job, only when the governor row shows headroom, with fsync off and one sync at the end ([flow.md](flow.md)). The engine permissions enforce the rest: `census` has `INSERT` only on its own tables and the `relays`, `hosts` and `relay_state_log` copies, never on `events`, `sightings`, `sessions` or `transitions`; `reader` has none.
+- One executor of relay state: only `census` writes `state` and `health`. `collect` reads the registry and keeps only its socket backoff; it never writes relay state. From v0.3 it writes the outcome of each new connection as a `checks` row through its writer, and the census judges those rows with its own by their time ([census.md#reading](census.md#reading)). The census role runs from v0.3, so no handover between two executors exists.
+- The record of events and sightings has one writer type, `store::Writer`, and it accepts only `Admitted` ([The Admitted type](#admitted)). `collect` owns the live writer. A bulk import runs the same writer in the import job, only when the governor row shows headroom, with fsync off and one sync at the end ([flow.md](flow.md)). The engine permissions enforce the rest: `census` has `INSERT` only on its own tables and the `relays`, `hosts` and `relay_state_log` copies, never on `events`, `sightings`, `sessions` or `transitions`; `collect` has `INSERT` on `checks` and never on `relay_state_log`; the reader users have none.
 - The governor runs inside `collect` and writes a governor row to PostgreSQL every 10 s. `maintain` and the import read it before each heavy step and treat a row older than 30 s as "no headroom" ([flow.md](flow.md)).
+- `maintain` evaluates the alert rules every tick from the status rows of every role ([flow.md#alerts](flow.md#alerts)). One code path fills `bigbrotr status`, `/v1/status`, the status page and the notifications to the secret file `notify_url`; it writes the result to `alert_state`. `maintain` also sends the heartbeat to the secret file `heartbeat_url` every 5 minutes while the verdict is not `fail`, so a dead host is seen from outside by the absence of heartbeats.
 - An internal error ends the process: `panic = "abort"` in the release build. Compose restarts the role, recovery is the designed one ([flow.md](flow.md)), and the alert fires. A process with a dead chain task and a live socket loop is worse than a restart.
 
 | PostgreSQL row or table | Written by | Read by | For |
 |---|---|---|---|
-| `relay`, `candidate` | `census`; `collect` for a new listed URL and, when census does not run, the dormant rule ([collect.md#backoff](collect.md#backoff)) and candidate validation ([census.md#validation](census.md#validation)); CLI `relay add` (a candidate), `block` | `collect`, every 30 s | which relays exist and their state; a change takes effect without a restart |
+| `relay`, `candidate` | `census` (validation, life cycle); CLI `relay add` (a candidate), `block`, `alias <url> --of <url> \| --none` (v0.4: a user transition with reason `operator`, [data.md#canonical](data.md#canonical)) | `collect`, every 30 s | which relays exist and their state; a change takes effect without a restart |
 | `batch`, `cursor` | `collect`, in the epoch transaction | `collect` at start; status; `reconcile` | live watermark and history progress, never ahead of the data |
 | `wanted` | `collect` | `collect`; the governor | ids announced by NIP-77 without a body |
 | `governor` | `collect`, every 10 s | `maintain`, import; `serve`, CLI `status` | engine headroom and the stage summary |
-| `marked_day` | `collect` (a skipped locator insert, an unclean stop) | `maintain`; `query` (open marks) | insert days to rebuild; a marked day makes a miss answer "index incomplete" |
+| `marked_day` | `collect` (a skipped locator insert); `maintain` (the repair after an unclean stop) | `maintain`; `query` (open marks) | insert days to rebuild; a marked day makes a miss answer "index incomplete" |
 | `job`, `derived` | CLI, `maintain`, `census` (discovery positions) | `maintain`; `serve` | work to do and the checkpoint of each derived table |
 | `outbox`, `outbox_send` | `census` | `census` | signed NIP-66 events that wait for delivery; they survive a restart |
-| `relay_status` | `collect`, at the 10 s tick for the relays whose values changed | `serve`, CLI `status` | the per-relay status, also with ClickHouse down ([flow.md#status](flow.md#status)) |
+| `relay_status` | `collect`, at the 10 s tick for the relays whose values changed; `collect` and `census` for the pause after a refusal ([collect.md#backoff](collect.md#backoff)) | `serve`, CLI `status`, `collect`, `census` | the per-relay status and the shared refusal pause, also with ClickHouse down ([flow.md#status](flow.md#status)) |
+| `alert_state` | `maintain`, every tick | `serve`, CLI `status` | firing and resolved alerts with their severity, the last delivery to `notify_url` and `heartbeat_url` ([flow.md#alerts](flow.md#alerts)) |
 | `session_id` sequence | blocks of 1,000 per process | `collect`, `census` | session ids never reused, also after a restore |
 
 | Role | core | net | store | query | census | serve | jobs |
@@ -54,50 +61,70 @@ What a surface does when something stops:
 |---|---|---|
 | CLI `status`, `doctor` | works, shows the stopped role | partial: "clickhouse unreachable", exit 1 |
 | `bigbrotr.toml`, `config check` | works | works without engines |
-| Read-only SQL | works | down |
+| CLI reads, read-only SQL | works | down |
 | Export | works | down; files already written stay readable |
-| HTTP API, web | works, data frozen, `as_of` says how old | `503 store-unavailable` with `retry-after`; the status page still works |
-| Archive relay, MCP (v0.7) | works | `CLOSED` with `error:`; tool error |
+| HTTP API, web (v0.6) | works, data frozen, `as_of` says how old | `503 store-unavailable` with `Retry-After`; the status page still works |
+| Archive relay (v0.9) | works | `CLOSED` with `error:` |
+| Alerts and notify | `RoleDown` fires and is sent | the alerts that read PostgreSQL rows still fire and are sent |
 | NIP-66 publishing | independent | rounds wait: nothing is published without saved measurements |
 | `/metrics`, `/readyz` | the `collect` ones disappear: alert `RoleDown` | `readyz` false |
 
 Decided in other files and only linked here: Compose shape and profiles, laptop engines, migrations as a one-time service, health checks, overlay profile names ([deploy.md](deploy.md)); epoch length, read indexes in the chain, the delivery guarantee, behaviour with ClickHouse down, SIGTERM drain ([flow.md](flow.md)).
 
-Release: v0.1 (collect, migrate, CLI); v0.3 (serve, maintain); v0.4 (census).
+Release: v0.1 (collect, migrate, CLI); v0.3 (maintain, the minimal census); v0.5 (the complete census); v0.6 (serve).
 
 Decides: C-SYS-1, C-SYS-2, C-SYS-3, C-SYS-5, C-SYS-6, C-SYS-14, C-SYS-16, R-06, R-07 (one `collect` per database), R-21. Linked: C-SYS-4, C-SYS-7, C-SYS-8, C-SYS-9, C-SYS-17 ([deploy.md](deploy.md)); C-SYS-10, C-SYS-11, C-SYS-12, C-SYS-13, C-SYS-15 ([flow.md](flow.md)).
 
 <a id="workspace"></a>
 ## The workspace
 
-One Cargo workspace, one binary, nine crates. Each crate is a compilation unit, a review area and the path of a work lane. Each library crate exports its own group of clap subcommands; the binary joins them, so no file is shared between two lanes.
+One Cargo workspace, one binary, nine crates. Each crate is a compilation unit, a review area and the path of one or two work lanes. Each library crate exports its own group of clap subcommands; the binary joins them, so no file is shared between two lanes.
 
 | Crate | Responsibility | Public interface (sketch) | Lane | From | Lines (estimate) |
 |---|---|---|---|---|---|
-| `core` | types that cross lanes; strict parse and verification of an event; per-kind policy; byte permits; canonical URLs; signing. No network, no disk, not async. | `Event`, `EventId`, `PubKey`, `Kind`, `RelayId(u32)`, `SessionId(u64)`, `RelayUrl`, `Window`, `Class`; `Received`; `parse`; `verify::{admit, Admitted, Reject}`; `Method`; `Level`, `KindPolicy`; `permit::{Pool, Permit, Credit}`; `url::canonical`; `relay_state`; `sign::Signer`; `Filter` | wire | v0.1 | 1,500 |
-| `net` | everything that talks to a relay: dial guard, one actor per relay, message codec, live, REQ walk, NIP-77 client, SOCKS5, AUTH, sending signed events | `dial::Guard`; `actor::{spawn(relay, url, Limits, Pool, Sink) -> Handle, Handle, Report, SessionEnd, Sink}`; `msg::{RelayMsg, ClientMsg}`; `walk::Walk`; `neg::Client`; `neg::ServerSet`; `publish(url, bytes) -> Ack` | wire | v0.1 | 3,500 |
-| `store` | ClickHouse and PostgreSQL for the write side: migrations, the writer and the chain, the dedupe map and its fallback read, the governor, `doctor`, `scrub`, `reconcile`; the census writer; the test kit | `Store::connect`; `StoreCmd`; `writer::{Writer, Epoch, Transition, SessionRow, CursorMove}`; `chain::run`; `dedupe::{Map, Seen, KnownId}`; `governor::{run, decide, Signals, State}`; `pg::{collect_lock, relay_id, relays_to_collect, commit_epoch, cursor, wanted, marked_day, job, outbox, governor, relay_status}`; feature `testkit` (`TempDb`) | store | v0.1 | 5,500 |
-| `query` | every read: the query core for CLI, API, web, relay and MCP; read paths and budgets; `bigbrotr sql` | `Query::{meta, event, events, count, sightings, coverage, presence, relay, relays, checks, sessions, author, stats, status, config}`; `sql::run(statement, format)` | serve | v0.3 | 1,500 |
-| `serve` | the read surfaces: HTTP with OpenAPI, web pages, access modes; later archive relay and MCP | `ServeCmd`; `http`; `web`; `relay`; `mcp` | serve | v0.3 | 2,500, plus web 3,500 |
-| `census` | discovery, the alias test (validation step 4), checks, write probe, NIP-66 build and outbox delivery; it calls `net::validate` for steps 1 to 3 | `CensusCmd`; `monitor::Check`; `nip66::build`; `outbox::deliver` | census | v0.4 | 2,500 |
-| `jobs` | heavy and periodic work under the governor: jobs per insert day, compaction, backup, restore, import, export, prune, graph | `JobsCmd`; `stats` (SQL files); `import`; `export`; `backup`; `prune`; `graph` | data | v0.3 | 4,000 |
-| `replay` | fake relays on real sockets, with hostile modes, for tests and the load test; never in the binary or the image | `bigbrotr-replay` CLI with `loadtest`; `Server::spawn(Config) -> Handle`; `Hostile` | measure | v0.1 | 300 |
-| `bigbrotr` | the binary and its library: CLI, reading of `bigbrotr.toml`, the `collect` role that joins net and store, admission stage, scheduler, status | `config::{Config, Derived}`; `collect::run`; `admit`; `scheduler`; `status`; `main.rs` | app | v0.1 | 3,000 |
+| `core` | types that cross lanes; strict parse and verification of an event; per-kind policy; byte permits; canonical URLs; the refusal class; NIP-19 and coordinates; the relay life cycle rule; the documents that the CLI and HTTP share; signing. No network, no disk, not async. | `Event`, `EventId`, `PubKey`, `Kind`, `RelayId(u32)`, `SessionId(u64)`, `RelayUrl`, `Window`, `Class`; `Received`; `parse`; `verify::{admit, Admitted, Reject}`; `Method`; `Level`, `KindPolicy`; `permit::{Pool, Permit, Credit}`; `url::canonical`; `refusal::{Refusal, Pause}`; `nip19::{decode, Input, Coordinate}`; `relay_state`; `doc::{StatusDoc, EventDoc, SightingsDoc, RelaysDoc, RelayDoc, …}`; `sign::Signer` | core | v0.1 | 2,000 |
+| `net` | everything that talks to a relay: dial guard, one actor per relay, the per-address table, message codec, live, REQ walk, NIP-77 client, validation steps 1 to 3, SOCKS5, AUTH, sending signed events, the `User-Agent` | `dial::Guard`; `addr::Table`; `actor::{spawn(relay, url, Limits, Pool, Sink) -> Handle, Handle, Report, SessionEnd, Sink}`; `msg::{RelayMsg, ClientMsg}`; `walk::Walk`; `neg::Client`; `neg::ServerSet`; `validate`; `publish(url, bytes) -> Ack` | net | v0.1 | 3,800 |
+| `store` | ClickHouse and PostgreSQL for the record and its safety: migrations, the writer and the chain, the dedupe map and its fallback read, the governor, `doctor`, `scrub`, `reconcile`; the registry rows; backup with its manifest, `backup verify`, restore; `prune`; compaction; the repair after an unclean stop; the reader users and the `bb.*` views (migrations); the key reads behind `event` and `relay` (the `bb.*` lookup views); `bigbrotr sql`; the census writer; the test kit | `Store::connect`; `StoreCmd`; `writer::{Writer, Epoch, Transition, SessionRow, CursorMove}`; `chain::run`; `dedupe::{Map, Seen, KnownId}`; `governor::{run, decide, Signals, State}`; `backup::{run, verify, restore, Manifest}`; `prune`; `compact`; `lookup::{event, sightings, presence, relay, relays, sessions}`; `sql::run(statement, format)`; `pg::{collect_lock, relay_id, relays_to_collect, commit_epoch, cursor, wanted, marked_day, job, outbox, governor, relay_status, alerts}`; `canon` (the relay map, its dictionary and `relay alias`); feature `testkit` (`TempDb`) | store | v0.1 | 7,900 |
+| `query` | the query core for the CLI, the API, the web and the relay: read paths, budgets, cursors, presence and denominators, the statistics questions mapped to their tables, the cut and `as_of`, the arrival walk, the resolver of the web box; NIP-50 later | `Query::{meta, event, events, count, sightings, coverage, relay, relays, checks, sessions, author, stats, status, config, resolve}`; `Filter`, `Budget`, `Page`, `Cursor` | serve | v0.4 | 2,100 |
+| `serve` | the read surfaces: HTTP with OpenAPI, web pages, access modes, tokens, the signed cookie, quotas; later the archive relay | `ServeCmd`; `http`; `web`; `access`; `relay` | serve | v0.6 | 2,500, plus web 3,700 |
+| `census` | the life cycle loop and validation (v0.3); discovery, the alias test (validation step 4), checks, write probe, NIP-66 build and outbox delivery (v0.5); it calls `net::validate` for steps 1 to 3 | `CensusCmd`; `cycle::run`; `monitor::Check`; `nip66::build`; `outbox::deliver` | census | v0.3 | 2,600 |
+| `jobs` | heavy and periodic work on derived data under the governor: jobs per insert day and their replay rules, rebuilds, the coverage and loss tables, import, export, `keep`, `refetch`, graph | `JobsCmd`; `stats` (SQL files); `import`; `export`; `keep`; `refetch`; `graph` | data | v0.4 | 3,300 |
+| `replay` | fake relays on real sockets, with hostile modes and a served log, for tests and the load test; never in the binary or the image | `bigbrotr-replay` CLI with `loadtest`; `Server::spawn(Config) -> Handle`; `Hostile`; `ServedLog` | measure | v0.1 | 400 |
+| `bigbrotr` | the binary and its library: CLI, `init`, reading of `bigbrotr.toml`, the text renderers of the documents, status and the alert rules, the `maintain` loop, keys; in `src/collect/` the `collect` role that joins net and store, the admission stage, the scheduler | `config::{Config, Derived}`; `init`; `render`; `status`; `alerts`; `maintain`; `key`; `collect::{run, admit, scheduler}`; `main.rs` | app; `src/collect/` in lane collect | v0.1 | 4,100 |
 
-The sum is about 24,300 lines; without `replay` (never in the binary), the product is about 24,000 lines of Rust without the web templates, with an uncertainty of × 1.5 (estimate).
+The sum is about 32,400 lines with `replay` and the web; without `replay` (never in the binary) and without the web templates, the product is about 28,300 lines of Rust, with an uncertainty of × 1.5 (estimate). Job SQL under `crates/jobs/sql/` (the analytics tables of v0.8 included) and migrations are not counted.
+
+Release: v0.1 (core, net, store, replay, bigbrotr); v0.3 (census); v0.4 (query, jobs); v0.6 (serve).
+
+Decides: —
+
+<a id="per-release"></a>
+### What each release adds in code
+
+| Release | Crates and modules added | Product lines added (estimate) | Product lines at the close (estimate) |
+|---|---|---|---|
+| v0.1 + v0.2 | `core` (parse, verify, levels, permits, URL rules, refusal class), `net` (dial, actor, live, REQ walk, NIP-77 client with `remote_ids`, per-address table), `store` (writer, chain, dedupe map, governor, doctor, scrub, reconcile), `bigbrotr` (CLI skeleton, config, status; `collect`, admission, scheduler with the spot checks, the `restricted` set and the live pause rule), `replay` | 11,400 | 11,400 |
+| v0.3 keep | `core::{nip19, relay_state, doc}` (the v0.3 documents); `net::validate`; `store::{backup, prune, compact, lookup, sql, canon}`, the registry rows, the relay map (the identity map until aliases exist), the repair after an unclean stop, the locator rebuild, the reader user and the base views; `census` (the minimal loop with the canary); `bigbrotr::{init, render, alerts, maintain, key}` (`key`: the identity key file that `init` makes; `status` with the verdict and the setup gaps), collect's `checks` rows, the live-first socket rule, the commands `event`, `relay show` (with `--checks`), `relay list`, `sql`, `backup`, `backup verify`, `restore`, `prune --before` | 5,700 | 17,100 |
+| v0.4 read | `query` (all but search, with `as_of` and the coverage of each document); `jobs` (job per insert day, statistics and coverage tables with their failed windows, rebuilds, import, export, `keep`); the `by_arrival` locator; `core::doc` (the v0.4 documents); the commands `author`, `coverage`, `stats` (all but `delay`), `query`, `export`, `import`, `relay alias`. Outside the binary: the corpus converter `gates/corpus-export/` (DuckDB SQL) | 5,300 | 22,400 |
+| v0.5 observatory | `census` (discovery, alias test, every check, write probe, NIP-66); `net::{socks, auth}`; `core::sign`; `jobs::refetch`, the loss table, the second statistics set (`delay_first`, `relay_lag`, `relay_loss_month`); `store::prune` (by kind, author, id, provenance); the commands `key`, `relay check`, `stats delay`, `refetch`, the monitor-only installation | 3,100 | 25,500 |
+| v0.6 surfaces | `serve` (HTTP, OpenAPI, access, tokens, cookie, quotas); the web pages (3,700 lines of Rust and templates, counted apart); the `reader_public` migration | 1,800 | 27,300 |
+| v0.7 to v0.10 | v0.7 settles the formats and reviews; v0.8 analytics as job SQL; v0.9 `serve::relay`, `query::search`; v0.10 `jobs::graph` | 1,000 | 28,300 |
+
+v0.3, the first stage that installs, has no query core, no HTTP server and no web code: its reads are the `bb.*` lookup views (`event`, `relay`) and SQL. That keeps the stage that settles the physical layout small: 5,700 lines added (estimate). Job SQL is not counted, so the statistics tables that moved to v0.4 (`follows`, `relay_list`, `author_relay`) move no Rust line.
 
 ```text
 Cargo.toml, Cargo.lock, rust-toolchain.toml      lock deps
 crates/{core,net,store,query,serve,census,jobs,replay,bigbrotr}/
 crates/{core,net}/fuzz/                           cargo-fuzz projects, outside the workspace
+crates/<crate>/schemas/                           committed JSON Schemas of the settled documents whose type the crate defines
 crates/jobs/sql/                                  job SQL, one file per table and step
-migrations/clickhouse/, migrations/postgres/      lock schema; SCHEMA.md generated
-deploy/                                           Compose pieces per role; observe profile
-config/                                           example bigbrotr.toml, relay lists of the presets
-tests/load/, tests/acceptance/                    load test (run), crash drill (crash-drill); owner-held release checks
-gates/                                            studies before a freeze (for example gates/density/run)
+migrations/clickhouse/, migrations/postgres/      lock schema; SCHEMA.md generated and committed
+deploy/                                           Compose pieces per role; optional observe and proxy profiles
+config/                                           example bigbrotr.toml, seeds.txt, cdn-ranges.txt, tracer-relays.txt
+tests/load/, tests/acceptance/                    load test (run), crash drill (crash-drill); held-out release checks, the oracles, run vX.Y
+gates/                                            studies that inform the layout before the v1.0 freeze (gates/density/run); the seed and CDN range builder (gates/seeds/); the corpus converter (gates/corpus-export/)
 compose.yaml                                      the development engines of the tests and the gate
-docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md, reference/ (generated)
+docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md
 tools/                                            gate, hooks/pre-push, longrun, status, merge-train, promote, next, tick, profile, signs, publish-issues
 ```
 
@@ -105,20 +132,21 @@ tools/                                            gate, hooks/pre-push, longrun,
 // crates/bigbrotr/src/main.rs: parse, dispatch, map errors to exit codes
 #[derive(clap::Parser)]
 enum Cli {
-    Collect(CollectArgs),
-    #[command(flatten)] Store(bigbrotr_store::StoreCmd),     // migrate, doctor, scrub, reconcile
-    #[command(flatten)] Census(bigbrotr_census::CensusCmd),  // v0.4
-    #[command(flatten)] Serve(bigbrotr_serve::ServeCmd),     // v0.3
-    #[command(flatten)] Jobs(bigbrotr_jobs::JobsCmd),        // maintain, backup, restore, import, export, prune
-    Config(ConfigArgs), Status(StatusArgs), Health(HealthArgs), Relay(RelayArgs),
+    Collect(CollectArgs), Maintain(MaintainArgs),
+    #[command(flatten)] Store(bigbrotr_store::StoreCmd),     // migrate, doctor, scrub, reconcile, backup, restore, prune, sql
+    #[command(flatten)] Census(bigbrotr_census::CensusCmd),  // v0.3
+    #[command(flatten)] Jobs(bigbrotr_jobs::JobsCmd),        // v0.4: export, import, keep; v0.5: refetch
+    #[command(flatten)] Serve(bigbrotr_serve::ServeCmd),     // v0.6
+    Init(InitArgs), Config(ConfigArgs), Status(StatusArgs), Event(EventArgs), Key(KeyArgs),
+    Relay(RelayArgs),   // list, show (--checks, --sessions), add, block, probe; alias v0.4; check v0.5
 }
 ```
 
 A new lane touches the binary in one place (its flatten line) and Compose in one line.
 
-Release: v0.1 (core, net, store, replay, bigbrotr); v0.3 (query, serve, jobs); v0.4 (census).
+Release: v0.1 (core, net, store, replay, bigbrotr); v0.3 (census); v0.4 (query, jobs); v0.6 (serve).
 
-Decides: C-CODE-1, C-CODE-7 (lanes grow with the roles; `jobs` is its own crate from v0.3, so no path moves halfway).
+Decides: C-CODE-1, C-CODE-7 (lanes grow with the roles; each crate joins whole, so no path moves halfway).
 
 <a id="dependency-rules"></a>
 ## Dependency rules
@@ -131,7 +159,7 @@ Seven rules. The test `crates/bigbrotr/tests/layers.rs` checks each one as the t
 4. Role crates (`census`, `serve`, `jobs`) do not depend on each other. They meet only through PostgreSQL rows.
 5. Only `store::Writer` writes `events` and `sightings` ([Roles and processes](#roles)). The check is also in the engine permissions.
 6. `replay` does not use the `net` codec: a bug on both sides of a connection would be invisible.
-7. Only `store`, `query` and `jobs` depend on an engine client crate (`clickhouse`, `tokio-postgres`). The other crates use two doors: `Writer::commit(Epoch)` and `Query`. Analytics SQL lives in files under `crates/jobs/sql/`, never inline in Rust. No Rust trait abstracts the engine: one implementation behind a trait costs and proves nothing. An engine change stays inside three crates, the migrations and the `bb.*` views.
+7. Only `store`, `query` and `jobs` depend on an engine client crate (`clickhouse`, `tokio-postgres`). The other crates use two doors: `Writer::commit(Epoch)` and `Query` (with `store::lookup` and `store::sql` for the v0.3 reads). Analytics SQL lives in files under `crates/jobs/sql/`, never inline in Rust. No Rust trait abstracts the engine: one implementation behind a trait costs and proves nothing. An engine change stays inside three crates, the migrations and the `bb.*` views.
 
 | Rule | What the machine checks now | Test |
 |---|---|---|
@@ -144,7 +172,7 @@ Seven rules. The test `crates/bigbrotr/tests/layers.rs` checks each one as the t
 Parts with no machine check yet:
 
 - Rule 3, "fuzzed": the issue that adds the first fuzz target adds the check that each public parser of `core` has a target ([Fuzzing](#fuzz)).
-- Rule 7, "analytics SQL lives in `crates/jobs/sql/`, never inline": the issue that creates `crates/jobs` (v0.3) adds a test that fails on a SQL `SELECT … GROUP BY` string literal in a `.rs` file of `jobs`.
+- Rule 7, "analytics SQL lives in `crates/jobs/sql/`, never inline": the issue that creates `crates/jobs` (v0.4) adds a test that fails on a SQL `SELECT … GROUP BY` string literal in a `.rs` file of `jobs`.
 - Rule 7, "no Rust trait abstracts the engine": a design rule for review; no machine checks it.
 
 The tests read `cargo metadata` and the source files, and compare them with hand-written tables, the source of truth, not the manifests and sources they check. A new crate, edge or writer file changes the tables under the `plan` lock.
@@ -222,8 +250,8 @@ pub struct RelayId(pub u32);                 // never reused, also after a resto
 pub struct SessionId(pub u64);
 pub struct Event { pub id: EventId, pub pubkey: PubKey, pub created_at: u64, pub kind: Kind,
                    pub tags: Vec<Vec<String>>, pub content: String, pub sig: [u8; 64] }
-pub enum Level { Full, Lean, Meta, Skip }    // storage level per kind
-pub struct KindPolicy { /* ranges of kinds -> Level, plus the default */ }
+pub enum Level { Full, Lean, Meta, Skip }    // storage level per kind; stored as meta = 10, lean = 20, full = 30; skip stores nothing
+pub struct KindPolicy { /* kinds, ranges, the `encrypted` group, classes -> Level, plus the default */ }
 impl KindPolicy { pub fn level(&self, k: Kind) -> Level; }
 pub enum Method { Live, Req, Neg, Import }
 pub enum Access { Anon, Auth }               // store writes (Method, Auth) as the reserved live_auth, req_auth, neg_auth
@@ -238,22 +266,33 @@ pub mod permit {
     pub struct Permit;   // held from socket read to acknowledged epoch; Drop returns the bytes
     pub struct Credit;   // set by the governor every 10 s
 }
+/// "The relay refused us": HTTP 429 or 403 on the upgrade, 503 with Retry-After (without it: a failed round),
+/// CLOSED rate-limited:, a rate NOTICE.
+/// One class for collect and census; it sets a per-host pause and never changes health.
+pub mod refusal { pub enum Refusal { Http(u16), ClosedRateLimited, Notice } pub struct Pause { pub until_ms: i64 } }
+/// Every id form a person pastes: hex, note1, nevent1, npub1, nprofile1, naddr1, kind:pubkey:d.
+pub mod nip19 { pub enum Input { Event(EventId), Author(PubKey), Address(Coordinate), Hex(EventId) } pub fn decode(s: &str) -> Result<Input, Bad>; }
+/// The documents of docs/spec/api.md#documents: one Rust type per schema, serde and schemars.
+/// The CLI renders text from them; serve writes them as JSON; neither adds a fact.
+pub mod doc { pub struct EventDoc { /* … */ } pub struct StatusDoc { /* … */ } /* one per schema */ }
 ```
 
 ```rust
 // crates/net/src/actor.rs: net knows sockets and Nostr messages, never a database
-/// What an actor sends to collect: copies, the NIP-77 lists, and the end of each session.
+/// What an actor sends to collect: copies, the NIP-77 lists, refusals, and the end of each session.
 pub enum Report {
     Copy(Received),
     Need { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: the relay has them, we did not see them there
     Have { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: we saw them there, the relay no longer has them
+    Refused { relay: RelayId, refusal: refusal::Refusal, retry_after_s: Option<u32> },
     SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions)
 }
 pub type Sink = tokio::sync::mpsc::Sender<Report>;
 pub struct Limits { pub live_per_s: u32, pub burst: u32, pub message_max: usize, pub neg_message_max: usize,
                     pub silent_s: u32, pub invalid_max: f32 }
 /// One actor per relay: live REQ, then history (NIP-77 or a paged REQ walk) when the scheduler gives it a window.
-/// Without a permit it stops reading its socket; TCP slows only that relay.
+/// Without a permit it stops reading its socket; a pause longer than the live pause limit ends the live session
+/// at the instant reading stopped, and recovery asks the gap again ([collect.md#live](collect.md#live)).
 pub fn spawn(relay: RelayId, url: RelayUrl, limits: Limits, pool: permit::Pool, sink: Sink) -> Handle;
 impl Handle {
     pub fn history(&self, w: Window, class: Class, session: SessionId);   // from the scheduler, with credit
@@ -268,7 +307,7 @@ pub struct Epoch { /* rows built only through the methods below; constructors pr
 impl Epoch {
     pub fn push(&mut self, a: Admitted, seen: Seen);                         // a body (when new) and its sighting
     pub fn push_announced(&mut self, id: dedupe::KnownId, relay: RelayId, session: SessionId);  // a `neg` sighting
-    pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back`, from an `ok` NIP-77 session
+    pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back`, from an `ok` audit session (v0.5)
     pub fn push_session(&mut self, s: SessionRow);                            // the open row or the final row
     pub fn push_cursor(&mut self, c: CursorMove);                             // history position, `pinned`, wanted rows deleted
 }
@@ -286,7 +325,7 @@ pub mod dedupe {
 `push_announced` takes a `KnownId`, which only the dedupe map builds for an id whose body is stored or in an open epoch. So a `neg` sighting without a verified body cannot be written: "no sighting before its body" holds by type, like `Admitted`.
 
 ```rust
-// crates/bigbrotr/src/collect.rs: the only point where net and store meet
+// crates/bigbrotr/src/collect/mod.rs: the only point where net and store meet
 pub async fn run(cfg: &Derived, store: Store) -> Result<(), Error> {
     let _lock = store.collect_lock().await?;                    // pg_try_advisory_lock; exit 1 when taken
     let pool = permit::Pool::new(cfg.collect.live_bytes, cfg.collect.history_bytes);
@@ -299,6 +338,12 @@ pub async fn run(cfg: &Derived, store: Store) -> Result<(), Error> {
 ```
 
 The byte permit travels with the copy from the socket to the acknowledged epoch. It is the flow-control mechanism, which is why `Permit` is in `core` ([flow.md](flow.md)).
+
+The read doors. At v0.3 the commands `event`, `relay show` and `relay list` call `store::lookup`, which runs the `bb.*` lookup views as `reader` and fills a `core::doc` type; `bigbrotr sql` calls `store::sql::run`. From v0.4 `query::Query` calls the same `store::lookup` functions for those reads and adds the other read paths, budgets and cursors; the CLI commands then call `Query`. A read is written once.
+
+Release: v0.1 (core, net, store doors); v0.3 (the read doors through `store::lookup`); v0.4 (the query core).
+
+Decides: —
 
 <a id="admitted"></a>
 ### The Admitted type
@@ -322,7 +367,7 @@ pub fn admit(r: &Received, policy: &KindPolicy, fingerprint: impl Fn(&EventId) -
 The closure is the dedupe map lookup: `core` stays without I/O, and an id the map does not know, or knows without a fingerprint, gets the full check.
 
 - `Admitted` has no public constructor, no `Default`, no `Deserialize`, and no `From<Event>`.
-- `Reject` carries the reason from the closed list of [collect.md#verification](collect.md#verification) (`too_large`, `bad_json`, `duplicate_key`, `missing_field`, `bad_field`, `bad_id`, `bad_sig`), plus `Skipped`, which is counted but is not an error. A rejected message leaves no row, only a counter per relay and reason. `out_of_filter` is decided by the admission stage of `bigbrotr`, which knows the session filter.
+- `Reject` carries the reason from the closed list of [collect.md#verification](collect.md#verification) (`too_large`, `bad_json`, `duplicate_key`, `missing_field`, `bad_field`, `bad_id`, `bad_sig`), plus `Skipped`, which is counted but is not an error. A rejected message leaves no row, only a counter per relay and reason. `out_of_filter` is decided by the admission stage of `bigbrotr::collect`, which knows the session filter.
 - BigBrotr verifies with `sha2` and `secp256k1` directly. It uses no verification cache of any library: a cache in a Nostr library passed forged events (RUSTSEC-2026-0224).
 - A differential test compares `admit` with the verification of the `nostr` crate, a dev-dependency only, on generated events and pathological cases (JSON escapes, U+2028, large numbers in `created_at`, empty tags, non-normalized Unicode, kind 65,536 and `created_at` −1 refused). The two must agree on every input.
 
@@ -333,33 +378,45 @@ Decides: R-21, R-20 (the fingerprint path in the type), R-26 (the reject reasons
 <a id="codemap"></a>
 ## Where each capability lives
 
-One capability is one module with its name. The table becomes `docs/CODEMAP.md` with the real paths, and a test checks that each path exists.
+One capability is one module with its name. The table becomes `docs/CODEMAP.md` with the real paths, written by hand, and a test checks that each path exists.
 
 | Capability | Module | Role | Release |
 |---|---|---|---|
-| Actors, live, REQ walk, NIP-77 client | `net::{actor, live, walk, neg}`, `bigbrotr::collect` | collect | v0.1 live; v0.2 history; v0.4 NIP-77 on every relay that has it |
-| Dial guard | `net::dial` | collect, census | v0.1 |
-| Admission: verification, levels | `core::verify`, `core::KindPolicy`, `bigbrotr::admit` | collect | v0.1; levels v0.2 |
+| Actors, live, REQ walk, NIP-77 client | `net::{actor, live, walk, neg}`, `bigbrotr::collect` | collect | v0.1 live; v0.2 history (paged REQ and NIP-77); v0.3 every relay of the registry, live first under the memory share |
+| collect's evidence for the census: one `checks` row per new connection (`collect-v1`) | `bigbrotr::collect`, `store::writer` | collect | v0.3 |
+| Dial guard, `User-Agent` | `net::dial` | collect, census | v0.1; `User-Agent` v0.3 |
+| Per-address limits, the CDN exemption from the shipped `config/cdn-ranges.txt` | `net::addr` | collect, census | v0.2; the range file v0.3 |
+| Refusal class and the shared pause | `core::refusal`, `store::pg` (`relay_status`) | collect, census | v0.2 |
+| Admission: verification, levels, the `encrypted` group | `core::verify`, `core::KindPolicy`, `bigbrotr::collect::admit` | collect | v0.1; levels v0.2 |
 | Dedupe map, wanted | `store::{dedupe, pg}` | collect | v0.2 |
-| Write chain, epochs, cursors | `store::{writer, chain, pg}` | collect | v0.1 |
+| Write chain, epochs, cursors | `store::{writer, chain, pg}` | collect | v0.1; `by_arrival` in the `events` step v0.4 |
 | Byte permits, governor, per-relay limits | `core::permit`, `store::governor`, `net::actor` | collect | v0.2 |
-| Scheduler: windows, fairness, age bands, audit | `bigbrotr::scheduler` | collect | v0.2; v0.4 |
+| Scheduler: windows, fairness, spot checks, the `restricted` set, revisits, audit | `bigbrotr::collect::scheduler` | collect | v0.2; audit v0.5 |
 | migrate, doctor, scrub, reconcile | `store::cmd` | CLI, migrate | v0.1 to v0.2 |
-| URL rules, relay registry | `core::url`, `store::pg` | collect, CLI, census | v0.1 canonical form of listed URLs; v0.3 URL rules v1 and registry |
-| Relay state and health rule (life cycle thresholds) | `core::relay_state` | census; collect when census is off | v0.1 (collect applies it); v0.4 (census) |
-| Read-only SQL (user, views) | `migrations/`, `query::sql` | ClickHouse, CLI | v0.3 |
-| Query core, HTTP API, web | `query`, `serve::{http, web}` | serve | v0.3 |
-| Jobs per insert day, compaction | `jobs::stats`, `crates/jobs/sql/` | maintain | v0.3 first set; v0.4 second set |
-| Import (corpus, JSONL, exports) | `jobs::import` | CLI | v0.3 corpus; v0.4 exports and JSONL |
-| Backup, restore | `jobs::backup` | maintain, CLI | v0.3 |
-| Status, metrics, alerts | `bigbrotr::status`, `*/metrics.rs`, `deploy/observe/` | all | v0.2; v0.3 observe profile |
-| Candidate validation, steps 1 to 3 ([census.md#validation](census.md#validation)) | `net::validate` (the attempt) and `store::pg` (the candidate and registry rows) | collect when census does not run, census, CLI `relay add` | v0.3 |
-| Discovery, the alias test, checks, write probe | `census::{discover, alias, monitor, probe}` | census | v0.4 |
-| NIP-66 publishing | `core::sign`, `census::{nip66, outbox}` | census | v0.4 |
-| Tor | `net::socks` | collect, census | v0.4 |
-| Export, prune | `jobs::{export, prune}` | CLI, maintain | v0.4 |
-| Archive relay, NIP-50, MCP | `serve::{relay, mcp}`, `net::{msg, neg::ServerSet}`, `query::search` | serve | v0.7 |
-| Graph, ranking, NIP-85 | `jobs::graph`, `census::nip85` | maintain, census | v0.8 |
+| URL rules, relay identity | `core::url` | collect, CLI, census | v0.1 rules; settled at the v0.2 close; frozen at v1.0 |
+| Relay map (`relay_canon`, the `canon` dictionary, the version in the cut), `relay alias` | `store::canon`, `migrations/` | maintain, CLI | v0.3 (the map, identity until aliases exist); v0.4 (`relay alias`, `RelayMapCycle`) |
+| Relay registry, candidate validation steps 1 to 3 ([census.md#validation](census.md#validation)) | `net::validate` (the attempt), `store::pg` (the rows), `census::cycle` | census, CLI `relay add` | v0.3 |
+| Relay state and health rule (life cycle) | `core::relay_state`, `census::cycle` | census only | v0.3 |
+| Backup with its manifest, `backup verify`, restore | `store::backup` | maintain, CLI | v0.3 |
+| Compaction, the repair after an unclean stop | `store::compact`, `bigbrotr::maintain` | maintain | v0.3 |
+| `prune` | `store::prune` | CLI | v0.3 (`--before`); v0.5 (kind, author, id, provenance) |
+| Status, alert rules, notify URL, heartbeat | `bigbrotr::{status, alerts, maintain}`, `*/metrics.rs`, `deploy/observe/` (optional) | all; maintain evaluates | v0.2 status; v0.3 verdict, setup gaps, alerts |
+| Read-only SQL (users, views) | `migrations/`, `store::sql` | ClickHouse, CLI | v0.3 (`reader`); v0.6 (`reader_public`) |
+| NIP-19 inputs and coordinates | `core::nip19` | CLI, serve | v0.3 |
+| Documents and their text; the committed schemas of the settled documents | `core::doc`, `bigbrotr::render`; `crates/<crate>/schemas/` | CLI, serve | v0.1 (`doctor/1`); v0.3 |
+| Key reads of `event` and `relay`, the checks page of a relay | `store::lookup` (over the `bb.*` lookup views) | CLI; `query` from v0.4 | v0.3 |
+| Query core: read paths, budgets, presence, denominators, statistics questions, cut, arrival walk, resolver | `query` | CLI, serve | v0.4 |
+| Jobs per insert day, coverage tables, rebuilds | `jobs::stats`, `crates/jobs/sql/` | maintain | v0.4 first set; v0.5 second set and loss |
+| Import, export, `keep` | `jobs::{import, export, keep}` | CLI, maintain | v0.4 |
+| Corpus converter (Python Parquet → export folder) | `gates/corpus-export/` (DuckDB, outside the binary) | the owner, once | v0.4 |
+| Seed list and CDN ranges (`config/seeds.txt`, `config/cdn-ranges.txt`) | `gates/seeds/` (outside the binary: measures the staging instance, fetches the ranges that CDN providers publish) | the project, a refresh PR before each release | v0.3 |
+| `refetch` | `jobs::refetch` | CLI, maintain | v0.5 |
+| Discovery, the alias test, checks, write probe | `census::{discover, alias, monitor, probe}` | census | v0.5 |
+| Keys and NIP-66 publishing | `core::sign`, `bigbrotr::key`, `census::{nip66, outbox}` | census, CLI, `init` | v0.3 (the identity key file that `init` makes); v0.5 (signing, the `key` commands, NIP-66) |
+| Tor, AUTH | `net::{socks, auth}` | collect, census | v0.5 |
+| HTTP API, web, access modes | `serve::{http, web, access}` | serve | v0.6 |
+| Archive relay, NIP-50 | `serve::relay`, `net::{msg, neg::ServerSet}`, `query::search` | serve | v0.9 |
+| Graph, ranking, NIP-85 | `jobs::graph`, `census::nip85` | maintain, census | v0.10 |
 
 Release: as in the table.
 
@@ -372,9 +429,9 @@ Almost everything that goes wrong comes from outside, and it must never become a
 
 | Class | Examples | Behaviour | Where it shows |
 |---|---|---|---|
-| Caused by the relay | wrong signature, `CLOSED`, timeout, message over the limit, broken JSON | never an `Err` to the caller: a session state, a gap marker, a counter | `bigbrotr relay show`, `bb_bigbrotr_admitted_total{result="bad_sig"}` |
+| Caused by the relay | wrong signature, `CLOSED`, timeout, message over the limit, broken JSON, a refusal | never an `Err` to the caller: a session state, a gap marker, a counter, a pause | `bigbrotr relay show`, `bb_bigbrotr_admitted_total{result="bad_sig"}` |
 | Engine, transient | network, timeout, too many parts, ClickHouse down | the epoch is not acknowledged; retry with growing wait; the governor lowers the credit; sockets stop reading | alerts `LiveLagHigh`, `InsertRejected` |
-| Fatal | unknown key in the TOML, migration fingerprint changed, invariant broken | log, exit with code 1 (2 for usage, configuration or schema); Compose or systemd restarts; the alert fires | `RoleDown`, `doctor` |
+| Fatal | unknown key in the TOML, migration fingerprint changed, invariant broken | log, exit with code 1 (2 for usage, configuration or schema); Compose restarts; the alert fires | `RoleDown`, `doctor` |
 
 ```rust
 // crates/net/src/error.rs: one hand-written enum per library crate; std only
@@ -390,7 +447,7 @@ impl std::error::Error for Error { fn source(&self) -> Option<&(dyn std::error::
 ```
 
 - One enum per library crate, explicit variants, no macros, no `thiserror`, no `anyhow`, no `Other(String)`. A caller must tell "retry" from "stop".
-- `main` maps errors to exit codes: 0 ok, 1 runtime or engine error, 2 usage, configuration or schema, 3 a check found a problem, 4 not found ([cli.md](cli.md)).
+- `main` maps errors to exit codes: 0 ok, 1 runtime or engine error, 2 usage, configuration, schema or a request that can never succeed (a too-broad filter), 3 a check found a problem, 4 not found ([cli.md#exit-codes](cli.md#exit-codes)).
 
 Release: v0.1.
 
@@ -402,7 +459,7 @@ Decides: C-CODE-4.
 - JSON lines on stderr; compact text on a terminal. Spans: `epoch{id}`, `session{id, relay, method}`, `job{id}`, `request{id}`.
 - No Nostr bytes in logs: no content, no tags, no relay URL, no NIP-11 field, no `NOTICE` or `CLOSED` text. A relay is its `RelayId`; an event is its id prefix only in debug level. The log helpers accept `RelayId`, ids and counts, not strings from relays. Why: the bytes come from strangers; a log line can carry control characters, terminal escapes, secrets or illegal content.
 - The test `logs_hold_no_relay_bytes` runs the replay server with marker strings in content, tags, URLs, NIP-11 documents, `NOTICE` and `CLOSED` reasons, captures the logs of `collect` and `census`, and fails if any marker appears ([security.md](security.md#logs)).
-- The HTTP request log has method, route template (not the raw path), status, duration, rows read, request id. The client address is logged only at debug level.
+- The HTTP request log has method, route template (never the raw path or the query string: a token in `/login?token=` and the text of the web box are never logged), status, duration, rows read, request id. The client address is logged only at debug level.
 - Issues and commits follow the same rule: refer to strangers' data by id or count.
 
 Release: v0.1.
@@ -415,8 +472,8 @@ Decides: R-52 (no Nostr bytes in logs, written as a test).
 - `prometheus-client` with an explicit registry passed to each crate. No global state; parallel tests do not mix metrics.
 - Each crate has its own `metrics.rs` and registers with the prefix `bb_<crate>_`: no central file that two lanes touch. Names end with the unit (`_seconds`, `_bytes`, `_total`, `_ratio`).
 - No per-relay label: with 20,000 relays that is 20,000 series per metric. Per-relay facts are in the status rows and in SQL.
-- A test regenerates `docs/reference/metrics.md` from the HELP lines and fails if the committed file differs.
-- `/metrics`, `/healthz` and `/readyz` listen on a separate port of each role, on the internal network only. The metric list and the alert rules are in [flow.md](flow.md).
+- The metrics reference is generated, never committed: `bigbrotr schema metrics` writes it from the HELP lines; the gate checks that it builds and that every metric has a HELP line and a unit suffix; the release build publishes it to the documentation site.
+- `/metrics`, `/healthz` and `/readyz` listen on a separate port of each role, on the internal network only. The metric list and the alert rules are in [flow.md](flow.md). Prometheus and the `observe` profile are optional, for graphs; the alerts do not depend on them ([Roles and processes](#roles)).
 
 ```rust
 // crates/store/src/metrics.rs
@@ -437,43 +494,48 @@ Decides: C-CODE-5.
 
 ```text
 migrations/
-  clickhouse/0001_record.sql   -- the v0.1 tables: events, sightings, sessions, transitions, relays, config_log, id_index, tags
+  clickhouse/0001_record.sql   -- the v0.1 tables: events, sightings, sessions, relays, config_log, id_index, tags
   clickhouse/0002_….sql        -- the next release adds its tables in a new file (by_time, by_author at v0.3); forward only
   postgres/0001_record.sql     -- the v0.1 tables: host, relay, cursor, batch, job, session_id
   postgres/0002_….sql          -- v0.2 adds wanted, governor, relay_status, marked_day; and so on per release
-  SCHEMA.md                    -- generated by bigbrotr schema docs; a test checks it is fresh
+  SCHEMA.md                    -- generated by bigbrotr schema docs and committed (one of the two committed generated kinds)
 crates/store/src/migrations.rs -- include_str! of a static list; a test checks the list equals the directory
 crates/jobs/sql/*.sql          -- job SQL next to the crate that runs it
+crates/<crate>/schemas/*.json  -- JSON Schema of each settled document, committed (the other kind); additive changes only, or a plan pull request before v1.0
 ```
 
-- The first migration of each engine holds only the v0.1 tables; each later release adds its tables in a new numbered file. A file is never edited after it is merged. COMMENT is the only schema text, and every column names its codec.
+- The first migration of each engine holds only the v0.1 tables; each later release adds its tables in a new numbered file (the `transitions` table at v0.5, with its first measured rows; the reader user and the base views at v0.3; `reader_public` at v0.6). A file is never edited after it is merged. COMMENT is the only schema text, and every column names its codec.
 - Migrations live at the root, visible to SQL users, under the `schema` lock. The binary embeds them, so an installer needs no source.
 - Each file declares `online` or `heavy`; a test checks that an `ALTER` that rewrites data is declared `heavy` ([deploy.md](deploy.md)).
 - Tests on the migrations: `list_equals_directory`, `every_column_names_a_codec`, `schema_md_is_fresh`, `rewriting_alter_is_declared_heavy`.
+- The settled DDL in code ([data.md#freeze](data.md#freeze), rows of [docs/EXIT.md#v0.2](../EXIT.md#v0.2)): `schema::tables_match_data_md` compares the migrated tables with the DDL of `data.md`; `schema::frozen_ddl_hash` holds two pinned SHA-256 values over the settled DDL items, one pinned at the v0.2 close (logical items) and one at the v0.3 close (physical items). So a pull request that changes a settled item in both the migrations and `data.md` still fails; only the plan pull request that decides the change updates the pinned value. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) leaves both values as they are. The items freeze at v1.0. Two store tests gate the logical settle without a later stage: `schema::src_rows_stay_apart` (rows with `src` 0 and N on one key stay apart after `OPTIMIZE FINAL`, `min(first_seen)` is kept per `src`, one `DELETE … WHERE src = N` removes only N) and `schema::canon_map_equals_merged` (on a fixture, the pair count from address rows through `dictGetOrDefault` equals the count from the merged rows).
+- Settled documents. The JSON Schema of each settled `--json` document is committed in the crate that defines its type, `crates/<crate>/schemas/<name>-<major>.json` (for example `crates/store/schemas/doctor-1.json`), and changes only by adding keys ([api.md#documents](api.md#documents)). The gate generates every schema and fails when a generated schema removes a key of the committed one or changes its type (`schemas::frozen_documents_are_additive`). A document is settled from the release whose held-out script reads it (`bigbrotr.doctor/1` from v0.1, every document from v0.7) and frozen at v1.0. Before v1.0 a change that removes or retypes a key is a plan pull request that updates the committed schema and every consumer; from v1.0 only keys are added.
 - The `bb.*` views have tests on real engines and on their DuckDB form over an export ([api.md](api.md#sql-views)).
-- A rebuild of a table uses a new rebuild number in its insert deduplication tokens: ClickHouse remembers tokens after `TRUNCATE` and `DROP PARTITION` (measured) ([statistics.md](statistics.md)).
+- The job SQL pins the insert block size settings, so a job inserts in the same blocks on every run ([statistics.md](statistics.md)). A rebuild of a table uses a new rebuild number in its insert deduplication tokens: ClickHouse remembers tokens after `TRUNCATE` and `DROP PARTITION` (measured).
 
-Release: v0.1.
+Release: v0.1 (migrations, `doctor-1.json`); v0.2 (the tests of the settled DDL; the logical hash pinned at the close); v0.3 (the physical hash pinned at the close); v1.0 (both frozen).
 
 Decides: C-CODE-6, R-06 (analytics SQL in files), R-18 (rebuild tokens).
 
 <a id="tests"></a>
 ## Test strategy
 
-Each level finds a class of errors that the level below cannot see: a unit test does not see a missing fsync; a load test does not see an edge case of the REQ walk.
+Each level finds a class of errors that the level below cannot see: a unit test does not see a missing fsync; a load test does not see an edge case of the REQ walk; no test written from the product's own output sees that the product drops copies.
 
 | Level | Finds | Where | Engines | When | Blocks |
 |---|---|---|---|---|---|
-| Unit, property | edge cases of pure logic: paging, canonical URLs, levels, shares, guard ranges | `#[cfg(test)]` | none | full gate | the merge |
+| Unit, property | edge cases of pure logic: paging, canonical URLs, levels, shares, guard ranges, NIP-19 | `#[cfg(test)]` | none | full gate | the merge |
 | Differential | verification that differs from the reference library | `crates/core/tests/differential.rs` | none; `nostr` as reference | full gate | the merge |
 | Vectors | a verdict of the verification chain that differs from the held-out list | `crates/core/tests/vectors.rs`, reading `tests/acceptance/data/v0.1-events.jsonl` | none | full gate, and the v0.1 acceptance check | the merge |
 | Fuzz | panic, loop or memory growth on hostile bytes | `crates/{core,net}/fuzz` | none | every night, 25 min per target | opens an issue |
-| Integration | chain order, idempotency, invariants, migrations, user permissions, views, budgets, access modes | `crates/*/tests/*.rs` | real ClickHouse 26.8 and PostgreSQL 18 | full gate, CI | the merge |
-| Replay | actor behaviour with slow, huge, lying relays | `replay::Server::spawn` | real sockets on loopback | full gate, CI | the merge |
-| Conformance | surfaces that answer one filter differently | `serve/tests/conformance.rs` | real engines | full gate, from v0.7 | the merge |
-| Load test L | a bottleneck hidden by a queue; memory growth; reads that slow the writer | `tests/load/run` (`tools/longrun` job `loadtest`) | the Compose stack | longrun | the release |
-| Crash drill | an epoch acknowledged but not on disk | `tests/load/crash-drill` (job `crash`) | stack that loses the page cache | longrun, 20 cycles | the release |
-| Engine tests | full-density month; production disks | `gates/density/run` (job `density`); load test rows on the production disks | a test engine | longrun | the release named below |
+| Integration | chain order, idempotency, invariants, migrations, user permissions, views, budgets, access modes, presence words, documents and their text | `crates/*/tests/*.rs` | real ClickHouse 26.8 and PostgreSQL 18 | full gate, CI | the merge |
+| Replay | actor behaviour with slow, huge, lying, refusing relays | `replay::Server::spawn` | real sockets on loopback | full gate, CI | the merge |
+| Conformance | surfaces that answer one question differently: CLI and HTTP documents (v0.6), relay and HTTP (v0.9) | `serve/tests/conformance.rs` | real engines | full gate, from v0.6 | the merge |
+| Load test L | a bottleneck hidden by a queue; memory growth; reads that slow the writer; a copy that the replay server served and the record lacks | `tests/load/run` (`tools/longrun` job `loadtest`) | the Compose stack | longrun | the release |
+| Crash drill | an epoch acknowledged but not on disk; a locator or statistics row lost with it | `tests/load/crash-drill` (job `crash`) | stack that loses the page cache | longrun, 20 cycles | the release |
+| Engine tests | full-density month, many months, target disks | `gates/density/run` (jobs `density`, `multimonth`); load test rows on the target disk class | a test engine | longrun | the v1.0 tag; before it, a study result informs the layout and blocks nothing |
+| Soak | slow defects: memory growth, refusals, drift | staging, the newest green build of `dev` ([The soak on staging](#staging)) | the staging stack and real relays | all the time | nothing: it opens issues |
+| Oracle | the record misses what real relays served; a history session claims coverage it does not have | `tests/acceptance/` (held-out scripts with an independent client, no product code) | the running stack and real relays | release close | the tag |
 | Acceptance | the product does not do what the release promises | `tests/acceptance/` | the running stack | release close | the tag |
 
 Rules for every test:
@@ -481,6 +543,10 @@ Rules for every test:
 - A test names its property and its independent source of truth. An expected value copied from the code's output repeats the code.
 - No sleep and no clock assertion in gate tests. Time is injected (a fake clock in `core`); waits are on events.
 - No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test with its own `t_<unix>_<random>` database; the full gate drops those older than 24 h.
+
+Release: v0.1.
+
+Decides: —
 
 <a id="integration"></a>
 ### Integration with real engines
@@ -508,7 +574,45 @@ async fn chain_stops_between_inserts() {
 }
 ```
 
-Integration tests with fixed names: `chain_order_events_first`, `epoch_retry_is_idempotent`, `cursor_moves_only_after_ack`, `lean_row_replaced_by_full`, `session_gap_on_failed_epoch`, `known_id_writes_sighting_only`, `unsure_falls_back_to_one_batched_read`, `map_evicts_after_window`, `reader_cannot_write`, `census_cannot_insert_events`, `budget_refuses_before_running`, `count_is_exact_after_replay`.
+Integration tests with fixed names: `chain_order_events_first`, `epoch_retry_is_idempotent`, `cursor_moves_only_after_ack`, `lean_row_replaced_by_full`, `session_gap_on_failed_epoch`, `known_id_writes_sighting_only`, `unsure_falls_back_to_one_batched_read`, `map_evicts_after_window`, `reader_cannot_write`, `census_cannot_insert_events`, `collect_never_writes_relay_state` (v0.3), `backup_verify_restores_counts` (v0.3), `text_renders_from_document` (v0.3), `presence_words_match_bb_presence` (v0.3), `budget_refuses_before_running` (v0.4), `count_is_exact_after_replay` (v0.4), `stats_as_of_after_rebuild` (v0.4), `coverage_tables_equal_sessions` (v0.4), `relay_map_undo` (v0.4, the undo test of [data.md#canonical](data.md#canonical), through `bigbrotr relay alias <url> --none`), `stats_replay_rules` (v0.4, the replay rules r1 to r7 of [statistics.md#replay](statistics.md#replay)), `arrival_walk_survives_locator_skip` (v0.4, [api.md#arrival](api.md#arrival)), `loss_table_equals_audit_rows` (v0.5: `relay_loss_month` equals `transitions`, `retention` and `sessions.compared` summed directly), `relay_path_vs_subresource` (v0.6), `public_hides_secret_paths` (v0.6), `public_budget_enforced_by_engine` (v0.6), `public_reads_scan_views` (v0.6, both in [api.md#sql-limits](api.md#sql-limits)), `cli_equals_http` (v0.6).
+
+Tests that other files of this specification define, by release. The owner file holds the property; this list is where an implementer finds every name:
+
+| Release | Test | Defined in |
+|---|---|---|
+| v0.2 | `schema::tables_match_data_md`, `schema::frozen_ddl_hash`, `schema::src_rows_stay_apart`, `schema::canon_map_equals_merged` | [SQL and migrations](#migrations), [data.md#freeze](data.md#freeze) |
+| v0.2 | `spot::absent_elsewhere_served_is_inconsistent`, `spot::restricted_never_sampled` (anonymous and authenticated sessions), `probe::broad_filters_refused` (also on a fresh database, with ids held elsewhere) | [collect.md#spot-checks](collect.md#spot-checks), [collect.md#class](collect.md#class) |
+| v0.2 | `presence::restricted_is_unknown` | [collect.md#restricted](collect.md#restricted) |
+| v0.2 | `live::no_thrash_above_bucket` | [collect.md#live](collect.md#live) |
+| v0.2 | `governor::sole_source_closes_first` | [flow.md#governor](flow.md#governor) |
+| v0.3 | `relays::live_first_under_memory` | [collect.md#relays](collect.md#relays), [config.md](config.md) |
+| v0.3 | `evidence::collect_rows_are_checks` | [collect.md#backoff](collect.md#backoff) |
+| v0.3 | `governor::prune_under_history_guard`, `disk::auto_value` | [flow.md#disk](flow.md#disk) |
+| v0.3 | `alerts::every_rule_has_fix_and_anchor` | [flow.md#alerts](flow.md#alerts) |
+| v0.3 | `backup_expiry_keeps_bases` | [deploy.md#backup](deploy.md#backup) |
+| v0.3 | `init::golden_files` (every flag combination byte-identical to its golden copy, with the machine facts and the clock fixed; the lines for kinds 5 and 62 with their comment when `--kinds` holds a replaceable or addressable kind and with `--store meta`; `--provenance off` the one file with a warning by design), `init::refuses_below_smallest_memory` (3.4 GB available: exit 2, no file; `--force` writes the default file) | [config.md#init-tests](config.md#init-tests) |
+| v0.3 | the outage drill with `collect` running (no relay changes health) | [census.md#exit-tests](census.md#exit-tests), [docs/EXIT.md#v0.3](../EXIT.md#v0.3) row 9 |
+| v0.2 | `spot::depth_limit_keeps_class` | [collect.md#spot-checks](collect.md#spot-checks) |
+| v0.2 | `probe::until_ignored_is_not_paged`, `probe::page_from_short_page` | [collect.md#class](collect.md#class) |
+| v0.2 | `neg::remote_ids` | [collect.md#nip77](collect.md#nip77) |
+| v0.3 | `retry::blocked_403_drops_actor` | [collect.md#backoff](collect.md#backoff) |
+| v0.3 | `host::cli_in_budget` | [collect.md#limits](collect.md#limits) |
+| v0.3 | `start::announcement_pauses_and_resumes` | [collect.md#start-stop-crash](collect.md#start-stop-crash) |
+| v0.3 | `alerts::setup_gaps_do_not_set_verdict` | [flow.md#alerts](flow.md#alerts) |
+| v0.3 | `cycle::one_executor`, `cycle::refused_never_judges`, `cycle::refusing_live_answers`, `cycle::blocked_403_daily`, `cycle::health_needs_answer`, `cycle::collect_rows_by_time`, `cycle::outage_drill` | [census.md#exit-tests](census.md#exit-tests) |
+| v0.3 | `backup_after_killed_piece`, `backup_lock_single_writer` | [deploy.md#backup](deploy.md#backup) |
+| v0.3 | `upgrade_during_backup` | [deploy.md#upgrade](deploy.md#upgrade) |
+| v0.3 | `canon_loader_local_only` | [security.md#secrets](security.md#secrets) |
+| v0.4 | `chain::by_arrival_never_skipped`, `arrival_walk_survives_locator_skip` | [flow.md#epoch](flow.md#epoch), [data.md#locators](data.md#locators) |
+| v0.4 | `relay_map_undo` | [data.md#canonical](data.md#canonical) |
+| v0.4 | `cycle::corpus_undecided_dormant`, `cycle::operator_alias` | [census.md#exit-tests](census.md#exit-tests) |
+| v0.5 | `audit::walk_gone_rows` | [collect.md#audit](collect.md#audit) |
+| v0.5 | `probe::read_back_authenticated` (replay mode `AuthorOnly`) | [census.md#exit-tests](census.md#exit-tests) |
+| v0.6 | `private_requires_token`, `gateway_address_is_not_trusted`, `xff_ignored_from_edge_gateway` | [security.md#public-mode](security.md#public-mode) |
+
+Release: v0.1; the named tests from the release written next to each.
+
+Decides: —
 
 <a id="unit"></a>
 ### Unit and property
@@ -532,24 +636,29 @@ proptest! {
 
 256 generated cases per property (the proptest default). A failing case is shrunk and saved in `proptest-regressions/`, which is committed.
 
+Release: v0.1.
+
+Decides: —
+
 <a id="fuzz"></a>
 ### Fuzzing
 
 Every parser of outside bytes has a fuzz target. The targets run every night in hosted CI, 25 minutes each. A crash opens an issue with the minimized input, which becomes a unit test. The cargo-fuzz projects are outside the workspace (`crates/<crate>/fuzz`) and build with the nightly toolchain only in that job.
 
-No fuzz target exists yet: the `fuzz` job of `ci.yml` skips when no `fuzz` directory exists, and it keeps no corpus. The issue that adds the first fuzz target (`event_parse`, v0.1) also adds, in the same pull request, the cache of each corpus directory (`crates/<crate>/fuzz/corpus/<target>`) between runs in `ci.yml` (`actions/cache`, key per target and run, restore by prefix), and the check of rule 3 "fuzzed" ([Dependency rules](#dependency-rules)). From that issue on, the corpus is kept between runs.
+No fuzz target exists yet: the `fuzz` job of `ci.yml` skips when no `fuzz` directory exists, and it keeps no corpus. The CI issue, which holds the `ci` lock, adds to `ci.yml` the run of every target found under `crates/*/fuzz` and the cache of each corpus directory (`crates/<crate>/fuzz/corpus/<target>`) between runs (`actions/cache`, key per target and run, restore by prefix). An issue that adds a fuzz target adds only the target and the check of rule 3 "fuzzed" ([Dependency rules](#dependency-rules)); it never edits `ci.yml`, so it needs no owner merge.
 
 | Target | Crate | Property | Release |
 |---|---|---|---|
 | `event_parse` | core | no panic; if `parse` accepts, the canonical serialization recomputes the same id; duplicate keys refused | v0.1 |
 | `relay_msg` | net | no panic; no allocation over the message limit | v0.1 |
-| `neg_msg` | net | a malformed NIP-77 message closes the session with an error, never a loop | v0.2 |
 | `url_canonical` | core | `canonical(canonical(u)) == canonical(u)`; no userinfo accepted; no special address accepted | v0.1 |
-| `nip19` | core | no panic; decode then encode gives the input | v0.3 |
-| `http_filter` | query | no panic; every accepted query string and POST body becomes a `Filter` inside the limits | v0.3 |
-| `cursor` | query | no panic; a forged cursor never changes the filter | v0.3 |
-| `nip11_doc` | census | a huge or strange NIP-11 document does not grow memory over the limit | v0.4 |
-| `relay_client_msg` | serve | no panic on `REQ`, `COUNT`, `NEG-OPEN`, `AUTH` frames from a client | v0.7 |
+| `neg_msg` | net | a malformed NIP-77 message closes the session with an error, never a loop | v0.2 |
+| `nip19` | core | no panic; decode then encode gives the input; a coordinate with any `d` value round-trips | v0.3 |
+| `filter_json` | query | no panic; every accepted JSON filter becomes a `Filter` inside the limits | v0.4 |
+| `cursor` | query | no panic; a forged cursor never changes the filter | v0.4 |
+| `nip11_doc` | census | a huge or strange NIP-11 document does not grow memory over the limit | v0.5 |
+| `http_filter` | serve | no panic; every accepted query string and POST body becomes a `Filter` inside the limits; every relay path splits as [api.md#relay-path](api.md#relay-path) says | v0.6 |
+| `relay_client_msg` | serve | no panic on `REQ`, `COUNT`, `NEG-OPEN`, `AUTH` frames from a client | v0.9 |
 
 Release: v0.1 and as in the table.
 
@@ -558,7 +667,7 @@ Decides: C-CODE-10, R-50 (each parser fuzzed every night).
 <a id="replay"></a>
 ### The replay server and hostile relays
 
-`replay` serves an archive as if it were a network of relays: paged REQ, NIP-77, live at a chosen rate, through real WebSocket sockets on loopback. It runs in process in a test (`Server::spawn`) and as a separate image for the load test (`bigbrotr-replay`). It has its own minimal encoding (about 300 lines), using only `core` types, so a framing bug in `net` becomes a red test.
+`replay` serves an archive as if it were a network of relays: paged REQ, NIP-77, live at a chosen rate, through real WebSocket sockets on loopback. It runs in process in a test (`Server::spawn`) and as a separate image for the load test (`bigbrotr-replay`). It has its own minimal encoding (about 300 lines), using only `core` types, so a framing bug in `net` becomes a red test. It writes a served log, one line per copy it sent (`relay`, `id`, `method`, time), which the load test compares with the record ([Load test L](#load-test)).
 
 ```rust
 // crates/bigbrotr/tests/hostile.rs: hostile relays among 40 normal ones
@@ -569,7 +678,8 @@ let net = replay::Server::spawn(replay::Config {
     hostile: vec![ Hostile::Flood { months: 242, per_s: 5_000 }, Hostile::Huge { bytes: 64 << 20 },
                    Hostile::BadSigs { per_s: 10_000 }, Hostile::ForgedCopy, Hostile::Slow { bytes_per_s: 1 },
                    Hostile::SameSecond { events: 600 }, Hostile::Advertise { ids: 1_000_000, serve: false },
-                   Hostile::Malformed, Hostile::NoPong, Hostile::CatchAll { paths: 50 } ],
+                   Hostile::Malformed, Hostile::NoPong, Hostile::Refuse { status: 429, retry_after_s: 120 },
+                   Hostile::DropWhenUnread { buffer: 16_384 }, Hostile::EmptyAnswer, Hostile::HideFromSet ],
 }).await;
 ```
 
@@ -583,44 +693,60 @@ let net = replay::Server::spawn(replay::Config {
 | `SameSecond` | 600 events with one `created_at` | a full page inside one second: saturated gap, then split by kind | v0.2 |
 | `AdvertisePopular` | announces popular ids it does not hold | the random sample of announced ids is not served: `violation`, no `neg` sighting for them | v0.2 |
 | `Advertise` | announces 1 M ids by NIP-77 and serves none | the 20 random announced ids are not served: session marked `violation`; at 1 M wanted it loses its NIP-77 credit; the session never ends `ok` | v0.2 |
+| `HideFromSet` | leaves events out of its NIP-77 set and out of broad `REQ` answers, and still serves them by `ids` | the spot checks (the `have` sample, and the ids held elsewhere for events this installation holds only from other relays) ask them by id; a served one makes the session `inconsistent`, which covers nothing ([collect.md#spot-checks](collect.md#spot-checks)) | v0.2 |
+| `EmptyAnswer` | answers every broad filter with an immediate `EOSE` and serves known ids by `ids` | the spot check finds the known ids missing from the walk: status `inconsistent`, which covers nothing; the probe marks "broad filters refused", also on a fresh database where this installation knows no id of that relay (the probe then asks ids held elsewhere) | v0.2 |
+| `Refuse` | HTTP 429 or 403, or 503 with `Retry-After`, on the upgrade; `CLOSED rate-limited:`; a rate `NOTICE`; and 503 without `Retry-After` | the refusal class: a per-host pause of at least `Retry-After`, shared with census; health unchanged; no retry after 2 s; a 503 without `Retry-After` is a failed connection, not `refused` | v0.2 |
+| `DropWhenUnread` | keeps 16,384 events per subscriber and skips the rest when the client does not read | a live pause longer than the limit ends the live session at the pause (`interrupted`) and recovery asks the gap by `req`; the record has every served event | v0.2 |
 | `Malformed` | duplicate keys, missing fields, wrong types, unknown extra keys | each case rejected with its reason and counted; an extra key is dropped and counted | v0.2 |
 | `NoPong` | stops answering pings on a live socket | two missed answers close it; coverage stops at the last answer | v0.2 |
-| `CatchAll` | answers on any path of one host with the same events | the alias test makes the paths aliases; per-host cap on candidates | v0.4 |
-| `Rebind` | a host name that resolves to a public, then a private address (answers from the fixed table resolver of the guard tests, [census.md#dial-guard](census.md#dial-guard)); a NIP-11 redirect to a private address (served by replay) | the guard connects only to the pinned public address; the redirect is refused ([security.md](security.md#dial-guard)) | v0.1 guard, v0.4 NIP-11 |
+| `CatchAll` | answers on any path of one host with the same events | the alias test makes the paths aliases; per-host cap on candidates | v0.5 |
+| `AuthorOnly` | serves kinds 78 and 30078 only to their authenticated author (NIP-78), and kinds 4 and 1059 only to a party | the write probe reads back on a connection authenticated with the probe key: `stored` and `retained` `ok`, never `missing` (`probe::read_back_authenticated`); collect samples none of these kinds and claims no absence for them ([collect.md#restricted](collect.md#restricted)) | v0.2 (the restricted kinds, `spot::restricted_never_sampled`); v0.5 (the write probe read-back) |
+| `Rebind` | a host name that resolves to a public, then a private address (answers from the fixed table resolver of the guard tests, [census.md#dial-guard](census.md#dial-guard)); a NIP-11 redirect to a private address (served by replay) | the guard connects only to the pinned public address; the redirect is refused ([security.md](security.md#dial-guard)) | v0.1 guard, v0.5 NIP-11 |
 
 The gate and hosted CI run a small version (a few seconds) on generated, signed events (`fixtures::synthetic`), because hosted CI has no copy of the Python corpus. Corpus months (`fixtures::month`) are used only by the load test and the `tools/longrun` jobs on the development VM. The numbers are measured in load test row 5.
 
 The dial guard blocks loopback and private addresses, so a test binary reaches the replay server only when built with the Cargo feature `test-dial`. The feature lets the guard allow loopback and the Compose test network, nothing else. It is never in a release build, and it changes nothing else: a `test-dial` build differs from a release build only in the allow list of the guard. Every test that talks to the replay server uses it, the load test included. The release build job of hosted CI builds without it and checks that the release binary refuses a host name that resolves to 127.0.0.1 with `blocked-address` (a literal loopback URL is already refused by URL rule R10 before any dial; details in [collect.md](collect.md#dial-guard)). The full gate builds no release binary, so it cannot run this check.
 
-Release: v0.1 server (paged REQ and live); v0.2 NIP-77 serving (with the `negentropy` crate, for set reconciliation only); hostile modes as in the table.
+The NIP-77 client (`net::neg`) and the replay server use the same `negentropy` crate, so a gate test cannot see an interoperability bug. That proof comes from real relays: the held-out NIP-77 check of v0.2 ([Tests and exit checks by release](#release-tests)).
+
+Release: v0.1 server (paged REQ and live); v0.2 NIP-77 serving (with the `negentropy` crate, for set reconciliation only) and the served log; hostile modes as in the table.
 
 Decides: C-CODE-11, R-20, R-22, R-23, R-24, R-26, R-30 (test modes).
 
 <a id="load-test"></a>
 ### Load test L
 
-The load test answers one question: does a queue between two stages hide a bottleneck? Its setup, units and the seven rows with their pass values are in [flow.md](flow.md) (load test section): real sockets, real engines, the binary built with `test-dial`, the replay server serving the Python corpus as relays, `memory = "24GB"`, `connections = 3000`, steps at 1, 10, 50 and 100 × live, memory judged on cgroup `memory.current` and `oom_kill = 0`. This section holds the harness and the tests that sit next to the seven rows.
+The load test answers two questions: does a queue between two stages hide a bottleneck, and does any copy get lost under pressure? Its setup and units are in [flow.md](flow.md#load-test): real sockets, real engines, the binary built with `test-dial`, the replay server serving the Python corpus as relays, steps at 1, 10, 50 and 100 × live, memory judged on cgroup `memory.current` and `oom_kill = 0`. The rows and their pass values are in [docs/EXIT.md#load-test](../EXIT.md#load-test): rows 0 to 5 are v0.2 exit rows, rows 6 (`id_index` rebuild) and 7 (`prune --before` under the collection guard) are v0.3 exit rows, because the locator rebuild and `prune --before` are v0.3 mechanisms. This section holds the harness and the tests that sit next to the rows.
 
-Harness: `cargo run --release -p bigbrotr-replay -- loadtest --compose <file> --corpus <dir> --steps 1,10,50,100` against a Compose stack; `tests/load/run` is the `tools/longrun` entry that runs it on the development host and prints `rows_passed <n>`, and `tests/load/crash-drill --cycles 20` prints `acked_epochs_checked <n>`; `--quick` runs a 10-minute profile on a synthetic corpus generated on the spot. The report goes to `target/loadtest/<time>/report.md` with `metrics.parquet`. The product binary has no test code. The copy rates of the rows (23.08 and 35 copies per event) are upper bounds: with aliases merged the corpus has 9.69 sightings per event (measured).
+Harness: `cargo run --release -p bigbrotr-replay -- loadtest --compose <file> --corpus <dir> --steps 1,10,50,100 [--rows 0-5]` against a Compose stack; `tests/load/run` is the `tools/longrun` entry that runs it on the development host and prints `rows_passed <n>`, and `tests/load/crash-drill --cycles 20` prints `acked_epochs_checked <n>`; `--quick` runs a 10-minute profile on a synthetic corpus generated on the spot. The report goes to `target/loadtest/<time>/report.md` with `metrics.parquet`. The product binary has no test code. The copy rates of the rows (23.08 and 35 copies per event) are upper bounds: with aliases merged the corpus has 9.69 sightings per event (measured).
 
-Tests next to the seven rows, with pass values written before measuring:
+Completeness (row 0), at every step: after the step the harness compares the served log of the replay server with `sightings FINAL` (methods `live` and `req`) by its own SQL, not through `doctor`; and for every `ok` history session it requires every event the replay server served in that session's window. Its pass value is row 0 of [docs/EXIT.md#load-test](../EXIT.md#load-test).
 
-| Test | Condition | Pass value | Release |
-|---|---|---|---|
-| Scale | 5,000 registered relays and 2,500 live sockets on the replay server, `connections = 3000`, 1 × live | as row 1 at 1 ×; collector memory under its share and flat over the last 10 min (≤ 1.1 × the first); `oom_kill` 0; per-address start rate respected | v0.3 |
-| Read load | writer at 300 k sightings/s and 20 k events/s; 128 clients of point reads through `serve`; 32 clients of heavy SQL scans as `reader` | the writer keeps its rate (chain p50 under the 2 s epoch); point reads p99 ≤ 200 ms, relays of an event ≤ 500 ms; the heavy scans do not lower the writer rate (the 16-query limit and the CPU share hold) | v0.3 |
-| Public load | `public` mode: anonymous reads from 1,000 client addresses at the per-address limits, writer at 10 × live | live p95 ≤ 5 s; 0 read pauses; every over-budget request refused with 422, 429 or 503, none slower than its budget | v0.4 |
-| Full-density month | one month at 10 G sightings written and read on the engines (the density study); Parquet export and import of that month in several orders (the Parquet round-trip study, on the month the density study wrote) | chain under 50% of the epoch at 1 × live; compaction of the month fits in free disk; the reads of [api.md](api.md#read-paths) within 2 × the corpus values | study before the v0.2 freeze (`gates/density/run`, `tools/longrun` job `density`); repeated in the v0.3 scale test (R-25) |
-| Production disks | rows 1 to 4 and the disk stall test of the engine probe on the production disks | the pass values of the rows | v0.3 |
+Tests next to the rows. A test with an exit row has its pass value there and only there. The column "Wall time" says where a row can sit: a fast row (at most about two hours) is an exit row of its stage; a long row is a row of the v1.0 exit, and no stage waits for it.
+
+| Test | Condition | Pass value | Wall time | `tools/longrun` job | Release |
+|---|---|---|---|---|---|
+| Load test rows 0 to 7 | [flow.md#load-test](flow.md#load-test): steps of 20 min on the replay server, row 3 for 1 h | [docs/EXIT.md#load-test](../EXIT.md#load-test) | fast (replay) | `loadtest` | v0.2 (rows 0 to 5), v0.3 (rows 6 and 7) |
+| Scale | 5,000 registered relays and 2,500 live sockets on the replay server, 1 × live, the computed `connections` | one step of 20 min: [EXIT v0.3](../EXIT.md#v0.3) row 2; the whole test: [EXIT v1.0](../EXIT.md#v1.0); per-address limits respected | one step fast; the whole test long (timeout 12 h) | `scale` | v0.3 (one step); v1.0 (the whole test) |
+| Smallest supported memory | load test rows 1, 3, 4, 7 at `memory = "6GB"`, `--relays seeds:20`, units scaled ([config.md#init-tests](config.md#init-tests)) | [EXIT v0.3](../EXIT.md#v0.3) row 14 (`v0.3-smallmem.sh`) | fast (replay, about 2 h) | `loadtest` | v0.3 |
+| Read load | writer at 300 k sightings/s and 20 k events/s; 128 clients of the `bb.*` lookup views as `reader` (the reads of `event` and `relay show`); 32 clients of heavy SQL scans as `reader` | [EXIT v0.3](../EXIT.md#v0.3) row 17; through `serve`: [EXIT v0.6](../EXIT.md#v0.6) row 7 | fast (replay) | `loadtest` | v0.3; v0.6 again with the point reads through `serve` |
+| Public load | `public` mode: anonymous reads from 1,000 client addresses at the per-address limits plus 10,000 addresses of one IPv6 /48, writer at 10 × live; during the load, one token request per second and `bigbrotr event` and `bigbrotr sql` from the operator | [EXIT v0.6](../EXIT.md#v0.6) row 6 | fast (replay) | `loadtest` | v0.6 |
+| Full-density month | one month at 10 G sightings written and read on the engines (the density study); one `OPTIMIZE FINAL` of a full-density `events` partition; lookups at 1, 10, 30 and 100 parts | [EXIT v1.0](../EXIT.md#v1.0), start values: chain under 50% of the epoch at 1 × live; compaction of the month fits in free disk; the reads of [api.md](api.md#read-paths) within 2 × the corpus values | long (timeout 12 h) | `density` (`gates/density/run`) | the study now, in parallel with the build; v1.0 (the pass row) |
+| Many months | 6 months at full density, then a simulated history sync that inserts into all 6 at once; about 200 GB on `/work` at 3.38 B per sighting row and about 3 days of run (estimates) | [EXIT v1.0](../EXIT.md#v1.0) | long (timeout 96 h) | `multimonth` | v1.0 |
+| Parquet round trip | types: every column type of one corpus partition through Parquet and DuckDB; full density: export and import of the full-density month in several orders | equal types; equal rows | types fast; full density long | none (types); `density` (full density) | types: the study, in parallel with the build; full density: with the export command from v0.4, a row of [EXIT v1.0](../EXIT.md#v1.0) |
+| Target disks | rows 1 to 4, the disk stall test of the engine probe and event-by-id p95 truly cold, on the disk class the product exit names (two mirrored SATA SSDs) | [EXIT v1.0](../EXIT.md#v1.0) | long | none: the owner's host | an owner step of v1.0 |
 
 Reference measurements on the development disk: at 300 k sightings/s and 20 k events/s the chain took 0.59 s at p50 and 1.03 s at p95 (measured); point reads kept the writer at full rate up to 128 clients (measured); one large burst of writes stalled the host disk for 8 minutes (measured).
+
+`tools/longrun` has one timeout per job (`density` 12 h, `multimonth` 96 h, `scale` 12 h, `loadtest` 12 h, `crash` 12 h; start values) and a stack size per job, so a multi-day run is not killed at the limit of a short one.
 
 Each release that changes the write path or adds a background job passes row 3 again with that job active. A red row does not block work in progress: it opens a `correctness` issue that goes ahead of the others, and it blocks the release tag.
 
 ```text
 $ cat target/loadtest/2027-02-02T0210Z/report.md      # the report of the last tools/longrun job loadtest
-load test L · bigbrotr dev-4e1a9c2 · memory = "24GB" · connections = 3000 · replay 5,000 relays · 2027-02-02 02:10Z
+load test L · bigbrotr dev-4e1a9c2 · replay 5,000 relays · 2027-02-02 02:10Z
 test   check                                          pass value   measured
+row 0  10× live: served copies missing from record    0            0         ✓
 row 1  10× live: live p95                             ≤ 5 s        2.6 s     ✓
 row 4  clickhouse stopped 60 s: resume                < 30 s       11 s      ✓
 scale  2,500 live sockets: collector memory last/first ≤ 1.1       1.03      ✓
@@ -628,55 +754,111 @@ read   128 point readers: writer chain p50            < 2 s        1.15 s    ✓
 oom_kill 0 · first saturated stage: store (chain 61 % of the epoch at 100×)
 ```
 
-Release: v0.2 (rows 1 to 7); v0.3 (scale, read load, production disks); v0.4 (public load).
+Release: v0.2 (rows 0 to 5); v0.3 (rows 6 and 7, one step of scale, smallest supported memory, read load; the harness of the job `multimonth`); v0.6 (public load); v1.0 (the long rows: the whole scale test, full-density month, many months, the full-density Parquet round trip, target disks).
 
 Decides: R-25, R-27 (read load), C-OUT-4 (public load), C-FLO-15 and C-FLO-16 (linked to [flow.md](flow.md)).
 
 <a id="crash-drill"></a>
 ### The crash drill
 
-The chain promises that an acknowledged epoch is on disk. `kill -9` does not prove it, because the page cache survives the process. The drill mounts the ClickHouse data on LazyFS, which drops unsynced writes, and runs 20 cycles at 10 × live. The writer logs epoch ids and row counts outside the store. After each cycle every acknowledged epoch is present and `doctor` shows 0 in every invariant. The column "lost unsynced" proves that the drill really threw data away. Fallback if LazyFS cannot run on the test machine: a hard power-off of a scratch VM.
+The chain promises that an acknowledged epoch is on disk. `kill -9` does not prove it, because the page cache survives the process. The drill mounts the ClickHouse data on LazyFS, which drops unsynced writes, and runs 20 cycles at 10 × live. The writer logs epoch ids and row counts outside the store. After each cycle the drill checks, by release (pass values: [docs/EXIT.md](../EXIT.md) v0.2 row 3 and v0.3 row 13):
+
+- v0.2: every acknowledged epoch is present, and `doctor` shows 0 in every invariant; every locator gap (an acknowledged event with no `id_index` row) is inside an insert day of `marked_day`, the day that `collect` marks at start after an unclean stop ([collect.md#start-stop-crash](collect.md#start-stop-crash)). Nothing rebuilds a marked day at v0.2: `maintain` and the locator rebuild are v0.3.
+- v0.3: also, after `maintain` has run its repair after an unclean stop (it rebuilds the marked insert days of each locator, [data.md#unclean-stop](data.md#unclean-stop)), `id_index` has a row for every acknowledged event: 0 locator gaps.
+- v0.4: also, with the job per insert day active, every statistics table equals a rebuild from the record (the statistics tables and `derived_state` are written with `fsync_after_insert` and `fsync_part_directory`, so a checkpoint is never newer than its rows); `author_kind` and `current`, which the repair rebuilds after an unclean stop of the host, equal their rebuild; `by_arrival` has a row for every acknowledged body row.
+
+The column "lost unsynced" proves that the drill really threw data away; `crash_drill::detects_a_lost_epoch` proves that it can fail. Fallback if LazyFS cannot run on the test machine: a hard power-off of a scratch VM.
 
 ```text
 crash drill · bigbrotr dev-91c07ab · 20 cycles at 10× live · lazyfs on /var/lib/clickhouse
-cycle  load      acked epochs  lost unsynced  present after restart  invariants
-1      3 min 12  96            2.1 MB         96 / 96 ✓              0 ✓
+cycle  load      acked epochs  lost unsynced  present after restart  id_index   statistics  invariants
+1      3 min 12  96            2.1 MB         96 / 96 ✓              covers ✓   = rebuild ✓ 0 ✓
 …
-✓ 20 of 20 cycles · 2,914 acknowledged epochs · 0 lost · 0 invariant violations
+✓ 20 of 20 cycles · 2,914 acknowledged epochs · 0 lost · 0 locator gaps · 0 statistics differences · 0 invariant violations
 ```
 
-Release: v0.2 (exit criterion).
+At v0.2 the `id_index` column reads `gaps in marked days ✓` and the summary line names `locator gaps outside marked days`; the statistics column is absent before v0.4.
+
+Release: v0.2 (exit criterion: epochs, and every locator gap inside a marked day); v0.3 (0 locator gaps after the repair); v0.4 (statistics, `author_kind`, `current`, `by_arrival`).
 
 Decides: C-CODE-12.
 
 <a id="acceptance"></a>
 ### Acceptance checks
 
-Each exit criterion of a release that is a command has a script `tests/acceptance/vX.Y-<name>.sh`. A script reads only the `--json` outputs of the product on the running stack, or, for a criterion about the build, the outputs of `gh` and `cargo test` (`v0.1-ci.sh`, `v0.1-verify.sh`). `tests/acceptance/run` runs every script in name order and exits 1 if one fails; the gate does not run it. The owner writes them; the path is protected, so nobody makes a release green by changing the check. The same script is the simplest proof that a new install works.
+Each exit criterion of a release has a row in its table in [docs/EXIT.md](../EXIT.md), the one home of every pass value, and a script `tests/acceptance/vX.Y-<name>.sh` or the gate tests that judge it. An exit test named in another file of this specification is a link to its row; no file keeps a second copy of a pass value. A script reads only the `--json` outputs of the product on the running stack, its own SQL, an independent client's log, or, for a criterion about the build, the outputs of `gh` and `cargo test` (`v0.1-ci.sh`, `v0.1-verify.sh`). `tests/acceptance/run vX.Y` runs the scripts of one release, `vX.Y-*.sh`, in name order, and exits 1 if one fails (no argument: the milestone that `tools/next` names); so the scripts of the next release, which fail until their work is done, never make the current close red. The gate does not run it. The planner drafts the scripts of a release when its wave starts, as a pull request that the owner reads and merges; the path is protected, so nobody makes a release green by changing the check. The same script is the simplest proof that a new install works.
 
-A long run (65 minutes, 72 hours, 7 days) is an exit criterion like any other. A release gets its tag only after its long runs pass on the code of the tag. If a long run fails, the fix merges and the run starts again from zero; a code change to the path under test during the run also restarts it.
+The oracles. A check that reads only what the product writes cannot see what the product never wrote. So the record is judged against an independent source, `tests/acceptance/oracle/oracle.py`: a client with no BigBrotr code (Python standard library only: its own WebSocket client, NIP-01 id and BIP-340 signature check).
+
+- Live (v0.1; again in the 72 h and 7-day runs of v1.0): the oracle holds a live subscription to the first 4 relays of `config/tracer-relays.txt` and logs `(relay, id)`. After the run, `v0.1-oracle.sh` reads `sightings`, `sessions` and `relays` with its own SQL. A logged pair inside a live session of that relay counts as found only by a sighting with method `live` (or `live_auth`), because the first-seen time is the one fact that a later `req` cannot fetch again; a pair found only by another method is its own count, "found later by req", with pass value 0 ([EXIT v0.1](../EXIT.md#v0.1) row 2).
+- History (v0.2): for 20 real relays of at least 5 software families, a paged `REQ` walk of a random sub-window of at most 1 h inside one `ok` `req` session over a closed window: every id it returns is in the record of that relay ([EXIT v0.2](../EXIT.md#v0.2) row 5). A sub-window of a covered window is covered too, and a walk of 1 h at most keeps the oracle from taking hours on the address it shares with the record it judges.
+- NIP-77 (v0.2): on at least 5 real NIP-77 relays (strfry and at least one other implementation), a walk of a random sub-window of at most 1 h of one `ok` `neg` session, run within 15 minutes after the session ended (sessions picked by `ended`, newest first): every id of the walk is in the record of that relay; every id of the record that the walk does not return is on the session's `have` side, or is an older version of a replaceable or addressable event, or is named by a kind 5 that the relay serves, or has expired (NIP-01 lets a relay drop old versions). Bytes: NEG-MSG bytes per id of the remote set, summed over all `ok` `neg` sessions with at least 10,000 remote ids, from the session column `remote_ids` ([data.md#sessions](data.md#sessions)), at most the start value of [EXIT v0.2](../EXIT.md#v0.2) row 6. The study "NIP-77 share", a one-hour probe over the NIP-66 relay list, measures the share of relays where `NEG-OPEN` completes, in parallel with the build.
+
+Software families. The run harnesses and the exit rows take the family of a relay from the newest NIP-11 `software` of that relay in the Python corpus; a relay with none is `unknown` and counts toward no family. No release before v0.5 fetches NIP-11 ([census.md](census.md)), so no family comes from the product.
+
+Runs on staging (65 minutes at a stage, 72 hours and 7 days at v1.0). The 65-minute runs are fast rows of v0.1, v0.2 and v0.3 ([EXIT v0.1](../EXIT.md#v0.1) row 1, [EXIT v0.2](../EXIT.md#v0.2) row 4, [EXIT v0.3](../EXIT.md#v0.3) row 1). The 72-hour and 7-day runs are long: they are rows of [EXIT v1.0](../EXIT.md#v1.0), and no stage v0.1 to v0.10 waits for them; the soak runs beside the stages ([The soak on staging](#staging)). The script's `start` mode, run when the run starts, writes `RUN_START` (Unix ms) into the run folder; the check counts only what was written since then, through its own SQL, so a record left on the same volumes by an earlier run counts for nothing. v1.0 gets its tag only after its long runs pass on the code of the tag. If a long run fails, the fix merges and the run starts again from zero. During a run, only a merge that changes the record path restarts it: `crates/core/`, `crates/net/`, `crates/store/`, `crates/bigbrotr/src/collect/`, `migrations/`. A change to reads, jobs, the rest of the CLI, the web pages, docs or tools does not.
+
+Upgrades. The three upgrade rows U1 to U3 of [docs/EXIT.md](../EXIT.md) have one script each: `vX.Y-upgrade.sh` (upgrade and rollback), `vX.Y-upgrade-busy.sh` (the upgrade while a backup copies a base), `vX.Y-config.sh` (the previous `bigbrotr.toml` passes `config check`). From v0.4 they are fast rows of each stage, on a data set of 10 minutes of collect; because no stage before v1.0 keeps data, the refusal of `migrate` after a change of a settled item is a pass too. At v1.0 the same rows run at size as one chain over the tags of the stages ([EXIT v1.0](../EXIT.md#v1.0)). From v1.0 upgrades are supported from the release before only ([deploy.md#upgrade](deploy.md#upgrade)).
 
 ```sh
-#!/bin/sh
-# v0.1 exit: 65 minutes of collect on the 20 relays of config/tracer-relays.txt leave a record that breaks no write rule.
-set -eu
-BB=${BB:-docker compose exec -T collect bigbrotr}
-want="bigbrotr $(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-test "$($BB --version)" = "$want"
-test "$(grep -c '^wss\?://' config/tracer-relays.txt)" -eq 20
-$BB doctor --json | jq -e '
-  .format == "bigbrotr.doctor/1" and .data.events > 0 and .data.sightings >= .data.events
-  and .data.relays_with_sightings >= 10 and .data.span_s >= 3600
+# tests/acceptance/v0.1-collect.sh (the check part, abridged): row 1 of docs/EXIT.md#v0.1
+test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: run the start mode when collect starts"
+start=$(cat "$RUN_LOG/RUN_START")
+counts=$($CH --query "SELECT uniqExact(id), count(), uniqExact(relay),
+    toInt64(toUnixTimestamp64Milli(max(fs)) - toUnixTimestamp64Milli(min(fs)))
+  FROM (SELECT id, relay, min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0
+        GROUP BY created_at, id, relay, method HAVING fs >= fromUnixTimestamp64Milli(toInt64($start)))" < /dev/null)
+read -r events sightings relays span <<EOF
+$counts
+EOF
+[ "$events" -ge 1000 ] && [ "$sightings" -ge "$events" ] && [ "$relays" -ge 18 ] && [ "$span" -ge 3600000 ] \
+  || fail "under 1,000 events, fewer sightings than events, under 18 relays, or a span under 3,600 s"
+$BB doctor --json | jq -e '.format == "bigbrotr.doctor/1"
   and (.invariants | has("sightings_without_event") and has("events_without_sighting"))
-  and ([.invariants[]] | add) == 0
-' > /dev/null
+  and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 ```
 
-This is `tests/acceptance/v0.1-collect.sh`; the field names are those of the `bigbrotr.doctor/1` document ([cli.md#doctor](cli.md#doctor)).
+The counts come from the script's own SQL since `RUN_START`; the invariants come from the `bigbrotr.doctor/1` document ([cli.md#doctor](cli.md#doctor)), whose committed schema keeps its field names ([SQL and migrations](#migrations)). Its companion `tests/acceptance/v0.1-oracle.sh` runs the live oracle above.
 
-Release: v0.1.
+Release: v0.1 (the scripts of v0.1, `run vX.Y`, the live oracle); v0.2 (the history and NIP-77 oracles); v0.4 (the upgrade rows on a data set of minutes); v1.0 (the 72-hour and 7-day runs, the upgrade rows at size as a chain over the stages).
 
-Decides: the release close rule (held-out scripts; a failed long run restarts from zero).
+Decides: the release close rule (held-out scripts; a failed long run restarts from zero; only the record path restarts a run).
+
+<a id="release-tests"></a>
+### Tests and exit checks by release
+
+The tests that start in each release, and a summary of its held-out exit checks. The rows with their pass values and scripts are in [docs/EXIT.md](../EXIT.md), one table per stage (the planner adds rows at the end of a table when it plans the stage); the tests that other files define are listed with their release in [Integration with real engines](#integration). A stage v0.1 to v0.10 closes on fast checks only: each takes at most about two hours of wall time. Every long proof is a row of v1.0.
+
+| Release | Tests that start | Exit checks (held-out, `tests/acceptance/`) |
+|---|---|---|
+| v0.1 tracer | unit, property, differential, vectors, fuzz `event_parse`, `relay_msg`, `url_canonical`; integration of the chain; replay (live); `layers`; logs | 65 min on 20 tracer relays; the live oracle; scrub; the vectors; CI under 10 min ([EXIT v0.1](../EXIT.md#v0.1)) |
+| v0.2 engine | hostile relays (`Refuse`, `DropWhenUnread`, `EmptyAnswer`, `HideFromSet` and the restricted kinds of `AuthorOnly` included); fuzz `neg_msg`; load test rows 0 to 5; crash drill (epochs, gaps inside marked days); the spot checks with ids held elsewhere, `presence::restricted_is_unknown`, `live::no_thrash_above_bucket`; the tests of the settled DDL `schema::tables_match_data_md`, `schema::frozen_ddl_hash`, `schema::src_rows_stay_apart`, `schema::canon_map_equals_merged`; mutants | load test rows 0 to 5; the crash drill, 20 cycles; the 65-min run on 200 relays since `RUN_START` with the live oracle; the history oracle on 20 relays of that run, 5 families (families from the corpus NIP-11); NIP-77 on 5 relays of that run with bytes per remote id; the logical model settled (the gate tests pin its hash) ([EXIT v0.2](../EXIT.md#v0.2)) |
+| v0.3 keep | fuzz `nip19`; `text_renders_from_document`, `presence_words_match_bb_presence`, `collect_never_writes_relay_state`, `evidence::collect_rows_are_checks`, `backup_verify_restores_counts`, `backup_expiry_keeps_bases`, `relays::live_first_under_memory`, `init::golden_files`, `init::refuses_below_smallest_memory`, `alerts::every_rule_has_fix_and_anchor`; load test rows 6 and 7; crash drill with 0 locator gaps; the scale harness; smallest supported memory; read load (SQL); the scan views under the reader limits | the 65-min run on every relay of the registry with its census part; one step of scale; upgrade and rollback on a data set of minutes; install on a clean host with `init` and 1 h of collect; backup, `backup verify` and restore on an empty host, of 10 min of collect; the estimate that `init` prints; the age of the seed list (the first list from one validation pass of at least 6 h) and of the CDN range file; the census tests and the outage drill with collect running; load test rows 6 and 7; the crash drill after the repair; smallest memory on replay; alerts leave the host; retention keeps bases; the physical layout settled (the gate tests pin its hash) ([EXIT v0.3](../EXIT.md#v0.3)) |
+| v0.4 read | fuzz `filter_json`, `cursor`; `budget_refuses_before_running`, `count_is_exact_after_replay`, `stats_as_of_after_rebuild`, `coverage_tables_equal_sessions` (reasons included), `arrival_walk_survives_locator_skip`, `relay_map_undo`; crash drill with statistics, `author_kind`, `current` and `by_arrival`; mutants on `query` | upgrade rows U1 to U3 from v0.3 on a data set of minutes; A01 to A08 equal DuckDB after the import of corpus bucket 00 (the whole corpus at v1.0); export then import gives the same rows; the crash drill with the statistics; the arrival walk read measured; the relay map undo through `relay alias --none`; the cost of the replication denominator at an earlier cut measured ([EXIT v0.4](../EXIT.md#v0.4)) |
+| v0.5 observatory | fuzz `nip11_doc`; `CatchAll`, `Rebind` (NIP-11), `AuthorOnly` (`probe::read_back_authenticated`); census checks; the audit and its transitions; `loss_table_equals_audit_rows` | upgrade from v0.4 on a data set of minutes; the audit gate tests on replay relays; the census on replay relays and on real relays (about 2 h) ([census.md#exit-tests](census.md#exit-tests)); NIP-66 events valid for readers ([EXIT v0.5](../EXIT.md#v0.5)) |
+| v0.6 surfaces | fuzz `http_filter`; `relay_path_vs_subresource`, `public_hides_secret_paths`, `cli_equals_http`, `public_budget_enforced_by_engine`, `public_reads_scan_views`; access modes, tokens, the cookie, trusted proxies; output escaping; public load; read load through `serve` | upgrade from v0.5 on a data set of minutes; the public load with the operator check; the read load through `serve`; going public behind the proxy; every documentation example against a real instance; the accessibility check on the demo; arm64 images start ([EXIT v0.6](../EXIT.md#v0.6)) |
+| v0.7 stable | a schema diff of `/v1`, the `--json` documents, the views and the configuration against the settled v0.7 forms | upgrade from v0.6 on a data set of minutes; independent review of every critical mechanism not yet reviewed; SBOM and build attestation ([EXIT v0.7](../EXIT.md#v0.7)) |
+| v0.8 analytics | the analytics tables against direct queries | upgrade from v0.7 on a data set of minutes ([EXIT v0.8](../EXIT.md#v0.8)) |
+| v0.9 protocols | fuzz `relay_client_msg`; relay conformance | upgrade from v0.8 on a data set of minutes; strfry syncs by NIP-77; the relay equals HTTP on 1,000 filters ([EXIT v0.9](../EXIT.md#v0.9)) |
+| v0.10 graph | the graph jobs against a reference computation | upgrade from v0.9 on a data set of minutes ([EXIT v0.10](../EXIT.md#v0.10)) |
+| v1.0 validate | no new test: the long jobs of `tools/longrun` and the runs on staging | every long proof ([EXIT v1.0](../EXIT.md#v1.0)): the 72 h run and the 7-day run on every relay of the registry since `RUN_START`, each with the live oracle, the census part and the refusal measure; the whole scale test; the full-density month and its Parquet round trip; the multi-month test; the run on the target disks (owner step); the upgrade and rollback chain across the tags of the stages (U1 to U3) and the upgrade during a backup at size; the restore drill at size; the seed list validated over days and its first refresh; the whole corpus import; 72 h at the smallest memory; the audit completeness check and a full audit round; the census of 1,500 relays with every check for 7 days; the record-path review in reviewer mode `record`; the security review of the whole; the estimate check (±30%); both freezes; the first production install (owner step) |
+
+Release: as in the table.
+
+Decides: —
+
+<a id="staging"></a>
+### The soak on staging
+
+The staging instance ([deploy.md#staging](deploy.md#staging)) runs the soak from v0.1. It runs the newest green build of `dev` all the time, on the widest relay set that the stage supports: the 20 tracer relays at v0.1, the 200 relays of the history configuration at v0.2, every relay of the registry from v0.3. A new green build replaces the old one. When the schema changed, the staging data is dropped and built again; no stage keeps it.
+
+A watcher reads the soak: the sweeper, in its maintenance pass, reads `status`, `doctor`, the alerts and the oracle results of staging and opens one issue per defect, with the label `correctness`. So slow defects (memory growth, refusals, drift) show while the code is young, and nobody waits for them.
+
+The soak gates nothing: no stage close, no merge and no tag waits for it. Its measures (the refusal measure, the dedupe window sizes, the session bytes per day, the share `f`) are reports; the long runs of v1.0 set the start values from them. The runs of the exit tables (65 min at a stage, 72 h and 7 days at v1.0) use the same stack, with `RUN_START`: the run's build and relays replace the soak for the time of the run, and the soak goes on after it ([Acceptance checks](#acceptance)).
+
+Release: v0.1 (the soak and its watcher); v0.3 (every relay of the registry).
+
+Decides: —
 
 <a id="mutants"></a>
 ### Mutation tests
@@ -690,7 +872,7 @@ MISSED crates/store/src/governor.rs:141:12: replace Credit::halve with ()
 214 mutants tested in 41m 12s: 2 missed, 195 caught, 17 unviable
 ```
 
-Critical crates for mutants: `core`, `net`, `store`; `query` from v0.3, when it joins the workspace.
+Critical crates for mutants: `core`, `net`, `store`; `query` from v0.4, when it joins the workspace.
 
 Release: v0.2.
 
@@ -703,20 +885,23 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 
 | Tier | Runs | Where | Time | If it fails |
 |---|---|---|---|---|
-| T0 fast gate | `tools/gate fast` on the working tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; no tracked absolute home path; the design site check (`design/system/build.py --check`) | developer machine, pre-push hook `tools/hooks/pre-push` | < 1 min, warm cache | the push does not start |
-| T1 full gate | `tools/gate full [commit]` in a clean checkout: T0; the engines of `compose.yaml` up and at their pinned versions (ClickHouse 26.8, PostgreSQL 18); test databases older than 24 h dropped; `cargo test --workspace --locked` (unit, property, differential, vectors, integration, small replay, layers, freshness of generated files: `openapi.json`, `SCHEMA.md`, `metrics.md`, `CODEMAP.md`); `tools/profile --check --offline`; the self-test of every tool; no release build. Pinned to cores 0-15, at most 16 GB of address space, six gates at a time | development machine; writes the commit status `gate/full` | target < 10 min (estimate) | the PR does not merge |
+| T0 fast gate | `tools/gate fast` on the working tree: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`; no tracked absolute home path; the design site check (`design/study/tools/build.py --check`) | developer machine, pre-push hook `tools/hooks/pre-push` | < 1 min, warm cache | the push does not start |
+| T1 full gate | `tools/gate full [commit]` in a clean checkout: T0; the engines of `compose.yaml` up and at their pinned versions (ClickHouse 26.8, PostgreSQL 18); test databases older than 24 h dropped; `cargo test --workspace --locked` (unit, property, differential, vectors, integration, small replay, layers); the generated references build (OpenAPI, the JSON schemas of the documents, the metrics reference), `SCHEMA.md` is fresh, and each generated schema of a settled document keeps every key of its committed file (`schemas::frozen_documents_are_additive`); every job `INSERT` in `crates/jobs/sql/` pins the insert block size settings of [statistics.md#rules](statistics.md#rules) (a text check, from v0.4); the paths of `CODEMAP.md` exist; `tools/profile --check --offline`; the self-test of every tool; no release build. Cores, memory and the number of gates at a time come from `tools/profile` | development machine; writes the commit status `gate/full` | target < 10 min (estimate) | the PR does not merge |
 | T2 hosted CI | `ci.yml`: `tools/gate full --no-status` on a clean runner, the engines from `compose.yaml`, a cold build with a dependency cache keyed on `Cargo.lock`; the only release build (artefact `bigbrotr-linux-amd64`) and image `dev-<sha>`; `cargo audit` | GitHub Actions, each push to `dev`; never on a pull request | < 10 min (v0.1 criterion, `tests/acceptance/v0.1-ci.sh`) | one issue `ci/<job> failed`; `main` does not advance |
 | T3 nightly | fuzz targets; the T2 jobs again only when the head of `dev` has no green push run | GitHub Actions | 25 min per target | an issue with the minimized input |
 | T4 daily | `cargo mutants` on the changed critical crates (`tools/longrun` job `mutants`) | longrun | the diff only | an issue per surviving mutant |
-| T5 longrun | load test L, crash drill, engine tests, measurements (`tools/longrun` jobs `loadtest`, `crash`, `density`) | development machine, cores 16-27 | hours | an issue `longrun/<job> failed`; a `correctness` issue; blocks the tag |
-| T6 acceptance | `tests/acceptance/run` | the release stack | minutes, plus the collection hour | no tag |
+| T5 longrun | load test L, crash drill, engine tests, measurements (`tools/longrun` jobs `loadtest`, `crash`, `density`, `multimonth`, `scale`, each with its own timeout, [Load test L](#load-test)) | development machine, the longrun cores of `tools/profile` | hours; `multimonth` up to 96 h | an issue `longrun/<job> failed`; a `correctness` issue; a fast row blocks the tag of its stage, a long row the v1.0 tag |
+| T6 acceptance | `tests/acceptance/run vX.Y` (the scripts of that release only) | the release stack | minutes for a stage v0.1 to v0.10 (at most about two hours a row); days for v1.0 | no tag |
+| Release | the release workflow builds the images (amd64; arm64 from v0.6) and publishes the generated references (OpenAPI, JSON schemas, metrics reference) to the documentation site | GitHub Actions, on a tag | — | no release |
 
 - Only T1 blocks a merge (the required status `gate/full`); T0 stops a push early. `main` advances only through `tools/promote`, to a commit whose T2 run is green.
 - Every branch, and every pull request from a fork, is gated by `tools/gate full <commit>` on the development machine. Hosted CI runs the same script with the same engine versions and the same `compose.yaml`; it never runs on a pull request.
+- Nothing generated is committed, with two exceptions: `SCHEMA.md` (store lane) and the JSON Schemas of the settled documents, each in the lane of the crate that defines its type ([SQL and migrations](#migrations)). So two lanes never conflict on a generated file, and a settled document cannot lose or change a key without a red gate.
+- The memory budget in `tools/profile` counts the real limits: gates at a time × 16 GB + the largest longrun stack (its Compose limits) + staging + the development engines ≤ 90% of the machine's memory. The staging size is the `memory` of the staging `bigbrotr.toml` of the release under test (start values: v0.1 6 GB, v0.2 8 GB, v0.3 its computed need, [deploy.md#staging](deploy.md#staging)); `tools/profile --check` reads it and lowers the number of gates at a time to fit (2 gates while staging holds 16 GB: 2 × 16 + 9 + 16 = 57 GB). `tools/longrun` refuses a job that does not fit. Staging and the measurement jobs get separate cores, or staging pauses during a measurement.
 - A flaky test goes into quarantine with an issue, never into a retry loop.
-- A longrun job is due only when the path it needs is in `dev` and one of its paths changed since its last result. No agent waits for a long check: the result comes later, as an issue or a green row in `tools/status`.
+- A longrun job runs only when the path it needs is in `dev` and one of its paths changed since its last result. No agent waits for a long check: the result comes later, as an issue or a green row in `tools/status`.
 
-Release: v0.1.
+Release: v0.1; the committed schemas from the first settled document (`doctor/1`, v0.1); the staging size per release from v0.2.
 
 Decides: C-CODE-13, C-CODE-14.
 
@@ -734,12 +919,14 @@ Decides: C-CODE-13, C-CODE-14.
 | Exact dependency versions, one list | `[workspace.dependencies]` with `=x.y.z`; `cargo audit` | see [Dependency policy](#dependencies) |
 | Code size recorded | lines per crate at each close against the estimate | see [Code size](#code-size) |
 | PR size | one complete mechanism in one lane per PR, no line limit; a fresh reviewer reads every PR ([DECISIONS.md](../../DECISIONS.md)) | a mechanism split over PRs is reviewed in pieces that each look right |
+| No unreviewed commit | a commit after the last "Review:" comment of a PR gets a review of the diff since that comment before the merge train takes it; a plan PR with a commit after its last review goes back to the owner step; the one escalation rule is written in `DECISIONS.md` and read by `tools/merge-train` | a fix for a red gate or a conflict is where logic changes under pressure |
+| A wrong specification has a path | an implementer PR may change the specification section that its issue cites, in the same PR, with a line `Spec change:` and the reason; the reviewer checks that line first. A wrong settled or frozen item ([ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or `DECISIONS.md` row: the implementer opens the PR as a draft with the line `Spec conflict: <anchor>: <reason>`, labels the issue `blocked` and ends; `tools/next` prints `replan #N` for it, so the planner drafts the decision at once | otherwise the review loop enforces a wrong text, or the implementer builds it |
 
 ```toml
 # Cargo.toml
 [workspace]
 resolver = "3"
-# the list at v0.4; v0.1 has core, net, store, replay, bigbrotr; query, serve, jobs join at v0.3, census at v0.4
+# the list at v0.6; v0.1 has core, net, store, replay, bigbrotr; census joins at v0.3, query and jobs at v0.4, serve at v0.6
 members = ["crates/core", "crates/net", "crates/store", "crates/query", "crates/census",
            "crates/serve", "crates/jobs", "crates/replay", "crates/bigbrotr"]
 exclude = ["crates/core/fuzz", "crates/net/fuzz"]
@@ -747,7 +934,7 @@ exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"      # equals rust-toolchain.toml; raised only by the dependency sweep
-license = "MIT"
+license = "MIT OR Apache-2.0"   # every crate: license.workspace = true; both licence files at the root
 publish = false
 
 [workspace.lints.rust]
@@ -781,6 +968,7 @@ allow-panic-in-tests = true
 
 - MSRV is the pinned toolchain (1.100.1, edition 2024), also written in `rust-version`. It rises only in the periodic dependency sweep, in its own commit. One compiler to test. Those who build with a distribution's Rust install rustup.
 - Lints: the default set with `-D warnings` plus the restrictive lints above, each tied to a product risk. Not `clippy::pedantic`.
+- Every `Cargo.toml` carries the SPDX licence field `MIT OR Apache-2.0` (through `license.workspace = true`).
 
 Release: v0.1.
 
@@ -792,11 +980,11 @@ Decides: C-CODE-8, C-CODE-16, C-CODE-17.
 Each dependency is other people's code in the hot path, and a shared lockfile is the first collision point between parallel branches.
 
 - Exact versions (`=x.y.z`) in one `[workspace.dependencies]` list. A new dependency needs a row in `DECISIONS.md` and the `deps` lock. Updates happen in the periodic sweep, or at once in a dedicated issue for a security advisory.
-- The set for v0.1 and v0.2: `tokio`, `tokio-tungstenite` (rustls), `rustls`, `webpki-roots` (the trust roots, compiled in: the static musl binary has no dependable system store, and every host gets the same result, [collect.md#dial-guard](collect.md#dial-guard)), `idna` (URL rule R4: an IDN host becomes punycode by UTS #46, which the standard library does not do, [census.md#url-rules](census.md#url-rules)), `socket2`, `hickory-resolver`, `serde`, `serde_json`, `sha2`, `secp256k1` (schnorr), `negentropy`, `clickhouse`, `tokio-postgres`, `toml`, `clap` (derive), `tracing`, `tracing-subscriber`, `bytes`, `hex`, `rand`, `blake3`, `prometheus-client` (v0.2), `schemars` (the JSON Schema of each `--json` document, generated from its Rust type, [cli.md#json-contract](cli.md#json-contract)). Dev: `proptest`, `nostr` (no default features; reference of the differential test only). No `nostr-sdk`: its 0.45.7 relay pool delivers through broadcast rings that drop messages under load, which is why the actor is BigBrotr's own.
-- Additions planned with their release, each with its `DECISIONS.md` row when the release plan opens: an HTTP server stack and `askama`, `utoipa` (v0.3); a SOCKS5 client and an MMDB reader (v0.4); `rmcp` (v0.7).
-- No `thiserror`, no `anyhow`, no metrics facade, no ORM.
+- The set for v0.1 and v0.2: `tokio`, `tokio-tungstenite` (rustls), `rustls`, `webpki-roots` (the trust roots, compiled in: the static musl binary has no dependable system store, and every host gets the same result, [collect.md#dial-guard](collect.md#dial-guard)), `idna` (URL rule R4: an IDN host becomes punycode by UTS #46, which the standard library does not do, [census.md#url-rules](census.md#url-rules)), `socket2`, `hickory-resolver`, `serde`, `serde_json`, `sha2`, `secp256k1` (schnorr), `negentropy`, `clickhouse`, `tokio-postgres`, `toml`, `clap` (derive), `tracing`, `tracing-subscriber`, `bytes`, `hex`, `rand`, `blake3`, `prometheus-client` (v0.2), `schemars` (the JSON Schema of each document, generated from its Rust type, [cli.md#json-contract](cli.md#json-contract)). Dev: `proptest`, `nostr` (no default features; reference of the differential test only). No `nostr-sdk`: its 0.45.7 relay pool delivers through broadcast rings that drop messages under load, which is why the actor is BigBrotr's own.
+- Additions planned with their release, each with its `DECISIONS.md` row when the release plan opens: an HTTP client for the notify URL and the heartbeat (`hyper` with rustls, v0.3); a SOCKS5 client and an MMDB reader (v0.5); an HTTP server stack, `askama` and `utoipa` (v0.6). The session cookie MAC uses keyed BLAKE3, already in the set.
+- No `thiserror`, no `anyhow`, no metrics facade, no ORM, no MCP crate (agents use the official ClickHouse MCP server, [api.md#mcp](api.md#mcp)).
 - `cargo audit` runs in T2 on every push. An advisory opens an issue at once. Two advisories (RUSTSEC-2026-0224, RUSTSEC-2026-0232) were verification caches in Nostr crates.
-- From v0.5 each release ships an SBOM of the dependencies and a signed build attestation ([deploy.md](deploy.md#signed-releases)).
+- From v0.7 each release ships an SBOM of the dependencies and a signed build attestation ([deploy.md](deploy.md#signed-releases)).
 
 Release: v0.1.
 
@@ -805,7 +993,7 @@ Decides: C-CODE-18, R-21 (no library verification cache), R-55 (SBOM).
 <a id="code-size"></a>
 ## Code size
 
-Code size is a record. At each release close the closing comment gives the product Rust lines per crate (tests and generated files excluded) against the estimate of [The workspace](#workspace). A crate above 1.5 × its estimate becomes a simplification target with a written reason. The total estimate is about 24,000 lines of product Rust up to v0.8, `replay` and web templates excluded, × 1.5 uncertainty (estimate). The first real measurement is the v0.1 close.
+Code size is a record. At each release close the closing comment gives the product Rust lines per crate (tests and generated files excluded) against the estimate of [The workspace](#workspace) and [What each release adds in code](#per-release). A crate above 1.5 × its estimate becomes a simplification target with a written reason. The total estimate is about 28,300 lines of product Rust up to v0.10, `replay` and web templates excluded, × 1.5 uncertainty (estimate); about 17,100 at the v0.3 close (estimate). The first real measurement is the v0.1 close.
 
 Release: v0.1 onward.
 
@@ -818,50 +1006,62 @@ A lane is a set of paths. Lanes do not share files, and one agent at a time work
 
 | Lane | Paths | Owns | From |
 |---|---|---|---|
-| gates | `gates/` | studies and their results | v0.1 |
-| measure | `crates/replay/`, `tests/load/` | replay server, load test report | v0.1 |
-| wire | `crates/core/`, `crates/net/` | the event, `Admitted`, the permits, the dial guard | v0.1 |
-| store | `crates/store/`, `migrations/`, `deploy/clickhouse/` | the schema, the writer, the database commands | v0.1 |
-| app | `crates/bigbrotr/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/observe/` | the CLI, the configuration file | v0.1 |
-| serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the API, `openapi.json`, the web interface | v0.3 |
-| data | `crates/jobs/`, `deploy/maintain.yaml` | job SQL, export and import formats | v0.3 |
-| census | `crates/census/`, `deploy/census.yaml` | checks, NIP-66 format | v0.4 |
+| gates | `gates/` | studies and their results; the corpus converter | v0.1 |
+| measure | `crates/replay/`, `tests/load/` | replay server, served log, load test report | v0.1 |
+| core | `crates/core/` | the event, `Admitted`, the permits, URL rules, the refusal class, NIP-19, the documents and the committed schemas of those it defines | v0.1 |
+| net | `crates/net/` | the actor, the codec, the dial guard, the per-address table, validation steps 1 to 3 | v0.1 |
+| store | `crates/store/`, `migrations/`, `deploy/clickhouse/` | the schema, `SCHEMA.md`, the writer, backup and restore, prune, the relay map, the database commands, the key reads, the schema of `doctor/1` | v0.1 |
+| app | `crates/bigbrotr/` except `src/collect/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/observe/`, `deploy/proxy/` | the CLI, `init`, the configuration file, the text renderers, status and alerts, the `maintain` loop | v0.1 |
+| collect | `crates/bigbrotr/src/collect/` | the `collect` role, the admission stage, the scheduler | v0.1 |
+| census | `crates/census/`, `deploy/census.yaml` | the life cycle loop, checks, NIP-66 format | v0.3 |
+| data | `crates/jobs/`, `deploy/maintain.yaml` | job SQL, export and import formats | v0.4 |
+| serve | `crates/query/` (v0.4), `crates/serve/` and `deploy/serve.yaml` (v0.6) | the query core first; the API, the web interface and the access modes at v0.6 | v0.4 |
 
 | Lock | Paths | Why |
 |---|---|---|
-| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/spec/`, `AGENTS.md` | the plan changes with a decision row |
+| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `AGENTS.md` | the plan changes with a decision row; one exception: the `Spec change:` line of [Code quality rules](#quality) |
 | deps | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | the lockfile is the classic collision point |
-| ci | `.github/workflows/` | decides what green means |
-| docs | `README.md`, `docs/reference/`, `docs/LOOP.md` | generated references stay with the lane that makes them |
-| schema | `migrations/clickhouse/` | after the v0.2 freeze: keys, partitions, types |
+| ci | `.github/workflows/` | decides what green means; the CI issue holds every `ci.yml` change of a wave |
+| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md` | hand-written references outside the lanes |
+| schema | `migrations/clickhouse/` | after the v0.2 close (keys, types, enum values settled) and the v0.3 close (partitions, codecs settled); frozen at v1.0 |
 
-Release: v0.1; serve and data v0.3; census v0.4.
+The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
+
+No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
+
+Release: v0.1 (gates, measure, core, net, store, app, collect); census v0.3; data and serve v0.4.
 
 Decides: C-CODE-7.
 
 <a id="critical"></a>
 ## Mechanisms that need an independent review
 
-A PR that touches one of these gets the `critical` label in any lane, and a reviewer who did not write the code reviews it. Before v0.5 each mechanism also gets one review against this specification by a reviewer who did not build it.
+A PR that touches one of these gets the `critical` label in any lane, and a reviewer who did not write the code reviews it. Beyond that, each mechanism gets one review against this specification by a reviewer who did not build it: the record path before the v1.0 tag, with no record-path commit after it, every other mechanism before the v0.7 tag. The security review of the whole is a row of [EXIT v1.0](../EXIT.md#v1.0) too. That review is a reviewer run in mode `record`: one mechanism, read against this section and the sections it cites, posted on the Close issue with the first line `Record review: <mechanism>: <no must-fix | must-fix>` and the `Head:` it read; `tools/next` prints it as a close item. The exit script checks that each mechanism has one such comment from a reviewer run ([EXIT v1.0](../EXIT.md#v1.0) row 14), not who wrote the code: every agent posts as one login.
 
-- The write chain, the watermark and the epoch transaction.
-- Verification: `admit`, the `Admitted` type, the signature fingerprint, the reject reasons.
-- The dedupe map and "no sighting before its body".
-- URL rules, the relay identity and the alias test.
-- `reconcile` and the identity sequences after a restore.
-- REQ walk rules, sessions and coverage claims.
+Record path, reviewed before the v1.0 tag (the mechanism names of the `record` mode in brackets):
+
+- The write chain, the watermark and the epoch transaction (`chain`).
+- Verification: `admit`, the `Admitted` type, the signature fingerprint, the reject reasons (`verification`).
+- The dedupe map and "no sighting before its body" (`dedupe`).
+- URL rules and the relay identity (`url-identity`).
+- Backup and `backup verify` (`backup`); restore, `reconcile` and the identity sequences after a restore (`restore`).
+
+Reviewed before the v0.7 tag, or in the release that adds them:
+
+- REQ walk rules, sessions, spot checks and coverage claims.
 - NIP-77 client and server, the sample proof, transitions.
-- Byte permits and the governor.
+- Byte permits, the governor, the refusal class.
+- The alias test.
 - `scrub`, compaction and the exact `bb.*` views.
-- The job per insert day and its replay rules.
-- `prune` and `keep` (they delete data); backup and restore; import.
+- The job per insert day, its replay rules, the coverage tables.
+- `prune`, `keep` and `refetch` (they delete or replace data); import.
 - Every parser of bytes from a relay or a reader.
 - The dial guard.
-- Access modes, tokens, trusted proxies, the cookie, the request budget.
+- Access modes, tokens, the signed cookie, trusted proxies, the two reader users, the request budget and the global anonymous cap.
 - Output escaping in the templates.
-- Key loading and signing (publish key, probe key, AUTH key).
+- Key loading and signing (identity key, probe key).
 - A migration; the release and signing workflow.
 
-Release: v0.1 onward; the full review pass before v0.5.
+Release: v0.1 onward; the rest before the v0.7 tag; the record path review before the v1.0 tag.
 
 Decides: the "critical areas" section of the earlier code page, R-50 to R-56 (security mechanisms on the list).

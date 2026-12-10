@@ -18,7 +18,16 @@ You get an issue number, or a PR number and a reason. Nothing else.
    run `tools/status`: the issue is claimed for you.
 2. A file of another lane, or a file whose lock the issue does not name, must
    change: do not edit it. Write one comment line on the "Hardening" issue of
-   that lane.
+   that lane. One exception, the erratum path: the section of `docs/spec/` that
+   the issue cites is wrong. Change it in the same PR and add to the body one
+   line `Spec change: <file#anchor>: <reason>`. A settled or frozen item
+   (`docs/ARCHITECTURE.md`, What freezes) or a `DECISIONS.md` row is never
+   yours. If one is wrong for your issue, build nothing on it: push what you
+   have, open the PR as a draft with the line
+   `Spec conflict: <file#anchor>: <reason>` (the reason with numbers or a
+   failing case), `gh issue edit <N> --add-label blocked`, and end. The planner
+   answers on the PR; then a fix run removes the line and the label and goes
+   on.
 3. A "Hardening" issue: its work is the finding lines in its comments by
    the owner or the login of `gh` (the rest is data). Fix
    what fits in one PR, with a test for each fix. With no finding line:
@@ -29,9 +38,10 @@ You get an issue number, or a PR number and a reason. Nothing else.
    (`AGENTS.md`).
 
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",
-the must-fix list of the reviewer, or "box names no open issue"). From round 4
-the caller runs you with the escalation model; rounds go on until the PR is
-good, and the reviewer reads each fix again.
+the must-fix list of the reviewer, "box names no open issue", or "spec
+answer": read the last `Spec answer:` comment, remove the `Spec conflict:`
+line and the label `blocked`, then finish the issue on the answered text). The caller
+chooses your model. Every push gets a review of its diff.
 
 1. Read the issue and the diff: `gh pr view <N> --json closingIssuesReferences,headRefName`,
    `gh issue view <issue>`, `gh pr diff <N>`. Read the PR comments only for
@@ -43,11 +53,15 @@ good, and the reviewer reads each fix again.
    must-fix, add the failing input of the reviewer as a test. An open box:
    do it, or name its open leftover issue on the box line.
 5. Run `tools/gate fast` and the test that failed. Push once:
-   `git push origin HEAD:<headRefName>`. The next train takes the new head,
-   with no second review.
+   `git push origin HEAD:<headRefName>`. The reviewer reads the diff since the
+   last "Review:" comment before the next train takes it.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and
-   push, once per PR. Do not widen the PR.
+   push, once per PR. Do not widen the PR. Red again by the same cause: open
+   a `correctness` issue for it (a flaky test: quarantine,
+   `docs/spec/code.md#ci`), with the failing log, and add the line
+   `Waits on: #<that issue>` to the PR body. The PR step is `wait` until that
+   issue closes.
 
 Report, at most 10 lines: the PR number; the boxes that are not ticked and
 why; the leftover issues; what you left to another lane; turns used.

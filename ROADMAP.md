@@ -1,115 +1,122 @@
 # Roadmap
 
-The whole product as an ordered train: every goal has a row or a trigger. Only the running wave has issues. Each mechanism, with its release: `docs/spec/`.
+The whole product as an ordered train: every goal has a row or a trigger. Mechanisms: `docs/spec/`. Exit tables: [docs/EXIT.md](docs/EXIT.md), run by `tests/acceptance/run vX.Y`.
 
 ## Product
 
-BigBrotr is an open-source Nostr observatory and archive that a user installs on one host: it collects events and the proof of which relay served each one, checks the relays, and serves the record through a CLI, read-only SQL, an HTTP API and web pages.
-
-Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, crawler identity policy, the owner's infrastructure. Releases are `0.x` only, no patch release (one exception after v0.3: a serious security or data-loss defect); the owner names a 1.0 (DECISIONS.md, R-45).
+Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. Stages are tagged `0.x.0` and `1.0.0`; no patch release, except from v1.0 for a serious security or data-loss defect (DECISIONS.md, R-45).
 
 ## Release train
 
-| Release | A user can | Artefact | Exit, short |
-|---|---|---|---|
-| v0.1 tracer | run `collect` on 20 relays for an hour and get a verified record with one sighting per relay | binary `bigbrotr-linux-amd64`, dev Compose | the criteria below |
-| v0.2 engine | collect live and history (paged REQ, NIP-77) from 200 relays under flow control; keys and formats freeze | image `dev-SHA` | load test rows 1-7 at 3,000 connections; crash drill 20 cycles; 72 h run: 99% of copies resolved in RAM, repeated bodies at most 1%; NIP-77 at most 70 B per id; schema frozen |
-| v0.3 archive | install with Compose or the static binary, collect from every reachable relay (registry with URL rules, seeds, validation), import the Python corpus, read with the CLI, SQL, the first API resources and web pages, back up and restore, read the first statistics tables | first installable release: image and musl binaries for amd64 and arm64, `SHA256SUMS` | 7-day run on all relays; corpus import with the alias map, 0 URL collisions on 19,286 URLs; scale test (5,000 relays, 2,500 sockets, a full-density month); engine tests on the production disks; `small` preset load test; restore on an empty host with equal counts |
-| v0.4 observatory | run the census (discovery, aliases, checks, health, canary, write probe), publish extended NIP-66, reach Tor relays, AUTH, complete history sync and the 7-day audit, export and JSONL import, the full API, public read-only mode, `prune` and `keep`, the second statistics set, serve or engines on a second host | release | 7-day audit round on all relays; export then import gives equal rows; a local outage publishes nothing; serve on a second host by two URLs |
-| v0.5 stable | upgrade from v0.3 without loss, verify release attestations | attested release, SBOM | upgrade from v0.3 tested; every critical mechanism reviewed once by a reviewer who did not build it; every threat of `docs/spec/` has its test; no configuration key removed without an error |
-| v0.6 analytics | read propagation in seconds, selective availability, deletion compliance, events every relay lost, evidence of censorship | release | each table equals its reference query on a fixture |
-| v0.7 protocols | sync from an archive relay (NIP-77 server), search with NIP-50, query through MCP | release | relay and MCP equal HTTP on 1,000 filters; strfry syncs from the archive relay |
-| v0.8 graph | read relay quality, ranking (personalized PageRank), zap totals and NIP-85 assertions | release | ranking converges on the corpus graph; NIP-85 events verify |
+v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first release that keeps data. The logical model is settled from the v0.2 close, the physical layout from the v0.3 close; both freeze at the v1.0 tag.
+
+| Release | A user can | Exit, short |
+|---|---|---|
+| v0.1 tracer | run `collect` on 20 relays for an hour and get a verified record that an independent oracle confirms | [table](docs/EXIT.md#v0.1): record, oracle, scrub, vectors, CI |
+| v0.2 engine | collect live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical model is settled | [table](docs/EXIT.md#v0.2): load test, crash drill, 65 min run with the history and NIP-77 oracles |
+| v0.3 keep | install with Compose on amd64, answer four questions, collect from every relay of the registry and store the data: backup and restore, alerts, `status`, `bigbrotr sql`, `event`, `relay show` | [table](docs/EXIT.md#v0.3): 65 min run; install, upgrade, restore on a data set of minutes; the physical layout is settled |
+| v0.4 read | read with the query core (`author`, `coverage`, `stats`, `query`), the first statistics, current state; `export` and `import`; `keep` by duration or size | [table](docs/EXIT.md#v0.4): upgrade from v0.3; export then import gives equal rows; each statistics table equals its reference query |
+| v0.5 observatory | run the full census, publish NIP-66, reach Tor relays, AUTH with `[identity]`, the audit and the loss data, `refetch`, `prune` by kind, author, id and provenance, a monitor-only install | [table](docs/EXIT.md#v0.5): upgrade from v0.4; the audit on replay relays; a local outage publishes nothing |
+| v0.6 surfaces | read through the HTTP API, OpenAPI and the web pages; publish an instance in public mode; run on arm64 | [table](docs/EXIT.md#v0.6): upgrade from v0.5; public load test; API equals CLI on every resource |
+| v0.7 stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): upgrade from v0.6; every remaining critical mechanism reviewed; every threat has its test |
+| v0.8 analytics | read propagation in seconds, selective availability, deletion compliance, events every relay lost, evidence of censorship | [table](docs/EXIT.md#v0.8): each table equals its reference query on a fixture |
+| v0.9 protocols | sync from an archive relay (NIP-77 server), search with NIP-50 | [table](docs/EXIT.md#v0.9): relay equals HTTP on 1,000 filters; strfry syncs from the archive relay |
+| v0.10 graph | read relay quality, ranking (personalized PageRank), zap totals, NIP-85 assertions | [table](docs/EXIT.md#v0.10): ranking converges on the corpus graph; NIP-85 events verify |
+| v1.0 validate | install for real use and keep the data; upgrade from the release before | [table](docs/EXIT.md#v1.0): every long proof; both freezes |
+
+## How the work is ordered
+
+- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed, whatever its stage; the earlier stage and the label `critical` go first (`tools/next`).
+- The planner publishes the issues of every stage whose specification is decided.
+- A stage closes when its issues are closed and its exit rows pass (each at most about two hours); its close pass runs beside the next stage's work.
+- The soak: staging runs the newest green build of `dev`; the sweeper reads it and opens one `correctness` issue per defect. It gates nothing.
+- A longer proof is a v1.0 row; an error it finds is fixed at v1.0.
 
 ## Later, each with its trigger
 
 | Row | Trigger |
 |---|---|
-| DVM read gateway | a user asks |
+| Own MCP tools (until then: the official ClickHouse MCP server with the reader user) | a user needs a tool that SQL cannot give |
+| Roles under systemd with external engines (the static binary stays, as the CLI) | a user cannot run Compose |
+| Serve or the engines on a second host | one host is measured too small for serve beside collect |
+| Opt-out by `robots.txt`; AUTH keys derived per relay | a relay operator asks |
+| NIP-66 as a project-signed profile article | the NIP-66 author agrees on the form |
+| DVM read gateway; LNURL lookups; multi-letter tags, client usage; author filter (R-13) | a user asks |
 | PoW write probes | PoW-for-write relays become a measurable share of the census |
-| LNURL lookups | a user asks for the payment data of relays |
-| Availability job by id on paged relays | the v0.6 availability from samples is not enough for a user |
+| Availability job by id on paged relays | the v0.8 availability from samples is not enough for a user |
 | I2P, Lokinet | a measurable relay population on them (today 0 in the NIP-66 feed) |
 | Read replica; ClickHouse object storage disk | an installation outgrows one host or one disk (R-07) |
-| Author filter for collection | a user asks (R-13) |
 | Bitmaps of sightings | a direct count over sightings is measured too slow (R-05) |
-| Multi-letter tags, client usage | a user asks |
 | NIP-46 remote signing | a publisher of NIP-66 or NIP-85 will not keep the key on the host |
-| Stand-alone dashboard; client libraries; Helm chart; Grafana dashboards; packages; crates on crates.io | the trigger of each in C-OUT-11 (a user asks, or a maintainer offers) |
+| Stand-alone dashboard; client libraries; Helm chart; Grafana dashboards; packages; crates.io | C-OUT-11: a user asks, or a maintainer offers |
 
-## Exit criteria of v0.1, due 2026-12-24
+## Studies
 
-Each is a held-out check, run by `tests/acceptance/run` on the stack of `compose.yaml`.
+They run now on this machine, beside the build, and gate no stage. Each is a `Study:` issue (lane `gates`); a result that changes a decision is a plan PR with a `DECISIONS.md` row. The full-density month and the write path start first: a wrong layout is the costliest error to find late.
 
-- `tests/acceptance/v0.1-collect.sh`, on the staging stack in `/work/staging`, not the development stack of the gate: after 65 minutes of `collect` on the 20 relays of `config/tracer-relays.txt`, `bigbrotr doctor --json` (format `bigbrotr.doctor/1`) shows events, sightings at least events, at least 10 relays with sightings, a span of at least 3,600 s, and every invariant 0 (no sighting without its event, no event without a sighting, no session or cursor beyond the data).
-- `tests/acceptance/v0.1-scrub.sh`: `bigbrotr scrub --json` over every stored event: id and signature checked again, 0 bad.
-- `tests/acceptance/v0.1-verify.sh`: the verification chain gives the held-out verdict for each of the 38 messages of `tests/acceptance/data/v0.1-events.jsonl` (8 valid; the reject reasons `bad_json`, `duplicate_key`, `missing_field`, `bad_field`, `bad_id`, `bad_sig`). At v0.1 every copy gets the full signature check.
-- `tests/acceptance/v0.1-ci.sh`: hosted CI on `dev` takes under 10 minutes, and its artefact prints `bigbrotr 0.1.0`.
+| Study | Question | Informs |
+|---|---|---|
+| Full-density month | 10 G sightings in a month: write rate, merges, reads; one `OPTIMIZE` (time, peak free space); lookups at 1 to 100 parts | partitions, compaction |
+| Write path at p95 1 s | chain p95 at most 1 s at 300,000 sightings/s | fsync policy |
+| Multi-month | 6 full months, then one history sync into all 6 | partitions |
+| Corpus census rest | `created_at` outside 2020-2039; messages over 512 KiB | types, limits |
+| Live `first_seen` in ms | the cost per sighting (estimate +1.25 B) on the staging record | time units |
+| Parquet types | each column type round-trips through Parquet and DuckDB on one corpus partition (full density: v1.0) | types |
+| NIP-77 share | one hour over the NIP-66 relay list: the share `f` of relays where `NEG-OPEN` completes | the NIP-77 bytes value |
+| Sessions bytes per day | `sessions` bytes per day on the soak (estimate 15 B per event) | codecs |
+
+Also: reader CPU limits (R-27); for v0.5, on live relays: transitions per sighting on 20 relays for 14 days, alias test thresholds (R-30), the write probe kind (R-36).
 
 ## Lanes
 
-| Lane | Paths | Owns the interface | Critical |
-|---|---|---|---|
-| gates | `gates/` | studies and their results | no |
-| measure | `crates/replay/`, `tests/load/` | replay server, load test report | no |
-| wire | `crates/core/`, `crates/net/` | the event, `Admitted`, permits, dial guard | yes |
-| store | `crates/store/`, `migrations/`, `deploy/clickhouse/` | the schema, the writer, the database commands | yes |
-| app | `crates/bigbrotr/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/observe/` | the CLI, the configuration file | no |
-| serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the API, `openapi.json`, the web pages | no |
-| data | `crates/jobs/`, `deploy/maintain.yaml` | job SQL, export and import formats | yes |
-| census | `crates/census/`, `deploy/census.yaml` | checks, NIP-66 format | no |
+| Lane | Paths | Owns the interface | Critical | From |
+|---|---|---|---|---|
+| gates | `gates/` | studies and their results | no | v0.1 |
+| measure | `crates/replay/`, `tests/load/` | replay server, load test report | no | v0.1 |
+| core | `crates/core/` | the event, `Admitted`, URL rules, permits | yes | v0.1 |
+| net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client | yes | v0.1 |
+| store | `crates/store/`, `migrations/`, `deploy/clickhouse/` | the schema and `SCHEMA.md`, the writer, the database commands | yes | v0.1 |
+| app | `crates/bigbrotr/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/observe/`, `deploy/proxy/` | the CLI, the configuration file, Compose | no | v0.1 |
+| collect | `crates/bigbrotr/src/collect/` | the scheduler, admission, the collect wiring | yes | v0.1 |
+| census | `crates/census/`, `deploy/census.yaml` | relay state, checks, NIP-66 format | no | v0.3 |
+| data | `crates/jobs/`, `deploy/maintain.yaml` | job SQL, export and import formats | yes | v0.4 |
+| serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json` and the web pages from v0.6 | no | v0.4 |
 
-Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
-
-Lane map: v0.1 and v0.2 gates, measure, wire, store, app; v0.3 adds serve and data (crates `query`, `serve`, `jobs`); v0.4 adds census (crate `census`); v0.5 to v0.8 all lanes.
+A file is in the lane of the longest path that holds it (`crates/bigbrotr/src/collect/` is `collect`). Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
 
 ## Locks
 
 | Lock | Paths |
 |---|---|
-| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/spec/`, `AGENTS.md` |
+| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `AGENTS.md` |
 | deps | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` |
 | ci | `.github/workflows/` |
-| docs | `README.md`, `docs/reference/`, `docs/LOOP.md` |
+| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md` |
 | schema | `migrations/clickhouse/` |
-
-## Studies before the v0.2 freeze
-
-Each is a `Study:` issue in the `gates` lane; its result is a `DECISIONS.md` row. The freeze happens at the v0.2 close, so a study may use v0.2 work and still answer before it.
-
-| Study | Question | State |
-|---|---|---|
-| Full-density month | does a month of 10 G sightings hold the write rate, the merges and the reads (R-25) | open; `tools/longrun` job `density` |
-| Parquet round trip | export then import in several orders gives the same rows (R-02) | open |
-| Write path at p95 1 s | is the chain p95 at most 1 s at 300,000 sightings/s (1.03 s measured on the probe), with the partition and fsync choice | open; the v0.2 load test answers it before the v0.2 close; a fail changes that choice before the freeze |
-| Corpus census rest | `created_at` outside 2020-2039; messages over 512 KiB (class-1 kinds: measured, `data.md#class-1`) | open |
-| Live `first_seen` in ms | the real cost per sighting (estimate +1.25 B) | open, needs live data |
-
-Before v0.3: reader CPU limits (R-27). Before v0.4, on live relays: alias test thresholds (R-30), write probe kind and AUTH (R-36).
 
 ## Reserved mechanisms
 
-Each comes in only when its trigger is measured; the threshold is in `DECISIONS.md`.
+Each comes in when its trigger is measured (threshold: `DECISIONS.md`).
 
 | Mechanism | Trigger |
 |---|---|
-| Id store in front of `events` | event by id p95 above 200 ms cold on a production disk |
-| Half-month partitions or NVMe for open months | the full-density study misses the write targets |
+| Id store in front of `events` | event by id p95 above 200 ms cold on the target disk class |
+| NVMe for open months | the full-density study misses the write targets |
 | Group fsync | ClickHouse 26.11 or later, and the chain p95 above 1 s |
 | permessage-deflate on relay sockets | inbound bytes above the bandwidth share |
 | Second observer with its own tables | a user runs two vantage points |
-| Class-1 partitions on a slow volume | class-1 bytes above half the disk |
+| Old months on a slow volume (age tiering) | record bytes above half the disk, and a second disk class |
 
 ## Owner steps
 
-Each is a `needs-owner` issue of its release, with the exact command.
+Each is a `needs-owner` issue of its stage, with the exact command. Only the production install uses `/data`.
 
-| Step | Release |
+| Step | Stage |
 |---|---|
-| GitHub labels, rulesets, `dev` branch (see `docs/LOOP.md`, Handoff) | v0.1 |
-| Engine tests on the production disks (load test rows 1-4 and the disk stall test) | v0.3 |
-| Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v0.3 |
+| GitHub labels, rulesets, `dev` branch (`docs/LOOP.md`, Handoff) | v0.1 |
+| Read and merge the drafted held-out scripts of a stage | each |
 | Public visibility of the `ghcr.io/bigbrotr/bigbrotr` image | v0.3 |
-| A new NIP-66 monitor key; retire the old NIP-66 key of the Python predecessor with a last event | v0.4 |
-| The probe key and the AUTH key for the owner's instance | v0.4 |
-| Answers: C-OUT-1 to C-OUT-11, R-10 (meta and skip), R-36 (probe kind and AUTH), R-37 (small NIP-66 choices, profile article) | before the release that uses each |
+| A conversation with the NIP-66 author, then the small upstream PR; close PR #2241 when it is ready | v0.5 |
+| The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | v1.0 |
+| Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v1.0 |
+| The production install and its `identity_key`; a last event under the old NIP-66 key of the Python predecessor | v1.0 |

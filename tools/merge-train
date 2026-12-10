@@ -9,15 +9,26 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
   review  no trusted comment starts with "Review:", and it is a draft; a "Plan ..." draft (at scale small only
           when it changes DECISIONS.md or docs/ARCHITECTURE.md); it closes or refers to ("Refs #N") an issue with
           the label critical; or, at stakes normal, it changes an owner's path that is not protected (tools/profile).
-          With review "every" (tools/profile): every PR that is not a "Plan ..." PR, and a PR whose last "Review:" is a
-          must-fix with a commit after it (the fix is reviewed again).
-  owner   a "Plan ..." draft after its review: the owner reads it, publishes the wave, makes it ready.
+          With review "every" (tools/profile): every PR that is not a "Plan ..." PR. In both modes: a PR with a commit
+          after its last "Review:" comment (its "Head: <sha>" line is not the head; with no such line, a commit dated
+          after the comment): the reviewer reads the diff since that comment, whatever its verdict.
+  blocked its body has a "Spec conflict: <anchor>: <reason>" line (AGENTS.md): a settled or frozen item or a DECISIONS.md row is
+          wrong for the issue; tools/next prints "replan" and the planner answers with a comment "Spec answer: ...".
+          After that comment the step is fix (reason "spec answer"; the implementer removes the line), unless the
+          comment names a PR (#Q) that is still open: then blocked until Q merges or closes.
+  owner   a "Plan ..." draft after its review: the owner reads it, publishes the wave, makes it ready. Also a "Plan ..."
+          PR with a commit after its last review: the owner reads the change again, then "--owner N" trains it.
+  wait    its body has a "Waits on: #N" line and issue N is open: a flaky test it met has its correctness issue
+          (docs/spec/code.md#ci); the PR trains when that issue closes.
   blocked a fix is due and four comments started one already (round 4): the closing issue gets the label blocked
           and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
           rounds go on, from round 4 with the escalation model (tools/status).
   fix     the status gate/full failed on its head; or the last "Review:" comment is a must-fix and no commit came
           after it; or a box of the body is open and names no open issue (#N). round = the comments that started a
-          fix (a must-fix review, a drop by the train); at round 3 the fix runs with the deep model.
+          fix (a must-fix review, a drop by the train). The escalation rule is one row of DECISIONS.md, read here:
+          "Escalation: fix round N and later run with the ROLE model." Without that row: round 3 runs with the deep
+          model (review "risk"), round 4 with the escalation model (review "every"). The row of the PR names the role
+          in "escalate"; tools/status prints its model.
   owner   it changes a protected path ("protected" of tools/profile, by stakes): it trains only by
           "tools/merge-train --owner N", which the settings deny to an agent.
   wait    stakes high, a reporter issue (RED, as tools/next) is open, this PR closes or refers to a critical issue
@@ -48,6 +59,7 @@ FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,clos
           "author,isCrossRepository")
 OWNER_PATHS = ("tests/acceptance", ".claude", ".github", "tools")  # tools/profile "owner_paths" and "protected" are the home
 CAUSE = ("Review: must-fix", "The merge train dropped this PR")  # a comment that starts a fix round
+RULE = re.compile(r"Escalation: fix round (\d+) and later run with the (\w+) model")  # the one row of DECISIONS.md
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}  # the logins of hosted CI
 
 def run(*cmd, cwd=None, check=True):
@@ -69,12 +81,29 @@ def red_issue(i, trusted):
 def under(path, dirs):
     return any(path == d or path.startswith(d + "/") for d in dirs)
 
+def escalation(text, review="risk"):
+    """(the first fix round that escalates, the model role), from the rule of DECISIONS.md; the kit default without it."""
+    m = RULE.search(text or "")
+    return (int(m.group(1)), m.group(2)) if m else (4, "escalation") if review == "every" else (3, "deep")
+
+def after_review(p, last):
+    """A commit came after the last "Review:" comment: its "Head: <sha>" line is not the head, or, with no such line,
+    a commit is dated after the comment."""
+    if not last:
+        return False
+    seen = re.search(r"^Head: ([0-9a-f]{7,40})\b", last.get("body") or "", re.M)
+    if seen:
+        return not (p.get("headRefOid") or "").startswith(seen.group(1))
+    return max([c.get("committedDate") or "" for c in p.get("commits") or []] + [""]) > (last.get("createdAt") or "")
+
 def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stakes="high", scale="medium", protected=OWNER_PATHS,
-          review="risk"):
+          review="risk", rule=None):
     """One row per open PR, oldest first. critical: the open issues with that label; red: the open reporter issues;
     approved: the PRs that the owner sends to the train (--owner); open_issues: every open issue number (None: not
-    checked); trusted: the logins whose PRs and comments count (None: all, for the self-test of the git path)."""
-    rows, red = [], list(red or [])
+    checked); trusted: the logins whose PRs and comments count (None: all, for the self-test of the git path);
+    rule: (round, role) of escalation() (None: the kit default)."""
+    first, role = rule or escalation("", review)
+    rows, red, numbers = [], list(red or []), {p["number"] for p in prs}
     ok = lambda x: trusted is None or login(x) in trusted
     for p in sorted(prs, key=lambda p: p["createdAt"]):
         if p.get("isCrossRepository") or not ok(p):
@@ -85,7 +114,7 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         gate = next((c.get("state", "").lower() for c in p.get("statusCheckRollup") or [] if c.get("context") == "gate/full"), "none")
         reviews = [c for c in comments if (c.get("body") or "").startswith("Review:")]
         last = reviews[-1] if reviews else None
-        pushed = bool(last) and max([c.get("committedDate") or "" for c in p.get("commits") or []] + [""]) > (last.get("createdAt") or "")
+        pushed = after_review(p, last)
         plan = p["title"].startswith("Plan ")  # a must-fix on a plan PR is the owner's decision, not a fixer's
         must = bool(last) and last["body"].startswith("Review: must-fix") and not pushed and not plan
         rounds = sum((c.get("body") or "").startswith(CAUSE) for c in comments)
@@ -100,15 +129,33 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         wants = (p["isDraft"] and (not plan or scale != "small" or freeze)) or critical_pr or (owners and not guarded)
         every = review == "every"
         fix = "gate failure" if gate in ("failure", "error") else "must-fix" if must else "box names no open issue" if open_box else ""
-        again = every and not plan and bool(last) and last["body"].startswith("Review: must-fix") and pushed
-        step = ("review" if not reviews and (wants or (every and not plan)) or again else
-                "owner" if plan and p["isDraft"] else
-                "blocked" if fix in ("gate failure", "must-fix") and rounds >= 4 and not every else
-                "fix" if fix else
+        fixing = fix  # the reason of a fix step; a spec conflict or a wait replaces it below
+        again = not plan and pushed  # any commit after the last review: the diff since it is reviewed
+        conflict = re.search(r"^Spec conflict: *\S", body, re.M)
+        waits = [int(n) for n in re.findall(r"(?im)^Waits on: *#(\d+)", body) if open_issues is not None and int(n) in open_issues]
+        answers = [c["body"] for c in comments if (c.get("body") or "").startswith("Spec answer:")]
+        if conflict and answers:
+            waiting = [int(n) for n in re.findall(r"#(\d+)", answers[-1].splitlines()[0]) if int(n) in numbers]
+            conflict = bool(waiting)
+            fixing = "" if waiting else "spec answer"
+            fix = "spec conflict: plan PR #%d is open" % waiting[0] if waiting else "spec answer"
+        elif conflict:
+            fix = "spec conflict"
+        elif waits:
+            fix = "waits on " + ", ".join("#%d" % n for n in waits)
+        step = ("blocked" if conflict else
+                "fix" if fixing == "spec answer" else  # the answer first: a review of a half-built draft is wasted
+                "review" if not reviews and (wants or (every and not plan)) or again else
+                "owner" if plan and (p["isDraft"] or pushed and p["number"] not in approved) else
+                "wait" if waits else
+                "blocked" if fixing in ("gate failure", "must-fix") and rounds >= 4 and not every else
+                "fix" if fixing else
                 "owner" if guarded and p["number"] not in approved else
                 "wait" if stakes == "high" and critical_pr and red and not set(red) & set(closes) else "train")
         rows.append({"number": p["number"], "step": step, "gate": gate, "closes": closes, "title": p["title"], "head": p["headRefOid"],
-                     "draft": p["isDraft"], "reason": fix or ("protected path" if step == "owner" and not plan else ""), "round": rounds})
+                     "draft": p["isDraft"], "round": rounds,
+                     "reason": fix or ("protected path" if step == "owner" and not plan else "commit after review" if step == "owner" and pushed else ""),
+                     "escalate": role if step == "fix" and rounds >= first else ""})
     return rows
 
 def profile():
@@ -128,8 +175,9 @@ def open_prs(approved=()):
     has = lambda i, name: any(l["name"] == name for l in i.get("labels") or [])
     open_prs.blocked = {i["number"] for i in issues if has(i, "blocked")}
     red = [i["number"] for i in issues if red_issue(i, trusted)]
+    rule = escalation(open("DECISIONS.md", encoding="utf-8").read() if os.path.exists("DECISIONS.md") else "", prof.get("review", "risk"))
     return steps(prs, [i["number"] for i in issues if has(i, "critical")], red, approved, {i["number"] for i in issues}, trusted,
-                 prof["stakes"], prof["scale"], prof["protected"], prof.get("review", "risk"))
+                 prof["stakes"], prof["scale"], prof["protected"], prof.get("review", "risk"), rule)
 
 def log(repo, line, quiet=False):
     """Print a line and add it to .git/loop.log, which tools/profile and tools/signs read."""
@@ -149,6 +197,8 @@ def record(repo, rows, blocked):
     """A fix line once per PR and head (tools/profile counts them); the label blocked and a rewrite line once per issue."""
     seen, first = set(logged(repo)), True
     for r in rows:
+        if r["reason"].startswith("spec "):  # no fix round: a spec conflict or its answer is the plan's turn, not a rework
+            continue
         line = "fix #%d %s" % (r["number"], r["head"][:9])
         if r["step"] in ("fix", "blocked") and line not in seen:
             first and stamp(repo); first = False
@@ -357,7 +407,7 @@ def self_test():
                  (pr(5, files=[{"path": "toolsets/a.py"}, {"path": "src/tools/x"}]), "train"),
                  (pr(6, closingIssuesReferences=[], body="Refs #13"), "review"),
                  (pr(7, comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T09:00:00Z"}]), "fix"),
-                 (pr(8, comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "train"),
+                 (pr(8, comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "review"),
                  (pr(9, body="- [ ] the docs: not done"), "fix"), (pr(10, body="- [ ] the docs: moved to #19\n- [x] a: ok"), "train"),
                  (pr(11, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
                      comments=[{"body": "The merge train dropped this PR: gate red"}] * 4), "blocked"),
@@ -373,9 +423,44 @@ def self_test():
                  (pr(34, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}], comments=[{"body": "Review: no must-fix"}] +
                      [{"body": "The merge train dropped this PR: gate red"}] * 4), "fix"),
                  (pr(35, isDraft=True, title="Plan the wave v0.3", comments=[{"body": "Review: no must-fix"}]), "owner"),
-                 (pr(36, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "train")]
-        got = steps([c for c, _ in every], critical=[], red=None, review="every")
+                 (pr(36, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "owner"),
+                 (pr(37, title="Plan the wave v0.5", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "train")]
+        got = steps([c for c, _ in every], critical=[], red=None, review="every", approved=(37,))
         assert [r["step"] for r in got] == [w for _, w in every] and got[4]["round"] == 4, got
+        assert got[6]["reason"] == "commit after review", "a plan PR changed after its review goes back to the owner; --owner 37 trains it"
+        print("--- a Spec conflict line blocks the PR with no fix round; Waits on an open issue waits")
+        spec = [(pr(60, body="Closes #9\nSpec conflict: data.md#sessions: no value for neg", statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}]), "blocked"),
+                (pr(61, body="Waits on: #70\n", comments=[{"body": "Review: no must-fix"}], statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}]), "wait"),
+                (pr(62, body="Waits on: #71\n", comments=[{"body": "Review: no must-fix"}]), "train"),
+                (pr(63, body="see: Spec conflict: inline is not a line", comments=[{"body": "Review: no must-fix"}]), "train")]
+        got = steps([c for c, _ in spec], critical=[], red=None, review="every", open_issues={70})
+        assert [r["step"] for r in got] == [w for _, w in spec], got
+        assert got[0]["reason"] == "spec conflict" and got[1]["reason"] == "waits on #70", got
+        answered = lambda n, text: pr(n, body="Spec conflict: data.md#sessions: x", comments=[{"body": text}])
+        got = steps([answered(64, "Spec answer: data.md#sessions: erratum in plan PR #65"), pr(65, title="Plan decision: data.md#sessions"),
+                     answered(66, "Spec answer: data.md#sessions: erratum in plan PR #99, merged"), answered(67, "Spec answer: no change: the row holds")],
+                    critical=[], red=None, review="every")
+        assert [(r["number"], r["step"], r["reason"]) for r in got if r["number"] != 65] == [
+            (64, "blocked", "spec conflict: plan PR #65 is open"), (66, "fix", "spec answer"), (67, "fix", "spec answer")], got
+        print("--- a commit after a clean review is reviewed: by its Head: line, else by date; the escalation rule of DECISIONS.md")
+        head = prs[0]["headRefOid"]
+        clean = lambda body, when="2026-02-07T10:00:00Z": [{"body": body, "createdAt": when}]
+        after = [(pr(40, comments=clean("Review: no must-fix"), commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "review"),
+                 (pr(41, comments=clean("Review: no must-fix\nHead: %s" % head[:9]), commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "train"),
+                 (pr(42, comments=clean("Review: no must-fix\nHead: 0123456789")), "review"),
+                 (pr(43, comments=clean("Review: no must-fix"), commits=[{"committedDate": "2026-02-07T09:00:00Z"}]), "train")]
+        for mode in ("every", "risk"):
+            got = steps([c for c, _ in after], critical=[], red=None, review=mode)
+            assert [r["step"] for r in got] == [w for _, w in after], (mode, got)
+        assert escalation("x | Escalation: fix round 4 and later run with the escalation model. |") == (4, "escalation")
+        assert escalation("Escalation: fix round 2 and later run with the deep model.", "every") == (2, "deep")
+        assert escalation("no rule here") == (3, "deep") and escalation("", "every") == (4, "escalation"), "the kit default"
+        failing = lambda n, k: pr(n, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
+                                  comments=[{"body": "Review: no must-fix"}] + [{"body": "The merge train dropped this PR: gate red"}] * k)
+        esc = steps([failing(50, 3), failing(51, 4)], [], None, review="every", rule=(4, "escalation"))
+        assert [(r["step"], r["escalate"]) for r in esc] == [("fix", ""), ("fix", "escalation")], esc
+        esc = steps([failing(52, 2), failing(53, 3)], [], None, rule=(3, "deep"))
+        assert [(r["step"], r["escalate"]) for r in esc] == [("fix", ""), ("fix", "deep")], esc
         print("--- stakes normal: a tool PR gets the reviewer, then trains; the settings still wait; a small plan PR with no freeze")
         tool = pr(20, files=[{"path": "tools/next"}])
         prot = lambda **more: dict(stakes="normal", protected=["tests/acceptance", ".claude/settings.json", ".claude/hooks", "tools/project.json"], **more)

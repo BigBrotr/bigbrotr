@@ -1,5 +1,5 @@
 # Tier 3: hosted CI, only for what the development host cannot do. The model: docs/7-speed.md
-# of the playbook, "Two branches". Linux amd64 is the only platform until v0.3 adds arm64, so this adds
+# of the playbook, "Two branches". Linux amd64 is the only platform until v0.6 adds arm64, so this adds
 # a clean runner, a cold build, the release artefact, the image and the advisories.
 # - Push to dev: every job, no job or path selection. Never on a pull request: a merge needs
 #   the commit status "gate/full", which tools/gate writes on the development host.

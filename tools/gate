@@ -13,9 +13,10 @@
 # integration on the engines, the layer table), the profile caps and every tool self-test. No release build: hosted
 # CI builds the artefact once (release-build).
 # The checkout is clean; the build cache is not: one warm target directory per running full gate, so that
-# host_slots gates do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
+# gate slots do not wait on one cargo lock. Hosted CI sets GATE_TARGET_DIR (a cold build).
 # LIMIT bounds what one full gate may take from the host: 16 GB of address space. Engines run in containers with their
-# own limits (compose.yaml). Cores 0-15 are for gates and builds; 16-27 for measurements and tools/longrun.
+# own limits (compose.yaml). At most gate_slots of tools/profile full gates run at once: host_slots of
+# tools/project.json, lowered so that the gates, the engines and staging fit the memory budget of tools/profile. Cores 0-15 are for gates and builds; 16-23 for tools/longrun; 24-27 for staging.
 # Log of the last full run: .git/gate.log.
 set -eu
 
@@ -30,13 +31,17 @@ export BB_TEST_POSTGRES=${BB_TEST_POSTGRES:-postgres://bigbrotr:bigbrotr@127.0.0
 target_slot() {
   if [ -n "${GATE_TARGET_DIR:-}" ]; then CARGO_TARGET_DIR=$GATE_TARGET_DIR; export CARGO_TARGET_DIR; return; fi
   mkdir -p "$CACHE"
-  for i in 1 2 3 4 5 6; do
+  # GATE_SLOTS: tools/profile --measure-host; else gate_slots of tools/profile (host_slots lowered by the staging size)
+  slots=${GATE_SLOTS:-$(tools/profile --json 2>/dev/null | sed -n 's/.*"gate_slots": *\([0-9][0-9]*\).*/\1/p')}
+  slots=${slots:-$(sed -n 's/.*"host_slots": *\([0-9][0-9]*\).*/\1/p' tools/project.json 2>/dev/null)}
+  [ "${slots:-0}" -ge 1 ] || slots=1
+  for i in $(seq 1 "${slots:-1}"); do
     if mkdir "$CACHE/gate-slot-$i.lock" 2>/dev/null; then
       trap 'rmdir "$CACHE/gate-slot-'"$i"'.lock"' EXIT
       CARGO_TARGET_DIR=$CACHE/target-gate-$i; export CARGO_TARGET_DIR; return
     fi
   done
-  echo "tools/gate: six full gates already run" >&2; exit 1
+  echo "tools/gate: $slots full gates already run (gate_slots of tools/profile)" >&2; exit 1
 }
 
 fast() {
@@ -44,7 +49,7 @@ fast() {
   cargo clippy --workspace --all-targets --locked -- -D warnings
   # No absolute home path in tracked files.
   if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
-  (cd design && python3 system/build.py --check > /dev/null)
+  (cd design && python3 study/tools/build.py --check > /dev/null)
 }
 
 engines() {
@@ -83,6 +88,7 @@ full() {
     if [ -f "tools/$t" ]; then python3 "tools/$t" --self-test > /dev/null; fi
   done
   python3 .claude/hooks/protect-tests.py --self-test > /dev/null
+  PYTHONDONTWRITEBYTECODE=1 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null  # the oracle's id and signature vectors
 }
 
 usage() { sed -n '2,8p' "$0"; exit 2; }

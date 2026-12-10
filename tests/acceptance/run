@@ -1,11 +1,35 @@
 #!/bin/sh
-# The held-out checks: every *.sh of this directory, in name order, run from the repository root.
-# One script per exit criterion that is a command. A check fails until its work is done; the gate
-# does not run this file. The owner's directory: an agent runs the checks and never changes them.
+# The held-out checks of one stage: tests/acceptance/run vX.Y runs every vX.Y-*.sh of this directory, in name order,
+# from the repository root, and exits 1 if one fails. With no argument: the current milestone, the first word of the
+# first line of tools/next. One script per exit row of docs/EXIT.md that is a command. A check fails until its work is
+# done; the gate does not run this file. The owner's directory: an agent runs the checks and never changes them.
+# tests/acceptance/run --self-test: fake scripts of two stages in a temporary directory.
 cd "$(dirname "$0")/../.." || exit 2
-fail=0
-for check in tests/acceptance/*.sh; do
-  [ -e "$check" ] || continue
-  if sh "$check"; then echo "ok    $check"; else echo "FAIL  $check"; fail=1; fi
-done
-exit $fail
+
+checks() {  # checks DIR RELEASE: run DIR/RELEASE-*.sh; 0 all ok, 1 one failed, 2 none found
+  fail=0 found=0
+  for check in "$1/$2"-*.sh; do
+    [ -e "$check" ] || continue
+    found=1
+    if sh "$check"; then echo "ok    $check"; else echo "FAIL  $check"; fail=1; fi
+  done
+  [ "$found" = 1 ] || { echo "tests/acceptance/run: no script $1/$2-*.sh" >&2; return 2; }
+  return $fail
+}
+
+if [ "${1:-}" = --self-test ]; then
+  dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT
+  echo 'exit 0' > "$dir/v9.8-a.sh"; echo 'exit 1' > "$dir/v9.8-b.sh"; echo 'exit 0' > "$dir/v9.9-a.sh"
+  out=$(checks "$dir" v9.9) && [ "$out" = "ok    $dir/v9.9-a.sh" ] || { echo "self-test: v9.9 ran other scripts: $out" >&2; exit 1; }
+  out=$(checks "$dir" v9.8); code=$?
+  [ "$code" = 1 ] && [ "$(echo "$out" | grep -c .)" = 2 ] || { echo "self-test: v9.8 gave $code: $out" >&2; exit 1; }
+  checks "$dir" v9.7 2> /dev/null; [ $? = 2 ] || { echo "self-test: a stage with no script is not exit 2" >&2; exit 1; }
+  echo "self-test ok: one stage only, a failure fails, no script is exit 2"; exit 0
+fi
+
+release=${1:-$(tools/next 2>/dev/null | sed -n '1s/:.*//p')}
+case "$release" in
+  v[0-9]*.[0-9]*) ;;
+  *) echo "usage: tests/acceptance/run vX.Y (tools/next names no milestone: '${release}')" >&2; exit 2 ;;
+esac
+checks tests/acceptance "$release"
