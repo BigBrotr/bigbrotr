@@ -25,6 +25,11 @@ def problem(doc):
                    aside="<code>application/problem+json</code>")
 
 
+def ways(lead, *commands):
+    """Commands in the one form of a notice: each on its own line, in ink."""
+    return f'<p class="ways">{lead}' + "".join(f"<code>{W.esc(c)}</code>" for c in commands) + "</p>"
+
+
 def head(title, status, typ, sub=None):
     return W.title(title, sub=[f"HTTP {d(status)}", f"type <code>{typ}</code>"] + (sub or []))
 
@@ -61,12 +66,11 @@ def error_body():
                     (W.unknown(""), ["The events, their sightings and their coverage: <b>unknown now</b>, not zero."])]),
                     source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True, when=W.at("2026-12-09 10:42:10Z")),
                     span=6),
-                W.block("next", "What to do", W.marks([
-                    ("1", [W.a("/events", "Load this page again") + " in a minute. Nothing else is needed when ClickHouse "
-                           "comes back."]),
-                    ("2", ["If you run this installation, see why:", "<code>docker compose logs clickhouse --tail 50</code>",
-                           "<code>bigbrotr doctor</code>"])]), span=6))
-            + problem({"type": "/docs/problems#store-unavailable", "title": "ClickHouse does not answer", "status": 503,
+                W.block("next", "Ways forward", W.say(
+                    W.a("/events", "Load this page again") + " in a minute. Nothing else is needed when ClickHouse comes back.")
+                    + ways("If you run this installation, see why:", "docker compose logs clickhouse --tail 50",
+                           "bigbrotr doctor"), span=6))
+            + problem({"type": "/docs/problems#store-unavailable", "title": "Cannot reach ClickHouse", "status": 503,
                        "detail": "ClickHouse does not answer since 2026-12-09T10:36:41Z", "fix": ["see /v1/status"]})
             + "</div>")
 
@@ -77,7 +81,7 @@ def busy_body():
             + W.lede(f"<b>The query queue is full.</b> Every query of anonymous visitors waits in one queue, and it holds "
                      f"{n(64)} now. Try again in {q(5, 's')}; the page asks the browser to wait as long "
                      "(<code>Retry-After</code>).")
-            + W.block("next", "What to do", W.marks([
+            + W.block("next", "Ways forward", W.marks([
                 ("1", [W.a("/stats/overlap", "Load this page again") + f" in {q(5, 's')}."]),
                 ("2", ["A token holder has a queue of its own: " + W.a("/login", "operator login") + "."])]))
             + problem({"type": "/docs/problems#busy", "title": "The query queue is full", "status": 503,
@@ -97,7 +101,7 @@ def rate_body():
                 + facts([("quota", f"{W.q("200", "M")} rows a minute", "per IPv4 address or IPv6 /64", True),
                            ("used", f"{W.q('200', 'M')} of {W.q('200', 'M')} rows this minute", None, True),
                            ("back in", q(41, "s"), "<code>Retry-After</code>", True)]))
-            + problem({"type": "/docs/problems#rate-limited", "title": "The quota is used", "status": 429,
+            + problem({"type": "/docs/problems#rate-limited", "title": "A quota is used up", "status": 429,
                        "detail": "the quota of this address is used: 200 M rows per minute", "fix": ["wait for Retry-After: 41"]})
             + "</div>")
 
@@ -117,7 +121,7 @@ def token_body(operator_view=False):
             + W.block("login", "Log in", W.marks([
                 ("·", [W.a("/login", "Operator login") + ": paste the token."]),
                 ("·", ["On the host, <code>bigbrotr open</code> prints a link that logs this browser in."])]))
-            + problem({"type": "/docs/problems#token-required", "title": "A token is needed", "status": 401,
+            + problem({"type": "/docs/problems#token-required", "title": "A token is required", "status": 401,
                        "detail": f"{route} needs a token", "fix": ["Authorization: Bearer …", "or log in at /login"]})
             + "</div>")
 

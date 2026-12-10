@@ -13,9 +13,14 @@ HEX = "c49f0e1a77b3d5f8e0c2a9b4d6e8f0a1c3e5b7d9f1a3c5e7b9d1f3a5c7e940d5"
 MISS = "1b11c0a9e47f2d38b5a6c19e0d74f3a28c5e9b1d06f47a2e3c8b9d0f1a2bde15"
 
 
-def head(value, words="Open any event, author or relay"):
+def meta(status, typ=None):
+    """The meta line of an answer that is not a redirect: its HTTP status and, for a problem, its type."""
+    return [f"HTTP {d(status)}"] + ([f"type <code>{typ}</code>"] if typ else [])
+
+
+def head(value, sub=None, words="Open any event, author or relay"):
     """The title and the box again, with the input in it: the person fixes it and tries again."""
-    return W.title(words) + W.ubox(value)
+    return W.title(words, sub=sub) + W.ubox(value)
 
 
 def log_line():
@@ -53,7 +58,7 @@ def not_found_body():
                  "it does not collect."]),
         ("·", [f"Its kind is not collected here, for example {d('20000-29999')} (level <code>skip</code>)."]),
         ("·", ["It is a secret key or a hash of something else: then it never was an event or an author."])])
-    return (head(MISS)
+    return (head(MISS, meta(404, "not-found"))
             + W.lede("<b>Not found here.</b> This installation holds no event with this id and no event by this public "
                      "key. That does not mean that it does not exist: it holds only what its relays gave it.")
             + W.grid(W.block("checked", "What was checked", checked,
@@ -69,7 +74,7 @@ def relay_unknown_body():
             ["R6", "default port removed", "<code>:443</code>"], ["R7", "trailing slash removed", "<code>/nostr/</code> → <code>/nostr</code>"],
             ["R9", "network from the host", "<code>clearnet</code>"]]
     body = W.table([C("Rule", "key"), C("What it does", "words"), C("Here", "words")], rows, size="mid", dense=True)
-    return (head(typed)
+    return (head(typed, meta(404, "not-found"))
             + W.lede(f"<b>Not known here.</b> The canonical form of this address is <code>{canon}</code>. No relay of the "
                      "registry has it, as a relay or as an alias, so this installation has no data about it.")
             + W.block("rules", "The URL rules that applied", body, aside="URL rules v1",
@@ -77,13 +82,14 @@ def relay_unknown_body():
             + W.block("next", "Ways forward", W.marks([
                 ("·", [f"Check the address: the same host as {W.relay('wss://relay.example.com', '/relays/wss/relay.example.com')} "
                        "is not known either."]),
-                ("·", ["If you run this installation and want this relay, add it on the host. This page changes nothing.",
-                       f"<code>bigbrotr relay add {canon}</code>"])]))
+                ("·", ["If you run this installation and want this relay, add it on the host. This page changes "
+                       "nothing."])])
+                + f'<p class="ways">On the host:<code>bigbrotr relay add {canon}</code></p>')
             + log_line())
 
 
 def secret_body():
-    return (W.title("Open any event, author or relay") + W.ubox()
+    return (W.title("Open any event, author or relay", sub=meta(400, "invalid-filter")) + W.ubox()
             + W.notice("err", "This looks like a secret key: never paste it anywhere",
                        "Anyone who has it can sign as you. It was not stored and not logged, and this page does not show it "
                        "back. If you pasted it into other places too, move to a new key.", sr="Refused")
@@ -101,8 +107,8 @@ FORMS = [("64 hex characters", "an event id or a public key", "the event, the au
 
 def forms_body():
     rows = [[f, w, t] for f, w, t in FORMS]
-    tbl = W.table([C("Form", "key"), C("What it is", "words"), C("Opens", "words", br=True)], rows, size="mid")
-    return (head("relay damus")
+    tbl = W.table([C("Form", "words"), C("What it is", "words"), C("Opens", "words", br=True)], rows, size="mid")
+    return (head("relay damus", meta(200))
             + W.lede("<b>Not a form this box knows.</b> It opens one thing by its identifier. Text search arrives in a "
                      "later version.")
             + W.block("forms", "The forms it takes", tbl,
@@ -113,13 +119,13 @@ def forms_body():
 def pages():
     return [
         W.Page("go-choice.html", "/go", "Event or author", choice_body(),
-               state="64 hex characters that are an event id and a public key"),
+               state="64 hex characters that are an event id and a public key", own_box=True),
         W.Page("go-not-found.html", "/go", "Not found here", not_found_body(), status=404,
-               state="64 hex characters that are neither"),
+               state="64 hex characters that are neither", own_box=True),
         W.Page("go-relay-unknown.html", "/go", "Relay not known here", relay_unknown_body(), status=404,
-               state="a relay URL that is not in the registry"),
+               state="a relay URL that is not in the registry", own_box=True),
         W.Page("go-secret.html", "/go", "Secret key refused", secret_body(), status=400,
-               state="a secret key: refused, not stored"),
+               state="a secret key: refused, not stored", own_box=True),
         W.Page("go-forms.html", "/go", "Forms of the box", forms_body(),
-               state="any other input, before search (v0.9)"),
+               state="any other input, before search (v0.9)", own_box=True),
     ]

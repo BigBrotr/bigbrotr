@@ -64,7 +64,7 @@ def removals_cell(r):
         return W.unknown("not audited")
     unexplained, audited = r["removals"]
     return (f'<span title="{unexplained:,} unexplained of {audited:,} ids audited">{small_pct(unexplained / audited)}</span> '
-            f'<span class="muted">of {W.big(audited)} ids</span>')
+            f'<br><span class="muted">of {W.big(audited)} ids</span>')
 
 
 def history_cell(r):
@@ -88,7 +88,8 @@ def check_cell(r):
     if r.get("paused_until"):
         out += f'{SEP}paused (rate limit) until {d(r["paused_until"])}'
     elif r.get("reason"):
-        out += f'{SEP}{W.esc(r["reason"])}'
+        rs = W.esc(r["reason"])
+        out += SEP + (f'<span class="nowrap">{rs}</span>' if len(rs) <= 12 else rs)
     return out
 
 
@@ -105,7 +106,7 @@ def filter_rows(scope, census=True, current=None):
     cur = current or {}
 
     def opts(name, values, labels=None):
-        out = []
+        out = [] if cur.get(name) else [("all", f"/relays?scope={scope}", True, None)]
         for v in values:
             sel = v in cur.get(name, [])
             out.append((W.esc((labels or {}).get(v, v)), f"/relays?{name}={v}" if name != "scope" else ("/relays" if v == "collected" else "/relays?scope=known"), sel, None))
@@ -136,19 +137,19 @@ def th(words, tip):
 
 COLS = [C("Relay", "key"),
         C(th("Health", "from this installation: up when the last round answered; flaky after 1 failed round; "
-                       "down after 3 failed rounds in a row"), "words", k="health", r=True),
-        C("RTT p50<br>24 h", "val", k="RTT p50 24 h"),
+                       "down after 3 failed rounds in a row"), "words", k="health", r=True, cls="hc"),
+        C("RTT p50<br>24 h", "num", k="RTT p50 24 h"),
         C(th("Seen 30 d", "seen by this installation"), "num", k="seen 30 d"), C("Seen only here<br>(of covering)", "val", k="seen only here"),
         C(a(SORT_UNEXPLAINED, th(f"Unexplained<br>{S.MONTH}", "copies the relay stopped serving with no removal cause, "
                                                                 "as a share of the ids audited; sorts by that share")),
-          "val", k="unexplained"), C("History", "words", k="history"),
-        C("Last check", "words", k="last check"), C("Software, NIPs declared (tested)", "words", k="software")]
+          "num", k="unexplained"), C("History", "words", k="history"),
+        C("Last check", "words", k="last check", cls="lc"), C("Software, NIPs declared (tested)", "words", k="software")]
 
 
 def collected_table(census=True):
     rows = []
     for r in S.RELAY_ROWS:
-        cells = [relay_cell(r["url"]), health_cell(r), rtt_cell(r), W.big(r["events_30d"]), soh_cell(r), removals_cell(r),
+        cells = [relay_cell(r["url"]), health_cell(r), rtt_cell(r), n(r["events_30d"]), soh_cell(r), removals_cell(r),
                  history_cell(r), check_cell(r), f'{d(W.esc(r["software"]))}{SEP}{nips(r)}']
         if not census:
             cells = [cells[0]] + cells[3:7]
@@ -174,7 +175,7 @@ def collected():
     body = (head("collected")
             + filter_rows("collected", current={"state": ["active"], "network": ["clearnet", "tor"]})
             + counts_line()
-            + W.block("list", f'Collected relays <span class="n">{n(MATCH)}</span>',
+            + W.block("list", "Collected relays",
                       match_line(MATCH, f"/v1/relays?{QUERY}&format=csv") + collected_table() + heads_note()
                       + W.pager(f"1–{len(S.RELAY_ROWS)} of {n(MATCH)}{SEP}sorted by seen 30 d, then URL",
                                 f"/relays?{QUERY}&cursor=eyJrIjpbIndzczovL25vc3RyLm94dHIuZGV2Il19"),
@@ -198,7 +199,7 @@ def known():
     for url, health, rtt, sw, dec, tes, check in KNOWN_ROWS:
         r = {"declared": dec, "tested": tes}
         rows.append([relay_cell(url), W.lens("relay_health", health), q(f"{rtt / 1000:.1f}", "s"), d(sw), nips(r), age(check)])
-    cols = [C("Relay", "key"), C("Health", "state", r=True), C("RTT p50 24 h", "val", k="RTT p50 24 h"), C("Software", "val"),
+    cols = [C("Relay", "key"), C("Health", "state", r=True), C("RTT p50 24 h", "num", k="RTT p50 24 h"), C("Software", "val"),
             C("NIPs declared (tested)", "words", k="NIPs"), C("Last check", "val", k="last check")]
     src = W.src(["bb.relay", "bb.relay_check_latest"], json=f"/v1/relays?{query}",
                 sql="SELECT r.url, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
@@ -207,7 +208,7 @@ def known():
     body = (head("known")
             + filter_rows("known", current={"health": ["up"], "network": ["tor"], "nip": ["77"]})
             + counts_line()
-            + W.block("list", f'Known relays <span class="n">{n(41)}</span>',
+            + W.block("list", "Known relays",
                       match_line(41, f"/v1/relays?{query}&format=csv")
                       + W.say("Known relays are discovered and validated, and this installation does not collect from them: "
                               "seen 30 d, seen only here, unexplained and history are <b>not collected</b>, so they have no "
@@ -225,7 +226,7 @@ def census_off():
     src = W.src(["bb.relay"], json=f"/v1/relays?{QUERY}",
                 sql="SELECT url, state, network\nFROM bb.relay\nWHERE state = 'active'\nORDER BY url;")
     note = W.notice("note", "Health, RTT, checks, software and NIPs: not measured by this installation",
-                    "The census is off (<code>[census] enabled = false</code>), so no relay is checked from here and no "
+                    "The census is off (<code>surfaces.census</code> is <code>\"off\"</code> in <code>/v1/meta</code>), so no relay is checked from here and no "
                     "NIP-11 document is fetched. The "
                     "collection data stay: what this installation saw on each relay, and its history sessions.",
                     ways=["bigbrotr config check", "bigbrotr census status"])
@@ -234,7 +235,7 @@ def census_off():
                          f'{a("/relays?scope=known", f"{n(S.KNOWN)} known")}', "no checks: the census is off"])
             + note
             + filter_rows("collected", census=False, current={"state": ["active"], "network": ["clearnet", "tor"]})
-            + W.block("list", f'Collected relays <span class="n">{n(MATCH)}</span>',
+            + W.block("list", "Collected relays",
                       match_line(MATCH, f"/v1/relays?{QUERY}&format=csv") + collected_table(census=False)
                       + W.pager(f"1–{len(S.RELAY_ROWS)} of {n(MATCH)}{SEP}sorted by seen 30 d, then URL",
                                 f"/relays?{QUERY}&cursor=eyJrIjpbIndzczovL25vc3RyLm94dHIuZGV2Il19"),

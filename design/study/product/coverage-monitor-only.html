@@ -24,7 +24,7 @@
   <h1>Coverage</h1>
   <a class="twin" href="/v1/coverage?by=month">JSON</a>
 </div>
-<ul class="inline sub"><li>how much of the past each collected relay gave, by method</li></ul><div class="notice"><div><p><b>Not collected: this installation runs only the census</b></p><p><code>collection.roles</code> is <code>["census"]</code> in <code>/v1/meta</code>: no relay is asked for events, so there is no session and no coverage to show. The relay pages show checks and health.</p><p class="ways">Ways forward:<code>bigbrotr config check</code></p></div></div><p class="say"><a href="relays.html">Relays</a> and their health are measured; events, sightings and statistics are not collected.</p>
+<ul class="inline sub"><li>how much of the past each collected relay gave, by method</li></ul><div class="notice"><div><p><b>Not collected: this installation runs only the census</b></p><p><code>collection.roles</code> is <code>["census"]</code> in <code>/v1/meta</code>: no relay is asked for events, so there is no session and no coverage to show. The relay pages show checks and health. Every kind is <code>skip</code> in <code>[collect]</code>; a level for <code>default</code> or for a kind starts collect.</p><p class="ways">Ways forward:<code>[collect] default = &quot;full&quot;</code><code>bigbrotr config check</code></p></div></div><p class="say"><a href="relays.html">Relays</a> and their health are measured; events, sightings and statistics are not collected.</p>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode</p>

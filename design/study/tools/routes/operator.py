@@ -104,7 +104,7 @@ def change_block():
     steps = [("1", ["Edit <code>bigbrotr.toml</code> on the host."]),
              ("2", ["Check it: <code>bigbrotr config check</code>. It prints every effect, the rows already stored that "
                     "change, and which roles to restart. A role never starts with a file that it refuses."]),
-             ("3", ["Restart the roles it names, for example <code>docker compose restart collect</code>."])]
+             ("3", ["Restart the roles it names, for example <code class='nowrap'>docker compose restart collect</code>."])]
     body = W.marks([(f'<span class="d">{k}</span>', v) for k, v in steps])
     return W.block("change", "How to change it", body,
                    aside="this page changes nothing (<a href=\"https://bigbrotr.com/docs/0.6/configuration\">configuration</a>)")
@@ -141,18 +141,20 @@ def about_body():
     imports = W.table([C("Source", "key"), C("Name", "val"), C("Day", "time")],
                       [[d(1), "<code>export:staging</code>", W.day("2026-03-14")]], form="plain", dense=True,
                       caption="The events of an import carry its <code>src</code>; they never count as local observations.")
-    surfaces = W.table([C("Surface", "key"), C("State", "val", r=True), C("What it means here", "words")], [
-        ["<code>api</code>", "<code>true</code>", "the HTTP API at <code>/v1/</code>"],
-        ["<code>web</code>", "<code>true</code>", "these pages"],
-        ["<code>census</code>", "<code>full</code>", "health, checks and documents of the relays are measured"],
-        ["<code>geo</code>", "<code>false</code>", "no country on the map: not measured by this installation"],
-        ["<code>relay</code>", "<code>false</code>", "archive relay off"],
-        ["<code>search</code>", "<code>disabled</code>", "no text index; search arrives in a later version"],
-        ["<code>nip66</code>", "<code>false</code>", "NIP-66 publication off"],
-        ["<code>nip85</code>", "<code>off</code>", "NIP-85 publication off"],
-        ["<code>rank</code>", "<code>no seeds</code>", "no ranking: set <code>[rank] seeds</code>, for example your own key"]],
+    # one vocabulary in the State column: on or off; the value of /v1/meta stays in the words
+    on, off = "on", "off"
+    surfaces = W.table([C("Surface", "key"), C("State", "words", r=True), C("What it means here", "words", br=True)], [
+        ["<code>api</code>", on, "the HTTP API at <code>/v1/</code> (<code>true</code>)"],
+        ["<code>web</code>", on, "these pages (<code>true</code>)"],
+        ["<code>census</code>", on, "health, checks and documents of the relays are measured (<code>full</code>)"],
+        ["<code>geo</code>", off, "no country on the map: not measured by this installation (<code>false</code>)"],
+        ["<code>relay</code>", off, "archive relay off (<code>false</code>)"],
+        ["<code>search</code>", off, "no text index; search arrives in a later version (<code>disabled</code>)"],
+        ["<code>nip66</code>", off, "NIP-66 publication off (<code>false</code>)"],
+        ["<code>nip85</code>", off, "NIP-85 publication off (<code>off</code>)"],
+        ["<code>rank</code>", off, "no ranking: set <code>[rank] seeds</code>, for example your own key (<code>no seeds</code>)"]],
         size="mid", dense=True)
-    src = W.src(["bigbrotr.meta/1"], json="/v1/meta", words="no SQL view")
+    src = W.src(["bigbrotr.meta/1"], json="/v1/meta", pg=True)
     return (W.title("About this instance", json="/v1/meta",
                     sub=["what this installation has", "every page reads its missing words from here"])
             + W.grid(W.block("meta", "This installation", meta, source=src, span=6),
@@ -179,13 +181,12 @@ def login_form(invalid=None):
 
 
 def login_body(refused=False):
-    note = (W.notice("err", "This token was not accepted",
-                     "It is not a token of <code>secrets/serve_tokens</code>, or it was removed from the file. Nothing was "
-                     "stored.", sr="Error") if refused else "")
+    note = ""
     return (W.title("Operator login")
             + note
             + W.lede("This installation runs in <code>private</code> mode: every page needs a token.")
-            + login_form("Not a token of this installation." if refused else None)
+            + login_form("This token was not accepted: it is not a token of <code>secrets/serve_tokens</code>, or it was "
+                         "removed from the file. Nothing was stored." if refused else None)
             + W.grid(
                 W.block("open", "The quick way", W.marks([
                     ("1", ["On the host, run <code>bigbrotr open</code>. It prints a link "

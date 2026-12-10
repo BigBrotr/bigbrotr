@@ -453,6 +453,7 @@ class Page:
     as_of: str = None               # "data as of", when it is not the shared moment
     as_of_words: str = None         # replaces "data as of" when the store does not answer
     home: bool = False              # the home has the universal box in the page, not in the bar
+    own_box: bool = False           # a page with the universal box of its own (the answers of /go): no box in the bar
     disabled: dict = dc_field(default_factory=dict)   # a place whose data does not exist yet: its reason
     script: bool = False            # the status page: the one embedded script
     state: str = None               # the state this file shows (web.html lists it)
@@ -474,7 +475,7 @@ def bar(p):
         else:
             links.append(f'<a href="{esc(href(path))}"{cur}>{label}</a>')
     find = ""
-    if not p.home and not p.snapshot and not anon_private:
+    if not p.home and not p.own_box and not p.snapshot and not anon_private:
         find = ('<form class="find" action="/go" role="search"><label class="sr" for="q">Event id, npub, naddr or relay URL</label>'
                 '<input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off">'
                 '<button>Go</button></form>')
