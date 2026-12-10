@@ -59,7 +59,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `config check [FILE] [--kind N]… [--strict]` | validate the file and print its effects ([config.md#config-check](config.md#config-check)) | v0.1 |
 | `config env` | write `deploy/` and the marked block of `.env` from `bigbrotr.toml`, your lines of `.env` and the secret files present; create the bind folders | v0.3 |
 | `upgrade <version> [--confirm=<version>]` | fetch and check the next release's `compose.yaml`, take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
-| `key show` · `key new identity\|probe` · `key import identity <file>` | the installation's keys ([key](#key)); before v0.5 `key show` prints "used from v0.5" | v0.3; `key new probe` v0.5 |
+| `key show` · `key new identity\|probe\|nip85` · `key import identity <file>` | the installation's keys ([key](#key)); before v0.5 `key show` prints "used from v0.5" | v0.3; `key new probe` v0.5; `key new nip85` v0.10 |
 | `open` | print the login link of the web interface | v0.6 |
 | `completions <shell>` | print shell completions (bash, zsh, fish) | v0.3 |
 | **Health** | | |
@@ -67,7 +67,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `doctor [--full] [--strict]` | full check: engines, schema, invariants, detached parts, disk, memory, clock, census, backup, keys, alerts ([doctor](#doctor)) | v0.1 |
 | `health <role>` | exit 0 when the role is ready; the Compose healthcheck | v0.1 |
 | **Relays** | | |
-| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--sort events_30d\|url\|open_ms_p50\|last_check\|loss_share`, `--limit`, `--cursor`, `--candidates`, `--aliases`) | v0.3; `--sort loss_share` v0.5 |
+| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--sort events_30d\|url\|open_ms_p50\|last_check\|unexplained_share`, `--limit`, `--cursor`, `--candidates`, `--aliases`) | v0.3; `--sort unexplained_share` v0.5 |
 | `relay show <url> [--sessions] [--checks [--type T] [--since D] [--until D]]` | one relay: the fields of `bigbrotr.relay/1`; `--sessions` lists its sessions, `--checks` its checks | v0.3 |
 | `relay alias <url> --of <url>` · `relay alias <url> --none` | make an address an alias of a relay, or a relay of its own again (a new relay map version) | v0.4 |
 | `relay add <url>… [--file F\|-]` | add URLs as candidates and run their first validation attempt now | v0.3 |
@@ -84,7 +84,9 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `author <hex\|npub\|nprofile>` | an author's summary ([author, coverage, query](#author-coverage-query)) | v0.4 |
 | `coverage [--by relay\|month] [--relay <url>] [--since] [--until] [--month]` | what was collected per relay and month, and what is unknown | v0.4 |
 | `query '<NIP-01 filter>' [--limit] [--cursor] [--order created\|arrival] [--count]` | run a filter through the query core, as the API does | v0.4 |
-| `stats events\|replication\|active-authors\|delay\|deletions\|overlap` · `stats relay <url>` (`--since`, `--until`, `--month`, `--kinds`, `--period`, `--as-of`, `--limit`, `--cursor`) | the statistics, by the question ([stats](#stats)) | v0.4; `stats delay` v0.5 |
+| `stats events\|replication\|active-authors\|delay\|deletions\|overlap` · `stats relay <url>` (`--since`, `--until`, `--month`, `--kinds`, `--period`, `--count-by`, `--as-of`, `--limit`, `--cursor`) | the statistics, by the question ([stats](#stats)) | v0.4; `stats delay` v0.5 |
+| `stats arrival-spread\|id-checks\|deletion-compliance\|no-holder-left\|selective-absence` | the analytics questions ([stats](#stats)) | v0.8 |
+| `stats relay-reach\|zaps` · `rank [<pubkey>] [--limit] [--cursor]` | relay reach, zap receipt amounts, the ranking ([stats](#stats)) | v0.10 |
 | **Data in and out** | | |
 | `import export <dir>` · `import jsonl <file> --source <name>` | import a folder written by `export`, or a JSONL file of signed events ([import](#import)) | v0.4 |
 | `export --out <dir> [--kinds] [--since] [--until] [--relay] [--format parquet\|jsonl] [--after <manifest>] [--dry-run]` | write Parquet or JSONL into a folder with a manifest ([export](#export)) | v0.4 |
@@ -139,6 +141,9 @@ Read (read-only ClickHouse user):
   coverage   What was collected per relay and month, and what is unknown
   query      Run a NIP-01 filter through the query core
   stats      events | replication | active-authors | delay | deletions | overlap | relay
+             arrival-spread | id-checks | deletion-compliance | no-holder-left | selective-absence
+             relay-reach | zaps
+  rank       The newest converged ranking run, or one key in it
 Data in and out:
   import     export | jsonl
   export     Write Parquet or JSONL into a folder, with a manifest
@@ -484,7 +489,7 @@ notify    on · last alert sent 08:12 ✓ · heartbeat off
 | Line | Meaning |
 |---|---|
 | verdict | `ok`, `warn` or `fail`, with the first reason and its fix: the ten-second answer. A setup gap never sets it |
-| setup | the parts of the installation that are not set up: `backup none` (no backup target), `notify off`, `heartbeat off`; not printed when every part is set. `--json` gives each with the steps that close it ([deploy.md#setup-gaps](deploy.md#setup-gaps)) |
+| setup | the parts of the installation that are not set up: `backup none` (no backup target), `notify off`, `heartbeat off`, `ranking off` (no `[rank] seeds`, v0.10); not printed when every part is set. `--json` gives each with the steps that close it ([deploy.md#setup-gaps](deploy.md#setup-gaps)) |
 | generated files | `current`, or `stale` when `bigbrotr.toml`, your lines of `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env` |
 | live · beyond the live budget | relays with an open live subscription and an EOSE received; relays that the memory cannot give a live socket, which get the daily `req` revisit ([collect.md#relays](collect.md#relays)). With `memory` at the computed need, as here, no relay is beyond the live budget; the other active relays are connecting, in backoff or refusing |
 | paused (rate limit) · refuse this installation | relays whose host is paused after an answer of the class `refused` (HTTP 429 or 403 on the upgrade, 503 with `Retry-After`, `rate-limited:`), split by the one rule of [census.md#refusals](census.md#refusals): run of refused rounds shorter than 7 days, or 7 days or more; it never changes health ([census.md#refused](census.md#refused)) |
@@ -561,7 +566,7 @@ The registry and its rules (URL rules v1, candidates, validation, aliases, state
 
 ```
 $ ./bigbrotr relay list
-URL                       STATE   HEALTH CLASS RTT P50  EVENTS 30D   ONLY HERE 2026-11
+URL                       STATE   HEALTH CLASS RTT P50  SEEN 30D     SEEN ONLY HERE 2026-11
 wss://relay.damus.io      active  up     nip77 121 ms   18,204,118   3.1 % (of 1,294 covering)
 wss://nos.lol             active  up     nip77 143 ms   16,912,005   1.9 % (of 1,294 covering)
 wss://relay.primal.net    active  up     paged 188 ms   14,880,417   4.4 % (of 1,294 covering)
@@ -570,14 +575,15 @@ wss://relay.noswhere.com  active  up     live  347 ms      611,020   0.2 % (of 1
 wss://relay.example.net   active  down   —     —                 0   —
 … 1,476 more
 1,482 matching · collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604 · paused (rate limit) 9 · refuse this installation 3 · candidates 1,184 (--candidates) · aliases 27 (--aliases)
-only here: events of 2026-11 seen on this relay and on no other collected relay, as a share of its events
-that month; "of 1,294 covering" is relays_covered, the collected relays that could have shown a copy
-(statistics.md#coverage).
+seen 30d: events of the last 30 days seen by this installation on the relay.
+seen only here: events of 2026-11 seen on this relay and on no other collected relay, restricted kinds
+left out, as a share of its events that month; "of 1,294 covering" is relays_covered, the collected
+relays that covered the month and could have held its events (statistics.md#coverage).
 ```
 
-`CLASS` is the relay class found by `relay probe` (`live`: the relay gives no history). `RTT P50` is `open_ms_p50`: the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `EVENTS 30D` and `ONLY HERE` read the statistics and coverage tables, so they are `—` (null) before v0.4. `ONLY HERE` always carries its denominator `relays_covered`. When `relays_covered / relays_collected` of that month is below `low_coverage_ratio`, the header reads `ONLY HERE 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr census status`.
+`CLASS` is the relay class found by `relay probe` (`live`: the relay gives no history). `RTT P50` is `open_ms_p50`: the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `SEEN 30D` (`events_30d`) and `SEEN ONLY HERE` (`seen_only_here`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `SEEN ONLY HERE` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_ratio` of that month is below `low_coverage_ratio`, the header reads `SEEN ONLY HERE 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr census status`.
 
-Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip` (tested where a test exists, else declared, [census.md#checks](census.md#checks)), `--software`, `--requires auth|payment`, `--sort events_30d|url|open_ms_p50|last_check`, and from v0.5 `--sort loss_share` (the `gone` share of the audited events of the last complete month, highest first), `--limit`, `--cursor`. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
+Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip` (tested where a test exists, else declared, [census.md#checks](census.md#checks)), `--software`, `--requires auth|payment`, `--sort events_30d|url|open_ms_p50|last_check`, and from v0.5 `--sort unexplained_share` (the `unexplained` removals as a share of the ids audited in the last complete month, highest first; relays that are not audited last), `--limit`, `--cursor`. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
 
 ```
 $ ./bigbrotr relay list --health down,flaky -q
@@ -597,8 +603,8 @@ aliases     wss://relay.example.com/inbox · wss://relay.example.com/nostr (thei
 live        socket live · sockets live 1, history 1 · session 4,118,022 open since 2026-12-09 04:20:00 UTC
 copies      544,918 in the sessions of the last 24 h · 1,733,207 in all sessions · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered by ok sessions · last history session ok
-collection  events 30 d 38,204,117 · only here 2026-11: 0.4 % (of 1,294 covering)
-loss        2026-11: lost 3,104 of 1,220,400 audited · back 12
+collection  seen 30 d 38,204,117 · seen only here 2026-11: 0.4 % (of 1,294 covering; declared by the author 64 %)
+removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0 · unexplained 112 (0.009 % of 1,220,400 audited) · back 12
 checks      14:05 UTC · open 187 ms ok (dns 18 · tcp 61 · tls 72 · upgrade 54) v4 · read 243 ms ok · write —
 latency     24 h median from this installation: open 188 ms · read 240 ms (48 checks)
 rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
@@ -619,8 +625,8 @@ alerts      none
 | live | `live` (`socket`, `sockets`, `session`, `since_ms`) | v0.3 |
 | copies | `copies` (`d1`, `total`, `rejected`) | v0.3 |
 | history | `collection.history` | v0.3 |
-| collection | `collection.events_30d`, `collection.only_here` | v0.4 |
-| loss | `collection.loss` | v0.5 |
+| collection | `collection.events_30d`, `collection.seen_only_here` | v0.4 |
+| removals | `collection.removals`, by cause; "not audited" when `audited` is 0 | v0.5 |
 | checks | `latest.open` (with `phases_ms`, `family`), `latest.read`, `latest.write` | v0.3 (`open`, `read`); `write` v0.5 |
 | latency | `latency` | v0.3 |
 | rounds | `open_success` | v0.3 |
@@ -707,7 +713,7 @@ Type the address to confirm: wss://nos.lol/inbox
 
 `relay probe` and `relay sync` print what collect does for one relay; examples in [collect.md#class](collect.md#class) and [collect.md#nip77](collect.md#nip77). `relay probe` prints no `nip-11` line before v0.5. `relay check` runs every census check on one relay and prints it without storing it; `--store` writes it as a round. Example in [census.md#checks](census.md#checks). `relay add` (its validation), `relay probe`, `relay sync` and `relay check` open their connections through the same per-relay and per-host connection budget as the roles: they read the host pause and count their connections and requests in the same PostgreSQL columns, so the total holds across the roles and the CLI ([collect.md#limits](collect.md#limits)). They write no `checks` row.
 
-Release: v0.2 (`probe`, `sync`), v0.3 (`list`, `show` with `live`, `copies`, `alerts`, `--sessions`, `--checks`; `add`, `normalize`, `block`, `unblock`), v0.4 (`EVENTS 30D`, `ONLY HERE`, `relay alias`), v0.5 (`check`, every check in `show` and `--checks`, the `loss` line, `--sort loss_share`, NIP-11)
+Release: v0.2 (`probe`, `sync`), v0.3 (`list`, `show` with `live`, `copies`, `alerts`, `--sessions`, `--checks`; `add`, `normalize`, `block`, `unblock`), v0.4 (`SEEN 30D`, `SEEN ONLY HERE`, `relay alias`), v0.5 (`check`, every check in `show` and `--checks`, the `removals` line, `--sort unexplained_share`, NIP-11)
 
 Decides: C-CLI-5, C-CLI-6, C-PRD-14, R-30, R-32, R-33
 
@@ -735,23 +741,24 @@ author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj "attic-
 content  first light from the relay in the attic. bigbrotr on an old laptop, 100 relays, 6GB
 tags     t attic · client nostrudel
 
-on 3 of the author's 4 write relays (their kind 10002 5c1e88a0…a0b2)
-of 100 collected relays, at 2027-05-14 09:41:12 UTC: served on 4 · announced on 1 · absent on 61 · unknown on 34
+on 3 of the author's 4 write relays (their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at)
+of 100 collected relays, at 2027-05-14 09:41:12 UTC: served on 4 · announced on 1 · absent at the last check on 61 · unknown on 34
   unknown: not asked 29 · refused 3 · not provable 2
   relay                     presence   method  first seen (UTC)          after created_at
-  wss://relay.damus.io      served     live    2027-05-14 08:58:22.104   +0.9 s
-  wss://nos.lol             served     live    2027-05-14 08:58:22.231   +1.0 s
-  wss://relay.primal.net    served     live    2027-05-14 08:58:22.617   +1.4 s
+  wss://relay.damus.io      served     live    2027-05-14 08:58:22.104   < 2 s
+  wss://nos.lol             served     live    2027-05-14 08:58:22.231   < 2 s
+  wss://relay.primal.net    served     live    2027-05-14 08:58:22.617   < 2 s
   wss://nostr.mom           served     live    2027-05-14 08:58:25.080   +3.9 s
   wss://relay.snort.social  announced  neg     2027-05-14 09:31:07.112   —
-absent    an ok history session covered 08:58:21 without it, or the relay lost it · --absence lists them with proofs
+absent    an ok history session covered 08:58:21 without it, or a later audit found it gone · each as of its session's end
+          --absence lists them with proofs and dates
 unknown   not asked: no ok session covers that time yet · refused: the relay refused that window
           not provable: a session exists but cannot prove absence · removed: the window was removed (prune, keep)
           restricted kind: relays serve this kind only to a party, so absence is never claimed (collect.md#restricted)
 cited by 2 notes · reactions 14 · reposts 1 · zaps 0   (./bigbrotr query '{"#e":["a095f20f…"]}')
 ```
 
-"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only. From v0.5 the presence line adds `lost` among `absent` ("absent on 61, lost 1"). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
+"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the summary says "absent at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the presence line adds `stopped` among `absent`, with its removal causes ("absent at the last check on 61, stopped 1: unexplained 1"). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
 
 `--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page.
 
@@ -763,11 +770,11 @@ kind 30023 · created 2027-05-13 19:02:44 UTC · level full · id ✓ signature 
 address  30023:52f22665…39a1:attic-log · current version of 3 (older ones: --json, marks.replaced)
 author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
 content  # Attic log, week 2 …
-on 2 of the author's 4 write relays (their kind 10002 5c1e88a0…a0b2)
-of 100 collected relays, at 2027-05-14 09:41:12 UTC: served on 2 · announced on 0 · absent on 31 · unknown on 67
+on 2 of the author's 4 write relays (their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at)
+of 100 collected relays, at 2027-05-14 09:41:12 UTC: served on 2 · announced on 0 · absent at the last check on 31 · unknown on 67
   unknown: not asked 67
-  wss://nos.lol             served     live    2027-05-13 19:02:44.910   +0.9 s
-  wss://relay.damus.io      served     live    2027-05-13 19:02:45.212   +1.2 s
+  wss://nos.lol             served     live    2027-05-13 19:02:44.910   < 2 s
+  wss://relay.damus.io      served     live    2027-05-13 19:02:45.212   < 2 s
 ```
 
 ```
@@ -790,10 +797,10 @@ $ echo $?
 
 ```
 $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --json | jq -c '{provenance, sightings, presence}'
-{"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"lost":1,"unknown":252,"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
+{"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"stopped":1,"unknown":252,"stopped_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"not_classifiable":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
 ```
 
-Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`lost`)
+Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`)
 
 Decides: C-CLI-2, C-CLI-13, C-PRD-8, C-PRD-11, C-PRD-13
 
@@ -810,11 +817,12 @@ profile   attic-relay · "small relay and archive in an attic" · kind 0 of 2027
 events    184 stored · kind 1: 142 · 7: 31 · 6: 5 · 30078: 2 · 3: 2 · 0: 1 · 10002: 1
 span      2026-11-14 → 2027-05-14 · seen on 17 of 100 collected relays
 writes to wss://relay.damus.io, wss://nos.lol, wss://relay.primal.net, wss://attic.example.org (kind 10002)
-          3 of 4 collected; wss://attic.example.org is not in [collect] relays
+          seen on damus 59 of 61 expected in 90 d · nos.lol 61 of 61 · primal 40 of 61
+          wss://attic.example.org: not collected (not in [collect] relays)
 events    ./bigbrotr query '{"authors":["52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1"]}'
 ```
 
-`query` takes a NIP-01 filter (JSON) and runs it through the query core with the request budget of the API. It prints the events newest first, with `--limit` and `--cursor`; the cursor is bound to the filter and carries no meaning for the reader, as in the API. `--order arrival` walks by arrival instead (insert epoch, then id), so a script that follows new data with `--cursor` also gets the backdated events that history finds ([api.md#arrival](api.md#arrival)). `--count` prints the exact count of the filter and its basis instead of the events, a `bigbrotr.count/1` document ([api.md#counts](api.md#counts)). `--json` prints a `bigbrotr.events/1` page, the body of `POST /v1/events/query` with the same filter. Over budget it exits 2 with the estimate and the fields to add, as the API's `query-too-broad` error (a retry without a change fails again); an invalid filter exits 2.
+`query` takes a NIP-01 filter (JSON) and runs it through the query core with the request budget of the API. It prints the events newest first, with `--limit` and `--cursor`; the cursor is bound to the filter and carries no meaning for the reader, as in the API. `--order arrival` walks by arrival instead (insert epoch, then id), so a script that follows new data with `--cursor` also gets the events with an old `created_at` that history finds ([api.md#arrival](api.md#arrival)). `--count` prints the exact count of the filter and its basis instead of the events, a `bigbrotr.count/1` document ([api.md#counts](api.md#counts)). `--json` prints a `bigbrotr.events/1` page, the body of `POST /v1/events/query` with the same filter. Over budget it exits 2 with the estimate and the fields to add, as the API's `query-too-broad` error (a retry without a change fails again); an invalid filter exits 2.
 
 ```
 $ ./bigbrotr query '{"authors":["52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1"]}' --limit 4
@@ -833,13 +841,14 @@ $ ./bigbrotr coverage --by month --since 2026-11
 month    collected  covered        partial  refused  paused  not asked  events
 2026-11  1,482      1,294  87.3 %  92       40       12      44         58.2 M
 2026-12  1,501      1,240  82.6 %  121      48       9       83         64.9 M
-covered    relays_covered: sessions cover at least 90 % of the month for every kind not skipped (statistics.md#coverage)
+covered    relays_covered: sessions cover at least 90 % of the month for every kind not skipped, and the relay
+           could have held the month's events (statistics.md#coverage)
 refused    no covering session; a session over the month ended refused_auth, refused_size or refused_age
 paused     no covering session; a session over the month stopped at a host pause (the relay refuses this installation)
 not asked  no session over the month yet; counts that need these relays are unknown, not zero
 ```
 
-The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` is below `low_coverage_ratio` (0.8) prints "low coverage" after its share. Without `--by month` the command prints one row per relay and method, with its windows.
+The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_ratio` is below `low_coverage_ratio` (0.8) prints "low coverage" after its share. Without `--by month` the command prints one row per relay and method, with its windows.
 
 Release: v0.4
 
@@ -853,14 +862,22 @@ Decides: C-CLI-2, C-PRD-8, C-PRD-10, C-PRD-11
 | Command | Question | API resource | From |
 |---|---|---|---|
 | `stats events` | how many events, by day or month and kind | `/v1/stats/events` | v0.4 |
-| `stats replication` | on how many relays is an event seen | `/v1/stats/replication` | v0.4 |
-| `stats active-authors` | daily and monthly active authors | `/v1/stats/active-authors` | v0.4 |
-| `stats delay` | how long after `created_at` an event first arrives (live only) | `/v1/stats/delay` | v0.5 |
+| `stats replication` | on how many relays the events of a month were seen holding at any time; `--count-by held_at_last_audit\|content_groups` for the other counts | `/v1/stats/replication` | v0.4; `held_at_last_audit` v0.5 |
+| `stats active-authors` | daily and monthly active authors, gift-wrap keys apart | `/v1/stats/active-authors` | v0.4 |
+| `stats delay` | how long after `created_at` an event first arrives (live only), by kind; late first live arrivals by class | `/v1/stats/delay` | v0.5 |
 | `stats deletions` | deletion and vanish requests and how many stored events they mark | `/v1/stats/deletions` | v0.4 |
 | `stats overlap` | which relays hold the same events: Jaccard and containment per pair | `/v1/stats/overlap` | v0.4 |
-| `stats relay <url>` | the statistics of one relay | `/v1/stats/relays/{relay}` | v0.4; the `lag` and `loss` parts v0.5 (`null` before) |
+| `stats relay <url>` | the statistics of one relay | `/v1/stats/relays/{relay}` | v0.4; the `arrival_delay` and `removals` parts v0.5 (`null` before); `reach` v0.10 |
+| `stats arrival-spread` | arrival spread across relays, live only, by band of k | `/v1/stats/arrival-spread` | v0.8 |
+| `stats id-checks` | answers to id checks: "announced, not served" and "claimed absent, served by id", two rates | `/v1/stats/id-checks` | v0.8 |
+| `stats deletion-compliance` | what relays that received a deletion request did with its targets | `/v1/stats/deletion-compliance` | v0.8 |
+| `stats no-holder-left` | events that no audited holder still has | `/v1/stats/no-holder-left` | v0.8 |
+| `stats selective-absence` | author-selective absence, with its denominators and the other explanations | `/v1/stats/selective-absence` | v0.8 |
+| `stats relay-reach` | availability and latency from this installation, never one score | `/v1/stats/relay-reach` | v0.10 |
+| `stats zaps` | receipt amounts (unverified) by receiver, event or stated sender | `/v1/stats/zaps` | v0.10 |
+| `rank [<pubkey>]` | the newest converged ranking run, or one key and the run | `/v1/rank` | v0.10 |
 
-The second statistics set of v0.5 (`delay_first`, `relay_lag`, the loss data) fills `stats delay` and the parts of `stats relay` that read it ([api.md#res-stats](api.md#res-stats)).
+The second statistics set of v0.5 (`delay_first`, `relay_lag`, `relay_removal_month`) fills `stats delay` and the parts of `stats relay` that read it ([api.md#res-stats](api.md#res-stats)).
 
 ```
 $ ./bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1
@@ -873,23 +890,25 @@ coverage  2026-11: relays covered 1,294 of 1,482 collected
 complete  to insert day 2026-12-09
 cite      bigbrotr 0.4.0 · events 2026-11-28..2026-11-30, kinds 1 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · ./bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1 --as-of 2026-12-09
 $ ./bigbrotr stats replication --month 2026-11 --kinds 1 --limit 3
-relays per event, created 2026-11, kind 1 · provenance all
+relays seen holding at any time, per event, created 2026-11, kind 1 · provenance all
 relays    1           2           3–5
 events    4,620,117   2,190,044   3,108,771     more: --cursor eyJrIjpb…
-coverage  2026-11 kind 1: relays covered 1,301 of 1,482 collected
+coverage  2026-11 kind 1: relays covered 1,301 of 1,482 collected, 93 % weighted by events
 complete  to insert day 2026-12-09
 cite      bigbrotr 0.4.0 · replication 2026-11, kinds 1 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · ./bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09
 ```
 
 The second answer is the document of [api.md#res-stats](api.md#res-stats). Each line is a field: the items, `coverage` (one item per month, per month and kind for `replication`, with "low coverage" when `low_coverage` is true), `complete_to`, and `cite`, printed unchanged. `cite` has one format, owned by [api.md#cut](api.md#cut); it ends with the command that gives the same answer again.
 
-Flags, with the words of the API parameters: `--since` and `--until` (days or months of `created_at`), `--month` (one month: `--month 2026-11` equals `--since 2026-11 --until 2026-11`), `--kinds`, `--relay <url>`, `--period day|week|month` (where the question has periods), `--as-of <insert day>`, `--limit N` (items per page, default 100, maximum 500, as in the API), `--cursor`. A flag of a question that does not take it exits 2. `--as-of` gives the answer as it was with that insert day as the last one included, exact for the per-period tables, also after a rebuild ([api.md#cut](api.md#cut)); `stats active-authors` and `stats overlap` keep only their last state, so `--as-of` there exits 2 ("not kept per insert day") and names the SQL recipe that gives the number at a cut from the record, as the API's `422 invalid-filter`.
+Flags, with the words of the API parameters: `--since` and `--until` (days or months of `created_at`), `--month` (one month: `--month 2026-11` equals `--since 2026-11 --until 2026-11`), `--kinds`, `--relay <url>`, `--period day|week|month` (where the question has periods), `--count-by` (replication), `--as-of <insert day>`, `--limit N` (items per page, default 100, maximum 500, as in the API), `--cursor`. A flag of a question that does not take it exits 2. `--as-of` gives the answer as it was with that insert day as the last one included, exact for the per-period tables, also after a rebuild ([api.md#cut](api.md#cut)); `stats active-authors`, `stats overlap` and `stats replication --count-by held_at_last_audit|content_groups` keep only their last state, so `--as-of` there exits 2 ("not kept per insert day") and names the SQL recipe that gives the number at a cut from the record, as the API's `422 invalid-filter`.
 
-`stats overlap` takes three read parameters, the start values of [statistics.md#overlap](statistics.md#overlap): `--group-jaccard` (0.99), `--group-containment` (0.99) and `--group-min-shared` (10,000 events). A pair of relays of one month passes when its Jaccard index is at least `--group-jaccard` or the larger of its two containments is at least `--group-containment`, and it shares at least `--group-min-shared` events. The groups are the connected components of the passing pairs; the corrected relay count is the number of groups. Containment is in the default because a mirror that holds only the last year of a relay has a low Jaccard index and a containment of 1.0.
+`stats overlap` takes two read parameters, the start values of [statistics.md#overlap](statistics.md#overlap): `--group-containment` (0.99) and `--group-min-shared` (10,000 events). A pair of relays of one month joins one group when both of its containments are at least `--group-containment` and it shares at least `--group-min-shared` events. The groups are the connected components of these pairs; the output prints their number as "distinct content groups". A pair contained only one way prints "the events of A are also on B": a small relay whose users' clients also write to a large relay is contained in it with no copy between the two.
 
-`--json` prints the document of the resource with the same filter. A table that is being rebuilt exits 1 with "rebuilding" and the age of the last good state. A table that needs provenance says "not recorded" for periods without it. Rows removed by `prune` or `keep` stay counted: statistics count what was observed ([prune](#prune)); a removed import is the exception (`prune --import`). After a rebuild, the answers that read the entity tables (`relay_span`, `author_kind`, `author_relay`: the summary of `stats relay`, for example) cover only the months still in the record and print "since <oldest kept month>", the field `since` ([statistics.md#rebuild](statistics.md#rebuild)).
+The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res-stats](api.md#res-stats)): `--min-answers`, `--author-share`, `--relay-share`, `--days`, `--min-checks`, `--network`. The month tables of v0.8 and `rank` keep only their last state: `--as-of` there exits 2, as for `stats overlap`. `rank` with no `[rank] seeds` exits 4 with "no ranking: [rank] seeds is not set" and the config link.
 
-Release: v0.4; the second set v0.5
+`--json` prints the document of the resource with the same filter. A table that is being rebuilt exits 1 with "rebuilding" and the age of the last good state. A table that needs provenance says "not recorded" for periods without it. The states of [web.md#states](web.md#states) hold for every command: the same case prints the same words ("not recorded", "not collected", "not measured by this installation"), read from the same source as `/v1/meta`. Rows removed by `prune` or `keep` stay counted: statistics count what was observed ([prune](#prune)); a removed import is the exception (`prune --import`). After a rebuild, the answers that read the entity tables (`relay_span`, `author_kind`, `author_relay`: the summary of `stats relay`, for example) cover only the months still in the record and print "since <oldest kept month>", the field `since` ([statistics.md#rebuild](statistics.md#rebuild)).
+
+Release: v0.4; the second set v0.5; the analytics questions v0.8; `relay-reach`, `zaps` and `rank` v0.10
 
 Decides: C-PRD-8, R-08, R-44
 
@@ -1268,7 +1287,7 @@ Decides: C-CFG-7
 <a id="key"></a>
 ## key
 
-The installation uses two keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5), and the `probe_key`, made only when the write probe is turned on. `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
+The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), the service key of the ranking, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#enable](nip85.md#enable)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
 
 ```
 $ ./bigbrotr key show                     # v0.3 and v0.4
@@ -1278,6 +1297,10 @@ $ ./bigbrotr key show                     # v0.5, with auth = "on" and [census.p
 identity  npub1q8u0…k2xd · secrets/identity_key, mode 0600 · used by: collect (AUTH), census (NIP-66)
           keep a copy off this host: it is never in a backup
 probe     none · made by: ./bigbrotr key new probe, when [census] write_probe = true
+$ ./bigbrotr key new nip85                # v0.10
+✓ new NIP-85 service key npub1x8q4…7kd2 · secrets/nip85_key, mode 0600
+  it stands for one algorithm: personalized PageRank over follows with seeds 5c1e…90ab
+  publishing starts only with [census.nip85] enabled = true
 $ ./bigbrotr key new identity
 Replace the identity key npub1q8u0…k2xd?
 Relays that allow-listed it (paid or member relays) must be told the new npub. NIP-66 events
@@ -1289,9 +1312,9 @@ $ ./bigbrotr key import identity /tmp/registered.nsec
 ✓ checked: nsec, one line, mode 0600 · npub1r4w2…0hjl · secrets/identity_key (old file kept as identity_key.old-2027-05-18)
 ```
 
-`key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted. `key new probe` makes the probe key; `config check` refuses a probe key equal to the identity key or to the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.key.show/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5). The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
+`key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted. `key new probe` makes the probe key and `key new nip85` the NIP-85 service key; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new key is a new algorithm to readers. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.key.show/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5). The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
 
-Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show` prints "used from v0.5"); v0.5 (`key new probe`, the keys used by collect and census)
+Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show` prints "used from v0.5"); v0.5 (`key new probe`, the keys used by collect and census); v0.10 (`key new nip85`)
 
 Decides: R-36, R-39
 

@@ -15,6 +15,7 @@ This folder is the specification of BigBrotr: the decided design, one version on
 | [statistics.md](statistics.md) | the derived statistics tables, the job per insert day, replay rules, releases |
 | [census.md](census.md) | discovery, the seed list, URL rules, aliases, validation, life cycle, checks and their rhythm, write probe, networks, geolocation |
 | [nip66.md](nip66.md) | what is stored and what is published: layer 1 (base tags), layer 2 (outcome tags and `expiration`), the opt-in extended tags, the monitor's own events, examples, the upstream proposal |
+| [nip85.md](nip85.md) | the NIP-85 assertions of the ranking: kinds and tags, the service key, when and where they are published |
 | [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, provenance, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |
 | [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay |
@@ -40,6 +41,15 @@ Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every sect
 
 Every number carries its status: `(measured)` with where it was measured (the test corpus, the development disk), `(estimate)`, or `(start value)` for a threshold set after a real run. A line `Open:` marks a point that waits for a test or for the owner; nothing else is tentative.
 
+<a id="claims"></a>
+**A published number says what was measured, and its name claims no more.** Every number, label and state that a surface publishes passes three tests:
+
+1. **The name survives a reader who knows Nostr.** Clients send events to relays; relays do not fetch them from each other. A relay may drop what the NIPs let it drop (an older version of a replaceable event, a deleted event, an expired event, events past its retention). One installation is one point of view.
+2. **A statement that a relay holds, lacks or is late on an event is made only on events the relay was expected to hold:** events whose author declares the relay ([statistics.md#write-relay-span](statistics.md#write-relay-span)), inside a window that a session covered, and not removed for a cause that the NIPs allow ([statistics.md#removal-causes](statistics.md#removal-causes)).
+3. **The denominator is a count of things, it has a name, and it is shown with the number.**
+
+Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") are not used for a measurement.
+
 The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages: each closes on fast exit checks only, and none keeps data for the next. v1.0 holds every long proof and is the first release for real use:
 
 | Release | Name | The need it serves |
@@ -51,9 +61,9 @@ The stages that `Release:` lines name, each for one need ([product.md#releases](
 | v0.5 | observatory | the full census, NIP-66, Tor, AUTH, the audit and `refetch` |
 | v0.6 | surfaces | the HTTP API, the web pages, public mode, arm64 |
 | v0.7 | stable | settled formats, attested releases |
-| v0.8 | analytics | propagation, availability, deletion compliance, loss, censorship |
+| v0.8 | analytics | arrival spread, answers to id checks, deletion compliance, events no audited holder still has, author-selective absence |
 | v0.9 | protocols | the archive relay and NIP-50 |
-| v0.10 | graph | relay quality, ranking, zap totals, NIP-85 |
+| v0.10 | graph | relay reach, ranking, zap receipt amounts (unverified), NIP-85 |
 | v1.0 | validate | every long proof, both freezes, the start of the upgrade promise, the first production install |
 
 Release: —
@@ -79,7 +89,9 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 | storage level | How much of a kind is stored: `full` (everything), `lean` (no content; tags and signature stay), `meta` (id, author, kind, time), `skip` (not stored). In the schema `meta = 10`, `lean = 20`, `full = 30`. The same names answer the `init` store question. |
 | kind class | `regular`, `replaceable`, `addressable` or `ephemeral`, as NIP-01 defines by kind number. Ephemeral kinds are `skip` unless a rule names them by number; then they are collected live only. |
 | encrypted kinds | The kinds whose content is ciphertext by their NIP (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234). The left side `encrypted` in `[collect.kinds]`, default `lean` ([config.md#encrypted](config.md#encrypted)). A storage group only: it decides what is stored, never what a session can prove, and it may grow with a release. |
-| restricted kinds | The kinds that relays serve only to an authenticated party: 4, 78, 1059 and 30078 (NIP-17, NIP-78). Absence is never claimed for them, in any session, anonymous or authenticated: the installation's keys are never a party. Presence for them is `unknown` with the reason `restricted_kind`; no spot check samples them, no `gone` row is written for them, and loss statistics leave them out. Part of the logical model, so it changes only under the version rule ([collect.md#restricted](collect.md#restricted)). |
+| restricted kinds | The kinds that relays serve only to an authenticated party: 4, 78, 1059 and 30078 (NIP-17, NIP-78). Absence is never claimed for them, in any session, anonymous or authenticated: the installation's keys are never a party. Presence for them is `unknown` with the reason `restricted_kind`; no spot check samples them, no `gone` row is written for them, and removal statistics leave them out. Part of the logical model, so it changes only under the version rule ([collect.md#restricted](collect.md#restricted)). |
+| author | A key with at least one stored event that is not a kind 1059 gift wrap (NIP-59). Every author statistic counts authors only and reads no kind 1059 event ([statistics.md#author-kind](statistics.md#author-kind)). |
+| gift-wrap key | A key whose every stored event is a kind 1059 gift wrap. NIP-59 signs each wrap with a fresh random key, so such a key is not a person. Gift-wrap keys are counted apart and are in no author statistic. |
 | admission | The check at entry: size and shape, the id computed again, the signature, the filters, the dedupe map. Only an admitted event reaches the writer. |
 | rejected | A message that fails admission. It leaves no row, only a counter per relay and reason. |
 
@@ -112,8 +124,11 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 | socket state | Where the actor of a relay stands: `probe`, `connected`, `backoff`, `refused` (its host is paused), `revisit` (no live socket: the collect share holds no more live sockets, or the address cap; the relay gets the daily `REQ` walk of the last 48 h, [collect.md#relays](collect.md#relays)). |
 | coverage | For a relay, a window and a set of kinds: an `ok` session covers it. Outside coverage, presence is unknown. Reads take it from the derived tables `coverage_month` and `coverage_span` ([statistics.md#coverage](statistics.md#coverage)). |
 | audit | A NIP-77 history pass over windows already covered, on a schedule, to find events added to a relay or gone from it ([collect.md#audit](collect.md#audit)). |
-| transition · retention | What an `ok` audit session finds lost, from v0.5 ([data.md#transitions](data.md#transitions)). A `retention` row: the relay holds nothing below a `created_at` horizon in the audited window, so every sighting below it is gone. A transition: a `gone` (the relay no longer has event E inside its retained range) or `back` (it has E again). |
-| presence: `served` · `announced` · `absent` · `unknown` | The four answers to "did relay R have event E at time T" ([data.md#presence](data.md#presence)). `served`: a `live`, `req` or `import` sighting. `announced`: only `neg` sightings. `absent`: not seen in a covered window, or a loss (a `gone` transition or a `retention` horizon); always shown with its proof. `unknown`: anything else, with one reason: `not_asked`, `refused`, `not_provable`, `restricted_kind` or `removed` (a window that `prune` or `keep` removed); unknown is not zero. |
+| spot check · sample | A request by id that tests a claim of a session: an id the relay served before (`known`), announced (`announced`), or that another relay holds (`elsewhere`) ([collect.md#spot-checks](collect.md#spot-checks)). Each id asked is one `samples` row with its outcome: `served`, `not_served` or `not_checkable` ([data.md#samples](data.md#samples)), from v0.3. |
+| transition · retention | What an `ok` audit session finds gone, from v0.5 ([data.md#transitions](data.md#transitions)). A `retention` row: the relay holds nothing below a `created_at` horizon in the audited window, so every sighting below it is gone. A transition: a `gone` (the relay no longer has event E inside its retained range) or `back` (it has E again). |
+| removal cause | The class of a copy that is gone: `retention`, `superseded`, `deleted`, `expired`, `not_classifiable` or `unexplained`, computed by the statistics job from the record. Only `unexplained` is called loss ([statistics.md#removal-causes](statistics.md#removal-causes)). |
+| declared write relay | Relay R is a declared write relay of event E when the kind 10002 version of E's author that held at `created_at(E)` lists R with no marker or with `write` (NIP-65). Only the versions that this installation stored count ([statistics.md#write-relay-span](statistics.md#write-relay-span)). |
+| presence: `served` · `announced` · `absent` · `unknown` | The four answers to "did relay R have event E at time T" ([data.md#presence](data.md#presence)). `served`: a `live`, `req` or `import` sighting. `announced`: only `neg` sightings. `absent`: not seen in a covered window, or gone (a `gone` transition or a `retention` horizon); always shown with its proof and `absent_as_of`, the end of the session that proves it. `unknown`: anything else, with one reason: `not_asked`, `refused`, `not_provable`, `restricted_kind` or `removed` (a window that `prune` or `keep` removed); unknown is not zero. |
 | dedupe map | The in-memory map of ids admitted in the last 48 h, so a copy costs one id check, not a second write. |
 | epoch | One step of the write chain: every 2 s everything admitted is written to ClickHouse in a fixed order, then committed in one PostgreSQL transaction, then acknowledged ([flow.md#epoch](flow.md#epoch)). |
 | governor | The loop that every 10 s reads the engine and the disk and sets the history credit. |
@@ -124,7 +139,7 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 
 | Term | Definition |
 |---|---|
-| record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `relays`, the census tables, and `transitions` and `retention` from v0.5. Backed up; never rebuilt. |
+| record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `samples` (from v0.3), `relays`, the census tables, and `transitions` and `retention` from v0.5. Backed up; never rebuilt. |
 | derived table | A table built from the record (`id_index`, `tags`, `by_time`, `by_author`, the statistics and coverage tables). Rebuildable. |
 | statistics table | A derived table of counts, built by the job per insert day. It counts what was observed: `prune` and `keep` do not remove rows from it. |
 | compaction | The maintain job that merges a partition when its part count or its known repeated rows pass a threshold. Exact reads never depend on it. |

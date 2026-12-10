@@ -495,7 +495,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 | What | How | When |
 |---|---|---|
-| ClickHouse record (events, sightings, sessions, transitions from v0.5, relays, checks, documents) and statistics tables | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
+| ClickHouse record (events, sightings, sessions, samples, transitions from v0.5, relays, checks, documents) and statistics tables | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
 | PostgreSQL (registry, cursors, jobs, outbox, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
@@ -530,7 +530,7 @@ A partition is copied when it changed since the backup of the newest complete ma
 
 **One writer at the target.** Every command that writes or deletes at the target holds the PostgreSQL job lock `backup`: maintain's daily backup and expiry, maintain's verify step, `backup run`, `backup verify`, `restore` and the pre-upgrade backup of `upgrade`. maintain's daily jobs wait for the lock; a command waits at most 60 s (start value), then exits 1 and names the job that holds it. So expiry never deletes a piece that another run is writing and has not yet named in a manifest.
 
-**Order across tables.** maintain backs up the record tables in the reverse order of the write chain: `sessions` first, then `sightings` and `transitions`, then `events`. A restored backup therefore has no sighting without its event and no session beyond the data. The opposite case remains: an event written while `sightings` and `events` were being copied is in the restored `events` with no sighting. `restore` removes those events ([Restore](#restore), [data.md#write-chain](data.md#write-chain)).
+**Order across tables.** maintain backs up the record tables in the reverse order of the write chain: `sessions` and `samples` first, then `sightings` and `transitions`, then `events`. A restored backup therefore has no sighting without its event and no session beyond the data. The opposite case remains: an event written while `sightings` and `events` were being copied is in the restored `events` with no sighting. `restore` removes those events ([Restore](#restore), [data.md#write-chain](data.md#write-chain)).
 
 **Retention that never deletes a base in use.** Expiry runs after each backup, and also before it, so the pieces of an interrupted backup go first. Three steps:
 
@@ -709,7 +709,7 @@ A person alone with an installation for a year must learn about a full disk, a d
 - **Without `notify_url`** no alert leaves the host; without `heartbeat_url` nobody learns that the host is down. `status` and `doctor` name each one that is off on their `setup` line.
 
 <a id="setup-gaps"></a>
-**Setup gaps.** Three parts of an installation are choices of the operator that the default install leaves open: the backup target, `notify_url` and `heartbeat_url`. A missing one is a setup gap, not a fault: `status` and `doctor` print it on their own `setup` line, and `status --json` gives each with the steps that close it. A gap never sets the verdict or a `doctor` warning. Without this rule the default install would answer `warn` for ever and hide a real warning. With every part set, the line is not printed.
+**Setup gaps.** Four parts of an installation are choices of the operator that the default install leaves open: the backup target, `notify_url`, `heartbeat_url` and, from v0.10, the seeds of the ranking (`[rank] seeds`, [config.md#rank](config.md#rank)). A missing one is a setup gap, not a fault: `status` and `doctor` print it on their own `setup` line, and `status --json` gives each with the steps that close it. A gap never sets the verdict or a `doctor` warning. Without this rule the default install would answer `warn` for ever and hide a real warning. With every part set, the line is not printed.
 
 ```
 setup     backup none · notify off · heartbeat off

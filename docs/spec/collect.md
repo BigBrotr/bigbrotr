@@ -463,6 +463,7 @@ A session claims two kinds of fact about a relay: "it has E" (an `EVENT`, a NIP-
 | NIP-77 have: "I no longer have E" | have ids | `REQ {"ids":[…]}`, once | a sampled id is served | `inconsistent` |
 | REQ walk: "nothing more in this stretch" | the missing known ids: known ids of that relay in the walked stretch, of an asked kind, that the walk did not return | `REQ {"ids":[…]}`, once, at the end of the walk and every 100 pages (start value) | a sampled id is served | `inconsistent` |
 | REQ walk and NIP-77: "absence of ids held elsewhere" | ids of the window, of an asked kind, that the archive holds from other relays (the most replicated first) and that are in neither the relay's local set, its need list, nor the walk's pages | `REQ {"ids":[…]}`, once, right after the walk or the reconciliation ends | a sampled id is served | `inconsistent` |
+| deletion: "I no longer have E" after its author's request (v0.8) | targets that this relay held, of a kind 5 or kind 62 request of the same author that this relay served: the `e` targets, the versions of an `a` target at or before the request, and for a kind 62 scoped to the relay or to all relays the author's events at or before it (at most 20, random) | `REQ {"ids":[…]}`, once, at the first history session of the relay at least 1 h (start value) after the request's first sighting there | never: it measures compliance, it tests no claim of the session | `samples` rows of claim `deleted_target` only ([statistics.md#deletion-compliance](statistics.md#deletion-compliance)) |
 | probe: "nothing older than 1 h" | the newest known id of that relay; with no known id, the ids held elsewhere of the last 24 h, at most `now − 1 h` | `REQ {"ids":[…]}`, once | an id is served | flag `broad filters refused` ([#class](#class)) |
 
 Why ids held elsewhere: a relay that hides an event from its NIP-77 set or from broad `REQ` answers, and still serves it by id, hides it best when this installation never saw it there. Such an id is in no local set of that relay, so the other samples never test it, and presence would answer `absent`. The same row tests a relay that refuses deep `until` values on an installation with no old sightings there. Cost: one `REQ` by ids per session.
@@ -483,9 +484,28 @@ What a failed check does:
 - 3 sessions in a row of one method that end `violation` or `inconsistent` move the relay down one class for that method until the next probe: `nip77` → `paged`, `paged` → `live`. Why: a deterministic policy (a kind filtered in `REQ` but not in NEG, a relay that ignores `until`) would otherwise fail the same way every visit, at the cost of a full download each time.
 - **Depth limit.** An `inconsistent` `req` session whose window is older than the window of an `ok` `req` session of the same relay in the last 7 days shows a relay that serves recent windows and refuses deeper scans. It does not count toward the 3 in a row. The scheduler writes the top of that window as the relay's depth limit (`depth_limit`) in its status row ([data.md#postgresql](data.md#postgresql)) and asks no history below it until the next probe; the windows below stay unknown. The relay keeps its class and its daily 48 h walk. `relay show` names the depth limit.
 
-Tests: `spot::need_sample_not_served_is_violation`, `spot::have_sample_served_is_inconsistent`, `spot::walk_missing_known_id_served_is_inconsistent`, `spot::walk_missing_known_id_gone_is_ok`, `spot::absent_elsewhere_served_is_inconsistent` (a replay relay leaves an event out of its NIP-77 set and out of broad `REQ` answers and serves it by id; this installation holds it from another relay only: the session ends `inconsistent`), `spot::restricted_never_sampled` (a replay relay that serves kinds 4 and 1059 only to a party, as strfry's shipped configuration does, in an anonymous and in an authenticated session: no id of the restricted set is sampled, both sessions end `ok`, no absence is claimed for them), `spot::auth_refusal_not_checkable`, `spot::three_in_a_row_move_down`, `spot::depth_limit_keeps_class` (a replay relay that serves 30 days and answers deeper windows with an empty `EOSE` while it serves old ids by id: the recent windows stay `ok`, the class stays `paged`, a depth limit is written), `probe::broad_filters_refused`. The hostile relays of load test row 5 include one of each case ([flow.md#load-test](flow.md#load-test)).
+What each check writes, from v0.3: one `samples` row per id asked ([data.md#samples](data.md#samples)), in the chain step of the session's final row ([flow.md#epoch](flow.md#epoch)). Collect holds the outcomes in RAM until the session closes. The rows hold every case, also the cases that change no other row:
 
-Release: v0.2.
+| Check | Id | `claim` | `outcome` | Other rows it writes |
+|---|---|---|---|---|
+| NIP-77 need | served within 3 attempts | `announced` | `served` | the `req` sighting of the body |
+| NIP-77 need | not served after 3 attempts, or a body that fails verification | `announced` | `not_served` | none: the session ends `violation` |
+| NIP-77 have | served | `known` | `served` | the `req` sighting; the session ends `inconsistent` |
+| NIP-77 have | not served | `known` | `not_served` | none |
+| REQ walk, missing known id | served | `known` | `served` | the `req` sighting; the session ends `inconsistent` |
+| REQ walk, missing known id | not served | `known` | `not_served` | from v0.5, a `gone` row when the session ends `ok` ([data.md#transitions](data.md#transitions)) |
+| Held elsewhere, after a walk or a reconciliation | served | `elsewhere` | `served` | the `req` sighting; the session ends `inconsistent` |
+| Held elsewhere | not served | `elsewhere` | `not_served` | none |
+| Any of the above | `CLOSED auth-required:` or `restricted:`; no `EOSE` (timeout, socket closed, another `CLOSED`) | as above | `not_checkable` | none |
+| Deleted target (v0.8) | served | `deleted_target` | `served` | none: the status of the session does not change |
+| Deleted target (v0.8) | not served | `deleted_target` | `not_served` | none |
+| Probe step 4 | any | — | — | no row: the probe is not a session; it sets only the flag |
+
+An id whose request never went out (a host pause began, the session ended first) has no row. A `req` session also writes `missing_known`, the count of all missing known ids of its stretches, of which the check samples at most 20 ([data.md#sessions](data.md#sessions)).
+
+Tests: `spot::need_sample_not_served_is_violation`, `spot::have_sample_served_is_inconsistent`, `spot::walk_missing_known_id_served_is_inconsistent`, `spot::walk_missing_known_id_gone_is_ok`, `spot::absent_elsewhere_served_is_inconsistent` (a replay relay leaves an event out of its NIP-77 set and out of broad `REQ` answers and serves it by id; this installation holds it from another relay only: the session ends `inconsistent`), `spot::restricted_never_sampled` (a replay relay that serves kinds 4 and 1059 only to a party, as strfry's shipped configuration does, in an anonymous and in an authenticated session: no id of the restricted set is sampled, both sessions end `ok`, no absence is claimed for them), `spot::auth_refusal_not_checkable`, `spot::three_in_a_row_move_down`, `spot::depth_limit_keeps_class` (a replay relay that serves 30 days and answers deeper windows with an empty `EOSE` while it serves old ids by id: the recent windows stay `ok`, the class stays `paged`, a depth limit is written), `probe::broad_filters_refused`, `spot::samples_rows_match_outcomes` (v0.3: for each row of the table above, a replay relay gives that outcome and the `samples` row has that claim and outcome), `spot::missing_known_counts_all` (v0.3: a walk misses 57 known ids; 20 are sampled and `missing_known` is 57), `spot::deleted_target_after_request` (v0.8: a replay relay serves a kind 5 and keeps its target; the next session at least 1 h later writes a `deleted_target` row `served`; a relay that never served the request is not asked; a target of kind 1059 is never asked). The hostile relays of load test row 5 include one of each case ([flow.md#load-test](flow.md#load-test)).
+
+Release: v0.2; the `samples` rows and `missing_known` v0.3; the check of deleted targets v0.8.
 
 Decides: —
 
@@ -508,7 +528,7 @@ The rule, in every session and for every access:
 1. **No spot check samples them** ([#spot-checks](#spot-checks)): not as need ids, not as have ids, not as missing known ids, not as ids held elsewhere, not in the probe.
 2. **Absence is never claimed for them.** Presence answers `unknown` with the reason `restricted_kind` for (E, R) when `kind(E)` is in the set and there is no sighting of E on R ([data.md#presence](data.md#presence)). A sighting still answers `served` or `announced`.
 3. **No `gone` row and no `retention` effect** is written for them ([#audit](#audit)); an id of the set in a `have` list is dropped.
-4. **Loss statistics leave them out** ([statistics.md#relay-loss-month](statistics.md#relay-loss-month)).
+4. **Removal statistics leave them out** ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
 Collection is not changed: these kinds are asked, verified and stored at their level like any kind. A relay that serves them to anyone gives sightings like any other. Which relays serve them to an anonymous reader is itself an observation: recipe 14 of [api.md#sql-recipes](api.md#sql-recipes) lists them per relay and kind.
 
@@ -734,9 +754,9 @@ What an `ok` audit session records, after its spot checks pass:
 - **Retention.** When the relay keeps only recent events, most of our ids in its old windows are gone together. The session writes one `retention` row with `t_min`, the oldest `created_at` that the relay still holds in the window: "relay R holds none of our ids with `created_at` below `t_min` in this window". No row is written per id below `t_min`.
 - **Holes.** A have id at or above `t_min` (gone from a range the relay still serves) becomes one `gone` row of `transitions`: `(created_at, id, relay, at, session)`.
 - **Returns.** The local set excludes the ids recorded as gone and the ids below the latest `t_min`, so the next audit sees a return as a need and writes a `back` row.
-- **Denominator.** The session writes the size of the local set it compared in `sessions.compared`.
+- **Denominator.** The session writes the size of the local set it compared in `sessions.compared`. The removal statistics count ids from it, one pass per window, never the sum of all passes ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
-The table forms are in [data.md#transitions](data.md#transitions); the loss statistics read these records and `sessions.compared` ([statistics.md#relay-loss-month](statistics.md#relay-loss-month)).
+The table forms are in [data.md#transitions](data.md#transitions); the removal statistics read these records and `sessions.compared`, and class each gone copy by cause ([statistics.md#removal-causes](statistics.md#removal-causes)).
 
 Rules:
 
