@@ -1,0 +1,14 @@
+# Arbitrary test keys for docs/EXIT.md#v0.10 rows 3 and 4, not a recommendation of whom to trust (docs/spec/statistics.md#rank-seeds).
+# 10 keys drawn from the 1,000 keys with the most followers in the test corpus graph (numpy default_rng(7)); the first drawn is the source.
+# role<TAB>public key (hex)
+seed	c6f7077f1699d50cf92a9652bfebffac05fc6842b9ee391089d959b8ad5d48fd
+seed	99894d7779521334cb49913e23381e196a1bb10e5be3eded8e1e9e0803fd866d
+seed	3743244390be53473a7e3b3b8d04dce83f6c9514b81a997fb3b123c072ef9f78
+seed	ddf03aca85ade039e6742d5bef3df352df199d0d31e22b9858e7eda85cb3bbbe
+seed	dd49ba31ece4327b6b66f052a4fdcf193a2f78b8ea70a6de9d2ff9f1b5cf2771
+seed	dfcf6ae4111c1bb29d8cd96df8793aeded34f78764b5089da32e0f3edf7a9e2f
+seed	d77db3ea22bd8416d3221584f38fe32bdf9eaf3d0d1aeeec93840906b357bdc1
+seed	aa55a479ad6934d0fd78f3dbd88515cd1ca0d7a110812e711380d59df7598935
+seed	7d2473f4eb255262f97f8bc5cb431997503f2ed3d0b133b1b5e45229fa3b00ff
+seed	02d9f5676fffc339ffe94dfab38bebe21ce117c6f1509d9922a82d454f420da2
+source	c6f7077f1699d50cf92a9652bfebffac05fc6842b9ee391089d959b8ad5d48fd

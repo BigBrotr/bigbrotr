@@ -71,7 +71,10 @@ that the mechanism owns. A mechanism outside the record path: read it
 against its own spec sections, every path it owns. For each, name the test that proves it and the
 input that would break it. Report: first line `Record review: <mechanism>:
 no must-fix` or `Record review: <mechanism>: must-fix`; second line
-`Head: <the sha of origin/dev you reviewed>`; then must-fix items as in mode
+`Head: <the sha of origin/dev you reviewed>`; third line `Paths: <path> …`,
+the files of the mechanism you read, separated by spaces (a later check
+accepts the review while none of them changed since `Head:`,
+`docs/spec/code.md#review-rule`); then must-fix items as in mode
 pr, each with file, line and a failing input; then "Not checked".
 
 A large diff: split it by crate or path among read-only subagents, each with
