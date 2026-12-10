@@ -632,7 +632,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .chart { margin: 0; min-width: 0; container-type: inline-size; --ch-ground: var(--bg); }
 .on-surface .chart, .stage.surface .chart, .chart.on-surface { --ch-ground: var(--surface); }
 .chart-n { display: none; }
-@container (max-width: 599px) {
+@container (max-width: 719px) {
   .chart-w { display: none; }
   .chart-n { display: block; }
 }
@@ -640,7 +640,21 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   font-size: var(--text-xs); color: var(--muted); }
 .chart-key > .kp { white-space: nowrap; margin-right: var(--s-3); }
 .chart-key > .kp > svg { margin-right: var(--s-1); }
-.chart-cap { font-size: var(--text-xs); color: var(--muted); margin-top: var(--s-2); max-width: var(--measure); }
+.chart-key.key-after { margin: var(--s-2) 0 0; }
+.chart-key code { background: none; padding: 0; }
+/* in 12 px words, mono stays 12 px: the floor of the scale (0.94 em would be 11.3 px) */
+.chart-key code, .chart-cap code, .chart-y code, .chart-x code, .ch-msg code { font-size: var(--text-xs); }
+.chart-cap { font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); margin-top: var(--s-2); max-width: var(--measure); }
+/* the words of an axis are HTML, so they wrap: over the plot (the y axis) and under it (the x axis) */
+.chart-y, .chart-x { font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); max-width: var(--measure); }
+.chart-y { margin: var(--s-2) 0 var(--s-1); }
+.chart-y:first-child { margin-top: 0; }
+.chart-x { margin-top: var(--s-1); }
+/* a chart that cannot draw: its message on a solid ground, over the hatch or over an empty plot */
+.ch-field { display: flex; align-items: center; justify-content: center; min-height: 96px; padding: var(--s-4); }
+.ch-msg { background: var(--ch-ground); padding: var(--s-2) var(--s-3); text-align: center; max-width: 100%; }
+.ch-msg b { display: block; font: 650 var(--text-md)/var(--lh-md) var(--font-text); color: var(--ink); }
+.ch-msg > span { display: block; font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); }
 .chart-nums { margin-top: var(--s-2); font-size: var(--text-sm); }
 .chart-nums > summary { cursor: pointer; color: var(--muted); font-size: var(--text-xs); width: max-content; }
 .chart-nums > summary:hover { color: var(--accent); }
@@ -657,13 +671,16 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 /* text: mono is the record, the text face is words about it */
 .ch .lab { fill: var(--ink); font-size: var(--text-sm); }
 .ch .lab.sm, .ch .sm { font-size: var(--text-xs); }
+.ch .v { font-family: var(--font-mono); }                 /* a value inside words */
+.ch .u { font-family: var(--font-text); fill: var(--muted); }   /* a unit: the text face, as .unit */
 .ch .val { fill: var(--ink); }
 .ch .meth { fill: var(--muted); }
 .ch .tick { fill: var(--muted); }
 .ch .tick.sub { fill: var(--ink-2); }
 .ch .word, .ch .note, .ch .axt { font-family: var(--font-text); fill: var(--muted); }
-.ch .msg { font-family: var(--font-text); font-size: var(--text-md); font-weight: 650; fill: var(--ink); }
+.ch .word.ink { fill: var(--ink); }
 .ch .halo { paint-order: stroke; stroke: var(--ch-ground); stroke-width: 5px; stroke-linejoin: round; }
+.ch .halo-thin { paint-order: stroke; stroke: var(--ch-ground); stroke-width: 3px; stroke-linejoin: round; }
 .ch .plate { fill: var(--ch-ground); }
 .ch .sel-t { fill: var(--accent); }
 
@@ -672,11 +689,13 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .ch .axis { stroke: var(--line-strong); stroke-width: 1; }
 .ch .track { stroke: var(--line); stroke-width: 1; }
 .ch .lead { stroke: var(--line-strong); stroke-width: 1; }
+.ch .lead-r { fill: var(--line-strong); }
+.ch .track-r { fill: var(--line); }
 .ch .pct { stroke: var(--ink-2); stroke-width: 1; }
 .ch .sel { stroke: var(--accent); stroke-width: 1; }
 
-/* the hatch: "BigBrotr did not look" (the same 135° hairline as base.css) */
-.ch .hl { stroke: var(--line-strong); stroke-width: 1; shape-rendering: auto; }
+/* the hatch: "BigBrotr did not look". The pattern is the tile of --hatch (tokens.css): 6 x 6 px, one 1 px line. */
+.ch .hl { fill: none; stroke: var(--line-strong); stroke-width: 1; shape-rendering: auto; }
 
 /* categories: each keeps one colour everywhere (tokens.css, data palette) */
 .ch .c-live, .c-live { --c: var(--d1); }
@@ -721,13 +740,13 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .ch .cell-ring { fill: none; stroke: var(--err); stroke-width: 1.5; }
 .ch .cell-half { fill: none; stroke: var(--warn); stroke-width: 1; }
 .ch .cell-halffill { fill: var(--warn); }
+/* the lens is the sign of the page's sheet (signs.svg), 12 px, with the colours of signs.css */
+.ch use.lens { fill: currentColor; }
 .ch .st-ok { color: var(--ok); }
 .ch .st-part { color: var(--warn); }
-.ch .st-none { color: var(--err); }
-.ch .st-unknown { color: var(--muted); }
-.ch .ln-full { fill: currentColor; }
-.ch .ln-ring, .ch .ln-dots { fill: var(--ch-ground); stroke: currentColor; stroke-width: 1.5; }
-.ch .ln-dots { stroke-dasharray: 1.4 2.1; }
+.ch .st-none, .ch .st-open { color: var(--ink-2); }      /* looked, saw nothing; a session still open: no colour */
+.ch .st-down { color: var(--err); }                      /* down, fail, refused */
+.ch .st-unknown, .ch .st-off, .ch .st-plain { color: var(--muted); }
 
 /* the drawn mistakes of the data page (colour-only cells) */
 .ch .w-ok { fill: var(--ok); }
@@ -736,11 +755,14 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 
 /* small pieces */
 .ch-key { display: inline-block; vertical-align: middle; }
-.ch-meter { margin-top: var(--s-1); }
 .meter-key { margin: var(--s-2) 0 0; gap: var(--s-1) var(--s-4); font-size: var(--text-sm); }
 .meter-key .state { margin-right: var(--s-1); }
 .ch-sparks td.spark { width: 128px; padding-top: 4px; padding-bottom: 2px; }
 .ch-spark { display: block; }
+@media (max-width: 640px) {   /* the list form of table.rows: the label, the line, then the value of the last day */
+  .tbl.rows td.spark { width: auto; padding: 0; display: flex; align-items: center; gap: var(--s-2); }
+  .tbl.rows td.spark::before { line-height: var(--lh-sm); }
+}
 .ch-state { margin: 0; }
 
 /* the overlap matrix: an HTML table with the sequential ramp */
