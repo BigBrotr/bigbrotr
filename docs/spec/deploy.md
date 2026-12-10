@@ -196,12 +196,14 @@ services:
     ports: ["127.0.0.1:7070:7070"]                          # this computer only
     healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
   tor:                              # v0.5
-    image: <a Tor SOCKS image, chosen at v0.5>@sha256:…
+    image: dockurr/tor:0.4.9.18@sha256:71fee4a190be2506c81c43c756b1dadc4c8c33c02966685486532b37c6c23c16
+    entrypoint: [tor, --allow-missing-torrc, --defaults-torrc, /nonexistent, -f, /nonexistent,
+                 --SocksPort, "0.0.0.0:9050", --DataDirectory, /var/lib/tor, --Log, "notice stdout"]
     scale: 0                        # deploy/compose.yaml sets 1 when networks holds "tor"
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: 256m
     read_only: true
-    tmpfs: ["/var/lib/tor:size=64m"]
+    tmpfs: ["/var/lib/tor:size=64m,uid=${BIGBROTR_UID},gid=${BIGBROTR_GID},mode=0700"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
@@ -275,11 +277,11 @@ Measured with the pinned images (ClickHouse 26.8.59.11, `postgres:18`, Docker Co
 
 The `compose.yaml` at the root of the source repository is a different file: the development stack of the project (the two engines, fixed development passwords in environment values, engine ports on `127.0.0.1`), used by the tests and the gate. It is never attached to a release.
 
-<a id="test-s3"></a>**The S3 server of the tests.** The development stack also has a service `s3`: SeaweedFS `chrislusf/seaweedfs:4.57`, pinned by digest (`sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f`), started as `server -s3` with a tmpfs data folder, one test key in a config file, and a bucket made by the test fixture. It is used only by the tests of an `s3://` target ([#backup](#backup)): `docker compose up -d --wait clickhouse postgres` does not start it, and it is never in the release `compose.yaml`. The service joins the root file with the first issue that tests an `s3://` target. Why not MinIO: its images are no longer public (Docker Hub `minio/minio` refuses the pull and `quay.io/minio/minio` has no manifest, checked 2026-12-10). Checked with ClickHouse 26.8.59.11: a partition `BACKUP` to `S3(...)`, an increment with `base_backup` on it, and a `RESTORE` from the increment gave back every row (measured).
+<a id="test-s3"></a>**The S3 server of the tests.** The development stack also has a service `s3`: SeaweedFS `chrislusf/seaweedfs:4.57`, pinned by digest (`sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f`), started as `server -s3` with a tmpfs data folder, one test key in a config file, and a bucket made by the test fixture. It is used only by the tests of an `s3://` target ([#backup](#backup)): `docker compose up -d --wait clickhouse postgres` does not start it, and it is never in the release `compose.yaml`. The service joins the root file with the first issue that tests an `s3://` target. Why not MinIO: its images are no longer public (Docker Hub `minio/minio` refuses the pull and `quay.io/minio/minio` has no manifest, checked 2026-12-10). Why not the AWS Emulator (`github.com/aws/aws-emulator`, v1.0.1172, compared on 2026-12-10): it refuses a request body above 16 MiB with `413`, so a ClickHouse `BACKUP` with default settings fails (the 17,210,698 B `id.bin` of the test table went as one PUT; a 17 MiB single PUT got `413`, measured); its objects live in memory only, at most 1 GiB; it speaks HTTPS only, with a new certificate for `127.0.0.1` at each start; and it has no public image to pin. Checked with ClickHouse 26.8.59.11: a partition `BACKUP` to `S3(...)`, an increment with `base_backup` on it, and a `RESTORE` from the increment gave back every row (measured).
 
 Release: v0.3 (v0.6 form shown)
 
-Open: the `tor` container with a read-only root and a tmpfs data folder is checked when the CI case of v0.5 first runs. The v0.3 CI job runs the release Compose as a non-root host user ([Exit tests](#exit-tests)).
+<a id="tor-image"></a>**The `tor` image.** `dockurr/tor` 0.4.9.18 (Tor 0.4.9.18; amd64, arm64 and armv7 in one index), pinned by digest. Its own entrypoint writes `/etc/tor/torrc`, which a read-only root forbids, so the service runs `tor` directly with every setting on the command line and no torrc. Checked on 2026-12-10 with `docker run` and the settings above (uid 1000, read-only root, the tmpfs, no capabilities, `no-new-privileges`): Tor bootstrapped to 100% in about 20 s, a SOCKS5 greeting on port 9050 got `05 00`, a `CONNECT` by host name through it succeeded, and the container used 65.6 MiB (measured). Why an outside image: the Tor Project publishes none, and a Tor build of our own would add a second image to every release. The image follows the periodic dependency sweep. The v0.3 CI job runs the release Compose as a non-root host user ([Exit tests](#exit-tests)).
 
 Decides: C-DEP-2, R-42, R-55
 
@@ -598,7 +600,7 @@ Decides: R-02
 8. `docker compose up -d`. A backup of an older version is migrated now by `migrate`. maintain rebuilds the locators; until then a search by id answers "index incomplete", never "not found".
 9. `./bigbrotr doctor` exits 0: every invariant 0, counts equal to the manifest less the removed events.
 
-The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back. After a restore, NIP-66 publishing stays off until the operator turns it on again ([security.md#secrets](security.md#secrets)).
+The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back. After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: `bigbrotr.toml.restored` holds `[census.publish] enabled = false` and, from v0.10, `[rank.publish] enabled = false`, each with a comment line that names the restore ([security.md#secrets](security.md#secrets)).
 
 **Rollback on the same host** (after an upgrade that went wrong). The live data stays untouched until the rollback is proven:
 

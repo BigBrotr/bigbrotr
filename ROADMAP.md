@@ -119,7 +119,7 @@ Each is a `needs-owner` issue of its stage, with the exact command. Only the pro
 | GitHub labels, rulesets, `dev` branch (`docs/LOOP.md`, Handoff) | v0.1 |
 | Read and merge the drafted held-out scripts of a stage | each |
 | Public visibility of the `ghcr.io/bigbrotr/bigbrotr` image | v0.3 |
-| A conversation with the NIP-66 author, then the small upstream PR; close PR #2241 when it is ready | v0.5 |
+| The small upstream NIP-66 PR, after v0.5 ships; close PR #2241 when it is ready | v0.6 |
 | The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | v1.0 |
 | Propose archive facts to NIP-85 (tags only an archive can measure), beside the NIP-66 PR | v1.0 |
 | Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v1.0 |
