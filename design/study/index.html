@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BigBrotr product design · the specimen</title>
+<title>Overview · BigBrotr specimen</title>
 <link rel="icon" href="system/mark/favicon.svg">
 <link rel="preload" href="system/fonts/AtkinsonHyperlegibleNext.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="system/fonts/IosevkaFixed-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="system/specimen.css">
 <link rel="stylesheet" href="system/foundations.css">
 <link rel="stylesheet" href="system/overview.css">
-<meta property="og:title" content="BigBrotr product design · the specimen">
+<meta property="og:title" content="Overview · BigBrotr specimen">
 <meta property="og:image" content="https://bigbrotr.github.io/bigbrotr/study/system/mark/share.png">
 </head>
 <body>
@@ -27,10 +27,10 @@
 <main class="page">
   <div class="hero cover">
     <div>
-      <p class="over">BigBrotr · the design of the product · specimen</p>
+      <p class="over">BigBrotr specimen · overview</p>
       <h1>It says what it saw. And what it did not.</h1>
       <p class="lede">BigBrotr watches what is in plain sight on Nostr and shows it plainly: which relay had which event, first seen when, and how it knows. Where it did not look, it says so. It never draws unknown as zero.</p>
-      <p class="lede">This specimen is one direction for the whole product, not for the site that shows the plan: how it looks on the terminal, on the web and in charts, and how it is named and shaped in the command line, the API, SQL, the configuration, the metrics and the code. It is shown at real depth for a small set of cases, so that you can approve it or correct it before the full system is built.</p>
+      <p class="lede">This specimen is one direction for the whole product, not for the site that shows the plan: how it looks on the terminal, on the web and in charts, and how it is named and shaped in the command line, the API, SQL, the configuration, the metrics and the code. It is shown at real depth for a small set of cases. The owner approved the direction, and the full system is built from it.</p>
     </div>
     <img class="cover-mark" src="system/mark/mark.svg" alt="The BigBrotr mark: an ostrich with a camera on its head">
   </div>
@@ -63,8 +63,8 @@
             <tbody>
               <tr><td><a href="product/relay.html">relay.damus.io</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td class="num w">first</td></tr>
               <tr class="sel"><td><a href="product/event.html#s-nos.lol">nos.lol</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td class="num">+0.612 <span class="unit">s</span></td></tr>
-              <tr><td>nostr.mom</td><td class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>not_seen</td><td class="num">–</td></tr>
-              <tr><td>relay.nostr.bg</td><td class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>unknown</td><td class="hatch"><span class="on-hatch">no_session</span></td></tr>
+              <tr><td><a href="product/relay.html">nostr.mom</a></td><td class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>not_seen</td><td class="num">–</td></tr>
+              <tr><td><a href="product/relay.html">relay.nostr.bg</a></td><td class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>unknown</td><td class="hatch"><span class="on-hatch">no_session</span></td></tr>
             </tbody>
           </table></div>
         </div>
@@ -75,7 +75,9 @@
           <span class="tag mock">mockup</span><span class="tag measured">measured</span>
         </div>
         <div class="notice warn"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>1 alarm now: <code>clock_offset_high</code>, warning.</b> All four roles run.</p></div></div>
-        <p class="src"><span>bb.sighting</span><span>bb.session</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><a href="names.html#sql">SQL</a></p>
+        <div class="src"><span>bb.sighting</span><span>bb.session</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><details><summary>SQL</summary><pre>SELECT relay, method, first_seen, delay_seconds
+FROM bb.sighting_by_id(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071')
+ORDER BY first_seen;</pre></details></div>
       </div>
       <div class="stage glance" data-theme="dark">
         <p class="label"><span>dark</span><span>the same markup, the dark tokens</span></p>
@@ -101,8 +103,8 @@
             <tbody>
               <tr><td><a href="product/relay.html">relay.damus.io</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td class="num w">first</td></tr>
               <tr class="sel"><td><a href="product/event.html#s-nos.lol">nos.lol</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td class="num">+0.612 <span class="unit">s</span></td></tr>
-              <tr><td>nostr.mom</td><td class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>not_seen</td><td class="num">–</td></tr>
-              <tr><td>relay.nostr.bg</td><td class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>unknown</td><td class="hatch"><span class="on-hatch">no_session</span></td></tr>
+              <tr><td><a href="product/relay.html">nostr.mom</a></td><td class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>not_seen</td><td class="num">–</td></tr>
+              <tr><td><a href="product/relay.html">relay.nostr.bg</a></td><td class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>unknown</td><td class="hatch"><span class="on-hatch">no_session</span></td></tr>
             </tbody>
           </table></div>
         </div>
@@ -113,7 +115,9 @@
           <span class="tag mock">mockup</span><span class="tag measured">measured</span>
         </div>
         <div class="notice warn"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>1 alarm now: <code>clock_offset_high</code>, warning.</b> All four roles run.</p></div></div>
-        <p class="src"><span>bb.sighting</span><span>bb.session</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><a href="names.html#sql">SQL</a></p>
+        <div class="src"><span>bb.sighting</span><span>bb.session</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><details><summary>SQL</summary><pre>SELECT relay, method, first_seen, delay_seconds
+FROM bb.sighting_by_id(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071')
+ORDER BY first_seen;</pre></details></div>
       </div>
     </div>
     <p class="cap">The violet row in the table is the selected thing, the row that the address names. The hatch is "BigBrotr did not look". Every number here is a mockup.</p>
@@ -168,13 +172,14 @@
         <div class="head"><h3>Event</h3><span class="aside">kind <span class="d">1</span> · short text note <span class="tag mock">mockup</span></span></div>
         <dl class="facts">
           <dt>id</dt><dd class="id">5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071</dd>
-          <dt>author</dt><dd><a href="product/event.html">npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m</a></dd>
-          <dt>created at</dt><dd>2027-06-03 09:11:40 UTC <span class="unit">· signed by the author</span></dd>
-          <dt>first seen</dt><dd>2027-06-03 09:11:40.418 UTC <span class="unit">on</span> relay.damus.io</dd>
+          <dt>author</dt><dd><a href="product/event.html">npub1sg6plzptd64u62a878hep2kev88s<wbr>wjh3tw00gjsfl8f237lmu63q0uf63m</a></dd>
+          <dt><code>created_at</code></dt><dd>2027-06-03 09:11:40 UTC <span class="unit">· signed by the author</span></dd>
+          <dt><code>first_seen</code></dt><dd>2027-06-03 09:11:40.418 UTC <span class="unit">on</span> relay.damus.io</dd>
           <dt>signature</dt><dd class="w"><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>verified</span></dd>
           <dt>level</dt><dd>full</dd>
         </dl>
-        <p class="src"><span>bb.event</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><a href="names.html#sql">SQL</a></p>
+        <div class="src"><span>bb.event</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><details><summary>SQL</summary><pre>SELECT id, pubkey, kind, created_at, level
+FROM bb.event_by_id(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071');</pre></details></div>
       </div>
       <div class="block">
         <div class="head"><h3>Provenance</h3><span class="aside">seen on <span class="d">7</span> relays <span class="tag mock">mockup</span></span></div>
@@ -186,14 +191,16 @@
             <tr><td><a href="web.html">relay.primal.net</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td>live</td><td class="num">+0.904 <span class="unit">s</span></td></tr>
             <tr><td><a href="web.html">nostr.wine</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td>live</td><td class="num">+2.310 <span class="unit">s</span></td></tr>
             <tr><td><a href="web.html">relay.snort.social</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td>req</td><td class="num">+11.080 <span class="unit">s</span></td></tr>
-            <tr><td><a href="web.html">ws://oxtrdevav64…</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td>live</td><td class="num">+11.900 <span class="unit">s</span></td></tr>
+            <tr><td><a href="web.html" title="ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion">oxtrdevav64z64yb…</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td>live</td><td class="num">+11.900 <span class="unit">s</span></td></tr>
             <tr><td><a href="web.html">offchain.pub</a></td><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>seen</td><td>neg <span class="unit">announced</span></td><td class="num">+1 <span class="unit">min</span> 36 <span class="unit">s</span></td></tr>
             <tr><td><a href="web.html">nostr.mom</a></td><td class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>not_seen</td><td class="w muted" colspan="2">session <span class="d">9121877</span> covered this time</td></tr>
             <tr><td><a href="web.html">relay.nostr.bg</a></td><td class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>unknown</td><td class="hatch" colspan="2"><span class="on-hatch">no_session</span></td></tr>
             <tr><td class="w" colspan="4"><a href="product/event.html">The event page</a> has the <span class="d">12</span> relays that did not have it and the <span class="d">2,085</span> where BigBrotr cannot say.</td></tr>
           </tbody>
         </table></div>
-        <p class="src"><span>bb.sighting</span><span>bb.session</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><a href="names.html#sql">SQL</a></p>
+        <div class="src"><span>bb.sighting</span><span>bb.session</span><span>as of 2027-06-03 09:14:03 UTC</span><a href="names.html#api">JSON</a><details><summary>SQL</summary><pre>SELECT relay, method, first_seen, delay_seconds
+FROM bb.sighting_by_id(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071')
+ORDER BY first_seen;</pre></details></div>
       </div>
     </div>
 
@@ -219,7 +226,7 @@ ORDER BY first_seen;</pre></details><span class="tag mock">mockup</span></div></
         <tr><td>HTTP API</td><td class="d" data-label="The same fact">GET /v1/events/{id}/sightings</td><td data-label="Rule">Resources are plural nouns. Every answer carries <code>as_of</code>.</td></tr>
         <tr><td>SQL</td><td data-label="The same fact"><pre>SELECT relay, method, first_seen
 FROM bb.sighting
-WHERE id = '5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071'</pre></td><td data-label="Rule">A view has a singular name. Its columns are the JSON fields.</td></tr>
+WHERE id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071'</pre></td><td data-label="Rule">A view has a singular name. Its columns are the JSON fields.</td></tr>
         <tr><td>Configuration</td><td data-label="The same fact"><pre>[collect]
 provenance = "all"   # or "off"</pre></td><td data-label="Rule">A closed list is written out. The file never deletes data.</td></tr>
         <tr><td>Metric</td><td class="d" data-label="The same fact">bigbrotr_chain_rows_total{table="sightings"}</td><td data-label="Rule">A label value is a closed-list value of the same name.</td></tr>
@@ -228,38 +235,38 @@ pub enum Method { Live, Req, Neg, Import }</pre></td><td data-label="Rule">A typ
       </tbody>
     </table>
     </div>
-    <p class="cap">The full contract, and the 134 names that change from the preview pages, each with its reason, are on the <a href="names.html">names page</a>.</p>
+    <p class="cap">The full contract, with the reason for each name, is on the <a href="names.html">names page</a>.</p>
 <!-- /one-name -->
   </section>
 
   <section class="sec" id="pages">
     <h2><span class="n">4</span>The pages</h2>
     <div class="cards">
-      <a class="card-link" href="foundations.html"><b>Identity and foundations</b><span>The mark redrawn and its small cuts, the wordmark, colour with measured contrast, the two typefaces, the lens and the marks, space and lines, every component in its states, the rules of tone.</span></a>
-      <a class="card-link" href="terminal.html"><b>Terminal</b><span>What the <code>bigbrotr</code> command prints: full sessions, each with colour, without colour and in ASCII; an error and a refusal; output for scripts; the rules for colour, marks, width, tables, numbers and progress.</span></a>
-      <a class="card-link" href="web.html"><b>Web interface</b><span>The event page with its provenance, the relay page and the operator view as real pages, at 390 and 1400 px, light and dark; the empty, error and unknown states; the page rules.</span></a>
-      <a class="card-link" href="data.html"><b>Data graphics</b><span>The few chart forms the product needs, drawn as the server will draw them; the palette with its measurements; what a chart never does.</span></a>
-      <a class="card-link" href="docs.html"><b>Documents and API</b><span>One page of the documents, the API reference made from the OpenAPI file, the error types, pagination and errors as a person sees them, and the README.</span></a>
-      <a class="card-link" href="names.html"><b>Names and interfaces</b><span>The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code; every name that changes from the preview pages, with the reason.</span></a>
+      <a class="card-link" href="foundations.html"><b>Foundations</b><span>The mark and its small cuts, the wordmark, colour with measured contrast, the two typefaces, the lens and the marks, space and lines, the components in their states, the rules of tone.</span></a>
+      <a class="card-link" href="terminal.html"><b>Terminal</b><span>What the <code>bigbrotr</code> command prints: sessions with colour, without colour and in ASCII; errors and refusals; output for scripts; the rules.</span></a>
+      <a class="card-link" href="web.html"><b>Web</b><span>The event, relay and status pages as real pages, at 390 and 1400 px, light and dark; the empty, error and unknown states; the page rules.</span></a>
+      <a class="card-link" href="data.html"><b>Data graphics</b><span>The chart forms that the product needs, drawn as the server draws them; the measured palette; what a chart never does.</span></a>
+      <a class="card-link" href="docs.html"><b>Documents and API</b><span>A page of the documents site, the API reference, the error types, the API as a person sees it, and the README.</span></a>
+      <a class="card-link" href="names.html"><b>Names and interfaces</b><span>The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code.</span></a>
     </div>
     <p class="note">The rules behind these pages, the decisions with what was rejected, the critique of the earlier material and where the design strains are in <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md">the written spec</a>.</p>
   </section>
 
   <section class="sec" id="questions">
     <h2><span class="n">5</span>What the owner decides</h2>
-    <p class="lede">Stage 1 stops here. Approve the direction or correct it; the answers to the questions below shape stage 2, which builds the full system and rebuilds the site in it. The recommended answer has a star.</p>
+    <p class="lede">The direction is approved. The questions below stay open until they are answered. The recommended answer has a star.</p>
 <!-- questions -->
     <ol class="questions">
-      <li><span class="q">01</span><div><h4>The direction</h4><p><span class="star">Approve this direction: the record, the lens as the state sign, the source line, one violet, rules instead of boxes.</span> Or name what must change.</p></div></li>
+      <li><span class="q">01</span><div><h4>The direction</h4><p>Answered: approved. The record, the lens as the state sign, the source line, one violet, rules instead of boxes.</p></div></li>
       <li><span class="q">02</span><div><h4>The mark</h4><p>Answered: the hood and the lens follow the original drawing. Open: approve the new front of the camera and the crop of the favicon on <a href="foundations.html#camera-front">the foundations page</a>.</p></div></li>
       <li><span class="q">03</span><div><h4>The typefaces</h4><p><span class="star">Atkinson Hyperlegible Next and Iosevka Fixed.</span> Or a wider mono (0.6 em): easier in long text, but a full event id no longer fits a table row or a phone.</p></div></li>
       <li><span class="q">04</span><div><h4>Values as stored</h4><p><span class="star">Write <code>not_seen</code> and <code>rate_limited</code> exactly, on every surface.</span> Or underscores as spaces on pages for people, and exact values only in JSON, SQL and the file.</p></div></li>
       <li><span class="q">05</span><div><h4>Absence</h4><p><span class="star"><code>not_seen</code> only with a history or audit session that ended <code>ok</code>; a fresh event is mostly <code>unknown</code>.</span> Or count an open live session as proof: larger numbers, a weaker claim.</p></div></li>
-      <li><span class="q">06</span><div><h4>Relay life cycle</h4><p><span class="star">One field <code>state</code> with eight values.</span> Or the earlier choice of two fields, <code>state</code> and <code>health</code>.</p></div></li>
+      <li><span class="q">06</span><div><h4>Relay life cycle</h4><p><span class="star">One field <code>state</code> with eight values.</span> Or two fields, <code>state</code> and <code>health</code>.</p></div></li>
       <li><span class="q">07</span><div><h4>Presets of init</h4><p>Open, with no recommended answer: the owner decides the family of presets. The specimen shows six goal names as a proposal: starter, home, relay-watch, archive, observatory, service. Or by size: small, medium, large. Or another family.</p></div></li>
       <li><span class="q">08</span><div><h4>Exit codes</h4><p><span class="star"><code>4</code> for not found; a <code>doctor</code> warning exits <code>0</code>, and <code>--strict</code> makes it <code>3</code>.</span></p></div></li>
       <li><span class="q">09</span><div><h4>Theme</h4><p><span class="star">Follow the system, no switch, the bar always night.</span> Or a switch in the bar, which needs a cookie or a script.</p></div></li>
-      <li><span class="q">10</span><div><h4>Stage 2</h4><p><span class="star">Replace the provisional system, rebuild the preview and plan pages in this one, design the missing pages (coverage, author, search, sessions), and build templates so that pages cannot drift.</span></p></div></li>
+      <li><span class="q">10</span><div><h4>The full system</h4><p>In work: the missing pages (coverage, author, search, sessions) in this direction, and templates so that pages cannot drift.</p></div></li>
     </ol>
     <p class="note">The <a href="names.html#open">names page</a> has 14 more open points that wait for a measurement or a later decision, each with its recommendation. Where the design strains and what is not verified: <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md#15-where-the-design-strains-and-what-is-not-verified">the written spec, section 15</a>.</p>
 <!-- /questions -->

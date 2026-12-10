@@ -165,3 +165,6 @@ pre.colruler.cols-80 { width: calc(80ch + 2 * var(--s-4) + 2px); }
   .spec.lists > tbody > tr > td.na { display: none; }
   .spec.symbols td.mk > span { width: auto; }
 }
+
+/* on paper a label stays on the page of its picture */
+@media print { .tw > .label { break-after: avoid; } .tw { break-inside: avoid; } }

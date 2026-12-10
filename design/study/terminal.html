@@ -24,7 +24,7 @@
 </div></header>
 <main class="page">
   <div class="hero">
-    <p class="over">Terminal · everything the <code>bigbrotr</code> command prints</p>
+    <p class="over">BigBrotr specimen · terminal</p>
     <h1>Plain text in 80 columns; colour is an extra</h1>
     <p class="lede">The terminal is the first surface of BigBrotr: the web pages show the same facts with links. This page settles what the command prints: the sessions an operator meets, the messages when something goes wrong, the forms for scripts, and the rules under all of them.</p>
     <p class="lede">Each picture comes from one source file, rendered by <code>tools/term.py</code> in three ways: with colour and Unicode, with no colour, and in ASCII only. The second and the third must be complete on their own. The generator counts the longest line of each way and fails the check when a line passes its limit, when a word is coloured, or when a mark is not in the declared set.</p>
@@ -195,7 +195,7 @@ unknown on 2,085 relays | no ended session covers 09:11:40 UTC yet
 
   collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
                            live lag 2.1 s (p95) <span class="dim">·</span> history credit 0.62
-  census      <span class="ok">●</span> running    round 6,274 ended 09:11:20 UTC <span class="dim">·</span> canary 3 of 3
+  census      <span class="ok">●</span> running    round 6274 ended 09:11:20 UTC <span class="dim">·</span> canary 3 of 3
                            1,503 active <span class="dim">·</span> 212 flaky <span class="dim">·</span> 389 down
   serve       <span class="ok">●</span> running    127.0.0.1:7070 <span class="dim">·</span> 41 requests/min <span class="dim">·</span> 38 ms (p95)
   maintain    <span class="ok">●</span> idle       next: backup at 2027-06-04 01:00 UTC
@@ -211,7 +211,7 @@ bigbrotr 0.4.0 · as of 2027-06-03 09:14:03 UTC · up 5 h 48 min · config 3c1f9
 
   collect     ● running    1,482 relays live · 510 sightings/s
                            live lag 2.1 s (p95) · history credit 0.62
-  census      ● running    round 6,274 ended 09:11:20 UTC · canary 3 of 3
+  census      ● running    round 6274 ended 09:11:20 UTC · canary 3 of 3
                            1,503 active · 212 flaky · 389 down
   serve       ● running    127.0.0.1:7070 · 41 requests/min · 38 ms (p95)
   maintain    ● idle       next: backup at 2027-06-04 01:00 UTC
@@ -227,7 +227,7 @@ bigbrotr 0.4.0 | as of 2027-06-03 09:14:03 UTC | up 5 h 48 min | config 3c1f9a02
 
   collect     * running    1,482 relays live | 510 sightings/s
                            live lag 2.1 s (p95) | history credit 0.62
-  census      * running    round 6,274 ended 09:11:20 UTC | canary 3 of 3
+  census      * running    round 6274 ended 09:11:20 UTC | canary 3 of 3
                            1,503 active | 212 flaky | 389 down
   serve       * running    127.0.0.1:7070 | 41 requests/min | 38 ms (p95)
   maintain    * idle       next: backup at 2027-06-04 01:00 UTC
@@ -413,11 +413,11 @@ the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --
 
 state by day <span class="dim">·</span> one mark a day
   2027-05-12  <span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="dim">◌</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="warn">◐</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="dim">◌</span>  2027-06-03
-  <span class="dim">◌</span> 2027-05-20  unknown 02:00 to 06:00 UTC <span class="dim">·</span> local_network
+  <span class="dim">◌</span> 2027-05-20  unknown 02:00 → 06:00 UTC <span class="dim">·</span> local_network
   <span class="warn">◐</span> 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
-  <span class="dim">◌</span> 2027-06-03  unknown 02:40 to 03:25 UTC <span class="dim">·</span> the host restarted
+  <span class="dim">◌</span> 2027-06-03  unknown 02:40 → 03:25 UTC <span class="dim">·</span> the host restarted
 
-last checks <span class="dim">·</span> round 6,274 <span class="dim">·</span> 2027-06-03 09:10:02 UTC
+last checks <span class="dim">·</span> round 6274 <span class="dim">·</span> 2027-06-03 09:10:02 UTC
   check           result       rtt  detail
   dns             <span class="ok">●</span> ok       14 ms  4 addresses: A 2, AAAA 2
   tls             <span class="ok">●</span> ok       31 ms  Let's Encrypt <span class="dim">·</span> valid until 2027-08-21
@@ -434,10 +434,10 @@ last checks <span class="dim">·</span> round 6,274 <span class="dim">·</span> 
 
 sessions <span class="dim">·</span> the last 4 of 1,204 <span class="dim">·</span> started on 2027-06-03 (UTC)
     session  stream   window                     start  outcome          events
-  9,121,950  history  2026-04-12 → 2026-04-19    09:12  <span class="ok">●</span> ok            175,447
-  9,120,612  history  2027-06-03 08:00 → 09:00   09:01  <span class="ok">●</span> ok             71,066
-  9,119,560  history  2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
-  9,119,551  history  2026-11-03 → 2026-11-04    08:51  <span class="err">○</span> refused_size        0
+    9121950  history  2026-04-12 → 2026-04-19    09:12  <span class="ok">●</span> ok            175,447
+    9120612  history  2027-06-03 08:00 → 09:00   09:01  <span class="ok">●</span> ok             71,066
+    9119560  history  2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
+    9119551  history  2026-11-03 → 2026-11-04    08:51  <span class="err">○</span> refused_size        0
   all sessions: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:relay-show:plain -->79 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:plain --><pre class="term cols-80 l80">$ bigbrotr relay show relay.damus.io
 wss://relay.damus.io · as of 2027-06-03 09:14:03 UTC
 
@@ -450,11 +450,11 @@ wss://relay.damus.io · as of 2027-06-03 09:14:03 UTC
 
 state by day · one mark a day
   2027-05-12  ●●●●●●●●◌●●●●●●◐●●●●●●◌  2027-06-03
-  ◌ 2027-05-20  unknown 02:00 to 06:00 UTC · local_network
+  ◌ 2027-05-20  unknown 02:00 → 06:00 UTC · local_network
   ◐ 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
-  ◌ 2027-06-03  unknown 02:40 to 03:25 UTC · the host restarted
+  ◌ 2027-06-03  unknown 02:40 → 03:25 UTC · the host restarted
 
-last checks · round 6,274 · 2027-06-03 09:10:02 UTC
+last checks · round 6274 · 2027-06-03 09:10:02 UTC
   check           result       rtt  detail
   dns             ● ok       14 ms  4 addresses: A 2, AAAA 2
   tls             ● ok       31 ms  Let's Encrypt · valid until 2027-08-21
@@ -471,10 +471,10 @@ last checks · round 6,274 · 2027-06-03 09:10:02 UTC
 
 sessions · the last 4 of 1,204 · started on 2027-06-03 (UTC)
     session  stream   window                     start  outcome          events
-  9,121,950  history  2026-04-12 → 2026-04-19    09:12  ● ok            175,447
-  9,120,612  history  2027-06-03 08:00 → 09:00   09:01  ● ok             71,066
-  9,119,560  history  2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
-  9,119,551  history  2026-11-03 → 2026-11-04    08:51  ○ refused_size        0
+    9121950  history  2026-04-12 → 2026-04-19    09:12  ● ok            175,447
+    9120612  history  2027-06-03 08:00 → 09:00   09:01  ● ok             71,066
+    9119560  history  2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
+    9119551  history  2026-11-03 → 2026-11-04    08:51  ○ refused_size        0
   all sessions: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:relay-show:ascii -->79 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:ascii --><pre class="term cols-80 l80">$ bigbrotr relay show relay.damus.io
 wss://relay.damus.io | as of 2027-06-03 09:14:03 UTC
 
@@ -487,11 +487,11 @@ wss://relay.damus.io | as of 2027-06-03 09:14:03 UTC
 
 state by day | one mark a day
   2027-05-12  ********?******~******?  2027-06-03
-  ? 2027-05-20  unknown 02:00 to 06:00 UTC | local_network
+  ? 2027-05-20  unknown 02:00 -&gt; 06:00 UTC | local_network
   ~ 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
-  ? 2027-06-03  unknown 02:40 to 03:25 UTC | the host restarted
+  ? 2027-06-03  unknown 02:40 -&gt; 03:25 UTC | the host restarted
 
-last checks | round 6,274 | 2027-06-03 09:10:02 UTC
+last checks | round 6274 | 2027-06-03 09:10:02 UTC
   check           result       rtt  detail
   dns             * ok       14 ms  4 addresses: A 2, AAAA 2
   tls             * ok       31 ms  Let's Encrypt | valid until 2027-08-21
@@ -508,10 +508,10 @@ last checks | round 6,274 | 2027-06-03 09:10:02 UTC
 
 sessions | the last 4 of 1,204 | started on 2027-06-03 (UTC)
     session  stream   window                     start  outcome          events
-  9,121,950  history  2026-04-12 -&gt; 2026-04-19   09:12  * ok            175,447
-  9,120,612  history  2027-06-03 08:00 -&gt; 09:00  09:01  * ok             71,066
-  9,119,560  history  2026-11-03 14:00 -&gt; 22:00  08:52  ~ open            3,118
-  9,119,551  history  2026-11-03 -&gt; 2026-11-04   08:51  o refused_size        0
+    9121950  history  2026-04-12 -&gt; 2026-04-19   09:12  * ok            175,447
+    9120612  history  2027-06-03 08:00 -&gt; 09:00  09:01  * ok             71,066
+    9119560  history  2026-11-03 14:00 -&gt; 22:00  08:52  ~ open            3,118
+    9119551  history  2026-11-03 -&gt; 2026-11-04   08:51  o refused_size        0
   all sessions: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">Identity, the state by day, the last checks and the sessions: everything known about one relay on one screen. <span class="tag mock">mockup</span></p>
 <ul>
@@ -876,7 +876,7 @@ Nothing was written.</pre><!-- /term --></div></details></div><div class="notes"
 <span class="ok">✓</span> derived     id index complete to 09:13:58 UTC, 5 s behind
 <span class="ok">✓</span> disk        39 % free <span class="dim">·</span> history stops below 25 %
 <span class="warn">!</span> clock       offset 140 ms; the limit is 100 ms
-<span class="ok">✓</span> census      canary 3 of 3 <span class="dim">·</span> round 6,274 ended 09:11:20 UTC
+<span class="ok">✓</span> census      canary 3 of 3 <span class="dim">·</span> round 6274 ended 09:11:20 UTC
 <span class="ok">✓</span> backup      the last good one is 8 h old <span class="dim">·</span> 2027-06-03 01:00:04 UTC
 
 <span class="err">✗</span> <b>1 problem, 1 warning, 8 ok.</b>
@@ -912,7 +912,7 @@ bigbrotr 0.4.0 · as of 2027-06-03 09:14:03 UTC · config 3c1f9a02
 ✓ derived     id index complete to 09:13:58 UTC, 5 s behind
 ✓ disk        39 % free · history stops below 25 %
 ! clock       offset 140 ms; the limit is 100 ms
-✓ census      canary 3 of 3 · round 6,274 ended 09:11:20 UTC
+✓ census      canary 3 of 3 · round 6274 ended 09:11:20 UTC
 ✓ backup      the last good one is 8 h old · 2027-06-03 01:00:04 UTC
 
 ✗ 1 problem, 1 warning, 8 ok.
@@ -948,7 +948,7 @@ x positions   41 past the acknowledged record
 + derived     id index complete to 09:13:58 UTC, 5 s behind
 + disk        39 % free | history stops below 25 %
 ! clock       offset 140 ms; the limit is 100 ms
-+ census      canary 3 of 3 | round 6,274 ended 09:11:20 UTC
++ census      canary 3 of 3 | round 6274 ended 09:11:20 UTC
 + backup      the last good one is 8 h old | 2027-06-03 01:00:04 UTC
 
 x 1 problem, 1 warning, 8 ok.
@@ -1923,7 +1923,7 @@ $ echo $?
 <b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
 
   collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
-  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  census      <span class="warn">◐</span> starting   next round 6290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
   serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
   maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
   import      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  import 1: 42 % <span class="dim">·</span> 1 h 14 min so far
@@ -1937,7 +1937,7 @@ $ echo $?
 bigbrotr 0.4.0 · as of 2027-06-03 10:28:12 UTC · up 7 h 2 min · config 3c1f9a02
 
   collect     ● running    1,482 relays live · 510 sightings/s
-  census      ◐ starting   next round 6,290 at 10:30:02 UTC · 2,104 relays
+  census      ◐ starting   next round 6290 at 10:30:02 UTC · 2,104 relays
   serve       ○ stopped    since 10:21 UTC · exit code 1
   maintain    ◌ unknown    no status row for more than 60 s
   import      ██████▁▁▁▁▁▁▁▁▁▁  import 1: 42 % · 1 h 14 min so far
@@ -1951,7 +1951,7 @@ $ echo $?
 bigbrotr 0.4.0 | as of 2027-06-03 10:28:12 UTC | up 7 h 2 min | config 3c1f9a02
 
   collect     * running    1,482 relays live | 510 sightings/s
-  census      ~ starting   next round 6,290 at 10:30:02 UTC | 2,104 relays
+  census      ~ starting   next round 6290 at 10:30:02 UTC | 2,104 relays
   serve       o stopped    since 10:21 UTC | exit code 1
   maintain    ? unknown    no status row for more than 60 s
   import      ######..........  import 1: 42 % | 1 h 14 min so far
@@ -2226,7 +2226,7 @@ the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --
 <b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
 
   collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
-  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  census      <span class="warn">◐</span> starting   next round 6290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
   serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
   maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
   import      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  import 1: 42 % <span class="dim">·</span> 1 h 14 min so far
@@ -2240,7 +2240,7 @@ the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --
 <b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
 
   collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
-  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  census      <span class="warn">◐</span> starting   next round 6290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
   serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
   maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
   import      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  import 1: 42 % <span class="dim">·</span> 1 h 14 min so far
@@ -2254,7 +2254,7 @@ the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --
 <b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
 
   collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
-  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  census      <span class="warn">◐</span> starting   next round 6290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
   serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
   maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
   import      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  import 1: 42 % <span class="dim">·</span> 1 h 14 min so far
@@ -2268,7 +2268,7 @@ the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --
 <b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
 
   collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
-  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  census      <span class="warn">◐</span> starting   next round 6290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
   serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
   maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
   import      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  import 1: 42 % <span class="dim">·</span> 1 h 14 min so far
@@ -2282,7 +2282,7 @@ the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --
 <b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
 
   collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
-  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  census      <span class="warn">◐</span> starting   next round 6290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
   serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
   maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
   import      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  import 1: 42 % <span class="dim">·</span> 1 h 14 min so far
@@ -2296,7 +2296,7 @@ the full URLs: bigbrotr relay list --network tor --limit 4 -q</pre><!-- /term --
 <b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 10:28:12 UTC <span class="dim">·</span> up 7 h 2 min <span class="dim">·</span> config 3c1f9a02
 
   collect     <span class="ok">●</span> running    1,482 relays live <span class="dim">·</span> 510 sightings/s
-  census      <span class="warn">◐</span> starting   next round 6,290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
+  census      <span class="warn">◐</span> starting   next round 6290 at 10:30:02 UTC <span class="dim">·</span> 2,104 relays
   serve       <span class="err">○</span> stopped    since 10:21 UTC <span class="dim">·</span> exit code 1
   maintain    <span class="dim">◌</span> unknown    no status row for more than 60 s
   import      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  import 1: 42 % <span class="dim">·</span> 1 h 14 min so far

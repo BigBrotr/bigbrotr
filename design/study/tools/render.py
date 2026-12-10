@@ -13,7 +13,7 @@ build.py --check runs them. Each check exists because a defect of its class was 
                font file that the page ships for its face
 
 An element can leave one check with data-check-skip="NAME ..." (sizes, record, colour, contrast, signs, measure,
-fonts). It is for a deliberate picture of something else (a wrong example, a stock terminal theme) and for
+fonts, boxes). It is for a deliberate picture of something else (a wrong example, a stock terminal theme) and for
 content from strangers; build.py counts these marks and prints the number.
     record     a date, a time or a grouped number is in the mono face; a unit is in the text face;
                no word has a state colour
@@ -143,7 +143,7 @@ CENSUS = r"""
   }
   // boxes that scroll sideways
   for (const el of document.body.querySelectorAll('*')) {
-    if (el.scrollWidth <= el.clientWidth + 1 || folded(el)) continue;
+    if (el.scrollWidth <= el.clientWidth + 1 || folded(el) || skip(el, 'boxes')) continue;
     const cs = getComputedStyle(el);
     if (!['auto', 'scroll'].includes(cs.overflowX)) continue;
     if (el.matches('.bar nav, .tabs, .secnav ol, [data-scroll-row]')) continue;   // a row of links scrolls with no words

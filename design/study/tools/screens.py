@@ -19,7 +19,7 @@ from playwright.async_api import async_playwright
 STUDY = Path(__file__).resolve().parents[1]
 OUT = STUDY / "screens"
 SECTIONS = {"index": ["one"], "foundations": ["identity", "colour", "type", "lens"], "terminal": ["three", "messages"],
-            "data": ["forms", "palette"], "docs": ["reference"], "names": ["vocabulary", "changes"]}
+            "data": ["forms", "palette"], "docs": ["reference"], "names": ["vocabulary"]}
 PRODUCT = ["event", "relay", "status"]
 MAX = 2000   # CSS px: a screenshot shows the top of a long section or page
 FLAT = ".sec,.doc section{margin-top:0!important;border-top:none!important;padding:32px 0 24px!important}"

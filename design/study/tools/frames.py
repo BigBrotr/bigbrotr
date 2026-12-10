@@ -2,7 +2,8 @@
 
 A frame shows a whole product page, with no inner scroll and no blank band under the footer. Its iframe is
 exactly as tall as the page at the width of the frame (1400 or 390 px). This tool measures each page with
-Chromium and writes `--h` on each frame. It also counts the bytes of the product pages and of the product
+Chromium and writes `--h` on each frame. A narrow frame also gets `--hn`, the height of the page at 320 px:
+under 390 px the narrow frame is the window, and the page is taller there. It also counts the bytes of the product pages and of the product
 stylesheet, and writes the table between <!-- sizes --> and <!-- /sizes --> in web.html.
 
     uv run --with playwright python3 study/tools/frames.py            write the heights and the sizes
@@ -21,8 +22,9 @@ from pathlib import Path
 STUDY = Path(__file__).resolve().parent.parent
 SYSTEM = STUDY / "system"
 PAGES = ["web.html", "docs.html"]
-FRAME = re.compile(r'<div class="frame (wide|narrow)" style="--h:(\d+)px">(.*?<iframe src="([^"]+)")', re.S)
+FRAME = re.compile(r'<div class="frame (wide|narrow)" style="--h:(\d+)px(?:;--hn:(\d+)px)?">(.*?<iframe src="([^"]+)")', re.S)
 WIDTH = {"wide": 1400, "narrow": 390}
+NARROWEST = 320   # the narrowest window the specimen supports
 SIZES = re.compile(r"(<!-- sizes -->)(.*?)(<!-- /sizes -->)", re.S)
 # the product pages in the table of sizes: file, the path it is served at, words about it
 SIZE_PAGES = [
@@ -104,14 +106,18 @@ async def main(check):
             text = path.read_text()
             out, last = [], 0
             for m in FRAME.finditer(text):
-                key = (m.group(4), WIDTH[m.group(1)])
-                if key not in cache:
-                    cache[key] = await measure(browser, *key)
+                kind, src = m.group(1), m.group(5)
+                keys = [(src, WIDTH[kind])] + ([(src, NARROWEST)] if kind == "narrow" else [])
+                for key in keys:
+                    if key not in cache:
+                        cache[key] = await measure(browser, *key)
+                style = f"--h:{cache[keys[0]]}px" + (f";--hn:{cache[keys[1]]}px" if kind == "narrow" else "")
                 out.append(text[last:m.start()])
-                out.append(f'<div class="frame {m.group(1)}" style="--h:{cache[key]}px">{m.group(3)}')
+                out.append(f'<div class="frame {kind}" style="{style}">{m.group(4)}')
                 last = m.end()
-                if cache[key] != int(m.group(2)):
-                    stale.append(f"{name}: {m.group(4)} at {key[1]} px is {cache[key]} px, the frame says {m.group(2)} px")
+                said = f"--h:{m.group(2)}px" + (f";--hn:{m.group(3)}px" if m.group(3) else "")
+                if style != said:
+                    stale.append(f"{name}: {src}: the frame says {said}, the page measures {style}")
             out.append(text[last:])
             new = "".join(out)
             if name == "web.html":
