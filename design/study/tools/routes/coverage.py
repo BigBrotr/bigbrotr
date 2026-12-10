@@ -6,6 +6,7 @@ Files: coverage.html, coverage-monitor-only.html (the installation runs only the
 from datetime import datetime, timezone
 
 import names
+import names
 import sample as S
 import web as W
 from web import C, SEP, a, d, n
@@ -130,6 +131,7 @@ PARTS = [("2026-03", 210, 214, 19, 48), ("2026-04", 170, 112, 14, 46), ("2026-05
          (S.MONTH, S.COVERAGE_MONTH["partial"], S.COVERAGE_MONTH["refused"], S.COVERAGE_MONTH["paused"],
           S.COVERAGE_MONTH["not_asked"])]
 CM = S.COVERAGE_MONTH
+STATUSES = [v for vs in names.LISTS["session_status"][1].values() for v in vs]     # the order of names.html
 
 
 def month_table():
@@ -141,9 +143,9 @@ def month_table():
         rows.append([a(f"/coverage?by=month&month={m}", d(m)), n(col), n(cov), n(part), n(ref), n(pau), n(nas), lw,
                      W.big(S.EVENTS_MONTH[m])])
     cols = [C("Month", "key"), C("Collected", "num"), C("Covered", "num"), C("Partly", "num"), C("Refused", "num"),
-            C("Paused", "num"), C("Not asked", "num"), C("Weighted", "val"), C("Events", "num")]
-    return W.table(cols, rows, form="compare", dense=True,
-                   caption=f"Months by <code>created_at</code>. Collected: the relays read at any time from the start of "
+            C("Paused", "num"), C("Not asked", "num"), C("Weighted", "num"), C("Events", "num")]
+    return W.table(cols, rows, form="compare", dense=True) + W.cap(
+                   f"Months by <code>created_at</code>. Collected: the relays read at any time from the start of "
                            "the month to the cut, so an older month has more. Each of them is counted once, in the first "
                            "column that holds for it, so the five parts add up to collected. "
                            "Weighted: the covered share weighted by events.")
@@ -185,9 +187,9 @@ def normal():
             + W.filters([("network", [("clearnet", "/coverage?network=clearnet", True, None), ("tor", "/coverage?network=tor", True, None),
                                       ("i2p", "/coverage?network=i2p", False, None), ("loki", "/coverage?network=loki", False, None)]),
                          ("state", [(s, f"/coverage?state={s}", s == "active", None) for s in ("active", "dormant", "blocked")]),
-                         ("method", [(m, f"/coverage?method={m}", False, None) for m in ("req", "neg")]),
-                         ("status", [(s, f"/coverage?status={s}", False, None) for s in ("ok", "interrupted", "saturated", "refused_auth", "refused_size",
-                                                                                   "refused_age", "refused", "violation", "budget", "inconsistent")])])
+                         ("method", [("all", "/coverage", True, None)] + [(m, f"/coverage?method={m}", False, None) for m in ("req", "neg")]),
+                         ("status", [("all", "/coverage", True, None)]
+                          + [(s, f"/coverage?status={s}", False, None) for s in STATUSES if s != "open"])])
             + W.block("relays", "By relay and method",
                       key() + W.table(COLS, relay_rows(), form="list", size="wide", dense=True, extra_cls="relays")
                       + W.cap(f"Each band runs on <code>created_at</code> from {W.day('2020-01-01')} to now; a thin line marks each new year. "
@@ -205,8 +207,10 @@ def monitor_only():
     body = (W.title("Coverage", json="/v1/coverage?by=month", sub=["how much of the past each collected relay gave, by method"])
             + W.notice("note", "Not collected: this installation runs only the census",
                        "<code>collection.roles</code> is <code>[\"census\"]</code> in <code>/v1/meta</code>: no relay is asked "
-                       "for events, so there is no session and no coverage to show. The relay pages show checks and health.",
-                       ways=["bigbrotr config check"])
+                       "for events, so there is no session and no coverage to show. The relay pages show checks and health. "
+                       "Every kind is <code>skip</code> in <code>[collect]</code>; a level for <code>default</code> or for a kind "
+                       "starts collect.",
+                       ways=['[collect] default = "full"', "bigbrotr config check"])
             + W.say(f"{a('/relays', 'Relays')} and their health are measured; events, sightings and statistics are not collected."))
     return W.Page("coverage-monitor-only.html", "/coverage", "Coverage", body, place="Coverage", json="/v1/coverage?by=month",
                   cli="bigbrotr coverage", state="monitor only: the census, no collection",
