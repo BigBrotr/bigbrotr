@@ -1372,6 +1372,14 @@ main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(-
   .tbl.rows.xl tr:target > td, .tbl.rows.xl tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
 
+/* the health and last check words of the relay list: wide enough that a refusal or a pause keeps whole words */
+.tbl.relays td.hc, .tbl.relays td.lc { min-width: 12ch; overflow-wrap: normal; }
+/* a cell with nothing in it prints no label when its table is read as a list */
+@container (max-width: 479px) { .tbl.rows td:empty { display: none; } }
+@container (max-width: 619px) { .tbl.rows.mid td:empty { display: none; } }
+@container (max-width: 959px) { .tbl.rows.wide td:empty { display: none; } }
+@container (max-width: 1079px) { .tbl.rows.xl td:empty { display: none; } }
+
 
 /* ---------- pages: status, config, about, login, go, errors ---------- */
 /* the verdict: the ten-second answer, a lens and its word at the size of a head; its reason in mono */

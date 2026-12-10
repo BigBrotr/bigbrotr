@@ -958,6 +958,7 @@ def cell_tip(day, c):
             + (f" · {c['why']}" if c.get("why") else f" · reason {c['reason']}" if c["reason"] else ""))
 
 
+UNK_H = 6        # the unknown rounds of a day are drawn at least 6 px high, so the hatch shows
 HATCH_MIN = 10   # a hatched run is at least 10 px wide (two strokes of the 6 px tile), or it is not drawn
 
 
@@ -2255,8 +2256,9 @@ SEG_MIN = 2     # a part of a day that is not zero is at least 2 px high
 
 def relay_health(d, uid, narrow):
     """The health of one relay over 30 days (web.md#relay): the census rounds of each day by outcome (answered,
-    limited, refused, failed; unknown is hatched), then the daily medians of the open and read checks. A day with no
-    rounds is hatched whole: the census did not look, so nothing is drawn that could read as a failure."""
+    limited, refused, failed), then the daily medians of the open and read checks. Unknown has one form, the hatch:
+    the unknown rounds of a day, and a whole day with no round (the census did not look), so nothing is drawn that
+    could read as a failure. gap_words names a run of days with rounds and no open time."""
     days, rounds = d["days"], d["rounds"]
     nd = len(days)
     PL, PR = (44, 112) if not narrow else (40, 0)
@@ -2267,21 +2269,26 @@ def relay_health(d, uid, narrow):
         f0, f1 = i / nd, (i + 1) / nd
         x = f"calc({pc((f0 + f1) / 2)} - {pc(.31 / nd)})"
         w = f"calc({pc(.62 / nd)})"
+        c0, c1 = f0 + .19 / nd, f1 - .19 / nd          # the column: .62 of the day, at least HATCH_MIN px when hatched
         if r is None:
-            out.append(span_rect(f0, f1, TOP, SH, "plate", (0, 0), None, None, minw=HATCH_MIN))
-            out.append(span_rect(f0, f1, TOP, SH, "hatchbox", (0, 0), hatch(uid + "a"), f"{days[i]:%Y-%m-%d} · {d['stopped']}", minw=HATCH_MIN))
+            out.append(span_rect(c0, c1, TOP, SH, "plate", (0, 0), None, None, minw=HATCH_MIN))
+            out.append(span_rect(c0, c1, TOP, SH, "hatchbox", (0, 0), hatch(uid + "a"), f"{days[i]:%Y-%m-%d} · {d['stopped']}", minw=HATCH_MIN))
             continue
         total = sum(r.values())
         tip = f"{days[i]:%Y-%m-%d} · " + " · ".join(f"{k} {r[k]}" for k in ("answered", "limited", "refused", "failed", "unknown"))
-        parts = [(k, c, r[k]) for k, c in OUTCOMES + [("unknown", "seg-unk")] if r[k]]
-        hs = [max(SEG_MIN, v / total * SH) if k != "answered" else v / total * SH for k, c, v in parts]
+        parts = [(k, c, r[k]) for k, c in OUTCOMES + [("unknown", "hatchbox")] if r[k]]
+        hs = [max(UNK_H if k == "unknown" else SEG_MIN, v / total * SH) if k != "answered" else v / total * SH for k, c, v in parts]
         extra = sum(hs) - SH                         # the small parts took their 2 px from the answered part
         if extra > 0 and parts[0][0] == "answered":
             hs[0] -= extra
         y = TOP + SH
         for (k, c, v), h in zip(parts, hs):
             y -= h
-            out.append(T("rect", title(tip), style=f"x:{x};width:{w}", y=num(y), height=num(h), cls=c))
+            if k == "unknown":
+                out.append(span_rect(c0, c1, y, h, "plate", (0, 0), None, None, minw=HATCH_MIN))
+                out.append(span_rect(c0, c1, y, h, "hatchbox", (0, 0), hatch(uid + "a"), tip, minw=HATCH_MIN))
+            else:
+                out.append(T("rect", title(tip), style=f"x:{x};width:{w}", y=num(y), height=num(h), cls=c))
     base = TOP + SH + .5
     out.append(hline(base, "0", "100%", "axis"))
     if not narrow:
@@ -2308,8 +2315,15 @@ def relay_health(d, uid, narrow):
             j = i
             while j < nd and d["open"][j] is None:
                 j += 1
-            out.append(span_rect(i / nd, j / nd, y0, PH, "hatchbox", (0, 0), hatch(uid + "b"), f"{days[i]:%Y-%m-%d} · {d['stopped']}",
+            words = d["stopped"] if rounds[i] is None or not d.get("gap_words") else d["gap_words"]
+            out.append(span_rect(i / nd, j / nd, y0, PH, "hatchbox", (0, 0), hatch(uid + "b"), f"{days[i]:%Y-%m-%d} · {words}",
                                  minw=HATCH_MIN))
+            tw = len(words) * 6.4 + 12               # the words of a long run, on a plate in its middle (wide form)
+            if words != d["stopped"] and not narrow and (j - i) / nd * pmin >= tw + 2 * HATCH_MIN:
+                mid = pc((i + j) / 2 / nd)
+                out.append(T("rect", style=f"x:calc({mid} - {num(tw / 2)}px);width:{num(tw)}px", y=num(y0 + PH / 2 - 10),
+                             height="20", cls="plate"))
+                out.append(T("text", span(words, "word"), x=mid, y=num(y0 + PH / 2 + 4), cls="lab sm", text_anchor="middle"))
             i = j
         i += 1
 
@@ -2334,11 +2348,14 @@ def relay_health(d, uid, narrow):
         out.append(at(xl, yr, '<circle r="3" class="dot-read"/>'))
         out.append(at(xl, yo, '<circle r="3.5" class="dot-open"/>'))
     if not narrow and have_last:
-        a_, b_ = yr + 4, yo + 4
-        if b_ - a_ < 14:
-            a_ = b_ - 14
-        out.append(T("text", span("read ", "word") + qsvg(f"{d['read'][-1]:,}", "ms"), x="100%", dx="12", y=num(a_)))
-        out.append(T("text", span("open ", "word") + qsvg(f"{d['open'][-1]:,}", "ms"), x="100%", dx="12", y=num(b_)))
+        # each label at the y of its last point, in the order of the points; two that would meet move apart evenly
+        labs = sorted([(yr + 4, "read ", d["read"][-1]), (yo + 4, "open ", d["open"][-1])])
+        (ya, *ra), (yb, *rb) = labs
+        if yb - ya < 14:
+            m = (ya + yb) / 2
+            ya, yb = m - 7, m + 7
+        for yy, (word, v) in ((ya, ra), (yb, rb)):
+            out.append(T("text", span(word, "word") + qsvg(f"{v:,}", "ms"), x="100%", dx="12", y=num(yy)))
     base = y0 + PH + .5
     out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
     above = "<code>open</code> and <code>read</code>, median per day, in ms"
@@ -2358,8 +2375,8 @@ def relay_health_parts(d, uid):
 
     def ln(cls):
         return f'<svg class="ch ch-key" width="20" height="12" aria-hidden="true"><path d="M0 6H20" class="line {cls}"/></svg>'
-    key = ('<p class="chart-key">' + "".join(f'<span class="kp">{sw(c)}{k}</span>' for k, c in OUTCOMES + [("unknown", "seg-unk")])
-           + f'<span class="kp">{sw("hatch")}census stopped: unknown</span>'
+    key = ('<p class="chart-key">' + "".join(f'<span class="kp">{sw(c)}{k}</span>' for k, c in OUTCOMES)
+           + f'<span class="kp">{sw("hatch")}unknown</span>'
            + f'<span class="kp">{ln("l-open")}<code>open</code></span><span class="kp">{ln("l-read")}<code>read</code></span></p>')
     rows = []
     for day, r, o, rd in zip(d["days"], d["rounds"], d["open"], d["read"]):
@@ -2403,7 +2420,14 @@ def country_bars(d, uid, narrow):
 
 
 def country_bars_parts(d, uid):
-    return {"caption": d["caption"]}       # the numbers: the table of the page, under the chart
+    """The numbers: each country of the chart, the other countries, and the addresses with no answer."""
+    rows = [[f'<span class="d">{esc(c)}</span>', esc(nm), n(r), n(ad)] for c, nm, r, ad in d["rows"]]
+    oc, orl, oad = d["other"]
+    rows.append([(f"{n(oc)} more", "muted"), "other countries", n(orl), n(oad)])
+    rows.append([(state_html("unknown", "no answer", value=False), "nowrap"), "address not in the geo database",
+                 n(d["no_geo"][0]), n(d["no_geo"][1])])
+    return {"caption": d["caption"],
+            "table": table(["Country", "Name", "Relays", "Addresses"], rows, num_cols=(2, 3))}
 
 
 
