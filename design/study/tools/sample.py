@@ -90,3 +90,58 @@ DRAWN = {
     "/about": "about.html",
     "/login": "login.html",
 }
+
+# ---------------------------------------------------------------- relays, relay, coverage, map
+# The rows of the relay list (scope collected, sorted by seen 30 d). The relay page, the coverage page and the
+# list read the same row of a relay, so they cannot tell two stories. history: (from month, covered_ratio,
+# last_status); removals: (unexplained, audited) of MONTH, or None when the audit compared no id there.
+RELAY_ROWS = [
+    dict(url="wss://relay.damus.io", network="clearnet", health="up", rtt=88, cdn=None, software="strfry 1.0.4",
+         declared=[11, 42, 45, 50, 77], tested=[11, 42, 77], events_30d=31_402_118, soh=(125_608, 0.004),
+         removals=(112, 9_104_220), history=("2021-01", 0.98, "ok"), check="2 min", reason=None),
+    dict(url="wss://nos.lol", network="clearnet", health="up", rtt=104, cdn=None, software="strfry 1.0.4",
+         declared=[11, 40, 77], tested=[11, 77], events_30d=26_951_407, soh=(301_220, 0.011),
+         removals=(64, 7_802_331), history=("2022-12", 1.0, "ok"), check="1 min", reason=None),
+    dict(url="wss://relay.primal.net", network="clearnet", health="up", rtt=71, cdn=None, software="strfry 1.0.2",
+         declared=[11, 40, 50, 77], tested=[11, 77], events_30d=24_810_022, soh=(149_804, 0.006),
+         removals=(0, 6_402_118), history=("2023-01", 0.99, "ok"), check="4 min", reason=None),
+    dict(url="wss://relay.nostr.band", network="clearnet", health="flaky", rtt=612, cdn=None, software="strfry 0.9.6",
+         declared=[11, 45, 50, 77], tested=[11, 77], events_30d=18_604_221, soh=(37_208, 0.002),
+         removals=(1_320, 4_402_117), history=("2023-05", 0.41, "interrupted"), check="3 min", reason="timeout 10:35Z"),
+    dict(url="wss://nostr.wine", network="clearnet", health="up", rtt=142, cdn=None, software="nostr-rs-relay 0.9.0",
+         declared=[11, 42], tested=[11, 42], events_30d=6_143_580, soh=(110_584, 0.018),
+         removals=(9, 1_204_009), history=("2023-03", 0.97, "ok"), check="6 min", reason=None),
+    dict(url="wss://relay.snort.social", network="clearnet", health="up", rtt=96, cdn=None, software="strfry 1.0.4",
+         declared=[11, 77], tested=[11, 77], events_30d=4_218_440, soh=(12_655, 0.003),
+         removals=(0, 990_210), history=("2022-01", 1.0, "ok"), check="2 min", reason=None),
+    dict(url="wss://offchain.pub", network="clearnet", health="up", rtt=31, cdn="Cloudflare", software="khatru 0.12",
+         declared=[11, 42, 77], tested=[11], events_30d=2_904_118, soh=(26_137, 0.009),
+         removals=None, history=("2024-02", 0.88, "ok"), check="5 min", reason=None),
+    dict(url="wss://nostr.mom", network="clearnet", health="up", rtt=120, cdn=None, software="strfry 1.0.4",
+         declared=[11, 77], tested=[11, 77], events_30d=1_120_334, soh=(23_527, 0.021),
+         removals=(2, 380_004), history=("2023-08", 0.93, "refused"), check="1 min", reason=None,
+         paused_until="11:12Z"),
+    dict(url="wss://relay.nostr.bg", network="clearnet", health="up", rtt=None, cdn=None, software="strfry 0.9.6",
+         declared=[11, 77], tested=[11, 77], events_30d=210_440, soh=(6_102, 0.029),
+         removals=(0, 160_220), history=("2024-01", 0.41, "refused"), check="14 min", reason="rate-limited",
+         refuses_since="2026-11-24"),
+    dict(url=ONION, network="tor", health="up", rtt=1904, cdn=None, software="strfry 1.0.4",
+         declared=[11, 77], tested=[11, 77], events_30d=410_204, soh=(29_534, 0.072),
+         removals=(1, 380_112), history=("2024-06", 1.0, "ok"), check="4 min", reason=None),
+    dict(url="wss://nostr.oxtr.dev", network="clearnet", health="down", rtt=None, cdn=None, software="strfry 1.0.4",
+         declared=[11, 77], tested=[11], events_30d=380_118, soh=(34_590, 0.091),
+         removals=None, history=("2024-04", 0.62, "interrupted"), check="5 min", reason="dns, 4th round in a row"),
+]
+ROW = {r["url"]: r for r in RELAY_ROWS}
+# the relay counts by country and network (GET /v1/relays/counts, scope collected): relays, addresses
+NETWORKS = [("clearnet", 1388, 1009, 58), ("tor", 89, 89, 0), ("i2p", 4, 4, 0), ("loki", 1, 1, 0)]
+assert sum(r for _, r, _, _ in NETWORKS) == COLLECTED and sum(a for _, _, a, _ in NETWORKS) == ADDRESSES
+COUNTRIES = [("US", "United States", 402, 340), ("DE", "Germany", 291, 228), ("FI", "Finland", 94, 61),
+             ("FR", "France", 86, 63), ("NL", "Netherlands", 70, 52), ("CA", "Canada", 51, 40),
+             ("GB", "United Kingdom", 43, 35), ("JP", "Japan", 38, 30), ("SG", "Singapore", 29, 22),
+             ("CH", "Switzerland", 21, 17)]
+OTHER_COUNTRIES = (31, 112, 95)        # countries, relays, addresses
+NO_GEO = (33, 26)                      # clearnet relays whose address has no answer in the geo database
+CDN = (118, 58)                        # relays on addresses in the shipped CDN ranges, and those addresses
+assert sum(c[2] for c in COUNTRIES) + OTHER_COUNTRIES[1] + NO_GEO[0] + CDN[0] == NETWORKS[0][1]
+assert sum(c[3] for c in COUNTRIES) + OTHER_COUNTRIES[2] + NO_GEO[1] == NETWORKS[0][2]

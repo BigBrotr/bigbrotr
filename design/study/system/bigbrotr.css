@@ -1270,6 +1270,58 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 
 /* ---------- pages: relays, relay, coverage, map ---------- */
+/* the health of a relay: census rounds per day by outcome. Answered is the quiet ground; a round that limited,
+   refused or failed stands out; unknown is hatched (the chart draws it). Colour never carries it alone: the key,
+   the title of each day and the numbers say the word. */
+.ch .seg-ans { fill: var(--ok); }
+.ch .seg-lim { fill: var(--warn); }
+.ch .seg-ref { fill: var(--muted); }
+.ch .seg-fail { fill: var(--err); }
+.ch .seg-unk { fill: var(--line-strong); }
+.ch .l-open { stroke: var(--ink); stroke-width: 2; }
+.ch .l-read { stroke: var(--muted); stroke-width: 1.5; }
+.ch .dot-open { fill: var(--ink); }
+.ch .dot-read { fill: var(--muted); }
+/* a history band in a table cell (coverage, relay page): the created_at axis from 2020 to now, a thin line at each
+   new year; no text inside, so it scales with its cell */
+.tbl td.bandc { width: 30%; min-width: 160px; vertical-align: middle; }
+.tbl td.bandc .ch-band { display: block; margin: 4px 0; }
+.ch .yr { stroke: var(--line-strong); stroke-width: 1; }
+.ch-band { --ch-ground: var(--bg); }   /* a band outside a figure: its plates take the page ground */
+@container (max-width: 959px) { .tbl.rows.wide td.bandc { width: auto; min-width: 0; } .tbl.rows.wide td.bandc::before { display: none; } }
+@container (max-width: 619px) { .tbl.rows.mid td.bandc { width: auto; min-width: 0; } .tbl.rows.mid td.bandc::before { display: none; } }
+.chart-key.cov-key { max-width: var(--measure); }
+/* a sentence under the title of a page keeps the measure, as in a block */
+main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(--s-3); }
+/* a stored value in words that may be long (a JSON value in a diff) breaks anywhere */
+.tbl td code.any { white-space: normal; overflow-wrap: anywhere; }
+/* in a list of relays the address keeps its host whole: a long host (an onion) breaks only where fmt.relay allows */
+.tbl.relays td.lead .url > .h { overflow-wrap: normal; }
+.tbl.relays td.lead .url > .h.any { overflow-wrap: anywhere; }   /* an onion host: its 56 letters break anywhere */
+/* the relay list has ten columns: it becomes a list under 1,080 px of block, the width its columns need */
+@container (max-width: 1079px) {
+  .tbl.rows.xl, .tbl.rows.xl tbody, .tbl.rows.xl tr, .tbl.rows.xl td { display: block; }
+  .tbl.rows.xl thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tbl.rows.xl tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-3); padding: var(--s-2) 0; border-bottom: var(--hair) solid var(--line); }
+  .tbl.rows.xl > tbody:last-child > tr:last-child { border-bottom: 0; }
+  .tbl.rows.xl td { order: 4; padding: 0; border: 0; text-align: left; white-space: normal; }
+  .tbl.rows.xl td:first-child, .tbl.rows.xl td.lead { order: 1; flex: 1 1 0; min-width: 50%; overflow-wrap: anywhere; }
+  .tbl.rows.xl td.r { order: 2; margin-left: auto; text-align: right; }
+  .tbl.rows.xl tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
+  .tbl.rows.xl td.br { flex-basis: 100%; }
+  .tbl.rows.xl td.w > .say { display: inline; }
+  .tbl.rows.xl td.idx, .tbl.rows.xl td.hide-n { display: none; }
+  .tbl.rows.xl td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
+  .tbl.rows.xl tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows.xl tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows.xl tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows.xl tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows.xl tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
+  .tbl.rows.xl td .meter { flex-basis: 100%; }
+  .tbl.rows.xl td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
+  .tbl.rows.xl tr:target, .tbl.rows.xl tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
+  .tbl.rows.xl tr:target > td, .tbl.rows.xl tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
+}
 
 
 /* ---------- pages: status, config, about, login, go, errors ---------- */
