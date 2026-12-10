@@ -131,7 +131,7 @@ Decides: C-API-10, R-53 (budget per request), R-27.
 | Times | `created_at` in seconds, as signed. Local times in milliseconds with the suffix `_ms` (`first_seen_ms`, `at_ms`, `as_of_ms`). Days as `YYYY-MM-DD` in UTC. Every integer is below 2^53. |
 | Storage level | Field `level`: `full`, `lean`, `meta`. `lean`: `content` is `null`, `tags` and `sig` stay. `meta`: `content`, `tags` and `sig` are `null`. The id and the signature were verified at admission on the full event in every case (`verified.at = "admission"`). Only a `full` event is a valid Nostr event. |
 | Relay in a path | The scheme as the first segment, then the canonical URL after `://`; sub-resources after the reserved segment `-` ([Relay paths](#relay-path)). |
-| Relay words | `state`: who is contacted (`active`, `dormant`, `alias`, `blocked`). `health`: how the last rounds went, only inside `active` (`up`, `flaky`, `down`, `unknown`), computed by the census; the core shows `unknown` when the last round is older than 3 round intervals ([web.md](web.md#relay-list)). A relay that refuses this installation keeps its health; its refusals are counted apart ([census.md#life-cycle](census.md#life-cycle)). Candidates are not relays: they are a separate queue. |
+| Relay words | `state`: who is contacted (`active`, `dormant`, `alias`, `blocked`), with `state_reason`. `health`: how the last rounds went, from this installation, only inside `active` (`up`, `flaky`, `down`, `unknown`), computed by the census; the core shows `unknown` when the last round is older than 3 round intervals ([web.md](web.md#relay-list)). `down` reads "unreachable from this installation". Refusals follow one rule: "paused (rate limit)" before 7 days, "refuses this installation" after ([census.md#refusals](census.md#refusals)). Candidates are not relays: they are a separate queue. |
 | Evidence words | Every surface names the method of a sighting `live`, `req`, `neg` or `import`. The column of `sightings` has the same name, `method`. Its reserved values `live_auth`, `req_auth`, `neg_auth` (used only with AUTH on, [data.md#sightings](data.md#sightings)) appear on surfaces as the base method plus `"access": "auth"`. A sighting from an import carries `src`, the import's id; `src = 0` is this installation. The thing itself is a "sighting", its time "first seen". |
 | Presence words | `served`, `announced`, `absent`, `unknown`, the four answers of [data.md#presence](data.md#presence), at the instant `at` (default: `as_of`). Every `absent` has its proof; every `unknown` has its reason. "seen" is only a heading in CLI and web text, never a field ([Presence](#presence)). |
 | Filter words | One vocabulary on the CLI, the API and the web forms, the words of NIP-01 and of the configuration: `since`, `until`, `limit`, and `month` as the short form of `since` and `until` over one month. On `/v1/events` and `/v1/count` `since` and `until` are `created_at` seconds (NIP-01); on the statistics and coverage resources they are days `YYYY-MM-DD` or months `YYYY-MM` of `created_at`, and on the checks and sessions of a relay they are times in seconds. The CLI flags are the same words (`--since`, `--until`, `--limit`, `--month`, [cli.md#grammar](cli.md#grammar)). |
@@ -535,18 +535,20 @@ Decides: —
 <a id="res-relays"></a>
 ### Relays
 
-`GET /v1/relays` filters: `scope` (`collected`, default, or `known`), `state`, `health`, `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (supported NIP from the latest NIP-11), `software`, `requires` (`auth`, `payment`), `q` (substring of URL or name), `sort` (`events_30d`, `url`, `open_ms`, `last_check`, and from v0.5 `loss_share`: `loss.gone / loss.audited` of the last complete month, highest first, relays without `loss` last), `limit`, `cursor`, `format=csv`.
+`GET /v1/relays` filters: `scope` (`collected`, default, or `known`), `state`, `health`, `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software`, `requires` (`auth`, `payment`), `q` (substring of URL or name), `sort` (`events_30d`, `url`, `open_ms_p50`, `last_check`, and from v0.5 `loss_share`: `loss.gone / loss.audited` of the last complete month, highest first, relays without `loss` last), `limit`, `cursor`, `format=csv`.
 
 ```text
 $ curl -s 'http://localhost:7070/v1/relays?scope=known&health=up&network=tor&nip=77&limit=2'
 {
   "format": "bigbrotr.relays/1",
   "matching": 41,
-  "counts": { "collected": 1482, "known": 21604, "refused": 12, "candidates": 1184, "aliases": 27 },
+  "counts": { "collected": 1482, "known": 21604, "paused": 9, "refusing": 3, "candidates": 1184, "aliases": 27,
+              "addresses": { "collected": 1103, "collected_cdn": 58, "known": 11870, "known_cdn": 476 } },
   "items": [
-    { "url": "ws://b4voatfe…ct52c63.onion", "network": "tor", "state": "active", "health": "up",
-      "collected": true, "class": "nip77", "software": "strfry", "version": "1.0.4", "supported_nips": [1, 11, 40, 77],
-      "open_ms": 1904, "last_check_ms": 1796812800000, "last_check_reason": null, "country": null,
+    { "url": "ws://b4voatfe…ct52c63.onion", "network": "tor", "state": "active", "state_reason": "validated", "health": "up",
+      "collected": true, "class": "nip77", "software": "strfry", "version": "1.0.4",
+      "declared_nips": [1, 11, 40, 77], "tested_nips": [11, 77],
+      "open_ms_p50": 1904, "last_check_ms": 1796812800000, "last_check_reason": null, "country": null, "cdn": null,
       "events_30d": 410204,
       "only_here": { "month": "2026-11", "events": 29534, "share": 0.072,
                      "relays_covered": 1294, "relays_collected": 1482, "low_coverage": false },
@@ -554,8 +556,9 @@ $ curl -s 'http://localhost:7070/v1/relays?scope=known&health=up&network=tor&nip
       "history": { "from": 1717200000, "covered_ratio": 1.0, "last_status": "ok" },
       "links": { "self": "/v1/relays/ws/b4voatfe…ct52c63.onion" } },
     { "url": "ws://mlzqqphw…te63hyzr.onion", "network": "tor", "state": "active", "health": "up",
-      "collected": false, "class": null, "software": "nostr-rs-relay", "version": "0.9.0", "supported_nips": [1, 11, 42, 77],
-      "open_ms": 2610, "last_check_ms": 1796812740000, "last_check_reason": null, "country": null,
+      "collected": false, "class": null, "software": "nostr-rs-relay", "version": "0.9.0",
+      "declared_nips": [1, 11, 42, 77], "tested_nips": [11],
+      "open_ms_p50": 2610, "last_check_ms": 1796812740000, "last_check_reason": null, "country": null, "cdn": null,
       "events_30d": null, "only_here": null, "loss": null, "history": null,
       "links": { "self": "/v1/relays/ws/mlzqqphw…te63hyzr.onion" } }
   ],
@@ -565,20 +568,24 @@ $ curl -s 'http://localhost:7070/v1/relays?scope=known&health=up&network=tor&nip
 }
 ```
 
-- `matching` is the exact number of relays that match the filter (the registry is small). `counts` gives the registry totals, whatever the filter: `collected` and `known` (registry), `refused` (collected relays with a host pause in force, `relay_status.refused_until` in the future), `candidates` (rows of the candidate queue, PostgreSQL `candidate`), `aliases` (registry rows in state `alias`). The CLI footer of `relay list` prints `matching` and `counts`, nothing else.
+- `matching` is the exact number of relays that match the filter (the registry is small). `counts` gives the registry totals, whatever the filter: `collected` and `known` (registry), `paused` (collected relays whose current run of refused rounds is shorter than 7 days: "paused (rate limit)"), `refusing` (collected relays whose run is 7 days or more: "refuses this installation", [census.md#refusals](census.md#refusals)), `candidates` (rows of the candidate queue, PostgreSQL `candidate`), `aliases` (registry rows in state `alias`), and `addresses`: the distinct addresses that the latest `open` of the collected and of the known relays connected to, with the addresses in the CDN ranges counted apart (`*_cdn`; an overlay relay counts its host name). A relay is a URL, so two URLs on one server are two relays; the address count is printed beside every relay count ([census.md#reading](census.md#reading)). The CLI footer of `relay list` prints `matching` and `counts`, nothing else.
 - A relay known but not collected has `events_30d: null`, not `0`.
 - `events_30d` comes from `relay_day`. `only_here.events` is the number of events of the last complete month seen on this relay and on no other collected relay (`exclusive`); `share` is that number over the relay's events of the month; `relays_covered` says how many relays could have shown a copy, and `relays_collected` how many were collected ([Denominators](#denominators)). With `low_coverage` true the surfaces print "low coverage". Both need provenance `all`.
 - `loss` gives the `gone` and `back` transitions of the last complete month and `audited`, the events the audit checked on the relay in that month (`relay_loss_month`, [statistics.md](statistics.md)). It is `null` before v0.5 and for a relay the audit never checked.
 - `history` summarises the relay's `req` and `neg` sessions ([data.md#sessions](data.md#sessions)): `from` is the oldest `created_at` covered by an `ok` session, `covered_ratio` the share of the window from `since` to now covered by `ok` sessions, `last_status` the status of the latest closed history session. `null` for a relay that is not collected or was never asked.
-- `last_check_reason` is the reason of the latest `fail` or `unknown` check, `null` after an `ok`. `country` is the ISO 3166 code of the latest `geo` check, `null` when not measured. The filter `country` selects by it (v0.5).
-- At v0.3 and v0.4 the census runs the `open` and `read` checks only: `health`, `open_ms` and `last_check_*` are measured; `software`, `version`, `supported_nips` and `country` are `null` until v0.5.
+- `last_check_reason` is the reason of the latest `fail` or `unknown` check, `null` after an `ok`. `country` is the ISO 3166 code of the latest `geo` check, `null` when not measured and for an address in the CDN ranges; `cdn` names the provider of such an address ("behind CDN <provider>", [census.md#geo](census.md#geo)). The filter `country` selects by `country` (v0.5).
+- `open_ms_p50` is the median `ms` of the `ok` census `open` checks of the last 24 h (start value): TCP connect to upgrade, from this installation ([census.md#checks](census.md#checks)). `state_reason` is the reason of the latest state change (`down-7d` or `refused-30d` for a `dormant` relay).
+- `declared_nips` is what NIP-11 states; `tested_nips` is what this installation saw work ([census.md#checks](census.md#checks)).
+- At v0.3 and v0.4 the census runs the `open` and `read` checks only: `health`, `open_ms_p50` and `last_check_*` are measured, and `tested_nips` holds 42 and 77 when seen; `software`, `version`, `declared_nips` and `country` are `null` until v0.5.
 - `format=csv` returns the same page as `text/csv; charset=utf-8`: one row per relay, one column per field, nested objects flattened with `_` (`only_here_share`), arrays joined with spaces, `null` as an empty cell.
 
-`GET /v1/relays/counts?by=state|health|network|country&scope=collected|known` returns the number of relays per value, with the same filters as `/v1/relays`. A relay without a value (no `geo` check) counts under `null`. It is the source of the totals on the relay list, the home overview and the map page.
+`GET /v1/relays/counts?by=state|health|network|country&scope=collected|known` returns the number of relays per value, with the same filters as `/v1/relays`, and beside each number the distinct addresses of those relays (`addresses`, `addresses_cdn`). A relay without a value (no `geo` check) counts under `null`; with `by=country` the relays on CDN addresses count under `"cdn"`, never under a country. It is the source of the totals on the relay list, the home overview and the map page.
 
 ```text
 $ curl -s 'http://localhost:7070/v1/relays/counts?by=network&scope=known'
-{ "format": "bigbrotr.relay_counts/1", "by": "network", "scope": "known", "items": [ { "value": "clearnet", "relays": 20911 }, { "value": "tor", "relays": 693 } ],
+{ "format": "bigbrotr.relay_counts/1", "by": "network", "scope": "known",
+  "items": [ { "value": "clearnet", "relays": 20911, "addresses": 11177, "addresses_cdn": 476 },
+             { "value": "tor", "relays": 693, "addresses": 693, "addresses_cdn": 0 } ],
   "total": 21604, "as_of_ms": 1796812937104 }
 ```
 
@@ -593,26 +600,34 @@ Decides: —
 $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
 {
   "format": "bigbrotr.relay/1",
-  "url": "wss://relay.example.com", "network": "clearnet", "state": "active", "health": "up",
+  "url": "wss://relay.example.com", "network": "clearnet", "state": "active", "state_reason": "validated", "health": "up",
   "collected": true, "class": "nip77", "aliases": ["wss://relay.example.com/inbox", "wss://relay.example.com/nostr"],
   "discovered": { "at_ms": 1710144171000, "source": "event" },
-  "refused": { "window": "7d", "count": 0, "last_ms": null, "paused_until_ms": null, "since_ms": null },
+  "refused": { "window": "7d", "count": 0, "last_ms": null, "paused_until_ms": null, "since_ms": null,
+               "words": null, "answer": null },
   "pace": { "interval_s": 1800, "stretched": false },
   "live": { "socket": "live", "sockets": { "live": 1, "history": 1 }, "session": 4118022, "since_ms": 1796790000000 },
   "copies": { "d1": 544918, "total": 1733207, "rejected": 0 },
   "alerts": [],
   "latest": {
-    "open":  { "at_ms": 1796825112000, "status": "ok", "ms": 187 },
+    "open":  { "at_ms": 1796825112000, "status": "ok", "ms": 187, "family": "v4", "ip": "203.0.113.45", "cdn": null,
+               "phases_ms": { "dns": 18, "tcp": 61, "tls": 72, "upgrade": 54 }, "tcp_v4": "ok", "tcp_v6": null },
     "read":  { "at_ms": 1796825112000, "status": "ok", "ms": 243, "events": 1 },
     "write": null,
     "nip11": { "at_ms": 1796824803000, "status": "ok", "software": "strfry", "version": "1.0.4",
-               "supported_nips": [1, 2, 4, 9, 11, 22, 28, 40, 70, 77], "conformance_errors": [], "rule_version": 1 },
+               "declared_nips": [1, 2, 4, 9, 11, 22, 28, 40, 70, 77],
+               "limitation": { "max_limit": 500, "max_message_length": 131072, "auth_required": false,
+                               "payment_required": false, "restricted_writes": false },
+               "retention": [ { "kinds": [1, 7], "time": 7776000 }, { "time": 31536000 } ],
+               "conformance_errors": [], "rule_version": 1 },
     "ssl":   { "at_ms": 1796817641000, "status": "ok", "verify": "ok", "not_after_ms": 1801180799000, "issuer": "Let's Encrypt" },
     "dns":   { "at_ms": 1796817641000, "status": "ok", "a": ["203.0.113.45"], "aaaa": [] },
     "http":  { "at_ms": 1796817641000, "status": "ok", "http_status": 101, "server": "nginx/1.26.2" },
     "net": null, "geo": null
   },
-  "open_success": { "window": "7d", "attempted": 336, "ok": 333, "refused": 0, "unknown": 0 },
+  "tested_nips": [11, 77],
+  "latency": { "window": "24h", "checks": 48, "open_ms_p50": 188, "read_ms_p50": 240 },
+  "open_success": { "window": "7d", "attempted": 336, "ok": 331, "limited": 2, "refused": 0, "unknown": 3 },
   "collection": { "events_30d": 38204117,
                   "only_here": { "month": "2026-11", "events": 152816, "share": 0.004,
                                  "relays_covered": 1294, "relays_collected": 1482, "low_coverage": false },
@@ -626,14 +641,16 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
 ```
 
 - One resource, not a page: no `items`, no cursor, always `as_of_ms`.
-- The check fields (`latest`, `open_success`) are defined in [census.md](census.md#reading); this file adds `collection`, `refused`, `pace`, `live`, `copies`, `alerts` and `aliases`. The text of `relay show` prints these fields and nothing else ([One document per object](#documents)). `latest` has one entry per check type; `net` and `geo` are `null` when no database was given: the client tells "not measured" from "no value". Check status and reason words are those of [census.md](census.md) (`ok`, `fail`, `skip`, `unknown` with a reason from a closed list). A phase not reached is `null`, never `0 ms`. Host-level checks (DNS, TLS, address, location) are shared by every relay of the host.
-- `refused` counts the times the relay refused this installation in 7 days (HTTP 429 or 403 on the upgrade, 503 with a `Retry-After` header, `CLOSED rate-limited:`, a rate `NOTICE`; [census.md#refused](census.md#refused)), the pause in force, and `since_ms`, the first refused round of the current run (`null` when the last round was not refused). A refusal never changes `health` ([census.md#life-cycle](census.md#life-cycle)); the surfaces print the refusal line of [census.md#reading](census.md#reading).
+- The check fields (`latest`, `tested_nips`, `latency`, `open_success`) are defined in [census.md](census.md#reading); this file adds `collection`, `refused`, `pace`, `live`, `copies`, `alerts` and `aliases`. The text of `relay show` prints these fields and nothing else ([One document per object](#documents)). `latest` has one entry per check type; `net` and `geo` are `null` when no database was given: the client tells "not measured" from "no value". Check status and reason words are those of [census.md](census.md) (`ok`, `fail`, `skip`, `unknown` with a reason from a closed list). A phase not reached is `null`, never `0 ms`. Host-level checks (DNS, TLS, address, location) are shared by every relay of the host.
+- `refused` counts the times the relay refused this installation in 7 days (HTTP 429 or 403 on the upgrade, 503 with a `Retry-After` header, `CLOSED rate-limited:`, a rate `NOTICE`; [census.md#refused](census.md#refused)), the pause in force, and `since_ms`, the first refused round of the current run (`null` when the last round was not refused). `words` is the one rule of [census.md#refusals](census.md#refusals): `paused` (run shorter than 7 days: "paused (rate limit)"), `refuses` (7 days or more: "refuses this installation"), `bot_protection` (7 days of HTTP 403 with `cf-mitigated`: "blocked by the CDN's bot protection"), `null` with no run. `answer` is the last refused answer with its kept headers (`{"http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": null, "via": null}`). A refusal never changes `health` ([census.md#life-cycle](census.md#life-cycle)); the surfaces print the refusal line of [census.md#reading](census.md#reading).
+- `state_reason` is the reason of the latest state change; a `dormant` relay has `down-7d` or `refused-30d`, and the surfaces print "dormant (refused since <date>)" for the second.
+- `latest.nip11.limitation` and `latest.nip11.retention` are the NIP-11 fields as the relay states them (`null` when absent): a declared policy, shown beside what this installation measured. `latest.geo` of an address in the CDN ranges has `country: null` and `cdn`, and `latest.net` labels its ASN "edge network" (`"edge": true`).
 - `pace` gives the interval of the `open` + `read` check of this relay; `stretched` is true when the host ceiling of the connection budget lengthened it ([census.md#pace](census.md#pace)), and the surfaces then print the pace line of [census.md#reading](census.md#reading).
 - `live` is the collect side of the relay at the time of the read: `socket`, its socket state from its `relay_status` row ([data.md#postgresql](data.md#postgresql)); `sockets`, the live and history subscriptions open to it, counted from its open sessions (the `sessions` rows with `ended = 0`; at most one of each per relay, [collect.md#limits](collect.md#limits)); `session` and `since_ms`, the id and start of its open live session. `session` is `null` when no live session is open; `live` is `null` for a relay that is not collected.
 - `copies` counts the copies the relay sent, from its closed sessions ([data.md#sessions](data.md#sessions)): `d1`, the `found` of the sessions that ended in the last 24 h; `total`, the `found` of all its sessions (sessions are never pruned); `rejected`, the sum of `rejected` over all its sessions (bad signatures, out of filter, skipped kinds). An open session counts when it ends. No field says which events reached this installation first from this relay: no table keeps it.
 - `alerts` lists the alert facts about this relay, each with `name`, `since_ms` and `value`: from v0.3 the firing rules of [flow.md#alerts](flow.md#alerts) whose subject is this relay (`SoleSourceHigh` from `relay_status.sole_source`, `ListedRelayDown` from its health); from v0.5 the census facts of [census.md#reading](census.md#reading) (the certificate expiry from `latest.ssl`, a changed NIP-11 document from `-/docs`). `[]` when there is none.
 - `write` holds the three facts of the write probe (`retained`, `accepted`, `stored`) when the probe is on ([census.md](census.md#write-probe)).
-- `open_success` gives counts (rounds attempted, ok, refused and unknown left out of any judgement), never an uptime percentage. One round every 30 min (start value) gives 336 rounds in 7 days.
+- `open_success` gives counts (census rounds attempted, ok; `limited`, refused and unknown left out of any judgement), never an uptime percentage. One round every 30 min (start value) gives 336 rounds in 7 days. `latency` gives the medians of the census checks of 24 h, from this installation; reachable time over days is `/v1/stats/relay-reach`.
 - `collection` comes from the statistics tables and needs provenance `all`: `events_30d` and `days` (new (event, relay) pairs per `created_at` day, the last 30 days) from `relay_day`; `only_here` and `loss` as in [Relays](#res-relays); `history` from the sessions, the same object as in the relay list. It is `null` for a relay that is not collected.
 - The path of an alias address returns that address with `"state": "alias"`, `"alias_of"` and no measurements.
 
@@ -824,11 +841,12 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
   "schema": { "clickhouse": 9, "postgres": 6 },
   "roles": {
     "collect": { "state": "running", "since_ms": 1810111862000, "heartbeat_age_s": 4,
-      "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "refused": 0, "history": 19, "history_done": 0 },
+      "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "paused": 0, "refusing": 0, "history": 19, "history_done": 0 },
       "ingest": { "events_per_s": 6.4, "copies_per_s": 43.1, "dedupe_hit_ratio": 0.997, "repeated_bodies_ratio": 0.0 },
       "governor": { "credit_ratio": 1.0, "parts_max": 7, "merge_pool_ratio": 0.03, "wanted": 1204 } },
     "census": { "state": "running", "since_ms": 1810111862000, "heartbeat_age_s": 7,
-      "last_check_ms": 1810111921000, "relays": { "up": 19, "flaky": 0, "down": 1, "unknown": 0 } },
+      "last_check_ms": 1810111921000, "relays": { "up": 19, "flaky": 0, "down": 1, "unknown": 0, "refusing": 0,
+                                                  "addresses": 17, "addresses_cdn": 2 } },
     "serve": { "state": "running", "since_ms": 1810111863000, "heartbeat_age_s": 0,
       "listen": "127.0.0.1:7070", "access": "private", "requests": 0 },
     "maintain": { "state": "idle", "since_ms": 1810111862000, "heartbeat_age_s": 9,
@@ -848,7 +866,7 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
 - `verdict` is the ten-second answer: `ok`, `warn` or `fail`, with its first reason and that reason's fix, by the rule of [flow.md#alerts](flow.md#alerts): `fail` when a role is stale or a firing alert has severity `critical`; `warn` for any other firing alert or warning; `ok` otherwise. One reason vocabulary on every surface: `reason` is the name of an alert or a warning of [flow.md#alerts](flow.md#alerts) (`RoleDown` for a stale role, `DiskLow`, `PartsHigh`, …), `null` when the verdict is `ok`; the CLI prints the same name.
 - `setup` lists the parts of the installation that are not set up, each with its `id` from a closed list (`backup`: no backup target; `notify`: no `notify_url`; `heartbeat`: no `heartbeat_url`), its `state` (`none` or `off`) and the steps of its fix. A setup gap never sets the verdict: a new default installation answers `ok`, and a real `warn` stays visible. `BackupLate` fires only when a backup target is set. The CLI prints the list as one line, `setup  backup none · heartbeat off`, and prints no line when the list is empty.
 - `roles` is an object keyed by role name (`collect`, `census`, `serve`, `maintain`): a role is read as `.roles.collect`, and a role that does not run is absent. Each role has `state` (`running`, `idle`, `stopped`, `stale`), `since_ms`, `heartbeat_age_s`, and the fields of its versioned status row ([flow.md#status](flow.md#status)): relays, ingest and governor for collect; round and health counts for census; listen address and access mode for serve; next jobs for maintain. A role whose heartbeat is older than 3 ticks has `"state": "stale"`.
-- `collect.relays.refused` counts the relays paused because they refused this installation; `beyond_live_budget` counts the relays beyond the live budget or the per-address cap, collected by the daily `req` revisit ([collect.md#relays](collect.md#relays)); `bigbrotr status --why relays` names them. `ingest.dedupe_hit_ratio` is the share of copies resolved by the dedupe map in RAM ([collect.md#dedupe-map](collect.md#dedupe-map)).
+- `collect.relays.paused` and `collect.relays.refusing` count the relays whose host is paused after a refusal, by the one rule of [census.md#refusals](census.md#refusals): run of refused rounds shorter than 7 days ("paused (rate limit)"), 7 days or more ("refuses this installation"); `beyond_live_budget` counts the relays beyond the live budget or the per-address cap, collected by the daily `req` revisit ([collect.md#relays](collect.md#relays)); `bigbrotr status --why relays` names them. `ingest.dedupe_hit_ratio` is the share of copies resolved by the dedupe map in RAM ([collect.md#dedupe-map](collect.md#dedupe-map)).
 - `lag` gives seconds per stage. `disk` gives the free bytes, the engine refusal and the collection and history guards in bytes as computed or set ([flow.md#disk](flow.md#disk)), and the days until the history guard at the 7-day growth (`null` while growth is not known). `memory` gives the limit and cgroup reading per service.
 - `backup` gives the target, the last good backup and the progress of the `backup verify` cycle ([deploy.md#backup-verify](deploy.md#backup-verify)). `notify` and `heartbeat` say whether the secret files `notify_url` and `heartbeat_url` exist (`on`) and give the last delivery; the URLs are never printed ([deploy.md#monitoring](deploy.md#monitoring)).
 - `alerts` lists the firing alerts (name, rule, value, severity, since_ms, `fix`, `doc`: the page `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`), evaluated by `maintain`; the same alerts go to `notify_url` when they start and when they end. `warnings` lists the firing warnings of [flow.md#alerts](flow.md#alerts) (`PartsHigh`, `ChainSlow`) with the same fields; they wake nobody.

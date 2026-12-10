@@ -430,21 +430,23 @@ CREATE TABLE bigbrotr.hosts (
 ) ENGINE = ReplacingMergeTree ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- Copy of the PostgreSQL relay_state_log: one row per change of state or health
+-- Copy of the PostgreSQL relay_state_log: one row per change of state, health or round outcome
 CREATE TABLE bigbrotr.relay_state_log (
   relay      UInt32,
   at         DateTime64(3),
   from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4),
   to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4),
   health     Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4),  -- after the change
+  round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
+                      'refused' = 4, 'unknown' = 5),  -- outcome of the round that wrote the row ('' when no round did)
   alias_of   UInt32,                       -- 0 unless to_state = 'alias'
-  reason     LowCardinality(String),       -- e.g. 'validated', 'alias-test', 'down-7d', 'relay-block'
+  reason     LowCardinality(String),       -- e.g. 'validated', 'alias-test', 'down-7d', 'refused-30d', 'relay-block', 'round'
   round      UInt32                        -- 0 when not from a census round
 ) ENGINE = MergeTree ORDER BY (relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
 
-A relay is a canonical URL with its path, so two addresses on one host can be two relays. An alias is a `relay` row with `state = 'alias'`: an address proved to be a copy of another relay on the same scheme, host and port. It keeps its registry row and its own sightings (imported ones, and those written before the alias decision), but it is never connected and never measured after the decision; reads count its rows under its canonical relay ([#canonical](#canonical)). A candidate is not a relay: it lives in the PostgreSQL table `candidate` and has no relay id ([#postgresql](#postgresql)). The URL rules, the alias test and the life cycle are in [census.md](census.md). `relay_state_log` keeps every change with its date, so an analysis can split at the moment an address became an alias or a relay again. The census writes the PostgreSQL row in the transaction of the change and the ClickHouse copy after it; `reconcile` copies missing rows. A `relay` row lost in PostgreSQL is rebuilt from `relays` (identity and discovery columns) and the latest `relay_state_log` row (state, health, `alias_of`, `state_at`). Why the discovery columns are in the copy: they are census facts that no job can compute again, and only ClickHouse is the record.
+A relay is a canonical URL with its path, so two addresses on one host can be two relays. An alias is a `relay` row with `state = 'alias'`: an address proved to be a copy of another relay on the same scheme, host and port. It keeps its registry row and its own sightings (imported ones, and those written before the alias decision), but it is never connected and never measured after the decision; reads count its rows under its canonical relay ([#canonical](#canonical)). A candidate is not a relay: it lives in the PostgreSQL table `candidate` and has no relay id ([#postgresql](#postgresql)). The URL rules, the alias test and the life cycle are in [census.md](census.md). `relay_state_log` keeps every change with its date, so an analysis can split at the moment an address became an alias or a relay again. It also keeps every change of the round outcome (`answered`, `limited`, `failed`, `refused`, `unknown`, [census.md#health-evidence](census.md#health-evidence)) with the reason `round`; such a row repeats the current state and health (`from_state` = `to_state`). The outcome of a row holds until the next row of the relay, so the intervals give reachable, `limited`, unreachable, refused and unknown time; a reader cuts them by the `rounds` slices, because time outside every slice is not judged. The census writes the PostgreSQL row in the transaction of the change and the ClickHouse copy after it; `reconcile` copies missing rows. A `relay` row lost in PostgreSQL is rebuilt from `relays` (identity and discovery columns) and the latest `relay_state_log` row (state, health, `alias_of`, `state_at`). Why the discovery columns are in the copy: they are census facts that no job can compute again, and only ClickHouse is the record.
 
 Release: `relays` v0.1; `hosts` v0.3; `relay_state_log` v0.3 (states and health, from the minimal census loop). Relay identity (URL rules v1, ids never reused, one row per address) is settled at the v0.2 close; frozen at v1.0 ([census.md#url-rules](census.md#url-rules)).
 
@@ -555,13 +557,17 @@ CREATE TABLE bigbrotr.rounds (
   finished DateTime64(3),
   canary   Enum8('ok' = 1, 'fail' = 2),
   status   Enum8('ok' = 1, 'unknown' = 2),      -- unknown: the canary failed; nothing is relay evidence
-  subjects UInt32
+  subjects UInt32,
+  families Enum8('' = 0, 'v4' = 4, 'v6' = 6, 'v4v6' = 10),  -- address families whose canary passed
+  vantage  LowCardinality(String),              -- 2-character geohash of the vantage; '' = unknown or turned off
+  vantage_asn Nullable(UInt32)                  -- AS number of the egress address (asn_database); never the address
 ) ENGINE = MergeTree ORDER BY round
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.checks (
   type   Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5,
-               'dns' = 6, 'ssl' = 7, 'net' = 8, 'geo' = 9, 'stored' = 10, 'retained' = 11),
+               'dns' = 6, 'ssl' = 7, 'net' = 8, 'geo' = 9, 'stored' = 10, 'retained' = 11,
+               'live' = 12),                     -- live: written by collect only
   host   UInt32,                                 -- always set
   relay  UInt32,                                 -- 0 for host and address checks (dns, ssl, net, geo)
   at     DateTime64(3),                          -- start of the check
@@ -580,14 +586,30 @@ CREATE TABLE bigbrotr.checks (
                'unsupported' = 27),           -- the closed list of census.md#check-result
   reason_text LowCardinality(String),            -- raw text, URL and IP replaced, at most 200 chars
   http_status Nullable(UInt16),
-  ms          Nullable(UInt32),                  -- open: handshake; read: REQ to first EVENT or EOSE;
-                                                 -- write: EVENT to OK; nip11: GET; dns; ssl: handshake
+  ms          Nullable(UInt32),                  -- open: TCP connect start to upgrade (no DNS); read: REQ to first
+                                                 -- EVENT or EOSE; write: EVENT to OK; nip11: GET; dns; ssl: handshake
+  dns_ms      Nullable(UInt32),                  -- open: the phases; NULL when not reached or not used
+  tcp_ms      Nullable(UInt32),
+  tls_ms      Nullable(UInt32),
+  upgrade_ms  Nullable(UInt32),
   family      Nullable(Enum8('v4' = 4, 'v6' = 6)),
   ip          Nullable(IPv6),                    -- address used (v4 mapped)
-  events      Nullable(UInt8),                   -- read: events before EOSE (0 = empty relay, still ok)
+  tcp_v4      Enum8('' = 0, 'ok' = 1, 'not-tried' = 2, 'timeout' = 3, 'port-closed' = 4,
+                    'unreachable' = 5, 'monitor' = 6),  -- open of the census: TCP outcome per family;
+  tcp_v6      Enum8('' = 0, 'ok' = 1, 'not-tried' = 2, 'timeout' = 3, 'port-closed' = 4,
+                    'unreachable' = 5, 'monitor' = 6),  -- '' = no address of that family
+  cdn         LowCardinality(String),            -- open: provider when the address is in the CDN ranges; '' otherwise
+  host_sockets UInt16,                           -- open: sockets of this installation open to the host at the start
+  retry_after LowCardinality(Nullable(String)),  -- open, answer other than 101: kept headers, at most 64 chars
+  cf_mitigated LowCardinality(Nullable(String)),
+  via         LowCardinality(Nullable(String)),
+  auth_challenge UInt8,                          -- read: 1 when an AUTH challenge arrived
+  events      Nullable(UInt32),                  -- read: events before EOSE (0 = empty relay, still ok);
+                                                 -- live: EVENT messages in the bucket
+  last_at     Nullable(DateTime64(3)),           -- live: last message or pong of the bucket (at = the first)
   doc         Nullable(FixedString(32)),         -- nip11: sha256 of the raw body -> docs
   doc_norm    Nullable(FixedString(32)),         -- nip11: hash without volatile fields (change detection)
-  server      LowCardinality(Nullable(String)),  -- http: Server header, at most 64 chars
+  server      LowCardinality(Nullable(String)),  -- http, and open with an answer other than 101: Server header
   a           Array(IPv4),                       -- dns, sorted
   aaaa        Array(IPv6),
   cname       Nullable(String),
@@ -636,7 +658,8 @@ CREATE TABLE bigbrotr.ip_info (
   country     FixedString(2),
   lat         Nullable(Float32),
   lon         Nullable(Float32),
-  accuracy_km Nullable(UInt16)
+  accuracy_km Nullable(UInt16),
+  cdn         LowCardinality(String)             -- provider when the address is in config/cdn-ranges.txt; '' otherwise
 ) ENGINE = ReplacingMergeTree ORDER BY (ip, edition)
 SETTINGS storage_policy = 'record';
 
@@ -648,8 +671,8 @@ CREATE TABLE bigbrotr.alias_tests (
   method      LowCardinality(String),            -- 'live-v1'
   step        Enum8('random-path' = 1, 'document' = 2, 'content' = 3, 'negentropy' = 4),
   catch_all   Nullable(UInt8),                   -- step 1: the host answers on a path that cannot exist
-  doc_relay   Nullable(FixedString(32)),         -- raw NIP-11 sha256 of each side
-  doc_ref     Nullable(FixedString(32)),
+  doc_norm_relay Nullable(FixedString(32)),      -- NIP-11 doc_norm of each side (step 2: recorded, never decisive)
+  doc_norm_ref   Nullable(FixedString(32)),
   n_relay     UInt16,                            -- events returned by each side
   n_ref       UInt16,
   overlap     Float32,                           -- Jaccard overlap of the id sets
@@ -668,13 +691,15 @@ Rules that the columns carry:
 - DNS answers are sorted and kept in typed arrays; the TTL is not stored. Why: 331,184 DNS documents in the test corpus become 6,972 without the TTL (measured).
 - NIP-11 change detection uses `doc_norm`, which drops `created_at_lower_limit` and `created_at_upper_limit`: 3,784 distinct documents in the test corpus become 2,230 (measured).
 - The write probe writes three rows per round: `retained` (the previous probe event is still there, with `probe_age_s`), `write` (the relay's answer), `stored` (read back on a second connection). `ok` carries the reason `after-auth` when the write succeeded only after NIP-42 AUTH with the probe key ([census.md#write-probe](census.md#write-probe)).
-- **Rows of collect.** collect writes the outcome of each new connection it opens as a `checks` row through its writer, in its own epoch: type `open`, and `read` when it read, `method` = 128 (`collect-v1`), `round = 0`, the reason of [census.md#check-result](census.md#check-result) and `ms`. The census judges these rows by `at`, so a round that failed the canary discards the rows of its time ([census.md#health-evidence](census.md#health-evidence)). collect never writes relay state; `relay_status.failed_run` is only a counter for `status`.
+- **Rows of collect.** collect writes the outcome of each new connection it opens as a `checks` row through its writer, in its own epoch: type `open`, and `read` when it read, `method` = 128 (`collect-v1`), `round = 0`, the reason of [census.md#check-result](census.md#check-result) and `ms`; and one `live` row per relay and 5-min bucket in which its sockets delivered, with `at`, `last_at` and `events`. The census judges these rows by time, so a round that failed the canary discards the rows of its time ([census.md#health-evidence](census.md#health-evidence)). collect never writes relay state; `relay_status.failed_run` and `live_event_at` are only counters for `status`.
+- **The open clock.** `open.ms` starts at the TCP connect of the attempt that won and ends at the 101: `tcp_ms + tls_ms + upgrade_ms`. `dns_ms` is apart, so a cold or a cached resolution does not change a latency. `tcp_v4` and `tcp_v6` are written by the census only; collect writes `family` and leaves them `''`.
+- **Kept headers.** `retry_after`, `server`, `cf_mitigated` and `via` are kept only from an upgrade answer other than 101; they tell an nginx limit from an upstream that is gone, and a CDN bot challenge from an operator who refuses ([census.md#refusals](census.md#refusals)).
 - The key starts with `type`, the order of [census.md#check-result](census.md#check-result): the derived tables and publication read one check type over all relays of a round. The history of one relay reads one range per type.
 - An alias test row is written for each run; the registry keeps only the latest verdict (`alias_method`, `alias_at`) ([#postgresql](#postgresql)). Tests of candidates have `relay = 0` and the `url`.
 
-Size: per round, 5 rows per relay (open, read, write, nip11, http) plus 2 per host (dns, ssl); `net` and `geo` rows point to `ip_info`. With the probe on, 2 more rows per probed relay. collect adds one or two rows per new connection. Not measured in this DDL.
+Size: per round, 5 rows per relay (open, read, write, nip11, http) plus 2 per host (dns, ssl); `net` and `geo` rows point to `ip_info`. With the probe on, 2 more rows per probed relay. collect adds one or two rows per new connection, and one `live` row per collected relay and 5-min bucket (at most 288 a day). Not measured in this DDL.
 
-Release: v0.3 (`rounds`, and `checks` of types `open` and `read` for the minimal census loop and for collect); v0.5 (the other check types, `docs`, `certs`, `ip_info`, `alias_tests`). The census tables are settled at the v0.5 close; frozen at v1.0.
+Release: v0.3 (`rounds`, and `checks` of types `open`, `read` and `live` for the minimal census loop and for collect, with every column of this DDL; `rounds.vantage`, `rounds.vantage_asn` and `cdn` in `ip_info` are filled from v0.5, when the databases exist); v0.5 (the other check types, `docs`, `certs`, `ip_info`, `alias_tests`). The census tables are settled at the v0.5 close; frozen at v1.0.
 
 Decides: C-DATA-12, R-32, R-33, R-36
 
@@ -786,6 +811,7 @@ CREATE TABLE bigbrotr.relay_health_day (
   relay        UInt32,
   day          Date,
   rounds       UInt16,
+  answered     UInt16,                                                          -- answered rounds of both writers
   open_ok      UInt16,
   read_ok      UInt16,
   write_ok     UInt16,
@@ -800,7 +826,7 @@ ORDER BY (relay, day)
 SETTINGS storage_policy = 'derived';
 ```
 
-The census writes `relay_latest` after each round, from its own rows (`method` below 128). A reader that needs the other values of a check (addresses, DNS answers, `verify`, `ip_edition`, probe columns), such as the NIP-66 builder, reads the `checks` row with the same `(type, host, relay, at)` (and `port`). `maintain` writes `relay_health_day` for each UTC day of `at` that has ended, from the census rows of `checks` (`method` below 128; collect's rows are evidence of the life cycle only, [#census-tables](#census-tables)); rounds with `status = unknown` are left out; the last day written is the `done_ins` of its `derived` row (a day number, as `ins`). Both are rebuilt from `checks`.
+The census writes `relay_latest` after each round, from its own rows (`method` below 128). A reader that needs the other values of a check (addresses, DNS answers, `verify`, `ip_edition`, probe columns), such as the NIP-66 builder, reads the `checks` row with the same `(type, host, relay, at)` (and `port`). `maintain` writes `relay_health_day` for each UTC day of `at` that has ended, from the census rows of `checks` (`method` below 128; collect's rows are evidence of the life cycle only, [#census-tables](#census-tables)); rounds with `status = unknown` are left out; `answered` is the one column from both writers: the answered rounds of the day as `core::relay_state` judges them from `checks` and `rounds`, the function the census runs. A relay is online on day D when `answered` is above 0 on D; the last day written is the `done_ins` of its `derived` row (a day number, as `ins`). Both are rebuilt from `checks`.
 
 Release: `relay_latest` v0.3; `relay_health_day` v0.5
 
@@ -860,12 +886,13 @@ CREATE TABLE candidate (                 -- URLs waiting for validation; no rela
   status            text NOT NULL CHECK (status IN ('waiting', 'expired'))
 );
 
-CREATE TABLE relay_state_log (           -- every change of state or health
+CREATE TABLE relay_state_log (           -- every change of state, health or round outcome
   relay      integer REFERENCES relay(id),
   at         timestamptz NOT NULL,
   from_state text,
   to_state   text NOT NULL,
   health     text,
+  round_outcome text CHECK (round_outcome IN ('answered', 'limited', 'failed', 'refused', 'unknown')),  -- NULL when no round wrote the row
   alias_of   integer,
   reason     text NOT NULL,
   round      integer,
@@ -1045,7 +1072,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   next_attempt   timestamptz,
   last_error     text,
   live_rate      real,                   -- events/s
-  live_event_at  timestamptz,            -- last event received on the live socket; the census counts a round with a newer value as answered (census.md#life-cycle)
+  live_event_at  timestamptz,            -- last event received on the live socket; a counter for status (the census evidence is the live rows of checks)
   bucket         real,                   -- live token bucket level
   read_pause_ms  bigint,
   credit_bytes   bigint,                 -- history credit in flight
@@ -1329,7 +1356,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `tags` is `[]` at `meta`; the three marks from [#current-state](#current-state) (v0.4) |
 | `bb.sighting` | scan | `id, created_at, kind, relay_url, method, access, src, first_seen, ins` | one row per (id, canonical relay, method, access, `src`), `min(first_seen)` over the addresses mapped to the relay; `method` is the base method (`live`, `req`, `neg`, `import`) and `access` is `anon` or `auth` (from the `*_auth` values); `src = 0` is local, any other value names the import |
 | `bb.session` | scan | `id, relay_url, method, access, t_from, t_to, started, ended, found, missing, bytes, messages, pages, rejected, unserved, tls, status, skipped_kinds` | final row of each session (`FINAL`); `skipped_kinds` is read from the JSON of `filter`; `relay_url` is the address asked |
-| `bb.relay` | scan | `relay_id, url, canonical_url, network, state, health, alias_of_url, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (state `''` when the relay has no log row, such as an import pseudo relay); `canonical_url` from the loaded relay map |
+| `bb.relay` | scan | `relay_id, url, canonical_url, network, state, state_reason, health, round_outcome, alias_of_url, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (state `''` when the relay has no log row, such as an import pseudo relay); `state_reason` is the reason of the latest row that changed the state (`down-7d` or `refused-30d` for a `dormant` relay); `canonical_url` from the loaded relay map |
 | `bb.coverage(relay_url, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a removed window is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there) |
 | `bb.relay_check_latest` | scan | `relay_url, type, at, status, reason, ms, health` | from `relay_latest`; host checks joined to each relay of the host |
 | `bb.relay_health_day` | scan | `relay_url`, then the columns of `relay_health_day` after `relay` | from `relay_health_day`, the relay as canonical URL (v0.5) |

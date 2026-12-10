@@ -52,7 +52,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (audit study 1, buckets 00 and 01) |
 | ephemeral kinds (no rule) | `skip` | relays do not store them, so history can never cover them | — |
 | `[identity] name`, `contact`, `nip05` | unset | nobody is named without consent (P12); relays see the software and the operators page | — |
-| `[census] canary` | `[]`: a pool of 9 `active` relays on 9 hosts with the most answered rounds in the last 7 days, 3 per probe ([census.md#canary](census.md#canary)) | a fault of this machine's network reads `unknown`, not a relay fault | start value |
+| `[census] canary` | `[]`: a pool of 9 `active` relays on 9 hosts with the most answered census checks in the last 7 days, 3 per probe ([census.md#canary](census.md#canary)) | a fault of this machine's network reads `unknown`, not a relay fault | start value |
 | `[census] directories` | `[]` | an outbound connection only to a list the user names | — |
 | `[census] write_probe` | `false` | a write to Nostr needs a key and consent (P12) | — |
 | `[census] geo_database`, `asn_database` | `""`: the check is `skip` | the files carry a licence that the user accepts | — |
@@ -61,6 +61,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[census.publish] relays` | `[]` | required with `enabled = true`; the program never chooses where to publish | — |
 | `[census.publish] key_file` | unset: the identity key | one name per installation on the network | — |
 | `[census.publish] extended` | `false` | the extended facts have no known reader on public relays; the published events stay small | — |
+| `[census.publish] vantage` | `"auto"`: the 2-character geohash of the egress address from `geo_database`; none when the address is private or no database is given | NIP-66 gives the 10166 `g` so that readers can read the RTT values; 2 characters (about 1,250 × 625 km) name a region, not a house | start value (the length) |
 | `[resources] memory` | `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB (required) | never a share of the RAM: the machine may run other services | — |
 | `[resources] disk_free_min` | `"auto"`: max(10 GB, 1.2 × the largest record partition), computed again at each governor tick | compaction needs about one partition of free space; a share of the disk leaves terabytes idle on a large disk and too little on a small one | start value |
 | `[resources] bandwidth` | `"5MB/s"` | NIP-77 history of the whole network in about 16 days; 40 Mbit/s fits a common home line | start value; days estimate ([deploy.md#sizing](deploy.md#sizing)) |
@@ -491,6 +492,7 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 | `relays` | array of URLs | where 10166, 30166 and the monitor's relay list go; required with `enabled = true` | v0.5 |
 | `key_file` | path | publish with this key in place of the identity key, for a user who already publishes NIP-66 under an existing key | v0.5 |
 | `extended` | boolean | also publish the extended facts as extra tags; the monitor's own 10166 then carries one tag that names the format and its documentation URL ([nip66.md](nip66.md)) | v0.5 |
+| `vantage` | string: `"auto"`, a 2-character geohash, or `""` | the `g` tag of the monitor's own 10166 and the `vantage` of each `rounds` row: where this installation measures from ([nip66.md#announcement](nip66.md#announcement)); `""` leaves it out of both. `config check` prints the value in force when publication is on | v0.5 |
 
 Keys: the identity key (`BIGBROTR_IDENTITY_KEY_FILE`) is the installation's one name. It signs NIP-66 when publishing is on and answers AUTH when `auth = "on"`; `init` makes it from v0.3, though it is used from v0.5 (AUTH and publication); `bigbrotr key new identity` makes a new one. The probe key (`BIGBROTR_PROBE_KEY_FILE`) is separate and made only when the write probe is turned on (`bigbrotr key new probe`): a relay that allow-lists the monitor would otherwise answer "open" to the probe. One separation rule: the probe key is never the identity key and never the `key_file` key; `config check` refuses the same key in two of these roles. The key file format is in [census.md#keys](census.md#keys). `bigbrotr key show` prints both npubs and the roles that use them ([cli.md](cli.md)).
 
@@ -882,7 +884,7 @@ An error stops: `config check` exits 2 and a role does not start. A warning flag
 | unknown level (`"header"` names `"lean"`); `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
 | every kind `skip` before v0.5 | `memory` above the available RAM; `memory` below the computed need (names the relays out of live) |
 | `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
-| `[census.publish] enabled = true` without `relays`; publishing or `auth = "on"` without the identity key file (or `key_file`) | a duplicate relay after normalization |
+| `[census.publish] enabled = true` without `relays`; publishing or `auth = "on"` without the identity key file (or `key_file`); a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; the same key in two of the roles identity key, probe key, `key_file` | the `.env` block differs from the one the file computes |
 | no tokens file for serve | |
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
@@ -994,7 +996,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # nip05 = ""
 
 [census]
-# canary = []                        # empty: a pool of 9 relays with the most answered rounds in 7 days
+# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
 # write_probe = false                # test writes with the probe key; first: bigbrotr key new probe
 # directories = []                   # external relay lists as a discovery source
 # geo_database = ""                  # your own MaxMind country file; empty: no geo check
@@ -1006,6 +1008,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # relays = []
 # key_file = ""                      # empty: the identity key (bigbrotr key show)
 # extended = false                   # also publish the extended facts as extra tags
+# vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [resources]
 memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB

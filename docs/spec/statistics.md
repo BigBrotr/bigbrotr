@@ -1028,9 +1028,9 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-44 | Health history of R | `relay_health_day`, `checks` | v0.5 |
 | q-45 | NIP-11 history, conformance | `checks` (nip11) + `docs` | v0.5 |
 | q-46 | Software and versions over time | `relay_health_day.doc` + `docs` | v0.5 |
-| q-47 | NIP support | `relay_latest` + `docs` | v0.5 |
+| q-47 | NIPs declared (NIP-11 `supported_nips`) and NIPs tested (`tested_nips`, [census.md#checks](census.md#checks)) | `relay_latest` + `docs` (declared); the relay documents of [api.md#res-relays](api.md#res-relays) (tested) | v0.5 |
 | q-48 | Relays and events per network | `relays.network` + `relay_day` | v0.5 |
-| q-49 | Relays online, new, dead per day | `relay_health_day`, `relay_state_log` | v0.5 |
+| q-49 | Relays online (at least one answered round on the day, `relay_health_day.answered`), new, gone `dormant` per day, with their distinct addresses; the online hours are in `relay_reach` | `relay_health_day`, `relay_state_log` | v0.5 |
 | q-50 | TLS expiry, DNS, country, ASN | `checks` + `certs` + `ip_info` | v0.5 |
 | q-51 | Relays that ask AUTH, payment, limit writes | `relay_latest` (reasons) + `docs` | v0.5 |
 | q-52 | Availability, latency per relay and day | `relay_health_day` | v0.5 |

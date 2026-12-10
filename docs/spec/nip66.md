@@ -9,7 +9,7 @@ Numbers marked (measured) name their source: the test corpus (2026-03-15 to 2026
 
 - **Storage first.** Every check result is stored in `checks` and its documents tables, whether or not publication is on: `open` and `read` from v0.3, every check from v0.5 ([census.md#check-result](census.md#check-result)). Any later publication form is built from storage.
 - **Publication is opt-in** and needs an explicit setting ([enable](#enable)).
-- **Publication never probes.** The builder reads `relay_latest` and `rounds`. It never opens a connection to a measured relay.
+- **Publication never probes.** The builder reads `relay_latest`, `rounds`, and the census `open` and `read` rows of the last 24 h for the medians of `rtt-open` and `rtt-read`. It never opens a connection to a measured relay.
 
 Release: v0.5.
 Decides: R-37, C-CEN-16.
@@ -40,7 +40,7 @@ Decides: none.
 | W3 | `ssl`, `dns`, `geo` can be announced but have no result tags | text |
 | W4 | no failure meaning: a missing tag can mean not run, failed, not supported or no value; a missing event can mean down, not monitored or monitor offline | text; the "published only when online" rule was removed in 2025-08 |
 | W5 | no time per measurement; `created_at` has no stated meaning | text |
-| W6 | staleness: the 30166 of a dead relay stays for ever | live: 3,333 events from 46 monitors, the oldest from 2025-01-04; 0 use `expiration` (measured) |
+| W6 | staleness: the 30166 of a relay that stopped answering stays for ever | live: 3,333 events from 46 monitors, the oldest from 2025-01-04; 0 use `expiration` (measured) |
 | W7 | `d` form unclear: `wss://host/` or `wss://host` | live: 1,897 `d` values for 1,553 relays; one large monitor writes no root slash, the others 85-100% (measured) |
 | W8 | `R` mixes NIP-11 claims and probe results; `R pow` has no difficulty | live: `["R","pow","16"]`, `["R","ssl"]` (measured) |
 | W9 | `T` points to an issue, not a list | live: `T` in 1.2% of events (measured) |
@@ -73,6 +73,7 @@ How storage maps to publication:
 | `unknown` (canary failed, local fault) | never published: an unknown round publishes nothing; a single `unknown` row in a round that is ok gets no `c` tag, as if not run |
 | `fail` with reason `blocked-address` (the dial guard refused the address) | no `c` tag: a local rule, not a relay fact |
 | an `open` or `read` answer of the `refused` class ([census.md#refused](census.md#refused)) | no new event: the relay did not answer NIP-01 on that connection, and BigBrotr never reads a refusal as "down"; the last event expires |
+| a `limited` round (a fresh connection failed while a socket of this installation delivered, [census.md#health-evidence](census.md#health-evidence)) | no new event: G1 needs an answer on a fresh connection; the last event expires |
 
 For `ssl`, the stored row has reason `tls` and the result in `verify`. The published reason is the `verify` value (`expired`, `hostname`, …), or `tls` when `verify` is `error` (the handshake itself failed).
 
@@ -87,6 +88,7 @@ Decides: R-33.
 enabled = true
 relays = ["wss://relay.damus.io", "wss://nos.lol"]   # where 30166, 10166, 10002 and the kind 0 go; required
 # extended = false                                  # true: also publish the extended tags
+# vantage = "auto"                                  # g of the 10166: "auto", a 2-character geohash, or "" for none
 # key_file = "/run/secrets/nip66_key"              # sign with this key instead of identity_key
 ```
 
@@ -106,7 +108,8 @@ $ bigbrotr config check
   10166    on change · checks open read nip11 http dns ssl geo
   extended off (the facts stay in SQL and the API; extended = true publishes them)
   kind 0   none ([identity] name is not set)
-  g tag    most precise 4 (from geo_database and its accuracy radius)
+  g tag    most precise 4 (from geo_database and its accuracy radius); none for CDN addresses
+  vantage  u0 in the 10166 (auto: egress address in geo_database) · set [census.publish] vantage to change or drop it
   warn     wss://nos.lol does not declare NIP-40: expiration tags may be ignored there
   ok       key file mode 0600, owner bigbrotr
 ```
@@ -135,28 +138,28 @@ Decides: R-37, C-CEN-16.
 |---|---|---|---|---|---|
 | `d` | relay URL: canonical form of [census.md#url-rules](census.md#url-rules), root written as `/` | | yes | RFC 3986 §6.2.3 gives `/` for an empty path; it is the majority form (W7). A path URL has no trailing slash. A URL with `secret_path` is never published. | `["d","wss://relay.example.com/"]` |
 | `n` | `clearnet`, `tor`, `i2p`, `loki` | | yes | network of the URL | `["n","tor"]` |
-| `rtt-open` | integer, decimal | ms | when `open` is ok | dial start → WebSocket upgrade complete (DNS + TCP + TLS + upgrade) | `["rtt-open","187"]` |
-| `rtt-read` | integer | ms | when `read` is ok | `REQ` sent → first `EVENT` or `EOSE` | `["rtt-read","243"]` |
+| `rtt-open` | integer, decimal | ms | when `open` is ok | the median `ms` of the `ok` census `open` checks of the 24 h before `created_at` (start value): TCP connect start → WebSocket upgrade complete (TCP + TLS + upgrade, no DNS, [census.md#checks](census.md#checks)) | `["rtt-open","187"]` |
+| `rtt-read` | integer | ms | when `read` is ok | the median of the `ok` census `read` checks of the same 24 h: `REQ` sent → first `EVENT` or `EOSE` | `["rtt-read","243"]` |
 | `rtt-write` | integer | ms | when `write` is ok | probe `EVENT` sent → `OK true` | `["rtt-write","198"]` |
-| `N` | integer, one per tag | | when `nip11` is ok | NIP-11 `supported_nips`, at most 64 tags | `["N","77"]` |
+| `N` | integer, one per tag | | when `nip11` is ok | `declared_nips` (NIP-11 `supported_nips`), at most 64 tags: what the relay declares, as NIP-66 defines `N` | `["N","77"]` |
 | `R` | `auth`, `payment`, `writes`, `pow`, `!` for false; `pow` may carry a 3rd element, the difficulty in bits | | when a source exists | derivation table below | `["R","pow","16"]` |
 | `t` | topic | | when `nip11` is ok | NIP-11 `tags` | `["t","bitcoin"]` |
 | `L` / `l` `ISO-639-1` | language code | | when `nip11` is ok | NIP-11 `language_tags`; one `L` per namespace | `["L","ISO-639-1"]`, `["l","en","ISO-639-1"]` |
-| `g` | geohash, one per tag | | when `geo` is ok | first `g` = the location at the precision whose cell is not smaller than the accuracy radius (20 km → 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`; then every shorter prefix down to 1, for `#g` prefix search | `["g","u0yj"],["g","u0y"],["g","u0"],["g","u"]` |
+| `g` | geohash, one per tag | | when `geo` is ok and the address is not in the CDN ranges | first `g` = the location at the precision whose cell is not smaller than the accuracy radius (20 km → 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`; then every shorter prefix down to 1, for `#g` prefix search. Never for an address in the shipped CDN ranges: the database gives the place of the edge, not of the relay ([census.md#geo](census.md#geo)) | `["g","u0yj"],["g","u0y"],["g","u0"],["g","u"]` |
 | `content` | the raw NIP-11 bytes as fetched, or empty | | — | only when `nip11` is ok and at most 28,800 s old, the body is valid JSON and at most 16 KiB; otherwise empty | |
 
 BigBrotr writes no `T` (only an issue defines it, and a monitor must not invent it from heuristics), no `k` (no measured source beyond the probe's own kind), and no `p` (the NIP-11 `pubkey` can notify operators in some clients; upstream removed it as a global tag).
 
-`R` derivation. A measured answer wins over NIP-11; NIP-11 `limitation` is the source only where no measurement exists.
+`R` derivation. A measured answer wins over NIP-11; NIP-11 `limitation` is the source only where no measurement exists. A refusal of the probe is not a measurement of the relay: it may be about the probe's kind.
 
 | Key | `R` true | `R` false (`!`) |
 |---|---|---|
-| `auth` | `read` failed with `auth-required` | `read` ok without AUTH |
+| `auth` | `read` failed with `auth-required` | `read` ok without AUTH and with no `AUTH` challenge on that connection, **and** either `write` ok without `after-auth` or NIP-11 `auth_required = false`. Otherwise no `auth` value |
 | `payment` | `write` failed with `payment-required`; else NIP-11 `payment_required = true` | `write` ok; else NIP-11 `payment_required = false` |
-| `writes` | `write` failed with `restricted` or `blocked`; else NIP-11 `restricted_writes = true` | `write` ok without `after-auth`; else NIP-11 `restricted_writes = false` |
+| `writes` | NIP-11 `restricted_writes = true` | `write` ok without `after-auth`; else NIP-11 `restricted_writes = false` |
 | `pow` | `write` failed with `pow` (3rd element: the difficulty); else NIP-11 `min_pow_difficulty > 0` (3rd element: that value) | `write` ok; else NIP-11 `min_pow_difficulty` absent or 0 |
 
-A `write` that failed with `auth-required` never sets `R auth`: NIP-78 asks relays to require AUTH for the probe's kind 30078, so the answer may be about the kind, not the relay ([census.md#write-probe](census.md#write-probe)). A `write` that is ok `after-auth` sets no `writes` value from the probe.
+A `write` that failed with `auth-required` never sets `R auth`: NIP-78 asks relays to require AUTH for the probe's kind 30078, so the answer may be about the kind, not the relay ([census.md#write-probe](census.md#write-probe)). A `write` that failed with `restricted` or `blocked` sets no `writes` value: a relay with a kind allow-list refuses kind 30078 and accepts the kinds people publish; NIP-11 then decides. A `write` that is ok `after-auth` sets no `writes` value from the probe. Why `!auth` needs the write side: clients read `R` to choose where to publish, and a relay that needs AUTH only to write (an inbox, a paid relay with free reads, a web-of-trust relay) answers anonymous reads; a relay that sends an `AUTH` challenge and an empty `EOSE` to anonymous reads hides what it holds behind AUTH.
 
 Release: v0.5.
 Decides: R-37, C-CEN-20.
@@ -211,7 +214,7 @@ Release: v0.5
 - **G1. When BigBrotr publishes.** BigBrotr publishes a 30166 for a relay only when the relay is up: its latest census `open` + `read` check answered NIP-01 on a fresh connection, in a round that is not unknown ([census.md#health-evidence](census.md#health-evidence)). `created_at` is the time of that check. So `c open` is always `ok` in BigBrotr's events; it is still written, because one rule covers every check. This is BigBrotr's own rule, not a rule of NIP-66: upstream removed the meaning "published when online" in 2025-08, so a reader of other monitors reads the `c open` tag, not this rule.
 - **G2. Values** are strings. Integers are decimal, without sign or leading zeros. Times are Unix seconds. Durations are integer milliseconds. A failed or not-run measurement never appears as `0`.
 - **G3. Absence.** No `c` tag for a check: not run, or not reported. `c … ok` and no value tag: it ran and there is no such value (for example no AAAA record). `c … fail`: it ran and failed, and the reason says why. Local faults and unknown rounds are never published.
-- **G4. Age.** A value observed before `created_at` carries its time in its `c` tag. A monitor never re-dates a value. BigBrotr publishes no value older than 28,800 s; a value tag appears only when its `c` tag is `ok` and within that age.
+- **G4. Age.** A value observed before `created_at` carries its time in its `c` tag. A monitor never re-dates a value. BigBrotr publishes no value older than 28,800 s; a value tag appears only when its `c` tag is `ok` and within that age. `rtt-open` and `rtt-read` are medians of a window that ends at `created_at` (24 h, start value); they share the time of `created_at`, like the `open` and `read` outcomes.
 - **G5. Unknown tags** are ignored by readers (NIP-01). A tag never changes meaning, unit or form; a change needs a new tag name. No version numbers in layers 1 and 2.
 - **G6. Detection.** A 30166 with at least one `c` tag carries outcomes.
 
@@ -265,7 +268,8 @@ Principles: flat two-element tags (except the NIP-32 labels), one fact per tag, 
 | `net-prefix` | announced prefix of that address | CIDR | `net` | `["net-prefix","203.0.113.0/24"]` |
 | `net-asn-org` | AS organisation | | `net` | `["net-asn-org","Hetzner Online GmbH"]` |
 | `L` / `l`, ASN namespace | AS number, decimal, no `AS` prefix | | `net` | `["L","IANA-asn"]`, `["l","24940","IANA-asn"]` |
-| `L` / `l`, country namespace | alpha-2 country of `net-ip` | | `geo` | `["L","ISO-3166-1"]`, `["l","DE","ISO-3166-1"]` |
+| `L` / `l`, country namespace | alpha-2 country of `net-ip`; never for an address in the CDN ranges | | `geo` | `["L","ISO-3166-1"]`, `["l","DE","ISO-3166-1"]` |
+| `net-cdn` | the CDN provider when `net-ip` is in the shipped CDN ranges: the ASN and the prefix are then those of the edge network, not of the relay's host | | `net` | `["net-cdn","cloudflare"]` |
 | `http-server` | `Server` header of the upgrade response, at most 64 characters | | `http` | `["http-server","nginx/1.26.2"]` |
 | `write-age` | age of the probe event that `retained` found | s | `retained` | `["write-age","3594"]` |
 | `read-empty` | `1` when `read` got `EOSE` with no event | | `read` | `["read-empty","1"]` |
@@ -353,9 +357,10 @@ Decides: C-CEN-13.
 | `c` | check name | per check | only the checks that really run, from the [vocabulary](#layer-2). `write`, `stored`, `retained` only with the write probe; `net`, `geo` only with their database. | `["c","ssl"]` |
 | `extension` | format name, then the URL of its page | only with `extended = true` | [extended tags](#extended) | `["extension","bigbrotr-1","https://bigbrotr.com/nip66/bigbrotr-1"]` |
 | `source` | check name, then the edition | per database, only with `extended = true` | data source and edition, from the `.mmdb` metadata | `["source","geo","DBIP-Country-Lite 2026-12-01"]` |
+| `g` | geohash of the vantage, 2 characters (start value: a cell of about 1,250 × 625 km) | when known and not turned off | `[census.publish] vantage`: `"auto"` (default) takes the census's own egress address and looks it up in `geo_database`; a 2-character geohash sets it by hand; `""` leaves it out | `["g","u0"]` |
 | `content` | empty | | | |
 
-BigBrotr writes no `g` in 10166 (no configured vantage location). The 10166 is published when publishing starts and at once when its tags change. It has no expiration and is not a liveness signal.
+The vantage `g` is the tag NIP-66 gives so that a reader can read the RTT values: every latency, and every relay this monitor does not reach, is a fact of one place. With `vantage = "auto"` the census reads its egress address from the source address of its own connections (the address the system picks for a connection to a canary relay); an address in a private or shared block (behind NAT) gives no place, and `config check` then says "vantage unknown: set [census.publish] vantage". The address is never stored or published; only the 2-character cell is, and the same cell goes into each `rounds` row ([census.md#canary](census.md#canary)). `config check` and the start line of the census print the vantage that the 10166 carries when publication is turned on. The 10166 is published when publishing starts and at once when its tags change. It has no expiration and is not a liveness signal.
 
 Release: v0.5.
 Decides: C-CEN-15, R-37.
@@ -373,7 +378,7 @@ Decides: C-CEN-17.
 <a id="readers"></a>
 ## How readers behave
 
-- **Old reader** (knows only today's NIP-66): unchanged. It reads `d`, `n`, `rtt-*`, `N`, `R`, `g` (the first `g` is the location), `t`, `l`, and the NIP-11 content. It ignores `c`, `expiration` and any extended tag. NIP-40 relays drop expired events, which only removes stale data. The root slash in `d` is the form most monitors already write.
+- **Old reader** (knows only today's NIP-66): unchanged. It reads `d`, `n`, `rtt-*` (medians over 24 h, measured from the place of the 10166 `g`), `N`, `R`, `g` (the first `g` is the location; absent for a relay behind a CDN), `t`, `l`, and the NIP-11 content. It ignores `c`, `expiration` and any extended tag. NIP-40 relays drop expired events, which only removes stale data. The root slash in `d` is the form most monitors already write.
 - **New reader, monitor liveness:** a monitor is alive when its newest 30166, for any relay, is younger than 2 × the `frequency` of its 10166. Why the margin: a monitor that publishes its relays in one batch, or whose delivery retries (1, 5 and 30 min, [outbox](#outbox)) delay a batch, would otherwise read as dead for minutes in each cycle. The data that proves it already exists; nothing new is published for it.
 - **New reader, relay liveness:** for a monitor that is alive, a 30166 that has not expired means the relay was up at `created_at`; an expired 30166 means this monitor has not reached the relay since then; a missing one is no claim. For a monitor that is not alive, no claim about any relay: a dead monitor never turns every relay into "down".
 - **New reader, detail:** read the `c` tags first, then the value tags of the checks with `ok`.
@@ -487,12 +492,13 @@ Today this relay looks like "no NIP-11, no read or write data". Here the reader 
     ["timeout", "nip11", "10000"], ["timeout", "ssl", "10000"], ["timeout", "dns", "5000"],
     ["extension", "bigbrotr-1", "https://bigbrotr.com/nip66/bigbrotr-1"],
     ["source", "geo", "DBIP-Country-Lite 2026-12-01"],
-    ["source", "net", "DBIP-ASN-Lite 2026-12-01"]
+    ["source", "net", "DBIP-ASN-Lite 2026-12-01"],
+    ["g", "u0"]
   ]
 }
 ```
 
-With `extended = false` the last three tags are absent.
+With `extended = false` the `extension` and `source` tags are absent; with `vantage = ""` the `g` tag is absent.
 
 Release: v0.5.
 Decides: R-37.
@@ -508,7 +514,7 @@ The PR proposes three things, each with BigBrotr as an implementation:
 2. **`expiration` RECOMMENDED** on 30166 (NIP-40), for example at `created_at + 3 × frequency`.
 3. **The `c` outcome tag** in 30166: the form of [layer 2](#layer-2), the check names of the 10166 `c` values, and reasons from the NIP-01 prefixes and the connection reasons.
 
-Not proposed: G1 and the `p` tag (upstream removed both in #1986), the `d` root slash, the `g` precision rule, `R pow <bits>`, the 28,800 s age, `source`, the extended tags and the `extension` tag, the size rule. They stay BigBrotr behaviour, documented on this page.
+Not proposed: G1 and the `p` tag (upstream removed both in #1986), the `d` root slash, the `g` precision rule and the CDN rule, the 24 h median and the clock of `rtt-open`, `R pow <bits>`, the 28,800 s age, `source`, the extended tags and the `extension` tag, the size rule. They stay BigBrotr behaviour, documented on this page.
 
 Owner steps: the conversation with the NIP-66 author comes first; the owner closes #2241 when the small PR is ready.
 
