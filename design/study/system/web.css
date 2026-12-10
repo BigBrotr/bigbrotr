@@ -102,6 +102,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .block > .head h2 .n, .block > .head h3 .n { font: 400 var(--text-md)/var(--lh-md) var(--font-mono); color: var(--muted); margin-left: var(--s-2); }
 .block > .head h2 > .state, .block > .head h3 > .state { margin-right: 0; }
 .block > p.say { color: var(--ink-2); max-width: var(--measure); margin-bottom: var(--s-3); }
+.block > .tbl + p.say { margin-top: var(--s-3); }
 .block .more { margin-top: var(--s-3); font-size: var(--text-md); line-height: var(--lh-md); max-width: var(--measure); }
 .block .cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--s-2); max-width: var(--measure); }
 .block h4 { margin: var(--s-4) 0 var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); font-weight: 400; }
@@ -145,8 +146,6 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 .tbl td .unit { font-size: var(--text-sm); }
 .tbl td.lead > code { background: none; padding: 0; }
 .tbl td.spark { width: 132px; }
-.tbl tr.unrec > td { background-image: var(--hatch); }      /* a period that was not recorded: the hatch, with the words on a solid ground */
-.tbl tr.unrec > td > span { background: var(--bg); padding: 0 var(--s-2) 0 0; }
 .tbl td.w .d { font-family: var(--font-mono); }
 .tbl td.sub, .tbl th.sub { color: var(--muted); }
 .tbl td .why { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); white-space: normal; }
@@ -173,7 +172,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 /* A table of things becomes a list when its block is narrower than the table needs (a container query on
    .block, not the window): each row is a group, the first cell leads, .r goes right on the first line, .br starts
    a new line, other cells follow with their label (data-k). A table of up to five short columns becomes a list
-   under 480 px; a wider one (.mid) under 640 px; a table with more or wider columns (.wide) under 960 px. */
+   under 480 px; a wider one (.mid) under 620 px; a table with more or wider columns (.wide) under 960 px. */
 @container (max-width: 479px) {
   .tbl.rows, .tbl.rows tbody, .tbl.rows tr, .tbl.rows td { display: block; }
   .tbl.rows thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -191,7 +190,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows tr:target, .tbl.rows tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
   .tbl.rows tr:target > td, .tbl.rows tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
-@container (max-width: 639px) {
+@container (max-width: 619px) {
   .tbl.rows.mid, .tbl.rows.mid tbody, .tbl.rows.mid tr, .tbl.rows.mid td { display: block; }
   .tbl.rows.mid thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tbl.rows.mid tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-3); padding: var(--s-2) 0; border-bottom: var(--hair) solid var(--line); }
