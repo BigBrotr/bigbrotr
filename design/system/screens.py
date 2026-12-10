@@ -8,6 +8,7 @@ Writes WebP files:
     preview-<page>.webp                the top of each product preview page, light theme
     preview-<page>-dark.webp           the same, dark theme (map and how-it-works only)
     plan-<section>.webp                each section of the plan page, light theme
+    plan-deliverables-<section>.webp   each section of the deliverables page, light theme
     social-card.webp                   brand/png/social-card.png, for the README header
 """
 import asyncio
@@ -51,12 +52,13 @@ async def main(out):
                     sid = await sec.get_attribute("id")
                     save(await sec.screenshot(), out / f"style-{name}-{sid}.webp", 1600)
             if theme == "light":
-                await page.goto((R / "plan" / "index.html").as_uri())
-                await page.add_style_tag(content=FLAT)
-                await page.wait_for_timeout(400)
-                for sec in await page.locator("main section.s[id]").all():
-                    sid = await sec.get_attribute("id")
-                    save(await sec.screenshot(), out / f"plan-{sid}.webp", 1600)
+                for name, prefix in (("index", "plan"), ("deliverables", "plan-deliverables")):
+                    await page.goto((R / "plan" / f"{name}.html").as_uri())
+                    await page.add_style_tag(content=FLAT)
+                    await page.wait_for_timeout(400)
+                    for sec in await page.locator("main section.s[id]").all():
+                        sid = await sec.get_attribute("id")
+                        save(await sec.screenshot(), out / f"{prefix}-{sid}.webp", 1600)
             for name in PREVIEW:
                 if theme == "dark" and name not in ("index", "system"):
                     continue
