@@ -9,6 +9,16 @@ publish.workspace = true
 
 [dependencies]
 bigbrotr-core.workspace = true
+blake3.workspace = true
+clickhouse.workspace = true
+prometheus-client.workspace = true
+schemars.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-postgres.workspace = true
+
+[features]
+# TempDb for the tests of other crates, as a dev-dependency (docs/spec/code.md#integration).
+testkit = []
 
 [lints]
 workspace = true
