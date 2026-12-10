@@ -562,6 +562,25 @@ main > .cap { margin-top: var(--s-4); }
 
 
 /* ---------- pages of v0.8: the analytics pages and their relay blocks ---------- */
+/* the `meaning` of a document: what the number counts, in the words of its section, before any number */
+.meaning { max-width: var(--measure); margin-top: var(--s-4); color: var(--ink-2); }
+.meaning .mk { display: block; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); }
+.meaning + .say { margin-top: var(--s-2); max-width: var(--measure); color: var(--ink-2); }
+/* the other explanations of a missing event: under the heading, before the first number */
+.explain { margin-top: var(--s-5); padding-left: var(--s-4); border-left: 2px solid var(--line-strong); max-width: calc(var(--measure) + var(--s-4)); }
+.explain > h2 { font-size: var(--text-md); line-height: var(--lh-md); }
+.explain-list { margin: var(--s-2) 0 0; padding-left: var(--s-5); }
+.explain-list > li { max-width: var(--measure); }
+.explain-list > li + li { margin-top: var(--s-1); }
+.explain .cap { margin-top: var(--s-2); }
+.block .cell-h { max-width: var(--measure); margin-top: var(--s-4); color: var(--ink-2); }
+.block .cell-h + .explain-list { color: var(--ink-2); }
+/* the conditions of "expected": an ordered list that keeps the measure */
+.block ol.rules { margin: 0; padding-left: var(--s-5); }
+.block ol.rules > li { max-width: var(--measure); }
+.block ol.rules > li + li { margin-top: var(--s-1); }
+.block ul.plain { margin: 0; padding: 0; list-style: none; }
+.block ul.plain > li + li { margin-top: var(--s-1); }
 
 
 /* ---------- pages of v0.10: reach, zaps, rank, the author's rank and follows ---------- */

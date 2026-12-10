@@ -174,3 +174,13 @@ NO_GEO = (33, 26)                      # clearnet relays whose address has no an
 CDN = (118, 58)                        # relays on addresses in the shipped CDN ranges, and those addresses
 assert sum(c[2] for c in COUNTRIES) + OTHER_COUNTRIES[1] + NO_GEO[0] + CDN[0] == NETWORKS[0][1]
 assert sum(c[3] for c in COUNTRIES) + OTHER_COUNTRIES[2] + NO_GEO[1] == NETWORKS[0][2]
+
+
+# analytics: the routes of the analytics pages of v0.8 (tools/routes/analytics.py)
+DRAWN.update({
+    "/stats/arrival-spread": "stats-arrival-spread.html",
+    "/stats/id-checks": "stats-id-checks.html",
+    "/stats/deletion-compliance": "stats-deletion-compliance.html",
+    "/stats/no-holder-left": "stats-no-holder-left.html",
+    "/stats/selective-absence": "stats-selective-absence.html",
+})
