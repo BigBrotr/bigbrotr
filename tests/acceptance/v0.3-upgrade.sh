@@ -32,7 +32,7 @@ sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$ACC_BACKUP|" "$a/.
 up "$a"
 sleep 600
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1)
-printf 'services:\n  clickhouse:\n    ports: !reset []\n  collect:\n    profiles: [held]\n  census:\n    profiles: [held]\n' > "$a/compose.override.yaml"
+hold "$a" collect census
 bb "$a" backup run > "$a/backup.out" || acc_fail "backup run exited $?"
 bid=$(bb "$a" backup list --json | jq -r '.items | sort_by(.id) | last | .id // empty')
 cut=$(jq -r 'select(.format == "bigbrotr.backup/1") | .epoch.ins // empty' "$ACC_BACKUP/backups/$bid/BACKUP.json" 2> /dev/null || true)
