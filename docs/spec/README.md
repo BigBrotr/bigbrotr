@@ -15,6 +15,7 @@ This folder is the specification of BigBrotr: the decided design, one version on
 | [statistics.md](statistics.md) | the derived statistics tables, the job per insert day, replay rules, releases |
 | [census.md](census.md) | discovery, the seed list, URL rules, aliases, validation, life cycle, checks and their rhythm, write probe, networks, geolocation |
 | [nip66.md](nip66.md) | what is stored and what is published: layer 1 (base tags), layer 2 (outcome tags and `expiration`), the opt-in extended tags, the monitor's own events, examples, the upstream proposal |
+| [nip85.md](nip85.md) | the NIP-85 assertions of the ranking: kinds and tags, the service key, when and where they are published |
 | [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, provenance, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |
 | [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay |
@@ -51,9 +52,9 @@ The stages that `Release:` lines name, each for one need ([product.md#releases](
 | v0.5 | observatory | the full census, NIP-66, Tor, AUTH, the audit and `refetch` |
 | v0.6 | surfaces | the HTTP API, the web pages, public mode, arm64 |
 | v0.7 | stable | settled formats, attested releases |
-| v0.8 | analytics | propagation, availability, deletion compliance, loss, censorship |
+| v0.8 | analytics | arrival spread, answers to id checks, deletion compliance, events no audited holder still has, author-selective absence |
 | v0.9 | protocols | the archive relay and NIP-50 |
-| v0.10 | graph | relay quality, ranking, zap totals, NIP-85 |
+| v0.10 | graph | relay reach, ranking, zap receipt amounts (unverified), NIP-85 |
 | v1.0 | validate | every long proof, both freezes, the start of the upgrade promise, the first production install |
 
 Release: —
@@ -111,6 +112,7 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 | socket state | Where the actor of a relay stands: `probe`, `connected`, `backoff`, `refused` (its host is paused), `revisit` (no live socket: the collect share holds no more live sockets, or the address cap; the relay gets the daily `REQ` walk of the last 48 h, [collect.md#relays](collect.md#relays)). |
 | coverage | For a relay, a window and a set of kinds: an `ok` session covers it. Outside coverage, presence is unknown. Reads take it from the derived tables `coverage_month` and `coverage_span` ([statistics.md#coverage](statistics.md#coverage)). |
 | audit | A NIP-77 history pass over windows already covered, on a schedule, to find events added to a relay or gone from it ([collect.md#audit](collect.md#audit)). |
+| spot check · sample | A request by id that tests a claim of a session: an id the relay served before (`known`), announced (`announced`), or that another relay holds (`elsewhere`) ([collect.md#spot-checks](collect.md#spot-checks)). Each id asked is one `samples` row with its outcome: `served`, `not_served` or `not_checkable` ([data.md#samples](data.md#samples)), from v0.3. |
 | transition · retention | What an `ok` audit session finds lost, from v0.5 ([data.md#transitions](data.md#transitions)). A `retention` row: the relay holds nothing below a `created_at` horizon in the audited window, so every sighting below it is gone. A transition: a `gone` (the relay no longer has event E inside its retained range) or `back` (it has E again). |
 | presence: `served` · `announced` · `absent` · `unknown` | The four answers to "did relay R have event E at time T" ([data.md#presence](data.md#presence)). `served`: a `live`, `req` or `import` sighting. `announced`: only `neg` sightings. `absent`: not seen in a covered window, or a loss (a `gone` transition or a `retention` horizon); always shown with its proof. `unknown`: anything else, with one reason: `not_asked`, `refused`, `not_provable`, `restricted_kind` or `removed` (a window that `prune` or `keep` removed); unknown is not zero. |
 | dedupe map | The in-memory map of ids admitted in the last 48 h, so a copy costs one id check, not a second write. |
@@ -123,7 +125,7 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 
 | Term | Definition |
 |---|---|
-| record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `relays`, the census tables, and `transitions` and `retention` from v0.5. Backed up; never rebuilt. |
+| record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `samples` (from v0.3), `relays`, the census tables, and `transitions` and `retention` from v0.5. Backed up; never rebuilt. |
 | derived table | A table built from the record (`id_index`, `tags`, `by_time`, `by_author`, the statistics and coverage tables). Rebuildable. |
 | statistics table | A derived table of counts, built by the job per insert day. It counts what was observed: `prune` and `keep` do not remove rows from it. |
 | compaction | The maintain job that merges a partition when its part count or its known repeated rows pass a threshold. Exact reads never depend on it. |
