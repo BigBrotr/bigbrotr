@@ -25,19 +25,19 @@
 </div>
 <ul class="inline sub">
   <li>operator view, token <span class="d">ops</span></li>
-  <li>read from PostgreSQL: the roles write a status row every <span class="d">10 s</span></li>
+  <li>read from PostgreSQL: the roles write a status row every <span class="q">10<span class="unit">&nbsp;s</span></span></li>
   <li>the same facts as <code>bigbrotr status</code></li>
 </ul>
 
-<div class="notice warn" style="margin-top:24px"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>1 alarm now: <code>clock_offset_high</code>, warning.</b> All four roles run. Both engines answer.</p><p><a href="#alarms">See the alarm</a></p></div></div>
+<div class="notice warn"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>1 alarm now: <code>clock_offset_high</code>, warning.</b> All four roles run. Both engines answer.</p><p><a href="#alarms">See the alarm</a></p></div></div>
 
 <section class="figs" aria-label="Status in short">
   <div><p class="fig-label">Relays connected</p><p class="fig-num">1,482</p><p class="fig-sub">of <span class="d">1,503</span> active</p></div>
-  <div><p class="fig-label">Sightings per second</p><p class="fig-num">510</p><p class="fig-sub">1 min average</p></div>
-  <div><p class="fig-label">Live lag, p95</p><p class="fig-num">2.1 <span class="unit">s</span></p><p class="fig-sub">receive to queryable · alarm above <span class="d">5 s</span></p></div>
-  <div><p class="fig-label">Disk used</p><p class="fig-num">61 <span class="unit">%</span></p><p class="fig-sub"><span class="d">3.4</span> of <span class="d">5.6 TB</span> used · BigBrotr <span class="d">0.3 TB</span></p></div>
+  <div><p class="fig-label">Sightings per second</p><p class="fig-num">510</p><p class="fig-sub"><span class="q">1<span class="unit">&nbsp;min</span></span> average</p></div>
+  <div><p class="fig-label">Live lag, p95</p><p class="fig-num">2.1<span class="unit">&nbsp;s</span></p><p class="fig-sub">receive to queryable · alarm above <span class="q">5<span class="unit">&nbsp;s</span></span></p></div>
+  <div><p class="fig-label">Disk used</p><p class="fig-num">61<span class="unit">&nbsp;%</span></p><p class="fig-sub"><span class="d">3.4</span> of <span class="q">5.6<span class="unit">&nbsp;TB</span></span> used · BigBrotr <span class="q">0.3<span class="unit">&nbsp;TB</span></span></p></div>
 </section>
-<div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a><span class="tag mock">mockup</span></div>
+<div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
 
 <div class="grid">
   <section class="block" id="roles" aria-labelledby="h-roles">
@@ -45,13 +45,13 @@
     <table class="tbl rows">
       <thead><tr><th>Role</th><th>State</th><th>Since, UTC</th><th>What says it is healthy</th><th>Last status row</th></tr></thead>
       <tbody>
-        <tr><td class="lead"><code>collect</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>running</td><td class="nowrap" data-k="since"><span class="nowrap">2027-06-03</span> 03:25:14</td><td class="w br"><span class="d">1,482</span> live and <span class="d">212</span> history connections · <span class="d">510</span> sightings/s · <span class="d">312,408</span> ids wait for a body <span class="muted"><span class="nowrap">(credit halves</span> <span class="nowrap">above 5,000,000)</span></span></td><td class="nowrap" data-k="last row">09:14:00 <span class="unit">3 s ago</span></td></tr>
-        <tr><td class="lead"><code>census</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>running</td><td class="nowrap" data-k="since"><span class="nowrap">2027-06-03</span> 03:25:20</td><td class="w br">round <span class="d">6,274</span> at <span class="d">09:10:02 UTC</span>, every <span class="d">5 min</span> · <span class="d">2,104</span> relays checked · canary <span class="d">3</span> of <span class="d">3</span></td><td class="nowrap" data-k="last row">09:14:00 <span class="unit">3 s ago</span></td></tr>
-        <tr><td class="lead"><code>serve</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>running</td><td class="nowrap" data-k="since"><span class="nowrap">2027-06-03</span> 03:25:12</td><td class="w br"><span class="d">41</span> requests/min · p95 <span class="d">38 ms</span> · <span class="d">0</span> over budget · public mode off</td><td class="nowrap" data-k="last row">09:14:00 <span class="unit">3 s ago</span></td></tr>
-        <tr><td class="lead"><code>maintain</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td class="nowrap" data-k="since"><span class="nowrap">2027-06-03</span> 03:25:12</td><td class="w br">no job runs now · next: <code>backup</code> at <span class="d"><span class="nowrap">2027-06-04</span> 01:00 UTC</span></td><td class="nowrap" data-k="last row">09:14:00 <span class="unit">3 s ago</span></td></tr>
+        <tr><td class="lead"><code>collect</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>running</td><td data-k="since"><span class="nowrap">2027-06-03</span> 03:25:14</td><td class="w br"><span class="d">1,482</span> live and <span class="d">212</span> history connections · <span class="d">510</span> sightings/s · <span class="d">312,408</span> ids wait for a body <span class="muted">(credit halves above <span class="d">5,000,000</span>)</span></td><td data-k="last row">09:14:00<span class="unit">, 3 s ago</span></td></tr>
+        <tr><td class="lead"><code>census</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>running</td><td data-k="since"><span class="nowrap">2027-06-03</span> 03:25:20</td><td class="w br">round <span class="d">6274</span> at <span class="d">09:10:02 UTC</span>, every <span class="q">5<span class="unit">&nbsp;min</span></span> · <span class="d">2,104</span> relays checked · canary <span class="d">3</span> of <span class="d">3</span></td><td data-k="last row">09:14:00<span class="unit">, 3 s ago</span></td></tr>
+        <tr><td class="lead"><code>serve</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>running</td><td data-k="since"><span class="nowrap">2027-06-03</span> 03:25:12</td><td class="w br"><span class="d">41</span> requests/min · p95 <span class="q">38<span class="unit">&nbsp;ms</span></span> · <span class="d">0</span> over budget · public mode off</td><td data-k="last row">09:14:00<span class="unit">, 3 s ago</span></td></tr>
+        <tr><td class="lead"><code>maintain</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="since"><span class="nowrap">2027-06-03</span> 03:25:12</td><td class="w br">no job runs now · next: <code>backup</code> at <span class="d"><span class="nowrap">2027-06-04</span> 01:00 UTC</span></td><td data-k="last row">09:14:00<span class="unit">, 3 s ago</span></td></tr>
       </tbody>
     </table>
-    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a></div>
+    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
   </section>
 
   <section class="block" id="rate" aria-labelledby="h-rate">
@@ -70,27 +70,27 @@ ORDER BY t;</pre></details><span class="tag mock">mockup</span></div></figure>
     <table class="tbl rows">
       <thead><tr><th>Engine</th><th>State</th><th class="num">Answer</th><th>Facts</th></tr></thead>
       <tbody>
-        <tr><td class="lead">ClickHouse <span class="unit">the record</span></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</td><td class="num" data-k="answer">3 <span class="unit">ms</span></td><td class="w br">version <span class="d">26.8</span> · busiest partition <span class="d"><span class="nowrap">2027-06</span></span>: <span class="d">84</span> parts</td></tr>
-        <tr><td class="lead">PostgreSQL <span class="unit">coordination</span></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</td><td class="num" data-k="answer">1 <span class="unit">ms</span></td><td class="w br">version <span class="d">18.1</span> · <span class="d">41</span> of <span class="d">100</span> connections · <span class="d">4.1 GB</span></td></tr>
+        <tr><td class="lead">ClickHouse<span class="unit">&nbsp;the record</span></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</td><td class="num" data-k="answer">3<span class="unit">&nbsp;ms</span></td><td class="w br">version <span class="d">26.8</span> · busiest partition <span class="d"><span class="nowrap">2027-06</span></span>: <span class="d">84</span> parts</td></tr>
+        <tr><td class="lead">PostgreSQL<span class="unit">&nbsp;coordination</span></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</td><td class="num" data-k="answer">1<span class="unit">&nbsp;ms</span></td><td class="w br">version <span class="d">18.1</span> · <span class="d">41</span> of <span class="d">100</span> connections · <span class="q">4.1<span class="unit">&nbsp;GB</span></span></td></tr>
       </tbody>
     </table>
-    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a></div>
+    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
   </section>
 
   <section class="block c-6" id="chain" aria-labelledby="h-chain">
-    <div class="head"><h2 id="h-chain">Write chain</h2><span class="aside">one epoch about every <span class="d">2 s</span></span></div>
+    <div class="head"><h2 id="h-chain">Write chain</h2><span class="aside">one epoch about every <span class="q">2<span class="unit">&nbsp;s</span></span></span></div>
     <dl class="facts">
-      <dt>last epoch</dt><dd>961,430 <span class="unit">acknowledged at</span> 09:14:03.104 UTC</dd>
+      <dt>last epoch</dt><dd>961430<span class="unit">&nbsp;acknowledged at</span> 09:14:03.104 UTC</dd>
       <dt>as_of</dt><dd><span class="nowrap">2027-06-03</span> 09:14:03.104 UTC<span class="note">every admitted row up to here is on disk and can be read</span></dd>
-      <dt>live lag, p95</dt><dd>2.1 s <span class="unit">receive to queryable · alarm above 5 s for 5 min</span></dd>
-      <dt>chain time</dt><dd>0.21 <span class="unit">of an epoch · halves the credit at 0.5</span></dd>
-      <dt>held in memory</dt><dd>0 <span class="unit">epochs waiting for an engine</span></dd>
+      <dt>live lag, p95</dt><dd>2.1<span class="unit">&nbsp;s</span><span class="note">receive to queryable · alarm above <span class="q">5<span class="unit">&nbsp;s</span></span> for <span class="q">5<span class="unit">&nbsp;min</span></span></span></dd>
+      <dt>chain time</dt><dd>0.21<span class="unit">&nbsp;of an epoch</span><span class="note">halves the credit at <span class="d">0.5</span></span></dd>
+      <dt>held in memory</dt><dd>0<span class="unit">&nbsp;epochs waiting for an engine</span></dd>
     </dl>
-    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a></div>
+    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
   </section>
 
   <section class="block c-6" id="governor" aria-labelledby="h-gov">
-    <div class="head"><h2 id="h-gov">Governor</h2><span class="aside">tick <span class="d">09:14:00</span> · every <span class="d">10 s</span></span></div>
+    <div class="head"><h2 id="h-gov">Governor</h2><span class="aside">tick <span class="d">09:14:00</span> · every <span class="q">10<span class="unit">&nbsp;s</span></span></span></div>
     <p class="say">History credit <span class="d">0.62</span>, rising <span class="d">+0.05</span> per tick. The governor never slows live collection; only the disk guards do.</p>
     <table class="tbl dense">
       <thead><tr><th>Input</th><th class="num">Now</th><th class="num">Halves at</th><th class="num">Zero at</th></tr></thead>
@@ -103,61 +103,61 @@ ORDER BY t;</pre></details><span class="tag mock">mockup</span></div></figure>
       </tbody>
     </table>
     <p class="cap">– : this input has no zero point.</p>
-    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a></div>
+    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
   </section>
 
   <section class="block c-6" id="disk" aria-labelledby="h-disk">
     <div class="head"><h2 id="h-disk">Disk</h2><span class="aside">ClickHouse volume</span></div>
-    <p><span class="fig-num" style="font-size:var(--text-h2)">3.4</span> <span class="muted">of</span> <span class="d">5.6 TB</span> <span class="muted">used,</span> <span class="d">61 %</span></p>
+    <p class="disk-line"><span class="fig-num">3.4</span> <span class="muted">of</span> <span class="q">5.6<span class="unit">&nbsp;TB</span></span> <span class="muted">used,</span> <span class="q">61<span class="unit">&nbsp;%</span></span></p>
     <div class="gauge" role="img" aria-label="61 % used. History stops at 75 %, live at 80 %, inserts are refused at 85 %.">
       <div class="meter"><i style="width:61%"></i></div>
       <span class="g g1" style="left:75%"><span>75</span></span>
       <span class="g g2" style="left:80%"><span>80</span></span>
       <span class="g g3" style="left:85%"><span>85</span></span>
     </div>
-    <p class="cap" style="margin-top:0">Guards, in % used: at <span class="d">75</span> history stops, at <span class="d">80</span> live stops too, at <span class="d">85</span> ClickHouse refuses inserts.</p>
+    <p class="cap">Guards, in % used: at <span class="d">75</span> history stops, at <span class="d">80</span> live stops too, at <span class="d">85</span> ClickHouse refuses inserts.</p>
     <dl class="facts">
-      <dt>BigBrotr</dt><dd>0.3 TB <span class="unit">of the 3.4 TB used; the rest was on the volume before <code>init</code>, when 2.5 TB were free</span></dd>
-      <dt>growth</dt><dd>10.4 GB <span class="unit">per day, mean of the last 7 days</span></dd>
-      <dt>history stops</dt><dd>in about 77 days <span class="unit">near <span class="nowrap">2027-08-19</span></span> <span class="tag">estimate</span></dd>
-      <dt>full</dt><dd>in about 212 days <span class="tag">estimate</span></dd>
-      <dt>PostgreSQL</dt><dd>4.1 GB</dd>
+      <dt>BigBrotr</dt><dd>0.3<span class="unit">&nbsp;TB</span><span class="note">of the <span class="q">3.4<span class="unit">&nbsp;TB</span></span> used; the rest was on the volume before <code>init</code>, when <span class="q">2.5<span class="unit">&nbsp;TB</span></span> were free</span></dd>
+      <dt>growth</dt><dd>10.4<span class="unit">&nbsp;GB per day</span><span class="note">mean of the last <span class="q">7<span class="unit">&nbsp;days</span></span></span></dd>
+      <dt>history stops</dt><dd class="w">in about <span class="q">77<span class="unit">&nbsp;days</span></span>, near <span class="d">2027-08-19</span> <span class="tag">estimate</span></dd>
+      <dt>full</dt><dd class="w">in about <span class="q">212<span class="unit">&nbsp;days</span></span> <span class="tag">estimate</span></dd>
+      <dt>PostgreSQL</dt><dd>4.1<span class="unit">&nbsp;GB</span></dd>
     </dl>
     <p class="cap">Why: <code>bigbrotr status --why disk</code></p>
-    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a></div>
+    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
   </section>
 
   <section class="block" id="jobs" aria-labelledby="h-jobs">
     <div class="head"><h2 id="h-jobs">Jobs of <code>maintain</code></h2></div>
-    <table class="tbl rows">
+    <table class="tbl rows wide">
       <thead><tr><th>Job</th><th>State</th><th>Last run, UTC</th><th>Result</th><th>Next run</th></tr></thead>
       <tbody>
-        <tr><td class="lead"><code>backup</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-06-03</span> 01:00:04, 14 min 36 s</td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> done · increment <span class="d">17.6 GB</span> to <span class="d">file:///mnt/backup</span></td><td data-k="next"><span class="nowrap">2027-06-04</span> 01:00 UTC</td></tr>
-        <tr><td class="lead"><code>scrub</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-06-03</span> 03:40:02, 22 min 10 s</td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> done · day <span class="d">22</span> of <span class="d">30</span> · <span class="d">0</span> rows with a wrong id or signature</td><td data-k="next"><span class="nowrap">2027-06-04</span> 03:40 UTC</td></tr>
-        <tr><td class="lead"><code>compaction</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-06-02</span> 23:10:12, 30 min 53 s</td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> done · month <span class="d"><span class="nowrap">2027-05</span></span></td><td data-k="next" class="w">when <span class="d"><span class="nowrap">2027-04</span></span> has <span class="d">1.0 %</span> late rows (now <span class="d">0.4 %</span>)</td></tr>
-        <tr><td class="lead"><code>rebuild</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-05-21</span> 04:02:51, 2 min 10 s</td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg> done · <span class="d">0</span> insert days marked now</td><td data-k="next" class="w">when an insert day is marked</td></tr>
+        <tr><td class="lead"><code>backup</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-06-03</span> 01:00:04, 14<span class="unit">&nbsp;min</span> 36<span class="unit">&nbsp;s</span></td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg>done · increment <span class="q">17.6<span class="unit">&nbsp;GB</span></span> to <span class="d">file:///mnt/backup</span></td><td data-k="next"><span class="nowrap">2027-06-04</span> 01:00 UTC</td></tr>
+        <tr><td class="lead"><code>scrub</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-06-03</span> 03:40:02, 22<span class="unit">&nbsp;min</span> 10<span class="unit">&nbsp;s</span></td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg>done · day <span class="d">22</span> of <span class="d">30</span> · <span class="d">0</span> rows with a wrong id or signature</td><td data-k="next"><span class="nowrap">2027-06-04</span> 03:40 UTC</td></tr>
+        <tr><td class="lead"><code>compaction</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-06-02</span> 23:10:12, 30<span class="unit">&nbsp;min</span> 53<span class="unit">&nbsp;s</span></td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg>done · month <span class="d"><span class="nowrap">2027-05</span></span></td><td data-k="next" class="w">when <span class="d"><span class="nowrap">2027-04</span></span> has <span class="q">1.0<span class="unit">&nbsp;%</span></span> late rows (now <span class="q">0.4<span class="unit">&nbsp;%</span></span>)</td></tr>
+        <tr><td class="lead"><code>rebuild</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-05-21</span> 04:02:51, 2<span class="unit">&nbsp;min</span> 10<span class="unit">&nbsp;s</span></td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg>done · <span class="d">0</span> insert days marked now</td><td data-k="next" class="w">when an insert day is marked</td></tr>
         <tr><td class="lead"><code>prune</code></td><td class="state off r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>off</td><td data-k="last" class="w muted">never ran</td><td class="w br muted"><code>keep</code> is not set</td><td data-k="next" class="w">only by command: <code>bigbrotr prune</code></td></tr>
       </tbody>
     </table>
-    <div class="src"><span>PostgreSQL: jobs</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status#jobs">JSON</a></div>
+    <div class="src"><span>PostgreSQL: jobs</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status#jobs">JSON</a><span class="w">no SQL</span></div>
   </section>
 
   <section class="block" id="alarms" aria-labelledby="h-alarms">
     <div class="head"><h2 id="h-alarms">Alarms</h2><span class="aside">now and in the last 7 days · the same names as <code>bigbrotr doctor</code> and <code>/metrics</code></span></div>
     <h4>Now <span class="d">1</span></h4>
     <ul class="marks">
-      <li><span class="m warn"><svg class="sign warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">warning</span></span><div><p><b><code>clock_offset_high</code>, warning, since <span class="nowrap">2027-06-03</span> 08:51:20 UTC.</b> The clock of this host is <span class="d">140 ms</span> off; the limit is <span class="d">100 ms</span>. first_seen times can be off by that much.</p><p class="why">Ways forward: <code>timedatectl timesync-status</code> · <code>bigbrotr doctor</code></p></div></li>
+      <li><span class="m warn"><svg class="sign warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">warning</span></span><div><p><b><code>clock_offset_high</code>, warning, since <span class="d"><span class="nowrap">2027-06-03</span> 08:51:20 UTC</span>.</b> The clock of this host is <span class="q">140<span class="unit">&nbsp;ms</span></span> off; the limit is <span class="q">100<span class="unit">&nbsp;ms</span></span>. <code>first_seen</code> times can be off by that much.</p><p class="why ways">Ways forward:<code>timedatectl timesync-status</code><code>bigbrotr doctor</code></p></div></li>
     </ul>
-    <h4 style="margin-top:24px">Last 7 days <span class="d">3</span>, ended</h4>
-    <table class="tbl rows">
+    <h4>Last 7 days <span class="d">3</span>, ended</h4>
+    <table class="tbl rows wide">
       <thead><tr><th>Alarm</th><th>Severity</th><th>From, UTC</th><th>To</th><th class="num">Lasted</th><th>What happened</th></tr></thead>
       <tbody>
-        <tr><td class="lead"><code>role_down</code> <span class="unit">collect</span></td><td class="r"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg> problem</td><td data-k="from"><span class="nowrap">2027-06-03</span> 02:42:09</td><td data-k="to">03:25:14</td><td class="num" data-k="lasted">43 min 5 s</td><td class="w br">host restart; collect stopped at 02:40:09, and the rule waits <span class="d">2 min</span> before it raises the alarm. Sightings of that time are not recorded.</td></tr>
-        <tr><td class="lead"><code>live_lag_high</code></td><td class="r"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg> problem</td><td data-k="from"><span class="nowrap">2027-06-03</span> 03:30:20</td><td data-k="to">03:36:02</td><td class="num" data-k="lasted">5 min 42 s</td><td class="w br">p95 <span class="d">7.9 s</span> while collect caught up after the restart. The rule waits <span class="d">5 min</span> above <span class="d">5 s</span> before it raises the alarm.</td></tr>
-        <tr><td class="lead"><code>backup_stale</code></td><td class="r"><svg class="sign warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg> warning</td><td data-k="from"><span class="nowrap">2027-05-29</span> 03:14:22</td><td data-k="to"><span class="nowrap">05-30</span> 01:14:22</td><td class="num" data-k="lasted">22 h 0 min</td><td class="w br">the run of 05-29 failed: the backup place was full. The next run passed.</td></tr>
+        <tr><td class="lead"><code>role_down</code><span class="unit">&nbsp;collect</span></td><td class="r"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg>problem</td><td data-k="from"><span class="nowrap">2027-06-03</span> 02:42:09</td><td data-k="to"><span class="nowrap">2027-06-03</span> 03:25:14</td><td class="num" data-k="lasted">43<span class="unit">&nbsp;min</span> 5<span class="unit">&nbsp;s</span></td><td class="w br">host restart; <code>collect</code> stopped at <span class="d">02:40:09</span>, and the rule waits <span class="q">2<span class="unit">&nbsp;min</span></span> before it raises the alarm. Sightings of that time are not recorded.</td></tr>
+        <tr><td class="lead"><code>live_lag_high</code></td><td class="r"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg>problem</td><td data-k="from"><span class="nowrap">2027-06-03</span> 03:30:20</td><td data-k="to"><span class="nowrap">2027-06-03</span> 03:36:02</td><td class="num" data-k="lasted">5<span class="unit">&nbsp;min</span> 42<span class="unit">&nbsp;s</span></td><td class="w br">p95 <span class="q">7.9<span class="unit">&nbsp;s</span></span> while <code>collect</code> caught up after the restart. The rule waits <span class="q">5<span class="unit">&nbsp;min</span></span> above <span class="q">5<span class="unit">&nbsp;s</span></span> before it raises the alarm.</td></tr>
+        <tr><td class="lead"><code>backup_stale</code></td><td class="r"><svg class="sign warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg>warning</td><td data-k="from"><span class="nowrap">2027-05-29</span> 03:14:22</td><td data-k="to"><span class="nowrap">2027-05-30</span> 01:14:22</td><td class="num" data-k="lasted">22<span class="unit">&nbsp;h</span> 0<span class="unit">&nbsp;min</span></td><td class="w br">the run of <span class="d">2027-05-29</span> failed: the backup place was full. The next run passed.</td></tr>
       </tbody>
     </table>
-    <div class="src"><span>PostgreSQL: alarms</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status#alarms">JSON</a><span class="tag mock">mockup</span></div>
+    <div class="src"><span>PostgreSQL: alarms</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status#alarms">JSON</a><span class="w">no SQL</span></div>
   </section>
 </div>
 </main>

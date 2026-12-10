@@ -21,8 +21,9 @@
 <main id="main" class="wrap">
 <div class="title">
   <h1>This installation</h1>
+  <a class="twin" href="/v1/overview">JSON</a>
 </div>
-<p class="lede" style="margin-top:12px">BigBrotr collects Nostr events from <span class="d">2,104</span> relays and records where and when it saw each one, and how. Where it did not look, it says so.</p>
+<p class="lede">BigBrotr collects Nostr events from <span class="d">2,104</span> relays and records where and when it saw each one, and how. Where it did not look, it says so.</p>
 <ul class="inline sub">
   <li>BigBrotr <span class="d">0.4.0</span></li>
   <li>started <span class="d"><span class="nowrap">2027-05-12</span> 14:20 UTC</span></li>
@@ -31,12 +32,14 @@
 </ul>
 
 <section class="figs" aria-label="The installation in short">
-  <div><p class="fig-label">Events stored</p><p class="fig-num">216,317,536</p><p class="fig-sub">about <span class="d">9.9 M</span> new per day</p></div>
+  <div><p class="fig-label">Events stored</p><p class="fig-num">216,317,536</p><p class="fig-sub">about <span class="q">9.9<span class="unit">&nbsp;million</span></span> new per day</p></div>
   <div><p class="fig-label">Relays per event</p><p class="fig-num">4.46</p><p class="fig-sub">mean · median <span class="d">2</span> · aliases merged</p></div>
   <div><p class="fig-label">Relays connected</p><p class="fig-num">1,482</p><p class="fig-sub">of <span class="d">1,503</span> active · <span class="d">19,286</span> addresses known</p></div>
-  <div><p class="fig-label">Sightings per second</p><p class="fig-num">510</p><p class="fig-sub">1 min average</p></div>
+  <div><p class="fig-label">Sightings per second</p><p class="fig-num">510</p><p class="fig-sub"><span class="q">1<span class="unit">&nbsp;min</span></span> average</p></div>
 </section>
-<div class="src"><span>bb.event</span><span>bb.sighting</span><span>bb.relay</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><span class="tag mock">mockup</span></div>
+<div class="src"><span>bb.event</span><span>bb.sighting</span><span>bb.relay</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><a href="/v1/overview">JSON</a><details><summary>SQL</summary><pre>SELECT (SELECT count() FROM bb.event) AS events_stored,
+       (SELECT count() FROM bb.sighting) / events_stored AS relays_per_event,
+       (SELECT countIf(state = 'active') FROM bb.relay) AS relays_active;</pre></details></div>
 
 <div class="grid">
   <section class="block" id="rate" aria-labelledby="h-rate">
@@ -77,35 +80,35 @@ ORDER BY relays;</pre></details><span class="tag mock">mockup</span></div></figu
     <table class="tbl dense">
       <thead><tr><th>State</th><th class="num">Addresses</th><th>What BigBrotr does</th></tr></thead>
       <tbody>
-        <tr><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><a href="relays.html">active</a></td><td class="num">1,503</td><td class="w">collects, checks every 5 min</td></tr>
+        <tr><td class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><a href="relays.html">active</a></td><td class="num">1,503</td><td class="w">collects, checks every <span class="q">5<span class="unit">&nbsp;min</span></span></td></tr>
         <tr><td class="state part"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><a href="/relays?state=flaky">flaky</a></td><td class="num">212</td><td class="w">collects, retries with backoff</td></tr>
-        <tr><td class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><a href="/relays?state=down">down</a></td><td class="num">389</td><td class="w">reconnects slowly, no new history</td></tr>
+        <tr><td class="state down"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><a href="/relays?state=down">down</a></td><td class="num">389</td><td class="w">reconnects slowly, no new history</td></tr>
         <tr><td class="state off"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><a href="/relays?state=dormant">dormant</a></td><td class="num">812</td><td class="w">no connection, one check a day</td></tr>
         <tr><td class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><a href="/relays?state=candidate">candidate</a></td><td class="num">214</td><td class="w">not checked yet</td></tr>
-        <tr><td class="w"><a href="/relays?state=alias">alias</a></td><td class="num">15,904</td><td class="w">the same relay as another address: never connected</td></tr>
-        <tr><td class="w"><a href="/relays?state=expired">expired</a></td><td class="num">247</td><td class="w">candidate that failed 5 times</td></tr>
-        <tr><td class="w"><a href="/relays?state=blocked">blocked</a></td><td class="num">5</td><td class="w">blocked by the operator</td></tr>
+        <tr><td class="state plain nolens"><a href="/relays?state=alias">alias</a></td><td class="num">15,904</td><td class="w">the same relay as another address: never connected</td></tr>
+        <tr><td class="state plain nolens"><a href="/relays?state=expired">expired</a></td><td class="num">247</td><td class="w">candidate that failed <span class="d">5</span> times</td></tr>
+        <tr><td class="state plain nolens"><a href="/relays?state=blocked">blocked</a></td><td class="num">5</td><td class="w">blocked by the operator</td></tr>
       </tbody>
     </table>
-    <div class="src"><span>bb.relay</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><details><summary>SQL</summary><pre>SELECT state, count() FROM bb.relay GROUP BY state;</pre></details></div>
+    <div class="src"><span>bb.relay</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><a href="/v1/relays/counts">JSON</a><details><summary>SQL</summary><pre>SELECT state, count() FROM bb.relay GROUP BY state;</pre></details></div>
   </section>
 
   <section class="block c-6" id="collect" aria-labelledby="h-collect">
-    <div class="head"><h2 id="h-collect">What it collects</h2><span class="aside">from <code>bigbrotr.toml</code></span></div>
+    <div class="head"><h2 id="h-collect">What it collects</h2><span class="aside">from <code>bigbrotr.toml</code>, loaded <span class="d"><span class="nowrap">2027-06-03</span> 03:25:14 UTC</span></span></div>
     <dl class="facts">
-      <dt>relays</dt><dd>discovered <span class="unit">from the record, the seed file and the operator</span></dd>
+      <dt>relays</dt><dd>discovered<span class="unit">&nbsp;from the record, the seed file and the operator</span></dd>
       <dt>networks</dt><dd>clearnet, tor</dd>
-      <dt>since</dt><dd><span class="nowrap">2026-01-01</span> <span class="unit">history goes back to here</span></dd>
-      <dt>levels</dt><dd><ul><li>lean <span class="unit">by default</span></li><li>full <span class="unit">kinds</span> 0, 1, 3, 10002</li><li>meta <span class="unit">kind</span> 7</li><li>skip <span class="unit">ephemeral, kinds</span> 20000–29999</li></ul></dd>
-      <dt>provenance</dt><dd>all <span class="unit">every sighting; off from <span class="nowrap">2027-05-18</span> 10:00 to <span class="nowrap">2027-05-22</span> 16:30 UTC</span></dd>
+      <dt>since</dt><dd><span class="nowrap">2026-01-01</span><span class="unit">&nbsp;history goes back to here</span></dd>
+      <dt>levels</dt><dd><ul><li>lean<span class="unit">&nbsp;by default</span></li><li>full<span class="unit">&nbsp;kinds</span> 0, 1, 3, 10002</li><li>meta<span class="unit">&nbsp;kind</span> 7</li><li>skip<span class="unit">&nbsp;ephemeral, kinds</span> 20000–29999</li></ul></dd>
+      <dt>provenance</dt><dd>all<span class="unit">&nbsp;every sighting</span><span class="note">off from <span class="d"><span class="nowrap">2027-05-18</span> 10:00</span> to <span class="d"><span class="nowrap">2027-05-22</span> 16:30 UTC</span></span></dd>
     </dl>
-    <div class="src"><span>configuration loaded <span class="nowrap">2027-06-03</span> 03:25:14 UTC</span><a href="/v1/config">JSON</a></div>
+    <div class="src"><span>bigbrotr.toml</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><a href="/v1/config">JSON</a><span class="w">no SQL</span></div>
   </section>
 </div>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.4.0</span></b> · read-only · served by <code>serve</code> on <span class="d">127.0.0.1:7070</span></p>
-  <p>as of <span class="d"><span class="nowrap">2027-06-03</span> 09:14:03 UTC</span> · <a href="/docs">API docs</a></p>
+  <p>as of <span class="d"><span class="nowrap">2027-06-03</span> 09:14:03 UTC</span> · this page as JSON: <a href="/v1/overview"><code>/v1/overview</code></a> · <a href="/docs">API docs</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>

@@ -49,7 +49,7 @@ a:hover, a.is-hover { color: var(--accent-strong); text-decoration-thickness: 2p
 
 /* Mono is the record: a value that BigBrotr stored or measured. The text face is the words about it.
    Mono has two weights, 400 and 600, and never takes the tracking of a heading. */
-code, kbd, samp, pre, .d, .num, .fig-num {
+code, kbd, samp, pre, .d, .q, .num, .fig-num {
   font-family: var(--font-mono);
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
