@@ -86,22 +86,23 @@ Decides: R-33.
 ```toml
 [census.publish]
 enabled = true
-relays = ["wss://relay.damus.io", "wss://nos.lol"]   # where 30166, 10166, 10002 and the kind 0 go; required
+relays = ["wss://relay.damus.io", "wss://nos.lol"]   # where 30166, 10166, 10002 and the kind 0 are pushed
 # extended = false                                  # true: also publish the extended tags
 # vantage = "auto"                                  # g of the 10166: "auto", a 2-character geohash, or "" for none
 # key_file = "/run/secrets/nip66_key"              # sign with this key instead of identity_key
 ```
 
 - **The key.** Events are signed by `identity_key` (`BIGBROTR_IDENTITY_KEY_FILE`), the installation's one name on the network, or by the file of `key_file` for a user who already runs a public monitor key ([census.md#keys](census.md#keys)). A missing key file is an error (exit 2) that prints the command that makes it. The probe key never signs NIP-66.
-- **The setting.** Nothing is published without `enabled = true` (P12), so a key file alone never starts publishing. `enabled = true` without `relays` is an error (exit 2).
+- **The setting.** Nothing is published without `enabled = true` (P12), so a key file alone never starts publishing. Before v0.9 `enabled = true` without `relays` is an error (exit 2). From v0.9 `relays` may be empty when `"relay"` is in `[serve] surfaces`: the events are then only served by the relay interface ([own events](#own-events)); with neither it is an error.
 - **The kind 0** comes from the `[identity]` table: only when `[identity] name` is set ([monitor identity](#monitor-identity)).
-- Events go only to `[census.publish] relays`, through the dial guard, and never over a connection with an unverified certificate.
+- Events are pushed only to `[census.publish] relays`, through the dial guard, and never over a connection with an unverified certificate; from v0.9 they are also served to a `REQ` by the signing key ([own events](#own-events)).
 - `config check` shows what will go out:
 
 ```
 $ bigbrotr config check
   changed  [census.publish] enabled = false → true
   effect   census publishes NIP-66: yes
+  served   the relay interface answers REQ by npub16277…af3ram (from v0.9, with "relay" in [serve] surfaces)
   key      identity_key (BIGBROTR_IDENTITY_KEY_FILE) · npub16277…af3ram
   relays   wss://relay.damus.io, wss://nos.lol (2) · strictest max_event_tags 2000
   30166    every 4 h per relay, or on change, at most 1/h · about 10,800 events/day at 1,800 relays
@@ -230,7 +231,7 @@ Each 30166 carries `["expiration", <created_at + 3 × frequency>]` (NIP-40); wit
 
 - The event of a relay that is no longer up disappears from relays that support NIP-40, and readers can ignore it after that time. This fixes W6 with an existing NIP.
 - With the liveness rule of [readers](#readers), it lets a reader tell "relay not reached" (its event expired while the monitor publishes for other relays) from "monitor dead" (no fresh 30166 at all).
-- The tag is on every 30166, also on the copy sent to a publish relay that does not declare NIP-40. This is a conscious deviation from NIP-40, which says clients SHOULD NOT send expiration events to such relays. Why: on a relay without NIP-40 the event stays valid and is only kept longer, and readers apply the liveness rule of [readers](#readers) and ignore an expired event themselves. A copy without the tag would be a second signed event, with another id, for the same relay and time ([outbox](#outbox)). The write probe, which publishes nothing for readers, follows NIP-40 ([census.md#write-probe](census.md#write-probe)). `config check` still warns when a publish relay does not declare NIP-40; the user chooses the relays.
+- The tag is on every 30166, also on the copy sent to a publish relay that does not declare NIP-40. This is a conscious deviation from NIP-40, which says clients SHOULD NOT send expiration events to such relays. Why: on a relay without NIP-40 the event stays valid and is only kept longer, and readers apply the liveness rule of [readers](#readers) and ignore an expired event themselves. A copy without the tag would be a second signed event, with another id, for the same relay and time ([own events](#own-events)). The write probe, which publishes nothing for readers, follows NIP-40 ([census.md#write-probe](census.md#write-probe)). `config check` still warns when a publish relay does not declare NIP-40; the user chooses the relays.
 - An alias or blocked relay gets no new event; its old one expires. No NIP-09 deletion is sent.
 
 Release: v0.5.
@@ -326,25 +327,35 @@ Decides: R-37.
 Release: v0.5.
 Decides: C-CEN-13, C-CEN-14.
 
-<a id="outbox"></a>
-## The path of a published event
+<a id="own-events"></a>
+## Own events and their delivery
+
+Every event that the installation signs for the network is an *own event*: NIP-66 (30166, 10166, the kind 10002 and kind 0 of the signing key) and, from v0.10, NIP-85 (30382, kind 5 deletions and the kind 0 of the service key, [nip85.md#signing](nip85.md#signing)). One PostgreSQL table, `own_events`, keeps them with their exact bytes ([data.md#postgresql](data.md#postgresql)), and they leave in two ways, the same for every publication and both off by default (P12):
+
+- **Pushed** to the relays that the operator lists for that publication (`[census.publish] relays`, `[rank.publish] relays`; default empty: the program never chooses where to publish), by the delivery rules below.
+- **Served**, from v0.9, by the installation's relay interface to a `REQ` whose `authors` names one of the installation's signing keys, under the access rules of the archive relay ([api.md#archive-relay](api.md#archive-relay)).
 
 ```mermaid
 flowchart LR
   R[round results in relay_latest] --> B[nip66 builder]
   B -->|tag set changed, or 4 h; max 1/h| S[sign with identity_key]
-  S --> O[(outbox, PostgreSQL: exact bytes)]
+  K[rank run] -->|changed assertions| S2[sign with the service key]
+  S --> O[(own_events, PostgreSQL: exact bytes)]
+  S2 --> O
   O -->|LISTEN/NOTIFY| D[deliverer]
-  D -->|EVENT| P[publish relays]
+  D -->|EVENT| P[listed relays]
   P -->|OK true| D
   D -->|timeout or OK false: retry 1, 5, 30 min| O
+  O -->|REQ by a signing key| A[relay interface, v0.9]
 ```
 
-- The census role holds the key and signs: `identity_key`, or the file of `[census.publish] key_file`.
-- The outbox stores the exact signed bytes, so a retry delivers the same event (same id), never a re-dated one. Each publish relay has its own `sent_at` and last answer.
-- Retries at 1, 5 and 30 minutes, then every 30 minutes. After 28,800 s an undelivered event is dropped from the outbox. A newer signed event with the same kind and `d` drops the older undelivered one, because a relay keeps only the newest version of an addressable event.
+- The census holds the identity key (or the file of `[census.publish] key_file`) and signs NIP-66; maintain derives the service key and signs NIP-85.
+- **One event per address.** The table keeps the newest event per signing key and address: `kind:d` of a replaceable or addressable event (`d` = `''` for 10166, 10002 and kind 0). A kind 5 of NIP-85 takes the address that it deletes. A newer event of an address replaces the older one and drops its undelivered sends, because a relay keeps only the newest version. An event leaves the table only when a newer event or a deletion replaces it, or when its `expiration` has passed (the census removes those every round); never because it was delivered or because a delivery gave up.
+- **Delivery** to each listed relay has its own row in `own_event_send`: `sent_at`, the last answer, the attempts. Exact bytes, so a retry delivers the same event (same id), never a re-dated one. Retries at 1, 5 and 30 minutes, then every 30 minutes. A send of a NIP-66 event gives up after 28,800 s (its values are then too old); a send of a NIP-85 event does not give up while the event is in the table. At most 10 events per second go to one relay (start value). A relay that answers `rate-limited:` or `auth-required:` gets the next try by the retry steps. Through the dial guard, never over a connection with an unverified certificate.
+- **Served** events are read from `own_events`, never from `events`: own events are not rows of `events` or `sightings`. A copy that the collector later fetches from a relay is stored as any event of the network.
+- The write probe's test events are not own events: they are probes, signed by the probe key, sent to the probed relay only and never served, under the rules of [census.md#write-probe](census.md#write-probe). The probe key's kind 0 belongs to the write probe too.
 
-Release: v0.5.
+Release: v0.5 (pushed: the table, delivery, NIP-66); v0.9 (served); v0.10 (NIP-85).
 Decides: C-CEN-13.
 
 <a id="announcement"></a>
@@ -368,7 +379,7 @@ Decides: C-CEN-15, R-37.
 <a id="monitor-identity"></a>
 ## Kind 0 and kind 10002
 
-- **Kind 10002:** yes, with the `[census.publish] relays` marked `write`. It tells readers where to find the 30166 events.
+- **Kind 10002:** when `[census.publish] relays` is not empty, with those relays marked `write`. It tells readers where to find the 30166 events.
 - **Kind 0:** only when the user sets `[identity] name` ([census.md#identity](census.md#identity)). Content: `name`, `nip05` when set, and an `about` that names BigBrotr, the operators page and the `[identity] contact`. No invented name on the user's behalf (P12).
 - **Probe key kind 0:** when the write probe is on, a kind 0 for the probe key says only "BigBrotr write probe" and never names the identity key ([census.md#write-probe](census.md#write-probe)).
 
@@ -379,7 +390,7 @@ Decides: C-CEN-17.
 ## How readers behave
 
 - **Old reader** (knows only today's NIP-66): unchanged. It reads `d`, `n`, `rtt-*` (medians over 24 h, measured from the place of the 10166 `g`), `N`, `R`, `g` (the first `g` is the location; absent for a relay behind a CDN), `t`, `l`, and the NIP-11 content. It ignores `c`, `expiration` and any extended tag. NIP-40 relays drop expired events, which only removes stale data. The root slash in `d` is the form most monitors already write.
-- **New reader, monitor liveness:** a monitor is alive when its newest 30166, for any relay, is younger than 2 × the `frequency` of its 10166. Why the margin: a monitor that publishes its relays in one batch, or whose delivery retries (1, 5 and 30 min, [outbox](#outbox)) delay a batch, would otherwise read as dead for minutes in each cycle. The data that proves it already exists; nothing new is published for it.
+- **New reader, monitor liveness:** a monitor is alive when its newest 30166, for any relay, is younger than 2 × the `frequency` of its 10166. Why the margin: a monitor that publishes its relays in one batch, or whose delivery retries (1, 5 and 30 min, [own events](#own-events)) delay a batch, would otherwise read as dead for minutes in each cycle. The data that proves it already exists; nothing new is published for it.
 - **New reader, relay liveness:** for a monitor that is alive, a 30166 that has not expired means the relay was up at `created_at`; an expired 30166 means this monitor has not reached the relay since then; a missing one is no claim. For a monitor that is not alive, no claim about any relay: a dead monitor never turns every relay into "down".
 - **New reader, detail:** read the `c` tags first, then the value tags of the checks with `ok`.
 - **Reader of the extended tags:** the four rules of [extended tags](#extended).

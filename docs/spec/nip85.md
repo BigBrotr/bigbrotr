@@ -1,6 +1,8 @@
-# NIP-85: the assertions of the ranking
+# NIP-85: user assertions
 
-BigBrotr computes a personalized PageRank from the seed keys the user declares ([statistics.md#rank](statistics.md#rank)) and stores every run first. Publication is a second, optional step: when the user turns it on, the census publishes NIP-85 user assertions for the top keys of the latest converged run, signed by a service key of their own. Nothing is published without the key and the explicit setting (P12, [product.md](product.md)).
+BigBrotr computes a personalized PageRank from the seed keys that the user declares, and measured counts for each key ([statistics.md#rank](statistics.md#rank), [statistics.md#author-counts](statistics.md#author-counts)). This file fixes how an installation publishes them as NIP-85 user assertions. The publication is off by default. When it is on, the daily run signs the assertions of the floor set whose content changed and keeps them as own events, with their exact bytes ([nip66.md#own-events](nip66.md#own-events)). They leave by the two ways of every own event: pushed to the relays that the operator lists, and served by the installation's relay interface to a `REQ` by the service key (P12, [product.md](product.md#outbound)).
+
+The assertions say two kinds of things, and the service key's kind 0 says which is which: measured counts of this record (`followers`, `first_created_at`, `post_cnt`, `reply_cnt`, `reactions_cnt`, `reports_cnt_recd`, `reports_cnt_sent`), and one opinion, `rank`, the point of view of the seeds. The words "global", "trust", "reputation" and "spam score" are not used for any of them.
 
 <a id="today"></a>
 ## Today's NIP-85
@@ -11,10 +13,10 @@ From NIP-85 as read on 2026-12-10 (`nostr-protocol/nips`, file `85.md`, last cha
 - Kind 30382 declares the result tags `rank` (an integer normalised to 0 to 100), `followers`, `first_created_at`, `post_cnt`, `reply_cnt`, `reactions_cnt`, `zap_amt_recd`, `zap_amt_sent`, `zap_cnt_recd`, `zap_cnt_sent`, `zap_avg_amt_day_recd`, `zap_avg_amt_day_sent`, `reports_cnt_recd`, `reports_cnt_sent`, `t`, `active_hours_start`, `active_hours_end`.
 - "Service providers MUST use different service keys for distinct algorithms, including a key per user when the algorithm is personalized to that user's point of view or settings."
 - Kind 10040 is the user's list of preferred providers: per `kind:tag`, the service key and a relay hint. The user publishes it, not the provider.
-- Providers SHOULD update an assertion as fast as new information arrives, but only when its content changes.
+- Providers SHOULD update an assertion as fast as new information arrives, but only when its content changes. Providers MAY limit access, for example with paid relays.
 - `p`, `e` and `a` tags equal to the `d` tag MAY carry a relay hint to the subject's home relay.
 - Providers SHOULD sign a kind 0 for each service key that says who controls the key and what the current version of the algorithm is.
-- The text says nothing about expiration.
+- The text does not say: what a missing assertion means, which subjects to cover, how to ask for one subject, how `rank` is scaled beyond "0 to 100", what each count includes (which kinds are a post; reactions received or sent), or anything about expiration.
 
 Release: none (reference).
 
@@ -25,52 +27,209 @@ Decides: —
 
 ```toml
 [rank]
-seeds = ["npub1…", "npub1…"]     # required: no seeds, no ranking
+seeds = ["npub1…"]                 # required: no seeds, no rank
 
-[census.nip85]
-enabled = true
-top = 1000                       # the K keys of the newest converged run with the highest score
+[rank.publish]
+enabled = true                     # sign and keep the NIP-85 assertions of each run
+relays = []                        # push them to these relays; empty: served only, by the relay interface
 ```
 
-- **The key.** Assertions are signed by `nip85_key` (`BIGBROTR_NIP85_KEY_FILE`, a file in `secrets/` under the rules of the other secrets, [security.md#secrets](security.md#secrets)), never by `identity_key` or the probe key. `bigbrotr key new nip85` makes it; nothing makes it by default. `enabled = true` without the key file is an error (exit 2) that prints that command. The separation rule holds: `nip85_key`, `identity_key`, `probe_key` and the key of `[census.publish] key_file` are four different keys, and `config check` refuses two equal ones.
-- **One key is one algorithm.** NIP-85 asks for a key per algorithm and per point of view. Here the algorithm is "personalized PageRank over kind 3 follows with this seed list": when `[rank] seeds` differs from the seeds of the last published run, `config check` warns "the published view changes meaning: the seeds changed since run N; make a new service key with `bigbrotr key new nip85`". The warning does not block, so the user decides. `rank_runs.service_key` keeps the key that signed each run ([statistics.md#rank](statistics.md#rank)).
-- **The setting.** Nothing is published without `enabled = true`, so a key file alone never starts publishing. Assertions go to `[census.publish] relays`; `enabled = true` with that list empty is an error (exit 2). The NIP-66 setting `[census.publish] enabled` is independent: either can be on alone.
-- Events go only through the dial guard, never over a connection with an unverified certificate, and through the outbox of [nip66.md#outbox](nip66.md#outbox): exact signed bytes, the same retries, one deliverer.
-- `config check` shows what will go out:
+- **The secret.** `nip85_key` (`BIGBROTR_NIP85_KEY_FILE`, a file in `secrets/` under the rules of the other secrets, [security.md#secrets](security.md#secrets)) is 32 random bytes. It never signs: every service key is derived from it ([The service key](#service-key)). `bigbrotr key new nip85` makes it; nothing makes it by default. `enabled = true` without the file is an error (exit 2) that prints that command. Only maintain reads it.
+- **The setting.** Nothing is signed without `enabled = true`, so the file alone never starts the publication. `enabled = true` without `[rank] seeds` is an error (exit 2). `relays` may be empty only when `"relay"` is in `[serve] surfaces`: else no event would reach a reader, and that is an error (exit 2).
+- **Relays not your own.** `config check` warns for each listed relay that is not the operator's own (its NIP-11 `pubkey`, as the census last read it, is neither the identity key nor the key of `[identity] contact`), with the size of the floor set of the last run: the first push sends all of it.
+- **The key of the view.** The service key follows from the secret, the algorithm version and the hash of the seed list. A change of seeds gives a new service key with no new secret. `config check` says so, because every reader that named the old key in its kind 10040 must change it.
+- `config check` states where the events go:
 
 ```
 $ bigbrotr config check
-  changed  [census.nip85] enabled = false → true
-  effect   census publishes NIP-85 user assertions: yes
-  key      nip85_key (BIGBROTR_NIP85_KEY_FILE) · npub1x8q4…7kd2
-  seeds    3 keys · sha256 5c1e…90ab · same as published run 412
-  relays   wss://relay.damus.io, wss://nos.lol (2)
-  30382    top 1000 of the newest converged run, daily, only when a rank changes
-  kind 0   the service key describes the algorithm and its seeds
+  changed  [rank.publish] enabled = false → true
+  effect   maintain signs NIP-85 assertions of the floor set after each run: yes
+  secret   nip85_key (BIGBROTR_NIP85_KEY_FILE) · mode 0600
+  seeds    1 key · sha256 1093…6d96 · algorithm 1
+  service  npub1yp8md5mpm0nx3vsq6ca9pql56au8l9fzr5x8sk5mvwtdv6wtqmwq… (new: the seeds differ from run 412)
+  served   the relay interface answers REQ by the service key (access private: NIP-42 with a pubkey of the tokens file, or a token)
+  pushed   none ([rank.publish] relays is empty)
+  floor    81,855 keys above the uniform score in run 412
+```
+
+With a relay that is not the operator's own:
+
+```
+  pushed   wss://relay.example.org (1) · first push 81,855 events, about 49 MB (estimate) · then the daily change set
+warning: bigbrotr.toml:31:10: [rank.publish] relays[0] = "wss://relay.example.org" is not your own relay (its NIP-11 pubkey is not the identity key or [identity] contact): the floor set of run 412 is 81,855 events; ask its operator first
 ```
 
 Release: v0.10.
 
 Decides: —
 
+<a id="service-key"></a>
+## The service key
+
+One service key stands for one view: one algorithm version and one seed list. It is derived, never stored:
+
+```
+salt      = "bigbrotr/nip85/1"                    (16 bytes, ASCII)
+ikm       = the 32 bytes of nip85_key
+info      = view (1 byte) || version (2 bytes, big-endian) || value (32 bytes) || counter (1 byte)
+            view    = 0x01: a view by a seed list; value = seeds_hash
+            version = the algorithm version of the run (rank_runs.algorithm; 1 now)
+            counter = 0x00, then 0x01, … until the result is a valid secret key
+secret    = HKDF-SHA256(salt, ikm, info, 32 bytes)   (RFC 5869: extract with the salt, then one expand block)
+service   = the BIP-340 x-only public key of secret
+seeds_hash = SHA-256 of the seed keys, each 32 bytes, sorted in byte order, duplicates removed (rank_runs.seeds_hash)
+```
+
+A result is a valid secret key when it is not zero and below the order of secp256k1; the next counter byte is tried otherwise (the chance of a second try is about 3.7 × 10⁻³⁹ per derivation). HKDF is written on `sha2` with HMAC-SHA256 in the code of `core::sign`: no new dependency. The view byte keeps a later view type (a per-user view, [statistics.md#later](statistics.md#later)) from ever giving the key of a seed list.
+
+Test vectors (`nip85::derivation_vectors`, computed with a Rust implementation of the rule above, checked against RFC 5869 test case 1):
+
+| `nip85_key` | Seeds (hex) | `seeds_hash` | Version | Service key |
+|---|---|---|---|---|
+| `00…01` (31 zero bytes, then `01`) | `3bf0c63f…aefa459d` | `1093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d96` | 1 | `204fb6d361dbe668b200d63a5083f4d7b87f95221d0c785a5b6396d669cb06dc` |
+| the same | the same | the same | 2 | `82f3ddbcd07eaa378a0285c3cd8ae901ca8c22c056d8cdd4ab6ef74a5d09d642` |
+| the same | `3bf0c63f…aefa459d`, `82341f88…fbfbe6a2` | `d15fb12ca128dadeef556b7b9781762af9e45f167b577cbe56e6bd03dea9e536` | 1 | `e9b568f65de3a3e34f688b6d5b349afd51b55dd69f29ef59fe7bc9f232a4ee6e` |
+| `7f4c11e9a0b5d2c3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b` | `3bf0c63f…aefa459d`, `82341f88…fbfbe6a2` | `d15fb12c…dea9e536` | 1 | `f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004` |
+
+The full seeds are `3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d` and `82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2`. The `info` of the first row is `0100011093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d9600`; every row takes counter `0x00`. The vector file `crates/core/tests/data/nip85-derivation.json` holds the four rows with the secrets.
+
+What changes the service key: a new `nip85_key`, other seeds, a new algorithm version. Nothing else: a new run with the same seeds keeps the key, so a reader's kind 10040 stays valid across runs. `rank_runs.service_key` keeps the key of each run while publication is on ([statistics.md#rank](statistics.md#rank)).
+
+Release: v0.10.
+
+Decides: —
+
+<a id="signing"></a>
+## The assertions of a run
+
+After each converged run with `[rank.publish] enabled = true`, maintain makes the own events of the view (service key S, [The service key](#service-key)), in one PostgreSQL transaction:
+
+1. For each key of the floor set of the run ([The floor](#floor)), in `position` order, it builds the tags of [What an assertion holds](#events) from the `rank` row of the key. When an own event of S at the address `30382:<S>:<key>` holds exactly these tags, nothing happens. Else it signs a new kind 30382: `pubkey` S, `created_at` = T of the run (the first second of the day after `rank_runs.as_of`, [statistics.md#rank](statistics.md#rank)), the tags, `content` `""`, a BIP-340 signature by `core::sign`. The new event replaces the stored one.
+2. For each key whose assertion is stored but that is not in the floor set of the run, it signs a kind 5 (NIP-09) by S with the tags `["a","30382:<S>:<key>"]` and `["k","30382"]`, `created_at` = T. The deletion takes the place of the assertion among the own events; a later assertion of the same key takes it back, with a later `created_at` than the deletion, so relays that applied the deletion accept it.
+3. It signs the kind 0 of S ([The service key's kind 0](#kind-0)) when its content changed: each run, because it names the cut.
+
+Nothing is signed when it is read. An own event keeps its bytes until a newer event of its address replaces it, so the event served and the event pushed are one event, with one id. T grows with each run; two runs at one `as_of` with one view give equal scores ([statistics.md#rank](statistics.md#rank)) and so sign nothing new. A new view (other seeds, a new algorithm version, a new `nip85_key`) has another service key: its first run signs the whole floor set and removes the own events of the earlier view from the table. Copies already pushed stay on those relays; the old key's kind 0 names its last cut.
+
+**Cost** (Rust, `secp256k1` 0.31 and `sha2`, one thread of the development VM, measured): building, hashing and signing one assertion with all nine tags takes 17.3 µs, and the event is 604 B; verification by a reader 22.8 µs. The first run of a view signs the whole floor set: on the test corpus with 10 seeds 81,855 events, about 1.4 s of one core and about 49 MB in PostgreSQL (estimate: the measured floor × 17.3 µs and × 604 B). The daily change set is not measured; the staging instance reports it in the v0.10 exit ([../EXIT.md#v0.10](../EXIT.md#v0.10)).
+
+Release: v0.10.
+
+Decides: —
+
+<a id="serve"></a>
+## Served and pushed
+
+Both ways are those of every own event ([nip66.md#own-events](nip66.md#own-events)).
+
+**Served** (the relay interface of v0.9, [api.md#archive-relay](api.md#archive-relay)), only when `"relay"` is in `[serve] surfaces`. A filter whose `authors` names S reads the own events of S, under the access rules and limits of the archive relay:
+
+| Filter | Answer |
+|---|---|
+| `{"kinds":[30382],"authors":[S],"#d":[k1,…]}` | the stored assertion of each `kᵢ` that has one, at most 500 values (the relay's `max_limit`) |
+| `{"kinds":[30382],"authors":[S]}` (no `#d`) | the whole stored floor set in one answer, or the first `limit` events when the filter has a `limit`, newest `created_at` first |
+| `{"kinds":[5],"authors":[S]}` | the stored deletions |
+| `{"kinds":[0],"authors":[S]}` | the kind 0 of S |
+
+Why the floor set is one answer: many assertions share one `created_at` (the first run of a view gives it to all of them), so a client cannot page them with `until`, and a cap of 500 would hide the rest. The set is bounded by the run (81,855 events on the test corpus, measured) and the stream by the slow-consumer rule of the relay (1 MiB). A floor-set answer holds one of 2 slots per instance (start value); a third waits up to 10 s, then gets `CLOSED` with `"rate-limited: floor set busy"` (start value). A key with no stored assertion (below the floor, or not in the graph) gets no event: no `EVENT`, then `EOSE`; the kind 0 says what absence means. The NIP-11 document lists NIP-85 in `supported_nips` while own events of a service key are stored.
+
+**Pushed** to `[rank.publish] relays`, only when the list is not empty: each new own event of S goes to each listed relay by the delivery rules of own events (exact bytes, retries, pacing, the dial guard). A first push of the test corpus floor set is 81,855 events, about 49 MB, about 2.3 h per relay at the pacing of 10 events per second (estimates).
+
+No `expiration` tag on either way: a key that leaves the floor set gets its deletion, and a served answer always holds the stored set.
+
+Release: v0.10.
+
+Decides: —
+
 <a id="events"></a>
-## What is published
+## What an assertion holds
 
-| Event | Content | When |
-|---|---|---|
-| Kind 30382, one per key of the top K | `["d", <pubkey hex>]`, `["rank", <percentile>]` (the integer percentile of the run, 0 to 100), `["expiration", <created_at + 259200>]`; `content` empty | after each converged run: for a key whose `rank` value changed, or whose published assertion expires within 24 h |
-| Kind 0 of `nip85_key` | `name`: "BigBrotr rank" and the `[identity] name` when set; `about`: "Personalized PageRank (alpha 0.85) over kind 3 follows, from the point of view of <n> seed keys (sha256 <hash>), computed by BigBrotr <version> on the record of one installation; not a measure of trust" | when publication starts, and when the seeds or the algorithm version change |
+A kind 30382 of this installation holds these tags, in this order; values are decimal strings with no sign and no leading zero. Each count is exact, named for what it counts, and never a verdict. A tag whose value is not known (no stored event of the key) is left out; a count of 0 is written.
 
-Rules:
+| Tag | Value | From | Caveat (also in the kind 0) |
+|---|---|---|---|
+| `d` | the subject pubkey, 64 lowercase hex | — | — |
+| `rank` | the scaled rank of the run, 0 to 100 ([statistics.md#rank](statistics.md#rank)): 0 at or below the uniform score 1/n, 100 at the largest score of the run, linear in the logarithm between | `rank.rank` of the run | an opinion: personalized PageRank from the seeds of the kind 0, over the kind 3 lists stored at the cut |
+| `followers` | the number of distinct authors whose kind 3 at the cut lists the subject: in-edges of the run's graph | `rank.followers` (`follow_span` at the cut) | only lists this installation stored; lists of bots and follow-all lists count; self-follows do not |
+| `first_created_at` | the smallest `created_at` of the subject's stored events, kind 1059 left out | `rank.first_ca` (`author_counts`, `ins ≤ as_of`) | self-declared by the author and can be set back; only stored events |
+| `post_cnt` | stored kind 1 events of the subject that have no `e` tag | `rank.posts` | only stored events; events of a kind stored at `meta` count in neither `post_cnt` nor `reply_cnt` |
+| `reply_cnt` | stored kind 1 events of the subject with at least one `e` tag (NIP-10 replies and mentions by `e`) | `rank.replies` | as `post_cnt` |
+| `reactions_cnt` | reactions received: stored kind 7 events of other authors whose last `p` tag is the subject (NIP-25) | `rank.reactions_recd` | received, not sent: the NIP does not say which, and the kind 0 says this one; reactions of bots count |
+| `reports_cnt_recd` | stored kind 1984 events of other authors with a `p` tag that names the subject (NIP-56) | `rank.reports_recd` | a report is a claim of its author, not a finding |
+| `reports_cnt_sent` | stored kind 1984 events of the subject | `rank.reports_sent` | as above |
 
-- Only `rank` is published. The other tags of kind 30382 are counts of this record (`followers`), or numbers that BigBrotr does not verify (`zap_amt_recd` from receipts, [statistics.md#zap-month](statistics.md#zap-month)); none is published.
-- No assertion without a converged run: a run that did not converge publishes nothing, and the last published events stay until they expire.
-- A key that leaves the top K gets no new event; its last assertion expires after 3 days. Expiration is not in NIP-85; it is the rule of [nip66.md#expiration](nip66.md#expiration) (3 × the publishing interval of 1 day), so an assertion that is no longer computed, or whose provider stopped, disappears from relays that support NIP-40. No NIP-09 deletion is sent.
-- A stated deviation: NIP-85 says to update only when the contents change; an unchanged rank is signed again once its assertion is within 24 h of its expiration, at most every 2 days per key. Without it a stopped installation would leave its last ranks on relays for ever, and a reader could not tell them from current ones.
-- No `p` tag with a relay hint and no kind 10002 of the service key: the user's kind 10040 names the relay where the assertions are, and the NIP makes both optional.
-- At most K + 1 events per day (estimate: K = 1,000 start value), against millions for every ranked key: P12 exists to keep the network's data undiluted.
+No other tag. No zap tag: receipt amounts are unverified ([statistics.md#zap-month](statistics.md#zap-month)). No `p` relay hint: the reader's kind 10040 names the relay.
 
-Tests: `nip85::assertions_verify` (every published event verifies and has exactly the tags above), `nip85::only_changed_ranks` (a second run with the same ranks publishes nothing until the 24 h renewal), `nip85::no_run_no_publish`, `nip85::key_separation` (`config check` refuses `nip85_key` equal to the identity key), `nip85::seed_change_warns`.
+Example, signed with the fourth derivation vector as the service key (counts invented for the example):
+
+```json
+{"id":"6bb08f90ad84cc65e4145737e549a830a2cd92aeb4ee08e928f3412ac132b915","pubkey":"f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004","created_at":1796860800,"kind":30382,"tags":[["d","3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"],["rank","23"],["followers","86415"],["first_created_at","1600012345"],["post_cnt","2345"],["reply_cnt","345"],["reactions_cnt","12345"],["reports_cnt_recd","4"],["reports_cnt_sent","0"]],"content":"","sig":"2e3dedbbe08a435de68f7f1f24b5deddb544043d57b346fd6a6947143d3e86be948c40c1f6cd2499b2a41af27c8059e1268d0672e384dd798ecf368393412abb"}
+```
+
+The test `nip85::event_vector` builds the tags of this example, checks the id, and checks that the signature verifies.
+
+Release: v0.10.
+
+Decides: —
+
+<a id="floor"></a>
+## The floor
+
+The floor set of a run is every key whose score is above the uniform score 1/n, where n is the number of nodes of the run (start value). Measured on the test corpus with 10 seeds: 81,855 of 6,728,225 nodes (`rank_runs.floor`). Only these keys have an assertion; the kind 0 states the floor and its meaning: "absent means below this floor from these seeds, or not in the stored graph". A top-N set is not published: a client that treats absent keys as strangers would mark the rest of the network as unknown. The rank of any key of the graph, above the floor or not, is on the author document and page ([api.md#res-author](api.md#res-author)).
+
+Release: v0.10.
+
+Decides: —
+
+<a id="kind-0"></a>
+## The service key's kind 0
+
+Signed after each run with the assertions. Its `content` is this JSON object, with the values of the run (an example for run 412):
+
+```json
+{
+  "name": "BigBrotr rank · seeds 1093b285",
+  "about": "NIP-85 assertions published by one BigBrotr installation. Controlled by npub1q8u0…k2xd (the installation's identity key; [identity] name: Example Observatory). Algorithm 1: personalized PageRank, alpha 0.85, over the kind 3 follow lists that this installation stored, from 1 seed key (seeds sha256 1093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d96: npub18mcvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsgyumg0). Cut: kind 3 versions with created_at before 2026-12-10T00:00:00Z and stored by insert day 2026-12-09. Graph: 6728225 nodes, 6201110 with a stored list, 527115 with no out-edge (their mass returns to the seeds), 50676898 edges. rank: 0 at or below 1/n, 100 at the largest score of the run, floor(100 × ln(n × score) / ln(n × largest score)) between. Floor: the 81855 keys above 1/n have an assertion; absent means below this floor from these seeds, or not in the stored graph. Tags: rank is an opinion from these seeds; followers = authors whose stored kind 3 at the cut lists the key; first_created_at = smallest created_at of stored events (self-declared); post_cnt = stored kind 1 without an e tag; reply_cnt = stored kind 1 with an e tag; reactions_cnt = kind 7 received (last p tag); reports_cnt_recd and reports_cnt_sent = kind 1984 events naming the key or by it. Counts are of this record only, at the cut. Not a measure of trust or reputation.",
+  "website": "https://bigbrotr.com/nip85/1"
+}
+```
+
+- `name` names the view by the first 8 hex characters of `seeds_hash`; `about` holds who controls the key (the identity key's npub, and `[identity] name` when set), the algorithm and its version, the seeds (up to 20 npubs; more are listed by count and hash), the cut, the coverage of the graph, the scale, the floor and the definition of each tag (NIP-85 appendix 1).
+- `website` is the page of the documentation site for algorithm 1; the page is a constant of the release and never changes for version 1.
+- The kind 0 names the identity key and never signs with it. The separation rule of [security.md#secrets](security.md#secrets) holds: no service key equals the identity key, the probe key or the `key_file` key.
+
+Release: v0.10.
+
+Decides: —
+
+<a id="readers"></a>
+## For a user: this installation as a provider
+
+The documentation page "Use this installation as your NIP-85 provider" holds this text:
+
+> An installation with NIP-85 publication on gives kind 30382 assertions for the keys above its floor. To let your client use them, add the service key and a relay URL to your kind 10040, one tag per value you want. `bigbrotr key show` prints the service key. The relay URL is one of two:
+>
+> - **Served:** the address of the installation's own relay interface, for example `wss://observatory.example.org/relay`. Use it when your client can reach the installation.
+> - **Pushed:** one of the relays of `[rank.publish] relays`, for example `wss://relay.example.org`. Use it when the installation is not reachable from the internet.
+>
+> Both hold the same events, with the same ids. In the example the installation serves its own events:
+>
+> ```json
+> {"kind": 10040, "tags": [
+>   ["30382:rank", "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004", "wss://observatory.example.org/relay"],
+>   ["30382:followers", "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004", "wss://observatory.example.org/relay"]
+> ], "content": ""}
+> ```
+>
+> The rank is the point of view of the installation's seeds, named in the kind 0 of the service key; it is not your own point of view. A key with no assertion is below the floor that the kind 0 states. When the operator changes the seeds, the service key changes: update your kind 10040. A private installation serves only readers that it admits (NIP-42 with a pubkey of its tokens file). The installation keeps no record of who asked.
+
+Release: v0.10.
+
+Decides: —
+
+<a id="tests"></a>
+## Tests
+
+`nip85::derivation_vectors` (the four rows of [The service key](#service-key) and RFC 5869 test case 1); `nip85::event_vector` (the example event: tags, id, a signature that verifies); `nip85::changed_only` (two runs of a fixture graph: the second signs only the keys whose tags changed or that entered the floor; the others keep their stored bytes); `nip85::leave_floor_deletes` (a key that leaves the floor gets a kind 5 with its `a` tag that replaces its assertion; when it comes back its `created_at` is later than the deletion); `nip85::served_equals_pushed` (on a replay relay, the pushed events equal the events served by `#d` and by author, byte for byte); `nip85::floor_set_complete` (the answer by author holds exactly the floor set, beyond 500 events); `nip85::no_event_below_floor` (a key below the floor, a key outside the graph and a malformed `#d` value give `EOSE` with no event); `nip85::off_signs_nothing` (with `enabled = false` no own event of a service key is written); `nip85::key_separation` (`config check` refuses a `nip85_key` file equal to the identity, probe or `key_file` key); `nip85::seed_change_new_key` (other seeds give another service key and a `config check` line).
 
 Release: v0.10.
 

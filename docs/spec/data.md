@@ -16,7 +16,7 @@ Where a number comes from:
 | Engine | Its only job | What it holds | What it never does |
 |---|---|---|---|
 | ClickHouse 26.8 | Store of record and read engine | The record, the locators, the statistics, the census | Coordinate: no cursors, no locks, no transactions across tables |
-| PostgreSQL 18 | Coordination | Relay and host registry, cursors, epochs, ids that wait for a body, jobs, checkpoints, outbox | Hold events or answer analysis questions |
+| PostgreSQL 18 | Coordination | Relay and host registry, cursors, epochs, ids that wait for a body, jobs, checkpoints, own events | Hold events or answer analysis questions |
 
 There is no third engine. No RocksDB, no DuckLake, no Parquet store. Parquet and JSONL are export formats only ([#export](#export)).
 
@@ -87,7 +87,7 @@ Decides: —
 | `job`, `derived`, `marked_day`, `level_raise` | PostgreSQL | coordination | a job; a checkpoint of a derived table; an insert day to rebuild; a derived table to rebuild after a level raise ([statistics.md#level-raise](statistics.md#level-raise)) | — | — | v0.1, v0.3, v0.2, v0.3 |
 | `invariant_day`, `repeats` | PostgreSQL | coordination | the invariant checks of one closed insert day ([#write-chain](#write-chain)); the harm counters of one record partition: rows known to repeat a stored key, and the last prune since its last compaction ([#compaction](#compaction)) | — | — | v0.3 |
 | `migration_announce`, `part_snapshot`, `backup_proof` | PostgreSQL | coordination | a migration that waits for the schema lock; one active part of a record table, as maintain saw it at its last daily snapshot; the last proof of one backed-up table partition ([#postgresql](#postgresql)) | — | — | v0.3 |
-| `outbox`, `outbox_send` | PostgreSQL | coordination | a signed event to publish; its delivery to one relay | — | — | v0.5 |
+| `own_events`, `own_event_send` | PostgreSQL | coordination | an event that this installation signed, pushed and served ([nip66.md#own-events](nip66.md#own-events)); its delivery to one listed relay | 1 per signing key and address | — | v0.5 |
 | `governor`, `relay_status` | PostgreSQL | coordination | the flow state of collect; the socket, flow, connection and refusal state of one relay, with its day counters | 1 row; 1 per relay | — | v0.2 |
 | `alert_state` | PostgreSQL | coordination | the state of each alert rule and the last delivery to `notify_url` and `heartbeat_url` ([flow.md#alerts](flow.md#alerts)) | 1 per rule | — | v0.3 |
 
@@ -1063,15 +1063,20 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
   PRIMARY KEY (tbl, kind)
 );
 
-CREATE TABLE outbox (                    -- signed NIP-66 events, exact bytes
-  id      bytea PRIMARY KEY,             -- event id
-  event   bytea NOT NULL,                -- the exact signed JSON; a retry sends the same bytes
-  created timestamptz NOT NULL,
-  expires timestamptz NOT NULL           -- created + max-age (28,800 s): then dropped if undelivered
+CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes
+  pubkey     bytea NOT NULL,             -- the signing key: identity or key_file (NIP-66), a service key (NIP-85)
+  addr       text NOT NULL,              -- 'kind:d' of the address; a NIP-85 kind 5 holds the address it deletes
+  id         bytea NOT NULL UNIQUE,      -- event id
+  kind       integer NOT NULL,
+  created_at bigint NOT NULL,
+  event      bytea NOT NULL,             -- the exact signed JSON; a retry and a REQ send the same bytes
+  expiration bigint,                     -- the NIP-40 tag, when present: removed after it
+  send_until timestamptz,                -- NIP-66: created + 28,800 s, then undelivered sends give up; NULL: no limit
+  PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );
 
-CREATE TABLE outbox_send (               -- one row per (event, publish relay)
-  event       bytea REFERENCES outbox(id) ON DELETE CASCADE,
+CREATE TABLE own_event_send (            -- one row per (event, listed relay)
+  event       bytea REFERENCES own_events(id) ON DELETE CASCADE,
   relay_url   text NOT NULL,
   sent_at     timestamptz,
   answer      text,                      -- last OK or CLOSED answer, or 'timeout'
@@ -1186,7 +1191,7 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: the cursors stay behind and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`); v0.3 (`endpoint`, `candidate`, `relay_state_log`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `migration_announce`, `part_snapshot`, `backup_proof`); v0.4 (`import_id`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`outbox`, `outbox_send`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`); v0.3 (`endpoint`, `candidate`, `relay_state_log`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `migration_announce`, `part_snapshot`, `backup_proof`); v0.4 (`import_id`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`own_events`, `own_event_send`)
 
 `host` holds only its identity columns, and its key (`id`) and `name` are settled at the v0.2 close and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 
@@ -1429,7 +1434,8 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.sample` | scan | `id, created_at, kind, relay_url, session, claim, outcome, asked_at, ins` | one row per `samples` key (`FINAL`, per partition), the relay as canonical URL (v0.3) |
 | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deleted, …` | winner per author ([#current-state](#current-state)), from `current` |
 | `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of`, and `relay_url` for a table with a relay column | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
-| `bb.rank`, `bb.rank_runs` | scan | `pubkey, score, percentile` with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
+| `bb.rank`, `bb.rank_runs` | scan | `pubkey, position, rank, score, followers` and the counts at the cut, with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
+| `bb.follow_span`, `bb.mutes`, `bb.author_counts` | scan, key | the edges with their spans; mute edges; the counts per key summed over `ins`, with `as_of` | v0.10 ([statistics.md#follow-span](statistics.md#follow-span)) |
 | `bb.derived_state` | scan | `tbl, done_ins, epoch, canon, canon_removed, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months |
 
 Rules:
@@ -1465,7 +1471,7 @@ GROUP BY relay_url, method, access, src
 COMMENT 'Which relays had event {id}, by method, access and source, first seen when. Reads about ten rows.';
 ```
 
-Release: v0.3 (the base views, `bb.presence_of`, `bb.sample`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses); v0.8 and v0.10 (the views of their statistics tables, `bb.rank`, `bb.rank_runs`). The views are settled at v0.7: from then a change keeps every existing column; frozen at v1.0.
+Release: v0.3 (the base views, `bb.presence_of`, `bb.sample`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses); v0.8 and v0.10 (the views of their statistics tables, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs`). The views are settled at v0.7: from then a change keeps every existing column; frozen at v1.0.
 
 Decides: —
 
@@ -1568,6 +1574,8 @@ Decides: C-DATA-8, R-18, R-31, R-44 (release of the JSONL import)
   sessions/part-0000.parquet                         # transitions, samples, checks, docs the same way; from v0.10 follows, rank, rank_runs
   events/month=2026-09/part-0000.parquet …
   sightings/month=2026-09/part-0000.parquet …
+  follows/part-0000.parquet  follow_span/part-0000.parquet …   # v0.10: the edge tables
+  rank/part-0000.parquet  rank_runs/part-0000.parquet         # v0.10
 ```
 
 ```json
@@ -1598,8 +1606,9 @@ Rules:
 - `level`, `method` and `access` are written as text, not as enum numbers. `schema_version` is only in `MANIFEST.json`: the Parquet files carry no custom metadata (the ClickHouse writer has no setting for it).
 - ClickHouse writes the Parquet files with its defaults: ZSTD level 3, row groups of at most 1 M rows and 512 MiB, strings as UTF-8, `FixedString` as `FIXED_LEN_BYTE_ARRAY`. `import` refuses invalid UTF-8 as intake does ([collect.md#verification](collect.md#verification)): DuckDB refuses such a file.
 - Two exports of the same filter and cut by the same ClickHouse version are byte-identical (measured, study Parquet types). Export then import gives the same rows, `sig` included (exit test).
+- **Edge tables (v0.10).** `follows` (`dst`, `src`: one row per current follow) and `follow_span` (every column: one row per (kind 3 version, followed key) with `t_from`, `t_to`, `list`, `ins`, `tags_known`, plus the version rows with the zero key) are written in full with every export that the installation can fill, keys as 64 lowercase hex, so graph tools read them with no join ([statistics.md#follow-span](statistics.md#follow-span)). `follow_span` is split into files of at most 1 M rows; about 124 M rows for the test corpus (estimate). `--after` exports the whole tables again: they are rebuilt, not appended. `import` reads neither: derived tables are computed again by the importing installation ([api.md#export](api.md#export)).
 
-Release: v0.4
+Release: v0.4; the edge tables v0.10
 
 Decides: C-DATA-17, R-02
 

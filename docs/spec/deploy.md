@@ -496,7 +496,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 | What | How | When |
 |---|---|---|
 | ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `transitions` and `retention` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
-| PostgreSQL (registry, cursors, jobs, outbox, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
+| PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
 | Secrets and keys | never in a backup | — |
@@ -709,7 +709,7 @@ A person alone with an installation for a year must learn about a full disk, a d
 - **Without `notify_url`** no alert leaves the host; without `heartbeat_url` nobody learns that the host is down. `status` and `doctor` name each one that is off on their `setup` line.
 
 <a id="setup-gaps"></a>
-**Setup gaps.** Four parts of an installation are choices of the operator that the default install leaves open: the backup target, `notify_url`, `heartbeat_url` and, from v0.10, the seeds of the ranking (`[rank] seeds`, [config.md#rank](config.md#rank)). A missing one is a setup gap, not a fault: `status` and `doctor` print it on their own `setup` line, and `status --json` gives each with the steps that close it. A gap never sets the verdict or a `doctor` warning. Without this rule the default install would answer `warn` for ever and hide a real warning. With every part set, the line is not printed.
+**Setup gaps.** Four parts of an installation are choices of the operator that the default install leaves open: the backup target, `notify_url`, `heartbeat_url` and, from v0.10, the seeds of the ranking (`[rank] seeds`, [config.md#rank](config.md#rank)); its line reads "ranking off: set [rank] seeds, for example your own key". A missing one is a setup gap, not a fault: `status` and `doctor` print it on their own `setup` line, and `status --json` gives each with the steps that close it. A gap never sets the verdict or a `doctor` warning. Without this rule the default install would answer `warn` for ever and hide a real warning. With every part set, the line is not printed.
 
 ```
 setup     backup none · notify off · heartbeat off

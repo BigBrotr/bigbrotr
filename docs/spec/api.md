@@ -263,7 +263,7 @@ The text that a command prints for people is a rendering of its document and not
 | `bigbrotr.stats.events/1`, `.replication/1`, `.active_authors/1`, `.delay/1`, `.deletions/1`, `.overlap/1`, `.relay/1` | one statistics question | `bigbrotr stats events`, `replication`, `active-authors`, `deletions`, `overlap`, `relay <url>` (v0.4); `stats delay` (v0.5) | `GET /v1/stats/…` | page or object ([Statistics](#res-stats)) |
 | `bigbrotr.stats.arrival_spread/1`, `.id_checks/1`, `.deletion_compliance/1`, `.no_holder_left/1`, `.selective_absence/1` | one analytics question | `bigbrotr stats arrival-spread`, `id-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` (v0.8) | `GET /v1/stats/…` | page ([Statistics](#res-stats)) |
 | `bigbrotr.stats.relay_reach/1`, `.zaps/1` | relay reach; zap receipt amounts | `bigbrotr stats relay-reach`, `zaps` (v0.10) | `GET /v1/stats/relay-reach`, `/v1/stats/zaps` | page ([Statistics](#res-stats)) |
-| `bigbrotr.rank/1` | the newest converged ranking run and its keys | `bigbrotr rank` (v0.10) | `GET /v1/rank` | page ([Rank](#res-rank)) |
+| `bigbrotr.rank/1` | the newest converged ranking run and its keys; or an estimate from one key by walks | `bigbrotr rank`, `bigbrotr rank --from <key>` (v0.10) | `GET /v1/rank`, `GET /v1/rank?from=<pubkey>` | page ([Rank](#res-rank)) |
 | `bigbrotr.checks/1` | the checks of one relay | `bigbrotr relay show <url> --checks [--since 30d]` (v0.3: the `open` and `read` checks); `bigbrotr relay check <url>` (v0.5: the rows of that run) | `GET /v1/relays/{relay}/-/checks` | page |
 | `bigbrotr.docs/1` | the NIP-11 versions of one relay | — | `GET /v1/relays/{relay}/-/docs` | page |
 | `bigbrotr.relay_counts/1` | relays per state, health, network or country | — | `GET /v1/relays/counts` | object |
@@ -396,11 +396,11 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `GET /v1/relays/{relay}/-/checks` | checks of the relay over time | `checks` | v0.3 (`open`, `read`); v0.5 (every check) |
 | `GET /v1/relays/{relay}/-/docs`, `…/-/docs/{sha256}` | NIP-11 document versions, one version | `docs` | v0.5 |
 | `GET /v1/coverage?…` | history coverage of the collected relays, per relay or per month | `coverage_month`, `coverage_span`, registry | v0.4 |
-| `GET /v1/authors/{pubkey}` | current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month, rank | `current`, `author_kind`, `follows`, `relay_list`, `write_relay_span`, `author_relay`, `relay_declared`, `by_author`, `coverage_span`, `retention`, `sightings`; `rank`, `rank_runs` | v0.4; `rank` v0.10 |
+| `GET /v1/authors/{pubkey}` | current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month; rank with its run and the counts beside it, follows gained and lost | `current`, `author_kind`, `follows`, `relay_list`, `write_relay_span`, `author_relay`, `relay_declared`, `by_author`, `coverage_span`, `retention`, `sightings`; `rank`, `rank_runs`, `mutes`, `follow_span` | v0.4; `rank`, `counts`, `follows_change` v0.10 |
 | `GET /v1/stats/events`, `/replication`, `/active-authors`, `/delay`, `/deletions`, `/overlap`, `/relays/{relay}` | one statistics question | the tables of [Statistics](#res-stats) | v0.4; `delay`, `arrival_delay` and `removals` v0.5 |
 | `GET /v1/stats/arrival-spread`, `/id-checks`, `/deletion-compliance`, `/no-holder-left`, `/selective-absence` | one analytics question | the v0.8 tables of [Statistics](#res-stats) | v0.8 |
-| `GET /v1/stats/relay-reach`, `/zaps` | relay reach; zap receipt amounts (unverified) | `relay_reach`, `zap_month` | v0.10 |
-| `GET /v1/rank?…` | the keys of the newest converged run, by score, with the run | `rank`, `rank_runs` | v0.10 |
+| `GET /v1/stats/relay-reach`, `/zaps` | relay reach; zap receipt amounts (unverified) | `relay_reach`, `zap_month`, `zap_signer_month` | v0.10 |
+| `GET /v1/rank?…` | the keys of the newest converged run, by position, with the run; with `from`, an estimate from one key by walks | `rank`, `rank_runs`; `follow_span` at the run's cut | v0.10 |
 | `GET /v1/status` | state of the roles, the verdict, the setup gaps, lag, governor, memory, disk, backup, alerts (operator) | PostgreSQL status rows, `alert_state` | v0.3 |
 | `GET /v1/config` | loaded configuration without secrets, derived values, hash per role (operator) | PostgreSQL, the file | v0.3 |
 | `GET /openapi.json`, `GET /docs` | OpenAPI 3.1 schema, HTML reference | — | v0.6 |
@@ -712,12 +712,19 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
                   { "url": "wss://paid.example.net", "marker": "write", "seen_90d": 0, "expected_90d": 0, "share_90d": null, "reason": "not_covered" } ],
   "found_on": [ { "url": "wss://relay.damus.io", "events": 1771, "declared": true, "declared_share": 0.62 }, … ],
   "months": [ { "month": "2026-11", "events": 61 }, … ],
-  "rank": { "percentile": 97, "score": 3.1e-6, "run": { "run": 412, "ended": "2027-03-02T04:11:09Z", "seeds_hash": "5c1e…90ab", "nodes": 2140311, "edges": 50676158, "passes": 61, "converged": true } },
+  "rank": { "rank": 41, "score": 3.1e-6, "position": 20518,
+            "run": { "run": 412, "as_of": "2026-12-09", "seeds": ["npub18mcv…umg0"], "seeds_hash": "1093…6d96", "nodes": 6728225,
+                     "listed": 6201110, "dangling": 527115, "edges": 50676898, "passes": 80, "converged": true } },
+  "counts": { "as_of": "2026-12-09", "followers": 1873, "muted_by": 12, "reports_recd": 3, "reports_sent": 0,
+              "posts": 1102, "replies": 101, "reactions_recd": 4210, "first_created_at": 1672531201 },
+  "follows_change": { "since": "2026-11-09", "gained": 41, "lost": 9 },
   "as_of_ms": 1796812937104
 }
 ```
 
-- `rank` (v0.10) is `null` with a `rank_state` of `"no seeds"` (no `[rank] seeds`), `"no converged run"`, or `"not in the graph"` (the key follows no one and no one follows it); the run is always printed with the number ([statistics.md#rank](statistics.md#rank)).
+- `rank` (v0.10) is the scaled rank (0 to 100), the score and the position of the newest converged run ([statistics.md#rank](statistics.md#rank)); the run is always printed with the number: its cut, its seeds, and the coverage of the graph (`nodes`, `listed`, `dangling`, `edges`). It is `null` with a `rank_state` of `"no seeds"` (no `[rank] seeds`), `"no converged run"`, `"over the memory bound"`, or `"not in the graph"` (the key follows no one and no one follows it).
+- `counts` (v0.10) are measured, at the cut of the same run: `followers` (in-edges of the run's graph), `muted_by` (current public kind 10000 lists, `mutes`), reports received and sent, posts, replies, reactions received and the first `created_at` (`author_counts`, [statistics.md#author-counts](statistics.md#author-counts)). They exist with no seeds too: then their cut is the last closed day and `followers` comes from `follows`.
+- `follows_change` (v0.10): follows gained and lost in the last 30 days (start value), from `follow_span` ([statistics.md#follow-span](statistics.md#follow-span)); only the kind 3 versions this installation stored count.
 - `profile` is `null` when no kind 0 is stored; `follows` and `relay_list` are `null` when no kind 3 or kind 10002 is stored at `full` or `lean`.
 - `gift_wrap_key` is true when every stored event of the key is a kind 1059 gift wrap: such a key is not an author, and it is in no author statistic ([statistics.md#author-kind](statistics.md#author-kind)). The document still shows its kinds.
 - **The outbox check** (`seen_90d`, `expected_90d`, `share_90d`), for each relay R of the current `relay_list` with no marker or `write`, computed directly for this one author: `expected_90d` counts the author's events with `created_at` in the last 90 days (`by_author`) whose kind is not in the `restricted` set, for which R was a declared write relay at `created_at` (the list version of that time, [statistics.md#write-relay-span](statistics.md#write-relay-span)), whose `created_at` lies inside a covered window of R (`coverage_span`) and not below a retention horizon of R (`retention`). `seen_90d` counts those of them with a sighting on R (the `sightings` key). `share_90d = seen_90d / expected_90d`. When `expected_90d` is 0 the share is `null` and `reason` says why: `not_collected`, `not_covered` (no covered window holds the events: a refused or live-only relay, AUTH to read), `below_retention`, `no_events` (the author published nothing there in 90 days), or `not_declared_for_writes` (a `read` relay). Why each condition: a relay the installation did not cover, or that keeps less than 90 days, would read as a low share for reasons that are not the author's client.
@@ -749,7 +756,7 @@ Statistics resources are named by the question, with readable columns. The stora
 | `/v1/stats/no-holder-left` | `stats no-holder-left` | events that no audited holder still has | `month`, `kind`, `events`, `none_left`, `caused`, `not_audited` | `no_holder_left` | v0.8 |
 | `/v1/stats/selective-absence` | `stats selective-absence` | author-selective absence: expected events missing on a relay | `month`, `relay`, `kind`, `expected`, `refused_or_never`, `removed`, `audited`, `stated_limit` (the limit of condition 5 that the relay's current NIP-11 document states, read at request time; `null` when none); and `authors`, the cells that pass the read thresholds | `selective_absence`, `selective_absence_author` | v0.8 |
 | `/v1/stats/relay-reach` | `stats relay-reach` | availability and latency of each relay from this installation, never one score | `relay`, `network`, `days`, `reachable_s`, `unreachable_s`, `unknown_s`, `refused_s`, `availability`, `checks`, `open_ms_p50`, `read_ms_p50`, `latency_values` | `relay_reach` | v0.10 |
-| `/v1/stats/zaps` | `stats zaps` | receipt amounts (unverified) by receiver, zapped event or stated sender | `month`, `target_type` (`p`, `e`, `P`), `target`, `receipts`, `msat`, `invalid`, `repeated`, `"verified": false` | `zap_month` | v0.10 |
+| `/v1/stats/zaps` | `stats zaps` | receipt amounts (unverified) by receiver, zapped event or stated sender | `month`, `target_type` (`p`, `e`, `P`), `target`, `receipts`, `msat`, `msat_median`, `invalid`, `repeated`, `implausible`, `self` (count, msat), `receiver_signed` (count, msat), `top10_signer_share` of the period, `"verified": false` | `zap_month`, `zap_signer_month` | v0.10 |
 
 Parameters, with the words of [Conventions](#conventions): `since`, `until` (days or months of `created_at`), `month` (one month: `month=2026-11` equals `since=2026-11&until=2026-11`), `kinds`, `relay`, `period` (`day`, `week`, `month` where the question has periods), `count_by` (replication only: `seen_at_any_time`, `held_at_last_audit`, `content_groups`), `as_of` (an insert day, [Citing a number](#cut)), `limit`, `cursor`. A parameter of a question that does not take it is `400 invalid-filter`. The CLI flags are the same words.
 
@@ -813,7 +820,22 @@ Decides: —
 <a id="res-rank"></a>
 ### Rank
 
-`GET /v1/rank` (v0.10): the keys of the newest converged run ([statistics.md#rank](statistics.md#rank)), highest score first. Parameters: `limit`, `cursor`, `min_percentile`, `pubkey` (one key: one item and the run, the twin of `bigbrotr rank <pubkey>`). The document starts with the run (`run`, `started`, `ended`, `seeds`, `seeds_hash`, `follows_as_of`, `nodes`, `edges`, `passes`, `l1`, `converged`, `published`: whether NIP-85 assertions of this run went out, with the service key), then `items` of `{pubkey, score, percentile}`. With no seeds: `404 not-found` with the text "no ranking: `[rank] seeds` is not set" and the config link. With seeds and no converged run yet: `503 index-incomplete` with the last run row. `bigbrotr rank` prints the same document; `bigbrotr rank <pubkey>` prints one item and the run.
+`GET /v1/rank` (v0.10): the keys of the newest converged run ([statistics.md#rank](statistics.md#rank)), by `position`. Parameters: `limit`, `cursor`, `min_rank`, `pubkey` (one key: one item and the run, the twin of `bigbrotr rank <pubkey>`). The document starts with the run (`run`, `as_of`, `started`, `ended`, `seeds`, `seeds_hash`, `algorithm`, `nodes`, `listed`, `dangling`, `edges`, `old_lists`, `passes`, `l1`, `converged`, `floor`, `max_score`, and `service_key` when NIP-85 publication is on), then `items` of `{pubkey, position, rank, score, followers}`. With no seeds: `404 not-found` with the text "no ranking: set `[rank] seeds`, for example your own key" and the config link. With seeds and no converged run yet, or a graph over the memory bound: `503 index-incomplete` with the last run row and the reason. `bigbrotr rank` prints the same document; `bigbrotr rank <pubkey>` prints one item and the run.
+
+`GET /v1/rank?from=<pubkey>` (v0.10): the personalized PageRank from that one key over the graph of the newest converged run, estimated by the walk rule of [statistics.md#rank](statistics.md#rank). The same key and run give the same document. It needs a converged run, not seeds of its own choosing: with no run it answers as above. A key that is not a node of the graph: `404 not-found` "not in the graph of run N". At most 2 at once per instance (start value); a third gets `429 rate-limited` with `Retry-After`. Parameters: `limit` (default 100, at most 1,000).
+
+```json
+{
+  "format": "bigbrotr.rank/1",
+  "from": "3bf0c63f…aefa459d",
+  "method": "estimate by 1000000 walks",
+  "error": "median relative error of the score 0.5% at scores of 0.001 or more, 5.4% from 0.00001 (measured on the test corpus graph)",
+  "run": { "run": 412, "as_of": "2026-12-09", "nodes": 6728225, "edges": 50676898 },
+  "visits": 6657805,
+  "items": [ { "pubkey": "3bf0c63f…aefa459d", "position": 1, "rank": 100, "score": 0.1783 },
+             { "pubkey": "82341f88…fbfbe6a2", "position": 2, "rank": 81, "score": 0.0094 }, … ]
+}
+```
 
 Release: v0.10.
 
@@ -859,7 +881,7 @@ $ curl -s http://localhost:7070/v1/meta
   "provenance": [ { "from_day": "2026-01-02", "to_day": null, "mode": "all" } ],
   "levels": { "default": "full", "rules": { "encrypted": "lean", "20000-29999": "skip" } },
   "imports": [ { "src": 1, "name": "export:staging", "day": "2027-01-12" } ],
-  "surfaces": { "api": true, "web": true, "census": "full", "geo": false, "relay": false, "search": "disabled", "nip66": false, "nip85": false, "rank": "no seeds" },
+  "surfaces": { "api": true, "web": true, "census": "full", "geo": false, "relay": false, "search": "disabled", "nip66": false, "nip85": "off", "rank": "no seeds" },
   "collection": { "roles": ["collect", "census"], "scope": "registry", "relays": null },
   "statistics": { "complete_to": "2026-12-09" },
   "budget": { "max_rows_to_read": 20000000, "max_time_ms": 5000 },
@@ -867,7 +889,7 @@ $ curl -s http://localhost:7070/v1/meta
 }
 ```
 
-`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`; `search` is `disabled`, `building`, `ready` or `lagging`; `rank` is `"no seeds"`, `"no converged run"` or `"ready"`; `nip66` and `nip85` say whether publication is on. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`.
+`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`; `search` is `disabled`, `building`, `ready` or `lagging`; `rank` is `"no seeds"`, `"no converged run"`, `"over the memory bound"` or `"ready"`; `nip66` says whether NIP-66 publication is on; `nip85` is `"off"`, `"served"`, `"pushed"` or `"served and pushed"`. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`.
 
 `/v1/meta` holds no host names, paths, relay lists or resource values. In `public` mode it is served to anonymous requests with the anonymous budget; in `private` mode it needs a token like every resource. The page `/about` renders it ([web.md](web.md#about)).
 
@@ -1201,7 +1223,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; one row per transition: `bb.transition` | ms | v0.5 |
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.sample` | ms | v0.8 |
-| Relay reach; zap receipt amounts (unverified); the ranking and its runs | `bb.relay_reach(days)`, `bb.zap_month`, `bb.rank`, `bb.rank_runs` | ms | v0.10 |
+| Relay reach; zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.relay_reach(days)`, `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | ms | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |
 | Which relays had an event, first seen when | `bb.sightings_of(id)` | ms | v0.3 |
@@ -1333,7 +1355,7 @@ exports/2026-11/
 | JSONL events | Exactly the signed event, nothing more. `lean` and `meta` events are not written to JSONL, because they are not valid Nostr events; the command counts them. |
 | JSONL provenance | A separate `sightings.jsonl`, joined by id: `{"id", "relay", "method", "first_seen_ms"}`. No field is added to the event. |
 | Checksums | SHA-256 and BLAKE3 per file, in the manifest and in `SHA256SUMS`. |
-| Graph | From v0.10 the folder also holds `follows/part-0000.parquet`, `rank/part-0000.parquet` (the newest converged run) and `rank_runs/part-0000.parquet`, when the installation has them (q-97). `import` reads none of them: they are derived, and the importing installation computes its own. |
+| Graph | From v0.10 the folder also holds the edge tables `follows/part-0000.parquet` (`dst`, `src`: the current edges) and `follow_span/part-*.parquet` (every column: the history of each edge, with the version rows), and `rank/part-0000.parquet` (the newest converged run) and `rank_runs/part-0000.parquet`, when the installation has them (q-97); keys as 64 lowercase hex. No page draws the graph: these files are for graph tools. `import` reads none of them: they are derived, and the importing installation computes its own. |
 
 ```json
 {
@@ -1400,7 +1422,7 @@ Decides: C-API-19, C-API-20 (replaced: the official server with the `reader` use
 <a id="archive-relay"></a>
 ## Archive relay
 
-`serve` runs a read-only Nostr relay at `ws://host:7070/relay`: same port, same token, the root path stays with the web interface. It serves only `full` events.
+`serve` runs a read-only Nostr relay at `ws://host:7070/relay`: same port, same token, the root path stays with the web interface. It serves only `full` events, and the installation's own events ([nip66.md#own-events](nip66.md#own-events)).
 
 | Message | Behaviour | Limit |
 |---|---|---|
@@ -1423,6 +1445,14 @@ Conformance rules:
 - The live tail is the arrival walk of the core ([Following new data](#arrival)) at each acknowledged epoch (2 s): events with an old `created_at` that history finds are included. Only acknowledged rows go out, so no event leaves the relay before it is in the store.
 - Prefixes are the NIP-01 ones: `blocked`, `rate-limited`, `invalid`, `restricted`, `auth-required`, `unsupported`, `error`.
 - The NIP-11 document is generated from the effective limits, never written by hand.
+
+**Own events.** The events this installation signs (NIP-66, and NIP-85 from v0.10) are kept in `own_events` in PostgreSQL, never in `events` or `sightings`; no statistic counts them and HTTP shows them only on the pages of their publication. The relay serves them by these rules:
+
+- A filter reads `own_events` only when its `authors` names one of the installation's signing keys: the identity key or the `key_file` key while NIP-66 publication is on, the service key of the current view while NIP-85 publication is on. Every other condition of the filter (`kinds`, `#d`, `since`, `until`, `ids`) applies to the own events as to any event.
+- The same filter also runs through the core as before, because the store may hold network copies of the same events, fetched from relays. The two answers are merged by the relay's distinct union: an id in both is sent once, from `own_events`; `created_at` DESC; one `limit` for the whole filter. For an address with an own event and a stored copy of another version, the newer version wins by the rule of [data.md#current-state](data.md#current-state).
+- Own events have no live tail in v0.9: a new own event is found by a new `REQ`.
+- A served own event is never older than the last pushed one: both read the same row. Its bytes are the stored bytes.
+- The NIP-11 `supported_nips` lists 66 and 85 while own events of that publication are stored.
 
 ```text
 t      dir  message
@@ -1448,7 +1478,7 @@ t      dir  message
 }
 ```
 
-Exit tests of v0.9: strfry syncs from the archive relay with NIP-77; the relay equals HTTP on 1,000 filters.
+Exit tests of v0.9: strfry syncs from the archive relay with NIP-77; the relay equals HTTP on 1,000 filters; a `REQ` by the identity key returns the newest 30166 and 10166, byte-equal to the pushed ones.
 
 Open: the NIP-77 limits keep their start values (1,000,000 records per session, 2 per connection, 16 per instance). The issue that builds the server side measures the memory of one session at the cap and of 16 at once; when the measured memory is above the serve share ([config.md#shares](config.md#shares)), the v0.9 close corrects the cap and writes the measured number here. No separate study.
 
@@ -1488,7 +1518,7 @@ Decides: the NIP-50 row of the archive relay; the search contract (audit proposa
 | v0.7 | `/v1`, the `--json` documents, the `bb.*` views and the export format are settled; they freeze at v1.0 |
 | v0.8 | `/v1/stats/arrival-spread`, `id-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` and their documents ([statistics.md#v08](statistics.md#v08)) |
 | v0.9 | archive relay, NIP-50 search with analyzer v1; the relay conformance test |
-| v0.10 | `/v1/stats/relay-reach`, `/v1/stats/zaps`, `/v1/rank`, `rank` in the author document and `reach` in the relay statistics ([statistics.md#v010](statistics.md#v010)); the NIP-85 assertions ([nip85.md](nip85.md)) |
+| v0.10 | `/v1/stats/relay-reach`, `/v1/stats/zaps`, `/v1/rank`, `/v1/rank?from=`, `rank`, `counts` and `follows_change` in the author document and `reach` in the relay statistics ([statistics.md#v010](statistics.md#v010)); the NIP-85 assertions as own events ([nip85.md](nip85.md)) |
 
 Release: v0.2 to v0.10, as in the table.
 

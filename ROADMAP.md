@@ -21,7 +21,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | v0.7 stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): a v0.6 database is refused with the rebuild message; every remaining critical mechanism reviewed; every threat has its test |
 | v0.8 analytics | read arrival spread, answers to id checks, deletion compliance, events no audited holder has, author-selective absence | [table](docs/EXIT.md#v0.8): each table equals its reference query on a fixture |
 | v0.9 protocols | sync from an archive relay (NIP-77 server), search with NIP-50 | [table](docs/EXIT.md#v0.9): relay equals HTTP on 1,000 filters; strfry syncs from the archive relay |
-| v0.10 graph | read relay reach, ranking (personalized PageRank), zap receipt amounts, NIP-85 assertions | [table](docs/EXIT.md#v0.10): ranking converges on a graph of the installation's own record; NIP-85 events verify |
+| v0.10 graph | follow history, counts per key, relay reach, zap amounts, ranking, NIP-85 | [table](docs/EXIT.md#v0.10): rank equals a reference at a past cut; NIP-85 served equals pushed |
 | v1.0 validate | install for real use and keep the data; upgrade from the release before | [table](docs/EXIT.md#v1.0): every long proof; both freezes |
 
 ## How the work is ordered
@@ -44,7 +44,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | DVM read gateway; LNURL lookups; multi-letter tags, client usage; author filter (R-13) | a user asks |
 | PoW write probes | PoW-for-write relays become a measurable share of the census |
 | Loss estimate on paged relays from `missing_known` | the first months of v0.8 data |
-| Rank history per key; other edge kinds; a follow-graph page | a user asks |
+| Rank history; other edge kinds; a graph page; NIP-85 kinds 30383 to 30385, per-user keys, zap tags | a user asks |
 | I2P, Lokinet | a measurable relay population on them (today 0 in the NIP-66 feed) |
 | Read replica; ClickHouse object storage disk | an installation outgrows one host or one disk (R-07) |
 | Bitmaps of sightings | a direct count over sightings is measured too slow (R-05) |
@@ -121,5 +121,6 @@ Each is a `needs-owner` issue of its stage, with the exact command. Only the pro
 | Public visibility of the `ghcr.io/bigbrotr/bigbrotr` image | v0.3 |
 | A conversation with the NIP-66 author, then the small upstream PR; close PR #2241 when it is ready | v0.5 |
 | The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | v1.0 |
+| Propose archive facts to NIP-85 (tags only an archive can measure), beside the NIP-66 PR | v1.0 |
 | Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v1.0 |
 | The production install and its `identity_key` | v1.0 |

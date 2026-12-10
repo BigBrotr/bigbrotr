@@ -120,6 +120,7 @@ The physical layout is settled at the close and freezes at v1.0. Install, backup
 | 5 | Census on real relays, on staging, at most about 2 h (estimate) ([census.md](spec/census.md#exit-tests)) | 5,000 candidates validated; the alias test on real relays that the census finds, the hosts with many URLs and the catch-all hosts, and on the hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`), writes a verdict to `alias_tests` for every URL it tests; a changed alias decision changes the relay statistics after the rebuild and no `sightings` row; 5 Tor relays measured | `v0.5-census.sh` |
 | 6 | NIP-66 events ([nip66.md](spec/nip66.md#readers)) | every published 30166 and 10166 event passes the reader checks of nip66.md | gate |
 | 7 | Security exit tests of v0.5 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full` | gate |
+| 8 | Own events, pushed ([nip66.md](spec/nip66.md#own-events)) | on replay relays: `own_events::one_per_address` (a newer 30166 of a relay replaces the stored one and drops its undelivered sends), `own_events::retry_same_bytes`, `own_events::send_gives_up_event_stays` (a NIP-66 send gives up after 28,800 s and the event stays in `own_events`), `own_events::expired_removed`; the write probe writes no row of `own_events` | gate |
 
 <a id="v0.6"></a>
 ## v0.6 surfaces
@@ -173,6 +174,7 @@ The `--json` documents, `/v1`, the views and the configuration format are settle
 | 4 | Security exit tests of v0.9 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full` | gate |
 | 5 | NIP-77 server memory ([api.md](spec/api.md#archive-relay)) | the memory of one session at 1,000,000 records and of 16 at once is measured and written in the close; 16 sessions fit the serve share of the smallest memory, or the cap is lowered until they do | `v0.9-neg-memory.sh` |
 | 6 | Search analyzer ([api.md](spec/api.md#search)) | `search::analyzer_v1_vectors`: NFKC, lower case and the split give the committed tokens for the vector file, index and query side alike | gate |
+| 7 | Own events, served ([api.md](spec/api.md#archive-relay)) | `own_events::served_equals_pushed`: a `REQ` by the identity key returns the newest 30166 of each relay and the 10166, byte-equal to the events pushed to the replay relays; a `REQ` that matches stored network events and own events returns both, merged; no own event is a row of `events` or `sightings`; with `[census.publish] enabled = false` no own event is served | gate |
 
 <a id="v0.10"></a>
 ## v0.10 graph
@@ -181,10 +183,13 @@ The `--json` documents, `/v1`, the views and the configuration format are settle
 |---|---|---|---|
 | 1 | U1: the migrations of v0.10 on an empty database ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.10-upgrade.sh` |
 | 2 | U2: a database of the v0.9 tag refused ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.10-upgrade-refuse.sh` |
-| 3 | Graph jobs ([statistics.md](spec/statistics.md#rank)) | personalized PageRank converges on a graph built from the installation's own record (the test corpus through `gates/corpus/` may fill it) in under 15 min (start value); `rank_equals_reference`, `rank_no_output_without_convergence` and `rank_over_bound_does_not_run` pass | gate |
-| 4 | NIP-85 ([nip85.md](spec/nip85.md#events)) | `nip85::assertions_verify`, `nip85::only_changed_ranks`, `nip85::no_run_no_publish`, `nip85::key_separation`, `nip85::seed_change_warns`; on replay relays nothing is published without `enabled = true` and the `nip85_key` | gate |
-| 5 | Reach and zaps ([statistics.md](spec/statistics.md#v010)) | `relay_reach_equals_direct`, `zap_amount_vectors` (every vector of the table in ClickHouse), `zap_month_equals_direct` | gate |
-| 6 | States matrix, v0.10 ([web.md](spec/web.md#states)) | v0.6 row 10 with the v0.10 pages, plus the shapes "seeds set" and "NIP-85 on" | gate |
+| 3 | The graph and the rank ([statistics.md](spec/statistics.md#rank)) | `follow_span_equals_direct` (the graph at four cuts equals a direct query; no cut equals `follows`); `rank_equals_reference` (each score within 10⁻¹² of the reference); `rank_at_past_cut` (a run at an earlier `as_of`, after more days were stored, gives the scores of the run made on that day); `rank::threads_same_bytes`; `rank_no_output_without_convergence`; `rank_over_bound_does_not_run`; one run on the test corpus graph through `gates/corpus/` within 2 min (start value) | gate |
+| 4 | Rank from another key ([statistics.md](spec/statistics.md#rank)) | `rank::walk_vectors`; `rank::walks_threads_same_counts` (1, 2 and 8 threads give equal counts, so two answers are equal); on the test corpus graph the answer from the source of the study overlaps the exact top 1,000 by at least 97%, and the scaled rank of each of those keys is within 2 of the exact one (start values; measured 98.8% and 1) | gate |
+| 5 | NIP-85 ([nip85.md](spec/nip85.md#tests)) | `nip85::derivation_vectors`, `nip85::event_vector`, `nip85::changed_only` (two runs of a fixture: only changed assertions are signed, the others keep their bytes), `nip85::leave_floor_deletes`, `nip85::served_equals_pushed` (a `REQ` by `#d` and by author twice returns the stored events, valid and byte-equal to the pushed ones), `nip85::floor_set_complete`, `nip85::no_event_below_floor`, `nip85::off_signs_nothing`, `nip85::key_separation`, `nip85::seed_change_new_key` | gate |
+| 6 | Facts and zaps ([statistics.md](spec/statistics.md#v010)) | `author_counts_equals_direct`, `relay_reach_equals_direct`, `zap_amount_vectors` (every vector of the table in ClickHouse, with its class), `zap_month_equals_direct` (with a self-zap, a receipt signed by the receiver and an implausible invoice) | gate |
+| 7 | States matrix, v0.10 ([web.md](spec/web.md#states)) | v0.6 row 10 with the v0.10 pages, plus the shapes "no seeds", "seeds set", "graph over the memory bound", "NIP-85 off", "NIP-85 served only" and "NIP-85 pushed" | gate |
+| 8 | NIP-85 daily change on staging ([nip85.md](spec/nip85.md#signing)) | reported, no pass value: the signed assertions, deletions and bytes of 3 runs in a row on staging, written in the close and in nip85.md | `v0.10-nip85-change.sh` |
+| 9 | Security exit tests of v0.10 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full` | gate |
 
 <a id="v1.0"></a>
 ## v1.0 validate

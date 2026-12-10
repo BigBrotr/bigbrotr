@@ -58,13 +58,13 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[census] geo_database`, `asn_database` | `""`: the check is `skip` | the files carry a licence that the user accepts | — |
 | `[census] geohash_precision` | `4` | a cell of about 39 × 20 km: a region, not a house | start value |
 | `[census.publish] enabled` | `false` | P12: no writes to Nostr without a key and an explicit setting | — |
-| `[census.publish] relays` | `[]` | required with `enabled = true`; the program never chooses where to publish | — |
+| `[census.publish] relays` | `[]` | the program never chooses where to publish; required with `enabled = true` before v0.9; from v0.9 empty means served only, by the relay interface | — |
 | `[census.publish] key_file` | unset: the identity key | one name per installation on the network | — |
 | `[census.publish] extended` | `false` | the extended facts have no known reader on public relays; the published events stay small | — |
 | `[census.publish] vantage` | `"auto"`: the 2-character geohash of the egress address from `geo_database`; none when the address is private or no database is given | NIP-66 gives the 10166 `g` so that readers can read the RTT values; 2 characters (about 1,250 × 625 km) name a region, not a house | start value (the length) |
-| `[census.nip85] enabled` | `false` | P12: no writes to Nostr without a key and an explicit setting; a ranking published for millions of keys would dilute the network's data | — |
-| `[census.nip85] top` | `1000` | the K keys with the highest score get an assertion: a useful list for a reader at K + 1 events a day | start value |
 | `[rank] seeds` | `[]`: no ranking | a personalized rank is a point of view; the program never chooses whose | — |
+| `[rank.publish] enabled` | `false` | P12: no event signed for the network without a key and an explicit setting | — |
+| `[rank.publish] relays` | `[]`: served only, by the relay interface | the program never chooses where to publish; the floor set is tens of thousands of events | — |
 | `[resources] memory` | `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB (required) | never a share of the RAM: the machine may run other services | — |
 | `[resources] disk_free_min` | `"auto"`: max(10 GB, 1.2 × the largest record partition), computed again at each governor tick | compaction needs about one partition of free space; a share of the disk leaves terabytes idle on a large disk and too little on a small one | start value |
 | `[resources] bandwidth` | `"5MB/s"` | NIP-77 history of the whole network in about 16 days; 40 Mbit/s fits a common home line | start value; days estimate ([deploy.md#sizing](deploy.md#sizing)) |
@@ -191,8 +191,7 @@ Decides: C-CLI-3, C-CLI-4, C-DEP-4, C-DEP-5, C-PRD-4
 | `[collect]`, `[collect.kinds]` | what to collect and store | collect; census reads `relays` and `networks` | v0.1 |
 | `[identity]` | who runs the installation, as relays see it | collect, census | v0.5 |
 | `[census]`, `[census.publish]` | what to measure and publish | census | v0.3 (`canary`), v0.5 (the rest) |
-| `[census.nip85]` | whether to publish the ranking as NIP-85 | census | v0.10 |
-| `[rank]` | the seed keys of the ranking | maintain, census | v0.10 |
+| `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
 | `[serve]` | who may read the instance | serve | v0.6 |
 
@@ -200,7 +199,7 @@ What is not in the file, and where it lives:
 
 | What | Where | Why not in the file |
 |---|---|---|
-| Engine passwords (also `ch_reader_public` of the public reader user, v0.6), the identity key, the probe key, the NIP-85 service key (`nip85_key`, v0.10), serve tokens, the serve cookie key (`serve_cookie_key`, v0.6), backup credentials, alert target URLs | files named by `BIGBROTR_*_FILE` (`BIGBROTR_IDENTITY_KEY_FILE`, `BIGBROTR_PROBE_KEY_FILE`, `BIGBROTR_NIP85_KEY_FILE`, `BIGBROTR_TOKENS_FILE`, `BIGBROTR_NOTIFY_URL_FILE`, `BIGBROTR_HEARTBEAT_URL_FILE`, …; the list is in [security.md#secrets](security.md#secrets)), mounted as Docker secrets or mode 0600 files | a secret never goes into a file that people copy, show or back up |
+| Engine passwords (also `ch_reader_public` of the public reader user, v0.6), the identity key, the probe key, the NIP-85 secret (`nip85_key`, v0.10), serve tokens, the serve cookie key (`serve_cookie_key`, v0.6), backup credentials, alert target URLs | files named by `BIGBROTR_*_FILE` (`BIGBROTR_IDENTITY_KEY_FILE`, `BIGBROTR_PROBE_KEY_FILE`, `BIGBROTR_NIP85_KEY_FILE`, `BIGBROTR_TOKENS_FILE`, `BIGBROTR_NOTIFY_URL_FILE`, `BIGBROTR_HEARTBEAT_URL_FILE`, …; the list is in [security.md#secrets](security.md#secrets)), mounted as Docker secrets or mode 0600 files | a secret never goes into a file that people copy, show or back up |
 | Engine addresses, listen address, ports, the data folder, the name of the installation in notifications | `compose.yaml`, `compose.override.yaml`, `.env`: `BIGBROTR_CLICKHOUSE_URL`, `BIGBROTR_POSTGRES_URL`, `BIGBROTR_LISTEN`, `BIGBROTR_TOR_PROXY` (default `socks5h://tor:9050`), `BIGBROTR_DATA`, `BIGBROTR_INSTANCE` (written by `init`: the name of the install folder; `[identity] name` wins when set) | facts of the machine, not of the product |
 | Backup target | `BIGBROTR_BACKUP_URL` (`file:///…` or `s3://…`) plus a credentials secret | an address with credentials, closer to secrets than to collection choices |
 | Alert targets | two optional secret files: `notify_url` (`BIGBROTR_NOTIFY_URL_FILE`: maintain posts each alert when it starts and when it ends) and `heartbeat_url` (`BIGBROTR_HEARTBEAT_URL_FILE`: one request every 5 minutes, start value, while the status verdict is not `fail`, for a dead-man service outside the host); either works without the other. `config check` refuses an alert target written in the file and names the secret file ([Errors](#errors)). Alert rules: [flow.md#alerts](flow.md#alerts); setup: [deploy.md#monitoring](deploy.md#monitoring) | a chat or webhook URL is a credential |
@@ -501,18 +500,11 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 
 Keys: the identity key (`BIGBROTR_IDENTITY_KEY_FILE`) is the installation's one name. It signs NIP-66 when publishing is on and answers AUTH when `auth = "on"`; `init` makes it from v0.3, though it is used from v0.5 (AUTH and publication); `bigbrotr key new identity` makes a new one. The probe key (`BIGBROTR_PROBE_KEY_FILE`) is separate and made only when the write probe is turned on (`bigbrotr key new probe`): a relay that allow-lists the monitor would otherwise answer "open" to the probe. One separation rule: the probe key is never the identity key and never the `key_file` key; `config check` refuses the same key in two of these roles. The key file format is in [census.md#keys](census.md#keys). `bigbrotr key show` prints both npubs and the roles that use them ([cli.md](cli.md)).
 
-`[census.nip85]` (v0.10, [nip85.md](nip85.md)):
-
-| Key | Type | Meaning | From |
-|---|---|---|---|
-| `enabled` | boolean | publish NIP-85 user assertions (kind 30382) of the newest converged ranking run, signed with `nip85_key`, to `[census.publish] relays`; needs `[rank] seeds` and the key file | v0.10 |
-| `top` | integer 1 to 100,000 | how many keys, by score, get an assertion | v0.10 |
-
-The NIP-85 service key (`BIGBROTR_NIP85_KEY_FILE`, secret `nip85_key`) is a third key, made only by `bigbrotr key new nip85`. It is never the identity key, the probe key or the `key_file` key: the separation rule covers all four. One service key stands for one algorithm and one point of view, so when `[rank] seeds` changes after a published run `config check` warns and names `bigbrotr key new nip85` ([nip85.md#enable](nip85.md#enable)).
+The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`, v0.10) is a third key file, made only by `bigbrotr key new nip85`; the separation rule covers it ([[rank]](#rank)).
 
 Restart: census (the geo files are read again when they change on disk).
 
-Release: v0.3 (`canary`), v0.5 (the rest), v0.10 (`[census.nip85]`)
+Release: v0.3 (`canary`), v0.5 (the rest); v0.9 (`relays` may be empty)
 
 Open: the kind of the probe event and its AUTH behaviour wait for a test on live relays (R-36).
 
@@ -525,9 +517,18 @@ Decides: C-CEN-2, C-CEN-3, C-CEN-8, C-CEN-9, C-CEN-11, C-CEN-12, C-CEN-17, C-CEN
 |---|---|---|---|
 | `seeds` | array of keys (`npub1…` or hex) | the keys whose point of view the ranking takes: the personalized PageRank restarts at these keys ([statistics.md#rank](statistics.md#rank)); empty: no ranking | v0.10 |
 
-With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print `ranking off` on their `setup` line, with the key to set. The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound, so the shares of the other roles shrink by it ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds a graph of about 50 M edges and 2 M keys (estimate: 4 B per edge, 56 B per key). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds, their hash and, after a published run, whether they differ from the seeds of that run.
+With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound, so the shares of the other roles shrink by it ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds and their hash.
 
-Restart: maintain (the next run uses the new seeds).
+`[rank.publish]` (v0.10, [nip85.md#enable](nip85.md#enable)):
+
+| Key | Type | Meaning | From |
+|---|---|---|---|
+| `enabled` | boolean | after each run, sign the NIP-85 assertions of the floor set whose content changed and keep them as own events, with the kind 0 of the service key and a kind 5 for each key that left the floor set; needs `[rank] seeds` and the `nip85_key` file | v0.10 |
+| `relays` | array of URLs | push the own events of the service key to these relays; empty: served only, which needs `"relay"` in `[serve] surfaces` | v0.10 |
+
+The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`) never signs: the service key of each view is derived from it, the algorithm version and the seed hash ([nip85.md#service-key](nip85.md#service-key)). It is never the identity key, the probe key or the `key_file` key: the separation rule covers all four. A change of `[rank] seeds` gives a new service key; `config check` says so and prints the new npub. `config check` prints where the events go (served, pushed, or both) and warns, with the size of the floor set of the last run, for each listed relay that is not the operator's own.
+
+Restart: maintain (the next run uses the new seeds and settings); census (the push list).
 
 Release: v0.10
 
@@ -729,6 +730,8 @@ collect.kinds.encrypted        lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013
 ephemeral kinds                skip → 20000-29999                                 default
 collect.auth                   off                                                default
 census.publish.enabled         false                                              default
+rank.seeds                     none: no ranking                                   default
+rank.publish.enabled           false                                              default
 resources.memory               11GB                                               bigbrotr.toml:43
 resources.connections          2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
 resources.disk_free_min        10 GB                                              computed: auto, the 10 GB floor (no partition yet)
@@ -810,6 +813,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
 | `bandwidth`, `transfer_per_month` | new governor limits | collect |
 | `[census]` | probe, publishing, databases | census |
+| `[rank]`, `[rank.publish]` | seeds, NIP-85 publication | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
 
 Every role logs the hash of the file at start. `status` compares it with the file on disk and flags a file that changed and was not applied:
@@ -915,9 +919,9 @@ An error stops: `config check` exits 2 and a role does not start. A warning flag
 | unknown level (`"header"` names `"lean"`); `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
 | every kind `skip` before v0.5 | `memory` above the available RAM; `memory` below the computed need (names the relays out of live) |
 | `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
-| `[census.publish] enabled = true` without `relays`; publishing or `auth = "on"` without the identity key file (or `key_file`); a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
+| `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing or `auth = "on"` without the identity key file (or `key_file`); a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | the `.env` block differs from the one the file computes |
-| `[census.nip85] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`), without `[rank] seeds`, or without `[census.publish] relays`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last published NIP-85 run (names `bigbrotr key new nip85`) |
+| `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; `relays` with `enabled = false`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run) |
 | no tokens file for serve | |
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)) | |
@@ -1036,7 +1040,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # geohash_precision = 4              # a cell of about 39 × 20 km
 
 [census.publish]
-# enabled = false                    # publish NIP-66 with the identity key; needs relays below
+# enabled = false                    # publish NIP-66 with the identity key; pushed to relays below
 # relays = []
 # key_file = ""                      # empty: the identity key (bigbrotr key show)
 # extended = false                   # also publish the extended facts as extra tags
@@ -1059,15 +1063,15 @@ memory = "11GB"                      # the whole installation; computed need for
 From v0.10 `init` also writes these lines, after `[census.publish]`:
 
 ```toml
-[census.nip85]
-# enabled = false                    # publish NIP-85 rank assertions with nip85_key; needs [rank] seeds and [census.publish] relays
-# top = 1000                         # the keys with the highest score that get an assertion
-
 [rank]
 # seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+
+[rank.publish]
+# enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
+# relays = []                        # push them here; empty: served only by the relay interface
 ```
 
-Release: v0.3; the `[census.nip85]` and `[rank]` lines v0.10
+Release: v0.3; the `[rank]` and `[rank.publish]` lines v0.10
 
 <a id="example-small-disk"></a>
 ### A small disk

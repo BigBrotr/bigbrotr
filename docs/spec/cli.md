@@ -86,7 +86,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `query '<NIP-01 filter>' [--limit] [--cursor] [--order created\|arrival] [--count]` | run a filter through the query core, as the API does | v0.4 |
 | `stats events\|replication\|active-authors\|delay\|deletions\|overlap` · `stats relay <url>` (`--since`, `--until`, `--month`, `--kinds`, `--period`, `--count-by`, `--as-of`, `--limit`, `--cursor`) | the statistics, by the question ([stats](#stats)) | v0.4; `stats delay` v0.5 |
 | `stats arrival-spread\|id-checks\|deletion-compliance\|no-holder-left\|selective-absence` | the analytics questions ([stats](#stats)) | v0.8 |
-| `stats relay-reach\|zaps` · `rank [<pubkey>] [--limit] [--cursor]` | relay reach, zap receipt amounts, the ranking ([stats](#stats)) | v0.10 |
+| `stats relay-reach\|zaps` · `rank [<pubkey>] [--from <key>] [--limit] [--cursor]` | relay reach, zap receipt amounts, the ranking, the estimate from one key ([stats](#stats)) | v0.10 |
 | **Data in and out** | | |
 | `import export <dir>` · `import jsonl <file> --source <name>` | import a folder written by `export`, or a JSONL file of signed events ([import](#import)) | v0.4 |
 | `export --out <dir> [--kinds] [--since] [--until] [--relay] [--format parquet\|jsonl] [--after <manifest>] [--dry-run]` | write Parquet or JSONL into a folder with a manifest ([export](#export)) | v0.4 |
@@ -143,7 +143,7 @@ Read (read-only ClickHouse user):
   stats      events | replication | active-authors | delay | deletions | overlap | relay
              arrival-spread | id-checks | deletion-compliance | no-holder-left | selective-absence
              relay-reach | zaps
-  rank       The newest converged ranking run, or one key in it
+  rank       The newest converged ranking run, one key in it, or the estimate from one key
 Data in and out:
   import     export | jsonl
   export     Write Parquet or JSONL into a folder, with a manifest
@@ -489,7 +489,7 @@ notify    on · last alert sent 08:12 ✓ · heartbeat off
 | Line | Meaning |
 |---|---|
 | verdict | `ok`, `warn` or `fail`, with the first reason and its fix: the ten-second answer. A setup gap never sets it |
-| setup | the parts of the installation that are not set up: `backup none` (no backup target), `notify off`, `heartbeat off`, `ranking off` (no `[rank] seeds`, v0.10); not printed when every part is set. `--json` gives each with the steps that close it ([deploy.md#setup-gaps](deploy.md#setup-gaps)) |
+| setup | the parts of the installation that are not set up: `backup none` (no backup target), `notify off`, `heartbeat off`, `ranking off: set [rank] seeds, for example your own key` (v0.10); not printed when every part is set. `--json` gives each with the steps that close it ([deploy.md#setup-gaps](deploy.md#setup-gaps)) |
 | generated files | `current`, or `stale` when `bigbrotr.toml`, your lines of `.env`, the list of files in `secrets/` or `ch_admin` changed after the last `config env` |
 | live · beyond the live budget | relays with an open live subscription and an EOSE received; relays that the memory cannot give a live socket, which get the daily `req` revisit ([collect.md#relays](collect.md#relays)). With `memory` at the computed need, as here, no relay is beyond the live budget; the other active relays are connecting, in backoff or refusing |
 | paused (rate limit) · refuse this installation | relays whose host is paused after an answer of the class `refused` (HTTP 429 or 403 on the upgrade, 503 with `Retry-After`, `rate-limited:`), split by the one rule of [census.md#refusals](census.md#refusals): run of refused rounds shorter than 7 days, or 7 days or more; it never changes health ([census.md#refused](census.md#refused)) |
@@ -876,6 +876,7 @@ Decides: C-CLI-2, C-PRD-8, C-PRD-10, C-PRD-11
 | `stats relay-reach` | availability and latency from this installation, never one score | `/v1/stats/relay-reach` | v0.10 |
 | `stats zaps` | receipt amounts (unverified) by receiver, event or stated sender | `/v1/stats/zaps` | v0.10 |
 | `rank [<pubkey>]` | the newest converged ranking run, or one key and the run | `/v1/rank` | v0.10 |
+| `rank --from <key>` | the personalized PageRank from that key over the graph of the newest run, estimated by 1,000,000 walks; the same key and run print the same answer | `/v1/rank?from=` | v0.10 |
 
 The second statistics set of v0.5 (`delay_first`, `relay_lag`, `relay_removal_month`) fills `stats delay` and the parts of `stats relay` that read it ([api.md#res-stats](api.md#res-stats)).
 
@@ -904,7 +905,7 @@ Flags, with the words of the API parameters: `--since` and `--until` (days or mo
 
 `stats overlap` takes two read parameters, the start values of [statistics.md#overlap](statistics.md#overlap): `--group-containment` (0.99) and `--group-min-shared` (10,000 events). A pair of relays of one month joins one group when both of its containments are at least `--group-containment` and it shares at least `--group-min-shared` events. The groups are the connected components of these pairs; the output prints their number as "distinct content groups". A pair contained only one way prints "the events of A are also on B": a small relay whose users' clients also write to a large relay is contained in it with no copy between the two.
 
-The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res-stats](api.md#res-stats)): `--min-answers`, `--author-share`, `--relay-share`, `--days`, `--min-checks`, `--network`. The month tables of v0.8, `relay-reach` and `rank` keep only their last state: `--as-of` there exits 2, as for `stats overlap`. `rank` with no `[rank] seeds` exits 4 with "no ranking: [rank] seeds is not set" and the config link.
+The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res-stats](api.md#res-stats)): `--min-answers`, `--author-share`, `--relay-share`, `--days`, `--min-checks`, `--network`. The month tables of v0.8, `relay-reach` and `rank` keep only their last state: `--as-of` there exits 2, as for `stats overlap`. `rank` with no `[rank] seeds` exits 4 with "no ranking: set [rank] seeds, for example your own key" and the config link; `rank --from` needs a converged run and exits 4 with the same line when there is none.
 
 `--json` prints the document of the resource with the same filter. A table that is being rebuilt exits 1 with "rebuilding" and the age of the last good state. A table that needs provenance says "not recorded" for periods without it. The states of [web.md#states](web.md#states) hold for every command: the same case prints the same words ("not recorded", "not collected", "not measured by this installation"), read from the same source as `/v1/meta`. Rows removed by `prune` or `keep` stay counted: statistics count what was observed ([prune](#prune)); a removed import is the exception (`prune --import`). After a rebuild, the answers that read the entity tables (`relay_span`, `author_kind`, `author_relay`: the summary of `stats relay`, for example) cover only the months still in the record and print "since <oldest kept month>", the field `since` ([statistics.md#rebuild](statistics.md#rebuild)).
 
@@ -1287,7 +1288,7 @@ Decides: C-CFG-7
 <a id="key"></a>
 ## key
 
-The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), the service key of the ranking, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#enable](nip85.md#enable)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
+The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), a secret from which the NIP-85 service key of each view is derived, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#service-key](nip85.md#service-key)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
 
 ```
 $ ./bigbrotr key show                     # v0.3 and v0.4
@@ -1298,9 +1299,9 @@ identity  npub1q8u0…k2xd · secrets/identity_key, mode 0600 · used by: collec
           keep a copy off this host: it is never in a backup
 probe     none · made by: ./bigbrotr key new probe, when [census] write_probe = true
 $ ./bigbrotr key new nip85                # v0.10
-✓ new NIP-85 service key npub1x8q4…7kd2 · secrets/nip85_key, mode 0600
-  it stands for one algorithm: personalized PageRank over follows with seeds 5c1e…90ab
-  publishing starts only with [census.nip85] enabled = true
+✓ new NIP-85 secret · secrets/nip85_key, mode 0600 · it never signs
+  service key of the current view (algorithm 1, seeds 1093…6d96): npub1yp8md5mpm0nx3vsq…
+  publishing starts only with [rank.publish] enabled = true
 $ ./bigbrotr key new identity
 Replace the identity key npub1q8u0…k2xd?
 Relays that allow-listed it (paid or member relays) must be told the new npub. NIP-66 events
@@ -1312,7 +1313,7 @@ $ ./bigbrotr key import identity /tmp/registered.nsec
 ✓ checked: nsec, one line, mode 0600 · npub1r4w2…0hjl · secrets/identity_key (old file kept as identity_key.old-2027-05-18)
 ```
 
-`key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted. `key new probe` makes the probe key and `key new nip85` the NIP-85 service key; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new key is a new algorithm to readers. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.key.show/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5). The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
+`key import` takes a file in the key format (`nsec1…` or 64 hex characters, one line), for a key that a paid relay already admitted. `key new probe` makes the probe key and `key new nip85` the NIP-85 secret; with a `nip85_key` in place, `key new nip85` asks to type "nip85" and keeps the old file, because a new secret changes every service key, and readers must update their kind 10040. `key show` prints the service key of the current view beside `nip85_key`. `config check` refuses two equal keys among the identity key, the probe key, the `nip85_key` and the `[census.publish] key_file` key (the separation rule of [security.md#secrets](security.md#secrets)). `--json` of `key show` prints `bigbrotr.key.show/1` (npubs and users only, never a secret; `used_by` is `[]` before v0.5). The `key` commands and `init` write every key file with mode 0600, owned by `BIGBROTR_UID`; the file rules of [security.md#secrets](security.md#secrets) apply.
 
 Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show` prints "used from v0.5"); v0.5 (`key new probe`, the keys used by collect and census); v0.10 (`key new nip85`)
 
@@ -1378,7 +1379,7 @@ schema  clickhouse 0012 → 0014 · postgres 0008 → 0009
   ch 0013_checks_profile   add column to checks              online  < 1 s
   ch 0014_tags_codec       codec of the derived table tags   heavy   88 partitions, 0.31 TB, about 50 min
                            needs 6 GB free at most, one partition at a time · free now 2.3 TB ✓
-  pg 0009_outbox           new tables outbox, outbox_send    online  < 1 s
+  pg 0009_own_events       new tables own_events, own_event_send  online  < 1 s
 config  new keys: [identity] · removed keys: none
 backup  pre-0.5.0 of 2027-05-18T0911Z ✓
 at start: online migrations; the rewrite of 0014 waits for ./bigbrotr migrate --confirm=0014_tags_codec
