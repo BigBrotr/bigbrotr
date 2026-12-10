@@ -35,7 +35,7 @@ def esc(s):
 def shown_route(route):
     """A route as the label shows it: a long id, npub or naddr is cut after its first 12 characters."""
     route = re.sub(r"([0-9a-z]{12})[0-9a-z]{13,}", r"\1…", route)
-    return route if len(route) <= 36 else route[:35] + "…"
+    return route if len(route) <= 44 else route[:43] + "…"      # every page route of the relay fits; a long query is cut
 
 
 def frames_html(pages, heights):
