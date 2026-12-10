@@ -22,7 +22,8 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
   owner   a "Plan ..." PR after its review (or that needs none), draft or not, also after a commit or a must-fix:
           the owner reads it, publishes the wave, then "--owner N" trains it.
   wait    its body has a "Waits on: #N" line and issue N is open: a flaky test it met has its correctness issue
-          (docs/spec/code.md#ci); the PR trains when that issue closes.
+          (docs/spec/code.md#ci); the PR trains when that issue closes. This step comes before review and owner: a
+          PR that waits is read by nobody. The lead's own work in progress waits on the lead's tracking issue.
   blocked a fix is due and four comments started one already (round 4): the closing issue gets the label blocked
           and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
           rounds go on, from round 4 with the escalation model (tools/status).
@@ -171,9 +172,9 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
             fix = "waits on " + ", ".join("#%d" % n for n in waits)
         step = ("blocked" if conflict else
                 "fix" if fixing == "spec answer" else  # the answer first: a review of a half-built draft is wasted
+                "wait" if waits else  # before review: nobody reads or trains a PR that waits (also the lead's own work)
                 "review" if not reviews and (wants or (every and not plan)) or again else
                 "owner" if plan and p["number"] not in approved else
-                "wait" if waits else
                 "blocked" if fixing in ("gate failure", "must-fix") and rounds >= 4 and not every else
                 "owner" if fixing and locked and p["number"] not in approved else
                 "fix" if fixing and not locked else
@@ -595,7 +596,9 @@ def self_test():
         spec = [(pr(60, body="Closes #9\nSpec conflict: data.md#sessions: no value for neg", statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}]), "blocked"),
                 (pr(61, body="Waits on: #70\n", comments=[{"body": "Review: no must-fix"}], statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}]), "wait"),
                 (pr(62, body="Waits on: #71\n", comments=[{"body": "Review: no must-fix"}]), "train"),
-                (pr(63, body="see: Spec conflict: inline is not a line", comments=[{"body": "Review: no must-fix"}]), "train")]
+                (pr(63, body="see: Spec conflict: inline is not a line", comments=[{"body": "Review: no must-fix"}]), "train"),
+                (pr(64, body="Waits on: #70\n"), "wait"),  # no review yet: it waits, no reviewer starts
+                (pr(65, body="Waits on: #70\n", isDraft=True, files=[{"path": "tests/acceptance/v0.3-x.sh"}]), "wait")]
         got = steps([c for c, _ in spec], critical=[], red=None, review="every", open_issues={70})
         assert [r["step"] for r in got] == [w for _, w in spec], got
         assert got[0]["reason"] == "spec conflict" and got[1]["reason"] == "waits on #70", got
