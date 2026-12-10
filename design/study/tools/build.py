@@ -49,6 +49,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signs  # noqa: E402
+import charts  # noqa: E402
+import routes  # noqa: E402
+import web  # noqa: E402
 
 STUDY = Path(__file__).resolve().parents[1]
 SYSTEM = STUDY / "system"
@@ -453,7 +456,19 @@ def main(check_only):
         files[page] = re.sub(r'<header class="bar">.*?</header>', lambda m: bar(href), text, count=1, flags=re.S)
         files[page] = re.sub(r'<footer class="foot">.*?</footer>', lambda m: foot(href), files[page], count=1, flags=re.S)
         files[page] = label_cells(files[page], every=href == "names.html")
-    for page in all_pages():
+    # the product pages: made from the templates of tools/web.py by the modules of tools/routes/
+    made = set()
+    for p in routes.all_pages():
+        path = STUDY / "product" / p.file
+        text, unknown = charts.render_page(web.render(p), product=True)
+        if unknown:
+            failures.append(f"product/{p.file}: unknown charts {unknown}")
+        files[path] = text
+        made.add(p.file)
+    for page in sorted((STUDY / "product").glob("*.html")):
+        if page.name not in made and page.name not in routes.DOCS:
+            failures.append(f"{shown(page)}: a product page that no template makes (tools/routes/): delete it or make it")
+    for page in all_pages() + [STUDY / "product" / f for f in sorted(made) if not (STUDY / "product" / f).exists()]:
         files[page] = with_head(files.get(page) or page.read_text(), page)
 
     for path, text in files.items():

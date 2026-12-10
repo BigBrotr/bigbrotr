@@ -53,22 +53,22 @@ def code(s):
 
 # The state classes of base.css and signs.css: ok full lens in green, part half lens in yellow, open half lens
 # with no colour, down ring in red, none ring with no colour, off ring faint, unknown dotted lens, faint.
-# A value in "nolens" is the word alone.
+# A value in "nolens" is the word alone. The lists and their words are those of docs/spec/README.md#vocabulary.
 LISTS = {
-    "relay_state": ("relay `state`", {"ok": ["active"], "part": ["flaky"], "down": ["down"],
-                                      "unknown": ["candidate"], "off": ["dormant"],
-                                      "nolens": ["blocked", "alias", "expired"]}),
-    "check_result": ("check `result`", {"ok": ["ok"], "down": ["fail"], "unknown": ["skip", "unknown"]}),
-    "coverage": ("`coverage`", {"ok": ["seen"], "none": ["not_seen"], "unknown": ["unknown"]}),
-    # stopped: red when the exit code is not 0; a stop that was asked for (exit code 0) is the faint ring
-    "role_state": ("role `state`", {"ok": ["running", "idle"], "part": ["starting", "paused"],
-                                    "off": ["stopped"], "unknown": ["unknown"]}),
-    "outcome": ("session `outcome`", {"ok": ["ok"], "part": ["interrupted", "saturated", "rate_limited"],
-                                      "open": ["open"],
-                                      "down": ["refused_auth", "refused_size", "refused_age", "violation"],
-                                      "off": ["stopped"]}),
-    "job_state": ("job `state`", {"ok": ["running", "idle"], "off": ["off"]}),
-    "engine_state": ("engine `state`", {"ok": ["ok"], "down": ["down"]}),
+    # what BigBrotr does with a relay: a word, no lens; the lens is on health
+    "relay_state": ("relay `state`", {"nolens": ["active", "dormant", "alias", "blocked"]}),
+    # what the last rounds say, from this installation; unknown is grey, never red
+    "relay_health": ("relay `health`", {"ok": ["up"], "part": ["flaky"], "down": ["down"], "unknown": ["unknown"]}),
+    # did relay R have event E at time T
+    "presence": ("`presence`", {"ok": ["served"], "open": ["announced"], "none": ["absent"], "unknown": ["unknown"]}),
+    "check_status": ("check `status`", {"ok": ["ok"], "down": ["fail"], "off": ["skip"], "unknown": ["unknown"]}),
+    "session_status": ("session `status`", {"ok": ["ok"], "open": ["open"],
+                                            "part": ["interrupted", "saturated", "refused", "budget"],
+                                            "down": ["refused_auth", "refused_size", "refused_age", "violation",
+                                                     "inconsistent"]}),
+    # a stale role: no sign of life for 3 ticks; the verdict is fail
+    "role_state": ("role `state`", {"ok": ["running", "idle"], "off": ["stopped"], "down": ["stale"]}),
+    "verdict": ("`verdict`", {"ok": ["ok"], "part": ["warn"], "down": ["fail"]}),
 }
 
 
@@ -86,8 +86,8 @@ def lens_value(cls, value):
     return f'<span class="state {cls} w">{signs.state_sign(cls)}<code>{esc(value)}</code></span>'
 
 
-HEADS = [("ok", "full, green"), ("part", "half, yellow"), ("down", "ring, red"), ("none", "ring, no colour"),
-         ("unknown", "dotted, faint")]
+HEADS = [("ok", "full, green"), ("part", "half, yellow"), ("open", "half, no colour"), ("down", "ring, red"),
+         ("none", "ring, no colour"), ("unknown", "dotted, faint")]
 
 
 def gen_lists():
@@ -95,29 +95,23 @@ def gen_lists():
                    for cls, words in HEADS)
     rows = []
     for key, (name, states) in LISTS.items():
-        if key in ("job_state", "engine_state"):
-            continue
         cells = []
         for cls, words in HEADS:
             values = states.get(cls, [])
-            if cls == "part" and states.get("open"):
-                values = values + ["open"]
             if not values:
                 cells.append(f'<td class="na" data-label="{esc(words)}">–</td>')
                 continue
-            body = ", ".join(f"<code>{esc(v)}</code>" + (" with no colour" if v == "open" and cls == "part" else "")
-                             for v in values)
+            body = ", ".join(f"<code>{esc(v)}</code>" for v in values)
             cells.append(f'<td data-label="{esc(words)}">{body}</td>')
         other = []
         if states.get("off"):
             other.append(", ".join(f"<code>{esc(v)}</code>" for v in states["off"]) + ": faint ring")
-        if key == "role_state":
-            other[-1] += "; red when its exit code is not 0"
         if states.get("nolens"):
             other.append(", ".join(f"<code>{esc(v)}</code>" for v in states["nolens"]) + ": the word alone")
         rows.append(f"<tr><td>{code(name)}</td>{''.join(cells)}<td data-label=\"Other\">{'. '.join(other)}</td></tr>")
     rows.append('<tr><td>a lookup</td><td class="na" data-label="full, green">–</td>'
-                '<td class="na" data-label="half, yellow">–</td><td class="na" data-label="ring, red">–</td>'
+                '<td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td>'
+                '<td class="na" data-label="ring, red">–</td>'
                 '<td data-label="ring, no colour">Not found (exit 4)</td>'
                 '<td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr>')
     return ('<div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th>' + head

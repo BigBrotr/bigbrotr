@@ -321,6 +321,24 @@ def offset_text(s):
     return "first" if p is None else " ".join(f"{a} {b}" for a, b in p)
 
 
+def delay_parts(s):
+    """A delay after created_at as (number, unit) pairs: under 2 s it is "< 2 s", because created_at has whole
+    seconds and client clocks differ by seconds (api.md#conventions); then 3.1 s, 2 min 10 s, 9 h 12 min."""
+    if s < 2:
+        return [("< 2", "s")]
+    if s < 60:
+        return [(f"{s:.1f}", "s")]
+    return [(a.lstrip("+"), b) for a, b in offset_parts(s)]
+
+
+def delay_text(s):
+    return " ".join(f"{a} {b}" for a, b in delay_parts(s))
+
+
+def delay_svg(s):
+    return "".join(qsvg(a, b, "val", lead=(k > 0)) for k, (a, b) in enumerate(delay_parts(s)))
+
+
 def offset_html(s):
     p = offset_parts(s)
     if p is None:
@@ -681,7 +699,9 @@ ENDS = [(1, "1 s"), (10, "10 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"),
         (3600, "1 h"), (6 * 3600, "6 h"), (86400, "1 d"), (7 * 86400, "7 d"), (30 * 86400, "30 d")]
 LOG_TICKS = [(0, "0"), (0.1, "0.1 s"), (1, "1 s"), (10, "10 s"), (60, "1 min"), (600, "10 min"), (3600, "1 h"),
              (86400, "1 d"), (7 * 86400, "7 d")]
-COV_STATE = {"seen": "ok", "not_seen": "none", "unknown": "unknown"}
+COV_STATE = {"seen": "ok", "not_seen": "none", "unknown": "unknown", "served": "ok"}
+# the timeline of the event page (web.md#event): time after created_at, ticks at 1 s, 1 min, 1 h, 1 d, live only
+CREATED_TICKS = [(0, "0"), (1, "1 s"), (60, "1 min"), (3600, "1 h"), (86400, "1 d")]
 
 
 def symlog(s):
@@ -710,11 +730,16 @@ def row_open(uid, relay, d, y, h, PL, PR, lab_y, lab, edge=False):
     return f'<g class="{cls}" id="{esc(rid)}">' + band + link
 
 
-def arrival_scale(rows, extra=0):
+def arrival_scale(rows, extra=0, fixed=None):
     top = max([r[3] for r in rows if r[3] is not None] + [extra, 0.0])
-    end, end_lab = next(e for e in ENDS if e[0] >= top * 1.15)
-    span_ = symlog(end)
-    ticks = [(s, lab) for s, lab in LOG_TICKS if s < end and symlog(end) - symlog(s) > 0.12 * span_] + [(end, end_lab)]
+    if fixed:                                       # fixed ticks: the last one ends the axis
+        end, end_lab = fixed[-1]
+        span_ = symlog(end)
+        ticks = list(fixed)
+    else:
+        end, end_lab = next(e for e in ENDS if e[0] >= top * 1.15)
+        span_ = symlog(end)
+        ticks = [(s, lab) for s, lab in LOG_TICKS if s < end and symlog(end) - symlog(s) > 0.12 * span_] + [(end, end_lab)]
     minors = []
     for dec in (0.1, 1, 10, 100, 1000, 10000, 100000):
         for k in range(2, 10):
@@ -753,7 +778,8 @@ def arrival(d, uid, narrow):
         return arrival_state(d, uid, narrow)
     rows = d["rows"]
     unrec = d.get("unrecorded")                     # (from s, to s, words): a time with no provenance, hatched over every row
-    f, ticks, minors = arrival_scale(rows, unrec[1] if unrec else 0)
+    f, ticks, minors = arrival_scale(rows, unrec[1] if unrec else 0, CREATED_TICKS if d.get("presence") else None)
+    o_svg, o_text, o_parts = (delay_svg, delay_text, delay_parts) if d.get("presence") else (offset_svg, offset_text, offset_parts)
     origin = d.get("origin", "first")
     t_origin = d["first_seen"] if origin == "first" else d["created_at"]
     axis_words = (f"time since the first sighting, {stamp_ms(t_origin)}, log scale" if origin == "first"
@@ -781,7 +807,7 @@ def arrival(d, uid, narrow):
             if cov == "seen":
                 x = f(off)
                 when = d["first_seen"] if origin == "first" else d["created_at"]
-                tip = f"{relay} · {method} · first seen {stamp_ms(when + timedelta(seconds=off))} · {offset_text(off)}"
+                tip = f"{relay} · {method} · first seen {stamp_ms(when + timedelta(seconds=off))} · {o_text(off)}"
                 out.append(hline(yl, "0", "100%", "track"))
                 if note:                                # the lead line stops 6 px before the words and starts 6 px after them
                     w = rich_w(note)
@@ -791,7 +817,7 @@ def arrival(d, uid, narrow):
                 else:
                     out.append(hrect((0, 0), (x, 0), yc, 1, "lead-r"))
                 out.append(at(pc(x), yl, SHAPE[method], f"c-{method}", tip))
-                out.append(T("text", offset_svg(off), x="100%", y=num(yc + 4.5), dx=num(PR - 46), text_anchor="end"))
+                out.append(T("text", o_svg(off), x="100%", y=num(yc + 4.5), dx=num(PR - 46), text_anchor="end"))
                 out.append(txt("100%", yc + 4.5, method, "meth", None, dx=num(PR - 38)))
             elif cov == "not_seen":                     # the track starts after the words: nothing runs through them
                 w = rich_w(note)
@@ -840,8 +866,8 @@ def arrival(d, uid, narrow):
         row_h = RH + (k_note * 16 + 6 if note else 0)
         fy = y + 13                         # the figures stand beside the name; under it when both do not fit at 236 px
         if cov == "seen":
-            fw = sum(tw(a, 12, "mono") + tw(" " + b, 12, "text") for a, b in (offset_parts(off) or [])) + tw("  " + method, 12, "mono")
-            fw += tw("first", 12, "text") if off == 0 else tw(" ", 12, "mono") * (len(offset_parts(off)) - 1)
+            fw = sum(tw(a, 12, "mono") + tw(" " + b, 12, "text") for a, b in (o_parts(off) or [])) + tw("  " + method, 12, "mono")
+            fw += tw("first", 12, "text") if not o_parts(off) else tw(" ", 12, "mono") * (len(o_parts(off)) - 1)
             if tw(lab, 13, "mono") + 12 + fw > NARROW_MIN:
                 fy, ys, row_h = y + 31, ys + 18, row_h + 18
         body.append(row_open(uid + "n", relay, d, y, row_h, M, M, y + 13, lab, edge=True))
@@ -849,10 +875,10 @@ def arrival(d, uid, narrow):
             body.append(span_rect(f(unrec[0]), f(unrec[1]), ys - 6, 12, "hatchbox", (0, 0), hatch(uid), unrec[2]))
         if cov == "seen":
             x = f(off)
-            body.append(T("text", offset_svg(off) + span("  " + method, "meth"), x=R, dx=str(M), y=num(fy), text_anchor="end"))
+            body.append(T("text", o_svg(off) + span("  " + method, "meth"), x=R, dx=str(M), y=num(fy), text_anchor="end"))
             body.append(track(ys))
             body.append(hrect((0, -M), (x, 0), ys, 1, "lead-r"))      # from the left edge, as the name over it
-            body.append(at(pc(x), ys + .5, SHAPE[method], f"c-{method}", f"{relay} · {method} · {offset_text(off)}"))
+            body.append(at(pc(x), ys + .5, SHAPE[method], f"c-{method}", f"{relay} · {method} · {o_text(off)}"))
         elif cov == "not_seen":
             body.append(T("text", esc("not_seen"), x=R, dx=str(M), y=num(y + 13), text_anchor="end", cls="val"))
             body.append(at(R, y + 9, lens("none", M - tw("not_seen", 12, "mono") - 10)))
@@ -882,6 +908,11 @@ def arrival_parts(d):
     if d.get("state"):
         return {"caption": d.get("caption", "")}
     origin = d["first_seen"] if d.get("origin", "first") == "first" else d["created_at"]
+    if d.get("presence"):                         # the event page: live sightings after created_at, with presence words
+        rows = [[(host_cell(relay), "wrap"), (state_html(COV_STATE[cov], cov), "w"), method,
+                 stamp_ms(origin + timedelta(seconds=off)), esc(delay_text(off))] for relay, cov, method, off, note in d["rows"]]
+        return {"table": table(["Relay", "Presence", "Method", "First seen", "After created_at"], rows, num_cols=(4,)),
+                "caption": d.get("caption", ""), "key_after": ""}
     rows = []
     for relay, cov, method, off, note in d["rows"]:
         if cov == "more":
@@ -1328,51 +1359,58 @@ def series_parts(d):
 # columns: events per insert day
 # =====================================================================================
 def columns(d, uid, narrow):
+    """Columns per day. The data names its own words: "what" (the label), "above" (the unit of the values),
+    "below" (the time axis); a day that is only a part ("partial_first", "partial_last") is outlined, and a day that
+    is not complete yet ("open_last") is outlined with its words."""
     days, vals = d["days"], d["values"]
     nd = len(days)
     PL = 44 if not narrow else 40
     PR = 0 if narrow else 112
     pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
-    TOP, PH = 24 if narrow else 12, 150 if not narrow else 120
+    TOP, PH = 24 if narrow else 12, d.get("height", 150) if not narrow else 120
     top, step = nice_max(max(vals) * 1.04, 3)
+    scale, unit = (1e6, "M") if top >= 3e6 else ((1e3, "k") if top >= 3e3 else (1, ""))
     sy = lambda v: TOP + PH - v / top * PH
     out = []
     for i in range(int(round(top / step)) + 1):
         v = i * step
         yy = math.floor(sy(v)) + .5
         out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
-        out.append(T("text", "0" if v == 0 else qsvg(f"{v / 1e6:,.0f}", "M", None), x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+        lab = "0" if v == 0 else (qsvg(f"{v / scale:,.0f}", unit, None) if unit else f"{v:,.0f}")
+        out.append(T("text", lab, x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    first_part, last_part = d.get("partial_first"), d.get("partial_last")
     for i, (day, v) in enumerate(zip(days, vals)):
-        partial = i in (0, nd - 1)
+        partial = (i == 0 and first_part) or (i == nd - 1 and last_part)
         c = (i + .5) / nd
         half = "calc(%s * 0.62)" % pc(.5 / nd)          # a bar is 62 % of its step
         st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
-        tip = f"{day:%Y-%m-%d} · {v:,} events" + (f" · {d['partial_first']}" if i == 0 else (f" · {d['partial_last']}" if i == nd - 1 else ""))
+        tip = f"{day:%Y-%m-%d} · {v:,} {d.get('tip', 'events')}" + (f" · {first_part}" if i == 0 and first_part else (f" · {last_part}" if i == nd - 1 and last_part else ""))
         h_ = v / top * PH
         if partial:
             out.append(T("rect", title(tip), style=st, y=num(sy(v) + .5), height=num(h_ - .5), cls="bar-part"))
         else:
             out.append(T("rect", title(tip), style=st, y=num(sy(v)), height=num(h_), cls="bar"))
     last = vals[-1]
-    lab = span(f"{last:,}", "val") + span(" so far", "word")
+    lab = span(f"{last:,}", "val") + (span(" so far", "word") if last_part else "")
     if narrow:
         out.append(T("text", lab, x="100%", dx="-1", y=num(TOP - 8), text_anchor="end"))
     else:
         out.append(T("text", lab, x="100%", dx="10", y=num(sy(last) + 4)))
-        out.append(T("text", rich_svg(d["partial_last"]), x="100%", dx="10", y=num(sy(last) + 20), cls="note"))
+        if last_part:
+            out.append(T("text", rich_svg(last_part), x="100%", dx="10", y=num(sy(last) + 20), cls="note"))
     base = TOP + PH + .5
     out.append(axis_time(day_ticks(days, pmin, 7 if not narrow else 14), base))
-    return svg("".join(out), base + 22, (PL, PR), "ch-cols" + (" n" if narrow else ""), "Events per insert day", uid,
-               above="millions of events (M)",
-               below=rich_html("insert day (UTC), 2027 · outlined: a part of a day; the last day is the one so far"))
+    return svg("".join(out), base + 22, (PL, PR), "ch-cols" + (" n" if narrow else ""), d.get("what", "Events per insert day"), uid,
+               above=d.get("above", "millions of events (M)"),
+               below=rich_html(d.get("below", "insert day (UTC), 2027 · outlined: a part of a day; the last day is the one so far")))
 
 
 def columns_parts(d):
     rows = []
     for i, (day, v) in enumerate(zip(d["days"], d["values"])):
-        note = d["partial_first"] if i == 0 else (d["partial_last"] if i == len(d["days"]) - 1 else "")
-        rows.append([day.strftime("%Y-%m-%d"), n(v), (rich_html(note), "w muted")])
-    return {"table": table(["Insert day", "Events", "Note"], rows, num_cols=(1,))}
+        note = d.get("partial_first", "") if i == 0 else (d.get("partial_last", "") if i == len(d["days"]) - 1 else "")
+        rows.append([day.strftime("%Y-%m-%d"), n(v), (rich_html(note or ""), "w muted")])
+    return {"table": table([d.get("col_day", "Insert day"), d.get("col_value", "Events"), "Note"], rows, num_cols=(1,))}
 
 
 # =====================================================================================

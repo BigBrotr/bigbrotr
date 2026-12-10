@@ -528,3 +528,26 @@ CHARTS = {
     "palette-ramp": {"form": "palette-ramp"},
     **STATE_CHARTS,
 }
+
+
+# ---------------------------------------------------------------- the charts of the product pages
+# A module of tools/routes/ that draws a chart holds its entries in CHARTS and API dicts of its own (the same
+# forms as above); they join the registry here, so tools/charts.py checks them like every other chart.
+def _product_charts():
+    import importlib
+    import routes
+    for name in routes.MODULES:
+        try:
+            mod = importlib.import_module(f"routes.{name}")
+        except ModuleNotFoundError as e:
+            if e.name == f"routes.{name}":
+                continue
+            raise
+        for k, v in getattr(mod, "CHARTS", {}).items():
+            if k in CHARTS:
+                raise SystemExit(f"chart_data: routes.{name} repeats the chart {k!r}")
+            CHARTS[k] = v
+        API.update(getattr(mod, "API", {}))
+
+
+_product_charts()
