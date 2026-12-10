@@ -2468,6 +2468,15 @@ def hbars_parts(d):
 
 
 # =====================================================================================
+# forms of the pages of later stages (v0.8, v0.9, v0.10)
+# =====================================================================================
+# -- v0.8
+
+
+# -- v0.10
+
+
+# =====================================================================================
 # the figure: forms, key, numbers, source line
 # =====================================================================================
 FORMS = {
@@ -2491,6 +2500,10 @@ FORMS = {
 
     # forms of the statistics pages
     "hbars": (hbars, lambda d, uid: hbars_parts(d)),
+
+    # forms of v0.8
+
+    # forms of v0.10
 
 }
 WHOLE = {   # forms that are one piece of HTML in every width
