@@ -1,6 +1,6 @@
 # BigBrotr plan
 
-What happens next, in what order, and what is in and out of scope. Two pages: the plan, [`plan/index.html`](index.html), and what the project delivers, [`plan/deliverables.html`](deliverables.html). Clone the repository and open them in a browser. Every choice id opens the choice on its page.
+What happens next, in what order, and what is in and out of scope. Three pages: the plan, [`plan/index.html`](index.html), what the project delivers, [`plan/deliverables.html`](deliverables.html), and the design review, [`plan/review.html`](review.html). Clone the repository and open them in a browser. Every choice id opens the choice on its page.
 
 ## The plan
 
@@ -78,3 +78,50 @@ The page `plan/deliverables.html`: every output of the project, in which release
 ### How to answer
 
 ![How to answer](../screens/plan-deliverables-answer.webp)
+
+## Design review: what holds and what changes
+
+The page `plan/review.html`: the result of the design review of 2026-12-10. Each rule has an id, `R-01` to `R-56`, a status (holds, changes, new, waits, owner) and the preview pages to rewrite. The preview pages still show the text from before the review.
+
+| Part | Content |
+|---|---|
+| In short | Four numbers, the summary and the status words |
+| Engines and data | R-01 to R-08: engines, second copy, late data, repeats, provenance at scale, modules, more than one host, statistics tables |
+| What is stored | R-10 to R-16: levels per kind, provenance, signature, filters, freeing space, deleted and replaced events |
+| Collection and verification | R-20 to R-25: every byte is checked, one door to the record, NIP-77, keepalive, bad relay, scale test |
+| Relays, census and NIP-66 | R-30 to R-39: what is a relay, aliases, checks, life cycle, write probe, extended NIP-66, networks, AUTH |
+| Product and operation | R-40 to R-44: configuration, admin panel, install, later rows, contradictions between pages |
+| Security | R-50 to R-56: parsers, dial guard, output, queries, public mode, releases and containers, threat model |
+| Still open | The measurements and studies that run, and the owner's answers |
+
+### In short
+
+![In short](../screens/plan-review-in-short.webp)
+
+### Engines and data
+
+![Engines and data](../screens/plan-review-engines.webp)
+
+### What is stored
+
+![What is stored](../screens/plan-review-stored.webp)
+
+### Collection and verification
+
+![Collection and verification](../screens/plan-review-verification.webp)
+
+### Relays, census and NIP-66
+
+![Relays, census and NIP-66](../screens/plan-review-census.webp)
+
+### Product and operation
+
+![Product and operation](../screens/plan-review-product.webp)
+
+### Security
+
+![Security](../screens/plan-review-security.webp)
+
+### Still open
+
+![Still open](../screens/plan-review-open.webp)
