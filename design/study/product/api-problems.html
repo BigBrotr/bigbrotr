@@ -24,8 +24,8 @@
 <header class="ahead">
   <ol class="crumbs" aria-label="Where this page is"><li><a href="api-docs.html">HTTP API</a></li><li aria-current="page">Error types</li></ol>
   <h1>Error types</h1>
-  <p class="lede">Every error of the API is one of these 8 types. The <code>type</code> of an error is its id, and this page has one entry for each id at <code>/docs/problems#&lt;id&gt;</code>. The command line puts the same object in <code>"error"</code> of its JSON, and the logs use the same id. The command line and the logs have one more id, <code>schema_newer</code>, with no HTTP status: <code>serve</code> never answers with it, because it does not start.</p>
-  <ul class="pagefacts">
+  <p class="lede">Every error of the API is one of these 8 types. The <code>type</code> of an error is its id, and this page has one entry for each id at <code>/docs/problems#&lt;id&gt;</code>. The command line puts the same object in <code>"error"</code> of its JSON, and the logs use the same id.</p>
+  <ul class="inline pagefacts">
     <li>BigBrotr <span class="d">0.4.0</span></li>
     <li><code>application/problem+json</code>, RFC 9457</li>
     <li>a closed list: a new type is an additive change; a client must accept a type it does not know</li>
@@ -93,7 +93,7 @@
       <tr><td class="lead">title</td><td class="ty">string</td><td class="u br" data-k="form">one sentence</td><td class="w br">What happened, for people. It can be more exact than the title on this page.</td></tr>
       <tr><td class="lead">status</td><td class="ty">integer</td><td class="u br" data-k="form">HTTP status</td><td class="w br">The same as the status of the answer.</td></tr>
       <tr><td class="lead">detail</td><td class="ty">string</td><td class="u br" data-k="form">sentences</td><td class="w br">Why, with the numbers that decided it.</td></tr>
-      <tr><td class="lead"><span class="pre">…</span></td><td class="ty">–</td><td class="u br" data-k="form">per type</td><td class="w br">The fields of the type: <code>errors</code>, <code>budget</code>, <code>engine</code>.</td></tr>
+      <tr><td class="lead"><span class="pre">…</span></td><td class="ty hide-n">–</td><td class="u br" data-k="form">per type</td><td class="w br">The fields of the type: <code>errors</code>, <code>budget</code>, <code>engine</code>.</td></tr>
       <tr><td class="lead">fix</td><td class="ty">array</td><td class="u br" data-k="form">strings, at most 4</td><td class="w br">What to change, most likely first. <code>[]</code> when no change of the request can give another answer.</td></tr>
       <tr><td class="lead">request_id</td><td class="ty">string</td><td class="u br" data-k="form">ULID, 26 characters</td><td class="w br">The same as the <code>x-request-id</code> header and the id in the logs. Put it in a report.</td></tr>
     </tbody>
@@ -209,7 +209,7 @@
   <dl class="facts">
     <dt>Title</dt><dd>Cannot reach ClickHouse <span class="unit">· or PostgreSQL</span></dd>
     <dt>Own field</dt><dd><code>engine</code>: <code>clickhouse</code> or <code>postgresql</code></dd>
-    <dt>What to do</dt><dd>On the host: <code>docker compose ps clickhouse</code>, then <code>bigbrotr doctor</code>. Collection resumes by itself when ClickHouse answers.</dd>
+    <dt>What to do</dt><dd>On the host: <code>docker compose logs clickhouse --tail 50</code>, then <code>bigbrotr doctor</code>. Collection resumes by itself when ClickHouse answers.</dd>
   </dl>
 </section>
 

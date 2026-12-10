@@ -29,7 +29,7 @@
   <li>the same facts as <code>bigbrotr status</code></li>
 </ul>
 
-<div class="notice warn"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>1 alarm now: <code>clock_offset_high</code>, warning.</b> All four roles run. Both engines answer.</p><p><a href="#alarms">See the alarm</a></p></div></div>
+<div class="notice warn"><svg class="sign mark warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">Warning: </span><div><p><b>1 alarm now: <code>clock_offset_high</code>, <span class="d">warning</span>.</b> All four roles run. Both engines answer.</p><p><a href="#alarms">See the alarm</a></p></div></div>
 
 <section class="figs" aria-label="Status in short">
   <div><p class="fig-label">Relays connected</p><p class="fig-num">1,482</p><p class="fig-sub">of <span class="d">1,503</span> active</p></div>
@@ -110,7 +110,7 @@ ORDER BY t;</pre></details></div></figure>
     <div class="head"><h2 id="h-disk">Disk</h2><span class="aside">ClickHouse volume</span></div>
     <p class="disk-line"><span class="fig-num">3.4</span> <span class="muted">of</span> <span class="q">5.6<span class="unit">&nbsp;TB</span></span> <span class="muted">used,</span> <span class="q">61<span class="unit">&nbsp;%</span></span></p>
     <div class="gauge" role="img" aria-label="61 % used. History stops at 75 %, live at 80 %, inserts are refused at 85 %.">
-      <div class="meter"><i style="width:61%"></i></div>
+      <div class="meter"><i style="width:61%"></i><i class="none"></i></div>
       <span class="g g1" style="left:75%"><span>75</span></span>
       <span class="g g2" style="left:80%"><span>80</span></span>
       <span class="g g3" style="left:85%"><span>85</span></span>
@@ -136,7 +136,7 @@ ORDER BY t;</pre></details></div></figure>
         <tr><td class="lead"><code>scrub</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-06-03</span> 03:40:02, 22<span class="unit">&nbsp;min</span> 10<span class="unit">&nbsp;s</span></td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg>done · day <span class="d">22</span> of <span class="d">30</span> · <span class="d">0</span> rows with a wrong id or signature</td><td data-k="next"><span class="nowrap">2027-06-04</span> 03:40 UTC</td></tr>
         <tr><td class="lead"><code>compaction</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-06-02</span> 23:10:12, 30<span class="unit">&nbsp;min</span> 53<span class="unit">&nbsp;s</span></td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg>done · month <span class="d"><span class="nowrap">2027-05</span></span></td><td data-k="next" class="w">when <span class="d"><span class="nowrap">2027-04</span></span> has <span class="q">1.0<span class="unit">&nbsp;%</span></span> late rows (now <span class="q">0.4<span class="unit">&nbsp;%</span></span>)</td></tr>
         <tr><td class="lead"><code>rebuild</code></td><td class="state ok r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>idle</td><td data-k="last"><span class="nowrap">2027-05-21</span> 04:02:51, 2<span class="unit">&nbsp;min</span> 10<span class="unit">&nbsp;s</span></td><td class="w br"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg>done · <span class="d">0</span> insert days marked now</td><td data-k="next" class="w">when an insert day is marked</td></tr>
-        <tr><td class="lead"><code>prune</code></td><td class="state off r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>off</td><td data-k="last" class="w muted">never ran</td><td class="w br muted"><code>keep</code> is not set</td><td data-k="next" class="w">only by command: <code>bigbrotr prune</code></td></tr>
+        <tr><td class="lead"><code>prune</code></td><td class="state off r"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg>off</td><td class="w muted">never ran</td><td class="w br muted"><code>keep</code> is not set</td><td data-k="next" class="w">only by command: <code>bigbrotr prune</code></td></tr>
       </tbody>
     </table>
     <div class="src"><span>PostgreSQL: jobs</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status#jobs">JSON</a><span class="w">no SQL</span></div>
@@ -146,7 +146,7 @@ ORDER BY t;</pre></details></div></figure>
     <div class="head"><h2 id="h-alarms">Alarms</h2><span class="aside">now and in the last 7 days · the same names as <code>bigbrotr doctor</code> and <code>/metrics</code></span></div>
     <h4>Now <span class="d">1</span></h4>
     <ul class="marks">
-      <li><span class="m warn"><svg class="sign warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">warning</span></span><div><p><b><code>clock_offset_high</code>, warning, since <span class="d"><span class="nowrap">2027-06-03</span> 08:51:20 UTC</span>.</b> The clock of this host is <span class="q">140<span class="unit">&nbsp;ms</span></span> off; the limit is <span class="q">100<span class="unit">&nbsp;ms</span></span>. <code>first_seen</code> times can be off by that much.</p><p class="why ways">Ways forward:<code>timedatectl timesync-status</code><code>bigbrotr doctor</code></p></div></li>
+      <li><span class="m warn"><svg class="sign warn" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-warn"/></svg><span class="sr">warning</span></span><div><p><b><code>clock_offset_high</code>, <span class="d">warning</span>, since <span class="d"><span class="nowrap">2027-06-03</span> 08:51:20 UTC</span>.</b> The clock of this host is <span class="q">140<span class="unit">&nbsp;ms</span></span> off; the limit is <span class="q">100<span class="unit">&nbsp;ms</span></span>. <code>first_seen</code> times can be off by that much.</p><p class="why ways">Ways forward:<code>timedatectl timesync-status</code><code>bigbrotr doctor</code></p></div></li>
     </ul>
     <h4>Last 7 days <span class="d">3</span>, ended</h4>
     <table class="tbl rows wide">

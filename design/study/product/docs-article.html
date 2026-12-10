@@ -41,7 +41,7 @@
         <li><a href="#">Relays and networks</a></li>
         <li><a href="docs-article.html" aria-current="page">Storage levels and provenance</a></li>
         <li><a href="#">Memory, disk and bandwidth</a></li>
-        <li><a href="#">Census and NIP-66 <span class="tag since">since <span class="d">v0.4</span></span></a></li>
+        <li><a href="#">Census and NIP-66</a></li>
         <li><a href="#">Who may read: access</a></li>
       </ul>
     </div>
@@ -63,7 +63,7 @@
         <li><a href="#">Not seen and unknown</a></li>
         <li><a href="#">SQL views</a></li>
         <li><a href="api-docs.html">HTTP API</a></li>
-        <li><a href="#">Export and import <span class="tag since">since <span class="d">v0.4</span></span></a></li>
+        <li><a href="#">Export and import</a></li>
       </ul>
     </div>
     <div>
@@ -85,7 +85,7 @@
   <ol class="crumbs" aria-label="Where this page is"><li><a href="#">Documents</a></li><li><a href="#">Configure</a></li><li aria-current="page">Storage levels and provenance</li></ol>
   <h1>Storage levels and provenance</h1>
   <p class="lede">For each kind of event, you choose how much BigBrotr stores: all of it, all but the content, only the facts that count and date it, or nothing. Separately, you choose whether BigBrotr records every relay that had each event. Both choices are lines in <code>bigbrotr.toml</code>. A change applies to new rows. No change of the file deletes a row.</p>
-  <ul class="pagefacts">
+  <ul class="inline pagefacts">
     <li>describes BigBrotr <span class="d">0.4.0</span></li>
     <li>keys <span class="d">collect.kinds</span>, <span class="d">collect.provenance</span>, <span class="d">collect.keep</span></li>
     <li>changed <span class="d"><span class="nowrap">2027-05-30</span></span></li>
@@ -104,7 +104,7 @@
     <li><a href="#reference">Reference</a></li>
   </ol>
   <div class="aside">
-    <p>Applies to <span class="d">0.4.0</span>. For 0.3, see <a href="#">0.3 documents</a>.</p>
+    <p>Applies to <span class="d">0.4.0</span>.</p>
     <p><a href="https://github.com/BigBrotr/bigbrotr/blob/dev/docs/configure/levels.md">Edit this page</a></p>
   </div>
 </aside>
@@ -117,13 +117,13 @@
 <table class="tbl rows">
   <thead><tr><th>Level</th><th>Stored</th><th>What you can still do</th><th class="num">In <code>bb.event</code></th></tr></thead>
   <tbody>
-    <tr><td class="lead">full</td><td class="w br" data-k="stored">every field</td><td class="w br" data-k="you can">return the signed event; compute the id again; read the text</td><td class="num br" data-k="in bb.event"><span class="approx">about</span> 1,150<span class="unit">&nbsp;B</span></td></tr>
-    <tr><td class="lead">lean</td><td class="w br" data-k="stored">every field except <code>content</code>; <code>content_bytes</code> keeps its size</td><td class="w br" data-k="you can">see who, when, which kind, and the tags (replies, mentions, hashtags); verify the signature again</td><td class="num br" data-k="in bb.event"><span class="approx">about</span> 106<span class="unit">&nbsp;B</span></td></tr>
-    <tr><td class="lead">meta</td><td class="w br" data-k="stored"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code> only</td><td class="w br" data-k="you can">count and date events per kind and per author</td><td class="num br" data-k="in bb.event"><span class="approx">about</span> 42<span class="unit">&nbsp;B</span></td></tr>
-    <tr><td class="lead">skip</td><td class="w br" data-k="stored">nothing; the session counts the events, then drops them</td><td class="w br" data-k="you can">nothing; coverage of the kind is <code>unknown</code>, reason <code>kind_skipped</code></td><td class="num br" data-k="in bb.event">0<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">full</td><td class="w br" data-k="stored">every field</td><td class="w br" data-k="you can">return the signed event; compute the id again; read the text</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 1,150<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">lean</td><td class="w br" data-k="stored">every field except <code>content</code>; <code>content_bytes</code> keeps its size</td><td class="w br" data-k="you can">see who, when, which kind, and the tags (replies, mentions, hashtags); verify the signature again</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 106<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">meta</td><td class="w br" data-k="stored"><code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code> only</td><td class="w br" data-k="you can">count and date events per kind and per author</td><td class="num br kv" data-k="bb.event"><span class="approx">about</span> 42<span class="unit">&nbsp;B</span></td></tr>
+    <tr><td class="lead">skip</td><td class="w br" data-k="stored">nothing; the session counts the events, then drops them</td><td class="w br" data-k="you can">nothing; coverage of the kind is <code>unknown</code>, reason <code>kind_skipped</code></td><td class="num br kv" data-k="bb.event">0<span class="unit">&nbsp;B</span></td></tr>
   </tbody>
 </table>
-<p class="cap">Bytes per event in the table of events, before sightings and derived tables. A lean event also stores its tags. Estimates from the plan, not measured on 0.4.0. <span class="tag mock">mockup</span></p>
+<p class="cap">Bytes per event in the table of events, before sightings and derived tables. A lean event also stores its tags. Estimates, not measured on 0.4.0. <span class="tag mock">mockup</span></p>
 
 <p>The levels are ordered: <code>full</code>, then <code>lean</code>, then <code>meta</code>. When one event arrives again at another level, the richer row is kept.</p>
 
@@ -186,7 +186,7 @@ ephemeral = "skip"         <span class="c"># 20000-29999: counted, never stored<
 <!-- term:docs-restart:colour --><pre class="term cols-80 l69"><span class="p">$</span> docker compose restart collect</pre><!-- /term -->
   </li>
   <li>
-    <p><b>Free the space, if you want it back.</b> <span class="tag since">since <span class="d">v0.4</span></span> <a href="#" title="Command reference"><code>bigbrotr prune</code></a> shows what it would delete, then asks you to type the object it touches: here the kind.</p>
+    <p><b>Free the space, if you want it back.</b> <a href="#" title="Command reference"><code>bigbrotr prune</code></a> shows what it would delete, then asks you to type the object it touches: here the kind.</p>
 <!-- term:docs-prune:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
 <b>prune</b> <span class="dim">·</span> kind 4 full → lean <span class="dim">·</span> 12,804,117 rows
   frees     about 9.8 GB of content (from part statistics)
@@ -205,7 +205,7 @@ Type the kind to confirm: 4
 <h2 id="provenance">Provenance: all or off<a class="hash" href="#provenance" aria-label="Link to this section">#</a></h2>
 <p>Provenance is the set of sightings of an event: which relay had it, first seen when, and how (<code>live</code>, <code>req</code>, <code>neg</code> or <code>import</code>). With <a href="#" title="Configuration key"><code>collect.provenance</code></a> at <code>"all"</code>, the default, BigBrotr writes one sighting per event, relay and method. With <code>"off"</code>, it writes no sighting and keeps no link between an event and a relay.</p>
 
-<table class="tbl rows">
+<table class="tbl rows eq">
   <thead><tr><th>Question</th><th><code>"all"</code></th><th><code>"off"</code></th></tr></thead>
   <tbody>
     <tr><td class="w lead">Which relays had this event, and since when?</td><td class="state ok br w" data-k="all"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>answered</td><td class="state unknown br w" data-k="off"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>not recorded</td></tr>
@@ -219,7 +219,7 @@ Type the kind to confirm: 4
 
 <div class="notice"><div><p><b>Off is a choice for people who want only the events.</b> <code>bigbrotr config check</code> prints a warning that lists what the web pages and the API will show as not recorded.</p></div></div>
 
-<h2 id="keep">Keep fewer months <span class="tag since">since <span class="d">v0.4</span></span><a class="hash" href="#keep" aria-label="Link to this section">#</a></h2>
+<h2 id="keep">Keep fewer months<a class="hash" href="#keep" aria-label="Link to this section">#</a></h2>
 <p>The file never deletes rows, with one exception that is off by default: <a href="#" title="Configuration key"><code>collect.keep</code></a>. When you set it, the <code>maintain</code> role deletes whole months that ended more than that long ago.</p>
 
 <figure class="code">
@@ -279,7 +279,7 @@ keep = "180d"     <span class="c"># delete whole months older than 180 days</spa
 </div>
 
 <footer class="foot-web"><div class="wrap">
-  <p class="ver">This page describes <b>BigBrotr <span class="d">0.4.0</span></b> · other versions: <a href="#">0.3</a></p>
+  <p class="ver">This page describes <b>BigBrotr <span class="d">0.4.0</span></b></p>
   <p>Built from <code>docs/</code> at <span class="d">3f2a9c1</span> · MIT licence · <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/CHANGELOG.md">Changelog</a> · <a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>

@@ -300,7 +300,9 @@ b code, strong code, h1 code, h2 code, h3 code, h4 code, b .d, strong .d, h1 .d,
 /* Mono in a sentence is 0.94 em: at this size its x-height is the x-height of the text face. In a mono cell it is 1 em. */
 code { font-size: 0.94em; }
 pre code, code code, .d code, .tbl td:not(.w) code, dl.facts > dd:not(.w) code { font-size: 1em; }
-:not(pre) > code { background: var(--well); padding: 0 0.25em; border-radius: var(--radius); white-space: nowrap; }
+/* Code in a line of text has no ground: the mono face alone marks it, so a comma or a bracket stands beside it as
+   beside a word. */
+:not(pre) > code { white-space: nowrap; }
 a > code { background: none; padding: 0; color: inherit; }
 kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--radius); padding: 0 var(--s-1); font-size: var(--text-sm); }
 .num { text-align: right; white-space: nowrap; }
@@ -878,7 +880,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 /* The one large figure of a block is 30 px; on a phone, where two figures share a line, 21 px. */
 .figs .fig-num { font-size: var(--text-h1); line-height: var(--lh-h1); }
 .figs .fig-num .unit { margin-left: 0; }
-.figs .fig-num.unk { font-size: var(--text-h2); }
 @media (max-width: 560px) { .figs .fig-num { font-size: var(--text-h2); line-height: var(--lh-h2); } }
 .figs .fig-sub { overflow-wrap: anywhere; }
 .figs .fig-sub .state { white-space: normal; }
@@ -906,7 +907,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 /* parts of a page that are not blocks of the grid: the space comes from here, never from a style attribute */
 main > .block, .state-page > .block { margin-top: var(--s-6); }
 main > .notice, .state-page > .notice { margin-top: var(--s-5); }
-.title + .answer { margin-top: var(--s-2); }
 
 /* the source line: view, as of, JSON twin, and the SQL that gives the same rows (no script) */
 div.src details { display: inline; }
@@ -920,6 +920,7 @@ div.src details pre { margin-top: var(--s-2); padding: var(--s-2) var(--s-3); ba
 dl.facts > dd .unit, dl.facts > dd .muted { font-family: var(--font-text); }
 dl.facts > dd > .note { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
 dl.facts > dd ul { list-style: none; padding: 0; margin: 0; }
+dl.facts > dd.w { max-width: var(--measure); }   /* words in a list of facts keep the measure */
 dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in a list of keys */
 
 /* ---------- note content: stored text, shown as escaped text ---------- */
@@ -938,11 +939,13 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 
 /* ---------- tables: additions ---------- */
 .tbl td .unit { font-size: var(--text-sm); }
-.tbl td.lead > code { background: none; padding: 0; }
 .tbl td.spark { width: 132px; }
 .tbl td.w .d { font-family: var(--font-mono); }
 .tbl td.sub, .tbl th.sub { color: var(--muted); }
 .tbl td .why { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); white-space: normal; }
+/* A period that is not recorded is one row of one cell over every column: the hatch is its whole ground, the words
+   stand on a plate with the padding of a cell. In the list form the hatch is a band over the words. */
+.tbl tr.unrec > td.hatch { white-space: normal; }
 .tbl td.idx, .tbl th.idx { width: 3ch; color: var(--muted); text-align: right; padding-right: var(--s-3); }
 .tbl tbody th[scope="rowgroup"] { text-align: left; font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); padding: var(--s-4) 0 var(--s-1); border-bottom: var(--hair) solid var(--line-strong); white-space: normal; }
 .tbl tbody:first-of-type th[scope="rowgroup"] { padding-top: var(--s-1); }
@@ -980,7 +983,12 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows td.idx, .tbl.rows td.hide-n { display: none; }
   .tbl.rows td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
   .tbl.rows td .meter { flex-basis: 100%; }
+  .tbl.rows td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
   .tbl.rows tr:target, .tbl.rows tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
   .tbl.rows tr:target > td, .tbl.rows tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
@@ -997,7 +1005,12 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows.mid td.idx, .tbl.rows.mid td.hide-n { display: none; }
   .tbl.rows.mid td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows.mid tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows.mid tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows.mid tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows.mid tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows.mid tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
   .tbl.rows.mid td .meter { flex-basis: 100%; }
+  .tbl.rows.mid td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
   .tbl.rows.mid tr:target, .tbl.rows.mid tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
   .tbl.rows.mid tr:target > td, .tbl.rows.mid tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
@@ -1015,7 +1028,12 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows.wide td.idx, .tbl.rows.wide td.hide-n { display: none; }
   .tbl.rows.wide td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows.wide tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows.wide tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows.wide tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows.wide tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows.wide tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
   .tbl.rows.wide td .meter { flex-basis: 100%; }
+  .tbl.rows.wide td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
   .tbl.rows.wide tr:target, .tbl.rows.wide tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
   .tbl.rows.wide tr:target > td, .tbl.rows.wide tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
@@ -1037,12 +1055,12 @@ td > .sign.ok, td > .sign.warn, td > .sign.err, dd > .sign.ok, dd > .sign.warn, 
 .ways { margin-top: var(--s-2); }
 .ways > code { display: table; margin-top: var(--s-1); }
 .ways > code { color: var(--ink); }
-.notice .ways > code { background: none; padding: 0; }
 
 /* ---------- the disk: a meter with the three guards ---------- */
 .gauge { position: relative; margin: var(--s-3) 0 var(--s-5); }
-.gauge .meter { height: 12px; }
-.gauge .g { position: absolute; top: calc(-1 * var(--s-1)); height: 20px; border-left: var(--rule) solid var(--ink); }
+/* The used part, then the free part as the outline of the meter of base.css, to the full width: 100 % is drawn. */
+.gauge .meter > i.none { flex: 1 1 0; }
+.gauge .g { position: absolute; top: -6px; height: 20px; border-left: var(--rule) solid var(--ink); }
 .gauge .g > span { position: absolute; top: var(--s-5); left: 0; transform: translateX(-50%); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); white-space: nowrap; }
 .gauge .g > span .unit { font-size: var(--text-xs); }
 /* the three guards are 5 points apart: the first label ends at its tick, the last starts at its tick, the middle one sits above */
@@ -1077,10 +1095,11 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .state-page .grid { margin-top: var(--s-6); }
 .cmds { margin-top: var(--s-2); }
 .cmds > code, .ways > code { white-space: normal; overflow-wrap: anywhere; }   /* a long command breaks on a phone, at its spaces first */
-.answer { font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); color: var(--muted); }
 
-/* a figure that is not known yet: the words with the dotted lens, never a zero */
-.fig-num.unk { font: 400 var(--text-h2)/var(--lh-h1) var(--font-text); color: var(--muted); white-space: normal; }
+/* A figure that is not known yet: the words with the dotted lens, never a zero. A phrase is not a figure: it is in
+   the text size of a figure note, 16 px, and its first line stands on the baseline of the figures beside it. */
+.fig-num.unk, .figs .fig-num.unk { font: 400 var(--text-lg)/var(--lh-lg) var(--font-text); color: var(--muted); white-space: normal; padding-top: calc(var(--lh-h1) - var(--lh-lg)); }
+@media (max-width: 560px) { .fig-num.unk, .figs .fig-num.unk { padding-top: calc(var(--lh-h2) - var(--lh-lg)); } }
 
 /* ---------- charts: the generator fills the markers; one form per width ---------- */
 .chart { margin-top: var(--s-2); }
@@ -1090,8 +1109,11 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 /* ---------- footer: version, as of, the JSON twin ---------- */
 .foot-web { border-top: var(--hair) solid var(--line); padding: var(--s-4) 0 var(--s-7); color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
-.foot-web .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s-2) var(--s-5); }
-.foot-web p { margin: 0; }
+/* One footer on every page under the product bar, three lines: the version and the server; the facts of the page
+   (as of and its JSON, or what the page is made from); the specimen note. */
+.foot-web .wrap { display: grid; gap: var(--s-1); justify-items: start; }
+.foot-web p { margin: 0; max-width: var(--measure); }
+.foot-web p.specimen { margin-top: var(--s-2); }
 .foot-web .d { color: var(--ink-2); }
 .foot-web a, .foot-web code { overflow-wrap: anywhere; white-space: normal; }
 
@@ -1115,7 +1137,7 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 /* BigBrotr product stylesheet, part 3: documents and the API reference.
    The documents site (install, configure, run, query) and the pages that serve renders
    at /docs and /docs/problems. Side lists, the article, procedure steps, the path line with its
-   method word, parameter and field tables, the "since" mark, previous and next.
+   method word, parameter and field tables, previous and next.
    Tokens only (tokens.css). It adds to base.css and web.css and does not repeat them.
    Every rule starts with .docs, the class of <body> on a document page: this part is in the one product
    stylesheet, and it must not change the other pages.
@@ -1156,7 +1178,6 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs .dnav li a { display: block; padding: 6px var(--s-2) 6px var(--s-3); color: var(--ink-2); text-decoration: none; border-left: 2px solid transparent; font-size: var(--text-md); line-height: var(--lh-md); }
 .docs .dnav li a:hover { color: var(--accent); text-decoration: underline; }
 .docs .dnav li a[aria-current] { color: var(--ink); border-left-color: var(--accent); background: var(--accent-soft); }
-.docs .dnav li a .tag { margin-left: var(--s-1); }
 @media (max-width: 860px) {
   .docs .dnav .cols { columns: 2 12rem; column-gap: var(--s-5); }
   .docs .dnav .cols > div { break-inside: avoid; padding-top: var(--s-4); }
@@ -1193,10 +1214,8 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs .crumbs a:hover { color: var(--accent); }
 .docs .dhead h1 { max-width: 22ch; }
 .docs .dhead .lede { margin-top: var(--s-4); }
-.docs .pagefacts { list-style: none; padding: 0; margin: var(--s-4) 0 0; display: flex; flex-wrap: wrap; gap: var(--s-1) 0; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
-.docs .pagefacts > li + li::before { content: "·"; margin: 0 0.6em; }
+.docs .pagefacts { margin-top: var(--s-4); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }   /* the facts line of web.css (.inline): no line starts with a dot */
 .docs .pagefacts .d { color: var(--ink-2); }
-@media (max-width: 560px) { .docs .pagefacts { flex-direction: column; } .docs .pagefacts > li + li::before { content: none; } }
 @media (max-width: 860px) { .docs .crumbs { display: none; } }
 
 /* "on this page": a short list, a hairline on its left */
@@ -1232,6 +1251,8 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs .dbody .tbl + .cap, .docs .dbody figure + .cap, .docs .dbody pre + .cap { margin-top: var(--s-2); font-size: var(--text-sm); color: var(--muted); line-height: var(--lh-sm); max-width: var(--measure); }
 /* A notice is as wide as its words: the measure, the column of the mark and the padding. */
 .docs .dbody .notice { font-size: var(--text-md); line-height: var(--lh-md); max-width: calc(var(--measure) + var(--s-5) + 2 * var(--s-4)); }
+/* A table that compares two answers gives them the same width; a value in it does not wrap. */
+.docs .tbl.eq th:nth-child(n+2) { width: 30%; }
 /* "about" before a value is a word: the text face. The value and its unit keep their column. */
 .docs .tbl .approx { font-family: var(--font-text); color: var(--muted); }
 
@@ -1240,10 +1261,6 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs h2:hover > .hash, .docs h3:hover > .hash, .docs .hash:focus-visible { opacity: 1; }
 .docs .hash:hover { color: var(--accent); }
 @media (hover: none) { .docs .hash { display: none; } }
-
-/* the "since" mark: when a feature arrived; it reuses the tag, the version is mono */
-.docs .tag.since .d { color: var(--ink); }
-.docs :is(h1, h2, h3) .tag.since { font-weight: 400; letter-spacing: 0; vertical-align: 0.3em; margin-left: var(--s-2); }
 
 /* ---------- a procedure: numbered steps, a hairline between them ---------- */
 .docs ol.steps { list-style: none; padding: 0; counter-reset: step; max-width: none; }
@@ -1261,7 +1278,7 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 /* ---------- code in a document: the code block of the base, one size smaller in a narrow column ---------- */
 .docs .dbody pre, .docs .api pre { font-size: var(--text-sm); line-height: var(--lh-md); }
-.docs .api pre.term { width: auto; }   /* a command over its answer: one width for the two blocks */
+.docs .api pre.term, .docs .dbody pre.term { width: auto; }   /* every block of a column has the width of the column */
 @media (max-width: 560px) {
   .docs .dbody pre, .docs .api pre { font-size: var(--text-xs); line-height: var(--lh-xs); padding: var(--s-3); }
   .docs figure.code > figcaption { padding: var(--s-2) var(--s-3); }
@@ -1274,7 +1291,7 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 @media (max-width: 560px) { .docs dl.terms { grid-template-columns: minmax(0, 1fr); } .docs dl.terms > dd { border-top: 0; padding-top: 0; } }
 
 /* see also: names with one line each */
-.docs .seealso { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); }
+.docs .dbody .seealso { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); }
 .docs .seealso > li { padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); margin: 0; }
 .docs .seealso > li + li { margin-top: 0; }
 .docs .seealso .k { display: block; color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
@@ -1347,14 +1364,13 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 .docs details.ep { border-top: var(--hair) solid var(--line); scroll-margin-top: var(--s-4); }
 .docs details.ep > summary {
-  list-style: none; cursor: pointer; display: grid; grid-template-columns: 1.4em minmax(0, 1fr) auto;
+  list-style: none; cursor: pointer; display: grid; grid-template-columns: 1.4em minmax(0, 1fr);
   gap: 2px var(--s-3); padding: var(--s-3) 0; align-items: baseline;
 }
 .docs details.ep > summary p { margin: 0; }
 .docs details.ep > summary::before { font: 400 var(--text-md)/var(--lh-md) var(--font-mono); grid-row: 1; margin-right: 0; }
 .docs details.ep > summary .pathline { grid-column: 2; }
 .docs details.ep > summary .say { grid-column: 2; color: var(--ink-2); font-size: var(--text-md); line-height: var(--lh-md); max-width: var(--measure); }
-.docs details.ep > summary .rel { grid-column: 3; grid-row: 1; }
 .docs details.ep > summary:hover .path { color: var(--accent); }
 /* The entry that the URL names is selected: the soft ground and a violet edge of 2 px, in the gutter at its left. */
 .docs details.ep:target > summary { background: var(--accent-soft); box-shadow: -10px 0 0 var(--accent-soft), -12px 0 0 var(--accent); }
@@ -1363,7 +1379,6 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs details.ep[open] > summary .say { font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink); max-width: var(--measure); }
 @media (max-width: 560px) {
   .docs details.ep > summary { grid-template-columns: 1.2em minmax(0, 1fr); }
-  .docs details.ep > summary .rel { grid-column: 2; grid-row: auto; }
   .docs details.ep:target > summary { box-shadow: -6px 0 0 var(--accent-soft), -8px 0 0 var(--accent), 6px 0 0 var(--accent-soft); }
 }
 
@@ -1390,7 +1405,7 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); }
 .docs .tbl.fields td.u { font-family: var(--font-text); color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; }
 .docs .tbl.fields td.u .d, .docs .tbl.fields td.u code { font-family: var(--font-mono); }
-.docs .tbl.fields td.u code { background: none; padding: 0; color: var(--ink); }
+.docs .tbl.fields td.u code { color: var(--ink); }
 .docs .tbl td .pre { color: var(--muted); }
 .docs .tbl.fields td .why .d, .docs .tbl.params td .why .d { color: var(--ink-2); }
 .docs .tbl.fields tbody th[scope="rowgroup"] code { font-weight: 400; }

@@ -41,7 +41,7 @@ MEASURE = 75
 BREAKS = [560, 640, 700, 720, 800, 860, 900, 960, 1160]
 WIDTHS = sorted(set(list(range(320, 1441, 20)) + [b + d for b in BREAKS for d in (-1, 0, 1)] + [390, 768, 1024]))
 DARK_WIDTHS = [320, 390, 768, 1024, 1440]
-CENSUS_WIDTHS = [1440, 390]
+CENSUS_WIDTHS = [1440, 1024, 768, 390]
 UNITS = r"(?:ms|s|min|h|d|B|kB|MB|GB|TB|%|px|em)"
 
 CENSUS = r"""

@@ -1,7 +1,7 @@
 /* BigBrotr product stylesheet, part 3: documents and the API reference.
    The documents site (install, configure, run, query) and the pages that serve renders
    at /docs and /docs/problems. Side lists, the article, procedure steps, the path line with its
-   method word, parameter and field tables, the "since" mark, previous and next.
+   method word, parameter and field tables, previous and next.
    Tokens only (tokens.css). It adds to base.css and web.css and does not repeat them.
    Every rule starts with .docs, the class of <body> on a document page: this part is in the one product
    stylesheet, and it must not change the other pages.
@@ -42,7 +42,6 @@
 .docs .dnav li a { display: block; padding: 6px var(--s-2) 6px var(--s-3); color: var(--ink-2); text-decoration: none; border-left: 2px solid transparent; font-size: var(--text-md); line-height: var(--lh-md); }
 .docs .dnav li a:hover { color: var(--accent); text-decoration: underline; }
 .docs .dnav li a[aria-current] { color: var(--ink); border-left-color: var(--accent); background: var(--accent-soft); }
-.docs .dnav li a .tag { margin-left: var(--s-1); }
 @media (max-width: 860px) {
   .docs .dnav .cols { columns: 2 12rem; column-gap: var(--s-5); }
   .docs .dnav .cols > div { break-inside: avoid; padding-top: var(--s-4); }
@@ -79,10 +78,8 @@
 .docs .crumbs a:hover { color: var(--accent); }
 .docs .dhead h1 { max-width: 22ch; }
 .docs .dhead .lede { margin-top: var(--s-4); }
-.docs .pagefacts { list-style: none; padding: 0; margin: var(--s-4) 0 0; display: flex; flex-wrap: wrap; gap: var(--s-1) 0; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
-.docs .pagefacts > li + li::before { content: "·"; margin: 0 0.6em; }
+.docs .pagefacts { margin-top: var(--s-4); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }   /* the facts line of web.css (.inline): no line starts with a dot */
 .docs .pagefacts .d { color: var(--ink-2); }
-@media (max-width: 560px) { .docs .pagefacts { flex-direction: column; } .docs .pagefacts > li + li::before { content: none; } }
 @media (max-width: 860px) { .docs .crumbs { display: none; } }
 
 /* "on this page": a short list, a hairline on its left */
@@ -118,6 +115,8 @@
 .docs .dbody .tbl + .cap, .docs .dbody figure + .cap, .docs .dbody pre + .cap { margin-top: var(--s-2); font-size: var(--text-sm); color: var(--muted); line-height: var(--lh-sm); max-width: var(--measure); }
 /* A notice is as wide as its words: the measure, the column of the mark and the padding. */
 .docs .dbody .notice { font-size: var(--text-md); line-height: var(--lh-md); max-width: calc(var(--measure) + var(--s-5) + 2 * var(--s-4)); }
+/* A table that compares two answers gives them the same width; a value in it does not wrap. */
+.docs .tbl.eq th:nth-child(n+2) { width: 30%; }
 /* "about" before a value is a word: the text face. The value and its unit keep their column. */
 .docs .tbl .approx { font-family: var(--font-text); color: var(--muted); }
 
@@ -126,10 +125,6 @@
 .docs h2:hover > .hash, .docs h3:hover > .hash, .docs .hash:focus-visible { opacity: 1; }
 .docs .hash:hover { color: var(--accent); }
 @media (hover: none) { .docs .hash { display: none; } }
-
-/* the "since" mark: when a feature arrived; it reuses the tag, the version is mono */
-.docs .tag.since .d { color: var(--ink); }
-.docs :is(h1, h2, h3) .tag.since { font-weight: 400; letter-spacing: 0; vertical-align: 0.3em; margin-left: var(--s-2); }
 
 /* ---------- a procedure: numbered steps, a hairline between them ---------- */
 .docs ol.steps { list-style: none; padding: 0; counter-reset: step; max-width: none; }
@@ -147,7 +142,7 @@
 
 /* ---------- code in a document: the code block of the base, one size smaller in a narrow column ---------- */
 .docs .dbody pre, .docs .api pre { font-size: var(--text-sm); line-height: var(--lh-md); }
-.docs .api pre.term { width: auto; }   /* a command over its answer: one width for the two blocks */
+.docs .api pre.term, .docs .dbody pre.term { width: auto; }   /* every block of a column has the width of the column */
 @media (max-width: 560px) {
   .docs .dbody pre, .docs .api pre { font-size: var(--text-xs); line-height: var(--lh-xs); padding: var(--s-3); }
   .docs figure.code > figcaption { padding: var(--s-2) var(--s-3); }
@@ -160,7 +155,7 @@
 @media (max-width: 560px) { .docs dl.terms { grid-template-columns: minmax(0, 1fr); } .docs dl.terms > dd { border-top: 0; padding-top: 0; } }
 
 /* see also: names with one line each */
-.docs .seealso { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); }
+.docs .dbody .seealso { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); }
 .docs .seealso > li { padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); margin: 0; }
 .docs .seealso > li + li { margin-top: 0; }
 .docs .seealso .k { display: block; color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
@@ -233,14 +228,13 @@
 
 .docs details.ep { border-top: var(--hair) solid var(--line); scroll-margin-top: var(--s-4); }
 .docs details.ep > summary {
-  list-style: none; cursor: pointer; display: grid; grid-template-columns: 1.4em minmax(0, 1fr) auto;
+  list-style: none; cursor: pointer; display: grid; grid-template-columns: 1.4em minmax(0, 1fr);
   gap: 2px var(--s-3); padding: var(--s-3) 0; align-items: baseline;
 }
 .docs details.ep > summary p { margin: 0; }
 .docs details.ep > summary::before { font: 400 var(--text-md)/var(--lh-md) var(--font-mono); grid-row: 1; margin-right: 0; }
 .docs details.ep > summary .pathline { grid-column: 2; }
 .docs details.ep > summary .say { grid-column: 2; color: var(--ink-2); font-size: var(--text-md); line-height: var(--lh-md); max-width: var(--measure); }
-.docs details.ep > summary .rel { grid-column: 3; grid-row: 1; }
 .docs details.ep > summary:hover .path { color: var(--accent); }
 /* The entry that the URL names is selected: the soft ground and a violet edge of 2 px, in the gutter at its left. */
 .docs details.ep:target > summary { background: var(--accent-soft); box-shadow: -10px 0 0 var(--accent-soft), -12px 0 0 var(--accent); }
@@ -249,7 +243,6 @@
 .docs details.ep[open] > summary .say { font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink); max-width: var(--measure); }
 @media (max-width: 560px) {
   .docs details.ep > summary { grid-template-columns: 1.2em minmax(0, 1fr); }
-  .docs details.ep > summary .rel { grid-column: 2; grid-row: auto; }
   .docs details.ep:target > summary { box-shadow: -6px 0 0 var(--accent-soft), -8px 0 0 var(--accent), 6px 0 0 var(--accent-soft); }
 }
 
@@ -276,7 +269,7 @@
 .docs .tbl.params td.ty, .docs .tbl.fields td.ty { color: var(--ink-2); font-size: var(--text-sm); }
 .docs .tbl.fields td.u { font-family: var(--font-text); color: var(--ink-2); font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; }
 .docs .tbl.fields td.u .d, .docs .tbl.fields td.u code { font-family: var(--font-mono); }
-.docs .tbl.fields td.u code { background: none; padding: 0; color: var(--ink); }
+.docs .tbl.fields td.u code { color: var(--ink); }
 .docs .tbl td .pre { color: var(--muted); }
 .docs .tbl.fields td .why .d, .docs .tbl.params td .why .d { color: var(--ink-2); }
 .docs .tbl.fields tbody th[scope="rowgroup"] code { font-weight: 400; }
