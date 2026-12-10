@@ -71,6 +71,11 @@ assert len(LIVE) - 1 + len(REQ) == P["served"] and len(NEG) == P["announced"]
 assert len(LIVE) + len(REQ) + len(NEG) == 27          # sightings.rows of the event document
 
 
+def session(sid):
+    """A session id in the form of web.md#event: #81,204,331."""
+    return d("#" + W.fmt.count(sid))
+
+
 def url_of(host):
     return host if "://" in host else "wss://" + host
 
@@ -184,13 +189,27 @@ def nothing(words):
     return f'<span class="state none w">{W.signs.state_sign("none")}{words}</span>'
 
 
+def avatar(pubkey, size=24):
+    """The avatar is generated from the pubkey: no remote image (web.md#event). A 5 by 5 mirror of its bits."""
+    bits = bin(int(hashlib.blake2s(bytes.fromhex(pubkey)).hexdigest(), 16))[2:].zfill(256)
+    cells = []
+    for y in range(5):
+        for x in range(3):
+            if bits[y * 3 + x] == "1":
+                cells.append(f'<rect x="{x}" y="{y}" width="1" height="1"/>')
+                if x < 2:
+                    cells.append(f'<rect x="{4 - x}" y="{y}" width="1" height="1"/>')
+    return (f'<svg class="avatar" viewBox="0 0 5 5" width="{size}" height="{size}" aria-hidden="true">'
+            f'{"".join(cells)}</svg>')
+
+
 def author_line(name=S.NAME, npub=S.NPUB, nip05=S.NIP05, pubkey=S.PUBKEY):
     npub_s = f"{npub[:17]}…{npub[-7:]}"
     parts = [f'<b>{W.esc(name)}</b>' if name else '<span class="muted">no profile stored</span>',
              f'<a href="{W.href("/authors/" + npub)}"><span class="d" title="{npub}">{npub_s}</span></a>']
     if nip05:
         parts.append(f'<span class="d">{W.esc(nip05)}</span> <span class="muted">(NIP-05 not checked)</span>')
-    return f'<p class="author-line"><span>{SEP.join(parts)}</span></p>'
+    return f'<p class="author-line">{avatar(pubkey)}<span>{SEP.join(parts)}</span></p>'
 
 
 def presence_line(p, at_words, path=EV_PATH):
@@ -279,7 +298,7 @@ WRITE = [("wss://relay.damus.io", "served", f"first seen {W.at('2026-11-28 14:03
          ("wss://nos.lol", "served", f"first seen {W.at('2026-11-28 14:03:12.030Z')}, <code>live</code>"),
          ("wss://relay.primal.net", "served", f"first seen {W.at('2026-11-28 14:03:12.322Z')}, <code>live</code>"),
          ("wss://nostr.example.org", "absent", f"absent as of {W.at('2026-12-01 06:14Z')}: <code>req</code> session "
-          f"{d('81377950')} covered {d('14:03:11Z')} and ended <code>ok</code>")]
+          f"{d('#81,377,950')} covered {d('14:03:11Z')} and ended <code>ok</code>")]
 AT_WORDS = stamp(S.AS_OF, ms=False)
 
 
@@ -341,7 +360,7 @@ def sightings_table(rows, later=LATER, created=CREATED):
         url = url_of(h)
         out.append({"id": "s-" + h.split(".")[0][:24].replace(":", "-"),
                     "cells": [W.relay(url), W.lens("presence", pres), d(method), stamp(first), delay_words(method, first, created),
-                              later.get(h, "–"), d(sess)]})
+                              later.get(h, "–"), session(sess)]})
     return W.table(cols, out, size="wide")
 
 
@@ -368,7 +387,7 @@ def provenance_group():
                  C("Gone", "time"), C("Cause", "words")],
                 [[W.relay(url_of(STOPPED)), W.lens("presence", "absent"),
                   stamp(t(LIVE[1][1])) + f" <span class=\"muted\">live</span>",
-                  stamp(t(GONE_AT), ms=False) + f' <span class="muted">session {d(GONE_SESSION)}</span>',
+                  stamp(t(GONE_AT), ms=False) + f' <span class="muted">session {session(GONE_SESSION)}</span>',
                   "<code>unexplained</code>: no cause in the record"]], size="wide")
         + W.say("An audit asked again for the time of the event and the relay did not send it. It counts as "
                 "<code>absent</code> from that moment, and as one of the relays that stopped serving it."),
@@ -405,25 +424,25 @@ def event_page():
 
 # ---------------------------------------------------------------- the two lists behind the counts
 ABSENT = [
-    ("wss://bitcoiner.social", "2026-12-04 02:11Z", f"session {d('81512330')} <code>req</code> anon, window "
+    ("wss://bitcoiner.social", "2026-12-04 02:11Z", f"session {d('#81,512,330')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 12:00Z')} to {W.at('2026-11-28 18:00Z')}, ended <code>ok</code>", None),
-    ("wss://brb.io", "2026-12-02 21:40Z", f"session {d('81601877')} <code>neg</code> anon, window "
+    ("wss://brb.io", "2026-12-02 21:40Z", f"session {d('#81,601,877')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.einundzwanzig.space", "2026-12-03 13:00Z", f"session {d('81388120')} <code>neg</code> anon, window "
+    ("wss://nostr.einundzwanzig.space", "2026-12-03 13:00Z", f"session {d('#81,388,120')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.example.org", "2026-12-01 06:14Z", f"session {d('81377950')} <code>req</code> anon, window "
+    ("wss://nostr.example.org", "2026-12-01 06:14Z", f"session {d('#81,377,950')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 14:00Z')} to {W.at('2026-11-28 15:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.orangepill.dev", "2026-12-05 09:30Z", f"session {d('81700412')} <code>req</code> anon, window "
+    ("wss://nostr.orangepill.dev", "2026-12-05 09:30Z", f"session {d('#81,700,412')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-30 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.rocks", "2026-12-06 17:02Z", f"session {d('81744019')} <code>neg</code> anon, window "
+    ("wss://nostr.rocks", "2026-12-06 17:02Z", f"session {d('#81,744,019')} <code>neg</code> anon, window "
      f"{W.at('2026-11-27 00:00Z')} to {W.at('2026-12-01 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.sethforprivacy.com", "2026-12-03 04:48Z", f"session {d('81640201')} <code>req</code> anon, window "
+    ("wss://nostr.sethforprivacy.com", "2026-12-03 04:48Z", f"session {d('#81,640,201')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 08:00Z')} to {W.at('2026-11-28 20:00Z')}, ended <code>ok</code>", None),
-    ("wss://relay.nostr.info", "2026-12-07 11:15Z", f"session {d('81802566')} <code>req</code> anon, window "
+    ("wss://relay.nostr.info", "2026-12-07 11:15Z", f"session {d('#81,802,566')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://relay.snort.social", "2026-12-02 15:10Z", f"<code>gone</code> transition, session {d('81630044')}; served it "
+    ("wss://relay.snort.social", "2026-12-02 15:10Z", f"<code>gone</code> transition, session {d('#81,630,044')}; served it "
      f"before: <code>live</code>, first seen {W.at('2026-11-28 14:03:11.902Z')}", "<code>unexplained</code>: no cause in the record"),
-    ("wss://relay.wellorder.io", "2026-12-04 23:57Z", f"session {d('81690048')} <code>neg</code> anon, window "
+    ("wss://relay.wellorder.io", "2026-12-04 23:57Z", f"session {d('#81,690,048')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
 ]
 NOT_ASKED = f"not asked: no closed history session covers {d('2026-11-28 14:03:11Z')}&nbsp;yet"

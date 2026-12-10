@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import sample as S
 import web as W
 from routes import events as E
-from routes.event import break_ways, nothing, npub1
+from routes.event import avatar, break_ways, nothing, npub1
 from web import C, SEP, a, d, n, q
 
 UTC = timezone.utc
@@ -81,10 +81,10 @@ API = {
 
 def header():
     about = ("Relays, graphs and the numbers behind them. I count what the relays serve, not what they promise.")
-    body = (f'<div class="profile">'
+    body = (f'<div class="profile">{avatar(S.PUBKEY, 48)}<div>'
             f'<p class="p-name">{W.esc(S.NAME)}</p>'
             f'<p class="p-nip05"><span class="d">{W.esc(S.NIP05)}</span> <span class="muted">NIP-05 as written, not checked</span></p>'
-            f'<p class="p-about">{W.esc(about)}</p></div>'
+            f'<p class="p-about">{W.esc(about)}</p></div></div>'
             + W.cap(f"Profile: the kind {d(0)} of {when(1795012003)}, the current one of {n(4)} versions stored here."))
     return W.block("profile", "Profile", body, aside=f"kind {d(0)}{SEP}{a('/events/' + E.hid('profile-v4'), 'event ' + E.hid('profile-v4')[:4] + '…')}",
                    span=7, source=W.src(["bb.current_profile"], json=JSON,
