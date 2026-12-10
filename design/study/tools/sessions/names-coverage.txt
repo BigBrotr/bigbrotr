@@ -1,10 +1,10 @@
 $ bigbrotr event \
-    note1tj8qfdl36zdrcm3tw7svg86c62d7q7jyzmpashc2rvkr6njlvpcsmfw0fu --not-seen
-{b}kind 1{/} {dim}·{/} short text note {dim}·{/} as of 2027-06-03 09:14:03 UTC
+    note1tj8qfdl36zdrcm3tw7svg86c62d7q7jyzmpashc2rvkr6njlvpcsmfw0fu --absence
+{b}kind 1{/} {dim}·{/} created 2027-06-03 09:11:40 UTC {dim}·{/} level full {dim}·{/} id {ok}✓{/} signature {ok}✓{/}
 {dim}…{/}
-{b}seen on 7 relays{/} {dim}·{/} first on relay.damus.io
+{b}of 2,104 collected relays{/}, at 2027-06-03 09:14:03 UTC:
+  served on 6 {dim}·{/} announced on 1 {dim}·{/} absent at the last check on 12
+  unknown on 2,085: not asked 2,071 {dim}·{/} refused 9 {dim}·{/} not provable 5
 {dim}…{/}
-{b}not seen on 12 relays{/} {dim}·{/} a history or audit session covered 09:11:40 UTC
-{dim}…{/}
-{b}unknown on 2,085 relays{/} {dim}·{/} no ended session covers 09:11:40 UTC yet
+{b}absent on 12 relays{/} {dim}·{/} an ok history session covered 09:11:40 without it
 {dim}…{/}

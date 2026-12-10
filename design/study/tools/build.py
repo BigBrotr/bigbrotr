@@ -51,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signs  # noqa: E402
 import charts  # noqa: E402
 import routes  # noqa: E402
+import catalogue  # noqa: E402
 import web  # noqa: E402
 
 STUDY = Path(__file__).resolve().parents[1]
@@ -458,7 +459,10 @@ def main(check_only):
         files[page] = label_cells(files[page], every=href == "names.html")
     # the product pages: made from the templates of tools/web.py by the modules of tools/routes/
     made = set()
-    for p in routes.all_pages():
+    product_pages = routes.all_pages()
+    web_page = STUDY / "web.html"
+    files[web_page] = catalogue.fill(files.get(web_page) or web_page.read_text(), product_pages)
+    for p in product_pages:
         path = STUDY / "product" / p.file
         text, unknown = charts.render_page(web.render(p), product=True)
         if unknown:

@@ -15,46 +15,41 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar"><div class="in">
   <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12.42 32H3.22C2.61 29.18 2 26.62 2 24.55C2 21.17 4.77 17.78 10.62 17.78C19.23 17.78 17.05 21.32 20 23.17C22.46 24.71 29.54 23.78 29.54 25.48C29.54 27.17 27.54 27.48 26 27.48C25.38 27.48 21.08 27.54 19.08 27.54C15.73 27.54 13.64 29.19 12.42 32ZM3.93 1.77 29.43 8.15C30.01 8.29 30.36 8.88 30.21 9.46C30.21 9.49 30.19 9.53 30.18 9.56C29.68 10.97 28.66 12.07 27.39 12.71L26.64 12.53C26.56 12.89 26.45 13.27 26.32 13.64C25.9 14.79 25.27 15.78 24.54 16.51L24.56 16.49C24.04 17 23.28 17.24 22.52 17.05L5.31 12.75C3.83 12.37 2.93 10.87 3.3 9.39L3.47 8.68C3.51 8.51 3.68 8.41 3.85 8.45L20.7 12.67C20.23 14.36 20.68 15.96 21.79 16.37C22.98 16.8 24.5 15.67 25.17 13.83C25.64 12.53 25.56 11.22 25.05 10.42L26.67 9.44C26.87 10.29 26.88 11.27 26.69 12.3C27.75 11.74 28.61 10.8 29.05 9.62C29.06 9.6 29.06 9.58 29.07 9.57C29.13 9.32 28.98 9.07 28.73 9.01L28.16 8.86C27.42 8.68 26.67 8.81 26.06 9.17L22.46 11.33C21.92 11.66 21.26 11.78 20.6 11.61L2.6 7.11C2.27 7.03 2.07 6.69 2.15 6.36L3.18 2.22C3.27 1.89 3.6 1.69 3.93 1.77ZM16 23.02C16 21.91 15.1 21.02 14 21.02C12.9 21.02 12 21.91 12 23.02C12 24.12 12.9 25.02 14 25.02C15.1 25.02 16 24.12 16 23.02ZM12.12 15.48H12.92V16.78H8.62V14.6Z"/></svg>BigBrotr</a>
-  <nav aria-label="Places"><a href="index.html">Overview</a><a href="relays.html">Relays</a><a href="event.html">Events</a><a href="/coverage">Coverage</a><a href="status.html">Status</a></nav>
-  <form class="find" action="/search" role="search"><label class="sr" for="q">Event id, npub or relay URL</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off"><button>Find</button></form>
+  <nav aria-label="Places"><a href="relays.html">Relays</a><a href="events.html">Events</a><a href="coverage.html">Coverage</a><a href="stats.html">Statistics</a><a href="map.html">Map</a><a href="status.html">Status</a><a href="config.html">Config</a></nav>
+  <form class="find" action="/go" role="search"><label class="sr" for="q">Event id, npub, naddr or relay URL</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off"><button>Go</button></form>
 </div></header>
+<div class="ctx"><div class="wrap"><span class="v">BigBrotr <span class="d">0.6.0</span>&nbsp;· config <span class="d">3c1f9a02</span>&nbsp;· data as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17 UTC</span></span><span class="who"><a class="verdict" href="status.html">status <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</span></a>&nbsp;· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span></div></div>
 
 <main id="main" class="wrap api">
 
 <header class="ahead">
   <ol class="crumbs" aria-label="Where this page is"><li><a href="api-docs.html">HTTP API</a></li><li aria-current="page">Error types</li></ol>
   <h1>Error types</h1>
-  <p class="lede">Every error of the API is one of these 8 types. The <code>type</code> of an error is its id, and this page has one entry for each id at <code>/docs/problems#&lt;id&gt;</code>. The command line puts the same object in <code>"error"</code> of its JSON, and the logs use the same id.</p>
+  <p class="lede">Every error of the API is one of these 10 types. The <code>type</code> of an error is a relative path, <code>/docs/problems#&lt;type&gt;</code>, and this page has one entry for each. The command line prints the same document with <code>--json</code> when a command fails.</p>
   <ul class="inline pagefacts">
-    <li>BigBrotr <span class="d">0.4.0</span></li>
-    <li><code>application/problem+json</code>, RFC 9457</li>
-    <li>a closed list: a new type is an additive change; a client must accept a type it does not know</li>
+    <li>BigBrotr <span class="d">0.6.0</span></li>
+    <li><code>application/problem+json</code>, RFC 9457, schema <code>bigbrotr.problem/1</code></li>
+    <li>one closed list for the API and the command line</li>
   </ul>
 </header>
 
 <details class="side aidx">
-  <summary><span><b>Types</b> <span class="where">8 error types</span></span><span class="open"></span></summary>
+  <summary><span><b>Types</b> <span class="where">10 error types</span></span><span class="open"></span></summary>
   <nav aria-label="Error types" class="cols">
     <div>
-      <h2>The object</h2>
+      <h2>The document</h2>
       <ul><li><a class="w" href="#object">Fields of every error</a></li></ul>
     </div>
     <div>
       <h2>The request</h2>
       <ul>
-        <li><a href="#invalid_filter"><span class="m">400</span><span class="p">invalid_filter</span></a></li>
-        <li><a href="#cursor_mismatch"><span class="m">400</span><span class="p">cursor_mismatch</span></a></li>
-        <li><a href="#token_required"><span class="m">401</span><span class="p">token_required</span></a></li>
-        <li><a href="#not_found"><span class="m">404</span><span class="p">not_found</span></a></li>
-        <li><a href="#query_too_broad"><span class="m">422</span><span class="p">query_too_broad</span></a></li>
-        <li><a href="#rate_limited"><span class="m">429</span><span class="p">rate_limited</span></a></li>
+        <li><a href="#invalid-filter"><span class="m">400</span><span class="p">invalid-filter</span></a></li><li><a href="#cursor-filter-mismatch"><span class="m">400</span><span class="p">cursor-filter-mismatch</span></a></li><li><a href="#token-required"><span class="m">401</span><span class="p">token-required</span></a></li><li><a href="#not-found"><span class="m">404</span><span class="p">not-found</span></a></li><li><a href="#body-too-large"><span class="m">413</span><span class="p">body-too-large</span></a></li><li><a href="#query-too-broad"><span class="m">422</span><span class="p">query-too-broad</span></a></li><li><a href="#rate-limited"><span class="m">429</span><span class="p">rate-limited</span></a></li>
       </ul>
     </div>
     <div>
       <h2>The installation</h2>
       <ul>
-        <li><a href="#index_incomplete"><span class="m">503</span><span class="p">index_incomplete</span></a></li>
-        <li><a href="#engine_unreachable"><span class="m">503</span><span class="p">engine_unreachable</span></a></li>
+        <li><a href="#index-incomplete"><span class="m">503</span><span class="p">index-incomplete</span></a></li><li><a href="#busy"><span class="m">503</span><span class="p">busy</span></a></li><li><a href="#store-unavailable"><span class="m">503</span><span class="p">store-unavailable</span></a></li>
       </ul>
     </div>
     <div>
@@ -71,153 +66,172 @@
   <table class="tbl closed rows">
     <thead><tr><th>Status</th><th>Type</th><th>When</th><th>Exit code of the command line</th></tr></thead>
     <tbody>
-      <tr><td class="r">400</td><td class="lead"><a href="#invalid_filter"><code>invalid_filter</code></a></td><td class="w br">A parameter is unknown, has the wrong form, or has too many values.</td><td data-k="exit">2</td></tr>
-      <tr><td class="r">400</td><td class="lead"><a href="#cursor_mismatch"><code>cursor_mismatch</code></a></td><td class="w br">The cursor belongs to another filter.</td><td data-k="exit">2</td></tr>
-      <tr><td class="r">401</td><td class="lead"><a href="#token_required"><code>token_required</code></a></td><td class="w br"><code>serve</code> is not on loopback and no valid token was sent.</td><td class="w muted" data-k="exit">– <span class="unit">the command line needs no token</span></td></tr>
-      <tr><td class="r">404</td><td class="lead"><a href="#not_found"><code>not_found</code></a></td><td class="w br">The id or relay is not there, and the indexes are complete.</td><td data-k="exit">4</td></tr>
-      <tr><td class="r">422</td><td class="lead"><a href="#query_too_broad"><code>query_too_broad</code></a></td><td class="w br">The plan of the query is over the request budget.</td><td data-k="exit">1</td></tr>
-      <tr><td class="r">429</td><td class="lead"><a href="#rate_limited"><code>rate_limited</code></a></td><td class="w br">The quota of the token is used up.</td><td class="w muted" data-k="exit">– <span class="unit">no quota on the command line</span></td></tr>
-      <tr><td class="r">503</td><td class="lead"><a href="#index_incomplete"><code>index_incomplete</code></a></td><td class="w br">An index is rebuilt for an insert day. The answer may exist.</td><td data-k="exit">1</td></tr>
-      <tr><td class="r">503</td><td class="lead"><a href="#engine_unreachable"><code>engine_unreachable</code></a></td><td class="w br">ClickHouse or PostgreSQL does not answer.</td><td data-k="exit">1</td></tr>
+      <tr><td class="r">400 or 422</td><td class="lead"><a href="#invalid-filter"><code>invalid-filter</code></a></td><td class="w br"><span class="say">400: unknown parameter, invalid id, too many values, a parameter the question does not take; 422: an <code>as_of</code> outside the days that can be asked, or on a question not kept per insert day (Citing a number); <code>errors[]</code> lists each field.</span></td><td data-k="exit">2</td></tr>
+      <tr><td class="r">400</td><td class="lead"><a href="#cursor-filter-mismatch"><code>cursor-filter-mismatch</code></a></td><td class="w br"><span class="say">Cursor of another filter.</span></td><td data-k="exit">2</td></tr>
+      <tr><td class="r">401</td><td class="lead"><a href="#token-required"><code>token-required</code></a></td><td class="w br"><span class="say">No valid token where the mode or the resource needs one.</span></td><td class="w muted" data-k="exit">– <span class="unit">the command line needs no token</span></td></tr>
+      <tr><td class="r">404</td><td class="lead"><a href="#not-found"><code>not-found</code></a></td><td class="w br"><span class="say">Id, address, relay or question not present, index complete.</span></td><td data-k="exit">4</td></tr>
+      <tr><td class="r">413</td><td class="lead"><a href="#body-too-large"><code>body-too-large</code></a></td><td class="w br"><span class="say">POST body over 64 KiB.</span></td><td class="w muted" data-k="exit">– <span class="unit">the command line sends no body</span></td></tr>
+      <tr><td class="r">422</td><td class="lead"><a href="#query-too-broad"><code>query-too-broad</code></a></td><td class="w br"><span class="say">The estimate is over the request budget.</span></td><td data-k="exit">2</td></tr>
+      <tr><td class="r">429</td><td class="lead"><a href="#rate-limited"><code>rate-limited</code></a></td><td class="w br"><span class="say">The token quota, the address quota or the global anonymous cap is used.</span></td><td class="w muted" data-k="exit">– <span class="unit">no quota on the command line</span></td></tr>
+      <tr><td class="r">503</td><td class="lead"><a href="#index-incomplete"><code>index-incomplete</code></a></td><td class="w br"><span class="say">Not found while a lookup table is rebuilt for an insert day; <code>detail</code> names the day and the progress.</span></td><td data-k="exit">1</td></tr>
+      <tr><td class="r">503</td><td class="lead"><a href="#busy"><code>busy</code></a></td><td class="w br"><span class="say">The query queue of the caller's class is full.</span></td><td class="w muted" data-k="exit">– <span class="unit">the command line has no queue</span></td></tr>
+      <tr><td class="r">503</td><td class="lead"><a href="#store-unavailable"><code>store-unavailable</code></a></td><td class="w br"><span class="say">ClickHouse does not answer.</span></td><td data-k="exit">1</td></tr>
     </tbody>
   </table>
+  <p class="say">A 4xx type never exits 1 on the command line, the class that a script retries: a retry of a too-broad filter never succeeds.</p>
 </section>
 
 <section class="prob obj" id="object" aria-labelledby="h-object">
   <div class="head"><h2 id="h-object">Fields of every error</h2></div>
-  <p class="say">Six fields are always there, in this order around the fields of the type. A key is never left out.</p>
+  <p class="say">Seven fields are always there, in this order, then the fields of the type. A key is never left out.</p>
   <table class="tbl fields rows g4">
     <thead><tr><th>Field</th><th>Type</th><th>Unit or form</th><th>Meaning</th></tr></thead>
     <tbody>
-      <tr><td class="lead">type</td><td class="ty">string</td><td class="u br" data-k="form">snake_case id</td><td class="w br">The id from the list above, the same string as the anchor of its entry on this page. Compare the id, never the title.</td></tr>
-      <tr><td class="lead">title</td><td class="ty">string</td><td class="u br" data-k="form">one sentence</td><td class="w br">What happened, for people. It can be more exact than the title on this page.</td></tr>
-      <tr><td class="lead">status</td><td class="ty">integer</td><td class="u br" data-k="form">HTTP status</td><td class="w br">The same as the status of the answer.</td></tr>
-      <tr><td class="lead">detail</td><td class="ty">string</td><td class="u br" data-k="form">sentences</td><td class="w br">Why, with the numbers that decided it.</td></tr>
-      <tr><td class="lead"><span class="pre">…</span></td><td class="ty hide-n">–</td><td class="u br" data-k="form">per type</td><td class="w br">The fields of the type: <code>errors</code>, <code>budget</code>, <code>engine</code>.</td></tr>
-      <tr><td class="lead">fix</td><td class="ty">array</td><td class="u br" data-k="form">strings, at most 4</td><td class="w br">What to change, most likely first. <code>[]</code> when no change of the request can give another answer.</td></tr>
-      <tr><td class="lead">request_id</td><td class="ty">string</td><td class="u br" data-k="form">ULID, 26 characters</td><td class="w br">The same as the <code>x-request-id</code> header and the id in the logs. Put it in a report.</td></tr>
+      <tr><td class="lead">format</td><td class="ty">string</td><td class="u br" data-k="form"><code>bigbrotr.problem/1</code></td><td class="w br"><span class="say">The schema of the document.</span></td></tr>
+      <tr><td class="lead">type</td><td class="ty">string</td><td class="u br" data-k="form">relative path</td><td class="w br"><span class="say"><code>/docs/problems#&lt;type&gt;</code>: the entry on this page. Compare the type, never the title.</span></td></tr>
+      <tr><td class="lead">title</td><td class="ty">string</td><td class="u br" data-k="form">one sentence</td><td class="w br"><span class="say">What happened, for people.</span></td></tr>
+      <tr><td class="lead">status</td><td class="ty">integer</td><td class="u br" data-k="form">HTTP status</td><td class="w br"><span class="say">The status of the answer; on the command line, the status the same error has in the API.</span></td></tr>
+      <tr><td class="lead">detail</td><td class="ty">string</td><td class="u br" data-k="form">sentences</td><td class="w br"><span class="say">Why, with the numbers that decided it. Input is echoed only as JSON strings, cut at 256 characters.</span></td></tr>
+      <tr><td class="lead">fix</td><td class="ty">array</td><td class="u br" data-k="form">strings</td><td class="w br"><span class="say">What to change, most likely first. <code>[]</code> when no change of the request can give another answer.</span></td></tr>
+      <tr><td class="lead">request_id</td><td class="ty">string</td><td class="u br" data-k="form">ULID, 26 characters</td><td class="w br"><span class="say">The same as the <code>x-request-id</code> header and the id in the logs. Absent on the command line.</span></td></tr>
+      <tr><td class="lead"><span class="pre">…</span></td><td class="ty hide-n">–</td><td class="u br" data-k="form">per type</td><td class="w br"><span class="say">The fields of the type: <code>errors</code>, <code>budget</code>, <code>estimate</code>.</span></td></tr>
     </tbody>
   </table>
 </section>
 
-<section class="prob" id="invalid_filter" aria-labelledby="h-if">
-  <div class="head"><h2 id="h-if">invalid_filter</h2><span class="st">400 <span class="w">Bad Request</span></span></div>
-  <p class="say">A parameter is unknown, a value has the wrong form, or a list has more than <span class="d">1,000</span> values. Nothing was read.</p>
+<section class="prob" id="invalid-filter" aria-labelledby="h-invalid-filter">
+  <div class="head"><h2 id="h-invalid-filter">invalid-filter</h2><span class="st">400 or 422 <span class="w">Bad Request</span></span></div>
+  <p class="say">400: unknown parameter, invalid id, too many values, a parameter the question does not take; 422: an <code>as_of</code> outside the days that can be asked, or on a question not kept per insert day (Citing a number); <code>errors[]</code> lists each field.</p>
   <dl class="facts">
     <dt>Title</dt><dd>The request has invalid parameters</dd>
-    <dt>Own field</dt><dd><code>errors</code>: one object per parameter, with <code>parameter</code>, <code>value</code> and <code>rule</code>.</dd>
-    <dt>What to do</dt><dd>Change each parameter that <code>errors</code> names. The rule says the form it takes.</dd>
+    <dt>What to do</dt><dd>Fix the fields shown; for an earlier cut of <code>active-authors</code> or <code>overlap</code>, the SQL recipe.</dd>
   </dl>
-<figure class="code"><figcaption><span>invalid_filter</span><span class="lang">JSON&nbsp;· the body of a 400</span></figcaption>
+<figure class="code"><figcaption><span>invalid-filter</span><span class="lang">JSON&nbsp;· the body of a 400</span></figcaption>
 <pre class="code">{
-  "type": "invalid_filter",
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#invalid-filter",
   "title": "The request has invalid parameters",
   "status": 400,
   "detail": "2 of 2 parameters are invalid. Nothing was read.",
+  "fix": ["presence=absent", "limit=500"],
+  "request_id": "01MQJ7848MV37E3S3E28JT97KB",
   "errors": [
-    { "parameter": "coverage", "value": "absent", "rule": "one or more of seen, not_seen, unknown" },
+    { "parameter": "presence", "value": "gone", "rule": "absent or unknown" },
     { "parameter": "limit", "value": "1000", "rule": "an integer from 1 to 500" }
-  ],
-  "fix": ["coverage=not_seen", "limit=500"],
-  "request_id": "01MQJ7848MV37E3S3E28JT97KB"
+  ]
 }</pre>
 </figure>
 </section>
-
-<section class="prob" id="cursor_mismatch" aria-labelledby="h-cm">
-  <div class="head"><h2 id="h-cm">cursor_mismatch</h2><span class="st">400 <span class="w">Bad Request</span></span></div>
-  <p class="say">The cursor holds the hash of the filter it was made for, and this request has another filter.</p>
+<section class="prob" id="cursor-filter-mismatch" aria-labelledby="h-cursor-filter-mismatch">
+  <div class="head"><h2 id="h-cursor-filter-mismatch">cursor-filter-mismatch</h2><span class="st">400 <span class="w">Bad Request</span></span></div>
+  <p class="say">Cursor of another filter.</p>
   <dl class="facts">
     <dt>Title</dt><dd>This cursor belongs to another filter</dd>
-    <dt>What to do</dt><dd>Leave out <code>cursor</code> to start again from the first page, or send the filter of the first page again.</dd>
+    <dt>What to do</dt><dd>Start again without a cursor.</dd>
   </dl>
-</section>
 
-<section class="prob" id="token_required" aria-labelledby="h-tr">
-  <div class="head"><h2 id="h-tr">token_required</h2><span class="st">401 <span class="w">Unauthorized</span></span></div>
-  <p class="say"><code>serve.access</code> is <code>"token"</code>, and the request has no token, or a token that is not in the tokens file.</p>
+</section>
+<section class="prob" id="token-required" aria-labelledby="h-token-required">
+  <div class="head"><h2 id="h-token-required">token-required</h2><span class="st">401 <span class="w">Unauthorized</span></span></div>
+  <p class="say">No valid token where the mode or the resource needs one.</p>
   <dl class="facts">
     <dt>Title</dt><dd>A token is required</dd>
-    <dt>Header</dt><dd><code>www-authenticate: Bearer</code></dd>
-    <dt>What to do</dt><dd>Send <code>authorization: bearer &lt;token&gt;</code>. The operator keeps the tokens in the file that <code>BIGBROTR_TOKENS_FILE</code> names.</dd>
+    <dt>What to do</dt><dd><code>Authorization: Bearer …</code>, or log in.</dd>
   </dl>
-</section>
 
-<section class="prob" id="not_found" aria-labelledby="h-nf">
-  <div class="head"><h2 id="h-nf">not_found</h2><span class="st">404 <span class="w">Not Found</span></span></div>
-  <p class="say">The id or the relay is not in the record, and the index that answers is complete. If an index is rebuilt, the answer is <a href="#index_incomplete"><code>index_incomplete</code></a> instead, never this one.</p>
+</section>
+<section class="prob" id="not-found" aria-labelledby="h-not-found">
+  <div class="head"><h2 id="h-not-found">not-found</h2><span class="st">404 <span class="w">Not Found</span></span></div>
+  <p class="say">Id, address, relay or question not present, index complete.</p>
   <dl class="facts">
-    <dt>Title</dt><dd>Not found <span class="unit">· per resource, for example "No event with this id in the record"</span></dd>
-    <dt>What to do</dt><dd>Nothing in the request can change the answer, so <code>fix</code> is <code>[]</code>. An event of a skipped kind, or older than <code>collect.since</code>, is never stored.</dd>
+    <dt>Title</dt><dd>Not found</dd>
+    <dt>What to do</dt><dd>Nothing in the request can change the answer, so <code>fix</code> is <code>[]</code>.</dd>
   </dl>
-<figure class="code"><figcaption><span>not_found</span><span class="lang">JSON&nbsp;· the body of a 404</span></figcaption>
+<figure class="code"><figcaption><span>not-found</span><span class="lang">JSON&nbsp;· the body of a 404</span></figcaption>
 <pre class="code">{
-  "type": "not_found",
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#not-found",
   "title": "No event with this id in the record",
   "status": 404,
-  "detail": "The id index is complete up to 2027-06-03T09:13:58.000Z. The record holds 2,104 collected relays, history from 2026-01-01 (collect.since = \"2026-01-01\").",
+  "detail": "The id index is complete up to 2027-06-03 09:13:58 UTC. The record holds 2,104 collected relays, history from 2026-01-01.",
   "fix": [],
   "request_id": "01MQJ785FA6CQ643DZVMXXQKFB"
 }</pre>
 </figure>
 </section>
+<section class="prob" id="body-too-large" aria-labelledby="h-body-too-large">
+  <div class="head"><h2 id="h-body-too-large">body-too-large</h2><span class="st">413 <span class="w">Content Too Large</span></span></div>
+  <p class="say">POST body over 64 KiB.</p>
+  <dl class="facts">
+    <dt>Title</dt><dd>The body is larger than 64 KiB</dd>
+    <dt>What to do</dt><dd>Split the filter.</dd>
+  </dl>
 
-<section class="prob" id="query_too_broad" aria-labelledby="h-qb">
-  <div class="head"><h2 id="h-qb">query_too_broad</h2><span class="st">422 <span class="w">Unprocessable Content</span></span></div>
-  <p class="say">The query core plans each request before it reads. This plan reads more rows, or takes longer, than one request may. Nothing was read, so collection was not slowed.</p>
+</section>
+<section class="prob" id="query-too-broad" aria-labelledby="h-query-too-broad">
+  <div class="head"><h2 id="h-query-too-broad">query-too-broad</h2><span class="st">422 <span class="w">Unprocessable Content</span></span></div>
+  <p class="say">The estimate is over the request budget.</p>
   <dl class="facts">
     <dt>Title</dt><dd>The filter needs more than one request budget</dd>
-    <dt>Own field</dt><dd><code>budget</code>: <code>rows</code> (integer) and <code>time_seconds</code> (number), the limits of one request.</dd>
-    <dt>What to do</dt><dd>Narrow the filter as <code>fix</code> says, or use SQL for a scan: <code>bigbrotr sql</code>.</dd>
+    <dt>What to do</dt><dd>Narrow it, or use SQL.</dd>
   </dl>
-<figure class="code"><figcaption><span>query_too_broad</span><span class="lang">JSON&nbsp;· the body of a 422</span></figcaption>
+<figure class="code"><figcaption><span>query-too-broad</span><span class="lang">JSON&nbsp;· the body of a 422</span></figcaption>
 <pre class="code">{
-  "type": "query_too_broad",
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#query-too-broad",
   "title": "The filter needs more than one request budget",
   "status": 422,
-  "detail": "kinds=[1] since 2026-01-01 has no read path inside a kind ordered by time; the plan reads all 216 M rows of events; the budget is 200 M rows or 10 s.",
-  "budget": { "rows": 200000000, "time_seconds": 10 },
-  "fix": ["add authors", "add a single-letter tag such as #t", "narrow since and until to one day", "use SQL for scans"],
-  "request_id": "01MQJ7860TF5KZNWJ47TAN9ZT2"
+  "detail": "the plan would read about 216 M rows; the budget is 200 M rows or 10 s",
+  "fix": ["add authors", "narrow since/until", "use SQL for scans"],
+  "request_id": "01MQJ7860TF5KZNWJ47TAN9ZT2",
+  "budget": { "max_rows_to_read": 200000000, "max_time_ms": 10000 },
+  "estimate": { "rows": 216000000, "plan": "events_key" }
 }</pre>
 </figure>
 </section>
-
-<section class="prob" id="rate_limited" aria-labelledby="h-rl">
-  <div class="head"><h2 id="h-rl">rate_limited</h2><span class="st">429 <span class="w">Too Many Requests</span></span></div>
-  <p class="say">The token has a quota of rows per minute in the tokens file, and this minute used it up. A token with no quota, and loopback, never get this error.</p>
+<section class="prob" id="rate-limited" aria-labelledby="h-rate-limited">
+  <div class="head"><h2 id="h-rate-limited">rate-limited</h2><span class="st">429 <span class="w">Too Many Requests</span></span></div>
+  <p class="say">The token quota, the address quota or the global anonymous cap is used.</p>
   <dl class="facts">
-    <dt>Title</dt><dd>The token quota is used up</dd>
-    <dt>Headers</dt><dd><code>retry-after</code> in seconds; <code>ratelimit-policy</code> and <code>ratelimit</code> as in the IETF draft</dd>
-    <dt>What to do</dt><dd>Wait the seconds of <code>retry-after</code>, then send the same request.</dd>
+    <dt>Title</dt><dd>A quota is used up</dd>
+    <dt>What to do</dt><dd>Wait for <code>Retry-After</code>.</dd>
   </dl>
-</section>
 
-<section class="prob" id="index_incomplete" aria-labelledby="h-ii">
-  <div class="head"><h2 id="h-ii">index_incomplete</h2><span class="st">503 <span class="w">Service Unavailable</span></span></div>
-  <p class="say">An index that this request needs is rebuilt for one insert day, for example after a restore. The record may hold the answer. BigBrotr says "Cannot say now", never "not found".</p>
+</section>
+<section class="prob" id="index-incomplete" aria-labelledby="h-index-incomplete">
+  <div class="head"><h2 id="h-index-incomplete">index-incomplete</h2><span class="st">503 <span class="w">Service Unavailable</span></span></div>
+  <p class="say">Not found while a lookup table is rebuilt for an insert day; <code>detail</code> names the day and the progress.</p>
   <dl class="facts">
     <dt>Title</dt><dd>Cannot say now: an index is rebuilt</dd>
-    <dt>Header</dt><dd><code>retry-after</code> in seconds</dd>
-    <dt>What to do</dt><dd>Ask again after <code>retry-after</code>. Follow the rebuild with <code>bigbrotr status maintain</code>. SQL on <code>bb.event</code> can find the row now, slowly.</dd>
+    <dt>What to do</dt><dd>Wait for <code>Retry-After</code>.</dd>
   </dl>
-</section>
 
-<section class="prob" id="engine_unreachable" aria-labelledby="h-eu">
-  <div class="head"><h2 id="h-eu">engine_unreachable</h2><span class="st">503 <span class="w">Service Unavailable</span></span></div>
-  <p class="say">ClickHouse or PostgreSQL does not answer. <code>/v1/status</code> reads only PostgreSQL, so it still answers when ClickHouse is down.</p>
+</section>
+<section class="prob" id="busy" aria-labelledby="h-busy">
+  <div class="head"><h2 id="h-busy">busy</h2><span class="st">503 <span class="w">Service Unavailable</span></span></div>
+  <p class="say">The query queue of the caller's class is full.</p>
   <dl class="facts">
-    <dt>Title</dt><dd>Cannot reach ClickHouse <span class="unit">· or PostgreSQL</span></dd>
-    <dt>Own field</dt><dd><code>engine</code>: <code>clickhouse</code> or <code>postgresql</code></dd>
-    <dt>What to do</dt><dd>On the host: <code>docker compose logs clickhouse --tail 50</code>, then <code>bigbrotr doctor</code>. Collection resumes by itself when ClickHouse answers.</dd>
+    <dt>Title</dt><dd>The query queue is full</dd>
+    <dt>What to do</dt><dd>Wait for <code>Retry-After</code>.</dd>
   </dl>
+
+</section>
+<section class="prob" id="store-unavailable" aria-labelledby="h-store-unavailable">
+  <div class="head"><h2 id="h-store-unavailable">store-unavailable</h2><span class="st">503 <span class="w">Service Unavailable</span></span></div>
+  <p class="say">ClickHouse does not answer.</p>
+  <dl class="facts">
+    <dt>Title</dt><dd>Cannot reach ClickHouse</dd>
+    <dt>What to do</dt><dd>See <code>/v1/status</code>.</dd>
+  </dl>
+
 </section>
 
 </div>
 </main>
 <footer class="foot-web"><div class="wrap">
-  <p><b>BigBrotr <span class="d">0.4.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span></p>
-  <p>made from <a href="/openapi.json"><code>/openapi.json</code></a>&nbsp;· <a href="api-docs.html">all paths</a>&nbsp;· <a href="docs-article.html">documents</a></p>
+  <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode</p>
+  <p>this page as JSON: <a href="/openapi.json"><code>/openapi.json</code></a></p>
+  <p><a href="about.html">About this instance</a>&nbsp;· <a href="/docs">API reference</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>

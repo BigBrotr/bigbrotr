@@ -16,25 +16,26 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar"><div class="in">
   <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12.42 32H3.22C2.61 29.18 2 26.62 2 24.55C2 21.17 4.77 17.78 10.62 17.78C19.23 17.78 17.05 21.32 20 23.17C22.46 24.71 29.54 23.78 29.54 25.48C29.54 27.17 27.54 27.48 26 27.48C25.38 27.48 21.08 27.54 19.08 27.54C15.73 27.54 13.64 29.19 12.42 32ZM3.93 1.77 29.43 8.15C30.01 8.29 30.36 8.88 30.21 9.46C30.21 9.49 30.19 9.53 30.18 9.56C29.68 10.97 28.66 12.07 27.39 12.71L26.64 12.53C26.56 12.89 26.45 13.27 26.32 13.64C25.9 14.79 25.27 15.78 24.54 16.51L24.56 16.49C24.04 17 23.28 17.24 22.52 17.05L5.31 12.75C3.83 12.37 2.93 10.87 3.3 9.39L3.47 8.68C3.51 8.51 3.68 8.41 3.85 8.45L20.7 12.67C20.23 14.36 20.68 15.96 21.79 16.37C22.98 16.8 24.5 15.67 25.17 13.83C25.64 12.53 25.56 11.22 25.05 10.42L26.67 9.44C26.87 10.29 26.88 11.27 26.69 12.3C27.75 11.74 28.61 10.8 29.05 9.62C29.06 9.6 29.06 9.58 29.07 9.57C29.13 9.32 28.98 9.07 28.73 9.01L28.16 8.86C27.42 8.68 26.67 8.81 26.06 9.17L22.46 11.33C21.92 11.66 21.26 11.78 20.6 11.61L2.6 7.11C2.27 7.03 2.07 6.69 2.15 6.36L3.18 2.22C3.27 1.89 3.6 1.69 3.93 1.77ZM16 23.02C16 21.91 15.1 21.02 14 21.02C12.9 21.02 12 21.91 12 23.02C12 24.12 12.9 25.02 14 25.02C15.1 25.02 16 24.12 16 23.02ZM12.12 15.48H12.92V16.78H8.62V14.6Z"/></svg>BigBrotr</a>
-  <nav aria-label="Places"><a href="index.html">Overview</a><a href="relays.html">Relays</a><a href="event.html">Events</a><a href="/coverage">Coverage</a><a href="status.html">Status</a></nav>
-  <form class="find" action="/search" role="search"><label class="sr" for="q">Event id, npub or relay URL</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off"><button>Find</button></form>
+  <nav aria-label="Places"><a href="relays.html">Relays</a><a href="events.html">Events</a><a href="coverage.html">Coverage</a><a href="stats.html">Statistics</a><a href="map.html">Map</a><a href="status.html">Status</a><a href="config.html">Config</a></nav>
+  <form class="find" action="/go" role="search"><label class="sr" for="q">Event id, npub, naddr or relay URL</label><input class="field" id="q" name="q" type="search" placeholder="Event id, npub or relay URL" spellcheck="false" autocomplete="off"><button>Go</button></form>
 </div></header>
+<div class="ctx"><div class="wrap"><span class="v">BigBrotr <span class="d">0.6.0</span>&nbsp;· config <span class="d">3c1f9a02</span>&nbsp;· data as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:17 UTC</span></span><span class="who"><a class="verdict" href="status.html">status <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ok</span></a>&nbsp;· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span></div></div>
 
 <main id="main" class="wrap api">
 
 <header class="ahead">
   <h1>HTTP API</h1>
-  <p class="lede">Every path of this installation, what it answers, and the type and unit of each field. All paths answer JSON. This page is made from <a href="/openapi.json"><code>/openapi.json</code></a>, which is generated from the code, so the two cannot differ.</p>
+  <p class="lede">Every resource of this installation, what it answers, and the type and unit of each field. All paths answer JSON. This page is made from <a href="/openapi.json"><code>/openapi.json</code></a>, which is generated from the code, so the two cannot differ.</p>
   <ul class="inline pagefacts">
-    <li>BigBrotr <span class="d">0.4.0</span></li>
+    <li>BigBrotr <span class="d">0.6.0</span></li>
     <li>OpenAPI <span class="d">3.1</span></li>
-    <li><span class="d">16</span> paths</li>
+    <li><span class="d">22</span> resources</li>
     <li>error types: <a href="api-problems.html"><code>/docs/problems</code></a></li>
   </ul>
 </header>
 
 <details class="side aidx">
-  <summary><span><b>Paths</b> <span class="where">16 paths in 5 groups</span></span><span class="open"></span></summary>
+  <summary><span><b>Paths</b> <span class="where">22 resources in 5 groups</span></span><span class="open"></span></summary>
   <nav aria-label="Paths" class="cols">
     <div>
       <h2>Basics</h2>
@@ -45,39 +46,33 @@
       </ul>
     </div>
     <div>
+      <h2>Installation</h2>
+      <ul>
+        <li><a href="#ep-get-v1-meta"><span class="m">GET</span><span class="p">/v1/meta</span></a></li><li><a href="#ep-get-v1-status"><span class="m">GET</span><span class="p">/v1/status</span></a></li><li><a href="#ep-get-v1-config"><span class="m">GET</span><span class="p">/v1/config</span></a></li>
+      </ul>
+    </div>
+    <div>
       <h2>Events</h2>
       <ul>
-        <li><a href="#get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li>
-        <li><a href="#get-v1-events-id-sightings"><span class="m">GET</span><span class="p">/v1/events/{id}/sightings</span></a></li>
-        <li><a href="#get-v1-events"><span class="m">GET</span><span class="p">/v1/events</span></a></li>
-        <li><a href="#post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li>
-        <li><a href="#get-v1-count"><span class="m">GET</span><span class="p">/v1/count</span></a></li>
+        <li><a href="#ep-get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li><li><a href="#ep-get-v1-events-id-sightings"><span class="m">GET</span><span class="p">/v1/events/{id}/sightings</span></a></li><li><a href="#ep-get-v1-events"><span class="m">GET</span><span class="p">/v1/events?…</span></a></li><li><a href="#ep-post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li><li><a href="#ep-get-v1-count"><span class="m">GET</span><span class="p">/v1/count?…</span></a></li>
       </ul>
     </div>
     <div>
       <h2>Relays</h2>
       <ul>
-        <li><a href="#get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays</span></a></li>
-        <li><a href="#get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/<wbr>{scheme}/{host}[:port][/path]</span></a></li>
-        <li><a href="#get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/<wbr>{relay}/checks</span></a></li>
-        <li><a href="#get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/<wbr>{relay}/sessions</span></a></li>
-        <li><a href="#get-v1-relays-relay-nip11"><span class="m">GET</span><span class="p">/v1/relays/<wbr>{relay}/nip11</span></a></li>
+        <li><a href="#ep-get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays?…</span></a></li><li><a href="#ep-get-v1-relays-counts-by"><span class="m">GET</span><span class="p">/v1/relays/counts?by=…</span></a></li><li><a href="#ep-get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/{relay}</span></a></li><li><a href="#ep-get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/sessions</span></a></li><li><a href="#ep-get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/checks</span></a></li><li><a href="#ep-get-v1-relays-relay-docs"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/docs</span></a></li>
       </ul>
     </div>
     <div>
-      <h2>Coverage and installation</h2>
+      <h2>Coverage, authors, statistics, rank</h2>
       <ul>
-        <li><a href="#get-v1-coverage"><span class="m">GET</span><span class="p">/v1/coverage</span></a></li>
-        <li><a href="#get-v1-status"><span class="m">GET</span><span class="p">/v1/status</span></a></li>
-        <li><a href="#get-v1-config"><span class="m">GET</span><span class="p">/v1/config</span></a></li>
+        <li><a href="#ep-get-v1-coverage"><span class="m">GET</span><span class="p">/v1/coverage?…</span></a></li><li><a href="#ep-get-v1-authors-pubkey"><span class="m">GET</span><span class="p">/v1/authors/{pubkey}</span></a></li><li><a href="#ep-get-v1-stats-events"><span class="m">GET</span><span class="p">/v1/stats/events</span></a></li><li><a href="#ep-get-v1-stats-arrival-spread"><span class="m">GET</span><span class="p">/v1/stats/arrival-spread</span></a></li><li><a href="#ep-get-v1-stats-relay-reach"><span class="m">GET</span><span class="p">/v1/stats/relay-reach</span></a></li><li><a href="#ep-get-v1-rank"><span class="m">GET</span><span class="p">/v1/rank?…</span></a></li>
       </ul>
     </div>
     <div>
       <h2>Documents</h2>
       <ul>
-        <li><a href="#get-openapi"><span class="m">GET</span><span class="p">/openapi.json</span></a></li>
-        <li><a href="#get-docs"><span class="m">GET</span><span class="p">/docs</span></a></li>
-        <li><a href="api-problems.html"><span class="m">GET</span><span class="p">/docs/problems</span></a></li>
+        <li><a href="#ep-get-openapi-json"><span class="m">GET</span><span class="p">/openapi.json</span></a></li><li><a href="#ep-get-docs-problems"><span class="m">GET</span><span class="p">/docs/problems</span></a></li>
       </ul>
     </div>
   </nav>
@@ -88,161 +83,146 @@
 <section class="basics block" id="basics" aria-labelledby="h-basics">
   <div class="head"><h2 id="h-basics">Basics</h2><span class="aside">true for every path</span></div>
   <dl class="facts">
-    <dt>Address</dt><dd><code>http://127.0.0.1:7070</code>. <code>serve</code> listens on loopback. With <a href="#"><code>serve.access</code></a> = <code>"token"</code>, send <code>authorization: bearer &lt;token&gt;</code>.</dd>
-    <dt>One thing</dt><dd>The object itself, with <code>as_of</code> as its last key.</dd>
-    <dt>A page</dt><dd><code>items</code>, then the facts of the page, then <code>read_path</code>, <code>next_cursor</code>, <code>exact</code> and <code>as_of</code>. <code>next_cursor</code> is <code>null</code> on the last page. A cursor is bound to its filter.</dd>
-    <dt><code>as_of</code></dt><dd>Every admitted row up to this time is acknowledged: the answer is complete up to here.</dd>
-    <dt><code>null</code> and <code>0</code></dt><dd><code>null</code> is unknown or not measured. <code>0</code> is measured and zero. A key is never left out to mean unknown.</dd>
-    <dt>Times and units</dt><dd><code>created_at</code>, <code>since</code>, <code>until</code>: integer seconds, as signed. Every other time: RFC 3339 UTC with ms. A unit is in the name: <code>_seconds</code>, <code>_bytes</code>, <code>_ratio</code> (0 to 1).</dd>
-    <dt>Ids</dt><dd>Lowercase hex in answers. In requests also <code>note1…</code>, <code>nevent1…</code>, <code>npub1…</code>, <code>nprofile1…</code>.</dd>
-    <dt id="versions">Versions</dt><dd>From v1.0, <code>/v1</code> is frozen. A breaking change makes <code>/v2</code>, which lives next to <code>/v1</code> for at least two releases.</dd>
-    <dt>Errors</dt><dd><code>application/problem+json</code> with a <code>type</code> id from a closed list: <a href="api-problems.html">8 error types</a>. A client must accept an id it does not know.</dd>
+    <dt>Address</dt><dd><code>http://127.0.0.1:7070</code>. The default access mode is <code>private</code>: send <code>authorization: bearer &lt;token&gt;</code>. In <code>public</code> mode the pages and <code>/v1</code> read without a token, except the operator resources.</dd>
+    <dt>A document</dt><dd><code>format</code> first, <code>bigbrotr.&lt;name&gt;/&lt;major&gt;</code>; <code>as_of_ms</code> last.</dd>
+    <dt>A page</dt><dd><code>format</code>, <code>items</code>, <code>next</code>, <code>plan</code>, <code>as_of_ms</code>. <code>next</code> is <code>null</code> on the last page. A cursor is bound to its filter.</dd>
+    <dt><code>as_of_ms</code></dt><dd>The time of the last acknowledged batch: every row received before it is in the answer.</dd>
+    <dt><code>null</code> and <code>0</code></dt><dd><code>null</code> is unknown or not measured. <code>0</code> is measured and zero. A key is never left out to mean unknown; a value missing for a known cause is named in <code>missing</code>.</dd>
+    <dt>Times and units</dt><dd><code>created_at</code>: integer seconds, as signed. Every time that BigBrotr measured: integer milliseconds, the name ends <code>_ms</code>. A day: <code>YYYY-MM-DD</code>, UTC. A share: <code>_ratio</code> or <code>share</code>, 0 to 1.</dd>
+    <dt>Ids</dt><dd>Lowercase hex in answers. In requests also <code>note1…</code>, <code>nevent1…</code>, <code>naddr1…</code>, <code>npub1…</code>, <code>nprofile1…</code>.</dd>
+    <dt id="versions">Versions</dt><dd>A document changes only by adding. A rename, a removal or a new meaning makes <code>/2</code> of the document. Every document is frozen at v1.0.</dd>
+    <dt>Errors</dt><dd><code>application/problem+json</code>, schema <code>bigbrotr.problem/1</code>, with a <code>type</code> from a closed list: <a href="api-problems.html">10 error types</a>.</dd>
   </dl>
 </section>
 
-<p class="cap">Specimen: one entry, <a href="#get-v1-events-id-sightings"><code>GET /v1/events/{id}/sightings</code></a>, is drawn in full. The other entries show their line only.</p>
+<p class="cap">Specimen: one entry, <a href="#ep-get-v1-events-id-sightings"><code>GET /v1/events/{id}/sightings</code></a>, is drawn in full. The other entries show their line only.</p>
+
+<section class="agroup" aria-labelledby="g-inst">
+  <h2 id="g-inst">Installation <span class="n">3</span></h2>
+  <div class="eps">
+  <details class="ep" id="ep-get-v1-meta">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/meta</span></p><p class="say">What this installation has: version, schemas, access mode, provenance, levels, enabled surfaces, statistics state. <span class="muted">Data from v0.3.</span></p></summary>
+  </details>
+  <details class="ep" id="ep-get-v1-status">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/status</span></p><p class="say">State of the roles, the verdict, the setup gaps, lag, governor, memory, disk, backup, alerts (operator). <span class="muted">Data from v0.3.</span></p></summary>
+  </details>
+  <details class="ep" id="ep-get-v1-config">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/config</span></p><p class="say">Loaded configuration without secrets, derived values, hash per role (operator). <span class="muted">Data from v0.3.</span></p></summary>
+  </details>
+  </div>
+</section>
 
 <section class="agroup" aria-labelledby="g-events">
   <h2 id="g-events">Events <span class="n">5</span></h2>
-  <p>Events are found by id, by a NIP-01 filter, or counted. Every event answer names the storage level, so a field that is not stored reads <code>null</code>.</p>
   <div class="eps">
-
-  <details class="ep" id="get-v1-events-id">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var></span></p><p class="say">One event, its storage level and a summary of its sightings.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-events-id">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var></span></p><p class="say">Signed event, storage level, presence summary, the author's write relays, marks, references; <code>{id}</code> is an id or an address. <span class="muted">Data from v0.3 (marks v0.4).</span></p></summary>
   </details>
-
-  <details class="ep" id="get-v1-events-id-sightings" open>
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var>/sightings</span></p><p class="say">A page of the relays that had this event, each with its method, first seen time and transitions, and the coverage counts of the event. With <code>coverage=not_seen</code> or <code>unknown</code> the page lists those relays instead, each with its proof.</p></summary>
+  <details class="ep" id="ep-get-v1-events-id-sightings" open>
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var>/sightings</span></p><p class="say">Every collected relay with its presence word and proof. By default the relays that served or announced it; <code>presence=absent</code> or <code>unknown</code> lists the others, each with its proof or its reason.</p></summary>
     <div class="ep-body">
 
       <h3>Parameters</h3>
       <table class="tbl params rows g4">
         <thead><tr><th>Name</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
         <tbody>
-          <tr><td class="lead">id<span class="req">in the path</span></td><td class="ty">string</td><td class="w" data-k="default">required</td><td class="w br">The event id: 64 lowercase hex, or <code>note1…</code>, <code>nevent1…</code>.</td></tr>
-          <tr><td class="lead">coverage<span class="req">query</span></td><td class="ty">comma list</td><td data-k="default">seen</td><td class="w br">Which relays the page lists: <code>seen</code>, <code>not_seen</code>, <code>unknown</code>.</td></tr>
-          <tr><td class="lead">limit<span class="req">query</span></td><td class="ty">integer</td><td data-k="default">100</td><td class="w br">Items per page, <code>1</code> to <code>500</code>.</td></tr>
-          <tr><td class="lead">cursor<span class="req">query</span></td><td class="ty">string</td><td class="w muted" data-k="default">none</td><td class="w br">The <code>next_cursor</code> of the last page. It is bound to <code>coverage</code>: with another value it is an error.</td></tr>
+          <tr><td class="lead">id<span class="req">in the path</span></td><td class="ty">string</td><td class="w" data-k="default">required</td><td class="w br"><span class="say">The event: 64 lowercase hex, <code>note1…</code>, <code>nevent1…</code>, or an address (<code>naddr1…</code>, <code>kind:pubkey:d</code>).</span></td></tr>
+          <tr><td class="lead">presence<span class="req">query</span></td><td class="ty">string</td><td class="w muted" data-k="default">none</td><td class="w br"><span class="say"><code>absent</code> or <code>unknown</code>. Without it the page lists the relays that served or announced the event.</span></td></tr>
+          <tr><td class="lead">at<span class="req">query</span></td><td class="ty">integer</td><td class="w" data-k="default"><code>as_of</code></td><td class="w br"><span class="say">The instant of the presence answer, in milliseconds.</span></td></tr>
+          <tr><td class="lead">limit<span class="req">query</span></td><td class="ty">integer</td><td data-k="default">100</td><td class="w br"><span class="say">Items per page, <code>1</code> to <code>500</code>.</span></td></tr>
+          <tr><td class="lead">cursor<span class="req">query</span></td><td class="ty">string</td><td class="w muted" data-k="default">none</td><td class="w br"><span class="say">The <code>next</code> of the last page. It is bound to <code>presence</code> and <code>at</code>: with other values it is an error.</span></td></tr>
         </tbody>
       </table>
 
-      <h3>Response <code>200</code> <span class="aside"><code>application/json</code>&nbsp;· schema <a href="/openapi.json#/components/schemas/SightingPage"><code>SightingPage</code></a></span></h3>
+      <h3>Response <code>200</code> <span class="aside"><code>application/json</code>&nbsp;· schema <a href="/openapi.json#/components/schemas/bigbrotr.sightings-1"><code>bigbrotr.sightings/1</code></a></span></h3>
       <table class="tbl fields rows g4">
         <thead><tr><th>Field</th><th>Type</th><th>Unit or form</th><th>Meaning</th></tr></thead>
         <tbody>
           <tr><th scope="rowgroup" colspan="4">The page</th></tr>
-          <tr><td class="lead">items</td><td class="ty">array</td><td class="u br" data-k="form">one object per relay</td><td class="w br">The relays of this page: by <code>first_seen</code>, then URL, for <code>seen</code>; by URL for the others.</td></tr>
-          <tr><td class="lead">provenance</td><td class="ty">string</td><td class="u br" data-k="form"><code>all</code>, <code>off</code></td><td class="w br">Whether sightings were written when the event arrived.<span class="why"><span class="d">off</span>: <code>items</code> is empty and <code>coverage</code> is <code>null</code>.</span></td></tr>
-          <tr><td class="lead">coverage</td><td class="ty">object | null</td><td class="u br" data-k="form">relays</td><td class="w br">Counts over every collected relay, for the whole event, not only this page: <code>seen</code>, <code>not_seen</code>, <code>unknown</code>, each an integer.<span class="why"><span class="d">null</span>: provenance was off, so nobody can say which relays did not have it.</span></td></tr>
-          <tr><td class="lead">read_path</td><td class="ty">string</td><td class="u br" data-k="form"><code>id_index</code>, <code>events_key</code>, <code>tags</code>, <code>sightings</code></td><td class="w br">The read path the query core chose. Useful when a query is slow.</td></tr>
-          <tr><td class="lead">next_cursor</td><td class="ty">string | null</td><td class="u br" data-k="form">opaque</td><td class="w br">The cursor of the next page.<span class="why"><span class="d">null</span>: this is the last page.</span></td></tr>
-          <tr><td class="lead">exact</td><td class="ty">boolean</td><td class="u br hide-n" data-k="form">–</td><td class="w br"><code>false</code> while rows that are not merged yet may repeat. The counts are then upper bounds.</td></tr>
-          <tr><td class="lead">as_of</td><td class="ty">string</td><td class="u br" data-k="form">RFC 3339 UTC, ms</td><td class="w br">The answer is complete up to this time.</td></tr>
+          <tr><td class="lead">format</td><td class="ty">string</td><td class="u br" data-k="form"><code>bigbrotr.sightings/1</code></td><td class="w br"><span class="say">The schema of this document.</span></td></tr>
+          <tr><td class="lead">at_ms</td><td class="ty">integer</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">The instant of every presence word in this answer.</span></td></tr>
+          <tr><td class="lead">items</td><td class="ty">array</td><td class="u br" data-k="form">one object per relay and method</td><td class="w br"><span class="say">By <code>first_seen</code>, then URL, for the default page; by URL for <code>absent</code> and <code>unknown</code>.</span></td></tr>
+          <tr><td class="lead">provenance</td><td class="ty">string</td><td class="u br" data-k="form"><code>all</code>, <code>off</code></td><td class="w br"><span class="say">Whether sightings were written in the insert period of the event.</span><span class="why"><span class="d">off</span>: <code>items</code> is empty and <code>presence</code> is <code>null</code>.</span></td></tr>
+          <tr><td class="lead">presence</td><td class="ty">object | null</td><td class="u br" data-k="form">relays</td><td class="w br"><span class="say">Counts over every collected relay, for the whole event: <code>relays</code>, the four presence words, <code>stopped</code>, and the split of <code>stopped</code> by cause and of <code>unknown</code> by reason. The four words add up to <code>relays</code>.</span><span class="why"><span class="d">null</span>: provenance was off, so nobody can say which relays had it.</span></td></tr>
+          <tr><td class="lead">next</td><td class="ty">string | null</td><td class="u br" data-k="form">keyset cursor</td><td class="w br"><span class="say">The cursor of the next page.</span><span class="why"><span class="d">null</span>: this is the last page.</span></td></tr>
+          <tr><td class="lead">plan</td><td class="ty">string</td><td class="u br" data-k="form"><code>id_index</code></td><td class="w br"><span class="say">The read path the query core chose.</span></td></tr>
+          <tr><td class="lead">as_of_ms</td><td class="ty">integer</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">Every row received before this time is in the answer.</span></td></tr>
         </tbody>
         <tbody>
-          <tr><th scope="rowgroup" colspan="4">Each item, <code>coverage=seen</code></th></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>relay</td><td class="ty">string</td><td class="u br" data-k="form">URL, complete</td><td class="w br">The relay, with its scheme.</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>method</td><td class="ty">string</td><td class="u br" data-k="form"><code>live</code>, <code>req</code>, <code>neg</code>, <code>import</code></td><td class="w br">How the sighting is known. <code>neg</code>: the relay announced the id; the body came from another relay.</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>first_seen</td><td class="ty">string</td><td class="u br" data-k="form">RFC 3339 UTC, ms</td><td class="w br">The first time BigBrotr got the event from this relay. It never changes.</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>delay_seconds</td><td class="ty">number</td><td class="u br" data-k="form">seconds</td><td class="w br"><code>first_seen</code> minus <code>created_at</code>. Below 0 when the clock of the author is ahead.</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>session</td><td class="ty">integer</td><td class="u br" data-k="form">session number</td><td class="w br">The session that recorded the sighting.</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>transitions</td><td class="ty">array</td><td class="u br" data-k="form"><code>transition</code>, <code>detected_at</code>, <code>session</code></td><td class="w br">Later audits that found the event <code>gone</code> from this relay, or <code>back</code>. <code>[]</code> when no audit saw a change.</td></tr>
+          <tr><th scope="rowgroup" colspan="4">Each item, the default page</th></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>relay</td><td class="ty">string</td><td class="u br" data-k="form">canonical URL</td><td class="w br"><span class="say">The relay, with its scheme. An alias address is shown under its canonical relay and kept in <code>address</code>.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>presence</td><td class="ty">string</td><td class="u br" data-k="form"><code>served</code>, <code>announced</code></td><td class="w br"><span class="say"><code>announced</code>: only <code>neg</code> sightings; the relay listed the id.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>method</td><td class="ty">string</td><td class="u br" data-k="form"><code>live</code>, <code>req</code>, <code>neg</code>, <code>import</code></td><td class="w br"><span class="say">How the sighting is known.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>src</td><td class="ty">integer</td><td class="u br" data-k="form">import id</td><td class="w br"><span class="say"><code>0</code> for a sighting of this installation; the id of the import otherwise.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>first_seen_ms</td><td class="ty">integer</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">The first time BigBrotr got the event from this relay by this method. It never changes.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>delay_ms</td><td class="ty">integer | null</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">First seen minus <code>created_at</code>, for <code>live</code> sightings only. A person reads "&lt; 2 s" under 2 s, because <code>created_at</code> has whole seconds.</span><span class="why"><span class="d">null</span>: not a <code>live</code> sighting.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>session</td><td class="ty">integer</td><td class="u br" data-k="form">session id</td><td class="w br"><span class="say">The session that recorded the sighting.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>transitions</td><td class="ty">array</td><td class="u br" data-k="form"><code>state</code>, <code>at_ms</code>, <code>session</code>, <code>cause</code></td><td class="w br"><span class="say">Later audits that found the event <code>gone</code> from this relay, or <code>back</code>. <code>[]</code> when no audit saw a change.</span></td></tr>
         </tbody>
         <tbody>
-          <tr><th scope="rowgroup" colspan="4">Each item, <code>coverage=not_seen</code> or <code>unknown</code></th></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>relay</td><td class="ty">string</td><td class="u br" data-k="form">URL, complete</td><td class="w br">The relay, with its scheme.</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>coverage</td><td class="ty">string</td><td class="u br" data-k="form"><code>not_seen</code>, <code>unknown</code></td><td class="w br"><code>not_seen</code>: a session covered the time and ended <code>ok</code> without the event. <code>unknown</code>: BigBrotr cannot say.</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>reason</td><td class="ty">string</td><td class="u br" data-k="form"><code>no_session</code>, <code>not_recorded</code>, <code>removed</code>, <code>kind_skipped</code>, <code>encrypted_kind</code></td><td class="w br">Only on <code>unknown</code> items: why BigBrotr cannot say.</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>proof</td><td class="ty">object | null</td><td class="u br" data-k="form"><code>session</code>, <code>method</code>, <code>access</code>, <code>since</code>, <code>until</code>, <code>outcome</code>, <code>ended_at</code></td><td class="w br">The session that covered the time. <code>since</code> and <code>until</code> are the <code>created_at</code> window it asked for, in integer seconds.<span class="why"><span class="d">null</span>: no session covers the time.</span></td></tr>
+          <tr><th scope="rowgroup" colspan="4">Each item, <code>presence=absent</code> or <code>unknown</code></th></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>presence</td><td class="ty">string</td><td class="u br" data-k="form"><code>absent</code>, <code>unknown</code></td><td class="w br"><span class="say"><code>absent</code>: a closed session covered <code>created_at</code> without the event, or an audit found it gone. <code>unknown</code>: BigBrotr cannot say.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>absent_as_of_ms</td><td class="ty">integer</td><td class="u br" data-k="form">ms</td><td class="w br"><span class="say">Only on <code>absent</code>: the end of the session that proves it.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>proof</td><td class="ty">object</td><td class="u br" data-k="form"><code>session</code> or <code>transition</code></td><td class="w br"><span class="say">Only on <code>absent</code>: the session (<code>id</code>, <code>method</code>, <code>access</code>, <code>t_from</code>, <code>t_to</code>, <code>status</code>, <code>ended_ms</code>), or the <code>gone</code> transition with what was served before.</span></td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>reason</td><td class="ty">string</td><td class="u br" data-k="form"><code>not_asked</code>, <code>refused</code>, <code>not_provable</code>, <code>restricted_kind</code>, <code>removed</code></td><td class="w br"><span class="say">Only on <code>unknown</code>: why BigBrotr cannot say.</span></td></tr>
         </tbody>
       </table>
 
-      <h3>Example <span class="aside">the first page, three relays</span></h3>
+      <h3>Example <span class="aside">the first page, two relays</span></h3>
 <!-- term:api-sightings:colour --><pre class="term cols-80 l69"><span class="p">$</span> id=5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
-<span class="p">$</span> curl -s "http://127.0.0.1:7070/v1/events/$id/sightings?limit=3"</pre><!-- /term -->
-<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?limit=3</span><span class="lang">JSON&nbsp;· the first page</span></figcaption>
+<span class="p">$</span> curl -s "http://127.0.0.1:7070/v1/events/$id/sightings?limit=2"</pre><!-- /term -->
+<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?limit=2</span><span class="lang">JSON&nbsp;· the first page</span></figcaption>
 <pre class="code">{
+  "format": "bigbrotr.sightings/1",
+  "at_ms": 1812014043104,
   "items": [
-    {
-      "relay": "wss://relay.damus.io",
-      "method": "live",
-      "first_seen": "2027-06-03T09:11:40.418Z",
-      "delay_seconds": 0.418,
-      "session": 9100331,
-      "transitions": []
-    },
-    {
-      "relay": "wss://nos.lol",
-      "method": "live",
-      "first_seen": "2027-06-03T09:11:41.030Z",
-      "delay_seconds": 1.03,
-      "session": 9100402,
-      "transitions": []
-    },
-    {
-      "relay": "wss://relay.primal.net",
-      "method": "live",
-      "first_seen": "2027-06-03T09:11:41.322Z",
-      "delay_seconds": 1.322,
-      "session": 9100377,
-      "transitions": []
-    }
+    { "relay": "wss://relay.damus.io", "presence": "served", "method": "live", "src": 0,
+      "first_seen_ms": 1812013900418, "delay_ms": 418, "session": 9100331, "transitions": [] },
+    { "relay": "wss://nos.lol", "presence": "served", "method": "live", "src": 0,
+      "first_seen_ms": 1812013901030, "delay_ms": 1030, "session": 9100402, "transitions": [] }
   ],
   "provenance": "all",
-  "coverage": { "seen": 7, "not_seen": 12, "unknown": 2085 },
-  "read_path": "sightings",
-  "next_cursor": "eyJrIjpbMTgxMjAxMzkwMTMyMiwid3NzOi8vcmVsYXkucHJpbWFsLm5ldCJdLCJmIjoiN2MxYSJ9",
-  "exact": true,
-  "as_of": "2027-06-03T09:14:03.104Z"
+  "presence": { "relays": 2104, "served": 6, "announced": 1, "absent": 12, "stopped": null, "unknown": 2085,
+                "stopped_by_cause": null,
+                "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5,
+                                       "restricted_kind": 0, "removed": 0 } },
+  "next": "eyJrIjpbMTgxMjAxMzkwMTAzMCwid3NzOi8vbm9zLmxvbCJdLCJmIjoiN2MxYSJ9",
+  "plan": "id_index",
+  "as_of_ms": 1812014043104
 }</pre>
 </figure>
-      <p class="cap">The next page: the same request with <code>&amp;cursor=</code> and the value of <code>next_cursor</code>. <span class="tag mock">mockup</span></p>
+      <p class="cap">The next page: the same request with <code>&amp;cursor=</code> and the value of <code>next</code>. <code>stopped</code> is <code>null</code> before the first audit. <span class="tag mock">mockup</span></p>
 
       <h3>Example <span class="aside">relays that did not have it, and relays that nobody can speak for</span></h3>
-<!-- term:api-sightings-not-seen:colour --><pre class="term cols-80 l77"><span class="p">$</span> curl -s \
-    "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=not_seen&amp;limit=1"</pre><!-- /term -->
-<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?coverage=not_seen&amp;limit=1</span><span class="lang">JSON&nbsp;· excerpt</span></figcaption>
+<!-- term:api-sightings-absent:colour --><pre class="term cols-80 l77"><span class="p">$</span> curl -s \
+    "http://127.0.0.1:7070/v1/events/$id/sightings?presence=absent&amp;limit=1"</pre><!-- /term -->
+<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?presence=absent&amp;limit=1</span><span class="lang">JSON&nbsp;· one item</span></figcaption>
 <pre class="code">{
-  "items": [
-    {
-      "relay": "wss://nostr.mom",
-      "coverage": "not_seen",
-      "proof": {
-        "session": 9121877,
-        "method": "req",
-        "access": "anon",
-        "since": 1812013500,
-        "until": 1812013980,
-        "outcome": "ok",
-        "ended_at": "2027-06-03T09:13:21.640Z"
-      }
-    }
-  ],
-  <span class="c">…</span>
+  "relay": "wss://nostr.mom",
+  "presence": "absent",
+  "absent_as_of_ms": 1812014001640,
+  "proof": {
+    "session": { "id": 9121877, "method": "req", "access": "anon",
+                 "t_from": 1812013500, "t_to": 1812013980, "status": "ok", "ended_ms": 1812014001640 }
+  }
 }</pre>
 </figure>
 <!-- term:api-sightings-unknown:colour --><pre class="term cols-80 l77"><span class="p">$</span> curl -s \
-    "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=unknown&amp;limit=1"</pre><!-- /term -->
-<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?coverage=unknown&amp;limit=1</span><span class="lang">JSON&nbsp;· excerpt</span></figcaption>
-<pre class="code">{
-  "items": [
-    { "relay": "wss://relay.nostr.bg", "coverage": "unknown", "reason": "no_session", "proof": null }
-  ],
-  <span class="c">…</span>
-}</pre>
+    "http://127.0.0.1:7070/v1/events/$id/sightings?presence=unknown&amp;limit=1"</pre><!-- /term -->
+<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?presence=unknown&amp;limit=1</span><span class="lang">JSON&nbsp;· one item</span></figcaption>
+<pre class="code">{ "relay": "wss://relay.nostr.bg", "presence": "unknown", "reason": "not_asked" }</pre>
 </figure>
-      <p class="cap">The rest of each answer is the same as in the first example: <code>provenance</code>, <code>coverage</code>, <code>read_path</code>, <code>next_cursor</code>, <code>exact</code>, <code>as_of</code>.</p>
+      <p class="cap">The rest of each answer is the same as in the first example: <code>format</code>, <code>at_ms</code>, <code>provenance</code>, <code>presence</code>, <code>next</code>, <code>plan</code>, <code>as_of_ms</code>.</p>
 
       <h3><code>null</code> and <code>0</code> in this answer</h3>
       <table class="tbl rows g3">
         <thead><tr><th>Field</th><th><code>0</code> means</th><th><code>null</code> means</th></tr></thead>
         <tbody>
-          <tr><td class="lead">coverage</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">provenance was off when the event arrived</td></tr>
-          <tr><td class="lead">coverage.not_seen</td><td class="w br kv" data-k="0:">no session covered a relay that lacked the event</td><td class="w br kv hide-n" data-k="null:">–</td></tr>
-          <tr><td class="lead">coverage.unknown</td><td class="w br kv" data-k="0:">every collected relay had it or was covered</td><td class="w br kv hide-n" data-k="null:">–</td></tr>
-          <tr><td class="lead"><span class="pre">items[].</span>proof</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">no session covers the time</td></tr>
-          <tr><td class="lead">next_cursor</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">this is the last page</td></tr>
+          <tr><td class="lead">presence</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">provenance was off when the event arrived</td></tr>
+          <tr><td class="lead">presence.absent</td><td class="w br kv" data-k="0:">no closed session proves that a relay lacked it</td><td class="w br kv hide-n" data-k="null:">–</td></tr>
+          <tr><td class="lead">presence.stopped</td><td class="w br kv" data-k="0:">no relay that served it stopped serving it</td><td class="w br kv" data-k="null:">no audit has run yet</td></tr>
+          <tr><td class="lead"><span class="pre">items[].</span>delay_ms</td><td class="w br kv" data-k="0:">first seen in the millisecond of <code>created_at</code></td><td class="w br kv" data-k="null:">not a <code>live</code> sighting</td></tr>
+          <tr><td class="lead">next</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">this is the last page</td></tr>
         </tbody>
       </table>
 
@@ -250,100 +230,93 @@
       <table class="tbl errs rows g3">
         <thead><tr><th>Status</th><th>Type</th><th>When, for this path</th></tr></thead>
         <tbody>
-          <tr><td class="r">400</td><td class="lead"><a href="api-problems.html#invalid_filter"><code>invalid_filter</code></a></td><td class="w br">The id is not 64 hex, <code>note1</code> or <code>nevent1</code>; <code>coverage</code> has an unknown value; <code>limit</code> is above 500.</td></tr>
-          <tr><td class="r">400</td><td class="lead"><a href="api-problems.html#cursor_mismatch"><code>cursor_mismatch</code></a></td><td class="w br">The cursor was made for another <code>coverage</code>.</td></tr>
-          <tr><td class="r">401</td><td class="lead"><a href="api-problems.html#token_required"><code>token_required</code></a></td><td class="w br"><code>serve</code> is not on loopback and no token was sent.</td></tr>
-          <tr><td class="r">404</td><td class="lead"><a href="api-problems.html#not_found"><code>not_found</code></a></td><td class="w br">No event with this id, and the id index is complete.</td></tr>
-          <tr><td class="r">429</td><td class="lead"><a href="api-problems.html#rate_limited"><code>rate_limited</code></a></td><td class="w br">The quota of the token is used up. With <code>retry-after</code>.</td></tr>
-          <tr><td class="r">503</td><td class="lead"><a href="api-problems.html#index_incomplete"><code>index_incomplete</code></a></td><td class="w br">The id index is rebuilt for an insert day; the event may exist. With <code>retry-after</code>.</td></tr>
-          <tr><td class="r">503</td><td class="lead"><a href="api-problems.html#engine_unreachable"><code>engine_unreachable</code></a></td><td class="w br">ClickHouse does not answer.</td></tr>
+          <tr><td class="r">400</td><td class="lead"><a href="api-problems.html#invalid-filter"><code>invalid-filter</code></a></td><td class="w br"><span class="say">The id is not a known form; <code>presence</code> has another value; <code>limit</code> is above 500.</span></td></tr>
+          <tr><td class="r">400</td><td class="lead"><a href="api-problems.html#cursor-filter-mismatch"><code>cursor-filter-mismatch</code></a></td><td class="w br"><span class="say">The cursor was made for another <code>presence</code> or <code>at</code>.</span></td></tr>
+          <tr><td class="r">401</td><td class="lead"><a href="api-problems.html#token-required"><code>token-required</code></a></td><td class="w br"><span class="say">Private mode, and no valid token was sent.</span></td></tr>
+          <tr><td class="r">404</td><td class="lead"><a href="api-problems.html#not-found"><code>not-found</code></a></td><td class="w br"><span class="say">No event with this id, and the id index is complete.</span></td></tr>
+          <tr><td class="r">429</td><td class="lead"><a href="api-problems.html#rate-limited"><code>rate-limited</code></a></td><td class="w br"><span class="say">A quota is used up. With <code>retry-after</code>.</span></td></tr>
+          <tr><td class="r">503</td><td class="lead"><a href="api-problems.html#index-incomplete"><code>index-incomplete</code></a></td><td class="w br"><span class="say">The id index is rebuilt for an insert day; the event may exist. With <code>retry-after</code>.</span></td></tr>
+          <tr><td class="r">503</td><td class="lead"><a href="api-problems.html#store-unavailable"><code>store-unavailable</code></a></td><td class="w br"><span class="say">ClickHouse does not answer.</span></td></tr>
         </tbody>
       </table>
 
       <h3>The same answer elsewhere</h3>
       <dl class="facts alt">
-        <dt>Command line</dt><dd>bigbrotr event $id --json</dd>
-        <dt>SQL</dt><dd>SELECT relay, method, first_seen, delay_seconds FROM bb.sighting_by_id(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071')</dd>
+        <dt>Command line</dt><dd>bigbrotr event $id --absence --json</dd>
+        <dt>SQL</dt><dd>SELECT relay_url, presence, reason FROM bb.presence_of(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071', at = now64(3))</dd>
         <dt>Web page</dt><dd><a href="event.html#sightings">/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071#sightings</a></dd>
       </dl>
     </div>
-  </details>
 
-  <details class="ep" id="get-v1-events">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events</span></p><p class="say">A page of events for a NIP-01 filter in the query string, newest first: <code>ids</code>, <code>authors</code>, <code>kinds</code>, <code>since</code>, <code>until</code>, <code>%23t</code>, and <code>relay</code>.</p></summary>
-    
   </details>
-  <details class="ep" id="post-v1-events-query">
-    <summary><p class="pathline"><b class="verb">POST</b><span class="path">/v1/events/query</span></p><p class="say">The same page, with the NIP-01 filter in the body: for tags and long lists.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-events">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events?…</span></p><p class="say">Page of events, newest first or by arrival. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-count">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/count</span></p><p class="say">How many events match a filter: <code>count</code>, <code>exact</code>, <code>basis</code>, <code>as_of</code>.</p></summary>
-    
+  <details class="ep" id="ep-post-v1-events-query">
+    <summary><p class="pathline"><b class="verb">POST</b><span class="path">/v1/events/query</span></p><p class="say">The same, with a NIP-01 filter in the body. <span class="muted">Data from v0.4.</span></p></summary>
+  </details>
+  <details class="ep" id="ep-get-v1-count">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/count?…</span></p><p class="say">Exact count and its basis. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
   </div>
 </section>
 
 <section class="agroup" aria-labelledby="g-relays">
-  <h2 id="g-relays">Relays <span class="n">5</span></h2>
-  <p>A relay is written in the path as its scheme, its host and its path: <code>/v1/relays/wss/relay.damus.io</code>. Below, <code>{relay}</code> stands for that part.</p>
+  <h2 id="g-relays">Relays <span class="n">6</span></h2>
   <div class="eps">
-  <details class="ep" id="get-v1-relays">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays</span></p><p class="say">A page of relays of the registry, by <code>state</code>, <code>network</code>, <code>nip</code> and <code>collected</code>.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-relays">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays?…</span></p><p class="say">Page of relays with filters, and the counts of the registry. <span class="muted">Data from v0.3 (state, health, collection, <code>counts</code>); v0.4 (<code>events_30d</code>, <code>seen_only_here</code>); v0.5 (checks, <code>removals</code>, <code>sort=unexplained_share</code>).</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-relays-relay">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{scheme}</var>/<var>{host}</var>[:<var>port</var>][/<var>path</var>]</span></p><p class="say">One relay: identity, state, the last result of each check, and a summary of collection.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-relays-counts-by">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/counts?by=…</span></p><p class="say">Number of relays per state, health, network or country. <span class="muted">Data from v0.3 (<code>state</code>, <code>health</code>, <code>network</code>); v0.5 (<code>country</code>).</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-relays-relay-checks">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/checks</span></p><p class="say">A page of the check rows of one relay, by <code>check</code>, <code>result</code> and <code>since</code>.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-relays-relay">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var></span></p><p class="say">One relay. <span class="muted">Data from v0.3; v0.4 statistics; v0.5 checks and removals.</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-relays-relay-sessions">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/sessions</span></p><p class="say">A page of the sessions of one relay, by <code>stream</code>, <code>method</code> and <code>outcome</code>.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-relays-relay-sessions">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/sessions</span></p><p class="say">Sessions of the relay. <span class="muted">Data from v0.3.</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-relays-relay-nip11">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/nip11</span></p><p class="say">The NIP-11 documents of one relay, each once, with when it was first and last fetched.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-relays-relay-checks">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/checks</span></p><p class="say">Checks of the relay over time. <span class="muted">Data from v0.3 (<code>open</code>, <code>read</code>); v0.5 (every check).</span></p></summary>
+  </details>
+  <details class="ep" id="ep-get-v1-relays-relay-docs">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/docs</span></p><p class="say">NIP-11 document versions, one version. Also: <code>GET /v1/relays/{relay}/-/docs</code>, <code>…/-/docs/{sha256}</code>. <span class="muted">Data from v0.5.</span></p></summary>
   </details>
   </div>
 </section>
 
-<section class="agroup" aria-labelledby="g-inst">
-  <h2 id="g-inst">Coverage and installation <span class="n">3</span></h2>
-  <p><code>/v1/status</code> and <code>/v1/config</code> read PostgreSQL, so they answer while ClickHouse is down. With <code>serve.access</code> = <code>"public"</code> they are not served.</p>
+<section class="agroup" aria-labelledby="g-read">
+  <h2 id="g-read">Coverage, authors, statistics, rank <span class="n">6</span></h2>
   <div class="eps">
-  <details class="ep" id="get-v1-coverage">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/coverage</span></p><p class="say">Sessions per relay and month, by <code>relay</code>, <code>since</code> and <code>until</code>: the twin of <code>bigbrotr coverage</code>.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-coverage">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/coverage?…</span></p><p class="say">History coverage of the collected relays, per relay or per month. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-status">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/status</span></p><p class="say">What each role does now: lag, disk and alarms.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-authors-pubkey">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/authors/<var>{pubkey}</var></span></p><p class="say">Current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month; rank with its run and the counts beside it, follows gained and lost. <span class="muted">Data from v0.4; <code>rank</code>, <code>counts</code>, <code>follows_change</code> v0.10.</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-config">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/config</span></p><p class="say">The loaded configuration and its hash. Secrets are never in it.</p></summary>
-    
+  <details class="ep" id="ep-get-v1-stats-events">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/events</span></p><p class="say">One statistics question. Also: <code>GET /v1/stats/events</code>, <code>/replication</code>, <code>/active-authors</code>, <code>/delay</code>, <code>/deletions</code>, <code>/overlap</code>, <code>/relays/{relay}</code>. <span class="muted">Data from v0.4; <code>delay</code>, <code>arrival_delay</code> and <code>removals</code> v0.5.</span></p></summary>
+  </details>
+  <details class="ep" id="ep-get-v1-stats-arrival-spread">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/arrival-spread</span></p><p class="say">One analytics question. Also: <code>GET /v1/stats/arrival-spread</code>, <code>/id-checks</code>, <code>/deletion-compliance</code>, <code>/no-holder-left</code>, <code>/selective-absence</code>. <span class="muted">Data from v0.8.</span></p></summary>
+  </details>
+  <details class="ep" id="ep-get-v1-stats-relay-reach">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/relay-reach</span></p><p class="say">Relay reach; zap receipt amounts (unverified). Also: <code>GET /v1/stats/relay-reach</code>, <code>/zaps</code>. <span class="muted">Data from v0.10.</span></p></summary>
+  </details>
+  <details class="ep" id="ep-get-v1-rank">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/rank?…</span></p><p class="say">The keys of the newest converged run, by position, with the run; with <code>from</code>, an estimate from one key by walks. <span class="muted">Data from v0.10.</span></p></summary>
   </details>
   </div>
 </section>
 
 <section class="agroup" aria-labelledby="g-docs">
-  <h2 id="g-docs">Documents <span class="n">3</span></h2>
+  <h2 id="g-docs">Documents <span class="n">2</span></h2>
   <div class="eps">
-  <details class="ep" id="get-openapi">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/openapi.json</span></p><p class="say">This API as OpenAPI 3.1, generated from the code. The file in the repository is the same; CI fails when they differ.</p></summary>
-    
+  <details class="ep" id="ep-get-openapi-json">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/openapi.json</span></p><p class="say">OpenAPI 3.1 schema, HTML reference. Also: <code>GET /openapi.json</code>, <code>GET /docs</code>. <span class="muted">Data from v0.6.</span></p></summary>
   </details>
-  <details class="ep" id="get-docs">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/docs</span></p><p class="say">This page: HTML made from <code>/openapi.json</code>, with no script.</p></summary>
-    
-  </details>
-  <details class="ep" id="get-docs-problems">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/docs/problems</span></p><p class="say">The closed list of error types, with status and meaning. <a href="api-problems.html">Open it</a>.</p></summary>
-    
+  <details class="ep" id="ep-get-docs-problems">
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/docs/problems</span></p><p class="say">The error types. <span class="muted">Data from v0.6.</span></p></summary>
   </details>
   </div>
 </section>
@@ -351,8 +324,9 @@
 </div>
 </main>
 <footer class="foot-web"><div class="wrap">
-  <p><b>BigBrotr <span class="d">0.4.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span></p>
-  <p>made from <a href="/openapi.json"><code>/openapi.json</code></a>&nbsp;· <a href="api-problems.html">error types</a>&nbsp;· <a href="docs-article.html">documents</a></p>
+  <p><b>BigBrotr <span class="d">0.6.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode</p>
+  <p>this page as JSON: <a href="/openapi.json"><code>/openapi.json</code></a></p>
+  <p><a href="about.html">About this instance</a>&nbsp;· <a href="/docs">API reference</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>

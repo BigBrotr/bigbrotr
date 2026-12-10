@@ -1,26 +1,22 @@
 $ bigbrotr status --why disk
-{b}disk{/} {dim}·{/} as of 2027-06-03 09:14:03 UTC
+{b}disk{/} {dim}·{/} ./data on /dev/nvme0n1p2 {dim}·{/} 5.6 TB {dim}·{/} 2.2 TB free (39 %)
 
-  volume     /srv/bigbrotr {dim}·{/} 5.6 TB {dim}·{/} 2.2 TB free (39 %)
   used by    BigBrotr 0.3 TB {dim}·{/} other data 3.1 TB
   growth     +10.4 GB/day over 7 days {dim}·{/} the most on 2027-06-02: +31 GB
+  disk_free_min  31 GB, computed: 1.2 x the largest month (26 GB)
 
-  in ClickHouse              size    share
-    events                 127 GB   42.3 %
-    derived tables          93 GB   31.0 %
-    sessions                48 GB   16.0 %
-    checks and documents    18 GB    6.0 %
-    sightings               14 GB    4.7 %
+  when free space is   what stops                         room before it
+    below 62 GB        alert DiskLow                       2.14 TB
+    below 52 GB        history, audit, import, compaction  2.15 TB, 6 years
+    below 41 GB        every live subscription             2.16 TB
+    below 31 GB        ClickHouse refuses inserts          2.17 TB
+  Nothing is deleted at any step: history is fetched again later.
 
-  when free space is      what happens                 room before it
-    below 25 % (1.4 TB)   history stops                0.8 TB, about 77 d
-    below 20 % (1.1 TB)   collection stops, live too   1.1 TB
-    below 15 % (0.8 TB)   ClickHouse refuses inserts   1.4 TB
-  At 10.4 GB/day: history stops near 2027-08-19, the disk is full in about
-  212 d. Nothing is deleted at any step. Collection goes on above 20 %.
+  whole months that prune --before can drop now
+    2026-01   9.8 GB {dim}·{/} 2026-02   10.4 GB {dim}·{/} 2026-03   12.1 GB
 
   Ways forward:
-    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
-                            what deleting old reactions frees; deletes nothing
+    bigbrotr prune --before 2026-02 --dry-run
+                            what dropping January 2026 frees; deletes nothing
     bigbrotr config check
                             what a lower level in [collect.kinds] changes

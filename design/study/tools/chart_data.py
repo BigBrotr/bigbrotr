@@ -37,17 +37,17 @@ EVENT_FIRST = t("2027-06-03 09:11:40.418")
 ARRIVAL_EVENT = {
     "first_seen": EVENT_FIRST,
     "created_at": t("2027-06-03 09:11:40"),
-    # (relay, coverage, method, offset in seconds from the first sighting, note)
+    # (relay, presence, method, offset in seconds from the first sighting, note)
     "rows": [
-        ("relay.damus.io", "seen", "live", 0.000, None),
-        ("nos.lol", "seen", "live", 0.612, None),
-        ("relay.primal.net", "seen", "live", 0.904, None),
-        ("nostr.wine", "seen", "live", 2.310, None),
-        ("relay.snort.social", "seen", "req", 11.08, None),
-        (ONION, "seen", "live", 11.90, None),
-        ("offchain.pub", "seen", "neg", 96.0, "announced, not served"),
-        ("nostr.mom", "not_seen", None, None, "req session 9121877, window 09:05:00 to 09:13:00, ended ok without it"),
-        ("relay.nostr.bg", "unknown", None, None, "no session covers 09:11:40 (down since 2027-06-01 08:20 UTC)"),
+        ("relay.damus.io", "served", "live", 0.000, None),
+        ("nos.lol", "served", "live", 0.612, None),
+        ("relay.primal.net", "served", "live", 0.904, None),
+        ("nostr.wine", "served", "live", 2.310, None),
+        ("relay.snort.social", "served", "req", 11.08, None),
+        (ONION, "served", "live", 11.90, None),
+        ("offchain.pub", "announced", "neg", 96.0, "in a neg set only, not served"),
+        ("nostr.mom", "absent", None, None, "req session 9121877, window 09:05:00 to 09:13:00, ended ok without it"),
+        ("relay.nostr.bg", "unknown", None, None, "not_asked: no session covers 09:11:40 (down since 2027-06-01 08:20 UTC)"),
     ],
 }
 
@@ -256,7 +256,7 @@ def _cov():
                               ("live", t("2027-06-01 12:40"), r0, "interrupted"), ("live", r1, C1, "open")]),
         ("nostr.wine", [("live", C0, r0, "interrupted"), ("live", r1, C1, "open")]),
         ("relay.snort.social", [("req", C0, r0, "interrupted", "req windows"), ("req", r1, t("2027-06-03 09:13"), "ok", "req windows")]),
-        ("offchain.pub", [("neg", C0, t("2027-05-31 06:00"), "rate_limited", "neg windows"),
+        ("offchain.pub", [("neg", C0, t("2027-05-31 06:00"), "refused", "neg windows"),
                           ("neg", t("2027-05-31 07:00"), r0, "interrupted", "neg windows"),
                           ("neg", r1, t("2027-06-03 09:13"), "ok", "neg windows")]),
         ("nostr.mom", [("live", C0, r0, "interrupted"), ("live", r1, t("2027-06-03 08:58"), "interrupted"),
@@ -341,17 +341,19 @@ SPARK_CELLS = {
     "spark-purplepages": [None, None, None, 33000, 34000, 32000, 33000, 33000, 32000, 34000, 33000, 33000, 33000, 33000],
 }
 # Coverage is counted over the 2,104 collected relays (active, flaky, down: the relays the census checks).
-# The sample event 5c8e04b7… is two minutes old: seen 7, not_seen 12, unknown 2,085 (no_session).
-# not_seen needs a history or audit session that ended ok over created_at; a live session proves arrival, not absence.
+# The sample event 5c8e04b7… is two minutes old: served 6, announced 1, absent 12, unknown 2,085.
+# absent needs a history or audit session that ended ok over created_at; a live session proves arrival, not absence.
 COLLECTED = 2104
-COVER_SAMPLE = {"seen": 7, "not_seen": 12, "unknown": 2085, "reasons": {"no_session": 2085}}
+COVER_SAMPLE = {"served": 6, "announced": 1, "absent": 12, "unknown": 2085,
+                "reasons": {"not_asked": 2071, "refused": 9, "not_provable": 5}}
 # The meter shows its three parts with an older event (kind 10002, created 2027-05-30). Provenance was off only from
-# 2027-05-18 10:00 to 05-22 16:30 UTC, so every unknown here is no_session.
+# 2027-05-18 10:00 to 05-22 16:30 UTC, so every unknown here is not_asked.
 METER_EID = "d2bac9a02acbd0386a265eb6040fc1df1bf03c4c1ec28d8510edbade9c8ee43d"
-COVER_METER = {"seen": 27, "not_seen": 1224, "unknown": 853, "reasons": {"no_session": 853},
+COVER_METER = {"served": 27, "absent": 1224, "unknown": 853, "reasons": {"not_asked": 853},
                "event": METER_EID, "kind": 10002, "created": "2027-05-30"}
-assert sum(COVER_SAMPLE[k] for k in ("seen", "not_seen", "unknown")) == COLLECTED
-assert sum(COVER_METER[k] for k in ("seen", "not_seen", "unknown")) == COLLECTED
+assert sum(COVER_SAMPLE.get(k, 0) for k in ("served", "announced", "absent", "unknown")) == COLLECTED
+assert sum(COVER_METER.get(k, 0) for k in ("served", "announced", "absent", "unknown")) == COLLECTED
+assert sum(COVER_SAMPLE["reasons"].values()) == COVER_SAMPLE["unknown"]
 
 
 def _small_series(gap):
@@ -366,13 +368,13 @@ def _small_series(gap):
 # ---------------------------------------------------------------- the states of the arrival chart and of the coverage bands
 # Each state is a real chart from the same functions, with data that tells the same story as the rest.
 def _first(relays_offsets):
-    return [(r, "seen", m, o, None) for r, m, o in relays_offsets]
+    return [(r, "announced" if m == "neg" else "served", m, o, None) for r, m, o in relays_offsets]
 
 
 ARRIVAL_ONE = {   # the sample event 0.5 s after its first sighting: one relay has it, nothing can be called absent yet
     "first_seen": EVENT_FIRST, "created_at": t("2027-06-03 09:11:40"),
-    "rows": [("relay.damus.io", "seen", "live", 0.0, None),
-             ("2,103 more", "more", None, None, "unknown, no_session: no history session has ended over 09:11:40 yet")],
+    "rows": [("relay.damus.io", "served", "live", 0.0, None),
+             ("2,103 more", "more", None, None, "unknown, not_asked: no history session has ended over 09:11:40 yet")],
     "caption": "One sighting: the sample event at 09:11:40.918 UTC, half a second after relay.damus.io had it. The scale ends at 1 s. "
                "The other 2,103 collected relays are one row that counts them: none is drawn as absent.",
 }
@@ -384,11 +386,11 @@ ARRIVAL_DENSE = {  # a relay list (kind 10002) on 64 relays: the first 10 rows b
                     ("nostr-pub.wellorder.net", "live", 6.208), ("nostr.bitcoiner.social", "req", 9.760),
                     ("relay.snort.social", "req", 14.604), ("nostr.oxtr.dev", "import", 21.377),
                     ("offchain.pub", "neg", 37.150)])
-            + [("53 more seen", "more", None, None, "the last at +8 min 12 s; all 64 are in the JSON, by first sighting"),
-               ("2,040 more", "more", None, None, "not_seen 31 · unknown 2,009 (no_session)")],
+            + [("53 more served", "more", None, None, "the last at +8 min 12 s; all 64 are in the JSON, by first sighting"),
+               ("2,040 more", "more", None, None, "absent 31 · unknown 2,009 (not_asked)")],
     "caption": "Dense: a relay list (kind 10002) on 64 of 2,104 collected relays. The chart keeps the first 11 rows by first "
-               "sighting; nostr.oxtr.dev has it from an `import` (the triangle). One row counts the other 53 seen relays and "
-               "gives the last offset; one row counts `not_seen` and `unknown`. Nothing is cut silently: the full list is in the JSON.",
+               "sighting; nostr.oxtr.dev has it from an `import` (the triangle). One row counts the other 53 relays that served it and "
+               "gives the last offset; one row counts `absent` and `unknown`. Nothing is cut silently: the full list is in the JSON.",
 }
 ARRIVAL_SELECTED = dict(ARRIVAL_EVENT, sel="relay.snort.social",
                         caption="Selected by the URL (…/events/5c8e04b7…#relay.snort.social, :target): the row has the violet band "
@@ -398,12 +400,12 @@ ARRIVAL_FOCUS = dict(ARRIVAL_EVENT, focus="nostr.wine",
                              "name. Tab goes from row to row in the order of the first sighting; Enter opens the relay.")
 UNREC_EID = "9e4a07c1b3d58f26a0e91c7b4d23f68e5a1c9d0b7e2f4a36c8d15b09e7a3f2c4"
 _UC = t("2027-05-19 22:04:11")
-ARRIVAL_UNRECORDED = {   # the event of the page event-unrecorded.html: it arrived while provenance was off
+ARRIVAL_UNRECORDED = {   # an event that arrived while provenance was off
     "origin": "created", "created_at": _UC, "first_seen": None,
     "unrecorded": (0, (t("2027-05-22 16:30") - _UC).total_seconds(), "not recorded: provenance was off until 05-22 16:30 UTC"),
-    "rows": [("relay.primal.net", "seen", "req", (t("2027-05-23 03:12:44.100") - _UC).total_seconds(), None),
-             ("nos.lol", "seen", "neg", (t("2027-05-24 11:40:02.551") - _UC).total_seconds(), None),
-             ("2,102 more", "more", None, None, "not_seen 31 · unknown 2,071")],
+    "rows": [("relay.primal.net", "served", "req", (t("2027-05-23 03:12:44.100") - _UC).total_seconds(), None),
+             ("nos.lol", "announced", "neg", (t("2027-05-24 11:40:02.551") - _UC).total_seconds(), None),
+             ("2,102 more", "more", None, None, "absent 31 · unknown 2,071")],
     "caption": "Provenance off: the event arrived from 2027-05-18 10:00 to 05-22 16:30 UTC, when provenance was off. The time "
                "is hatched over every row and named once on a solid ground. The axis counts from created_at, because the "
                "first sighting is not known. The two rows are the sightings recorded after, a lower bound.",
@@ -418,10 +420,10 @@ ARRIVAL_EMPTY = {"state": "empty", "caption": "No relay collected yet, just afte
 _D = "relay.damus.io"
 COV_NORMAL = {"t0": C0, "t1": C1, "event": t("2027-06-03 09:11:40"), "rows": [r for r in COVERAGE["rows"] if r[0] == _D],
               "caption": "Normal: live sessions of relay.damus.io for 7 days, a short break on 05-30, the restart gap, and the neg "
-                         "window 08:00 to 09:00 of session 9120612. The event is seen."}
+                         "window 08:00 to 09:00 of session 9120612. The event is served."}
 COV_NOSESSION = {"t0": C0, "t1": C1, "event": t("2027-06-03 09:11:40"), "rows": [r for r in COVERAGE["rows"] if r[0] == "relay.nostr.bg"],
                  "caption": "A relay with no session: relay.nostr.bg is down since 2027-06-01 08:20 UTC. From there the row is hatched, "
-                            "so the answer for the event is unknown (no_session), not not_seen."}
+                            "so the answer for the event is unknown (not_asked), not absent."}
 COV_REFUSED = {"t0": t("2026-11-02 00:00"), "t1": t("2026-11-06 00:00"), "event": None,
                "rows": [(_D, [("neg", t("2026-11-02 00:00"), t("2026-11-03 00:00"), "ok", "neg windows"),
                               ("neg", t("2026-11-03 00:00"), t("2026-11-04 00:00"), "refused_size"),       # session 9,119,551
@@ -446,16 +448,16 @@ DAMUS = "wss://relay.damus.io"
 # the JSON link and the SQL of each source line, the same words as the blocks of the web pages
 API = {
     "arrival-event": (f"/v1/events/{EID}/sightings",
-                      f"SELECT relay, method, first_seen, delay_seconds\nFROM bb.sighting_by_id(id = '{EID}')\nORDER BY first_seen;"),
+                      f"SELECT relay_url, method, first_seen, delay_ms\nFROM bb.sightings_of(id = '{EID}')\nORDER BY first_seen;"),
     "coverage-relays": (f"/v1/events/{EID}/sightings",
-                        f"SELECT relay, method, since, until, outcome\nFROM bb.session\nWHERE relay IN (SELECT relay FROM bb.sighting_by_id(id = '{EID}'))\n"
-                        "  AND started_at >= now() - INTERVAL 7 DAY\nORDER BY relay, started_at;"),
+                        f"SELECT relay_url, method, t_from, t_to, status\nFROM bb.session\nWHERE relay_url IN (SELECT relay_url FROM bb.sightings_of(id = '{EID}'))\n"
+                        "  AND started >= now() - INTERVAL 7 DAY\nORDER BY relay_url, started;"),
     "meter-coverage": (f"/v1/events/{METER_EID}/sightings", None),
     "health-relay": (f"/v1/relays/wss/relay.damus.io",
-                     f"SELECT toDate(checked_at) AS day, check, result, count() AS rounds, quantiles(0.5, 0.95)(rtt_seconds)\n"
-                     f"FROM bb.check\nWHERE relay = '{DAMUS}' AND checked_at >= today() - 29\nGROUP BY day, check, result\nORDER BY day, check;"),
+                     f"SELECT day, rounds, answered, open_ok, read_ok, open_ms_p50, health\n"
+                     f"FROM bb.relay_health_day\nWHERE relay_url = '{DAMUS}' AND day >= today() - 29\nORDER BY day;"),
     "rounds": (f"/v1/relays/wss/relay.damus.io",
-               f"SELECT check, round, checked_at, result, reason\nFROM bb.check\nWHERE relay = '{DAMUS}' AND toDate(checked_at) = '{{day}}'\nORDER BY checked_at;"),
+               f"SELECT type, at, status, reason, ms\nFROM bigbrotr.checks\nWHERE relay = (SELECT relay_id FROM bb.relay WHERE url = '{DAMUS}')\n  AND toDate(at) = '{{day}}'\nORDER BY at;"),
     "rate-24h": (None,
                  "SELECT toStartOfFiveMinutes(first_seen) AS t, count() / 300 AS per_second\nFROM bb.sighting\n"
                  "WHERE first_seen >= now() - INTERVAL 24 HOUR\nGROUP BY t\nORDER BY t;"),
@@ -465,8 +467,8 @@ API = {
     "ins-days": (None, "SELECT ins, count() AS events\nFROM bb.event\nWHERE ins >= '2027-05-12'\nGROUP BY ins\nORDER BY ins;"),
     "relays-per-event": (None, "SELECT relays, count() AS events\nFROM (SELECT id, uniq(relay) AS relays FROM bb.sighting GROUP BY id)\nGROUP BY relays\nORDER BY relays;"),
     "rtt-relays": ("/v1/relays?state=active",
-                   "SELECT r.network, c.relay, c.rtt_seconds\nFROM bb.check_latest AS c\nINNER JOIN bb.relay AS r ON r.url = c.relay\n"
-                   "WHERE c.check = 'open' AND c.result = 'ok' AND r.state = 'active';"),
+                   "SELECT r.network, c.relay_url, c.ms\nFROM bb.relay_check_latest AS c\nINNER JOIN bb.relay AS r ON r.url = c.relay_url\n"
+                   "WHERE c.type = 'open' AND c.status = 'ok' AND r.state = 'active';"),
     "overlap-top": ("/v1/relays?sort=sightings_24h",
                     "SELECT a.relay, b.relay, uniqExact(a.id) AS shared\nFROM bb.sighting AS a\nINNER JOIN bb.sighting AS b ON a.id = b.id\n"
                     "WHERE a.ins >= today() - 29\nGROUP BY a.relay, b.relay;"),
@@ -479,7 +481,7 @@ API = {
 _SA = ["bb.sighting", "bb.session"]
 STATE_CHARTS = {
     "state-arrival-one": {"form": "arrival", "src": _SA, "data": ARRIVAL_ONE, "asof": datetime(2027, 6, 3, 9, 11, 40, tzinfo=UTC), "api": "arrival-event"},
-    "state-arrival-normal": {"form": "arrival", "src": _SA, "data": dict(ARRIVAL_EVENT, caption="Normal: 7 sightings, one not_seen row "
+    "state-arrival-normal": {"form": "arrival", "src": _SA, "data": dict(ARRIVAL_EVENT, caption="Normal: 7 relays with a sighting, one absent row "
                              "with its proof, one unknown row with its reason. The offsets are text at the right."), "api": "arrival-event"},
     "state-arrival-dense": {"form": "arrival", "src": _SA, "data": ARRIVAL_DENSE, "api": "dense"},
     "state-arrival-selected": {"form": "arrival", "src": _SA, "data": ARRIVAL_SELECTED, "api": "arrival-event"},
@@ -495,7 +497,7 @@ STATE_CHARTS = {
 }
 CHARTS = {
     "arrival-event": {"form": "arrival", "src": ["bb.sighting", "bb.session"], "data": ARRIVAL_EVENT},
-    "health-relay": {"form": "health", "src": ["bb.check"], "data": HEALTH_RELAY},
+    "health-relay": {"form": "health", "src": ["bb.relay_health_day"], "data": HEALTH_RELAY},
     "rate-24h": {"form": "series", "src": ["bb.sighting"],
                  "data": {"series": [("all", RATE)], "gaps": [GAP], "unit": "per s", "what": "sightings per second, 5 min average", "y": "per second, 5 min average",
                           "t0": RATE[0][0], "t1": NOW, "ticks_h": 3}},
@@ -506,10 +508,10 @@ CHARTS = {
     "ins-days": {"form": "columns", "src": ["bb.event"], "data": INS},
     "coverage-relays": {"form": "coverage", "src": ["bb.session"], "data": COVERAGE},
     "relays-per-event": {"form": "hist", "src": ["bb.sighting"], "data": RELAYS_PER_EVENT},
-    "rtt-relays": {"form": "rtt", "src": ["bb.check_latest", "bb.relay"], "data": RTT},
+    "rtt-relays": {"form": "rtt", "src": ["bb.relay_check_latest", "bb.relay"], "data": RTT},
     "overlap-top": {"form": "overlap", "src": ["bb.sighting"], "data": OVERLAP},
-    "rounds-0527": {"form": "rounds", "src": ["bb.check"], "data": ROUNDS_0527},
-    "rounds-0520": {"form": "rounds", "src": ["bb.check"], "data": ROUNDS_0520},
+    "rounds-0527": {"form": "rounds", "src": ["bigbrotr.checks"], "data": ROUNDS_0527},
+    "rounds-0520": {"form": "rounds", "src": ["bigbrotr.checks"], "data": ROUNDS_0520},
     "spark-relays": {"form": "sparks", "src": ["bb.sighting", "bb.relay"], "data": SPARKS},
     "meter-coverage": {"form": "meter", "src": ["bb.sighting", "bb.session"], "data": COVER_METER},
     "state-empty": {"form": "state", "src": ["bb.sighting"], "data": {"kind": "empty"}},
@@ -519,8 +521,8 @@ CHARTS = {
     "right-gap": {"form": "mini-gap", "src": ["bb.sighting"], "data": {"pts": _small_series(True), "wrong": False}},
     "wrong-linear": {"form": "mini-arrival", "src": ["bb.sighting"], "data": {"ev": ARRIVAL_EVENT, "wrong": True}},
     "right-log": {"form": "mini-arrival", "src": ["bb.sighting"], "data": {"ev": ARRIVAL_EVENT, "wrong": False}},
-    "wrong-colour": {"form": "mini-cells", "src": ["bb.check"], "data": {"health": HEALTH_RELAY, "wrong": True}},
-    "right-lens": {"form": "mini-cells", "src": ["bb.check"], "data": {"health": HEALTH_RELAY, "wrong": False}},
+    "wrong-colour": {"form": "mini-cells", "src": ["bb.relay_health_day"], "data": {"health": HEALTH_RELAY, "wrong": True}},
+    "right-lens": {"form": "mini-cells", "src": ["bb.relay_health_day"], "data": {"health": HEALTH_RELAY, "wrong": False}},
     "palette-swatches": {"form": "palette-swatches"},
     **{k: {"form": "spark", "src": ["bb.sighting"], "data": v} for k, v in SPARK_CELLS.items()},
     "palette-measured": {"form": "palette-measured"},
