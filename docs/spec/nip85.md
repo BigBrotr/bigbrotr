@@ -193,7 +193,7 @@ Signed after each run with the assertions. Its `content` is this JSON object, wi
 }
 ```
 
-- `name` names the view by the first 8 hex characters of `seeds_hash`; `about` holds who controls the key (the identity key's npub, and `[identity] name` when set), the algorithm and its version, the seeds (up to 20 npubs; more are listed by count and hash), the cut, the coverage of the graph, the scale, the floor and the definition of each tag (NIP-85 appendix 1).
+- `name` names the view by the first 8 hex characters of `seeds_hash`; `about` holds who controls the key (the identity key's npub, and `[identity] name` when set), the algorithm and its version, the seeds (up to 20 npubs; more are listed by count and hash), the cut (the sentence `Cut: kind 3 versions with created_at before <T> and stored by insert day <D>.`, `T` in ISO 8601 UTC to the second with `Z`, `D` as `YYYY-MM-DD`), the coverage of the graph, the scale, the floor and the definition of each tag (NIP-85 appendix 1).
 - `website` is the page of the documentation site for algorithm 1; the page is a constant of the release and never changes for version 1.
 - The kind 0 names the identity key and never signs with it. The separation rule of [security.md#secrets](security.md#secrets) holds: no service key equals the identity key, the probe key or the `key_file` key.
 
