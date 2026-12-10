@@ -79,7 +79,7 @@ Decides: —
 | `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order ([#locators](#locators)) | 1 | about 11 (estimate) | v0.4 |
 | `relay_latest` | ClickHouse | derived | latest check per relay and type | — | — | v0.3 |
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
-| statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes) | v0.4, v0.5 |
+| statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
 | `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme and port of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
 | `cursor`, `batch` | PostgreSQL | coordination | where one stream got to; one acknowledged epoch | — | — | v0.1 |
@@ -547,7 +547,7 @@ A reload writes the changed rows with version V + 1, runs `SYSTEM RELOAD DICTION
 
 **Cost.** The map is a few thousand rows (19,286 addresses of the test corpus: 196 KiB loaded, measured). Applying it costs nothing measurable: the pair count of the densest test corpus month, 2026-03, from the address rows through the map gave 147,701,071 pairs in 4.2 to 4.7 s, the same count as the merged rows in 3.6 to 4.8 s (measured, audit probe, 28 threads, two runs each).
 
-**Undo test (v0.4, a confirmation row of the v0.4 exit, [../EXIT.md#v0.4](../EXIT.md#v0.4) row 5).** Import an export folder whose relays file makes address A an alias of B; build every statistics table. Then undo the decision through the product path: `bigbrotr relay alias A --none` writes the registry row of A (state `active`, `alias_of` NULL) as a user transition with reason `operator`, and `bigbrotr maintain rebuild relay_day` asks for the reload (trigger 3). Pass: every statistics table equals a build from a map in which A was never an alias, `bb.presence` and `bb.sighting` answer for A and B as in that build, `relay_canon` keeps the old version next to the new one, and `sightings` is unchanged (same rows, same checksums). The reverse case (`bigbrotr relay alias A --of B`) passes the same way. The store-level gate of the v0.2 close is smaller: on a fixture, the pair count from the address rows through `dictGetOrDefault` equals the count from the merged rows ([#freeze](#freeze)).
+**Undo test (`relay_map_undo`, v0.4, a confirmation row of the v0.4 exit, [../EXIT.md#v0.4](../EXIT.md#v0.4) row 5).** Import an export folder whose relays file makes address A an alias of B; build every statistics table. Then undo the decision through the product path: `bigbrotr relay alias A --none` writes the registry row of A (state `active`, `alias_of` NULL) as a user transition with reason `operator`, and `bigbrotr maintain rebuild relay_day` asks for the reload (trigger 3). Pass: every statistics table equals a build from a map in which A was never an alias, `bb.presence` and `bb.sighting` answer for A and B as in that build, `relay_canon` keeps the old version next to the new one, and `sightings` is unchanged (same rows, same checksums). The reverse case (`bigbrotr relay alias A --of B`) passes the same way. The store-level gate of the v0.2 close is smaller: on a fixture, the pair count from the address rows through `dictGetOrDefault` equals the count from the merged rows ([#freeze](#freeze)).
 
 Release: v0.3 (`relay_canon`, the dictionary, `canon_loader` and the views; the map is the identity until aliases exist); v0.4 (the rebuild of the statistics tables at a reload, `bigbrotr relay alias`, the alert `RelayMapCycle`); v0.5 (map changes from the live alias test)
 
@@ -1153,6 +1153,7 @@ CREATE TABLE alert_state (               -- one row per alert rule, written by m
 
 CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
 CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the src of its sightings; never reused
+CREATE SEQUENCE rank_run;                -- rank_runs.run, one per ranking computation; never reused (v0.10)
 ```
 
 Rules:
@@ -1411,7 +1412,6 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 |---|---|---|---|
 | `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `tags` is `[]` at `meta`; the three marks from [#current-state](#current-state) (v0.4) |
 | `bb.sighting` | scan | `id, created_at, kind, relay_url, method, access, src, first_seen, ins` | one row per (id, canonical relay, method, access, `src`), `min(first_seen)` over the addresses mapped to the relay; `method` is the base method (`live`, `req`, `neg`, `import`) and `access` is `anon` or `auth` (from the `*_auth` values); `src = 0` is local, any other value names the import |
-| `bb.relay` | scan | `relay_id, url, canonical_url, network, state, health, alias_of_url, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (state `''` when the relay has no log row, such as an import pseudo relay); `canonical_url` from the loaded relay map |
 | `bb.relay` | scan | `relay_id, url, canonical_url, network, state, state_reason, health, round_outcome, alias_of_url, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (state `''` when the relay has no log row, such as an import pseudo relay); `state_reason` is the reason of the latest row that changed the state (`down-7d` or `refused-30d` for a `dormant` relay); `canonical_url` from the loaded relay map |
 | `bb.coverage(relay_url, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a removed window is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there) |
 | `bb.relay_check_latest` | scan | `relay_url, type, at, status, reason, ms, health` | from `relay_latest`; host checks joined to each relay of the host |
@@ -1425,9 +1425,10 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.presence_of(id, at)` | lookup | `id, relay_url, presence, reason, absent_as_of, cause, proof` | the presence of one event on every collected canonical relay at once, one row per relay: the sightings through `id_index` and the `sightings` key, the sessions through `coverage_span` (v0.4) or the `sessions` key per relay (v0.3); the `event` summary reads it |
 | `bb.transition` | scan | `id, created_at, relay_url, state, at, session` | one row per `transitions` key (`FINAL`), the relay as canonical URL (v0.5) |
 | `bb.retention` | scan | `relay_url, access, at, session, t_from, t_min, n` | the `retention` rows, the relay as canonical URL (v0.5) |
+| `bb.session` | scan | the columns of `sessions` with `relay_url` | one row per session (`FINAL`, per partition), the relay as the address that was asked (v0.3) |
 | `bb.sample` | scan | `id, created_at, kind, relay_url, session, claim, outcome, asked_at, ins` | one row per `samples` key (`FINAL`, per partition), the relay as canonical URL (v0.3) |
 | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deleted, …` | winner per author ([#current-state](#current-state)), from `current` |
-| `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of` | one view per statistics table ([statistics.md#reads](statistics.md#reads)) |
+| `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of`, and `relay_url` for a table with a relay column | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
 | `bb.rank`, `bb.rank_runs` | scan | `pubkey, score, percentile` with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
 | `bb.derived_state` | scan | `tbl, done_ins, epoch, canon, canon_removed, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months |
 
@@ -1564,7 +1565,7 @@ Decides: C-DATA-8, R-18, R-31, R-44 (release of the JSONL import)
 <target>/
   MANIFEST.json  SHA256SUMS  SCHEMA.md  views.sql     # views.sql: the bb.* views in DuckDB form
   relays/part-0000.parquet
-  sessions/part-0000.parquet                         # transitions, samples, checks, docs the same way
+  sessions/part-0000.parquet                         # transitions, samples, checks, docs the same way; from v0.10 follows, rank, rank_runs
   events/month=2026-09/part-0000.parquet …
   sightings/month=2026-09/part-0000.parquet …
 ```

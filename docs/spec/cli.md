@@ -863,7 +863,7 @@ Decides: C-CLI-2, C-PRD-8, C-PRD-10, C-PRD-11
 |---|---|---|---|
 | `stats events` | how many events, by day or month and kind | `/v1/stats/events` | v0.4 |
 | `stats replication` | on how many relays the events of a month were seen holding at any time; `--count-by held_at_last_audit\|content_groups` for the other counts | `/v1/stats/replication` | v0.4; `held_at_last_audit` v0.5 |
-| `stats active-authors` | daily and monthly active authors, gift-wrap keys apart | `/v1/stats/active-authors` | v0.4 |
+| `stats active-authors` | daily, weekly and monthly active authors, gift-wrap keys apart | `/v1/stats/active-authors` | v0.4 |
 | `stats delay` | how long after `created_at` an event first arrives (live only), by kind; late first live arrivals by class | `/v1/stats/delay` | v0.5 |
 | `stats deletions` | deletion and vanish requests and how many stored events they mark | `/v1/stats/deletions` | v0.4 |
 | `stats overlap` | which relays hold the same events: Jaccard and containment per pair | `/v1/stats/overlap` | v0.4 |
@@ -904,7 +904,7 @@ Flags, with the words of the API parameters: `--since` and `--until` (days or mo
 
 `stats overlap` takes two read parameters, the start values of [statistics.md#overlap](statistics.md#overlap): `--group-containment` (0.99) and `--group-min-shared` (10,000 events). A pair of relays of one month joins one group when both of its containments are at least `--group-containment` and it shares at least `--group-min-shared` events. The groups are the connected components of these pairs; the output prints their number as "distinct content groups". A pair contained only one way prints "the events of A are also on B": a small relay whose users' clients also write to a large relay is contained in it with no copy between the two.
 
-The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res-stats](api.md#res-stats)): `--min-answers`, `--author-share`, `--relay-share`, `--days`, `--min-checks`, `--network`. The month tables of v0.8 and `rank` keep only their last state: `--as-of` there exits 2, as for `stats overlap`. `rank` with no `[rank] seeds` exits 4 with "no ranking: [rank] seeds is not set" and the config link.
+The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res-stats](api.md#res-stats)): `--min-answers`, `--author-share`, `--relay-share`, `--days`, `--min-checks`, `--network`. The month tables of v0.8, `relay-reach` and `rank` keep only their last state: `--as-of` there exits 2, as for `stats overlap`. `rank` with no `[rank] seeds` exits 4 with "no ranking: [rank] seeds is not set" and the config link.
 
 `--json` prints the document of the resource with the same filter. A table that is being rebuilt exits 1 with "rebuilding" and the age of the last good state. A table that needs provenance says "not recorded" for periods without it. The states of [web.md#states](web.md#states) hold for every command: the same case prints the same words ("not recorded", "not collected", "not measured by this installation"), read from the same source as `/v1/meta`. Rows removed by `prune` or `keep` stay counted: statistics count what was observed ([prune](#prune)); a removed import is the exception (`prune --import`). After a rebuild, the answers that read the entity tables (`relay_span`, `author_kind`, `author_relay`: the summary of `stats relay`, for example) cover only the months still in the record and print "since <oldest kept month>", the field `since` ([statistics.md#rebuild](statistics.md#rebuild)).
 
@@ -1238,7 +1238,7 @@ Nothing was changed.
 $ echo $?
 2
 $ ./bigbrotr prune --before 2025-01
-plan     drop 49 months 2020-11 → 2024-12 of events, sightings, locators · 412 GB · frees at once
+plan     drop 49 months 2020-11 → 2024-12 of events, sightings, samples, locators · 412 GB · frees at once
          statistics keep these rows (counts of what was observed); to remove them: ./bigbrotr maintain rebuild <table> --drop-removed
 check    bigbrotr.toml: since = "2025-01-01" ✓
 Type the month to confirm: 2025-01
