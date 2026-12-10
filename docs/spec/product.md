@@ -163,11 +163,11 @@ Seven users, derived from what comparable software is used for, what its users a
 
 | # | User | Wants | Evidence | `init` flags and file edits | First full use |
 |---|---|---|---|---|---|
-| A | Network researcher | replication, availability, deletions, censorship, growth of the network | a research crawl of 712 relays (Wei and Tyson, arXiv 2402.05709); the statistics dashboard of Pensieve | the default installation: `init --yes` ([example](config.md#example-default)) | v0.3 (`event`, `bigbrotr sql`); v0.4 (statistics with coverage, export); v0.5 (audit, removals by cause) |
+| A | Network researcher | replication, availability, deletions, selective absence, growth of the network | a research crawl of 712 relays (Wei and Tyson, arXiv 2402.05709); the statistics dashboard of Pensieve | the default installation: `init --yes` ([example](config.md#example-default)) | v0.3 (`event`, `bigbrotr sql`); v0.4 (statistics with coverage, export); v0.5 (audit, removals by cause) |
 | B | Corpus builder | a dataset of events to export (Parquet, JSONL) for search, machine learning or a dump | the open issues of Pensieve: Parquet and JSONL export, manifests, provenance of releases | the default installation; provenance stays on: it costs 10 to 15% of the bytes per event (estimate) and keeps history cheap | v0.4 (`export`) |
 | C | Monitor and relay directory | which relays are alive and what they support; publish NIP-66 | nostr.watch; 55 authors published kind 10166 in 92 days (measured, test corpus) | `init --store nothing`; then `[census.publish] enabled = true` with `relays`, and `[identity]` | v0.5 |
 | D | Relay operator | is my relay reachable, is its NIP-11 right, is a copy of its events safe, direct messages included | strfry issues: archival relay, retention, import from another relay; Haven and Citrine are sold on backup | `init --relay wss://my.relay --encrypted full` ([example](config.md#example-relay)); the secret files `notify_url` and `heartbeat_url` | v0.3 (copy with history, alerts); v0.5 (checks, NIP-11 conformance, NIP-66) |
-| E | Community archive or mirror | keep a community's relays whole and serve them back to clients | the strfry issue "archival relay (preventing deletes)" | `init --relay <url>` once per relay, `--encrypted full` | v0.3 (collection); v0.4 (export); v0.5 (audit); v0.9 (archive relay) |
+| E | Community archive | keep a community's relays whole and serve them back to clients | the strfry issue "archival relay (preventing deletes)" | `init --relay <url>` once per relay, `--encrypted full` | v0.3 (collection); v0.4 (export); v0.5 (audit); v0.9 (archive relay) |
 | F | Service developer | profiles, follow lists, relay lists (outbox model), a relay directory | services that index relay lists and profiles | `init --kinds 0,3,10002,10050`; `init` adds kinds 5 and 62 at `lean` ([example](config.md#example-kinds)) | v0.4 (query core, current state); v0.6 (HTTP API, OpenAPI) |
 | G | Personal archivist | where my notes are; keep them | the busiest issue title in a scan of strfry ("Whitelist / Blacklist pubkeys"); Haven and Citrine keep one's own notes | not served: BigBrotr collects by relay, not by author; the author filter is a later row ([What BigBrotr is not](#not)) | — |
 
@@ -188,13 +188,13 @@ The first answer of each, with the command that gives it:
 | B | a dated, cut export of events with their sightings | `bigbrotr export` (v0.4, [cli.md#export](cli.md#export)) |
 | C | which relays are up and what they declare | `bigbrotr relay list` (v0.3, [cli.md#relay](cli.md#relay)); the published 30166 events (v0.5) |
 | D | the relay seen from outside: state, health, coverage; from v0.5 checks and NIP-11 errors | `bigbrotr relay show wss://my.relay` (v0.3, [cli.md#relay](cli.md#relay)) |
-| E | what only one relay has, among the relays that covered the month, so it would be lost if that relay closed | `bigbrotr sql` with the reference "question → view" (v0.4) |
+| E | the events seen only on one relay, among the relays that covered the month, split by whether the author declares it | `bigbrotr sql` with the reference "question → view" (v0.4) |
 | F | the relays that served an author's kind 10002, the current profile | `bigbrotr query` and `bigbrotr author` (v0.4); `GET /v1/…` (v0.6, [api.md](api.md)) |
 
 What they do not get, by design:
 
 - The relay operator who collects only their own relay gets no comparison with the whole network: the census measures what `[collect] relays` names ([census.md#scope](census.md#scope)). A second installation in monitor-only mode, or a public NIP-66 monitor, gives the comparison.
-- "Are my events also on other relays?" without archiving those relays needs the availability jobs (v0.8).
+- "Are my events also on other relays?" without archiving those relays needs the answers to id checks (v0.8).
 - One installation measures from one place. A second point of view is a second installation.
 - A relay that serves direct messages only to the involved key gives them to no installation, so the copy of user D holds what the relay gives an anonymous or authenticated reader. Their absence is never claimed: they are `restricted` kinds ([collect.md#restricted](collect.md#restricted)).
 
@@ -256,7 +256,7 @@ Later rows, each with the event that brings it back:
 | I2P and Lokinet | a measurable relay population on these networks ([census.md#networks](census.md#networks)) |
 | Read replica; object storage disk | an installation outgrows one host or its local disks ([deploy.md#reserved](deploy.md#reserved)) |
 | Bitmaps of sightings | a measurement shows that a direct count over sightings is too slow (R-05) |
-| Availability job by id on paged relays | the v0.8 availability from samples is not enough for a user ([collect.md#audit](collect.md#audit)) |
+| Id-check job on paged relays | the v0.8 answers to id checks from `samples` are not enough for a user ([collect.md#audit](collect.md#audit)) |
 | NIP-46 remote signing | a publisher of NIP-66 or NIP-85 will not keep the key on the host |
 
 Release: per row

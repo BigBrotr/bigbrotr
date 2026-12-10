@@ -88,7 +88,8 @@ Measured on the whole test corpus (167.4 M events, 1.62 G pairs of an event and 
 | `sightings`, one row per canonical relay | 52.1 (measured: 5.38 B per row × 9.69) |
 | `sightings`, one row per address, as an import writes them | 69.3 (measured: 3.00 B per row × 23.08) |
 | locators | 75.8 (measured: `id_index` 16.3, `tags` 37, `by_time` 11.2, `by_author` 11.3) |
-| statistics, first and second sets | 40.8 (measured: 6.82 GB on the test corpus) |
+| statistics, first and second sets | 40.8 (measured: 6.82 GB on the test corpus, on an earlier definition of the first set) |
+| `samples` | about 4 (estimate: 40.3 B per row, measured on synthetic rows, [spec/data.md#samples](spec/data.md#samples)) |
 
 Planning size of the last row of the train: 10 G events at about 10 M new events per day (estimate). Arithmetic in [spec/data.md#projection](spec/data.md#projection):
 

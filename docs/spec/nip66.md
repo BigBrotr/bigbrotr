@@ -23,7 +23,7 @@ Text read in `nostr-protocol/nips` at commit `7b2b463` (2026-12-02). Status `dra
 - **Kind 10166** (replaceable): a monitor's intent to publish 30166 at a regular frequency. Tags `frequency` (s), `timeout` (text: index 1 = ms, index 2 = check; example: the reverse), `c` (checks, with example values `open`, `read`, `write`, `auth`, `nip11`, `dns`, `geo`; the example event uses `ws` and `ssl`), `g`. Monitors SHOULD also publish kind 0 and kind 10002.
 - **Risk mitigation:** clients MUST NOT require 30166 to work; monitors may be wrong or malicious; clients SHOULD NOT trust one source.
 
-Upstream history (read with `gh` on `nostr-protocol/nips`, audit study 4): PR #1986 (2025-08) removed the meaning "published when the relay is online" and the global tags such as `p`. On issue #2171 the NIP-66 author wrote that output definitions were removed on purpose, because every attempt to define them stalled the NIP, and proposed dot-notation label namespaces. The owner's PR #2241 is open since 2026-02-26 with 0 reviews.
+Upstream history (read with `gh` on `nostr-protocol/nips`, audit study 4): PR #1986 (2025-08) removed the meaning "published when the relay is online" and the global tags such as `p`. On issue #2171 the NIP-66 author wrote that output definitions were removed deliberately, because every attempt to define them stalled the NIP, and proposed dot-notation label namespaces. The owner's PR #2241 is open since 2026-02-26 with 0 reviews.
 
 Other practice: nostr.watch relaymon re-checks a healthy relay when its result is 1 day old, publishes state changes as kinds 1066 and 20166 (ephemeral, `status` up or down) and trust scores as kind 30385, and merges path URLs by NIP-11 hash plus per-host overrides written by hand (measured, audit study 4, `ref/nostr-watch` relaymon configuration and code).
 
@@ -517,7 +517,7 @@ Decides: R-37.
 <a id="upstream"></a>
 ## Upstream proposal
 
-One small pull request to `nostr-protocol/nips`, written only after a conversation with the NIP-66 author, and with the label namespaces agreed in that conversation. Why small: upstream removed output definitions on purpose to stop long debates (#2171), and a large PR has had no review in 10 months (#2241).
+One small pull request to `nostr-protocol/nips`, written only after a conversation with the NIP-66 author, and with the label namespaces agreed in that conversation. Why small: upstream removed output definitions deliberately to stop long debates (#2171), and a large PR has had no review in 10 months (#2241).
 
 The PR proposes three things, each with BigBrotr as an implementation:
 

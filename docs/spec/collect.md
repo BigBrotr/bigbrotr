@@ -64,7 +64,7 @@ A relay is a canonical URL with its path (URL rules v1, [census.md#url-rules](ce
 | `blocked` | Only the user blocks and unblocks. Past rows stay. |
 | `alias` | An address proved to be a copy of another relay on the same scheme, host and port. Recorded, never connected, never measured; its past sightings keep their own relay id ([census.md](census.md)). |
 | `network = import` | A placeholder relay for imported data ([data.md](data.md)). |
-| the instance's own archive relay URL (from v0.9) | A sighting on our own mirror would distort every replication count. |
+| the instance's own archive relay URL (from v0.9) | A sighting on our own archive relay would distort every replication count. |
 
 There is no author filter and no tag filter (a later row; trigger: a user asks), and no list of blocked authors: only a relay can be blocked. Spam is data for an observatory.
 
@@ -536,7 +536,7 @@ The set is part of the logical model: it is settled at the v0.2 close and frozen
 
 Tests: `spot::restricted_never_sampled` ([#spot-checks](#spot-checks)), `presence::restricted_is_unknown` (a closed `ok` history session covers a kind 1059 event of another relay: presence on this relay answers `unknown` with `restricted_kind`, under `anon` and `auth`).
 
-Release: v0.2 (the set and the rule; settled at the v0.2 close; frozen at v1.0).
+Release: v0.2 (the set and the rule; settled at the v0.2 close; frozen at v1.0); v0.3 (`presence::restricted_is_unknown`, with the presence rule).
 
 Decides: —
 
@@ -720,8 +720,8 @@ An absence count always says for which access it holds. Absence is never claimed
 ```sql
 -- seconds of created_at covered by method and status, one relay (reader user)
 SELECT method, status, count() AS sessions, sum(t_to - t_from) AS seconds
-FROM sessions FINAL
-WHERE relay = (SELECT id FROM relays WHERE url = 'wss://nos.lol') AND method IN ('req', 'neg')
+FROM bigbrotr.sessions FINAL
+WHERE relay = (SELECT id FROM bigbrotr.relays WHERE url = 'wss://nos.lol') AND method IN ('req', 'neg')
 GROUP BY method, status ORDER BY method, status;
 ```
 
@@ -765,7 +765,7 @@ Rules:
 - A sighting keeps one time (first seen) and its method; it is never updated. "Is it still there?" is answered by sessions and gone records, never by a last-seen time.
 - Paged relays get no deep re-verification: no audit cycle, only the gone rows of their walks' spot checks.
 - With `provenance = "off"`: no gone records.
-- Asking a paged relay "do you still serve these ids?" (an availability job by id) is a later row with a trigger ([../../ROADMAP.md](../../ROADMAP.md)).
+- Asking a paged relay "do you still serve these ids?" (an id-check job) is a later row with a trigger ([../../ROADMAP.md](../../ROADMAP.md)).
 
 Tests: `audit::walk_gone_rows` (a paged replay relay deletes 5 known ids: an `ok` walk whose check samples them writes 5 `gone` rows; an `inconsistent` walk writes none; a kind 1059 id writes none).
 
