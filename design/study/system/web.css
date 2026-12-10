@@ -112,14 +112,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 main > .block, .state-page > .block { margin-top: var(--s-6); }
 main > .notice, .state-page > .notice { margin-top: var(--s-5); }
 
-/* the source line: view, as of, JSON twin, and the SQL that gives the same rows (no script) */
-div.src details { display: inline; }
-div.src details[open] { flex-basis: 100%; }
-div.src summary { display: inline; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }   /* the SQL opens like a link, so it is violet like the JSON link beside it */
-div.src summary::before { text-decoration: none; display: inline-block; }
-div.src summary:hover { color: var(--accent-strong); }
-div.src details pre { margin-top: var(--s-2); padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); overflow-x: auto; font-size: var(--text-xs); }
-
 /* ---------- facts: wider keys on entity pages ---------- */
 dl.facts > dd .unit, dl.facts > dd .muted { font-family: var(--font-text); }
 dl.facts > dd > .note { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
@@ -156,11 +148,15 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 .tbl tbody th[scope="rowgroup"] .muted { font-weight: 400; }
 .tbl td .meter { margin-top: var(--s-2); min-width: 96px; }
 .scroll-x { -webkit-overflow-scrolling: touch; }
-/* the first column stays; a part of it also covers the 12 px of air at the left of the box (base.css), so that
-   no cell shows there while the table scrolls. A shadow cannot do this: a browser does not paint the shadow of
-   a cell that stays, in a table with joined borders */
-.scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
-.scroll-x > .tbl th:first-child::before, .scroll-x > .tbl td:first-child::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: 12px; background: var(--bg); }
+/* On a phone the first column of a table that scrolls stays, as narrow as its content, so that each other column
+   can be seen whole beside it (render.py tests this). A part of it also covers the 12 px of air at the left of
+   the box (base.css), so that no cell shows there while the table scrolls. A shadow cannot do this: a browser
+   does not paint the shadow of a cell that stays, in a table with joined borders. Under 380 px there is no room
+   for a column that stays: the whole table scrolls. */
+@media (min-width: 380px) and (max-width: 640px) {
+  .scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); width: 1%; }
+  .scroll-x > .tbl th:first-child::before, .scroll-x > .tbl td:first-child::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: 12px; background: var(--bg); }
+}
 
 /* A relay address: the scheme, then the host. A long host (an onion address) breaks once, after its 28th
    character (fmt.relay writes the <wbr>), and its second line starts under the first letter of the host. */
@@ -334,7 +330,10 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
   .bar .brand { color: var(--ink); }
   body { background: none; }
   main.wrap { padding-top: var(--s-4); }
-  .block, .figs { break-inside: avoid-page; }
+  .figs, .foot-web { break-inside: avoid; }
+  /* the page grid is one column on paper; as a grid it would move to the next sheet whole */
+  .grid { display: block; }
+  .grid > * + * { margin-top: var(--s-7); }
   .tbl tr { break-inside: avoid; }
   div.src a[href]::after { content: " " attr(href); }
   a { color: var(--ink); }

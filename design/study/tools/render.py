@@ -12,6 +12,8 @@ build.py --check runs them. Each check exists because a defect of its class was 
                (SVG text after its scale), every line height is a whole number of pixels and not under the size
     dots       no line starts with the dot that parts two things (" · "): the dot ends a line, so the page
                writes a no-break space in front of it; tested at 320 px also
+    open       with every disclosure open no page scrolls sideways (the same widths as dots)
+    stays      beside a first column that stays while its table scrolls, every other column can be seen whole
     fonts      every character of every page, with the words of ::before, ::after and data-label, is in a
                font file that the page ships for its face
 
@@ -213,6 +215,25 @@ DOTS = r"""
 }
 """
 
+STAYS = r"""
+() => {
+  const out = [];
+  for (const box of document.querySelectorAll('.scroll-x')) {
+    const t = box.querySelector(':scope > table'); if (!t || box.scrollWidth <= box.clientWidth + 1 || box.closest('details:not([open])')) continue;
+    const row = [...t.rows].find(r => [...r.cells].every(c => c.colSpan === 1)); if (!row) continue;
+    const first = row.cells[0]; if (getComputedStyle(first).position !== 'sticky') continue;
+    const cs = getComputedStyle(box);
+    const room = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - first.getBoundingClientRect().width;
+    for (const c of [...row.cells].slice(1)) {
+      // the words of the column, without the padding of the cell
+      const w = Math.max(...[...t.rows].map(r => { const k = r.cells[c.cellIndex]; if (!k || k.colSpan !== 1) return 0; const q = document.createRange(); q.selectNodeContents(k); return q.getBoundingClientRect().width; }));
+      if (w > room + 0.5) out.push('table "' + (row.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30) + '": column ' + (c.cellIndex + 1) + ' is ' + Math.round(w) + ' px, the room beside the first column is ' + Math.round(room) + ' px');
+    }
+  }
+  return out;
+}
+"""
+
 SCROLL = r"""
 () => {
   const w = innerWidth, sw = document.documentElement.scrollWidth;
@@ -330,6 +351,16 @@ async def check_page(browser, path, faces):
         dots = await page.evaluate(DOTS)
         if dots:
             fails.append(f"{rel} at {w}: a line starts with a dot ({len(dots)}): " + "; ".join(dots[:5]))
+        # every disclosure open: the page still does not scroll sideways, and a column that stays leaves room
+        shut = await page.evaluate("() => { const s = [...document.querySelectorAll('details:not([open])')]; s.forEach((d, i) => { d.open = true; d.setAttribute('data-was-shut', ''); }); return s.length; }")
+        hit = await page.evaluate(SCROLL)
+        if hit:
+            fails.append(f"{rel} at {w}: scrolls sideways with every disclosure open ({hit[0]}, {hit[1]})")
+        stays = await page.evaluate(STAYS)
+        if stays:
+            fails.append(f"{rel} at {w}: a column cannot be seen whole beside the column that stays ({len(stays)}): " + "; ".join(stays[:4]))
+        if shut:
+            await page.evaluate("() => document.querySelectorAll('details[data-was-shut]').forEach(d => { d.open = false; d.removeAttribute('data-was-shut'); })")
     # paper and forced colours: the signs must be there
     await page.emulate_media(color_scheme="light", media="print")
     await page.set_viewport_size({"width": 1024, "height": 900})

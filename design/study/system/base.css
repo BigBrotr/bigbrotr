@@ -122,6 +122,14 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
   display: flex; flex-wrap: wrap; gap: 0 var(--s-3);
 }
 .src .w { font-family: var(--font-text); color: var(--muted); }
+/* the SQL that gives the same rows opens in place, with no script. It opens like a link, so it is violet like the
+   JSON link beside it. A long line of SQL goes on in the next line: the box never scrolls and never widens the page */
+.src details { display: inline; }
+.src details[open] { flex-basis: 100%; min-width: 0; }
+.src summary { display: inline; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+.src summary::before { text-decoration: none; display: inline-block; }
+.src summary:hover { color: var(--accent-strong); }
+.src details pre { margin-top: var(--s-2); padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---------- the bar: night in both themes; the mark, the name, the places ---------- */
 /* A row of 48 px. The mark is the small cut in the ink of the bar; the name stays at every width. The places
@@ -182,6 +190,9 @@ dl.facts > dd.w { font-family: var(--font-text); }
 .tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { box-shadow: -10px 0 0 var(--accent-soft), -12px 0 0 var(--accent); }
 .tbl tr.sel > td:last-child, .tbl tr:target > td:last-child { box-shadow: 10px 0 0 var(--accent-soft); }
 .tbl caption { caption-side: bottom; text-align: left; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); padding-top: var(--s-2); }
+/* under a table that scrolls the caption is as wide as the box, not as the table, and it stays while the table
+   scrolls: its sentences are read without scrolling (100cqw: the width of the block or the figure around the box) */
+.scroll-x > .tbl > caption { position: sticky; left: 0; max-width: 100cqw; }
 .tbl.dense td { padding-top: var(--s-1); padding-bottom: var(--s-1); }
 .tbl td.hatch, .tbl.dense td.hatch { padding-top: 0; padding-bottom: 0; color: var(--muted); }   /* after the rules above: the words fill the height */
 
@@ -207,6 +218,8 @@ pre.term::before { color: var(--term-dim); }
   @media (max-width: 640px) { .scroll-x, pre.code, pre.term { --scrolls: 1; } }
 }
 .scroll-x > .tbl { min-width: 640px; }
+/* a table of two or three columns needs no such width: it fits a phone as it is, and nothing is out of sight */
+.scroll-x > .tbl:not(:has(tr > :nth-child(4))) { min-width: 0; }
 
 /* ---------- code ---------- */
 /* Code has two tones and no syntax colours: ink for the code, muted for a comment. Colour means a state, and
@@ -345,15 +358,20 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 @media print {
   /* a part that forces a theme, and the bar, print on their own ground: light ink on white paper cannot be read */
   .hatch, .tbl tr.sel > td, .tbl tr:target > td, .notice, .bar, [data-theme] { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .block, .notice, figure, pre { break-inside: avoid; }
+  /* a short thing stays whole: a notice, a picture, a code block, a row, an item. A card is not short: it breaks
+     between its rows, and its head stays with the first of them */
+  .notice, figure, pre, tr, li, dt, dd { break-inside: avoid; }
   /* a heading stays with what it names, a caption with its picture: both sides say so, because one side alone
      does not hold in every browser */
   h1, h2, h3, h4, figcaption:first-child, .label { break-after: avoid; }
-  :is(h1, h2, h3, h4) + *, pre + figcaption, pre + p, .scroll-x + p, img + figcaption, .cap { break-before: avoid; }
-  /* and a heading holds 96 px of the page under it, which the next thing then takes: a heading is never the last
-     line of a page */
-  :is(h2, h3, h4) { break-inside: avoid; }
-  :is(h2, h3, h4)::after { content: ""; display: block; height: 96px; margin-bottom: -96px; }
+  :is(h1, h2, h3, h4) + *, .block > .head + *, pre + figcaption, pre + p, .scroll-x + p, img + figcaption, .cap { break-before: avoid; }
+  .head > *, .title > * { break-before: auto; }   /* not a thing in the row of a heading: there the rule parts the page before the row */
+  /* and a heading holds 144 px of the page under it, which the next thing then takes: a heading is never the last
+     line of a page. The head of a card does the same */
+  :is(h2, h3, h4), .block > .head { break-inside: avoid; }
+  :is(h2, h3, h4)::after { content: ""; display: block; height: 144px; margin-bottom: -144px; }
+  .block > .head { break-after: avoid; padding-bottom: 144px; margin-bottom: calc(var(--s-3) - 144px); }
+  .block > .head :is(h2, h3, h4)::after { content: none; }
   .scroll-x, pre.code, pre.term { overflow: visible; --scrolls: 0; animation: none; }
   pre.code, pre.term { white-space: pre-wrap; }
   pre.term { background: none; color: var(--ink); border-color: var(--line-strong); }
