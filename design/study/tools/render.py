@@ -315,14 +315,20 @@ async def check_page(browser, path, faces):
 
 async def launch(p):
     """The browser build that the pinned package names, so every machine draws the same pixels. It is fetched
-    once when it is not there. Only when that fails: the Chrome of the machine."""
-    try:
-        return await p.chromium.launch()
-    except Exception:
-        pass
+    once when it is not there, and its system libraries when the machine lets this program install them. Only
+    when that fails: the Chrome of the machine."""
+    import shutil
     import subprocess
-    if subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"]).returncode == 0:
-        return await p.chromium.launch()
+    play = [sys.executable, "-m", "playwright"]
+    root = os.geteuid() == 0 or (shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0)
+    steps = [None, play + ["install", "chromium"]] + ([play + ["install-deps", "chromium"]] if root else [])
+    for step in steps:
+        if step and subprocess.run(step, stdout=sys.stderr).returncode != 0:
+            continue
+        try:
+            return await p.chromium.launch()
+        except Exception:
+            pass
     return await p.chromium.launch(channel="chrome")
 
 

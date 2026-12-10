@@ -1,6 +1,6 @@
-# The product design specimen (stage 1)
+# The product design specimen
 
-One direction for the design of BigBrotr itself: how the product looks on every surface, and how it is named and shaped below the surface. It is shown at real depth for a small set of cases. The owner approves it or corrects it; then stage 2 builds the full system and rebuilds the site in it. This specimen replaces the three style directions A, B and C.
+One direction for the design of BigBrotr itself: how the product looks on every surface, and how it is named and shaped below the surface. It is shown at real depth for a small set of cases. The owner approved the direction. Stage 2 builds the full system in it; its first part repaired the craft of these pages and added the checks that keep a class of defect from coming back.
 
 Browse the pages on the site: https://bigbrotr.github.io/bigbrotr/study/
 
@@ -87,14 +87,17 @@ A screenshot shows the top 2000 px of a page. The other product pages (the relay
 Run from the `design/` folder.
 
 ```sh
-python3 study/tools/build.py                          # contrast tables, the one product stylesheet, transcripts, charts; then the checks
+python3 study/tools/build.py                          # every generated part of the pages and the one product stylesheet; then the checks
 python3 study/tools/build.py --check                  # the checks only: what the Pages workflow and tools/gate run
+uv run --with fonttools --with brotli --with skia-pathops study/tools/signs.py     # after a sign changes: system/signs.svg and the two sign fonts
 uv run --with fonttools --with skia-pathops --with uharfbuzz study/tools/mark.py   # the mark, the wordmark, the lockups
 uv run --with cairosvg --with pillow --with numpy --with playwright --with fonttools --with skia-pathops --with uharfbuzz \
     study/tools/mark_px.py --overlap --share                                       # the pixel views, the overlap with the original, the share image
 python3 brand/tools/build.py                                                      # after the mark changes: the copies in brand/ (--check: are they current?)
-uv run --with playwright python3 study/tools/frames.py                             # after a product page changes: the height of each frame
-uv run --with playwright --with pillow python3 study/tools/screens.py              # the screenshots in screens/: this file, the page cards, the picture on the web page
+uv run --with playwright==1.65.3 python3 study/tools/frames.py                     # after a product page changes: the height of each frame
+uv run --with playwright==1.65.3 --with pillow python3 study/tools/screens.py      # the screenshots in screens/: this file and the picture on the web page
 ```
 
-Never edit by hand: `screens/*`, `system/bigbrotr.css`, `system/tokens.json`, `system/mark/*` (but `source/`, the owner's bitmap and the old trace, and `px/camera-before.png`, the camera before its front was redrawn, which `mark_px.py --before` made once), and the parts of the pages between generator markers (`<!-- term:… -->`, `<!-- chart:… -->`, `<!-- contrast:… -->`, `<!-- swatches:… -->`).
+The checks draw every page in a browser (`tools/render.py`). `build.py` gets the browser and the libraries on its first run: with `uv` when the machine has it, else into `~/.cache/bigbrotr-design/`. The list of checks is at the end of [`SPEC.md`](SPEC.md).
+
+Never edit by hand: `screens/*`, `system/bigbrotr.css`, `system/tokens.json`, `system/signs.svg`, the two sign fonts, `system/mark/*` (but `source/`, the owner's bitmap and the old trace, and `px/camera-before.png`, the camera before its front was redrawn, which `mark_px.py --before` made once), and the parts of the pages between generator markers (comments such as `<!-- term:… -->`, `<!-- chart:… -->`, `<!-- contrast:… -->`, `<!-- gen:… -->`, `<!-- signs -->`; each names or follows the tool that writes it).
