@@ -348,7 +348,8 @@ CREATE TABLE bigbrotr.retention (
   t_min   UInt64         CODEC(ZSTD(3)),   -- the relay holds nothing with created_at in [t_from, t_min)
   n       UInt64         CODEC(ZSTD(3))    -- ids of the local set in [t_from, t_min): gone since the last horizon
 ) ENGINE = MergeTree ORDER BY (relay, at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
+         fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- One row per event: a hole inside the retained range (gone), or a return (back)
 CREATE TABLE bigbrotr.transitions (
@@ -371,6 +372,7 @@ Rules:
 
 - Only an `ok` session whose spot checks passed writes either table: an audit session ([collect.md#audit](collect.md#audit)), or a `req` walk for a known id that it missed (below). A session that fails a spot check writes nothing here.
 - **Horizon.** When the relay holds no event below some `created_at` inside the audited window while the local set has ids there, the session writes one `retention` row with `t_min` = the oldest `created_at` the relay holds in the window. Every sighting of that relay with `created_at` in `[t_from, t_min)` is gone at `at`. The NIP-77 local set of the relay then leaves out the ids below the latest horizon, so the next audit counts only the newly lost ids in `n`.
+- **A retried epoch adds no second row.** The chain inserts `retention` with `insert_deduplication_token = 'retention:<epoch>'`; the table keeps the last 10,000 tokens, so an epoch sent again after a failure is skipped (checked on ClickHouse 26.8: two inserts with one token gave one row). `transitions` needs no token: `ReplacingMergeTree` folds a repeated key.
 - **Holes.** An id of the local set at or above `t_min` that the relay no longer holds gets one `gone` row.
 - **Returns.** An id that the relay holds again, after a `gone` row or below an earlier horizon, gets one `back` row. A sighting keeps only its first time, so `back` is the only proof of a return.
 - **Known ids that a walk misses.** A known id of the relay that a `req` walk did not return, and that the spot check then asks by id and finds not served, gets one `gone` row when the session ends `ok`, on paged relays too ([collect.md#spot-checks](collect.md#spot-checks)).
@@ -1220,8 +1222,8 @@ Every 2 s the writer closes an epoch and writes it in a fixed order: `relays` an
 |---|---|---|
 | No sighting before its body | `events` is the first step; NIP-77 ids without a body wait in `wanted` | `sightings_without_event` = 0 |
 | Every event has at least one sighting when provenance is `all` | Body and first sighting are in the same epoch | `events_without_sighting`, outside `off` periods and removed months. A crash between the two steps can leave a few; the statistics job reads `events` by `ins`, so counts stay exact ([statistics.md#no-sighting](statistics.md#no-sighting)) |
-| No session beyond the data | `sessions` after `sightings` | `doctor`: sessions beyond data = 0 |
-| Progress is never newer than the data | cursors and W move only in the last transaction | `doctor`: cursors beyond acknowledged = 0 |
+| No session beyond the data | `sessions` after `sightings`; a final row waits for the cold rows of its relay ([flow.md#cold-wait](flow.md#cold-wait)) | `doctor`: sessions beyond data = 0 |
+| Progress is never newer than the data | cursors and W move only in the last transaction; a history cursor move waits with its final row | `doctor`: cursors beyond acknowledged = 0 |
 | A relay or host has its copy before its first row | the copy is inserted synchronously before the first insert that cites it | `doctor`; `reconcile` copies missing rows both ways |
 | A relay or session id is never reused | PostgreSQL sequences; after a restore `reconcile` moves them above the maximum in ClickHouse | restore test with the two stores at different times |
 | `events.ins` is the first insert day of the id | the writer copies the stored `ins` from the dedupe map or the body store ([#events](#events)) | statistics validation against the record |
@@ -1612,7 +1614,7 @@ Decides: C-DATA-8, R-18, R-31, R-44 (release of the JSONL import)
 <target>/
   MANIFEST.json  SHA256SUMS  SCHEMA.md  views.sql     # views.sql: the bb.* views in DuckDB form
   relays/part-0000.parquet
-  sessions/part-0000.parquet                         # transitions, samples, checks, docs the same way; from v0.10 follows, rank, rank_runs
+  sessions/part-0000.parquet                         # transitions, retention, samples, checks, docs the same way; from v0.10 follows, rank, rank_runs
   events/month=2026-09/part-0000.parquet …
   sightings/month=2026-09/part-0000.parquet …
   follows/part-0000.parquet  follow_span/part-0000.parquet …   # v0.10: the edge tables
@@ -1639,6 +1641,7 @@ Decides: C-DATA-8, R-18, R-31, R-44 (release of the JSONL import)
 Rules:
 
 - The manifest is written last: if it is there, the export is complete.
+- Each record table that a view of `views.sql` reads is exported, so every DuckDB view answers over the folder: `transitions` and `retention` (v0.5) for `bb.transition`, `bb.retention` and `bb.presence`.
 - Columns are as in the `bb.*` views: ids in hex, `level`, `content` NULL unless `full`, and the marks `deleted`, `expired`, `vanished`. Three exceptions keep an export importable without loss: `events` files also hold `sig` (lower-case hex; zeros at `meta`); `sightings` files hold one row per address (`relay_url` is the address, as in the record) with `method`, `access` and `src`; the `relays` file holds `state`, `alias_of_url` and `canonical_url`, so the alias decisions travel with the rows ([#import](#import)).
 - The manifest names its cut: `ins_max`, the last insert day (a day number) that the files hold; `as_of_ms`, the time of the cut in milliseconds; `canon`, the relay map version that the relay URLs follow. `filter.ins_after` is the `ins_max` of the manifest given to `--after`, else `null`. This is the one example of `MANIFEST.json`; [api.md#export](api.md#export) links it.
 - JSONL holds only `full` rows, because only they verify as Nostr events. `lean` and `meta` rows go only to Parquet. The command prints how many rows it left out and why.

@@ -31,6 +31,7 @@ Rules:
 - One executor of relay state: only `census` writes `state` and `health`. `collect` reads the registry and keeps only its socket backoff; it never writes relay state. From v0.3 it writes the outcome of each new connection as a `checks` row through its writer, and the census judges those rows with its own by their time ([census.md#reading](census.md#reading)). The census role runs from v0.3, so no handover between two executors exists.
 - The record of events and sightings has one writer type, `store::Writer`, and it accepts only `Admitted` ([The Admitted type](#admitted)). `collect` owns the live writer. A bulk import runs the same writer in the import job, only when the governor row shows headroom, with fsync off and one sync at the end ([flow.md](flow.md)). The engine permissions enforce the rest: `census` has `INSERT` only on its own tables and the `relays`, `hosts` and `relay_state_log` copies, never on `events`, `sightings`, `sessions` or `transitions`; `collect` has `INSERT` on `checks` and never on `relay_state_log`; the reader users have none.
 - The governor runs inside `collect` and writes a governor row to PostgreSQL every 10 s. `maintain` and the import read it before each heavy step and treat a row older than 30 s as "no headroom" ([flow.md](flow.md)).
+- `maintain` runs `scrub --sample 100000` (start value) once a day, at the hour for heavy jobs, as one heavy step on the governor's go-ahead; its result is the scrub line of the status page, and a wrong row raises `ScrubFailed` ([flow.md#alerts](flow.md#alerts)). A scrub of every row runs only by hand (`bigbrotr scrub`).
 - `maintain` evaluates the alert rules every tick from the status rows of every role ([flow.md#alerts](flow.md#alerts)). One code path fills `bigbrotr status`, `/v1/status`, the status page and the notifications to the secret file `notify_url`; it writes the result to `alert_state`. `maintain` also sends the heartbeat to the secret file `heartbeat_url` every 5 minutes while the verdict is not `fail`, so a dead host is seen from outside by the absence of heartbeats.
 - An internal error ends the process: `panic = "abort"` in the release build. Compose restarts the role, recovery is the designed one ([flow.md](flow.md)), and the alert fires. A process with a dead chain task and a live socket loop is worse than a restart.
 
@@ -268,7 +269,7 @@ pub struct Window { pub t_from: u64, pub t_to: u64 }   // created_at range [t_fr
 pub struct Received { pub relay: RelayId, pub session: SessionId, pub method: Method, pub raw: bytes::Bytes,
                       pub recv_ms: i64, pub permit: permit::Permit }
 pub mod permit {
-    pub struct Pool;     // live reserve + history credit, in bytes
+    pub struct Pool;     // live reserve + history credit, in bytes; no history grant while the cold total is at its quota
     pub struct Permit;   // held from socket read to acknowledged epoch; Drop returns the bytes
     pub struct Credit;   // set by the governor every 10 s
 }
@@ -291,6 +292,7 @@ pub enum Report {
     Need { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: the relay has them, we did not see them there
     Have { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: we saw them there, the relay no longer has them
     Refused { relay: RelayId, refusal: refusal::Refusal, retry_after_s: Option<u32> },
+    Checkpoint { session: SessionId, stretch: Window },   // REQ walk at a spot check step: it waits for Handle::check
     SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions)
 }
 pub type Sink = tokio::sync::mpsc::Sender<Report>;
@@ -299,9 +301,18 @@ pub struct Limits { pub live_per_s: u32, pub burst: u32, pub message_max: usize,
 /// One actor per relay: live REQ, then history (NIP-77 or a paged REQ walk) when the scheduler gives it a window.
 /// Without a permit it stops reading its socket; a pause longer than the live pause limit ends the live session
 /// at the instant reading stopped, and recovery asks the gap again ([collect.md#live](collect.md#live)).
+/// NIP-77: the local ids of the window, sorted by (created_at, id); its bytes hold a history permit (flow.md#permits).
+pub struct LocalSet(pub Vec<(u64, EventId)>);
+/// The result of the probe (collect.md#class), kept by the actor in RAM; `page` follows each walk's measured page.
+pub struct Probe { pub class: Class, pub auth_required: bool, pub page: u32, pub frame_limit: u32,
+                   pub broad_filters_refused: bool }
 pub fn spawn(relay: RelayId, url: RelayUrl, limits: Limits, pool: permit::Pool, sink: Sink) -> Handle;
 impl Handle {
-    pub fn history(&self, w: Window, class: Class, session: SessionId);   // from the scheduler, with credit
+    pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>); // from the scheduler,
+                                                                            // with credit; `local` only for class Nip77
+    pub fn check(&self, session: SessionId, ids: Vec<EventId>);            // answer to a Checkpoint: each id asked once
+                                                                            // by id, permit from the session's reservation
+    pub fn probe(&self, ids: Vec<EventId>) -> tokio::sync::oneshot::Receiver<Probe>; // steps 1 to 5; `ids` for step 4
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId);            // body fetch by id, up to 500 per filter
     pub fn stop(&self);                                                     // registry change or clean stop
 }
@@ -321,6 +332,7 @@ impl Writer {
     /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
     pub async fn commit(&mut self, epoch: Epoch) -> Result<Ack, Error>;
+    pub fn cold(&self) -> tokio::sync::watch::Receiver<ColdBytes>;          // per relay and in total (flow.md#cold-quota)
 }
 pub mod dedupe {
     pub enum Seen { New, Known { sig8: [u8; 8] }, Unsure }   // Unsure: goes to the batched fallback read
@@ -590,6 +602,10 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `schema::tables_match_data_md`, `schema::frozen_ddl_hash`, `schema::src_rows_stay_apart`, `schema::canon_map_equals_merged` | [SQL and migrations](#migrations), [data.md#freeze](data.md#freeze) |
 | v0.2 | `spot::absent_elsewhere_served_is_inconsistent`, `spot::restricted_never_sampled` (anonymous sessions; the authenticated case joins it at v0.5), `probe::broad_filters_refused` (also on a fresh database, with ids held elsewhere) | [collect.md#spot-checks](collect.md#spot-checks), [collect.md#class](collect.md#class) |
 | v0.3 | `presence::restricted_is_unknown` | [collect.md#restricted](collect.md#restricted) |
+| v0.2 | the chain: `chain::announced_needs_known_id`, `chain::cursor_moves_in_one_transaction`, `chain::cold_quota_and_pinned`, `chain::cold_total_holds_history`, `chain::cold_flush_and_session_order`, `chain::locator_skip_marks_day`, `chain::epoch_length_follows_governor` | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain) |
+| v0.3 | the chain: `chain::failure_at_each_step_acknowledges_nothing` (also `census_epoch::`, the census writer), `chain::samples_with_final_row`, `chain::locators_cover_every_body`, `chain::repeats_counted`, `chain::provenance_off_writes_no_sightings`, `chain::no_sighting_before_its_body` (proptest, 200 random epochs with injected failures) | [flow.md#epoch](flow.md#epoch), [data.md#write-chain](data.md#write-chain), [data.md#samples](data.md#samples) |
+| v0.4 | `chain::by_arrival_never_skipped` | [flow.md#epoch](flow.md#epoch) |
+| v0.5 | `chain::retry_is_idempotent` (`transitions` and `retention` written twice), `chain::late_richer_row_counted` | [data.md#transitions](data.md#transitions), [statistics.md#level-raise](statistics.md#level-raise) |
 | v0.2 | `live::no_thrash_above_bucket` | [collect.md#live](collect.md#live) |
 | v0.2 | `governor::sole_source_closes_first` | [flow.md#governor](flow.md#governor) |
 | v0.3 | `relays::live_first_under_memory` | [collect.md#relays](collect.md#relays), [config.md](config.md) |
@@ -971,7 +987,7 @@ Each check runs once per commit, in the cheapest place that can run it. Checks o
 | T4 daily | `cargo mutants` on the changed critical crates (`tools/longrun` job `mutants`) | longrun | the diff only | an issue per surviving mutant |
 | T5 longrun | load test L, crash drill, engine tests, measurements (`tools/longrun` jobs `loadtest`, `crash`, `density`, `multimonth`, `scale`, each with its own timeout, [Load test L](#load-test)) | development machine, the longrun cores of `tools/profile` | hours; `multimonth` up to 96 h | an issue `longrun/<job> failed`; a `correctness` issue; a fast row blocks the tag of its stage, a long row the v1.0 tag |
 | T6 acceptance | `tests/acceptance/run vX.Y` (the scripts of that release only) | the release stack | minutes for a stage v0.1 to v0.10 (at most about two hours a row); days for v1.0 | no tag |
-| Release | the release workflow builds the images (amd64; arm64 from v0.6) and publishes the generated references (OpenAPI, JSON schemas, metrics reference) to the documentation site | GitHub Actions, on a tag | — | no release |
+| Release | the release workflow `release.yml` builds the images (amd64; arm64 from v0.6) and publishes the generated references (OpenAPI, JSON schemas, metrics reference) to the documentation site | GitHub Actions, on a tag | — | no release |
 
 - Only T1 blocks a merge (the required status `gate/full`); T0 stops a push early. `main` advances only through `tools/promote`, to a commit whose T2 run is green.
 - Every branch, and every pull request from a fork, is gated by `tools/gate full <commit>` on the development machine. Hosted CI runs the same script with the same engine versions and the same `compose.yaml`; it never runs on a pull request.
