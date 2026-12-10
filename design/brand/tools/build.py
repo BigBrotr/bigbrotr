@@ -5,7 +5,7 @@ Run: uv run --with fonttools brand/tools/build.py   (from the design/ folder)
 Source: the paths of study/system/mark/ (glyph.svg, small.svg, small-16.svg), which
 study/tools/mark.py draws on a grid of 96 units from the owner's drawing
 (brand/source/original-logo-790.png). Run that tool first when the drawing changes.
-Every colour comes from COLOURS below, which mirrors system/tokens.css.
+Every colour comes from COLOURS below; brand/README.md lists the values.
 """
 import re
 from pathlib import Path

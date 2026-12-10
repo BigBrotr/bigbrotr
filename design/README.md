@@ -1,54 +1,34 @@
-<p align="center"><img src="brand/svg/lockup.svg" width="420" alt="BigBrotr"></p>
+<p align="center"><img src="study/system/mark/lockup.svg" height="56" alt="BigBrotr"></p>
 
-<p align="center"><b>Brand, design system and product preview of BigBrotr, the Nostr Network Observatory.</b></p>
+<p align="center"><b>The design of BigBrotr, the Nostr network observatory.</b></p>
 
-This folder holds everything to review before the code: how BigBrotr looks, what it is, and how it gets built. The site is published at https://bigbrotr.github.io/bigbrotr/. Issues and code cite these pages by path, for example `design/preview/data.html#C-DATA-6`.
+This folder holds how BigBrotr looks and how it is named. It is published at https://bigbrotr.github.io/bigbrotr/ on every merge to `main`.
 
-![Viewfinder, the BigBrotr design system](screens/style-index-cover-light.webp)
+What the product does is in the specification, [`docs/spec/`](../docs/spec/). The plan is [`ROADMAP.md`](../ROADMAP.md). The decisions are in [`DECISIONS.md`](../DECISIONS.md).
 
-**Open now: the product design specimen (stage 1)**, for the owner to approve or correct: [`study/README.md`](study/README.md), or on the site at https://bigbrotr.github.io/bigbrotr/study/. It is one direction for the design of the product itself: the terminal, the web interface, the charts, the documents, and the names of the command line, the API, SQL, the configuration and the code. It replaces the three style directions. The design system "Viewfinder" below is provisional until the owner decides.
+## State
 
-![The product design specimen](screens/study-index-cover-light.webp)
+- **Stage 1, the product design specimen:** approved. It shows one direction, "Plain Sight", at real depth for a small set of cases. See [`study/README.md`](study/README.md).
+- **Stage 2, the full system:** next. It builds every page and part that the product needs in this direction, and the site is then rebuilt in it.
 
-## The three parts
+![The cover of the specimen](study/screens/study-index-cover-light.webp)
 
-| Part | What it settles | Start here |
-|---|---|---|
-| **Design system "Viewfinder"** | The logo and its variants, color with measured contrast, type, components, chart colors, terminal output, web screens, docs and the share image | [`style/README.md`](style/README.md) |
-| **Product preview** | What BigBrotr does, how it works inside, how to configure, use, install and build it. About 230 choices, each with options and a ★ recommendation | [`preview/README.md`](preview/README.md) |
-| **Plan** | What happens next: four owner decision sessions, five corpus studies, wave 1, the release train in weeks after T0. What the project delivers: release content, surfaces, outputs outside the binary, repositories and issues. The design review: what holds and what changes | [`plan/README.md`](plan/README.md) |
+## Layout
 
-The READMEs show every page as images, so you can read everything on GitHub. To browse the pages themselves, clone the repository and open `index.html` in a browser. The pages work offline; the fonts are in the repository.
-
-| Design system | Product preview |
+| Path | Content |
 |---|---|
-| ![](screens/style-index-everything-at-a-glance.webp) | ![](screens/preview-index.webp) |
+| `index.html` | The root page of the site. It links the specimen, the specification and the plan. |
+| `study/` | The specimen: its pages, the product pages in `product/`, its system (tokens, stylesheets, fonts, mark) in `system/`, its generators in `tools/`, its screenshots in `screens/`, and its written spec `SPEC.md`. See [`study/README.md`](study/README.md). |
+| `brand/` | The logo files for use outside the site: SVG variants, the share image and the wordmark fonts. They are built from the mark of `study/`. See [`brand/README.md`](brand/README.md). |
 
-## Folders
+The pages need no script and work offline: the fonts are in the repository. To browse them, open `index.html` in a browser.
 
-| Folder | Content |
-|---|---|
-| `brand/` | The logo, redrawn from the original drawing, and every variant. The wordmark, the source fonts and the share image. See [`brand/README.md`](brand/README.md). |
-| `system/` | Viewfinder as code: tokens, components, self-hosted fonts, and the scripts that build, check and photograph the pages. See [`system/README.md`](system/README.md). |
-| `screens/` | Generated screenshots of every page, used by the READMEs. |
-| `style/` | The design system as 7 pages. |
-| `preview/` | The product preview as 15 pages. |
-| `plan/` | The plan as three pages: the plan, the deliverables and the design review. |
-| `study/` | The product design specimen (stage 1): pages, its own tokens, fonts, mark and generators, and the written spec. See [`study/README.md`](study/README.md). |
+## Check
 
-## Build and check
-
-Run from this folder (`cd design`).
+Run from this folder (`cd design`):
 
 ```sh
-uv run --with fonttools brand/tools/build.py                        # logo, wordmark and lockup SVGs, from the drawing of study/tools/mark.py
-python3 system/build.py                                             # stylesheets and tokens.json, then the checks
-python3 system/build.py --check                                     # checks only: contrast, no color literals, files up to date
-uv run --with playwright --with pillow python3 system/screens.py screens   # screenshots for the READMEs
+python3 study/tools/build.py --check
 ```
 
-Never edit generated files by hand: `brand/svg/*`, `screens/*`, `system/tokens.json`, `preview/assets/site.css` and `style/assets/style.css`. The specimen has its own list in [`study/README.md`](study/README.md); `python3 system/build.py --check` checks it too.
-
-## Status
-
-The product design specimen in `study/` is a proposal that waits for the owner. The design system "Viewfinder" is provisional. The owner still has to confirm three style choices (`C-STY-1` to `C-STY-3`) and the product choices of the decision sessions in the [plan](plan/README.md). Everything on the pages is a mockup with invented data unless it is marked as measured.
+The Pages workflow and `tools/gate` run the same check. The build commands are in [`study/README.md`](study/README.md) and [`brand/README.md`](brand/README.md).

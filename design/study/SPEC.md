@@ -332,6 +332,7 @@ The names page has 14 more open points that depend on a measurement or on a late
 | `system/base.css`, `charts.css`, `web.css` | The product stylesheet in parts; `system/bigbrotr.css` is the one generated file |
 | `system/specimen.css` and the other `system/*.css` | Styles of the specimen pages only |
 | `system/fonts/`, `system/mark/` | The fonts with their licences; the mark in every form |
-| `tools/` | The generators: `build.py` (contrast tables, the product stylesheet, the checks), `mark.py` (the mark), `term.py` (the terminal sessions in three ways), `charts.py` (the charts as SVG) |
+| `screens/` | Screenshots of the pages, made by `tools/screens.py`, for `README.md` and the page cards |
+| `tools/` | The generators: `build.py` (contrast tables, the product stylesheet, the checks), `mark.py` (the mark), `term.py` (the terminal sessions in three ways), `charts.py` (the charts as SVG), `screens.py` (the screenshots) |
 
-Checks, from `design/`: `python3 system/build.py --check` runs the checks of the site and of the specimen. For the specimen it fails when: a text pair is below 4.5:1 or a line or data mark below 3:1; a stylesheet or a page holds a colour literal outside `tokens.css`; a terminal line is longer than 80 columns; a page does not hold the current transcripts or charts; a local link is broken; a generated file is stale.
+Checks, from `design/`: `python3 study/tools/build.py --check` runs the checks of the specimen. It fails when: a text pair is below 4.5:1 or a line or data mark below 3:1; a stylesheet or a page holds a colour literal outside `tokens.css`; a terminal line is longer than 80 columns; a page does not hold the current transcripts or charts; a local link is broken; a generated file is stale.
