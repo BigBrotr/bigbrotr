@@ -69,7 +69,7 @@ Twelve rules. When two proposals conflict, the principle decides.
 | P9 | One engine, one job | The crawler of the test corpus kept data and indexes in one PostgreSQL, with 9 index inserts per row and one writer. | ClickHouse is the store of record and the read engine; PostgreSQL holds coordination (megabytes); Parquet is only an export format. No RocksDB, no DuckLake. |
 | P10 | Numbers only if measured, with their status | The README, blog and tools of the crawler of the test corpus gave three different relay counts. | Documentation and output write "estimate" next to an estimate (`config check`, `init`); `init` reads the network rate from the header of the seed list, never from a constant. |
 | P11 | Command line first | The original Rust plan wrote 3,912 lines of interface before it connected to the first relay. | Every operator flow exists as a command with `--json` before a web page shows it. The HTTP API and the web pages arrive at v0.6, on the same query core as the CLI reads of v0.4 ([web.md](web.md)). |
-| P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It publishes NIP-66 (later NIP-85) only with the identity key and an explicit setting ([nip66.md#enable](nip66.md#enable)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
+| P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It publishes NIP-66 only with the identity key (or the user's `key_file`) and an explicit setting ([nip66.md#enable](nip66.md#enable)), and NIP-85 (v0.10) only with its own service key, made on request, and an explicit setting ([nip85.md#enable](nip85.md#enable)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
 
 Release: v0.1
 
@@ -118,7 +118,7 @@ Where the 15 services of the original Rust plan went:
 | validator | census candidate validation and the alias test | v0.3 (validation steps 1 to 3), v0.5 (alias test) |
 | monitor | census checks per relay and per host | v0.3 (`open` + `read`), v0.5 (every check) |
 | nip66-publisher | census publication with the identity key, outbox in PostgreSQL | v0.5 |
-| nip85-publisher | census publication, with the same key rule as NIP-66 | v0.10 |
+| nip85-publisher | census publication of the ranking's assertions, signed with the NIP-85 service key (`nip85_key`, never the identity key), through the same outbox | v0.10 |
 | synchronizer | collect: live, paged REQ, NIP-77, revisits, audit, `refetch` | v0.1 to v0.5 |
 | ingest owner | collect write chain: at-least-once, 2 s epochs, content keys | v0.1 |
 | indexer | no separate role: the chain writes ClickHouse; maintain rebuilds `id_index` and `tags` | v0.2 |
@@ -234,9 +234,9 @@ The stages are tagged `0.x.0` (v0.1 to v0.10) and `1.0.0` (v1.0). Each serves on
 | v0.5 | observatory | run the full census: discovery, the alias test, every check, the write probe; publish NIP-66; reach Tor relays; answer AUTH with the identity key and name the installation in `[identity]`; the audit, the loss data per relay and `refetch`; the second statistics set; `prune` by kind, author, id and provenance; a monitor-only installation |
 | v0.6 | surfaces | read through the HTTP API (resources named by the question) and OpenAPI, and the web pages with one search box for any identifier; publish an instance in public mode with its own reader user and the `proxy` Compose profile; run on arm64 |
 | v0.7 | stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify attested releases with an SBOM; every critical mechanism outside the record path reviewed by someone who did not build it (the record path at v1.0) |
-| v0.8 | analytics | read propagation in seconds, selective availability of events on other relays, deletion compliance, the events every relay lost, and evidence of censorship |
+| v0.8 | analytics | read the arrival spread of events across relays, the answers of relays to id checks (two rates), deletion compliance on relays that received the request, the events that no audited holder still has, and author-selective absence with its denominators and other explanations |
 | v0.9 | protocols | read and sync the archive as a Nostr relay (REQ, COUNT, NIP-77 server), and search text with NIP-50 |
-| v0.10 | graph | read relay quality, a ranking (personalized PageRank from declared seeds) and zap totals, and publish NIP-85 assertions with the user's key |
+| v0.10 | graph | read relay reach (availability and latency apart, from this installation), a ranking (personalized PageRank from declared seeds) and zap receipt amounts (unverified), and publish NIP-85 assertions with a service key of their own |
 | v1.0 | validate | install for real use and keep the data: every long proof has passed (the 72 h and 7-day runs, the multi-month test, the full-density and scale runs, the run on the target disks, the upgrade and rollback with data kept from the v0.10 tag, the restore drill at size, the seed list validated over days, the security review of the whole, the estimate check); the logical model and the physical layout are frozen; upgrades are supported from the release before; the first production install ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
 
 Later rows, each with the event that brings it back:
@@ -275,7 +275,7 @@ Decides: C-OUT-1, C-RMP-1, C-RMP-2, C-RMP-3, C-RMP-10, R-25, R-38, R-43, R-45
 | A cluster | One host, vertical scaling. | Many independent installations for more points of view. |
 | A spam or moderation filter | At entry only the signature and the user's filters (relays, kinds, levels) decide. Ranking (v0.10) is a calculation, not a filter. | Lists and reputation in clients; `relay block`. |
 | A decryptor | Encrypted kinds are stored without the ciphertext (`lean`, the default) or as they arrive (`encrypted = "full"`). Never decrypted. | — |
-| A writer to Nostr on the user's behalf | It publishes only NIP-66 (later NIP-85), with the identity key and an explicit setting. | [nip66.md#enable](nip66.md#enable) |
+| A writer to Nostr on the user's behalf | It publishes only NIP-66, with the identity key, and from v0.10 NIP-85, with its own service key; each only with an explicit setting. | [nip66.md#enable](nip66.md#enable), [nip85.md#enable](nip85.md#enable) |
 | A settings panel | Configuration is one TOML file; run-time state changes through the CLI. The web interface writes nothing. | `bigbrotr config check`, git on the file |
 | A box of knobs | Four questions; every other key has one default with its reason; everything else is a written constant. | An issue, if a constant does not suit everyone. |
 | A Nostr library | The crates serve the product; their interfaces are internal. | The crates nostr, negentropy and similar. |

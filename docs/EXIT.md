@@ -88,6 +88,7 @@ The physical layout is settled at the close and freezes at v1.0. Install, backup
 | 15 | Alerts leave the host ([deploy.md](spec/deploy.md#monitoring)) | `notify_url` gets `firing` and `resolved` for a forced `BackupLate`; `heartbeat_url` gets one request each 5 min, none in `fail` or after `docker compose stop`; with neither set nothing leaves | `v0.3-alerts.sh` |
 | 16 | Retention keeps bases ([deploy.md](spec/deploy.md#backup)) | `backup_expiry_keeps_bases`, a partition pruned between two backups | gate |
 | 17 | Read load ([code.md](spec/code.md#load-test)): writer at 300,000 sightings/s and 20,000 events/s; 128 clients of the `bb.*` lookup views and 32 clients of heavy scans as `reader` | the writer keeps its rate (chain p50 under the 2 s epoch); point reads p99 at most 200 ms, relays of an event at most 500 ms; the heavy scans do not lower the writer rate (start values) | `v0.3-readload.sh` |
+| 18 | The `samples` record table ([data.md](spec/data.md#samples), [collect.md](spec/collect.md#spot-checks)) | `samples::one_row_per_asked_id`, `samples::written_with_final_row`, `samples::no_row_without_request`, `samples::restricted_never_written`, `spot::samples_rows_match_outcomes` and `spot::missing_known_counts_all` pass; a backup and restore of row 7 brings the `samples` rows back, count for count | gate |
 
 <a id="v0.4"></a>
 ## v0.4 read
@@ -133,6 +134,7 @@ The physical layout is settled at the close and freezes at v1.0. Install, backup
 | 7 | Going public behind the proxy ([deploy.md](spec/deploy.md#public)), with the internal CA of Caddy | the steps of the section: `/` gives 200 and `/v1/status` gives 401 to an anonymous client; `xff_ignored_from_edge_gateway` passes | `v0.6-public.sh` |
 | 8 | Documentation and pages | every documentation example against a real instance validates against its schema ([api.md](spec/api.md)); the demo snapshot passes the HTML validator and the accessibility check ([web.md](spec/web.md)); the arm64 images start | `v0.6-docs.sh` |
 | 9 | Security exit tests of v0.6 | each passes in `tools/gate full` | gate |
+| 10 | States matrix ([web.md](spec/web.md#states)) | `web_states_matrix`: every page of v0.6 on every installation shape of `crates/serve/src/web/shapes.toml` (default; provenance off; provenance off then on; every kind `lean`; every kind `meta`; one kind `skip`; monitor only; a relay list of 3 relays; census off; empty; imported) prints the words of its case, and the API document and the CLI text of the same block use the same words; no unknown reads as 0 | gate |
 
 <a id="v0.7"></a>
 ## v0.7 stable
@@ -154,7 +156,10 @@ The `--json` documents, `/v1`, the views and the configuration format are settle
 |---|---|---|---|
 | 1 | U1: the migrations of v0.8 on an empty database ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.8-upgrade.sh` |
 | 2 | U2: a database of the v0.7 tag refused ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.8-upgrade-refuse.sh` |
-| 3 | Analytics tables ([statistics.md](spec/statistics.md)) | each table of v0.8 equals its direct query on a fixture | gate |
+| 3 | Analytics tables ([statistics.md](spec/statistics.md#v08)) | each table of v0.8 equals its direct query on a fixture that holds its confounding cases: `arrival_spread_equals_direct`, `id_checks_equals_direct`, `id_checks_rates_never_pooled`, `deletion_compliance_equals_direct`, `no_holder_left_equals_direct`, `selective_absence_equals_direct` ([code.md](spec/code.md#renamed-statistics)) | gate |
+| 4 | The check of deleted targets ([collect.md](spec/collect.md#spot-checks)) | `spot::deleted_target_after_request` | gate |
+| 5 | Names ([statistics.md](spec/statistics.md#v08)) | `stats_words_v08`: no v0.8 document, CLI text or page prints "propagation", "censorship", "evidence", "lost from Nostr" or "availability" for a number of these tables | gate |
+| 6 | States matrix, v0.8 | v0.6 row 10 with the v0.8 pages and relay blocks | gate |
 
 <a id="v0.9"></a>
 ## v0.9 protocols
@@ -165,6 +170,8 @@ The `--json` documents, `/v1`, the views and the configuration format are settle
 | 2 | U2: a database of the v0.8 tag refused ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.9-upgrade-refuse.sh` |
 | 3 | Archive relay ([api.md](spec/api.md)) | the relay returns the events HTTP returns on the 1,000 filters of `crates/serve/tests/data/filters-1000.jsonl`; strfry syncs from the archive relay with NIP-77 | `v0.9-relay.sh` |
 | 4 | Security exit tests of v0.9 | each passes in `tools/gate full` | gate |
+| 5 | NIP-77 server memory ([api.md](spec/api.md#archive-relay)) | the memory of one session at 1,000,000 records and of 16 at once is measured and written in the close; 16 sessions fit the serve share of the smallest memory, or the cap is lowered until they do | `v0.9-neg-memory.sh` |
+| 6 | Search analyzer ([api.md](spec/api.md#search)) | `search::analyzer_v1_vectors`: NFKC, lower case and the split give the committed tokens for the vector file, index and query side alike | gate |
 
 <a id="v0.10"></a>
 ## v0.10 graph
@@ -173,7 +180,10 @@ The `--json` documents, `/v1`, the views and the configuration format are settle
 |---|---|---|---|
 | 1 | U1: the migrations of v0.10 on an empty database ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.10-upgrade.sh` |
 | 2 | U2: a database of the v0.9 tag refused ([Upgrades](#upgrades)) | as [Upgrades](#upgrades) | `v0.10-upgrade-refuse.sh` |
-| 3 | Graph jobs | personalized PageRank converges on a graph built from the installation's own record (the test corpus through `gates/corpus/` may fill it) and equals a reference computation; every NIP-85 event verifies | gate |
+| 3 | Graph jobs ([statistics.md](spec/statistics.md#rank)) | personalized PageRank converges on a graph built from the installation's own record (the test corpus through `gates/corpus/` may fill it) in under 15 min (start value); `rank_equals_reference`, `rank_no_output_without_convergence` and `rank_over_bound_does_not_run` pass | gate |
+| 4 | NIP-85 ([nip85.md](spec/nip85.md)) | `nip85::assertions_verify`, `nip85::only_changed_ranks`, `nip85::no_run_no_publish`, `nip85::key_separation`, `nip85::seed_change_warns`; on replay relays nothing is published without `enabled = true` and the `nip85_key` | gate |
+| 5 | Reach and zaps ([statistics.md](spec/statistics.md#v010)) | `relay_reach_equals_direct`, `zap_amount_vectors` (every vector of the table in ClickHouse), `zap_month_equals_direct` | gate |
+| 6 | States matrix, v0.10 | v0.6 row 10 with the v0.10 pages, plus the shapes "seeds set" and "NIP-85 on" | gate |
 
 <a id="v1.0"></a>
 ## v1.0 validate
