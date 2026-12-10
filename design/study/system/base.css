@@ -313,15 +313,16 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 /* ---------- meter: a share of a whole ---------- */
 /* One meter, on the web and in the charts: 8 px high, square. A part is solid (.ok, .warn, .err, or ink),
    an outline (.none: looked, nothing there), the hatch (.unknown: did not look) or the rest of the whole
-   (.rest). A part that is not zero is at least 6 px wide, so the smallest share can be seen; the exact
-   share stands in the text. The parts are 1 px apart. */
+   (.rest). A part that is not zero is at least 6 px wide, and a hatched part 10 px (two strokes), so the
+   smallest share can be seen; the exact share stands in the text. The parts are 1 px apart and always fill
+   exactly the width of the meter: a small part takes its minimum from the large ones (they shrink). */
 .meter { display: flex; gap: 1px; height: 8px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-.meter > i { display: block; flex: none; min-width: 6px; background: var(--ink); }
+.meter > i { display: block; flex: 0 1 auto; min-width: 6px; background: var(--ink); }
 .meter > i.ok { background: var(--ok); }
 .meter > i.warn { background: var(--warn); }
 .meter > i.err { background: var(--err); }
 .meter > i.none { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
-.meter > i.unknown { background: var(--hatch); }
+.meter > i.unknown { background: var(--hatch); min-width: 10px; }
 .meter > i.rest { background: var(--well); min-width: 0; flex: 1 1 0; }
 
 /* ---------- other media ---------- */

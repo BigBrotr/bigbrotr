@@ -154,5 +154,6 @@
 .q.q4 { background: var(--q4); color: var(--q4-ink); }
 .q.q5 { background: var(--q5); color: var(--q5-ink); }
 .ramp-key { margin: var(--s-2) 0 0; }
+.ramp-key > span:first-child { flex: 0 0 100%; }   /* the words on their own line (under the measure), the steps under them */
 .ramp-key .q { display: inline-block; padding: 1px 8px; font-size: var(--text-xs); }
 @media (max-width: 560px) { .ch-matrix td { width: 44px; height: 30px; padding: 0 6px; } .ch-matrix td.ev { padding-left: var(--s-3); } } /* the cells keep room between the numbers; the table scrolls sideways */
