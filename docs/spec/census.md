@@ -163,14 +163,14 @@ Decides: C-CEN-5, C-CEN-6.
 Every connection that `census` or `collect` opens to a relay, and every HTTP request for NIP-11 or a directory, goes through one function, `dial`. This section is the rule of R-51; [security.md](security.md) lists it in the threat model.
 
 1. Overlay names (`.onion`, `.i2p`, `.loki`) are never resolved. The full name goes to the SOCKS5 proxy of that network.
-2. A clearnet host name is resolved once per connection (A and AAAA, system resolver). An IP literal in the URL counts as the answer. Every final answer (after any CNAME chain; a name in between is never checked) is checked against the address table. IPv4-mapped (`::ffff:a.b.c.d`) and NAT64 (`64:ff9b::/96`) addresses are checked as the embedded IPv4 address.
+2. A clearnet host name is resolved once per connection (A and AAAA, with `hickory-resolver` and the host's resolver configuration). An IP literal in the URL counts as the answer. Every final answer (after any CNAME chain; a name in between is never checked) is checked against the address table. IPv4-mapped (`::ffff:a.b.c.d`) and NAT64 (`64:ff9b::/96`) addresses are checked as the embedded IPv4 address.
 3. If any answer is in a blocked block, the connection is refused with reason `blocked-address` (a local decision, not a relay fault). Why all answers: a name that returns one public and one private address is a rebinding attempt.
 4. The connection goes to a checked address. It never resolves again for the same connection. TLS keeps the host name for SNI and certificate checks.
 5. HTTP redirects (NIP-11, directories): at most 3. Each target passes the URL rules (with `http`/`https`) and steps 1-4. A redirect from `https` to `http` is refused. A WebSocket upgrade never follows a redirect: a 3xx answer is `fail` with reason `http` and the status.
 6. The check runs again at each connection: a relay whose name now points to a private address is refused even if it was public yesterday.
 7. Host forms. A host written as a single integer (`2130706433`), with hex or octal parts (`0x7f.0.0.1`, `0177.0.0.1`) or with fewer than four parts (`127.1`) is parsed as an IPv4 address by the WHATWG URL rules, then checked against the table. A host with an IPv6 zone id (`[fe80::1%25eth0]`) is rejected by the URL rules ([URL rules](#url-rules)).
 8. Engine endpoints. The guard also refuses the resolved addresses of the configured ClickHouse and PostgreSQL endpoints, so a relay URL never reaches an engine port, also when the engines run on public addresses.
-9. No switch. The release binary has no setting to allow a blocked range. Tests that run the replay server on loopback build the binary with the Cargo feature `test-dial`, which release builds leave out; the gate checks that the release image refuses `wss://127.0.0.1` ([code.md](code.md#tests)).
+9. No switch. The release binary has no setting to allow a blocked range. Tests that run the replay server on loopback use a build with the Cargo feature `test-dial`, which differs from a release build only in the allow list; the release build job of hosted CI checks that the release binary refuses a host name that resolves to 127.0.0.1 with `blocked-address` ([collect.md#dial-guard](collect.md#dial-guard)).
 
 The SOCKS5 proxy address of an overlay network is infrastructure from the environment, not a relay URL; the guard does not apply to it.
 
@@ -207,7 +207,9 @@ Test vectors (each a test of `dial`):
 
 The documentation addresses (203.0.113.0/24, 2001:db8::/32) used in the examples of this spec are blocked by this table. They appear only in examples.
 
-Release: v0.1 (`dial`, address table, host forms, engine endpoints, all vectors, used by collect); v0.4 (census, NIP-11 redirects, Tor).
+How the vectors run. `dial` takes the guard and the resolver as arguments. The binary passes `Guard::default()` and the `hickory-resolver` resolver, which reads `/etc/resolv.conf` and `/etc/hosts`. The vector tests pass `Guard::strict()` and a fixed table of answers per host name, in process, with no DNS server. `Guard::strict()` ignores the `test-dial` feature, so every loopback and private vector gives its refusal in every build, the `test-dial` build included; `test-dial` widens only `Guard::default()` ([collect.md#dial-guard](collect.md#dial-guard)).
+
+Release: v0.1 (`dial`, address table, host forms, engine endpoints, and the vectors of these, used by collect); v0.4 (census, NIP-11 redirects, Tor, and their vectors: the three NIP-11 redirect rows and `x.onion`). At v0.1 collect connects to clearnet only, so an overlay URL is refused before any dial.
 Decides: R-51.
 
 <a id="relay-identity"></a>

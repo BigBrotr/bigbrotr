@@ -74,7 +74,7 @@ Decides: —
 | `relay_latest`, `relay_health_day` | ClickHouse | derived | latest check per relay and type; health per relay and day | — | — | v0.4 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 31 (v0.3 set with locators), 32 (v0.4 set) (measured) | v0.3, v0.4 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
-| `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme and port of a host; a relay URL with its state; a URL waiting for validation | — | — | v0.1, v0.3 |
+| `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme and port of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
 | `cursor`, `batch` | PostgreSQL | coordination | where one stream got to; one acknowledged epoch | — | — | v0.1 |
 | `wanted` | PostgreSQL | coordination | a NIP-77 id whose body is missing | transient | — | v0.2 |
 | `job`, `derived`, `marked_day`, `level_raise` | PostgreSQL | coordination | a job; a checkpoint of a derived table; an insert day to rebuild; a derived table to rebuild after a level raise ([statistics.md#level-raise](statistics.md#level-raise)) | — | — | v0.1, v0.3, v0.2, v0.3 |
@@ -674,7 +674,7 @@ Decides: —
 Everything that must change together, in one transaction, and that weighs megabytes.
 
 ```sql
-CREATE TABLE host (                      -- one row per host name
+CREATE TABLE host (                      -- one row per host name; v0.1, so relay.host references it from the first migration
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name    text NOT NULL UNIQUE,          -- lower case, IDN in punycode
   network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki'))
@@ -885,7 +885,9 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: the cursors stay behind and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`); v0.3 (`host`, `endpoint`, `candidate`, `relay_state_log`, `derived`, `level_raise`); v0.4 (`outbox`, `outbox_send`, `probe_key`, the alias columns of `relay`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`wanted`, `governor`, `relay_status`, `marked_day`); v0.3 (`endpoint`, `candidate`, `relay_state_log`, `derived`, `level_raise`); v0.4 (`outbox`, `outbox_send`, `probe_key`, the alias columns of `relay`)
+
+`host` holds only its identity columns, and its key (`id`) and `name` never change after the v0.2 freeze. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.4), never into new columns of `host`.
 
 Decides: C-DATA-10
 

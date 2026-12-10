@@ -41,7 +41,7 @@ Not in the product: running a public data service, dataset publishing (Zenodo, H
 
 Each is a held-out check, run by `tests/acceptance/run` on the stack of `compose.yaml`.
 
-- `tests/acceptance/v0.1-collect.sh`: after 65 minutes of `collect` on the 20 relays of `config/tracer-relays.txt`, `bigbrotr doctor --json` (format `bigbrotr.doctor/1`) shows events, sightings at least events, at least 10 relays with sightings, a span of at least 3,600 s, and every invariant 0 (no sighting without its event, no event without a sighting, no session or cursor beyond the data).
+- `tests/acceptance/v0.1-collect.sh`, on the staging stack in `/work/staging`, not the development stack of the gate: after 65 minutes of `collect` on the 20 relays of `config/tracer-relays.txt`, `bigbrotr doctor --json` (format `bigbrotr.doctor/1`) shows events, sightings at least events, at least 10 relays with sightings, a span of at least 3,600 s, and every invariant 0 (no sighting without its event, no event without a sighting, no session or cursor beyond the data).
 - `tests/acceptance/v0.1-scrub.sh`: `bigbrotr scrub --json` over every stored event: id and signature checked again, 0 bad.
 - `tests/acceptance/v0.1-verify.sh`: the verification chain gives the held-out verdict for each of the 38 messages of `tests/acceptance/data/v0.1-events.jsonl` (8 valid; the reject reasons `bad_json`, `duplicate_key`, `missing_field`, `bad_field`, `bad_id`, `bad_sig`). At v0.1 every copy gets the full signature check.
 - `tests/acceptance/v0.1-ci.sh`: hosted CI on `dev` takes under 10 minutes, and its artefact prints `bigbrotr 0.1.0`.
@@ -75,14 +75,14 @@ Lane map: v0.1 and v0.2 gates, measure, wire, store, app; v0.3 adds serve and da
 
 ## Studies before the v0.2 freeze
 
-Each is a `Study:` issue in the `gates` lane; its result is a `DECISIONS.md` row.
+Each is a `Study:` issue in the `gates` lane; its result is a `DECISIONS.md` row. The freeze happens at the v0.2 close, so a study may use v0.2 work and still answer before it.
 
 | Study | Question | State |
 |---|---|---|
 | Full-density month | does a month of 10 G sightings hold the write rate, the merges and the reads (R-25) | open; `tools/longrun` job `density` |
 | Parquet round trip | export then import in several orders gives the same rows (R-02) | open |
-| Write path at p95 1 s | the chain p95 was 1.03 s at 300,000 sightings/s; the partition and fsync choice | open, with the load test |
-| Corpus census rest | class-1 kinds; `created_at` outside 2020-2039; messages over 512 KiB | open |
+| Write path at p95 1 s | is the chain p95 at most 1 s at 300,000 sightings/s (1.03 s measured on the probe), with the partition and fsync choice | open; the v0.2 load test answers it before the v0.2 close; a fail changes that choice before the freeze |
+| Corpus census rest | `created_at` outside 2020-2039; messages over 512 KiB (class-1 kinds: measured, `data.md#class-1`) | open |
 | Live `first_seen` in ms | the real cost per sighting (estimate +1.25 B) | open, needs live data |
 
 Before v0.3: reader CPU limits (R-27). Before v0.4, on live relays: alias test thresholds (R-30), write probe kind and AUTH (R-36).

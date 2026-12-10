@@ -154,7 +154,18 @@ Rules:
 
 - A page is `{"format", "items", "next", "plan", "as_of_ms"}` plus the fields of its resource ([Pagination](#pagination)). The CLI prints one page as one document; `--cursor` asks for the next page, and `--all` follows `next` and prints one page per line.
 - A resource document has no `ok` key: success is HTTP 2xx and exit 0. A failure is a `bigbrotr.problem/1` document on both surfaces: in the HTTP body, and on the stdout of the CLI with `--json` (the text for people goes to stderr, and the exit code stays the one of [cli.md#exit-codes](cli.md#exit-codes)).
-- Commands that are not resources (`doctor`, `init`, `config check`, `census status`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `migrate`) have their own documents, `bigbrotr.<command>/1`, defined in [cli.md](cli.md); only these carry `ok`.
+- Commands that are not resources have their own documents, `bigbrotr.<command>/1`, defined in [cli.md](cli.md); only these carry `ok`. The keys that tests read are fixed here too:
+
+| Schema | Command | Keys read by tests | Defined in |
+|---|---|---|---|
+| `bigbrotr.doctor/1` | `bigbrotr doctor` | `data.events`, `data.sightings`, `invariants` | [cli.md#doctor](cli.md#doctor) |
+| `bigbrotr.scrub/1` | `bigbrotr scrub` | `checked`, `bad` (count of bad rows), `bad_id`, `bad_sig`, `bad_ids` | [cli.md#short-commands](cli.md#short-commands) |
+| `bigbrotr.config.check/1` | `bigbrotr config check` | — | [config.md#config-check](config.md#config-check) |
+| `bigbrotr.census.status/1` | `bigbrotr census status` | — | [cli.md#census](cli.md#census) |
+| `bigbrotr.sql/1` | `bigbrotr sql` | — | [cli.md#sql](cli.md#sql) |
+| `bigbrotr.backup.list/1` | `bigbrotr backup list` | — | [cli.md#backup](cli.md#backup) |
+| `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
+| `bigbrotr.<command>/1` | `init`, `import`, `restore`, `prune`, `migrate` | — | [cli.md](cli.md) |
 - A test runs each CLI command of the table and the HTTP request on the same database and compares the two documents byte for byte, after the volatile keys (`as_of_ms`, `heartbeat_age_s`) are removed.
 
 Release: v0.3 (`status` from v0.2 on the CLI).
