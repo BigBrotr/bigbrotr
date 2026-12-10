@@ -2,86 +2,73 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BigBrotr Design</title>
-<link rel="icon" href="brand/svg/favicon.svg">
-<link rel="stylesheet" href="style/assets/style.css">
-<style>
-.hub { max-width: 1120px; margin: 0 auto; padding: 0 max(24px, env(safe-area-inset-right, 0px)) var(--space-9) max(24px, env(safe-area-inset-left, 0px)); }
-.hero { background: var(--bb-violet); color: var(--bb-cream); padding: var(--space-8) max(24px, env(safe-area-inset-left, 0px)) var(--space-7); }
-.hero .in { max-width: 1120px; margin: 0 auto; display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: var(--space-6); align-items: center; }
-.hero img { width: 150px; height: 150px; border-radius: 6px; box-shadow: 0 16px 48px rgba(10, 4, 20, 0.45); display: block; }
-.hero h1 { color: var(--bb-cream); margin: 0; font-size: clamp(40px, 6vw, 72px); }
-.hero p { color: var(--bb-cream); opacity: 0.9; margin: var(--space-2) 0 0; font-size: var(--text-lg); max-width: 60ch; }
-.hero .tag { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: var(--track-caps); text-transform: uppercase; opacity: 0.85; margin-bottom: var(--space-3); display: flex; align-items: center; gap: 10px; }
-.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--space-5); margin: var(--space-7) 0 var(--space-5); }
-.door { display: block; text-decoration: none; color: var(--ink); background: var(--surface); border: var(--hair) solid var(--line); border-radius: var(--radius-lg); padding: var(--space-6); transition: border-color var(--dur) var(--ease); }
-.door:hover { border-color: var(--accent); }
-.door h2 { margin: var(--space-2) 0 var(--space-2); }
-.door p { color: var(--ink-2); margin: 0 0 var(--space-4); }
-.door ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: var(--text-sm); }
-.door .go { display: inline-block; margin-top: var(--space-4); font-family: var(--font-display); font-weight: 650; color: var(--accent); }
-.door.now { margin-top: var(--space-7); border-color: var(--accent); }
-.door.now + .two { margin-top: var(--space-5); }
-.where { margin-top: var(--space-7); }
-@media (max-width: 640px) { .hero .in { grid-template-columns: minmax(0, 1fr); } .hero img { width: 96px; height: 96px; } }
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BigBrotr design</title>
+<meta name="description" content="The design of BigBrotr, the Nostr network observatory: how the product looks and how it is named.">
+<link rel="icon" href="study/system/mark/favicon.svg">
+<link rel="stylesheet" href="study/system/tokens.css">
+<link rel="stylesheet" href="study/system/base.css">
+<link rel="stylesheet" href="study/system/specimen.css">
+<link rel="stylesheet" href="study/system/overview.css">
 </head>
 <body>
-<header class="hero">
-  <div class="in">
-    <img src="brand/svg/mark.svg" alt="The BigBrotr logo">
+<header class="bar"><div class="in">
+  <a class="brand" href="index.html" aria-current="page"><svg xmlns="http://www.w3.org/2000/svg" viewBox="26 9 47 87" aria-hidden="true" focusable="false"><path fill="currentColor" d="M41 96H26.25C29.25 88.75 30 85.5 30 73.75C30 63.5 26 53.5 26 46.75C26 41.25 30.5 35.75 40 35.75C54 35.75 50.45 41.5 55.25 44.5C59.25 47 70.75 45.5 70.75 48.25C70.75 51 67.5 51.5 65 51.5C59 51.8 53 52.15 51 52.25C40.07 52.84 40.45 69.23 40.85 86.32C40.92 89.56 41 92.82 41 96ZM29.64 9.73 71.07 20.09C72.01 20.33 72.58 21.28 72.35 22.22C72.33 22.27 72.32 22.33 72.3 22.38C71.48 24.67 69.82 26.47 67.76 27.51L66.85 27.28C68.89 26.2 70.49 24.32 71.16 21.94C71.16 21.94 71.17 21.93 71.17 21.92C71.27 21.52 71.02 21.11 70.62 21.01L69.77 20.8C68.56 20.5 67.35 20.71 66.36 21.3L59.68 25.31C58.8 25.84 57.72 26.03 56.65 25.76L27.45 18.47C26.92 18.33 26.59 17.79 26.73 17.25L28.42 10.46C28.56 9.93 29.1 9.6 29.64 9.73ZM29.52 20.53 56.9 27.37C56.11 30.14 56.84 32.79 58.65 33.45C60.6 34.16 63.06 32.31 64.14 29.33C64.92 27.21 64.79 25.09 63.95 23.78L66.59 22.2C67.06 24.15 66.9 26.58 66.02 29.01C65.33 30.89 64.31 32.49 63.13 33.67L63.16 33.64C62.32 34.47 61.08 34.86 59.85 34.55L31.88 27.56C29.47 26.96 28 24.51 28.61 22.1L28.91 20.89C28.98 20.62 29.25 20.46 29.52 20.53ZM48.75 44.25C48.75 42.46 47.29 41 45.5 41C43.71 41 42.25 42.46 42.25 44.25C42.25 46.04 43.71 47.5 45.5 47.5C47.29 47.5 48.75 46.04 48.75 44.25ZM44.01 32.14C43.7 32.65 43.14 33 42.5 33H41.75V34.25H38.5V33H38C37.59 33 37.25 32.66 37.25 32.25V30.45ZM63.12 25.15C63.66 26.48 63.36 28.54 62.37 30.15C61.39 31.76 59.99 32.5 58.97 31.95C57.95 31.4 57.58 29.7 58.07 27.82C58.1 27.48 58.62 27.51 58.59 27.86C58.31 29.06 58.6 30.14 59.3 30.51C60.01 30.88 60.95 30.43 61.6 29.43C62.26 28.42 62.46 27.1 62.09 26.21C61.39 25.53 62.41 24.47 63.12 25.15Z"/></svg>BigBrotr</a>
+  <nav aria-label="Site"><a href="study/index.html">Specimen</a><a href="https://github.com/BigBrotr/bigbrotr/tree/main/docs/spec"><span class="l">Specification</span><span class="s">Spec</span></a><a href="https://github.com/BigBrotr/bigbrotr/blob/main/ROADMAP.md">Plan</a></nav>
+  <span class="end">design · stage 1</span>
+</div></header>
+<main class="page">
+  <div class="hero cover">
     <div>
-      <div class="tag"><span class="recdot blink" aria-hidden="true"></span>Design · December 2026 · before the code</div>
-      <h1>BigBrotr</h1>
-      <p>Nostr Network Observatory. Here is everything to decide before writing the code: how the product looks and how it works.</p>
+      <p class="over">BigBrotr · the Nostr network observatory · the design site</p>
+      <h1>The design of BigBrotr.</h1>
+      <p class="lede">This site shows how BigBrotr looks and how it is named: on the terminal, on the web, in charts and in the documents, and in the names of the command line, the HTTP API, SQL, the configuration, the metrics and the code.</p>
+      <p class="lede">What the product does and how it is built are not here. They are in the specification and the plan, in the repository.</p>
     </div>
-  </div>
-</header>
-<div class="hub">
-  <a class="door now" href="study/index.html">
-    <div class="eyebrow">Open now · for the owner to approve or correct</div>
-    <h2>The product design specimen (stage 1)</h2>
-    <p>One direction for the design of the product itself, shown on every surface for a small set of cases: the identity and the foundations, the terminal, the web interface, the data graphics, and the names and interfaces of the command line, the API, SQL, the configuration, the metrics and the code. When it is approved, it replaces the provisional design system of part 1.</p>
-    <ul><li>6 pages and a written spec with the decisions and the critique of the earlier material</li><li>it replaces the three style directions A, B and C</li></ul>
-    <span class="go">Open the specimen →</span>
-  </a>
-  <div class="two">
-    <a class="door" href="style/index.html">
-      <div class="eyebrow">Part 1 · the brand</div>
-      <h2>Design system</h2>
-      <p>The provisional <b>Viewfinder</b> style: the original logo as vector, colors with measured contrasts, typefaces, components, charts, terminal, web interface, documentation.</p>
-      <ul><li>7 pages</li><li>3 style choices to confirm (logo, name, theme)</li></ul>
-      <span class="go">Open the design system →</span>
-    </a>
-    <a class="door" href="preview/index.html">
-      <div class="eyebrow">Part 2 · the product</div>
-      <h2>Product preview</h2>
-      <p>The product before the code: what it does, how it works inside, how to configure and use it, how it is built. Each open choice has an id, the options and a recommendation.</p>
-      <ul><li>15 pages, from the vision to the releases</li><li>all choices collected on one page</li></ul>
-      <span class="go">Open the preview →</span>
-    </a>
-    <a class="door" href="plan/index.html">
-      <div class="eyebrow">Part 3 · the work</div>
-      <h2>Plan</h2>
-      <p>What happens next: the four owner decision sessions, the corpus studies, wave 1 and the release train in weeks after T0. What the project delivers: the content of a release, the surfaces and when they arrive, what lives outside the binary. The design review: what holds and what changes.</p>
-      <ul><li>3 pages: the plan, the deliverables and the design review</li><li>every choice id links to its page</li></ul>
-      <span class="go">Open the plan →</span>
-    </a>
+    <img class="cover-mark" src="study/system/mark/mark.svg" alt="The BigBrotr mark: an ostrich with a camera on its head">
   </div>
 
-  <section class="where">
-    <h2>Where it lives</h2>
-    <div class="tablewrap"><table class="t">
-      <thead><tr><th>Repository</th><th>Content</th><th>Visibility</th></tr></thead>
+  <section class="sec" id="state">
+    <h2><span class="n">1</span>Where the design is</h2>
+    <p class="lede">The design comes in two stages. Stage 1 sets one direction at real depth for a small set of cases. Stage 2 builds the full system from it.</p>
+    <div class="scroll-x"><table class="spec">
+      <thead><tr><th>Stage</th><th>State</th><th>What it holds</th></tr></thead>
       <tbody>
-        <tr><td class="mono">BigBrotr/bigbrotr</td><td>The product: the Rust code, its plan files and these design pages, in one repository.</td><td>public</td></tr>
-        <tr><td class="mono">BigBrotr/bigbrotr · design/</td><td>These pages: brand (<code>brand/</code>), tokens and components (<code>system/</code>), design system (<code>style/</code>), product preview (<code>preview/</code>), plan (<code>plan/</code>). Published at bigbrotr.github.io/bigbrotr.</td><td>public</td></tr>
-        <tr><td class="mono">BigBrotr/website</td><td>The current site (documentation of the Python version); to be rebuilt in this style when the product exists.</td><td>public</td></tr>
-        <tr><td class="mono">BigBrotr/bigbrotr-python</td><td>The Python implementation, archived with all its history.</td><td>public, archived</td></tr>
+        <tr><td>1 · the specimen</td><td class="state ok w"><i class="lens"></i>approved</td><td>One direction, "Plain Sight", on every surface of the product. Seven pages, the product pages as real documents, and a written spec with the rules and the decisions.</td></tr>
+        <tr><td>2 · the full system</td><td class="state unknown w"><i class="lens"></i>next</td><td>Every page and part that the product needs, in this direction, with templates so that pages cannot drift. This site is then rebuilt in it.</td></tr>
       </tbody>
     </table></div>
   </section>
-</div>
+
+  <section class="sec" id="specimen">
+    <h2><span class="n">2</span>The specimen</h2>
+    <p class="lede">Start at the <a href="study/index.html">overview</a>: the direction, its seven rules, one fact on every surface. Each page below goes into one surface.</p>
+    <div class="cards">
+      <a class="card-link" href="study/foundations.html"><img src="study/screens/study-thumb-foundations.webp" alt="" width="840" height="525"><b>Identity and foundations</b><span>The mark, the wordmark, colour with measured contrast, the two typefaces, the lens, the components and the rules of tone.</span></a>
+      <a class="card-link" href="study/terminal.html"><img src="study/screens/study-thumb-terminal.webp" alt="" width="840" height="525"><b>Terminal</b><span>What the <code>bigbrotr</code> command prints: sessions with colour, without colour and in ASCII; errors, refusals and output for scripts.</span></a>
+      <a class="card-link" href="study/web.html"><img src="study/screens/study-thumb-web.webp" alt="" width="840" height="525"><b>Web interface</b><span>The event, relay and status pages at 390 and 1400 px, light and dark; the empty, error and unknown states.</span></a>
+      <a class="card-link" href="study/data.html"><img src="study/screens/study-thumb-data.webp" alt="" width="840" height="525"><b>Data graphics</b><span>The chart forms that the product needs, drawn as the server draws them, and the measured palette.</span></a>
+      <a class="card-link" href="study/docs.html"><img src="study/screens/study-thumb-docs.webp" alt="" width="840" height="525"><b>Documents and API</b><span>A page of the documents site, the API reference, the error types and the README.</span></a>
+      <a class="card-link" href="study/names.html"><img src="study/screens/study-thumb-names.webp" alt="" width="840" height="525"><b>Names and interfaces</b><span>The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics, the logs and the Rust code.</span></a>
+    </div>
+    <p class="note">The product pages, as real HTML documents: <a href="study/product/index.html">overview</a>, <a href="study/product/relays.html">relays</a>, <a href="study/product/relay.html">relay</a>, <a href="study/product/event.html">event</a>, <a href="study/product/status.html">status</a>, <a href="study/product/docs-article.html">documents</a>, <a href="study/product/api-docs.html">API reference</a>. Every number on them is a mockup unless it is marked measured.</p>
+  </section>
+
+  <section class="sec" id="sources">
+    <h2><span class="n">3</span>Specification and plan</h2>
+    <p class="lede">These files are the sources of truth. Where a page of this site and one of them differ, the file wins.</p>
+    <div class="scroll-x"><table class="spec">
+      <thead><tr><th>File</th><th>What it holds</th></tr></thead>
+      <tbody>
+        <tr><td><a href="https://github.com/BigBrotr/bigbrotr/tree/main/docs/spec"><code>docs/spec/</code></a></td><td>The specification: what the product does, how it stores and shows data, its commands, API, configuration and deployment.</td></tr>
+        <tr><td><a href="https://github.com/BigBrotr/bigbrotr/blob/main/ROADMAP.md"><code>ROADMAP.md</code></a></td><td>The plan: the work in order, and what runs now.</td></tr>
+        <tr><td><a href="https://github.com/BigBrotr/bigbrotr/blob/main/DECISIONS.md"><code>DECISIONS.md</code></a></td><td>The decisions that are costly to reverse, each with its date and source.</td></tr>
+        <tr><td><a href="https://github.com/BigBrotr/bigbrotr/blob/main/design/study/SPEC.md"><code>design/study/SPEC.md</code></a></td><td>The written spec of the specimen: the rules of the design, the decisions with what was rejected, and what is not verified.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <footer class="foot"><span>BigBrotr design · the source is <a href="https://github.com/BigBrotr/bigbrotr/tree/main/design"><code>design/</code></a> in BigBrotr/bigbrotr · published on every merge to <code>main</code></span><span><a href="study/index.html">The specimen →</a></span></footer>
+</main>
 </body>
 </html>

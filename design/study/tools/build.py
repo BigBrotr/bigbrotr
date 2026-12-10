@@ -5,7 +5,7 @@ Run from the design/ folder:
     python3 study/tools/build.py          write the generated parts, then run every check
     python3 study/tools/build.py --check  run the checks only; exit 1 if one fails or a file is stale
 
-`python3 system/build.py --check` calls this script, so the site check covers the specimen.
+The Pages workflow and tools/gate run it with --check.
 
 Writes:
     study/system/tokens.json     every token per theme, and the measured contrast of every pair in PAIRS

@@ -44,4 +44,4 @@ text; `bigbrotr` only for the command, the crate and package names.
 ## Licence
 
 The logo and the name are the project's marks; the files are MIT-licensed with the rest of the
-repository. The fonts in `fonts/` (TTF, used to outline the wordmark) and in `../system/fonts/` (WOFF2, used by the pages) are under the SIL Open Font License 1.1. The licence files are beside them.
+repository. The fonts in `fonts/` (TTF, used to outline the wordmark and to render the share image) are under the SIL Open Font License 1.1. The licence files are beside them.

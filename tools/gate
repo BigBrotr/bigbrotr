@@ -44,7 +44,7 @@ fast() {
   cargo clippy --workspace --all-targets --locked -- -D warnings
   # No absolute home path in tracked files.
   if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
-  (cd design && python3 system/build.py --check > /dev/null)
+  (cd design && python3 study/tools/build.py --check > /dev/null)
 }
 
 engines() {
