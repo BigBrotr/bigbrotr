@@ -23,7 +23,7 @@ def first_start_block(on_home=False):
                                 f"{q('6.1', 'GB')} (computed need)"]),
         (_half(), [f"Connecting{SEP}{n(41)} of {n(50)} relays connected",
                    f"<code>wss://relay.primal.net</code>: TLS handshake, attempt {d(2)}"]),
-        (_half(), [f"History queued for {n(50)} relays{SEP}window from <code>since = \"all\"</code>",
+        (_half(), [f"History queued for {n(50)} relays{SEP}window from <code class=\"nowrap\">since = \"all\"</code>",
                    f"starts when live is stable (about {q(1, 'min')})"]),
         (W.mark("ok", "done"), [f"<code>census</code> running{SEP}open and read checks every {q(30, 'min')}{SEP}candidates from "
                                 "events are validated as they arrive"]),
@@ -42,7 +42,7 @@ def first_start_block(on_home=False):
                         f"<code>lean</code>{SEP}since <code>all</code>{SEP}memory <code>computed</code>", None, True),
                        ("From a terminal", "<code>bigbrotr status --watch</code>" + SEP + "<code>bigbrotr relay list</code>"
                         + SEP + "<code>bigbrotr config check</code>", None, True)])
-            + W.cap("No fake zeros: a count that is not known yet shows “—”."))
+            )
     head = "Welcome. Collection has started." if not on_home else "Collection has started"
     return W.block("first-start", head, body, aside=f"started {q(26, 's')} ago{SEP}refreshes every {q(10, 's')}",
                    source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True,
@@ -76,7 +76,7 @@ def sev(severity):
 
 
 def doc(name, anchor):
-    return f'<a href="{DOC}#{anchor}">alerts#{anchor}</a>'
+    return f'<a class="nowrap" href="{DOC}#{anchor}">{name}</a>'
 
 
 def title(sub=None):
@@ -93,7 +93,7 @@ def verdict_line(state, reason=None, why=None, fix=None):
     if why:
         out += f'<p class="verdict-why">{why}</p>'
     if fix:
-        out += '<p class="ways">Fix:' + "".join(f"<code>{W.esc(f)}</code>" for f in fix) + "</p>"
+        out += '<p class="ways">Ways forward:' + "".join(f"<code>{W.esc(f)}</code>" for f in fix) + "</p>"
     return out
 
 
@@ -130,8 +130,7 @@ DOWN_LAST = "10:36:40"         # the last tick that read ClickHouse
 def stale_block(bid, head, span=6):
     """A block of collect's status row when collect is stale: the words of web.md#states, never the last values
     as if they were current."""
-    body = W.say(W.unknown(f"no sign of life since {t(STALE_AT)}") + ". This block comes from the status row of "
-                 f"<code>collect</code>; its last row is from {t(STALE_AT)}, so its values are not shown as current.")
+    body = W.say(W.unknown("no sign of life"))
     return W.block(bid, head, body, aside="status row of <code>collect</code>", source=ROWS, span=span)
 
 
@@ -157,7 +156,8 @@ def lag_block(mode="ok"):
                 ["acknowledged → derived", q("0.9", "s"), "the read indexes have the rows"],
                 ["<b>receive → queryable, p95</b>", f"<b>{q('1.9', 's')}</b>",
                  f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}"]]
-    body = (W.table([W.C("Stage", "words"), W.C("Seconds", "num"), W.C("What it is", "words")], rows, form="plain", dense=True)
+    body = (W.table([W.C("Stage", "words"), W.C("Seconds", "num", r=True), W.C("What it is", "words", br=True)], rows,
+                    size="mid", dense=True)
             + W.cap("When receive → queryable grows, the stage at fault is the one that grows."))
     return W.block("lag", "Lag per stage", body, aside="status row of <code>collect</code>", source=ROWS, span=6)
 
@@ -240,13 +240,13 @@ def memory_block(mode="ok"):
     rows = []
     for s, u, l in MEM:
         if mode == "fail" and s == "collect":
-            rows.append([f"<code>{s}</code>", unk(f"since {t(STALE_AT)}"), q(l, "GB"), "–"])
+            rows.append([f"<code>{s}</code>", unk("unknown"), q(l, "GB"), unk("unknown")])
         else:
             rows.append([f"<code>{s}</code>", q(u, "GB"), q(l, "GB"), q(f"{float(u) / float(l) * 100:.0f}", "%")])
     body = (W.say(f"Budget {q(11, 'GB')} (<code>resources.memory</code>). The reading is cgroup "
                   "<code>memory.current</code>, not RSS.")
             + W.table([W.C("Service", "key"), W.C("Used", "num"), W.C("Limit", "num"), W.C("Of its limit", "num")], rows,
-                      form="plain", dense=True)
+                      dense=True)
             + facts([("oom_kill", f"{n(0)} since start", None)]))
     return W.block("memory", "Memory", body, aside="status rows", source=ROWS, span=6)
 
@@ -404,12 +404,12 @@ def store_down_body():
         ("Receive → queryable, p95", f"{q(330, 's')}", f"and growing: nothing acknowledged since {t('10:36:39')}"),
         ("Stored", W.big(1_284_090_118), f"events, last known at {t('10:36:00')}{SEP}{W.big(9_412_501_402)} sightings"),
     ]
-    note = W.notice("err", f"ClickHouse does not answer since {t(DOWN_SINCE)} ({q(5, 'min')} {q(29, 's')})",
+    note = W.notice("warn", f"ClickHouse does not answer since {t(DOWN_SINCE)} ({q(5, 'min')} {q(29, 's')})",
                     "This page reads PostgreSQL, so the roles and the alerts are current. The numbers of the record show "
                     "their last known value with its time. <code>collect</code> keeps reading and holds the closed epochs "
                     "in memory; it writes them when the engine answers.",
                     ways=["docker compose ps clickhouse", "docker compose logs clickhouse --tail 50", "bigbrotr doctor"],
-                    sr="Error")
+                    sr="Warning")
     firing = [["<code>LiveLagHigh</code>", sev("warn"), W.at("2026-12-09 10:41:41Z"), RULE["LiveLagHigh"],
                f"live p95 {q(330, 's')}",
                f"<code>bigbrotr status --stages</code> names the slow stage{SEP}{doc('LiveLagHigh', 'live-lag-high')}"]]
@@ -436,10 +436,12 @@ def fail_body():
         ["<code>BackupLate</code>", sev("warn"), W.at("2026-12-09 05:00:14Z"), RULE["BackupLate"],
          f"last backup {q(31, 'h')} ago",
          f"<code>bigbrotr backup run</code> shows the error{SEP}{doc('BackupLate', 'backup-late')}"]]
-    return (title()
+    note = W.notice("err", f"<code>collect</code>: no sign of life since {t(STALE_AT)}",
+                    "Its status row is older than 3 ticks. The blocks that come from that row show no value: its last "
+                    "values are not current.", sr="Error")
+    return (title() + note
             + summary("fail", "RoleDown",
-                      f"<code>collect</code> has written no status row since {t(STALE_AT)}: a stale role. Its last values "
-                      "are not shown as current.", ["docker compose ps", "docker compose logs collect"], figs=figs,
+                      f"a stale role: <code>collect</code>", ["docker compose ps", "docker compose logs collect"], figs=figs,
                       roles=f"{n(3)} of {n(4)}: {n(2)} running, {n(1)} idle{SEP}<code>collect</code> <code>stale</code>",
                       alerts=f"{n(2)} firing: {n(1)} <code>critical</code>, {n(1)} <code>warn</code>")
             + roles_block("fail")
@@ -458,11 +460,11 @@ def first_body():
          f"<code>{W.esc(S_LISTEN)}</code>{SEP}<code>private</code>"],
         ["<code>maintain</code>", W.lens("role_state", "idle"), W.at("2026-12-09 10:41:04Z"), f"{q(8, 's')} ago",
          f"next: <code>statistics</code> at {W.at('2026-12-10 00:30Z')}"]]
-    dash = "—"
-    figs = [("Relays live", d(dash), "the first EOSE has not come yet"),
-            ("New events per second", d(dash), "not known yet"),
-            ("Receive → queryable, p95", d(dash), "needs the first epoch"),
-            ("Stored", d(dash), "no events stored yet")]
+    nk = unk("not known yet")
+    figs = [("Relays live", nk, "the first EOSE has not come yet"),
+            ("New events per second", nk, "no event has arrived"),
+            ("Receive → queryable, p95", nk, "needs the first epoch"),
+            ("Stored", nk, "no events stored yet")]
     return (title() + first_start_block()
             + W.block("summary", "In numbers", W.figs(figs, "Status in short"),
                       source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True, when=W.at("2026-12-09 10:41:30Z")))

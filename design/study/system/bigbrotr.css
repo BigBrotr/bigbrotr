@@ -1389,6 +1389,8 @@ dl.facts + dl.facts.setup > dt:first-of-type, dl.facts + dl.facts.setup > dd:fir
 .block > .tbl + dl.facts, .block > p.say + dl.facts.setup, .block > .tbl + h4 { margin-top: var(--s-4); }
 /* the find form of the bar sits on the middle line of the bar, as the brand and the places */
 .bar .find { align-self: center; }
+/* a short state phrase in a cell holds together: the sign and its words never part */
+#lag .tbl td .state, #memory .tbl td .state { white-space: nowrap; }
 /* a command in a list of marks breaks on a phone, at its spaces first */
 .marks > li > div > p > code { white-space: normal; overflow-wrap: anywhere; }
 /* the login form: one field, the width of the measure */

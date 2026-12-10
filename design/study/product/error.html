@@ -31,15 +31,15 @@
   <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42:10Z</span></span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
 </section>
 <section class="block c-6" id="next" aria-labelledby="h-next">
-  <div class="head"><h2 id="h-next">What to do</h2></div>
-  <ul class="marks"><li><span class="m">1</span><div><p><a href="events.html">Load this page again</a> in a minute. Nothing else is needed when ClickHouse comes back.</p></div></li><li><span class="m">2</span><div><p>If you run this installation, see why:</p><p class="why"><code>docker compose logs clickhouse --tail 50</code></p><p class="why"><code>bigbrotr doctor</code></p></div></li></ul>
+  <div class="head"><h2 id="h-next">Ways forward</h2></div>
+  <p class="say"><a href="events.html">Load this page again</a> in a minute. Nothing else is needed when ClickHouse comes back.</p><p class="ways">If you run this installation, see why:<code>docker compose logs clickhouse --tail 50</code><code>bigbrotr doctor</code></p>
 </section>
 </div><section class="block" id="problem" aria-labelledby="h-problem">
   <div class="head"><h2 id="h-problem">The same answer as JSON</h2><span class="aside"><code>application/problem+json</code></span></div>
   <pre class="code" data-lang="json">{
   &quot;format&quot;: &quot;bigbrotr.problem/1&quot;,
   &quot;type&quot;: &quot;/docs/problems#store-unavailable&quot;,
-  &quot;title&quot;: &quot;ClickHouse does not answer&quot;,
+  &quot;title&quot;: &quot;Cannot reach ClickHouse&quot;,
   &quot;status&quot;: 503,
   &quot;detail&quot;: &quot;ClickHouse does not answer since 2026-12-09T10:36:41Z&quot;,
   &quot;fix&quot;: [
