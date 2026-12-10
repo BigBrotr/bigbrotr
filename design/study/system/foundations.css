@@ -7,7 +7,7 @@
 
 table.contrast { font-size: var(--text-sm); margin-top: 0; }
 table.contrast td, table.contrast th { padding-top: 4px; padding-bottom: 4px; }
-table.contrast td:first-child { white-space: nowrap; }   /* the chip and the name of a token never part */
+table.contrast td:first-child, table.contrast td:nth-child(6) { white-space: nowrap; }   /* a chip and its token, a sign and its word, never part */
 table.contrast td:nth-child(3) { color: var(--muted); }
 table.contrast td.pass, table.contrast td.fail { white-space: nowrap; font-family: var(--font-mono); }
 table.contrast td.each { color: var(--muted); white-space: normal; }

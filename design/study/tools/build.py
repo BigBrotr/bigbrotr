@@ -70,7 +70,7 @@ PAIRS = [
     ("on-accent", ["accent", "accent-strong"], TEXT, "text on the one filled button"),
     ("ok", ["bg", "surface", "well", "ok-soft"], TEXT, "the lens and the mark of: seen, ok, active"),
     ("warn", ["bg", "surface", "well", "warn-soft"], TEXT, "the lens and the mark of: flaky, interrupted, warning"),
-    ("err", ["bg", "surface", "well", "err-soft"], TEXT, "the lens and the mark of: not_seen, down, error"),
+    ("err", ["bg", "surface", "well", "err-soft"], TEXT, "the ring of down and fail, the mark of an error"),
     ("line-strong", ["bg", "surface", "well"], MARK, "control borders, table head rule, the hatch"),
     ("bar-ink", ["bar-bg"], TEXT, "the bar: name and current place"),
     ("bar-muted", ["bar-bg"], TEXT, "the bar: other places"),
@@ -160,7 +160,9 @@ def contrast_table(rows):
         low = min(g["ratio"] for g in group)
         floor = group[0]["floor"]
         ok = low >= floor
-        each = " · ".join(f'<span class="nowrap">{g["ground"]} <b>{g["ratio"]:.2f}</b></span>' for g in group)
+        # the separator stays with the pair before it, so no line starts with it
+        each = " ".join(f'<span class="nowrap">{g["ground"]} <b>{g["ratio"]:.2f}</b>{" ·" if i < len(group) - 1 else ""}</span>'
+                        for i, g in enumerate(group))
         out.append(
             f'<tr><td><i class="chip" style="background:var(--{token})"></i><code>--{token}</code></td>'
             f'<td class="d">{group[0]["value"]}</td><td>{group[0]["use"]}</td>'
