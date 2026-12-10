@@ -50,7 +50,7 @@ Decides: C-DATA-1, R-01
 | Canonical relay | The relay that an address counts as: itself, or the relay it is an alias of. Applied at read time from the relay map ([#canonical](#canonical)); never written into a sighting. |
 | `day(created_at)` | `toDate(toDateTime(least(created_at, 4294967295)))`. |
 | Times of arrival | `DateTime64(3)`, UTC, milliseconds. |
-| Codecs | Every column of a large table names its codec. The server default (LZ4) is used only on small tables. |
+| Codecs | Every column of a record table names its codec: a measured one, or `CODEC(LZ4)` (the default) with its reason ([#codec-rule](#codec-rule)). A derived table may use the default. |
 | Storage policies | `record` (fsync, the redundant pool in production) and `derived` (rebuilt tables; fsync per table, [#engines](#engines)). On a one-disk install both policies point to the same disk. |
 
 Release: v0.1
@@ -66,7 +66,7 @@ Decides: —
 | `sightings` | ClickHouse | record | the address of relay R served or announced event E; first time, by method and source | 9.69 per canonical relay; 23.08 per address (measured, test corpus) | 52.1 (measured, one row per canonical relay); 69.3 (measured, one row per address) | v0.1 |
 | `sessions` | ClickHouse | record | one request to one relay: method, access, window, outcome | ≪ 1 | 15 in total with the census tables (estimate) | v0.1 |
 | `samples` | ClickHouse | record | one id that a spot check asked a relay again, with why and what the relay did ([#samples](#samples)) | ≪ 1 | about 4 at 1,000 NIP-77 relays and 10 M events a day (estimate) | v0.3 |
-| `transitions`, `retention` | ClickHouse | record | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit session | not measured | not measured | v0.5 |
+| `transitions`, `retention` | ClickHouse | record | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit session | not measured | not measured | v0.4 (`retention`, empty until v0.5), v0.5 |
 | `relays`, `hosts` | ClickHouse | record | copy of a registry row | — | — | v0.1, v0.3 |
 | `relay_state_log` | ClickHouse, PostgreSQL | record | one change of state or health of a relay | — | — | v0.3 |
 | `relay_canon` | ClickHouse | record | one version of the canonical relay of one address ([#canonical](#canonical)) | — | — | v0.3 |
@@ -284,29 +284,29 @@ Decides: C-DATA-6, C-DATA-7, C-DATA-8, C-DATA-9, R-04, R-05, R-11, R-15, R-17, R
 
 ```sql
 CREATE TABLE bigbrotr.sessions (
-  id      UInt64,                                   -- PostgreSQL sequence session_id, never reused
-  relay   UInt32,
-  access  Enum8('anon' = 1, 'auth' = 2),
-  method  Enum8('live' = 1, 'req' = 2, 'neg' = 3),
+  id      UInt64 CODEC(LZ4),                        -- PostgreSQL sequence session_id, never reused
+  relay   UInt32 CODEC(LZ4),
+  access  Enum8('anon' = 1, 'auth' = 2) CODEC(LZ4),
+  method  Enum8('live' = 1, 'req' = 2, 'neg' = 3) CODEC(LZ4),
   filter  String CODEC(ZSTD(3)),                    -- the filter as JSON, with the kinds the config skips
-  t_from  UInt64,                                   -- created_at window, req and neg
-  t_to    UInt64,
-  started DateTime64(3),                            -- arrival window, live
-  ended   DateTime64(3),
-  found   UInt64,                                   -- copies or ids found
-  missing UInt64,                                   -- ids announced and never served
-  remote_ids UInt64,                                -- neg: size of the relay's set for the window; 0 for req and live
-  bytes    UInt64,                                  -- bytes received in the session
-  messages UInt64,                                  -- relay messages received
-  pages    UInt32,                                  -- REQ pages or NEG-MSG rounds
-  rejected Map(LowCardinality(String), UInt32),     -- copies not stored, by reason: reject reasons (too_large:<kind> per kind), skipped, out_of_filter
+  t_from  UInt64 CODEC(LZ4),                        -- created_at window, req and neg
+  t_to    UInt64 CODEC(LZ4),
+  started DateTime64(3) CODEC(LZ4),                 -- arrival window, live
+  ended   DateTime64(3) CODEC(LZ4),
+  found   UInt64 CODEC(LZ4),                        -- copies or ids found
+  missing UInt64 CODEC(LZ4),                        -- ids announced and never served
+  remote_ids UInt64 CODEC(LZ4),                     -- neg: size of the relay's set for the window; 0 for req and live
+  bytes    UInt64 CODEC(LZ4),                       -- bytes received in the session
+  messages UInt64 CODEC(LZ4),                       -- relay messages received
+  pages    UInt32 CODEC(LZ4),                       -- REQ pages or NEG-MSG rounds
+  rejected Map(LowCardinality(String), UInt32) CODEC(LZ4), -- copies not stored, by reason: reject reasons (too_large:<kind> per kind), skipped, out_of_filter
   unserved Array(FixedString(32)) CODEC(ZSTD(3)),   -- up to 100 ids announced and never served (neg)
-  tls     Enum8('none' = 0, 'verified' = 1),        -- ws, or wss with a valid chain
+  tls     Enum8('none' = 0, 'verified' = 1) CODEC(LZ4), -- ws, or wss with a valid chain
   status  Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
-                'budget' = 9, 'inconsistent' = 10),
-  compared UInt64 DEFAULT 0,                        -- neg audit: ids of the local set compared (v0.5)
-  missing_known UInt64 DEFAULT 0                    -- req: known ids of the walked stretches that the walk did not return (v0.3)
+                'budget' = 9, 'inconsistent' = 10) CODEC(LZ4),
+  compared UInt64 DEFAULT 0 CODEC(LZ4),             -- neg audit: ids of the local set compared (v0.5)
+  missing_known UInt64 DEFAULT 0 CODEC(LZ4)         -- req: known ids of the walked stretches that the walk did not return (v0.3)
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (relay, method, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
@@ -343,7 +343,7 @@ CREATE TABLE bigbrotr.retention (
   relay   UInt32         CODEC(ZSTD(3)),
   at      DateTime64(3)  CODEC(ZSTD(3)),   -- end of the session
   session UInt64         CODEC(ZSTD(3)),
-  access  Enum8('anon' = 1, 'auth' = 2),
+  access  Enum8('anon' = 1, 'auth' = 2) CODEC(LZ4),
   t_from  UInt64         CODEC(ZSTD(3)),   -- start of the audited window
   t_min   UInt64         CODEC(ZSTD(3)),   -- the relay holds nothing with created_at in [t_from, t_min)
   n       UInt64         CODEC(ZSTD(3))    -- ids of the local set in [t_from, t_min): gone since the last horizon
@@ -378,9 +378,9 @@ Rules:
 - The oldest event observed on a relay does not prove when the relay started to serve it, and a `gone` or a horizon does not prove when it stopped. Both are bounds.
 - A `gone` row is not a loss. A relay may drop an older version, a deleted, vanished or expired event, and events past its retention. The statistics job classes every `gone` row and every `retention` row by removal cause; only the cause `unexplained` is called loss ([statistics.md#removal-causes](statistics.md#removal-causes)).
 
-Neither table is created before v0.5. Both are settled at the v0.5 close and frozen at v1.0 ([#freeze](#freeze)). The study "transitions per sighting on 20 live relays for 14 days", with the audit code of v0.2, runs in parallel and gates nothing; a result that changes either table arrives before v1.0 as a plan pull request. The audit writes the size of the local set it compared in `sessions.compared`, the denominator of the removal statistics ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
+`retention` is created at v0.4, because two v0.4 tests hold a retention horizon in their fixtures (`coverage_tables_equal_sessions`, `outbox_share_direct`, [statistics.md#claim-tests](statistics.md#claim-tests)); it stays empty in an installation until the audit of v0.5 writes rows. `transitions` is created at v0.5. Both are settled at the v0.5 close and frozen at v1.0 ([#freeze](#freeze)). The study "transitions per sighting on 20 live relays for 14 days", with the audit code of v0.2, runs in parallel and gates nothing; a result that changes either table arrives before v1.0 as a plan pull request. The audit writes the size of the local set it compared in `sessions.compared`, the denominator of the removal statistics ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
-Release: v0.5
+Release: v0.4 (the `retention` table, empty until v0.5); v0.5 (`transitions`, the rows of both)
 
 Decides: —
 
@@ -396,8 +396,8 @@ CREATE TABLE bigbrotr.samples (
   id         FixedString(32) CODEC(ZSTD(3)),
   created_at UInt64          CODEC(ZSTD(3)),   -- of the event, for joins on the sightings key head
   kind       UInt16          CODEC(ZSTD(3)),
-  claim      Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4),
-  outcome    Enum8('served' = 1, 'not_served' = 2, 'not_checkable' = 3),
+  claim      Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4) CODEC(LZ4),
+  outcome    Enum8('served' = 1, 'not_served' = 2, 'not_checkable' = 3) CODEC(LZ4),
   asked_at   DateTime64(3)   CODEC(ZSTD(3)),   -- the last request for the id
   ins        UInt16          CODEC(ZSTD(3))    -- insert day of the epoch that wrote the row
 ) ENGINE = ReplacingMergeTree
@@ -467,36 +467,36 @@ The identity lives in PostgreSQL ([#postgresql](#postgresql)). ClickHouse keeps 
 
 ```sql
 CREATE TABLE bigbrotr.relays (
-  id           UInt32,
-  url          String,                     -- canonical URL with its path
-  network      Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5),
-  host         UInt32,                     -- 0 for import pseudo relays
-  norm_version UInt8,                      -- version of the URL rules
-  secret_path  UInt8,                      -- 1: the URL holds a secret path; never published
-  discovered_at     DateTime64(3),         -- copies of the registry discovery columns
-  discovered_source LowCardinality(String)
+  id           UInt32 CODEC(LZ4),
+  url          String CODEC(LZ4),          -- canonical URL with its path
+  network      Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) CODEC(LZ4),
+  host         UInt32 CODEC(LZ4),          -- 0 for import pseudo relays
+  norm_version UInt8 CODEC(LZ4),           -- version of the URL rules
+  secret_path  UInt8 CODEC(LZ4),           -- 1: the URL holds a secret path; never published
+  discovered_at     DateTime64(3) CODEC(LZ4), -- copies of the registry discovery columns
+  discovered_source LowCardinality(String) CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.hosts (
-  id      UInt32,
-  name    String,                          -- lower case, IDN in punycode
-  network Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4)
+  id      UInt32 CODEC(LZ4),
+  name    String CODEC(LZ4),               -- lower case, IDN in punycode
+  network Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4) CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- Copy of the PostgreSQL relay_state_log: one row per change of state, health or round outcome
 CREATE TABLE bigbrotr.relay_state_log (
-  relay      UInt32,
-  at         DateTime64(3),
-  from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4),
-  to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4),
-  health     Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4),  -- after the change
+  relay      UInt32 CODEC(LZ4),
+  at         DateTime64(3) CODEC(LZ4),
+  from_state Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
+  to_state   Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) CODEC(LZ4),
+  health     Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) CODEC(LZ4), -- after the change
   round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
-                      'refused' = 4, 'unknown' = 5),  -- outcome of the round that wrote the row ('' when no round did)
-  alias_of   UInt32,                       -- 0 unless to_state = 'alias'
-  reason     LowCardinality(String),       -- e.g. 'validated', 'alias-test', 'down-7d', 'refused-30d', 'relay-block', 'round'
-  round      UInt32                        -- 0 when not from a census round
+                      'refused' = 4, 'unknown' = 5) CODEC(LZ4), -- outcome of the round that wrote the row ('' when no round did)
+  alias_of   UInt32 CODEC(LZ4),            -- 0 unless to_state = 'alias'
+  reason     LowCardinality(String) CODEC(LZ4), -- e.g. 'validated', 'alias-test', 'down-7d', 'refused-30d', 'relay-block', 'round'
+  round      UInt32 CODEC(LZ4)             -- 0 when not from a census round
 ) ENGINE = MergeTree ORDER BY (relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
@@ -515,11 +515,11 @@ A sighting names the address that produced it. Which relay that address counts a
 ```sql
 -- One row per change: from version `version` on, address `relay` counts as `canonical`
 CREATE TABLE bigbrotr.relay_canon (
-  relay     UInt32,
-  canonical UInt32,                         -- = relay when the address is not an alias
-  version   UInt32,                         -- map version; +1 at each reload that changes a row
-  at        DateTime64(3),
-  reason    LowCardinality(String)          -- e.g. 'alias-test', 'alias-retest', 'import:12', 'operator'
+  relay     UInt32 CODEC(LZ4),
+  canonical UInt32 CODEC(LZ4),              -- = relay when the address is not an alias
+  version   UInt32 CODEC(LZ4),              -- map version; +1 at each reload that changes a row
+  at        DateTime64(3) CODEC(LZ4),
+  reason    LowCardinality(String) CODEC(LZ4) -- e.g. 'alias-test', 'alias-retest', 'import:12', 'operator'
 ) ENGINE = MergeTree ORDER BY (relay, version)   -- every version stays
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
@@ -559,43 +559,57 @@ Decides: —
 ```sql
 -- One row per collect start or configuration reload
 CREATE TABLE bigbrotr.config_log (
-  at          DateTime64(3),
-  config_hash FixedString(32),             -- sha256 of the normalized [collect] table
-  provenance  Enum8('all' = 1, 'off' = 2),
+  at          DateTime64(3) CODEC(LZ4),
+  config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
+  provenance  Enum8('all' = 1, 'off' = 2) CODEC(LZ4),
   levels      String CODEC(ZSTD(3))        -- the effective level per kind rule, as JSON
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- One row per prune or keep action
+-- One row per prune or keep action; a new version of the row after each step (#prune-restart)
 CREATE TABLE bigbrotr.prune_log (
-  at         DateTime64(3),
+  id         UInt64 CODEC(LZ4),            -- the PostgreSQL sequence prune_id, never reused
+  at         DateTime64(3) CODEC(LZ4),     -- start of the action
   what       Enum8('months' = 1, 'provenance' = 2, 'kind' = 3, 'author' = 4, 'id' = 5,
-                   'keep' = 6, 'import' = 7, 'level' = 8),
-  arg        String,                       -- months, kind list, pubkey, id list, import id or target level, as JSON
-  tables     Array(LowCardinality(String)),
-  rows       UInt64
-) ENGINE = MergeTree ORDER BY at
+                   'keep' = 6, 'import' = 7, 'level' = 8) CODEC(LZ4),
+  arg        String CODEC(ZSTD(3)),        -- months, kind list, pubkey, id list, import id or target level, as JSON
+  tables     Array(LowCardinality(String)) CODEC(LZ4),
+  state      Enum8('running' = 1, 'done' = 2) CODEC(LZ4),
+  step       UInt8 CODEC(LZ4),             -- the last step finished: 0 to 3
+  rows       UInt64 CODEC(LZ4),            -- rows removed, counted as each step ends
+  updated    DateTime64(3) CODEC(LZ4)      -- the version: the time this row was written
+) ENGINE = ReplacingMergeTree(updated) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- The keys of the events that one prune action removes, written before any delete (#prune-restart)
+CREATE TABLE bigbrotr.prune_keys (
+  run        UInt64,                       -- prune_log.id
+  created_at UInt64           CODEC(Delta, ZSTD(3)),
+  id         FixedString(32)  CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
+SETTINGS storage_policy = 'derived';
 
 -- One row per import run
 CREATE TABLE bigbrotr.imports (
-  id        UInt16,                        -- the src value of its sightings; PostgreSQL sequence import_id, never reused
-  job       UInt64,                        -- the PostgreSQL job id (job name import:<id>)
-  source    String,                        -- e.g. 'jsonl:v0l-2026-03', 'export:<instance>'
-  format    Enum8('jsonl' = 1, 'export' = 2),
-  relay     UInt32,                        -- pseudo relay of the source; 0 if every row names a real address
-  alias_map String,                        -- name of the alias decisions the import brought (e.g. 'export:<instance>:canon-14'), '' if none
-  started   DateTime64(3),
-  ended     DateTime64(3),
-  events    UInt64,
-  sightings UInt64
+  id        UInt16 CODEC(LZ4),             -- the src value of its sightings; PostgreSQL sequence import_id, never reused
+  job       UInt64 CODEC(LZ4),             -- the PostgreSQL job id (job name import:<id>)
+  source    String CODEC(LZ4),             -- e.g. 'jsonl:v0l-2026-03', 'export:<instance>'
+  format    Enum8('jsonl' = 1, 'export' = 2) CODEC(LZ4),
+  relay     UInt32 CODEC(LZ4),             -- pseudo relay of the source; 0 if every row names a real address
+  alias_map String CODEC(LZ4),             -- name of the alias decisions the import brought (e.g. 'export:<instance>:canon-14'), '' if none
+  started   DateTime64(3) CODEC(LZ4),
+  ended     DateTime64(3) CODEC(LZ4),
+  events    UInt64 CODEC(LZ4),
+  sightings UInt64 CODEC(LZ4),
+  not_verifiable UInt64 CODEC(LZ4),        -- lean and meta rows imported as the source states them (no id or signature check)
+  rejected  UInt64 CODEC(LZ4)              -- rows that failed admission, written to rejects/
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
 
-`config_log` lets every surface tell "this kind was `skip`" or "provenance was off" from "nothing was there". `prune_log` lets `doctor`, the presence rule and the views tell removed data from missing data ([#presence](#presence)). `imports.id` is a `UInt16` because it is the `src` of the import's sightings: an installation has at most 65,535 import runs.
+`config_log` lets every surface tell "this kind was `skip`" or "provenance was off" from "nothing was there". `prune_log` lets `doctor`, the presence rule and the views tell removed data from missing data ([#presence](#presence)); readers read it with `FINAL`, and a `running` row already marks its windows removed. `prune_keys` is a working table: a run deletes its rows when it ends. `imports.id` is a `UInt16` because it is the `src` of the import's sightings: an installation has at most 65,535 import runs.
 
-Release: `config_log` v0.1; `prune_log` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports` v0.4
+Release: `config_log` v0.1; `prune_log` and `prune_keys` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports` v0.4
 
 Decides: R-15
 
@@ -606,134 +620,134 @@ The census measures each fact at its own level: DNS and TLS once per host, netwo
 
 ```sql
 CREATE TABLE bigbrotr.rounds (
-  round    UInt32,
-  monitor  UInt16,                              -- vantage id of this census: 1 (one census per database)
-  started  DateTime64(3),
-  finished DateTime64(3),
-  canary   Enum8('ok' = 1, 'fail' = 2),
-  status   Enum8('ok' = 1, 'unknown' = 2),      -- unknown: the canary failed; nothing is relay evidence
-  subjects UInt32,
-  families Enum8('' = 0, 'v4' = 4, 'v6' = 6, 'v4v6' = 10),  -- address families whose canary passed
-  vantage  LowCardinality(String),              -- 2-character geohash of the vantage; '' = unknown or turned off
-  vantage_asn Nullable(UInt32)                  -- AS number of the egress address (asn_database); never the address
+  round    UInt32 CODEC(LZ4),
+  monitor  UInt16 CODEC(LZ4),                   -- vantage id of this census: 1 (one census per database)
+  started  DateTime64(3) CODEC(LZ4),
+  finished DateTime64(3) CODEC(LZ4),
+  canary   Enum8('ok' = 1, 'fail' = 2) CODEC(LZ4),
+  status   Enum8('ok' = 1, 'unknown' = 2) CODEC(LZ4), -- unknown: the canary failed; nothing is relay evidence
+  subjects UInt32 CODEC(LZ4),
+  families Enum8('' = 0, 'v4' = 4, 'v6' = 6, 'v4v6' = 10) CODEC(LZ4), -- address families whose canary passed
+  vantage  LowCardinality(String) CODEC(LZ4),   -- 2-character geohash of the vantage; '' = unknown or turned off
+  vantage_asn Nullable(UInt32) CODEC(LZ4)       -- AS number of the egress address (asn_database); never the address
 ) ENGINE = MergeTree ORDER BY round
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.checks (
   type   Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5,
                'dns' = 6, 'ssl' = 7, 'net' = 8, 'geo' = 9, 'stored' = 10, 'retained' = 11,
-               'live' = 12),                     -- live: written by collect only
-  host   UInt32,                                 -- always set
-  relay  UInt32,                                 -- 0 for host and address checks (dns, ssl, net, geo)
-  at     DateTime64(3),                          -- start of the check
-  port   UInt16,                                 -- ssl: the port of the handshake; 0 otherwise
-  round  UInt32,                                 -- 0 for a row of collect
-  monitor UInt16,                                -- vantage id of this census
-  method UInt8,                                  -- version of the check definition: census from 1 (census-v1 = 1),
+               'live' = 12) CODEC(LZ4),          -- live: written by collect only
+  host   UInt32 CODEC(LZ4),                      -- always set
+  relay  UInt32 CODEC(LZ4),                      -- 0 for host and address checks (dns, ssl, net, geo)
+  at     DateTime64(3) CODEC(LZ4),               -- start of the check
+  port   UInt16 CODEC(LZ4),                      -- ssl: the port of the handshake; 0 otherwise
+  round  UInt32 CODEC(LZ4),                      -- 0 for a row of collect
+  monitor UInt16 CODEC(LZ4),                     -- vantage id of this census
+  method UInt8 CODEC(LZ4),                       -- version of the check definition: census from 1 (census-v1 = 1),
                                                  -- collect from 128 (collect-v1 = 128)
-  status Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4),
+  status Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) CODEC(LZ4),
   reason Enum8('' = 0, 'timeout' = 1, 'dns' = 2, 'port-closed' = 3, 'unreachable' = 4, 'tls' = 5,
                'http' = 6, 'protocol' = 7, 'auth-required' = 8, 'payment-required' = 9, 'pow' = 10,
                'restricted' = 11, 'blocked' = 12, 'rate-limited' = 13, 'invalid' = 14,
                'duplicate' = 15, 'error' = 16, 'disabled' = 17, 'not-applicable' = 18,
                'no-database' = 19, 'dependency' = 20, 'monitor' = 21, 'missing' = 22,
                'replaced' = 23, 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26,
-               'unsupported' = 27),           -- the closed list of census.md#check-result
-  reason_text LowCardinality(String),            -- raw text, URL and IP replaced, at most 200 chars
-  http_status Nullable(UInt16),
-  ms          Nullable(UInt32),                  -- open: TCP connect start to upgrade (no DNS); read: REQ to first
+               'unsupported' = 27) CODEC(LZ4), -- the closed list of census.md#check-result
+  reason_text LowCardinality(String) CODEC(LZ4), -- raw text, URL and IP replaced, at most 200 chars
+  http_status Nullable(UInt16) CODEC(LZ4),
+  ms          Nullable(UInt32) CODEC(LZ4),       -- open: TCP connect start to upgrade (no DNS); read: REQ to first
                                                  -- EVENT or EOSE; write: EVENT to OK; nip11: GET; dns; ssl: handshake
-  dns_ms      Nullable(UInt32),                  -- open: the phases; NULL when not reached or not used
-  tcp_ms      Nullable(UInt32),
-  tls_ms      Nullable(UInt32),
-  upgrade_ms  Nullable(UInt32),
-  family      Nullable(Enum8('v4' = 4, 'v6' = 6)),
-  ip          Nullable(IPv6),                    -- address used (v4 mapped)
+  dns_ms      Nullable(UInt32) CODEC(LZ4),       -- open: the phases; NULL when not reached or not used
+  tcp_ms      Nullable(UInt32) CODEC(LZ4),
+  tls_ms      Nullable(UInt32) CODEC(LZ4),
+  upgrade_ms  Nullable(UInt32) CODEC(LZ4),
+  family      Nullable(Enum8('v4' = 4, 'v6' = 6)) CODEC(LZ4),
+  ip          Nullable(IPv6) CODEC(LZ4),         -- address used (v4 mapped)
   tcp_v4      Enum8('' = 0, 'ok' = 1, 'not-tried' = 2, 'timeout' = 3, 'port-closed' = 4,
-                    'unreachable' = 5, 'monitor' = 6),  -- open of the census: TCP outcome per family;
+                    'unreachable' = 5, 'monitor' = 6) CODEC(LZ4), -- open of the census: TCP outcome per family;
   tcp_v6      Enum8('' = 0, 'ok' = 1, 'not-tried' = 2, 'timeout' = 3, 'port-closed' = 4,
-                    'unreachable' = 5, 'monitor' = 6),  -- '' = no address of that family
-  cdn         LowCardinality(String),            -- open: provider when the address is in the CDN ranges; '' otherwise
-  host_sockets UInt16,                           -- open: sockets of this installation open to the host at the start
-  retry_after LowCardinality(Nullable(String)),  -- open, answer other than 101: kept headers, at most 64 chars
-  cf_mitigated LowCardinality(Nullable(String)),
-  via         LowCardinality(Nullable(String)),
-  auth_challenge UInt8,                          -- read: 1 when an AUTH challenge arrived
-  events      Nullable(UInt32),                  -- read: events before EOSE (0 = empty relay, still ok);
+                    'unreachable' = 5, 'monitor' = 6) CODEC(LZ4), -- '' = no address of that family
+  cdn         LowCardinality(String) CODEC(LZ4), -- open: provider when the address is in the CDN ranges; '' otherwise
+  host_sockets UInt16 CODEC(LZ4),                -- open: sockets of this installation open to the host at the start
+  retry_after LowCardinality(Nullable(String)) CODEC(LZ4), -- open, answer other than 101: kept headers, at most 64 chars
+  cf_mitigated LowCardinality(Nullable(String)) CODEC(LZ4),
+  via         LowCardinality(Nullable(String)) CODEC(LZ4),
+  auth_challenge UInt8 CODEC(LZ4),               -- read: 1 when an AUTH challenge arrived
+  events      Nullable(UInt32) CODEC(LZ4),       -- read: events before EOSE (0 = empty relay, still ok);
                                                  -- live: EVENT messages in the bucket
-  last_at     Nullable(DateTime64(3)),           -- live: last message or pong of the bucket (at = the first)
-  doc         Nullable(FixedString(32)),         -- nip11: sha256 of the raw body -> docs
-  doc_norm    Nullable(FixedString(32)),         -- nip11: hash without volatile fields (change detection)
-  server      LowCardinality(Nullable(String)),  -- http, and open with an answer other than 101: Server header
-  a           Array(IPv4),                       -- dns, sorted
-  aaaa        Array(IPv6),
-  cname       Nullable(String),
-  ns          Array(String),
-  ptr         Nullable(String),
-  cert        Nullable(FixedString(32)),         -- ssl: fingerprint -> certs
+  last_at     Nullable(DateTime64(3)) CODEC(LZ4), -- live: last message or pong of the bucket (at = the first)
+  doc         Nullable(FixedString(32)) CODEC(LZ4), -- nip11: sha256 of the raw body -> docs
+  doc_norm    Nullable(FixedString(32)) CODEC(LZ4), -- nip11: hash without volatile fields (change detection)
+  server      LowCardinality(Nullable(String)) CODEC(LZ4), -- http, and open with an answer other than 101: Server header
+  a           Array(IPv4) CODEC(LZ4),            -- dns, sorted
+  aaaa        Array(IPv6) CODEC(LZ4),
+  cname       Nullable(String) CODEC(LZ4),
+  ns          Array(String) CODEC(LZ4),
+  ptr         Nullable(String) CODEC(LZ4),
+  cert        Nullable(FixedString(32)) CODEC(LZ4), -- ssl: fingerprint -> certs
   verify      Enum8('' = 0, 'ok' = 1, 'expired' = 2, 'not-yet-valid' = 3, 'hostname' = 4,
                     'untrusted' = 5, 'self-signed' = 6, 'incomplete-chain' = 7, 'revoked' = 8,
-                    'error' = 9),
-  tls_version LowCardinality(Nullable(String)),
-  ip_edition  LowCardinality(Nullable(String)),  -- net, geo: edition of the address database -> ip_info
-  probe_event Nullable(FixedString(32)),         -- write, stored, retained: id of the probe event
-  probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2),
-  probe_age_s Nullable(UInt32)                   -- retained: age of the previous probe event
+                    'error' = 9) CODEC(LZ4),
+  tls_version LowCardinality(Nullable(String)) CODEC(LZ4),
+  ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
+  probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
+  probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
+  probe_age_s Nullable(UInt32) CODEC(LZ4)        -- retained: age of the previous probe event
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by content
-  sha256   FixedString(32),
+  sha256   FixedString(32) CODEC(LZ4),
   body     String CODEC(ZSTD(9)),
-  first_at DateTime64(3)
+  first_at DateTime64(3) CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY sha256
 SETTINGS storage_policy = 'record';
 
 CREATE TABLE bigbrotr.certs (
-  fingerprint FixedString(32),
+  fingerprint FixedString(32) CODEC(LZ4),
   der         String CODEC(ZSTD(9)),
-  subject_cn  String,
-  san         Array(String),
-  issuer_org  LowCardinality(String),
-  issuer_cn   String,
-  not_before  DateTime,
-  not_after   DateTime,
-  key_type    LowCardinality(String)
+  subject_cn  String CODEC(LZ4),
+  san         Array(String) CODEC(LZ4),
+  issuer_org  LowCardinality(String) CODEC(LZ4),
+  issuer_cn   String CODEC(LZ4),
+  not_before  DateTime CODEC(LZ4),
+  not_after   DateTime CODEC(LZ4),
+  key_type    LowCardinality(String) CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY fingerprint
 SETTINGS storage_policy = 'record';
 
 CREATE TABLE bigbrotr.ip_info (
-  ip          IPv6,
-  edition     LowCardinality(String),
-  asn         Nullable(UInt32),
-  as_org      LowCardinality(String),
-  prefix      String,
-  country     FixedString(2),
-  lat         Nullable(Float32),
-  lon         Nullable(Float32),
-  accuracy_km Nullable(UInt16),
-  cdn         LowCardinality(String)             -- provider when the address is in config/cdn-ranges.txt; '' otherwise
+  ip          IPv6 CODEC(LZ4),
+  edition     LowCardinality(String) CODEC(LZ4),
+  asn         Nullable(UInt32) CODEC(LZ4),
+  as_org      LowCardinality(String) CODEC(LZ4),
+  prefix      String CODEC(LZ4),
+  country     FixedString(2) CODEC(LZ4),
+  lat         Nullable(Float32) CODEC(LZ4),
+  lon         Nullable(Float32) CODEC(LZ4),
+  accuracy_km Nullable(UInt16) CODEC(LZ4),
+  cdn         LowCardinality(String) CODEC(LZ4)  -- provider when the address is in config/cdn-ranges.txt; '' otherwise
 ) ENGINE = ReplacingMergeTree ORDER BY (ip, edition)
 SETTINGS storage_policy = 'record';
 
 CREATE TABLE bigbrotr.alias_tests (
-  relay       UInt32,                            -- the tested address: relay id, or 0 for a candidate
-  url         String,                            -- the tested address
-  reference   UInt32,                            -- the relay it is compared with
-  at          DateTime64(3),
-  method      LowCardinality(String),            -- 'live-v1'
-  step        Enum8('random-path' = 1, 'document' = 2, 'content' = 3, 'negentropy' = 4),
-  catch_all   Nullable(UInt8),                   -- step 1: the host answers on a path that cannot exist
-  doc_norm_relay Nullable(FixedString(32)),      -- NIP-11 doc_norm of each side (step 2: recorded, never decisive)
-  doc_norm_ref   Nullable(FixedString(32)),
-  n_relay     UInt16,                            -- events returned by each side
-  n_ref       UInt16,
-  overlap     Float32,                           -- Jaccard overlap of the id sets
-  access_relay LowCardinality(String),           -- access answer of each side: '', 'auth', or the CLOSED prefix
-  access_ref   LowCardinality(String),
-  verdict     Enum8('alias' = 1, 'separate' = 2, 'inconclusive' = 3)
+  relay       UInt32 CODEC(LZ4),                 -- the tested address: relay id, or 0 for a candidate
+  url         String CODEC(LZ4),                 -- the tested address
+  reference   UInt32 CODEC(LZ4),                 -- the relay it is compared with
+  at          DateTime64(3) CODEC(LZ4),
+  method      LowCardinality(String) CODEC(LZ4), -- 'live-v1'
+  step        Enum8('random-path' = 1, 'document' = 2, 'content' = 3, 'negentropy' = 4) CODEC(LZ4),
+  catch_all   Nullable(UInt8) CODEC(LZ4),        -- step 1: the host answers on a path that cannot exist
+  doc_norm_relay Nullable(FixedString(32)) CODEC(LZ4), -- NIP-11 doc_norm of each side (step 2: recorded, never decisive)
+  doc_norm_ref   Nullable(FixedString(32)) CODEC(LZ4),
+  n_relay     UInt16 CODEC(LZ4),                 -- events returned by each side
+  n_ref       UInt16 CODEC(LZ4),
+  overlap     Float32 CODEC(LZ4),                -- Jaccard overlap of the id sets
+  access_relay LowCardinality(String) CODEC(LZ4), -- access answer of each side: '', 'auth', or the CLOSED prefix
+  access_ref   LowCardinality(String) CODEC(LZ4),
+  verdict     Enum8('alias' = 1, 'separate' = 2, 'inconclusive' = 3) CODEC(LZ4)
 ) ENGINE = MergeTree ORDER BY (reference, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
@@ -979,7 +993,7 @@ CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
   PRIMARY KEY (id, relay)
 );
 
-CREATE TABLE job (                      -- maintenance jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'
+CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>', 'sync:<relay>'
   id         bigserial PRIMARY KEY,
   name       text NOT NULL,
   args       jsonb,
@@ -1019,7 +1033,7 @@ CREATE TABLE repeats (                   -- harm counters per record partition (
 
 CREATE TABLE migration_announce (        -- one row while a migration waits for the schema lock (deploy.md#upgrade)
   id      smallint PRIMARY KEY CHECK (id = 1),
-  version text NOT NULL,                 -- the last migration to apply, e.g. '0012_relay_alias'
+  version text NOT NULL,                 -- the name of the last migration to apply, e.g. 'NNNN_relay_alias'
   at      timestamptz NOT NULL
 );
 
@@ -1354,6 +1368,16 @@ On the merged test corpus month 2026-03 (157 M rows): `id` 2.79, `first_seen` 1.
 
 Relay ids at import are given in descending order of sightings, so the busy relays have small ids.
 
+<a id="codec-rule"></a>**Every column of a record table names its codec** in the DDL of this file and in its migration: a measured codec (the tables above, `transitions`, `retention`, the `String` and array columns of the small tables), or `CODEC(LZ4)`, which is ClickHouse's default codec written out, so that `system.columns.compression_codec` names it and the test `every_column_names_a_codec` can read it. `LZ4` means "default", and its reason is one of these:
+
+| Tables | Why the default |
+|---|---|
+| `sessions`, `samples` | not measured yet: the study "Sessions bytes per day" informs them and gates nothing ([../../ROADMAP.md#studies](../../ROADMAP.md#studies)); 15 B per event for `sessions` and the census tables together (estimate); a result that changes a codec is a plan pull request |
+| `relays`, `hosts`, `relay_state_log`, `relay_canon`, `config_log`, `prune_log`, `imports`, `docs`, `certs`, `ip_info` | small: one row per relay, host, change, action or import, at most a few MB in total (estimate); a codec saves nothing that counts |
+| `rounds`, `checks`, `alias_tests` | not measured yet: the soak on staging measures their bytes per day and gates nothing; a result that changes a codec is a plan pull request, like any change of a settled item ([#freeze](#freeze)) |
+
+A derived table may leave a column without a codec (the default): it is rebuilt from the record, and its codecs never freeze ([#freeze](#freeze)). A derived table that grows with the record names its codecs, as the locators and `relay_reach` do.
+
 Release: v0.1; the codecs of `events` and `sightings` are settled at the v0.3 close; frozen at v1.0
 
 Decides: —
@@ -1432,7 +1456,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.retention` | scan | `relay_url, access, at, session, t_from, t_min, n` | the `retention` rows, the relay as canonical URL (v0.5) |
 | `bb.session` | scan | the columns of `sessions` with `relay_url` | one row per session (`FINAL`, per partition), the relay as the address that was asked (v0.3) |
 | `bb.sample` | scan | `id, created_at, kind, relay_url, session, claim, outcome, asked_at, ins` | one row per `samples` key (`FINAL`, per partition), the relay as canonical URL (v0.3) |
-| `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deleted, …` | winner per author ([#current-state](#current-state)), from `current` |
+| `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deleted, content, tags` | winner per author ([#current-state](#current-state)), from `current` |
 | `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of`, and `relay_url` for a table with a relay column | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
 | `bb.rank`, `bb.rank_runs` | scan | `pubkey, position, rank, score, followers` and the counts at the cut, with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
 | `bb.follow_span`, `bb.mutes`, `bb.author_counts` | scan, key | the edges with their spans; mute edges; the counts per key summed over `ins`, with `as_of` | v0.10 ([statistics.md#follow-span](statistics.md#follow-span)) |
@@ -1514,13 +1538,30 @@ The configuration file never deletes. `bigbrotr prune` deletes; its grammar is i
 
 | Form | Mechanism | Space returns | From |
 |---|---|---|---|
-| By date (whole months), and `keep` | `ALTER TABLE ... DROP PARTITION` on `events`, `sightings`, `transitions`; on `samples`, the `asked_at` months before the first kept `created_at` month | at once | v0.3 (`--before`), v0.4 (`keep` by a duration or a size) |
+| By date (whole months), and `keep` | `ALTER TABLE ... DROP PARTITION` on `sightings`, `transitions` and, for `samples`, the `asked_at` months before the first kept `created_at` month; then on `events` | at once | v0.3 (`--before`), v0.4 (`keep` by a duration or a size) |
 | Provenance of a period (whole months) | `DROP PARTITION` on `sightings` and `transitions` only | at once | v0.5 |
-| By kind, by author, by id | lightweight `DELETE FROM ... WHERE` on `events`, then on `sightings` and `transitions` by `(created_at, id)` | rows are hidden at once; space returns when maintain compacts the partition ([#compaction](#compaction)) | v0.5 |
+| By kind, by author, by id | the keys into `prune_keys`; lightweight `DELETE FROM ... WHERE (created_at, id) IN` the keys on `sightings` and `transitions`, then on `events` | rows are hidden at once; space returns when maintain compacts the partition ([#compaction](#compaction)) | v0.5 |
 | A kind to a poorer level (`--kind K --to lean\|meta`) | per partition: `INSERT ... SELECT` of the poorer copy of each row of kind K (same `ins`), then lightweight `DELETE ... WHERE kind = K AND level > '<target>'` | when maintain compacts the partition | v0.5 |
-| One import run (`prune --import <N>`, [cli.md#prune](cli.md#prune)) | `DELETE FROM sightings WHERE src = N`; then the events whose every sighting had `src = N` (found per partition before the delete); then a rebuild of every statistics table | when maintain compacts the partition | v0.4 |
+| One import run (`prune --import <N>`, [cli.md#prune](cli.md#prune)) | the keys of the events whose every sighting has `src = N` into `prune_keys`, per partition; `DELETE FROM sightings WHERE src = N`; then the events of the keys; then a rebuild of every statistics table | when maintain compacts the partition | v0.4 |
 
 Every form with a lightweight delete sets `repeats.pruned_at` for each partition it touched, so the next daily compaction rewrites them ([#compaction](#compaction)).
+
+<a id="prune-restart"></a>**Restart after a crash.** `prune` and `keep` are restartable: a crash in the middle never leaves the record in a state that the next start does not finish. One action runs at a time, under the PostgreSQL advisory lock `prune`, which its session holds; a crash frees it. Every form takes the same steps, in this order:
+
+| Step | What it does | `prune_log` after it |
+|---|---|---|
+| 0 | take the lock; write the row: a new `id`, the arguments, `state = 'running'` | `running`, step 0 |
+| 1 | the forms that remove events by key (`kind`, `author`, `id`, `import`): write the keys into `prune_keys` with `run` = the `id`; the other forms skip it | `running`, step 1 |
+| 2 | remove the rows that point to an event: `sightings`, `transitions`, `samples` (by partition or by the keys); for `--to`, insert the poorer copies | `running`, step 2 |
+| 3 | remove the events (by partition or by the keys); for `--to`, delete the richer rows | `running`, step 3 |
+| end | delete the run's rows of `prune_keys`; set `repeats.pruned_at`; write `state = 'done'` with `rows`; free the lock | `done`, step 3 |
+
+- **Each step is idempotent.** Its statements name the rows by the arguments of the row and by `prune_keys`, never by what an earlier step left: a `DROP PARTITION` of a dropped partition and a `DELETE` of deleted rows change nothing. So a step that ran in part runs again whole.
+- **The order keeps the record readable.** The rows that point to an event go before the event, so "no sighting before its body" holds at every step ([collect.md#nip77](collect.md#nip77)). Between steps 2 and 3 an event can have no sighting: that is the one invariant a crash can raise, and only while the row is `running`.
+- **A start finishes the logged run first.** maintain at start, and `bigbrotr prune` before its own action, read `prune_log FINAL` for a `running` row. When one exists and they get the lock, they run its next steps to `done` before anything else: maintain before its first job, `prune` before its plan. When they do not get the lock, the action is still running in another process, and `prune` exits 1 and names it.
+- **`doctor` while a row is `running`.** It prints `prune in progress: <what> <arg>, step <n> of 3` as a warning, and it does not count `events_without_sighting` and `sightings_without_event` as broken: it reports their values with the note "prune in progress". With no `running` row both count as usual ([cli.md#doctor](cli.md#doctor)).
+
+Test `prune::restart_after_crash` (the gate, from v0.3; [code.md#release-tests](code.md#release-tests)): a `prune --before` (v0.3), a `prune --import N` (v0.4) and a `prune --kind K` (v0.5) are each killed after step 2 and before step 3. `doctor` then exits 0 with the warning and the two invariants not counted; a start of maintain finishes the run; after it the row is `done`, both invariants are 0, `prune_keys` holds no row of the run, and the record equals the record of the same action without a crash.
 
 **Order of `--to`.** Insert first, delete second. `ALTER TABLE ... UPDATE level` is refused by the engine and an update of `content` alone leaves a false `level` ([#events](#events)). A crash between the two steps leaves both rows; the richer one wins by the version rule until the step runs again, so nothing is lost. Tested on the probe: 1,000 of 1,000 rows at `lean` after `FINAL` and after `OPTIMIZE` (measured, audit study 5).
 
@@ -1534,7 +1575,7 @@ Every form with a lightweight delete sets `repeats.pruned_at` for each partition
 
 **The `removed` marker.** Every action writes a `prune_log` row. It is an input of the presence rule and of `bb.coverage`: a question about a removed window answers `unknown` with the reason `removed`, never `absent`, covered or zero ([#presence](#presence)). Sessions and census checks are never pruned. A `samples` month goes with the record months it describes and needs no marker, because no answer reads a sample as absence. After a prune `maintain` rebuilds the locators of the touched months.
 
-Test (v0.5): after `prune --before`, `prune --provenance` and one `keep` round, every statistics table equals its value before, also after a rebuild; after `prune --kind` and `prune --kind --to lean`, every statistics table equals its value before until a rebuild, and a build from the record after it; no row is lost in a crash between the two steps of `--to`; an old event of a removed month that arrives again adds to `readded` only; and the presence rule answers `unknown` with the reason `removed` for each pruned window. Test (v0.4): after `prune --import N`, every statistics table equals a build from a record that never had import N.
+Test (v0.5): after `prune --before`, `prune --provenance` and one `keep` round, every statistics table equals its value before, also after a rebuild; after `prune --kind` and `prune --kind --to lean`, every statistics table equals its value before until a rebuild, and a build from the record after it; no row is lost in a crash between the two steps of `--to` ([restart after a crash](#prune-restart)); an old event of a removed month that arrives again adds to `readded` only; and the presence rule answers `unknown` with the reason `removed` for each pruned window. Test (v0.4): after `prune --import N`, every statistics table equals a build from a record that never had import N.
 
 Release: v0.3 (`--before`), v0.4 (`keep`, `--import`), v0.5 (the other forms)
 
@@ -1547,7 +1588,7 @@ Two formats, one rule: the provenance never lies. Every import run takes an id f
 
 | Source | `events` | `sightings` |
 |---|---|---|
-| BigBrotr export folder ([#export](#export)) | all rows, with their levels; a richer row of a stored id keeps the stored `ins` | the exported rows, `method` kept, each on the address the folder names, `src = N` |
+| BigBrotr export folder ([#export](#export)) | all rows, with their levels; a richer row of a stored id keeps the stored `ins`; a `full` row is verified (id and signature), a `lean` or `meta` row cannot be and is imported as the folder states it, counted in `imports.not_verifiable` | the exported rows, `method` kept, each on the address the folder names, `src = N` |
 | JSONL dump | full events only | one row per event on the pseudo relay `import:<source>` (network `import`), `method = 'import'`, `src = N` |
 
 **Addresses.** A row names the address the source names, never a relay it is thought to copy. An address the installation does not know enters as a `relay` row with `discovered_source = 'import:<id>'` and a starting state: `active` when the source shows a successful `open` in its last 30 days, else `dormant`. Alias decisions that the folder carries (the `state` and `alias_of_url` of its relays file) become registry rows only for addresses new to the installation, and reach the reads through the relay map; an import that changed the map triggers the reload at its end ([#canonical](#canonical)). For an address the installation already knows, its own registry row wins: the import changes nothing there and lists each conflict (address, state here, state in the folder) in its report. Every later change of an imported state is the census's ([#postgresql](#postgresql)).
@@ -1581,17 +1622,17 @@ Decides: C-DATA-8, R-18, R-31, R-44 (release of the JSONL import)
 ```json
 {
   "format": "bigbrotr.export/1",
-  "created": "2026-12-01T04:12:55Z",
+  "created": "2026-12-09T11:20:07Z",
   "software": { "version": "0.4.0", "commit": "3f9c2ab" },
   "schema_version": 8,
-  "cut": { "ins_max": 20788, "canon": 14 },
-  "filter": { "since": 1788220800, "until": 1790812800, "ins_after": null, "kinds": null },
-  "collect": [ { "from": "2026-06-02T08:14:10Z", "config_hash": "e67d23e7…", "provenance": "all",
-                 "levels": { "default": "full", "4": "meta", "20000-29999": "skip" } } ],
-  "tables": { "events": { "rows": 301224017, "files": 312 },
-              "sightings": { "rows": 2918432260, "files": 190 } },
-  "files": [ { "path": "events/month=2026-09/part-0000.parquet", "bytes": 912338110,
-               "rows": 1048576, "blake3": "9f2c…", "sha256": "c01e…" } ]
+  "cut": { "ins_max": 20796, "as_of_ms": 1796813892000, "canon": 14 },
+  "filter": { "since": 1793491200, "until": 1796083200, "ins_after": null, "kinds": [1, 7] },
+  "collect": [ { "from": "2026-06-02T08:14:10Z", "config_hash": "e67d23e7820c", "provenance": "all",
+                 "levels": { "default": "skip", "1": "full", "7": "lean" } } ],
+  "tables": { "events": { "rows": 149369213, "files": 38 }, "sightings": { "rows": 1446000000, "files": 26 },
+              "sessions": { "rows": 2113904, "files": 1 }, "relays": { "rows": 21604, "files": 1 } },
+  "files": [ { "path": "events/month=2026-11/part-0000.parquet", "bytes": 981402331, "rows": 4021118,
+               "created_at": [1793491200, 1793563911], "blake3": "6b1e0c…d40f", "sha256": "e3a7f1…90c2" } ]
 }
 ```
 
@@ -1599,7 +1640,7 @@ Rules:
 
 - The manifest is written last: if it is there, the export is complete.
 - Columns are as in the `bb.*` views: ids in hex, `level`, `content` NULL unless `full`, and the marks `deleted`, `expired`, `vanished`. Three exceptions keep an export importable without loss: `events` files also hold `sig` (lower-case hex; zeros at `meta`); `sightings` files hold one row per address (`relay_url` is the address, as in the record) with `method`, `access` and `src`; the `relays` file holds `state`, `alias_of_url` and `canonical_url`, so the alias decisions travel with the rows ([#import](#import)).
-- The manifest names the relay map version in its cut (`"cut": {"ins_max": …, "canon": …}`).
+- The manifest names its cut: `ins_max`, the last insert day (a day number) that the files hold; `as_of_ms`, the time of the cut in milliseconds; `canon`, the relay map version that the relay URLs follow. `filter.ins_after` is the `ins_max` of the manifest given to `--after`, else `null`. This is the one example of `MANIFEST.json`; [api.md#export](api.md#export) links it.
 - JSONL holds only `full` rows, because only they verify as Nostr events. `lean` and `meta` rows go only to Parquet. The command prints how many rows it left out and why.
 - `--after <manifest>` exports the rows with `ins` above the cut of that manifest: a delta that also holds old events that arrived later.
 - `collect` lists the configuration periods from `config_log`, so a missing kind at `skip` is not read as absent.
@@ -1617,7 +1658,8 @@ Decides: C-DATA-17, R-02
 
 | Rule | Text |
 |---|---|
-| Files | `migrations/clickhouse/NNNN_<name>.sql` and `migrations/postgres/NNNN_<name>.sql`, numbered, forward only. |
+| Files | `migrations/clickhouse/NNNN_<name>.sql` and `migrations/postgres/NNNN_<name>.sql`, numbered, forward only. The first file of each engine is `0001_record`. |
+| Numbers | A new file takes the next free number of its engine when its pull request merges. No issue and no specification sentence fixes a number in advance: a file is named by what it holds (`NNNN_keep`, `NNNN_census`, `NNNN_reader`). A merged file is never edited; a change is a new file. The numbers in the example outputs of [cli.md](cli.md#migrate) show the form only. |
 | Ledger | Each engine has a table `schema_migrations (version, name, sha256, applied)`. |
 | Who applies | `bigbrotr migrate`, once, before the roles start ([deploy.md#upgrade](deploy.md#upgrade)). A role refuses a schema newer than the one it knows and a ledger whose hashes differ from its own files. |
 | Record tables before v1.0 | A settled item ([#freeze](#freeze)) changes only by a plan pull request with a `DECISIONS.md` row; its migration may recreate the table, because the development and staging databases are rebuilt and no data is kept. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) needs no plan pull request. An item not settled yet (`transitions`, `retention` and the census tables before the v0.5 close) changes with its lane. |
@@ -1654,12 +1696,12 @@ A stage settles an item with fast checks only: the gate, a load test on replay, 
 | `samples`: columns, key, partition, codecs ([#samples](#samples)) | v0.3 close | v1.0 tag | `schema::tables_match_data_md`; the `samples::*` tests | the 72 h and 7-day runs | the input of the id checks and of deletion compliance; rows lost cannot be asked again |
 | Codecs and index granularity of `events`, `sightings`, `sessions` | v0.3 close | v1.0 tag | the codec table on the test corpus (measured, [#codecs](#codecs)) | sessions bytes per day in the 72 h run | a codec change rewrites the parts |
 
-**The settled DDL in code.** The test `schema::tables_match_data_md` (crate `bigbrotr-store`) builds the tables with the migrations and compares every column, type, key, enum value and partition expression with the DDL of this file. The test `schema::frozen_ddl_hash` holds two pinned SHA-256 values: one over the logical items, pinned at the v0.2 close, and one over the physical items, pinned at the v0.3 close. A pull request that changes a settled item in both the migrations and this file still fails, because the pinned value differs; only the plan pull request that decides the change updates the pinned value. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) leaves the pinned items as they are. Both tests pass at the v0.2 close with the logical hash ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 7, `tests/acceptance/v0.2-settled.sh`) and at the v0.3 close with both hashes ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 8), and stay in the gate after it.
+**The settled DDL in code.** The test `schema::tables_match_data_md` (crate `bigbrotr-store`) builds the tables with the migrations and compares every column, type, key, enum value and partition expression with the DDL of this file. The test `schema::frozen_ddl_hash` holds three pinned SHA-256 values: one over the logical items, pinned at the v0.2 close, one over the physical items, pinned at the v0.3 close, and one over the census tables, `transitions` and `retention`, pinned at the v0.5 close ([../EXIT.md#v0.5](../EXIT.md#v0.5) row 9). A pull request that changes a settled item in both the migrations and this file still fails, because the pinned value differs; only the plan pull request that decides the change updates the pinned value. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) leaves the pinned items as they are. Both tests pass at the v0.2 close with the logical hash ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 7, `tests/acceptance/v0.2-settled.sh`) and at the v0.3 close with both hashes ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 8), and stay in the gate after it.
 
 Items with their own settle time, frozen at v1.0 too:
 
-- `transitions` and `retention`: not created before v0.5; settled at the v0.5 close. The study "transitions per sighting on 20 live relays for 14 days" informs them and gates nothing ([#transitions](#transitions)).
-- The census tables: settled at the v0.5 close.
+- `transitions` and `retention`: `retention` created at v0.4 and empty until v0.5, `transitions` created at v0.5; both settled at the v0.5 close. The study "transitions per sighting on 20 live relays for 14 days" informs them and gates nothing ([#transitions](#transitions)).
+- The census tables: settled at the v0.5 close, with `transitions` and `retention` ([../EXIT.md#v0.5](../EXIT.md#v0.5) row 9).
 - The `bb.*` views: settled at v0.7, then a change keeps every existing column.
 
 Never frozen: every derived table (rebuilt from the record) and the codecs of small tables.

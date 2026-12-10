@@ -398,7 +398,7 @@ So **`up` means: in its last round the relay answered this installation**: NIP-0
 
 Why `limited`: nginx `limit_conn` and `limit_req` reject with HTTP 503 and no `Retry-After` by default. A relay with a per-address connection cap that already holds collect's live and history sockets answers the census's third connection in that way, and a host that drops new connections from one address answers with `timeout`. Read as failures, these rounds made a relay that streams to this installation `down`, then `dormant`, and collect dropped it. The socket that delivers is the stronger evidence. Why the 7-day bound on the 503 rule: a path relay whose process is gone, behind one proxy with path relays that live, also answers 503; after 7 days without an answer of its own, its 503 is a failed round again.
 
-**Both address families.** A dial of a host name with A and AAAA records follows RFC 8305: the first IPv6 address first, the first IPv4 address 250 ms later when no TCP connection exists yet (the Connection Attempt Delay that RFC 8305 recommends), and the first TCP connection that completes wins. A family whose attempt fails at once lets the next one start at once. `open` fails only when every family it tried failed. Each `open` row of the census records the TCP outcome of each family (`tcp_v4`, `tcp_v6`); the attempt that lost runs on to the open timeout and is then closed without TLS, so a broken AAAA record shows as `tcp_v6 = timeout` beside an answered round, at no extra connection. An `ENETUNREACH` of one family is a local fault, as the per-family canary says ([canary](#canary)). collect dials the same way and records only the family that won.
+**Both address families.** A dial of a host name with A and AAAA records follows RFC 8305 (built once in `net::dial` at v0.1, [collect.md#dial-guard](collect.md#dial-guard); v0.3 adds only the recording of each family's outcome in the `checks` rows): the first IPv6 address first, the first IPv4 address 250 ms later when no TCP connection exists yet (the Connection Attempt Delay that RFC 8305 recommends), and the first TCP connection that completes wins. A family whose attempt fails at once lets the next one start at once. `open` fails only when every family it tried failed. Each `open` row of the census records the TCP outcome of each family (`tcp_v4`, `tcp_v6`); the attempt that lost runs on to the open timeout and is then closed without TLS, so a broken AAAA record shows as `tcp_v6 = timeout` beside an answered round, at no extra connection. An `ENETUNREACH` of one family is a local fault, as the per-family canary says ([canary](#canary)). collect dials the same way and records only the family that won.
 
 **Three sources of rounds, one executor.**
 
@@ -516,7 +516,7 @@ Thresholds that need a live measurement (all start values; the 7-day run of v1.0
 | 5 candidate attempts over 7 days | Junk URLs are now mostly aliases, not failures | candidates by outcome in the first month |
 | alias test: 10 events, 0.9 overlap, `until = now − 300` | Built from the test corpus, not from synchronous live REQs | steps 1-3 on the catch-all hosts that the census finds and on hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`) |
 
-Release: v0.3 (states, health, the full life cycle, one executor, collect's connection rows and `live` rows as evidence, `limited`, both address families, the refusal rule with its words and `dormant` after 30 days of refusals), v0.4 (`relay alias`, the starting states of an import), v0.5 (alias transitions from the live test).
+Release: v0.3 (states, health, the full life cycle, one executor, collect's connection rows and `live` rows as evidence, `limited`, the per-family outcomes `tcp_v4` and `tcp_v6` of the `open` rows, the refusal rule with its words and `dormant` after 30 days of refusals), v0.4 (`relay alias`, the starting states of an import), v0.5 (alias transitions from the live test).
 Decides: R-35, C-CEN-10, C-CEN-21.
 
 <a id="checks"></a>
@@ -820,7 +820,7 @@ asn_database = "/var/lib/bigbrotr/geo/asn.mmdb"       # net check; empty = skipp
 geohash_precision = 4                                 # most precise g tag; 0 = no g tag
 ```
 
-- The edition is read from the file's metadata (`database_type` and `build_epoch`) and stored with each `ip_info` row. The file is read again when its modification time changes. `bigbrotr doctor` reports a file older than 60 days.
+- The edition is read from the file's metadata (`database_type` and `build_epoch`) and stored with each `ip_info` row. The file is read again when its modification time changes. **Old database.** When `build_epoch` of a file is more than 60 days old (start value), `bigbrotr doctor` and `config check` warn `geo database <file> is <N> days old` (a warning, exit 0), and `status` repeats it on its `census` line; the checks go on with the old file. This is the one place of the rule ([cli.md#doctor](cli.md#doctor) reads it).
 - Stored: country, latitude and longitude as the database gives them, accuracy radius, ASN, AS organisation, prefix. Not stored: city, region, postal code, time zone, continent (false precision or derived from country).
 - Published: only a geohash whose cell is not smaller than the accuracy radius (20 km → precision 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`. IP accuracy is 20 km for most relays and 200-1,000 km for 3,289 relays (measured). Precision 9 (5 m) is false precision. Without an accuracy radius in the file, the precision is `geohash_precision`. See [nip66.md#layer-1](nip66.md#layer-1).
 - **CDN addresses.** For an address in the shipped CDN ranges (`config/cdn-ranges.txt`, [pace](#pace)) the geo database gives the anycast or registered place of the edge, not the place of the relay. The `geo` and `net` rows keep what the databases say (storage first), and `ip_info.cdn` names the provider. Every surface and every publication then reads: country "behind CDN <provider>" (`country: null`, `cdn: "<provider>"` in the API), no `g` tag and no country label, and the ASN with the label "edge network". The map shows these relays in one group outside the map ([web.md#map](web.md#map)). The test corpus has 3,993 URLs on Cloudflare addresses (measured). The same holds for the edge of a tunnel (Cloudflare Tunnel, ngrok), whose addresses are in the same file. A dual-stack relay whose two addresses give two places shows the place of the address that `open` used, with the family.
@@ -871,7 +871,7 @@ User-Agent: bigbrotr/0.5.0 (+https://bigbrotr.com/operators)
 User-Agent: bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:relays@example.org)   # with [identity] contact
 ```
 
-The text is one constant in `core`: the software name, the version, the operators page, and the contact when `[identity] contact` is set. Never a browser `User-Agent` and never a random one: an operator who wants to limit or block BigBrotr can do it by this token.
+The text is built in `net` ([collect.md#user-agent](collect.md#user-agent)): the software name, the version, the operators page, and the contact when `[identity] contact` is set. Never a browser `User-Agent` and never a random one: an operator who wants to limit or block BigBrotr can do it by this token.
 
 **The `[identity]` table** (optional; keys in [config.md](config.md)): `name`, `contact` (a URI: `https:`, `mailto:` or `nostr:npub1…`), `nip05`.
 
@@ -892,7 +892,7 @@ Release: v0.3 (`User-Agent` without contact), v0.5 (the contact)
 - what one installation asks of a relay: one live subscription; one history subscription with one page in flight (paged `REQ` or NIP-77); one census `open` + `read` every 30 min on a fresh connection; from v0.5 a NIP-11 GET every hour; a write probe of 4 events a day, kind 30078 with an expiration, only when its user turns the probe on;
 - how often at most: the connection budget of [collect.md#limits](collect.md#limits) (start values: 12 new connections per relay per hour, 60 per host per hour);
 - how to slow it: HTTP 429, HTTP 503 with a `Retry-After` header, or `CLOSED` with `rate-limited:` and the NIP-01 parameter. BigBrotr pauses the whole host, doubles the pause up to 6 h, and never reads this as "down" ([check result](#refused));
-- how to block it: HTTP 403 on the upgrade for the `User-Agent` token `bigbrotr`, or an IP block. A relay that refuses for 7 days is shown as "refuses this installation", never as unreachable. After 7 days of HTTP 403 only, an installation opens no new connection to the relay but one a day, to see whether the block has ended; after 30 days of refusals the relay is `dormant` with the reason `refused` and gets the same daily connection ([refusals](#refusals)). An IP block that drops packets reads as `timeout`, so the relay is "unreachable from this installation", then `dormant`;
+- how to block it: HTTP 403 on the upgrade for the `User-Agent` token `bigbrotr`, or an IP block. A relay that refuses for 7 days is shown as "refuses this installation", never as unreachable. After 7 days of HTTP 403 only, an installation opens no new connection to the relay but one a day, to see whether the block has ended; after 30 days of refusals the relay is `dormant` with the reason `refused-30d` and gets the same daily connection ([refusals](#refusals)). An IP block that drops packets reads as `timeout`, so the relay is "unreachable from this installation", then `dormant`;
 - how to reach the person who runs an installation: the contact in the `User-Agent`, when its user set one. The project itself cannot reach installations: there is no telemetry;
 - what BigBrotr never does: pay, mine proof of work, publish without its user's setting, change its key per session, hide its `User-Agent`.
 
@@ -923,7 +923,7 @@ The DDL is in [data.md](data.md). The census needs these objects:
 | `docs`, `certs`, `ip_info` | ClickHouse | [documents](#check-result) |
 | `alias_tests` | ClickHouse | one row per alias test ([alias row](#alias-row)) |
 | `relay_latest` | ClickHouse, derived | latest row per (relay or host, type); updated each round; read by every surface and by publication |
-| `relay_health_day` | ClickHouse, derived | per day and relay: state and health at the end of the day, rounds, answered rounds of both writers, `open_ok`, `read_ok`, `write_ok`, median times, the NIP-11 document at the end of the day. (The statistics table `relay_day` is a different table: events per relay and day, [statistics.md](statistics.md#relay-day).) |
+| `relay_health_day` | ClickHouse, derived (written by the day job of maintain, [data.md#census-derived](data.md#census-derived)) | per day and relay: state and health at the end of the day, rounds, answered rounds of both writers, `open_ok`, `read_ok`, `write_ok`, median times, the NIP-11 document at the end of the day. (The statistics table `relay_day` is a different table: events per relay and day, [statistics.md](statistics.md#relay-day).) |
 | `bb.relay_check_latest` | ClickHouse view | the stable public view of `relay_latest`, with host-level results joined to each relay |
 | `bb.relay_health_day` | ClickHouse view | the stable public view of `relay_health_day`, with `relay_url` in place of the relay id: the SQL path of the 30-day health and latency trend that the web relay page shows (DDL in [data.md](data.md)) |
 
@@ -1030,7 +1030,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
 
 **Web** (relay page, [web.md](web.md)): URL, health, network, software, discovery date and source; a strip of the last 4 hours of rounds (answered, `limited`, failed, refused, unknown); the latest `open`, `read` and `write` values; certificate and DNS (host-level, with the count of relays on the host); what NIP-11 declares; the aliases of the relay; the collection facts from the record (sightings, events seen only here, history covered, method).
 
-Release: v0.3 (`census status`, `relay show`, `relay list`, `bb.relay_check_latest` with `open` and `read`), v0.4 (`relay show --checks`), v0.5 (every check on these surfaces, `bb.relay_health_day`), v0.6 (HTTP and web).
+Release: v0.3 (`census status`, `relay show` and `relay show --checks`, `relay list`, `bb.relay_check_latest`, each with `open` and `read`), v0.5 (every check on these surfaces, `bb.relay_health_day`), v0.6 (HTTP and web).
 Decides: C-CEN-21.
 
 <a id="costs"></a>

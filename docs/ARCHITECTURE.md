@@ -10,7 +10,7 @@ The data of v0.1 to v0.10 is disposable. These are build stages: the development
 - **Settled**: the logical model from the v0.2 close (what a row means), the physical layout from the v0.3 close (how rows lie on disk). The lanes build against a settled item. A change needs a plan pull request with a `DECISIONS.md` row, and that pull request updates every consumer: the migrations, the DDL of [spec/data.md](spec/data.md), the pinned hash, the code and the tests. No data migration is needed, because the databases are rebuilt.
 - **Frozen**: both at the v1.0 tag. From then on a change needs a migration that keeps data, and an upgrade is supported from the release before only ([spec/deploy.md#upgrade](spec/deploy.md#upgrade)).
 
-The gate tests `schema::tables_match_data_md` and `schema::frozen_ddl_hash` pin the settled DDL: the logical hash from the v0.2 close, the physical hash from the v0.3 close. So every change of a settled item is a decided one. A stage settles an item with fast checks only. The long proofs that the layout holds at size are rows of the v1.0 exit ([EXIT.md#v1.0](EXIT.md#v1.0)). The studies run in parallel with the build and inform the layout; a result that changes an item arrives before v1.0 as a plan pull request. Nothing in a stage v0.1 to v0.10 waits for a study or a long run.
+The gate tests `schema::tables_match_data_md` and `schema::frozen_ddl_hash` pin the settled DDL: the logical hash from the v0.2 close, the physical hash from the v0.3 close, the hash of the census tables, `transitions` and `retention` from the v0.5 close. So every change of a settled item is a decided one. A stage settles an item with fast checks only. The long proofs that the layout holds at size are rows of the v1.0 exit ([EXIT.md#v1.0](EXIT.md#v1.0)). The studies run in parallel with the build and inform the layout; a result that changes an item arrives before v1.0 as a plan pull request. Nothing in a stage v0.1 to v0.10 waits for a study or a long run.
 
 After the freeze, a change to the key of `sightings` at the size below rewrites about 97 G rows (estimate).
 
@@ -26,7 +26,7 @@ After the freeze, a change to the key of `sightings` at the size below rewrites 
 | Fsync policy: record, statistics and `by_arrival` synced with the part directory; other locators not | v0.3 close | v1.0 tag | settle: the crash drill; v1.0: chain p95 at 1 s on the target disk class | the chain time and what a power loss can lose |
 | Codecs and index granularity of `events`, `sightings`, `sessions` | v0.3 close | v1.0 tag | settle: codec table on the test corpus (measured); v1.0: sessions bytes per day in the 72 h run | a codec change rewrites the parts |
 
-Items with their own settle time, frozen at v1.0 too: `transitions` and `retention` (created and settled at v0.5; the study "transitions per sighting on 20 live relays for 14 days" informs them and gates nothing); the census tables (settled at the v0.5 close); the `bb.*` views (settled at v0.7, then additive only). Never frozen: every derived table (rebuilt from the record) and the codecs of small tables. Details: [spec/data.md#freeze](spec/data.md#freeze), [spec/data.md#migrations](spec/data.md#migrations).
+Items with their own settle time, frozen at v1.0 too: `transitions` and `retention` (`retention` created at v0.4, `transitions` at v0.5, both settled at v0.5; the study "transitions per sighting on 20 live relays for 14 days" informs them and gates nothing); the census tables (settled at the v0.5 close); the `bb.*` views (settled at v0.7, then additive only). Never frozen: every derived table (rebuilt from the record) and the codecs of small tables. Details: [spec/data.md#freeze](spec/data.md#freeze), [spec/data.md#migrations](spec/data.md#migrations).
 
 ## Data model
 
@@ -62,7 +62,7 @@ flowchart LR
 | `sightings` | the address of relay R served or announced event E, first time, by method and source | `(created_at, id, relay, method, src)` | 9.69 per canonical relay, 23.08 per address (measured, test corpus) |
 | `sessions` | one request to one relay: method, access, window, result | `(relay, method, id)` | ≪ 1 |
 | `samples` | one id that a spot check asked again, with its claim and outcome (v0.3) | `(relay, session, id)` | ≪ 1 (about 4 B per event, estimate) |
-| `transitions`, `retention` | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit | `(created_at, id, relay, at)`; `(relay, at)` | not measured (v0.5) |
+| `transitions`, `retention` | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit | `(created_at, id, relay, at)`; `(relay, at)` | not measured (`retention` v0.4, `transitions` v0.5) |
 | `relay_canon` | one version of the canonical relay of an address | `(relay, version)` | — |
 | `checks` | one census check of one subject in one round | `(type, host, relay, at)` | — |
 | `id_index`, `tags`, `by_time`, `by_author` | locators into the `events` key | by id, tag, kind and time, author and time | 1, 2.86, 1, 1 |

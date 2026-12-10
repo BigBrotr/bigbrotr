@@ -359,7 +359,7 @@ Decides: C-DEP-3, R-55
 
 **Project site and domains.** One site, from this repository. The owner points `bigbrotr.com` to it in an owner step of v1.0 ([../../ROADMAP.md](../../ROADMAP.md#owner-steps)); `docs.bigbrotr.com` redirects to `bigbrotr.com/docs/`. Until then the old site stays.
 
-**The documentation site URL.** One constant in the binary and in this specification: `https://bigbrotr.com`. Every other URL is built from it: the operators page `https://bigbrotr.com/operators` (not versioned, because relay operators follow it from the `User-Agent` of every release), the versioned reference `https://bigbrotr.com/docs/<version>/`, and the alert pages `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>` that the `doc` field of an alert links ([flow.md#alerts](flow.md#alerts)). The `User-Agent` is `bigbrotr/<version> (+https://bigbrotr.com/operators)` ([config.md#identity](config.md#identity)).
+**The documentation site URL.** One constant in the binary and in this specification: `https://bigbrotr.com`. Every other URL is built from it: the operators page `https://bigbrotr.com/operators` (not versioned, because relay operators follow it from the `User-Agent` of every release), the versioned reference `https://bigbrotr.com/docs/<version>/`, the alert pages `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>` that the `doc` field of an alert links ([flow.md#alerts](flow.md#alerts)), and the page of each extended NIP-66 format, `https://bigbrotr.com/nip66/<format>` (not versioned: a 30166 event names it in its `extension` tag, and a format never changes, [nip66.md#extended](nip66.md#extended)); the first is `https://bigbrotr.com/nip66/bigbrotr-1`, from v0.5. The `User-Agent` is `bigbrotr/<version> (+https://bigbrotr.com/operators)` ([config.md#identity](config.md#identity)).
 
 **Demo.** No live instance. From v0.6 each release puts a static snapshot of the web interface of the staging instance under `/demo/` ([web.md#demo](web.md#demo)).
 
@@ -372,7 +372,7 @@ Decides: C-DEP-3, R-55
 | OpenAPI document | yes | generated from the code, in the documentation, v0.6 | — |
 | `observe` Compose profile: Prometheus with the same alert rules as a file, for graphs | yes, optional | `deploy/observe/`, v0.3 | — |
 | `proxy` Compose profile: a reverse proxy with automatic HTTPS for public mode | yes, optional | v0.6 | — |
-| SQL reference and recipes: the ten questions and the reference analyses A01 to A08 | yes | `docs/guide/`, v0.4; each recipe runs in a test | — |
+| SQL reference and recipes: the fourteen questions and the reference analyses A01 to A08 ([api.md](api.md#reference-analyses)) | yes | `docs/guide/`, v0.4; each recipe runs in a test | — |
 | How to use the official ClickHouse MCP server with the reader user | yes | `docs/guide/`, v0.4 | — |
 | Replay server and load test | yes, for contributors | `crates/replay/`, `tests/load/`; not in the release image | — |
 | Logo, share images | yes | `design/brand/` | — |

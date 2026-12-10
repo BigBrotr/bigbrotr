@@ -53,12 +53,13 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `census` | the relay registry: the `open` and `read` check, health and the life cycle (v0.3); discovery, every check, NIP-66 publication (v0.5) | v0.3 |
 | `maintain` | compaction, backups and the daily backup verify step, the alert rules and notifications, scrub, locator rebuilds (v0.3); statistics jobs and `keep` (v0.4) | v0.3 |
 | `serve` | HTTP API and web interface (v0.6); archive relay (v0.9) | v0.6 |
+| `serve snapshot --out <dir> [--event <id>]` | write the static demo snapshot of the aggregate pages ([web.md#demo](web.md#demo)) | v0.6 |
 | `migrate [--plan] [--confirm=<migration>] [--no-backup]` | apply pending schema migrations, then exit | v0.1 |
 | **Set up** | | |
 | `init [--yes] [--force] [--secrets] [answer flags]` | four questions, then write `bigbrotr.toml`, `.env`, `secrets/`, `deploy/`, the data folder, `bigbrotr` and `README` ([init](#init)) | v0.3 |
 | `config check [FILE] [--kind N]… [--strict]` | validate the file and print its effects ([config.md#config-check](config.md#config-check)) | v0.1 |
 | `config env` | write `deploy/` and the marked block of `.env` from `bigbrotr.toml`, your lines of `.env` and the secret files present; create the bind folders | v0.3 |
-| `upgrade <version> [--confirm=<version>]` | fetch and check the next release's `compose.yaml`, take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
+| `upgrade <version> \| --from <dir> [--confirm=<version>]` | fetch and check the next release's `compose.yaml`, or read a candidate build's from a folder; take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
 | `key show` · `key new identity\|probe\|nip85` · `key import identity <file>` | the installation's keys ([key](#key)); before v0.5 `key show` prints "used from v0.5" | v0.3; `key new probe` v0.5; `key new nip85` v0.10 |
 | `open` | print the login link of the web interface | v0.6 |
 | `completions <shell>` | print shell completions (bash, zsh, fish) | v0.3 |
@@ -74,7 +75,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `relay block <url>` · `relay unblock <url>` | stop collecting and checking a relay (past rows stay); unblock makes it `dormant` and re-checks it | v0.3 |
 | `relay normalize <url>…` | print the canonical form of URLs under URL rules v1; writes nothing | v0.3 |
 | `relay probe <url>` | find the relay class (`nip77`, `paged`, `live`) ([collect.md#class](collect.md#class)) | v0.2 |
-| `relay sync <url> --window <YYYY-MM\|from..to> [--dry-run]` | fetch one history window of one relay now ([collect.md#nip77](collect.md#nip77)) | v0.2 |
+| `relay sync <url> --window <YYYY-MM\|from..to> [--dry-run]` | queue one history window of one relay as a `job` row that collect runs; `--dry-run` prints the plan and writes nothing ([collect.md#nip77](collect.md#nip77)) | v0.2 |
 | `relay check <url> [--store]` | run every census check on one relay now ([census.md#checks](census.md#checks)) | v0.5 |
 | `census status` | the census loop, registry counts, the canary; discovery and publishing from v0.5 ([census.md#reading](census.md#reading)) | v0.3 |
 | `census discover [--dry-run] [--since D]` | run one discovery pass now | v0.5 |
@@ -650,7 +651,7 @@ wss://busy.example.net · clearnet · state active · health up · class nip77
 limited   12 rounds in 24 h: new connections fail while the sockets of this installation get answers (HTTP 503 without Retry-After)
 …
 $ ./bigbrotr relay show wss://gone.example.com
-wss://gone.example.com · clearnet · state dormant (refused since 2026-10-02) · re-checked daily
+wss://gone.example.com · clearnet · state dormant (refused-30d, refused since 2026-10-02) · re-checked daily
 refused   blocked by the CDN's bot protection since 2026-10-02 (HTTP 403, cf-mitigated challenge; one connection a day)
 …
 ```
@@ -942,7 +943,7 @@ Decides: R-53
 <a id="import"></a>
 ## import
 
-Two forms, always these names. Every imported event goes through the same admission as collection: id computed again, signature verified, levels from `[collect.kinds]`, dedupe. Rejected lines go to `rejects/`, never to the record. Each import gets a number N in `imports` ([data.md#import](data.md#import)), and every sighting it writes carries `src = N`: an import is never counted as a local observation, never changes a local `first_seen`, and is shown as "imported". `prune --import N` removes one import in one step ([prune](#prune)). Import streams run with fsync off and one final sync, and start only when the governor has credit, so live collection never slows down.
+Two forms, always these names. Every imported event goes through the same admission as collection: levels from `[collect.kinds]`, dedupe, and for every `full` row the id computed again and the signature verified. A `lean` or `meta` row of an export folder cannot be verified (its content or its tags are not there, so its id cannot be computed again): it is imported as the source states it, and the output and the `imports` row count it as "not verifiable" ([data.md#import](data.md#import)). Rejected lines go to `rejects/`, never to the record. Each import gets a number N in `imports` ([data.md#import](data.md#import)), and every sighting it writes carries `src = N`: an import is never counted as a local observation, never changes a local `first_seen`, and is shown as "imported". `prune --import N` removes one import in one step ([prune](#prune)). Import streams run with fsync off and one final sync, and start only when the governor has credit, so live collection never slows down.
 
 | Form | Source | Sightings | From |
 |---|---|---|---|
@@ -956,7 +957,8 @@ source    export folder · MANIFEST.json ✓ · written by bigbrotr 0.4.0 (3f9c2
 import    number 1 · every row gets src = 1 · shown as imported, never as local
 relays    2,310 URLs through the URL rules: 2,071 new here, 239 known here
           2 conflicts: the registry here wins, both listed in the report
-checks    every event: id computed again, signature verified · failures go to rejects/
+checks    every full event: id computed again, signature verified · failures go to rejects/
+          lean and meta rows: imported as the source states them, counted as not verifiable
 pace      starts only when governor credit is high; live collection is never slowed
 disk      needs about 0.03 TB in ClickHouse (estimate: record 0.02, indexes and statistics 0.01) · free 2.31 TB
 relays    ████████████████  2,310 rows                                 1 s
@@ -966,7 +968,7 @@ events    ███████░░░░░░░░░  17,312,534 / 41,220,
 ```
 /srv/bigbrotr $ ./bigbrotr import export /srv/export-staging     # again, after it finished
 ✓ nothing to do: this folder (manifest blake3 7d1e…09c2) is import 1, finished 2027-05-13 in 2 h 51 min.
-  events 41,220,318 = manifest ✓ · sightings 402,881,940 = manifest ✓ · rejected 0
+  events 41,220,318 = manifest ✓ · sightings 402,881,940 = manifest ✓ · rejected 0 · not verifiable 1,904,227
   --again reads it all and writes only missing rows (a replay repeats work, never a row)
   to undo it: ./bigbrotr prune --import 1
 ```
@@ -1090,12 +1092,11 @@ $ ./bigbrotr doctor --json
   "summary": { "ok": 19, "warn": 0, "fail": 0 } }
 ```
 
-The v0.1 acceptance test reads it (`tests/acceptance/v0.1-collect.sh`: 20 relays listed, at least 18 with sightings):
+The v0.1 acceptance test reads its invariants (`tests/acceptance/v0.1-collect.sh`). It counts events, sightings, relays and the span with its own SQL on the record, never through `doctor` ([code.md#acceptance](code.md#acceptance)):
 
 ```
-bigbrotr doctor --json | jq -e '
-  .format == "bigbrotr.doctor/1" and .data.events >= 1000 and .data.sightings >= .data.events
-  and .data.relays_with_sightings >= 18 and .data.span_s >= 3600
+bigbrotr doctor --json | jq -e '.format == "bigbrotr.doctor/1"
+  and (.invariants | has("sightings_without_event") and has("events_without_sighting"))
   and ([.invariants[]] | add) == 0'
 ```
 
@@ -1117,11 +1118,15 @@ $ echo $?
 3
 ```
 
+`doctor` warns `public mode without a proxy` when `[serve] access = "public"` while `COMPOSE_PROFILES` does not hold `proxy` and `[serve] trusted_proxies` is empty: TLS and the client address then rest on nothing in front of serve ([security.md#public-mode](security.md#public-mode), [deploy.md#public](deploy.md#public)). A warning, not a problem: exit 0 unless `--strict` (v0.6).
+
+While a `prune` or `keep` action is `running` in `prune_log` (it stopped in the middle, or it runs now), `doctor` warns `prune in progress: <what> <arg>, step <n> of 3` and does not count `events_without_sighting` and `sightings_without_event` as broken; the next start of maintain finishes the action ([data.md#prune-restart](data.md#prune-restart)).
+
 At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at v0.2. So at v0.1 three of them, `cursors_beyond_acknowledged`, `relays_missing_in_clickhouse` and `identity_sequences_behind_data`, are reported with no repair command: the fix text says "repair: `bigbrotr reconcile` (v0.2)" and that data collected by v0.1 is throwaway ([ROADMAP.md](../../ROADMAP.md)). The exit code is 3, as for any invariant above 0. At v0.1 and v0.2 `doctor` computes the invariants directly (the record is small); the stored per-day results start at v0.3.
 
 `parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move or a restore ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)).
 
-Release: v0.1 (`doctor/1` settled; frozen at v1.0), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys)
+Release: v0.1 (`doctor/1` settled; frozen at v1.0), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`), v0.6 (`public mode without a proxy`)
 
 Decides: C-CLI-16, R-18
 
@@ -1344,9 +1349,11 @@ $ echo $?
 2
 ```
 
+**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml`, and then does what it does for a release: the next-release check, the `pre-<version>` backup, `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
+
 Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=0.5.0` in a script). A checksum that does not match exits 3 and writes nothing. `--json` prints `bigbrotr.upgrade/1`.
 
-Release: v0.3 (the command, with a fast proof); v1.0 (the upgrade promise)
+Release: v0.3 (the command with `<version>` and `--from <dir>`, with a fast proof); v1.0 (the upgrade promise)
 
 Decides: C-DEP-7, C-RMP-11
 
