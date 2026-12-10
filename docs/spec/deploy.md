@@ -196,12 +196,14 @@ services:
     ports: ["127.0.0.1:7070:7070"]                          # this computer only
     healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
   tor:                              # v0.5
-    image: <a Tor SOCKS image, chosen at v0.5>@sha256:…
+    image: dockurr/tor:0.4.9.18@sha256:71fee4a190be2506c81c43c756b1dadc4c8c33c02966685486532b37c6c23c16
+    entrypoint: [tor, --allow-missing-torrc, --defaults-torrc, /nonexistent, -f, /nonexistent,
+                 --SocksPort, "0.0.0.0:9050", --DataDirectory, /var/lib/tor, --Log, "notice stdout"]
     scale: 0                        # deploy/compose.yaml sets 1 when networks holds "tor"
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: 256m
     read_only: true
-    tmpfs: ["/var/lib/tor:size=64m"]
+    tmpfs: ["/var/lib/tor:size=64m,uid=${BIGBROTR_UID},gid=${BIGBROTR_GID},mode=0700"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
@@ -275,11 +277,11 @@ Measured with the pinned images (ClickHouse 26.8.59.11, `postgres:18`, Docker Co
 
 The `compose.yaml` at the root of the source repository is a different file: the development stack of the project (the two engines, fixed development passwords in environment values, engine ports on `127.0.0.1`), used by the tests and the gate. It is never attached to a release.
 
-<a id="test-s3"></a>**The S3 server of the tests.** The development stack also has a service `s3`: SeaweedFS `chrislusf/seaweedfs:4.57`, pinned by digest (`sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f`), started as `server -s3` with a tmpfs data folder, one test key in a config file, and a bucket made by the test fixture. It is used only by the tests of an `s3://` target ([#backup](#backup)): `docker compose up -d --wait clickhouse postgres` does not start it, and it is never in the release `compose.yaml`. The service joins the root file with the first issue that tests an `s3://` target. Why not MinIO: its images are no longer public (Docker Hub `minio/minio` refuses the pull and `quay.io/minio/minio` has no manifest, checked 2026-12-10). Checked with ClickHouse 26.8.59.11: a partition `BACKUP` to `S3(...)`, an increment with `base_backup` on it, and a `RESTORE` from the increment gave back every row (measured).
+<a id="test-s3"></a>**The S3 server of the tests.** The development stack also has a service `s3`: SeaweedFS `chrislusf/seaweedfs:4.57`, pinned by digest (`sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f`), started as `server -s3` with a tmpfs data folder, one test key in a config file, and a bucket made by the test fixture. It is used only by the tests of an `s3://` target ([#backup](#backup)): `docker compose up -d --wait clickhouse postgres` does not start it, and it is never in the release `compose.yaml`. The service joins the root file with the first issue that tests an `s3://` target. Why not MinIO: its images are no longer public (Docker Hub `minio/minio` refuses the pull and `quay.io/minio/minio` has no manifest, checked 2026-12-10). Why not the AWS Emulator (`github.com/aws/aws-emulator`, v1.0.1172, compared on 2026-12-10): it refuses a request body above 16 MiB with `413`, so a ClickHouse `BACKUP` with default settings fails (the 17,210,698 B `id.bin` of the test table went as one PUT; a 17 MiB single PUT got `413`, measured); its objects live in memory only, at most 1 GiB; it speaks HTTPS only, with a new certificate for `127.0.0.1` at each start; and it has no public image to pin. Checked with ClickHouse 26.8.59.11: a partition `BACKUP` to `S3(...)`, an increment with `base_backup` on it, and a `RESTORE` from the increment gave back every row (measured).
 
 Release: v0.3 (v0.6 form shown)
 
-Open: the `tor` container with a read-only root and a tmpfs data folder is checked when the CI case of v0.5 first runs. The v0.3 CI job runs the release Compose as a non-root host user ([Exit tests](#exit-tests)).
+<a id="tor-image"></a>**The `tor` image.** `dockurr/tor` 0.4.9.18 (Tor 0.4.9.18; amd64, arm64 and armv7 in one index), pinned by digest. Its own entrypoint writes `/etc/tor/torrc`, which a read-only root forbids, so the service runs `tor` directly with every setting on the command line and no torrc. Checked on 2026-12-10 with `docker run` and the settings above (uid 1000, read-only root, the tmpfs, no capabilities, `no-new-privileges`): Tor bootstrapped to 100% in about 20 s, a SOCKS5 greeting on port 9050 got `05 00`, a `CONNECT` by host name through it succeeded, and the container used 65.6 MiB (measured). Why an outside image: the Tor Project publishes none, and a Tor build of our own would add a second image to every release. The image follows the periodic dependency sweep. The v0.3 CI job runs the release Compose as a non-root host user ([Exit tests](#exit-tests)).
 
 Decides: C-DEP-2, R-42, R-55
 
@@ -520,7 +522,19 @@ An archive holds what no relay returns: first sighting times, provenance, events
 <target>/backups/<backup id>/BACKUP.json             written last: if it is there, the backup is complete
 ```
 
-`BACKUP.json` (`bigbrotr.backup/1`) names, for every record and statistics table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count at backup time; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. An unchanged partition is not copied again: the manifest names the same piece as the manifest before, which can be months old. A partition that `prune` or `keep` dropped has no active part, so it leaves the next manifest, and its pieces expire with the last kept manifest that names them; a restore never brings back pruned months.
+`BACKUP.json` (`bigbrotr.backup/1`) names, for every record and statistics table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count at backup time; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
+
+```json
+{ "format": "bigbrotr.backup/1", "id": "2027-02-02T0300Z", "tag": "daily", "bigbrotr": "0.3.0",
+  "schema": { "clickhouse": 14, "postgres": 9 }, "epoch": { "last_acked": 1290441, "ins": 20486 },
+  "tables": [ { "table": "events", "partition": "202701", "rows": 51872310,
+                "piece": "pieces/events/202701/2027-02-02T0300Z", "chain": ["pieces/events/202701/2027-01-05T0300Z"] } ],
+  "postgres": [ { "table": "relays", "rows": 19286, "file": "postgres/relays.copy.zst",
+                  "blake3": "3b1f6a2e9c0d47b85e1a6f3c2d9b8e7a4c5f60718293a4b5c6d7e8f9a0b1c2d3" } ],
+  "config": [ "config/bigbrotr.toml", "config/env" ] }
+```
+
+`schema` holds the highest `version` of each engine's ledger; `rows` is `count()` of the partition at backup time; `piece`, `chain`, `file` and `config` are paths under the target (`file` and `config` under the backup's folder); `chain` lists the pieces under `piece`, oldest first (empty for a base). An unchanged partition is not copied again: the manifest names the same piece as the manifest before, which can be months old. A partition that `prune` or `keep` dropped has no active part, so it leaves the next manifest, and its pieces expire with the last kept manifest that names them; a restore never brings back pruned months.
 
 Which piece is the base of a new increment: the piece that the newest complete manifest names for that partition, never the newest folder at the target. An interrupted backup leaves a piece without its `.backup` file, and ClickHouse refuses such a piece as a base (`BACKUP_NOT_FOUND`, measured), so a base read from the folders would make every later backup of that partition fail. A partition gets a new base piece when its chain reaches 30 pieces (start value), so a restore reads a bounded chain, and when a failed verify marked its chain bad ([Backup verify](#backup-verify)). The manifest format is settled at v0.3 and frozen at v1.0, the first release whose backups a user keeps.
 
@@ -598,7 +612,7 @@ Decides: R-02
 8. `docker compose up -d`. A backup of an older version is migrated now by `migrate`. maintain rebuilds the locators; until then a search by id answers "index incomplete", never "not found".
 9. `./bigbrotr doctor` exits 0: every invariant 0, counts equal to the manifest less the removed events.
 
-The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back. After a restore, NIP-66 publishing stays off until the operator turns it on again ([security.md#secrets](security.md#secrets)).
+The gap between the backup and now is fetched again from the relays; those events get their new arrival time as first seen. This is the only thing a restore cannot give back. After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: `bigbrotr.toml.restored` holds `[census.publish] enabled = false` and, from v0.10, `[rank.publish] enabled = false`, each with a comment line that names the restore ([security.md#secrets](security.md#secrets)).
 
 **Rollback on the same host** (after an upgrade that went wrong). The live data stays untouched until the rollback is proven:
 
@@ -618,7 +632,7 @@ Decides: C-DEP-8, R-02
 ## Upgrade and migrations
 
 - v0.1 to v0.10 are build stages, tagged `0.x.0`; v1.0 "validate" is the last stage and the first release that keeps data. A stage can contain migrations and new keys. There are no patch releases; a fix goes into the next stage. The one exception, from v1.0: a serious security or data-loss defect ships as a patch release, with no migration and no new key.
-- **Before v1.0 an installation is for trying the stage.** No stage before v1.0 promises to keep data: the next stage may need the data dropped and built again. `migrate` says so and refuses to guess: on a schema that the new stage cannot migrate it exits 2, says why, and names the data folder to delete. The development and staging databases are rebuilt when the schema changes.
+- **Before v1.0 an installation is for trying the stage.** No stage before v1.0 promises to keep data: the next stage may need the data dropped and built again. `migrate` says so and refuses to guess: on a schema that the new stage cannot migrate it exits 2, writes nothing, says why, and names the data folder to delete by its key: `schema 0.3 cannot be migrated to 0.4: stop the installation, delete the folder BIGBROTR_DATA (./data) and start again`. The development and staging databases are rebuilt when the schema changes.
 - Migrations go forward only, are numbered in both engines, and each declares itself `online` or `heavy`. A test fails when a rewriting `ALTER` is not declared heavy.
 - The logical model of the record is settled at the v0.2 close and the physical layout at the v0.3 close; both are frozen at v1.0 ([../ARCHITECTURE.md](../ARCHITECTURE.md)). Before v1.0 a change of a settled item needs a plan pull request that updates every consumer, and no data migration (databases are rebuilt). From v1.0 a key or partition change is a full rewrite that keeps data and needs an explicit decision.
 - From v1.0 upgrades are supported from the release before only. `bigbrotr upgrade` refuses a jump ("0.3.0 → 0.5.0: upgrade to 0.4.0 first"), from its first stage. A user who skips releases passes through each one.
@@ -767,6 +781,17 @@ To make the pages public, with HTTPS from Caddy:
 2. In `bigbrotr.toml`: `[serve] access = "public"`; `./bigbrotr config check`.
 3. `./bigbrotr config env`, then `docker compose up -d`. Caddy gets the certificate by itself and forwards to serve over the `edge` network.
 4. Check from another network: `curl -sI https://bigbrotr.example.org/` gives 200, and `curl -s https://bigbrotr.example.org/v1/status` gives 401.
+
+The generated `deploy/caddy/Caddyfile` is one site block; every file `local/caddy/*.caddy` is imported into it, so your additions survive `config env`:
+
+```
+bigbrotr.example.org {
+	import /etc/caddy/local/*.caddy
+	reverse_proxy serve:7070
+}
+```
+
+A test without a public name puts `tls internal` in `local/caddy/tls.caddy`: Caddy then signs the certificate with its own CA, whose root is `${BIGBROTR_DATA}/caddy/caddy/pki/authorities/local/root.crt`, and the client of the test trusts that file ([../EXIT.md#v0.6](../EXIT.md#v0.6) row 7). Both forms checked with `caddy validate` on the image `caddy:2.10`, with and without a file in `local/caddy/`.
 
 serve trusts `X-Forwarded-For` only by the one rule of [security.md#public-mode](security.md#public-mode) (the declared `edge` subnet without its gateway address, plus `trusted_proxies`), so per-address quotas see the real visitor. The address only keys those quotas; access never depends on it. The operator keeps using `127.0.0.1:7070` or the public name with the token.
 

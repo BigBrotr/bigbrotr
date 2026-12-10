@@ -1,6 +1,6 @@
 %% ruler: 1=1-2 2=3-12 3=15-30 4=33-66 5=69-78
   relays      {dim}████████████████{/}  19,286 URLs → 2,312 relays                 3 s
-  events      ██████{dim}░░░░░░░░░░{/}  42 % {dim}·{/} about 1 h 40 min left        1 h 14 min
+  events      ██████{dim}▁▁▁▁▁▁▁▁▁▁{/}  42 % {dim}·{/} about 1 h 40 min left        1 h 14 min
               16,020 events/s over 5 min {dim}·{/} credit 0.74 {dim}·{/} live lag 2.2 s (p95)
-  sightings   {dim}░░░░░░░░░░░░░░░░{/}  after events
-  check       {dim}░░░░░░░░░░░░░░░░{/}
+  sightings   {dim}▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁{/}  after events
+  check       {dim}▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁{/}

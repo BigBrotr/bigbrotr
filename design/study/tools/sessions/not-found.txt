@@ -1,6 +1,6 @@
 $ bigbrotr event \
     ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
-{err}○{/} {b}No event with this id in the record.{/}
+○ {b}No event with this id in the record.{/}
 
   The id index is complete to 09:13:58 UTC, 5 s behind the record.
   The record holds what bigbrotr.toml collects: created since 2026-01-01;
