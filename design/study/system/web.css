@@ -315,18 +315,5 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
   .only-narrow { display: none; } .only-wide { display: block; }
 }
 
-/* specimen page only */
-.anat-wrap { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--s-6); align-items: start; margin-top: var(--s-4); }
-.shot { position: relative; margin: 0; }
-.shot > img { display: block; width: 100%; height: auto; border: var(--hair) solid var(--line-strong); }
-.shot > .pin { position: absolute; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--bg); font: 600 var(--text-xs)/22px var(--font-mono); text-align: center; box-shadow: 0 0 0 2px var(--bg); }
-.shot > figcaption { margin-top: var(--s-2); font-size: var(--text-sm); color: var(--muted); }
-.anat { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
-.anat > li { display: grid; grid-template-columns: 2em minmax(0, 1fr); padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
-.anat > li > .n { font-family: var(--font-mono); color: var(--muted); }
-.spec.sizes td:first-child { white-space: nowrap; }
-@media (max-width: 640px) { .sec .scroll-x > .spec { min-width: 560px; } }
-@media (max-width: 900px) { .anat-wrap { grid-template-columns: minmax(0, 1fr); } }
-
 /* On a narrow screen an inline list of facts is one fact per line. */
 @media (max-width: 560px) { .inline { display: block; clip-path: none; } .inline > li { display: block; margin-right: 0; } .inline > li + li { margin-top: var(--s-1); } .inline > li + li::before { content: none; } }

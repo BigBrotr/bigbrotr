@@ -204,8 +204,9 @@ pre.code { background: var(--well); color: var(--ink); padding: var(--s-3) var(-
 pre.code .c { color: var(--muted); }
 /* a block of code with a name: the name at the left in mono, the language at the right, a hairline, the code */
 figure.code { background: var(--well); border-radius: var(--radius); }
-figure.code > figcaption { display: flex; justify-content: space-between; gap: var(--s-4); padding: var(--s-2) var(--s-4); border-bottom: var(--hair) solid var(--line); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--ink-2); }
-figure.code > figcaption > .lang { font-family: var(--font-text); color: var(--muted); }
+figure.code > figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--s-4); padding: var(--s-2) var(--s-4); border-bottom: var(--hair) solid var(--line); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--ink-2); }
+figure.code > figcaption > :first-child { overflow-wrap: anywhere; min-width: 0; }
+figure.code > figcaption > .lang { font-family: var(--font-text); color: var(--muted); margin-left: auto; }
 figure.code > pre.code { background: none; border-radius: 0; }
 
 /* ---------- the terminal picture ---------- */

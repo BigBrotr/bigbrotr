@@ -45,33 +45,48 @@
 @media (max-width: 959px) { .pair { grid-template-columns: minmax(0, 1fr); } .pair > .stage + .stage { border-left: var(--hair) solid var(--line); border-top: 0; } }
 
 /* a frame: a real product page in a real viewport, shown whole: the iframe is as tall as the page (--h, set on
-   each frame from a measure of the page at that width, plus 2 %), so the frame has no inner scroll.
-   A wide frame is read in place: scale 1 from a 1460 px window, a step smaller below; under 640 px only the
-   390 px frames show. */
+   each frame from a measure of the page at that width, with no slack: tools/frames.py), so the frame has no
+   inner scroll and no blank band under the footer.
+   A frame is at scale 1 where the window holds it: a wide frame from a 1420 px window, a narrow frame always.
+   In a smaller window a wide frame is drawn smaller, and its label says how much; under 640 px only the 390 px
+   frames show. Under 440 px a narrow frame is as wide as the window, and scrolls sideways if the window is
+   narrower than 390 px. */
 .frame { min-width: 0; flex: none; }
+.frame > .label { font-family: var(--font-text); }
+.frame > .label .d { color: var(--ink-2); }
 .frame > .label a { color: var(--accent); }
 .frame > .view { border: var(--hair) solid var(--line-strong); background: var(--bg); overflow: hidden; position: relative; }
 .frame iframe { border: 0; display: block; transform-origin: 0 0; transform: scale(var(--s, 1)); }
 .frame.wide { --s: 1; --h: 900px; width: calc(1400px * var(--s) + 2px); }
 .frame.wide > .view { height: calc(var(--h) * var(--s) + 2px); }
 .frame.wide iframe { width: 1400px; height: var(--h); }
-.frame.narrow { --s: 1; --h: 844px; width: calc(390px * var(--s) + 2px); }
-.frame.narrow > .view { height: calc(var(--h) * var(--s) + 2px); }
+.frame.narrow { --h: 844px; width: 392px; }
 .frame.narrow iframe { width: 390px; height: var(--h); }
-@media (max-width: 1459px) { .frame.wide { --s: 0.88; } }
-@media (max-width: 1299px) { .frame.wide { --s: 0.78; } }
-@media (max-width: 1159px) { .frame.wide { --s: 0.67; } }
-@media (max-width: 999px)  { .frame.wide { --s: 0.57; } }
-@media (max-width: 859px)  { .frame.wide { --s: 0.42; } }
+.frame.wide .at::after { content: ""; }
+@media (max-width: 1419px) { .frame.wide { --s: 0.88; } .frame.wide .at::after { content: ", shown at 88 %"; } }
+@media (max-width: 1299px) { .frame.wide { --s: 0.78; } .frame.wide .at::after { content: ", shown at 78 %"; } }
+@media (max-width: 1159px) { .frame.wide { --s: 0.67; } .frame.wide .at::after { content: ", shown at 67 %"; } }
+@media (max-width: 999px)  { .frame.wide { --s: 0.57; } .frame.wide .at::after { content: ", shown at 57 %"; } }
+@media (max-width: 859px)  { .frame.wide { --s: 0.42; } .frame.wide .at::after { content: ", shown at 42 %"; } }
 @media (max-width: 640px)  { .frame.wide { display: none; } }
-@media (max-width: 439px)  { .frame.narrow { --s: 0.85; } }
 
 /* a row of frames; .bleed leaves the 1160 px column and takes the width of the window
    (16 px are kept free for a scroll bar) */
 .frames { display: flex; flex-wrap: wrap; gap: var(--s-5); align-items: flex-start; margin-top: var(--s-4); }
 .frames + .frames { margin-top: var(--s-5); }
 .frames.bleed { width: calc(100vw - 16px); margin-left: calc(50% - 50vw + 8px); padding: 0 var(--s-4); justify-content: center; }
+@media (min-width: 1420px) and (max-width: 1459px) { .frames.bleed { padding: 0; } }
+@media (max-width: 439px) {
+  .frames.bleed { width: 100vw; margin-left: calc(50% - 50vw); padding: 0; }
+  .frame.narrow { width: 100%; }
+  .frame.narrow > .label { padding: 0 var(--s-4); }
+  .frame.narrow > .view { border-left: 0; border-right: 0; overflow-x: auto; overflow-y: hidden; }
+}
 .frames .cap { flex-basis: 100%; }
+
+/* a row of links in a caption: no separators, a gap between them */
+.linkrow { list-style: none; display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); padding: 0; margin: var(--s-2) 0 0; font-size: var(--text-sm); line-height: var(--lh-sm); }
+.linkrow a { white-space: nowrap; }
 
 /* swatches */
 .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: var(--s-3); }
@@ -190,3 +205,45 @@
 .sec p.cap.links a { white-space: nowrap; }
 
 @media print { .secnav { position: static; } }
+
+/* ---------- the documents page (docs.html) ---------- */
+.spec.wrap1 td:first-child { white-space: normal; width: 55%; }
+@media (max-width: 640px) { .sec .scroll-x > .spec { min-width: 560px; } }
+/* a code sample with its notes: the code takes the whole width, so its lines fit at 1400 px; the notes follow */
+.cshow { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); margin-top: var(--s-4); align-items: start; }
+.cshow > .why { max-width: var(--measure); }
+.cshow + .cshow { margin-top: var(--s-6); padding-top: var(--s-5); border-top: var(--hair) solid var(--line); }
+.cshow > .why h4 { margin: 0 0 var(--s-2); }
+.cshow > .why p, .cshow > .why li { font-size: var(--text-md); line-height: var(--lh-md); color: var(--ink-2); }
+.cshow > .why ul { padding-left: 1.1em; margin: var(--s-2) 0 0; }
+.cshow > .why li + li { margin-top: var(--s-1); }
+.cshow > .why code { white-space: normal; }   /* a sample of HTML may break at its spaces; a name has none */
+/* the label over an example: words in the text face; a wrong or right example has its mark, in its colour */
+.exlab { font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); margin-bottom: var(--s-2); display: flex; align-items: center; gap: var(--s-1); }
+/* the README as GitHub draws it: the frames carry GitHub's own values (a style block on the page) */
+.gh-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s-5); margin-top: var(--s-4); align-items: start; }
+@media (max-width: 1000px) { .gh-pair { grid-template-columns: minmax(0, 1fr); } }
+.gh > figcaption { font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); }
+.mdsrc-fig { margin-top: var(--s-5); }
+pre.mdsrc { white-space: pre-wrap; overflow-wrap: anywhere; }   /* the source wraps: a reader reads it, nobody copies it from here */
+/* a term and its meaning, in two columns on a wide screen */
+.how { display: grid; grid-template-columns: minmax(0, 15em) minmax(0, var(--measure)); gap: 0 var(--s-5); margin: var(--s-3) 0 0; font-size: var(--text-md); line-height: var(--lh-md); }
+.how > dt, .how > dd { margin: 0; padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
+.how > dt { color: var(--ink); }
+.how > dd { color: var(--ink-2); }
+@media (max-width: 640px) { .how { grid-template-columns: minmax(0, 1fr); } .how > dd { border-top: 0; padding-top: 0; } }
+@media (max-width: 640px) { .sec .spec code, .sec .how code { white-space: normal; } .sec .spec td { padding-right: var(--s-3); } }
+
+/* ---------- the web page (web.html): the anatomy of a page ---------- */
+/* The picture takes the column; the numbers are ink on the ground, with a hairline of the ground around them. */
+.anat-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); margin-top: var(--s-4); }
+.shot { position: relative; margin: 0; }
+.shot > img { display: block; width: 100%; height: auto; border: var(--hair) solid var(--line-strong); }
+.shot > .pin { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border-radius: 50%; background: var(--ink); color: var(--bg); border: var(--hair) solid var(--bg); font: 600 var(--text-xs)/22px var(--font-mono); text-align: center; }
+.shot > figcaption { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.anat { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); }
+.anat > li { display: grid; grid-template-columns: 2em minmax(0, 1fr); padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
+.anat > li > div { max-width: var(--measure); }
+.anat > li > .n { font-family: var(--font-mono); color: var(--muted); }
+@media (max-width: 900px) { .anat { grid-template-columns: minmax(0, 1fr); } }
+.spec.sizes td:first-child { white-space: nowrap; }
