@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import sample as S
 import web as W
+from routes.event import ADDR_ID, OLD_ID
 from web import C, SEP, a, d, n, q
 
 UTC = timezone.utc
@@ -41,18 +42,19 @@ KIND_NAME = {1: "text note", 30023: "long-form content", 7: "reaction", 6: "repo
 # an author's notes and articles, newest first (the example of api.md#res-events, then older ones)
 ROWS = [
     ("c25bcd77" + hid("gm")[8:60] + "ea93", 1796724012, 1, "gm. backfill of 2023 done on my box", "full"),
-    (hid("addr-current"), 1796123460, 30023, "# Relay overlap, November 2026 · This month I counted, for each note of kind 1, how many of the collected relays served it.", "full"),
+    (ADDR_ID, 1796123460, 30023, "# Relay overlap, November 2026 · This month I counted, for each note of kind 1, how many of the collected relays served it.", "full"),
     (hid("n3"), 1796049310, 1, "Does anyone run a relay that keeps more than 90 days of reactions? Asking for the retention numbers.", "full"),
     (hid("n4"), 1795977201, 1, "The census says 61 relays are flaky this week. Most of them answer, just slowly.", "full"),
     (S.EID, S.CREATED_AT, 1, "Ran the relay overlap numbers again on last month. Most notes are on five relays or fewer, and the three largest relays hold about half of them.", "full"),
     (hid("n6"), 1795790420, 1, "Note to self: a relay that refuses history is not a relay without history.", "full"),
     (hid("n7"), 1795611009, 1, "Second try at the outbox numbers: 97 % of my notes are where I say I write. The rest are on a paid relay that refuses reads.", "full"),
-    (hid("n8"), 1795530000, 30023, "# Relay overlap, November 2026 (draft) · This month I counted, for each note of kind 1, how many relays served it.", "full"),
+    (OLD_ID, 1795530000, 30023, "# Relay overlap, November 2026 (draft) · This month I counted, for each note of kind 1, how many relays served it.", "full"),
     (hid("n9"), 1795402211, 1, "Ok, the arrival order walk works: every new event once, even the old ones that history finds.", "full"),
     (hid("n10"), 1795240077, 1, "Moving my relay list today. If you see this on the old relays, they still work.", "full"),
 ]
-FILTER = {"authors": S.NPUB, "kinds": "1,30023", "since": "1793491200"}
-QS = f"authors={S.NPUB}&kinds=1,30023&since=1793491200"
+FILTER = {"authors": S.NPUB, "kinds": "1,30023", "since": "1793491200", "limit": "10"}
+QS = f"authors={S.NPUB}&kinds=1,30023&since=1793491200&limit=10"
+QUERY = f'bigbrotr query \'{{"authors":["{S.PUBKEY}"],"kinds":[1,30023],"since":1793491200}}\' --limit 10'
 CURSOR = "eyJrIjpbMTc5NTI0MDA3NywiOWI0MiJdLCJmIjoiNDRlMCJ9"
 
 
@@ -87,12 +89,13 @@ def order_field(current="created"):
 
 def filter_form(values, order="created"):
     v = values
+    tag = next((k for k in v if k.startswith("#")), "#t")       # the tag letter of the filter, #t when it has none
     fields = [
         W.field("ids", "Event ids", v.get("ids", ""), "hex, note1 or nevent1, comma list"),
         W.field("addresses", "Addresses", v.get("addresses", ""), "naddr1 or kind:pubkey:d"),
         W.field("authors", "By authors", v.get("authors", ""), "hex, npub1 or nprofile1", wide=True),
         W.field("kinds", "Kinds", v.get("kinds", ""), "1,30023"),
-        W.field("#t", "Tag value", v.get("#t", ""), "one value per field"),
+        W.field(tag, "Tag value", v.get(tag, ""), "one value per field"),
         W.field("since", "Created from", v.get("since", ""), "created_at, seconds"),
         W.field("until", "Created before", v.get("until", ""), "created_at, seconds"),
         W.field("relay", "Seen on relay", v.get("relay", ""), "wss://…"),
@@ -102,8 +105,9 @@ def filter_form(values, order="created"):
     return W.form("/events", fields, "Show events")
 
 
-def count_line(count, basis, extra=""):
-    return W.say(f"{n(count)} events match{SEP}<span class=\"muted\">basis</span> {d(basis)}{SEP}exact{extra}")
+def count_line(count, basis, extra="", count_qs=None):
+    js = f"{SEP}<a href=\"/v1/count?{W.esc(count_qs)}\">count as JSON</a>" if count_qs else ""
+    return W.say(f"{n(count)} events match{SEP}<span class=\"muted\">basis</span> {d(basis)}{SEP}exact{extra}{js}")
 
 
 def src_events(qs, sql):
@@ -115,7 +119,8 @@ def events_page():
            "WHERE created_at >= 1793491200\nORDER BY created_at DESC, id ASC\nLIMIT 100;")
     blk = W.block("list", "Events",
                   count_line(64, "distinct ids, events key",
-                             f"{SEP}created from {W.at('2026-11-01 00:00:00Z')}")
+                             f"{SEP}created from {W.at('2026-11-01 00:00:00Z')}",
+                             count_qs=f"authors={S.NPUB}&kinds=1,30023&since=1793491200")
                   + events_table(ROWS)
                   + W.pager(f"events {d(1)} to {d(10)} of {n(64)}{SEP}newest first{SEP}plan {d('events_key')}",
                             f"/events?{QS}&cursor={CURSOR}"),
@@ -125,7 +130,7 @@ def events_page():
                     sub=["by filter", "the fields of a NIP-01 filter", "the URL is the filter"])
             + "\n" + filter_form(FILTER) + "\n" + blk)
     return W.Page("events.html", f"/events?{QS}", "Events", body, place="Events", json=f"/v1/events?{QS}",
-                  cli=f"bigbrotr query --authors {S.NPUB} --kinds 1,30023 --since 1793491200",
+                  cli=QUERY,
                   state="a token holder: an author's notes and articles, newest first")
 
 
@@ -143,8 +148,8 @@ ARR_CURSOR = "eyJrIjpbMTI5MDQ0MSwiOWQyZGM1MjIiXSwiZiI6IjQ0ZTAifQ"
 
 def arrival_page():
     rows_html = W.table([C("created_at", "time", k="created_at"), C("Kind", "val", r=True), C("Author", "val"),
-                         C("Content", "words", br=True, k=""), C("Id", "val")],
-                        [[when(ts), d(k), author_cell(f"npub1{hid(eid)[:58]}", None), content_cell(t, lv), short_link(eid)]
+                         C("Content", "words", br=True, k=""), C("Level", "val"), C("Id", "val")],
+                        [[when(ts), d(k), author_cell(f"npub1{hid(eid)[:58]}", None), content_cell(t, lv), d(lv), short_link(eid)]
                          for eid, ts, k, t, lv in ARRIVAL], size="wide")
     check = (f'<div class="pager"><span>the end of the data at {W.asof()}{SEP}{d(5)} events on this page{SEP}plan '
              f'{d("arrival")}</span><a class="btn" href="/events?{ARR_QS}&amp;cursor={ARR_CURSOR}">Check for new events '
@@ -157,12 +162,12 @@ def arrival_page():
                   + W.cap(f"The next page is empty until new events arrive; it keeps the same cursor. Asking more often than "
                           f"the write epoch ({q(2, 's')}) gets nothing new."),
                   aside=f"insert epoch, then id{SEP}oldest first",
-                  source=W.src(["bb.event"], json=f"/v1/events?{ARR_QS}&cursor={ARR_CURSOR}",
+                  source=W.src([], json=f"/v1/events?{ARR_QS}&cursor={ARR_CURSOR}",
                                words="no SQL view: the walk by arrival reads the by_arrival locator"))
     body = (W.title("Events", None, json=f"/v1/events?{ARR_QS}", sub=["by filter", "by arrival"])
             + "\n" + filter_form({"kinds": "1"}, order="arrival") + "\n" + blk)
     return W.Page("events-arrival.html", f"/events?{ARR_QS}&cursor=…", "Events by arrival", body, place="Events",
-                  json=f"/v1/events?{ARR_QS}", cli=f"bigbrotr query --kinds 1 --order arrival --cursor {ARR_CURSOR}",
+                  json=f"/v1/events?{ARR_QS}", cli=f"bigbrotr query '{{\"kinds\":[1]}}' --order arrival --cursor {ARR_CURSOR}",
                   state="by arrival, the last page: the link that checks for new events keeps the cursor")
 
 
@@ -174,7 +179,8 @@ def too_broad_page():
     adds = [("add authors", f"/events?{BROAD_QS}&authors=", "the events key reads one author at a time"),
             ("narrow since/until", "/events?kinds=1&limit=500&since=1793491200&until=1796083200&%23x=y",
              f"one month in place of {q(7, 'years')}"),
-            ("use SQL for scans", "/docs/sql", "a scan has no request budget: <code>bigbrotr sql</code>")]
+            ("use SQL for scans", "/docs", "a <code>bb.*</code> view with a kind and a <code>created_at</code> range "
+             "(<code>bigbrotr sql</code>), inside the same limits")]
     links = "".join(f"<li>{a(p, W.esc(w))}<span class=\"muted\">{SEP}{why}</span></li>" for w, p, why in adds)
     note = W.notice("warn", "The filter needs more than one request budget",
                     f"The plan would read about {q('1.9', 'G')} rows; the budget is {q('200', 'M')} rows or {q(10, 's')}. "
@@ -183,7 +189,7 @@ def too_broad_page():
                     f"HTTP {d(422)} <code>query-too-broad</code>{SEP}estimate {d('1,900,000,000')} rows, plan "
                     f"{d('tags')}", sr="Refused")
     body = (W.title("Events", None, json=f"/v1/events?{BROAD_QS}", sub=["by filter"])
-            + "\n" + filter_form({"kinds": "1", "#t": "", "since": "1577836800", "until": "1796083200", "limit": "500"})
+            + "\n" + filter_form({"kinds": "1", "#x": "y", "since": "1577836800", "until": "1796083200", "limit": "500"})
             + "\n" + note)
     return W.Page("events-too-broad.html", f"/events?{BROAD_QS}", "Events: filter too broad", body, place="Events",
                   json=f"/v1/events?{BROAD_QS}", status=422,
@@ -206,9 +212,25 @@ def skip_kind_page():
     body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=["by filter"])
             + "\n" + filter_form({"kinds": "20001"}) + "\n" + note + "\n" + blk)
     return W.Page("events-skip-kind.html", f"/events?{qs}", "Events: kind not collected", body, place="Events",
-                  json=f"/v1/events?{qs}", cli="bigbrotr query --kinds 20001",
+                  json=f"/v1/events?{qs}", cli="bigbrotr query '{\"kinds\":[20001]}'",
                   state="a kind with level skip: not collected, never 0 events")
 
 
+# ---------------------------------------------------------------- a cursor of another filter: 400
+def cursor_mismatch_page():
+    qs = f"authors={S.NPUB}&kinds=1&since=1793491200&limit=10&cursor={CURSOR}"
+    note = W.notice("err", "This cursor belongs to another filter",
+                    f"The cursor holds the hash of the filter it came from, and this filter differs: the kinds are now "
+                    f"{d('1')}, the cursor was made for {d('1,30023')}. A page of one filter cannot continue another.",
+                    f"{a(f'/events?authors={S.NPUB}&kinds=1&since=1793491200&limit=10', 'Start again without the cursor')}.",
+                    sr="Error")
+    body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=["by filter"])
+            + "\n" + filter_form({"authors": S.NPUB, "kinds": "1", "since": "1793491200", "limit": "10"})
+            + "\n" + note + "\n" + W.cap(f"HTTP {d(400)} <code>cursor-filter-mismatch</code>"))
+    return W.Page("events-cursor-mismatch.html", f"/events?{qs}", "Events: cursor of another filter", body, place="Events",
+                  json=f"/v1/events?{qs}", status=400,
+                  state="400 cursor-filter-mismatch: a cursor sent with another filter")
+
+
 def pages():
-    return [events_page(), arrival_page(), too_broad_page(), skip_kind_page()]
+    return [events_page(), arrival_page(), too_broad_page(), skip_kind_page(), cursor_mismatch_page()]
