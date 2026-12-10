@@ -2359,7 +2359,7 @@ def relay_health_parts(d, uid):
     def ln(cls):
         return f'<svg class="ch ch-key" width="20" height="12" aria-hidden="true"><path d="M0 6H20" class="line {cls}"/></svg>'
     key = ('<p class="chart-key">' + "".join(f'<span class="kp">{sw(c)}{k}</span>' for k, c in OUTCOMES + [("unknown", "seg-unk")])
-           + f'<span class="kp">{sw("hatch")}no round: the census did not run</span>'
+           + f'<span class="kp">{sw("hatch")}census stopped: unknown</span>'
            + f'<span class="kp">{ln("l-open")}<code>open</code></span><span class="kp">{ln("l-read")}<code>read</code></span></p>')
     rows = []
     for day, r, o, rd in zip(d["days"], d["rounds"], d["open"], d["read"]):

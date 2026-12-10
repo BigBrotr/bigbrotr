@@ -9,19 +9,17 @@ from web import C, SEP, a, d, n
 
 OTHER, NO_GEO, CDN = S.OTHER_COUNTRIES, S.NO_GEO, S.CDN
 CHARTS = {
-    "map-countries": {"form": "country-bars", "src": ["bb.relay", "bb.relay_check_latest"], "api": "map-countries", "asof": S.AS_OF,
+    "map-countries": {"form": "country-bars", "src": [], "api": "map-countries", "asof": S.AS_OF,
                       "data": {"rows": S.COUNTRIES, "what": "Collected relays by country",
                                "below": f"relays of the 10 countries with most relays; {OTHER[1]} relays in {OTHER[0]} other countries "
                                         "are in the table",
                                "caption": "Collected relays by the country of the address each answered on, from the geo database "
                                           "of this installation. The addresses are distinct: two relays on one server count once."}},
 }
-API = {
-    "map-countries": ("/v1/relays/counts?by=country&scope=collected",
-                      "SELECT l.country, count() AS relays\nFROM bb.relay AS r\n"
-                      "JOIN bb.relay_check_latest AS l ON l.relay_url = r.url AND l.type = 'geo'\n"
-                      "WHERE r.state = 'active'\nGROUP BY l.country\nORDER BY relays DESC;"),
+API = {  # the country and the CDN group come from the geo check: no bb view has them, so the chart has no SQL twin
+    "map-countries": ("/v1/relays/counts?by=country&scope=collected", None),
 }
+GEO_WORDS = "the geo check: no view has the country, no SQL"
 
 
 def head(sub):
@@ -51,7 +49,7 @@ def cdn_block(span=6):
                    + W.say("An address in the shipped CDN ranges is the edge of the CDN, not the relay: its country would be "
                            "the country of the edge. These relays are one group outside the map, never in a country."),
                    span=span,
-                   source=W.src(["bb.relay_check_latest"], json="/v1/relays/counts?by=country&scope=collected"))
+                   source=W.src([], json="/v1/relays/counts?by=country&scope=collected", words=GEO_WORDS))
 
 
 def countries_table():
@@ -70,7 +68,7 @@ def normal():
             + W.grid(
                 W.block("countries", "By country", W.chart("map-countries") + countries_table(),
                         aside=f"{n(S.NETWORKS[0][1])} clearnet relays", span=12,
-                        source=W.src(["bb.relay", "bb.relay_check_latest"], json="/v1/relays/counts?by=country&scope=collected")),
+                        source=W.src([], json="/v1/relays/counts?by=country&scope=collected", words=GEO_WORDS)),
                 network_block(), cdn_block()))
     return W.Page("map.html", "/map", "Map", body, place="Map", json="/v1/relays/counts?by=country&scope=collected",
                   state="a token holder, a geo database given")
