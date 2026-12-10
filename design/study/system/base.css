@@ -155,7 +155,7 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 /* ---------- facts: a key and its value ---------- */
 /* The label column has one width on every list, so the values of lists that stand under each other share an edge.
    One hairline runs under the label and the value. */
-dl.facts { display: grid; grid-template-columns: var(--facts-label, 128px) minmax(0, 1fr); }
+dl.facts { display: grid; grid-template-columns: minmax(var(--facts-label, 128px), max-content) minmax(0, var(--measure)); }   /* a long key widens its column and never runs into its value; a value keeps the measure */
 dl.facts > dt { color: var(--muted); padding: var(--cell) var(--s-4) var(--cell) 0; border-top: var(--hair) solid var(--line); }
 dl.facts > dt code { background: none; padding: 0; font-size: 1em; }   /* a key that is a stored name is mono */
 dl.facts > dd { margin: 0; padding: var(--cell) 0; border-top: var(--hair) solid var(--line); font-family: var(--font-mono); overflow-wrap: anywhere; }

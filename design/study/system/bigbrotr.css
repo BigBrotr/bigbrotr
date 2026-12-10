@@ -396,7 +396,7 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 /* ---------- facts: a key and its value ---------- */
 /* The label column has one width on every list, so the values of lists that stand under each other share an edge.
    One hairline runs under the label and the value. */
-dl.facts { display: grid; grid-template-columns: var(--facts-label, 128px) minmax(0, 1fr); }
+dl.facts { display: grid; grid-template-columns: minmax(var(--facts-label, 128px), max-content) minmax(0, var(--measure)); }   /* a long key widens its column and never runs into its value; a value keeps the measure */
 dl.facts > dt { color: var(--muted); padding: var(--cell) var(--s-4) var(--cell) 0; border-top: var(--hair) solid var(--line); }
 dl.facts > dt code { background: none; padding: 0; font-size: 1em; }   /* a key that is a stored name is mono */
 dl.facts > dd { margin: 0; padding: var(--cell) 0; border-top: var(--hair) solid var(--line); font-family: var(--font-mono); overflow-wrap: anywhere; }
@@ -866,6 +866,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   .find, .bar .end { order: 2; flex: 1; justify-content: flex-end; text-align: right; }
   .find .field { width: auto; flex: 1; max-width: 360px; }
   .bar nav { order: 3; flex-basis: 100%; flex-wrap: wrap; overflow: visible; }   /* every place stays in sight: no hidden scroll */
+  @media (max-width: 560px) { .bar nav { display: grid; grid-template-columns: repeat(4, max-content); } }   /* two even rows, never one place alone */
   .bar nav a { padding: var(--s-2); }
 }
 
@@ -875,12 +876,15 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 /* the snapshot names a JSON resource as text: a long address breaks anywhere */
 .src .json-text { min-width: 0; overflow-wrap: anywhere; }
 
+/* a choice of a form is violet, as every control of the page */
+input[type="radio"], input[type="checkbox"] { accent-color: var(--accent); }
+
 /* a plain note has no mark: its words take the whole width */
 .notice:not(:has(> .mark)) { grid-template-columns: minmax(0, 1fr); }
 .notice:not(:has(> .mark)) > * { grid-column: 1; }
 
 /* a place whose data does not exist yet: shown, muted, with the reason in its title; it is not a link */
-.bar nav a.off { color: var(--bar-muted); opacity: 1; cursor: default; text-decoration: line-through; text-decoration-thickness: 1px; }
+.bar nav a.off { color: var(--bar-muted); cursor: default; text-decoration: underline dotted; text-decoration-thickness: 1px; text-underline-offset: 0.3em; }   /* shown, not a link: its title says why */
 
 /* ---------- the context line: version, configuration hash, "data as of"; the verdict for a token holder ---------- */
 /* web.md#data-source: the header of every page shows the version, the configuration hash and "data as of". It is a
@@ -912,13 +916,14 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .form label code { color: var(--ink-2); }
 .form .field { width: 100%; }
 .form .field.t { font-family: var(--font-text); }
+.form .field:not(.t)::placeholder { font-family: var(--font-mono); }   /* an example value is in the face of the value */
 @media (max-width: 560px) { .form { grid-template-columns: minmax(0, 1fr); } .form .f.wide { grid-column: auto; } }
 
 /* ---------- cite this: the cite string, printed unchanged; one click selects it whole ---------- */
-.cite { margin-top: var(--s-4); padding: var(--s-3) var(--s-4); background: var(--well); border-radius: var(--radius); }
+.cite { margin-top: var(--s-4); max-width: calc(var(--measure) + 2 * var(--s-4)); padding: var(--s-3) var(--s-4); background: var(--well); border-radius: var(--radius); }
 .cite-h { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
 .cite-s { margin-top: var(--s-1); }
-.cite-s code { font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.cite-s code { font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; overflow-wrap: break-word; user-select: all; -webkit-user-select: all; }
 .cite .cap { margin-top: var(--s-1); }
 
 /* ---------- the presence line of an event: words with their denominator and instant ---------- */
@@ -959,7 +964,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .title .twin { flex: none; font-size: var(--text-sm); line-height: var(--lh-sm); white-space: nowrap; padding-bottom: var(--s-1); }
 .title + .sub, .title + .lede, ul.inline.sub { margin-top: var(--s-3); }
 .lede + .sub { margin-top: var(--s-4); }
-@media (max-width: 560px) { .title h1 { font-size: var(--text-h2); } }
+@media (max-width: 560px) { .title h1 { font-size: var(--text-h2); line-height: var(--lh-h2); } }
 /* A 64-character id is two lines of 32 characters. Under 400 px the id is 16 px, so that 32 characters (256 px)
    fit a phone of 320 px. */
 @media (max-width: 400px) { .title h1 .ent { font-size: var(--text-lg); line-height: var(--lh-lg); } }
@@ -987,6 +992,8 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .figs .fig-num { font-size: var(--text-h1); line-height: var(--lh-h1); }
 .figs .fig-num .unit { margin-left: 0; }
 @media (max-width: 560px) { .figs .fig-num { font-size: var(--text-h2); line-height: var(--lh-h2); } }
+/* the parts of every figure share three rows: when a label wraps, the numbers of a row still line up */
+.figs > div { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; }
 .figs .fig-sub { overflow-wrap: anywhere; }
 .figs .fig-sub .state { white-space: normal; }
 .figs .lines { list-style: none; padding: 0; margin: 0; font-size: var(--text-md); line-height: var(--lh-md); }
@@ -1032,7 +1039,6 @@ main > .notice, .state-page > .notice { margin-top: var(--s-5); }
 dl.facts > dd .unit, dl.facts > dd .muted { font-family: var(--font-text); }
 dl.facts > dd > .note { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
 dl.facts > dd ul { list-style: none; padding: 0; margin: 0; }
-dl.facts > dd.w { max-width: var(--measure); }   /* words in a list of facts keep the measure */
 dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in a list of keys */
 
 /* ---------- note content: stored text, shown as escaped text ---------- */
@@ -1083,7 +1089,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 
 /* A relay address: the scheme, then the host. A long host (an onion address) breaks once, after its 28th
    character (fmt.relay writes the <wbr>), and its second line starts under the first letter of the host. */
-.url { display: inline-flex; align-items: baseline; max-width: 100%; }
+.url { display: inline-flex; align-items: baseline; max-width: 100%; font-family: var(--font-mono); }
 .url > :first-child { flex: none; white-space: nowrap; overflow-wrap: normal; }
 .url > .h { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
@@ -1243,9 +1249,11 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
    (as of and its JSON, or what the page is made from); the specimen note. */
 .foot-web .wrap { display: grid; gap: var(--s-1); justify-items: start; }
 .foot-web p { margin: 0; max-width: var(--measure); }
+.foot-web p:first-child { max-width: none; }       /* the version and the server: one line where it fits */
 .foot-web p.specimen { margin-top: var(--s-2); }
 .foot-web .d { color: var(--ink-2); }
 .foot-web a, .foot-web code { overflow-wrap: anywhere; white-space: normal; }
+.foot-web code { font-size: var(--text-xs); }
 
 /* ---------- print: the record on paper ---------- */
 @media print {
@@ -1394,7 +1402,6 @@ main > .cap { margin-top: var(--s-4); }
 
 /* ---------- pages: statistics ---------- */
 /* the cite string keeps the measure, as every line of words */
-.cite-s { max-width: var(--measure); }
 /* the form of a question: a hint under one field does not move the fields beside it */
 .qform .form { align-items: start; }
 .qform .form .f.go { margin-top: calc(var(--lh-sm) + var(--s-1)); }   /* the button stands on the line of the fields */

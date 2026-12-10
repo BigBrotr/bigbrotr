@@ -2544,13 +2544,17 @@ def src_line(entry, name=""):
         asof_s = "<span>as of: no answer</span>"
     else:
         asof_s = f"<span>{asof_html(asof)}</span>"
+        if entry.get("stale"):                    # the store does not answer: the last value read, with its time
+            asof_s = asof_s.replace("as of", "last known, as of", 1)
     api = D.API.get(name) or D.API.get(entry.get("api", "")) or D.API.get(entry.get("form", ""))
     if api:
         href, sql = api
         if sql and "{day}" in sql:
             sql = sql.replace("{day}", f"{entry['data']['day']:%Y-%m-%d}")
         # href None: the API has no resource with these figures yet, so the chart has no JSON link
-        link = ((f'<a href="{esc(href)}">JSON</a>' if href else '<span class="w">no JSON</span>')
+        # a snapshot is static files: the JSON twin is not among them, so its resource is named as text
+        json = (f'<span class="json-text">JSON {esc(href)}</span>' if entry.get("snapshot") else f'<a href="{esc(href)}">JSON</a>')
+        link = ((json if href else '<span class="w">no JSON</span>')
                 + (f"<details><summary>SQL</summary><pre>{esc(sql)}</pre></details>" if sql else '<span class="w">no SQL</span>'))
     else:
         link = '<a href="#">JSON</a>'

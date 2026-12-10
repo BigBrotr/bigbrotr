@@ -29,6 +29,10 @@ CHARTS = {
                                      above="events (M)", below="created_at day (UTC), 2026", tip="events",
                                      col_day="Day", col_value="Events", height=96)},
 }
+CHARTS["home-events-day-demo"] = dict(CHARTS["home-events-day"], asof=datetime(2026, 12, 9, 0, 45, 3, tzinfo=UTC),
+                                     snapshot=True, api="home-events-day")
+CHARTS["home-events-day-stale"] = dict(CHARTS["home-events-day"], asof=datetime(2026, 12, 9, 10, 31, 2, tzinfo=UTC),
+                                      stale=True, api="home-events-day")
 API = {
     "home-events-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                         "SELECT day, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
@@ -62,18 +66,19 @@ def overview(operator=True, snapshot=False, stale=False):
         source=W.src(["bb.relay"], json="/v1/relays/counts?by=health",
                      sql="SELECT health, count() AS relays\nFROM bb.relay\nGROUP BY health;"))
     # the snapshot holds no event list: a kind is a plain value there
-    kinds = SEP.join(f"{d(k) if snapshot else a(f'/events?kinds={k}', d(k))} {W.big(v)}" for k, nm, v in KINDS[:3])
+    kinds = SEP.join(f"kind {d(k) if snapshot else a(f'/events?kinds={k}', d(k))}: {W.big(v)}" for k, nm, v in KINDS[:3])
     events = W.block(
         "ov-events", a("/stats/events", "Events"),
         W.figs([("Stored, created in " + d(S.MONTH), a("/stats/events?period=month&month=2026-11", W.big(CM["events"])),
                  "by <code>created_at</code> month")], "Events in short")
-        + W.say(f"{d(S.MONTH)} by kind: {kinds}. {a('/stats/events?period=month&month=2026-11', 'Every kind')}. "
+        + W.say(f"{d(S.MONTH)}: {kinds}. {a('/stats/events?period=month&month=2026-11', 'Every kind')}. "
                 f"Kinds {d('20000')} to {d('29999')} are not collected by this installation (level <code>skip</code>)."),
         aside=f"complete to {W.day(S.COMPLETE_TO)}", span=6,
         source=W.src(["bb.kind_day"], json="/v1/stats/events?period=month&month=2026-11",
                      sql="SELECT kind, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-01' AND day < '2026-12-01'\n"
                          "GROUP BY kind\nORDER BY events DESC;"))
-    per_day = W.block("ov-days", a("/stats/events?period=day", "Events per day, last 30 days"), W.chart("home-events-day"),
+    chart = "home-events-day" + ("-demo" if snapshot else "-stale" if stale else "")
+    per_day = W.block("ov-days", a("/stats/events?period=day", "Events per day, last 30 days"), W.chart(chart),
                       aside=f"by <code>created_at</code> day{SEP}complete to {W.day(S.COMPLETE_TO)}")
     authors = W.block(
         "ov-authors", a("/stats/active-authors", "Authors"),
@@ -84,7 +89,7 @@ def overview(operator=True, snapshot=False, stale=False):
         aside=f"complete to {W.day(S.COMPLETE_TO)}", span=6,
         source=W.src(["bb.active_authors"], json="/v1/stats/active-authors?period=month&month=2026-11",
                      sql="SELECT period, start, n AS authors\nFROM bb.active_authors\nWHERE start >= '2026-11-01'\nORDER BY period, start;"))
-    parts = [("relays_covered", "covered the month", "ok"), ("partial", "partly", "warn"),
+    parts = [("relays_covered", "covered the month", "ok"), ("partial", "partly", "open"),
              ("refused", "refused", "unknown"), ("paused", "paused", "unknown"), ("not_asked", "not asked", "unknown")]
     meter = "".join(f'<i class="{c}" style="flex:{CM[k]} 1 0" title="{w} {CM[k]:,}"></i>' for k, w, c in parts)
     coverage = W.block(
@@ -143,6 +148,11 @@ def overview_monitor():
             + W.cap("This installation measures relays only: it stores no events, so it counts none.") + "\n</section>")
 
 
+# the four documents the overview is made from (web.md#home)
+HOME_JSON = ["/v1/relays/counts?by=health", "/v1/stats/events?period=day", "/v1/stats/events?period=month",
+             "/v1/stats/active-authors", "/v1/coverage?by=month"]
+
+
 def box_head(public=False, snapshot=False):
     return (W.title("Open any event, author or relay")
             + W.ubox(disabled="search needs a running instance" if snapshot else None)
@@ -159,9 +169,9 @@ def first_start_list():
 
 def pages():
     out = [
-        W.Page("index.html", "/", "Home", box_head() + "\n" + overview(), home=True, json=None,
+        W.Page("index.html", "/", "Home", box_head() + "\n" + overview(), home=True, json=HOME_JSON,
                state="a token holder"),
-        W.Page("home-public.html", "/", "Home", box_head(True) + "\n" + overview(False), home=True, operator=False,
+        W.Page("home-public.html", "/", "Home", box_head(True) + "\n" + overview(False), home=True, operator=False, json=HOME_JSON,
                public=True, state="an anonymous visitor, public mode"),
     ]
     out.append(W.Page("home-demo.html", "/", "Home", box_head(snapshot=True) + "\n" + overview(False, True), home=True,
@@ -176,10 +186,10 @@ def pages():
                        f"The status page still answers: it reads PostgreSQL. {a('/status', 'Status')}",
                        ways=["bigbrotr status", "docker compose ps clickhouse"])
             + "\n" + overview(stale=True))
-    out.append(W.Page("home-store-down.html", "/", "Home", down, home=True, verdict="warn", verdict_reason="LiveLagHigh",
+    out.append(W.Page("home-store-down.html", "/", "Home", down, home=True, json=HOME_JSON, verdict="warn", verdict_reason="LiveLagHigh",
                       as_of_words=f"last data as of {W.at(STALE)}{SEP}ClickHouse does not answer",
                       state="a token holder, ClickHouse down"))
-    out.append(W.Page("home-monitor-only.html", "/", "Home", box_head() + "\n" + overview_monitor(), home=True,
+    out.append(W.Page("home-monitor-only.html", "/", "Home", box_head() + "\n" + overview_monitor(), home=True, json=HOME_JSON,
                       disabled={"Events": "not collected: this installation runs only the census",
                                 "Coverage": "not collected: this installation runs only the census",
                                 "Statistics": "not collected: this installation runs only the census"},

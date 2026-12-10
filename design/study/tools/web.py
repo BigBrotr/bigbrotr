@@ -290,11 +290,19 @@ def chart(name):
     return f"<!-- chart:{name} --><!-- /chart:{name} -->"
 
 
+def unbroken(text):
+    """A command or a cite string that breaks only at a plain space: a flag keeps its value ("--period month"),
+    a date keeps its hyphens, a dot never starts a line. A token longer than 30 characters (an id, a URL) may break
+    anywhere, so it fits a phone."""
+    tokens = re.findall(r"--\S+ (?!--)[^\s·]+|\S+ ·|\S+", text)
+    return " ".join(f'<span class="nowrap">{tok}</span>' if len(tok) <= 30 else tok for tok in tokens)
+
+
 def cite(text):
     """The "cite this" line: the cite string of the document, printed unchanged. A click selects it whole, so
-    it copies with no script. The word before each dot keeps the dot on its line: the dot never starts a line, and
-    the copied text keeps its plain spaces."""
-    body = re.sub(r"(\S+ ·)", r'<span class="nowrap">\1</span>', esc(text))
+    it copies with no script. A line breaks only at a plain space: a flag keeps its value ("--period month"), a
+    date keeps its hyphens, a dot never starts a line; the copied text keeps its plain spaces."""
+    body = unbroken(esc(text))
     return (f'<div class="cite"><p class="cite-h">Cite this</p><p class="cite-s"><code>{body}</code></p>'
             '<p class="cap">One click selects the whole line.</p></div>')
 
@@ -503,10 +511,12 @@ def footer(p):
         lines = [f"<p><b>BigBrotr {d(S.VERSION)}</b>{SEP}read-only{served}"
                  f"{SEP}{'public' if p.public else 'private'} mode</p>"]
     twin = []
-    if p.json:
+    if isinstance(p.json, list):            # a page made from several documents names each one
+        twin.append("made from " + ", ".join(f'<a href="{esc(j)}"><code>{esc(j)}</code></a>' for j in p.json))
+    elif p.json:
         twin.append(f'this page as JSON: <a href="{esc(p.json)}"><code>{esc(p.json)}</code></a>')
     if p.cli:
-        twin.append(f"in a terminal: <code>{esc(p.cli)}</code>")
+        twin.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
     if twin:
         lines.append("<p>" + SEP.join(twin) + "</p>")
     # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
