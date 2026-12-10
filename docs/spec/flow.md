@@ -71,6 +71,8 @@ Decides: C-FLO-1 (limits part), R-50 (input size limits)
 
 A permit is a number of bytes taken from a pool and returned later.
 
+At v0.1 a bounded channel from the actors to the writer limits the memory of collect: a full channel stops the socket reads. `permit::Pool` exists with a fixed size and no governor. The byte permits of this section, their pools and the credit come at v0.2.
+
 - The **live pool** is reserved: history never takes from it.
 - The **history pool** has a cap; the governor sets its level, the **credit**, between 0 and the cap. The credit starts at 0 after every start and only the governor raises it, never the configuration.
 
@@ -153,7 +155,7 @@ The writer collects rows in RAM for one **epoch**: 2 s, or 128 MB of `events` ro
 
 1. `relays` rows of relays that have no row yet (before their first sighting).
 2. `events`: one INSERT per partition.
-3. In parallel: `sightings`, `transitions`, and the derived locators `id_index`, `tags`, `by_time` and `by_author` (from v0.3) ([data.md#locators](data.md#locators)). Each locator insert has a 2 s deadline and is skipped while its table has more than 300 parts in a partition; the insert day is then marked in `marked_day` and rebuilt by maintain; a read that misses while a mark is open answers "index incomplete".
+3. In parallel: `sightings`, `transitions`, and the derived locators `id_index`, `tags`, `by_time` and `by_author` (from v0.3) ([data.md#locators](data.md#locators)). From v0.2, each locator insert has a 2 s deadline and is skipped while its table has more than 300 parts in a partition; the insert day is then marked in `marked_day` and rebuilt by maintain; a read that misses while a mark is open answers "index incomplete". At v0.1 a locator insert has no deadline and no skip: the chain waits for it like any other step.
 4. `sessions` (a session row is coverage evidence, so it comes after the data it covers).
 5. One PostgreSQL transaction: the `batch` row (W of all relays), the history cursors that moved, `pinned` updates, the deleted `wanted` rows.
 
@@ -521,7 +523,7 @@ Decides: none beyond the sections above (views of the same data)
 
 A queue between two stages hides a bottleneck until it is full. The load test finds it first. It is the exit of v0.2, and it runs again at each release that changes the write path or adds a background job. Thresholds are written before measuring. The harness and the replay server are in [code.md](code.md).
 
-Setup: real sockets, real engines, the real binary built with `test-dial` ([collect.md#dial-guard](collect.md#dial-guard)); the replay server serves the corpus as relays. `memory = "24GB"`, `connections = 3000`, reads running. Steps of 20 minutes at 1, 10, 50 and 100 × live, up to the first stage that saturates; the report names it. Memory passes or fails on the cgroup (`memory.current`, `oom_kill` = 0), never on RSS. Units: 1 × live = 10 M events per day = 115.7 events/s = 2,671 copies/s at r = 23.08 (a high planning rate; the corpus averages 1.8 M per day, measured). The saturation target (estimate) is 10 G events in 30 days at r = 35: 3,858 events/s and 135,000 sightings/s.
+Setup: real sockets, real engines, the real binary built with `test-dial`, which differs from a release build only in the allow list of the dial guard ([collect.md#dial-guard](collect.md#dial-guard)); the replay server serves the corpus as relays. `memory = "24GB"`, `connections = 3000`, reads running. Steps of 20 minutes at 1, 10, 50 and 100 × live, up to the first stage that saturates; the report names it. Memory passes or fails on the cgroup (`memory.current`, `oom_kill` = 0), never on RSS. Units: 1 × live = 10 M events per day = 115.7 events/s = 2,671 copies/s at r = 23.08 (a high planning rate; the corpus averages 1.8 M per day, measured). The saturation target (estimate) is 10 G events in 30 days at r = 35: 3,858 events/s and 135,000 sightings/s.
 
 | # | Test | Passes if |
 |---|---|---|

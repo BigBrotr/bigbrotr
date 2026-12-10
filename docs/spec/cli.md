@@ -223,7 +223,7 @@ Decides: C-CLI-8, C-CLI-9, C-CLI-12, C-CLI-13, C-CLI-14, C-CLI-15, C-CLI-18
 - Inside a major version only additions: new keys, and new values of an enum documented as open. Removing, renaming, changing a type or a meaning makes `/2`. Readers ignore unknown keys. For two releases after a `/2`, `--json-format <name>/1` still prints the old form.
 - Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; `null` for "not measured".
 - A failed command with `--json` prints a `bigbrotr.problem/1` document on stdout, the same object as an API error ([api.md#errors](api.md#errors)), and the text for people on stderr; the exit code stays the one of the table.
-- `bigbrotr schema json <command>` prints the JSON Schema. The schemas are in the repository, and CI fails when the generated schema differs from the saved one.
+- `bigbrotr schema json <command>` prints the JSON Schema. The `schemars` crate generates it from the Rust type of the document; the schemas are saved in `docs/schemas/`, and a test fails when the generated schema differs from the saved one.
 
 | Change | Version |
 |---|---|
@@ -835,6 +835,8 @@ $ echo $?
 3
 ```
 
+At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at v0.2. So at v0.1 three of them, `cursors_beyond_acknowledged`, `relays_missing_in_clickhouse` and `identity_sequences_behind_data`, are reported with no repair command: the fix text says "repair: `bigbrotr reconcile` (v0.2)" and that data collected by v0.1 is throwaway ([ROADMAP.md](../../ROADMAP.md)). The exit code is 3, as for any invariant above 0.
+
 Release: v0.1 (`doctor/1` freezes), v0.3 (`--engines`, backup), v0.4 (census)
 
 Decides: C-CLI-16, R-18
@@ -999,9 +1001,9 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | `config grants` | the SQL on stdout, to run as the engines' administrators; the content is in [deploy.md#static-binary](deploy.md#static-binary) | 0 |
 | `config clickhouse` | the XML server config on stdout (storage policies `record` and `derived`, memory overlay) | 0; 2 with an invalid file |
 | `completions <shell>` | the completion script for `bash`, `zsh` or `fish` on stdout | 0; 2 for another shell |
-| `health <role>` | nothing when ready; one line with the reason on stderr when not; the same check as `/readyz` ([deploy.md#monitoring](deploy.md#monitoring)) | 0 ready; 1 not ready or not reachable |
+| `health <role>` | nothing when ready; one line with the reason on stderr when not. At v0.1 `health collect` reads the two engines and the newest `batch` row directly; from v0.3 it is the same check as `/readyz` ([deploy.md#monitoring](deploy.md#monitoring)) | 0 ready; 1 not ready or not reachable |
 | `reconcile` | one line per step: cursors rebuilt from sessions (how many moved back), relay rows copied between the engines, relay and session sequences moved above the maximum in ClickHouse ([collect.md#start-stop-crash](collect.md#start-stop-crash)); never deletes a row | 0; 1 engine unreachable |
-| `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad_id`, `bad_sig`, `bad_ids`. | 0 all good; 3 at least one bad row; 1 engine unreachable |
+| `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). | 0 all good; 3 at least one bad row; 1 engine unreachable |
 | `schema json <command>` · `schema docs` | the JSON Schema of the `--json` document of a command; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`) | 0; 2 for an unknown command |
 
 Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `config grants`, `config clickhouse`, `completions`)

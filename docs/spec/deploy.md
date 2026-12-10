@@ -519,7 +519,7 @@ Release: v0.3, v0.4
 
 Open: a restore time objective is written after the drill on the production disks (v0.3).
 
-Open: Parquet export and import in several orders at full density (one month, 10 G sightings) are still to test (R-02, R-25; study "Parquet round trip" in `ROADMAP.md`).
+Open: Parquet export and import in several orders at full density (one month, 10 G sightings) are still to test (R-02, R-25). The study "Parquet round trip" in `ROADMAP.md` tests it on the month that the study "Full-density month" wrote.
 
 Decides: R-02, R-25
 
@@ -673,15 +673,16 @@ Decides: C-DEP-14
 <a id="staging"></a>
 ## Staging instance
 
-The project tests releases on a staging instance on the development VM, under `/work/staging`. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on the development pool, which has no redundancy, so it is never the only copy of anything.
+The project tests releases on a staging instance on the development VM, under `/work/staging`. It exists from the first milestone. It is test equipment, not a service: nothing on it is public and it holds no production credentials. Its data lives on the development pool, which has no redundancy, so it is never the only copy of anything.
 
 It runs the Compose install exactly as a user does, from the release candidate files:
 
 - a fresh install from the candidate `compose.yaml` and image, and an upgrade from the previous release;
-- the backup, the restore drill and the two exit tests;
+- from v0.1: the 65-minute collect check of the v0.1 exit (`tests/acceptance/v0.1-collect.sh`). It runs on this stack, not on the development stack in the worktree that `tools/gate` starts, so a long run never blocks the gate and the gate never stops the run;
+- from v0.3: the backup, the restore drill and the two exit tests;
 - the long runs of a release (7 days at v0.3) that do not need the production disks; the engine tests on the production disks run on that host, as an exit criterion of v0.3 (R-25);
 - the source of the static demo snapshot ([product.md#smaller-outputs](product.md#smaller-outputs)).
 
-Release: v0.3
+Release: v0.1 (the instance and the collect check), v0.3 (install, upgrade, backup, drill, long runs)
 
 Decides: C-OUT-7

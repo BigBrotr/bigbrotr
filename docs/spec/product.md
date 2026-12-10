@@ -319,10 +319,12 @@ Decides: C-OUT-5, C-OUT-6, C-OUT-7, C-OUT-8, C-OUT-9, C-OUT-10, C-OUT-11
 
 | Point | Decision |
 |---|---|
-| License | MIT or Apache-2.0, at the user's choice; both license files in the repository |
+| License | MIT: the `LICENSE` file of the repository; `license = "MIT"` in `Cargo.toml` |
 | Telemetry | none, and the README says so. The only outgoing connections go to relays, to the NIP-66 publication relays when enabled, to external directories when configured, and to the backup target |
 | Product language | English only: CLI output, errors, API, web interface, documentation |
 | Repository language | Simple Technical English: short sentences, common words, one term per concept ([README.md#vocabulary](README.md#vocabulary)) |
+
+Open: (owner) add Apache-2.0 as a second licence, the common choice for Rust projects.
 
 Release: v0.1
 

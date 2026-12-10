@@ -114,12 +114,12 @@ Every byte from a relay is hostile. A relay URL never reaches a private, loopbac
 
 Procedure for one connection (clearnet):
 
-1. Resolve the host once (A and AAAA) with the system resolver. An IP literal in the URL counts as the answer.
+1. Resolve the host once (A and AAAA) with `hickory-resolver` and the host's resolver configuration ([census.md#dial-guard](census.md#dial-guard)). An IP literal in the URL counts as the answer.
 2. Check every answer against the address table of [census.md](census.md#dial-guard) (mapped and NAT64 forms by their embedded IPv4).
 3. If any answer is in a blocked range, the connection is refused with reason `blocked-address`; the relay goes into backoff. Why all answers: a name that returns one public and one private address is a rebinding attempt.
 4. Connect to a checked address. TLS SNI and the HTTP `Host` header keep the host name. The connection never resolves the name again.
 5. The WebSocket upgrade must return `101`. collect does not follow redirects on a relay socket: a `3xx` is a failure with reason `http 3xx`. Why: the URL is the relay's identity. (census follows NIP-11 redirects with the same guard on each target, [census.md](census.md).)
-6. `wss` needs a valid certificate chain for the host name (system roots). A certificate error is a connection failure with reason `tls: <cause>`. Why: an attacker in the middle could omit events and make a false absence. census records certificate facts separately ([census.md](census.md)).
+6. `wss` needs a valid certificate chain for the host name, checked against the `webpki-roots` trust roots compiled into the binary, never the system store. Why compiled in: the static musl binary has no dependable system store, and the same roots give the same result on every host. A certificate error is a connection failure with reason `tls: <cause>`. Why: an attacker in the middle could omit events and make a false absence. census records certificate facts separately ([census.md](census.md)).
 
 Test vectors specific to collect (`net::dial`, each one a test; the address vectors are in [census.md](census.md#dial-guard)):
 
@@ -135,11 +135,11 @@ Test vectors specific to collect (`net::dial`, each one a test; the address vect
 | `wss://100.64.1.1` | — | refused (shared address space) |
 | `wss://relay.example.com` | `93.184.215.14`, then `127.0.0.1` on a second lookup | the second lookup never happens: one resolution per connection |
 | `wss://relay.example.com` | `93.184.215.14`; upgrade answers `301 Location: ws://127.0.0.1/` | refused: `http 3xx`, no redirect followed |
-| `ws://<56-char v3>.onion` | — | the name goes to the SOCKS5 proxy unresolved; no public DNS query |
+| `ws://<56-char v3>.onion` | — | the name goes to the SOCKS5 proxy unresolved; no public DNS query (v0.4; at v0.1 collect connects to clearnet only and refuses an overlay URL before any dial) |
 
 Overlay names never touch public DNS: the full name goes to the SOCKS5 proxy (`socks5h`). The proxy address is infrastructure from the environment, not a relay URL, so the guard does not apply to it.
 
-The release binary has no switch to allow blocked ranges. Tests that run the replay server on loopback or on a Compose network build the binary with the Cargo feature `test-dial`, which only release builds leave out; the release build job of hosted CI points the release binary at `wss://127.0.0.1` and expects the refusal `blocked-address` ([code.md#replay](code.md#replay)).
+The release binary has no switch to allow blocked ranges. Tests that talk to the replay server on loopback or on a Compose network, the load test included, use a build with the Cargo feature `test-dial`. That build differs from a release build only in the allow list of the guard: loopback and the Compose test network are allowed, every other rule stays. The release build job of hosted CI checks the release binary without the feature: it adds `127.0.0.1 loopback.bigbrotr.test` to `/etc/hosts`, gives the binary `wss://loopback.bigbrotr.test`, and expects the refusal `blocked-address` from the guard at dial time (the resolver of the guard reads `/etc/hosts`). A literal loopback URL such as `wss://127.0.0.1` would prove nothing about the guard: URL rule R10 refuses it before any dial ([census.md#url-rules](census.md#url-rules)).
 
 Connection limits: open timeout 10 s on clearnet, 30 s on Tor. WebSocket limits (message 512 KiB, 2 MiB inside a NIP-77 session, send buffer 1 MiB, `SO_RCVBUF` 128 KiB) are in [flow.md#path](flow.md#path). `permessage-deflate` is not used (the WebSocket crate does not implement it); it is a reserved row with the trigger "history stuck at `bandwidth` for 7 days".
 
@@ -559,12 +559,12 @@ Permits protect the machine ([flow.md#permits](flow.md#permits)). These limits p
 | Cold rows in RAM | 32 MB per relay | that relay is not read; its live cursor stays pinned ([flow.md#epoch](flow.md#epoch)) |
 | Ids without body | 1,000,000 wanted rows per relay | no NIP-77 credit for that relay until they go down |
 | Credit share | to the relay with the fewest bytes served in 24 h | large relays wait their turn |
-| Per resolved address | 4 opens/s; live without a cap; history and audit ≤ 16 sockets | opens wait; extra history sockets wait |
+| Per resolved address | 4 opens/s (from v0.1); live without a cap; history and audit ≤ 16 sockets | opens wait; extra history sockets wait |
 | New bodies | no cap | alert when one relay gives more than 25% of the day's new bodies ([flow.md#alerts](flow.md#alerts)) |
 
 These are constants in the code, not configuration keys. A constant becomes a key only when two real installations need different values.
 
-Release: v0.2.
+Release: v0.2, except the limit of 4 opens per second per address: v0.1 (start step 5 of [Start, stop and crash](#start-stop-crash) uses it).
 
 Decides: C-COL-12, C-FLO-11, C-FLO-12 (no cap part)
 
@@ -635,7 +635,7 @@ Collection is at least once and idempotent: write, wait for the acknowledgement 
 
 1. Read and check the configuration; refuse to start on any error (exit 2).
 2. Take the advisory lock ([#role](#role)); check the schema versions of both engines.
-3. If the last stop was unclean (a clean stop leaves no `open` session, so any `open` session row is the sign): close every `open` session at W (or at the relay's `pinned` time) as `interrupted`; mark the insert day for a rebuild of the locators (`id_index`, `tags`, `by_time`, `by_author`) in `marked_day`.
+3. If the last stop was unclean (a clean stop leaves no `open` session, so any `open` session row is the sign): close every `open` session at W (or at the relay's `pinned` time) as `interrupted`. From v0.2: mark the insert day for a rebuild of the locators (`id_index`, `tags`, `by_time`, `by_author`) in `marked_day` ([data.md#postgresql](data.md#postgresql)). At v0.1 there is no `marked_day` and no mark: the locator inserts have no deadline and no skip, so an acknowledged epoch always has its locator rows ([flow.md#epoch](flow.md#epoch)).
 4. Load the dedupe map for the last 48 h (one scan, [#dedupe-map](#dedupe-map)).
 5. Read cursors and the registry; dial relays at 4 opens per second per address.
 6. Queue the live recovery from W − 120 s for every relay.
