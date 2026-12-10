@@ -699,7 +699,7 @@ ENDS = [(1, "1 s"), (10, "10 s"), (60, "1 min"), (120, "2 min"), (300, "5 min"),
         (3600, "1 h"), (6 * 3600, "6 h"), (86400, "1 d"), (7 * 86400, "7 d"), (30 * 86400, "30 d")]
 LOG_TICKS = [(0, "0"), (0.1, "0.1 s"), (1, "1 s"), (10, "10 s"), (60, "1 min"), (600, "10 min"), (3600, "1 h"),
              (86400, "1 d"), (7 * 86400, "7 d")]
-COV_STATE = {"seen": "ok", "not_seen": "none", "unknown": "unknown", "served": "ok"}
+COV_STATE = {"seen": "ok", "not_seen": "none", "unknown": "unknown", "served": "ok", "absent": "none"}
 # the timeline of the event page (web.md#event): time after created_at, ticks at 1 s, 1 min, 1 h, 1 d, live only
 CREATED_TICKS = [(0, "0"), (1, "1 s"), (60, "1 min"), (3600, "1 h"), (86400, "1 d")]
 
@@ -804,7 +804,7 @@ def arrival(d, uid, narrow):
             out.append(row_open(uid + "w", relay, d, TOP + i * RH, RH, PL, PR, yc + 4.5, labels[i]))
             if unrec:                                   # the time with no provenance, hatched on the strip of every row
                 out.append(span_rect(f(unrec[0]), f(unrec[1]), yc - 8, 16, "hatchbox", (0, 0), hatch(uid), unrec[2]))
-            if cov == "seen":
+            if cov in ("seen", "served", "absent"):
                 x = f(off)
                 when = d["first_seen"] if origin == "first" else d["created_at"]
                 tip = f"{relay} · {method} · first seen {stamp_ms(when + timedelta(seconds=off))} · {o_text(off)}"
@@ -865,7 +865,7 @@ def arrival(d, uid, narrow):
         k_note = len(wrap_rich(note, WN)) if note else 0
         row_h = RH + (k_note * 16 + 6 if note else 0)
         fy = y + 13                         # the figures stand beside the name; under it when both do not fit at 236 px
-        if cov == "seen":
+        if cov in ("seen", "served", "absent"):
             fw = sum(tw(a, 12, "mono") + tw(" " + b, 12, "text") for a, b in (o_parts(off) or [])) + tw("  " + method, 12, "mono")
             fw += tw("first", 12, "text") if not o_parts(off) else tw(" ", 12, "mono") * (len(o_parts(off)) - 1)
             if tw(lab, 13, "mono") + 12 + fw > NARROW_MIN:
@@ -873,7 +873,7 @@ def arrival(d, uid, narrow):
         body.append(row_open(uid + "n", relay, d, y, row_h, M, M, y + 13, lab, edge=True))
         if unrec:
             body.append(span_rect(f(unrec[0]), f(unrec[1]), ys - 6, 12, "hatchbox", (0, 0), hatch(uid), unrec[2]))
-        if cov == "seen":
+        if cov in ("seen", "served", "absent"):
             x = f(off)
             body.append(T("text", o_svg(off) + span("  " + method, "meth"), x=R, dx=str(M), y=num(fy), text_anchor="end"))
             body.append(track(ys))
@@ -2192,6 +2192,48 @@ def palette_ramp(m):
 # =====================================================================================
 # forms of the event, events and author pages
 # =====================================================================================
+def months(d, uid, narrow):
+    """Columns per month (the activity of an author): a tick at each January, and the last month always."""
+    ms, vals = d["months"], d["values"]
+    nm = len(ms)
+    PL = 44 if not narrow else 40
+    PR = 0 if narrow else 64
+    pmin = (WIDE_MIN if not narrow else NARROW_MIN) - PL - PR
+    TOP, PH = (24, 110) if narrow else (12, d.get("height", 120))
+    top, step = nice_max(max(vals) * 1.04, 3)
+    sy = lambda v: TOP + PH - v / top * PH
+    out = []
+    for i in range(int(round(top / step)) + 1):
+        v = i * step
+        yy = math.floor(sy(v)) + .5
+        out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
+        out.append(T("text", f"{v:,.0f}", x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    for i, (m, v) in enumerate(zip(ms, vals)):
+        c = (i + .5) / nm
+        half = "calc(%s * 0.62)" % pc(.5 / nm)
+        st = f"x:calc({pc(c)} - {half});width:calc(2 * {half})"
+        if v:
+            out.append(T("rect", title(f"{m} · {v:,} {d.get('tip', 'events')}"), style=st, y=num(sy(v)), height=num(v / top * PH), cls="bar"))
+    last = vals[-1]
+    if narrow:
+        out.append(T("text", span(f"{last:,}", "val"), x="100%", dx="-1", y=num(TOP - 8), text_anchor="end"))
+    else:
+        out.append(T("text", span(f"{last:,}", "val"), x="100%", dx="10", y=num(sy(last) + 4)))
+    base = TOP + PH + .5
+    ticks = []
+    for i, m in enumerate(ms[:-1]):
+        if m.endswith("-01") and (nm - 1 - i) * pmin / nm >= 56:
+            ticks.append(((i + .5) / nm, m[:4], "middle"))
+    ticks.append(((nm - .5) / nm, ms[-1], tick_anchor((nm - .5) / nm, ms[-1], pmin), True))
+    out.append(axis_time(ticks, base))
+    return svg("".join(out), base + 22, (PL, PR), "ch-cols" + (" n" if narrow else ""), d.get("what", "Events per month"), uid,
+               above=d.get("above", "events"), below=rich_html(d.get("below", "created_at month (UTC)")))
+
+
+def months_parts(d):
+    rows = [[m, n(v)] for m, v in zip(d["months"], d["values"])]
+    return {"table": table([d.get("col_month", "Month"), d.get("col_value", "Events")], rows, num_cols=(1,))}
+
 
 
 # =====================================================================================
@@ -2220,6 +2262,7 @@ FORMS = {
     "mini-arrival": (mini_arrival, None),
     "mini-cells": (mini_cells, None),
     # forms of the event, events and author pages
+    "months": (months, lambda d, uid: months_parts(d)),
 
     # forms of the relays, relay, coverage and map pages
 
@@ -2323,7 +2366,11 @@ def render_page(text, product=False):
         if body is None:
             unknown.append(mo.group(2))
             return mo.group(0)
-        return mo.group(1) + "\n" + (body.replace(MOCK_TAG, "") if product else body) + "\n" + mo.group(4)
+        if product:                 # on a product page a link to a route that the specimen draws opens its file
+            import sample
+            body = re.sub(r'href="(/relays/[^"]+)"', lambda m: f'href="{sample.DRAWN.get(m.group(1), m.group(1))}"',
+                          body.replace(MOCK_TAG, ""))
+        return mo.group(1) + "\n" + body + "\n" + mo.group(4)
     return MARK_RE.sub(rep, text), unknown
 
 
