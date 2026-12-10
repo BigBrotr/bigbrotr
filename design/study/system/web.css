@@ -117,9 +117,9 @@ main > .notice, .state-page > .notice { margin-top: var(--s-5); }
 /* the source line: view, as of, JSON twin, and the SQL that gives the same rows (no script) */
 div.src details { display: inline; }
 div.src details[open] { flex-basis: 100%; }
-div.src summary { display: inline; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+div.src summary { display: inline; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }   /* the SQL opens like a link, so it is violet like the JSON link beside it */
 div.src summary::before { text-decoration: none; display: inline-block; }
-div.src summary:hover { color: var(--accent); }
+div.src summary:hover { color: var(--accent-strong); }
 div.src details pre { margin-top: var(--s-2); padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); overflow-x: auto; font-size: var(--text-xs); }
 
 /* ---------- facts: wider keys on entity pages ---------- */
