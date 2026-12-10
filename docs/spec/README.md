@@ -141,7 +141,7 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 
 | Term | Definition |
 |---|---|
-| record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `samples` (from v0.3), `relays`, the census tables, and `transitions` and `retention` from v0.5. Backed up; never rebuilt. |
+| record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `samples` (from v0.3), `relays`, the census tables, `retention` (created at v0.4, rows from v0.5) and `transitions` (from v0.5). Backed up; never rebuilt. |
 | derived table | A table built from the record (`id_index`, `tags`, `by_time`, `by_author`, the statistics and coverage tables). Rebuildable. |
 | statistics table | A derived table of counts, built by the job per insert day. It counts what was observed: `prune` and `keep` do not remove rows from it. |
 | compaction | The maintain job that merges a partition when its part count or its known repeated rows pass a threshold. Exact reads never depend on it. |

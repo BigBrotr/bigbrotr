@@ -163,7 +163,7 @@ Decides: R-18
 | Form | Tables | Why a re-run is safe |
 |---|---|---|
 | `ReplacingMergeTree` with `ins` in the key | `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts` | a re-run writes the same key with the same value |
-| `ReplacingMergeTree` keyed by the day of the fact | `relay_reach` | the day is closed when its step runs; a re-run writes the same row |
+| `ReplacingMergeTree` keyed by the day of the fact | `relay_reach` | the day is closed when the census round in progress at its end has finished ([#reach-cut](#reach-cut)); a re-run writes the same row |
 | Idempotent aggregates or sets | `relay_span`, `deletion`, `author_day`, `active_authors`, `zap_invoice` | `min`, `max` and a set of the same rows give the same result |
 | `sum` with an insert token and a pinned block size | `author_kind`, `current` | the second insert with the same token is skipped ([#rules](#rules)) |
 | Recomputed for the cells a day touches | `coverage_span`, `coverage_month` | the latest `as_of` replaces the cell |
@@ -265,7 +265,7 @@ When a table is rebuilt:
 |---|---|
 | a migration adds or changes the table | that table |
 | a relay map reload ([data.md#canonical](data.md#canonical)) | every table with a relay column: `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `seen_only_here`, `replication_month`, `author_relay`, `relay_declared`, `relay_lag`, `overlap`, `coverage_span`, `coverage_month`, `relay_removal_month`, `arrival_spread`, `id_checks`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author` |
-| a level raise from `meta` ([A level raise](#level-raise)) | `current`, `deletion`, `author_counts` |
+| a level raise from `meta` ([A level raise](#level-raise)) | `current`, `deletion`, `author_counts`, `zap_invoice`, `zap_month`, `zap_signer_month` |
 | a restore | every table but `rank_runs`, which the backup brings back ([#rank](#rank)) |
 | `prune --import N` ([data.md#prune](data.md#prune)) | every table but `rank` and `rank_runs` |
 | a broken part of the table set aside by the engine ([data.md#unclean-stop](data.md#unclean-stop)) | that table |
@@ -314,6 +314,7 @@ A raise from `meta` to `lean` or `full` gives tags to rows that had none. No der
 | `relay_list` | kind 10002 winners, from `events` | no mark: as `follows` |
 | `follow_span`, `mutes` | kind 3 versions and kind 10000 winners, from `events` | no mark: as `follows` |
 | `author_counts` | kinds 1 (`e` tags), 7 and 1984 (`p` tags), from `events` | marked for rebuild when K is 1, 7 or 1984 |
+| `zap_invoice`, `zap_month`, `zap_signer_month` | kind 9735 (`bolt11`, `p`, `P` and `description` tags), from `day_new` (v0.10, [#zap-month](#zap-month)) | marked for rebuild when K is 9735 |
 | `tags` (locator) | every kind | no mark: the chain writes the locator rows of every body row it writes, a richer row of a stored id included ([data.md#locators](data.md#locators)) |
 
 A table added later that reads tags or content from `day_new` joins the first two rows of this table, in the issue that adds it.
@@ -328,7 +329,7 @@ The rule:
 
 `config check` prints, for each raise from `meta`, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate".
 
-Release: v0.3 (the mark and the `config check` text), v0.4 (`current`, `deletion`), v0.5 (the wait for `refetch`)
+Release: v0.3 (the mark and the `config check` text), v0.4 (`current`, `deletion`), v0.5 (the wait for `refetch`), v0.10 (`author_counts`, the zap tables)
 
 Decides: R-10 (level raise keeps `ins`; the derived tables follow)
 
@@ -356,9 +357,18 @@ Three tables need the whole set of relays of each event of a month, so one job b
 - It reads M in slices of `created_at` days, at most 200 M sightings per slice (start value), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`.
 - Each table keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 invalid-filter` ([api.md#cut](api.md#cut)).
 
+<a id="month-replace"></a>**How a run replaces month M.** Each monthly table is a `MergeTree` with `PARTITION BY month`: one partition per `created_at` month. A run writes the month whole into `<table>_next` and puts it in place in one step, the pattern of the rebuild ([#rebuild](#rebuild)), so no row of an earlier run of M can stay:
+
+1. `CREATE TABLE IF NOT EXISTS <table>_next AS <table>`, then `TRUNCATE TABLE <table>_next`. A run always starts empty; a run that stops is started again from this step.
+2. One `INSERT INTO <table>_next … SELECT` per slice, every row with `month = M` and `as_of` = the last closed insert day, the block size pinned ([#rules](#rules)). Each slice writes its own counts. Rows of one key from two slices stay apart, and the view sums them by the key ([#reads](#reads)): the slices are disjoint by `created_at` day, so the sum is exact, `days` of `selective_absence_author` included.
+3. `ALTER TABLE <table> REPLACE PARTITION M FROM <table>_next`. When the run wrote no row for M, `ALTER TABLE <table> DROP PARTITION M` instead: ClickHouse 26.8 refuses `REPLACE PARTITION` from an empty source partition (measured on 26.8.59.11, `BAD_ARGUMENTS`), so an empty month needs its own step.
+4. `TRUNCATE TABLE <table>_next`.
+
+No insert token is needed: only step 3 writes into the table, and a repeated run replaces the month again. Test `month_replace_leaves_no_old_row`: a run for M writes a key that the next run of M does not write; after the second run the key is gone, and a third run that writes nothing for M leaves the partition empty.
+
 Measured: top 1,000, densest month 2026-03, direct pair count 9.9 s and 12.8 GB; top 200, all 267 months, 83.5 s. At 10 G events a dense month has about 18 times the sightings of 2026-03: about 3 min (estimate, linear).
 
-The v0.8 tables `deletion_compliance`, `no_holder_left`, `selective_absence` and `selective_absence_author` follow the same rules, each for its own month M: they run for M on the first closed day after M ends, and again for M when its inputs grew by at least 1% since the last run (start value): the sightings of M (`relay_day`), the `transitions`, `retention` and `samples` rows that name events of M, and the `ok` history sessions whose windows hold M. They read M in the same slices. A run writes every cell of M with `as_of` = the day, so the latest run replaces the month.
+The v0.8 tables `deletion_compliance`, `no_holder_left`, `selective_absence` and `selective_absence_author` follow the same rules, each for its own month M: they run for M on the first closed day after M ends, and again for M when its inputs grew by at least 1% since the last run (start value): the sightings of M (`relay_day`), the `transitions`, `retention` and `samples` rows that name events of M, and the `ok` history sessions whose windows hold M. They read M in the same slices. A run replaces the month as [above](#month-replace): every cell of M with `as_of` = the day, and no cell of an earlier run.
 
 Open: the 1% re-run thresholds and the slice size are start values; the first live month sets them. The cost of `seen_only_here` and `replication_month` in the slice read, and the time of a month step of the v0.8 tables, are not measured.
 
@@ -1125,7 +1135,7 @@ CREATE TABLE bigbrotr.overlap (
   r1 UInt32, month UInt32, r2 UInt32,
   n  UInt64,              -- events held by both
   as_of UInt16
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (r1, month, r2)
+) ENGINE = MergeTree PARTITION BY month ORDER BY (r1, month, r2)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 -- each pair is stored in both directions, so a read by one relay hits the key
 ```
@@ -1147,7 +1157,7 @@ CREATE TABLE bigbrotr.seen_only_here (
   declared Enum8('yes' = 1, 'no' = 2, 'unknown' = 3),  -- the author declares the relay at created_at (#write-relay-span)
   n        UInt64,                                  -- events of the month seen on this relay and on no other collected relay
   as_of    UInt16
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, month, declared)
+) ENGINE = MergeTree PARTITION BY month ORDER BY (relay, month, declared)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- one slice of month M (monthly job): the events with exactly one canonical relay, all sources
@@ -1199,7 +1209,7 @@ CREATE TABLE bigbrotr.replication_month (
   k     UInt32,           -- relays (held_at_last_audit) or distinct content groups (content_groups) that hold the event
   n     UInt64,           -- events
   as_of UInt16
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, kind, count_by, k)
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind, count_by, k)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
@@ -1356,7 +1366,7 @@ CREATE TABLE bigbrotr.deletion_compliance (
   still_announced UInt64,
   removed         UInt64,  -- unknown = told - still_served - still_announced - removed
   as_of UInt16
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, relay, kind)
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
@@ -1436,7 +1446,7 @@ CREATE TABLE bigbrotr.no_holder_left (
   caused      UInt64,      -- a holder's copy is gone for a stated cause: out of the set
   none_left   UInt64,      -- on every holder, audited, the copy is gone with the cause unexplained
   as_of UInt16
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, kind)
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 INSERT INTO bigbrotr.no_holder_left
@@ -1508,7 +1518,7 @@ CREATE TABLE bigbrotr.selective_absence (
   removed  UInt64,
   audited  UInt64,         -- expected events inside an ok audit of R: the denominator of removed
   as_of UInt16
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, relay, kind)
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.selective_absence_author (
@@ -1517,7 +1527,7 @@ CREATE TABLE bigbrotr.selective_absence_author (
   days     UInt16,         -- distinct created_at days of the expected events
   refused_or_never UInt64, removed UInt64, audited UInt64,
   as_of UInt16
-) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, relay, author, kind)
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, author, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
@@ -1568,28 +1578,31 @@ Two numbers per relay, each "from this installation", never combined into one sc
 - **Latency**: the median of the census `open` and `read` times of the window, the clock of [census.md#checks](census.md#checks). It is compared only between relays of one network (clearnet, Tor): a Tor circuit adds seconds that say nothing about the relay.
 
 ```sql
+-- codecs: not measured; chosen as for the small record tables, with Delta on the sorted key and ZSTD on the arrays (data.md#codec-rule)
 CREATE TABLE bigbrotr.relay_reach (
-  relay  UInt32,                 -- the address, as relay_state_log; an alias address keeps its own rows
-  day    Date,
-  reachable_s   UInt32,          -- health up or flaky, and the latest round outcome not refused or unknown
-  unreachable_s UInt32,          -- health down, and the latest round outcome not refused or unknown
-  unknown_s     UInt32,          -- the rest: health unknown or not set yet, or a round outcome unknown
-  refused_s     UInt32,          -- the latest round outcome refused, whatever the health
-  checks  UInt32,                -- census open checks of the day with status ok or fail
-  open_ms Array(UInt32),         -- open times of the answered census open checks of the day
-  read_ms Array(UInt32)          -- REQ to the first EVENT or EOSE of the answered census read checks
+  relay  UInt32        CODEC(Delta, ZSTD(1)),  -- the address, as relay_state_log; an alias address keeps its own rows
+  day    Date          CODEC(Delta, ZSTD(1)),
+  reachable_s   UInt32 CODEC(ZSTD(1)),         -- health up or flaky, and the latest round outcome not refused or unknown
+  unreachable_s UInt32 CODEC(ZSTD(1)),         -- health down, and the latest round outcome not refused or unknown
+  unknown_s     UInt32 CODEC(ZSTD(1)),         -- the rest: health unknown or not set yet, or a round outcome unknown
+  refused_s     UInt32 CODEC(ZSTD(1)),         -- the latest round outcome refused, whatever the health
+  checks  UInt32        CODEC(ZSTD(1)),        -- census open checks of the day with status ok or fail
+  open_ms Array(UInt32) CODEC(ZSTD(3)),        -- open times of the answered census open checks of the day
+  read_ms Array(UInt32) CODEC(ZSTD(3))         -- REQ to the first EVENT or EOSE of the answered census read checks
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, day)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- the seconds of day {day} = [{t0}, {t1}): each relay_state_log row (health and round outcome) holds until the next
 -- row of the relay, in whole seconds (a row counts from the next whole second)
+-- {R}: the last census round that started before {t1}; the step runs only after round {R} has finished (cut by round)
 INSERT INTO bigbrotr.relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms)
 WITH iv AS (
   SELECT relay, health, round_outcome, greatest(sa, {t0}) AS a, least(sz, {t1}) AS z
   FROM (SELECT relay, health, round_outcome, intDiv(toUnixTimestamp64Milli(at) + 999, 1000) AS sa,
                leadInFrame(sa, 1, toInt64(4294967295)) OVER
                  (PARTITION BY relay ORDER BY at ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS sz
-        FROM bigbrotr.relay_state_log WHERE at < toDateTime64({t1}, 3, 'UTC'))
+        FROM bigbrotr.relay_state_log
+        WHERE at < toDateTime64({t1}, 3, 'UTC') AND (round = 0 OR round <= {R}))
   WHERE sz > {t0} AND sa < {t1})
 SELECT relay, {day}, reach, unreach, 86400 - reach - unreach - refused, refused, 0, [], []
 FROM (SELECT relay,
@@ -1597,8 +1610,11 @@ FROM (SELECT relay,
              sumIf(z - a, health = 'down' AND round_outcome NOT IN ('refused', 'unknown')) AS unreach,
              sumIf(z - a, round_outcome = 'refused') AS refused
       FROM iv GROUP BY relay);
--- checks, open_ms and read_ms come from the checks rows of the day in the same step
+-- checks, open_ms and read_ms come from the census checks rows of the day in the same step, with the same cut:
+-- at in [{t0}, {t1}) AND method < 128 AND round <= {R}
 ```
+
+<a id="reach-cut"></a>**The cut by round.** A census check takes `at` at its start and is written in a census epoch after it ends, and the life cycle judges a relay when its round ends, so a round that runs across midnight writes `checks` and `relay_state_log` rows with `at` before `{t1}` after the day has ended. The step of day *d* therefore waits until the round in progress at `{t1}` (the last round with `started` before `{t1}`, `{R}`) has `finished`, and reads only rows of rounds up to `{R}` (and the rows with `round = 0`, which no round writes and which are written at once: an operator action, a validation). After that no row with `at` before `{t1}` can arrive, so a re-run of the step reads the same rows and writes the same row.
 
 The seconds of the step equal a direct count of the health and round outcome of each second of the day on a fixture with sub-second change times, a refused and an unknown round, a `limited` round, a relay with no row before the day and a relay down all day (measured, ClickHouse 26.8.59.11). `relay_health_day` of the census ([census.md](census.md)) keeps the state at the end of each day and the daily medians; `relay_reach` keeps the seconds per health and the latency values, so the share and the median of a window are exact. The read shows the row of the canonical relay; an alias address keeps the rows of the time before it became an alias, so no second is counted twice. Refused time is the time whose latest round outcome in `relay_state_log` is `refused` (census or collect rows, [census.md#health-evidence](census.md#health-evidence)); a `limited` round counts under the health it leaves unchanged. The view `bb.relay_reach(days)` reads the trailing window (30 days, start value): the availability share with its four second counts, and the nearest-rank median of `open_ms` and of `read_ms` with the number of values. A share needs at least 5 checks in the window; with fewer it reads "not measured". "Online on day D" (q-49) is a day with at least one answered round; its hours come from this table. Questions: q-85, q-52. Needs: the census (v0.3 for `open` and `read`). Test: `relay_reach_equals_direct` (a fixture with a census gap, a refusal pause, a round with status `unknown`, a `limited` round (a live socket while fresh dials fail), a Tor relay, and collect's evidence of an outage that the census did not see).
 
@@ -1830,7 +1846,7 @@ After a converged run is written, maintain drops every `rank` partition but the 
 
 **From another key, on request.** `GET /v1/rank?from=<pubkey>` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr rank --from <key>` estimate the personalized PageRank from one key over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
 
-1. The graph: the out-edges of each node, sorted by target number, at the `as_of` of the run (the SQL above). serve loads it once per run: about 230 MB for the test corpus graph (estimate: 4 B per edge and per node).
+1. The graph: the out-edges of each node, sorted by target number, at the `as_of` of the run (the SQL above). serve loads it once per run: about 230 MB for the test corpus graph (estimate: 4 B per edge and per node), memory that the shares add to serve when seeds are set ([config.md#shares](config.md#shares)).
 2. The generator is SplitMix64 on 64-bit words with wrapping arithmetic: `state += 0x9E3779B97F4A7C15; z = state; z = (z ^ (z >> 30)) × 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) × 0x94D049BB133111EB; output z ^ (z >> 31)`.
 3. The seed s₀ is the first 8 bytes, read little-endian, of SHA-256(`"bigbrotr/rank-walk/1"` ‖ the source key, 32 bytes ‖ the run, 4 bytes big-endian). Walk w (from 0) uses its own SplitMix64 whose state starts at output w of a SplitMix64 started at s₀.
 4. Walk: v = the source. Repeat: add 1 to `visits[v]`; stop when this walk has 1,000 visits; draw r₁ and stop when r₁ < 2,767,011,611,056,432,742 (⌊0.15 × 2⁶⁴⌋, an integer constant); if v has no out-edge, v = the source with no draw; else draw r₂ and go to out-edge ⌊r₂ × d / 2⁶⁴⌋ of v (128-bit product), d being its out-degree.
@@ -1838,6 +1854,8 @@ After a converged run is written, maintain drops every `rank` partition but the 
 6. The rank of an answer uses the scale above with n of the run and s_max of the answer.
 
 The document says "estimate by 1,000,000 walks". Error against the exact computation from one source on the test corpus graph (Python implementation of this rule, measured): overlap of the top 100 98%, of the top 1,000 98.8%, of the top 10,000 96.3%; median relative error of the score 0.5% for scores of 10⁻³ or more, 1.7% from 10⁻⁴, 5.4% from 10⁻⁵, 15.7% from 10⁻⁶; the scaled rank of the exact top 1,000 differs by at most 1; the walks split in 7 parts give equal counts. Time 0.39 s (numpy, measured); counters 27 MB per request (estimate). At most 2 requests run at once per instance (start value); a third gets `429 rate-limited` with `Retry-After`.
+
+<a id="rank-seeds"></a>**The test keys.** The 10 seeds and the source of the numbers above are the fixture `tests/acceptance/data/rank-seeds.tsv`: arbitrary test keys, not a recommendation of whom to trust. The study chose them on the test corpus graph (the newest kind 3 list of each author, 6,728,225 nodes, 50,676,898 edges, measured): 10 keys drawn at random from the 1,000 keys with the most followers (numpy `default_rng(7)`), the first drawn being the source. Running the study script again gave the same 10 keys and every number of this section again (measured, 2026-12-10). One difference from this rule: the study gave step 3 a 64-bit stand-in of the source key, not its 32 bytes, so a run of the rule draws other walks than the study. The pass values of [../EXIT.md#v0.10](../EXIT.md#v0.10) rows 3 and 4 are bounds (at least 97% overlap, a scaled rank within 2), not equal counts, so they hold for the walks of the rule as well.
 
 **The module.** The graph, the power iteration, the scale and the walks are one pure module, `core::rank`, with no I/O ([code.md#workspace](code.md#workspace)): the job and serve feed it node-number pairs.
 
@@ -1964,7 +1982,7 @@ Decides: —
 <a id="reads"></a>
 ## Reads
 
-One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins`, and adds `as_of` from `derived_state`:
+One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins`, and adds `as_of` from `derived_state`. The monthly tables are plain `MergeTree` ([#month-replace](#month-replace)): their views `GROUP BY` the key, sum the slice rows, and take `as_of` from the rows:
 
 ```sql
 CREATE VIEW bb.relay_day AS

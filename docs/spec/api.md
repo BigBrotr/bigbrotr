@@ -138,6 +138,7 @@ Decides: C-API-10, R-53 (budget per request), R-27.
 | Denominators | A count that depends on what was asked carries what it was counted among ([Denominators](#denominators)). |
 | Delay | `delay_ms` = first seen minus `created_at`, only for `live` sightings. For `req`, `neg` and `import` it is `null`: the time says when BigBrotr asked, not when a client sent the event. `created_at` has whole seconds and client clocks differ by seconds, so the CLI and web print a delay under 2 s as "< 2 s"; the documents keep the value. |
 | Unknown is not zero | A value that was not measured is `null`, never `0` and never absent. |
+| Missing words | Every document that can hold a missing value has the field `missing`: an object from the path of each `null` field that is missing for a known cause to one word of a closed list, `not recorded` (provenance off), `not collected` (the kind is `skip`, the relay is outside the collected set, or the installation runs only the census), `not audited` (no `ok` audit covers it), `not measured` (the census or the job that measures it is off). Example: `"missing": {"sightings": "not recorded", "presence": "not recorded"}`. An empty object when nothing is missing. The CLI and web text print the word from this field and never work it out again ([web.md#states](web.md#states)). |
 | Content types | `application/json`; errors `application/problem+json`; the relay NIP-11 document `application/nostr+json`; the relay list as CSV `text/csv; charset=utf-8`; HTML `text/html; charset=utf-8`. |
 | Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`. Every resource: `etag`, the BLAKE3 of the body without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
 
@@ -459,8 +460,8 @@ x-bigbrotr-as-of-ms: 1796812937104
 - `references`: exact counts of stored events that cite this event with an `e` tag, through `tags`: `cited_by_notes` (kind 1 events that tag the id: replies, mentions and quotes alike, because the NIP-10 marker stays in the body), reactions (kind 7), reposts (kinds 6 and 16), zaps (kind 9735). They are counted inside the request budget; when a count does not fit, `references` is `null`, never an inexact number.
 - `ins`: the insert day of the first copy, the same value as the column `ins` of `bb.event` and of the export ([data.md#events](data.md#events)).
 - `marks.deleted`: a kind 5 by the same author targets it (`e` or `a`). `marks.vanished`: a kind 62 of the author covers it for the relays it names, or for all relays with `ALL_RELAYS` (rules in [data.md#current-state](data.md#current-state)). `marks.expired`: a NIP-40 `expiration` in the past. `marks.replaced`: a newer version of a replaceable or addressable event exists. The direct current-state path gives `replaced` from v0.3; the other marks need the `current` and `deletion` tables and are `null` before v0.4. `bb.event` and the export carry `deleted`, `expired` and `vanished` ([data.md#views](data.md#views)); `replaced` is not a column there, because the current version is the read of `bb.current_*` and of the `addresses` path.
-- Provenance `off` for the event's insert period: `"provenance": "off"`, `sightings`, `presence` and `write_relays` are `null`. The surface says "not recorded", never "0 relays".
-- In `public` mode an anonymous request for an event with `marks.deleted`, `marks.vanished` or `marks.expired` true gets `content`, `tags` and `sig` set to `null`; `level` keeps its value. This is the behaviour of the archive relay, which does not serve such events.
+- Provenance `off` for the event's insert period: `"provenance": "off"`, `sightings`, `presence` and `write_relays` are `null`, and `missing` names each of them with `not recorded` ([Missing words](#conventions)). The surface says "not recorded", never "0 relays".
+- In `public` mode an anonymous request for an event with `marks.deleted`, `marks.vanished` or `marks.expired` true gets `content`, `tags` and `sig` set to `null`; `level` keeps its value. The archive relay never serves a partial event, so it does not serve such events at all ([#archive-relay](#archive-relay)).
 - An id not in `id_index` while an insert day is marked for rebuild: `503 index-incomplete`. With the index complete: `404 not-found`.
 
 Release: v0.3 (CLI `event`: the event, the presence summary with `unknown_by_reason`, `first_live_ms`, the write relays at `created_at`); v0.4 (marks, references, `write_relay_span`); v0.5 (`stopped`, `stopped_by_cause`); v0.6 (HTTP).
@@ -885,11 +886,12 @@ $ curl -s http://localhost:7070/v1/meta
   "collection": { "roles": ["collect", "census"], "scope": "registry", "relays": null },
   "statistics": { "complete_to": "2026-12-09" },
   "budget": { "max_rows_to_read": 20000000, "max_time_ms": 5000 },
+  "search_analyzer": null,
   "as_of_ms": 1796812937104
 }
 ```
 
-`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`; `search` is `disabled`, `building`, `ready` or `lagging`; `rank` is `"no seeds"`, `"no converged run"`, `"over the memory bound"` or `"ready"`; `nip66` says whether NIP-66 publication is on; `nip85` is `"off"`, `"served"`, `"pushed"` or `"served and pushed"`. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`.
+`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`; `search` is `disabled`, `building`, `ready` or `lagging`; `search_analyzer` names the analyzer of the text index, `{"name": "bigbrotr", "version": 1}` for analyzer v1, and is `null` while `search` is `disabled` ([Text search](#search), v0.9); `rank` is `"no seeds"`, `"no converged run"`, `"over the memory bound"` or `"ready"`; `nip66` says whether NIP-66 publication is on; `nip85` is `"off"`, `"served"`, `"pushed"` or `"served and pushed"`. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`.
 
 `/v1/meta` holds no host names, paths, relay lists or resource values. In `public` mode it is served to anonymous requests with the anonymous budget; in `private` mode it needs a token like every resource. The page `/about` renders it ([web.md](web.md#about)).
 
@@ -1118,7 +1120,7 @@ Decides: —
 Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password. Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
 
 ```sql
--- migrations/clickhouse/0005_reader.sql (v0.3). The password comes from the secret ch_reader at migrate time.
+-- migrations/clickhouse/NNNN_reader.sql (v0.3). The password comes from the secret ch_reader at migrate time.
 CREATE SETTINGS PROFILE bb_reader SETTINGS
     readonly = 2,                              -- SELECT; SET only inside these constraints
     max_execution_time = 600 MAX 3600,         -- a session may raise it, up to one hour
@@ -1141,7 +1143,7 @@ CREATE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = 14;
 CREATE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
 CREATE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = 7;  -- half of reads (start value)
 
--- migrations/clickhouse/00NN_reader_public.sql (v0.6). The password comes from the secret ch_reader_public.
+-- migrations/clickhouse/NNNN_reader_public.sql (v0.6). The password comes from the secret ch_reader_public.
 CREATE SETTINGS PROFILE bb_public SETTINGS
     readonly = 1,                              -- SELECT only; no query may change a setting
     max_rows_to_read = 20000000 CONST,         -- the anonymous budget of the Budget section (start values)
@@ -1240,7 +1242,7 @@ Decides: —
 <a id="sql-recipes"></a>
 ### Recipes
 
-The documentation ships SQL recipes: the fourteen questions below and the reference analyses. Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers on two installations after an export of one and its import into the other ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3). At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
+The documentation ships SQL recipes: the fourteen questions below and the reference analyses ([A01 to A08](#reference-analyses)). Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers on two installations after an export of one and its import into the other ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3). At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
 
 ```sql
 -- 1. One event by id (q-1)
@@ -1323,6 +1325,63 @@ ORDER BY relay_url, kind;
 
 Live `first_seen` is the local receive time: the clock offset alert `ClockOffset` (above 100 ms, [flow.md](flow.md)) bounds the error of recipe 8. Recipe 7 reads the statistics table in milliseconds (all months 19 ms, measured); the raw form over `bb.sighting` reads one month in about 6 min (estimate) and is kept only as the test that the table is right. A recipe over a whole archive with no kind and no range hits the profile time limit by design. The view names of recipes 7 and 9 are those of [data.md#views](data.md#views). Recipe 14 shows which relays serve the restricted kinds to a reader without AUTH; that is itself an observation, and collection never leaves these kinds out ([collect.md#restricted](collect.md#restricted)). It scans one month of `bb.sighting`, like recipe 13.
 
+<a id="reference-analyses"></a>
+**The reference analyses A01 to A08.** They are the eight query shapes of the project's first analysis, exposed private keys (the string `nsec1` in events), from the earlier studies of the project. They read only `bb.event`, `bb.sighting`, `bb.current_profile` and `bb.current_follows`, which an export folder holds in its DuckDB form, so each runs in ClickHouse and in DuckDB. They count no `bb.relay` row and never split sightings by `method` or `src`, because an import changes both by design ([data.md#import](data.md#import)). The set `S` is the authors of the events that A02 or A03 find. `T` is the cut of the export (`cut.as_of_ms / 1000` of its manifest), so a run gives the same numbers on both sides.
+
+```sql
+-- A01. Snapshot counts: events, relays with a sighting, event-relay pairs
+SELECT (SELECT count(*) FROM bb.event) AS events,
+       (SELECT count(DISTINCT relay_url) FROM bb.sighting) AS relays_with_events,
+       (SELECT count(*) FROM (SELECT DISTINCT id, relay_url FROM bb.sighting)) AS event_relay_pairs;
+
+-- A02. Events whose content holds the string nsec1, by kind
+SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors
+FROM bb.event WHERE content ILIKE '%nsec1%'
+GROUP BY kind ORDER BY kind;
+
+-- A03. Events whose tags hold the string nsec1, by kind
+SELECT kind, count(*) AS events, count(DISTINCT pubkey) AS authors
+FROM bb.event WHERE CAST(tags AS VARCHAR) ILIKE '%nsec1%'
+GROUP BY kind ORDER BY kind;
+
+-- A04. On how many relays the events of A02 and A03 were seen
+WITH hits AS (SELECT id FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
+SELECT relays, count(*) AS events
+FROM (SELECT id, count(DISTINCT relay_url) AS relays FROM bb.sighting
+      WHERE id IN (SELECT id FROM hits) GROUP BY id)
+GROUP BY relays ORDER BY relays;
+
+-- A05. Per key of S: events, first and last created_at
+WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
+SELECT pubkey, count(*) AS events, min(created_at) AS first, max(created_at) AS last
+FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s)
+GROUP BY pubkey ORDER BY pubkey;
+
+-- A06. Followers of each key of S: current kind 3 lists that tag the key with p (ClickHouse form)
+WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
+SELECT t[2] AS pubkey, count(DISTINCT f.pubkey) AS followers
+FROM bb.current_follows AS f ARRAY JOIN f.tags AS t
+WHERE t[1] = 'p' AND t[2] IN (SELECT pubkey FROM s)
+GROUP BY pubkey ORDER BY pubkey;
+-- DuckDB form of the FROM line: FROM (SELECT pubkey AS follower, unnest(tags) AS t FROM bb.current_follows),
+-- then count(DISTINCT follower) and GROUP BY t[2]
+
+-- A07. The current profile of each key of S
+WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
+SELECT pubkey, created_at, id, CAST(deleted AS INTEGER) AS deleted
+FROM bb.current_profile WHERE pubkey IN (SELECT pubkey FROM s)
+ORDER BY pubkey;
+
+-- A08. Events of each key of S in the 90 days before the cut T (here T = 1796813892)
+WITH s AS (SELECT DISTINCT pubkey FROM bb.event WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
+SELECT pubkey, count(*) AS events
+FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s)
+  AND created_at >= 1796813892 - 7776000 AND created_at < 1796813892
+GROUP BY pubkey ORDER BY pubkey;
+```
+
+A06 is the one query with two forms: an array join has no spelling that both engines share, and a join by `LIKE` does not scale to 1 G events. Both forms give equal results (checked on ClickHouse 26.8 and DuckDB over the same rows). A02 to A08 scan every content and tags column, so at 1 G events a script runs them with `max_execution_time = 3600`, the most that the `reader` profile allows. About 1 event in 10,000 of the test corpus holds `nsec1` (17 k of 167 M; estimate from the earlier studies), so a small record can give an empty `S`: a script reports the size of `S` beside the numbers.
+
 Release: v0.3 (user, base views, recipes 1, 2, 4, 5, 6, 8, 10, 14); v0.4 (recipes 3, 7, 9, 11, 12, 13, the statistics and current-state views, A01 to A08).
 
 Decides: C-API-1 (raw tables plus `bb` views), C-API-2 (`bb`), C-API-3 (`bigbrotr sql`), C-API-4, R-06 (the `bb.*` views are tested; analytics SQL in files), R-27 (reader limits and CPU share), R-53 (read-only SQL user), C-OUT-11 (SQL recipes run in a test).
@@ -1350,29 +1409,14 @@ exports/2026-11/
 | Partitions | Month of `created_at`, Hive style (`month=2026-11`), the same cut as the store partitions. |
 | Files | 256 MB to 1 GB, sorted like the store key; row groups of at most 1 M rows and 512 MiB (ClickHouse defaults); event files with large content get smaller groups (130,818 to 654,090 rows measured). |
 | Columns | As the `bb.*` views: hex ids, `level`, `content` null when not kept, the marks (`deleted`, `expired`, `vanished`), and `src` on sightings; `sig` in hex on events; `level`, `method` and `access` as text. Strings are UTF-8 (`output_format_parquet_string_as_string = 1`). DuckDB refuses invalid UTF-8, so `import` refuses it like intake ([collect.md#verification](collect.md#verification)). `schema_version` is the number of the last applied ClickHouse migration. It is in `MANIFEST.json`; the Parquet files carry no custom metadata (the ClickHouse writer has no setting for it). |
-| Selection | By first insert day (`ins`), never by `created_at` alone. The cut is written in the manifest, with `canon`, the relay map version that the relay URLs of the files follow ([data.md#export](data.md#export)). |
+| Selection | By first insert day (`ins`), never by `created_at` alone. The cut is written in the manifest (`ins_max`, `as_of_ms`), with `canon`, the relay map version that the relay URLs of the files follow ([data.md#export](data.md#export)). |
 | Incremental | `--after <MANIFEST.json>`: every row that entered after that cut, whatever its `created_at`. Correct when history arrives late. |
 | JSONL events | Exactly the signed event, nothing more. `lean` and `meta` events are not written to JSONL, because they are not valid Nostr events; the command counts them. |
 | JSONL provenance | A separate `sightings.jsonl`, joined by id: `{"id", "relay", "method", "first_seen_ms"}`. No field is added to the event. |
 | Checksums | SHA-256 and BLAKE3 per file, in the manifest and in `SHA256SUMS`. |
 | Graph | From v0.10 the folder also holds the edge tables `follows/part-0000.parquet` (`dst`, `src`: the current edges) and `follow_span/part-*.parquet` (every column: the history of each edge, with the version rows), and `rank/part-0000.parquet` (the newest converged run) and `rank_runs/part-0000.parquet`, when the installation has them (q-97); keys as 64 lowercase hex. No page draws the graph: these files are for graph tools. `import` reads none of them: they are derived, and the importing installation computes its own. |
 
-```json
-{
-  "format": "bigbrotr.export/1",
-  "created": "2026-12-09T11:20:07Z",
-  "software": { "version": "0.4.0", "commit": "3f9c2ab" },
-  "schema_version": 8,
-  "cut": { "ins_max_day": "2026-12-09", "as_of_ms": 1796813892000, "canon": 14 },
-  "filter": { "kinds": [1, 7], "since": 1793491200, "until": 1796083200 },
-  "collect": { "config_hash": "e67d23e7820c", "provenance": "all", "levels": { "1": "full", "7": "lean" } },
-  "after": null,
-  "tables": { "events": { "rows": 149369213, "files": 38 }, "sightings": { "rows": 1446000000, "files": 26 },
-              "sessions": { "rows": 2113904, "files": 1 }, "relays": { "rows": 21604, "files": 1 } },
-  "files": [ { "path": "events/month=2026-11/part-0000.parquet", "bytes": 981402331, "rows": 4021118,
-               "created_at": [1793491200, 1793563911], "blake3": "6b1e0c…d40f", "sha256": "e3a7f1…90c2" } ]
-}
-```
+The manifest, with its one example and its fields, is in [data.md#export](data.md#export).
 
 ```text
 $ duckdb -init ./exports/2026-11/views.sql
@@ -1383,7 +1427,7 @@ A query written against the instance's `bb.*` views runs on the export with no c
 
 Exit tests: an export read with DuckDB has the schema and counts of its manifest; export then import gives the same rows ([data.md](data.md)); two exports of the same cut have equal file lists and checksums ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4). At size, the full-density month goes through export and import in several orders with equal rows ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 6).
 
-Two exports of the same rows by the same ClickHouse version are byte-identical (measured, 968 MB file); `created_by` names the version, so the checksums compare exports of one version.
+Two exports of the same rows by the same ClickHouse version are byte-identical (measured, 968 MB file); `software` in the manifest names the version, so the checksums compare exports of one version.
 
 Release: v0.4.
 
@@ -1450,6 +1494,7 @@ Conformance rules:
 
 - A filter reads `own_events` only when its `authors` names one of the installation's signing keys: the identity key or the `key_file` key while NIP-66 publication is on, the service key of the current view while NIP-85 publication is on. Every other condition of the filter (`kinds`, `#d`, `since`, `until`, `ids`) applies to the own events as to any event.
 - The same filter also runs through the core as before, because the store may hold network copies of the same events, fetched from relays. The two answers are merged by the relay's distinct union: an id in both is sent once, from `own_events`; `created_at` DESC; one `limit` for the whole filter. For an address with an own event and a stored copy of another version, the newer version wins by the rule of [data.md#current-state](data.md#current-state).
+- The whole floor set of a NIP-85 view is read by one filter with no `#d`: `{"kinds":[30382],"authors":[S]}` gives every stored assertion of the service key S in one answer, or the first `limit` ([nip85.md#serve](nip85.md#serve)); a filter with `#d` gives the assertions of the named keys.
 - Own events have no live tail in v0.9: a new own event is found by a new `REQ`.
 - A served own event is never older than the last pushed one: both read the same row. Its bytes are the stored bytes.
 - The NIP-11 `supported_nips` lists 66 and 85 while own events of that publication are stored.
@@ -1492,7 +1537,7 @@ Decides: C-API-16, C-API-17, C-API-18.
 NIP-50 search arrives with a ClickHouse text index on `content`, on the `search` field of `/v1/events`, the archive relay and the web search page. Until then the web box sends unrecognized input to a page that lists the accepted forms ([web.md#home](web.md#home)).
 
 - Grammar: terms are joined by AND; `"…"` is a phrase; unknown `key:value` tokens are ignored; an empty query is refused.
-- One declared, versioned analyzer for index and query, named in `/v1/meta`. Analyzer v1: Unicode NFKC normalization, then lower case, then a split on every character that is not a Unicode letter or digit; no stemming and no stop words. A query term goes through the same steps, and a phrase is a run of such tokens. A new analyzer is a new version and a full index rebuild.
+- One declared, versioned analyzer for index and query, named in `/v1/meta` as `search_analyzer` (name and version). Analyzer v1: Unicode NFKC normalization, then lower case, then a split on every character that is not a Unicode letter or digit; no stemming and no stop words. A query term goes through the same steps, and a phrase is a run of such tokens. A new analyzer is a new version and a full index rebuild.
 - Ranking: whole match, phrase match, number of distinct terms, then `created_at` DESC, then `id`. Top-K is computed over the full candidate set; a query whose candidate set is over the budget gets `422`. Search never re-ranks a recent prefix.
 - Index states in `/v1/meta`: `disabled`, `building`, `ready`, `lagging`.
 - Substring search over content stays available in SQL (recipe 10).

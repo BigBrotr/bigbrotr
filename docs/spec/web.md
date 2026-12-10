@@ -22,7 +22,7 @@ Decides: —
 | URLs | Every state is a URL: filters, sort, page, tab. A page can be bookmarked, shared and copied into a script (the parameters equal those of the API). |
 | Third parties | None. No CDN, no web font, no remote image, no analytics. The page never sends a request to another host. |
 | Toolchain | No Node. One language, one test harness on real engines. |
-| Accessibility | Target WCAG 2.2 AA: contrast, keyboard use, labels, words next to every colour. A check on the demo snapshot runs at each release. |
+| Accessibility | Target WCAG 2.2 AA: contrast, keyboard use, labels, words next to every colour. `axe-core` checks the demo snapshot at each release ([#demo](#demo)). |
 | Size | About 3,700 lines of Rust and templates in total (estimate, [What arrives when](#releases)). |
 
 Why server HTML: the interface can never be a different version than the API, it works through a slow SSH tunnel and in a terminal browser, and the static demo is a copy of files. The original Rust plan wrote 3,912 lines of Svelte and TypeScript before it connected to one relay (measured).
@@ -368,7 +368,7 @@ Decides: C-OUT-3 (page list).
 <a id="rank"></a>
 ### Ranking
 
-One page for the ranking of [statistics.md#rank](statistics.md#rank): the run first (cut, seed keys with their profiles, seeds hash, nodes, with a stored list, with no out-edge, edges, lists older than one year, passes, the last L1 change, converged, the floor), then a page of keys by position with rank, profile name and followers, and a field to find one key. Under the run: "Personalized PageRank over the kind 3 follows that this installation stored, from the point of view of these seeds. It is an opinion of the seeds." A second field, "From another key", shows the estimate of `/v1/rank?from=` with the line "estimate by 1,000,000 walks". When NIP-85 publication is on, the service key, where its events go (served, pushed) and the number of stored assertions. With no seeds the page shows the setup line of `status`, not an empty table; over the memory bound it shows the counts, the need and the bound. No graph drawing: the edges are in the export.
+One page for the ranking of [statistics.md#rank](statistics.md#rank): the run first (cut, seed keys with their profiles, seeds hash, nodes, with a stored list, with no out-edge, edges, lists older than one year, passes, the last L1 change, converged, the floor), then a page of keys by position with rank, profile name and followers, and a field to find one key. Under the run: "Personalized PageRank over the kind 3 follows that this installation stored, from the point of view of these seeds. It is an opinion of the seeds." A second field, "From another key", shows the estimate of `/v1/rank?from=` with the line "estimate by 1,000,000 walks". When NIP-85 publication is on, the service key, where its events go (served, pushed) and the number of stored assertions, which is the `floor` count of the run: once a run is signed, every key of its floor set has one stored assertion and no other key has one ([nip85.md#signing](nip85.md#signing)). With no seeds the page shows the setup line of `status`, not an empty table; over the memory bound it shows the counts, the need and the bound. No graph drawing: the edges are in the export.
 
 Release: v0.10.
 
@@ -386,7 +386,7 @@ Decides: C-OUT-3 (page list).
 <a id="states"></a>
 ## When data is missing
 
-One rule: unknown is not zero. Each block knows why it has no number and says three things: what is missing, why, what to do.
+One rule: unknown is not zero. Each block knows why it has no number and says three things: what is missing, why, what to do. The word of a missing value comes from the `missing` field of the document ([api.md#conventions](api.md#conventions)) or from `/v1/meta`, never from a page's own logic.
 
 | Case | How the page knows | What it shows | What it never shows |
 |---|---|---|---|
@@ -451,6 +451,10 @@ Decides: C-WEB-15, C-WEB-16.
 ## Demo snapshot
 
 The project runs no live instance. At each release from v0.6, a static snapshot of the aggregate pages (home overview, relay list, relay pages, coverage, statistics) of the staging instance goes to `/demo/` on the project site, with one example event signed by a project test key. The operator status page is not in the snapshot. Every page says "snapshot of <date>, not live". Pages use relative links and work without JavaScript, so the snapshot is a copy of files. The universal box of the snapshot is disabled with the words "search needs a running instance".
+
+- **One command makes it:** `bigbrotr serve snapshot --out <dir> [--event <id>]` renders those pages with the templates of serve, reading the engines as `reader`, into static files with relative links, and writes nothing else ([cli.md](cli.md#command-tree)).
+- **Two named checkers judge it,** in `tests/acceptance/v0.6-docs.sh` ([../EXIT.md#v0.6](../EXIT.md#v0.6) row 8) and again at each later release: the Nu HTML Checker (`vnu-jar`, the W3C validator engine, MIT, run offline with a pinned version) must report 0 errors, and `axe-core` (through `@axe-core/cli` in headless Chromium, MPL-2.0, pinned version) must report 0 violations of the WCAG 2.2 A and AA rules. Both are test tools of the development host, never part of the image.
+- **The Close attaches it.** Staging is not reachable from hosted CI, so the Close issue of each release from v0.6 makes the snapshot from staging on the development host, runs the two checkers, and attaches the folder as `demo-<version>.tar.gz` to the draft release; the site build publishes it to `/demo/`.
 
 Release: v0.6.
 

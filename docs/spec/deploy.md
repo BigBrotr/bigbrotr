@@ -89,13 +89,19 @@ COMPOSE_PROFILES=
 # BIGBROTR_DOMAIN=bigbrotr.example.org      # the public name, for the proxy profile (v0.6)
 # >>> bigbrotr config env · generated · do not edit between these lines
 COMPOSE_FILE=compose.yaml:deploy/compose.yaml
+BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory (config.md#shares)
+BIGBROTR_MEM_POSTGRES=265575491
+BIGBROTR_MEM_COLLECT=2478704579
+BIGBROTR_MEM_CENSUS=1073741824
+BIGBROTR_MEM_MAINTAIN=1073741824
+BIGBROTR_MEM_SERVE=619676145
 BIGBROTR_GENERATED=0.5.0 toml:5e1d07c2 env:9a41c3d0 secrets:3b07e911
 # <<< bigbrotr config env
 ```
 
 `config env` reads `bigbrotr.toml`, your lines of `.env` and the names of the files in `secrets/`, then writes `deploy/` and the marked block, creates the bind folders ([Where the data lives](#data-folder)), and touches nothing else. It never reads the content of a secret file, with one exception: it writes the SHA-256 of `secrets/ch_admin` into `deploy/clickhouse/users.d` as `password_sha256_hex`, because ClickHouse refuses to change a user that a configuration file defines (`ACCESS_STORAGE_READONLY`, measured on 26.8.59.11). The block records the version and the hashes of its inputs, the SHA-256 of `ch_admin` among them. `config check`, `status` and `doctor` compare them with the current files and the binary: after an edit of `memory`, `networks`, keys that need a secret, `BIGBROTR_BACKUP_URL`, `BIGBROTR_INSTANCE` or `COMPOSE_PROFILES`, after a new `ch_admin`, or after adding or removing an alert target file, they say "generated files are stale: run `./bigbrotr config env`, then `docker compose up -d`" until it is done. A running stack whose limits differ from the computed ones is reported the same way.
 
-What `deploy/` holds, all generated: `deploy/compose.yaml` (memory limits per service, the `scale` of collect and tor, the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the storage policies with the local disk `backups` for a `file://` target, the memory overlay), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin`, and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again.
+The memory limits are lines of the marked block (`BIGBROTR_MEM_<SERVICE>`, in bytes), and `compose.yaml` reads them, so the limits have one home. What `deploy/` holds, all generated: `deploy/compose.yaml` (the `scale` of collect and tor, the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the storage policies with the local disk `backups` for a `file://` target, the memory overlay), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin`, and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again.
 
 Release: v0.3
 
@@ -108,7 +114,7 @@ The one `compose.yaml` of the product, as attached to the release (v0.6 form; ea
 
 ```yaml
 # compose.yaml · BigBrotr 0.6.0 · attached to the release; never edited. `bigbrotr upgrade` replaces it.
-# Every image is pinned by digest here. Machine facts come from .env; generated settings from deploy/compose.yaml.
+# Every image is pinned by digest here. Machine facts and memory limits come from .env; generated settings from deploy/compose.yaml.
 name: bigbrotr
 x-bigbrotr-env: &bbenv
   BIGBROTR_CLICKHOUSE_URL: http://clickhouse:8123/bigbrotr
@@ -134,6 +140,7 @@ services:
   clickhouse:                       # v0.1
     image: clickhouse/clickhouse-server:26.8.59.11@sha256:9c1e…07b2
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
+    mem_limit: ${BIGBROTR_MEM_CLICKHOUSE:?run bigbrotr config env}
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     security_opt: ["no-new-privileges:true"]
     volumes:
@@ -146,6 +153,7 @@ services:
   postgres:                         # v0.1
     image: postgres:18.1@sha256:41d7…c90e
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
+    mem_limit: ${BIGBROTR_MEM_POSTGRES:?run bigbrotr config env}
     security_opt: ["no-new-privileges:true"]
     environment: {POSTGRES_USER: bigbrotr, POSTGRES_PASSWORD_FILE: /run/secrets/pg_bigbrotr}
     secrets: [pg_bigbrotr]
@@ -161,22 +169,26 @@ services:
   collect:                          # v0.1
     <<: *bb
     command: collect
+    mem_limit: ${BIGBROTR_MEM_COLLECT:?run bigbrotr config env}
     secrets: [ch_collect, pg_bigbrotr]
     ulimits: {nofile: {soft: 65536, hard: 65536}}
     healthcheck: {test: ["CMD", "bigbrotr", "health", "collect"], interval: 15s}
   census:                           # v0.3
     <<: *bb
     command: census
+    mem_limit: ${BIGBROTR_MEM_CENSUS:?run bigbrotr config env}
     secrets: [ch_census, pg_bigbrotr]
     healthcheck: {test: ["CMD", "bigbrotr", "health", "census"], interval: 30s}
   maintain:                         # v0.3
     <<: *bb
     command: maintain
+    mem_limit: ${BIGBROTR_MEM_MAINTAIN:?run bigbrotr config env}
     secrets: [ch_admin, pg_bigbrotr]
     healthcheck: {test: ["CMD", "bigbrotr", "health", "maintain"], interval: 60s}
   serve:                            # v0.6
     <<: *bb
     command: serve
+    mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
     secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
     environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070", BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens,
                   BIGBROTR_EDGE_SUBNET: "172.31.255.0/28"}   # trust rule: security.md#public-mode
@@ -236,20 +248,16 @@ secrets:
   serve_cookie_key: {file: ./secrets/serve_cookie_key}     # v0.6
 ```
 
-The generated file adds only what depends on `bigbrotr.toml` and `.env`. Example for an installation with `memory = "11GB"` that publishes NIP-66 and backs up to a second disk (the limits are the shares of [config.md#shares](config.md#shares)):
+The generated file adds only what depends on `bigbrotr.toml` and `.env`, other than the memory limits. Example for an installation that publishes NIP-66 and backs up to a second disk:
 
 ```yaml
 # deploy/compose.yaml · generated by bigbrotr config env 0.6.0 · bigbrotr.toml 7c4e19a3 · .env 9a41c3d0 · do not edit
 services:
-  clickhouse: {mem_limit: 5488560138, volumes: ["/mnt/usb/bigbrotr-backups:/backups"]}   # 5.49 GB
-  postgres:   {mem_limit: 265575491}     # 0.27 GB
-  collect:    {mem_limit: 2478704579}    # 2.48 GB
+  clickhouse: {volumes: ["/mnt/usb/bigbrotr-backups:/backups"]}
   census:
-    mem_limit: 1024m
     secrets: [identity_key]          # [census.publish] enabled = true
     environment: {BIGBROTR_IDENTITY_KEY_FILE: /run/secrets/identity_key}
-  maintain:   {mem_limit: 1024m, volumes: ["/mnt/usb/bigbrotr-backups:/backups"]}
-  serve:      {mem_limit: 619676145}     # 0.62 GB
+  maintain:   {volumes: ["/mnt/usb/bigbrotr-backups:/backups"]}
   cli:
     volumes: ["/mnt/usb/bigbrotr-backups:/backups"]
     secrets: [identity_key, serve_tokens]
@@ -257,15 +265,17 @@ secrets:
   identity_key: {file: ./secrets/identity_key}    # paths are relative to the install folder
 ```
 
-`config env` writes each share in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than the 2.48 GB share (measured with `docker compose config`). The fixed limits of census and maintain are 1 GiB, so `1024m` is exact for them.
+`config env` writes each limit into the `.env` block in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than the 2.48 GB share (measured with `docker compose config`). The block above holds the limits for `memory = "11GB"` ([config.md#shares](config.md#shares)); the fixed limits of census and maintain are 1 GiB. `mem_limit: ${BIGBROTR_MEM_COLLECT:?…}` reads the byte value as it is (measured with `docker compose config`, Compose v5.8.1).
 
-Compose merges the files of `COMPOSE_FILE` deeply: a later file adds `environment` variables, `secrets` and `volumes` entries, and replaces single values such as `mem_limit` and `scale`. A YAML merge key (`<<`) inside one file is shallow, so each service writes its own `secrets` list in full and a service that adds a variable merges the shared ones with `<<: *bbenv`. Compose interpolates the variables of every service, also those of a profile that is off, so a required variable (`${VAR:?…}`) in the `proxy` service would stop every `docker compose` command, the `./bigbrotr` wrapper included, on an installation without a domain. The `proxy` service therefore reads `${BIGBROTR_DOMAIN:-}`, and `config check` exits 2 when `COMPOSE_PROFILES` holds `proxy` and `BIGBROTR_DOMAIN` is empty.
+Compose merges the files of `COMPOSE_FILE` deeply: a later file adds `environment` variables, `secrets` and `volumes` entries, and replaces single values such as `scale`. A YAML merge key (`<<`) inside one file is shallow, so each service writes its own `secrets` list in full and a service that adds a variable merges the shared ones with `<<: *bbenv`. Compose interpolates the variables of every service, also those of a profile that is off, so a required variable (`${VAR:?…}`) in the `proxy` service would stop every `docker compose` command, the `./bigbrotr` wrapper included, on an installation without a domain. The `proxy` service therefore reads `${BIGBROTR_DOMAIN:-}`, and `config check` exits 2 when `COMPOSE_PROFILES` holds `proxy` and `BIGBROTR_DOMAIN` is empty.
 
 The ClickHouse health check calls `/ping`, which needs no user, because `deploy/clickhouse/users.d` removes the passwordless `default` user. The one user without a password that remains, `canon_loader`, is accepted only from inside the ClickHouse container (its `networks` are `127.0.0.1` and `::1`): a login from the host port or from another container fails with `AUTHENTICATION_FAILED` ([Secrets](#secrets)). So the HTTP port can be published on `127.0.0.1`: every user reachable through it needs its password, and the port is a second wall, not the boundary ([security.md#public-mode](security.md#public-mode)). `bigbrotr sql` needs no published port (the `cli` service is on the Compose network); the port is for BI tools and the ClickHouse MCP server on the host ([api.md#mcp](api.md#mcp)). PostgreSQL publishes no port. The `edge` subnet is declared, not guessed; if it collides with a network of the host, the operator sets another one in `compose.override.yaml`. Which addresses of it serve trusts is one rule in [security.md#public-mode](security.md#public-mode).
 
 Measured with the pinned images (ClickHouse 26.8.59.11, `postgres:18`, Docker Compose v5.8.1): both engines start as the operator's uid on bind-mounted folders, ClickHouse with a read-only `users.d` that removes `default` (its entrypoint then skips its own user setup); the deep merge of `volumes`, `secrets` and `environment` from `deploy/compose.yaml`; `depends_on: {}` on `cli`; `scale: 0` on `tor`; `${BIGBROTR_DOMAIN:-}` with the `proxy` profile off; ClickHouse reads a new `users.d` within 2 s without a restart.
 
-The `compose.yaml` at the root of the source repository is a different file: the development stack of the project (the two engines only, fixed development passwords in environment values, engine ports on `127.0.0.1`), used by the tests and the gate. It is never attached to a release.
+The `compose.yaml` at the root of the source repository is a different file: the development stack of the project (the two engines, fixed development passwords in environment values, engine ports on `127.0.0.1`), used by the tests and the gate. It is never attached to a release.
+
+<a id="test-s3"></a>**The S3 server of the tests.** The development stack also has a service `s3`: SeaweedFS `chrislusf/seaweedfs:4.57`, pinned by digest (`sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f`), started as `server -s3` with a tmpfs data folder, one test key in a config file, and a bucket made by the test fixture. It is used only by the tests of an `s3://` target ([#backup](#backup)): `docker compose up -d --wait clickhouse postgres` does not start it, and it is never in the release `compose.yaml`. The service joins the root file with the first issue that tests an `s3://` target. Why not MinIO: its images are no longer public (Docker Hub `minio/minio` refuses the pull and `quay.io/minio/minio` has no manifest, checked 2026-12-10). Checked with ClickHouse 26.8.59.11: a partition `BACKUP` to `S3(...)`, an increment with `base_backup` on it, and a `RESTORE` from the increment gave back every row (measured).
 
 Release: v0.3 (v0.6 form shown)
 
@@ -495,7 +505,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 | What | How | When |
 |---|---|---|
-| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `transitions` and `retention` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
+| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention` from v0.4, `transitions` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
 | PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
@@ -623,7 +633,7 @@ $ docker compose up -d
 $ ./bigbrotr doctor
 ```
 
-1. `upgrade 0.5.0` runs in the old binary. It checks that 0.5.0 is the next release, downloads its `compose.yaml` and `SHA256SUMS` from the GitHub release, checks the checksum, takes the pre-upgrade backup with the tag `pre-0.5.0` (when a target is set; without one it says that a rollback is then impossible and asks for the version as confirmation, `--confirm=0.5.0` in a script), keeps the old file as `compose.yaml.0.4.0`, and writes the new `compose.yaml`. The new file pins every image by digest, BigBrotr's and the engines', so the engines move with the release.
+1. `upgrade 0.5.0` runs in the old binary. It checks that 0.5.0 is the next release, downloads its `compose.yaml` and `SHA256SUMS` from the GitHub release (or reads them from a folder with `--from <dir>`, for a candidate build that is not a release yet: [cli.md#upgrade](cli.md#upgrade)), checks the checksum, takes the pre-upgrade backup with the tag `pre-0.5.0` (when a target is set; without one it says that a rollback is then impossible and asks for the version as confirmation, `--confirm=0.5.0` in a script), keeps the old file as `compose.yaml.0.4.0`, and writes the new `compose.yaml`. The new file pins every image by digest, BigBrotr's and the engines', so the engines move with the release.
 2. `config env` now runs in the new binary (the `cli` service uses the new image). It writes `deploy/` and the marked block of `.env` for the new release, writes the secret files that the new release needs and that are missing (as `init --secrets`), and checks `bigbrotr.toml` against the new keys: a renamed or removed key is an error that names the new key.
 3. `migrate --plan` prints each pending migration with its type, rows, disk needed and an estimate. Reading it is optional.
 4. `docker compose up -d`: Compose pulls the new images, `migrate` applies the migrations, the roles start on the new schema.
@@ -735,7 +745,7 @@ setup     backup none · notify off · heartbeat off
 
 In Compose the endpoints listen on the container address, never published on the host. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships.
 
-Release: v0.2 (`/metrics`), v0.3 (verdict, the `setup` line, alert evaluation in maintain, `notify_url`, `heartbeat_url`, `BIGBROTR_INSTANCE`, health endpoints, `observe`)
+Release: v0.1 (`bigbrotr health <role>`), v0.2 (`/metrics`), v0.3 (verdict, the `setup` line, alert evaluation in maintain, `notify_url`, `heartbeat_url`, `BIGBROTR_INSTANCE`, `/healthz` and `/readyz`, the Compose health checks, `observe`)
 
 Open: the 5-minute heartbeat and the 3-tick `RoleDown` are start values, set after the 7-day run (v1.0).
 
@@ -829,7 +839,7 @@ The operator paths of this file are proven by rows of the exit tables: fast chec
 | Smallest supported memory | [v0.3](../EXIT.md#v0.3), row "Smallest memory" | [v1.0](../EXIT.md#v1.0), the 72 h run at the smallest memory | the `"6GB"` floor of [Sizing](#sizing) |
 | Export round trip | [v0.4](../EXIT.md#v0.4), row "Export round trip" | [v1.0](../EXIT.md#v1.0), the full-density month through export and import | `export` of a cut, then `import export` into an empty installation: the same rows and `bb.*` counts |
 | Going public behind the proxy | [v0.6](../EXIT.md#v0.6), row "Going public behind the proxy" | — | the steps of [Going public](#public) |
-| Engine tests on the target disk class | — | [v1.0](../EXIT.md#v1.0), the owner's run on the target disks | the load, crash, merge and restore tests on the disks of the owner; their times go into the release notes |
+| Engine tests on the target disk class | — | [v1.0](../EXIT.md#v1.0) row 8, the owner's run on the target disks | the scope is stated once, in that row; its disk probe scripts are files of `tests/acceptance/` |
 | Security and containers | [v0.3](../EXIT.md#v0.3), row "Security exit tests" | [v1.0](../EXIT.md#v1.0), the security review of the whole | `secrets_readable_under_compose`, the container settings check ([security.md#exit-tests](security.md#exit-tests)) |
 | Upgrade, rollback, upgrade during a backup | [v0.3](../EXIT.md#v0.3), row "Upgrade and rollback" and the gate; rows U1 and U2 of each stage from [v0.4](../EXIT.md#v0.4) | [v1.0](../EXIT.md#v1.0), the upgrade and rollback with data kept from the v0.10 tag, and the upgrade during a backup at size | [Upgrade](#upgrade) and the rollback steps of [Restore](#restore) |
 
@@ -895,7 +905,7 @@ Decides: R-55
 <a id="signed-releases"></a>
 ## Signed releases
 
-Each release attaches the image digest, the static binary, `compose.yaml` (with every image digest) and `SHA256SUMS`; `bigbrotr upgrade` checks `compose.yaml` against `SHA256SUMS`. From v0.7 each release also attaches an SBOM (SPDX JSON) for the image and for each binary, and every artefact and the image carry a build provenance attestation signed by the release workflow (GitHub artifact attestations, Sigstore), so a user can check origin, not only integrity:
+Each release attaches the image digest, the static binary, `compose.yaml` (with every image digest) and `SHA256SUMS`; `bigbrotr upgrade` checks `compose.yaml` against `SHA256SUMS`. Each push run of hosted CI keeps the same two files for its image `dev-<sha>` as run artefacts: the candidate build that `upgrade --from <dir>` takes before a tag ([cli.md#upgrade](cli.md#upgrade)). From v0.7 each release also attaches an SBOM (SPDX JSON) for the image and for each binary, and every artefact and the image carry a build provenance attestation signed by the release workflow (GitHub artifact attestations, Sigstore), so a user can check origin, not only integrity:
 
 ```
 $ gh attestation verify compose.yaml --repo BigBrotr/bigbrotr
