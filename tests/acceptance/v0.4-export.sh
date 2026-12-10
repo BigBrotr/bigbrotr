@@ -10,17 +10,20 @@
 # - the same rows after the import: the events of A and B (FINAL) have the same count and the same fingerprint over
 #   id, pubkey, created_at, kind, tags, content, sig and level; the sightings of A (src 0) and the imported sightings
 #   of B (src above 0) have the same count and fingerprint over id, relay address, method and first_seen;
-# - the same bb.* counts: each scan view of bb counts the same rows on A and B;
+# - the same bb.* counts: bb.event and bb.sighting count the same rows on A and B. An import writes only events,
+#   sightings and registry rows (docs/spec/data.md#import), so the views over the other tables (sessions, checks) of
+#   B are empty by design; the script prints every scan view of both for the record;
 # - sig equal on every event row: the fingerprint over (id, sig) is equal, and B has no event row whose sig differs
 #   from the sig of the same id in the Parquet files (DuckDB);
 # - two exports of the same cut have equal file lists and checksums: the same relative paths, the same SHA256SUMS, and
 #   the same path, rows, bytes, blake3 and sha256 in each `files` entry of the two manifests.
+# Tools: docker compose, gh, git, jq, duckdb, sha256sum.
 set -eu
 ACC_NAME=v0.4-export
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-command -v duckdb > /dev/null || acc_fail "duckdb is needed on the host"
-candidate
+need "docker compose" gh git jq duckdb sha256sum
+candidate ""  # the CI artefact `candidate` of the commit under test (docs/spec/code.md#artefacts)
 trap down_all EXIT
 held='services:\n  clickhouse:\n    ports: !reset []\n  collect:\n    profiles: [held]\n  census:\n    profiles: [held]\n'
 
@@ -85,6 +88,10 @@ ch "$b" "SELECT lower(hex(id)), lower(hex(sig)) FROM bigbrotr.events FINAL" > "$
 bad=$(dq -c "SELECT count(*) FROM read_csv('$b/sig-b.tsv', delim = '\t', header = false, columns = {'id': 'VARCHAR', 'sig': 'VARCHAR'}) AS b
              JOIN read_parquet('$e1/events/**/*.parquet', hive_partitioning = true) AS p ON p.id = b.id WHERE lower(p.sig) != b.sig")
 [ "$bad" -eq 0 ] || acc_fail "$bad event rows of B have a sig other than the Parquet files"
+for v in event sighting; do
+  na=$(ch "$a" "SELECT count() FROM bb.$v"); nb=$(ch "$b" "SELECT count() FROM bb.$v")
+  [ "$na" = "$nb" ] || acc_fail "bb.$v counts $na rows on A and $nb on B"
+done
 bb_counts "$a" > "$a/counts.txt"; bb_counts "$b" > "$b/counts.txt"
-diff "$a/counts.txt" "$b/counts.txt" > /dev/null || { diff "$a/counts.txt" "$b/counts.txt" >&2; acc_fail "the bb counts of B differ from A"; }
-echo "$ACC_NAME: import into an empty installation: same events and sightings, sig equal on every row, same bb counts ($(wc -l < "$a/counts.txt") views)"
+paste "$a/counts.txt" "$b/counts.txt" | sed "s/^/$ACC_NAME: A and B: /"
+echo "$ACC_NAME: import into an empty installation: same events and sightings, sig equal on every row, same bb.event and bb.sighting counts"
