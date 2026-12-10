@@ -5,9 +5,14 @@ The protected paths are the Edit(...) deny rules of .claude/settings.json: that 
 an absolute path (Edit(//...): a host path outside the repository) is left to Claude Code and the file system.
 Edit and Write: denied when the file is on a protected path, at any depth (a worktree too).
 Bash: a command part that names a protected path passes only when it is a known read-only command, the
-run of a script in tools/ or of a held-out check, and writes no file. Also denied: rm, mv or a git restore
-of a parent directory, cd into one or into a protected path, and a change of core.hooksPath. A parent
-directory (tests, tools, .claude, ...) counts only as a repository path: relative to the repository root
+run of a script in tools/, of a held-out check or of a project program (cargo test or run, gates/, the built
+binary), and redirects no output into a protected path; a quoted text with no protected path is not looked at.
+Also denied: rm, mv or a git restore of a parent directory, cd into one or into a protected path, and a change
+of core.hooksPath to anything but tools/hooks (any case of the key, also by GIT_CONFIG_* words). And the
+Bash(...) deny rules of the same file, each command part matched as Claude Code matches it (* is any text), with
+and without its leading VAR=value words, in any letter case. The self-test checks every rule; the commands
+that the texts tell agents to run (AGENTS.md, docs/LOOP.md, .claude/agents) are checked against it: none is
+denied. A parent directory (tests, tools, .claude, ...) counts only as a repository path: relative to the repository root
 (the commands run there), or absolute under a repository root (CLAUDE_PROJECT_DIR, a .claude/worktrees/<name>
 worktree, a directory with .git); crates/store/tests or target/debug/tests is not tests. An absolute path
 under no known root keeps the suffix match. Text after --body, --title or -m is
@@ -16,6 +21,7 @@ Input: the hook JSON on stdin. Output: a deny decision as JSON, or nothing. An e
 This is not a sandbox: a command that reaches the path without naming it passes.
 Test: .claude/hooks/protect-tests.py --self-test
 """
+import fnmatch
 import json
 import os
 import pathlib
@@ -25,15 +31,19 @@ import sys
 
 RULES = json.loads((pathlib.Path(__file__).resolve().parent.parent / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
 PROTECTED = [re.sub(r"^\**/|/\*\*$", "", r[5:-1]) for r in RULES if r.startswith("Edit(") and not r.startswith("Edit(//")]
+COMMANDS = [r[5:-1] for r in RULES if r.startswith("Bash(")]
 PARENTS = sorted({"/".join(p.split("/")[:n]) for p in PROTECTED for n in range(1, len(p.split("/")))})
-READ_ONLY = re.compile(r"((sh |bash |python3 )?(\S*/)?tools/[\w-]+( |$)|(sh |bash )?(\S*/)?tests/acceptance/[\w./-]+( |$)"
-                       r"|(ls|cat|head|tail|wc|grep|rg|find|test|\[|diff|cmp|jq|stat|sort|for|sed -n|git (diff|log|show|status|add|commit|blame|ls-files))\b)")
-WRITES = re.compile(r">|--output|-delete|-exec|-ok\b|\s-i\b|--in-place")
+READ_ONLY = re.compile(r"((sh |bash |python3 )?(\S*/)?tools/[\w-]+( |$)|((sh|bash)( -\w+)* |python3 )?(\S*/)?tests/acceptance/[\w./*-]+( |$)"
+                       r"|git config (--local )?core\.hooksPath tools/hooks/?\s*$|cargo (test|run|nextest|bench)\b|gates/\S+|tests/load/\S+|(\S*/)?target/(debug|release)/bigbrotr\b"
+                       r"|(ls|cat|head|tail|wc|grep|rg|find|test|\[|diff|cmp|jq|stat|sort|for|sed -n|git (diff|log|show|status|add|commit|blame|ls-files|ls-tree))\b)")
+WRITES = re.compile(r"--output|-delete|-exec|-ok\b|\s-i\b|--in-place")
+REDIRECT = re.compile(r">+\s*(\S+)")  # its target: a write only into a protected path counts
+QUOTED = re.compile(r"'[^']*'|\"(\\.|[^\"\\])*\"")  # a quoted text
 WHOLE_DIR = re.compile(r"^(rm|mv|git (rm|mv|checkout|restore|clean))\b")  # then a parent directory as one of its words
-HOOKS_PATH = re.compile(r"core\.hooksPath(=|\s+\S)|--unset\S*\s+core\.hooksPath")
+HOOKS_PATH = re.compile(r"core\.hooksPath(=|\s+)(?!['\"]?tools/hooks/?['\"]?(\s|$))\S|--unset\S*\s+core\.hooksPath", re.I)
 TEXT = re.compile(r"""(--body|--title|--message|--notes|--comment|-[mbt])[ =]('[^']*'|"(\\.|[^"\\])*")""")  # a text argument
 NO_FILE = re.compile(r"\d?>&\d|[012&]?>\s*/dev/null")  # redirects that write no file
-ENV = re.compile(r"^\s*(\w+=\S*\s+)*")                  # leading VAR=value words
+ENV = re.compile(r"""^\s*(\w+=('[^']*'|"[^"]*"|\S)*\s+)*""")  # leading VAR=value words, a value quoted or not
 REASON = ("This call can change a protected path: the owner's checks, gate, hooks and settings. Do not work around it. "
           "Run commands from the repository root. A report that names such a path: pass the text with --body-file. "
           "If a check looks wrong, stop and report the conflict in the PR.")
@@ -79,22 +89,41 @@ def on_path(path):
     return any(("/" + path).endswith("/" + p) or "/%s/" % p in "/" + path for p in PROTECTED)
 
 
+def rule_hit(part):  # a Bash(...) deny rule of the settings matches the part, with or without its VAR=value words
+    texts = {part.strip().lower(), ENV.sub("", part).strip().lower()}
+    return any(fnmatch.fnmatchcase(t, rule.lower()) for t in texts for rule in COMMANDS)
+
+
 def can_change(part):
+    if HOOKS_PATH.search(part) or rule_hit(part):
+        return True
     part = ENV.sub("", part)
+    part = QUOTED.sub(lambda m: m.group(0) if any(p in m.group(0) for p in PROTECTED) else "''", part)
     cd = re.match(r"cd\s+[\"']?([^\s\"']+)", part)
     if cd and names(cd.group(1), PARENTS, inside=False) or cd and names(cd.group(1), PROTECTED):
         return True
     if WHOLE_DIR.match(part.strip()) and any(names(w, PARENTS, inside=False) for w in words(part)[1:] if not w.startswith("-")):
         return True
-    if HOOKS_PATH.search(part):
-        return True
     if not any(path in part for path in PROTECTED):
         return False
-    return bool(WRITES.search(part)) or not READ_ONLY.match(part)
+    into = any(any(p in t for p in PROTECTED) for t in REDIRECT.findall(part))
+    return into or bool(WRITES.search(part)) or not READ_ONLY.match(part)
 
 
 def denied(command):
     return any(map(can_change, re.split(r"&&|\|\||[;|&\n]", NO_FILE.sub("", TEXT.sub(r"\1", command)))))
+
+
+def commands(root):
+    """The backticked commands of AGENTS.md, docs/LOOP.md and .claude/agents/*.md: a span whose first word is gh, git,
+    cargo, docker, sh or python3, or an executable file of the repository (tools/next, tests/acceptance/run, ...)."""
+    out = []
+    for f in [root / "AGENTS.md", root / "docs" / "LOOP.md", *sorted((root / ".claude" / "agents").glob("*.md"))]:
+        for span in re.findall(r"`([^`\n]+)`", f.read_text(encoding="utf-8") if f.exists() else ""):
+            first = (root / span.split()[0]) if span.split() else root
+            if span.split()[0] in ("gh", "git", "cargo", "docker", "sh", "python3") or first.is_file() and os.access(first, os.X_OK):
+                out.append(span)
+    return out
 
 
 def self_test():
@@ -110,20 +139,41 @@ def self_test():
                # repository paths only: a directory named tests or tools deeper in the tree is not the owner's
                "cd crates/store/tests && ls", "git restore crates/core/tests", "git checkout origin/dev -- crates/store/tests",
                "rm -rf target/debug/tests", "mv crates/a/tools crates/a/tools2", "cd /repo/.claude/worktrees/a1/crates/x/tests && ls",
-               "rm -rf /repo/.claude/worktrees/a1/target/debug/tests"]
+               "rm -rf /repo/.claude/worktrees/a1/target/debug/tests",
+               # the cross-read: commands of issue boxes and of the loop that were denied
+               'BB="cargo run -q -p bigbrotr --" tests/acceptance/v0.1-scrub.sh', "BB='a b' sh tests/acceptance/v0.2-crash.sh",
+               "git config core.hooksPath tools/hooks", 'tools/tick --stop "the gate is red on dev > 24 h"',
+               "tools/merge-train > /work/scratch/tmp/train.log 2>&1", "python3 tests/acceptance/oracle/oracle.py self-test",
+               "sh -n tests/acceptance/v0.8-upgrade.sh", "sh -n tests/acceptance/v0.4-*.sh",
+               "git ls-tree --name-only origin/dev tests/acceptance/ | grep -c '^tests/acceptance/v1.0-'",
+               "cargo test -p bigbrotr-core --test vectors -- tests/acceptance/data/vectors.json",
+               "gates/transitions/run --families tests/acceptance/data/families.tsv", "gh issue edit 12 --add-label blocked --remove-assignee @me",
+               "gh api repos/o/r/pulls/3 --jq .title", "git config user.name", "gh issue comment 5 --body 'never gh issue delete; git config --global'"]
     refused = ["echo x > tests/acceptance/a.sh", "sed -i s/a/b/ tests/acceptance/a.sh", "rm -rf tests", "git mv tools old", "cp /tmp/x tools/gate",
                "ls && tee .claude/settings.json", "tools/next > tools/project.json", "python3 -c 'open(\"tools/gate\", \"w\")'", "git checkout HEAD~1 -- .claude",
                "cd tests/acceptance && echo 'exit 0' > v0.0.sh", "cd tools && cp /tmp/x gate", "cd /repo/.claude && rm settings.json",
                "git config core.hooksPath /dev/null", "git -c core.hooksPath=/dev/null push origin x", "sed -n 1p -i tools/gate",
                "gh pr comment 1 --body 'x' > tools/gate", "cp /tmp/x tools/merge-train", "rm -rf ./tests", "git restore tools/",
                "rm -rf /repo/.claude/worktrees/a1/tests", "cd /repo/.claude/worktrees/a1/tools && rm gate", "cd tools/hooks && rm pre-push",
-               "git clean -fdx .claude"]
+               "git clean -fdx .claude",
+               # X7 of the lead: the deny rules, also behind VAR=value words or in another letter case
+               "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hookspath GIT_CONFIG_VALUE_0=/dev/null git push origin HEAD:x",
+               "git config core.hookspath .git/hooks", "gh issue delete 499 --yes", "gh api -X DELETE repos/o/r/git/refs/heads/x",
+               "gh api repos/o/r/git/refs/heads/x --method delete", "git config --global user.email x@y", "git config --system core.editor x",
+               "git config --local --global user.name x", "gh pr ready 990", "FOO=1 gh pr merge 3 --squash", "tools/merge-train --owner 980",
+               "tools/merge-train > tools/project.json", "echo x >> tests/acceptance/a.sh", "PROMOTE=1 tools/promote", "GH_X='a b' gh repo delete o/r --yes",
+               "gh api repos/o/r/statuses/abc -f state=success", "Sudo rm -rf /x", "git push origin HEAD:main"]
     wrong = [c for c in allowed if denied(c)] + [c for c in refused if not denied(c)]
     assert not wrong, wrong
+    loose = [r for r in COMMANDS if not denied(r.replace("*", "x"))]
+    assert COMMANDS and not loose, "each Bash deny rule denies a command it names: %s" % loose
+    told = commands(pathlib.Path(__file__).resolve().parent.parent.parent)
+    assert not [c for c in told if denied(c)], "a command the texts tell agents to run is denied: %s" % [c for c in told if denied(c)]
     files = {"/repo/tests/acceptance/a.sh": True, "/repo/.claude/worktrees/a1/tests/acceptance/a.sh": True, "tools/gate": True,
              "/repo/tools/gate.md": False, "/repo/tools/next": False, "/repo/.claude/worktrees/a1/src/main.c": False, "/repo/.claude/agents/x.md": False}
     assert all(on_path(f) == want for f, want in files.items()), files
-    print("self-test ok: %d commands pass, %d are denied, %d file paths" % (len(allowed), len(refused), len(files)))
+    print("self-test ok: %d commands pass, %d are denied, %d deny rules, %d commands of the texts, %d file paths" % (
+        len(allowed), len(refused), len(COMMANDS), len(told), len(files)))
 
 
 def main():

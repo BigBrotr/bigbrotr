@@ -4,7 +4,7 @@
 usage: tools/merge-train [--max N] [--owner N] [--steps] [--self-test]
 
 One train at a time: a run holds flock on .git/merge-train.lock for its whole run; a second run prints
-"train: running" and exits 0 (--steps takes no lock).
+"train: running" and exits 0, but a run with --owner waits for the lock (--steps takes no lock).
 
 Trusted authors: the owner of tools/project.json and the login of gh. A PR from a fork, or by another author, is
 not seen at all (the gate would run its code on this host); a comment by another author counts for nothing.
@@ -19,10 +19,11 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
           wrong for the issue; tools/next prints "replan" and the planner answers with a comment "Spec answer: ...".
           After that comment the step is fix (reason "spec answer"; the implementer removes the line), unless the
           comment names a PR (#Q) that is still open: then blocked until Q merges or closes.
-  owner   a "Plan ..." draft after its review: the owner reads it, publishes the wave, makes it ready. Also a "Plan ..."
-          PR with a commit after its last review: the owner reads the change again, then "--owner N" trains it.
+  owner   a "Plan ..." PR after its review (or that needs none), draft or not, also after a commit or a must-fix:
+          the owner reads it, publishes the wave, then "--owner N" trains it.
   wait    its body has a "Waits on: #N" line and issue N is open: a flaky test it met has its correctness issue
-          (docs/spec/code.md#ci); the PR trains when that issue closes.
+          (docs/spec/code.md#ci); the PR trains when that issue closes. This step comes before review and owner: a
+          PR that waits is read by nobody. The lead's own work in progress waits on the lead's tracking issue.
   blocked a fix is due and four comments started one already (round 4): the closing issue gets the label blocked
           and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
           rounds go on, from round 4 with the escalation model (tools/status).
@@ -32,10 +33,13 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
           "Escalation: fix round N and later run with the ROLE model." Without that row: round 3 runs with the deep
           model (review "risk"), round 4 with the escalation model (review "every"). The row of the PR names the role
           in "escalate"; tools/status prints its model.
+  owner   a fix is due (any reason above) and a file is under an Edit deny path of .claude/settings.json: no agent
+          can edit it, so the owner fixes it or trains it with "--owner N"; the reason gets ", files no agent can edit".
   owner   it changes a protected path ("protected" of tools/profile, by stakes): it trains only by
           "tools/merge-train --owner N", which the settings deny to an agent.
-  wait    stakes high, a reporter issue (RED, as tools/next) is open, this PR closes or refers to a critical issue
-          and does not close the reporter issue. A red dev stops nothing else: main waits at the last green commit.
+  wait    stakes high, the issue RED_DEV is open (the full gate is red on dev itself), this PR closes or refers to a
+          critical issue and does not close it. Any other reporter issue holds nothing (a red hosted run, a check
+          over 10 minutes): main waits at the last green commit.
   train   every other PR: ready. Oldest first, all of them (--max caps). A draft is made ready before its merge.
 The open PRs: one list of PAGE PRs; when it is full, pages oldest first by creation time, up to MAX_PRS (a list of
 100 with these fields is over the node limit of GitHub). Each row also has "critical" (it closes or refers to a
@@ -70,7 +74,7 @@ tools/status read them. "fix #N <head> round R: <reason>" (round: the comments t
 Tested by --self-test, in a temporary directory: the steps, the trust filter, the git path, halving, the two
 failure paths and the gh calls against a fake gh. Not tested until a project runs it: GitHub itself.
 """
-import argparse, datetime, fcntl, glob, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, datetime, fcntl, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,closingIssuesReferences,comments,commits,files,"
           "author,isCrossRepository")
@@ -118,8 +122,9 @@ def after_review(p, last):
     return max([c.get("committedDate") or "" for c in p.get("commits") or []] + [""]) > (last.get("createdAt") or "")
 
 def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stakes="high", scale="medium", protected=OWNER_PATHS,
-          review="risk", rule=None):
-    """One row per open PR, oldest first. critical: the open issues with that label; red: the open reporter issues;
+          review="risk", rule=None, denied=()):
+    """One row per open PR, oldest first. critical: the open issues with that label; red: the open issues that hold
+    critical PRs (holding()); denied: the Edit deny paths (denied_paths());
     approved: the PRs that the owner sends to the train (--owner); open_issues: every open issue number (None: not
     checked); trusted: the logins whose PRs and comments count (None: all, for the self-test of the git path);
     rule: (round, role) of escalation() (None: the kit default)."""
@@ -144,6 +149,7 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
                                     for l in body.splitlines())
         files = [f["path"] for f in p.get("files") or []]
         guarded = any(under(f, protected) for f in files)
+        locked = any(under(f, denied) for f in files)  # no agent can edit it: a fix is the owner's
         owners = any(under(f, OWNER_PATHS) for f in files) and stakes == "normal"
         freeze = any(f in ("DECISIONS.md", "docs/ARCHITECTURE.md") for f in files)
         critical_pr = bool(set(closes + refers) & set(critical))
@@ -166,19 +172,30 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
             fix = "waits on " + ", ".join("#%d" % n for n in waits)
         step = ("blocked" if conflict else
                 "fix" if fixing == "spec answer" else  # the answer first: a review of a half-built draft is wasted
+                "wait" if waits else  # before review: nobody reads or trains a PR that waits (also the lead's own work)
                 "review" if not reviews and (wants or (every and not plan)) or again else
-                "owner" if plan and (p["isDraft"] or pushed and p["number"] not in approved) else
-                "wait" if waits else
+                "owner" if plan and p["number"] not in approved else
                 "blocked" if fixing in ("gate failure", "must-fix") and rounds >= 4 and not every else
-                "fix" if fixing else
+                "owner" if fixing and locked and p["number"] not in approved else
+                "fix" if fixing and not locked else
                 "owner" if guarded and p["number"] not in approved else
                 "wait" if stakes == "high" and critical_pr and red and not set(red) & set(closes) else "train")
         since = max([(last or {}).get("createdAt") or ""] + [c.get("committedDate") or "" for c in p.get("commits") or []]) or p.get("createdAt")
+        fix += ", files no agent can edit" if step == "owner" and fixing and locked else ""
         rows.append({"number": p["number"], "step": step, "gate": gate, "closes": closes, "title": p["title"], "head": p["headRefOid"],
                      "draft": p["isDraft"], "round": rounds, "critical": critical_pr, "since": since,
                      "reason": fix or ("protected path" if step == "owner" and not plan else "commit after review" if step == "owner" and pushed else ""),
                      "escalate": role if step == "fix" and rounds >= first else ""})
     return rows
+
+def holding(issues, trusted):
+    """The open issues that hold critical PRs: the reporter issue RED_DEV only (X5 of the lead)."""
+    return [i["number"] for i in issues if red_issue(i, trusted) and i["title"].strip() == RED_DEV]
+
+def denied_paths(text):
+    """The repository paths of the Edit(...) deny rules of .claude/settings.json (text); a host path Edit(//...) is not one."""
+    rules = json.loads(text or "{}").get("permissions", {}).get("deny", [])
+    return [re.sub(r"^\**/|/\*\*$", "", r[5:-1]) for r in rules if r.startswith("Edit(") and not r.startswith("Edit(//")]
 
 def profile():
     p = run(os.path.join("tools", "profile"), "--json")
@@ -219,10 +236,12 @@ def open_prs(approved=()):
     issues = json.loads(run("gh", "issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title,labels,author,body").stdout)
     has = lambda i, name: any(l["name"] == name for l in i.get("labels") or [])
     open_prs.blocked = {i["number"] for i in issues if has(i, "blocked")}
-    red = [i["number"] for i in issues if red_issue(i, trusted)]
+    red = holding(issues, trusted)
+    settings = os.path.join(".claude", "settings.json")
+    denied = denied_paths(open(settings, encoding="utf-8").read() if os.path.exists(settings) else "")
     rule = escalation(open("DECISIONS.md", encoding="utf-8").read() if os.path.exists("DECISIONS.md") else "", prof.get("review", "risk"))
     rows = steps(prs, [i["number"] for i in issues if has(i, "critical")], red, approved, {i["number"] for i in issues}, trusted,
-                 prof["stakes"], prof["scale"], prof["protected"], prof.get("review", "risk"), rule)
+                 prof["stakes"], prof["scale"], prof["protected"], prof.get("review", "risk"), rule, denied)
     body = {i["number"]: i.get("body") for i in issues}
     for r in rows:
         r["lanes"] = sorted({l for n in r["closes"] for l in lanes_of(body.get(n))})
@@ -297,13 +316,18 @@ def stale_trains(repo, where=None):
         shutil.rmtree(tmp, ignore_errors=True)
     run("git", "worktree", "prune", cwd=repo, check=False)
 
-def locked(repo):
-    """The open lock file of the train (flock, held until this process ends), or None when another train holds it."""
+def locked(repo, wait=False):
+    """The open lock file of the train (flock, held until this process ends), or None when another train holds it;
+    wait: block until that train ends."""
     f = open(os.path.join(repo, git("rev-parse", "--git-common-dir", cwd=repo), "merge-train.lock"), "a")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return f
     except OSError:
+        if wait:
+            print("train: running; --owner waits for it", flush=True)
+            fcntl.flock(f, fcntl.LOCK_EX)
+            return f
         f.close()
         return None
 
@@ -531,7 +555,7 @@ def self_test():
                  (pr(9, body="- [ ] the docs: not done"), "fix"), (pr(10, body="- [ ] the docs: moved to #19\n- [x] a: ok"), "train"),
                  (pr(11, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
                      comments=[{"body": "The merge train dropped this PR: gate red"}] * 4), "blocked"),
-                 (pr(12, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")]), "train"),
+                 (pr(12, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")]), "owner"),
                  (pr(13, body="- [ ] the docs: moved to #18"), "fix")]
         got = steps([c for c, _ in cases], critical=[13], red=None, approved=(4,), open_issues={13, 19})
         assert [r["step"] for r in got] == [w if c["number"] != 4 else "train" for c, w in cases], got
@@ -548,11 +572,33 @@ def self_test():
         got = steps([c for c, _ in every], critical=[], red=None, review="every", approved=(37,))
         assert [r["step"] for r in got] == [w for _, w in every] and got[4]["round"] == 4, got
         assert got[6]["reason"] == "commit after review", "a plan PR changed after its review goes back to the owner; --owner 37 trains it"
+        print("--- a plan PR that is not a draft waits for the owner; a fix on a path no agent can edit is the owner's")
+        deny = denied_paths(json.dumps({"permissions": {"deny": ["Edit(**/tests/acceptance/**)", "Edit(**/tools/gate)", "Edit(//data/**)", "Bash(sudo *)"]}}))
+        assert deny == ["tests/acceptance", "tools/gate"], deny
+        held = [(pr(40, title="Plan the wave v0.6"), "owner"), (pr(41, title="Plan the wave v0.7"), "train"),
+                (pr(42, files=[{"path": "tests/acceptance/v0.8-a.sh"}], comments=[late("2026-02-07T10:00:00Z")]), "owner"),
+                (pr(43, files=[{"path": "tests/acceptance/v0.8-b.sh"}], statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
+                    comments=[{"body": "Review: no must-fix"}]), "owner"),
+                (pr(44, files=[{"path": "tests/acceptance/v0.8-c.sh"}], comments=[late("2026-02-07T10:00:00Z")]), "train"),
+                (pr(45, files=[{"path": "crates/a.rs"}, {"path": "tests/acceptance/data/x"}], body="- [ ] not done", comments=[{"body": "Review: no must-fix"}]), "owner"),
+                (pr(46, files=[{"path": "crates/a.rs"}], comments=[late("2026-02-07T10:00:00Z")]), "fix")]
+        got = steps([c for c, _ in held], critical=[], red=None, review="every", approved=(41, 44), protected=(), denied=deny)
+        assert [r["step"] for r in got] == [w for _, w in held], got
+        assert got[2]["reason"] == "must-fix, files no agent can edit" and got[3]["reason"] == "gate failure, files no agent can edit", got
+        print("--- only the issue gate/dev failed holds critical PRs")
+        o = {"author": {"login": "o"}}
+        issues = [dict(o, number=80, title=RED_DEV), dict(number=81, title="ci/platforms failed", author={"login": "github-actions"}), dict(o, number=82, title="x")]
+        assert holding(issues, {"o"}) == [80], holding(issues, {"o"})
+        crit = [pr(47, closingIssuesReferences=[{"number": 13}], comments=[{"body": "Review: no must-fix"}])]
+        assert [r["step"] for r in steps(crit, [13], holding(issues, {"o"}))] == ["wait"]
+        assert [r["step"] for r in steps(crit, [13], holding(issues[1:], {"o"}))] == ["train"], "a red hosted run holds nothing"
         print("--- a Spec conflict line blocks the PR with no fix round; Waits on an open issue waits")
         spec = [(pr(60, body="Closes #9\nSpec conflict: data.md#sessions: no value for neg", statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}]), "blocked"),
                 (pr(61, body="Waits on: #70\n", comments=[{"body": "Review: no must-fix"}], statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}]), "wait"),
                 (pr(62, body="Waits on: #71\n", comments=[{"body": "Review: no must-fix"}]), "train"),
-                (pr(63, body="see: Spec conflict: inline is not a line", comments=[{"body": "Review: no must-fix"}]), "train")]
+                (pr(63, body="see: Spec conflict: inline is not a line", comments=[{"body": "Review: no must-fix"}]), "train"),
+                (pr(64, body="Waits on: #70\n"), "wait"),  # no review yet: it waits, no reviewer starts
+                (pr(65, body="Waits on: #70\n", isDraft=True, files=[{"path": "tests/acceptance/v0.3-x.sh"}]), "wait")]
         got = steps([c for c, _ in spec], critical=[], red=None, review="every", open_issues={70})
         assert [r["step"] for r in got] == [w for _, w in spec], got
         assert got[0]["reason"] == "spec conflict" and got[1]["reason"] == "waits on #70", got
@@ -645,7 +691,13 @@ def self_test():
         assert hold and locked(work) is None, "a second lock while the first is held"
         hold.close()
         again = locked(work)
-        assert again, "the lock is free once its holder ends"; again.close()
+        assert again, "the lock is free once its holder ends"
+        got = []
+        waiter = threading.Thread(target=lambda: got.append(locked(work, wait=True)))
+        waiter.start(); waiter.join(0.3)
+        assert waiter.is_alive() and not got, "--owner waits while a train holds the lock"
+        again.close(); waiter.join(10)
+        assert got and got[0], "--owner takes the lock when the train ends"; got[0].close()
         dead = os.path.join(tmp, "cache", "train-abc")
         os.makedirs(dead); git("worktree", "add", "--quiet", "--detach", os.path.join(dead, "train"), "origin/dev", cwd=work)
         stale_trains(work, os.path.join(tmp, "cache"))
@@ -703,7 +755,7 @@ def main():
         return self_test()
     os.chdir(git("rev-parse", "--show-toplevel", cwd="."))
     if not opt.steps:  # --steps is read-only and takes no lock: tools/status calls it
-        hold = locked(".")
+        hold = locked(".", wait=bool(opt.owner))
         if not hold:
             print("train: running")
             sys.exit(0)
