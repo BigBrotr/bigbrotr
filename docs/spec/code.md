@@ -1075,8 +1075,9 @@ Each dependency is other people's code in the hot path, and a shared lockfile is
 | HTTP server stack of serve | `axum` (no default features: http1, tokio, query, json), on the `hyper` of notify | v0.6 | 12 over `hyper` | MIT |
 | Template engine | `askama` | v0.6 | 10 | MIT OR Apache-2.0 |
 | OpenAPI generator | `utoipa` | v0.6 | 6 | MIT OR Apache-2.0 |
+| SOCKS5 client of collect and the census (overlay networks) | `tokio-socks` | v0.5 | 3 | MIT |
 
-  A SOCKS5 client (v0.5) gets its row before its issue opens. The session cookie MAC uses keyed BLAKE3, already in the set.
+  The session cookie MAC uses keyed BLAKE3, already in the set.
 - No `thiserror`, no `anyhow`, no metrics facade, no ORM, no MCP crate (agents use the official ClickHouse MCP server, [api.md#mcp](api.md#mcp)).
 - `cargo audit` runs in T2 on every push. An advisory opens an issue at once. Two advisories (RUSTSEC-2026-0224, RUSTSEC-2026-0232) were verification caches in Nostr crates.
 - From v0.7 each release ships an SBOM of the dependencies and a signed build attestation ([deploy.md](deploy.md#signed-releases)).
