@@ -24,7 +24,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 1. Reads `gh issue view N --comments`. One issue = one branch (`N-slug`: the pushed one of an earlier run, else new from `origin/dev`) = one PR = one complete mechanism in its lane.
 2. Makes it work end to end, then right: tests on real engines, clean code.
 3. Runs `tools/gate fast` and the change's tests, never `tools/gate full`: the train runs it and writes `gate/full`; reads its whole diff as the reviewer will (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration) and fixes what it finds; pushes once.
-4. Opens the PR (`--body-file`): `Closes #N`, the boxes, each ticked with evidence (a box "`tools/gate full` passes": ticked, evidence "the train runs it"); an open box names its leftover issue; a "Spec change:" line per changed spec section.
+4. Opens the PR (`--body-file`): `Closes #N`, the boxes, each ticked with evidence (a box that names `tools/gate full`: the output of the tests it names, and "full gate: the train runs it"); an open box names its leftover issue; a "Spec change:" line per changed spec section.
 5. Reports the PR, what is left, turns used. Work beyond boxes, lane or locks: end and say so.
 
 ## Hard rules
