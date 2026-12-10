@@ -7,7 +7,7 @@
 # - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
 #   the fuzz targets. By hand, on one branch: gh workflow run ci.yml --ref BRANCH
 # tools/promote moves main to a commit whose push run is green; the artefact of that run is
-# the release artefact. A push to main also publishes design/ (pages.yml). Each failed job opens one
+# the release artefact. A push to dev also publishes design/ (pages.yml). Each failed job opens one
 # reporter issue "ci/JOB failed" with the suspects (the commits of dev that main does not have), or adds a
 # comment to the open one. The fix PR says "Closes #N". A red dev stops no merge; main waits at the last
 # green commit.
