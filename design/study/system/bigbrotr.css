@@ -273,7 +273,7 @@ h2 { font-size: var(--text-h2); line-height: var(--lh-h2); letter-spacing: -0.01
 h3 { font-size: var(--text-h3); line-height: var(--lh-h3); font-weight: 650; }
 h4 { font-size: var(--text-md); line-height: var(--lh-md); font-weight: 650; }
 p, ul, ol, dl, pre, table, figure { margin: 0; }
-p, li, dd, figcaption { text-wrap: pretty; }
+p, li, dd, figcaption, caption { text-wrap: pretty; }
 p + p { margin-top: var(--s-3); }
 b, strong { font-weight: 650; }
 small { font-size: var(--text-xs); line-height: var(--lh-xs); }
@@ -452,11 +452,16 @@ dl.facts > dd.w { font-family: var(--font-text); }
 }
 pre.term::before { color: var(--term-dim); }
 @keyframes scrolls { from, to { --scrolls: 1; } }
+@keyframes scrolled { from { --scrolled: 0; } 1%, to { --scrolled: 1; } }   /* 1 when the box is not at its start */
 @supports (animation-timeline: scroll()) {
   .scroll-x, pre.code, pre.term { animation: scrolls linear both; animation-timeline: scroll(self inline); }
+  .scroll-x { animation: scrolls linear both, scrolled linear both; animation-timeline: scroll(self inline), scroll(self inline); }
 }
 @supports not (animation-timeline: scroll()) {
-  @media (max-width: 640px) { .scroll-x, pre.code, pre.term { --scrolls: 1; } }
+  @media (max-width: 640px) {
+    .scroll-x, pre.code, pre.term { --scrolls: 1; }
+    .scroll-x:has(> .tbl:not(:has(tr > :nth-child(4)))) { --scrolls: 0; }   /* a table of two or three columns fits */
+  }
 }
 .scroll-x > .tbl { min-width: 640px; }
 /* a table of two or three columns needs no such width: it fits a phone as it is, and nothing is out of sight */
@@ -601,19 +606,19 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   .hatch, .tbl tr.sel > td, .tbl tr:target > td, .notice, .bar, [data-theme] { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   /* a short thing stays whole: a notice, a chart, a code block with a name line, a row, an item. A card, a long
      picture and a bare code block are not short: a card breaks between its rows and its head stays with the first
-     of them; a bare code block breaks between lines, three at least on each sheet */
+     of them; a code block breaks between lines, six at least on each sheet */
   .notice, figure.chart, figure.code, tr, li, dt, dd { break-inside: avoid; }   /* figure.code: a code block with its name line */
-  pre { orphans: 3; widows: 3; }
+  pre { orphans: 6; widows: 6; }   /* so a block of fewer than 12 lines stays whole; the hold under a heading (240 px) is taller than such a block */
   /* a heading stays with what it names, a caption with its picture: both sides say so, because one side alone
      does not hold in every browser */
   h1, h2, h3, h4, figcaption:first-child, .label { break-after: avoid; }
   :is(h1, h2, h3, h4) + *, .block > .head + *, pre + figcaption, pre + p, .scroll-x + p, img + figcaption, .cap { break-before: avoid; }
   .head > *, .title > * { break-before: auto; }   /* not a thing in the row of a heading: there the rule parts the page before the row */
-  /* and a heading holds 144 px of the page under it, which the next thing then takes: a heading is never the last
+  /* and a heading holds 240 px of the page under it, which the next thing then takes: a heading is never the last
      line of a page. The head of a card does the same */
   :is(h2, h3, h4), .block > .head { break-inside: avoid; }
-  :is(h2, h3, h4)::after { content: ""; display: block; height: 144px; margin-bottom: -144px; }
-  .block > .head { break-after: avoid; padding-bottom: 144px; margin-bottom: calc(var(--s-3) - 144px); }
+  :is(h2, h3, h4)::after { content: ""; display: block; height: 240px; margin-bottom: -240px; }
+  .block > .head { break-after: avoid; padding-bottom: 240px; margin-bottom: calc(var(--s-3) - 240px); }
   .block > .head :is(h2, h3, h4)::after { content: none; }
   .scroll-x, pre.code, pre.term { overflow: visible; --scrolls: 0; animation: none; }
   pre.code, pre.term { white-space: pre-wrap; }
@@ -994,6 +999,9 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 @media (min-width: 380px) {
   .scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
   .scroll-x > .tbl th:first-child::before, .scroll-x > .tbl td:first-child::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: 12px; background: var(--bg); }
+  /* while the table is scrolled, a line at the right edge of the column: a value that is half under the column
+     reads as cut, not as a smaller number */
+  .scroll-x > .tbl th:first-child::after, .scroll-x > .tbl td:first-child::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: calc(var(--scrolled, 0) * 1px); background: var(--line-strong); }
 }
 @media (min-width: 380px) and (max-width: 640px) { .scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { width: 1%; } }
 
@@ -1495,4 +1503,4 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 /* on paper base.css gives a heading a part that holds the page under it; a heading that is a flex row has none: the part would be one more thing in the row */
 @media print { .docs .agroup > h2::after, .docs .ep-body > h3::after { content: none; } }
 /* the head of a problem entry holds the sheet under it as the head of a card does (base.css) */
-@media print { .docs .prob > .head { break-inside: avoid; break-after: avoid; padding-bottom: 144px; margin-bottom: -144px; } .docs .prob > .head h2::after { content: none; } .docs .prob > .head + * { break-before: avoid; } }
+@media print { .docs .prob > .head { break-inside: avoid; break-after: avoid; padding-bottom: 240px; margin-bottom: -240px; } .docs .prob > .head h2::after { content: none; } .docs .prob > .head + * { break-before: avoid; } }

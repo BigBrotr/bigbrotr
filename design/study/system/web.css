@@ -156,6 +156,9 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 @media (min-width: 380px) {
   .scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
   .scroll-x > .tbl th:first-child::before, .scroll-x > .tbl td:first-child::before { content: ""; position: absolute; top: 0; bottom: 0; right: 100%; width: 12px; background: var(--bg); }
+  /* while the table is scrolled, a line at the right edge of the column: a value that is half under the column
+     reads as cut, not as a smaller number */
+  .scroll-x > .tbl th:first-child::after, .scroll-x > .tbl td:first-child::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: calc(var(--scrolled, 0) * 1px); background: var(--line-strong); }
 }
 @media (min-width: 380px) and (max-width: 640px) { .scroll-x > .tbl th:first-child, .scroll-x > .tbl td:first-child { width: 1%; } }
 

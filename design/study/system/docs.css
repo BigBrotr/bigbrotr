@@ -311,4 +311,4 @@
 /* on paper base.css gives a heading a part that holds the page under it; a heading that is a flex row has none: the part would be one more thing in the row */
 @media print { .docs .agroup > h2::after, .docs .ep-body > h3::after { content: none; } }
 /* the head of a problem entry holds the sheet under it as the head of a card does (base.css) */
-@media print { .docs .prob > .head { break-inside: avoid; break-after: avoid; padding-bottom: 144px; margin-bottom: -144px; } .docs .prob > .head h2::after { content: none; } .docs .prob > .head + * { break-before: avoid; } }
+@media print { .docs .prob > .head { break-inside: avoid; break-after: avoid; padding-bottom: 240px; margin-bottom: -240px; } .docs .prob > .head h2::after { content: none; } .docs .prob > .head + * { break-before: avoid; } }
