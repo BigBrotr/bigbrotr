@@ -1,0 +1,5 @@
+%% machine
+$ docker compose logs collect --no-log-prefix --tail 3
+{"ts":"2027-06-02T09:14:02.551Z","level":"WARN","role":"collect","name":"chain.insert_failed","msg":"ClickHouse did not take epoch 918231; it is retried","epoch":918231,"engine":"clickhouse","error":"engine_unreachable","retry_seconds":1}
+{"ts":"2027-06-02T09:14:02.560Z","level":"WARN","role":"collect","name":"engine.unreachable","msg":"ClickHouse does not answer","engine":"clickhouse","error":"engine_unreachable","fix":"docker compose ps clickhouse"}
+{"ts":"2027-06-02T09:14:49.877Z","level":"INFO","role":"collect","name":"engine.reachable","msg":"ClickHouse answers again after 47.3 s","engine":"clickhouse","duration_seconds":47.3}

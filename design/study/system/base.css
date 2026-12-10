@@ -1,0 +1,282 @@
+/* BigBrotr product stylesheet, part 1: the base that every surface shares.
+   Colours, sizes and fonts come from tokens.css only. No script is needed. */
+
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 200 800; font-style: italic; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Italic.woff2") format("woff2"); }
+@font-face { font-family: "Iosevka Fixed"; font-weight: 400; font-display: swap; src: url("fonts/IosevkaFixed-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Iosevka Fixed"; font-weight: 600; font-display: swap; src: url("fonts/IosevkaFixed-SemiBold.woff2") format("woff2"); }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 var(--text-md)/var(--lh-ui) var(--font-text);
+  text-rendering: optimizeLegibility;
+}
+
+/* ---------- type ---------- */
+h1, h2, h3, h4 { margin: 0; font-weight: 700; line-height: var(--lh-tight); text-wrap: balance; }
+h1 { font-size: var(--text-h1); letter-spacing: -0.02em; word-spacing: -0.04em; }
+h2 { font-size: var(--text-h2); letter-spacing: -0.01em; }
+h3 { font-size: var(--text-h3); font-weight: 650; line-height: 1.3; }
+h4 { font-size: var(--text-md); font-weight: 650; line-height: 1.3; }
+p, ul, ol, dl, pre, table, figure { margin: 0; }
+p + p { margin-top: var(--s-3); }
+b, strong { font-weight: 650; }
+small { font-size: var(--text-xs); }
+hr { border: 0; border-top: var(--hair) solid var(--line); margin: var(--s-5) 0; }
+
+a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+a:hover, a.is-hover { color: var(--accent-strong); text-decoration-thickness: 2px; }
+/* A visited link does not change: a record page is opened again and again, and the colour would say nothing. */
+/* The focus ring: 2 px, violet, 2 px away, on every link and control. On the night bar it is the bar ink.
+   The specimen shows states that need the pointer or the keyboard with .is-hover, .is-focus and .is-active:
+   each one sits beside the real pseudo-class in the same rule, so it shows exactly this stylesheet. */
+:focus-visible, .is-focus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius); }
+
+/* Mono is the record: a value that BigBrotr stored or measured. The text face is the words about it. */
+code, kbd, samp, pre, .d, .num {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+code { font-size: 1em; }
+:not(pre) > code { background: var(--well); padding: 0 0.25em; border-radius: var(--radius); white-space: nowrap; }
+a > code { background: none; padding: 0; color: inherit; }
+kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--radius); padding: 0 0.35em; font-size: 0.92em; }
+.num { text-align: right; white-space: nowrap; }
+.unit { font-family: var(--font-text); color: var(--muted); }
+.muted { color: var(--muted); }
+.id { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.nowrap { white-space: nowrap; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.lede { font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink-2); max-width: var(--measure); }
+.prose { font-size: var(--text-lg); line-height: var(--lh-read); max-width: var(--measure); }
+.prose h2 { margin: var(--s-7) 0 var(--s-3); }
+.prose h3 { margin: var(--s-5) 0 var(--s-2); }
+.prose ul, .prose ol { padding-left: 1.2em; margin: var(--s-3) 0; }
+.prose li + li { margin-top: var(--s-1); }
+.over { font-size: var(--text-sm); color: var(--muted); letter-spacing: 0.01em; }
+
+/* ---------- the lens: four states of what was seen ---------- */
+/* full: seen · half: partly · ring: looked, saw nothing · dotted: did not look. Always with a word. */
+.lens {
+  display: inline-block; width: 0.72em; height: 0.72em; flex: none;
+  background: currentColor; vertical-align: -0.02em; margin-right: 0.45em;
+  -webkit-mask: var(--lens-full) center / contain no-repeat; mask: var(--lens-full) center / contain no-repeat;
+}
+:root {
+  --lens-full: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='5.2'/%3E%3C/svg%3E");
+  --lens-half: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='4.45' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3Cpath d='M6 1.55a4.45 4.45 0 0 0 0 8.9z'/%3E%3C/svg%3E");
+  --lens-ring: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='4.45' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
+  --lens-dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='4.45' fill='none' stroke='%23000' stroke-width='1.5' stroke-dasharray='1.4 2.095' stroke-linecap='butt'/%3E%3C/svg%3E");
+}
+:root, [data-theme] { --hatch: repeating-linear-gradient(135deg, var(--line-strong) 0 1px, transparent 1px 5px); }
+.state { white-space: nowrap; font-family: var(--font-mono); color: var(--ink); }   /* the word is a value of a closed list, in ink */
+.state.w { font-family: var(--font-text); }                       /* a phrase about the record, not a value */
+/* The colour sits on the lens, never on the word: the form and the word carry the state, the colour is an extra. */
+.state.ok .lens { color: var(--ok); }
+.state.part .lens { color: var(--warn); -webkit-mask-image: var(--lens-half); mask-image: var(--lens-half); }
+.state.none .lens { color: var(--err); -webkit-mask-image: var(--lens-ring); mask-image: var(--lens-ring); }
+.state.unknown .lens { color: var(--muted); -webkit-mask-image: var(--lens-dots); mask-image: var(--lens-dots); }
+/* three forms without a verdict: "open" (in progress), "off" (not in use: dormant, stopped by choice), "plain" (a neutral word) */
+.state.open .lens { -webkit-mask-image: var(--lens-half); mask-image: var(--lens-half); }
+.state.off .lens, .state.plain .lens { color: var(--muted); -webkit-mask-image: var(--lens-ring); mask-image: var(--lens-ring); }
+
+/* "Unknown is not zero": the hatch means that BigBrotr did not look. */
+.hatch { background-image: var(--hatch); }
+/* Words on a hatch sit on a solid ground: wrap them in .on-hatch. */
+.on-hatch { background: var(--hatch-ground, var(--bg)); padding: 0 var(--s-1); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.unk { color: var(--muted); font-family: var(--font-text); font-style: italic; }
+
+/* tags: where a number comes from */
+.tag {
+  display: inline-block; font: 400 var(--text-xs)/1.5 var(--font-text); color: var(--muted);
+  border: var(--hair) solid var(--line-strong); border-radius: var(--radius); padding: 0 0.4em; white-space: nowrap;
+  vertical-align: 0.08em;
+}
+.tag.mock { border-style: dashed; }
+.tag.measured { color: var(--ink); border-color: var(--ink); }
+
+/* ---------- the block: one ink rule on top, hairlines inside ---------- */
+.block { border-top: var(--rule) solid var(--ink); padding-top: var(--s-3); }
+.block > .head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-4); margin-bottom: var(--s-3); flex-wrap: wrap; }
+.block > .head h2, .block > .head h3 { font-size: var(--text-h3); font-weight: 650; }
+.block > .head .aside { font-size: var(--text-sm); color: var(--muted); }
+
+/* the source line: every block says where its figures come from and as of when */
+.src {
+  margin-top: var(--s-3); padding-top: var(--s-2); border-top: var(--hair) solid var(--line);
+  font: 400 var(--text-xs)/1.5 var(--font-mono); color: var(--muted);
+  display: flex; flex-wrap: wrap; gap: 0 var(--s-3);
+}
+.src a { color: inherit; }
+.src a:hover, .src a.is-hover { color: var(--accent); }
+
+/* ---------- the bar: night in both themes; the mark, the name, the places ---------- */
+.bar { background: var(--bar-bg); color: var(--bar-ink); border-bottom: var(--hair) solid var(--bar-line); }
+.bar > .in { max-width: var(--page); margin: 0 auto; padding: 0 var(--s-5); min-height: 48px; display: flex; align-items: center; gap: var(--s-5); }
+.bar .brand { display: inline-flex; align-items: center; gap: var(--s-2); color: var(--bar-ink); text-decoration: none; font-weight: 700; font-size: var(--text-lg); letter-spacing: -0.01em; flex: none; }
+.bar .brand img, .bar .brand svg { width: 24px; height: 24px; display: block; }
+.bar nav { display: flex; gap: var(--s-4); overflow-x: auto; flex: 1; scrollbar-width: none; }
+.bar nav a { color: var(--bar-muted); text-decoration: none; padding: 14px 0 12px; border-bottom: 2px solid transparent; white-space: nowrap; }
+.bar nav a:hover, .bar nav a.is-hover { color: var(--bar-ink); }
+.bar :focus-visible, .bar .is-focus { outline-color: var(--bar-ink); }
+.bar nav a[aria-current] { color: var(--bar-ink); border-bottom-color: var(--bar-ink); }
+.bar .end { color: var(--bar-muted); font: 400 var(--text-xs)/1.4 var(--font-mono); white-space: nowrap; flex: none; }
+@media (max-width: 560px) { .bar > .in { padding: 0 var(--s-4); gap: var(--s-4); } .bar .end { display: none; } }
+
+/* ---------- facts: a key and its value ---------- */
+dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s-5); }
+dl.facts > dt { color: var(--muted); padding: 6px 0; border-top: var(--hair) solid var(--line); }
+dl.facts > dd { margin: 0; padding: 6px 0; border-top: var(--hair) solid var(--line); font-family: var(--font-mono); overflow-wrap: anywhere; }
+dl.facts > dt:first-of-type, dl.facts > dd:first-of-type { border-top: 0; }
+dl.facts > dd.w { font-family: var(--font-text); }
+@media (max-width: 560px) {
+  dl.facts { grid-template-columns: 1fr; }
+  dl.facts > dt { padding-bottom: 0; font-size: var(--text-sm); }
+  dl.facts > dd { border-top: 0; padding-top: 0; }
+  dl.facts > dt:first-of-type { border-top: 0; }
+}
+
+/* ---------- tables ---------- */
+.tbl { width: 100%; border-collapse: collapse; font-size: var(--text-md); }
+.tbl th {
+  text-align: left; font: 400 var(--text-sm)/1.3 var(--font-text); color: var(--muted);
+  padding: 6px var(--s-4) 6px 0; border-bottom: var(--hair) solid var(--line-strong); vertical-align: bottom; white-space: nowrap;
+}
+.tbl td { padding: 7px var(--s-4) 7px 0; border-bottom: var(--hair) solid var(--line); vertical-align: top; font-family: var(--font-mono); }
+.tbl td.w, .tbl td.state.w { font-family: var(--font-text); }
+.tbl th:last-child, .tbl td:last-child { padding-right: 0; }
+.tbl th.num, .tbl td.num { text-align: right; }
+/* the row that the URL names (#anchor, :target) is selected; .sel is the same row in a picture */
+.tbl tr.sel > td, .tbl tr:target > td { background: var(--accent-soft); }
+.tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { box-shadow: -8px 0 0 var(--accent-soft), -10px 0 0 var(--accent); }
+.tbl tr.sel > td:last-child, .tbl tr:target > td:last-child { box-shadow: 8px 0 0 var(--accent-soft); }
+.tbl td.hatch { color: var(--muted); }
+.tbl caption { caption-side: bottom; text-align: left; font-size: var(--text-sm); color: var(--muted); padding-top: var(--s-2); }
+.tbl.dense td { padding-top: 4px; padding-bottom: 4px; }
+.scroll-x { overflow-x: auto; }
+/* On a narrow screen a box that scrolls sideways says so. */
+@media (max-width: 640px) {
+  .scroll-x::before { content: "scrolls sideways \2192"; display: block; position: sticky; left: 0; width: max-content; padding-bottom: var(--s-1); font: 400 var(--text-xs)/1.4 var(--font-text); color: var(--muted); }
+}
+.scroll-x > .tbl { min-width: 640px; }
+
+/* ---------- code and terminal ---------- */
+pre { font-size: var(--text-sm); line-height: 1.5; tab-size: 2; }
+pre.code {
+  background: var(--well); color: var(--ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius);
+  overflow-x: auto; position: relative;
+}
+/* the language is a line above the code; it stays in place when the code scrolls sideways */
+pre.code[data-lang]::before {
+  content: attr(data-lang); display: block; position: sticky; left: 0; width: max-content; margin: -2px 0 var(--s-1);
+  font: 400 var(--text-xs)/1.5 var(--font-text); color: var(--muted);
+}
+/* Code has two tones and no syntax colours: colour means a state, and violet means a link. */
+pre.code .k, pre.code .v { color: var(--ink); }      /* key, keyword, number */
+pre.code .s { color: var(--ink-2); }                 /* string */
+pre.code .c { color: var(--muted); font-style: italic; }   /* comment */
+
+pre.term {
+  background: var(--term-bg); color: var(--term-ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius);
+  overflow-x: auto; line-height: 1.45; border: var(--hair) solid var(--term-line);
+}
+pre.term b { font-weight: 600; }
+pre.term .dim { color: var(--term-dim); }
+pre.term .ok { color: var(--term-ok); }
+pre.term .warn { color: var(--term-warn); }
+pre.term .err { color: var(--term-err); }
+pre.term .acc { color: var(--term-accent); }
+pre.term .p { color: var(--term-dim); -webkit-user-select: none; user-select: none; }   /* the prompt */
+pre.term.light { background: var(--surface); color: var(--ink); border: var(--hair) solid var(--line); }
+pre.term.light .dim, pre.term.light .p { color: var(--muted); }
+pre.term.light .ok { color: var(--ok); }
+pre.term.light .warn { color: var(--warn); }
+pre.term.light .err { color: var(--err); }
+pre.term.light .acc { color: var(--accent); }
+
+/* ---------- notices ---------- */
+.notice { display: grid; grid-template-columns: auto 1fr; gap: 0 var(--s-3); padding: var(--s-3) var(--s-4); border-radius: var(--radius); background: var(--well); }
+.notice > .mark { font-family: var(--font-mono); font-weight: 600; font-size: 1.15em; line-height: 1.25; }
+.notice.warn { background: var(--warn-soft); }
+.notice.warn > .mark { color: var(--warn); }
+.notice.err { background: var(--err-soft); }
+.notice.err > .mark { color: var(--err); }
+.notice.ok { background: var(--ok-soft); }
+.notice.ok > .mark { color: var(--ok); }
+.notice p + p { margin-top: var(--s-1); }
+
+/* ---------- controls (the product reads only: links, one search field, pages) ---------- */
+.btn {
+  display: inline-flex; align-items: center; gap: var(--s-2); height: var(--control); padding: 0 var(--s-3);
+  font: 400 var(--text-md)/1 var(--font-text); color: var(--ink); text-decoration: none; white-space: nowrap;
+  background: var(--surface); border: var(--hair) solid var(--line-strong); border-radius: var(--radius); cursor: pointer;
+}
+.btn:hover, .btn.is-hover { border-color: var(--ink); color: var(--ink); text-decoration: none; }
+.btn:active, .btn.is-active { background: var(--well); border-color: var(--ink); color: var(--ink); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
+.btn.primary:hover, .btn.primary.is-hover { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); }
+.btn.primary:active, .btn.primary.is-active { background: var(--ink); border-color: var(--ink); color: var(--bg); }   /* pressed: ink, the far end from the ground */
+/* disabled: no fill, a hairline, muted words; the pointer and the press change nothing */
+.btn:is([aria-disabled="true"], :disabled),
+.btn:is([aria-disabled="true"], :disabled):is(:hover, :active, .is-hover, .is-active) { color: var(--muted); border-color: var(--line); background: none; cursor: default; }
+.field {
+  height: var(--control); padding: 0 var(--s-3); min-width: 0;
+  font: 400 var(--text-md)/1 var(--font-mono); color: var(--ink);
+  background: var(--surface); border: var(--hair) solid var(--line-strong); border-radius: var(--radius);
+}
+.field::placeholder { color: var(--muted); font-family: var(--font-text); opacity: 1; }
+.field:focus-visible, .field.is-focus { outline-offset: 0; }
+.field[aria-invalid="true"] { border-color: var(--err); }
+.field:disabled { color: var(--muted); background: var(--well); border-color: var(--line); cursor: default; }
+/* the message under a field: the mark takes the colour, the words stay in ink */
+.field-note { display: flex; gap: var(--s-2); margin-top: var(--s-1); font-size: var(--text-sm); color: var(--ink); max-width: var(--measure); }
+.field-note > .mark { font-family: var(--font-mono); font-weight: 600; color: var(--err); flex: none; }
+
+/* tabs: links to views of one thing, with a count; the box scrolls sideways, so the focus ring sits 2 px inside */
+.tabs { display: flex; gap: var(--s-2); border-bottom: var(--hair) solid var(--line); overflow-x: auto; margin-inline: calc(-1 * var(--s-2)); }
+.tabs a { padding: var(--s-2) var(--s-2); color: var(--muted); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a:hover, .tabs a.is-hover { color: var(--ink); }
+.tabs a:focus-visible, .tabs a.is-focus { outline-offset: -2px; }
+.tabs a .d { margin-left: 0.35em; font-size: var(--text-sm); font-weight: 400; color: var(--muted); }
+.tabs a[aria-current] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 650; }
+
+/* ---------- disclosure: more of the record, folded; it opens with no script ---------- */
+details.fold { border-top: var(--hair) solid var(--line); }
+/* One disclosure sign everywhere: + when closed, the minus sign when open. */
+summary { list-style: none; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "+"; font-family: var(--font-mono); color: var(--muted); margin-right: 0.5ch; }
+details[open] > summary::before { content: "\2212"; color: var(--ink); }
+details.fold > summary { display: flex; align-items: baseline; gap: var(--s-2); width: max-content; max-width: 100%; padding: var(--s-2) var(--s-2); margin-left: calc(-1 * var(--s-2)); cursor: pointer; list-style: none; color: var(--ink); }
+details.fold > summary::before { width: 1ch; margin-right: 0; }
+details.fold > summary:hover, details.fold > summary.is-hover { color: var(--accent); }
+details.fold > summary .d { font-size: var(--text-sm); color: var(--muted); }
+details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
+
+.pager { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); margin-top: var(--s-3); font-size: var(--text-sm); color: var(--muted); flex-wrap: wrap; }
+.pager > :last-child { margin-left: auto; }
+
+/* ---------- a figure: a number with its label ---------- */
+.fig-num { font: 400 var(--text-h1)/1.1 var(--font-mono); letter-spacing: -0.01em; white-space: nowrap; }
+.fig-num .unit { font-size: 0.55em; margin-left: 0.15em; }
+.fig-label { color: var(--muted); font-size: var(--text-sm); margin-bottom: var(--s-1); }
+.fig-sub { color: var(--muted); font-size: var(--text-sm); margin-top: var(--s-1); }
+.fig-sub .d { color: var(--ink-2); }
+
+/* ---------- meter: a share of a whole; the hatch is the part that was not looked at ---------- */
+.meter { display: flex; height: 8px; background: var(--well); border-radius: 1px; overflow: hidden; }
+.meter > i { display: block; background: var(--ink); }
+.meter > i.ok { background: var(--ok); }
+.meter > i.warn { background: var(--warn); }
+.meter > i.err { background: var(--err); }
+.meter > i.unknown { background: var(--well) var(--hatch); }
+
+@media (prefers-reduced-motion: no-preference) {
+  a, .btn, .field, summary { transition: color var(--fast) var(--ease), border-color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+}

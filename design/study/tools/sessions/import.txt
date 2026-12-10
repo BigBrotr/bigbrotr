@@ -1,0 +1,16 @@
+$ bigbrotr import corpus /srv/bigbrotr/corpus
+{b}corpus{/} {dim}·{/} BigBrotr (Python) Parquet {dim}·{/} manifest ok {dim}·{/} 111 GB
+
+  holds      167,425,709 events {dim}·{/} 3,864,316,584 sightings {dim}·{/} 19,286 relay URLs
+  relays     the 19,286 URLs are 1,969 hosts: aliases are merged per host
+  method     import {dim}·{/} first_seen is the crawl time, in whole seconds
+  coverage   unknown for 2026-03-15 → 2026-06-15: the corpus has no sessions
+  checks     every event: id computed again, signature verified
+  disk       needs about 0.23 TB {dim}·{/} 2.2 TB free {dim}·{/} history stops at 1.4 TB free
+  pace       only while history credit is above 0.5; live is never slowed
+
+  relays      {dim}████████████████{/}  19,286 URLs → 2,312 relays                 3 s
+  events      ██████{dim}░░░░░░░░░░{/}  42 % {dim}·{/} about 1 h 40 min left        1 h 14 min
+              16,020 events/s over 5 min {dim}·{/} credit 0.74 {dim}·{/} live lag 2.2 s (p95)
+  sightings   {dim}░░░░░░░░░░░░░░░░{/}  after events
+  check       {dim}░░░░░░░░░░░░░░░░{/}

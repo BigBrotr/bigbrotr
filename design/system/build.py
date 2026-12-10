@@ -13,10 +13,12 @@ Writes:
 Checks:
     - components.css and compat.css use no colour literal (only var(--...));
     - every text token reaches 4.5:1 on paper and on surface, in both themes;
-    - the generated files are up to date (with --check).
+    - the generated files are up to date (with --check);
+    - the checks of the product design specimen (study/tools/build.py --check).
 """
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -111,6 +113,12 @@ def main(check_only):
 
     worst = min(report, key=lambda r: r[4])
     print(f"contrast: {len(report)} pairs, lowest {worst[4]}:1 (--{worst[1]} on --{worst[2]}, {worst[0]})")
+    study = R / "study" / "tools" / "build.py"
+    if study.exists():
+        # The specimen has its own tokens and generators; its script writes or checks them.
+        code = subprocess.run([sys.executable, str(study)] + (["--check"] if check_only else []), cwd=R).returncode
+        if code != 0:
+            failures.append("study: the specimen check failed (see above)")
     if failures:
         print("FAIL\n  " + "\n  ".join(failures))
         return 1

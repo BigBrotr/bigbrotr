@@ -1,0 +1,17 @@
+$ bigbrotr relay list
+{err}✗{/} {b}Cannot reach ClickHouse at http://clickhouse:8123.{/}
+
+  Connection refused, 3 tries in 6 s. PostgreSQL answers.
+  relay list reads its counts from ClickHouse.
+
+  Ways forward:
+    docker compose ps clickhouse
+                            is it running?
+    docker compose logs clickhouse --tail 50
+                            its last error
+    bigbrotr status         reads PostgreSQL only, so it answers now
+    bigbrotr doctor         engines, users, disk
+
+Collection resumes by itself when ClickHouse answers.
+$ echo $?
+1

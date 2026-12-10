@@ -1,0 +1,12 @@
+$ bigbrotr import corpus /srv/bigbrotr/corpus
+{b}corpus{/} {dim}·{/} BigBrotr (Python) Parquet {dim}·{/} manifest ok {dim}·{/} 111 GB
+  Going on from the stop at 2027-06-03 10:28 UTC: the manifest has not changed.
+
+  relays      {dim}████████████████{/}  2,312 relays                              kept
+  events      {dim}████████████████{/}  167,425,709 {dim}·{/} 0 rejected            1 h 41 min
+  sightings   {dim}████████████████{/}  669,702,836 after merging           4 h 03 min
+  check       {dim}████████████████{/}  counts equal the manifest                2 min
+
+{ok}✓{/} {b}corpus imported{/} {dim}·{/} 167,425,709 events {dim}·{/} 669,702,836 sightings {dim}·{/} 5 h 46 min
+  The 3,864,316,584 sightings of the corpus are 669,702,836 once aliases merge.
+  next: bigbrotr coverage --relay relay.damus.io

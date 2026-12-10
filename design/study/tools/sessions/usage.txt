@@ -1,0 +1,19 @@
+$ bigbrotr relay lsit
+{err}✗{/} {b}relay has no command "lsit".{/} Did you mean "list"?
+
+  Ways forward:
+    bigbrotr relay list
+    bigbrotr relay --help
+$ echo $?
+2
+$ bigbrotr relay list --sort rtt
+{err}✗{/} {b}relay list has no flag --sort.{/}
+
+  Lists come sorted by sightings in the last 24 h. relay list takes --state,
+  --network, --nip, --collected, --limit, --cursor and the global flags.
+
+  Ways forward:
+    bigbrotr relay list --json | jq -s 'sort_by(.rtt_open_seconds)'
+    bigbrotr relay list --help
+$ echo $?
+2

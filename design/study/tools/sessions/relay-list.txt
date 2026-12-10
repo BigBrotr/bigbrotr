@@ -1,0 +1,21 @@
+$ bigbrotr relay list --limit 8
+state        relay                         history  open rtt  sightings 24 h
+{ok}●{/} active     relay.damus.io                neg         88 ms       1,881,204
+{ok}●{/} active     nos.lol                       neg        104 ms       1,612,330
+{ok}●{/} active     relay.primal.net              neg         71 ms       1,540,918
+{ok}●{/} active     relay.snort.social            req        132 ms         702,114
+{warn}◐{/} flaky      offchain.pub                  neg        612 ms         580,442
+{ok}●{/} active     nostr.wine                    req         96 ms         391,006
+{ok}●{/} active     nostr.mom                     neg        143 ms         288,517
+{ok}●{/} active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
+8 of 3,135 relays {dim}·{/} most sightings first {dim}·{/} as of 2027-06-03 09:14:03 UTC
+next page: bigbrotr relay list --limit 8 --cursor c1.OHw0MTIwMw
+
+$ bigbrotr relay list --network tor --limit 4
+state        relay                         history  open rtt  sightings 24 h
+{ok}●{/} active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
+{ok}●{/} active     ws://ujzdegxdncf32epf3dhodz…  req      4,800 ms          31,077
+{ok}●{/} active     ws://h2kvj72ceuvw75efr6edt4…  neg      2,604 ms           9,410
+{ok}●{/} active     ws://oa7lqsaj2xuid5zzzzg6zd…  req      3,122 ms           6,215
+4 of 43 relays {dim}·{/} network tor {dim}·{/} as of 2027-06-03 09:14:03 UTC
+the full URLs: bigbrotr relay list --network tor --limit 4 -q

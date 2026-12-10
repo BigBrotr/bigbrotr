@@ -1,0 +1,12 @@
+$ bigbrotr collect -v
+2027-06-02 UTC {dim}·{/} bigbrotr 0.4.0 {dim}·{/} collect {dim}·{/} config 3c1f9a02
+09:14:01.871  DEBUG  chain.epoch_acknowledged  epoch=918230 rows=1022
+09:14:02.551  WARN   chain.insert_failed       epoch=918231 engine=clickhouse
+                                               error=engine_unreachable
+                                               retry_seconds=1
+09:14:02.560  WARN   engine.unreachable        engine=clickhouse
+                                               error=engine_unreachable
+09:14:07.602  WARN   chain.blocked             epoch=918231 permits=0
+09:14:49.877  INFO   engine.reachable          engine=clickhouse
+                                               duration_seconds=47.3
+09:14:50.312  DEBUG  chain.epoch_acknowledged  epoch=918231 rows=24108

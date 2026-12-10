@@ -1,0 +1,38 @@
+$ bigbrotr relay show relay.damus.io
+{b}wss://relay.damus.io{/} {dim}·{/} as of 2027-06-03 09:14:03 UTC
+
+  state        {ok}●{/} active since 2027-05-27 14:20 UTC, after 10 min flaky
+  network      clearnet {dim}·{/} 1 host for 3 URLs {dim}·{/} 4 addresses
+  software     strfry 1.1.0 {dim}·{/} from its NIP-11 document
+  discovered   2027-05-12 14:21:07 UTC from the seed file
+  history      neg (NIP-77) {dim}·{/} live since 2027-06-03 03:25 UTC
+  sightings    1,881,204 in 24 h {dim}·{/} first 24 h: 31.0 %
+
+state by day {dim}·{/} one mark a day
+  2027-05-12  {ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{dim}◌{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{warn}◐{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{ok}●{/}{dim}◌{/}  2027-06-03
+  {dim}◌{/} 2027-05-20  unknown 02:00 to 06:00 UTC {dim}·{/} local_network
+  {warn}◐{/} 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  {dim}◌{/} 2027-06-03  unknown 02:40 to 03:25 UTC {dim}·{/} the host restarted
+
+last checks {dim}·{/} round 6,274 {dim}·{/} 2027-06-03 09:10:02 UTC
+  check           result       rtt  detail
+  dns             {ok}●{/} ok       14 ms  4 addresses: A 2, AAAA 2
+  tls             {ok}●{/} ok       31 ms  Let's Encrypt {dim}·{/} valid until 2027-08-21
+  asn             {dim}◌{/} skip         –  no_database
+  location        {dim}◌{/} skip         –  no_database
+  open            {ok}●{/} ok       88 ms
+  read            {ok}●{/} ok      121 ms  one event, then EOSE
+  write_retained  {dim}◌{/} skip         –  off
+  write_accepted  {dim}◌{/} skip         –  off
+  write_stored    {dim}◌{/} skip         –  off
+  nip11           {ok}●{/} ok       96 ms  strfry 1.1.0 {dim}·{/} 10 NIPs {dim}·{/} limit 500 events
+  http            {ok}●{/} ok       90 ms  101 Switching Protocols
+  dns, tls, asn, location, nip11, http: once an hour, last at 09:00:02 UTC
+
+sessions {dim}·{/} the last 4 of 1,204 {dim}·{/} started on 2027-06-03 (UTC)
+    session  stream   window                     start  outcome          events
+  9,121,950  history  2026-04-12 → 2026-04-19    09:12  {ok}●{/} ok            175,447
+  9,120,612  history  2027-06-03 08:00 → 09:00   09:01  {ok}●{/} ok             71,066
+  9,119,560  history  2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
+  9,119,551  history  2026-11-03 → 2026-11-04    08:51  {err}○{/} refused_size        0
+  all sessions: bigbrotr coverage --relay relay.damus.io
