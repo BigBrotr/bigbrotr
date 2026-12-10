@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""The early signs as numbers: one line each, with the threshold of the playbook. Read-only.
+
+usage: tools/signs [SINCE] [--json]   SINCE: the date of the last milestone close, YYYY-MM-DD (default: 14 days ago)
+       tools/signs --tokens [SINCE]     tokens per merged PR, from the Claude Code transcripts of this repository
+       tools/signs --self-test
+
+The sweeper (target ci) and the planner's retrospective read it. "n/a": no data, or gh cannot reach the repository.
+The gate numbers come from .git/loop.log (tools/merge-train writes it); the four worker signals from tools/profile;
+the inversions from tools/next. --tokens reads ~/.claude/projects/<this path>*/ (the sessions of the repository and of
+its worktrees, with their subagents/): message.usage of each line, summed by gitBranch; a branch "N-slug" is issue N.
+The thresholds are choices, not measurements.
+"""
+import argparse, datetime, json, os, re, subprocess
+
+
+def gh(*args, jq=None):
+    p = subprocess.run(["gh", *args] + (["--jq", jq] if jq else []), capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else "n/a"
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True).stdout
+
+
+def from_log(text):
+    """(gate runs, red, slowest seconds) from .git/loop.log."""
+    gates = [(m.group(1), int(m.group(2))) for m in re.finditer(r"^gate: (\w+) in (\d+)s", text, re.M)]
+    return len(gates), sum(g == "red" for g, _ in gates), max([s for _, s in gates] + [0])
+
+
+def stubs(issues):
+    """later issues that grew: a box, or over 60 words."""
+    return sum(bool(re.search(r"^\s*- \[ \]", i.get("body") or "", re.M)) or len((i.get("body") or "").split()) > 60 for i in issues)
+
+
+def tokens(lines, since):
+    """{branch: [input + cache creation, cache read, output]} of transcript lines (JSON text) at or after SINCE."""
+    out = {}
+    for line in lines:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        u = (d.get("message") or {}).get("usage") if isinstance(d, dict) else None
+        if not u or (d.get("timestamp") or "")[:10] < since:
+            continue
+        row = out.setdefault(d.get("gitBranch") or "?", [0, 0, 0])
+        row[0] += (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+        row[1] += u.get("cache_read_input_tokens") or 0
+        row[2] += u.get("output_tokens") or 0
+    return out
+
+
+def per_pr(usage, merged):
+    """(tokens on the branches of merged issues, the same per merged PR, tokens on other branches). merged: issue numbers."""
+    total = lambda r: sum(r)
+    mine = sum(total(r) for b, r in usage.items() if re.match(r"(\d+)-", b) and int(b.split("-")[0]) in merged)
+    rest = sum(total(r) for b, r in usage.items()) - mine
+    return mine, mine // max(len(merged), 1), rest
+
+
+def transcripts(root):
+    base = os.path.expanduser("~/.claude/projects")
+    key = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(root))
+    for d in [os.path.join(base, n) for n in os.listdir(base)] if os.path.isdir(base) else []:
+        if os.path.basename(d).startswith(key):
+            for top, _, files in os.walk(d):
+                for f in files:
+                    if f.endswith(".jsonl"):
+                        yield os.path.join(top, f)
+
+
+def ages(created, today):
+    """Open bugs by age: under a week, under a month, older."""
+    days = [(today - datetime.date.fromisoformat(c[:10])).days for c in created]
+    return "%d under 7 d, %d under 30 d, %d older" % (sum(d < 7 for d in days), sum(7 <= d < 30 for d in days), sum(d >= 30 for d in days))
+
+
+def rows(since):
+    md = 0
+    for h in git("log", "-50", "--no-merges", "--format=%H").split():
+        files = git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", h).split()
+        md += bool(files) and all(f.endswith(".md") for f in files)
+    merged = gh("pr", "list", "--state", "merged", "--search", "merged:>=" + since, "--limit", "1000", "--json", "number", jq="length")
+    out = [("Commits of the last 50 that touch only Markdown (sign: 17 or more)", md),
+           ("Tags", len(git("tag").split())),
+           ("PRs merged since " + since, merged),
+           ("Issues opened since " + since, gh("issue", "list", "--state", "all", "--search", "created:>=" + since, "--limit", "1000", "--json", "number", jq="length")),
+           ("Issues closed since " + since, gh("issue", "list", "--state", "closed", "--search", "closed:>=" + since, "--limit", "1000", "--json", "number", jq="length")),
+           ("Median changed lines, all files, last 50 merged PRs (sign: above 800)", gh("pr", "list", "--state", "merged", "--limit", "50",
+            "--json", "additions,deletions", jq="[.[] | .additions + .deletions] | sort | .[length/2|floor]")),
+           ("Of the last 50 merged PRs, dropped by the train once (sign: above 5)", gh("pr", "list", "--state", "merged", "--limit", "50",
+            "--search", '"The merge train dropped this PR" in:comments', "--json", "number", jq="length")),
+           ("Of the last 20 merged PRs, with a merge of dev (sign: above 2)", gh("pr", "list", "--state", "merged", "--limit", "20", "--json", "commits",
+            jq='[.[] | select(any(.commits[]; .messageHeadline | test("^Merge .*(dev|main|master)")))] | length')),
+           ("Hosted runs on dev since %s: failed of all" % since, gh("run", "list", "--branch", "dev", "--created", ">=" + since, "--limit", "1000",
+            "--json", "conclusion", jq='"\\([.[] | select(.conclusion == "failure")] | length) of \\(length)"'))]
+    bugs = gh("issue", "list", "--state", "open", "--search", "type:Bug", "--limit", "1000", "--json", "createdAt", jq="[.[].createdAt] | join(\" \")")
+    out.append(("Open bugs by age", "n/a" if bugs == "n/a" else ages(bugs.split(), datetime.date.today())))
+    log = os.path.join(git("rev-parse", "--git-common-dir").strip() or ".git", "loop.log")
+    if os.path.exists(log):
+        out.append(("Gate runs; red; slowest in seconds (sign: above 600)", "%d; %d; %d" % from_log(open(log, errors="replace").read())))
+    else:
+        out.append(("Gate runs", "n/a (no .git/loop.log)"))
+    later = gh("issue", "list", "--state", "open", "--label", "later", "--limit", "1000", "--json", "body")
+    out.append(("Open later issues; with a box or over 60 words (sign: above 0)", "n/a" if later == "n/a" else "%d; %d" % (len(json.loads(later)), stubs(json.loads(later)))))
+    reporters = gh("issue", "list", "--state", "closed", "--search", "in:title failed closed:>=" + since, "--limit", "1000", "--json", "createdAt,closedAt",
+                   jq=r'[.[] | ((.closedAt | fromdate) - (.createdAt | fromdate)) / 3600] | sort | if length == 0 then "none" else "\(length); median \(.[length/2|floor] | floor) h" end')
+    out.append(("Reporter issues closed since %s; median hours open" % since, reporters))
+    nxt = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "next")], capture_output=True, text=True)
+    out.append(("Inversions: an issue waits on one of a later milestone (sign: above 0)", nxt.stdout.count("\n  inversion ") if nxt.returncode == 0 else "n/a"))
+    p = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile"), "--json"], capture_output=True, text=True)
+    prof = json.loads(p.stdout) if p.returncode == 0 else None
+    out.append(("Worker signals, last 10 merged PRs (conflicts, first-run green, gate time, fixes)",
+                ", ".join(prof["signals"]) or "none" if prof else "n/a"))
+    out.append(("Usage limit in the last 7 days", (prof.get("limit") or "none") if prof else "n/a"))
+    files = gh("pr", "list", "--state", "merged", "--limit", "50", "--json", "files",
+               jq='[.[].files[].path] | group_by(.) | map({f: .[0], n: length}) | sort_by(-.n) | .[0:5] | map("\\(.n) \\(.f)") | join(", ")')
+    out.append(("The 5 files that most of the last 50 merged PRs touch (sign: a document or a list)", files))
+    return out
+
+
+def self_test():
+    log = ("--- 2026-01-01T10:00Z train\ngate: green in 40s (train of 2)\ngate: red in 700s (dev alone)\n"
+           "--- 2026-01-02T10:00Z session exit 0 cost 1.25 turns 3\n--- 2025-12-30T10:00Z worker #4 done cost 9.00 turns 3\n"
+           "--- 2026-01-03T10:00Z worker #5 done cost 2.00 turns 3\n")
+    assert from_log(log) == (2, 1, 700), from_log(log)
+    assert stubs([{"body": "One sentence. Source: sweep."}, {"body": "x\n- [ ] y"}, {"body": "w " * 61}]) == 2
+    lines = [json.dumps({"timestamp": "2026-01-02T00:00:00Z", "gitBranch": b, "message": {"usage": {"input_tokens": i, "cache_read_input_tokens": c,
+             "cache_creation_input_tokens": 1, "output_tokens": 2}}}) for b, i, c in (("12-count", 10, 100), ("12-count", 5, 0), ("dev", 7, 7), ("13-x", 1, 1))]
+    use = tokens(lines + ["not json", json.dumps({"timestamp": "2025-01-01T00:00:00Z", "message": {"usage": {"input_tokens": 99}}})], "2026-01-01")
+    assert use == {"12-count": [17, 100, 4], "dev": [8, 7, 2], "13-x": [2, 1, 2]}, use
+    assert per_pr(use, {12}) == (121, 121, 22), per_pr(use, {12})
+    assert ages(["2026-01-09T00:00:00Z", "2025-12-20T00:00:00Z", "2025-10-01"], datetime.date(2026, 1, 10)) == "1 under 7 d, 1 under 30 d, 1 older"
+    print("self-test ok")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("since", nargs="?", default=(datetime.date.today() - datetime.timedelta(days=14)).isoformat())
+    ap.add_argument("--json", action="store_true", help="print the rows as JSON")
+    ap.add_argument("--tokens", action="store_true", help="tokens per merged PR from the Claude Code transcripts")
+    ap.add_argument("--self-test", action="store_true", help="offline test of the log reading")
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    if opt.tokens:
+        root = git("rev-parse", "--show-toplevel").strip() or "."
+        files = list(transcripts(root))
+        use = tokens((l for f in files for l in open(f, errors="replace")), opt.since)
+        refs = gh("pr", "list", "--state", "merged", "--search", "merged:>=" + opt.since, "--limit", "1000", "--json", "headRefName", jq="[.[].headRefName] | join(\" \")")
+        merged = {int(b.split("-")[0]) for b in refs.split() if re.match(r"\d+-", b)} if refs != "n/a" else set()
+        mine, each, rest = per_pr(use, merged)
+        return print("transcripts %d; merged PRs with an N-slug branch %d; their tokens %d; per merged PR %d; other branches %d\n%s" % (
+            len(files), len(merged), mine, each, rest, "\n".join("  %-40s %12d in %12d cache read %10d out" % (b, *r) for b, r in sorted(use.items(), key=lambda x: -sum(x[1]))[:15])))
+    out = rows(opt.since)
+    print(json.dumps(dict(out)) if opt.json else "\n".join("%-84s %s" % (k, v) for k, v in out))
+
+
+if __name__ == "__main__":
+    main()

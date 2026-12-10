@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Publish a folder of issue files as GitHub issues, in dependency order.
+
+usage: tools/publish-issues [--dry-run] DIR [--milestone TITLE] [--project NUMBER] [--owner LOGIN] [--repo OWNER/REPO]
+       tools/publish-issues --self-test
+
+One file per issue, <slug>.md. The header lines come first, then an empty line, then the body:
+    Title: A file of one word prints one line
+    Type: Task                      optional: Bug, Feature or Task
+    Labels: critical, pull-ahead    optional: needs-owner, blocked, critical, pull-ahead, correctness, later
+    Milestone: v0.2                 optional; the default is --milestone
+    Lane: storage                   optional: a lane of ROADMAP.md; several for a change that must land in one PR
+    Locks: format                   optional
+    Depends on: other-slug, #12     optional: a slug of this folder, the number of an issue that exists,
+                                    or "*": every other file of the same milestone (the close issue)
+Checked before any call: the header values, a body of at most 400 words with 3 to 6 boxes (1 to 6 for a
+needs-owner, "Hardening ...", "Close ..." or "Study: ..." issue; a later issue: no box, at most 60 words, no
+milestone but its own Milestone line, no dependency), no cycle, no closed issue with the same title,
+open issues plus new issues inside open_issues of tools/profile, and at stakes high the label critical on every
+issue of a lane whose "Critical" cell in ROADMAP.md says yes.
+Order: needs-owner issues first, "*" issues last, each issue after its dependencies. The milestone of
+--milestone is created before any other, with a due date: "Exit criteria of <milestone>, due <date>" in
+ROADMAP.md, else today plus the wave length of tools/profile.
+The published body starts with the Lane, Locks and Depends on lines: tools/next reads them there.
+A slug becomes #N on the Depends on line, and where the body says "#<slug>".
+- An open issue with the same title is skipped and its number is used: a second run finishes a run that failed.
+- --project (default: "project" of tools/project.json; 0 = none) adds each issue to that Project and sets its
+  field Lane. It needs the owner's login with the project scope: gh auth refresh -s project.
+- --dry-run changes nothing: it reads the issue list and prints what a run does. With no GitHub repository
+  it still checks the files and says that it compared nothing.
+After a real run, delete the files in the same PR: GitHub is the only home of an issue.
+Tested: --self-test, with a fake gh. Not tested: the calls against GitHub.
+"""
+import argparse, datetime, json, os, pathlib, re, subprocess, sys, tempfile
+
+HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Locks", "Depends on")
+TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "pull-ahead", "correctness", "later")
+
+def split(text):
+    return [v.strip() for v in (text or "").split(",") if v.strip()]
+
+def lanes_of(roadmap, critical=False):  # the first cell of each row under "## Lanes" (as tools/next reads it); critical: only
+    part = re.search(r"^## Lanes\b[^\n]*\n(.*?)(?=^## |\Z)", roadmap, re.M | re.S)  # the rows whose fourth cell says yes
+    rows = [[c.strip() for c in l.split("|")[1:]] for l in (part.group(1) if part else "").splitlines() if l.startswith("|")][2:]
+    return [r[0] for r in rows if r[0] and not r[0].startswith("<") and (not critical or len(r) > 3 and r[3].lower().startswith("yes"))]
+
+def parse(path):
+    head, lines = {}, path.read_text(encoding="utf-8").splitlines()
+    while lines and lines[0].strip():
+        key, colon, value = lines.pop(0).partition(":")
+        if not colon or key.strip() not in HEADER:
+            sys.exit("tools/publish-issues: %s: not a header line: %r" % (path.name, key))
+        head[key.strip()] = value.strip()
+    if not head.get("Title"):
+        sys.exit("tools/publish-issues: %s: no Title line" % path.name)
+    return {"slug": path.stem, "head": head, "deps": split(head.get("Depends on")), "body": "\n".join(lines).strip()}
+
+def check(issues, lanes, critical=()):
+    """Exit with every header or size error of the files. critical: the critical lanes at stakes high."""
+    lines = []
+    for i in issues:
+        head, words, boxes = i["head"], len(i["body"].split()), len(re.findall(r"^\s*- \[ \]", i["body"], re.M))
+        bad = ["Type %r is not one of %s" % (head.get("Type"), ", ".join(TYPES))] * (head.get("Type", "Task") not in TYPES)
+        bad += ["label %r is not one of %s" % (l, ", ".join(LABELS)) for l in split(head.get("Labels")) if l not in LABELS]
+        bad += ["lane %r is not in ROADMAP.md" % l for l in split(head.get("Lane")) if lanes and l not in lanes]
+        bad += ["%d words; the limit is 400" % words] * (words > 400)
+        bad += ["lane %r is critical (stakes high): add the label critical" % l for l in split(head.get("Lane"))
+                if l in critical and "critical" not in split(head.get("Labels"))]
+        light = "needs-owner" in split(head.get("Labels")) or head["Title"].startswith(("Hardening ", "Close ", "Study:"))
+        if "later" in split(head.get("Labels")):  # one sentence and its source: no box, no plan
+            bad += ["a later issue has no box"] * (boxes > 0) + ["%d words; a later issue has at most 60" % words] * (words > 60)
+            bad += ["a later issue has no Depends on line"] * bool(i.get("deps"))
+        else:
+            bad += ["%d boxes; this issue has %d to 6" % (boxes, 1 if light else 3)] * (not (1 if light else 3) <= boxes <= 6)
+        lines += ["%s: %s" % (i["slug"], b) for b in bad]
+    if lines:
+        sys.exit("tools/publish-issues: fix the files first\n  " + "\n  ".join(lines))
+
+def order(issues, default):
+    """The issues, each after the issues it depends on. Exit on an unknown slug or a cycle."""
+    by, out, seen = {i["slug"]: i for i in issues}, [], {}
+    milestone = lambda i: i["head"].get("Milestone") or default
+    for i in issues:  # a later issue has no milestone but its own, and no dependency
+        i["later"] = "later" in split(i["head"].get("Labels"))
+    for i in issues:  # "*": every other file of the same milestone
+        if "*" in i["deps"]:
+            i["star"] = True
+            i["deps"] = [d for d in i["deps"] if d != "*"] + [o["slug"] for o in issues if o is not i and not o["later"]
+                                                               and milestone(o) == milestone(i) and "*" not in o["deps"]]
+    def visit(slug, via):
+        if seen.get(slug) == "open":
+            sys.exit("tools/publish-issues: dependency cycle: %s" % " -> ".join(via + [slug]))
+        if slug not in seen:
+            seen[slug] = "open"
+            for dep in by[slug]["deps"]:
+                if not re.fullmatch(r"#\d+", dep) and dep not in by:
+                    sys.exit("tools/publish-issues: %s depends on %r: no such file" % (slug, dep))
+                if dep in by:
+                    visit(dep, via + [slug])
+            seen[slug] = "done"
+            out.append(by[slug])
+    for slug in sorted(by, key=lambda s: (bool(by[s].get("star")), "needs-owner" not in split(by[s]["head"].get("Labels")), s)):
+        visit(slug, [])
+    return out
+
+def body(issue, number):
+    """The body as published. number maps a slug to its issue number."""
+    top = ["%s: %s" % (key, issue["head"][key]) for key in ("Lane", "Locks") if issue["head"].get(key)]
+    if issue["deps"]:
+        top.append("Depends on: " + ", ".join(d if d.startswith("#") else "#%d" % number[d] for d in issue["deps"]))
+    text = re.sub(r"(?<![\w/.])#([A-Za-z0-9][\w-]*)", lambda m: "#%d" % number[m.group(1)] if m.group(1) in number else m.group(0), issue["body"])
+    return "\n".join(top + [""] * bool(top) + [text]) + "\n"
+
+def real_gh(*args):
+    run = subprocess.run(("gh",) + args, capture_output=True, text=True)
+    if run.returncode != 0:
+        sys.exit("tools/publish-issues: gh %s failed: %s\nRun it again: published issues are skipped." % (" ".join(args[:2]), run.stderr.strip()))
+    return run.stdout
+
+def publish(issues, opt, gh):
+    api = "repos/%s/" % (opt.repo or "{owner}/{repo}")
+    repo = ["-R", opt.repo] if opt.repo else []
+    owner = opt.owner or (opt.repo.split("/")[0] if opt.repo else "@me")
+    try:
+        listed = json.loads(gh("issue", "list", *repo, "--state", "all", "--limit", "5000", "--json", "number,title,state"))
+        milestones = {m["title"] for m in json.loads(gh("api", api + "milestones?state=all&per_page=100"))}
+    except SystemExit as error:
+        if not opt.dry_run:
+            raise
+        print("warning: not compared with GitHub: %s" % str(error).splitlines()[0])
+        listed, milestones = [], set()
+    known = {i["title"]: i["number"] for i in listed if i["state"].upper() == "OPEN"}
+    closed = {i["title"]: i["number"] for i in listed if i["state"].upper() != "OPEN" and i["title"] not in known}
+    used = ["%s: the title %r is used by the closed #%d" % (i["slug"], i["head"]["Title"], closed[i["head"]["Title"]]) for i in issues if i["head"]["Title"] in closed]
+    new = sum(i["head"]["Title"] not in known for i in issues)
+    if opt.cap and len(known) + new > opt.cap:
+        used.append("%d open issues + %d new = %d; open_issues of tools/profile is %d" % (len(known), new, len(known) + new, opt.cap))
+    if used:
+        sys.exit("tools/publish-issues: nothing was published\n  " + "\n  ".join(used))
+    wanted = [opt.milestone] * (bool(opt.milestone) and any(not i.get("later") and not i["head"].get("Milestone") for i in issues)) + [i["head"]["Milestone"] for i in issues if i["head"].get("Milestone")]
+    for milestone in dict.fromkeys(m for m in wanted if m not in milestones):
+        due = (opt.due or {}).get(milestone) or (datetime.date.today() + datetime.timedelta(days=opt.wave_days or 14)).isoformat()
+        print("milestone %s: %s, due %s" % (milestone, "to create" if opt.dry_run else "created", due))
+        opt.dry_run or gh("api", api + "milestones", "-f", "title=" + milestone, "-f", "due_on=%sT23:59:59Z" % due)
+    number = {}
+    for count, issue in enumerate(issues, 1):
+        head, slug = issue["head"], issue["slug"]
+        milestone, url = head.get("Milestone") or (None if issue.get("later") else opt.milestone), None
+        if head["Title"] in known:
+            number[slug] = known[head["Title"]]
+            print("skip  #%d  %s  (an open issue has this title)  <- %s" % (number[slug], head["Title"], slug))
+            url = "https://github.com/%s/issues/%d" % (opt.repo, number[slug]) if opt.repo else None
+        elif opt.dry_run:
+            number[slug] = 0
+            facts = [milestone or "no milestone", "lane " + head.get("Lane", "-"), head.get("Type", "no type")] + split(head.get("Labels")) + ["lock " + l for l in split(head.get("Locks"))]
+            print("%2d. %s  [%s]  depends on: %s  <- %s" % (count, head["Title"], ", ".join(facts), ", ".join(issue["deps"]) or "nothing", slug))
+        else:
+            with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as f:
+                f.write(body(issue, number)); f.flush()
+                cmd = ["issue", "create", *repo, "--title", head["Title"], "--body-file", f.name]
+                cmd += ["--milestone", milestone] if milestone else []
+                cmd += ["--type", head["Type"]] if head.get("Type") else []
+                for label in split(head.get("Labels")):
+                    cmd += ["--label", label]
+                url = gh(*cmd).strip().splitlines()[-1]
+            number[slug] = int(url.rsplit("/", 1)[1])
+            print("new   #%d  %s  <- %s" % (number[slug], head["Title"], slug))
+        if opt.project and url and not opt.dry_run:  # also for a skipped issue: both calls are safe to repeat
+            gh("project", "item-add", str(opt.project), "--owner", owner, "--url", url)
+            if head.get("Lane"):
+                gh("project", "item-edit", str(opt.project), "--owner", owner, "--url", url, "--field", "Lane", "--value", split(head["Lane"])[0])
+    return number
+
+def self_test():
+    calls, made = [], []
+    listed = [{"number": 7, "title": "Old one", "state": "OPEN"}, {"number": 5, "title": "Close v0.0", "state": "CLOSED"}]
+    def fake_gh(*args):
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return json.dumps(listed)
+        if args[0] == "api" and len(args) == 2:
+            return '[{"title": "v0.0"}]'
+        if args[:2] == ("issue", "create"):
+            made.append(pathlib.Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8"))
+            return "https://github.com/o/r/issues/%d\n" % (20 + len(made))
+        return ""
+    box = "\n- [ ] `x` exits 0\n"
+    boxes = box + "- [ ] `y` exits 0\n- [ ] `z` exits 0\n"
+    files = {"b-reader": "Title: Reader\nType: Task\nLane: io\nDepends on: a-format, old, #3\n\n**Goal.** Read. See #a-format and #3, not docs/spec.md#a-format." + boxes,
+             "a-format": "Title: Format\nType: Feature\nLabels: critical, pull-ahead\nMilestone: v0.2\nLocks: format\n\n**Goal.** Write." + boxes,
+             "old": "Title: Old one\nLane: io\n\nBody." + boxes,
+             "c-board": "Title: Flash the board\nLabels: needs-owner\n\nDo." + box,
+             "close": "Title: Close v0.1\nLabels: needs-owner\nLocks: plan\nDepends on: *\n\nClose." + box,
+             "idea": "Title: An idea\nLabels: later\n\nFrom a sweep, 2026-12-09.\n"}
+    with tempfile.TemporaryDirectory() as tmp:
+        for slug, text in files.items():
+            pathlib.Path(tmp, slug + ".md").write_text(text, encoding="utf-8")
+        issues = [parse(p) for p in sorted(pathlib.Path(tmp).glob("*.md"))]
+        check(issues, ["io"])
+        issues = order(issues, "v0.1")
+        opt = argparse.Namespace(repo="o/r", owner=None, milestone="v0.1", project=3, dry_run=False, cap=6, due={"v0.1": "2026-01-09"}, wave_days=14)
+        number = publish(issues, opt, fake_gh)
+        assert [i["slug"] for i in issues] == ["c-board", "a-format", "old", "b-reader", "idea", "close"], [i["slug"] for i in issues]
+        assert number == {"c-board": 21, "a-format": 22, "old": 7, "b-reader": 23, "idea": 24, "close": 25}, number
+        assert made[1] == "Locks: format\n\n**Goal.** Write." + boxes and made[4] == "Locks: plan\nDepends on: #23, #21, #7\n\nClose." + box, made
+        idea = next(c for c in calls if c[:2] == ("issue", "create") and "An idea" in c)
+        assert "--milestone" not in idea and idea[-2:] == ("--label", "later"), idea  # a later issue: no milestone
+        assert made[2] == "Lane: io\nDepends on: #22, #7, #3\n\n**Goal.** Read. See #22 and #3, not docs/spec.md#a-format." + boxes, made[2]
+        created = [c[3:] for c in calls if c[0] == "api" and len(c) == 6]
+        later = (datetime.date.today() + datetime.timedelta(days=14)).isoformat()
+        assert created == [("title=v0.1", "-f", "due_on=2026-01-09T23:59:59Z"), ("title=v0.2", "-f", "due_on=%sT23:59:59Z" % later)], created
+        create = next(c for c in calls if c[:2] == ("issue", "create") and "Format" in c)
+        assert create[8:] == ("--milestone", "v0.2", "--type", "Feature", "--label", "critical", "--label", "pull-ahead"), create
+        edits = [c[6] for c in calls if c[:2] == ("project", "item-edit")]
+        assert edits == ["https://github.com/o/r/issues/7", "https://github.com/o/r/issues/23"], edits  # the skipped issue too
+        for change, want in ((lambda: setattr(opt, "cap", 4), "1 open issues + 5 new = 6"), (lambda: files.update(close=files["close"].replace("v0.1", "v0.0")), "closed #5")):
+            change()
+            pathlib.Path(tmp, "close.md").write_text(files["close"], encoding="utf-8")
+            try:
+                publish(order([parse(p) for p in sorted(pathlib.Path(tmp).glob("*.md"))], "v0.1"), opt, fake_gh)
+                raise AssertionError("no refusal: " + want)
+            except SystemExit as error:
+                assert want in str(error), error
+            opt.cap = 6
+        try:
+            check([{"slug": "x", "head": {"Title": "X", "Type": "Epic", "Labels": "big", "Lane": "moon"}, "body": "no box"},
+                   {"slug": "y", "head": {"Title": "Y"}, "body": box}, {"slug": "w", "head": {"Title": "W", "Labels": "later"}, "body": box}, {"slug": "z", "head": {"Title": "Hardening v0.1: io", "Lane": "io"}, "body": box}],
+                  ["io"], lanes_of("## Lanes\n| Lane | Paths | Owns | Critical |\n|---|---|---|---|\n| io | x | none | yes |\n| ui | y | none | no |\n", True))
+            raise AssertionError("no refusal")
+        except SystemExit as error:
+            assert all(w in str(error) for w in ("Epic", "big", "moon", "0 boxes; this issue has 3 to 6", "y: 1 boxes", "z: lane 'io' is critical", "w: a later issue has no box")), error
+    print("self-test ok (fake gh: 5 issues created, a later one with no milestone, 1 skipped, 2 milestones created in order, 3 refusals)")
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("dir", nargs="?", help="the folder of issue files")
+    ap.add_argument("--milestone", help="the milestone of a file with no Milestone line")
+    ap.add_argument("--project", type=int, help="number of the Project (default: tools/project.json)")
+    ap.add_argument("--owner", help="owner of the Project (default: the owner of --repo, or @me)")
+    ap.add_argument("--repo", help="OWNER/REPO (default: the repository of the current directory)")
+    ap.add_argument("--dry-run", action="store_true", help="change nothing; print what a run does")
+    ap.add_argument("--self-test", action="store_true", help="offline test with a fake gh")
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    files = sorted(pathlib.Path(opt.dir or "").glob("*.md")) if opt.dir else []
+    if not files:
+        sys.exit("tools/publish-issues: no .md file in %r" % opt.dir)
+    run = subprocess.run([str(pathlib.Path(__file__).resolve().parent / "profile"), "--json"], capture_output=True, text=True)
+    prof = json.loads(run.stdout) if run.returncode == 0 else sys.exit("tools/publish-issues: tools/profile failed: " + run.stderr.strip())
+    opt.cap, opt.wave_days, opt.project = prof["open_issues"], prof["wave_days"], opt.project if opt.project is not None else prof["project"]
+    roadmap = pathlib.Path("ROADMAP.md").read_text(encoding="utf-8") if os.path.exists("ROADMAP.md") else ""
+    opt.due = dict(re.findall(r"^## Exit criteria of (\S+), due (\d{4}-\d{2}-\d{2})", roadmap, re.M))
+    if opt.project and not opt.repo:
+        opt.repo = real_gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
+    issues = [parse(p) for p in files]
+    check(issues, lanes_of(roadmap), lanes_of(roadmap, critical=True) if prof["stakes"] == "high" else ())
+    publish(order(issues, opt.milestone), opt, real_gh)
+
+if __name__ == "__main__":
+    main()

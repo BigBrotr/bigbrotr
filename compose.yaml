@@ -1,0 +1,39 @@
+# Development stack on the development VM: the two engines that the tests, the full gate and the v0.1 tracer use.
+# The roles (migrate, collect, ...) join this file with their v0.1 issues; the release compose.yaml is built from
+# deploy/ (docs/spec/deploy.md). Ports bind to 127.0.0.1 only. A fixed project name, so that a gate in a clean
+# checkout finds the running engines instead of starting a second pair.
+#   docker compose up -d --wait clickhouse postgres
+name: bigbrotr-dev
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8
+    ports: ["127.0.0.1:18123:8123", "127.0.0.1:19000:9000"]
+    environment:
+      CLICKHOUSE_USER: bigbrotr
+      CLICKHOUSE_PASSWORD: bigbrotr   # a development value: never used outside this VM
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes: ["clickhouse:/var/lib/clickhouse"]
+    ulimits: {nofile: {soft: 262144, hard: 262144}}
+    mem_limit: 8g
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--user", "bigbrotr", "--password", "bigbrotr", "-q", "SELECT 1"]
+      interval: 2s
+      retries: 60
+
+  postgres:
+    image: postgres:18
+    ports: ["127.0.0.1:15432:5432"]
+    environment:
+      POSTGRES_USER: bigbrotr
+      POSTGRES_PASSWORD: bigbrotr     # a development value: never used outside this VM
+    volumes: ["postgres:/var/lib/postgresql"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "bigbrotr"]
+      interval: 2s
+      retries: 60
+
+volumes:
+  clickhouse:
+  postgres:

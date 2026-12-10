@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Merge the ready PRs as one train: dev plus the PRs, the full gate once on the result, merge in that order.
+
+usage: tools/merge-train [--max N] [--owner N] [--steps] [--self-test]
+
+Trusted authors: the owner of tools/project.json and the login of gh. A PR from a fork, or by another author, is
+not seen at all (the gate would run its code on this host); a comment by another author counts for nothing.
+The step of each open PR into dev, in this order (--steps prints them as JSON; tools/status shows them):
+  review  no trusted comment starts with "Review:", and it is a draft; a "Plan ..." draft (at scale small only
+          when it changes DECISIONS.md or docs/ARCHITECTURE.md); it closes or refers to ("Refs #N") an issue with
+          the label critical; or, at stakes normal, it changes an owner's path that is not protected (tools/profile).
+          With review "every" (tools/profile): every PR that is not a "Plan ..." PR, and a PR whose last "Review:" is a
+          must-fix with a commit after it (the fix is reviewed again).
+  owner   a "Plan ..." draft after its review: the owner reads it, publishes the wave, makes it ready.
+  blocked a fix is due and four comments started one already (round 4): the closing issue gets the label blocked
+          and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
+          rounds go on, from round 4 with the escalation model (tools/status).
+  fix     the status gate/full failed on its head; or the last "Review:" comment is a must-fix and no commit came
+          after it; or a box of the body is open and names no open issue (#N). round = the comments that started a
+          fix (a must-fix review, a drop by the train); at round 3 the fix runs with the deep model.
+  owner   it changes a protected path ("protected" of tools/profile, by stakes): it trains only by
+          "tools/merge-train --owner N", which the settings deny to an agent.
+  wait    stakes high, a reporter issue (RED, as tools/next) is open, this PR closes or refers to a critical issue
+          and does not close the reporter issue. A red dev stops nothing else: main waits at the last green commit.
+  train   every other PR: ready. Oldest first, all of them (--max caps). A draft is made ready before its merge.
+0. Run tools/promote (main moves to the newest commit of dev with a green hosted run), then "tools/longrun start"
+   when that file exists. Their failure stops nothing.
+1. Fetch. Build the train in a temporary worktree: origin/dev, then the squash of each ready PR.
+   A PR that does not apply is dropped: status failure, "conflict in the train", and a PR comment.
+2. Run the gate once on the train: $GATE <commit> (default: tools/gate full --no-status). A train whose tree
+   passed before (.git/green-trees) is not gated again.
+3. Red: run the gate on origin/dev alone. Red there too: drop nothing, print the log, exit 3.
+   Green there: halve. Gate dev plus the first half; green: keep it, then settle the second half on top of it;
+   red: settle that half the same way. A single PR that turns the gate red is dropped: status failure, "gate red
+   in the train", and the end of the log as a PR comment. One bad PR in n costs about log2(n) more gates.
+   No PR red in the end: the line "flaky".
+4. Write the status success on the head of each PR that is left; merge them in order with
+   gh pr merge --squash. Then the tree of origin/dev must equal the tree of the train: exit 1 if not.
+   The linked worktree and the local branch of each merged PR are removed, but never the worktree this
+   script runs in. A checkout on dev then follows origin/dev, fast-forward only: exit 4 when it cannot.
+Log: the train, gate, dropped, merged, fix, flaky and blocked lines go to .git/loop.log; tools/profile reads them.
+Tested by --self-test, in a temporary directory: the steps, the trust filter, the git path, halving, the two
+failure paths and the gh calls against a fake gh. Not tested until a project runs it: GitHub itself.
+"""
+import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
+
+FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,closingIssuesReferences,comments,commits,files,"
+          "author,isCrossRepository")
+OWNER_PATHS = ("tests/acceptance", ".claude", ".github", "tools")  # tools/profile "owner_paths" and "protected" are the home
+CAUSE = ("Review: must-fix", "The merge train dropped this PR")  # a comment that starts a fix round
+REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}  # the logins of hosted CI
+
+def run(*cmd, cwd=None, check=True):
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        sys.exit("tools/merge-train: %s failed: %s" % (" ".join(cmd), (p.stderr or p.stdout).strip()))
+    return p
+
+def git(*args, cwd):
+    return run("git", *args, cwd=cwd).stdout.strip()
+
+def login(x):
+    return ((x or {}).get("author") or {}).get("login", "")
+
+def red_issue(i, trusted):
+    """A reporter issue: the title ends in " failed" and hosted CI or a trusted login (tools/longrun) wrote it."""
+    return i["title"].strip().endswith(" failed") and (login(i) in REPORTERS or login(i) in trusted)
+
+def under(path, dirs):
+    return any(path == d or path.startswith(d + "/") for d in dirs)
+
+def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stakes="high", scale="medium", protected=OWNER_PATHS,
+          review="risk"):
+    """One row per open PR, oldest first. critical: the open issues with that label; red: the open reporter issues;
+    approved: the PRs that the owner sends to the train (--owner); open_issues: every open issue number (None: not
+    checked); trusted: the logins whose PRs and comments count (None: all, for the self-test of the git path)."""
+    rows, red = [], list(red or [])
+    ok = lambda x: trusted is None or login(x) in trusted
+    for p in sorted(prs, key=lambda p: p["createdAt"]):
+        if p.get("isCrossRepository") or not ok(p):
+            continue
+        body, comments = p.get("body") or "", [c for c in p.get("comments") or [] if ok(c)]
+        closes = [c["number"] for c in p.get("closingIssuesReferences") or []]
+        refers = [int(n) for n in re.findall(r"(?i)\brefs?\s+#(\d+)", body)]
+        gate = next((c.get("state", "").lower() for c in p.get("statusCheckRollup") or [] if c.get("context") == "gate/full"), "none")
+        reviews = [c for c in comments if (c.get("body") or "").startswith("Review:")]
+        last = reviews[-1] if reviews else None
+        pushed = bool(last) and max([c.get("committedDate") or "" for c in p.get("commits") or []] + [""]) > (last.get("createdAt") or "")
+        plan = p["title"].startswith("Plan ")  # a must-fix on a plan PR is the owner's decision, not a fixer's
+        must = bool(last) and last["body"].startswith("Review: must-fix") and not pushed and not plan
+        rounds = sum((c.get("body") or "").startswith(CAUSE) for c in comments)
+        named = lambda l: [int(n) for n in re.findall(r"#(\d+)", l)]
+        open_box = not plan and any(re.match(r"\s*- \[ \]", l) and not any(open_issues is None or n in open_issues for n in named(l))
+                                    for l in body.splitlines())
+        files = [f["path"] for f in p.get("files") or []]
+        guarded = any(under(f, protected) for f in files)
+        owners = any(under(f, OWNER_PATHS) for f in files) and stakes == "normal"
+        freeze = any(f in ("DECISIONS.md", "docs/ARCHITECTURE.md") for f in files)
+        critical_pr = bool(set(closes + refers) & set(critical))
+        wants = (p["isDraft"] and (not plan or scale != "small" or freeze)) or critical_pr or (owners and not guarded)
+        every = review == "every"
+        fix = "gate failure" if gate in ("failure", "error") else "must-fix" if must else "box names no open issue" if open_box else ""
+        again = every and not plan and bool(last) and last["body"].startswith("Review: must-fix") and pushed
+        step = ("review" if not reviews and (wants or (every and not plan)) or again else
+                "owner" if plan and p["isDraft"] else
+                "blocked" if fix in ("gate failure", "must-fix") and rounds >= 4 and not every else
+                "fix" if fix else
+                "owner" if guarded and p["number"] not in approved else
+                "wait" if stakes == "high" and critical_pr and red and not set(red) & set(closes) else "train")
+        rows.append({"number": p["number"], "step": step, "gate": gate, "closes": closes, "title": p["title"], "head": p["headRefOid"],
+                     "draft": p["isDraft"], "reason": fix or ("protected path" if step == "owner" and not plan else ""), "round": rounds})
+    return rows
+
+def profile():
+    p = run(os.path.join("tools", "profile"), "--json")
+    return json.loads(p.stdout)
+
+def trusted_logins(prof):
+    me = run("gh", "api", "user", "--jq", ".login", check=False).stdout.strip()
+    return {x for x in (prof.get("owner"), me) if x}
+
+def open_prs(approved=()):
+    prof = profile()
+    trusted = trusted_logins(prof)
+    # 40: commits and their authors make GitHub count about 10,500 nodes per PR; the limit is 500,000 (100 failed)
+    prs = json.loads(run("gh", "pr", "list", "--state", "open", "--base", "dev", "--limit", "40", "--json", FIELDS).stdout)
+    issues = json.loads(run("gh", "issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title,labels,author").stdout)
+    has = lambda i, name: any(l["name"] == name for l in i.get("labels") or [])
+    open_prs.blocked = {i["number"] for i in issues if has(i, "blocked")}
+    red = [i["number"] for i in issues if red_issue(i, trusted)]
+    return steps(prs, [i["number"] for i in issues if has(i, "critical")], red, approved, {i["number"] for i in issues}, trusted,
+                 prof["stakes"], prof["scale"], prof["protected"], prof.get("review", "risk"))
+
+def log(repo, line, quiet=False):
+    """Print a line and add it to .git/loop.log, which tools/profile and tools/signs read."""
+    quiet or print(line)
+    path = os.path.join(repo, git("rev-parse", "--git-common-dir", cwd=repo), "loop.log")
+    with open(path if os.path.isabs(path) else os.path.join(repo, path), "a") as f:
+        f.write(line + "\n")
+
+def logged(repo):
+    path = os.path.join(repo, git("rev-parse", "--git-common-dir", cwd=repo), "loop.log")
+    return open(path, errors="replace").read().splitlines()[-3000:] if os.path.exists(path) else []
+
+def stamp(repo):
+    log(repo, "--- %s train" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), quiet=True)
+
+def record(repo, rows, blocked):
+    """A fix line once per PR and head (tools/profile counts them); the label blocked and a rewrite line once per issue."""
+    seen, first = set(logged(repo)), True
+    for r in rows:
+        line = "fix #%d %s" % (r["number"], r["head"][:9])
+        if r["step"] in ("fix", "blocked") and line not in seen:
+            first and stamp(repo); first = False
+            log(repo, line)
+        for n in r["closes"] if r["step"] == "blocked" else []:
+            if n not in blocked:
+                run("gh", "issue", "edit", str(n), "--add-label", "blocked")
+                run("gh", "issue", "comment", str(n), "--body", "rewrite: PR #%d failed %d fix rounds (%s). Rewrite or split this issue: "
+                    "the next plan PR, or a Plan restructure, does it." % (r["number"], r["round"], r["reason"]))
+                log(repo, "blocked #%d: PR #%d after %d rounds" % (n, r["number"], r["round"]))
+
+def add(wt, car):
+    """Squash one car onto the train. False when it does not apply."""
+    if run("git", "merge", "--squash", car["head"], cwd=wt, check=False).returncode != 0:
+        git("reset", "--hard", cwd=wt)
+        return False
+    run("git", "commit", "--quiet", "-m", car["title"], cwd=wt, check=False)  # nothing to commit: already in dev
+    return True
+
+def green_trees(repo):
+    return os.path.join(repo, git("rev-parse", "--git-common-dir", cwd=repo), "green-trees")
+
+def gate(repo, wt, what, reuse=True):
+    """(green, the end of the log, seconds). A tree of a train that passed before is green with no run; dev alone
+    always runs, because it asks whether the host or a flaky test turns a green tree red."""
+    tree, path = git("rev-parse", "HEAD^{tree}", cwd=wt), green_trees(repo)
+    if reuse and os.path.exists(path) and tree in open(path).read().split():
+        log(repo, "gate: green, tree seen before (%s)" % what)
+        return True, "", 0
+    start = time.time()
+    cmd = "%s %s" % (os.environ.get("GATE", "tools/gate full --no-status"), git("rev-parse", "HEAD", cwd=wt))
+    p = subprocess.run(cmd, shell=True, cwd=repo, capture_output=True, text=True)
+    log(repo, "gate: %s in %ds (%s)" % ("green" if p.returncode == 0 else "red", time.time() - start, what))
+    if p.returncode == 0:
+        with open(path, "a") as f:
+            f.write(tree + "\n")
+    return p.returncode == 0, (p.stdout + p.stderr)[-1500:], int(time.time() - start)
+
+def build(repo, cars, drop):
+    """Return (the cars that stay, the commit of the train, gate seconds), or the log when dev itself is red."""
+    with tempfile.TemporaryDirectory() as tmp:
+        wt = os.path.join(tmp, "train")
+        git("worktree", "add", "--quiet", "--detach", wt, "origin/dev", cwd=repo)
+        def lay(cars):  # origin/dev plus the squash of each car; a car that no longer applies is dropped
+            git("reset", "--quiet", "--hard", "origin/dev", cwd=wt)
+            laid = []
+            for car in cars:
+                laid.append(car) if add(wt, car) else drop(car, "conflict in the train", "")
+            return laid
+        reds = {}  # tree -> log: a tree that was red in this train is not gated twice
+        def check(what):
+            tree = git("rev-parse", "HEAD^{tree}", cwd=wt)
+            if tree not in reds:
+                ok, text, _ = gate(repo, wt, what)
+                if ok:
+                    return True, ""
+                reds[tree] = text
+            return False, reds[tree]
+        def settle(kept, cars, red=None):  # the cars of `cars` that pass on top of `kept`, by halving
+            if not cars:
+                return []
+            if red is None:
+                laid = lay(kept + cars)
+                cars = [c for c in cars if c in laid]
+                if not cars:
+                    return []
+                ok, settle.log = check("up to " + cars[-1]["name"])
+                red = not ok
+            if not red:
+                return cars
+            if len(cars) == 1:
+                drop(cars[0], "gate red in the train", settle.log)
+                return []
+            half = len(cars) // 2
+            left = settle(kept, cars[:half])
+            return left + settle(kept + left, cars[half:])
+        try:
+            kept = lay(cars)
+            ok, settle.log, secs = gate(repo, wt, "train of %d" % len(kept)) if kept else (True, "", 0)
+            if not ok:  # the whole train is not put in reds: a train that is green PR by PR is "flaky"  # the failure path: dev alone, then halving
+                git("reset", "--quiet", "--hard", "origin/dev", cwd=wt)
+                base_ok, base_log, _ = gate(repo, wt, "dev alone", reuse=False)
+                if not base_ok:
+                    return base_log
+                cars, kept = kept, settle([], kept, red=True)
+                if len(kept) == len(cars) > 1:
+                    log(repo, "flaky: the train of %d was red, then green PR by PR" % len(cars))
+                lay(kept)
+            return kept, git("rev-parse", "HEAD", cwd=wt), secs
+        finally:
+            run("git", "worktree", "remove", "--force", wt, cwd=repo, check=False)
+
+def cleanup(repo, heads):
+    """Remove the linked worktree and the local branch that stand on the head of a merged PR. Not the one this script runs in."""
+    for block in git("worktree", "list", "--porcelain", cwd=repo).split("\n\n")[1:]:
+        f = dict(l.split(" ", 1) for l in block.splitlines() if " " in l)
+        if f.get("HEAD") in heads and os.path.realpath(f["worktree"]) != os.path.realpath(repo):
+            run("git", "worktree", "remove", "--force", f["worktree"], cwd=repo, check=False)
+            if f.get("branch"):
+                run("git", "branch", "-D", f["branch"].replace("refs/heads/", ""), cwd=repo, check=False)
+
+def status(car, state, text):
+    run("gh", "api", "repos/{owner}/{repo}/statuses/" + car["head"], "-f", "state=" + state, "-f", "context=gate/full", "-f", "description=" + text)
+
+def train(repo, cars, local=False):
+    """local (the self-test only): the cars are branches of origin, and the train lands with a push."""
+    def drop(car, reason, text):
+        log(repo, "dropped %s: %s" % (car["name"], reason))
+        if not local:
+            status(car, "failure", reason)  # the comment gives the fixer its reason
+            run("gh", "pr", "comment", str(car["number"]), "--body", "The merge train dropped this PR: %s." % reason + ("\n\n```\n%s\n```" % text if text else ""))
+    if not cars:
+        return print("train: empty") or 0
+    stamp(repo)
+    log(repo, "train: " + " ".join(c["name"] for c in cars))
+    built = build(repo, cars, drop)
+    if isinstance(built, str):
+        print("the gate is red on dev itself; no PR was dropped\n" + built)
+        return 3
+    kept, tip, secs = built
+    if not kept:
+        return print("nothing to merge") or 0
+    if local:
+        git("push", "--quiet", "origin", tip + ":refs/heads/dev", cwd=repo)
+    for car in kept if not local else []:
+        status(car, "success", "green in the train %s, %ds" % (tip[:9], secs))
+        car.get("draft") and run("gh", "pr", "ready", str(car["number"]))
+        run("gh", "pr", "merge", str(car["number"]), "--squash", "--match-head-commit", car["head"])
+    git("fetch", "--quiet", "origin", "dev", cwd=repo)
+    same = git("rev-parse", "origin/dev^{tree}", cwd=repo) == git("rev-parse", tip + "^{tree}", cwd=repo)
+    cleanup(repo, {git("rev-parse", c["head"], cwd=repo) for c in kept})
+    log(repo, "merged: %s; dev = %s%s" % (" ".join(c["name"] for c in kept), git("rev-parse", "--short", "origin/dev", cwd=repo),
+                                         "" if same else "; ERROR: the tree of dev is not the tree that passed the gate"))
+    return 0 if same else 1
+
+def cars_of(rows, limit):
+    cars = [dict(r, name="#%d" % r["number"], title="%s (#%d)" % (r["title"], r["number"])) for r in rows if r["step"] == "train"]
+    return cars[:limit] if limit else cars
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import os, subprocess, sys
+a, tmp = sys.argv[1:], os.environ["FAKE"]
+open(tmp + "/calls", "a").write(" ".join(a).split("\n")[0] + "\n")
+if a[:2] == ["pr", "merge"]:  # what GitHub does: the squash of the head onto dev
+    m = tmp + "/m"
+    for c in (["fetch", "-q", "origin", "dev"], ["worktree", "add", "-q", "--detach", m, "origin/dev"], ["-C", m, "merge", "-q", "--squash", a[-1]],
+              ["-C", m, "commit", "-qm", "pr " + a[2]], ["-C", m, "push", "-q", "origin", "HEAD:dev"], ["worktree", "remove", "--force", m]):
+        subprocess.run(["git"] + c, check=True, capture_output=True)
+'''
+
+def self_test():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = os.path.realpath(tmp)
+        os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
+                          GATE="sh %s" % os.path.join(tmp, "gate.sh"), FAKE=tmp, PATH=tmp + os.pathsep + os.environ["PATH"])
+        with open(os.path.join(tmp, "gate.sh"), "w") as f:  # the test gate: red when the commit holds a file named BAD
+            f.write('if git cat-file -e "$1:BAD" 2>/dev/null; then echo "BAD is in the tree"; exit 1; fi\n')
+        with open(os.path.join(tmp, "gh"), "w") as f:
+            f.write(FAKE_GH)
+        os.chmod(os.path.join(tmp, "gh"), 0o755)
+        origin, work = os.path.join(tmp, "origin.git"), os.path.join(tmp, "work")
+        run("git", "init", "--quiet", "--bare", "-b", "dev", origin)
+        run("git", "clone", "--quiet", origin, work)
+        os.chdir(work)
+        def commit(branch, name, text, pull=None):
+            git("switch", "--quiet", "-c", branch, "origin/dev", cwd=work) if branch != "dev" else git("switch", "--quiet", "-C", "dev", cwd=work)
+            with open(os.path.join(work, name), "w") as f:
+                f.write(text)
+            git("add", ".", cwd=work); git("commit", "--quiet", "-m", branch, cwd=work)
+            git("push", "--quiet", "origin", branch, *(["%s:refs/pull/%d/head" % (branch, pull)] if pull else []), cwd=work)
+            return git("rev-parse", "HEAD", cwd=work)
+        commit("dev", "f.txt", "one\n")
+        for branch, name, text in (("good", "g.txt", "g\n"), ("bad", "BAD", "x\n"), ("left", "f.txt", "left\n"), ("right", "f.txt", "right\n")):
+            commit(branch, name, text)
+        git("switch", "--quiet", "dev", cwd=work)
+        git("worktree", "add", "--quiet", os.path.join(tmp, "wt-good"), "good", cwd=work)  # as a worker leaves it
+        print("--- 1. branches: two merge, one fails the gate, one conflicts")
+        code = train(work, [{"name": b, "head": "origin/" + b, "title": b} for b in ("good", "bad", "left", "right")], local=True)
+        files, text = git("ls-tree", "--name-only", "origin/dev", cwd=work).split(), git("show", "origin/dev:f.txt", cwd=work)
+        assert code == 0 and files == ["f.txt", "g.txt"] and text == "left", (code, files, text)
+        assert git("worktree", "list", cwd=work).count("\n") == 0 and "good" not in git("branch", cwd=work), "worktrees or the branch of a merged PR are left"
+        print("--- 2. PRs through a fake gh: #1 merges, #2 fails the gate, #3 waits for its review, #4 conflicts with #1")
+        heads = [commit("p%d" % n, name, "%d\n" % n, pull=n) for n, name in ((1, "h.txt"), (2, "BAD"), (3, "i.txt"), (4, "h.txt"))]
+        git("switch", "--quiet", "dev", cwd=work)
+        prs = [{"number": n, "title": "p%d" % n, "isDraft": False, "headRefOid": heads[n - 1], "createdAt": "2026-01-0%d" % n,
+                "statusCheckRollup": [], "closingIssuesReferences": [{"number": 10 + n}], "comments": []} for n in (1, 2, 3, 4)]
+        rows = steps(prs, critical=[13], red=None)
+        assert [r["step"] for r in rows] == ["train", "train", "review", "train"], rows
+        reviewed = steps([dict(prs[2], comments=[{"body": "Review: no must-fix"}]), dict(prs[0], isDraft=True, title="Plan the wave v0.2")], [13], red=[12])
+        assert [r["step"] for r in reviewed] == ["review", "wait"], reviewed
+        normal = steps([dict(prs[2], comments=[{"body": "Review: no must-fix"}])], [13], red=[12], stakes="normal")
+        assert [r["step"] for r in normal] == ["train"], "stakes normal: a red dev stops nothing"
+        print("--- trust: a fork PR, a stranger's PR and a stranger's review count for nothing")
+        me = {"author": {"login": "o"}}
+        fork, stranger = dict(prs[0], isCrossRepository=True, **me), dict(prs[1], author={"login": "x"})
+        praised = dict(prs[2], comments=[{"body": "Review: no must-fix", "author": {"login": "x"}}], **me)
+        assert [(r["number"], r["step"]) for r in steps([fork, stranger, praised], [13], red=[], trusted={"o"})] == [(3, "review")]
+        assert red_issue({"title": "ci/platforms failed", "author": {"login": "app/github-actions"}}, {"o"})
+        assert not red_issue({"title": "ci/platforms failed", "author": {"login": "x"}}, {"o"}) and not red_issue({"title": "dev is red", **me}, {"o"})
+        print("--- steps: plan PRs, protected paths, critical by Refs, rounds, open boxes")
+        pr = lambda n, **more: dict(prs[0], number=n, createdAt="2026-02-%02d" % n, **more)
+        late = lambda when: {"body": "Review: must-fix\n- x", "createdAt": when}
+        cases = [(pr(1, isDraft=True, title="Plan the wave v0.3"), "review"),
+                 (pr(2, isDraft=True, title="Plan restructure v0.2: late", comments=[{"body": "Review: no must-fix"}]), "owner"),
+                 (pr(3, files=[{"path": ".claude/agents/sweeper.md"}]), "owner"), (pr(4, files=[{"path": "tools"}]), "owner"),
+                 (pr(5, files=[{"path": "toolsets/a.py"}, {"path": "src/tools/x"}]), "train"),
+                 (pr(6, closingIssuesReferences=[], body="Refs #13"), "review"),
+                 (pr(7, comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T09:00:00Z"}]), "fix"),
+                 (pr(8, comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "train"),
+                 (pr(9, body="- [ ] the docs: not done"), "fix"), (pr(10, body="- [ ] the docs: moved to #19\n- [x] a: ok"), "train"),
+                 (pr(11, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
+                     comments=[{"body": "The merge train dropped this PR: gate red"}] * 4), "blocked"),
+                 (pr(12, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")]), "train"),
+                 (pr(13, body="- [ ] the docs: moved to #18"), "fix")]
+        got = steps([c for c, _ in cases], critical=[13], red=None, approved=(4,), open_issues={13, 19})
+        assert [r["step"] for r in got] == [w if c["number"] != 4 else "train" for c, w in cases], got
+        assert got[6]["reason"] == "must-fix" and got[8]["reason"] == "box names no open issue" and got[10]["round"] == 4, got
+        print("--- review every: each PR gets the reviewer, a fixed must-fix is reviewed again, rounds never block")
+        every = [(pr(30), "review"), (pr(31, comments=[{"body": "Review: no must-fix"}]), "train"),
+                 (pr(32, comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "review"),
+                 (pr(33, comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T09:00:00Z"}]), "fix"),
+                 (pr(34, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}], comments=[{"body": "Review: no must-fix"}] +
+                     [{"body": "The merge train dropped this PR: gate red"}] * 4), "fix"),
+                 (pr(35, isDraft=True, title="Plan the wave v0.3", comments=[{"body": "Review: no must-fix"}]), "owner"),
+                 (pr(36, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "train")]
+        got = steps([c for c, _ in every], critical=[], red=None, review="every")
+        assert [r["step"] for r in got] == [w for _, w in every] and got[4]["round"] == 4, got
+        print("--- stakes normal: a tool PR gets the reviewer, then trains; the settings still wait; a small plan PR with no freeze")
+        tool = pr(20, files=[{"path": "tools/next"}])
+        prot = lambda **more: dict(stakes="normal", protected=["tests/acceptance", ".claude/settings.json", ".claude/hooks", "tools/project.json"], **more)
+        assert [r["step"] for r in steps([tool], [], None, **prot())] == ["review"]
+        assert [r["step"] for r in steps([dict(tool, comments=[{"body": "Review: no must-fix"}])], [], None, **prot())] == ["train"]
+        assert [r["step"] for r in steps([pr(21, files=[{"path": ".claude/settings.json"}], comments=[{"body": "Review: no must-fix"}])], [], None, **prot())] == ["owner"]
+        small = pr(22, isDraft=True, title="Plan the wave v0.3", files=[{"path": "plan/wave/a.md"}])
+        assert [r["step"] for r in steps([small], [], None, scale="small")] == ["owner"], "no freeze at scale small: no plan review"
+        assert [r["step"] for r in steps([dict(small, files=[{"path": "DECISIONS.md"}])], [], None, scale="small")] == ["review"]
+        git("fetch", "--quiet", "origin", "dev", "pull/1/head", "pull/2/head", "pull/4/head", cwd=work)
+        here = os.path.join(tmp, "wt-here")  # a worker runs the train from the worktree of its merged PR: it stays
+        git("worktree", "add", "--quiet", "--detach", here, heads[0], cwd=work)
+        code = train(here, cars_of(rows, 4))
+        calls = open(os.path.join(tmp, "calls")).read().splitlines()
+        want = ["api repos/{owner}/{repo}/statuses/%s -f state=failure -f context=gate/full -f description=conflict in the train" % heads[3],
+                "pr comment 4 --body The merge train dropped this PR: conflict in the train.",
+                "api repos/{owner}/{repo}/statuses/%s -f state=failure -f context=gate/full -f description=gate red in the train" % heads[1],
+                "pr comment 2 --body The merge train dropped this PR: gate red in the train.", "pr merge 1 --squash --match-head-commit " + heads[0]]
+        assert code == 0 and all(w in calls for w in want) and len(calls) == 6 and "state=success" in calls[4], calls
+        assert git("ls-tree", "--name-only", "origin/dev", cwd=work).split() == ["f.txt", "g.txt", "h.txt"] and os.path.isdir(here)
+        print("--- 3. the gate is red on dev itself: nothing is dropped")
+        os.environ["GATE"] = "false"
+        code = train(work, cars_of(steps(prs[2:3], [], None), 4))
+        assert code == 3 and len(open(os.path.join(tmp, "calls")).read().splitlines()) == 6, code
+        print("--- 4. a train that is red once and green PR by PR: both merge, the line flaky")
+        for branch, name in (("q1", "q1.txt"), ("q2", "q2.txt")):
+            commit(branch, name, "q\n")
+        git("switch", "--quiet", "dev", cwd=work); open(os.path.join(tmp, "once"), "w").close()
+        os.environ["GATE"] = "sh -c 'test ! -e %s/once || { rm %s/once; exit 1; }'" % (tmp, tmp)
+        code = train(work, [{"name": b, "head": "origin/" + b, "title": b} for b in ("q1", "q2")], local=True)
+        text = open(os.path.join(work, ".git", "loop.log")).read()
+        assert code == 0 and "flaky: the train of 2 was red" in text and "merged: q1 q2" in text and "\n--- " in text, text
+        print("--- 5. halving: six PRs, two bad: four merge")
+        os.environ["GATE"] = "sh %s" % os.path.join(tmp, "gate.sh")
+        for n in range(1, 7):
+            commit("z%d" % n, "BAD" if n in (2, 5) else "z%d.txt" % n, "x\n")
+        git("switch", "--quiet", "dev", cwd=work)
+        code = train(work, [{"name": "z%d" % n, "head": "origin/z%d" % n, "title": "z%d" % n} for n in range(1, 7)], local=True)
+        text = open(os.path.join(work, ".git", "loop.log")).read().split("train: z1")[1]
+        assert code == 0 and "merged: z1 z3 z4 z6" in text and "dropped z2" in text and "dropped z5" in text, text
+    print("self-test ok")
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--max", type=int, default=0, help="at most N PRs per train (default: all)")
+    ap.add_argument("--owner", type=int, action="append", default=[], metavar="N", help="the owner sends PR N, which changes a protected path, to the train")
+    ap.add_argument("--steps", action="store_true", help="print the step of each open PR as JSON; merge nothing")
+    ap.add_argument("--self-test", action="store_true", help="run trains against a bare repository and a fake gh in a temporary directory")
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    os.chdir(git("rev-parse", "--show-toplevel", cwd="."))
+    if not opt.steps:  # --steps is read-only: tools/status calls it
+        p = run(os.path.join("tools", "promote"), check=False)
+        out = (p.stdout + p.stderr).strip()
+        print(out) if "promote: main" not in out or "current" in out else (stamp("."), log(".", out))
+        if os.path.exists(os.path.join("tools", "longrun")):
+            run(os.path.join("tools", "longrun"), "start", check=False)
+    rows = open_prs(opt.owner)
+    if opt.steps:
+        return print(json.dumps(rows))
+    record(".", rows, open_prs.blocked)
+    cars = cars_of(rows, opt.max)
+    git("fetch", "--quiet", "origin", "dev", *["pull/%d/head" % c["number"] for c in cars], cwd=".")
+    code = train(os.getcwd(), cars)
+    if run("git", "symbolic-ref", "--short", "HEAD", check=False).stdout.strip() == "dev" and \
+            run("git", "merge", "--ff-only", "--quiet", "origin/dev", check=False).returncode:
+        print("the checkout cannot follow dev: the run stops (docs/LOOP.md)")
+        code = code or 4
+    sys.exit(code)
+
+if __name__ == "__main__":
+    main()

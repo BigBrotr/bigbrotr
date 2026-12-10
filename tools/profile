@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""The profile of the project: three parameters, what each one sets, and how many workers may run now.
+
+usage: tools/profile                       the values, the row of each parameter, the workers and the reason
+       tools/profile --json                the same as JSON: tools/next, tools/merge-train, tools/status, tools/signs
+                                           and tools/publish-issues read it
+       tools/profile --apply               write model and effort into .claude/agents/*.md and .claude/settings.json
+       tools/profile --check [--offline]   the caps, the front matter, warnings; exit 1 on a failure
+       tools/profile --measure-host        tools/gate full in 1..lanes clean checkouts at once; writes host_slots
+       tools/profile --matrix              the matrix as Markdown (docs/0-profile.md of the playbook holds the same)
+       tools/profile --self-test
+
+tools/project.json is the owner's choice, read as committed: a working copy that differs from HEAD is refused.
+  scale        small | medium | large   issues of the whole release train: up to about 50, up to about 300, more
+  budget       low | mid | high         low: Pro, Team standard; mid: Max, Team premium; high: Ultra
+  stakes       normal | high            high: a silent defect can cost a user what cannot be got back
+  host_slots   full gates this host runs at once, the slowest under twice one alone (--measure-host)
+  open_issues  0 = 10 per lane plus 10; a number replaces it after a measurement
+  project      the number of the GitHub Project, or 0
+  owner        the owner's GitHub login: with the login of gh, the only authors whose PRs and comments the tools trust
+Optional keys (BigBrotr: DECISIONS.md, the process rows):
+  models       role -> "model/effort", over the matrix. Roles: coordinator, deep (planner, reviewer plan mode), review
+               (reviewer pr mode), workers (implementer), sweeper, light, critical (an issue with the label critical),
+               escalation (a fix after three failed rounds, the milestone dogfood). critical and sweeper default to
+               workers, escalation to deep.
+  review       "risk" (default: the playbook) or "every": every PR gets the reviewer, a must-fix is reviewed again after
+               its fix, and fix rounds never block the issue (tools/merge-train).
+  close        the close-pass agents, over the scale row: a list of dogfood, simplify, tests, ci.
+Workers (W): C = min(lanes, the worker ceiling of the budget, host_slots), S = min(C, 3). After a "limit:" line of
+.git/loop.log (tools/tick --limit writes it) the ceiling is 2 lower, at least 1, for 7 days. The window is the last
+10 merged PRs in .git/loop.log, which tools/merge-train writes. Signals: (a) more than 2 conflicts; (b) under 70% of
+the PRs merged with no drop by the train; (c) the median gate time of the last 10 trains over twice the median of
+the 10 before; (d) more than 1 fix per merged PR. Two or more signals: W = 1. One: W = S - 1, at least 1. None:
+W = S; while READY issues wait, min(C, S + floor((n - 10) / 10)), n = merged PRs since the last drop or fix.
+--check also refuses more memory than the host has: MEM_KB of tools/longrun plus host_slots times the "ulimit -v"
+of LIMIT in tools/gate, over 90% of RAM; not on hosted CI (CI set), whose runners are not this host. The thresholds
+are choices, not measurements.
+"""
+import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VALUES = {"scale": ("small", "medium", "large"), "budget": ("low", "mid", "high"), "stakes": ("normal", "high")}
+KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "owner"}
+OPTIONAL = {"models", "review", "close"}
+ROLES = ("coordinator", "deep", "review", "workers", "sweeper", "light", "critical", "escalation")
+MODEL = re.compile(r"(opus|sonnet|haiku|fable)/(low|medium|high|xhigh|max)")
+MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
+    "scale": {
+        "Study depth; one planner session, one page": (
+            "probe on real data", "+ options table: the simplest and the best-known option, measured",
+            "+ literature for named questions, critical path, feasibility"),
+        "Close pass": (
+            "one sweeper run, code+drift+tests; the owner's run is the dogfood; the retrospective is the \"what slipped\" lines",
+            "reviewer milestone mode (dogfood); sweeper code, sweeper tests; planner retrospective with process numbers",
+            "as medium, + sweeper ci"),
+        "Wave and default due date, days": ("7", "14", "14")},
+    "budget": {
+        "Deep roles: planner, reviewer plan and milestone modes, escalation": ("opus/xhigh", "opus/xhigh", "fable/high"),
+        "Workers: implementer (also fixes), sweeper": ("sonnet/high", "opus/high", "opus/high"),
+        "Light issue: no lane, only the locks docs or plan": ("sonnet/medium", "opus/medium", "opus/medium"),
+        "Worker ceiling": ("1", "3", "6")},
+    "stakes": {
+        "`critical`": ("frozen format, durable state the product cannot rebuild, keys, auth",
+                       "+ every issue of a lane marked critical"),
+        "Reviewer PR mode": ("opus/high", "opus/xhigh"),
+        "A PR waits for the owner when it changes": ("tests/acceptance, .claude/settings.json, .claude/hooks, tools/project.json; "
+                                                     "the other owner's paths get the reviewer", "the owner's paths: tests/acceptance, .claude, .github, tools"),
+        "Done adds, critical lanes": ("-", "oracle or differential check; nightly fuzz per parser; fault injection for durable writes"),
+        "Close pass adds": ("-", "mutants on critical paths changed since the previous tag; a full audit before a release that freezes a format")}}
+FIXED = {"coordinator": "opus/high"}
+ROLE = {"implementer": "workers", "sweeper": "sweeper", "planner": "deep", "reviewer": "review"}
+CLOSE = {"small": ["simplify"], "medium": ["dogfood", "simplify", "tests"], "large": ["dogfood", "simplify", "tests", "ci"]}
+PREFIXES = CLOSE["large"]
+PROTECTED = {"normal": ["tests/acceptance", ".claude/settings.json", ".claude/hooks", "tools/project.json"],
+             "high": ["tests/acceptance", ".claude", ".github", "tools"]}
+OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
+# Every file an agent reads at its start: 700 words; LOOP.md 1,100; a missing ARCHITECTURE.md or LOOP.md is allowed.
+WORDS = {"AGENTS.md": 700, "docs/LOOP.md": 1100, "ROADMAP.md": 1700, "docs/ARCHITECTURE.md": 2000}  # BigBrotr: ROADMAP 1,700 (DECISIONS.md)
+AGENT_WORDS = 700     # each file of .claude/agents/
+OPEN_MILESTONES = 3   # the current one, the next one, one for a pull-ahead issue
+LIMIT_DAYS = 7        # a usage limit lowers the ceiling by 2 for this many days: about one quota week
+STAMP = re.compile(r"^--- (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) (.*)")
+
+
+def cell(param, row, value):
+    return MATRIX[param][row][VALUES[param].index(value)]
+
+
+def load(root):
+    """The committed tools/project.json, or the working copy when it is not committed yet."""
+    path = os.path.join(root, "tools", "project.json")
+    if not os.path.isfile(path):
+        sys.exit("tools/profile: tools/project.json is missing")
+    text = open(path, encoding="utf-8").read()
+    tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "tools/project.json"], cwd=root, capture_output=True).returncode == 0
+    if tracked:
+        head = subprocess.run(["git", "show", "HEAD:./tools/project.json"], cwd=root, capture_output=True, text=True)
+        if head.returncode == 0 and json.loads(head.stdout) != json.loads(text):
+            sys.exit("tools/profile: tools/project.json differs from HEAD: the owner commits it, then runs tools/profile --apply")
+    own = json.loads(text)
+    if not KEYS <= set(own) <= KEYS | OPTIONAL:
+        sys.exit("tools/profile: tools/project.json: missing or unknown key: " + ", ".join(sorted((set(own) ^ KEYS) - OPTIONAL)))
+    bad = ["%s=%r" % (k, own[k]) for k in VALUES if own[k] not in VALUES[k]]
+    bad += ["%s=%r" % (k, own[k]) for k in ("host_slots", "open_issues", "project") if not isinstance(own[k], int) or own[k] < 0]
+    if own["host_slots"] == 0:
+        bad.append("host_slots=0")
+    if not isinstance(own["owner"], str) or not re.fullmatch(r"[A-Za-z0-9-]+", own["owner"]):
+        bad.append("owner=%r" % own["owner"])
+    models = own.get("models", {})
+    bad += ["models.%s=%r" % (k, v) for k, v in (models.items() if isinstance(models, dict) else [("", models)])
+            if k not in ROLES or not isinstance(v, str) or not MODEL.fullmatch(v)]
+    bad += ["review=%r" % own["review"]] if own.get("review", "risk") not in ("risk", "every") else []
+    close = own.get("close", [])
+    bad += ["close=%r" % close] if not isinstance(close, list) or not set(close) <= set(PREFIXES) else []
+    if bad:
+        sys.exit("tools/profile: tools/project.json: bad value: " + ", ".join(bad))
+    return own
+
+
+def lanes(root):  # the first cell of each row of the table under "## Lanes" of ROADMAP.md (as tools/next reads it)
+    path = os.path.join(root, "ROADMAP.md")
+    text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    part = re.search(r"^## Lanes\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    cells = [l.split("|")[1].strip() for l in (part.group(1) if part else "").splitlines() if l.startswith("|")]
+    return [c for c in cells[2:] if c and not c.startswith("<")]
+
+
+def events(text):
+    """(time, line) for each line of .git/loop.log; a line takes the time of the "--- <time>" line above it."""
+    out, when = [], ""
+    for line in text.splitlines():
+        m = STAMP.match(line)
+        if m:
+            when, line = m.group(1), m.group(2)
+        out.append((when, line))
+    return out
+
+
+def median(xs):
+    xs = sorted(xs)
+    return (xs[(len(xs) - 1) // 2] + xs[len(xs) // 2]) / 2 if xs else 0
+
+
+def workers(log, c, now):
+    """The worker count and its reason, from the log text. c: the ceiling C."""
+    ev = events(log)
+    merges = [(i, n) for i, (_, l) in enumerate(ev) if l.startswith("merged: ") for n in l[8:].split(";")[0].split()]
+    start = merges[-10][0] if len(merges) >= 10 else 0
+    window = ev[start:]
+    last = [n for _, n in merges[-10:]]
+    drops = lambda lines, why: sum(l.startswith("dropped ") and why in l for _, l in lines)
+    dropped = {l.split()[1].rstrip(":") for _, l in ev if l.startswith("dropped ")}
+    gates = [int(m.group(1)) for _, l in ev for m in [re.match(r"gate: \w+ in (\d+)s \(train of", l)] if m]
+    fixes = sum(l.startswith("fix ") for _, l in window)
+    signals = []
+    if drops(window, "conflict") > 2:
+        signals.append("conflicts %d" % drops(window, "conflict"))
+    if len(last) >= 5 and sum(n not in dropped for n in last) < 0.7 * len(last):
+        signals.append("first-run green %d of %d" % (sum(n not in dropped for n in last), len(last)))
+    if len(gates) >= 20 and median(gates[-10:]) > 2 * median(gates[-20:-10]):
+        signals.append("gate time %ds, was %ds" % (median(gates[-10:]), median(gates[-20:-10])))
+    if last and fixes > len(last):
+        signals.append("fixes %d for %d merged" % (fixes, len(last)))
+    s = min(c, 3)
+    rework = max([i for i, (_, l) in enumerate(ev) if l.startswith(("dropped ", "fix "))] + [-1])
+    n = sum(i > rework for i, _ in merges)
+    base = 1 if len(signals) >= 2 else max(1, s - 1) if signals else s
+    raised = min(c, s + max(0, (n - 10) // 10)) if not signals else base
+    flaky = any(l.startswith("flaky") for _, l in window)
+    return {"workers": base, "workers_raised": raised, "signals": signals, "merged_since_rework": n,
+            "ci_signal": bool(flaky or any(x.startswith("gate time") for x in signals))}
+
+
+def limited(log, now):
+    """The time of the last "limit:" line of the log when it is under LIMIT_DAYS old, else None."""
+    hits = [t for t, l in events(log) if l.startswith("limit:") and t]
+    last = max(hits) if hits else None
+    return last if last and now - datetime.datetime.strptime(last, "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc) < datetime.timedelta(days=LIMIT_DAYS) else None
+
+
+def profile(root, log=None, now=None):
+    own = load(root)
+    lane_list = lanes(root)
+    if log is None:
+        git_dir = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=root, capture_output=True, text=True).stdout.strip()
+        path = os.path.join(root, git_dir, "loop.log") if git_dir else ""
+        log = open(path, encoding="utf-8", errors="replace").read() if path and os.path.exists(path) else ""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    limit = limited(log, now)
+    ceiling = int(cell("budget", "Worker ceiling", own["budget"]))
+    ceiling = max(1, ceiling - 2) if limit else ceiling
+    c = min(max(len(lane_list), 1), ceiling, own["host_slots"])
+    w = workers(log, c, now)
+    model = lambda param, row: cell(param, row, own[param])
+    models = {"coordinator": FIXED["coordinator"], "deep": model("budget", "Deep roles: planner, reviewer plan and milestone modes, escalation"),
+              "workers": model("budget", "Workers: implementer (also fixes), sweeper"),
+              "light": model("budget", "Light issue: no lane, only the locks docs or plan"),
+              "review": model("stakes", "Reviewer PR mode")}
+    models.update(own.get("models", {}))
+    models = dict({"critical": models["workers"], "sweeper": models["workers"], "escalation": models["deep"]}, **models)
+    return dict(own, **w, lanes=len(lane_list), ceiling=ceiling, C=c, S=min(c, 3), limit=limit, review=own.get("review", "risk"),
+                protected=PROTECTED[own["stakes"]], owner_paths=OWNER_PATHS,
+                open_issues=own["open_issues"] or 10 * max(len(lane_list), 1) + 10,
+                wave_days=int(model("scale", "Wave and default due date, days")), close=own.get("close") or CLOSE[own["scale"]],
+                models=models)
+
+
+def report(p):
+    rows = ["profile  scale %s, budget %s, stakes %s  (tools/project.json)" % (p["scale"], p["budget"], p["stakes"])]
+    for param in VALUES:
+        rows.append("%-8s %s" % (param, "; ".join("%s: %s" % (r, cell(param, r, p[param])) for r in MATRIX[param])))
+    rows.append("models   " + ", ".join("%s %s" % kv for kv in sorted(p["models"].items())) + "; review " + p["review"] + "; close " + ", ".join(p["close"]))
+    reason = "lanes %d, ceiling %d, host_slots %d; signals: %s" % (p["lanes"], p["ceiling"], p["host_slots"], ", ".join(p["signals"]) or "none")
+    rows.append("workers  %d now (%d while READY issues wait), C %d: %s; %d merged since the last drop or fix" % (
+        p["workers"], p["workers_raised"], p["C"], reason, p["merged_since_rework"]))
+    rows.append("limit    " + ("none in the last %d days" % LIMIT_DAYS if not p["limit"] else
+                               "usage limit at %s: the ceiling is 2 lower for %d days" % (p["limit"], LIMIT_DAYS)))
+    rows.append("caps     open issues %d; open milestones %d; words %s" % (p["open_issues"], OPEN_MILESTONES, ", ".join("%s %d" % kv for kv in WORDS.items())))
+    return "\n".join(rows)
+
+
+def matrix():
+    out = []
+    for param, values in VALUES.items():
+        out += ["| By `%s` | %s |" % (param, " | ".join(values)), "|---" * (len(values) + 1) + "|"]
+        out += ["| %s | %s |" % (row, " | ".join(cells)) for row, cells in MATRIX[param].items()] + [""]
+    return "\n".join(out).rstrip()
+
+
+def front(text, model, effort):
+    """The agent file with its model and effort lines set."""
+    head, sep, body = text.partition("\n---\n")
+    head = re.sub(r"^model: .*$", "model: " + model, head, flags=re.M)
+    head = re.sub(r"^effort: .*$", "effort: " + effort, head, flags=re.M)
+    return head + sep + body
+
+
+def wanted(p):
+    return {name: p["models"][ROLE[name]] for name in ROLE}
+
+
+def apply(root, p):
+    for name, value in wanted(p).items():
+        path = os.path.join(root, ".claude", "agents", name + ".md")
+        if os.path.exists(path):
+            text = open(path, encoding="utf-8").read()
+            new = front(text, *value.split("/"))
+            if new != text:
+                open(path, "w", encoding="utf-8").write(new)
+                print("set  %-12s %s" % (name, value))
+    path = os.path.join(root, ".claude", "settings.json")
+    settings = json.load(open(path, encoding="utf-8"))
+    model, effort = p["models"]["coordinator"].split("/")
+    if (settings.get("model"), settings.get("effortLevel")) != (model, effort):
+        settings.update(model=model, effortLevel=effort)
+        open(path, "w", encoding="utf-8").write(json.dumps(settings, indent=2) + "\n")
+        print("set  coordinator  %s  (.claude/settings.json)" % p["models"]["coordinator"])
+    print("applied: commit the changed files")
+
+
+def gh_count(what):
+    cmd = (["gh", "issue", "list", "--state", "open", "--limit", "1000", "--json", "number"] if what == "issues"
+           else ["gh", "api", "repos/{owner}/{repo}/milestones?state=open&per_page=100"])
+    run = subprocess.run(cmd, capture_output=True, text=True)
+    if run.returncode:
+        sys.exit("tools/profile: cannot count open %s: %s" % (what, run.stderr.strip()))
+    return len(json.loads(run.stdout))
+
+
+def check(root, p, offline):
+    rows, warn = [], []
+    for name, cap in WORDS.items():
+        path = os.path.join(root, name)
+        if os.path.exists(path):
+            rows.append((name, len(open(path, encoding="utf-8").read().split()), cap))
+        elif name != "docs/ARCHITECTURE.md":
+            rows.append((name, None, cap))
+    if not offline:
+        rows += [("open issues", gh_count("issues"), p["open_issues"]), ("open milestones", gh_count("milestones"), OPEN_MILESTONES)]
+    for name, value in wanted(p).items():
+        path = os.path.join(root, ".claude", "agents", name + ".md")
+        text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        rows.append((".claude/agents/%s.md, words" % name, len(text.split()), AGENT_WORDS))
+        got = "/".join(re.search(r"^%s: (\S+)" % k, text, re.M).group(1) if re.search(r"^%s: (\S+)" % k, text, re.M) else "?" for k in ("model", "effort"))
+        rows.append((".claude/agents/%s.md" % name, got, value))
+    settings = json.load(open(os.path.join(root, ".claude", "settings.json"), encoding="utf-8"))
+    rows.append((".claude/settings.json", "%s/%s" % (settings.get("model"), settings.get("effortLevel")), p["models"]["coordinator"]))
+    need = memory(root, p["host_slots"])
+    if need:
+        rows.append(("memory: longrun + host_slots x gate, KB", need[0], need[1]))
+    failed = 0
+    for name, value, cap in rows:
+        ok = value is not None and (value <= cap if isinstance(cap, int) else value == cap)
+        failed += not ok
+        print("%-4s %-38s %s / %s" % ("ok" if ok else "FAIL", name, "missing" if value is None else value, cap))
+    if any(isinstance(cap, str) and value != cap for _, value, cap in rows):
+        print("     model or effort differ: run tools/profile --apply, then commit")
+    if offline:
+        print("skip open issues, open milestones  (not counted: --offline)")
+    if p["scale"] == "small" and p["lanes"] >= 4:
+        warn.append("%d lanes at scale small: check the scale or merge lanes" % p["lanes"])
+    if p["lanes"] > 1 and p["host_slots"] == 1:
+        warn.append("host_slots is 1 with %d lanes: run tools/profile --measure-host" % p["lanes"])
+    for w in warn:
+        print("warn " + w)
+    return failed
+
+
+def memory(root, slots, ram=None):
+    """(KB that tools/longrun and the full gates may take, 90% of RAM in KB), or None when a bound is not set."""
+    read = lambda name: open(os.path.join(root, "tools", name), encoding="utf-8").read() if os.path.exists(os.path.join(root, "tools", name)) else ""
+    job, gate = re.search(r"^MEM_KB = (\d+)", read("longrun"), re.M), re.search(r"^LIMIT='ulimit -v (\d+)", read("gate"), re.M)
+    if not job or not gate or (ram is None and os.environ.get("CI")):
+        return None
+    if ram is None:
+        try:
+            ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 1024
+        except (ValueError, OSError, AttributeError):
+            return None
+    return int(job.group(1)) + slots * int(gate.group(1)), int(ram * 0.9)
+
+
+def measure(root, p):
+    """The largest N of clean full gates at once whose slowest run stays under twice one alone."""
+    if p["lanes"] <= 1:
+        return print("one lane: host_slots stays %d" % p["host_slots"]) or p["host_slots"]
+    single, best = None, 1
+    for n in range(1, p["lanes"] + 1):
+        start = time.time()
+        procs = [subprocess.Popen(["tools/gate", "full", "--no-status"], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(n)]
+        ends = []
+        for proc in procs:
+            proc.wait()
+            ends.append(time.time() - start)
+        if any(proc.returncode for proc in procs):
+            sys.exit("tools/profile: tools/gate full failed with %d at once: fix the gate first" % n)
+        single = single or max(ends)
+        print("%d at once: slowest %.0fs (one alone %.0fs)" % (n, max(ends), single))
+        if max(ends) >= 2 * max(single, 2):  # under two seconds a gate never limits the host; the floor also hides noise
+            break
+        best = n
+    path = os.path.join(root, "tools", "project.json")
+    own = json.load(open(path, encoding="utf-8"))
+    own["host_slots"] = best
+    open(path, "w", encoding="utf-8").write(json.dumps(own, indent=2) + "\n")
+    print("host_slots %d written to tools/project.json: the owner commits it" % best)
+    return best
+
+
+def self_test():
+    git = lambda *a, cwd: subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
+    now = datetime.datetime(2026, 1, 10, 12, 0, tzinfo=datetime.timezone.utc)
+    merged = lambda a, b: "".join("--- 2026-01-0%dT10:00Z train\nmerged: #%d; dev = x\n" % (1 + n % 8, n) for n in range(a, b))
+    w = workers("", 3, now)
+    assert (w["workers"], w["signals"]) == (3, []), w
+    assert workers(merged(1, 12), 2, now)["workers"] == 2, "no signal: S"
+    rework = "".join("dropped #%d: conflict in the train\n" % n for n in (3, 4, 5)) + "dropped #6: gate red in the train\n"
+    w = workers(merged(1, 3) + rework + merged(3, 11), 3, now)
+    assert w["signals"] == ["conflicts 3", "first-run green 6 of 10"] and w["workers"] == 1, w
+    w = workers(merged(1, 6) + "dropped #9: conflict in the train\nfix #9 abc\n" + merged(6, 16), 6, now)
+    assert w["signals"] == [] and w["workers"] == 3 and w["workers_raised"] == 3 and w["merged_since_rework"] == 10, w
+    w = workers(merged(1, 40), 6, now)
+    assert w["workers_raised"] == 5 and w["workers"] == 3, "39 clean merges: S + 2"
+    gates = "".join("gate: green in %ds (train of 1)\n" % s for s in [10] * 10 + [30] * 10)
+    w = workers(gates + merged(1, 11), 3, now)
+    assert w["signals"] == ["gate time 30s, was 10s"] and w["workers"] == 2 and w["ci_signal"], w
+    fixes = "".join("fix #%d h%d\nfix #%d g%d\n" % (n, n, n, n) for n in range(1, 4))
+    assert workers(merged(1, 3) + fixes, 3, now)["signals"] == ["fixes 6 for 2 merged"], "fixes per merged PR"
+    assert limited("--- 2026-01-09T09:00Z limit: usage limit reached\n", now) == "2026-01-09T09:00Z"
+    assert limited("--- 2026-01-02T09:00Z limit: usage limit reached\n", now) is None, "older than 7 days"
+    with tempfile.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, "tools"))
+        assert memory(root, 2, ram=100) is None, "no bound set: no check"
+        open(os.path.join(root, "tools", "longrun"), "w").write("MEM_KB = 30\n")
+        open(os.path.join(root, "tools", "gate"), "w").write("LIMIT='ulimit -v 20'\n")
+        assert memory(root, 2, ram=100) == (70, 90) and memory(root, 3, ram=100) == (90, 90), "longrun plus host_slots gates against 90% of RAM"
+        ci, os.environ["CI"] = os.environ.get("CI"), "true"
+        assert memory(root, 2) is None, "hosted CI is not the host: no memory check"
+        os.environ.pop("CI") if ci is None else os.environ.update(CI=ci)
+    text = "---\nname: x\nmodel: sonnet\neffort: medium\n---\nmodel: kept in the body\n"
+    assert front(text, "opus", "high") == "---\nname: x\nmodel: opus\neffort: high\n---\nmodel: kept in the body\n"
+    assert matrix().splitlines()[0] == "| By `scale` | small | medium | large |" and "| Worker ceiling | 1 | 3 | 6 |" in matrix()
+    with tempfile.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, "tools")); os.makedirs(os.path.join(root, ".claude", "agents"))
+        own = {"scale": "small", "budget": "mid", "stakes": "high", "host_slots": 2, "open_issues": 0, "project": 0, "owner": "o"}
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
+        open(os.path.join(root, "ROADMAP.md"), "w").write("## Lanes\n| Lane | Paths |\n|---|---|\n| a | x |\n| b | y |\n| <lane> | z |\n")
+        open(os.path.join(root, "AGENTS.md"), "w").write("word " * 701)
+        os.makedirs(os.path.join(root, "docs")); open(os.path.join(root, "docs", "LOOP.md"), "w").write("word " * 1100)
+        for name in ROLE:
+            open(os.path.join(root, ".claude", "agents", name + ".md"), "w").write("---\nname: %s\nmodel: opus\neffort: high\n---\nBody.\n" % name)
+        open(os.path.join(root, ".claude", "settings.json"), "w").write("{}")
+        git("init", "-q", cwd=root)
+        p = profile(root, log="", now=now)
+        assert (p["lanes"], p["C"], p["S"], p["workers"], p["open_issues"], p["wave_days"]) == (2, 2, 2, 2, 30, 7), p
+        assert profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["C"] == 1, "a usage limit: the ceiling 3 falls to 1"
+        assert p["protected"] == PROTECTED["high"] and p["owner"] == "o"
+        assert p["models"] == {"coordinator": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
+                               "critical": "opus/high", "sweeper": "opus/high", "escalation": "opus/xhigh"}, "no models key: the matrix"
+        p = dict(p, models=dict(p["models"], workers="sonnet/high", sweeper="sonnet/high"))
+        print("--- check before --apply: AGENTS.md, four front matters and the settings fail")
+        assert check(root, p, offline=True) == 6
+        apply(root, p)
+        assert "model: sonnet\neffort: high" in open(os.path.join(root, ".claude", "agents", "sweeper.md")).read()
+        assert json.load(open(os.path.join(root, ".claude", "settings.json"))) == {"model": "opus", "effortLevel": "high"}
+        open(os.path.join(root, "AGENTS.md"), "w").write("word " * 700); open(os.path.join(root, "ROADMAP.md"), "a").write("x\n")
+        print("--- check after --apply"); assert check(root, p, offline=True) == 0
+        git("add", "-A", cwd=root); git("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-qm", "x", cwd=root)
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, budget="high")))
+        try:
+            load(root)
+            raise AssertionError("a working copy that differs from HEAD was read")
+        except SystemExit as error:
+            assert "differs from HEAD" in str(error), error
+    with tempfile.TemporaryDirectory() as root:
+        print("--- optional keys: models over the matrix, review, close; a bad value is refused")
+        os.makedirs(os.path.join(root, "tools"))
+        own = {"scale": "medium", "budget": "high", "stakes": "high", "host_slots": 3, "open_issues": 0, "project": 0, "owner": "o",
+               "models": {"workers": "opus/medium", "deep": "opus/high", "review": "opus/high", "escalation": "fable/high"},
+               "review": "every", "close": ["dogfood", "simplify", "tests", "ci"]}
+        open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(own))
+        git("init", "-q", cwd=root)
+        p = profile(root, log="", now=now)
+        assert p["models"] == {"coordinator": "opus/high", "deep": "opus/high", "review": "opus/high", "workers": "opus/medium",
+                               "light": "opus/medium", "critical": "opus/medium", "sweeper": "opus/medium", "escalation": "fable/high"}, p["models"]
+        assert p["review"] == "every" and p["close"] == ["dogfood", "simplify", "tests", "ci"] and wanted(p)["sweeper"] == "opus/medium"
+        for key, value in (("models", {"workers": "opus/huge"}), ("models", {"boss": "opus/high"}), ("review", "some"), ("close", ["audit"]), ("extra", 1)):
+            open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, **{key: value})))
+            try:
+                load(root)
+                raise AssertionError("a bad %s was read" % key)
+            except SystemExit as error:
+                assert "bad value" in str(error) or "unknown key" in str(error), error
+    print("self-test ok")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    for flag, text in (("--json", "print as JSON"), ("--apply", "write model and effort of each role"), ("--check", "check caps and front matter"),
+                       ("--offline", "with --check: skip the GitHub counts"), ("--measure-host", "measure host_slots"),
+                       ("--matrix", "print the matrix as Markdown"), ("--self-test", "offline test in a temporary directory")):
+        ap.add_argument(flag, action="store_true", help=text)
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    if opt.matrix:
+        return print(matrix())
+    p = profile(ROOT)
+    if opt.json:
+        return print(json.dumps(p))
+    if opt.apply:
+        return apply(ROOT, p)
+    if opt.check:
+        sys.exit(1 if check(ROOT, p, opt.offline) else 0)
+    if opt.measure_host:
+        return measure(ROOT, p)
+    print(report(p))
+
+
+if __name__ == "__main__":
+    main()
