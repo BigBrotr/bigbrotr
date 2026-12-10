@@ -168,7 +168,7 @@ Overlay names never touch public DNS: the full name goes to the SOCKS5 proxy (`s
 
 The release binary has no switch to allow blocked ranges. Tests that talk to the replay server on loopback or on a Compose network, the load test included, use a build with the Cargo feature `test-dial`. That build differs from a release build only in the allow list of the guard: loopback and the Compose test network are allowed, every other rule stays. The release build job of hosted CI checks the release binary without the feature: it adds `127.0.0.1 loopback.bigbrotr.test` to `/etc/hosts`, gives the binary `wss://loopback.bigbrotr.test`, and expects the refusal `blocked-address` from the guard at dial time (the resolver of the guard reads `/etc/hosts`). A literal loopback URL such as `wss://127.0.0.1` would prove nothing about the guard: URL rule R10 refuses it before any dial ([census.md#url-rules](census.md#url-rules)).
 
-Connection limits: open timeout 10 s on clearnet, 30 s on Tor. WebSocket limits (message 512 KiB, 2 MiB inside a NIP-77 session, send buffer 1 MiB, `SO_RCVBUF` 128 KiB) are in [flow.md#path](flow.md#path). `permessage-deflate` is not used (the WebSocket crate does not implement it); it is a later row with the trigger "history stuck at `bandwidth` for 7 days".
+Connection limits: open timeout 10 s on clearnet, 30 s on Tor. WebSocket limits (message `max_event_size` + 1 KiB, 2 MiB inside a NIP-77 session, send buffer 1 MiB, `SO_RCVBUF` 128 KiB) are in [flow.md#path](flow.md#path). `permessage-deflate` is not used (the WebSocket crate does not implement it); it is a later row with the trigger "history stuck at `bandwidth` for 7 days".
 
 Release: v0.1 (guard, vectors), v0.2 (refused upgrade answers), v0.5 (Tor).
 
@@ -306,7 +306,7 @@ Why 10 s in 60 s: at the live rate cap of 500 events/s, 10 s is 5,000 events, un
 
 **Recovery after a gap.** When a live subscription comes back, the actor asks `req` for the gap: `since` = the end of the previous live session − 120 s (after a crash: W − 120 s, or the relay's `pinned` time if earlier), `until` = the time of the request. The 120 s margin covers the usual clock error of relays and authors; the dedupe map recognises the repeated copies. A relay that already sent events out of order also gets `req` visits of the last 48 h. Events of the gap get method `req` and lose only their arrival seconds. The recovery request counts in the host's request budget like any other ([#limits](#limits)).
 
-**Live rate per relay.** A token bucket per relay: 500 events/s, burst 5,000. The unit is events because events cost CPU (one id and, if new, one signature each); the 512 KiB message limit already bounds bytes. 500/s is about 4 times all new events of the network at the planning rate (116/s, estimate). A relay that stays above the bucket loses its live session by the pause rule, then its live subscription for an hour at a time by the no-thrash rule, and its excess comes in by history, under `bandwidth`. An internal constant, 100 to 2,000, not a configuration key.
+**Live rate per relay.** A token bucket per relay: 500 events/s, burst 5,000. The unit is events because events cost CPU (one id and, if new, one signature each); the message limit (`max_event_size` + 1 KiB) already bounds bytes. 500/s is about 4 times all new events of the network at the planning rate (116/s, estimate). A relay that stays above the bucket loses its live session by the pause rule, then its live subscription for an hour at a time by the no-thrash rule, and its excess comes in by history, under `bandwidth`. An internal constant, 100 to 2,000, not a configuration key.
 
 Tests: `live::keepalive`, `live::recovery_from_gap`, `live::pause_ends_session` (a replay relay with a 16,384-event buffer that drops for a slow reader; a 60 s stall of the chain: the live session ends at the stall start, and every event the relay dropped arrives as `req`), `live::guard_closes_subscriptions` (at each disk guard no live socket is held unread; resume asks every gap), `live::no_thrash_above_bucket` (a replay relay sends 600 events/s for 1 h: at most 3 live sessions ended by the pause limit, then `CLOSE` for 1 h and one recovery `req` for the span; row 0 of the load test passes for it).
 
@@ -521,15 +521,15 @@ Decides: —
 <a id="verification"></a>
 ## Verification chain
 
-Every message from a relay passes these steps, in this order. A message that fails leaves **no row**: only a counter per relay and reason.
+Every message from a relay passes these steps, in this order. A message that fails leaves **no row**: only a counter per relay and reason. Before step 1 the WebSocket message limit (`max_event_size` + 1 KiB) bounds the message: a larger message is a message-limit gap of the session ([#limits](#limits)), not a reject.
 
 | # | Check | Reject reason (counter) |
 |---|---|---|
-| 1 | Message size ≤ the event size limit (`max_event_size`, 512 KiB (start value), equal to the WebSocket message limit; [config.md](config.md#event-size)) | `too_large` |
-| 2 | Valid UTF-8 and valid JSON | `bad_json` |
-| 3 | No key appears twice in the event object | `duplicate_key` |
-| 4 | All seven fields present: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig` | `missing_field` |
-| 5 | Field forms: `id`, `pubkey` lower-case hex of 64 characters, `sig` lower-case hex of 128; `kind` an integer 0 to 65535; `created_at` a non-negative integer that fits UInt64; `tags` a list of lists of strings; `content` a string | `bad_field` |
+| 1 | Valid UTF-8 and valid JSON | `bad_json` |
+| 2 | No key appears twice in the event object | `duplicate_key` |
+| 3 | All seven fields present: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig` | `missing_field` |
+| 4 | Field forms: `id`, `pubkey` lower-case hex of 64 characters, `sig` lower-case hex of 128; `kind` an integer 0 to 65535; `created_at` a non-negative integer that fits UInt64; `tags` a list of lists of strings; `content` a string | `bad_field` |
+| 5 | Canonical size ≤ the event size limit (`max_event_size`, 512 KiB (start value); [config.md](config.md#event-size)): the length of the canonical compact NIP-01 serialization, the bytes that the id hash covers plus `id`, `pubkey` and `sig`, never the bytes as received; counted per kind | `too_large` |
 | 6 | The id is computed again from the received bytes, **always, also for copies**: SHA-256 of `[0, pubkey, created_at, kind, tags, content]` (NIP-01 serialization) equals `id` | `bad_id` |
 | 7 | New id (not in the dedupe map): full Schnorr check of `sig` | `bad_sig` |
 | 8 | Known id: the 8-byte fingerprint of `sig` equals the fingerprint of the signature that was verified; a different fingerprint gets a full Schnorr check | `bad_sig` |
@@ -542,7 +542,7 @@ Accepted with a note: an event with an extra unknown key; the key is dropped and
 
 **The 1% rule.** Per session, when invalid ids and signatures (`bad_id` + `bad_sig`) are more than 1% of the copies received and at least 10, the actor closes the session as `violation` and the relay gets the violation wait, from 15 min doubling up to 24 h ([#backoff](#backoff)). The registry state does not change.
 
-**Where counters go.** Each session row carries its counts by reason. The per-relay totals of the day are in the per-relay status row ([flow.md#status](flow.md#status)). The metric `bb_bigbrotr_admitted_total{result}` (result: `new`, `known`, `skipped`, `out_of_filter`, `extra_key`, or a reject reason) has no relay label.
+**Where counters go.** Each session row carries its counts by reason; `too_large` is counted per kind, with the key `too_large:<kind>`. The per-relay totals of the day are in the per-relay status row ([flow.md#status](flow.md#status)). The metric `bb_bigbrotr_admitted_total{result}` (result: `new`, `known`, `skipped`, `out_of_filter`, `extra_key`, or a reject reason) has no relay label.
 
 **The `Admitted` type.** Only `core::verify::admit` returns an `Admitted`: the event, its relay, method and receive time, the signature fingerprint and the level, all in private fields ([code.md#admitted](code.md#admitted)). It applies the level of the kind after the checks: verification always happens on the full event, before content is removed ([#levels](#levels)).
 
@@ -805,7 +805,7 @@ Shared CDN addresses are exempt from the socket caps, not from the open rate, be
 | Sockets | 1 live + 1 history; body fetch connections when the fetcher asks there | history waits its turn |
 | History subscriptions | 1, at most one request in flight | the next page waits |
 | Live rate | 500 events/s, burst 5,000 | the socket is not read until tokens return; a pause over 10 s in 60 s ends the live session ([#live](#live)) |
-| Message | 512 KiB; 2 MiB inside a NIP-77 session | request closed, named gap |
+| Message | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | request closed, message-limit gap of the session |
 | Silence inside a request | 30 s without bytes (90 s on Tor) | request closed `interrupted`, named gap |
 | Keepalive | ping every 60 s; 2 missed pongs | socket closed, session `interrupted` |
 | Invalid ids or signatures | > 1% of copies and ≥ 10, per session | close, `violation`, violation wait |

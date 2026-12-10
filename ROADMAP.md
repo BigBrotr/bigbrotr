@@ -15,10 +15,10 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | v0.1 tracer | run `collect` on 20 relays for an hour and get a verified record that an independent oracle confirms | [table](docs/EXIT.md#v0.1): record, oracle, scrub, vectors, CI |
 | v0.2 engine | collect live and history (paged REQ, NIP-77) from 200 relays under flow control; the logical model is settled | [table](docs/EXIT.md#v0.2): load test, crash drill, 65 min run with the history and NIP-77 oracles |
 | v0.3 keep | install with Compose on amd64, answer four questions, collect from every relay of the registry and store the data: backup and restore, alerts, `status`, `bigbrotr sql`, `event`, `relay show` | [table](docs/EXIT.md#v0.3): 65 min run; install, upgrade, restore on a data set of minutes; the physical layout is settled |
-| v0.4 read | read with the query core (`author`, `coverage`, `stats`, `query`), the first statistics, current state; `export` and `import`; `keep` by duration or size | [table](docs/EXIT.md#v0.4): upgrade from v0.3; export then import gives equal rows; each statistics table equals its reference query |
-| v0.5 observatory | run the full census, publish NIP-66, reach Tor relays, AUTH with `[identity]`, the audit and the loss data, `refetch`, `prune` by kind, author, id and provenance, a monitor-only install | [table](docs/EXIT.md#v0.5): upgrade from v0.4; the audit on replay relays; a local outage publishes nothing |
-| v0.6 surfaces | read through the HTTP API, OpenAPI and the web pages; publish an instance in public mode; run on arm64 | [table](docs/EXIT.md#v0.6): upgrade from v0.5; public load test; API equals CLI on every resource |
-| v0.7 stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): upgrade from v0.6; every remaining critical mechanism reviewed; every threat has its test |
+| v0.4 read | read with the query core (`author`, `coverage`, `stats`, `query`), the first statistics, current state; `export` and `import`; `keep` by duration or size | [table](docs/EXIT.md#v0.4): migrations apply to an empty database; a v0.3 database is refused with the rebuild message; export then import gives equal rows; each statistics table equals its reference query |
+| v0.5 observatory | run the full census, publish NIP-66, reach Tor relays, AUTH with `[identity]`, the audit and the loss data, `refetch`, `prune` by kind, author, id and provenance, a monitor-only install | [table](docs/EXIT.md#v0.5): a v0.4 database is refused with the rebuild message; the audit on replay relays; a local outage publishes nothing |
+| v0.6 surfaces | read through the HTTP API, OpenAPI and the web pages; publish an instance in public mode; run on arm64 | [table](docs/EXIT.md#v0.6): a v0.5 database is refused with the rebuild message; public load test; API equals CLI on every resource |
+| v0.7 stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): a v0.6 database is refused with the rebuild message; every remaining critical mechanism reviewed; every threat has its test |
 | v0.8 analytics | read propagation in seconds, selective availability, deletion compliance, events every relay lost, evidence of censorship | [table](docs/EXIT.md#v0.8): each table equals its reference query on a fixture |
 | v0.9 protocols | sync from an archive relay (NIP-77 server), search with NIP-50 | [table](docs/EXIT.md#v0.9): relay equals HTTP on 1,000 filters; strfry syncs from the archive relay |
 | v0.10 graph | read relay quality, ranking (personalized PageRank), zap totals, NIP-85 assertions | [table](docs/EXIT.md#v0.10): ranking converges on a graph of the installation's own record; NIP-85 events verify |
@@ -52,16 +52,14 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## Studies
 
-They run now on this machine, beside the build, and gate no stage. Each is a `Study:` issue (lane `gates`); a result that changes a decision is a plan PR with a `DECISIONS.md` row. The full-density month and the write path start first: a wrong layout is the costliest error to find late.
+They run now on this machine, beside the build, and gate no stage. Study issues are in the milestone v1.0 and gate nothing. Each is a `Study:` issue (lane `gates`); a result that changes a decision is a plan PR with a `DECISIONS.md` row. The full-density month and the write path start first: a wrong layout is the costliest error to find late.
 
 | Study | Question | Informs |
 |---|---|---|
 | Full-density month | 10 G sightings in a month: write rate, merges, reads; one `OPTIMIZE` (time, peak free space); lookups at 1 to 100 parts | partitions, compaction |
 | Write path at p95 1 s | chain p95 at most 1 s at 300,000 sightings/s | fsync policy |
 | Multi-month | 6 full months, then one history sync into all 6 | partitions |
-| Corpus census rest | `created_at` outside 2020-2039; messages over 512 KiB | types, limits |
 | Live `first_seen` in ms | the cost per sighting (estimate +1.25 B) on the staging record | time units |
-| Parquet types | each column type round-trips through Parquet and DuckDB on one test corpus partition (full density: v1.0) | types |
 | NIP-77 share | one hour over the NIP-66 relay list: the share `f` of relays where `NEG-OPEN` completes | the NIP-77 bytes value |
 | Sessions bytes per day | `sessions` bytes per day on the soak (estimate 15 B per event) | codecs |
 
@@ -71,18 +69,23 @@ Also: reader CPU limits (R-27); for v0.5, on live relays: transitions per sighti
 
 | Lane | Paths | Owns the interface | Critical | From |
 |---|---|---|---|---|
-| gates | `gates/` | studies and their results | no | v0.1 |
+| gates | `gates/` | studies and their results; the project tools `gates/seeds/`, `gates/corpus/` | no | v0.1 |
 | measure | `crates/replay/`, `tests/load/` | replay server, load test report | no | v0.1 |
-| core | `crates/core/` | the event, `Admitted`, URL rules, permits | yes | v0.1 |
-| net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client | yes | v0.1 |
-| store | `crates/store/`, `migrations/`, `deploy/clickhouse/` | the schema and `SCHEMA.md`, the writer, the database commands | yes | v0.1 |
-| app | `crates/bigbrotr/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/observe/`, `deploy/proxy/` | the CLI, the configuration file, Compose | no | v0.1 |
+| core | `crates/core/` | the event, `Admitted`, URL rules, permits, the documents | yes | v0.1 |
+| net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | yes | v0.1 |
+| store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | yes | v0.1 |
+| store-schema | `migrations/`, `deploy/clickhouse/`, `crates/store/src/migrations/`, `crates/store/src/schema/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/` | the migrations (tables, users, `bb.*` views), the ledger and `migrate`, the settled-DDL tests, `SCHEMA.md`, the coordination row functions | yes | v0.1 |
+| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json` | backup and its manifest, `backup verify`, restore, compaction, prune, the repair, `doctor`, `scrub` (`OpsCmd`) | yes | v0.1 |
+| app | `crates/bigbrotr/` | the CLI, the configuration file, `init`, render, status, alerts, `maintain`, keys | no | v0.1 |
+| deploy | `crates/bigbrotr/src/deploy/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/maintain.yaml`, `deploy/observe/`, `deploy/proxy/`, `deploy/staging/` | Compose, the image, `config env`, the shipped lists (`config/`), staging | no | v0.1 |
 | collect | `crates/bigbrotr/src/collect/` | the scheduler, admission, the collect wiring | yes | v0.1 |
 | census | `crates/census/`, `deploy/census.yaml` | relay state, checks, NIP-66 format | no | v0.3 |
-| data | `crates/jobs/`, `deploy/maintain.yaml` | job SQL, export and import formats | yes | v0.4 |
-| serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json` and the web pages from v0.6 | no | v0.4 |
+| data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | yes | v0.4 |
+| data-io | `crates/jobs/src/io/`, `crates/jobs/tests/io/` | export and import formats, `export`, `import`, `keep`, `refetch` (`IoCmd`) | yes | v0.4 |
+| serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no | v0.4 |
+| web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/static/`, `crates/serve/tests/web/` | the web pages, templates, charts, the demo | no | v0.6 |
 
-A file is in the lane of the longest path that holds it (`crates/bigbrotr/src/collect/` is `collect`). Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
+A file is in the lane of the longest path that holds it (`crates/bigbrotr/src/collect/` is `collect`, `crates/store/src/ops/` is `store-ops`, `crates/serve/src/web/` is `web`). No file is in two lanes. A sub-lane's first own issue is in the stage of its From cell; its paths are in force from the day this table merges. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
 
 ## Locks
 
@@ -91,8 +94,7 @@ A file is in the lane of the longest path that holds it (`crates/bigbrotr/src/co
 | plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `AGENTS.md` |
 | deps | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` |
 | ci | `.github/workflows/` |
-| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md` |
-| schema | `migrations/clickhouse/` |
+| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` |
 
 ## Reserved mechanisms
 

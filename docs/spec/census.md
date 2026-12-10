@@ -1040,8 +1040,8 @@ Decides: none (costs of C-CEN-7, C-CEN-9).
 
 - v1.0, the 7-day run on every relay of the registry ([../EXIT.md#v1.0](../EXIT.md#v1.0)). It sets the thresholds of [life cycle](#life-cycle) and [cadence](#cadence). Its census part reads `checks` (rows of both writers) and `rounds`; its connection counts per relay and host per hour come from the `open` rows of `checks`.
 - v0.3, the census rows on replay relays ([../EXIT.md#v0.3](../EXIT.md#v0.3), row 9): the gate tests of v0.3 above; and the census part of the 65-min run on every relay of the registry (row 11).
-- v0.4: the round trip between two installations ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4: every relay keeps its id, and the alias states follow the import rule of [data.md#import](data.md#import)) and the gate tests of v0.4 above (row 9).
-- v0.5: the census checks on replay relays (row 5) and, on staging, 5,000 candidates validated, the alias test on real relays that the census finds (hosts with many names, catch-all hosts), and 5 Tor relays measured ([../EXIT.md#v0.5](../EXIT.md#v0.5) row 6).
+- v0.4: the round trip between two installations ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3: every relay keeps its id, and the alias states follow the import rule of [data.md#import](data.md#import)) and the gate tests of v0.4 above (row 8).
+- v0.5: the census checks on replay relays (row 4) and, on staging, 5,000 candidates validated, the alias test on real relays that the census finds (hosts with many names, catch-all hosts), and 5 Tor relays measured ([../EXIT.md#v0.5](../EXIT.md#v0.5) row 5).
 - v1.0, every check on at least 1,500 relays in the 7-day run, which sets the thresholds of the other checks ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 3).
 
 ```

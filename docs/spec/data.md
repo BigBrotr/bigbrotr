@@ -298,7 +298,7 @@ CREATE TABLE bigbrotr.sessions (
   bytes    UInt64,                                  -- bytes received in the session
   messages UInt64,                                  -- relay messages received
   pages    UInt32,                                  -- REQ pages or NEG-MSG rounds
-  rejected Map(LowCardinality(String), UInt32),     -- copies not stored, by reason: reject reasons, skipped, out_of_filter
+  rejected Map(LowCardinality(String), UInt32),     -- copies not stored, by reason: reject reasons (too_large:<kind> per kind), skipped, out_of_filter
   unserved Array(FixedString(32)) CODEC(ZSTD(3)),   -- up to 100 ids announced and never served (neg)
   tls     Enum8('none' = 0, 'verified' = 1),        -- ws, or wss with a valid chain
   status  Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
@@ -490,7 +490,7 @@ A reload writes the changed rows with version V + 1, runs `SYSTEM RELOAD DICTION
 
 **Cost.** The map is a few thousand rows (19,286 addresses of the test corpus: 196 KiB loaded, measured). Applying it costs nothing measurable: the pair count of the densest test corpus month, 2026-03, from the address rows through the map gave 147,701,071 pairs in 4.2 to 4.7 s, the same count as the merged rows in 3.6 to 4.8 s (measured, audit probe, 28 threads, two runs each).
 
-**Undo test (v0.4, a confirmation row of the v0.4 exit, [../EXIT.md#v0.4](../EXIT.md#v0.4) row 6).** Import an export folder whose relays file makes address A an alias of B; build every statistics table. Then undo the decision through the product path: `bigbrotr relay alias A --none` writes the registry row of A (state `active`, `alias_of` NULL) as a user transition with reason `operator`, and `bigbrotr maintain rebuild relay_day` asks for the reload (trigger 3). Pass: every statistics table equals a build from a map in which A was never an alias, `bb.presence` and `bb.sighting` answer for A and B as in that build, `relay_canon` keeps the old version next to the new one, and `sightings` is unchanged (same rows, same checksums). The reverse case (`bigbrotr relay alias A --of B`) passes the same way. The store-level gate of the v0.2 close is smaller: on a fixture, the pair count from the address rows through `dictGetOrDefault` equals the count from the merged rows ([#freeze](#freeze)).
+**Undo test (v0.4, a confirmation row of the v0.4 exit, [../EXIT.md#v0.4](../EXIT.md#v0.4) row 5).** Import an export folder whose relays file makes address A an alias of B; build every statistics table. Then undo the decision through the product path: `bigbrotr relay alias A --none` writes the registry row of A (state `active`, `alias_of` NULL) as a user transition with reason `operator`, and `bigbrotr maintain rebuild relay_day` asks for the reload (trigger 3). Pass: every statistics table equals a build from a map in which A was never an alias, `bb.presence` and `bb.sighting` answer for A and B as in that build, `relay_canon` keeps the old version next to the new one, and `sightings` is unchanged (same rows, same checksums). The reverse case (`bigbrotr relay alias A --of B`) passes the same way. The store-level gate of the v0.2 close is smaller: on a fixture, the pair count from the address rows through `dictGetOrDefault` equals the count from the merged rows ([#freeze](#freeze)).
 
 Release: v0.3 (`relay_canon`, the dictionary, `canon_loader` and the views; the map is the identity until aliases exist); v0.4 (the rebuild of the statistics tables at a reload, `bigbrotr relay alias`, the alert `RelayMapCycle`); v0.5 (map changes from the live alias test)
 
@@ -1197,14 +1197,14 @@ Decides: —
 
 | Table | Partition | Count |
 |---|---|---|
-| `events` | `mon(created_at)` | at most 242 for 2020 to 2039 plus overflow (measured: 79 months with rows on the test corpus) |
+| `events` | `mon(created_at)` | at most 242 for 2020 to 2039 plus overflow (measured on the test corpus: 78 months and partition `0` have rows; partition `1` is empty) |
 | `sightings`, `transitions` | `mon(created_at)` | at most 242 |
 | `checks` | `toYYYYMM(at)` | one per month of census |
 | all others | none | — |
 
 The partition holds no kind list: a list of kinds in a partition expression would freeze for ever, and a scan of some kinds already reads only their granules, because `kind` is first in the `events` key. One partition per month also means one `events` part per hot month per epoch, not two.
 
-The two overflow partitions take absurd dates: `0` holds everything before 2020-01-01, `1` everything from 2040-01-01, up to `created_at = 2^64 − 1`. A valid event with an absurd date is accepted ([collect.md#verification](collect.md#verification)). Future-dated events do not win as replaceable versions ([#current-state](#current-state)).
+The two overflow partitions take absurd dates: `0` holds everything before 2020-01-01, `1` everything from 2040-01-01, up to `created_at = 2^64 − 1`. A valid event with an absurd date is accepted ([collect.md#verification](collect.md#verification)). Partition `0` holds 1,026,522 events (0.61%) and 1.31% of serialized bytes of the test corpus, mostly kinds 2003 and 34236 with original content dates; it ranks 35th of 79 by bytes (measured, study corpus rest, #522). More buckets buy nothing, so the two overflow partitions stay; the soak on staging reports the share of partition `0`, and nothing waits for it. Future-dated events do not win as replaceable versions ([#current-state](#current-state)).
 
 The month is the unit of compaction, of `prune` by date, of `keep` and of a move to another volume. It is not a unit of correctness: rows for any month can arrive at any time ([#compaction](#compaction)).
 
@@ -1221,7 +1221,7 @@ SELECT max(b) FROM (
 
 | Partition | Rows | Bytes |
 |---|---|---|
-| `events` 2026-03, the largest month of the test corpus | 13,338,269 (with the replay rows of test r2) | 11.04 GiB (measured, audit probe) |
+| `events` 2026-03, the largest month of the test corpus in bytes (2023-03 has the most events: 13,573,244 against 12,554,003) | 13,338,269 (with the replay rows of test r2) | 11.04 GiB (measured, audit probe) |
 | `sightings` 2026-03, one row per canonical relay / per address | 157,073,217 / 210,230,949 | 738 MiB / 831 MiB (measured, same) |
 | `events`, a month of 300 M events at the default levels | 300 M | about 85 GB (estimate: 282 B × 300 M) |
 | `events`, a month of 300 M events, heavy bodies, every kind `full` | 300 M | about 345 GB (estimate: 1,150 B × 300 M) |
@@ -1504,12 +1504,14 @@ Decides: C-DATA-8, R-18, R-31, R-44 (release of the JSONL import)
 Rules:
 
 - The manifest is written last: if it is there, the export is complete.
-- Columns are as in the `bb.*` views: ids in hex, `level`, `content` NULL unless `full`, and the marks `deleted`, `expired`, `vanished`. Two exceptions keep an export importable without loss: `sightings` files hold one row per address (`relay_url` is the address, as in the record) with `method`, `access` and `src`; the `relays` file holds `state`, `alias_of_url` and `canonical_url`, so the alias decisions travel with the rows ([#import](#import)).
+- Columns are as in the `bb.*` views: ids in hex, `level`, `content` NULL unless `full`, and the marks `deleted`, `expired`, `vanished`. Three exceptions keep an export importable without loss: `events` files also hold `sig` (lower-case hex; zeros at `meta`); `sightings` files hold one row per address (`relay_url` is the address, as in the record) with `method`, `access` and `src`; the `relays` file holds `state`, `alias_of_url` and `canonical_url`, so the alias decisions travel with the rows ([#import](#import)).
 - The manifest names the relay map version in its cut (`"cut": {"ins_max": …, "canon": …}`).
 - JSONL holds only `full` rows, because only they verify as Nostr events. `lean` and `meta` rows go only to Parquet. The command prints how many rows it left out and why.
 - `--after <manifest>` exports the rows with `ins` above the cut of that manifest: a delta that also holds old events that arrived later.
 - `collect` lists the configuration periods from `config_log`, so a missing kind at `skip` is not read as absent.
-- Two exports of the same filter and cut have equal hashes. Export then import gives the same rows (exit test).
+- `level`, `method` and `access` are written as text, not as enum numbers. `schema_version` is only in `MANIFEST.json`: the Parquet files carry no custom metadata (the ClickHouse writer has no setting for it).
+- ClickHouse writes the Parquet files with its defaults: ZSTD level 3, row groups of at most 1 M rows and 512 MiB, strings as UTF-8, `FixedString` as `FIXED_LEN_BYTE_ARRAY`. `import` refuses invalid UTF-8 as intake does ([collect.md#verification](collect.md#verification)): DuckDB refuses such a file.
+- Two exports of the same filter and cut by the same ClickHouse version are byte-identical (measured, study Parquet types). Export then import gives the same rows, `sig` included (exit test).
 
 Release: v0.4
 
@@ -1541,7 +1543,7 @@ The data of v0.1 to v0.10 is disposable. These stages promise no kept data and n
 - **Settled.** The logical model is settled from the v0.2 close: what a row means (columns, types, keys, enum values, the version rule, `ins`, `src`, the meaning and statuses of sessions, the presence rule with the `restricted` set, relay identity). The physical layout is settled from the v0.3 close: how rows lie on disk (partition granularity, fsync policy, codecs, index granularity). The lanes build against a settled item. A change needs a plan pull request with a `DECISIONS.md` row, and that pull request updates every consumer: the migrations, the DDL of this file, the pinned hash, the code, the tests and the documents that cite the item. No data migration is needed: the development and staging databases are rebuilt.
 - **Frozen.** Both are frozen at the v1.0 tag. From then on a change needs a migration that keeps data ([#migrations](#migrations)), and an upgrade is supported from the release before only.
 
-A stage settles an item with fast checks only: the gate, a load test on replay, the crash drill, the oracles on a run of at most about one hour. The long proofs that the layout holds at size are rows of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)), and the item freezes after them. The studies (the full-density month, the write path, the Parquet types and the others of [../../ROADMAP.md#studies](../../ROADMAP.md#studies)) run in parallel with the build and inform the layout. A study result that changes an item arrives before v1.0 as a plan pull request. Nothing in a stage v0.1 to v0.10 waits for a study or a long run.
+A stage settles an item with fast checks only: the gate, a load test on replay, the crash drill, the oracles on a run of at most about one hour. The long proofs that the layout holds at size are rows of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)), and the item freezes after them. The studies (the full-density month, the write path and the others of [../../ROADMAP.md#studies](../../ROADMAP.md#studies)) run in parallel with the build and inform the layout. A study result that changes an item arrives before v1.0 as a plan pull request. Nothing in a stage v0.1 to v0.10 waits for a study or a long run.
 
 | What | Settled from | Frozen at | Gate at the settle (fast) | Long proof before the freeze (a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)) | Why it is costly to reverse |
 |---|---|---|---|---|---|

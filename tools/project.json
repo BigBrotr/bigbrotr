@@ -3,7 +3,8 @@
   "budget": "high",
   "stakes": "high",
   "host_slots": 3,
-  "open_issues": 0,
+  "open_issues": 400,
+  "worker_ceiling": 12,
   "project": 0,
   "owner": "VincenzoImp",
   "models": {

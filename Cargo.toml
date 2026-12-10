@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Dependencies point down only; crates/bigbrotr/tests/layers.rs holds the allowed edges (lock `plan`).
-# query, serve and jobs join at v0.3, census at v0.4 (docs/spec/code.md#workspace).
+# census joins at v0.3, query and jobs at v0.4, serve at v0.6 (docs/spec/code.md#workspace).
 members = ["crates/core", "crates/net", "crates/store", "crates/replay", "crates/bigbrotr"]
 exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 

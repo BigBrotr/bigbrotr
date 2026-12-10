@@ -54,8 +54,8 @@ Decides: R-56.
 
 | Input | Limit (start value) | Over the limit | Where the rule lives |
 |---|---|---|---|
-| WebSocket message from a relay | 512 KiB; 2 MiB inside a NIP-77 session | request closed, gap marker, reconnect | [flow.md](flow.md) |
-| Event | one global size limit, `max_event_size`, 512 KiB (start value) | rejected with reason `too_large`, counted per relay | [config.md#event-size](config.md#event-size), [collect.md](collect.md) |
+| WebSocket message from a relay | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | request closed, message-limit gap, reconnect | [flow.md](flow.md) |
+| Event | one global size limit, `max_event_size`, 512 KiB (start value), on the canonical compact serialization | rejected with reason `too_large`, counted per relay and kind | [config.md#event-size](config.md#event-size), [collect.md](collect.md) |
 | Event JSON | strict: valid UTF-8, no duplicate key, seven fields with the right types and forms | rejected with its reason; an unknown extra key is dropped and counted | [collect.md](collect.md) |
 | Invalid share per relay | more than 1% invalid ids or signatures | disconnect, wait from 15 min; the state does not change | [collect.md](collect.md) |
 | Live rate per relay | 500 events/s, burst 5,000 | the actor stops reading; a pause longer than 10 s ends the live session (`interrupted`) and the gap is fetched again as `req` | [collect.md#live](collect.md#live) |
@@ -316,7 +316,7 @@ The security row of each exit table in [../EXIT.md](../EXIT.md) runs these tests
 | v0.9 | archive relay limits and `relay_client_msg` fuzz target; search refusal over budget |
 | v1.0 | the security review of the whole: every row of the threat model with its test passing, every stage's tests of this table passing on the v1.0 build, no open fuzz crash, no open advisory ([../EXIT.md#v1.0](../EXIT.md#v1.0)) |
 
-The independent review of the record path (chain, verification, dedupe, URL identity, backup, restore) is row 14 of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)).
+The independent review of the record path (chain, verification, dedupe, URL identity, backup, restore) is row 13 of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
 Release: as in the table.
 
