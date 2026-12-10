@@ -702,7 +702,8 @@ def parts_table():
     ]
     cells = []
     for a, b, c in rows:
-        cells.append(f"<tr><td>{a}</td><td><span class=\"d\">{b}</span><br><span class=\"why\">{c}</span></td></tr>")
+        # data-label: the column name for the narrow list form (build.py writes the same)
+        cells.append(f"<tr><td>{a}</td><td data-label=\"Numbers and rule\"><span class=\"d\">{b}</span><br><span class=\"why\">{c}</span></td></tr>")
     return "\n".join(cells)
 
 

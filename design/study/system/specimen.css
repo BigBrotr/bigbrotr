@@ -22,6 +22,8 @@
 .sec > h3, .sec > div > h3, .sec > .cols-2 > div > h3 { margin: var(--s-6) 0 var(--s-2); }
 .sec h3 + p, .sec h4 + p { max-width: var(--measure); color: var(--ink-2); }
 .sec p.cap { font-size: var(--text-sm); color: var(--muted); max-width: var(--measure); margin-top: var(--s-2); }
+/* running text of a section is never wider than the measure, also outside a heading's paragraph */
+.sec > p, .stage p.do, .stage p.dont { max-width: var(--measure); }
 .sec h4 { margin: var(--s-5) 0 var(--s-2); }
 
 .cols-2, .cols-3, .cols-4 { display: grid; gap: var(--s-5); margin-top: var(--s-4); }
@@ -87,7 +89,7 @@
 .spec > tbody:last-child > tr:last-child > td, .doc table > tbody:last-child > tr:last-child > td { border-bottom: 0; }
 @media (max-width: 640px) { .spec td:first-child { white-space: normal; } }
 
-.rules { list-style: none; padding: 0; margin: var(--s-3) 0 0; max-width: 80ch; counter-reset: rule; }
+.rules { list-style: none; padding: 0; margin: var(--s-3) 0 0; max-width: var(--measure); counter-reset: rule; }
 .rules > li { counter-increment: rule; display: grid; grid-template-columns: 2.2em 1fr; padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
 .rules > li::before { content: counter(rule, decimal-leading-zero); font-family: var(--font-mono); color: var(--muted); }
 .rules > li:last-child { border-bottom: var(--hair) solid var(--line); }
@@ -153,11 +155,12 @@
   table.spec:not(.compare) > tbody > tr > td, .doc table > tbody > tr > td { display: block; width: auto; min-width: 0; padding: 1px 0; border: 0; white-space: normal; }
   table.spec:not(.compare) > tbody > tr > td:first-child, .doc table > tbody > tr > td:first-child { font-weight: 650; color: var(--ink); }
   table.spec:not(.compare) > tbody > tr > td:empty, .doc table > tbody > tr > td:empty { display: none; }
+  table.spec:not(.compare) > tbody > tr > td.num { text-align: left; }   /* in a list the value follows its label */
   .doc .scroll-x { --scrolls: 0; animation: none; }
   .scroll-x:has(> table.spec:not(.compare)) { --scrolls: 0; animation: none; }
   .scroll-x > table.spec:not(.compare), .doc .scroll-x > table { min-width: 0; }
   /* build.py writes the column head into data-label; a stacked cell after the second says what it is */
-  table.spec:not(.compare) > tbody > tr > td[data-label]:nth-child(n+2)::before, .doc table > tbody > tr > td[data-label]:nth-child(n+3)::before, .doc table.changes > tbody > tr > td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-size: var(--text-sm); font-weight: 400; }
+  table.spec:not(.compare) > tbody > tr > td[data-label]:nth-child(n+2)::before, .doc table > tbody > tr > td[data-label]:nth-child(n+3)::before, .doc table.changes > tbody > tr > td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); }
   .doc table.rw > tbody > tr > td[data-label]::before { content: none; }
   .doc table.changes td:first-child { font-weight: 400; color: var(--muted); font-size: var(--text-sm); }
 }

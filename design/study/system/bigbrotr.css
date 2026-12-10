@@ -331,8 +331,8 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
    the same tile is the pattern of the charts. It is never a texture and never a value. */
 .hatch { background: var(--hatch); }
 /* Words on a hatch stand on a solid ground of the full height: the hatch starts cleanly after the words. */
-.on-hatch { display: inline-block; background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); }
-.tbl td.hatch { padding-top: 0; padding-bottom: 0; color: var(--muted); }
+.on-hatch { display: inline-block; vertical-align: top; background: var(--hatch-ground, var(--bg)); padding-right: var(--s-2); }
+.tbl td.hatch, .tbl.dense td.hatch { padding-top: 0; padding-bottom: 0; color: var(--muted); }   /* dense too: the ground of the words is the full height */
 .tbl td.hatch > .on-hatch { padding-top: var(--cell); padding-bottom: var(--cell); }
 .tbl.dense td.hatch > .on-hatch { padding-top: var(--s-1); padding-bottom: var(--s-1); }
 /* a phrase for "not known": the text face, muted, upright */
