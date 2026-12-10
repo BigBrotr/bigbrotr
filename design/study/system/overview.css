@@ -5,9 +5,8 @@
 @media (max-width: 800px) { .cover { grid-template-columns: minmax(0, 1fr); } .cover-mark { width: 96px; height: 96px; grid-row: 1; margin-top: 0; } }
 
 .rules.seven { max-width: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--s-6); }
-.rules.seven > li { font-size: var(--text-lg); line-height: 1.5; padding: var(--s-3) 0; }
+.rules.seven > li { font-size: var(--text-lg); line-height: var(--lh-lg); padding: var(--s-3) 0; }
 .rules.seven > li:last-child { border-bottom: 0; }
-.rules.seven .state { font-size: 0.95em; }
 @media (max-width: 800px) { .rules.seven { grid-template-columns: minmax(0, 1fr); } }
 
 .one-web { margin-top: var(--s-3); }
@@ -16,16 +15,18 @@
 .pages td:first-child { font-weight: 650; }
 table.one-name td:first-child { color: var(--muted); }
 table.one-name td { vertical-align: top; }
-table.one-name pre { margin: 0; background: none; padding: 0; border: 0; color: inherit; font-size: var(--text-md); white-space: pre; overflow-x: auto; max-width: 100%; }
+/* a short sample in a cell: it wraps, so the cell is never a second scroll box inside the table */
+table.one-name pre { margin: 0; background: none; padding: 0; border: 0; color: inherit; font-size: var(--text-md); line-height: var(--lh-md); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .questions { list-style: none; padding: 0; margin: var(--s-3) 0 0; }
 .questions > li { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; display: grid; grid-template-columns: 2.2em minmax(0, 1fr); }
 .questions > li:last-child { border-bottom: var(--hair) solid var(--line); }
 .questions .q { font-family: var(--font-mono); color: var(--muted); }
-.questions h4 { margin: 0 0 var(--s-1); font-size: var(--text-lg); }
-.questions p { max-width: 86ch; color: var(--ink-2); }
+.questions h4 { margin: 0 0 var(--s-1); font-size: var(--text-lg); line-height: var(--lh-lg); }
+.questions p { max-width: var(--measure); color: var(--ink-2); }
 .questions .star { color: var(--ink); font-weight: 650; }
-.questions .star::before { content: "★ "; color: var(--accent); }
+/* the star is in ink: violet means a link, the focus or the selected thing */
+.questions .star::before { content: "★ "; }
 
 /* the system at a glance: one stage per theme */
 .glance > .g-row { padding: var(--s-3) 0; border-top: var(--hair) solid var(--line); }
@@ -34,7 +35,7 @@ table.one-name pre { margin: 0; background: none; padding: 0; border: 0; color: 
 .g-id img { display: block; height: 44px; width: auto; }
 .g-chips { display: flex; }
 .g-chips > i { width: 22px; height: 22px; border: var(--hair) solid var(--line); margin-left: -1px; }
-.g-type .g-h { font-size: 26px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.2; }
+.g-type .g-h { font-size: var(--text-h2); line-height: var(--lh-h2); font-weight: 700; letter-spacing: -0.01em; }
 .g-type .g-t { margin-top: var(--s-1); }
 .g-type .g-m { font-family: var(--font-mono); font-size: var(--text-md); margin-top: var(--s-1); overflow-wrap: anywhere; }
 .g-lens { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); align-items: baseline; }
@@ -49,11 +50,10 @@ table.one-name pre { margin: 0; background: none; padding: 0; border: 0; color: 
 .glance .src { margin-top: var(--s-3); }
 @media (max-width: 480px) { .g-parts { grid-template-columns: minmax(0, 1fr); } .g-marks { margin-left: 0; } }
 
-/* the pages as cards with a picture: a link, not a box that floats */
+/* the pages: an ink rule, the name as a link, and what the page holds. No picture: a small picture of text cannot be read and has no dark form. */
 .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-6) var(--s-5); margin-top: var(--s-4); }
-.card-link { display: block; text-decoration: none; color: var(--ink-2); border-top: var(--rule) solid var(--ink); padding-top: var(--s-3); font-size: var(--text-md); }
-.card-link img { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; object-fit: cover; object-position: top left; border: var(--hair) solid var(--line); margin-bottom: var(--s-3); }
-.card-link b { display: block; color: var(--accent); font-size: var(--text-lg); font-weight: 650; text-decoration: underline; text-underline-offset: 3px; margin-bottom: var(--s-1); }
+.card-link { display: block; text-decoration: none; color: var(--ink-2); border-top: var(--rule) solid var(--rule-ink); padding-top: var(--s-3); font-size: var(--text-md); }
+.card-link b { display: block; color: var(--accent); font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: 650; text-decoration: underline; text-underline-offset: 0.18em; margin-bottom: var(--s-1); }
 .card-link:hover b { color: var(--accent-strong); }
 @media (max-width: 900px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .cards { grid-template-columns: minmax(0, 1fr); } }
@@ -63,3 +63,8 @@ table.one-name pre { margin: 0; background: none; padding: 0; border: 0; color: 
 @media (max-width: 480px) { .one-web .tbl th, .one-web .tbl td { padding-right: var(--s-2); } .one-web .tbl th:last-child, .one-web .tbl td:last-child { padding-right: 0; } }
 .g-type .g-test { white-space: nowrap; font-size: var(--text-sm); margin-top: 0; }
 @media (max-width: 480px) { .one-web .tbl { font-size: var(--text-sm); } .one-web .tbl td { white-space: nowrap; } .one-web .tbl td.w, .one-web .tbl td:nth-child(3) { white-space: normal; } }
+/* the small tables of this page keep their natural width and scroll only when the box is narrower */
+.glance .scroll-x > .tbl, .one-web .scroll-x > .tbl { min-width: 0; }
+/* forced colours: the lockup is a picture in the colours of its theme, so it keeps the ground of its panel */
+@media (forced-colors: active) { .g-id img { forced-color-adjust: none; background: var(--bg); } }
+.rules.seven > li > div { max-width: var(--measure); }   /* one column under 800 px: the measure holds */

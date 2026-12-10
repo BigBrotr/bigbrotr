@@ -1,7 +1,15 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "model": "opus",
+  "model": "fable",
   "effortLevel": "high",
+  "env": {
+    "CARGO_BUILD_JOBS": "4",
+    "RUST_TEST_THREADS": "8",
+    "RUSTC_WRAPPER": "sccache",
+    "SCCACHE_DIR": "/work/cache/sccache",
+    "SCCACHE_CACHE_SIZE": "40G",
+    "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"
+  },
   "attribution": {
     "commit": "",
     "pr": "",

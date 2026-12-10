@@ -10,19 +10,30 @@ usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.
        tools/tick --self-test
 
 The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
-turn. It needs a terminal that outlives the owner's: run --supervise under tmux, screen or a systemd user unit.
+turn. It runs under "taskset -c CPUS" (cores 0-15: its agents' builds inherit the mask; the measurements own 16-27)
+when taskset exists, with TMPDIR=TMP (on /work: /tmp is RAM on this host). It needs a terminal that outlives the
+owner's: run --supervise under tmux, screen or a systemd user unit.
 The supervisor polls every POLL seconds. .git/loop.stop: it ends the session and exits. .git/loop.restart: it ends the
-session (SIGTERM) and starts a fresh one. A session that ended by itself starts again after PAUSE seconds; two that
-ended within FAST seconds of their start, in a row, stop the run. A tick is one coordinator turn; this script
-does no turn itself. Log: .git/loop.log, one line per session start and end.
-Tested: --self-test, with a stub agent. Not tested: a real interactive session under this supervisor; the help of
-claude documents --permission-prompts for --print only, so a prompt in this session may wait for a person.
+session (SIGTERM) and starts a fresh one. A session that ended by itself starts again after PAUSE seconds. Two that
+ended within FAST seconds of their start, in a row: it starts the session once more with the fallback model
+(models.coordinator_fallback of tools/profile, default opus/high) and logs a "fallback:" line; when that one ends
+within FAST seconds too, the run stops. A session that lasts goes back to the model of .claude/settings.json.
+A tick is one coordinator turn; this script does no turn itself. Log: .git/loop.log, one line per session start and end.
+Tested: --self-test, with a stub agent; and once by hand (P15 of the process audit, 2026-12-10): a real session of
+AGENT in tmux, asked to run commands outside the allow list (rm, curl, curl | sh, git config --global), ran them all
+and never waited for a person (see PERMISSION). What did wait: the trust dialog of Claude Code in a folder it does not
+trust yet; --start warns when the repository is not trusted.
 """
-import argparse, datetime, os, shlex, shutil, signal, subprocess, sys, tempfile, time
+import argparse, datetime, json, os, shlex, shutil, signal, subprocess, sys, tempfile, time
 
-# auto: a classifier reviews each action; "--permission-prompts none" denies what would wait for a person. Never add
-# --bare: a session needs the hook, AGENTS.md and the subagents of this repository.
-AGENT = 'claude --permission-mode auto --permission-prompts none "/loop Read docs/LOOP.md and run one turn."'
+# PERMISSION: the mode in which no action waits for a person: what the allow list and the classifier do not allow is
+# denied, and the session goes on. Never add --bare: a session needs the hook, AGENTS.md and the subagents.
+PERMISSION = "--permission-mode auto --permission-prompts none"
+PROMPT = "/loop Read docs/LOOP.md and run one turn."
+AGENT = "claude %s %s" % (PERMISSION, shlex.quote(PROMPT))
+CPUS = "0-15"                 # the cores of gates and builds (DECISIONS.md)
+TMP = os.environ.get("BB_TMPDIR", "/work/scratch/tmp")
+FALLBACK = "opus/high"        # models.coordinator_fallback when tools/profile cannot say
 POLL, PAUSE, FAST = 5, 60, 300   # seconds: choices
 
 ME = os.path.abspath(__file__)
@@ -40,13 +51,38 @@ def log(text):
     with open(at("loop.log"), "a") as f:
         f.write("--- %s %s\n" % (datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), text))
 
+def fallback_model():
+    try:
+        run = subprocess.run([os.path.join(ROOT, "tools", "profile"), "--json"], cwd=ROOT, capture_output=True, text=True)
+        return json.loads(run.stdout)["models"].get("coordinator_fallback", FALLBACK)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return FALLBACK
+
+def command(model=None):
+    """The argv of the session: AGENT (or TICK_AGENT) under taskset; model "name/effort" adds --model and --effort
+    after the word claude."""
+    argv = shlex.split(os.environ.get("TICK_AGENT", AGENT))
+    if model:
+        at_claude = argv.index("claude") + 1 if "claude" in argv else len(argv)
+        argv[at_claude:at_claude] = ["--model", model.split("/")[0], "--effort", model.split("/")[1]]
+    return (["taskset", "-c", CPUS] if shutil.which("taskset") else []) + argv
+
+def environment():
+    env = dict(os.environ)
+    try:
+        os.makedirs(TMP, exist_ok=True)
+        env["TMPDIR"] = TMP
+    except OSError:
+        pass
+    return env
+
 def supervise(poll=POLL, pause=PAUSE, fast=FAST):
     write("loop.pid", str(os.getpid()))
-    quick = 0
+    quick, model = 0, None
     while not os.path.exists(at("loop.stop")):
         start = time.time()
-        child = subprocess.Popen(shlex.split(os.environ.get("TICK_AGENT", AGENT)), cwd=ROOT)
-        log("session start: pid %d" % child.pid)
+        child = subprocess.Popen(command(model), cwd=ROOT, env=environment())
+        log("session start: pid %d%s" % (child.pid, ", model %s" % model if model else ""))
         why = "ended"
         while child.poll() is None:
             for name, reason in (("loop.stop", "stop"), ("loop.restart", "restart")):
@@ -59,15 +95,29 @@ def supervise(poll=POLL, pause=PAUSE, fast=FAST):
             os.remove(at("loop.restart"))
         if why == "ended":
             quick = quick + 1 if time.time() - start < fast else 0
-            if quick >= 2:
-                write("loop.stop", "two sessions in a row ended within %d s: see .git/loop.log" % fast)
-                log("stop: two short sessions")
+            model = None if not quick else model
+            if quick >= 2 and not model:
+                model = fallback_model()
+                log("fallback: two sessions in a row ended within %d s; once more with %s" % (fast, model))
+            elif quick >= 3:
+                write("loop.stop", "two sessions in a row ended within %d s, and once more with %s: see .git/loop.log" % (fast, model))
+                log("stop: two short sessions and a short one with the fallback model")
                 break
             for _ in range(pause):
                 if os.path.exists(at("loop.stop")):
                     break
                 time.sleep(1)
     os.path.exists(at("loop.pid")) and os.remove(at("loop.pid"))
+
+def trusted(path, config=None):
+    """Claude Code trusts path or a directory above it (hasTrustDialogAccepted in ~/.claude.json); None: no config read.
+    An untrusted folder waits on the trust dialog at the first session: a person must answer it."""
+    try:
+        projects = json.load(open(config or os.path.expanduser("~/.claude.json"))).get("projects") or {}
+    except (OSError, ValueError, AttributeError):
+        return None
+    path = os.path.realpath(path)
+    return any(v.get("hasTrustDialogAccepted") and (path == k or path.startswith(k.rstrip("/") + "/")) for k, v in projects.items())
 
 def start(milestones):
     write("loop.run", " ".join(m for m in milestones.replace(",", " ").split() if m))
@@ -76,6 +126,8 @@ def start(milestones):
     pid = open(at("loop.pid")).read().strip() if os.path.exists(at("loop.pid")) else ""
     running = pid.isdigit() and "tick" in subprocess.run(["ps", "-p", pid, "-o", "command="], capture_output=True, text=True).stdout
     cmd = "%s --supervise" % shlex.quote(ME)
+    if trusted(ROOT) is False:
+        print("warning: Claude Code has not trusted %s: the first session waits on the trust dialog. Run claude there once." % ROOT)
     if running:
         print("supervisor: running, pid %s" % pid)
     elif shutil.which("tmux") and not os.environ.get("TICK_NO_TMUX"):
@@ -96,7 +148,7 @@ def self_test():
         env = dict(os.environ, TICK_NO_TMUX="1")
         tick = lambda *a: subprocess.run([sys.executable, os.path.join(tmp, "tools", "tick"), *a], env=env, capture_output=True, text=True)
         def supervised(agent, then=None, wait=3.0):
-            env["TICK_AGENT"] = "sh -c %s" % shlex.quote(agent)
+            env["TICK_AGENT"] = "sh -c %s claude" % shlex.quote(agent)  # $0 is the word claude: the model flags follow it
             p = subprocess.Popen([sys.executable, os.path.join(tmp, "tools", "tick"), "--supervise", "--test-timing"], env=env)
             if then:
                 time.sleep(0.6); then()
@@ -108,8 +160,11 @@ def self_test():
             return open(g("loop.log")).read()
         out = tick("--start", "v0.1,v0.2")
         assert out.returncode == 0 and open(g("loop.run")).read().strip() == "v0.1 v0.2" and "not started" in out.stdout, out
-        text = supervised("exit 0")
-        assert text and text.count("session start") == 2 and "two sessions in a row" in open(g("loop.stop")).read(), "1. two short sessions stop the run"
+        text = supervised('echo "$@" >> %s; exit 0' % g("args"))
+        assert text and text.count("session start") == 3 and "two sessions in a row" in open(g("loop.stop")).read(), "1. short sessions stop the run: %s" % text
+        assert "fallback: two sessions in a row" in text and text.splitlines()[-3].endswith("model opus/high"), text
+        args = open(g("args")).read().splitlines()
+        assert args[:2] == ["", ""] and args[2] == "--model opus --effort high", "1. the third session runs the fallback model: %s" % args
         tick("--start", "v0.1")
         assert not os.path.exists(g("loop.stop")), "2. --start clears a stop"
         text = supervised("sleep 30", then=lambda: tick("--restart"), wait=2.5)
@@ -121,7 +176,17 @@ def self_test():
         assert not os.path.exists(g("loop.pid")), "4. the pid file goes"
         tick("--limit", "usage limit reached")
         assert "limit: usage limit reached" in open(g("loop.log")).read(), "5. a usage limit is logged for tools/profile"
-    print("self-test ok: 5 cases")
+        os.environ["TICK_AGENT"] = 'claude --permission-mode auto "/loop x"'
+        argv = command("opus/high")
+        assert argv[argv.index("claude") + 1:argv.index("claude") + 5] == ["--model", "opus", "--effort", "high"] and argv[-1] == "/loop x", argv
+        assert (argv[:3] == ["taskset", "-c", "0-15"]) == bool(shutil.which("taskset")), "6. the session runs on cores 0-15"
+        del os.environ["TICK_AGENT"]
+        with open(os.path.join(tmp, "c.json"), "w") as f:
+            json.dump({"projects": {"/work/src": {"hasTrustDialogAccepted": True}, "/work/srcx": {}, "/srv": {"hasTrustDialogAccepted": False}}}, f)
+        assert trusted("/work/src/bigbrotr", os.path.join(tmp, "c.json")) and not trusted("/srv/x", os.path.join(tmp, "c.json")), "7. trust"
+        assert trusted("/work/srcx/a", os.path.join(tmp, "c.json")) is False and trusted("/", os.path.join(tmp, "none.json")) is None
+        assert shlex.split(AGENT)[-1] == PROMPT and "--permission-mode" in AGENT, AGENT
+    print("self-test ok: 7 cases")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
