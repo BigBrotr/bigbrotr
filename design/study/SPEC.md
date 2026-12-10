@@ -307,7 +307,7 @@ Where the design strains:
 What is not verified:
 
 - No product code exists. Every command, answer, page and query is designed, not run. The SQL in source lines was never executed.
-- Only Chromium was used to render. Firefox and Safari are not tested; the charts place SVG parts with CSS `calc()`.
+- Chromium is the engine of the design. The rendered checks also pass in Firefox, and Firefox and WebKit (the builds of the pinned package, on Linux) draw every page with no sideways scroll at five widths. Safari and the browsers of real devices are not tested; the charts place SVG parts with CSS `calc()`.
 - Print rules exist; no page was printed. No screen reader was used. Keyboard order was read from the HTML, not tested by a person.
 - Terminal colours are measured on the published default values of six themes, typed in by hand; faint is modelled as an even mix. No real terminal with wide "ambiguous" characters (some CJK setups) was tried.
 - The small cuts of the mark are rasterised with cairo, not with a browser.
@@ -353,7 +353,7 @@ The names page has 14 more open points that depend on a measurement or on a late
 | `screens/` | Screenshots of the pages, made by `tools/screens.py`, for `README.md` |
 | `tools/` | The generators: `build.py` (contrast tables, the product stylesheet, the head and the bar of every page, the checks), `render.py` (the checks in a browser), `signs.py` (the signs), `fmt.py` (one form for a quantity, a time, an id, a relay address), `names.py` (the tables that two pages share), `mark.py` (the mark), `term.py` (the terminal sessions in three ways), `charts.py` (the charts as SVG), `frames.py` and `screens.py` (the screenshots) |
 
-Checks, from `design/`: `python3 study/tools/build.py --check` runs the checks of the specimen. It needs no setup: it gets its browser (Chromium, one pinned version) and its libraries on the first run.
+Checks, from `design/`: `python3 study/tools/build.py --check` runs the checks of the specimen. It needs no setup: it gets its browser (Chromium, one pinned version) and its libraries on the first run. Where the address space of a process is bounded (`tools/gate full` on the development host) Chromium cannot start, and the Firefox of the same pinned package draws the pages for the same checks; the run says which engine it used.
 
 The checks on the files fail when: a text pair is below 4.5:1 or a line or data mark below 3:1; a stylesheet or a page holds a colour literal outside `tokens.css`; a font size or a line height in a stylesheet is not a token; a terminal line is longer than 80 columns (JSON and tab-separated rows are never cut); a terminal picture has no session file; a page does not hold the current transcripts, charts or signs; a page has no title, no icon, no viewport or no language; a sign is not on its 12-unit grid or is not in the drawn set; a local link is broken; a generated file is stale; a page, a stylesheet or a session holds a word of the list of dropped words (`python`, `corpus`, `legacy`; the list of exceptions is empty).
 

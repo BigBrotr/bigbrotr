@@ -383,27 +383,46 @@ async def check_page(browser, path, faces):
 async def launch(p):
     """The browser build that the pinned package names, so every machine draws the same pixels. It is fetched
     once when it is not there, and its system libraries when the machine lets this program install them. Only
-    when that fails: the Chrome of the machine."""
+    when that fails: the Chrome of the machine.
+
+    Chromium does not start where the address space of a process is bounded (measured: it needs more than 80 GB
+    of address space for its JavaScript engine; `ulimit -v 16000000` in tools/gate full). There the Firefox of
+    the same pinned package draws the pages: the same checks, another engine. The note of the run names it."""
+    import resource
     import shutil
     import subprocess
     play = [sys.executable, "-m", "playwright"]
-    root = os.geteuid() == 0 or (shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0)
-    steps = [None, play + ["install", "chromium"]] + ([play + ["install-deps", "chromium"]] if root else [])
-    for step in steps:
+    bounded = resource.getrlimit(resource.RLIMIT_AS)[0] != resource.RLIM_INFINITY
+    if not bounded:
+        root = os.geteuid() == 0 or (shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0)
+        steps = [None, play + ["install", "chromium"]] + ([play + ["install-deps", "chromium"]] if root else [])
+        for step in steps:
+            if step and subprocess.run(step, stdout=sys.stderr).returncode != 0:
+                continue
+            try:
+                return await p.chromium.launch(), "Chromium"
+            except Exception:
+                pass
+        return await p.chromium.launch(channel="chrome"), "Chrome"
+    try:
+        return await p.chromium.launch(), "Chromium"
+    except Exception:
+        pass
+    for step in (None, play + ["install", "firefox"]):
         if step and subprocess.run(step, stdout=sys.stderr).returncode != 0:
             continue
         try:
-            return await p.chromium.launch()
+            return await p.firefox.launch(), "Firefox (the address space is bounded: Chromium cannot start)"
         except Exception:
             pass
-    return await p.chromium.launch(channel="chrome")
+    return await p.firefox.launch(), "Firefox"
 
 
 async def run(names=None, jobs=4):
     from playwright.async_api import async_playwright
     faces = cmaps()
     async with async_playwright() as p:
-        browser = await launch(p)
+        browser, engine = await launch(p)
         todo = pages(names)
         gate = asyncio.Semaphore(jobs)
 
@@ -414,7 +433,7 @@ async def run(names=None, jobs=4):
         version = browser.version
         await browser.close()
     fails = [f for r in results for f in r]
-    return fails, f"rendered checks: {len(todo)} pages, {len(WIDTHS)} widths, 2 schemes, Chromium {version}"
+    return fails, f"rendered checks: {len(todo)} pages, {len(WIDTHS)} widths, 2 schemes, {engine} {version}"
 
 
 def main(argv):

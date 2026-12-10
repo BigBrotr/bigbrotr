@@ -96,6 +96,6 @@ uv run --with playwright==1.65.3 python3 study/tools/frames.py                  
 uv run --with playwright==1.65.3 --with pillow python3 study/tools/screens.py      # the screenshots in screens/: this file and the picture on the web page
 ```
 
-The checks draw every page in a browser (`tools/render.py`). `build.py` gets the browser and the libraries on its first run: with `uv` when the machine has it, else into `~/.cache/bigbrotr-design/`. The list of checks is at the end of [`SPEC.md`](SPEC.md).
+The checks draw every page in a browser (`tools/render.py`). `build.py` gets the browser and the libraries on its first run: with `uv` when the machine has it, else into `~/.cache/bigbrotr-design/`. The browser is Chromium; where the address space is bounded (`tools/gate full`) it is Firefox, which needs `playwright install firefox` and its system libraries once. The list of checks is at the end of [`SPEC.md`](SPEC.md).
 
 Never edit by hand: `screens/*`, `system/bigbrotr.css`, `system/tokens.json`, `system/signs.svg`, the two sign fonts, `system/mark/*` (but `source/`, the owner's bitmap and the first trace, and `px/camera-before.png`, the camera before its front was redrawn, which `mark_px.py --before` made once), and the parts of the pages between generator markers (comments such as `<!-- term:… -->`, `<!-- chart:… -->`, `<!-- contrast:… -->`, `<!-- gen:… -->`, `<!-- signs -->`; each names or follows the tool that writes it).
