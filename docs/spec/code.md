@@ -827,7 +827,7 @@ Harness: `cargo run --release -p bigbrotr-replay -- loadtest --compose <file> --
 
 <a id="load-flags"></a>**Flags**, one per test of the table below: `--rows <list>` (load test rows, default `0-5`; row 0 runs after every step and in rows 3 to 7 whatever the list); `--memory <size>` and `--relays <answer>` (the `bigbrotr.toml` of the stack; default `24GB` and the 2,000 replay relays); `--scale [--minutes N]` (5,000 relays, 2,500 live sockets, 1 × live; one step of N minutes, default the whole test); `--read-load [--through-serve]`; `--public-load`; `--quick` (10 minutes on a synthetic corpus generated on the spot). The jobs `density` and `multimonth` (`gates/density/run`, `gates/multimonth/run`) take no flags and write the same report with their rows.
 
-<a id="load-report"></a>**The report.** Each run writes one JSON document, `target/loadtest/<UTC time>/report.json` (its `flags` say which test it is) (`target/crash-drill/<UTC time>/report.json` for the drill), beside `report.md`, the text for people rendered from it, and `metrics.parquet`; `tools/longrun` keeps the folder of each job. The harness writes the measured values and no pass mark: a held-out script judges each value against [docs/EXIT.md](../EXIT.md) itself.
+<a id="load-report"></a>**The report.** Each run writes one JSON document, `report.json` (its `flags` say which test it is), beside `report.md`, the text for people rendered from it, and `metrics.parquet`, in the folder `<git common directory>/loadtest/<UTC time>/` (`crash-drill/<UTC time>/` for the drill; `git rev-parse --git-common-dir`). That folder is shared by every worktree of the clone, so a report outlives the checkout of a `tools/longrun` job, and a held-out script finds it from any checkout. The harness writes the measured values and no pass mark: a held-out script judges each value against [docs/EXIT.md](../EXIT.md) itself.
 
 ```json
 { "format": "loadtest/1", "commit": "4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809", "build": "dev-4e1a9c2",
@@ -885,7 +885,7 @@ Reference measurements on the development disk: at 300 k sightings/s and 20 k ev
 Each release that changes the write path or adds a background job passes row 3 again with that job active. A red row does not block work in progress: it opens a `correctness` issue that goes ahead of the others, and it blocks the release tag.
 
 ```text
-$ cat target/loadtest/2027-02-02T0210Z/report.md      # the report of the last tools/longrun job loadtest
+$ cat .git/loadtest/2027-02-02T0210Z/report.md        # the report of the last tools/longrun job loadtest
 load test L · bigbrotr dev-4e1a9c2 · replay 5,000 relays · 2027-02-02 02:10Z
 test   check                                          pass value   measured
 row 0  10× live: served copies missing from record    0            0         ✓

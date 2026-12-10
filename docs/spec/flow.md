@@ -681,7 +681,7 @@ row  test                               result
 1    1 x and 10 x live                  PASS   1 x: collector 0.31 core, clickhouse 1.4 · 10 x: p95 3.1 s, chain 31%, parts 58, 0 pauses
 2    saturation                         PASS   6,016 ≥ 3,858 events/s · 138,900 ≥ 135,000 sightings/s · oom_kill 0
 …
-report target/loadtest/2026-12-09T1042Z/report.md · metrics.parquet
+report .git/loadtest/2026-12-09T1042Z/report.md · metrics.parquet
 ```
 
 The output above fixes the content of the report: one line per step with the stage measures, the first stage that saturates, then the verdict per row. Its numbers are invented until the test runs. Read pauses at the 100 × step are expected: it is past saturation; row 0 still passes there, because each pause ends its live session and the gap returns as `req`.
