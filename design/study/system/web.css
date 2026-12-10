@@ -84,7 +84,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 /* The one large figure of a block is 30 px; on a phone, where two figures share a line, 21 px. */
 .figs .fig-num { font-size: var(--text-h1); line-height: var(--lh-h1); }
 .figs .fig-num .unit { margin-left: 0; }
-.figs .fig-num.unk { font-size: var(--text-h2); }
 @media (max-width: 560px) { .figs .fig-num { font-size: var(--text-h2); line-height: var(--lh-h2); } }
 .figs .fig-sub { overflow-wrap: anywhere; }
 .figs .fig-sub .state { white-space: normal; }
@@ -112,7 +111,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 /* parts of a page that are not blocks of the grid: the space comes from here, never from a style attribute */
 main > .block, .state-page > .block { margin-top: var(--s-6); }
 main > .notice, .state-page > .notice { margin-top: var(--s-5); }
-.title + .answer { margin-top: var(--s-2); }
 
 /* the source line: view, as of, JSON twin, and the SQL that gives the same rows (no script) */
 div.src details { display: inline; }
@@ -126,6 +124,7 @@ div.src details pre { margin-top: var(--s-2); padding: var(--s-2) var(--s-3); ba
 dl.facts > dd .unit, dl.facts > dd .muted { font-family: var(--font-text); }
 dl.facts > dd > .note { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
 dl.facts > dd ul { list-style: none; padding: 0; margin: 0; }
+dl.facts > dd.w { max-width: var(--measure); }   /* words in a list of facts keep the measure */
 dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in a list of keys */
 
 /* ---------- note content: stored text, shown as escaped text ---------- */
@@ -144,11 +143,13 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 
 /* ---------- tables: additions ---------- */
 .tbl td .unit { font-size: var(--text-sm); }
-.tbl td.lead > code { background: none; padding: 0; }
 .tbl td.spark { width: 132px; }
 .tbl td.w .d { font-family: var(--font-mono); }
 .tbl td.sub, .tbl th.sub { color: var(--muted); }
 .tbl td .why { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); white-space: normal; }
+/* A period that is not recorded is one row of one cell over every column: the hatch is its whole ground, the words
+   stand on a plate with the padding of a cell. In the list form the hatch is a band over the words. */
+.tbl tr.unrec > td.hatch { white-space: normal; }
 .tbl td.idx, .tbl th.idx { width: 3ch; color: var(--muted); text-align: right; padding-right: var(--s-3); }
 .tbl tbody th[scope="rowgroup"] { text-align: left; font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); padding: var(--s-4) 0 var(--s-1); border-bottom: var(--hair) solid var(--line-strong); white-space: normal; }
 .tbl tbody:first-of-type th[scope="rowgroup"] { padding-top: var(--s-1); }
@@ -186,7 +187,12 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows td.idx, .tbl.rows td.hide-n { display: none; }
   .tbl.rows td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
   .tbl.rows td .meter { flex-basis: 100%; }
+  .tbl.rows td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
   .tbl.rows tr:target, .tbl.rows tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
   .tbl.rows tr:target > td, .tbl.rows tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
@@ -203,7 +209,12 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows.mid td.idx, .tbl.rows.mid td.hide-n { display: none; }
   .tbl.rows.mid td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows.mid tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows.mid tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows.mid tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows.mid tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows.mid tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
   .tbl.rows.mid td .meter { flex-basis: 100%; }
+  .tbl.rows.mid td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
   .tbl.rows.mid tr:target, .tbl.rows.mid tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
   .tbl.rows.mid tr:target > td, .tbl.rows.mid tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
@@ -221,7 +232,12 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows.wide td.idx, .tbl.rows.wide td.hide-n { display: none; }
   .tbl.rows.wide td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows.wide tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows.wide tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows.wide tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows.wide tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows.wide tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
   .tbl.rows.wide td .meter { flex-basis: 100%; }
+  .tbl.rows.wide td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
   .tbl.rows.wide tr:target, .tbl.rows.wide tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
   .tbl.rows.wide tr:target > td, .tbl.rows.wide tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
@@ -243,12 +259,12 @@ td > .sign.ok, td > .sign.warn, td > .sign.err, dd > .sign.ok, dd > .sign.warn, 
 .ways { margin-top: var(--s-2); }
 .ways > code { display: table; margin-top: var(--s-1); }
 .ways > code { color: var(--ink); }
-.notice .ways > code { background: none; padding: 0; }
 
 /* ---------- the disk: a meter with the three guards ---------- */
 .gauge { position: relative; margin: var(--s-3) 0 var(--s-5); }
-.gauge .meter { height: 12px; }
-.gauge .g { position: absolute; top: calc(-1 * var(--s-1)); height: 20px; border-left: var(--rule) solid var(--ink); }
+/* The used part, then the free part as the outline of the meter of base.css, to the full width: 100 % is drawn. */
+.gauge .meter > i.none { flex: 1 1 0; }
+.gauge .g { position: absolute; top: -6px; height: 20px; border-left: var(--rule) solid var(--ink); }
 .gauge .g > span { position: absolute; top: var(--s-5); left: 0; transform: translateX(-50%); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); white-space: nowrap; }
 .gauge .g > span .unit { font-size: var(--text-xs); }
 /* the three guards are 5 points apart: the first label ends at its tick, the last starts at its tick, the middle one sits above */
@@ -283,10 +299,11 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .state-page .grid { margin-top: var(--s-6); }
 .cmds { margin-top: var(--s-2); }
 .cmds > code, .ways > code { white-space: normal; overflow-wrap: anywhere; }   /* a long command breaks on a phone, at its spaces first */
-.answer { font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); color: var(--muted); }
 
-/* a figure that is not known yet: the words with the dotted lens, never a zero */
-.fig-num.unk { font: 400 var(--text-h2)/var(--lh-h1) var(--font-text); color: var(--muted); white-space: normal; }
+/* A figure that is not known yet: the words with the dotted lens, never a zero. A phrase is not a figure: it is in
+   the text size of a figure note, 16 px, and its first line stands on the baseline of the figures beside it. */
+.fig-num.unk, .figs .fig-num.unk { font: 400 var(--text-lg)/var(--lh-lg) var(--font-text); color: var(--muted); white-space: normal; padding-top: calc(var(--lh-h1) - var(--lh-lg)); }
+@media (max-width: 560px) { .fig-num.unk, .figs .fig-num.unk { padding-top: calc(var(--lh-h2) - var(--lh-lg)); } }
 
 /* ---------- charts: the generator fills the markers; one form per width ---------- */
 .chart { margin-top: var(--s-2); }
@@ -296,8 +313,11 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 /* ---------- footer: version, as of, the JSON twin ---------- */
 .foot-web { border-top: var(--hair) solid var(--line); padding: var(--s-4) 0 var(--s-7); color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
-.foot-web .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s-2) var(--s-5); }
-.foot-web p { margin: 0; }
+/* One footer on every page under the product bar, three lines: the version and the server; the facts of the page
+   (as of and its JSON, or what the page is made from); the specimen note. */
+.foot-web .wrap { display: grid; gap: var(--s-1); justify-items: start; }
+.foot-web p { margin: 0; max-width: var(--measure); }
+.foot-web p.specimen { margin-top: var(--s-2); }
 .foot-web .d { color: var(--ink-2); }
 .foot-web a, .foot-web code { overflow-wrap: anywhere; white-space: normal; }
 

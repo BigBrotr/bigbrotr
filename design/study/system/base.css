@@ -59,7 +59,9 @@ b code, strong code, h1 code, h2 code, h3 code, h4 code, b .d, strong .d, h1 .d,
 /* Mono in a sentence is 0.94 em: at this size its x-height is the x-height of the text face. In a mono cell it is 1 em. */
 code { font-size: 0.94em; }
 pre code, code code, .d code, .tbl td:not(.w) code, dl.facts > dd:not(.w) code { font-size: 1em; }
-:not(pre) > code { background: var(--well); padding: 0 0.25em; border-radius: var(--radius); white-space: nowrap; }
+/* Code in a line of text has no ground: the mono face alone marks it, so a comma or a bracket stands beside it as
+   beside a word. */
+:not(pre) > code { white-space: nowrap; }
 a > code { background: none; padding: 0; color: inherit; }
 kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--radius); padding: 0 var(--s-1); font-size: var(--text-sm); }
 .num { text-align: right; white-space: nowrap; }

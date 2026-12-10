@@ -22,7 +22,7 @@
 <div class="state-page">
 <div class="title">
   <h1>Collection has started</h1>
-  <a class="twin" href="/v1/status">JSON</a>
+  <a class="twin" href="/v1/overview">JSON</a>
 </div>
 <p class="lede">No event is stored yet. Live subscriptions are open. The first events usually arrive within seconds; they can be read about <span class="d">2</span> to <span class="q">4<span class="unit">&nbsp;s</span></span> later, when their epoch is acknowledged.</p>
 <ul class="inline sub">
@@ -39,7 +39,7 @@
     <li><span class="m ok"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">ok</span></span><div><p><code>collect</code> runs since <span class="d">09:13:36</span></p></div></li>
     <li><span class="m state part"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span><div><p>Connecting: <span class="d">2</span> of <span class="d">3</span> relays connected</p><p class="why"><span class="d">relay.primal.net</span>: TLS handshake, attempt 2</p></div></li>
     <li><span class="m state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg></span><div><p>History waits for <span class="d">3</span> relays</p><p class="why">It starts when live is stable, in about <span class="q">1<span class="unit">&nbsp;min</span></span>. It asks back to <code>since = "2026-01-01"</code>.</p></div></li>
-    <li><span class="m state off"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span><div><p><code>census</code> does not run</p><p class="why">Your relay list is fixed, so there is nothing to discover. Without it, relay health is <b>unknown</b>, not down. To check relays: <code>docker compose up -d census</code></p></div></li>
+    <li><span class="m state off"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span><div><p><code>census</code> does not run</p><p class="why">Your relay list is fixed, so there is nothing to discover. Without it, relay health is <span class="d">unknown</span>, not <span class="d">down</span>. To check relays: <code>docker compose up -d census</code></p></div></li>
     <li><span class="m ok"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">ok</span></span><div><p>Provenance is on (<code>provenance = "all"</code>): each event will show which relays had it, when, and how.</p></div></li>
   </ul>
   <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
@@ -65,8 +65,7 @@
       <dt>relays</dt><dd><ul><li>relay.damus.io</li><li>nos.lol</li><li>relay.primal.net</li></ul></dd>
       <dt>levels</dt><dd><ul><li>full<span class="unit">&nbsp;kinds</span> 0, 1, 3, 10002</li><li>meta<span class="unit">&nbsp;kind</span> 7</li><li>skip<span class="unit">&nbsp;kinds</span> 20000–29999</li><li>lean<span class="unit">&nbsp;every other kind</span></li></ul></dd>
       <dt>since</dt><dd><span class="nowrap">2026-01-01</span></dd>
-      <dt>memory</dt><dd>8<span class="unit">&nbsp;GB</span></dd>
-      <dt>disk floor</dt><dd>15<span class="unit">&nbsp;% free</span></dd>
+      <dt>resources</dt><dd><ul><li>memory = "6GB"</li><li>disk_free_min = "auto"</li></ul></dd>
     </dl>
     <div class="src"><span>bigbrotr.toml</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><a href="/v1/config">JSON</a><span class="w">no SQL</span></div>
   </section>
@@ -84,7 +83,7 @@
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.4.0</span></b> · read-only · served by <code>serve</code> on <span class="d">127.0.0.1:7070</span></p>
-  <p>as of <span class="d"><span class="nowrap">2027-06-03</span> 09:14:03 UTC</span> · this page as JSON: <a href="/v1/status"><code>/v1/status</code></a> · <a href="/docs">API docs</a></p>
+  <p>as of <span class="d"><span class="nowrap">2027-06-03</span> 09:14:03 UTC</span> · this page as JSON: <a href="/v1/overview"><code>/v1/overview</code></a> · <a href="/docs">API docs</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
 </body>
