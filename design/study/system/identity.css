@@ -25,11 +25,11 @@
 /* The labels of a construction figure stay at 12 px or more: on a narrow screen the figure scrolls sideways in its box. */
 .id-cam { margin: var(--s-4) 0 0; padding: var(--s-4); }
 .id-cam svg { display: block; width: 100%; max-width: 860px; height: auto; color: var(--ink); }
-@media (max-width: 640px) {
-  .id-cons-fig, .id-cam { padding: var(--s-3); }
-  .id-cons-fig svg { min-width: 560px; }
-  .id-cam svg { min-width: 800px; }   /* labels of 1.25 units in a view of 83: 12 px at 800 px */
-}
+/* at every width, so that no label is under 12 px: labels of 2.4 units in a view of 108 are 12 px at 540 px,
+   labels of 1.25 units in a view of 83 are 12 px at 800 px */
+.id-cons-fig svg { min-width: 560px; }
+.id-cam svg { min-width: 800px; }
+@media (max-width: 640px) { .id-cons-fig, .id-cam { padding: var(--s-3); } }
 .id-changed { min-width: 640px; }
 
 /* before and after */
@@ -109,21 +109,11 @@
 .id-never .tile-ok .id-glyph svg { height: 65.25px; }
 .id-never figcaption { margin-top: var(--s-2); }
 
-/* the browser tab: a picture of browser chrome, in the tokens of the page around it */
-.id-browser { border: var(--hair) solid var(--line-strong); border-radius: var(--radius); background: var(--well); overflow: hidden; font-size: var(--text-sm); }
-.id-browser .tabs-row { display: flex; gap: 2px; padding: 6px 6px 0; overflow: hidden; }
-.id-browser .tab {
-  display: inline-flex; align-items: center; gap: var(--s-2); min-width: 0; flex: 0 1 220px;
-  padding: 7px 10px; color: var(--muted); white-space: nowrap; border-radius: var(--radius) var(--radius) 0 0;
-}
-.id-browser .tab img, .id-browser .tab .blank { flex: none; width: 16px; height: 16px; display: block; }
-.id-browser .tab .blank { border-radius: 50%; background: var(--line-strong); }
-.id-browser .tab.on { background: var(--surface); color: var(--ink); }
-.id-browser .tab { overflow: hidden; }
-.id-browser .tab .t { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.id-browser .tab i { font-style: normal; margin-left: auto; padding-left: var(--s-2); color: var(--muted); }
-.id-browser .addr { background: var(--surface); padding: 8px 10px; border-top: var(--hair) solid var(--line); }
-.id-browser .addr .d { display: block; background: var(--well); padding: 4px 10px; border-radius: var(--radius); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the favicon beside the title of a page: the glyph and plain words, no picture of a browser */
+.id-favs { list-style: none; margin: 0; padding: 0; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--ink); }
+.id-favs > li { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
+.id-favs > li:first-child { border-top: 0; padding-top: 0; }
+.id-favs img { flex: none; display: block; }
 .id-apps .squircle { border-radius: 22.5%; }
 .id-apps .round { border-radius: 50%; }
 
@@ -142,7 +132,8 @@
 .id-locks img[height="132"] { height: 132px; }
 .id-specs { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: stretch; }
 .id-specs figure { margin: 0; }
-@media (max-width: 640px) { .id-specs { grid-template-columns: minmax(0, 1fr); } }
+/* two columns only where both lockups keep their labels at 12 px or more */
+@media (max-width: 1099px) { .id-specs { grid-template-columns: minmax(0, 1fr); } }
 .id-mins { gap: var(--s-5) var(--s-6); }
 .id-barlike {
   display: inline-flex; align-items: center; gap: var(--s-2); padding: var(--s-3) var(--s-4);
@@ -164,10 +155,11 @@
 /* share image and README */
 .id-share img { width: 100%; border: var(--hair) solid var(--line); border-radius: var(--radius); }
 .id-readme img { display: block; height: 56px; width: auto; max-width: 100%; }
-.id-readme p { margin-top: var(--s-3); font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink-2); max-width: 60ch; }
+.id-readme p { margin-top: var(--s-3); font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink-2); max-width: var(--measure); }
 .sec .id-readme + pre, .sec pre.code { margin-top: var(--s-4); }
 .id-cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin: var(--s-2) 0 var(--s-5); max-width: var(--measure); }
 .id-cap:last-child { margin-bottom: 0; }
 /* The labels of a lockup figure stay at 12 px or more: under 640 px the horizontal figure scrolls in its box,
    the stacked one fits the width of a phone. */
 @media (max-width: 640px) { .id-specs .stage { padding: var(--s-3); } .id-specs > figure:first-child .scroll-x > svg { min-width: 540px; } }
+.id-specs > figure:last-child svg { max-width: 420px; }   /* in one column the stacked lockup stays near the size it has beside the other */

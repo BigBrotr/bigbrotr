@@ -83,9 +83,11 @@ table.contrast td.each b { font-weight: 400; color: var(--ink); }
 .ring-fig .zoom { zoom: 3; line-height: 1; }
 .ring-fig .ring-bar { display: inline-block; padding: 8px 10px; border-bottom: 0; border-radius: var(--radius); }
 .ring-key { margin-top: var(--s-2); }
-.words td.bad { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--err); }
+/* a wrong example is plain ink with the cross before it; the colour is on the mark, never on the words */
+.words td > .sign { margin-right: var(--s-1); }
 .words td:first-child { white-space: normal; min-width: 24ch; }
 /* the four lens blocks end on one line: the glyph and its ASCII form sit at the bottom of each block */
 .lens-row > .block { display: flex; flex-direction: column; }
 .lens-row > .block > p:last-child { margin-top: auto; padding-top: var(--s-2); }
 
+.notice p { max-width: var(--measure); }   /* a notice on a wide stage keeps the measure */

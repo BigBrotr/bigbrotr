@@ -2,7 +2,7 @@ $ bigbrotr status
 {b}bigbrotr 0.4.0{/} {dim}·{/} as of 2027-06-03 10:28:12 UTC {dim}·{/} up 7 h 2 min {dim}·{/} config 3c1f9a02
 
   collect     {ok}●{/} running    1,482 relays live {dim}·{/} 510 sightings/s
-  census      {warn}◐{/} starting   next round 6,290 at 10:30:02 UTC {dim}·{/} 2,104 relays
+  census      {warn}◐{/} starting   next round 6290 at 10:30:02 UTC {dim}·{/} 2,104 relays
   serve       {err}○{/} stopped    since 10:21 UTC {dim}·{/} exit code 1
   maintain    {dim}◌{/} unknown    no status row for more than 60 s
   import      ██████{dim}▁▁▁▁▁▁▁▁▁▁{/}  import 1: 42 % {dim}·{/} 1 h 14 min so far

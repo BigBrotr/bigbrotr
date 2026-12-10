@@ -412,10 +412,12 @@ dl.facts > dd.w { font-family: var(--font-text); }
 .tbl th.num, .tbl td.num { text-align: right; }
 .tbl > tbody:last-child > tr:last-child > td { border-bottom: 0; }
 /* The row that the URL names (#anchor, :target) is selected; .sel is the same row in a picture.
-   The sign is inside the table: a violet edge of 2 px at the left and the soft ground, with the text 8 px in. */
+   The sign is the soft ground and a violet edge of 2 px. Its text stays in the columns of the other rows: the
+   ground goes on 10 px past the first and the last cell, and the edge stands 12 px left of the text, in the air
+   that a box that scrolls keeps at each side (below). */
 .tbl tr.sel > td, .tbl tr:target > td { background: var(--accent-soft); }
-.tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); }
-.tbl tr.sel > td:last-child, .tbl tr:target > td:last-child { padding-right: var(--s-2); }
+.tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { box-shadow: -10px 0 0 var(--accent-soft), -12px 0 0 var(--accent); }
+.tbl tr.sel > td:last-child, .tbl tr:target > td:last-child { box-shadow: 10px 0 0 var(--accent-soft); }
 .tbl caption { caption-side: bottom; text-align: left; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); padding-top: var(--s-2); }
 .tbl.dense td { padding-top: var(--s-1); padding-bottom: var(--s-1); }
 .tbl td.hatch, .tbl.dense td.hatch { padding-top: 0; padding-bottom: 0; color: var(--muted); }   /* after the rules above: the words fill the height */
@@ -425,6 +427,9 @@ dl.facts > dd.w { font-family: var(--font-text); }
    scroll. Where the browser cannot tell (no scroll timeline), the sign shows on a narrow screen. */
 .scroll-x, pre.code, pre.term { overflow-x: auto; }
 .scroll-x { position: relative; }   /* a visually hidden word (.sr) inside stays inside the box, not at the far right of the page */
+/* 12 px of air at each side, outside the column: the focus ring of a link in the first column and the edge of a
+   selected row are whole, and the text keeps the edge of the column. */
+.scroll-x { padding-inline: 12px; margin-inline: -12px; }
 .scroll-x::before, pre.code::before, pre.term::before {
   content: "scrolls sideways \2192"; display: block; position: sticky; left: 0; width: max-content; overflow: hidden;
   height: calc(var(--scrolls, 0) * var(--lh-xs)); margin-bottom: calc(var(--scrolls, 0) * var(--s-1));
@@ -521,12 +526,14 @@ pre.term.light .acc { color: var(--accent); }
 
 /* "Selected" has one sign: ink words and a violet line of 2 px under them. No fill, no weight change, so
    nothing moves when the selection changes. Used by tabs, filters and the places of the bar (there in bar ink). */
-.tabs { display: flex; gap: var(--s-4); border-bottom: var(--hair) solid var(--line); overflow-x: auto; }
-.tabs a { padding: var(--s-2) 0; color: var(--muted); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+/* A tab has 4 px of air at each side, so that its focus ring (inside, the box clips) does not touch its words;
+   the line of the selected tab is as wide as the words. */
+.tabs { display: flex; gap: var(--s-2); border-bottom: var(--hair) solid var(--line); overflow-x: auto; }
+.tabs a { padding: var(--s-2) var(--s-1); color: var(--muted); text-decoration: none; white-space: nowrap; }
 .tabs a:hover, .tabs a.is-hover { color: var(--ink); }
 .tabs a:focus-visible, .tabs a.is-focus { outline-offset: -2px; }
 .tabs a .d { margin-left: var(--s-1); font-size: var(--text-sm); color: var(--muted); }
-.tabs a[aria-current] { color: var(--ink); border-bottom-color: var(--accent); }
+.tabs a[aria-current] { color: var(--ink); background: linear-gradient(var(--accent), var(--accent)) center bottom / calc(100% - 2 * var(--s-1)) 2px no-repeat; }
 
 /* ---------- disclosure: more of the record, folded; it opens with no script ---------- */
 details.fold { border-top: var(--hair) solid var(--line); }
@@ -590,7 +597,10 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   .meter > i.none { background: none; box-shadow: inset 0 0 0 1.5px CanvasText; }
   .meter > i.unknown, .hatch { forced-color-adjust: none; }
   .meter > i.rest { background: none; box-shadow: inset 0 -1px 0 CanvasText; }
-  .tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { box-shadow: inset 2px 0 0 Highlight; }
+  /* a shadow is not drawn here: the selected row has a border of the system highlight, and words on the hatch
+     take the ground of the page */
+  .tbl tr.sel > td:first-child, .tbl tr:target > td:first-child { border-left: 2px solid Highlight; padding-left: var(--s-2); }
+  .on-hatch { forced-color-adjust: auto; background: Canvas; color: CanvasText; }
 }
 
 /* The drawn signs: the lens in four forms, the three marks of a message, the arrows and the star.

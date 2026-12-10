@@ -32,7 +32,7 @@ BigBrotr watches what is in plain sight and shows it plainly: it says what it sa
 | [`web.html`](web.html) | The event page with its provenance, the relay page and the operator view as real pages (`product/`), at 390 and 1400 px, light and dark; states; the page rules |
 | [`data.html`](data.html) | The chart forms the product needs, drawn as the server will draw them; the measured palette; what a chart never does |
 | [`docs.html`](docs.html) | A page of the documents site, the API reference that the binary serves, the API as a person sees it, the README |
-| [`names.html`](names.html) | The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code; every name that changes from the preview pages, with the reason |
+| [`names.html`](names.html) | The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code |
 
 ### Identity and foundations
 
@@ -80,8 +80,6 @@ A screenshot shows the top 2000 px of a page. The other product pages (the relay
 
 ![The vocabulary](screens/study-names-vocabulary.webp)
 
-![The changes against the preview](screens/study-names-changes.webp)
-
 ## Build and check
 
 Run from the `design/` folder.
@@ -100,4 +98,4 @@ uv run --with playwright==1.65.3 --with pillow python3 study/tools/screens.py   
 
 The checks draw every page in a browser (`tools/render.py`). `build.py` gets the browser and the libraries on its first run: with `uv` when the machine has it, else into `~/.cache/bigbrotr-design/`. The list of checks is at the end of [`SPEC.md`](SPEC.md).
 
-Never edit by hand: `screens/*`, `system/bigbrotr.css`, `system/tokens.json`, `system/signs.svg`, the two sign fonts, `system/mark/*` (but `source/`, the owner's bitmap and the old trace, and `px/camera-before.png`, the camera before its front was redrawn, which `mark_px.py --before` made once), and the parts of the pages between generator markers (comments such as `<!-- term:… -->`, `<!-- chart:… -->`, `<!-- contrast:… -->`, `<!-- gen:… -->`, `<!-- signs -->`; each names or follows the tool that writes it).
+Never edit by hand: `screens/*`, `system/bigbrotr.css`, `system/tokens.json`, `system/signs.svg`, the two sign fonts, `system/mark/*` (but `source/`, the owner's bitmap and the first trace, and `px/camera-before.png`, the camera before its front was redrawn, which `mark_px.py --before` made once), and the parts of the pages between generator markers (comments such as `<!-- term:… -->`, `<!-- chart:… -->`, `<!-- contrast:… -->`, `<!-- gen:… -->`, `<!-- signs -->`; each names or follows the tool that writes it).

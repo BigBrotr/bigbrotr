@@ -65,3 +65,6 @@ table.one-name pre { margin: 0; background: none; padding: 0; border: 0; color: 
 @media (max-width: 480px) { .one-web .tbl { font-size: var(--text-sm); } .one-web .tbl td { white-space: nowrap; } .one-web .tbl td.w, .one-web .tbl td:nth-child(3) { white-space: normal; } }
 /* the small tables of this page keep their natural width and scroll only when the box is narrower */
 .glance .scroll-x > .tbl, .one-web .scroll-x > .tbl { min-width: 0; }
+/* forced colours: the lockup is a picture in the colours of its theme, so it keeps the ground of its panel */
+@media (forced-colors: active) { .g-id img { forced-color-adjust: none; background: var(--bg); } }
+.rules.seven > li > div { max-width: var(--measure); }   /* one column under 800 px: the measure holds */

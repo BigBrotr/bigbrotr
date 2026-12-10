@@ -49,8 +49,7 @@
    inner scroll and no blank band under the footer.
    A frame is at scale 1 where the window holds it: a wide frame from a 1420 px window, a narrow frame always.
    In a smaller window a wide frame is drawn smaller, and its label says how much; under 640 px only the 390 px
-   frames show. Under 440 px a narrow frame is as wide as the window, and scrolls sideways if the window is
-   narrower than 390 px. */
+   frames are drawn. */
 .frame { min-width: 0; flex: none; }
 .frame > .label { font-family: var(--font-text); }
 .frame > .label .d { color: var(--ink-2); }
@@ -62,13 +61,15 @@
 .frame.wide iframe { width: 1400px; height: var(--h); }
 .frame.narrow { --h: 844px; width: 392px; }
 .frame.narrow iframe { width: 390px; height: var(--h); }
-.frame.wide .at::after { content: ""; }
-@media (max-width: 1419px) { .frame.wide { --s: 0.88; } .frame.wide .at::after { content: ", shown at 88 %"; } }
-@media (max-width: 1299px) { .frame.wide { --s: 0.78; } .frame.wide .at::after { content: ", shown at 78 %"; } }
-@media (max-width: 1159px) { .frame.wide { --s: 0.67; } .frame.wide .at::after { content: ", shown at 67 %"; } }
-@media (max-width: 999px)  { .frame.wide { --s: 0.57; } .frame.wide .at::after { content: ", shown at 57 %"; } }
-@media (max-width: 859px)  { .frame.wide { --s: 0.42; } .frame.wide .at::after { content: ", shown at 42 %"; } }
-@media (max-width: 640px)  { .frame.wide { display: none; } }
+/* the label says the scale in words (one span per step; the others are not displayed) */
+.frame.wide .at > span { display: none; }
+@media (max-width: 1419px) { .frame.wide { --s: 0.88; } .frame.wide .at > .s88 { display: inline; } }
+@media (max-width: 1299px) { .frame.wide { --s: 0.78; } .frame.wide .at > .s88 { display: none; } .frame.wide .at > .s78 { display: inline; } }
+@media (max-width: 1159px) { .frame.wide { --s: 0.67; } .frame.wide .at > .s78 { display: none; } .frame.wide .at > .s67 { display: inline; } }
+@media (max-width: 999px)  { .frame.wide { --s: 0.57; } .frame.wide .at > .s67 { display: none; } .frame.wide .at > .s57 { display: inline; } }
+@media (max-width: 859px)  { .frame.wide { --s: 0.42; } .frame.wide .at > .s57 { display: none; } .frame.wide .at > .s42 { display: inline; } }
+/* under 640 px a wide frame keeps only its label, so that its page can still be opened alone */
+@media (max-width: 640px)  { .frame.wide { width: 100%; } .frame.wide > .view { display: none; } .frame.wide > .label { margin-bottom: 0; } .frame.wide .at > .s42 { display: none; } .frame.wide .at > .s0 { display: inline; } }
 
 /* a row of frames; .bleed leaves the 1160 px column and takes the width of the window
    (16 px are kept free for a scroll bar) */
@@ -76,12 +77,18 @@
 .frames + .frames { margin-top: var(--s-5); }
 .frames.bleed { width: calc(100vw - 16px); margin-left: calc(50% - 50vw + 8px); padding: 0 var(--s-4); justify-content: center; }
 @media (min-width: 1420px) and (max-width: 1459px) { .frames.bleed { padding: 0; } }
+/* Under 440 px a narrow frame is the window: full width, at scale 1, and its label gives no width. Under 390 px
+   the page is taller, so the frame takes --hn, the height of the page at 320 px (tools/frames.py): the footer is
+   never cut, and the frame may end with some empty ground. */
 @media (max-width: 439px) {
   .frames.bleed { width: 100vw; margin-left: calc(50% - 50vw); padding: 0; }
-  .frame.narrow { width: 100%; }
-  .frame.narrow > .label { padding: 0 var(--s-4); }
-  .frame.narrow > .view { border-left: 0; border-right: 0; overflow-x: auto; overflow-y: hidden; }
+  .frame.narrow, .frame.wide { width: 100%; }
+  .frame.narrow > .label, .frame.wide > .label { padding: 0 var(--s-4); }
+  .frame.narrow > .view { border-left: 0; border-right: 0; }
+  .frame.narrow iframe { width: 100%; }
+  .frame.narrow .px { display: none; }
 }
+@media (max-width: 389px) { .frame.narrow iframe { height: var(--hn, var(--h)); } }
 .frames .cap { flex-basis: 100%; }
 
 /* a row of links in a caption: no separators, a gap between them */
@@ -131,14 +138,12 @@
 .doc p.note { color: var(--muted); font-size: var(--text-sm); }
 .doc pre { margin: var(--s-3) 0; max-width: 100%; }
 .doc table { width: 100%; border-collapse: collapse; font-size: var(--text-md); margin: var(--s-3) 0 var(--s-4); }
-.doc table.changes { table-layout: fixed; }
-.doc table.changes col:first-child { width: 10%; }
 /* The column templates of a document table (tools/names.py fails on a table of the names page with none).
    The first column is 2/12 (k2: short names), 3/12 (k3: flags, metrics, paths) or 4/12 (k4: commands) of the
    text column. v1, v2, v3 fix the second column, t1 the third, e1 and e2 the last, at 1/12, 2/12 or 3/12.
    Tables under each other then share their column edges. */
 @media (min-width: 641px) {
-  .doc table:not(.changes) { table-layout: fixed; }
+  .doc table { table-layout: fixed; }
   .doc table.k2 > thead > tr > th:first-child { width: calc(100% * 2 / 12); }
   .doc table.k3 > thead > tr > th:first-child { width: calc(100% * 3 / 12); }
   .doc table.k4 > thead > tr > th:first-child { width: calc(100% * 4 / 12); }
@@ -153,25 +158,35 @@
 .doc td code { white-space: normal; overflow-wrap: anywhere; }
 .doc td.num, .doc th.num { text-align: right; }
 .doc td.num { font-family: var(--font-mono); }
+.doc td.num.w { font-family: var(--font-text); }   /* a word in a column of values */
 .doc th { text-align: left; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line-strong); vertical-align: bottom; white-space: nowrap; }
 .doc td { padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); vertical-align: top; min-width: 9ch; }
 .doc td:last-child, .doc th:last-child { padding-right: 0; }
 
-/* The specimen bar has seven pages: on a narrow screen the labels are short, and the row scrolls sideways (base.css). */
+/* The bar of the site pages (the root page and every specimen page; web.css does not change it): one row while
+   the places fit beside the name. When they do not, the places go to a second row and wrap to a third if
+   needed, so every place, and the current one, is always on the screen. The bar never scrolls sideways.
+   Under 900 px the long labels are short, and the end of a specimen bar is hidden. */
+header.bar > .in { flex-wrap: wrap; row-gap: 0; padding-top: 0; }
+header.bar .brand { order: 0; min-height: 48px; }
+header.bar nav { order: 0; flex: 1 1 auto; flex-wrap: wrap; align-content: stretch; overflow: visible; }
+header.bar nav a { padding: var(--s-2); }
+header.bar .end { order: 0; flex: none; text-align: left; }
 .bar nav .s { display: none; }
-@media (max-width: 900px) { .bar nav .l { display: none; } .bar nav .s { display: inline; } .bar:has(nav[aria-label="Specimen pages"]) .end { display: none; } }
+@media (max-width: 900px) { .bar nav .l { display: none; } .bar nav .s { display: inline; } header.bar:has(nav[aria-label="Specimen pages"]) .end { display: none; } }
 
 /* a long document keeps its sections in reach: a strip that stays under the top of the window */
 .secnav { position: sticky; top: 0; z-index: 4; background: var(--bg); border-bottom: var(--hair) solid var(--line-strong); margin-top: var(--s-5); }
-/* one row of 34 px at every width; it scrolls sideways when the sections do not fit. No mark for the current
-   section: that needs a script. */
-.secnav ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 0 var(--s-4); font-size: var(--text-sm); line-height: var(--lh-sm); counter-reset: secnav; }
+/* one row of 34 px where the sections fit; on a narrow screen they wrap to more rows, so every section stays in
+   view (the strip never hides a section past its edge). No mark for the current section: that needs a script. */
+.secnav ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0 var(--s-4); font-size: var(--text-sm); line-height: var(--lh-sm); counter-reset: secnav; }
 .secnav li { counter-increment: secnav; white-space: nowrap; flex: none; }
 .secnav li::before { content: counter(secnav); font-family: var(--font-mono); color: var(--muted); margin-right: 0.4em; }
 .secnav a { display: inline-block; padding: var(--s-2) 0; text-decoration: none; color: var(--ink-2); }
 .secnav a:hover { color: var(--accent); text-decoration: underline; }
 .secnav a:focus-visible { outline-offset: -2px; }
 .doc section { scroll-margin-top: 50px; }
+@media (max-width: 640px) { .doc section { scroll-margin-top: 120px; } }
 
 /* a folded group inside a document: the heading is the summary */
 .doc details.fold > summary h3 { display: inline; margin: 0; }
@@ -197,14 +212,23 @@
   .scroll-x:has(> table.spec:not(.compare)) { --scrolls: 0; animation: none; }
   .scroll-x > table.spec:not(.compare), .doc .scroll-x > table { min-width: 0; }
   /* build.py writes the column head into data-label; a stacked cell after the second says what it is */
-  table.spec:not(.compare) > tbody > tr > td[data-label]:nth-child(n+2)::before, .doc table > tbody > tr > td[data-label]:nth-child(n+3)::before, .doc table.changes > tbody > tr > td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); }
+  table.spec:not(.compare) > tbody > tr > td[data-label]:nth-child(n+2)::before, .doc table > tbody > tr > td[data-label]:nth-child(n+3)::before { content: attr(data-label) ": "; color: var(--muted); font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); }
   .doc table.rw > tbody > tr > td[data-label]::before { content: none; }
-  .doc table.changes td:first-child { font-weight: 400; color: var(--muted); font-size: var(--text-sm); }
 }
-@media (min-width: 641px) { .doc .scroll-x > table.changes { min-width: 960px; } }
 .sec p.cap.links a { white-space: nowrap; }
 
-@media print { .secnav { position: static; } }
+/* On paper a frame is its label and its address: a frame cannot break across pages, and a tall one left a blank
+   page before it. A label stays with what follows it. */
+@media print {
+  .secnav { position: static; }
+  .frames.bleed { width: auto; margin-left: 0; padding: 0; }
+  .frame.wide, .frame.narrow { width: auto; }
+  .frame > .view { display: none; }
+  .frame > .label { margin-bottom: 0; }
+  .frame .at > span { display: none; }
+  .frame > .label a[href]::after { content: " (" attr(href) ")"; }
+  .stage > .label, .exlab, .sec h2, .sec h3, .sec h4, .doc h2, .doc h3, .doc h4 { break-after: avoid; }
+}
 
 /* ---------- the documents page (docs.html) ---------- */
 .spec.wrap1 td:first-child { white-space: normal; width: 55%; }
@@ -238,8 +262,9 @@ pre.mdsrc { white-space: pre-wrap; overflow-wrap: anywhere; }   /* the source wr
 /* The picture takes the column; the numbers are ink on the ground, with a hairline of the ground around them. */
 .anat-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); margin-top: var(--s-4); }
 .shot { position: relative; margin: 0; }
-.shot > img { display: block; width: 100%; height: auto; border: var(--hair) solid var(--line-strong); }
-.shot > .pin { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border-radius: 50%; background: var(--ink); color: var(--bg); border: var(--hair) solid var(--bg); font: 600 var(--text-xs)/22px var(--font-mono); text-align: center; }
+.shot .pins { position: relative; }   /* the pins are placed on the picture, not on the picture and its caption */
+.shot .pins > img { display: block; width: 100%; height: auto; border: var(--hair) solid var(--line-strong); }
+.shot .pin { position: absolute; transform: translate(-50%, -50%); width: 24px; height: 24px; border-radius: 50%; background: var(--ink); color: var(--bg); border: var(--hair) solid var(--bg); font: 600 var(--text-xs)/22px var(--font-mono); text-align: center; }
 .shot > figcaption { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
 .anat { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); }
 .anat > li { display: grid; grid-template-columns: 2em minmax(0, 1fr); padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
@@ -247,3 +272,12 @@ pre.mdsrc { white-space: pre-wrap; overflow-wrap: anywhere; }   /* the source wr
 .anat > li > .n { font-family: var(--font-mono); color: var(--muted); }
 @media (max-width: 900px) { .anat { grid-template-columns: minmax(0, 1fr); } }
 .spec.sizes td:first-child { white-space: nowrap; }
+
+/* the SQL of a source line opens in place, as on the product pages (the same rules as div.src in web.css;
+   they belong in base.css, where .src is) */
+.src details { display: inline; }
+.src details[open] { flex-basis: 100%; }
+.src summary { display: inline; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+.src summary::before { text-decoration: none; display: inline-block; }
+.src summary:hover { color: var(--accent-strong); }
+.src details pre { margin-top: var(--s-2); padding: var(--s-2) var(--s-3); background: var(--well); color: var(--ink); border-radius: var(--radius); font-size: var(--text-xs); line-height: var(--lh-xs); white-space: pre-wrap; overflow-wrap: break-word; }

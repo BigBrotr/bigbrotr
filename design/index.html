@@ -21,7 +21,7 @@
 <header class="bar"><div class="in">
   <a class="brand" href="index.html" aria-current="page"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12.42 32H3.22C2.61 29.18 2 26.62 2 24.55C2 21.17 4.77 17.78 10.62 17.78C19.23 17.78 17.05 21.32 20 23.17C22.46 24.71 29.54 23.78 29.54 25.48C29.54 27.17 27.54 27.48 26 27.48C25.38 27.48 21.08 27.54 19.08 27.54C15.73 27.54 13.64 29.19 12.42 32ZM3.93 1.77 29.43 8.15C30.01 8.29 30.36 8.88 30.21 9.46C30.21 9.49 30.19 9.53 30.18 9.56C29.68 10.97 28.66 12.07 27.39 12.71L26.64 12.53C26.56 12.89 26.45 13.27 26.32 13.64C25.9 14.79 25.27 15.78 24.54 16.51L24.56 16.49C24.04 17 23.28 17.24 22.52 17.05L5.31 12.75C3.83 12.37 2.93 10.87 3.3 9.39L3.47 8.68C3.51 8.51 3.68 8.41 3.85 8.45L20.7 12.67C20.23 14.36 20.68 15.96 21.79 16.37C22.98 16.8 24.5 15.67 25.17 13.83C25.64 12.53 25.56 11.22 25.05 10.42L26.67 9.44C26.87 10.29 26.88 11.27 26.69 12.3C27.75 11.74 28.61 10.8 29.05 9.62C29.06 9.6 29.06 9.58 29.07 9.57C29.13 9.32 28.98 9.07 28.73 9.01L28.16 8.86C27.42 8.68 26.67 8.81 26.06 9.17L22.46 11.33C21.92 11.66 21.26 11.78 20.6 11.61L2.6 7.11C2.27 7.03 2.07 6.69 2.15 6.36L3.18 2.22C3.27 1.89 3.6 1.69 3.93 1.77ZM16 23.02C16 21.91 15.1 21.02 14 21.02C12.9 21.02 12 21.91 12 23.02C12 24.12 12.9 25.02 14 25.02C15.1 25.02 16 24.12 16 23.02ZM12.12 15.48H12.92V16.78H8.62V14.6Z"/></svg>BigBrotr</a>
   <nav aria-label="Site"><a href="study/index.html">Specimen</a><a href="https://github.com/BigBrotr/bigbrotr/tree/dev/docs/spec"><span class="l">Specification</span><span class="s">Spec</span></a><a href="https://github.com/BigBrotr/bigbrotr/blob/dev/ROADMAP.md">Plan</a></nav>
-  <span class="end">design · stage 1</span>
+  <span class="end">design</span>
 </div></header>
 <main class="page">
   <div class="hero cover">
@@ -36,12 +36,12 @@
 
   <section class="sec" id="state">
     <h2><span class="n">1</span>Where the design is</h2>
-    <p class="lede">The design comes in two stages. Stage 1 sets one direction at real depth for a small set of cases. Stage 2 builds the full system from it.</p>
+    <p class="lede">The design comes in two stages. The first set one direction at real depth for a small set of cases. The second builds the full system from it.</p>
     <div class="scroll-x"><table class="spec">
       <thead><tr><th>Stage</th><th>State</th><th>What it holds</th></tr></thead>
       <tbody>
-        <tr><td>1 · the specimen</td><td class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>approved</td><td>One direction, "Plain Sight", on every surface of the product. Seven pages, the product pages as real documents, and a written spec with the rules and the decisions.</td></tr>
-        <tr><td>2 · the full system</td><td class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg>next</td><td>Every page and part that the product needs, in this direction, with templates so that pages cannot drift. This site is then rebuilt in it.</td></tr>
+        <tr><td>1 · the specimen</td><td class="w">approved</td><td>One direction, "Plain Sight", on every surface of the product. Seven pages, the product pages as real documents, and a written spec with the rules and the decisions.</td></tr>
+        <tr><td>2 · the full system</td><td class="w">in work</td><td>Every page and part that the product needs, in this direction, with templates so that pages cannot drift. Its first part repaired the craft of the specimen and added checks in a browser. This site is then rebuilt in it.</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -50,14 +50,14 @@
     <h2><span class="n">2</span>The specimen</h2>
     <p class="lede">Start at the <a href="study/index.html">overview</a>: the direction, its seven rules, one fact on every surface. Each page below goes into one surface.</p>
     <div class="cards">
-      <a class="card-link" href="study/foundations.html"><b>Identity and foundations</b><span>The mark, the wordmark, colour with measured contrast, the two typefaces, the lens, the components and the rules of tone.</span></a>
-      <a class="card-link" href="study/terminal.html"><b>Terminal</b><span>What the <code>bigbrotr</code> command prints: sessions with colour, without colour and in ASCII; errors, refusals and output for scripts.</span></a>
-      <a class="card-link" href="study/web.html"><b>Web interface</b><span>The event, relay and status pages at 390 and 1400 px, light and dark; the empty, error and unknown states.</span></a>
-      <a class="card-link" href="study/data.html"><b>Data graphics</b><span>The chart forms that the product needs, drawn as the server draws them, and the measured palette.</span></a>
-      <a class="card-link" href="study/docs.html"><b>Documents and API</b><span>A page of the documents site, the API reference, the error types and the README.</span></a>
-      <a class="card-link" href="study/names.html"><b>Names and interfaces</b><span>The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics, the logs and the Rust code.</span></a>
+      <a class="card-link" href="study/foundations.html"><b>Foundations</b><span>The mark and its small cuts, the wordmark, colour with measured contrast, the two typefaces, the lens and the marks, space and lines, the components in their states, the rules of tone.</span></a>
+      <a class="card-link" href="study/terminal.html"><b>Terminal</b><span>What the <code>bigbrotr</code> command prints: sessions with colour, without colour and in ASCII; errors and refusals; output for scripts; the rules.</span></a>
+      <a class="card-link" href="study/web.html"><b>Web</b><span>The event, relay and status pages as real pages, at 390 and 1400 px, light and dark; the empty, error and unknown states; the page rules.</span></a>
+      <a class="card-link" href="study/data.html"><b>Data graphics</b><span>The chart forms that the product needs, drawn as the server draws them; the measured palette; what a chart never does.</span></a>
+      <a class="card-link" href="study/docs.html"><b>Documents and API</b><span>A page of the documents site, the API reference, the error types, the API as a person sees it, and the README.</span></a>
+      <a class="card-link" href="study/names.html"><b>Names and interfaces</b><span>The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code.</span></a>
     </div>
-    <p class="note">The product pages, as real HTML documents: <a href="study/product/index.html">overview</a>, <a href="study/product/relays.html">relays</a>, <a href="study/product/relay.html">relay</a>, <a href="study/product/event.html">event</a>, <a href="study/product/status.html">status</a>, <a href="study/product/docs-article.html">documents</a>, <a href="study/product/api-docs.html">API reference</a>. Every number on them is a mockup unless it is marked measured.</p>
+    <p class="note">The product pages, as real HTML documents: <a href="study/product/index.html">overview</a>, <a href="study/product/relays.html">relays</a>, <a href="study/product/relay.html">relay</a>, <a href="study/product/event.html">event</a>, <a href="study/product/status.html">status</a>, <a href="study/product/docs-article.html">documents</a>, <a href="study/product/api-docs.html">API reference</a>, <a href="study/product/api-problems.html">error types</a>. Every number on them is a mockup unless it is marked measured.</p>
   </section>
 
   <section class="sec" id="sources">

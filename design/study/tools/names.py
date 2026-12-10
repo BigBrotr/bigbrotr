@@ -271,8 +271,6 @@ def templates(text, fname):
     for m in re.finditer(r"<table\b([^>]*)>", doc):
         cls = re.search(r'class="([^"]*)"', m.group(1))
         names = cls.group(1).split() if cls else []
-        if "changes" in names:
-            continue
         if sum(n in ("k2", "k3", "k4") for n in names) != 1:
             line = text[:text.find('<div class="doc">') + m.start()].count("\n") + 1
             problems.append(f"{fname}: line {line}: a table with no column template (k2, k3 or k4)")
