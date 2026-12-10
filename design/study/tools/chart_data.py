@@ -46,7 +46,7 @@ ARRIVAL_EVENT = {
         ("relay.snort.social", "seen", "req", 11.08, None),
         (ONION, "seen", "live", 11.90, None),
         ("offchain.pub", "seen", "neg", 96.0, "announced, not served"),
-        ("nostr.mom", "not_seen", None, None, "req session 9,121,877, window 09:05:00 to 09:13:00, ended ok without it"),
+        ("nostr.mom", "not_seen", None, None, "req session 9121877, window 09:05:00 to 09:13:00, ended ok without it"),
         ("relay.nostr.bg", "unknown", None, None, "no session covers 09:11:40 (down since 06-01 08:20)"),
     ],
 }

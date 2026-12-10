@@ -23,7 +23,7 @@
   <h1>Event <span class="ent id64"><span>1b11c0a9e47f2d38b5a6c19e0d74f3a2</span><span>8c5e9b1d06f47a2e3c8b9d0f1a2bde15</span></span></h1>
   <a class="twin" href="/v1/events/1b11c0a9e47f2d38b5a6c19e0d74f3a28c5e9b1d06f47a2e3c8b9d0f1a2bde15">JSON</a>
 </div>
-<p class="answer" style="margin-top:8px">HTTP 404 · not_found</p>
+<p class="answer">HTTP 404 · not_found</p>
 
 <div class="state-page">
 <p class="lede"><b>Not in this record.</b> BigBrotr has not stored an event with this id. That does not mean that the event does not exist: this installation holds only what its relays gave it, from the time it started.</p>
@@ -33,10 +33,10 @@
     <div class="head"><h2 id="h-checked">What was checked</h2></div>
     <ul class="marks">
       <li><span class="m ok"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">ok</span></span><div><p>The id is valid: <span class="d">64</span> lower-case hex characters.</p></div></li>
-      <li><span class="m ok"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">ok</span></span><div><p>The id index is complete up to <span class="d">09:13:58 UTC</span>, <span class="d">5 s</span> behind as_of. No insert day is being rebuilt.</p></div></li>
+      <li><span class="m ok"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">ok</span></span><div><p>The id index is complete up to <span class="d">09:13:58 UTC</span>, <span class="q">5<span class="unit">&nbsp;s</span></span> behind <code>as_of</code>. No insert day is being rebuilt.</p></div></li>
       <li><span class="m state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span><div><p>No row in <code>bb.event</code> and no sighting.</p></div></li>
     </ul>
-    <div class="src"><span>bb.event</span><span>bb.sighting</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><details><summary>SQL</summary><pre>SELECT * FROM bb.event_by_id(id = '1b11c0a9e47f2d38b5a6c19e0d74f3a28c5e9b1d06f47a2e3c8b9d0f1a2bde15');</pre></details></div>
+    <div class="src"><span>bb.event</span><span>bb.sighting</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><a href="/v1/events/1b11c0a9e47f2d38b5a6c19e0d74f3a28c5e9b1d06f47a2e3c8b9d0f1a2bde15">JSON</a><details><summary>SQL</summary><pre>SELECT * FROM bb.event_by_id(id = '1b11c0a9e47f2d38b5a6c19e0d74f3a28c5e9b1d06f47a2e3c8b9d0f1a2bde15');</pre></details></div>
   </section>
 
   <section class="block c-6" aria-labelledby="h-why">
@@ -52,7 +52,7 @@
   <section class="block" aria-labelledby="h-forward">
     <div class="head"><h2 id="h-forward">Ways forward</h2></div>
     <ul class="marks">
-      <li><span class="m">1</span><div><p>Ask a relay directly, with any Nostr client, for this id:</p><pre class="code">["REQ","x",{"ids":["1b11c0a9e47f2d38b5a6c19e0d74f3a28c5e9b1d06f47a2e3c8b9d0f1a2bde15"]}]</pre></div></li>
+      <li data-check-skip="measure"><span class="m">1</span><div><p>Ask a relay directly, with any Nostr client, for this id:</p><pre class="code">["REQ","x",{"ids":["1b11c0a9e47f2d38b5a6c19e0d74f3a28c5e9b1d06f47a2e3c8b9d0f1a2bde15"]}]</pre></div></li>
       <li><span class="m">2</span><div><p>If a relay has it and you run this installation, collect from that relay too:</p><p class="cmds"><code>bigbrotr relay add wss://relay.example.org</code></p></div></li>
     </ul>
   </section>
@@ -62,7 +62,7 @@
     <table class="tbl rows">
       <thead><tr><th>Case</th><th>HTTP</th><th>The page says</th></tr></thead>
       <tbody>
-        <tr><td class="lead w">The id index is being rebuilt for an insert day</td><td class="r">503</td><td class="w br"><b>Cannot say now.</b> The event may be stored; try again when the rebuild ends (<span class="d">62 %</span> now).</td></tr>
+        <tr><td class="lead w">The id index is being rebuilt for an insert day</td><td class="r">503</td><td class="w br"><b>Cannot say now.</b> The event may be stored; try again when the rebuild ends (<span class="q">62<span class="unit">&nbsp;%</span></span> now).</td></tr>
         <tr><td class="lead w">ClickHouse does not answer</td><td class="r">503</td><td class="w br"><b>The record cannot be read now.</b> <a href="error.html">See that page</a>.</td></tr>
         <tr><td class="lead w">The id is not 64 lower-case hex characters</td><td class="r">400</td><td class="w br"><b>This is not an event id.</b> The search field also takes an npub or a relay URL.</td></tr>
       </tbody>

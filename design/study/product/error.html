@@ -23,10 +23,10 @@
   <h1>Event <span class="ent id64"><span>5c8e04b7f1d09a3c6e2b77a0c41f58d2</span><span>9be07a4416c3d85f0a1b2c3d4e5f6071</span></span></h1>
   <a class="twin" href="/v1/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071">JSON</a>
 </div>
-<p class="answer" style="margin-top:8px">HTTP 503 · engine_unreachable</p>
+<p class="answer">HTTP 503 · engine_unreachable</p>
 
 <div class="state-page">
-<div class="notice err"><svg class="sign mark err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Error: </span><div><p><b>The record cannot be read now.</b> ClickHouse does not answer since <span class="d"><span class="nowrap">2027-06-03</span> 09:12:41 UTC</span> (1 min 22 s). This page cannot say if the event is stored, or where it was seen.</p><p>Nothing is lost so far: <code>collect</code> holds new rows in memory and writes them when ClickHouse returns.</p></div></div>
+<div class="notice err"><svg class="sign mark err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span class="sr">Error: </span><div><p><b>The record cannot be read now.</b> ClickHouse does not answer since <span class="d"><span class="nowrap">2027-06-03</span> 09:12:41 UTC</span> (<span class="q">1<span class="unit">&nbsp;min</span></span> <span class="q">22<span class="unit">&nbsp;s</span></span>). This page cannot say if the event is stored, or where it was seen.</p><p>Nothing is lost so far: <code>collect</code> holds new rows in memory and writes them when ClickHouse returns.</p></div></div>
 
 <div class="grid">
   <section class="block c-6" aria-labelledby="h-still">
@@ -36,7 +36,7 @@
       <li><span class="m ok"><svg class="sign ok" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-ok"/></svg><span class="sr">ok</span></span><div><p>PostgreSQL answers: the <a href="status-down.html">status</a> of the roles is current.</p></div></li>
       <li><span class="m state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg></span><div><p>The event, its sightings and its coverage: <b>unknown now</b>.</p><p class="why">The last answer of ClickHouse was at <span class="d">09:12:39 UTC</span>.</p></div></li>
     </ul>
-    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a></div>
+    <div class="src"><span>PostgreSQL: status rows</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:00 UTC</span><a href="/v1/status">JSON</a><span class="w">no SQL</span></div>
   </section>
 
   <section class="block c-6" aria-labelledby="h-next">
@@ -45,12 +45,11 @@
       <li><span class="m">1</span><div><p><a href="error.html">Load this page again</a> in a minute. Nothing else is needed when ClickHouse comes back.</p></div></li>
       <li><span class="m">2</span><div><p>If you run this installation, see why:</p><p class="cmds"><code>docker compose logs clickhouse --tail 50</code></p><p class="cmds"><code>bigbrotr doctor</code></p></div></li>
     </ul>
-    <div class="src"><span>request 01MQJ783QR9RZ2V8C4N6M5T1K0</span></div>
   </section>
 
   <section class="block" aria-labelledby="h-json">
     <div class="head"><h2 id="h-json">The same answer as JSON</h2><span class="aside"><code>application/problem+json</code></span></div>
-<pre class="code wrap" data-lang="json">{
+<pre class="code" data-lang="json">{
   "type": "engine_unreachable",
   "title": "Cannot reach ClickHouse",
   "status": 503,
@@ -59,6 +58,7 @@
   "fix": ["Try again in a minute.", "docker compose logs clickhouse --tail 50", "bigbrotr doctor"],
   "request_id": "01MQJ783QR9RZ2V8C4N6M5T1K0"
 }</pre>
+    <div class="src"><span>request 01MQJ783QR9RZ2V8C4N6M5T1K0</span><span>as of <span class="nowrap">2027-06-03</span> 09:14:03 UTC</span><a href="/v1/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071">JSON</a><span class="w">no SQL</span></div>
   </section>
 </div>
 </div>
