@@ -25,6 +25,9 @@
   .bar nav a { padding: var(--s-2); }
 }
 
+/* a field name in the words of a source line keeps the size of the line */
+.src .w code { font-size: var(--text-xs); background: none; padding: 0; }
+
 /* the snapshot names a JSON resource as text: a long address breaks anywhere */
 .src .json-text { min-width: 0; overflow-wrap: anywhere; }
 

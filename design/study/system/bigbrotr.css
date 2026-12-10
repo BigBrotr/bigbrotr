@@ -868,6 +868,9 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   .bar nav a { padding: var(--s-2); }
 }
 
+/* a field name in the words of a source line keeps the size of the line */
+.src .w code { font-size: var(--text-xs); background: none; padding: 0; }
+
 /* the snapshot names a JSON resource as text: a long address breaks anywhere */
 .src .json-text { min-width: 0; overflow-wrap: anywhere; }
 
@@ -1399,6 +1402,15 @@ main > .cap { margin-top: var(--s-4); }
   .figs, .figs.n3 { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--s-4); }
   .figs > div:nth-child(2n + 1) { border-left: 0; padding-left: 0; }
 }
+
+
+/* ---------- pages of v0.9: search ---------- */
+
+
+/* ---------- pages of v0.8: the analytics pages and their relay blocks ---------- */
+
+
+/* ---------- pages of v0.10: reach, zaps, rank, the author's rank and follows ---------- */
 
 
 /* ---------- end of the pages of the routes ---------- */
