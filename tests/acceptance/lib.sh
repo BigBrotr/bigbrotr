@@ -11,6 +11,10 @@
 # staging stacks run side by side on one host.
 ACC_WORK=${ACC_WORK:-/work/scratch/acceptance}
 ACC_DIRS=""
+# The paths whose change makes another build or another test: a load report or a run of an older commit counts only when
+# none of them changed since (the record path of docs/EXIT.md#runs is a part of them).
+ACC_BUILD_PATHS="crates migrations compose.yaml Cargo.toml Cargo.lock tests/load gates config"
+ACC_RECORD_PATHS="crates/core crates/net crates/store crates/bigbrotr/src/collect migrations Cargo.toml Cargo.lock"
 ACC_SUBNETS=""
 
 acc_fail() { echo "$ACC_NAME: $*" >&2; exit 1; }
@@ -136,6 +140,13 @@ down_all() {
   for d in $ACC_DIRS; do (cd "$d" && docker compose down --remove-orphans > /dev/null 2>&1) || true; done
 }
 
+# run_migrate DIR [ARGS]: the service `migrate` of that installation, as `docker compose up -d` runs it (it has every
+# engine secret, docs/spec/deploy.md#secrets), at most 1,800 s; returns its exit code, its output on stdout.
+run_migrate() {
+  d=$1; shift
+  (cd "$d" && timeout 1800 docker compose run --rm -T migrate migrate "$@" < /dev/null 2>&1)
+}
+
 # bb DIR ARGS: a command of the product in that installation, through its wrapper.
 bb() { d=$1; shift; (cd "$d" && ./bigbrotr "$@"); }
 
@@ -159,22 +170,55 @@ bb_counts() {
   done
 }
 
-# snapshot DIR: the state that "nothing written" compares (docs/EXIT.md#upgrades), one line per table: every
-# ClickHouse table outside the system databases with its row count and the newest modification_time of its active
-# parts, then every PostgreSQL table with its exact row count and n_tup_ins + n_tup_upd + n_tup_del.
+# snapshot DIR: the state that "nothing written" compares (docs/EXIT.md#upgrades), one line per object. ClickHouse:
+# every table and view outside the system databases with its engine, metadata_modification_time, row count, the newest
+# modification_time of its active parts and its count of mutations. PostgreSQL: every relation of the user schemas with
+# its kind and the MD5 of its columns and types, then every table with its exact row count and
+# n_tup_ins + n_tup_upd + n_tup_del. Take the first one after `quiesce`.
 snapshot() {
-  ch "$1" "SELECT 'ch', t.database, t.name, sum(p.rows), max(p.modification_time)
+  ch "$1" "SELECT 'ch', t.database, t.name, t.engine, t.metadata_modification_time, ifNull(p.r, 0), p.m, ifNull(u.n, 0)
            FROM system.tables AS t
-           LEFT JOIN (SELECT database, table, rows, modification_time FROM system.parts WHERE active) AS p
-                  ON p.database = t.database AND p.table = t.name
+           LEFT JOIN (SELECT database, table, sum(rows) AS r, max(modification_time) AS m FROM system.parts
+                      WHERE active GROUP BY database, table) AS p ON p.database = t.database AND p.table = t.name
+           LEFT JOIN (SELECT database, table, count() AS n FROM system.mutations GROUP BY database, table) AS u
+                  ON u.database = t.database AND u.table = t.name
            WHERE t.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA') AND NOT t.is_temporary
-             AND t.engine NOT IN ('View', 'MaterializedView', 'Dictionary')
-           GROUP BY t.database, t.name ORDER BY t.database, t.name FORMAT TSV" || acc_fail "the ClickHouse snapshot failed"
-  pg "$1" "SELECT 'pg', schemaname, relname,
-                  (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, relname),
-                                                       false, true, '')))[1]::text::bigint,
-                  n_tup_ins + n_tup_upd + n_tup_del
-           FROM pg_stat_user_tables ORDER BY schemaname, relname" | tr ' ' '\t' || acc_fail "the PostgreSQL snapshot failed"
+           ORDER BY t.database, t.name FORMAT TSV" || acc_fail "the ClickHouse snapshot failed"
+  out=$(pg "$1" "SELECT 'pg-rel', n.nspname::text, c.relname::text, c.relkind::text,
+                        md5(coalesce((SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attnum)
+                                      FROM pg_attribute AS a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), ''))
+                 FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+                 UNION ALL
+                 SELECT 'pg', schemaname::text, relname::text,
+                        (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, relname),
+                                                             false, true, '')))[1]::text,
+                        (n_tup_ins + n_tup_upd + n_tup_del)::text
+                 FROM pg_stat_user_tables ORDER BY 1, 2, 3") || acc_fail "the PostgreSQL snapshot failed"
+  [ -n "$out" ] || acc_fail "the PostgreSQL snapshot is empty"
+  printf '%s\n' "$out" | tr ' ' '\t'
+}
+
+# quiesce DIR: stop the background merges of that installation's ClickHouse (SYSTEM STOP MERGES: an engine setting of
+# a test stack, no data) and wait, at most 600 s, until no merge and no unfinished mutation runs, so a snapshot changes
+# only when something writes. Run it again after anything that may restart the engine.
+quiesce() {
+  ch "$1" "SYSTEM STOP MERGES" > /dev/null || acc_fail "SYSTEM STOP MERGES failed"
+  i=0
+  while [ "$(ch "$1" "SELECT (SELECT count() FROM system.merges) + (SELECT count() FROM system.mutations WHERE NOT is_done)")" != 0 ]; do
+    i=$((i + 1)); [ $i -le 120 ] || acc_fail "merges or mutations still run after 600 s"
+    sleep 5
+  done
+}
+
+# same_build DIR SERVICE: the image that SERVICE of that Compose project runs is the build of the commit under test:
+# its label org.opencontainers.image.revision equals the full commit (docs/spec/code.md#artefacts).
+same_build() {
+  s=$(sha) || exit 1
+  c=$(cd "$1" && docker compose ps -q "$2" | head -n 1)
+  [ -n "$c" ] || acc_fail "$2 does not run in $1"
+  r=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$c" 2> /dev/null)
+  [ "$r" = "$s" ] || acc_fail "$2 in $1 runs the build of '${r:-no revision label}', not of the commit under test $s"
 }
 
 # ledger_equal DIR: the migration ledger of each engine equals the migration files of the commit under test
@@ -202,8 +246,8 @@ ledger_equal() {
 }
 
 # report KIND FLAGS [COMMAND]: print the path of the newest report.json of the load test (KIND loadtest) or of the crash drill
-# (KIND crash-drill) whose `flags` equal FLAGS and whose commit has the code of the commit under test (no change in
-# crates/, migrations/ or compose.yaml between them). The reports are under the git common directory, so they outlive
+# (KIND crash-drill) whose `flags` equal FLAGS and whose commit has the code of the commit under test (an ancestor, with
+# no change in ACC_BUILD_PATHS between them). The reports are under the git common directory, so they outlive
 # the checkout of a tools/longrun job (docs/spec/code.md#load-report). With no such report, the script runs the harness
 # now: COMMAND (default tests/load/run FLAGS for loadtest, tests/load/crash-drill FLAGS for crash-drill), for example
 # gates/density/run for a report whose FLAGS are empty.
@@ -217,7 +261,8 @@ report() {
       [ "$(jq -r '.flags // ""' "$f" 2> /dev/null)" = "$2" ] || continue
       c=$(jq -r '.commit // ""' "$f")
       git merge-base --is-ancestor "$c" "$s" 2> /dev/null || continue
-      [ -z "$(git diff --name-only "$c" "$s" -- crates migrations compose.yaml)" ] || continue
+      # shellcheck disable=SC2086 # the paths are words
+      [ -z "$(git diff --name-only "$c" "$s" -- $ACC_BUILD_PATHS)" ] || continue
       echo "$f"; return 0
     done
     return 1
@@ -251,10 +296,64 @@ measure() {
   echo "$v"
 }
 
-# check VALUE OP LIMIT TEXT: fail with TEXT unless VALUE OP LIMIT holds (OP one of <= < >= > ==), numbers as awk reads them.
+# check VALUE OP LIMIT TEXT: fail with TEXT unless VALUE is a number and VALUE OP LIMIT holds (OP one of <= < >= > ==).
 check() {
-  awk -v a="$1" -v b="$3" -v op="$2" 'BEGIN { if (a == "" || a == "null") exit 1
+  awk -v a="$1" -v b="$3" -v op="$2" 'BEGIN { if (a !~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/) exit 1
     if (op == "<=") exit !(a + 0 <= b + 0); if (op == "<") exit !(a + 0 < b + 0); if (op == ">=") exit !(a + 0 >= b + 0)
     if (op == ">") exit !(a + 0 > b + 0); if (op == "==") exit !(a + 0 == b + 0); exit 1 }' \
     || acc_fail "$4: $1, want $2 $3"
+}
+
+# The rows of a run (docs/EXIT.md#runs). RUN is the run folder, DIR the staging install folder.
+# run_marks RUN DIR SERVICE...: in the start mode, after RUN_START: the RestartCount of each service, to RUN/restarts.
+run_marks() {
+  r=$1; d=$2; shift 2
+  : > "$r/restarts"
+  for v in "$@"; do
+    c=$(cd "$d" && docker compose ps -q "$v" | head -n 1)
+    [ -n "$c" ] || acc_fail "$v does not run in $d at the start of the run"
+    echo "$v $c $(docker inspect -f '{{.RestartCount}}' "$c")" >> "$r/restarts"
+  done
+}
+
+# run_commit RUN: RUN_COMMIT is an ancestor of the commit under test and the record path is the same in both.
+run_commit() {
+  s=$(sha) || exit 1
+  rc=$(cat "$1/RUN_COMMIT" 2> /dev/null) || rc=""
+  echo "$rc" | grep -qxE '[0-9a-f]{40}' || acc_fail "no RUN_COMMIT in $1"
+  git merge-base --is-ancestor "$rc" "$s" 2> /dev/null || acc_fail "RUN_COMMIT $rc is not an ancestor of the commit under test $s"
+  # shellcheck disable=SC2086 # the paths are words
+  ch_paths=$(git diff --name-only "$rc" "$s" -- $ACC_RECORD_PATHS | head -n 3 | tr '\n' ' ')
+  [ -z "$ch_paths" ] || acc_fail "the record path changed since RUN_COMMIT $rc ($ch_paths): the run starts again"
+}
+
+# no_oom RUN DIR: for each service of RUN/restarts: oom_kill 0 in its cgroup memory.events, no `oom` event in
+# docker events since RUN_START, the same container and the same RestartCount as at the start.
+no_oom() {
+  r=$1; d=$2
+  t0=$(($(cat "$r/RUN_START") / 1000)); t1=$(date +%s)
+  test -s "$r/restarts" || acc_fail "no $r/restarts: the start mode did not run run_marks"
+  while read -r v c0 n0; do
+    c=$(cd "$d" && docker compose ps -q "$v" | head -n 1)
+    [ "$c" = "$c0" ] || acc_fail "$v is another container than at RUN_START: oom_kill cannot be judged"
+    [ "$(docker inspect -f '{{.RestartCount}}' "$c")" = "$n0" ] || acc_fail "$v restarted during the run"
+    k=$(docker exec "$c" cat /sys/fs/cgroup/memory.events 2> /dev/null | sed -n 's/^oom_kill \([0-9]*\)$/\1/p')
+    [ "${k:-x}" = 0 ] || acc_fail "oom_kill of $v is ${k:-unknown}"
+    e=$(docker events --since "$t0" --until "$t1" --filter "container=$c" --filter event=oom --format '{{.Action}}' | wc -l)
+    [ "$e" = 0 ] || acc_fail "$v had $e oom events during the run"
+  done < "$r/restarts"
+}
+
+# no_insert_rejected RUN DIR: no INSERT with an exception in ClickHouse system.query_log since RUN_START, and the
+# alert_state row of InsertRejected not firing, with since and resolved_at before RUN_START or empty.
+no_insert_rejected() {
+  r=$1; d=$2; t=$(cat "$r/RUN_START")
+  ch "$d" "SYSTEM FLUSH LOGS" > /dev/null || acc_fail "SYSTEM FLUSH LOGS failed"
+  n=$(ch "$d" "SELECT count() FROM system.query_log WHERE query_kind = 'Insert'
+               AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+               AND event_time_microseconds >= fromUnixTimestamp64Milli(toInt64($t))") || acc_fail "system.query_log cannot be read"
+  [ "$n" = 0 ] || acc_fail "$n inserts were rejected since RUN_START (system.query_log)"
+  a=$(pg "$d" "SELECT count(*) FROM alert_state WHERE alert = 'InsertRejected' AND (state = 'firing'
+               OR since >= to_timestamp($t / 1000.0) OR resolved_at >= to_timestamp($t / 1000.0))") || acc_fail "alert_state cannot be read"
+  [ "$a" = 0 ] || acc_fail "InsertRejected fired since RUN_START (alert_state)"
 }
