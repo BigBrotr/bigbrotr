@@ -87,8 +87,8 @@ The page `plan/review.html`: the result of the design review of 2026-12-10. Each
 |---|---|
 | In short | Four numbers, the summary and the status words |
 | Engines and data | R-01 to R-09: engines, backup and export, late data, repeats, provenance at scale, modules, more than one host, statistics tables, compaction and exact counts |
-| What is stored | R-10 to R-17: levels per kind, provenance, signature, filters, freeing space, deleted and replaced events, times of a sighting |
-| Collection and verification | R-20 to R-26: every byte is checked, one door to the record, NIP-77, keepalive, bad relay, scale test, reasons to reject an event |
+| What is stored | R-10 to R-18: levels per kind, provenance, signature, filters, freeing space, deleted and replaced events, times of a sighting, rules that the statistics need |
+| Collection and verification | R-20 to R-27: every byte is checked, one door to the record, NIP-77, keepalive, bad relay, scale test, reasons to reject an event, reads never slow the writer |
 | Relays, census and NIP-66 | R-30 to R-39: what is a relay, aliases, checks, life cycle, write probe, extended NIP-66, networks, AUTH |
 | Product and operation | R-40 to R-45: configuration, admin panel, install, later rows, contradictions between pages, releases |
 | Security | R-50 to R-56: parsers, dial guard, output, queries, public mode, releases and containers, threat model |
