@@ -9,6 +9,7 @@ Writes WebP files:
     preview-<page>-dark.webp           the same, dark theme (map and how-it-works only)
     plan-<section>.webp                each section of the plan page, light theme
     plan-deliverables-<section>.webp   each section of the deliverables page, light theme
+    plan-review-<section>.webp         each section of the design review page, light theme
     social-card.webp                   brand/png/social-card.png, for the README header
 """
 import asyncio
@@ -52,7 +53,7 @@ async def main(out):
                     sid = await sec.get_attribute("id")
                     save(await sec.screenshot(), out / f"style-{name}-{sid}.webp", 1600)
             if theme == "light":
-                for name, prefix in (("index", "plan"), ("deliverables", "plan-deliverables")):
+                for name, prefix in (("index", "plan"), ("deliverables", "plan-deliverables"), ("review", "plan-review")):
                     await page.goto((R / "plan" / f"{name}.html").as_uri())
                     await page.add_style_tag(content=FLAT)
                     await page.wait_for_timeout(400)

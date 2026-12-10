@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BigBrotr · Plan · Design review</title>
+<link rel="icon" href="../brand/svg/favicon.svg">
+<link rel="stylesheet" href="../style/assets/style.css">
+<style>
+/* page-specific rules only; every colour comes from the tokens in style.css */
+a.cid { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; padding: 2px 7px; margin: 2px 2px 2px 0; border-radius: var(--radius-sm); background: var(--surface-2); border: var(--hair) solid var(--line); color: var(--accent); text-decoration: none; }
+a.cid:hover { border-color: var(--accent); }
+.st-todo { color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body>
+<header class="topbar"><a class="brand" href="../index.html"><img src="../brand/svg/mark.svg" alt=""><b>BigBrotr</b></a><span class="where">Plan · review of 2026-12-10</span><a class="xlink" href="../style/index.html">Design system →</a><a class="xlink" style="margin-left:8px" href="../preview/index.html">Product preview →</a></header>
+<div class="shell">
+<aside class="side" aria-label="Contents"><nav>
+<div class="grp">Plan</div>
+<a class="pg" href="index.html"><span class="n">00</span><span>The plan</span></a>
+<a class="pg" href="deliverables.html"><span class="n">01</span><span>Deliverables</span></a>
+<a class="pg on" href="#top" aria-current="page"><span class="n">02</span><span>Design review</span></a>
+<ul class="toc"><li><a href="#in-short">In short</a></li><li><a href="#engines">Engines and data</a></li><li><a href="#stored">What is stored</a></li><li><a href="#verification">Collection and verification</a></li><li><a href="#census">Relays, census and NIP-66</a></li><li><a href="#product">Product and operation</a></li><li><a href="#security">Security</a></li><li><a href="#open">Still open</a></li></ul>
+<div class="grp">Other parts</div>
+<a class="pg" href="../style/index.html"><span class="n">↗</span><span>Design system</span></a>
+<a class="pg" href="../preview/index.html"><span class="n">↗</span><span>Product preview</span></a>
+</nav></aside>
+<main class="page" id="top">
+<div class="crumb"><a href="../index.html">BigBrotr</a> · <a href="index.html">Plan</a> · Design review</div>
+<h1>Design review: what holds and what changes</h1>
+<p class="lead">The owner and the lead checked the design against the two earlier plans, the studies, the Python corpus and the code of a similar project (Pensieve). This page lists every result: what holds, what changes, what is new, and what still waits for a measurement. The preview pages still show the text from before the review. They are rewritten from this page; then this page is deleted and the decisions move to <code>DECISIONS.md</code>.</p>
+
+<section class="s" id="in-short">
+<h2>In short</h2>
+<div class="stats">
+  <div class="stat"><b>1,969</b><span>hosts behind the 19,286 relay URLs in the corpus <span class="pill meas">measured</span></span></div>
+  <div class="stat"><b>23.1 → 4.0</b><span>sightings per event when aliases are merged per host (sample of 2.6 M events; lower bound) <span class="pill meas">measured</span></span></div>
+  <div class="stat"><b>3 of 9</b><span>crates know the engines <span class="pill est">est</span></span></div>
+  <div class="stat"><b>about 24,500</b><span>lines of product Rust, UI excluded, uncertainty × 1.5 <span class="pill est">est</span></span></div>
+</div>
+<p>The product logic holds: four roles, two engines, one binary, one host, Docker Compose. The review changes rules in four places: what is stored (levels and provenance), how copies are verified, how exact counts work when old data arrives late, and what counts as a relay. It adds a security lane and gives the extended NIP-66 a release. Three results are still open: the engine measurements, the monitor logic, and the list of statistics tables.</p>
+<h3>How to read the tables</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><b class="y">holds</b></td><td>The plan already said this; the review confirmed it.</td></tr>
+<tr><td><b class="h">changes</b></td><td>The plan said something else; the new rule replaces it.</td></tr>
+<tr><td><b class="h">new</b></td><td>The plan did not cover it.</td></tr>
+<tr><td><b class="st-todo">waits</b></td><td>A measurement or a study is running; the row says which.</td></tr>
+<tr><td><b class="x">owner</b></td><td>The owner must say yes or no.</td></tr>
+</tbody></table></div>
+<p>Each row has an id. The last column names the preview pages to rewrite.</p>
+</section>
+
+<section class="s" id="engines">
+<h2>Engines and data</h2>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>id</th><th>topic</th><th>rule after the review</th><th>why</th><th>status</th><th>pages</th></tr></thead>
+<tbody>
+<tr><th scope="row" id="R-01">R-01</th><td>Engines</td><td>ClickHouse is the store of record and the read engine. PostgreSQL holds coordination only. No RocksDB. No DuckLake.</td><td>A global id filter in front needs 17 to 20 GiB of RAM at 2.48 G keys and lost 17,139 events in Pensieve <span class="pill meas">measured</span> (their logs). A crawler can fetch again, so the old admission authority (133,170 of 268,896 lines <span class="pill meas">measured</span>) is not needed.</td><td><b class="y">holds</b> · owner agreed 2026-12-10 · numbers wait for the probe</td><td><a href="../preview/system.html">system</a>, <a href="../preview/data.html">data</a></td></tr>
+<tr><th scope="row" id="R-02">R-02</th><td>Second copy</td><td>The Parquet export becomes a real second copy: continuous, checked, and enough to rebuild ClickHouse. "Drop ClickHouse and rebuild from the files" is an exit test of a release.</td><td>One ClickHouse on one host is the only copy. Pensieve survived a full disk only because its archive was outside ClickHouse.</td><td><b class="h">changes</b> · waits for the probe (export order, speed, size)</td><td><a href="../preview/data.html">data</a>, <a href="../preview/deploy.html">deploy</a>, <a href="../preview/roadmap.html">roadmap</a></td></tr>
+<tr><th scope="row" id="R-03">R-03</th><td>Late data</td><td>Data for any <code>created_at</code> can arrive at any time, from any relay. The only axis that moves forward is the insert day (<code>ins</code>). Statistics and exports are computed per insert day, and they add up. A month is never "closed" for correctness. Compaction of a month is maintenance and runs again when enough new rows arrived.</td><td>The plan tied exact counts to a month seal at 60 days. History sync makes late rows normal, so the seal cannot carry correctness.</td><td><b class="h">changes</b></td><td><a href="../preview/data.html">data</a>, <a href="../preview/flow.html">flow</a>, <a href="../preview/collect.html">collect</a></td></tr>
+<tr><th scope="row" id="R-04">R-04</th><td>Repeats</td><td>A copy from the same relay on a later day is not a new sighting. The per-day jobs must apply this rule.</td><td>Found by the audit: per-day jobs counted it as new.</td><td><b class="h">changes</b></td><td><a href="../preview/data.html">data</a></td></tr>
+<tr><th scope="row" id="R-05">R-05</th><td>Provenance at scale</td><td>One row per sighting stays the record. Compact forms (one row per event with a relay list, one bitmap per relay and month) are derived tables.</td><td>The simple table is the safest truth; the derived forms make relay-to-events and overlap fast.</td><td><b class="st-todo">waits</b> for the probe (codecs, arrays, bitmaps, relay-major reads)</td><td><a href="../preview/data.html">data</a></td></tr>
+<tr><th scope="row" id="R-06">R-06</th><td>Modules</td><td>Only <code>store</code>, <code>query</code> and <code>jobs</code> know the engines. The other crates use two doors: <code>Writer::commit(Epoch)</code> and <code>Query</code>. A machine check fails the gate when another crate depends on an engine client. The <code>bb.*</code> views are tested. Analytics SQL lives in files. No Rust trait for a second engine.</td><td>A trait with one implementation costs and proves nothing. The check keeps a later engine change inside 3 crates.</td><td><b class="y">holds</b>, plus the new check</td><td><a href="../preview/code.html">code</a>, <a href="../preview/system.html">system</a></td></tr>
+<tr><th scope="row" id="R-07">R-07</th><td>More than one host</td><td>One host is the product. Each role needs two addresses only, so <code>serve</code> or the engines can run on another host by changing two URLs: tested and documented at v0.4. One <code>collect</code> per database: this is a stated limit. A read replica and an S3 disk for ClickHouse are reserved rows after 1.0 (configuration and documents, not code).</td><td>The roles talk only through the engines, so the split is free. The dedupe map and the flow control are in the RAM of one process.</td><td><b class="y">holds</b>, plus one test and one document</td><td><a href="../preview/deploy.html">deploy</a>, <a href="../preview/system.html">system</a></td></tr>
+<tr><th scope="row" id="R-08">R-08</th><td>Statistics tables</td><td>A catalogue: each table with its question, how it updates per insert day, how it is rebuilt, and its cost, computed on the real corpus.</td><td>The plan names the analytics in one line per release. The owner has never seen them with numbers.</td><td><b class="st-todo">waits</b> for the study</td><td><a href="../preview/data.html">data</a>, <a href="../preview/roadmap.html">roadmap</a></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="s" id="stored">
+<h2>What is stored</h2>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>id</th><th>topic</th><th>rule after the review</th><th>why</th><th>status</th><th>pages</th></tr></thead>
+<tbody>
+<tr><th scope="row" id="R-10">R-10</th><td>Levels per kind</td><td><code>full</code>: everything. <code>lean</code>: everything except the content; tags and signature stay. <code>meta</code>: id, author, kind, time only. <code>skip</code>: not collected (always for ephemeral kinds).</td><td>A level is a filter at write time, so it is cheap. Each level multiplies the tests, so there are few.</td><td><b class="h">changes</b> · owner confirmed <code>full</code> and <code>lean</code>; owner to confirm that "nothing" means <code>meta</code> and <code>skip</code> as written</td><td><a href="../preview/config.html">config</a>, <a href="../preview/data.html">data</a>, <a href="../preview/product.html">product</a></td></tr>
+<tr><th scope="row" id="R-11">R-11</th><td>Provenance</td><td><code>all</code> or <code>off</code>. With <code>off</code> no sighting is written and no relay link is kept. The "first relay only" form is removed.</td><td>The first relay alone means nothing (owner).</td><td><b class="h">changes</b> · owner decision</td><td><a href="../preview/config.html">config</a>, <a href="../preview/data.html">data</a></td></tr>
+<tr><th scope="row" id="R-12">R-12</th><td>Signature</td><td>Kept at <code>lean</code>.</td><td>If the content comes back later from another source, the id and the signature can be checked without trust (owner).</td><td><b class="h">changes</b> · owner decision</td><td><a href="../preview/config.html">config</a>, <a href="../preview/data.html">data</a></td></tr>
+<tr><th scope="row" id="R-13">R-13</th><td>Filters</td><td>Relays (a list or "discovered"), networks, <code>since</code> (lower bound only), level per kind. One global limit on the size of an event. No filter by author (reserved row; trigger: a user asks). No size limit per kind. No list of blocked authors; only a relay can be blocked.</td><td>A period is a property of an export, not of collection. <code>lean</code> already covers "this kind is too large". Spam is data for an observatory.</td><td><b class="y">holds</b>, minus the author filter</td><td><a href="../preview/config.html">config</a>, <a href="../preview/collect.html">collect</a>, <a href="../preview/product.html">product</a></td></tr>
+<tr><th scope="row" id="R-14">R-14</th><td>Freeing space</td><td>The file never deletes. <code>bigbrotr prune</code> deletes: by date (whole months, at once), provenance of a period (whole months, at once), by kind, by author or by id (rows are marked at once; space returns in the background). It shows what it would delete, then asks. <code>config check</code> reports rows that the new file no longer collects and prints the command. <code>prune</code> stops when the file still collects what it would delete. One automatic form, off by default: <code>keep = "180d"</code>. From v0.4.</td><td>To declare is reversible; to destroy is explicit. A typing error in the file never deletes data.</td><td><b class="y">holds</b>, extended (provenance, author, id); closes <a href="../preview/config.html#C-CFG-12">C-CFG-12</a> against <a href="../preview/deploy.html#C-DEP-15">C-DEP-15</a>: <code>keep</code> exists, off by default</td><td><a href="../preview/config.html">config</a>, <a href="../preview/cli.html">cli</a>, <a href="../preview/deploy.html">deploy</a></td></tr>
+<tr><th scope="row" id="R-15">R-15</th><td>Provenance off later</td><td>Provenance can be turned off after it was on, and on again. The period without it reads "not recorded", never "zero relays".</td><td>Sightings are a separate table split by month.</td><td><b class="h">new</b></td><td><a href="../preview/config.html">config</a></td></tr>
+<tr><th scope="row" id="R-16">R-16</th><td>Deleted and replaced events</td><td>Every version is kept and marked. The views show the current version. Encrypted direct messages default to <code>lean</code>.</td><td>It is an archive. The ciphertext has no use for analysis.</td><td><b class="y">holds</b></td><td><a href="../preview/data.html">data</a>, <a href="../preview/product.html">product</a></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="s" id="verification">
+<h2>Collection and verification</h2>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>id</th><th>topic</th><th>rule after the review</th><th>why</th><th>status</th><th>pages</th></tr></thead>
+<tbody>
+<tr><th scope="row" id="R-20">R-20</th><td>Every byte is checked</td><td>For each message: size and shape; the id is computed again, always, also for copies; a new event gets a full signature check; a copy is compared with an 8-byte fingerprint of the signature that was verified, and a different signature gets a full check. A message that fails leaves no row: only a counter per relay.</td><td>The plan checked the signature on 1 copy in 64. The id does not cover the signature field, so a relay could serve a copy with a broken signature and still get a sighting. The fingerprint checks every copy at almost no cost.</td><td><b class="h">changes</b></td><td><a href="../preview/collect.html">collect</a>, <a href="../preview/flow.html">flow</a>, <a href="../preview/system.html">system</a></td></tr>
+<tr><th scope="row" id="R-21">R-21</th><td>One door to the record</td><td>The writer accepts only the type <code>Admitted</code>, and only the verify function can build it. BigBrotr does its own verification and uses no library cache.</td><td>The compiler enforces the rule. A verification cache in a Nostr library passed forged events (RUSTSEC-2026-0224).</td><td><b class="y">holds</b></td><td><a href="../preview/code.html">code</a></td></tr>
+<tr><th scope="row" id="R-22">R-22</th><td>NIP-77</td><td>A <code>neg</code> sighting means "announced", not "served". In each session 20 random announced ids are fetched. If the relay does not serve them, the session is marked as a violation. Bodies always pass R-20.</td><td>A relay can announce ids it does not hold.</td><td><b class="h">new</b></td><td><a href="../preview/collect.html">collect</a>, <a href="../preview/data.html">data</a></td></tr>
+<tr><th scope="row" id="R-23">R-23</th><td>Keepalive</td><td>A ping every 60 s on each live socket. Two missed answers close it.</td><td>A dead socket without a ping looks like coverage that does not exist.</td><td><b class="h">new</b></td><td><a href="../preview/collect.html">collect</a></td></tr>
+<tr><th scope="row" id="R-24">R-24</th><td>Bad relay</td><td>More than 1% invalid ids or signatures: disconnect, wait from 15 minutes. The state does not change.</td><td>—</td><td><b class="y">holds</b></td><td><a href="../preview/collect.html">collect</a></td></tr>
+<tr><th scope="row" id="R-25">R-25</th><td>Scale test</td><td>5,000 registered relays and 2,500 live sockets, with the replay server. A full-density month (10 G sightings) on the engines.</td><td>The owner's target (C58). The largest planned test was 1,500 relays.</td><td><b class="h">changes</b> · the density test waits for the probe</td><td><a href="../preview/code.html">code</a>, <a href="../preview/roadmap.html">roadmap</a></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="s" id="census">
+<h2>Relays, census and NIP-66</h2>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>id</th><th>topic</th><th>rule after the review</th><th>why</th><th>status</th><th>pages</th></tr></thead>
+<tbody>
+<tr><th scope="row" id="R-30">R-30</th><td>What is a relay</td><td>The identity is the canonical URL with its path. A new path on a known host enters only when it proves to be different. If it is a copy, it becomes an <b>alias</b>: recorded, never connected, never measured, no sightings.</td><td>Many relays answer on any path. In the corpus 19,286 URLs are 1,969 hosts and 3,596 distinct NIP-11 documents <span class="pill meas">measured</span>; 84.9% of sightings are on URLs with a path <span class="pill meas">measured</span>; <code>nos.lol</code> appears as 28 relays <span class="pill meas">measured</span>. An alias is a false fact: "on 28 relays" for one relay.</td><td><b class="h">new</b> · the test for "different" waits for the monitor study</td><td><a href="../preview/census.html">census</a>, <a href="../preview/data.html">data</a>, <a href="../preview/collect.html">collect</a></td></tr>
+<tr><th scope="row" id="R-31">R-31</th><td>Import of the corpus</td><td>The import of the Python corpus merges alias sightings.</td><td>Same reason.</td><td><b class="h">new</b></td><td><a href="../preview/data.html">data</a>, <a href="../preview/cli.html">cli</a></td></tr>
+<tr><th scope="row" id="R-32">R-32</th><td>Checks per level</td><td>DNS, TLS, address and location: once per host or address. Open, read, write, NIP-11 and HTTP: once per relay. One pace per resolved address, so relays on one host are never probed together.</td><td>Host facts repeat about ten times when keyed by URL <span class="pill meas">measured</span>.</td><td><b class="h">changes</b></td><td><a href="../preview/census.html">census</a></td></tr>
+<tr><th scope="row" id="R-33">R-33</th><td>Result of a check</td><td>One row per check per round, with a status (<code>ok</code>, <code>fail</code>, <code>skip</code>, <code>unknown</code>) and a reason from a closed list. NIP-11 documents, certificates and address data are stored once by content. No boolean such as <code>ssl_valid</code>.</td><td>In the corpus <code>ssl_valid</code> flips on 17,153 of 18,206 relays <span class="pill meas">measured</span>: an error of measurement. 331,184 DNS documents become 6,972 without the TTL <span class="pill meas">measured</span>.</td><td><b class="h">changes</b></td><td><a href="../preview/census.html">census</a>, <a href="../preview/data.html">data</a></td></tr>
+<tr><th scope="row" id="R-34">R-34</th><td>Discovery</td><td>From the record (kinds 10002, 3, 30166, links in tags), the seed file, the operator. External directories: off, can be turned on. An own small subscription only when the needed kinds are not stored.</td><td>—</td><td><b class="y">holds</b></td><td><a href="../preview/census.html">census</a></td></tr>
+<tr><th scope="row" id="R-35">R-35</th><td>Life cycle</td><td>candidate → active after a successful probe; <code>flaky</code> after 1 failed round; <code>down</code> after 3; dormant after 7 days down, one check a day; back to active when it answers; a candidate expires after 5 attempts; only the user blocks.</td><td>Start values; adjusted after the 7-day run.</td><td><b class="y">holds</b></td><td><a href="../preview/census.html">census</a>, <a href="../preview/collect.html">collect</a></td></tr>
+<tr><th scope="row" id="R-36">R-36</th><td>Write probe</td><td>Three separate facts: accepted (the answer), stored (read back at once), retained (the event of the previous round is still there). A replaceable event, so one event per monitor stays on a relay. Off by default.</td><td>An <code>OK</code> does not prove storage (owner). The ephemeral kind of the plan proves only "accepted".</td><td><b class="h">changes</b> · waits for the monitor study</td><td><a href="../preview/census.html">census</a></td></tr>
+<tr><th scope="row" id="R-37">R-37</th><td>Extended NIP-66</td><td>Part of v0.4 with the census. Store every measurement from the start. Publish in three layers: (1) today's tags, unchanged; (2) one small outcome tag per check and an expiration, proposed upstream; (3) a monitor profile: the monitor declares its own format in its announcement, and each event names the profile. Two upstream pull requests: fixes first, then the extension.</td><td>Today a reader cannot tell "failed" from "not tried". Each monitor must be free to publish in its own way and say how (owner). No JSON in tags and no 32 KB descriptor.</td><td><b class="h">changes</b> (was "later, no date") · details wait for the monitor study</td><td><a href="../preview/census.html">census</a>, <a href="../preview/roadmap.html">roadmap</a></td></tr>
+<tr><th scope="row" id="R-38">R-38</th><td>Networks</td><td>Tor at v0.4. I2P and Lokinet later.</td><td>Some relays live only on Tor.</td><td><b class="y">holds</b></td><td><a href="../preview/census.html">census</a>, <a href="../preview/roadmap.html">roadmap</a></td></tr>
+<tr><th scope="row" id="R-39">R-39</th><td>AUTH to relays</td><td>Off by default. When on, a dedicated key. Without it, such relays read "auth required".</td><td>—</td><td><b class="x">owner</b></td><td><a href="../preview/collect.html">collect</a>, <a href="../preview/config.html">config</a></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="s" id="product">
+<h2>Product and operation</h2>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>id</th><th>topic</th><th>rule after the review</th><th>why</th><th>status</th><th>pages</th></tr></thead>
+<tbody>
+<tr><th scope="row" id="R-40">R-40</th><td>Configuration</td><td>One TOML file. State that changes at run time (add or block a relay) goes through the CLI. No settings stored in the database, no settings panel.</td><td>The standard for infrastructure software: it can be versioned, reviewed and copied.</td><td><b class="y">holds</b> · decided by the lead on the owner's request</td><td><a href="../preview/config.html">config</a></td></tr>
+<tr><th scope="row" id="R-41">R-41</th><td>Admin panel</td><td>None that writes. The web interface is read-only, with an operator view (state, jobs, alarms) behind a token.</td><td>A panel that writes is a second product: strong login, permissions, a second way to change state.</td><td><b class="y">holds</b> · decided by the lead on the owner's request</td><td><a href="../preview/web.html">web</a></td></tr>
+<tr><th scope="row" id="R-42">R-42</th><td>Install</td><td>Docker Compose on one host: two engines, one migration, four roles. Second path: the static binary with systemd and the user's own engines.</td><td>The common way for self-hosted software on ClickHouse and PostgreSQL.</td><td><b class="y">holds</b></td><td><a href="../preview/deploy.html">deploy</a></td></tr>
+<tr><th scope="row" id="R-43">R-43</th><td>Later rows</td><td>DVM gateway, PoW write probes, LNURL lookups, event availability jobs, I2P and Lokinet stay "later", each with a trigger.</td><td>Accepted by the owner in the review.</td><td><b class="y">holds</b></td><td><a href="../preview/roadmap.html">roadmap</a></td></tr>
+<tr><th scope="row" id="R-44">R-44</th><td>Contradictions between pages</td><td>Fix: signature at <code>meta</code>; provenance "off" against "first"; <code>--preset</code> against <code>--profile</code>; the old train of 11 releases against <a href="deliverables.html#C-OUT-1">C-OUT-1</a>; the <code>[serve]</code> table needed by <a href="deliverables.html#C-OUT-4">C-OUT-4</a>; <code>tls = unverified</code> without a column; the release of <code>import jsonl</code>; <a href="../preview/product.html#C-PRD-8">C-PRD-8</a> against <a href="../preview/cli.html#C-CLI-2">C-CLI-2</a>.</td><td>Found by the audits.</td><td><b class="h">changes</b></td><td><a href="../preview/index.html">all</a></td></tr>
+</tbody></table></div>
+</section>
+
+<section class="s" id="security">
+<h2>Security</h2>
+<p>Security becomes a lane with exit tests at each release. Every byte from outside is hostile: events, relay messages, NIP-11 documents, NIP-77 messages, URLs and dates.</p>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>id</th><th>topic</th><th>rule after the review</th><th>status</th><th>pages</th></tr></thead>
+<tbody>
+<tr><th scope="row" id="R-50">R-50</th><td>Parsers</td><td>A size limit on each input. Each parser is fuzzed every night.</td><td><b class="h">new</b></td><td><a href="../preview/code.html">code</a></td></tr>
+<tr><th scope="row" id="R-51">R-51</th><td>Dial guard</td><td>A relay URL never reaches a private, loopback or reserved address. The resolved address is checked again at each connection, and after a redirect. The rules are written as test vectors.</td><td><b class="h">changes</b> (the rules were not written)</td><td><a href="../preview/collect.html">collect</a>, <a href="../preview/census.html">census</a></td></tr>
+<tr><th scope="row" id="R-52">R-52</th><td>Output</td><td>Event content is always escaped text in the web interface. No Nostr bytes in logs.</td><td><b class="y">holds</b>, written as a test</td><td><a href="../preview/web.html">web</a>, <a href="../preview/code.html">code</a></td></tr>
+<tr><th scope="row" id="R-53">R-53</th><td>Queries</td><td>A budget per request (time, rows, memory). The SQL user is read-only.</td><td><b class="y">holds</b></td><td><a href="../preview/api.html">api</a>, <a href="../preview/deploy.html">deploy</a></td></tr>
+<tr><th scope="row" id="R-54">R-54</th><td>Public mode</td><td>The trusted proxies are declared. <code>/status</code> and <code>/config</code> are not served in <code>public</code> mode.</td><td><b class="h">new</b></td><td><a href="../preview/api.html">api</a>, <a href="../preview/deploy.html">deploy</a></td></tr>
+<tr><th scope="row" id="R-55">R-55</th><td>Releases and containers</td><td>Signed releases with a list of dependencies (SBOM). Containers run without root, with a read-only file system and no extra capabilities.</td><td><b class="h">new</b></td><td><a href="../preview/deploy.html">deploy</a>, <a href="../preview/roadmap.html">roadmap</a></td></tr>
+<tr><th scope="row" id="R-56">R-56</th><td>Threat model</td><td>One page that lists who can attack what, and the test for each case.</td><td><b class="h">new</b></td><td>(new preview section in <a href="../preview/system.html">system</a>)</td></tr>
+</tbody></table></div>
+</section>
+
+<section class="s" id="open">
+<h2>Still open</h2>
+<h3>Measurements and studies running</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>what</th><th>answers</th><th>rows</th></tr></thead>
+<tbody>
+<tr><td>Engine probe on the corpus (bucket 00: 10.5 M events, 241.5 M sightings)</td><td>bytes per row, write and read speed, duplicates, rebuild, provenance techniques</td><td><a class="cid" href="#R-01">R-01</a> <a class="cid" href="#R-02">R-02</a> <a class="cid" href="#R-05">R-05</a></td></tr>
+<tr><td>Full-density test (one month, 10 G sightings) and Parquet export and import in several orders</td><td>where the system slows down</td><td><a class="cid" href="#R-02">R-02</a> <a class="cid" href="#R-25">R-25</a></td></tr>
+<tr><td>Monitor study (nostr.watch code, write probe, aliases, profiles)</td><td>the census logic and the NIP-66 text</td><td><a class="cid" href="#R-30">R-30</a> <a class="cid" href="#R-36">R-36</a> <a class="cid" href="#R-37">R-37</a></td></tr>
+<tr><td>Statistics catalogue on the corpus</td><td>the list of tables</td><td><a class="cid" href="#R-08">R-08</a></td></tr>
+</tbody></table></div>
+<h3>The owner's answers</h3>
+<div class="tablewrap"><table class="t">
+<thead><tr><th>what</th><th>where</th></tr></thead>
+<tbody>
+<tr><td>The 11 choices of the Deliverables page</td><td><a href="deliverables.html"><code>deliverables.html</code></a> (<a href="deliverables.html#C-OUT-1">C-OUT-1</a> to <a href="deliverables.html#C-OUT-11">C-OUT-11</a>)</td></tr>
+<tr><td>"Nothing" as a level: <code>meta</code> and <code>skip</code> as in <a class="cid" href="#R-10">R-10</a></td><td><a class="cid" href="#R-10">R-10</a></td></tr>
+<tr><td>AUTH to relays off by default</td><td><a class="cid" href="#R-39">R-39</a></td></tr>
+<tr><td>Small NIP-66 choices (order of <code>timeout</code>, expiration, operator key, label namespaces)</td><td>after the monitor study</td></tr>
+</tbody></table></div>
+</section>
+<div class="next"><a href="deliverables.html">← Deliverables</a><span></span></div>
+</main>
+</div>
+</body>
+</html>
