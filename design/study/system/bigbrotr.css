@@ -444,8 +444,9 @@ pre.code { background: var(--well); color: var(--ink); padding: var(--s-3) var(-
 pre.code .c { color: var(--muted); }
 /* a block of code with a name: the name at the left in mono, the language at the right, a hairline, the code */
 figure.code { background: var(--well); border-radius: var(--radius); }
-figure.code > figcaption { display: flex; justify-content: space-between; gap: var(--s-4); padding: var(--s-2) var(--s-4); border-bottom: var(--hair) solid var(--line); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--ink-2); }
-figure.code > figcaption > .lang { font-family: var(--font-text); color: var(--muted); }
+figure.code > figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--s-4); padding: var(--s-2) var(--s-4); border-bottom: var(--hair) solid var(--line); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--ink-2); }
+figure.code > figcaption > :first-child { overflow-wrap: anywhere; min-width: 0; }
+figure.code > figcaption > .lang { font-family: var(--font-text); color: var(--muted); margin-left: auto; }
 figure.code > pre.code { background: none; border-radius: 0; }
 
 /* ---------- the terminal picture ---------- */
@@ -1101,7 +1102,7 @@ pre.code.wrap { white-space: pre-wrap; }
 /* "on this page": a short list, a hairline on its left */
 .docs .otp > h2 { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); margin-bottom: var(--s-2); }
 .docs .otp ol { list-style: none; padding: 0 0 0 var(--s-3); margin: 0; border-left: var(--hair) solid var(--line-strong); font-size: var(--text-sm); line-height: var(--lh-sm); }
-.docs .otp li a { display: block; padding: var(--s-1) 0; color: var(--ink-2); text-decoration: none; }
+.docs .otp li a { display: block; padding: var(--s-1) 6px; margin-left: -6px; color: var(--ink-2); text-decoration: none; }   /* the focus ring keeps 6 px from the words */
 .docs .otp li a:hover { color: var(--accent); text-decoration: underline; }
 .docs .otp .aside { margin-top: var(--s-5); padding-top: var(--s-3); border-top: var(--hair) solid var(--line); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
 .docs .otp .aside p + p { margin-top: var(--s-1); }
@@ -1146,19 +1147,21 @@ pre.code.wrap { white-space: pre-wrap; }
 
 /* ---------- a procedure: numbered steps, a hairline between them ---------- */
 .docs ol.steps { list-style: none; padding: 0; counter-reset: step; max-width: none; }
-.docs ol.steps > li { counter-increment: step; position: relative; padding: var(--s-4) 0 var(--s-4) 2.4em; border-top: var(--hair) solid var(--line); }
+.docs ol.steps > li { counter-increment: step; position: relative; padding: var(--s-4) 0 var(--s-4) 38px; border-top: var(--hair) solid var(--line); }
 .docs ol.steps > li:last-child { border-bottom: var(--hair) solid var(--line); }
 .docs ol.steps > li + li { margin-top: 0; }
 .docs ol.steps > li::before {
   content: counter(step) "."; position: absolute; left: 0; top: var(--s-4);
   font: 650 var(--text-lg)/var(--lh-read) var(--font-text); color: var(--ink); font-variant-numeric: tabular-nums;
 }
-@media (max-width: 560px) { .docs ol.steps > li > pre, .docs ol.steps > li > figure, .docs ol.steps > li > .notice { margin-left: -2.4em; } }
+/* On a narrow screen a block in a step takes the full width: it starts under the number. */
+@media (max-width: 560px) { .docs ol.steps > li > pre, .docs ol.steps > li > figure, .docs ol.steps > li > .notice { margin-left: -38px; max-width: calc(100% + 38px); } }
 .docs ol.steps > li > * + * { margin-top: var(--s-3); }
 .docs ol.steps > li > p { max-width: var(--measure); }
 
 /* ---------- code in a document: the code block of the base, one size smaller in a narrow column ---------- */
 .docs .dbody pre, .docs .api pre { font-size: var(--text-sm); line-height: var(--lh-md); }
+.docs .api pre.term { width: auto; }   /* a command over its answer: one width for the two blocks */
 @media (max-width: 560px) {
   .docs .dbody pre, .docs .api pre { font-size: var(--text-xs); line-height: var(--lh-xs); padding: var(--s-3); }
   .docs figure.code > figcaption { padding: var(--s-2) var(--s-3); }

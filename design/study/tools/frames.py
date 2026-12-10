@@ -65,7 +65,7 @@ def sizes_html():
     fonts = sorted((SYSTEM / "fonts").glob("*.woff2"))
     font_bytes = sum(f.stat().st_size for f in fonts)
     return (f'<p class="lede">Measured on the specimen files by <code>tools/frames.py</code>. The charts are inline SVG inside '
-            f'the HTML; the fonts are {len(fonts)} self-hosted files, {font_bytes:,} bytes, and are not counted. '
+            f'the HTML; the fonts are <span class="d">{len(fonts)}</span> self-hosted files, <span class="d">{font_bytes:,}</span> bytes, and are not counted. '
             'gzip is at level 9. Every product page links the one stylesheet.</p>\n'
             '  <div class="cols-2" style="align-items:start">\n'
             '    <div class="scroll-x"><table class="spec sizes compare"><thead><tr><th>Page</th><th>Served at</th>'
