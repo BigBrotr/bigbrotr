@@ -10,7 +10,7 @@
   "project": 0,
   "owner": "VincenzoImp",
   "models": {
-    "coordinator": "opus/high",
+    "coordinator": "fable/high",
     "deep": "fable/high",
     "review": "opus/high",
     "workers": "opus/medium",
