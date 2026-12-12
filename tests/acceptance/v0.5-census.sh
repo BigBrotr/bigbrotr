@@ -1,0 +1,165 @@
+#!/bin/sh
+# v0.5 exit, row 5 of docs/EXIT.md#v0.5: the census on real relays, on the staging stack ($STAGING, default /work/staging,
+# project bigbrotr-staging), at most about 2 h (estimate) (docs/spec/census.md#exit-tests; docs/EXIT.md#runs). Tor is on
+# in the staging bigbrotr.toml (networks = ["clearnet", "tor"]). Two modes:
+#   sh tests/acceptance/v0.5-census.sh start   when the run starts: writes RUN_START (Unix ms) and RUN_COMMIT (the label
+#                                              org.opencontainers.image.revision of the collect image) into $RUN, the
+#                                              RestartCount of collect, census and maintain (lib.sh run_marks), the
+#                                              attempts of each candidate and the catch-all endpoints
+#   sh tests/acceptance/v0.5-census.sh         the check, when the run ends (about 2 h later)
+# SQL is the script's own, through lib.sh ch and pg on the staging folder (ClickHouse user admin, secrets/ch_admin).
+# The check first judges the run (docs/EXIT.md#runs): RUN_COMMIT is an ancestor of the commit under test with the same
+# record path (lib.sh run_commit); collect and census run the build of the commit under test (lib.sh same_build), in the
+# same containers as at RUN_START with oom_kill 0 (lib.sh no_oom); no InsertRejected (lib.sh no_insert_rejected).
+# Pass values, one check each (docs/EXIT.md#v0.5 row 5):
+# - at least 5,000 candidates validated, by validations that ran to their end, counted apart: passes, the rows of
+#   relay_state_log with reason `validated` into `active` or `alias` since RUN_START; failures, the attempts added to
+#   `candidate` since RUN_START (attempts at the end less attempts at RUN_START, per URL);
+# - a verdict in alias_tests for every URL the alias test tests: each relay with a relay_state_log row into or out of
+#   `alias` since RUN_START, and each relay validated since RUN_START on an endpoint (scheme, host, port) that is
+#   catch-all at RUN_START or at the check, has an alias_tests row since RUN_START: the row of its URL (or its relay
+#   id), or the endpoint row of its scheme, host and port with catch_all = 1. The rows on the host classes of the row
+#   (catch-all, hosts with at least 10 URLs, haven hosts of tests/acceptance/data/families.tsv, hypertuna.com,
+#   lang.relays.land) are printed; a class with no test since RUN_START adds no check (step 1 is kept 30 days);
+# - a changed alias decision changes relay_day after `maintain rebuild relay_day` and no sightings row: a relay A that
+#   the live test turned from `active` into an alias of B since RUN_START, with rows in relay_day. Months removed as a
+#   whole (prune_log `months`, `keep`, `provenance`) are left out, because a rebuild copies their rows unchanged.
+#   After the rebuild: relay_day was built with a newer relay map (`derived.canon` grew); it has no row of A; the sum of
+#   n of B per day equals the direct count of distinct (created_at, id) of the sightings whose address maps to B
+#   (dictGetOrDefault over bigbrotr.canon, ins up to the new done_ins, pseudo relays left out); and the sightings did not
+#   change: count and checksum of every column of all sightings (FINAL) with ins up to the old done_ins are equal before
+#   and after, and no mutation of bigbrotr.sightings was created during the rebuild;
+# - at least 5 Tor relays with an `open` check `ok` or `fail` since RUN_START, by census or collect.
+# Tools: docker compose, docker, git, python3, awk, comm.
+set -eu
+STAGING=${STAGING:-/work/staging}
+RUN=${RUN:-$STAGING/run-v0.5-census}
+FAMILIES=tests/acceptance/data/families.tsv
+ACC_NAME=v0.5-census
+# shellcheck source=tests/acceptance/lib.sh
+. tests/acceptance/lib.sh
+need "docker compose" docker git python3 awk comm
+test -s "$STAGING/compose.yaml" || acc_fail "no staging stack in $STAGING (compose.yaml): the run did not happen"
+d=$STAGING
+# The port of a relay URL in PostgreSQL: written, else the default of its scheme.
+PORT="coalesce(substring(r.url from '^wss?://(?:\[[^]]*\]|[^/:]*):([0-9]+)')::integer, CASE WHEN r.url LIKE 'wss:%' THEN 443 ELSE 80 END)"
+# The catch-all endpoints now, one line "<host name> <scheme> <port>".
+catch_all() { pg "$d" "SELECT h.name, e.scheme, e.port FROM endpoint AS e JOIN host AS h ON h.id = e.host WHERE e.catch_all"; }
+
+if [ "${1:-}" = start ]; then
+  mkdir -p "$RUN"
+  python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN/RUN_START"
+  c=$(cd "$d" && docker compose ps -q collect | head -n 1)
+  [ -n "$c" ] || acc_fail "collect does not run in $d at the start of the run"
+  docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$c" > "$RUN/RUN_COMMIT"
+  grep -qxE '[0-9a-f]{40}' "$RUN/RUN_COMMIT" || acc_fail "the collect image in $d has no revision label: no RUN_COMMIT"
+  run_marks "$RUN" "$d" collect census maintain
+  pg "$d" "SELECT url, attempts FROM candidate" > "$RUN/candidates.start" || acc_fail "cannot read the candidate table"
+  catch_all > "$RUN/catch-all.start" || acc_fail "cannot read the endpoint table"
+  echo "$ACC_NAME: RUN_START $(cat "$RUN/RUN_START"), RUN_COMMIT $(cat "$RUN/RUN_COMMIT") written to $RUN; $(grep -c . "$RUN/candidates.start" || true) candidates, $(grep -c . "$RUN/catch-all.start" || true) catch-all endpoints"
+  exit 0
+fi
+
+test -s "$RUN/RUN_START" || acc_fail "no $RUN/RUN_START: run the start mode when the census run starts"
+start=$(cat "$RUN/RUN_START")
+run_commit "$RUN"
+same_build "$d" collect
+same_build "$d" census
+no_oom "$RUN" "$d"
+no_insert_rejected "$RUN" "$d"
+since="fromUnixTimestamp64Milli(toInt64($start))"
+pgsince="to_timestamp($start / 1000.0)"
+echo "$ACC_NAME: $(( ($(date +%s) - start / 1000) / 60 )) min since RUN_START (the row: at most about 2 h, estimate)"
+
+# At least 5,000 candidates validated: passes and failures counted apart.
+passed=$(pg "$d" "SELECT count(*) FROM relay_state_log WHERE reason = 'validated' AND to_state IN ('active', 'alias') AND at >= $pgsince") \
+  || acc_fail "cannot read relay_state_log"
+pg "$d" "SELECT url, attempts FROM candidate" > "$RUN/candidates.end" || acc_fail "cannot read the candidate table"
+failed=$(awk 'NR == FNR { a[$1] = $2; next } { x = $2 - ($1 in a ? a[$1] : 0); if (x > 0) n += x } END { print n + 0 }' \
+  "$RUN/candidates.start" "$RUN/candidates.end")
+echo "$ACC_NAME: validations since RUN_START: $passed passes (relay_state_log, reason validated), $failed failures (attempts added)"
+check $((passed + failed)) ">=" 5000 "candidates validated since RUN_START (passes + failures)"
+
+# The alias test writes a verdict for every URL it tests.
+ch "$d" "SELECT relay, url, toString(verdict), ifNull(catch_all, 2), protocol(url), domain(url),
+               if(port(url) = 0, if(protocol(url) = 'wss', 443, 80), port(url))
+         FROM bigbrotr.alias_tests WHERE at >= $since FORMAT TSV" > "$RUN/alias_tests.tsv" || acc_fail "cannot read bigbrotr.alias_tests"
+echo "$ACC_NAME: alias_tests rows since RUN_START: $(grep -c . "$RUN/alias_tests.tsv" || true)"
+cut -f6 "$RUN/alias_tests.tsv" | sort -u > "$RUN/hosts-tested.txt"
+pg "$d" "SELECT h.name FROM relay AS r JOIN host AS h ON h.id = r.host GROUP BY h.name HAVING count(*) >= 10" | sort -u > "$RUN/hosts-many.txt"
+awk -F '\t' '$2 == "haven" { h = $1; sub(/^wss?:\/\//, "", h); sub(/\/.*/, "", h); sub(/:[0-9]+$/, "", h); print h }' \
+  "$FAMILIES" | sort -u > "$RUN/hosts-haven.txt"
+echo "$ACC_NAME: hosts tested since RUN_START: $(grep -c . "$RUN/hosts-tested.txt" || true); catch-all rows $(awk -F '\t' '$4 == 1' "$RUN/alias_tests.tsv" | wc -l);" \
+  "hosts with at least 10 URLs $(comm -12 "$RUN/hosts-many.txt" "$RUN/hosts-tested.txt" | wc -l); haven hosts $(comm -12 "$RUN/hosts-haven.txt" "$RUN/hosts-tested.txt" | wc -l);" \
+  "hypertuna.com $(grep -cx hypertuna.com "$RUN/hosts-tested.txt" || true); lang.relays.land $(grep -cx lang.relays.land "$RUN/hosts-tested.txt" || true)"
+catch_all > "$RUN/catch-all.end" || acc_fail "cannot read the endpoint table"
+sort -u "$RUN/catch-all.start" "$RUN/catch-all.end" > "$RUN/catch-all.any"
+# The relays that need a verdict: "<id> <url> <host> <scheme> <port> <why>".
+pg "$d" "SELECT DISTINCT r.id, r.url, coalesce(h.name, '-'), split_part(r.url, ':', 1), $PORT, 'alias' FROM relay_state_log AS l
+           JOIN relay AS r ON r.id = l.relay LEFT JOIN host AS h ON h.id = r.host
+         WHERE l.at >= $pgsince AND (l.to_state = 'alias' OR l.from_state = 'alias')" > "$RUN/alias-changes.txt" \
+  || acc_fail "cannot read relay_state_log"
+pg "$d" "SELECT DISTINCT r.id, r.url, coalesce(h.name, '-'), split_part(r.url, ':', 1), $PORT, 'validated' FROM relay_state_log AS l
+           JOIN relay AS r ON r.id = l.relay LEFT JOIN host AS h ON h.id = r.host
+         WHERE l.at >= $pgsince AND l.reason = 'validated' AND l.to_state IN ('active', 'alias')" > "$RUN/validated.txt" \
+  || acc_fail "cannot read relay_state_log"
+awk 'NR == FNR { c[$1 " " $2 " " $3] = 1; next } ($3 " " $4 " " $5) in c' "$RUN/catch-all.any" "$RUN/validated.txt" \
+  | cat "$RUN/alias-changes.txt" - > "$RUN/need-verdict.txt"
+missing=$(awk -F '\t' 'NR == FNR { r[$1] = 1; u[$2] = 1; if ($4 == 1) e[$5 " " $6 " " $7] = 1; next }
+                       !(($1 in r) || ($2 in u) || (($4 " " $3 " " $5) in e)) { print $2 " (" $6 ")" }' \
+  "$RUN/alias_tests.tsv" FS=' ' "$RUN/need-verdict.txt")
+echo "$ACC_NAME: relays that need a verdict: $(grep -c . "$RUN/alias-changes.txt" || true) into or out of alias, $(( $(grep -c . "$RUN/need-verdict.txt" || true) - $(grep -c . "$RUN/alias-changes.txt" || true) )) validated on a catch-all endpoint"
+[ -z "$missing" ] || acc_fail "relays with no alias_tests row of their URL or catch-all endpoint since RUN_START: $(echo "$missing" | head -n 5 | tr '\n' ' ')"
+
+# A changed alias decision changes the relay statistics after the rebuild and no sightings row.
+changed=$(pg "$d" "SELECT r.id, r.alias_of FROM relay AS r WHERE r.state = 'alias' AND r.alias_method = 'live-v1' AND r.alias_at >= $pgsince
+  AND EXISTS (SELECT 1 FROM relay_state_log AS l WHERE l.relay = r.id AND l.at >= $pgsince AND l.from_state = 'active' AND l.to_state = 'alias')
+  ORDER BY r.id") || acc_fail "cannot read the registry"
+[ -n "$changed" ] || acc_fail "no relay turned from active into an alias by the live test since RUN_START: the statistics change cannot be judged"
+read -r canon0 done0 <<EOF
+$(pg "$d" "SELECT canon, done_ins FROM derived WHERE tbl = 'relay_day'")
+EOF
+[ -n "${done0:-}" ] || acc_fail "no derived row of relay_day: the relay statistics do not exist"
+# The months removed as a whole: their relay_day rows are copied by a rebuild, so they are left out of the checks.
+removed=$(ch "$d" "SELECT arrayStringConcat(arraySort(groupUniqArray(toUInt32(replaceAll(m, '-', '')))), ',')
+                   FROM bigbrotr.prune_log FINAL ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m
+                   WHERE what IN ('months', 'keep', 'provenance')") || acc_fail "cannot read bigbrotr.prune_log"
+kept="toYYYYMM(day) NOT IN [${removed:-0}]"
+ids=$(echo "$changed" | cut -d ' ' -f1 | paste -sd, -)
+a=$(ch "$d" "SELECT relay FROM bigbrotr.relay_day FINAL WHERE relay IN ($ids) AND $kept GROUP BY relay ORDER BY relay LIMIT 1")
+[ -n "$a" ] || acc_fail "no relay that changed to an alias since RUN_START has rows in relay_day: the statistics change cannot be judged"
+b=$(echo "$changed" | awk -v a="$a" '$1 == a { print $2 }')
+sum="SELECT count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, ins, kind)) FROM bigbrotr.sightings FINAL
+     WHERE ins <= $done0 SETTINGS do_not_merge_across_partitions_select_final = 1 FORMAT TSV"
+before=$(ch "$d" "$sum") || acc_fail "cannot read bigbrotr.sightings"
+echo "$ACC_NAME: relay $a became an alias of $b; relay_day rows of $a before the rebuild: $(ch "$d" "SELECT count() FROM bigbrotr.relay_day FINAL WHERE relay = $a AND $kept"); removed months: ${removed:-none}"
+t0=$(ch "$d" "SELECT toUnixTimestamp(now())")
+bb "$d" maintain rebuild relay_day > "$RUN/rebuild.log" 2>&1 < /dev/null || { tail -n 20 "$RUN/rebuild.log" >&2; acc_fail "maintain rebuild relay_day failed"; }
+read -r canon1 done1 <<EOF
+$(pg "$d" "SELECT canon, done_ins FROM derived WHERE tbl = 'relay_day' AND state = 'ok'")
+EOF
+[ "${canon1:-0}" -gt "$canon0" ] || acc_fail "relay_day was not rebuilt with a newer relay map (canon $canon0, then ${canon1:-none})"
+[ "$(ch "$d" "SELECT count() FROM bigbrotr.relay_day FINAL WHERE relay = $a AND $kept")" = 0 ] \
+  || acc_fail "after the rebuild relay_day still counts relay $a apart from $b: the statistics did not change"
+ch "$d" "SELECT day, sum(n) FROM bigbrotr.relay_day FINAL WHERE relay = $b AND ins <= $done1 AND $kept GROUP BY day ORDER BY day FORMAT TSV" \
+  > "$RUN/relay_day-b.tsv" || acc_fail "cannot read bigbrotr.relay_day"
+ch "$d" "SELECT day, count() FROM (
+           SELECT created_at, id FROM bigbrotr.sightings
+           WHERE ins <= $done1 AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) = $b
+             AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
+           GROUP BY created_at, id)
+         GROUP BY toDate(toDateTime(least(created_at, 4294967295))) AS day HAVING $kept ORDER BY day FORMAT TSV" \
+  > "$RUN/direct-b.tsv" || acc_fail "cannot count the pairs of relay $b in bigbrotr.sightings"
+cmp -s "$RUN/relay_day-b.tsv" "$RUN/direct-b.tsv" || { diff "$RUN/relay_day-b.tsv" "$RUN/direct-b.tsv" | head -n 6 >&2
+  acc_fail "after the rebuild relay_day of $b differs from the direct count of its pairs through the relay map"; }
+[ "$(ch "$d" "$sum")" = "$before" ] || acc_fail "the sightings changed in the rebuild (count or checksum, ins <= $done0)"
+m=$(ch "$d" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND table = 'sightings' AND create_time >= toDateTime($t0)")
+[ "$m" = 0 ] || acc_fail "the rebuild created $m mutations of bigbrotr.sightings"
+echo "$ACC_NAME: after the rebuild: map version $canon1 (was $canon0), no row of $a, relay_day of $b equals its direct count on $(grep -c . "$RUN/direct-b.tsv" || true) days, sightings unchanged"
+
+# 5 Tor relays measured, by census or collect.
+tor=$(ch "$d" "SELECT uniqExact(relay) FROM bigbrotr.checks WHERE type = 'open' AND at >= $since AND status IN ('ok', 'fail')
+               AND relay IN (SELECT id FROM bigbrotr.relays WHERE network = 'tor')") || acc_fail "cannot read bigbrotr.checks"
+echo "$ACC_NAME: Tor relays with an open check ok or fail since RUN_START: $tor"
+check "$tor" ">=" 5 "Tor relays with an open check since RUN_START"
+echo "$ACC_NAME: the census run passes"
