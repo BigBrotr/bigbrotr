@@ -17,6 +17,7 @@ publish = false
 [workspace.dependencies]
 bigbrotr-core = { path = "crates/core" }
 bigbrotr-net = { path = "crates/net" }
+bigbrotr-replay = { path = "crates/replay" }
 bigbrotr-store = { path = "crates/store" }
 # The v0.1 and v0.2 set (docs/spec/code.md#dependencies). Fewest features: a feature that pulls a new crate in is
 # named here or in the member that needs it. tokio and tokio-tungstenite take their features in each member.
