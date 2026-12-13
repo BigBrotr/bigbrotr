@@ -11,14 +11,14 @@ Options:
 - A: delivery stays; the guide names the relays that take only known monitors.
 - B: the deliverer reads back one event per publish relay and day, by id on a new connection; `config check` and `status` name a relay that accepts and does not serve, or sends no `OK`.
 
-**Design.** A step `monitor` of the kept probe `gates/nip66-readers/run` (lane `gates`, its own PR), queued with `tools/longrun`: one job of about 1.5 h. A new key, kept in memory, sends only to the two relays of the Goal:
+**Design.** A step `monitor` of the kept probe `gates/nip66-readers/run` (lane `gates`, its own PR); like the probe, it refuses a DIR that holds an event of an earlier run. One `tools/longrun` job of about 1.5 h, `--out /work/scratch/studies/nip66-feed-relays`. A new key, kept in memory, sends only to the Goal's two relays, at most 4 events each. Each event carries `expiration` after 3 h, so no cleanup needs a later send:
 
 1. The 10166 of `docs/spec/nip66.md#announcement`, with `frequency` 3600.
-2. One 30166 of the size of example 1, 1 minute and 1 h after the 10166: the same `d`, so a relay keeps one; `expiration` after 3 h.
-3. After each 30166, one read-back by id on a new connection. The sample is these 2 events per relay, not a share. A read-back that did not happen is `fault`, not `no`.
-4. At the end, also after a failure: one kind 5 for every id and address the key published, then one `REQ` by author. A relay that still serves the 10166 gets a newer one that expires after 1 h.
+2. One 30166 of the size of example 1, 1 minute and 1 h after the 10166: the same `d`, so a relay keeps one.
+3. After each 30166, one read-back by id on a new connection: a sample of 2 events per relay. A read-back that did not happen is `fault`, not `no`.
+4. At the end, also after a failure: one kind 5 for every id and address the key published, then one `REQ` by author.
 
-At most 5 events per relay. The probe prints `accepted` and `served` per 30166, and `left N` per relay after the deletion. Depth: `scale` medium; no literature.
+Output: `accepted` and `served` per 30166, and `left N` per relay after the deletion. Depth: `scale` medium; no literature.
 
 Threshold: B when a relay answers `OK true` to both 30166 and serves neither, or answers neither with an `OK`. Else A.
 
