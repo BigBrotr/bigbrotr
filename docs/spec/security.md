@@ -104,6 +104,15 @@ Release: v0.1 (collect); v0.3 (URL rules v1, registry, the census `open` and `re
 
 Decides: R-51.
 
+<a id="plain-ws"></a>
+## Plain `ws` connections
+
+A `ws` connection on clearnet has no transport protection. An on-path party can withhold events (a false absence), and can replay valid signed events as if the relay held them (a false sighting). It cannot forge an event, because admission verifies every signature ([collect.md#verification](collect.md#verification)). BigBrotr dials the scheme as declared and never tries the other one ([census.md#url-rules](census.md#url-rules), R3). The scheme is part of every relay URL, so every record that names a relay carries it (`url` and `network` of `bb.relay`), and a reader can leave out the `ws` relays on clearnet. collect answers NIP-42 on such a connection too; the reason is in [collect.md#auth](collect.md#auth). An overlay name (`.onion`) authenticates and encrypts by itself; `wss` on an overlay name gets the normal certificate checks ([census.md#networks](census.md#networks)).
+
+Release: v0.1 (the `ws` dial), v0.5 (AUTH, Tor).
+
+Decides: R-56.
+
 <a id="outbound"></a>
 ## Outbound connections
 
