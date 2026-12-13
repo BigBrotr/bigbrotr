@@ -1640,3 +1640,23 @@ fn two_ports_cut_and_back() {
         .set_hostile(1, Some(Hostile::TwoPorts(Pair::Split)))
         .unwrap();
 }
+
+/// Property: the served log names a relay on a shared listener by its URL with the path, so the copies of two
+/// relays on one port stay apart. Source of truth: `Handle::url` of each relay and the corpus served.
+#[test]
+fn served_log_names_the_path() {
+    let corpus = fixtures::synthetic(5);
+    let path = log_path("replay-paths.log");
+    let mut cfg = config(corpus.clone(), 2, Rate::off());
+    cfg.served_log = Some(ServedLog::create(&path).unwrap());
+    let rt = runtime();
+    let ports = vec![vec![("/a".to_owned(), 0), ("/b".to_owned(), 1)]];
+    let handle = rt.block_on(Server::spawn_with_paths(cfg, ports)).unwrap();
+    let mut a = connect(&handle, 0);
+    assert_eq!(req(&mut a, "s", &[json!({})]).len(), corpus.len());
+    // Once this answer is in, the lines of every earlier frame are written.
+    assert!(req(&mut a, "sync", &[json!({"limit": 0})]).is_empty());
+    let urls: HashSet<String> = served_lines(&path).into_iter().map(|l| l.0).collect();
+    assert_eq!(urls, HashSet::from([handle.url(0)]));
+    assert!(handle.url(0).ends_with("/a") && handle.url(1).ends_with("/b"));
+}
