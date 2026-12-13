@@ -727,6 +727,57 @@ mod dial {
         socket.ws.close(None).await.unwrap();
     }
 
+    /// Property: a frame that the relay writes at once after its `101` answer is the first message read from the
+    /// dialled socket, and the socket then writes and reads in turn. Source of truth: the frame encoding of replay,
+    /// its own code and not tungstenite; an `AuthorOnly` relay challenges each connection first with
+    /// `["AUTH","replay-<relay>-<connection>"]`, and answers a `REQ` on its empty corpus with one `EOSE`.
+    #[tokio::test]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
+    async fn first_frame_after_upgrade_arrives() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
+            corpus: Vec::new(),
+            relays: 0,
+            rate: bigbrotr_replay::Rate::off(),
+            hostile: vec![bigbrotr_replay::Hostile::AuthorOnly],
+            classes: Vec::new(),
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let at = net.addr(0);
+        let ip = at.ip().to_string();
+        let table = Table::new(&[("replay.test", &[ip.as_str()])]);
+        let relay = url(&format!("ws://replay.test:{}", at.port()));
+        let mut socket = dial(
+            &relay,
+            &Guard::default(),
+            &table,
+            &budget(),
+            Kind::Live,
+            LIMITS,
+        )
+        .await
+        .unwrap();
+        // Relay 0, its first connection.
+        assert_eq!(
+            socket.ws.next().await.unwrap().unwrap(),
+            Message::text(r#"["AUTH","replay-0-0"]"#)
+        );
+        socket
+            .ws
+            .send(Message::text(r#"["REQ","s",{"kinds":[1]}]"#))
+            .await
+            .unwrap();
+        assert_eq!(
+            socket.ws.next().await.unwrap().unwrap(),
+            Message::text(r#"["EOSE","s"]"#)
+        );
+        socket.ws.close(None).await.unwrap();
+    }
+
     #[tokio::test]
     async fn host_resolver_answers() {
         // The resolver of the binary on this host: `localhost` is in /etc/hosts and RFC 6761 makes it loopback,
