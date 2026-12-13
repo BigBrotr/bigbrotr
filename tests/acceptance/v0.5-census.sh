@@ -33,9 +33,12 @@
 #   endpoint (scheme, host, port) that is catch-all at RUN_START or at the check, has an alias_tests row since
 #   RUN_START: the row of its URL (or its relay id), or the endpoint row of its scheme, host and port with
 #   catch_all = 1 (any row of that scheme, host and port, whatever its path: the row does not fix the path). A
-#   candidate needs no row when no other URL of its scheme, host and port was `active` when it was validated (no test
-#   runs, census.md#alias-test): the state of a URL at that time is the to_state of its newest relay_state_log row
-#   before it (a URL with no relay_state_log row: its state now), by the script's own SQL. An endpoint is catch-all
+#   candidate needs no row when its endpoint had no reference when it was validated (no path test runs,
+#   census.md#alias-test): no other URL of the endpoint `active` (the root included), and the root not an `alias`
+#   whose alias_of chain (data.md#canonical: followed while the target is an alias, at most 8 steps; a cycle maps to
+#   itself) ends at an `active` relay. The state and alias_of of a relay at that time come from its newest
+#   relay_state_log row before it (a relay with no relay_state_log row: its registry row now), by the script's own
+#   SQL. A pair test (census.md#scheme-pair) writes the row of the candidate's URL, which counts as its row. An endpoint is catch-all
 #   when any of these says so: the registry (endpoint.catch_all at RUN_START or at the check); the newest alias_tests
 #   row with a catch_all value of its scheme, host and port up to RUN_START (in the 30 days before it: step 1 is cached
 #   30 days) or up to the check (argMax(catch_all, at)); or the script's own step 1 at the check
@@ -192,18 +195,30 @@ ch "$d" "SELECT $CHHOST AS h, protocol(url) AS s, $CHPORT AS p FROM bigbrotr.ali
          FORMAT TSV" > "$RUN/catch-all.tsv" || acc_fail "cannot read bigbrotr.alias_tests"
 tr '\t' ' ' < "$RUN/catch-all.tsv" > "$RUN/catch-all.tests"
 # The relays that need a verdict: "<id> <url> <host> <scheme> <port> <why>"; a validated candidate has a 7th word:
-# `peer` when another URL of its scheme, host and port was active when it was validated, else `alone` (no test runs).
+# `peer` when its endpoint had a reference when it was validated (census.md#alias-test), else `alone` (no path test
+# runs, no row needed). The state of a relay X at time T: the to_state of its newest relay_state_log row before T,
+# or its state now when it has no row; its alias_of at T: of that row, else of the registry.
+state_at() { echo "coalesce((SELECT s.to_state FROM relay_state_log AS s WHERE s.relay = $1.id AND s.at < $2 ORDER BY s.at DESC LIMIT 1),
+                            CASE WHEN NOT EXISTS (SELECT 1 FROM relay_state_log AS s WHERE s.relay = $1.id) THEN $1.state END)"; }
+alias_at() { echo "coalesce((SELECT s.alias_of FROM relay_state_log AS s WHERE s.relay = $1.id AND s.at < $2 ORDER BY s.at DESC LIMIT 1), $1.alias_of)"; }
+# same_ep X: the relay row X is on the endpoint (scheme, host, port) of the relay row r.
+same_ep() { echo "$1.host = r.host AND split_part($1.url, ':', 1) = split_part(r.url, ':', 1) AND $(port_of "$1") = $PORT"; }
 pg "$d" "SELECT DISTINCT r.id, r.url, coalesce(h.name, '-'), split_part(r.url, ':', 1), $PORT, 'alias' FROM relay_state_log AS l
            JOIN relay AS r ON r.id = l.relay LEFT JOIN host AS h ON h.id = r.host
          WHERE l.at >= $pgsince AND (l.to_state = 'alias' OR l.from_state = 'alias') AND l.from_state IS DISTINCT FROM l.to_state" > "$RUN/alias-changes.txt" \
   || acc_fail "cannot read relay_state_log"
 pg "$d" "SELECT DISTINCT r.id, r.url, coalesce(h.name, '-'), split_part(r.url, ':', 1), $PORT, 'validated',
-                CASE WHEN EXISTS (SELECT 1 FROM relay AS o WHERE o.id <> r.id AND o.host = r.host
-                                    AND split_part(o.url, ':', 1) = split_part(r.url, ':', 1) AND $(port_of o) = $PORT
-                                    AND coalesce((SELECT s.to_state FROM relay_state_log AS s WHERE s.relay = o.id AND s.at < l.at
-                                                  ORDER BY s.at DESC LIMIT 1),
-                                                 CASE WHEN NOT EXISTS (SELECT 1 FROM relay_state_log AS s WHERE s.relay = o.id)
-                                                      THEN o.state END) = 'active')
+                CASE WHEN EXISTS (SELECT 1 FROM relay AS o WHERE o.id <> r.id AND $(same_ep o) AND $(state_at o l.at) = 'active')
+                       OR EXISTS (WITH RECURSIVE c (x, n, seen) AS (
+                                    SELECT o.id, 0, ARRAY[o.id] FROM relay AS o
+                                    WHERE o.id <> r.id AND $(same_ep o) AND o.url ~ '^wss?://(\[[^]]*\]|[^/]*)\$'
+                                      AND $(state_at o l.at) = 'alias'
+                                    UNION ALL
+                                    SELECT $(alias_at y l.at), c.n + 1, c.seen || $(alias_at y l.at)
+                                    FROM c JOIN relay AS y ON y.id = c.x
+                                    WHERE c.n < 8 AND $(state_at y l.at) = 'alias' AND $(alias_at y l.at) IS NOT NULL
+                                      AND NOT $(alias_at y l.at) = ANY (c.seen))
+                                  SELECT 1 FROM c JOIN relay AS z ON z.id = c.x WHERE c.n > 0 AND $(state_at z l.at) = 'active')
                      THEN 'peer' ELSE 'alone' END
          FROM relay_state_log AS l JOIN relay AS r ON r.id = l.relay LEFT JOIN host AS h ON h.id = r.host
          WHERE l.at >= $pgsince AND l.reason = 'validated' AND l.to_state IN ('active', 'alias') AND $FIRST" > "$RUN/validated.txt" \
