@@ -8,7 +8,9 @@
 # - a full audit round over all NIP-77 relays ends in less than 7 days: the round starts at RUN_START; each relay
 #   active with NIP-77 at that start (nip77-start.txt, written by the start mode of v1.0-run7d.sh: state `active` and
 #   history class `nip77` of relay_status) has an `ok` `neg` audit session (`compared` > 0, docs/spec/collect.md#audit)
-#   that started at or after RUN_START and ended within 604,800 s of it;
+#   that started at or after RUN_START and ended within 604,800 s of it; an audit session is a `neg` session with
+#   `compared` > 0, as docs/spec/statistics.md#relay-removal-month counts it; collect.md#audit does not say that a
+#   session with an empty local set (`compared` = 0) is a finished audit, so such a relay is not counted as audited;
 # - less than 1% of the ids of the reference list are missing from `events` (start value); events of an ephemeral kind
 #   (20000-29999) are left out, since no installation stores them (docs/spec/collect.md#verification); the dumps cover
 #   the days of the run: each whole UTC day inside the 7 days from RUN_START holds events of the dumps (by created_at);
@@ -72,7 +74,7 @@ check "$days" == $((d1 - d0)) "whole UTC days of the run with events in the v0l 
 [ $((missing * 100)) -lt "$ref" ] || fail "$missing of $ref ids of the v0l dumps are missing: not less than 1%"
 
 # 3. Measured and written, 4. reported.
-sch --query "SELECT (SELECT count() FROM bigbrotr.transitions WHERE state = 'gone' AND at >= $S),
+sch --query "SELECT (SELECT count() FROM bigbrotr.transitions FINAL WHERE state = 'gone' AND at >= $S),
     (SELECT sum(n) FROM bigbrotr.retention WHERE at >= $S),
     (SELECT count() FROM bigbrotr.sightings WHERE src = 0 AND first_seen >= $S) FORMAT TSV" < /dev/null > "$RUN_LOG/audit-gone.tsv"
 read -r gone below sightings < "$RUN_LOG/audit-gone.tsv"

@@ -23,7 +23,9 @@
 #    - collect resumes within 300 s (start value) of the `docker compose up -d`: the collect container is a new one,
 #      and a sighting is first seen after its StartedAt (the old collect flushes its last epoch when it stops, so a
 #      sighting after the command alone is no proof);
-#    - the next backup (`backup run`) and `backup verify` exit 0.
+#    - the next backup (`backup run`) and `backup verify` exit 0: the script takes the id of that backup from
+#      `backup list --json` (the newest id after the upgrade) and proves every partition of it
+#      (`backup verify <id> --all`, docs/spec/cli.md#backup), so the chain after the upgrade is proven.
 # Tools: docker, docker compose, gh, git, jq, sha256sum, python3.
 set -eu
 ACC_NAME=v1.0-upgrade-busy
@@ -138,6 +140,9 @@ done
 [ "$resumed" -gt 0 ] || acc_fail "the new collect wrote no sighting within $RESUME_S s of the docker compose up -d"
 echo "$ACC_NAME: collect resumed after $((resumed / 1000)) s (at most $RESUME_S s)"
 wait "$busy" 2> /dev/null || true
+before=$(./bigbrotr backup list --json | jq -r '[.items[].id] | sort | last // ""') || acc_fail "backup list --json failed"
 ./bigbrotr backup run > backup-next.out 2>&1 || { tail -n 20 backup-next.out >&2; acc_fail "the next backup run exited non-zero"; }
-./bigbrotr backup verify > verify.out 2>&1 || { tail -n 20 verify.out >&2; acc_fail "backup verify exited non-zero"; }
+next=$(./bigbrotr backup list --json | jq -r '[.items[].id] | sort | last // ""') || acc_fail "backup list --json failed"
+{ [ -n "$next" ] && [ "$next" != "$before" ]; } || acc_fail "backup list names no new backup after the next backup run (newest '$next')"
+./bigbrotr backup verify "$next" --all > verify.out 2>&1 || { tail -n 20 verify.out >&2; acc_fail "backup verify $next --all exited non-zero"; }
 echo "$ACC_NAME: migrations in one docker compose up -d, collect resumed, the next backup and backup verify exit 0"

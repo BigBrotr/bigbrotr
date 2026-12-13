@@ -16,12 +16,18 @@
 #   loss (v0.3 row 5). The script stops the merges (SYSTEM STOP MERGES) before the restore and again after it
 #   (quiesce of lib.sh), before the counts; the first stop holds only for tables that exist then (measured on
 #   26.8.59.11, see v0.3-restore.sh), and restore creates them, so merges run while it restores. `events`: restore
-#   hides the orphans with a lightweight DELETE (docs/spec/data.md, "After a restore"), and a merge after it also drops
-#   the hidden rows, so read_rows less rows of such a merge counts orphans again. So the merges of `events` that ended
-#   before that DELETE started (its start from system.query_log) are added back; those after it are a bound: with
-#   got = the restored rows plus the rows added back, each partition holds at most its manifest rows, and
-#   want - removed - merged <= got <= want - removed over the table (want: the manifest rows, removed:
-#   `orphans_removed`, merged: what the merges after the DELETE collapsed); the script prints the bound;
+#   hides the orphans with a lightweight DELETE (docs/spec/data.md, "After a restore"). A hidden row stays on disk
+#   until a merge drops it, and read_rows of that merge counts it. So per `events` partition the restored rows on
+#   disk (count() SETTINGS apply_deleted_mask = 0) plus read_rows less rows of every merge since the start of the
+#   restore, before and after the DELETE, equal `tables[].rows`: the hidden rows on disk and the hidden rows that
+#   merges dropped together are `orphans_removed`. Measured on 26.8.59.11 (ReplacingMergeTree, 3 partitions, 6
+#   parts, a merge before and one after a lightweight DELETE of 240 rows): the equation holds in every partition, and
+#   fails in the one partition whose rows are lost, while the merges of the other partitions collapsed more rows
+#   than it held. Then over the table, as checks of `orphans_removed` (visible: count(), physical: with
+#   apply_deleted_mask = 0, merged: the rows of the merges): removed >= physical - visible, and
+#   visible + merged >= want - removed. The equation needs a backup with no hidden row (count() at backup time counts
+#   only visible rows, the backup copies hidden ones too), so staging must have no active part with a lightweight
+#   delete before and after the backup (a 7-day run prunes nothing);
 # - `doctor` exit 0 on the restored install;
 # - the record is the 7-day record: staging's oldest sighting (src 0) is from RUN_START of the 7-day run or before;
 # - collect fetches the gap: the restored install's record holds sightings (src 0) of events whose created_at lies
@@ -83,8 +89,15 @@ case "$target" in
 esac
 
 # Backup and verify, on staging.
+masked() {  # the active parts of staging with a lightweight delete: their hidden rows break the equation of events
+  n=$(ch "$STAGING" "SELECT count() FROM system.parts WHERE database = 'bigbrotr' AND active AND has_lightweight_delete") \
+    || fail "system.parts of staging cannot be read"
+  [ "$n" = 0 ] || fail "staging has $n active parts with a lightweight delete $1 ($(ch "$STAGING" "SELECT arrayStringConcat(groupUniqArray(10)(concat(table, ' ', partition_id)), ', ') FROM system.parts WHERE database = 'bigbrotr' AND active AND has_lightweight_delete")): count() of BACKUP.json leaves their hidden rows out and the backup copies them, so the restored rows cannot be compared; let maintain compact them, then run again"
+}
+masked "before the backup"
 tag="drill-$(date -u +%Y%m%dT%H%M)"
 sbb backup run --tag "$tag" || fail "backup run on staging failed"
+masked "after the backup"
 id=$(sbb backup list --json | jq -r --arg t "$tag" '[.items[] | select(.tag == $t)] | last | .id // empty')
 [ -n "$id" ] || fail "backup list names no backup with the tag $tag"
 code=0; sbb backup verify "$id" --all || code=$?
@@ -126,44 +139,34 @@ echo "$name: restore of $id removed $removed events without a restored sighting"
 # The merges since the start of the restore, then the counts against the manifest, per table and partition, before
 # any role starts.
 quiesce "$dir"
+i=0
+while [ "$(ch "$dir" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND NOT is_done")" != 0 ]; do
+  i=$((i + 1)); [ $i -le 120 ] || fail "a mutation of the new install still runs after 600 s"
+  sleep 5
+done
 ch "$dir" "SYSTEM FLUSH LOGS" > /dev/null || fail "SYSTEM FLUSH LOGS on the new install failed"
 RS="fromUnixTimestamp64Milli(toInt64($rs_ms))"
-del=$(ch "$dir" "SELECT count(), toUnixTimestamp64Micro(min(query_start_time_microseconds)) FROM system.query_log
-                 WHERE query_kind = 'Delete' AND has(tables, 'bigbrotr.events') AND type IN ('QueryStart', 'QueryFinish')
-                   AND event_time_microseconds >= $RS FORMAT TSV") || fail "system.query_log of the new install cannot be read"
-read -r n_del cut_us <<EOF2
-$del
-EOF2
-if [ "${n_del:-0}" = 0 ]; then
-  [ "$removed" = 0 ] || fail "restore removed $removed orphans, but system.query_log holds no DELETE on bigbrotr.events since the restore started: the merges of events cannot be split at it"
-  cut_us=$((rs_ms * 1000 + 1000000000000000))   # no DELETE: every merge of events ended before one
-  echo "$name: no DELETE on events in the restore; every merge since its start is added back"
-else
-  echo "$name: the orphan DELETE on events started at $cut_us us; merges of events after it are a bound"
-fi
-# One line per table and partition: "<table> <partition id> <collapsed before the DELETE> <collapsed after it>".
-ch "$dir" "SELECT table, partition_id, toInt64(sumIf(read_rows, b)) - toInt64(sumIf(rows, b)),
-                  toInt64(sumIf(read_rows, NOT b)) - toInt64(sumIf(rows, NOT b))
-           FROM (SELECT table, partition_id, read_rows, rows, toUnixTimestamp64Micro(event_time_microseconds) < $cut_us AS b
-                 FROM system.part_log WHERE database = 'bigbrotr' AND event_type = 'MergeParts' AND event_time_microseconds >= $RS)
+# One line per table and partition: "<table> <partition id> <rows that merges collapsed since the restore started>".
+ch "$dir" "SELECT table, partition_id, toInt64(sum(read_rows)) - toInt64(sum(rows)) FROM system.part_log
+           WHERE database = 'bigbrotr' AND event_type = 'MergeParts' AND event_time_microseconds >= $RS
            GROUP BY table, partition_id FORMAT TSV" > merged.txt || fail "system.part_log of the new install cannot be read"
-# merged T P COLUMN: the rows that merges collapsed in table T, partition P (every partition when P is empty); COLUMN
-# 3 before the DELETE, 4 after it.
-merged() { awk -F '\t' -v t="$1" -v p="$2" -v c="$3" '$1 == t && (p == "" || $2 == p) { n += $c } END { print n + 0 }' merged.txt; }
+# merged T P: the rows that merges collapsed in table T, partition P (every partition when P is empty).
+merged() { awk -F '\t' -v t="$1" -v p="$2" '$1 == t && (p == "" || $2 == p) { n += $3 } END { print n + 0 }' merged.txt; }
 jq -r '.tables[] | "\(.table) \(.partition) \(.rows)"' "$manifest" > manifest-rows.txt
-ev_want=0; ev_got=0; ev_after=0
+ev_want=0; ev_vis=0; ev_phys=0; ev_merged=0
 while read -r t p want; do
   if [ -n "$p" ]; then where="WHERE _partition_id = '$p'"; else where=""; fi
   got=$(ch "$dir" "SELECT count() FROM bigbrotr.\`$t\` $where") || fail "count of $t partition $p failed"
+  m=$(merged "$t" "$p")
   if [ "$t" = events ]; then
-    m=$(merged events "$p" 3); a=$(merged events "$p" 4)
-    [ "$m" = 0 ] && [ "$a" = 0 ] || echo "$name: merges collapsed $m rows of events partition '$p' before the DELETE and $a after it"
-    got=$((got + m))
-    ev_want=$((ev_want + want)); ev_got=$((ev_got + got)); ev_after=$((ev_after + a))
-    [ "$got" -le "$want" ] || fail "restored events partition $p has $got rows (merges added back), more than the $want of BACKUP.json"
+    phys=$(ch "$dir" "SELECT count() FROM bigbrotr.events $where SETTINGS apply_deleted_mask = 0") \
+      || fail "count of events partition $p with the hidden rows failed"
+    [ "$m" = 0 ] && [ "$phys" = "$got" ] || echo "$name: events partition '$p': $got visible, $phys on disk, merges collapsed $m"
+    [ $((phys + m)) = "$want" ] \
+      || fail "restored events partition '$p': $phys rows on disk (hidden rows included) + $m collapsed by merges = $((phys + m)), BACKUP.json $want"
+    ev_want=$((ev_want + want)); ev_vis=$((ev_vis + got)); ev_phys=$((ev_phys + phys)); ev_merged=$((ev_merged + m))
     continue
   fi
-  m=$(merged "$t" "$p" 3); m=$((m + $(merged "$t" "$p" 4)))
   [ "$m" = 0 ] || echo "$name: merges collapsed $m rows of $t partition '$p' before the counts"
   got=$((got + m))
   case $t in
@@ -171,10 +174,11 @@ while read -r t p want; do
     *) [ "$got" = "$want" ] || fail "restored $t partition '$p' has $got rows (merges added back), BACKUP.json $want" ;;
   esac
 done < manifest-rows.txt
-lo=$((ev_want - removed - ev_after)); hi=$((ev_want - removed))
-echo "$name: events: $lo <= $ev_got <= $hi (BACKUP.json $ev_want, orphans_removed $removed, collapsed by merges after the DELETE $ev_after)"
-{ [ "$ev_got" -ge "$lo" ] && [ "$ev_got" -le "$hi" ]; } \
-  || fail "restored events: $ev_got rows (merges before the DELETE added back), not within $lo..$hi: BACKUP.json $ev_want less orphans_removed $removed, less up to $ev_after rows of merges after the DELETE"
+echo "$name: events: $ev_vis visible, $ev_phys on disk, $ev_merged collapsed by merges, BACKUP.json $ev_want, orphans_removed $removed"
+[ "$removed" -ge $((ev_phys - ev_vis)) ] \
+  || fail "restored events: $((ev_phys - ev_vis)) hidden rows on disk, more than orphans_removed $removed"
+[ $((ev_vis + ev_merged)) -ge $((ev_want - removed)) ] \
+  || fail "restored events: $ev_vis visible + $ev_merged collapsed by merges = $((ev_vis + ev_merged)), fewer than BACKUP.json $ev_want less orphans_removed $removed"
 jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
 while read -r t want; do
   [ "$t" != cursor ] || continue   # rebuilt by reconcile from the sessions (deploy.md#restore)
@@ -191,8 +195,8 @@ echo "$name: every table and partition of BACKUP.json restored ($(grep -c . mani
 mv bigbrotr.toml.restored bigbrotr.toml
 sed -i 's|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=|' .env
 ch "$dir" "SYSTEM START MERGES" > /dev/null || fail "SYSTEM START MERGES on the new install failed"
-./bigbrotr config check > /dev/null || fail "config check of the restored bigbrotr.toml failed"
 ./bigbrotr config env > config-env.log 2>&1 || { tail -n 20 config-env.log >&2; fail "config env failed"; }
+./bigbrotr config check > /dev/null || fail "config check of the restored bigbrotr.toml failed"
 up=$(date +%s)
 docker compose up -d > up.log 2>&1 || { tail -n 20 up.log >&2; fail "the restored install does not start"; }
 m=$(migrated); [ "$m" = 0 ] || fail "migrate of the restored install: $m"
