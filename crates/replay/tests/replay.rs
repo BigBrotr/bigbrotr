@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_replay::{
-    Class, Config, Handle, Hostile, Nip77, Pair, Rate, Redirect, ServedLog, Server, fixtures,
+    Class, Config, Handle, Hostile, Nip77, Over, Pair, Rate, Redirect, ServedLog, Server, fixtures,
 };
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 use proptest::prelude::*;
@@ -1374,4 +1374,145 @@ fn nip11_redirect() {
     let agent = |p: &str| (p.to_owned(), AGENT.to_owned());
     assert_eq!(seen(0), [agent("/"), agent("/ws")]);
     assert_eq!(seen(1), paths.iter().map(|p| agent(p)).collect::<Vec<_>>());
+}
+
+/// Property: an `EVENT` write gets the answer of the mode its connection opened with, not the mode of the relay at
+/// the write: a socket opened before `set_hostile(WriteAuth)` still takes a kind 1 while a new one gets
+/// `auth-required:`, and a socket opened under `KindAllowList` still gets `blocked:` for kind 30078 after
+/// `set_hostile(None)` while a new one takes it. Source of truth: the events signed here and the order of the calls.
+#[test]
+fn write_mode_is_the_mode_of_the_connection() {
+    let rt = runtime();
+    let handle = rt
+        .block_on(Server::spawn(config(Vec::new(), 1, Rate::off())))
+        .unwrap();
+    let at = fixtures::SYNTHETIC_BASE + 9_000;
+    let mut before = connect_at(handle.addr(0), "/");
+    handle
+        .set_hostile(0, Some(Hostile::WriteAuth { challenge: false }))
+        .unwrap();
+    let mut after = connect_at(handle.addr(0), "/");
+    let (accepted, text) = write(&mut after, &sign(5, at, 1, &[], "after"));
+    assert!(!accepted && text.starts_with("auth-required:"), "{text}");
+    assert_eq!(
+        write(&mut before, &sign(5, at, 1, &[], "before")),
+        (true, String::new())
+    );
+
+    handle.set_hostile(0, Some(Hostile::KindAllowList)).unwrap();
+    let mut listed = connect_at(handle.addr(0), "/");
+    handle.set_hostile(0, None).unwrap();
+    let mut plain = connect_at(handle.addr(0), "/");
+    let (accepted, text) = write(&mut listed, &sign(5, at, 30078, &[&["d", "a"]], "a"));
+    assert!(!accepted && text.starts_with("blocked:"), "{text}");
+    assert_eq!(
+        write(&mut plain, &sign(5, at, 30078, &[&["d", "b"]], "b")),
+        (true, String::new())
+    );
+}
+
+/// Property: the `LimitConn` proxy counts every open TCP connection of one address, a NIP-11 GET too, until its
+/// answer goes out: with one socket open a GET gets the document and leaves its place before the client can read
+/// the answer, so a second socket still gets 101; with two open, a GET gets 503 without `Retry-After`, like the
+/// third upgrade. The relay records each request that reached it with its path and `User-Agent`. Source of truth:
+/// the order of the connections and nginx `limit_conn`, which answers 503.
+#[test]
+fn limit_conn_counts_nip11_gets() {
+    let rt = runtime();
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn_hostile(&rt, fixtures::synthetic(5), vec![mode]);
+    let doc = json!({"name": "limited"});
+    handle.set_nip11(0, Some(doc.clone()));
+    let addr = handle.addr(0);
+    let mut first = connect_at(addr, "/");
+    assert_eq!(nip11_get(addr, "/info").document(), doc);
+    let mut second = connect_at(addr, "/");
+    for ws in [&mut first, &mut second] {
+        assert_eq!(req(ws, "all", &[json!({})]).len(), 5);
+    }
+    let over = nip11_get(addr, "/info");
+    assert_eq!(over.status, 503);
+    assert!(!over.headers.contains_key("retry-after"));
+    let mut third = format!("ws://{addr}/").into_client_request().unwrap();
+    third
+        .headers_mut()
+        .insert("user-agent", AGENT.parse().unwrap());
+    match tungstenite::client(third, dial(addr)) {
+        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r))) => {
+            assert_eq!(r.status(), 503);
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let http = handle.counters(0).http;
+    let seen: Vec<(&str, Option<&str>)> = http
+        .iter()
+        .map(|r| (r.path.as_str(), r.header("user-agent")))
+        .collect();
+    let (ws, get) = (("/", Some(AGENT)), ("/info", Some(AGENT)));
+    assert_eq!(seen, vec![ws, get, ws, get, ws]);
+}
+
+/// Property: a `LimitConn` relay gives the place of a closed socket back before its close frame goes out: a client
+/// at the limit that closed one socket and read the close frame of the relay opens another at once, and both
+/// sockets serve. Source of truth: the limit of the mode and the order of the connections.
+#[test]
+fn limit_conn_frees_the_place_of_a_closed_socket() {
+    let rt = runtime();
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn_hostile(&rt, fixtures::synthetic(5), vec![mode]);
+    let addr = handle.addr(0);
+    let mut first = connect_at(addr, "/");
+    let mut second = connect_at(addr, "/");
+    first.close(None).unwrap();
+    while !matches!(first.read().unwrap(), Message::Close(_)) {}
+    let mut third = connect_at(addr, "/");
+    for ws in [&mut second, &mut third] {
+        assert_eq!(req(ws, "all", &[json!({})]).len(), 5);
+    }
+}
+
+/// Property: `cut_all` closes both listeners of a `TwoPorts` relay and `restore_all` opens both again on the same
+/// addresses, each serving the corpus; `set_hostile` takes `TwoPorts` only on a relay that has the second listener.
+/// Source of truth: the corpus and the addresses read before the cut.
+#[test]
+fn two_ports_cut_and_back() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(8);
+    let mut cfg = config(corpus.clone(), 1, Rate::off());
+    cfg.hostile = vec![Hostile::TwoPorts(Pair::Same)];
+    let handle = rt.block_on(Server::spawn(cfg)).unwrap();
+    let ports = [handle.addr(1), handle.second_addr(1).unwrap()];
+    rt.block_on(handle.cut_all());
+    for addr in ports {
+        let refused = TcpStream::connect(addr).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::ConnectionRefused,
+            "{addr}"
+        );
+    }
+    rt.block_on(handle.restore_all()).unwrap();
+    assert_eq!(handle.second_addr(1), Some(ports[1]));
+    for addr in ports {
+        let mut ws = connect_at(addr, "/");
+        assert_eq!(
+            req(&mut ws, "all", &[json!({})]).len(),
+            corpus.len(),
+            "{addr}"
+        );
+    }
+
+    let refused = handle
+        .set_hostile(0, Some(Hostile::TwoPorts(Pair::Same)))
+        .unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    handle
+        .set_hostile(1, Some(Hostile::TwoPorts(Pair::Split)))
+        .unwrap();
 }

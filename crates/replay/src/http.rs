@@ -90,6 +90,7 @@ pub(crate) fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<
         200 => "OK",
         302 => "Found",
         404 => "Not Found",
+        503 => "Service Unavailable",
         _ => "",
     };
     let mut out = format!("HTTP/1.1 {status} {reason}\r\n");
@@ -105,6 +106,11 @@ pub(crate) fn answer(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Vec<
 
 pub(crate) fn not_found() -> Vec<u8> {
     answer(404, &[], b"")
+}
+
+/// The 503 of a `Hostile::LimitConn` proxy to a GET: no `Retry-After`.
+pub(crate) fn unavailable() -> Vec<u8> {
+    answer(503, &[], b"")
 }
 
 pub(crate) fn document(doc: &serde_json::Value) -> Vec<u8> {

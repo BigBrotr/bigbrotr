@@ -87,6 +87,17 @@ pub enum Hostile {
     DepthLimit {
         days: u32,
     },
+    /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
+    /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
+    /// A place is free before the answer of its GET or the close frame of its socket goes out, so a client that
+    /// read one opens another connection at once.
+    LimitConn {
+        per_address: usize,
+        over: Over,
+    },
+    /// Its host name has an IPv6 address on which nothing listens and an IPv4 address that serves
+    /// (`Handle::broken_aaaa`). Only at spawn: the IPv6 port is held from then on.
+    BrokenAaaa,
     /// Answers on every path of its host with the same events and NIP-77 set: replay never reads the path of an
     /// upgrade. With `nip11_root_only` a NIP-11 GET gets the document only at `/` and 404 on any other path; with
     /// `volatile_limit` the document has a `limitation.created_at_lower_limit` that is new on each GET.
@@ -131,15 +142,42 @@ pub enum Redirect {
     Chain(u32),
 }
 
-/// The answers of the refused class, and its neighbour (docs/spec/collect.md#backoff).
+/// What a `Hostile::LimitConn` proxy does with a connection past its limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// HTTP 503 without `Retry-After`, as the `limit_conn` of nginx answers.
+    Http503,
+    /// Accepts the TCP connection and never sends a byte.
+    Drop,
+}
+
+/// The response headers that a v0.3 `open` row keeps beside `Retry-After` (docs/spec/census.md#check-result).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Header {
+    Server,
+    CfMitigated,
+    Via,
+}
+
+impl Header {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::CfMitigated => "cf-mitigated",
+            Self::Via => "via",
+        }
+    }
+}
+
+/// The answers of the refused class, and its neighbour (docs/spec/collect.md#backoff).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The upgrade gets HTTP `status` (400 to 599) instead of 101, with `Retry-After` when set and
-    /// `cf-mitigated: challenge` when `challenge`.
+    /// The upgrade gets HTTP `status` (400 to 599) instead of 101, with `Retry-After` when set and each header of
+    /// `headers` (for example `cf-mitigated: challenge`). A value must be a valid HTTP header value.
     Upgrade {
         status: u16,
         retry_after_s: Option<u32>,
-        challenge: bool,
+        headers: Vec<(Header, String)>,
     },
     /// A request (`REQ`, `COUNT`, `NEG-OPEN`) after `per_minute` requests in the last 60 s of the tokio clock gets
     /// `CLOSED` (`NEG-ERR` for `NEG-OPEN`) with `rate-limited:`. Every request counts, the refused ones too.
@@ -152,11 +190,12 @@ pub(crate) const RATE_LIMITED: &str = "rate-limited: more than the requests allo
 pub(crate) const RATE_NOTICE: &str = "rate limit: slow down";
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 
-/// The answer of a `Refusal::Upgrade`; `None` for a status outside 400 to 599, which `Server::spawn` refuses.
+/// The answer of a `Refusal::Upgrade`; `None` for a status outside 400 to 599 or a header value that HTTP does not
+/// allow, which `Server::spawn` and `Handle::set_hostile` refuse.
 pub(crate) fn upgrade_refusal(
     status: u16,
     retry_after_s: Option<u32>,
-    challenge: bool,
+    kept: &[(Header, String)],
 ) -> Option<ErrorResponse> {
     let status = StatusCode::from_u16(status)
         .ok()
@@ -167,12 +206,31 @@ pub(crate) fn upgrade_refusal(
     if let Some(s) = retry_after_s {
         headers.insert("retry-after", HeaderValue::from(s));
     }
-    if challenge {
-        headers.insert("cf-mitigated", HeaderValue::from_static("challenge"));
+    for (header, value) in kept {
+        headers.append(header.name(), HeaderValue::from_str(value).ok()?);
     }
     headers.insert("content-length", HeaderValue::from_static("0"));
     headers.insert("connection", HeaderValue::from_static("close"));
     Some(answer)
+}
+
+/// The 503 of `Over::Http503` and of a stopped backend (`Handle::stop_backend`): no `Retry-After`.
+pub(crate) fn unavailable() -> Option<ErrorResponse> {
+    upgrade_refusal(503, None, &[])
+}
+
+/// Why `mode` cannot be played, if it cannot.
+pub(crate) fn invalid(mode: &Hostile) -> Option<String> {
+    match mode {
+        Hostile::Refuse(Refusal::Upgrade {
+            status,
+            retry_after_s,
+            headers,
+        }) if upgrade_refusal(*status, *retry_after_s, headers).is_none() => Some(format!(
+            "upgrade refusal status {status} is not 400 to 599, or a header value is not valid HTTP"
+        )),
+        _ => None,
+    }
 }
 
 /// The made-up ids of `Advertise` without `serve` share each second with this many others.
