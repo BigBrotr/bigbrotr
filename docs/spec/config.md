@@ -357,7 +357,7 @@ What `off` costs and what it loses:
 | Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add about 1.25 B per sighting (estimate), about 64 B per event in total (estimate) | 0 |
 | Which relays had an event, presence and absence, replication, overlap, arrival spread, respect of deletions | yes | "not recorded" for the period |
 | Relay statistics (`relay_day`, `seen_only_here`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
-| History and audit with NIP-77 | a local set per relay: only differences travel, about 66 B per id once (estimate) | no set per relay: each full audit round downloads the ids of every relay again (about 3.2 TB per round at 1.4 G events, estimate) |
+| History and audit with NIP-77 | a local set per relay: only differences travel, 64 B per id once (measured) | no set per relay: each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate) |
 | `gone` and `back` transitions | yes | no |
 
 Provenance is never an `init` question: it saves 10 to 15% of the bytes per event (estimate) and its cost in traffic is hidden. The flag `init --provenance off` writes the key.
@@ -1012,7 +1012,7 @@ $ echo $?
 ```
 $ bigbrotr config check
 error: bigbrotr.toml:20:15: connections = 6000 needs 3.54 GB of socket reserve (6000 × 576 KiB), plus 0.07 GB of message pool, 0.38 GB of dedupe map (3.0 M events a day), 0.50 GB of working memory and the 0.20 GB pool floor: 4.69 GB; the collect share at memory = "11GB" is 2.48 GB. Write connections <= 2250, "auto", or memory >= "19GB"
-warning: provenance = "off": no per-relay NIP-77 sets; each full audit round downloads the ids of every relay again (about 3.2 TB per round at 1.4 G events, estimate); relay presence, overlap and arrival spread will show "not recorded"
+warning: provenance = "off": no per-relay NIP-77 sets; each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate); relay presence, overlap and arrival spread will show "not recorded"
 1 error, 1 warning. Nothing was started.
 $ bigbrotr config check --json | jq '.errors[0]'
 { "key": "resources.connections", "value": 6000, "rule": "collect-share",
