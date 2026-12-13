@@ -21,7 +21,9 @@
 # The check counts the rows of its own SQL only in [RUN_START, RUN_END): staging collects on after the run
 # (docs/EXIT.md#runs), so such a row written later never counts. Two checks read up to the time of the check, as the
 # words of docs/EXIT.md#runs say ("since RUN_START", "not firing"): `doctor` (invariants 0) and no InsertRejected
-# (lib.sh no_insert_rejected). Run the check right after RUN_END. No RUN_END: the run did not finish, and the check
+# (lib.sh no_insert_rejected). For `doctor` the script first waits (at most 30 min) until `invariants_checked_to`
+# covers every insert day of the run that is closed at the check, so no day of the run is left unchecked. Run the
+# check right after RUN_END. No RUN_END: the run did not finish, and the check
 # fails.
 # Pass values (start values unless the spec fixes them; the words of a run: docs/EXIT.md#runs):
 # - the run is on the code under test: RUN_COMMIT an ancestor of COMMIT and the record path the same (lib.sh run_commit);
@@ -256,7 +258,23 @@ for w in end start; do
   check "$a" ">" 0 "active relays at the start of the run"
   [ $((hit * 10)) -ge $((a * 9)) ] || acc_fail "active relays with sightings $hit of $a at the start of the run: under 90%"
 done
-bbs doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || acc_fail "doctor: an invariant above 0"
+# doctor checks the open insert day itself and reads the stored results of each closed day (docs/spec/cli.md#doctor,
+# data.md#write-chain), which maintain writes in its day closure after 00:15 UTC. So every insert day of the run that
+# is closed at the check must be covered by `invariants_checked_to` first: wait for it, at most 30 min.
+d0=$(date -u -d "@$((start / 1000))" +%Y%m%d); d1=$(date -u -d "@$((end / 1000))" +%Y%m%d)
+y=$(date -u -d "yesterday" +%Y%m%d)
+need=$d1; [ "$y" -lt "$d1" ] && need=$y   # the last insert day of the run that is closed at the check
+i=0
+while :; do
+  bbs doctor --json > "$RUN_LOG/doctor.json" 2> /dev/null || true
+  jq -e '.format == "bigbrotr.doctor/1"' "$RUN_LOG/doctor.json" > /dev/null || acc_fail "doctor --json printed no bigbrotr.doctor/1"
+  [ "$need" -lt "$d0" ] && break   # no insert day of the run is closed: doctor checks the open day itself
+  to=$(jq -r '.invariants_checked_to // "" | gsub("-"; "")' "$RUN_LOG/doctor.json")
+  echo "$to" | grep -qxE '[0-9]{8}' && [ "$to" -ge "$need" ] && break
+  i=$((i + 1)); [ $i -le 60 ] || acc_fail "the day closure has not checked insert day $need of the run (invariants_checked_to ${to:-none}) after 30 min"
+  sleep 30
+done
+jq -e '[.invariants[]] | add == 0' "$RUN_LOG/doctor.json" > /dev/null || acc_fail "doctor: an invariant above 0 (insert days of the run checked to ${to:-the open day})"
 
 s0=$((start / 1000))
 jq -s -e --argjson s "$s0" 'length >= 65 and (.[0].t - $s) <= 60 and (.[-1].t - $s) >= 3840

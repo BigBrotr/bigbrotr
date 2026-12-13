@@ -162,6 +162,9 @@ while read -r t p want; do
   got=$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\` WHERE _partition_id = '$p'") || acc_fail "count of $t partition $p on B failed"
   m=$(merged "$t" "$p")
   if [ "$t" = events ]; then
+    # Merges are stopped on every volume of B, so none collapsed rows of events; if one did, the masked rows on disk
+    # cannot be compared, and the failure says so.
+    [ "$m" = 0 ] || acc_fail "a merge of events ran on B (partition '$p', $m rows collapsed) although merges were stopped: the rows on disk cannot be compared"
     ph=$(ch "$b" "SELECT count() FROM bigbrotr.events WHERE _partition_id = '$p' SETTINGS apply_deleted_mask = 0") \
       || acc_fail "count of events partition $p with the masked rows on B failed"
     [ "$ph" = "$want" ] \
