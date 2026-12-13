@@ -4,6 +4,7 @@
 //! Rule 5: only the writer of `store` holds an INSERT into `events` or `sightings`.
 //! Rule 7 (engine part): only store, query and jobs depend on an engine client (DECISIONS.md).
 //! Dependency policy (docs/spec/code.md#dependencies): every version requirement is exact, `=x.y.z`.
+//! Each member names the crates of its open v0.1 and v0.2 issues (#1046): the table MEMBER_CRATES.
 //! Source of truth: the tables below (lock `plan`), not the manifests and sources they check.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
@@ -188,6 +189,135 @@ fn workspace_versions_are_exact() {
     assert_eq!(
         member_ranges(planted.as_array().unwrap()),
         vec!["bigbrotr-net -> tokio".to_owned()]
+    );
+}
+
+/// Normal and dev lines of a member, as in `cargo metadata`: `kind` is null for a normal dependency.
+const NORMAL: Option<&str> = None;
+const DEV: Option<&str> = Some("dev");
+
+/// The crates of the workspace list that the open v0.1 and v0.2 issues of each member's lanes use (#1046), so that
+/// none of those issues changes Cargo.lock (lock `deps`). `crate/feature` also needs that feature on the line.
+/// Source of truth: the text of the issues, read by hand; not the manifests this table checks.
+const MEMBER_CRATES: &[(&str, Option<&str>, &[&str])] = &[
+    (
+        "bigbrotr-store",
+        NORMAL,
+        // clap: StoreCmd (#516); sha2: the ledger hash (#1047); serde, serde_json: doctor/1 (#509); tracing: the
+        // epoch span (#506, #647); hex: the design of #1046.
+        &["clap", "hex", "serde", "serde_json", "sha2", "tracing"],
+    ),
+    (
+        "bigbrotr-store",
+        DEV,
+        // proptest: #506, #521; nostr: the oracle of scrub (#509); replay events (#509); TempDb in store's own
+        // tests (#1047, #509, #521, #554, #587, #608, #610).
+        &[
+            "bigbrotr-replay",
+            "bigbrotr-store/testkit",
+            "nostr",
+            "proptest",
+        ],
+    ),
+    (
+        "bigbrotr-net",
+        NORMAL,
+        // tracing: the session span (#504, #647); prometheus-client: bb_net metrics (#593, #588); hex: NIP-77 (#580).
+        &["hex", "prometheus-client", "tracing"],
+    ),
+    (
+        "bigbrotr-net",
+        DEV,
+        // proptest: #578, #580, #588, #1027, #1036; replay relays: #503, #504, #574, #579, #582, #583, #589.
+        &["bigbrotr-replay", "proptest"],
+    ),
+    (
+        "bigbrotr",
+        NORMAL,
+        // serde: toml and --json (#507, #549, #555); prometheus-client: the one registry (#593).
+        &["prometheus-client", "serde", "serde_json"],
+    ),
+    (
+        "bigbrotr",
+        DEV,
+        // test-dial and TempDb: #508, #555, #556, #592, #647; proptest: #575; hex: the log markers (#647).
+        &[
+            "bigbrotr-net/test-dial",
+            "bigbrotr-replay",
+            "bigbrotr-store/testkit",
+            "hex",
+            "proptest",
+        ],
+    ),
+    // proptest: #1035, #515.
+    ("bigbrotr-replay", DEV, &["proptest"]),
+];
+
+/// The lines of `table` that no package of `pkgs` declares, as "member -> crate (kind)".
+fn missing_member_lines(
+    pkgs: &[serde_json::Value],
+    table: &[(&str, Option<&str>, &[&str])],
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for (member, kind, crates) in table {
+        let pkg = pkgs.iter().find(|p| p["name"] == *member);
+        for entry in *crates {
+            let (name, feature) = match entry.split_once('/') {
+                Some((n, f)) => (n, Some(f)),
+                None => (*entry, None),
+            };
+            let declared = pkg.is_some_and(|p| {
+                p["dependencies"].as_array().unwrap().iter().any(|d| {
+                    d["name"] == name
+                        && d["kind"].as_str() == *kind
+                        && feature.is_none_or(|f| {
+                            d["features"].as_array().unwrap().iter().any(|x| x == f)
+                        })
+                })
+            });
+            if !declared {
+                found.push(format!(
+                    "{member} -> {entry} ({})",
+                    kind.unwrap_or("normal")
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// #1046: every member names the crates its open v0.1 and v0.2 issues use. A planted removal of one line, and of
+/// one feature on a line, shows that the scan finds each.
+#[test]
+fn members_name_their_crates() {
+    let pkgs = packages();
+    assert_eq!(
+        missing_member_lines(&pkgs, MEMBER_CRATES),
+        Vec::<String>::new()
+    );
+
+    let mut planted = pkgs.clone();
+    for pkg in &mut planted {
+        let name = pkg["name"].as_str().unwrap().to_owned();
+        let deps = pkg["dependencies"].as_array_mut().unwrap();
+        match name.as_str() {
+            "bigbrotr-store" => deps.retain(|d| d["name"] != "sha2"),
+            "bigbrotr" => {
+                for d in deps.iter_mut() {
+                    if d["name"] == "bigbrotr-net" && d["kind"] == "dev" {
+                        d["features"] = serde_json::json!([]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        missing_member_lines(&planted, MEMBER_CRATES),
+        vec![
+            "bigbrotr-store -> sha2 (normal)".to_owned(),
+            "bigbrotr -> bigbrotr-net/test-dial (dev)".to_owned(),
+        ]
     );
 }
 

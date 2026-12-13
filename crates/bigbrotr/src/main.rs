@@ -23,5 +23,8 @@ use bigbrotr_store as _;
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use clap as _;
+use prometheus_client as _;
+use serde as _;
+use serde_json as _;
 use toml as _;
 use tracing_subscriber as _;
