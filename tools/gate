@@ -123,7 +123,7 @@ prune() {
   [ -z "${CI:-}" ] || return 0
   old=$(( $(date +%s) - 86400 ))
   for d in $(curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary \
-      "SELECT name FROM system.databases WHERE match(name, '^t_[0-9]+_') AND toUInt64(extract(name, '^t_([0-9]+)_')) < $old"); do
+      "SELECT name FROM system.databases WHERE match(name, '^t_[0-9]+_') AND toUInt64OrZero(extract(name, '^t_([0-9]+)_')) < $old"); do
     curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary "DROP DATABASE IF EXISTS \`$d\`" > /dev/null
   done
   for d in $(docker compose exec -T postgres psql -U bigbrotr -d postgres -Atc \
