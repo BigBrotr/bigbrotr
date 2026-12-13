@@ -357,7 +357,7 @@ What `off` costs and what it loses:
 | Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add about 1.25 B per sighting (estimate), about 64 B per event in total (estimate) | 0 |
 | Which relays had an event, presence and absence, replication, overlap, arrival spread, respect of deletions | yes | "not recorded" for the period |
 | Relay statistics (`relay_day`, `seen_only_here`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
-| History and audit with NIP-77 | a local set per relay: only differences travel, about 66 B per id once (estimate) | no set per relay: each full audit round downloads the ids of every relay again (about 3.2 TB per round at 1.4 G events, estimate) |
+| History and audit with NIP-77 | a local set per relay: only differences travel, 64 B per id once (measured) | no set per relay: each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate) |
 | `gone` and `back` transitions | yes | no |
 
 Provenance is never an `init` question: it saves 10 to 15% of the bytes per event (estimate) and its cost in traffic is hidden. The flag `init --provenance off` writes the key.
@@ -574,6 +574,8 @@ computed need   = ((active relays + min(relays, 80 per MB/s)) × R + message poo
 The computed need gives every active relay a live socket and the full history pool. With less memory the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. When the socket room is below the history floor, the collect share cannot hold the fixed parts: `config check` exits 2 and names the largest `seeds:N` whose computed need fits in `memory` ([Errors](#errors)).
 
 **Events per day.** The dedupe map uses the events per day measured over the last 7 days. Before there is data, `init` and `config check` scale the network rate in the header of the seed list by the coverage share of the chosen relays: for `seeds:N` the cumulative share of the first N lines ([census.md#seeds](census.md#seeds)); for `"discovered"` the whole network rate. A listed URL that is not in the seed list counts at the rate of the first line (the relay with the most events), as an upper bound for one relay (estimate); `status` prints the measured need after 24 h of collection.
+
+**Before the seed list.** `config/seeds.txt` ships from v0.3, so v0.1 and v0.2 have no header to read. Until then the dedupe map uses an upper bound with the values of the worked cases below: each listed URL counts as a URL outside the seed list, at the rate of the first line, 534,000 events a day (17.8% of 3 M), and all listed URLs together at most the whole network rate of 3 M a day, because the map holds each distinct event once. So 1 relay at `"6GB"` has the socket room 412 of the table, and 1,812 relays at `"11GB"` the room 2,250. At `"6GB"`, 5 or more listed relays leave no socket: `config check` exits 2 and names the largest number of listed relays that fits (4) and the memory that the listed relays need. From v0.3 the header gives both rates, and the two constants go.
 
 Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (all estimates; the coverage shares are measured by host on bucket 00 of the test corpus):
 
@@ -1012,7 +1014,7 @@ $ echo $?
 ```
 $ bigbrotr config check
 error: bigbrotr.toml:20:15: connections = 6000 needs 3.54 GB of socket reserve (6000 × 576 KiB), plus 0.07 GB of message pool, 0.38 GB of dedupe map (3.0 M events a day), 0.50 GB of working memory and the 0.20 GB pool floor: 4.69 GB; the collect share at memory = "11GB" is 2.48 GB. Write connections <= 2250, "auto", or memory >= "19GB"
-warning: provenance = "off": no per-relay NIP-77 sets; each full audit round downloads the ids of every relay again (about 3.2 TB per round at 1.4 G events, estimate); relay presence, overlap and arrival spread will show "not recorded"
+warning: provenance = "off": no per-relay NIP-77 sets; each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate); relay presence, overlap and arrival spread will show "not recorded"
 1 error, 1 warning. Nothing was started.
 $ bigbrotr config check --json | jq '.errors[0]'
 { "key": "resources.connections", "value": 6000, "rule": "collect-share",

@@ -447,7 +447,7 @@ Five ways to load the same machine; which stage saturates first, and who reacts.
 
 | Stage | A · live | B · `REQ` history | C · NIP-77 history | D · local import | E · rebuild |
 |---|---|---|---|---|---|
-| Producer | 2,671 copies/s at r = 23.08 (4,050 at r = 35) | 1,070 relays × 1 subscription × 18 pages a minute × 500 = 160,500 copies/s | 641 relays × 15,625 ids per round trip | the local file | inside ClickHouse |
+| Producer | 2,671 copies/s at r = 23.08 (4,050 at r = 35) | 929 relays × 1 subscription × 18 pages a minute × 500 = 139,350 copies/s | 580 relays × 15,625 ids per round trip | the local file | inside ClickHouse |
 | Line | 2 to 3% | capped by `bandwidth` | about 6% | — | — |
 | CPU (parse, id, signature) | 0.05 core | about 1.3 core | about 0.3 core | about 1.6 core | sort |
 | `sightings` writes | 1% | about 8% of the 300,000/s need at 24,000 copies/s | the writer: 2 M/s held, 3 M/s falls behind (measured) | 705,500 rows/s per INSERT stream (measured) | — |
@@ -462,7 +462,7 @@ The same on a laptop (8 cores, 16 GB, NVMe, 100 Mb/s line; `bandwidth = "5MB/s"`
 |---|---|---|---|
 | live, 20 relays | about 1,000 copies/s, 2.5 MB/s (20% of the line) | the relays | under 0.1 core; fewer kinds in the live filter cut bytes ([collect.md#live](collect.md#live)) |
 | `REQ` history | about 2,000 copies/s over 20 relays | `bandwidth`; on one relay, its request budget | one relay with 10 M events in about 18.5 h (one subscription, 18 pages a minute) |
-| NIP-77 history, 7 relays | tens of thousands of ids/s | the relays (round trips) | about 66 B per id; each body once |
+| NIP-77 history, 7 relays | tens of thousands of ids/s | the relays (round trips) | 64 B per id (measured); each body once |
 | local import | the local file | not measured (NVMe, 8 cores) | starts only on a calm tick, as on the server |
 
 In live the machine is almost idle; that is why the governor raises the credit when calm instead of holding a fixed safe value. The earlier weak point, one `sightings` insert stream at 300,000 rows/s, is measured with a wide margin. The weak points now: the chain p95 tail from the `events` INSERT, disk stalls under large buffered writes, and reader CPU.

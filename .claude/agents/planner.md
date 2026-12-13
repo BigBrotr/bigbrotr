@@ -69,8 +69,9 @@ later run writes the result once its result line exists. One that
 
 **A restructure** (a `replan` line). Draft PR "Plan restructure <milestone>:
 <trigger>": move rows of the train, split the bottleneck issue, rewrite issues
-as files; the body has `Closes #N` for each issue it replaces, as many as it
-opens unless the owner raises `open_issues`. No new train row.
+as files; a replaced issue that open issues wait for stays open: its new
+file starts its body with `Replaces: #N`; the PR body has `Closes #N` for
+each other one; inside `open_issues`. No new train row.
 
 **A spec conflict** (a `replan PR #P <- Spec conflict: <anchor>: <reason>`
 line). Check the reason against the code, the measured facts, the later

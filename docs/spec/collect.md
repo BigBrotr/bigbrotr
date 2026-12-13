@@ -429,13 +429,13 @@ Without `--dry-run`, `relay sync` writes nothing to the record: it queues one `j
 
 **Interoperability, held-out (v0.2 exit).** The client (`net::neg`) and the replay server share one implementation of negentropy, so a test against the replay server cannot find a protocol difference with real relays. A held-out script in `tests/acceptance/` ([code.md#acceptance](code.md#acceptance)) checks, on at least 5 real NIP-77 relays (strfry and at least one other implementation), within 15 minutes after an `ok` NIP-77 session ends, that every id of an independent paged `REQ` walk of its window is in the record of that relay, and that every id of the record that the walk does not return is in the session's `have` list or is an older version of a replaceable or addressable event (NIP-01 lets a relay keep only the latest). The bytes per id on the wire are the `NEG-MSG` bytes over `remote_ids`, summed over the `ok` NIP-77 sessions with at least 10,000 remote ids. The pass values are [../EXIT.md#v0.2](../EXIT.md#v0.2) row 6.
 
-**The share `f`.** The study "NIP-77 share" ([../../ROADMAP.md#studies](../../ROADMAP.md#studies)), a one-hour probe script over the relays of the NIP-66 feed that runs in parallel with the build, measures `f`: the share of relays where `NEG-OPEN` completes, and their share of events by `COUNT`. It gates no stage: until its result arrives as a plan pull request, the history traffic model of [#traffic](#traffic) uses the share of relays that declare NIP-77 in the NIP-66 feed (37.5%) as the start value of `f`.
+**The share `f`.** The study "NIP-77 share" ([../../DECISIONS.md](../../DECISIONS.md)) sent step 2 of the class probe ([#class](#class)) to the relays of the NIP-66 feed on 2026-12-13, with a `COUNT` on the last full month and one on the last hour. `NEG-OPEN` completed on 735 of the 2,489 relay URLs that connected (29.5%), and on 580 of 1,509 with one URL per host (38.4%). By `COUNT`, those relays hold 0.41 of the copies with every URL counted and 0.72 with one URL per host (measured): this range is `f` of the history traffic model ([#traffic](#traffic)). The feed lists catch-all paths of relays that do not serve NIP-77, so the lower number counts their events several times. A declaration is no proof: 576 of the 675 connected relays that declare NIP-77 in the feed completed, and 159 completed with no declaration. Most relays that do not serve NIP-77 send no `NEG-ERR`: 1,162 answered with a `NOTICE` only and 357 with nothing in 30 s, against 145 with `NEG-ERR`.
 
 Tests: `neg::local_set_own_sightings_only`, `neg::window_cut_by_count`, `neg::need_sample`, `neg::have_sample`, `neg::wanted_survives_crash`, `neg::remote_ids` (a replay relay with a known set: `remote_ids` equals its size for the window).
 
 Release: v0.2 (NIP-77 history, wanted, body fetch, the samples, `remote_ids`, the interoperability check, the probe of `f`; `remote_ids` is settled with the logical model at the v0.2 close; frozen at v1.0), v0.3 (NIP-77 on every relay of the registry that serves it), v0.5 (audit and gone records).
 
-Open: window cutting, ids per second and the bytes per id are measured in v0.2 on at least 5 real NIP-77 relays, strfry and at least one other implementation ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 6); the study "NIP-77 share" measures the bytes per id first.
+Open: window cutting, ids per second and the bytes per id are measured in v0.2 on at least 5 real NIP-77 relays, strfry and at least one other implementation ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 6); a first sync, with an empty local set, costs 64.0 B per id (measured on 735 relays, the study "NIP-77 share").
 
 <a id="spot-checks"></a>
 ## Spot checks: what makes an answer proof
@@ -947,16 +947,16 @@ Release: v0.1 (chain, crash path), v0.2 (crash drill, the repair at start), v0.3
 <a id="traffic"></a>
 ## Traffic and capacity
 
-Model for the history of N events at r copies per event (estimates; bytes per copy from the ingest model: about 2,500 B for a full event, about 66 B for an id in NIP-77):
+Model for the history of N events at r copies per event (estimates; bytes per copy from the ingest model: about 2,500 B for a full event; 64 B for an id in NIP-77, measured):
 
 ```
-ids     = N × r × 66 B
+ids     = N × r × 64 B
 REQ     = N × r × 2,500 B          (each full copy once)
 mixed   = f × ids + (1 − f) × REQ   (f = share of copies on real NIP-77 relays)
 bodies  = N × 2,500 B               (added for the NIP-77 part, each body once)
 ```
 
-At N = 1.4 G and r = 35: REQ 122.5 TB; all NIP-77 plus bodies once about 6.7 TB (estimate). The real total depends on f: in the NIP-66 feed 641 of 1,711 relays with NIP tags declare NIP-77 (37.5%, measured); the study "NIP-77 share" measures f in parallel with the build ([#nip77](#nip77)). A laptop with 2 M events at 8 copies: about 40 GB by `REQ`, about 6 GB by NIP-77 (estimate).
+At N = 1.4 G and r = 35: REQ 122.5 TB; all NIP-77 plus bodies once about 6.6 TB (estimate). The real total depends on f, and f is 0.41 to 0.72 (measured on the relays of the NIP-66 feed, [#nip77](#nip77)): mixed is 37 to 74 TB (estimate), plus the bodies that only NIP-77 relays hold, at most 3.5 TB. Paged `REQ` carries 94 to 98% of the mixed bytes. A laptop with 2 M events at 8 copies: about 40 GB by `REQ`, about 6 GB by NIP-77 (estimate).
 
 Live cannot be reduced by NIP-77: its purpose is each copy as soon as it arrives. At 10 M new events per day: 1,121 copies/s at r = 9.69 (per canonical relay) and 2,671 copies/s at r = 23.08, so 2.8 to 6.7 MB/s (estimate). `bandwidth` limits history, never live.
 
@@ -965,13 +965,13 @@ Capacity per method (estimates on the reference machine, except where marked):
 | Method | Producer offers | Kept | Limited by |
 |---|---|---|---|
 | live | the network: 116 new events/s at the planning rate | all | the relays |
-| paged `REQ` | 1,070 relays × 1 subscription × 18 pages a minute × 500 = 160,500 copies/s | `bandwidth` (60 MB/s ≈ 24,000 copies/s) | `bandwidth`; with new bodies, the `events` writes; on one relay, its request budget |
-| NIP-77 | 641 relays × 15,625 ids per round trip | the sightings writes: 2 M/s held, 3 M/s falls behind (measured, development disk) | the relays and the writer |
+| paged `REQ` | 929 relays × 1 subscription × 18 pages a minute × 500 = 139,350 copies/s | `bandwidth` (60 MB/s ≈ 24,000 copies/s) | `bandwidth`; with new bodies, the `events` writes; on one relay, its request budget |
+| NIP-77 | 580 relays × 15,625 ids per round trip | the sightings writes: 2 M/s held, 3 M/s falls behind (measured, development disk) | the relays and the writer |
 | body fetch | 16 connections × 500 ids × 1 `REQ`/s = 8,000 bodies/s, spread over hosts inside their budgets | — | busy when more than 2.7% of NIP-77 ids have no body |
 | local import | the file | about 30,000 events/s with fsync on (measured); faster with fsync off and a final sync | `events` writes and merges |
 
 At network scale the per-host budget changes nothing: `bandwidth` is the limit. It matters for one relay: a relay with 10 M events takes about 18.5 h by pages (estimate).
 
-Release: v0.2 (model; f from the study "NIP-77 share", which gates nothing).
+Release: v0.2 (model; f and the bytes per id from the study "NIP-77 share").
 
-Open: f moves the history traffic by an order of magnitude; the study "NIP-77 share" measures it in parallel with the build, and the soak on staging measures it again on every relay of the registry from v0.3.
+Open: f is a range from one hour at one vantage point, and it moves the history traffic by a factor of two; the soak on staging measures it again on every relay of the registry from v0.3.

@@ -12,16 +12,14 @@ mod url;
 
 use std::fmt;
 
+use bigbrotr_core::doc::Document;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use url::ClickHouseUrl;
-
-// The edges of the layer table (crates/bigbrotr/tests/layers.rs) until code uses them.
-use bigbrotr_core as _;
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use blake3 as _;
 use prometheus_client as _;
-use schemars as _;
-use serde as _;
 use serde_json as _;
 
 /// The two engines. The name is the folder of its migrations and the word of every message about it.
@@ -214,16 +212,91 @@ pub enum StoreCmd {
     Ops(ops::OpsCmd),
 }
 
+/// The document of a database command that ran to its end; the binary prints it as JSON or renders its text.
+#[derive(Debug)]
+pub enum Report {
+    Migrate(MigrateDoc),
+    Ops(ops::OpsReport),
+}
+
 impl StoreCmd {
-    pub async fn run(self, store: &Store) -> Result<(), Error> {
+    pub async fn run(self, store: &Store) -> Result<Report, Error> {
         match self {
             StoreCmd::Migrate => {
-                for step in migrations::migrate(store, migrations::Mode::Apply).await? {
+                let steps = migrations::migrate(store, migrations::Mode::Apply).await?;
+                for step in &steps {
                     tracing::info!(engine = %step.engine, version = step.version, name = step.name, "migration applied");
                 }
-                Ok(())
+                Ok(Report::Migrate(MigrateDoc::new(steps)))
             }
-            StoreCmd::Ops(cmd) => cmd.run(store).await,
+            StoreCmd::Ops(cmd) => cmd.run(store).await.map(Report::Ops),
+        }
+    }
+
+    /// The document types of the database commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
+    pub fn documents() -> Vec<Document> {
+        let migrate = Document {
+            name: "migrate",
+            major: 1,
+            schema: || schemars::schema_for!(MigrateDoc),
+        };
+        std::iter::once(migrate)
+            .chain(ops::OpsCmd::DOCUMENTS.iter().copied())
+            .collect()
+    }
+}
+
+/// `bigbrotr.migrate/1`: what one `migrate` applied (docs/spec/cli.md#migrate).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MigrateDoc {
+    // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
+    pub format: MigrateFormat,
+    pub ok: bool,
+    /// The migrations this run applied, in order; empty when nothing was pending.
+    pub applied: Vec<Applied>,
+    /// The last migration of each engine after the run: the last one this binary knows.
+    pub schema: SchemaAfter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum MigrateFormat {
+    #[serde(rename = "bigbrotr.migrate/1")]
+    V1,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Applied {
+    /// `clickhouse` or `postgres`.
+    pub engine: String,
+    pub version: u32,
+    /// The name part of the file, `record` of `0001_record.sql`.
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SchemaAfter {
+    pub clickhouse: u32,
+    pub postgres: u32,
+}
+
+impl MigrateDoc {
+    fn new(steps: Vec<migrations::Step>) -> MigrateDoc {
+        let last = |engine| migrations::list(engine).last().map_or(0, |m| m.version);
+        MigrateDoc {
+            format: MigrateFormat::V1,
+            ok: true,
+            applied: steps
+                .into_iter()
+                .map(|s| Applied {
+                    engine: s.engine.name().to_owned(),
+                    version: s.version,
+                    name: s.name.to_owned(),
+                })
+                .collect(),
+            schema: SchemaAfter {
+                clickhouse: last(Engine::ClickHouse),
+                postgres: last(Engine::Postgres),
+            },
         }
     }
 }

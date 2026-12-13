@@ -19,15 +19,20 @@ with two or more URLs (gates/corpus/endpoints.sh). Per endpoint and run:
             the empty-set message on both, first replies compared
   ws twin   ws://host against wss://host, the same steps 3 and 4 (an endpoint wss://host with no port)
 Run 2 measures each endpoint at least --gap seconds (default 3600) after its run 1.
-Pace: one connection per resolved address at a time, the starts at least 1 s apart, so the two REQs of a pair run one
-after the other on the window that `until` freezes; at most 3 connection starts a second in all; the fixed
-User-Agent; a refused answer (HTTP 429, HTTP 503 with Retry-After, CLOSED rate-limited) ends the endpoint for that
-run. The dial goes to an address resolved once per endpoint and run, and only when every answer is a public address.
-No redirect is followed.
-A local fault is not a relay fault. "No route to host" and "network unreachable" came in bursts from the network of
-the development host itself while several probes ran (measured 2026-12-13, EHOSTUNREACH on three fixed hosts at once):
-such a connection holds every start for 10 s and is made again, twice. An endpoint with no DNS answer, no TCP
-connection or a third such error is measured once more after 2 minutes; the report counts these second chances.
+Pace (DECISIONS.md, "A probe of live relays"): one connection per resolved address at a time, the starts on an
+endpoint at least 1 s apart, so the two REQs of a pair run one after the other on the window that `until` freezes;
+every new IPv4 connection of the probe (to a relay, a second try, a control connect) takes a slot of one pace, at
+least 1 s after the one before; the fixed User-Agent; a refused answer (HTTP 429, HTTP 503 with Retry-After, CLOSED
+rate-limited) ends the endpoint for that run. The dial goes to the addresses resolved once per endpoint and run, and
+only when every answer is a public address: the IPv6 address first, the IPv4 address when that fails at TCP. No
+redirect is followed.
+A local fault is not a relay fault: the IPv4 path of the development host refuses new connections in bursts while
+several probes run (measured 2026-12-13). After an IPv4 connect that fails at TCP, one control connect to 1.1.1.1:443
+takes a slot of the pace; when it fails too, the fault is local: it holds every start for 10 s and the
+connection is made again, twice. An endpoint with no DNS answer, no TCP connection or a third local fault is measured
+once more after 2 minutes; the report counts these second chances. An endpoint that ends on a local fault is not
+measured, never down; with over 5% of the endpoints of a run not measured the report prints NOT VALID and the probe
+exits 1.
 Known answers: a bot path on a catch-all endpoint is an alias of a root or bot reference; /inbox, /chat and /private
 of a haven endpoint (relayForPath of haven's main.go: any other path is the outbox relay) and every path of REAL that
 is not a bot path are separate relays.
@@ -40,15 +45,15 @@ the endpoint is done; a second start goes on where the first stopped. They hold 
 16 hex characters of event ids: no event, no text that a relay sent, and a secret path (SECRET below) only as a hash.
 A signature is not verified: the probe compares id sets.
 """
-import argparse, asyncio, base64, collections, datetime, errno, hashlib, ipaddress, json, os, re, secrets, socket, ssl, struct, subprocess, time
+import argparse, asyncio, base64, collections, contextlib, datetime, errno, hashlib, ipaddress, json, os, re, secrets, socket, ssl, struct, subprocess, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OPTIONS = {"A": (10, 0.9, 0.5), "B": (20, 0.95, 0.3)}  # events on each side, overlap for alias, overlap below which separate
 LIMIT, LAG, NEG_SINCE, PAIRS = 50, 300, 3600, 5        # census.md#alias-test; pairs per endpoint (the issue)
 EMPTY_SET = "6100000200"   # negentropy v1: version 0x61, one range up to infinity (00 00), mode IdList (02), 0 ids
 SPACING, CONNECT_S, ANSWER_S = 1.0, 10, 10             # census.md#pace; estimates
-PARALLEL, ALL_SPACING, AGAIN_S = 32, 0.3, 120          # endpoints at once; between any two starts; the second chance
-LOCAL, HOLD_S = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.EADDRNOTAVAIL), 10  # a fault of this host's network
+PARALLEL, ALL_SPACING, AGAIN_S = 32, 1.0, 120          # endpoints at once; between two IPv4 starts; the second chance
+CONTROL, HOLD_S, NOT_VALID = ("1.1.1.1", 443), 10, 0.05  # the control connect; the hold after a local fault; DECISIONS.md
 MAX_MESSAGE, MAX_BYTES, MAX_DOC = 1 << 20, 8 << 20, 1 << 18
 WORDS = ("alpha anchor beacon bravo charlie cipher delta dynamo echo ember flint foxtrot glyph golf haven hotel india "
          "ivory jade juliet karma kilo lantern lima marble mike nexus november onyx oscar papa prism quartz quebec raven "
@@ -66,7 +71,7 @@ PREFIXES = ("auth-required", "restricted", "rate-limited", "blocked", "error", "
             "payment-required", "mute")
 VALID = lambda r: bool(r) and (r["eose"] or r["n"] > 0 or r["closed"] != "")
 ACCESS = lambda r: (r["auth"], r["closed"])
-DOWN = lambda fail: fail.split(" ")[0] in ("dns", "local", "connect", "connect-timeout", "tls")  # no HTTP answer at all
+DOWN = lambda fail: fail.split(" ")[0] in ("dns", "connect", "connect-timeout", "tls")  # no HTTP answer at all
 
 
 def user_agent():
@@ -144,47 +149,108 @@ class Fail(Exception):
 
 
 class Local(Exception):
-    """A connection that the network of this host refused (LOCAL): not an answer of the relay."""
+    """A connection that the network of this host refused (its control connect failed too): not an answer of the relay."""
 
 
 async def resolve(host, port):
-    """One public address of the host: the dial guard of census.md, every answer checked."""
+    """The addresses to dial, in order: the first public IPv6 address, then the first public IPv4 one. The dial guard
+    of census.md: every answer is checked."""
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
         raise Fail("dns")
-    addrs = sorted({i[4][0] for i in infos}, key=lambda a: (":" in a, a))  # IPv4 first
+    addrs = {i[4][0] for i in infos}
     if not addrs or not all(ipaddress.ip_address(a).is_global for a in addrs):
         raise Fail("blocked-address")
-    return addrs[0]
+    return in_order(addrs)
 
 
-async def connect(scheme, host, port, addr):
-    tls = None
+in_order = lambda addrs: tuple(sorted(a for a in addrs if ":" in a)[:1] + sorted(a for a in addrs if ":" not in a)[:1])
+
+
+async def tcp(addr, port):
+    """One TCP connection: its socket, or the OSError of its failure (ETIMEDOUT after CONNECT_S)."""
+    sock = socket.socket(socket.AF_INET6 if ":" in addr else socket.AF_INET, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    try:
+        async with asyncio.timeout(CONNECT_S):
+            await asyncio.get_running_loop().sock_connect(sock, (addr, port))
+        return sock
+    except BaseException as e:
+        sock.close()
+        if isinstance(e, TimeoutError):
+            raise OSError(errno.ETIMEDOUT, "connect timeout")
+        raise
+
+
+class Dial:
+    """The TCP connections of one endpoint: their starts at least `SPACING` apart, and each IPv4 start (a control
+    connect too) in `v4`, the one pace of the IPv4 connections of the probe."""
+    def __init__(self, v4):
+        self.own, self.v4, self.opens, self.v6_down = Pace(SPACING, v4.clock, v4.sleep), v4, 0, set()
+
+    async def __call__(self, addrs, port):
+        """A socket to the first address that takes it: IPv6 first, IPv4 when that fails at TCP. After an IPv4
+        connect that fails at TCP, a control connect in a slot of the pace says whose fault it was."""
+        await self.own()
+        for addr in [a for a in addrs if (a, port) not in self.v6_down] or addrs:
+            if ":" not in addr:
+                await self.v4()
+            self.opens += 1
+            try:
+                return await TCP(addr, port)
+            except OSError as e:
+                failed = e
+            if ":" in addr and addr != addrs[-1]:
+                self.v6_down.add((addr, port))  # an IPv6 address that fails at TCP: IPv4 for the rest of the run
+            if ":" not in addr:
+                await self.v4()
+                self.opens += 1
+                try:
+                    (await TCP(*CONTROL)).close()
+                except OSError:
+                    raise Local()
+        raise Fail("connect " + errno.errorcode.get(failed.errno, "other"))
+
+
+TCP = tcp  # the self-test puts a fake connect here
+
+
+async def connect(dial, scheme, host, port, addrs):
+    """reader, writer of one connection: TCP by the dial, then TLS for wss and https."""
+    sock, tls = await dial(addrs, port), None
     if scheme in ("wss", "https"):
         tls = ssl.create_default_context()
         tls.set_alpn_protocols(["http/1.1"])
     try:
-        return await asyncio.open_connection(addr, port, ssl=tls, server_hostname=host if tls else None)
+        async with asyncio.timeout(CONNECT_S):
+            return await asyncio.open_connection(sock=sock, ssl=tls, server_hostname=host if tls else None)
     except ssl.SSLError:
+        sock.close()
         raise Fail("tls")
+    except TimeoutError:
+        sock.close()
+        raise Fail("connect-timeout")
     except OSError as e:
-        if e.errno in LOCAL:
-            raise Local()
+        sock.close()
         raise Fail("connect " + errno.errorcode.get(e.errno, "other"))
 
 
-async def upgrade(target, path, agent):
+async def upgrade(dial, target, path, agent):
     """The WebSocket of one URL: (reader, writer). No redirect is followed: any status but 101 is a refusal."""
-    scheme, host, port, addr = target
-    reader, writer = await connect(scheme, host, port, addr)
+    scheme, host, port, addrs = target
+    reader, writer = await connect(dial, scheme, host, port, addrs)
     key = base64.b64encode(os.urandom(16)).decode()
     name = host if port in (80, 443) else "%s:%d" % (host, port)
     writer.write(("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
                   "Sec-WebSocket-Version: 13\r\nUser-Agent: %s\r\n\r\n" % (path or "/", name, key, agent)).encode())
     try:
-        head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
+        async with asyncio.timeout(CONNECT_S):
+            head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
         status = int(head.split(None, 2)[1])
+    except TimeoutError:
+        writer.close()
+        raise Fail("connect-timeout")
     except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError, ValueError, IndexError):
         writer.close()
         raise Fail("protocol")
@@ -229,16 +295,12 @@ async def message(reader, writer, budget):
                 return b"".join(parts).decode("utf-8", "replace")
 
 
-async def talk(target, path, agent, first, last, read):
+async def talk(dial, target, path, agent, first, last, read):
     """One connection: send `first`, give each JSON array to read(msg) until it returns True, send `last`.
     Returns the failure reason ("" for none), the HTTP status of a refused upgrade, and whether it had Retry-After."""
     writer = None
     try:
-        try:
-            async with asyncio.timeout(CONNECT_S):
-                reader, writer = await upgrade(target, path, agent)
-        except TimeoutError:
-            return "connect-timeout", 0, False
+        reader, writer = await upgrade(dial, target, path, agent)
         writer.write(frame(json.dumps(first, separators=(",", ":")).encode()))
         budget = [MAX_BYTES]
         try:
@@ -266,7 +328,7 @@ async def talk(target, path, agent, first, last, read):
             writer.close()
 
 
-async def req(target, path, agent, flt):
+async def req(dial, target, path, agent, flt):
     """One REQ on a fresh connection: the answer classes, the counts and the id prefixes."""
     sub, ids, until = "bb" + secrets.token_hex(4), {}, flt.get("until")
     r = {"fail": "", "http": 0, "eose": False, "closed": "", "auth": False, "notice": 0, "n": 0, "late": 0}
@@ -291,7 +353,7 @@ async def req(target, path, agent, flt):
             return True
         return False
 
-    r["fail"], r["http"], retry = await talk(target, path, agent, ["REQ", sub, flt], ["CLOSE", sub], read)
+    r["fail"], r["http"], retry = await talk(dial, target, path, agent, ["REQ", sub, flt], ["CLOSE", sub], read)
     r["n"], r["ids"] = len(ids), sorted(ids)
     if until and ids:
         r["late"] = sum(t > until for t in ids.values())
@@ -300,7 +362,7 @@ async def req(target, path, agent, flt):
     return r
 
 
-async def neg(target, path, agent, flt):
+async def neg(dial, target, path, agent, flt):
     """Step 4 on one URL: the state of the first reply to NEG-OPEN with the empty set, and its hash."""
     sub, r = "bb" + secrets.token_hex(4), {"state": "none", "hash": "", "len": 0}
 
@@ -311,19 +373,19 @@ async def neg(target, path, agent, flt):
             r["state"] = "err"
         return r["state"] != "none"
 
-    fail = (await talk(target, path, agent, ["NEG-OPEN", sub, flt, EMPTY_SET], ["NEG-CLOSE", sub], read))[0]
+    fail = (await talk(dial, target, path, agent, ["NEG-OPEN", sub, flt, EMPTY_SET], ["NEG-CLOSE", sub], read))[0]
     if r["state"] == "none" and fail:
         r["state"] = fail
     return r
 
 
-async def declares_nip77(target, path, agent):
+async def declares_nip77(dial, target, path, agent):
     """NIP-11 of one URL, with no redirect: does supported_nips hold 77? None when there is no document."""
-    scheme, host, port, addr = target
+    scheme, host, port, addrs = target
     writer = None
     try:
+        reader, writer = await connect(dial, "https" if scheme == "wss" else "http", host, port, addrs)
         async with asyncio.timeout(CONNECT_S):
-            reader, writer = await connect("https" if scheme == "wss" else "http", host, port, addr)
             name = host if port in (80, 443) else "%s:%d" % (host, port)
             writer.write(("GET %s HTTP/1.1\r\nHost: %s\r\nAccept: application/nostr+json\r\nUser-Agent: %s\r\n"
                           "Connection: close\r\n\r\n" % (path or "/", name, agent)).encode())
@@ -389,8 +451,10 @@ def repeats(rec):
 
 
 def host_behaviour(rec):
-    """Step 1 of one endpoint record: catch-all, routes (by path), down, refused."""
+    """Step 1 of one endpoint record: catch-all, routes (by path), down, refused, not_measured (a local fault)."""
     s = rec.get("step1")  # none: the host name did not resolve to public addresses
+    if rec.get("fail") == "local":
+        return "not_measured"
     if not s or DOWN(s["fail"]):
         return "down"
     return "refused" if s["refused"] else "catch-all" if VALID(s) else "routes"
@@ -400,7 +464,7 @@ def path_test(rec, p, option):
     """The path test: step 1, then the content steps. A pair with no answer on either URL has no verdict."""
     verdict, step = content(p, option)
     behaviour = host_behaviour(rec)
-    if verdict == "none" or behaviour in ("down", "refused"):
+    if verdict == "none" or behaviour in ("down", "refused", "not_measured"):
         return "none", ""
     return ("separate", "step1") if behaviour == "routes" else (verdict, step)
 
@@ -416,80 +480,79 @@ def truth(rec, p):
 # ---- one endpoint, one run
 
 class Pace:
-    """Connection starts at least `spacing` seconds apart; `then`: a second pace that each start also waits for."""
-    def __init__(self, spacing, then=None):
-        self.lock, self.last, self.opens, self.spacing, self.then = asyncio.Lock(), 0.0, 0, spacing, then
+    """Connection starts at least `spacing` seconds apart, in the order they ask; clock and sleep: the self-test's."""
+    def __init__(self, spacing, clock=time.monotonic, sleep=asyncio.sleep):
+        self.lock, self.last, self.spacing, self.clock, self.sleep = asyncio.Lock(), float("-inf"), spacing, clock, sleep
 
     async def __call__(self):
         async with self.lock:
-            wait = self.last + self.spacing - time.monotonic()
+            wait = self.last + self.spacing - self.clock()
             if wait > 0:
-                await asyncio.sleep(wait)
-            if self.then:
-                await self.then()
-            self.last, self.opens = time.monotonic(), self.opens + 1
+                await self.sleep(wait)
+            self.last = self.clock()
 
     def hold(self, seconds):
-        self.last = max(self.last, time.monotonic() + seconds - self.spacing)
+        self.last = max(self.last, self.clock() + seconds - self.spacing)
 
 
-async def ask(pace, call, *args):
-    """One connection through the pace. A local fault holds every start for HOLD_S and makes it again, twice."""
+async def ask(dial, call, *args):
+    """One connection by the dial. A local fault holds every IPv4 start for HOLD_S and makes it again, twice."""
     for last in (False, False, True):
-        await pace()
         try:
-            return await call(*args)
+            return await call(dial, *args)
         except Local:
             if last:
                 raise
-            pace.then.hold(HOLD_S)
+            dial.v4.hold(HOLD_S)
 
 
 REFUSED = lambda p: any(r and r["refused"] for r in (p.get("ref"), p["cand"]))
 
 
-async def step3(pace, agent, ref, cand, flt):
+async def step3(dial, agent, ref, cand, flt):
     """Step 3 between two (target, path): the same REQ on both; the reference is asked when the URL answers."""
-    p = {"ref": None, "cand": await ask(pace, req, *cand, agent, flt)}
+    p = {"ref": None, "cand": await ask(dial, req, *cand, agent, flt)}
     if VALID(p["cand"]) and not REFUSED(p):
-        p["ref"] = await ask(pace, req, *ref, agent, flt)
+        p["ref"] = await ask(dial, req, *ref, agent, flt)
     return p
 
 
-async def step4(pace, agent, ref, cand, p, docs):
+async def step4(dial, agent, ref, cand, p, docs):
     """Step 4 on a measured pair. docs: {} per reference, so that its NIP-11 document is fetched once."""
     if "ref" not in docs:
-        docs["ref"] = await ask(pace, declares_nip77, *ref, agent)
+        docs["ref"] = await ask(dial, declares_nip77, *ref, agent)
     p["nip77"] = [docs["ref"], None]
     if docs["ref"]:
-        p["nip77"][1] = await ask(pace, declares_nip77, *cand, agent)
+        p["nip77"][1] = await ask(dial, declares_nip77, *cand, agent)
     if p["nip77"] == [True, True]:
         now = int(time.time())
         window = {"since": now - NEG_SINCE, "until": now - LAG}
-        p["neg"] = [await ask(pace, neg, *side, agent, window) for side in (ref, cand)]
+        p["neg"] = [await ask(dial, neg, *side, agent, window) for side in (ref, cand)]
 
 
-async def endpoint(ep, plan, agent, locks, every_start):
+async def endpoint(ep, plan, agent, locks, v4):
     scheme, _, rest = ep.partition("://")
     host, _, port = rest.partition(":")
     port = int(port or (443 if scheme == "wss" else 80))
     base = {"ep": ep, "ref_class": plan["ref_class"], "haven": plan["haven"]}
     rec = dict(base, pairs=[])
     try:
-        addr = await resolve(host, port)
+        addrs = await resolve(host, port)
     except Fail as f:
         return dict(rec, t=int(time.time()), fail=f.reason, opens=0)
-    target, pace = (scheme, host, port, addr), Pace(SPACING, every_start)
+    target, dial = (scheme, host, port, addrs), Dial(v4)
     open_question = lambda p: "inconclusive" in (content(p, "A")[0], content(p, "B")[0])
-    async with locks.setdefault(addr, asyncio.Lock()):
+    async with contextlib.AsyncExitStack() as held:
+        for addr in sorted(addrs):  # one order for every endpoint: two never wait for each other
+            await held.enter_async_context(locks.setdefault(addr, asyncio.Lock()))
         rec["t"] = int(time.time())
         flt = {"until": rec["t"] - LAG, "limit": LIMIT}
         try:
-            rec["step1"] = await ask(pace, req, target, "/bb-" + secrets.token_hex(8), agent, {"limit": 1})
+            rec["step1"] = await ask(dial, req, target, "/bb-" + secrets.token_hex(8), agent, {"limit": 1})
             stop = rec["step1"]["refused"]
             ref = (target, plan["ref"])
             for key, path, cls in plan["pairs"] if not stop and not DOWN(rec["step1"]["fail"]) else []:
-                p = await step3(pace, agent, ref, (target, path), flt)
+                p = await step3(dial, agent, ref, (target, path), flt)
                 rec["pairs"].append(dict(p, key=key, **{"class": cls}))
                 stop = REFUSED(p)
                 if stop or (VALID(p["cand"]) and not VALID(p["ref"])):
@@ -497,15 +560,15 @@ async def endpoint(ep, plan, agent, locks, every_start):
             docs = {}
             for p, (_, path, _) in zip(rec["pairs"], plan["pairs"]):
                 if open_question(p) and not stop:
-                    await step4(pace, agent, ref, (target, path), p, docs)
+                    await step4(dial, agent, ref, (target, path), p, docs)
             if scheme == "wss" and port == 443 and not stop:
-                twin = (("ws", host, 80, addr), "")
-                rec["ws"] = await step3(pace, agent, (target, ""), twin, flt)
+                twin = (("ws", host, 80, addrs), "")
+                rec["ws"] = await step3(dial, agent, (target, ""), twin, flt)
                 if open_question(rec["ws"]) and not REFUSED(rec["ws"]):
-                    await step4(pace, agent, (target, ""), twin, rec["ws"], docs if plan["ref"] == "" else {})
+                    await step4(dial, agent, (target, ""), twin, rec["ws"], docs if plan["ref"] == "" else {})
         except Local:  # what was measured so far is dropped with it: the second chance measures the endpoint again
-            return dict(base, pairs=[], t=rec["t"], fail="local", opens=pace.opens)
-        rec["opens"] = pace.opens
+            return dict(base, pairs=[], t=rec["t"], fail="local", opens=dial.opens)
+        rec["opens"] = dial.opens
     return rec
 
 
@@ -522,12 +585,12 @@ def load(out, run):
 
 
 async def measure(plans, out, run, agent, not_before):
-    done, gate, locks, every_start = load(out, run), asyncio.Semaphore(PARALLEL), {}, Pace(ALL_SPACING)
+    done, gate, locks, v4 = load(out, run), asyncio.Semaphore(PARALLEL), {}, Pace(ALL_SPACING)
     with open(os.path.join(out, "run%d.jsonl" % run), "a") as f:
         async def once(ep):
             async with gate:
                 try:
-                    return await endpoint(ep, plans[ep], agent, locks, every_start)
+                    return await endpoint(ep, plans[ep], agent, locks, v4)
                 except Exception as e:  # a fault of the probe is a record in the report, not the end of a run of hours
                     return {"ep": ep, "ref_class": plans[ep]["ref_class"], "haven": plans[ep]["haven"], "pairs": [],
                             "t": int(time.time()), "fail": "probe " + type(e).__name__, "opens": 0}
@@ -555,7 +618,7 @@ def report(runs, bots=None):
         times = [r["t"] for r in run.values()]
         lines.append("run %d: %s to %s, endpoints %d, connections %d; a second chance for %d endpoints, %d of them answered" % (
             n, stamp(min(times)) if times else "-", stamp(max(times)) if times else "-", len(run), sum(r["opens"] for r in run.values()),
-            sum("first" in r for r in run.values()), sum("first" in r and host_behaviour(r) != "down" for r in run.values())))
+            sum("first" in r for r in run.values()), sum("first" in r and host_behaviour(r) not in ("down", "not_measured") for r in run.values())))
         lines.append("step 1 run %d: %s" % (n, count(host_behaviour(r) for r in run.values())))
         lines.append("  down, by reason: %s" % count(r.get("fail") or r["step1"]["fail"] for r in run.values() if host_behaviour(r) == "down"))
         routes = [r["step1"] for r in run.values() if host_behaviour(r) == "routes"]
@@ -618,6 +681,11 @@ def report(runs, bots=None):
             content(run[e]["ws"], option)[0] if e in run and "ws" in run[e] else "-" for run in runs) for option in OPTIONS)))
     lines += decision(runs, bots)
     lines.append("pairs_measured %d" % sum(len(pairs(run)) for run in runs))
+    for n, run in enumerate(runs, 1):  # DECISIONS.md, "A probe of live relays": a run with over 5% not measured is run again
+        missing = sum(host_behaviour(r) == "not_measured" for r in run.values())
+        lines.append("not measured run %d: %d of %d endpoints, a local fault" % (n, missing, len(run)))
+        if missing > NOT_VALID * len(run):
+            lines.append("NOT VALID: run %d did not measure over %d%% of its endpoints" % (n, NOT_VALID * 100))
     return lines
 
 
@@ -679,7 +747,7 @@ def decision(runs, bots):
 # ---- the self-test
 
 def self_test():
-    global HOLD_S
+    global HOLD_S, TCP
     side = lambda n, first=0, **kw: dict({"fail": "", "http": 0, "eose": True, "closed": "", "auth": False, "notice": 0, "n": n, "late": 0, "refused": False,
                                           "ids": ["%016x" % i for i in range(first, first + n)]}, **kw)
     p = lambda a, b, **kw: dict({"ref": a, "cand": b, "class": "bot", "key": "/x"}, **kw)
@@ -789,7 +857,7 @@ def self_test():
         assert line in text.splitlines(), (line, text)
     HOLD_S, calls = 0, []
 
-    async def flaky(fails):
+    async def flaky(dial, fails):
         calls.append(fails)
         if len(calls) <= fails:
             raise Local()
@@ -797,14 +865,62 @@ def self_test():
 
     async def asks(fails):
         calls.clear()
-        return await ask(Pace(0, Pace(0)), flaky, fails)
+        return await ask(Dial(Pace(0)), flaky, fails)
     assert asyncio.run(asks(2)) == "answer" and len(calls) == 3, "a local fault is made again, twice"
     try:
         asyncio.run(asks(3))
         raise AssertionError("a third local fault ends the endpoint")
     except Local:
         pass
-    assert host_behaviour({"ep": "wss://h", "pairs": [], "fail": "local"}) == "down"
+    assert host_behaviour({"ep": "wss://h", "pairs": [], "fail": "local"}) == "not_measured"
+    # The pace, by a clock of the test: the time moves only when a pace sleeps. 3 endpoints dial at once: one with
+    # both families whose IPv6 address fails at TCP, one whose IPv4 address fails at TCP (a control connect follows),
+    # one that answers; then one whose control connect fails too.
+    now, started = [0.0], []
+
+    async def sleep(seconds):
+        now[0] += seconds
+        await asyncio.sleep(0)
+
+    async def fake_tcp(addr, port):
+        started.append((now[0], addr))
+        await asyncio.sleep(0)
+        if addr in ("2001:db8::1", "192.0.2.2", "192.0.2.4") or (addr == CONTROL[0] and any(a == "192.0.2.4" for _, a in started)):
+            raise OSError(errno.ECONNREFUSED, "refused")
+        return socket.socket()
+
+    async def dials(v4):
+        async def one(addrs):
+            try:
+                (await Dial(v4)(addrs, 443)).close()
+                return "connected"
+            except Fail as f:
+                return f.reason
+        return await asyncio.gather(*(one(a) for a in (("2001:db8::1", "192.0.2.1"), ("192.0.2.2",), ("192.0.2.3",))))
+    TCP, v4 = fake_tcp, Pace(ALL_SPACING, lambda: now[0], sleep)
+    assert asyncio.run(dials(v4)) == ["connected", "connect ECONNREFUSED", "connected"], started
+    ipv4 = [t for t, a in started if ":" not in a]
+    assert len(ipv4) == 4 and all(b - a >= 1.0 for a, b in zip(ipv4, ipv4[1:])), started
+    assert [a for _, a in started if a in ("2001:db8::1", "192.0.2.1")] == ["2001:db8::1", "192.0.2.1"], "IPv6 first"
+    assert in_order({"192.0.2.9", "192.0.2.1", "2001:db8::2", "2001:db8::1"}) == ("2001:db8::1", "192.0.2.1")
+    assert [a for _, a in started].index(CONTROL[0]) > [a for _, a in started].index("192.0.2.2"), "a control follows"
+    try:
+        asyncio.run(Dial(v4)(("192.0.2.4",), 443))
+        raise AssertionError("a failed control connect makes the fault local")
+    except Local:
+        pass
+    TCP = tcp
+    local = lambda i: {"ep": "wss://l%d.example" % i, "ref_class": "root", "haven": False, "pairs": [], "t": 100, "fail": "local", "opens": 2}
+    for bad, valid in ((3, False), (2, True)):  # 6% and 4% of 50 endpoints not measured
+        run = dict({"wss://c%d.example" % i: one("wss://c%d.example" % i, catch, 100) for i in range(50 - bad)},
+                   **{"wss://l%d.example" % i: local(i) for i in range(bad)})
+        text = report([run, {}])
+        assert "step 1 run 1: catch-all %d, not_measured %d" % (50 - bad, bad) in text and "  down, by reason: none" in text, text
+        assert "not measured run 1: %d of 50 endpoints, a local fault" % bad in text, text
+        assert any(line.startswith("NOT VALID") for line in text) != valid, (bad, text)
+    # A local fault again after the second chance is not an answer.
+    text = report([{"wss://l.example": dict(local(0), ep="wss://l.example", first="local")}, {}])
+    assert any(line.endswith("a second chance for 1 endpoints, 0 of them answered") for line in text), text
     data = b"x" * 70000
     for body in (b"", b"hello", b"y" * 300, data):
         f = frame(body)
@@ -812,7 +928,7 @@ def self_test():
         at = 2 + (2 if n == 126 else 8 if n == 127 else 0)
         mask = f[at:at + 4]
         assert f[0] == 0x81 and f[1] & 0x80 and bytes(b ^ mask[i % 4] for i, b in enumerate(f[at + 4:])) == body
-    print("self-test ok: verdicts of A and B, step 1, known answers, URL rules, classes, selection, the report, the replay of the decision, local faults, frames")
+    print("self-test ok: verdicts of A and B, step 1, known answers, URL rules, classes, selection, the report, the replay of the decision, local faults, the pace, not measured, frames")
 
 
 def main():
@@ -840,7 +956,10 @@ def main():
             await measure(plans, opt.out, 1, user_agent(), {})
             await measure(plans, opt.out, 2, user_agent(), {e: r["t"] + opt.gap for e, r in load(opt.out, 1).items()})
         asyncio.run(both())
-    print("\n".join(report([load(opt.out, 1), load(opt.out, 2)], listed and bot_urls(listed))))
+    lines = report([load(opt.out, 1), load(opt.out, 2)], listed and bot_urls(listed))
+    print("\n".join(lines))
+    if any(line.startswith("NOT VALID") for line in lines):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

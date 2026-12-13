@@ -44,24 +44,31 @@ fn class_table() {
     assert_eq!(Refusal::from_notice("error: bad filter", false), None);
 }
 
-/// `wait_s` without spread, and `until_ms` inside ±20% of it, for the lowest, middle and highest spread.
+/// `wait_s` without spread, and `until_ms` inside ±20% of it, for the lowest, middle and highest spread. The spread
+/// is in thousandths of the wait: its ends move the pause end by exactly -20% and +20%, half of it by ±10%, and a
+/// value outside is clamped to the nearer end.
 fn check(refusal: Refusal, own: Option<u32>, prev: u32, expected_s: u32) {
     let now = 1_765_000_000_000_i64;
     let wait_ms = i64::from(expected_s) * 1000;
-    for spread in [-SPREAD_PERMILLE, 0, SPREAD_PERMILLE, i32::MIN, i32::MAX] {
+    for (spread, tenths) in [
+        (-SPREAD_PERMILLE, 8),
+        (-SPREAD_PERMILLE / 2, 9),
+        (0, 10),
+        (SPREAD_PERMILLE / 2, 11),
+        (SPREAD_PERMILLE, 12),
+        (i32::MIN, 8),
+        (i32::MAX, 12),
+    ] {
         let pause = Pause::next(refusal, own, prev, now, spread);
         assert_eq!(
             pause.wait_s, expected_s,
             "{refusal:?} own {own:?} prev {prev}"
         );
-        let off = pause.until_ms - now;
-        assert!(
-            off >= wait_ms * 8 / 10 && off <= wait_ms * 12 / 10,
-            "{refusal:?} own {own:?} prev {prev} spread {spread}: {off} ms"
+        assert_eq!(
+            pause.until_ms - now,
+            wait_ms * tenths / 10,
+            "{refusal:?} own {own:?} prev {prev} spread {spread}"
         );
-        if spread == 0 {
-            assert_eq!(off, wait_ms);
-        }
     }
 }
 
