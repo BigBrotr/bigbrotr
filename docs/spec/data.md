@@ -499,11 +499,13 @@ CREATE TABLE bigbrotr.relay_state_log (
   round_outcome Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3,
                       'refused' = 4, 'unknown' = 5) CODEC(LZ4), -- outcome of the round that wrote the row ('' when no round did)
   alias_of   UInt32 CODEC(LZ4),            -- 0 unless to_state = 'alias'
-  reason     LowCardinality(String) CODEC(LZ4), -- e.g. 'validated', 'alias-test', 'down-7d', 'refused-30d', 'relay-block', 'round'
+  reason     LowCardinality(String) CODEC(LZ4), -- e.g. 'validated', 'alias-test', 'down-7d', 'refused-30d', 'relay-block', 'round'; with round 0 only the reasons listed below
   round      UInt32 CODEC(LZ4)             -- 0 when not from a census round
 ) ENGINE = MergeTree ORDER BY (relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
+
+A `relay_state_log` row that no census round wrote (`round` 0) has one of these reasons, and no other: `validated` (validation passed), `alias-test` and `alias-retest` (the census's alias decisions), `relay-block` and `relay-unblock` (the CLI), `operator` (`relay alias`), `listed` (a URL of a `[collect] relays` list, [census.md#scope](census.md#scope)), `import:<id>` (the starting state of an imported address, [#import](#import)). Why closed: the life-cycle check of the census ([EXIT v0.3](../EXIT.md#v0.3) row 11) computes the state again from the `checks` rows and cannot compute these rows, so it takes only them as given; a census rule must not hide behind round 0.
 
 A relay is a canonical URL with its path, so two addresses on one host can be two relays. An alias is a `relay` row with `state = 'alias'`: an address proved to be a copy of another relay on the same scheme, host and port. It keeps its registry row and its own sightings (imported ones, and those written before the alias decision), but it is never connected and never measured after the decision; reads count its rows under its canonical relay ([#canonical](#canonical)). A candidate is not a relay: it lives in the PostgreSQL table `candidate` and has no relay id ([#postgresql](#postgresql)). The URL rules, the alias test and the life cycle are in [census.md](census.md). `relay_state_log` keeps every change with its date, so an analysis can split at the moment an address became an alias or a relay again. It also keeps every change of the round outcome (`answered`, `limited`, `failed`, `refused`, `unknown`, [census.md#health-evidence](census.md#health-evidence)) with the reason `round`; such a row repeats the current state and health (`from_state` = `to_state`). The outcome of a row holds until the next row of the relay, so the intervals give reachable, `limited`, unreachable, refused and unknown time; a reader cuts them by the `rounds` slices, because time outside every slice is not judged. The census writes the PostgreSQL row in the transaction of the change and the ClickHouse copy after it; `reconcile` copies missing rows. A `relay` row lost in PostgreSQL is rebuilt from `relays` (identity and discovery columns) and the latest `relay_state_log` row (state, health, `alias_of`, `state_at`). Why the discovery columns are in the copy: they are census facts that no job can compute again, and only ClickHouse is the record.
 
@@ -545,7 +547,8 @@ Every read applies it the same way: `dictGetOrDefault('bigbrotr.canon', 'canonic
 
 1. the last reload is at least 7 days old (start value);
 2. an import that brought alias decisions has ended ([#import](#import));
-3. the user asks for it with `bigbrotr maintain rebuild` of a relay statistics table ([cli.md#rebuild](cli.md#rebuild)).
+3. the user asks for it with `bigbrotr maintain rebuild` of a relay statistics table ([cli.md#rebuild](cli.md#rebuild));
+4. `bigbrotr relay alias` changed the registry since the last reload ([cli.md#relay](cli.md#relay)): an operator decision is rare and takes effect at the next day pass.
 
 A reload writes the changed rows with version V + 1, runs `SYSTEM RELOAD DICTIONARY bigbrotr.canon`, and starts the rebuild of every statistics table that has a relay column, with a new epoch ([statistics.md#rebuild](statistics.md#rebuild)). The record views switch at the reload; each statistics table switches when its rebuild swaps in. While changes wait, every surface that shows a relay number says "relay map: N changes pending since T". Why batched: a rebuild of the relay tables takes hours at 10 G events (estimate, [statistics.md#rebuild](statistics.md#rebuild)), and alias changes come in bursts (the first census pass, an import).
 
@@ -941,7 +944,7 @@ CREATE TABLE relay (
   recheck_at        timestamptz,               -- next alias test or dormant check
   secret_path       boolean NOT NULL DEFAULT false,  -- never published
   discovered_at     timestamptz NOT NULL,
-  discovered_source text NOT NULL,             -- seed | event | nip66 | directory:<name> | operator | import:<source>
+  discovered_source text NOT NULL,             -- seed | event | nip66 | directory:<name> | operator | import:<id>
   discovered_from   bytea,                     -- id of the first source event; NULL for seed, operator, directory
   last_mentioned_at timestamptz
 );
@@ -1756,7 +1759,7 @@ A stage settles an item with fast checks only: the gate, a load test on replay, 
 | `samples`: columns, key, partition, codecs ([#samples](#samples)) | v0.3 close | v1.0 tag | `schema::tables_match_data_md`; the `samples::*` tests | the 72 h and 7-day runs | the input of the id checks and of deletion compliance; rows lost cannot be asked again |
 | Codecs and index granularity of `events`, `sightings`, `sessions` | v0.3 close | v1.0 tag | the codec table on the test corpus (measured, [#codecs](#codecs)) | sessions bytes per day in the 72 h run | a codec change rewrites the parts |
 
-**The settled DDL in code.** The test `schema::tables_match_data_md` (crate `bigbrotr-store`) builds the tables with the migrations and compares every column, type, key, enum value and partition expression with the DDL of this file. The test `schema::frozen_ddl_hash` holds three pinned SHA-256 values: one over the logical items, pinned at the v0.2 close, one over the physical items, pinned at the v0.3 close, and one over the census tables, `transitions` and `retention`, pinned at the v0.5 close ([../EXIT.md#v0.5](../EXIT.md#v0.5) row 9). A pull request that changes a settled item in both the migrations and this file still fails, because the pinned value differs; only the plan pull request that decides the change updates the pinned value. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) leaves the pinned items as they are. Both tests pass at the v0.2 close with the logical hash ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 7, `tests/acceptance/v0.2-settled.sh`) and at the v0.3 close with both hashes ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 8), and stay in the gate after it.
+**The settled DDL in code.** The test `schema::tables_match_data_md` (crate `bigbrotr-store`) builds the tables with the migrations and compares every column, type, key, enum value and partition expression with the DDL of this file. The test `schema::frozen_ddl_hash` holds three pinned SHA-256 values: one over the logical items, pinned at the v0.2 close, one over the physical items, pinned at the v0.3 close, and one over the census tables, `transitions` and `retention`, pinned at the v0.5 close ([../EXIT.md#v0.5](../EXIT.md#v0.5) row 9). A pull request that changes a settled item in both the migrations and this file still fails, because the pinned value differs; only the plan pull request that decides the change updates the pinned value. A failure of `frozen_ddl_hash` names the pinned set that differs by the word `logical`, `physical` or `census`; a failure of `tables_match_data_md` names the table and the column. Why: the held-out settled scripts break one table on purpose and check that the right test fails for the right reason. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) leaves the pinned items as they are. Both tests pass at the v0.2 close with the logical hash ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 7, `tests/acceptance/v0.2-settled.sh`) and at the v0.3 close with both hashes ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 8), and stay in the gate after it.
 
 Items with their own settle time, frozen at v1.0 too:
 
