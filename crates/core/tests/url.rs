@@ -198,6 +198,16 @@ mod url {
         assert!(u.secret_path());
     }
 
+    #[test]
+    fn vector_r11_letters_and_digits_token_path() {
+        let u = ok("wss://nwc.example.com/k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad");
+        assert_eq!(
+            u.as_str(),
+            "wss://nwc.example.com/k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad"
+        );
+        assert!(u.secret_path());
+    }
+
     // Paths the vector table does not reach.
 
     #[test]
@@ -299,6 +309,13 @@ mod url {
         assert!(secret(&format!("x/{}", "aZ9_-".repeat(8))));
         assert!(!secret(&"aZ9_-".repeat(8)[1..]));
         assert!(!secret(&format!("{}.", "a".repeat(40))));
+        // The third form: 20 or more letters and digits, at least one of each.
+        assert!(secret(&format!("{}9", "a".repeat(19))));
+        assert!(secret(&format!("Z{}", "1".repeat(19))));
+        assert!(!secret(&format!("{}9", "a".repeat(18))));
+        assert!(!secret(&"z".repeat(39)));
+        assert!(!secret(&"1".repeat(31)));
+        assert!(!secret(&format!("{}-9", "a".repeat(20))));
     }
 
     // The address table of census.md#dial-guard.
@@ -528,6 +545,30 @@ mod url {
             .filter_map(|u| canonical(u).err().map(|e| format!("{u}: {e}")))
             .collect();
         assert_eq!(rejected, Vec::<String>::new());
+    }
+
+    /// The fixture is public: each segment that R11 marks secret must be the SHA-256 hex of the token, never the
+    /// token. A change of R11 that catches more fails here until the fixture is made again with the same predicate.
+    #[test]
+    fn corpus_holds_no_clear_secret() {
+        let text = workspace_file("tests/data/corpus-urls.txt");
+        let sha256_hex =
+            |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let clear: Vec<usize> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.starts_with('#'))
+            .filter(|(_, l)| {
+                let u = ok(l);
+                u.secret_path()
+                    && u.path().split('/').any(|s| {
+                        !sha256_hex(s) && ok(&format!("wss://h.example/{s}")).secret_path()
+                    })
+            })
+            .map(|(i, _)| i + 1)
+            .collect();
+        // Line numbers only: a failure must not print a token.
+        assert_eq!(clear, Vec::<usize>::new());
     }
 
     /// One of `valid` nine times in ten, else one of `invalid`: most inputs reach the later rules.
