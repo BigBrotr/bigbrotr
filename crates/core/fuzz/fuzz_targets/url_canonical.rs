@@ -1,0 +1,27 @@
+//! `url_canonical` (docs/spec/code.md#fuzz): canonical(canonical(u)) == canonical(u); no userinfo, query or
+//! fragment is accepted; no special address is accepted.
+#![no_main]
+
+use bigbrotr_core::url::{blocked, canonical};
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|data: &[u8]| {
+    let Ok(input) = std::str::from_utf8(data) else {
+        return;
+    };
+    let Ok(u) = canonical(input) else {
+        return;
+    };
+    assert_eq!(canonical(u.as_str()).as_ref(), Ok(&u), "{input:?}");
+    let (_, rest) = u.as_str().split_once("://").expect("a scheme");
+    let authority = rest.split('/').next().unwrap_or_default();
+    assert!(!authority.contains('@'), "userinfo: {u}");
+    assert!(!u.as_str().contains(['?', '#']), "query or fragment: {u}");
+    assert_ne!(u.host(), "localhost");
+    if let Some(ip) = u.ip() {
+        assert_eq!(blocked(ip), None, "special address: {u}");
+    }
+    // The literal address is the host itself, so the check above sees every address the URL names.
+    let host = u.host().trim_start_matches('[').trim_end_matches(']');
+    assert_eq!(host.parse().ok(), u.ip(), "{u}");
+});

@@ -1,13 +1,13 @@
 //! The types that cross lanes: the event, its parsing and verification, the admitted copy, the session status, byte permits, the refused class, canonical URLs. No I/O, not async.
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
-use idna as _;
 use schemars as _;
 
 mod event;
 pub mod permit;
 pub mod refusal;
 pub mod session;
+pub mod url;
 pub mod verify;
 
 pub use event::{Parsed, parse};
