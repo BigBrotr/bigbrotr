@@ -19,8 +19,9 @@ ACC_NAME=v0.3-smallmem
 need jq git
 f=$(report loadtest "--memory 6GB --relays seeds:20 --rows 1,3,4,7")
 [ "$(jq -r .format "$f")" = loadtest/1 ] || acc_fail "$f is not loadtest/1"
-{ [ "$(jq -r .setup.memory "$f")" = 6GB ] && [ "$(jq -r .setup.relays "$f")" = 20 ]; } \
-  || acc_fail "$f: setup is not memory 6GB with 20 relays"
+# setup.relays as in its bigbrotr.toml (docs/spec/code.md#load-report): the 20 URLs that init wrote, or seeds:20.
+{ [ "$(jq -r .setup.memory "$f")" = 6GB ] && jq -e '.setup.relays | . == 20 or . == "20" or . == "seeds:20" or (type == "array" and length == 20)' "$f" > /dev/null; } \
+  || acc_fail "$f: setup is not memory 6GB with 20 relays (20 or seeds:20)"
 m() { measure "$f" "$@"; }
 bw=$(jq -r '.setup.bandwidth_bytes_s // empty' "$f" | awk '/^[0-9.]+$/ { print $1 / 1e6 }')
 [ -n "$bw" ] || acc_fail "$f: setup.bandwidth_bytes_s is missing or not a number: row 3's history range is a share of the bandwidth of the 6GB bigbrotr.toml"

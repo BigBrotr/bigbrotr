@@ -50,7 +50,7 @@ set -eu
 ACC_NAME=v0.3-restore
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker "docker compose" jq
+need docker "docker compose" jq gh git sha256sum comm
 ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/restore}
 candidate ""
 trap down_all EXIT
@@ -100,6 +100,12 @@ miss=$(LC_ALL=C comm -23 "$a/parts.want" "$a/parts.manifest" | head -n 5 | tr '\
 jq -r '.postgres[].table | sub("^[^.]*[.]"; "")' "$manifest" | LC_ALL=C sort -u > "$a/pg.manifest"
 miss=$(LC_ALL=C comm -23 "$a/pg.want" "$a/pg.manifest" | head -n 5 | tr '\n' ',')
 [ -z "$miss" ] || acc_fail "BACKUP.json leaves out PostgreSQL tables of the old host: $miss"
+# Row 18 relies on this drill for the `samples` rows. A spot check writes them only when a session ends with a claim
+# to test (a walk's empty page, a NIP-77 session; docs/spec/data.md#samples, docs/spec/collect.md#spot-checks), which 10
+# minutes of collect may not reach: the script prints what BACKUP.json holds, and compares it with the rest.
+sr=$(jq '[.tables[] | select(.table == "samples") | .rows] | add // 0' "$manifest")
+if [ "$sr" -gt 0 ] 2> /dev/null; then echo "$ACC_NAME: BACKUP.json holds $sr samples rows (row 18): compared below, partition by partition"
+else echo "$ACC_NAME: BACKUP.json holds no samples row: no spot check ran in the 10 minutes, so this run does not show row 18's samples clause"; fi
 echo "$ACC_NAME: BACKUP.json names the $(grep -c . "$a/parts.want") partitions and $(grep -c . "$a/pg.want") PostgreSQL tables of the old host"
 cut=$(jq -r '.epoch.ins // empty' "$manifest")
 echo "$cut" | grep -qxE '[0-9]+' || acc_fail "BACKUP.json has no epoch.ins (the insert day of the cut)"
@@ -183,7 +189,7 @@ odd=$(ch "$b" "SELECT count(), countIf(ins < $cut OR (created_at, id) IN (SELECT
 [ "$(echo "$odd" | cut -f1)" = $((phys - vis)) ] || acc_fail "masked events on B: $(echo "$odd" | cut -f1) with _row_exists 0, $((phys - vis)) by the counts"
 [ "$(echo "$odd" | cut -f2)" = 0 ] \
   || acc_fail "$(echo "$odd" | cut -f2) masked events on B are no orphans (ins before the cut $cut, or a restored sighting)"
-jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > "$b/manifest-pg.txt"
+jq -r '.postgres[] | "\(.table | sub("^[^.]*[.]"; "")) \(.rows)"' "$manifest" > "$b/manifest-pg.txt"
 while read -r t want; do
   got=$(pg "$b" "SELECT count(*) FROM \"$t\"") || acc_fail "count of PostgreSQL $t on B failed"
   case $t in

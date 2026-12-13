@@ -37,7 +37,13 @@
 #   those samples; "each" sample: a sample with no credit_ratio, or more than 15 s with no sample (so a 10 s tick with
 #   no sample) in that part of a window before RUN_END, is a missed sample and fails; the script prints each;
 # - free disk above the history guard: in every sample both status/1 `disk.free_bytes` and the free bytes that `df`
-#   gives for the ClickHouse data folder (BIGBROTR_DATA/clickhouse) are above `disk.history_stop_bytes`;
+#   gives for the ClickHouse data folder (BIGBROTR_DATA/clickhouse) are above the larger of status/1
+#   `disk.history_stop_bytes` and the guard that the script computes by the rule of docs/spec/flow.md#disk: 5/3 x
+#   `disk_free_min` of `[resources]` in STAGING/bigbrotr.toml; "auto" (also when the key is absent) = max(10 GB,
+#   1.2 x the largest partition of a record table: its own SQL on system.parts in each sample, the bytes on disk of
+#   the active parts of each partition of each table of `bigbrotr` with storage policy `record`); a size
+#   (docs/spec/config.md#resources units, GB = 10^9) as written; a percent of the size of the volume (`df`); "0" (no
+#   limit) gives 0. A sample with no value it needs fails;
 # - history at least 90% of `bandwidth` while work is left, else a stage named (docs/spec/flow.md#status), judged per
 #   one-minute window between two one-minute samples (both ends are its samples). A sample says work is left when
 #   status/1 `relays.history_done` is below `relays.history` or `governor.wanted` is above 0 (the words of
@@ -55,10 +61,11 @@
 #   rx bytes of all interfaces but lo of the network namespace of collect (/proc/<pid>/net/dev from the host; no
 #   permessage-deflate, docs/spec/collect.md, so the wire carries at least the counted bytes); a counter that counts
 #   bytes that never came over the wire fails; a missed rx sample fails the window;
-# - each fired alert has its fix: every alert in status/1 has its `fix`; every alert_state row firing, or with since
-#   or resolved_at since RUN_START (so a short one between two samples too), has a fix (from status/1, else from the
-#   rule of docs/spec/flow.md#alerts); the script prints each, for its cause in the Close comment; a HistoryCreditZero
-#   in alert_state for the run needs its `status --why credit` text;
+# - each fired alert has its fix: every alert in status/1 has its `fix`; every alert of the run has a fix (from
+#   status/1, else from the rule of docs/spec/flow.md#alerts): each alert_state row that the start mode copied at
+#   RUN_END firing, or with since or resolved_at since RUN_START (so a short one between two samples too; the copy, so
+#   a later firing on staging does not hide it), and each alert name that a status sample recorded; the script prints
+#   each, for its cause in the Close comment; a HistoryCreditZero of the run needs its `status --why credit` text;
 # - reported, no pass value: refusals per software family from the `checks` rows (oracle.py refusal), the shares of
 #   the sessions since RUN_START that are `refused` and `inconsistent` per family, and the broad-filter flags per family.
 # row 11, the census in the run (relay_state_log read in PostgreSQL, its authority: docs/spec/data.md#relays):
@@ -69,10 +76,15 @@
 #   docs/spec/census.md#life-cycle (oracle.py check-states): health, round outcome, and the state changes down-7d,
 #   refused-30d and the return of a dormant relay to active;
 # - new connections per relay and UTC clock hour from the `open` rows of `checks` (census and collect) at most 12,
-#   per host at most 60 (docs/spec/collect.md: the budget hours are UTC clock hours);
+#   per host at most 60 (docs/spec/collect.md: the budget hours are UTC clock hours). The first and the last clock
+#   hour of the run are cut by RUN_START and RUN_END. The first counts whole (its opens before RUN_START too) when the
+#   collect and census containers of RUN_START started before it began; the last counts whole (its opens after RUN_END
+#   too) when the hour has ended and collect and census are still the containers of RUN_START, not restarted. Else
+#   the script counts the part of the hour in the run and prints the hour as cut, not judged whole;
 # - connections that write no `checks` row, counted from the counter bb_net_connections_opened_total of collect
 #   and census (copied at the start and at RUN_END) less the `open` rows in [RUN_START, RUN_END): the script prints the
-#   number (a failed scrape fails the row);
+#   number (a failed scrape fails the row); a restart resets a counter, so when the collect or census container, its
+#   start time or its RestartCount at RUN_END differs from RUN_START it prints "restarted: not counted" in place of the number;
 # - reported: the relay_state_log rows since RUN_START in PostgreSQL and in its ClickHouse copy.
 # Tools: docker, docker compose, jq, curl, python3, awk, df, git.
 set -eu
@@ -122,6 +134,26 @@ ch_free() {
   case $d in /*) ;; *) d="$STAGING/${d#./}" ;; esac
   df -B1 --output=avail "$d/clickhouse" | tail -n 1 | tr -d ' '
 }
+# ch_size: the size in bytes of that file system (for a percent of disk_free_min).
+ch_size() {
+  d=$(sed -n 's/^BIGBROTR_DATA=//p' "$STAGING/.env" | tail -n 1)
+  case $d in /*) ;; *) d="$STAGING/${d#./}" ;; esac
+  df -B1 --output=size "$d/clickhouse" | tail -n 1 | tr -d ' '
+}
+# largest_part: the bytes on disk of the largest partition of a record table (docs/spec/flow.md#disk).
+largest_part() {
+  ch "$STAGING" "SELECT max(b) FROM (SELECT table, partition_id, sum(bytes_on_disk) AS b FROM system.parts
+    WHERE database = 'bigbrotr' AND active
+      AND table IN (SELECT name FROM system.tables WHERE database = 'bigbrotr' AND storage_policy = 'record')
+    GROUP BY table, partition_id)"
+}
+# mark SERVICE: "<service> <container> <StartedAt, Unix s> <RestartCount>" of a staging service, or nothing.
+mark() {
+  c=$(cid "$1") || c=""
+  [ -n "$c" ] || return 1
+  printf '%s %s %s %s\n' "$1" "$c" "$(date -d "$(docker inspect -f '{{.State.StartedAt}}' "$c")" +%s)" \
+    "$(docker inspect -f '{{.RestartCount}}' "$c")"
+}
 
 if [ "${1:-}" = start ]; then
   test -s "$STAGING/compose.yaml" || acc_fail "no staging stack in $STAGING (docs/spec/deploy.md#staging)"
@@ -133,6 +165,7 @@ if [ "${1:-}" = start ]; then
   c=$(cid census); [ -n "$c" ] || acc_fail "census does not run in $STAGING"
   [ "$(revision "$c")" = "$(cat "$RUN_LOG/RUN_COMMIT")" ] || acc_fail "census runs another build than collect"
   run_marks "$RUN_LOG" "$STAGING" collect clickhouse
+  { mark collect && mark census; } > "$RUN_LOG/marks.start" || acc_fail "the containers of collect and census cannot be read"
   active_ids > "$RUN_LOG/active.start"
   conns > "$RUN_LOG/conns.start" || true
   nohup python3 "$ORACLE" listen --count 5 --seconds 3600 --out "$RUN_LOG/oracle" > "$RUN_LOG/oracle.out" 2>&1 &
@@ -144,8 +177,10 @@ if [ "${1:-}" = start ]; then
       t=$(date +%s)
       st=$(bbs status --json 2> /dev/null || echo '{}')
       hb=$(history_bytes || true); ht=$(date +%s%3N); rx=$(collect_rx || true)
-      echo "$st" | jq -c --argjson t "$t" --arg df "$(ch_free || echo null)" --arg hb "$hb" --arg ht "$ht" --arg rx "$rx" '{t: $t,
+      echo "$st" | jq -c --argjson t "$t" --arg df "$(ch_free || echo null)" --arg hb "$hb" --arg ht "$ht" --arg rx "$rx" \
+          --arg size "$(ch_size || echo null)" --arg part "$(largest_part || echo null)" '{t: $t,
         free: .disk.free_bytes, df: ($df | tonumber? // null), guard: .disk.history_stop_bytes,
+        size: ($size | tonumber? // null), part: ($part | tonumber? // null),
         dedupe: .roles.collect.ingest.dedupe_hit_ratio, repeated: .roles.collect.ingest.repeated_bodies_ratio,
         history: .roles.collect.relays.history, done: .roles.collect.relays.history_done,
         wanted: .roles.collect.governor.wanted, neck: (.roles.collect.bottleneck // "missing"),
@@ -170,6 +205,15 @@ if [ "${1:-}" = start ]; then
   python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN_LOG/RUN_END"
   active_ids > "$RUN_LOG/active.end"
   conns > "$RUN_LOG/conns.end" || true
+  { mark collect && mark census; } > "$RUN_LOG/marks.end" || : > "$RUN_LOG/marks.end"
+  # alert_state at RUN_END (docs/spec/flow.md#alerts): the rows of the run, firing now or with since or resolved_at
+  # since RUN_START; a firing after RUN_END would move since.
+  start=$(cat "$RUN_LOG/RUN_START")
+  pg "$STAGING" "SELECT alert, state, coalesce(to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '-'),
+                        coalesce(to_char(resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '-')
+                 FROM alert_state WHERE alert != 'heartbeat'
+                   AND (state = 'firing' OR since >= to_timestamp($start / 1000.0) OR resolved_at >= to_timestamp($start / 1000.0))
+                 ORDER BY alert" > "$RUN_LOG/alert_state.tmp" && mv "$RUN_LOG/alert_state.tmp" "$RUN_LOG/alert_state.end"
   exit 0
 fi
 
@@ -214,16 +258,18 @@ if [ -s "$RUN_LOG/shares.bad" ]; then head -n 5 "$RUN_LOG/shares.bad" >&2; acc_f
 
 python3 "$ORACLE" check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540 || acc_fail "the live oracle on 5 relays"
 
-# Each fired alert: every alert_state row (docs/spec/flow.md#alerts) firing now, or with since or resolved_at since
-# RUN_START, so an alert that fired and resolved between two status samples counts too. Its fix: the one status/1
+# Each fired alert: every alert_state row (docs/spec/flow.md#alerts) of the copy at RUN_END, firing then, or with since
+# or resolved_at since RUN_START, so an alert that fired and resolved between two status samples counts too; and
+# every alert name of a status sample. Its fix: the one status/1
 # showed in a sample, else the Fix column of the rule in docs/spec/flow.md#alerts of the commit under test (the gate
 # test alerts::every_rule_has_fix_and_anchor holds the code to it).
 jq -s -e 'all(.[].alerts[]?; (.fix | length) > 0)' "$RUN_LOG/status.jsonl" > /dev/null || acc_fail "status/1 showed an alert without its fix"
-pg "$STAGING" "SELECT alert, state, coalesce(to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '-'),
-                      coalesce(to_char(resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '-')
-               FROM alert_state WHERE alert != 'heartbeat' AND coalesce(since < to_timestamp($end / 1000.0), true)
-                 AND (state = 'firing' OR since >= to_timestamp($start / 1000.0) OR resolved_at >= to_timestamp($start / 1000.0))
-               ORDER BY alert" > "$RUN_LOG/alerts.txt" || acc_fail "alert_state cannot be read"
+test -e "$RUN_LOG/alert_state.end" || acc_fail "no $RUN_LOG/alert_state.end: the start mode did not copy alert_state at RUN_END"
+# alerts.txt: the copy, then each alert name of a status sample that the copy does not hold.
+{ cat "$RUN_LOG/alert_state.end"
+  jq -r -s '[.[].alerts[]?.name] | unique | .[]' "$RUN_LOG/status.jsonl" | while read -r n; do
+    awk -v n="$n" '$1 == n { f = 1 } END { exit !f }' "$RUN_LOG/alert_state.end" || echo "$n status/1 - -"
+  done; } > "$RUN_LOG/alerts.txt" || acc_fail "the alerts of the run cannot be listed"
 git show "$(sha):docs/spec/flow.md" | awk -F '|' '/^\| Alert \| Severity/ { f = 1; next } f && /^\| `/ { a = $2; gsub(/[` ]/, "", a); x = $6
   gsub(/^ +| +$/, "", x); print a "\t" x; next } f && !/^\|/ { exit }' > "$RUN_LOG/alert-rules.tsv"
 test -s "$RUN_LOG/alert-rules.tsv" || acc_fail "docs/spec/flow.md#alerts of the commit under test has no rule table"
@@ -235,7 +281,7 @@ while read -r name state since resolved; do
   echo "fired (name its cause in the Close comment): $name, $state, since $since, resolved $resolved · fix ($src): $fix"
 done < "$RUN_LOG/alerts.txt"
 if grep -q '^HistoryCreditZero ' "$RUN_LOG/alerts.txt" && [ ! -s "$RUN_LOG/credit.txt" ]; then
-  acc_fail "HistoryCreditZero fired in the run (alert_state), but no status sample caught it, so no status --why credit text"
+  acc_fail "HistoryCreditZero fired in the run (alert_state or status/1), but no status sample caught it, so no status --why credit text"
 fi
 if [ -s "$RUN_LOG/credit.txt" ]; then
   echo "HistoryCreditZero fired; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
@@ -262,9 +308,30 @@ awk -F '\t' -v s="$s0" -v e="$e0" '
         if (holes) { printf "%d missed credit samples after the first 300 s of a window: each 10 s sample is judged\n", holes; bad = 1 }
         exit bad }' "$RUN_LOG/credit.tsv" >&2 \
   || acc_fail "credit does not settle within 5 min inside 25%, or a credit sample was missed (docs/spec/flow.md#credit-settles)"
-jq -s -r '.[] | select(.free == null or .df == null or .guard == null or .free <= .guard or .df <= .guard)
-  | "\(.t): free_bytes \(.free), df \(.df), history_stop_bytes \(.guard)"' "$RUN_LOG/status.jsonl" > "$RUN_LOG/disk.bad"
-if [ -s "$RUN_LOG/disk.bad" ]; then head -n 5 "$RUN_LOG/disk.bad" >&2; acc_fail "free disk fell to the history guard, or a sample has no disk value"; fi
+# disk_free_min of [resources] (docs/spec/config.md#resources): dfm_kind auto, size or pct, and dfm its bytes or percent.
+dfv=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^ *disk_free_min *=/ { print; exit }' "$STAGING/bigbrotr.toml")
+v=$(echo "$dfv" | sed -n 's/^ *disk_free_min *= *"\([^"]*\)".*/\1/p')
+case $v in
+  ""|auto) [ -z "$dfv" ] || [ "$v" = auto ] || acc_fail "disk_free_min in $STAGING/bigbrotr.toml cannot be read: $dfv"
+           dfm_kind=auto; dfm=0 ;;
+  0) dfm_kind=size; dfm=0 ;;
+  *%) dfm_kind=pct; dfm=${v%\%}
+      echo "$dfm" | grep -qxE '[0-9]+(\.[0-9]+)?' || acc_fail "disk_free_min in $STAGING/bigbrotr.toml cannot be read as a percent: $dfv" ;;
+  *) dfm_kind=size
+     dfm=$(echo "$v" | awk '{ if (match($0, /^[0-9]+(\.[0-9]+)?/) == 0) exit 1; n = substr($0, 1, RLENGTH); u = substr($0, RLENGTH + 1)
+       sub(/^ +/, "", u); m["KB"] = 1e3; m["MB"] = 1e6; m["GB"] = 1e9; m["TB"] = 1e12
+       m["KiB"] = 1024; m["MiB"] = 1048576; m["GiB"] = 1073741824; m["TiB"] = 1099511627776; if (!(u in m)) exit 1
+       printf "%.0f\n", n * m[u] }') || acc_fail "disk_free_min in $STAGING/bigbrotr.toml cannot be read as a size: $dfv" ;;
+esac
+echo "$ACC_NAME: disk_free_min $dfm_kind ${dfm}; the history guard is 5/3 of it (docs/spec/flow.md#disk)"
+jq -s -r --arg k "$dfm_kind" --argjson v "$dfm" '.[]
+  | (if $k == "auto" then (if .part == null then null else ([1e10, 1.2 * .part] | max) end)
+     elif $k == "pct" then (if .size == null then null else $v / 100 * .size end) else $v end) as $min
+  | (if $min == null or .guard == null then null else ([$min * 5 / 3, .guard] | max) end) as $g
+  | select(.free == null or .df == null or $g == null or .free <= $g or .df <= $g)
+  | "\(.t): free_bytes \(.free), df \(.df), history guard \($g) (status/1 \(.guard), largest record partition \(.part), volume \(.size))"' \
+  "$RUN_LOG/status.jsonl" > "$RUN_LOG/disk.bad" || acc_fail "status.jsonl cannot be read"
+if [ -s "$RUN_LOG/disk.bad" ]; then head -n 5 "$RUN_LOG/disk.bad" >&2; acc_fail "free disk fell to the history guard, or a sample has no value the guard needs"; fi
 
 bwv=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^ *bandwidth *=/ { print; exit }' "$STAGING/bigbrotr.toml")
 if [ -z "$bwv" ]; then
@@ -352,11 +419,28 @@ echo "$ACC_NAME: relay_state_log rows since RUN_START: PostgreSQL $pgn, ClickHou
 
 python3 "$ORACLE" check-states --run "$RUN_LOG" || acc_fail "relay_state_log differs from the state computed again from the checks rows"
 
+# The cut clock hours: h0 holds RUN_START, h1 holds RUN_END (Unix s); lo and hi bound the opens that count.
+test -s "$RUN_LOG/marks.start" || acc_fail "no $RUN_LOG/marks.start: the start mode did not mark collect and census"
+h0=$((start / 1000 / 3600 * 3600)); h1=$(((end - 1) / 1000 / 3600 * 3600)); now=$(date +%s)
+{ mark collect && mark census; } > "$RUN_LOG/marks.check" || : > "$RUN_LOG/marks.check"
+lo="$t0"; hi="$t1"
+if [ $((h0 * 1000)) = "$start" ]; then :
+elif [ "$(awk -v h="$h0" '$3 >= h { n++ } END { print n + 0 }' "$RUN_LOG/marks.start")" = 0 ]; then
+  lo="toDateTime64($h0, 3)"; echo "$ACC_NAME: the clock hour from $h0 counts whole: collect and census ran before it began"
+else
+  echo "$ACC_NAME: the clock hour from $h0 is cut by RUN_START and not judged whole: collect or census started inside it"
+fi
+if [ $((h1 * 1000 + 3600000)) = "$end" ]; then :
+elif [ "$now" -ge $((h1 + 3600)) ] && cmp -s "$RUN_LOG/marks.start" "$RUN_LOG/marks.check"; then
+  hi="toDateTime64($((h1 + 3600)), 3)"; echo "$ACC_NAME: the clock hour from $h1 counts whole: collect and census kept their containers"
+else
+  echo "$ACC_NAME: the clock hour from $h1 is cut by RUN_END and not judged whole: it has not ended, or collect or census changed container or restarted"
+fi
 ch "$STAGING" "SELECT 'relay', toString(relay), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND relay != 0 AND at >= $t0 AND at < $t1 GROUP BY relay, toStartOfHour(at, 'UTC') HAVING count() > 12
+    WHERE type = 'open' AND relay != 0 AND at >= $lo AND at < $hi GROUP BY relay, toStartOfHour(at, 'UTC') HAVING count() > 12
   UNION ALL
   SELECT 'host', toString(host), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND relay != 0 AND at >= $t0 AND at < $t1 GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
+    WHERE type = 'open' AND relay != 0 AND at >= $lo AND at < $hi GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
   > "$RUN_LOG/connections-over.tsv" || acc_fail "the open rows of checks cannot be read"
 if [ -s "$RUN_LOG/connections-over.tsv" ]; then
   head -n 20 "$RUN_LOG/connections-over.tsv"; acc_fail "new connections in an hour over 12 for a relay or over 60 for a host"
@@ -364,5 +448,10 @@ fi
 { test -s "$RUN_LOG/conns.start" && test -s "$RUN_LOG/conns.end"; } || acc_fail "no bb_net_connections_opened_total copies in $RUN_LOG: the connections without a checks row cannot be counted"
 opens=$(ch "$STAGING" "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND relay != 0 AND at >= $t0
                                   AND at < $t1") || acc_fail "the open rows of checks cannot be counted"
-echo "$ACC_NAME: connections that wrote no checks row: $(($(cat "$RUN_LOG/conns.end") - $(cat "$RUN_LOG/conns.start") - opens)) (bb_net_connections_opened_total of collect and census in the run, less the $opens open rows of checks in [RUN_START, RUN_END); collect and census kept their containers, but a restart of a role resets its counter)"
+# A restart resets the counter: at RUN_END collect and census must be the containers of RUN_START, not restarted.
+if cmp -s "$RUN_LOG/marks.start" "$RUN_LOG/marks.end"; then
+  echo "$ACC_NAME: connections that wrote no checks row: $(($(cat "$RUN_LOG/conns.end") - $(cat "$RUN_LOG/conns.start") - opens)) (bb_net_connections_opened_total of collect and census in the run, less the $opens open rows of checks in [RUN_START, RUN_END); collect and census kept their containers)"
+else
+  echo "$ACC_NAME: connections that wrote no checks row: collect or census restarted: not counted (its counter was reset; containers at RUN_START: $(tr '\n' ';' < "$RUN_LOG/marks.start") at RUN_END: $(tr '\n' ';' < "$RUN_LOG/marks.end"))"
+fi
 echo "$ACC_NAME: rows 1 and 11 pass"

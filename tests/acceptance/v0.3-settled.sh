@@ -206,6 +206,7 @@ granularity sightings
 granularity sessions
 partition events
 partition sightings
+partition samples
 $(echo "$synced" | sed 's/^/fsync /')"
 echo "$items" | while read -r it; do
   # shellcheck disable=SC2086 # ITEM TABLE are two words

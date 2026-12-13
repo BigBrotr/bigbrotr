@@ -24,7 +24,7 @@ set -eu
 ACC_NAME=v0.3-install
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker jq python3 git
+need docker jq python3 gh git sha256sum
 ORACLE=tests/acceptance/oracle/oracle.py
 candidate ""
 c=$(sha) || exit 1

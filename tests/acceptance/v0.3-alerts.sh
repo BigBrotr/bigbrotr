@@ -9,8 +9,10 @@
 #    network, loopback, link-local and multicast addresses, and bb_jobs_heartbeat_sent_total of maintain stays 0;
 # 2. both files set (config env, docker compose up -d maintain): while the verdict is not `fail`, heartbeat_url gets
 #    one GET each 5 min: over 20 minutes, each interval between two GETs, and from the start of the 20 minutes to the
-#    first GET and from the last GET to their end, at most 300 s plus one tick of 30 s (the 3-tick clock of
-#    maintain), each interval between two GETs at least 300 s less one tick, so 3 or 4 GETs;
+#    first GET and from the last GET to their end, at most 300 s plus a margin of 30 s (3 ticks: maintain evaluates
+#    its rules at each 10 s tick, docs/spec/flow.md#alerts), each interval between two GETs at least 300 s less that
+#    margin, so 3 or 4 GETs; the verdict, sampled each minute of the 20 minutes, never says `fail` (a critical alert
+#    in the window stops the heartbeat by design, so the window cannot be judged and the script says so);
 # 3. none in `fail`: collect stopped until status/1 says `fail` (RoleDown), then 10 minutes in `fail`: 0 GETs;
 # 4. none after `docker compose stop`: 10 minutes after it, 0 requests of any kind;
 # 5. notify_url gets `firing` and `resolved` for BackupLate, by a drill on this installation: after a backup the
@@ -20,7 +22,8 @@
 #    backup that ends meanwhile is set back too, at most 3 passes); the firing body is a bigbrotr.notify/1 document
 #    with its verdict, instance, version, since, value, fix and doc; then the script puts every row back and the alert
 #    resolves.
-#    The product has no switch for it. Each body is awaited for 10 min at most (the rules run on the 30 s tick).
+#    The product has no switch for it. Each body is awaited for 10 min at most (maintain evaluates the rules at
+#    each 10 s tick).
 # Tools: docker, docker compose, jq, curl, tcpdump, nsenter, sudo, awk.
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
 set -eu
@@ -109,7 +112,13 @@ echo "$ACC_NAME: neither target set: no connection out of the host in 10 minutes
 bb "$a" config env > /dev/null || acc_fail "config env with the alert targets failed"
 { (cd "$a" && docker compose up -d --wait maintain > /dev/null 2>&1); } || acc_fail "docker compose up -d maintain failed"
 wait_verdict '!fail' 300 || acc_fail "the verdict stays fail after collect started again"
-t0=$(date +%s); sleep 1200; t1=$(date +%s)
+t0=$(date +%s)
+while [ "$(date +%s)" -lt $((t0 + 1200)) ]; do
+  t=$(date +%s); v=$(verdict)
+  [ "$v" != fail ] || acc_fail "the verdict turned fail $((t - t0)) s into the 20-minute heartbeat window (a critical alert fired, so the heartbeat stops by design): the window cannot be judged, run again"
+  sleep $(( t + 60 - $(date +%s) > 0 ? t + 60 - $(date +%s) : 0 ))
+done
+t1=$(date +%s)
 awk -F '\t' -v a="$t0" -v b="$t1" '$1 >= a && $1 < b && $2 == "GET" && $3 ~ /^\/heartbeat/ { print $1 }' "$a/requests.tsv" > "$a/heartbeats.txt"
 n=$(wc -l < "$a/heartbeats.txt")
 echo "$ACC_NAME: heartbeat GETs in 20 minutes not in fail: $n"
