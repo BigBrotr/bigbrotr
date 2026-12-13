@@ -15,7 +15,9 @@
 # version of candidate, every running BigBrotr service runs its image, `--version` prints it and the ledger of each
 # engine equals the migration files of the commit under test again (no probe row). And `doctor` exits 0 after the
 # upgrade and after the rollback, and the count of every row of each scan view of bb (lib.sh bb_counts), by the
-# script's own SQL, equals its count at the backup, after the upgrade and after the rollback. No `ins` cut: collect
+# script's own SQL, equals its count at the backup, after the upgrade and after the rollback, except
+# bb.relay_check_latest, bb.relay_health_day and bb.derived_state: they read derived tables that no backup holds and
+# that census and maintain write again (the row; docs/spec/deploy.md#backup). No `ins` cut: collect
 # and census stop before the backup and stay stopped (the operator's own compose.override.yaml puts them in a profile
 # that is never turned on), so the record does not change (the row's words: `ins` is a day and cannot cut inside it).
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
@@ -43,7 +45,10 @@ sleep 600
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1)
 hold "$a" collect census
 bb "$a" backup run > "$a/backup.out" || acc_fail "backup run exited $?"
-bb_counts "$a" > "$a/counts.backup"
+counts() {  # counts DIR: bb_counts without the views over derived tables that no backup holds (the row)
+  bb_counts "$1" | grep -Ev '^(relay_check_latest|relay_health_day|derived_state) '
+}
+counts "$a" > "$a/counts.backup"
 test -s "$a/counts.backup" || acc_fail "the database bb has no scan view"
 grep -qv ' 0$' "$a/counts.backup" || acc_fail "every bb view is empty after 10 minutes of collect"
 
@@ -85,7 +90,7 @@ bb "$a" doctor > "$a/doctor-upgrade.out" || acc_fail "doctor after the upgrade e
 runs "$new" "$new_image" "after the upgrade"
 [ "$(ch "$a" "SELECT count() FROM bigbrotr.schema_migrations WHERE sha256 = '$probe'")" = 1 ] \
   || acc_fail "after the upgrade the ClickHouse ledger has no row of tests/upgrade/probe.sql"
-bb_counts "$a" > "$a/counts.upgrade"
+counts "$a" > "$a/counts.upgrade"
 same "after the upgrade" "$a/counts.upgrade" || exit 1
 echo "$ACC_NAME: upgrade $old -> $new: doctor 0, bb counts equal"
 
@@ -103,6 +108,6 @@ bb "$a" restore "$pre" --confirm="$id" > "$a/restore.out" || acc_fail "restore $
 bb "$a" doctor > "$a/doctor-rollback.out" || acc_fail "doctor after the rollback exited $? (want 0)"
 runs "$old" "$old_image" "after the rollback"
 ledger_equal "$a"
-bb_counts "$a" > "$a/counts.rollback"
+counts "$a" > "$a/counts.rollback"
 same "after the rollback" "$a/counts.rollback" || exit 1
 echo "$ACC_NAME: rollback to $old from backup $id ($pre): doctor 0, bb counts equal"

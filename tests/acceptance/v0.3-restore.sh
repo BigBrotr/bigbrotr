@@ -19,7 +19,7 @@
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
 #   restored rows (count() of that partition on B, before any role starts), and the ClickHouse identity copies
 #   `relays` and `hosts` hold at least their rows; each PostgreSQL table of `postgres[]` other than `cursor`,
-#   `relay` and `marked_day` equals its `rows`, and `relay` and `marked_day` hold at least their `rows` (restore marks
+#   `relay`, `host` and `marked_day` equals its `rows`, and `relay`, `host` and `marked_day` hold at least their `rows` (restore marks
 #   the insert days at and after the cut for the locators, docs/spec/data.md "After a restore")
 #   (docs/spec/deploy.md#backup; restore's reconcile rebuilds the cursors from the sessions and copies missing rows
 #   between the engines both ways, docs/spec/deploy.md#restore step 6 and docs/spec/data.md#relays, so those may
@@ -195,7 +195,7 @@ while read -r t want; do
   got=$(pg "$b" "SELECT count(*) FROM \"$t\"") || acc_fail "count of PostgreSQL $t on B failed"
   case $t in
     cursor) echo "$ACC_NAME: PostgreSQL cursor has $got rows, BACKUP.json $want (rebuilt by reconcile, not compared)" ;;
-    relay|marked_day) [ "$got" -ge "$want" ] || acc_fail "restored PostgreSQL $t has $got rows, fewer than the $want of BACKUP.json" ;;
+    relay|host|marked_day) [ "$got" -ge "$want" ] || acc_fail "restored PostgreSQL $t has $got rows, fewer than the $want of BACKUP.json" ;;
     *) [ "$got" = "$want" ] || acc_fail "restored PostgreSQL $t has $got rows, BACKUP.json $want" ;;
   esac
 done < "$b/manifest-pg.txt"

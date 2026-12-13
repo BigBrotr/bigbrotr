@@ -170,6 +170,8 @@ if [ "${1:-}" = start ]; then
   { mark collect && mark census; } > "$RUN_LOG/marks.start" || acc_fail "the containers of collect and census cannot be read"
   active_ids > "$RUN_LOG/active.start"
   conns > "$RUN_LOG/conns.start" || true
+  [ "$(grep -cE '^[[:space:]]*wss?://' config/tracer-relays.txt 2> /dev/null || true)" -ge 5 ] \
+    || acc_fail "config/tracer-relays.txt has fewer than 5 relay URLs: the live oracle needs 5"
   nohup python3 "$ORACLE" listen --count 5 --seconds 3600 --out "$RUN_LOG/oracle" > "$RUN_LOG/oracle.out" 2>&1 &
   end=$(($(date +%s) + 65 * 60))
   echo "$end" > "$RUN_LOG/CREDIT_END"   # the credit loop takes no sample at or after it (Unix s)
@@ -259,6 +261,8 @@ jq -s -r '.[] | select(.dedupe == null or .repeated == null or .dedupe < 0.99 or
   | "\(.t): copies resolved in RAM \(.dedupe), repeated bodies \(.repeated)"' "$RUN_LOG/status.jsonl" > "$RUN_LOG/shares.bad"
 if [ -s "$RUN_LOG/shares.bad" ]; then head -n 5 "$RUN_LOG/shares.bad" >&2; acc_fail "copies resolved in RAM under 99% or repeated bodies over 1% in a sample"; fi
 
+n=$(jq '.relays | length' "$RUN_LOG/oracle/done" 2> /dev/null || echo 0)
+[ "$n" = 5 ] || acc_fail "the live oracle ran on ${n} relays, not 5 ($RUN_LOG/oracle/done)"
 python3 "$ORACLE" check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540 || acc_fail "the live oracle on 5 relays"
 
 # Each fired alert: every alert_state row (docs/spec/flow.md#alerts) of the copy at RUN_END, firing then, or with since
