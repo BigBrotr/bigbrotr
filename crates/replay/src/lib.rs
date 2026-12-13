@@ -4,6 +4,8 @@
 //! answers `REQ` with the stored events that match (newest first, NIP-01), then `EOSE`, then live events. A relay of
 //! class `nip77` also answers `COUNT` (NIP-45) and `NEG-*` (NIP-77) like strfry. It speaks its own encoding
 //! (`wire`), so it shares no code with `net` (docs/spec/code.md#replay). The served log has a line per copy sent.
+//! A relay also takes `EVENT` writes by the NIP-01 storage rules, and answers a request that is not an upgrade with
+//! its NIP-11 document (`Handle::set_nip11`) or 404 (`http`).
 //! A hostile relay (`Hostile`) plays one mode of the table of docs/spec/code.md#replay among the normal ones.
 
 use std::collections::HashMap;
@@ -13,8 +15,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use bigbrotr_core::{Event, EventId, PubKey};
-use tokio::io::{AsyncWriteExt, BufReader};
+use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
@@ -26,12 +30,14 @@ use clap as _;
 
 pub mod fixtures;
 mod hostile;
+mod http;
 mod neg;
 mod served;
 mod wire;
 
 use hostile::{Access, View};
-pub use hostile::{Hostile, Refusal};
+pub use hostile::{Hostile, Pair, Redirect, Refusal};
+pub use http::HttpRequest;
 use served::Method;
 pub use served::ServedLog;
 pub use wire::Filter;
@@ -140,6 +146,8 @@ pub struct Counters {
     pub skipped: u64,
     /// Frames that left but whose served-log lines failed to write: each one makes the log short.
     pub served_log_failures: u64,
+    /// Every HTTP request, the upgrades too, with its path and headers, on every listener.
+    pub http: Vec<HttpRequest>,
 }
 
 pub struct Server;
@@ -177,11 +185,17 @@ impl Server {
         let mut relays = Vec::with_capacity(count);
         let mut listeners = Vec::with_capacity(count);
         for i in 0..count {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let mode = i.checked_sub(normal).map(|j| hostile[j].clone());
+            let mut ports = vec![TcpListener::bind(("127.0.0.1", 0)).await?];
+            if let Some(Hostile::TwoPorts(_)) = mode {
+                ports.push(TcpListener::bind(("127.0.0.1", 0)).await?);
+            }
             let held = hostile::hold(mode.as_ref(), &stored);
             relays.push(Mutex::new(Relay {
-                addr: listener.local_addr()?,
+                addr: ports[0].local_addr()?,
+                second: ports.get(1).map(TcpListener::local_addr).transpose()?,
+                nip11: None,
+                nip11_gets: 0,
                 class: classes
                     .get(i)
                     .copied()
@@ -197,7 +211,7 @@ impl Server {
                 counters: Counters::default(),
                 tasks: Vec::new(),
             }));
-            listeners.push(listener);
+            listeners.push(ports);
         }
         let shared = Arc::new(Shared {
             relays,
@@ -207,8 +221,8 @@ impl Server {
             started: Instant::now(),
             served_log,
         });
-        for (relay, listener) in listeners.into_iter().enumerate() {
-            start(&shared, relay, listener);
+        for (relay, ports) in listeners.into_iter().enumerate() {
+            start(&shared, relay, ports);
         }
         Ok(Handle { shared })
     }
@@ -237,15 +251,25 @@ impl Handle {
         lock(&self.shared.relays[relay]).addr
     }
 
+    /// The second listener of a `Hostile::TwoPorts` relay.
+    pub fn second_url(&self, relay: usize) -> Option<String> {
+        self.second_addr(relay).map(|a| format!("ws://{a}"))
+    }
+
+    pub fn second_addr(&self, relay: usize) -> Option<SocketAddr> {
+        lock(&self.shared.relays[relay]).second
+    }
+
+    /// The NIP-11 document the relay serves to a GET with `Accept: application/nostr+json` on any path; `None`, the
+    /// start value, answers 404. A hostile mode may add its fields or change the answer (`Hostile`).
+    pub fn set_nip11(&self, relay: usize, doc: Option<Value>) {
+        lock(&self.shared.relays[relay]).nip11 = doc;
+    }
+
     /// Stores the event on the relay, if new, and sends it to every open subscription of the relay that matches.
     pub fn publish(&self, relay: usize, event: Event) {
         let mut r = lock(&self.shared.relays[relay]);
-        if let Err(at) = r
-            .stored
-            .binary_search_by_key(&newest_first(&event), newest_first)
-        {
-            r.stored.insert(at, event.clone());
-        }
+        r.store(&event);
         r.push_live(&event, true);
         lock(&self.shared.pushed).push(Pushed {
             relay,
@@ -293,10 +317,13 @@ impl Handle {
         lock(&self.shared.relays[relay]).conns.clear();
     }
 
-    /// Starts a killed relay again on the same address, with the same stored events.
+    /// Starts a killed relay again on the same addresses, with the same stored events.
     pub async fn restart(&self, relay: usize) -> io::Result<()> {
-        let listener = TcpListener::bind(self.addr(relay)).await?;
-        start(&self.shared, relay, listener);
+        let mut ports = vec![TcpListener::bind(self.addr(relay)).await?];
+        if let Some(second) = self.second_addr(relay) {
+            ports.push(TcpListener::bind(second).await?);
+        }
+        start(&self.shared, relay, ports);
         Ok(())
     }
 }
@@ -322,6 +349,11 @@ struct Shared {
 
 struct Relay {
     addr: SocketAddr,
+    /// The second listener of `Hostile::TwoPorts`.
+    second: Option<SocketAddr>,
+    nip11: Option<Value>,
+    /// The NIP-11 GETs that got a document.
+    nip11_gets: u64,
     class: Class,
     /// Sorted newest first, one copy per id.
     stored: Vec<Event>,
@@ -346,9 +378,11 @@ struct Conn {
     queued: Arc<AtomicUsize>,
     subs: HashMap<String, Vec<Filter>>,
     negs: HashMap<String, neg::Session>,
-    /// The NIP-42 challenge of a `Hostile::AuthorOnly` relay, and the keys that answered it.
-    challenge: String,
+    /// The NIP-42 challenge the connection got, if any, and the keys that answered it.
+    challenge: Option<String>,
     authed: Vec<PubKey>,
+    /// The listener: 1 for the second one of `Hostile::TwoPorts`.
+    port: usize,
 }
 
 enum Out {
@@ -386,6 +420,21 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The key under which NIP-01 keeps one version of a replaceable or addressable event; `None` for the other kinds.
+fn replace_key(e: &Event) -> Option<(PubKey, Kind, &str)> {
+    let d = || {
+        let tag = e.tags.iter().find(|t| t.first().is_some_and(|n| n == "d"));
+        tag.and_then(|t| t.get(1)).map_or("", String::as_str)
+    };
+    match e.kind.class() {
+        Some(KindClass::Replaceable) => Some((e.pubkey, e.kind, "")),
+        Some(KindClass::Addressable) => Some((e.pubkey, e.kind, d())),
+        _ => None,
+    }
+}
+
+const DUPLICATE: &str = "duplicate: this relay holds this event or a newer version";
+
 impl Relay {
     /// Sends the event to every subscription that matches; an invalid event is no copy, so it has no served-log
     /// line.
@@ -399,6 +448,7 @@ impl Relay {
                 mode: self.hostile.as_ref(),
                 depth_from: self.depth_from,
                 authed: &conn.authed,
+                port: conn.port,
             };
             for (sub, filters) in &conn.subs {
                 if !filters.iter().any(|f| view.shows(f, event, Access::Req)) {
@@ -442,6 +492,79 @@ impl Relay {
         }
     }
 
+    /// Stores the event by the NIP-01 rules: one copy per id, and one version per replaceable or addressable key,
+    /// the newest (the lowest id in one second). Returns whether it was stored.
+    fn store(&mut self, e: &Event) -> bool {
+        if let Some(key) = replace_key(e)
+            && let Some(at) = self.stored.iter().position(|s| replace_key(s) == Some(key))
+        {
+            if newest_first(&self.stored[at]) <= newest_first(e) {
+                return false;
+            }
+            self.stored.remove(at);
+        }
+        match self
+            .stored
+            .binary_search_by_key(&newest_first(e), newest_first)
+        {
+            Ok(_) => false,
+            Err(at) => {
+                self.stored.insert(at, e.clone());
+                true
+            }
+        }
+    }
+
+    /// An `EVENT` write: `OK`, then a taken event goes to the open subscriptions; an ephemeral one is not stored.
+    fn write(&mut self, tx: &mpsc::UnboundedSender<Out>, id: &str, raw: &[u8]) {
+        let (fresh, text) = match hostile::admit_write(self.hostile.as_ref(), raw) {
+            Err(reason) => (None, Err(reason)),
+            Ok(e) if e.kind.class() == Some(KindClass::Ephemeral) || self.store(&e) => {
+                (Some(e), Ok(""))
+            }
+            Ok(_) => (None, Ok(DUPLICATE)),
+        };
+        let ok = match text {
+            Ok(text) => wire::ok_msg(id, true, text),
+            Err(reason) => wire::ok_msg(id, false, reason),
+        };
+        let _ = tx.send(Out::Frame(wire::text_frame(&ok)));
+        if let Some(e) = fresh {
+            self.push_live(&e, true);
+        }
+    }
+
+    /// The answer to an HTTP request that is not an upgrade, on the listener `local`.
+    fn http_answer(&mut self, req: &HttpRequest, local: SocketAddr) -> Vec<u8> {
+        if !req.wants_nip11() {
+            return http::not_found();
+        }
+        let route = req.route();
+        match &self.hostile {
+            Some(Hostile::Rebind(redirect)) => {
+                if let Some(location) = hostile::location(redirect, route, local) {
+                    return http::redirect(&location);
+                }
+            }
+            Some(Hostile::CatchAll {
+                nip11_root_only: true,
+                ..
+            }) if route != "/" => return http::not_found(),
+            _ => {}
+        }
+        match hostile::document(
+            self.hostile.as_ref(),
+            self.nip11.as_ref(),
+            self.nip11_gets + 1,
+        ) {
+            Some(doc) => {
+                self.nip11_gets += 1;
+                http::document(&doc)
+            }
+            None => http::not_found(),
+        }
+    }
+
     fn on_text(&mut self, conn: u64, text: &[u8]) {
         if !self.conns.contains_key(&conn) {
             return;
@@ -467,6 +590,7 @@ impl Relay {
             mode: self.hostile.as_ref(),
             depth_from: self.depth_from,
             authed: &authed,
+            port: c.port,
         };
         match msg {
             Ok(wire::ClientMsg::Req { sub, filters }) => {
@@ -558,9 +682,9 @@ impl Relay {
                 }
             }
             Ok(wire::ClientMsg::Auth { id, event }) => {
-                let answer = match self.hostile {
-                    Some(Hostile::AuthorOnly) => hostile::authenticate(&event, &c.challenge),
-                    _ => Err("error: AUTH is not served"),
+                let answer = match &c.challenge {
+                    Some(challenge) => hostile::authenticate(&event, challenge),
+                    None => Err("error: AUTH is not served"),
                 };
                 match answer {
                     Ok(key) => {
@@ -569,6 +693,10 @@ impl Relay {
                     }
                     Err(reason) => c.send_text(&wire::ok_msg(&id, false, reason)),
                 }
+            }
+            Ok(wire::ClientMsg::Event { id, event }) => {
+                let tx = c.tx.clone();
+                self.write(&tx, &id, &event);
             }
             Ok(wire::ClientMsg::NegMsg { sub, msg }) => {
                 let answer = match c.negs.get_mut(&sub) {
@@ -606,8 +734,13 @@ impl Relay {
     }
 }
 
-fn start(shared: &Arc<Shared>, relay: usize, listener: TcpListener) {
-    let mut tasks = vec![tokio::spawn(accept(shared.clone(), relay, listener))];
+/// Starts the relay on its listeners: the first, and the second of `Hostile::TwoPorts`.
+fn start(shared: &Arc<Shared>, relay: usize, listeners: Vec<TcpListener>) {
+    let mut tasks: Vec<JoinHandle<()>> = listeners
+        .into_iter()
+        .enumerate()
+        .map(|(port, l)| tokio::spawn(accept(shared.clone(), relay, port, l)))
+        .collect();
     if let Some(period) = shared.period
         && !shared.corpus.is_empty()
     {
@@ -622,12 +755,12 @@ fn start(shared: &Arc<Shared>, relay: usize, listener: TcpListener) {
     r.tasks.extend(tasks);
 }
 
-async fn accept(shared: Arc<Shared>, relay: usize, listener: TcpListener) {
-    // Owned here, so aborting this task drops every connection of the relay.
+async fn accept(shared: Arc<Shared>, relay: usize, port: usize, listener: TcpListener) {
+    // Owned here, so aborting this task drops every connection of the listener.
     let mut conns = JoinSet::new();
     loop {
         if let Ok((tcp, _)) = listener.accept().await {
-            conns.spawn(serve(shared.clone(), relay, tcp));
+            conns.spawn(serve(shared.clone(), relay, port, tcp));
         }
         while conns.try_join_next().is_some() {}
     }
@@ -674,10 +807,28 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32)
     }
 }
 
-/// One client connection: the HTTP upgrade by tokio-tungstenite, then the frames of `wire`.
-async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
+/// One client connection: the request head, then an HTTP answer, or the upgrade by tokio-tungstenite and the frames
+/// of `wire`.
+async fn serve(shared: Arc<Shared>, relay: usize, port: usize, tcp: TcpStream) {
     // Each message goes out at once: Nagle and a delayed ACK would hold small answers for 40 ms.
     let _ = tcp.set_nodelay(true);
+    let Ok(local) = tcp.local_addr() else {
+        return;
+    };
+    let (mut rd, mut wr) = tcp.into_split();
+    let Some((head, request)) = http::read_head(&mut rd).await else {
+        return;
+    };
+    let answer = {
+        let mut r = lock(&shared.relays[relay]);
+        r.counters.http.push(request.clone());
+        (!request.is_upgrade()).then(|| r.http_answer(&request, local))
+    };
+    if let Some(answer) = answer {
+        let _ = wr.write_all(&answer).await;
+        let _ = wr.shutdown().await;
+        return;
+    }
     let mode = lock(&shared.relays[relay]).hostile.clone();
     let upgrade = |_: &Request, response| {
         lock(&shared.relays[relay])
@@ -695,28 +846,34 @@ async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
         };
         refusal.map_or(Ok(response), Err)
     };
-    // The client sends no frame before the upgrade answer, so the upgrade buffers no byte of the first frame.
-    let Ok(ws) = tokio_tungstenite::accept_hdr_async(tcp, upgrade).await else {
+    // The handshake reads the head again. The client sends no frame before the upgrade answer, so neither the head
+    // nor the handshake buffers a byte of the first frame.
+    let stream = tokio::io::join(std::io::Cursor::new(head).chain(rd), wr);
+    let Ok(ws) = tokio_tungstenite::accept_hdr_async(stream, upgrade).await else {
         return;
     };
-    let (rd, mut wr) = ws.into_inner().into_split();
+    let (read_side, mut wr) = ws.into_inner().into_inner();
+    let (_, rd) = read_side.into_inner();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let queued = Arc::new(AtomicUsize::new(0));
     let id = {
         let mut r = lock(&shared.relays[relay]);
         let id = r.next_conn;
         r.next_conn += 1;
+        let challenge = hostile::challenges(mode.as_ref(), port).then(|| {
+            let challenge = format!("replay-{relay}-{id}");
+            let _ = tx.send(Out::Frame(wire::text_frame(&wire::auth_msg(&challenge))));
+            challenge
+        });
         let conn = Conn {
             tx: tx.clone(),
             queued: queued.clone(),
             subs: HashMap::new(),
             negs: HashMap::new(),
-            challenge: format!("replay-{relay}-{id}"),
+            challenge,
             authed: Vec::new(),
+            port,
         };
-        if mode == Some(Hostile::AuthorOnly) {
-            conn.send_text(&wire::auth_msg(&conn.challenge));
-        }
         r.conns.insert(id, conn);
         id
     };
@@ -738,7 +895,7 @@ async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
         // The writer ends the connection once the close frame is out.
         std::future::pending::<()>().await;
     };
-    let url = format!("ws://{}", lock(&shared.relays[relay]).addr);
+    let url = format!("ws://{local}");
     let slow = match mode {
         Some(Hostile::Slow { bytes_per_s }) => Some(bytes_per_s.max(1)),
         _ => None,
