@@ -73,7 +73,12 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
                     self.partial = partial;
                     return Ok(Incoming::Ping(payload));
                 }
-                (OP_PONG, partial) => self.partial = partial,
+                // The FIN of a control frame ends only that frame, never the text message around it
+                // (RFC 6455 section 5.4).
+                (OP_PONG, partial) => {
+                    self.partial = partial;
+                    continue;
+                }
                 (OP_CLOSE, _) => return Ok(Incoming::Close),
                 (OP_TEXT, None) => self.partial = Some(payload),
                 (OP_CONTINUATION, Some(mut message)) => {

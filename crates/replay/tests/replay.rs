@@ -16,6 +16,17 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 type Ws = tungstenite::WebSocket<TcpStream>;
 
+/// A read that waits longer than this fails the test instead of hanging the gate. It bounds a hang only; no
+/// assertion reads the wall clock.
+const READ_LIMIT: Duration = Duration::from_secs(60);
+
+fn dial(addr: std::net::SocketAddr) -> TcpStream {
+    let tcp = TcpStream::connect(addr).unwrap();
+    tcp.set_nodelay(true).unwrap();
+    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+    tcp
+}
+
 fn config(corpus: Vec<Event>, relays: usize, rate: Rate) -> Config {
     Config {
         corpus,
@@ -26,9 +37,9 @@ fn config(corpus: Vec<Event>, relays: usize, rate: Rate) -> Config {
 }
 
 fn connect(handle: &Handle, relay: usize) -> Ws {
-    let tcp = TcpStream::connect(handle.addr(relay)).unwrap();
-    tcp.set_nodelay(true).unwrap();
-    tungstenite::client(handle.url(relay), tcp).unwrap().0
+    tungstenite::client(handle.url(relay), dial(handle.addr(relay)))
+        .unwrap()
+        .0
 }
 
 fn send(ws: &mut Ws, msg: &Value) {
@@ -259,9 +270,10 @@ fn events_until(ws: &mut Ws, last: (&str, EventId)) -> Vec<(String, EventId)> {
     }
 }
 
-/// Property: an event published after EOSE goes to each open subscription of that relay whose filter matches it,
-/// and to no other subscription, of that relay or of another. Source of truth: the filters, chosen here so that
-/// each subscription matches exactly one of the two published events E and F. Each socket keeps the order of
+/// Property: an event published after EOSE goes to each open subscription of that relay with a filter that matches
+/// it, and to no other subscription, of that relay or of another. Source of truth: the filters, chosen here so that
+/// each subscription matches exactly one of the two published events E and F; "b" has two filters and only its
+/// first matches E. Each socket keeps the order of
 /// the pushes, so the message F proves that E was not sent before it.
 #[test]
 fn live_push_reaches_open_subscriptions() {
@@ -287,7 +299,10 @@ fn live_push_reaches_open_subscriptions() {
         req(
             &mut two,
             "b",
-            &[json!({"authors": [hex(&e.pubkey.0)], "limit": 0})]
+            &[
+                json!({"authors": [hex(&e.pubkey.0)], "limit": 0}),
+                json!({"ids": [hex(&[0xee; 32])], "limit": 0}),
+            ]
         )
         .is_empty()
     );
@@ -340,9 +355,7 @@ fn live_rate_is_kept() {
         // The paused clock does not move while a blocking task runs, so the subscription is open before the first
         // tick.
         let mut ws = tokio::task::spawn_blocking(move || {
-            let mut ws = tungstenite::client(url, TcpStream::connect(addr).unwrap())
-                .unwrap()
-                .0;
+            let mut ws = tungstenite::client(url, dial(addr)).unwrap().0;
             assert!(req(&mut ws, "live", &[json!({"limit": 0})]).is_empty());
             ws
         })
@@ -398,10 +411,19 @@ fn kill_and_restart_keep_the_url() {
     rt.block_on(handle.kill(0));
     let refused = TcpStream::connect(handle.addr(0)).unwrap_err();
     assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
-    assert!(
-        !matches!(before.read(), Ok(Message::Text(_))),
-        "the open connection ends"
-    );
+    match before.read() {
+        Ok(Message::Close(_)) => {}
+        Err(tungstenite::Error::Io(e))
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            panic!("the open connection does not end: {e}")
+        }
+        Err(_) => {}
+        Ok(other) => panic!("the open connection ends, got {other:?}"),
+    }
 
     rt.block_on(handle.restart(0)).unwrap();
     assert_eq!(handle.url(0), url);
@@ -525,4 +547,44 @@ fn from_jsonl_reads_each_line() {
     std::fs::write(&path, &text).unwrap();
     let err = fixtures::from_jsonl(&path).unwrap_err().to_string();
     assert!(err.ends_with(":11: missing_field"), "{err}");
+}
+
+/// One masked client frame of at most 125 bytes, as RFC 6455 section 5.2 lays it out.
+fn masked_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
+    const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
+    let mut out = vec![
+        u8::from(fin) << 7 | opcode,
+        0x80 | u8::try_from(payload.len()).unwrap(),
+    ];
+    out.extend_from_slice(&MASK);
+    out.extend(payload.iter().enumerate().map(|(i, b)| b ^ MASK[i % 4]));
+    out
+}
+
+/// Property: a control frame between two fragments of a text message does not end that message (RFC 6455
+/// sections 5.4 and 5.5.3: control frames may come inside a fragmented message, and a pong may come unasked).
+/// Source of truth: the RFC and the corpus: the REQ split around a pong is answered as if sent whole.
+#[test]
+fn control_frame_between_fragments_keeps_the_message() {
+    use std::io::Write;
+    let corpus = fixtures::synthetic(5);
+    let newest = corpus
+        .iter()
+        .min_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.0.cmp(&b.id.0)))
+        .unwrap()
+        .id;
+    let rt = runtime();
+    let handle = rt
+        .block_on(Server::spawn(config(corpus, 1, Rate::off())))
+        .unwrap();
+    let mut ws = connect(&handle, 0);
+    let mut frames = masked_frame(false, 0x1, br#"["REQ""#);
+    frames.extend(masked_frame(true, 0xa, b""));
+    frames.extend(masked_frame(true, 0x0, br#","s",{"limit":1}]"#));
+    ws.get_mut().write_all(&frames).unwrap();
+
+    let msg = recv(&mut ws);
+    let (sub, event) = event_of(&msg).unwrap_or_else(|| panic!("not EVENT: {msg}"));
+    assert_eq!((sub.as_str(), event.id), ("s", newest));
+    assert_eq!(recv(&mut ws), json!(["EOSE", "s"]));
 }
