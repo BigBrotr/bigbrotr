@@ -23,7 +23,8 @@
 #   frozen_ddl_hash the pinned set that differs, by the word `census` (the name of the table or column is not enough,
 #   because the logical (v0.2) or physical (v0.3) hash could also hold the table by mistake). A name counts as a word:
 #   case is ignored, and the characters around it are not letters, digits or `/` (so `census_hash` and
-#   `CENSUS_TABLES` name census; a file path such as `schema/census.rs` does not).
+#   `CENSUS_TABLES` name census; a file path such as `schema/census.rs` does not). It names no other of the three
+#   set words `logical`, `physical`, `census` (data.md#freeze), so the text shows which hash failed.
 # - A proxy: one column type per table is the only change. A hash that leaves out the keys, enum values or codecs of
 #   these tables still passes here; the test itself (tables_match_data_md, data.md#freeze) must compare those.
 # - The engines: the schema tests use TempDb on the engines of compose.yaml (docs/spec/code.md#integration). As the
@@ -162,6 +163,9 @@ for t in $tables; do
   restore
   c=$(change "$t" both) || acc_fail "cannot change a column of bigbrotr.$t in the migrations and data.md"
   fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)" census
+  # The census pin and no other: data.md#freeze, the failure names no other of the three set words.
+  ! grep -Eiq "(^|[^[:alnum:]/])(logical|physical)([^[:alnum:]/]|\$)" "$w/failure.txt" \
+    || acc_fail "with bigbrotr.$t changed ($c), $hash fails, but its failure text names logical or physical too (data.md#freeze)"
   restore
   echo "$ACC_NAME: bigbrotr.$t ($c): $match fails on a change in the migrations only, $hash on a change in both"
 done
