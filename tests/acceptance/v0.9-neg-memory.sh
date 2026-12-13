@@ -17,8 +17,9 @@
 # serve restarts before each of the two measures, so its cgroup is new and memory.peak and memory.events count from
 # that start. The window of past created_at is chosen by COUNT (NIP-45), an aid only: its `until` is an hour ago, and
 # its `since` is the one with the largest count <= cap (a bisection to 1 s, so at most the records of one second are
-# below the cap). The session is judged by strfry's own count N: N <= cap and the server accepts it (no NEG-ERR); N
-# under 0.95 x cap fails (a second that holds more than 5% of the cap, or a COUNT that is not strfry's count).
+# below the cap). "At the cap" is N in [0.99 x cap, cap]: the session is judged by strfry's own count N: N <= cap and
+# the server accepts it (no NEG-ERR); N under 0.99 x cap fails. When the window at the cap holds less than 0.99 x cap
+# because the next second holds more than 1% of the cap, the script fails with that message: no window is at the cap.
 # Independent clients: strfry 1.1.3 in Docker (dockurr/strfry, pinned by digest; one container per session, started
 # before the measure) opens each session with `strfry sync <relay> --filter <window> --dir none` (it reconciles and
 # transfers no event) from an empty database and counts its records ("Set reconcile complete. Have 0 need N"); websocat
@@ -197,9 +198,12 @@ while hi - lo > 1:            # since = lo holds more than cap records, since = 
     mid = (lo + hi) // 2
     n = count({"since": mid, "until": until})
     if n > cap:
-        lo = mid
+        lo, n_lo = mid, n
     else:
         hi, n_hi = mid, n
+if 100 * n_hi < 99 * cap:     # "at the cap" is at least 0.99 x cap
+    print("the window since %d holds %d records, under 0.99 x the cap %d, and the second %d holds %d records (more than"
+          " 1%% of the cap): no window at the cap" % (hi, n_hi, cap, lo, n_lo - n_hi)); sys.exit(1)
 print(json.dumps({"since": hi, "until": until}))
 print(n_hi)
 EOF
@@ -245,7 +249,7 @@ session() {
     b=$(awk "\$2 == \"READ\" && \$3 != \"NEG-OPEN\" { b = \$1 } END { print b }" /tmp/neg.log)
     echo "${n:-none} ${a:-none} ${b:-none}"'
 }
-at_cap() { [ -n "$1" ] && [ "$1" != none ] && [ "$1" -le "$CAP" ] && [ $((100 * $1)) -ge $((95 * CAP)) ]; }
+at_cap() { [ -n "$1" ] && [ "$1" != none ] && [ "$1" -le "$CAP" ] && [ $((100 * $1)) -ge $((99 * CAP)) ]; }
 fresh_serve() {  # restart serve and wait for its relay; sets CG to the cgroup of the new container, STARTED to its start
   dc restart serve > /dev/null 2>&1 || acc_fail "cannot restart serve on bigbrotr-staging-2"
   i=0
@@ -271,7 +275,7 @@ fresh_serve
 s0=$(session 0) || s0=""
 n=${s0%% *}
 one=$(cat "$CG/memory.peak"); oom_one=$(oom) || exit 1; ev_one=$(events)
-at_cap "$n" || acc_fail "the single session gave ${n:-no} records, not in [0.95 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
+at_cap "$n" || acc_fail "the single session gave ${n:-no} records, not in [0.99 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
 
 fresh_serve
 pids=
@@ -282,7 +286,7 @@ wait $pids || true
 sixteen=$(cat "$CG/memory.peak"); oom_sixteen=$(oom) || exit 1; ev_sixteen=$(events)
 for i in $(seq 1 16); do
   read -r ni ai bi < "$dir/n.$i" || ni=""
-  at_cap "$ni" || acc_fail "session $i of 16 gave ${ni:-no} records, not in [0.95 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
+  at_cap "$ni" || acc_fail "session $i of 16 gave ${ni:-no} records, not in [0.99 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
   check "${ai:-none}" ">" 0 "uptime of the first NEG-MSG from serve in session $i of 16, s"
   check "${bi:-none}" ">=" "$ai" "uptime of the last NEG-MSG or NEG-ERR from serve in session $i of 16, s"
 done

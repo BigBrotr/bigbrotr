@@ -9,23 +9,27 @@
 #   in order, the first `limit` servable items of POST /v1/events/query with the same filter: the items whose event
 #   document (GET /v1/events/{id}) has a `level` other than `full`, or marks.deleted, .vanished, .expired or .replaced
 #   true, are taken out, and the next pages are read by the cursor until `limit` items remain or the pages end;
-# - own events are the events whose id is a row of PostgreSQL own_events, read by the script's own SQL after each REQ
-#   (census can sign a newer event during the run). An id of the relay's answer that is a row of own_events and has a
-#   servable item in HTTP is sent once (docs/spec/api.md#archive-relay, Own events), so it is compared as any event.
-#   Else the relay may add it only when the filter's `authors` names the row's `pubkey` and the row's `event` (its
-#   stored bytes, not the relay's copy) matches the filter by NIP-01 (ids, authors, kinds, since, until, #<letter>);
-#   then the relay's copy must equal the stored bytes field by field, and it is taken out of the answer. Any other own
-#   id in the answer fails. The relay has one `limit` for the own and the stored events, so k own events taken out
-#   leave `limit` - k places; a stored servable copy of an older version at the address of an own event in the answer
-#   is not served (docs/spec/data.md#current-state), so it is taken out of HTTP's items. Any other event, also a stored
-#   copy signed by the installation's key, is compared as it is;
+# - own events are the events whose id is a row of PostgreSQL own_events, read by the script's own SQL: the rows of the
+#   filter's `authors` before the REQ, and the rows of the answer's ids after it (census can replace or remove a row,
+#   or sign a newer event, during the run); the union by id is used. An id of the relay's answer that is a row of
+#   own_events and has a servable item in HTTP is sent once (docs/spec/api.md#archive-relay, Own events), so it is
+#   compared as any event. Else the relay may add it only when the filter's `authors` names the row's `pubkey` and the
+#   row's `event` (its stored bytes, not the relay's copy) matches the filter by NIP-01 (ids, authors, kinds, since,
+#   until, #<letter>); then the relay's copy must equal the stored bytes field by field. Any other own id in the answer
+#   fails. The relay has one `limit` for the own and the stored events, merged by created_at DESC, then id ASC: the
+#   expected answer is the first `limit` servable HTTP items and these own events, merged in that order and cut at
+#   `limit`, and the relay's whole answer must equal it in order. A stored servable copy of an older version at the
+#   address of an own event in the answer is not served (docs/spec/data.md#current-state), so it is taken out of HTTP's
+#   items. Any other event, also a stored copy signed by the installation's key, is compared as it is. Event documents
+#   are read once per filter (marks.expired is computed at read time);
 # - the relay's CLOSED answers a filter that HTTP refuses: 400 with the prefix `invalid:`, 422 with `blocked:`; a 503
 #   is asked again (Retry-After); any other status fails. No event comes before that CLOSED;
 # - a filter with `kinds`, each of them stored `lean` or `meta` by [collect.kinds] of the staging bigbrotr.toml (an
 #   input, resolved by the rules of docs/spec/config.md#kinds), gets CLOSED with the prefix `unsupported:` and no
-#   event, and no item of HTTP's answer, on any page, is at level `full`: the script's own SQL counts the `full` rows
-#   of bigbrotr.events FINAL with the filter's kinds (and its ids, authors, since and until), and only when that count
-#   is above 0 it reads every HTTP page by the cursor and fails on the first `full` item. When HTTP refuses such a
+#   event, and no item of HTTP's answer, on any page, is at level `full`: the items of the first page are always
+#   checked; the script's own SQL counts the `full` rows of bigbrotr.events FINAL with the filter's kinds (and its ids,
+#   authors, since and until), and only when that count is above 0 it reads the next HTTP pages by the cursor; it fails
+#   on the first `full` item. When HTTP refuses such a
 #   filter, a CLOSED with the prefix of the refusal or `unsupported:` is accepted. Any other CLOSED fails;
 # - a floor, so an empty record or a filter set that matches nothing proves nothing: more than 0 events compared and
 #   more than 0 filters whose HTTP answer has servable items;
@@ -138,13 +142,14 @@ def sql(engine, q):
         raise RuntimeError("%s query failed: %s" % (engine, r.stderr.strip()[:300]))
     return [l.split(" ") for l in r.stdout.splitlines() if l]
 
-def own_rows(ids):
-    """{id: (pubkey, event)} for the ids that are rows of own_events now; event is the parsed stored JSON."""
-    ids = sorted({i for i in ids if isinstance(i, str) and HEX64.fullmatch(i)})
-    if not ids:
+def own_rows(col, vals):
+    """{id: (pubkey, event)} of the rows of own_events now whose `col` (id or pubkey) is one of vals; event is the
+    parsed stored JSON."""
+    vals = sorted({v for v in vals if isinstance(v, str) and HEX64.fullmatch(v)})
+    if not vals:
         return {}
     rows = sql("pg", "SELECT encode(id, 'hex'), encode(pubkey, 'hex'), encode(event, 'hex') FROM own_events"
-                     " WHERE id IN (%s)" % ", ".join("decode('%s', 'hex')" % i for i in ids))
+                     " WHERE %s IN (%s)" % (col, ", ".join("decode('%s', 'hex')" % v for v in vals)))
     return {r[0]: (r[1], json.loads(bytes.fromhex(r[2]))) for r in rows}
 
 def matches(f, e):
@@ -280,11 +285,13 @@ def http(method, url, body=None):
             time.sleep(min(max(wait, 1), 30))
     return 503, None
 
-def doc(i, cache={}):
-    if i not in cache:
+docs = {}   # the event documents of one filter: judge() empties it (marks.expired is computed at read time)
+
+def doc(i):
+    if i not in docs:
         s, d = http("GET", "/v1/events/" + i)
-        cache[i] = d if s == 200 else None
-    return cache[i]
+        docs[i] = d if s == 200 else None
+    return docs[i]
 
 def unservable(i):
     """None: no event document; False: servable; else the reason it is taken out."""
@@ -301,6 +308,9 @@ def unservable(i):
 
 def judge(n, f, stats):
     """None when the relay equals HTTP on filter f (docs/spec/api.md#relay-equals-http), else the reason."""
+    docs.clear()
+    authors = [a for a in f.get("authors") or [] if isinstance(a, str)]
+    own = own_rows("pubkey", authors)    # before the REQ: a row census replaces or removes during it stays known
     evs, closed = req("f%d" % n, f)
     status, page = http("POST", "/v1/events/query", {"filter": f})
     lean = lean_only(f)
@@ -320,30 +330,31 @@ def judge(n, f, stats):
         if evs or closed is None or not closed.startswith("unsupported:"):
             return ("its kinds are all stored lean or meta, and the relay sent %d events and %s, not CLOSED unsupported:"
                     % (len(evs), "EOSE" if closed is None else "CLOSED '%s'" % closed.split(":")[0]))
-        if full_rows(f) > 0:   # else no page can hold a `full` item
-            k = 1
-            while True:
-                full = [x.get("id") for x in page["items"] if x.get("level") == "full"]
-                if full:
-                    return "its kinds are all stored lean or meta, and HTTP item %s (page %d) is at level full" % (full[0], k)
-                if not page["items"] or not page.get("next"):
-                    break
-                status, page = http("POST", "/v1/events/query", {"filter": f, "cursor": page["next"]})
-                k += 1
-                if status != 200 or page is None:
-                    return "HTTP answers %d to page %d (by the cursor)" % (status, k)
-            stats["pages"] += k
+        k = 1
+        while True:
+            full = [x.get("id") for x in page["items"] if x.get("level") == "full"]
+            if full:
+                return "its kinds are all stored lean or meta, and HTTP item %s (page %d) is at level full" % (full[0], k)
+            if not page["items"] or not page.get("next"):
+                break
+            if k == 1 and full_rows(f) == 0:   # no later page can hold a `full` item
+                break
+            status, page = http("POST", "/v1/events/query", {"filter": f, "cursor": page["next"]})
+            k += 1
+            if status != 200 or page is None:
+                return "HTTP answers %d to page %d (by the cursor)" % (status, k)
+        stats["pages"] += k
         stats["unsupported"] += 1
         return None
     if closed is not None:
         return "CLOSED '%s' while HTTP answers 200" % closed.split(":")[0]
-    own = own_rows(e.get("id") for e in evs)   # read after the REQ, so a newer own event of census is in it
-    authors = f.get("authors") or []
-    rel, own_only = [], []
+    own.update(own_rows("id", (e.get("id") for e in evs)))   # after the REQ: a newer own event of census is in it
+    if len({e.get("id") for e in evs}) != len(evs):
+        return "the relay sent an id more than once"
+    own_only = []
     for e in evs:
         if e.get("id") not in own or unservable(e["id"]) is False:
-            rel.append(e)          # a stored event, or an own id with a servable stored copy: compared as it is
-            continue
+            continue               # a stored event, or an own id with a servable stored copy: compared as it is
         pubkey, o = own[e["id"]]
         if pubkey not in authors:
             return "own event %s in the answer, and the filter's authors does not name its key" % e["id"]
@@ -351,18 +362,18 @@ def judge(n, f, stats):
             return "own event %s in the answer, and its stored bytes do not match the filter" % e["id"]
         if any(e.get(f2) != o.get(f2) for f2 in FIELDS):
             return "own event %s: the relay's copy differs from the stored bytes of own_events" % e["id"]
-        own_only.append(e)
+        own_only.append(o)         # its stored bytes, equal to the relay's copy
     stats["own"] += len(own_only)
     newer = {}
     for o in own_only:
         a = address(o)
         if a is not None:
             newer[a] = o
-    need = f.get("limit", 100) - len(own_only)
+    limit = f.get("limit", 100)
     want, k = [], 1
     while True:
         for x in page["items"]:
-            if len(want) >= need:
+            if len(want) >= limit:
                 break
             why = unservable(x["id"])
             if why is None:
@@ -374,24 +385,28 @@ def judge(n, f, stats):
                 want.append(x)
             else:
                 stats["taken_out"][why] = stats["taken_out"].get(why, 0) + 1
-        if len(want) >= need or not page["items"] or not page.get("next"):
+        if len(want) >= limit or not page["items"] or not page.get("next"):
             break
         status, page = http("POST", "/v1/events/query", {"filter": f, "cursor": page["next"]})
         k += 1
         if status != 200 or page is None:
             return "HTTP answers %d to page %d (by the cursor)" % (status, k)
     stats["pages"] += k
-    if len(rel) != len(want):
-        return "the relay sent %d events (own taken out: %d), HTTP has %d servable items" % (len(rel), len(own_only), len(want))
-    for j, (e, x) in enumerate(zip(rel, want)):
+    # One `limit` for the whole filter: the servable HTTP items and the own events, created_at DESC, then id ASC.
+    expect = sorted(want + own_only, key=lambda x: (-x.get("created_at", 0), x.get("id", "")))[:limit]
+    if len(evs) != len(expect):
+        return ("the relay sent %d events (%d own), and %d are expected (%d servable HTTP items and %d own events, cut at"
+                " limit %d)" % (len(evs), len(own_only), len(expect), len(want), len(own_only), limit))
+    for j, (e, x) in enumerate(zip(evs, expect)):
         if any(e.get(f2) != x.get(f2) for f2 in FIELDS):
-            return "event %d of the relay (%s) differs from servable HTTP item %d (%s)" % (j, e.get("id"), j, x.get("id"))
+            return "event %d of the relay (%s) differs from expected event %d (%s, %s)" % (
+                j, e.get("id"), j, x.get("id"), "own" if any(x is o for o in own_only) else "HTTP")
         ser = oracle.serial(e)
         if ser is None or hashlib.sha256(ser.encode()).hexdigest() != e["id"]:
             return "event %s: the id is not the sha256 of its serialization" % e["id"]
         if j == 0 and not oracle.valid(e):
             return "event %s: the signature does not verify" % e["id"]
-    stats["events"] += len(rel)
+    stats["events"] += len(evs) - len(own_only)
     stats["servable"] += 1 if want else 0
     return None
 
@@ -406,7 +421,7 @@ with open(path) as fh:
 ws.stdin.close(); ws.terminate()
 print("%d filters: %d events equal on both surfaces in %d filters with servable items (%d HTTP pages read), %d filters"
       " CLOSED where HTTP refuses, %d CLOSED unsupported (kinds stored lean or meta), HTTP items taken out: %s,"
-      " own events taken out of the relay: %d"
+      " own events of the relay merged with HTTP's items: %d"
       % (n, stats["events"], stats["servable"], stats["pages"], stats["closed"], stats["unsupported"],
          json.dumps(stats["taken_out"], sort_keys=True), stats["own"]))
 for n, why in bad[:20]:
@@ -519,7 +534,8 @@ docker run --rm --network "$net" -v "$WEBSOCAT:/usr/local/bin/websocat:ro" -e TO
   until netstat -ltn | grep -q "127.0.0.1:7777 "; do i=$((i + 1)); [ $i -le 30 ] || exit 97; sleep 1; done
   cp /etc/strfry.conf.default /etc/strfry.conf && mkdir -p strfry-db
   set -- --set events.maxEventSize=1048576 --set events.maxTagValSize=1048576 --set events.maxNumTags=100000 \
-         --set events.rejectEventsOlderThanSeconds=4000000000 --set events.rejectEventsNewerThanSeconds=4000000000
+         --set events.rejectEventsOlderThanSeconds=4000000000 --set events.rejectEventsNewerThanSeconds=4000000000 \
+         --set events.rejectEphemeralEventsOlderThanSeconds=4000000000 --set events.ephemeralEventsLifetimeSeconds=4000000000
   code=0; ./strfry "$@" sync ws://127.0.0.1:7777 --filter "$WINDOW" --dir down > /tmp/sync.log 2>&1 || code=$?
   grep -o "Set reconcile complete. Have [0-9]* need [0-9]*" /tmp/sync.log | tail -n 1
   grep "Rejected event" /tmp/sync.log | sed -n -e "/reason: /!{s/.*/rejected (reason not logged)/p;d;}" -e "s/.*reason: /rejected /p"
