@@ -9,8 +9,8 @@
 #
 # Steps, on an engine of its own (gates/density/compose.yaml: cores 16-23, 24 GB, its own volume, removed at the end):
 #   migrate   the database NAME from the files of migrations/clickhouse/, in order
-#   profile   bucket 00 of the test corpus: the relay rank by sightings, and per event its kind, created_at, body
-#             and relay set. The sets are thinned to 9.69 relays per event (the mean after the alias merge, which
+#   profile   bucket 00 of the test corpus: the relay rank by sightings, and per event (in the order of a hash of
+#             its id) its kind, created_at, body and relay set. The sets are thinned to 9.69 relays per event (the mean after the alias merge, which
 #             the corpus does not record): each relay stays when a hash of (id, relay) is under p, an event keeps at
 #             least its relay of the lowest hash, and p solves the mean on the bucket's histogram of set sizes
 #   fill      copies k = 0, 1, ... of the profile rows into one month (2026-11), until N sightings: ids and pubkeys
@@ -228,7 +228,7 @@ step_migrate() {
 
 step_profile() {
   log "profile of bucket $BUCKET"
-  local t=max_threads=8 i off
+  local t=max_threads=8 i off tb
   q "CREATE DATABASE $PROF" > /dev/null
   q "CREATE TABLE $PROF.rank (url String, rid UInt32, c UInt64) ENGINE = MergeTree ORDER BY rid" > /dev/null
   # rank 1 is the relay with the most sightings, so rid <= k are the k busiest relays of the bucket
@@ -236,22 +236,29 @@ step_profile() {
      FROM (SELECT s.relay AS url, count() AS c
            FROM file('bucket-$BUCKET-*.parquet', Parquet, 'seen_on Array(Tuple(relay String, seen_at Int64))')
            ARRAY JOIN seen_on AS s GROUP BY url)" "$t" > /dev/null || { cut "profile: the time ran out"; return 0; }
-  q "CREATE TABLE $PROF.raw (n UInt32, kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32),
+  q "CREATE TABLE $PROF.load (n UInt32, kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32),
        sig FixedString(64), tags Array(Array(String)), content String, urls Array(String))
      ENGINE = MergeTree ORDER BY n SETTINGS index_granularity = 1024" > /dev/null
-  q "SYSTEM STOP MERGES $PROF.raw" > /dev/null   # read only after the load: no merge takes the disk
+  q "CREATE TABLE $PROF.raw AS $PROF.load" > /dev/null
+  for tb in load raw; do q "SYSTEM STOP MERGES $PROF.$tb" > /dev/null; done  # read only: no merge takes the disk
   for i in 0 1 2 3; do
-    off=$(q "SELECT count() FROM $PROF.raw")
-    # n is dense from 0: rowNumberInAllBlocks counts the rows of one INSERT after the WHERE; in the order of the
-    # file (preserve_order), so two runs give each event the same n and so the same month
-    qt "INSERT INTO $PROF.raw SELECT $off + rowNumberInAllBlocks(), toUInt16(kind), toFixedString(pubkey, 32),
+    off=$(q "SELECT count() FROM $PROF.load")
+    # n unique from 0: rowNumberInAllBlocks counts the rows of one INSERT after the WHERE
+    qt "INSERT INTO $PROF.load SELECT $off + rowNumberInAllBlocks(), toUInt16(kind), toFixedString(pubkey, 32),
          toUInt64(greatest(created_at, 0)), toFixedString(id, 32), toFixedString(sig, 64),
          JSONExtract(ifNull(tags, '[]'), 'Array(Array(String))'), ifNull(content, ''),
          arrayDistinct(arrayMap(s -> s.relay, seen_on))
-       FROM file('bucket-$BUCKET-$i.parquet') WHERE notEmpty(seen_on)" "$t&input_format_parquet_preserve_order=1" > /dev/null \
+       FROM file('bucket-$BUCKET-$i.parquet') WHERE notEmpty(seen_on)" "$t" > /dev/null \
       || { cut "profile: the time ran out"; return 0; }
-    log "profile file $i: $(q "SELECT count() FROM $PROF.raw") events"
+    log "profile file $i: $(q "SELECT count() FROM $PROF.load") events"
   done
+  # n of raw: the rank of cityHash64(id). The file order clusters the events of one crawl (an epoch of 231 rows in
+  # file order had 1.3 to 28 relays per event), so a range of n must be a random sample of the bucket; and two runs
+  # give each event the same n, so the same month.
+  qt "INSERT INTO $PROF.raw SELECT p.rk, l.* EXCEPT (n) FROM $PROF.load AS l
+      INNER JOIN (SELECT n AS n0, toUInt32(row_number() OVER (ORDER BY cityHash64(id), id) - 1) AS rk FROM $PROF.load) AS p
+      ON p.n0 = l.n" "$t" > /dev/null || { cut "profile: the time ran out"; return 0; }
+  q "DROP TABLE $PROF.load" > /dev/null
   # p: E[kept] = c p + (1 - p)^c for a set of c relays; bisection on the histogram of c
   local p
   p=$(q "SELECT length(urls) AS c, count() FROM $PROF.raw GROUP BY c FORMAT TSV" | awk -v r="$RATIO" '
@@ -440,13 +447,14 @@ step_optimize() {  # TABLE: one OPTIMIZE FINAL of the month, free disk every sec
 }
 
 CACHES="MARK CACHE,UNCOMPRESSED CACHE,PRIMARY INDEX CACHE,QUERY CONDITION CACHE,MMAP CACHE,PAGE CACHE,INDEX MARK CACHE,INDEX UNCOMPRESSED CACHE,QUERY CACHE"
-cold() {  # TABLE: every engine cache, then the page cache of the files of TABLE (posix_fadvise DONTNEED by dd)
-  local c path
+cold() {  # TABLE: every engine cache, then the page cache of the active parts of TABLE (posix_fadvise DONTNEED by dd)
+  local c
   local IFS=,
   for c in $CACHES; do q "SYSTEM DROP $c" > /dev/null; done
-  path=$(q "SELECT data_paths[1] FROM system.tables WHERE database = '$DB' AND name = '$1'")
-  compose exec -T clickhouse sh -c 'find "$1" -type f \( -name "*.bin" -o -name "*mrk*" -o -name "*.cidx" -o -name "*.idx" \) \
-    -exec dd if={} iflag=nocache count=0 status=none \;' sh "$path"
+  # only the active parts: the engine removes outdated parts while find walks them (their files then are gone)
+  q "SELECT path FROM system.parts WHERE database = '$DB' AND table = '$1' AND active FORMAT TSV" |
+    compose exec -T clickhouse sh -c 'xargs -I @ find @ -type f \( -name "*.bin" -o -name "*mrk*" -o -name "*.cidx" \
+      -o -name "*.idx" \) -exec dd if={} iflag=nocache count=0 status=none \;'
 }
 
 read_sql() {  # PATH KEY...
