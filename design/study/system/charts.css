@@ -65,6 +65,7 @@
 .ch .lead { stroke: var(--line-strong); stroke-width: 1; }
 .ch .lead-r { fill: var(--line-strong); }
 .ch .track-r { fill: var(--line); }
+/* the first two seconds after created_at: one value, "< 2 s" (D-21); a quiet ground under the rows */
 .ch .pct { stroke: var(--ink-2); stroke-width: 1; }
 .ch .sel { stroke: var(--accent); stroke-width: 1; }
 

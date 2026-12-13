@@ -278,3 +278,7 @@ pre.mdsrc { white-space: pre-wrap; overflow-wrap: anywhere; }   /* the source wr
 .anat > li > .n { font-family: var(--font-mono); color: var(--muted); }
 @media (max-width: 900px) { .anat { grid-template-columns: minmax(0, 1fr); } }
 .spec.sizes td:first-child { white-space: nowrap; }
+
+/* a route is one long word: in the route list and the frame labels it breaks where it must, never off the screen */
+#routes li .d, .frame > .label .d { overflow-wrap: anywhere; white-space: normal; }
+.frame > .label > span { min-width: 0; }

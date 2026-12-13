@@ -89,6 +89,7 @@
   --bar-bg: #0F0D15;
   --bar-ink: #EAE7F2;
   --bar-muted: #A29AB4;
+  --bar-off: #817A91;        /* a place shown, not a link: 4.7:1 on the bar */
   --bar-line: #2F2A3D;
   --bar-accent: #C3ADFA;   /* the focus ring on the bar */
   /* terminal picture: one ground in both themes, so one set of measured colours */
@@ -150,6 +151,7 @@
     --bar-bg: #0A0810;
     --bar-ink: #EAE7F2;
     --bar-muted: #A29AB4;
+    --bar-off: #817A91;        /* a place shown, not a link: 4.7:1 on the bar */
     --bar-line: #2F2A3D;
     --bar-accent: #C3ADFA;
     --term-bg: #0A0810;
@@ -207,6 +209,7 @@
   --bar-bg: #0A0810;
   --bar-ink: #EAE7F2;
   --bar-muted: #A29AB4;
+  --bar-off: #817A91;        /* a place shown, not a link: 4.7:1 on the bar */
   --bar-line: #2F2A3D;
   --bar-accent: #C3ADFA;
   --term-bg: #0A0810;

@@ -1,21 +1,24 @@
 $ bigbrotr relay list --limit 8
-state        relay                         history  open rtt  sightings 24 h
-{ok}●{/} active     relay.damus.io                neg         88 ms       1,881,204
-{ok}●{/} active     nos.lol                       neg        104 ms       1,612,330
-{ok}●{/} active     relay.primal.net              neg         71 ms       1,540,918
-{ok}●{/} active     relay.snort.social            req        132 ms         702,114
-{warn}◐{/} flaky      offchain.pub                  neg        612 ms         580,442
-{ok}●{/} active     nostr.wine                    req         96 ms         391,006
-{ok}●{/} active     nostr.mom                     neg        143 ms         288,517
-{ok}●{/} active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
-8 of 3,135 relays {dim}·{/} most sightings first {dim}·{/} as of 2027-06-03 09:14:03 UTC
+URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D
+wss://relay.damus.io        active  {ok}●{/} up        nip77    88 ms  52,204,118
+wss://nos.lol               active  {ok}●{/} up        nip77   104 ms  48,912,005
+wss://relay.primal.net      active  {ok}●{/} up        paged    71 ms  44,880,417
+wss://relay.snort.social    active  {ok}●{/} up        paged   132 ms  21,063,420
+wss://offchain.pub          active  {warn}◐{/} flaky     nip77   612 ms  17,413,260
+wss://nostr.wine            active  {ok}●{/} up        paged    96 ms  11,730,180
+wss://nostr.mom             active  {ok}●{/} up        nip77   143 ms   8,655,510
+ws://oxtrdevav64z64yb7x6r…  active  {ok}●{/} up        nip77 1,940 ms   1,236,090
+{dim}…{/} 2,096 more
+2,104 matching {dim}·{/} collected 2,104 on 1,612 addresses and 72 CDN addresses
+known 24,118 {dim}·{/} paused (rate limit) 12 {dim}·{/} refuse this installation 4
 next page: bigbrotr relay list --limit 8 --cursor c1.OHw0MTIwMw
 
 $ bigbrotr relay list --network tor --limit 4
-state        relay                         history  open rtt  sightings 24 h
-{ok}●{/} active     ws://oxtrdevav64z64yb7x6rjg…  neg      1,940 ms          41,203
-{ok}●{/} active     ws://ujzdegxdncf32epf3dhodz…  req      4,800 ms          31,077
-{ok}●{/} active     ws://h2kvj72ceuvw75efr6edt4…  neg      2,604 ms           9,410
-{ok}●{/} active     ws://oa7lqsaj2xuid5zzzzg6zd…  req      3,122 ms           6,215
-4 of 41 relays {dim}·{/} network tor {dim}·{/} as of 2027-06-03 09:14:03 UTC
-the full URLs: bigbrotr relay list --network tor --limit 4 -q
+URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D
+ws://oxtrdevav64z64yb7x6r…  active  {ok}●{/} up        nip77 1,940 ms   1,236,090
+ws://ujzdegxdncf32epf3dho…  active  {ok}●{/} up        paged 4,800 ms     932,310
+ws://h2kvj72ceuvw75efr6ed…  active  {warn}◐{/} flaky     nip77 2,604 ms     282,300
+ws://oa7lqsaj2xuid5zzzzg6…  active  {ok}●{/} up        paged 3,122 ms     186,450
+{dim}…{/} 37 more
+41 matching {dim}·{/} network tor
+the full URLs: bigbrotr relay list --network tor -q

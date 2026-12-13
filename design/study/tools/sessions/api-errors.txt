@@ -6,10 +6,11 @@ content-type: application/problem+json
 x-request-id: 01MQJ785FA6CQ643DZVMXXQKFB
 
 {
-  "type": "not_found",
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#not-found",
   "title": "No event with this id in the record",
   "status": 404,
-  "detail": "The id index is complete up to 2027-06-03T09:13:58.000Z. The record holds 2,104 collected relays, history from 2026-01-01 (collect.since = \"2026-01-01\").",
+  "detail": "The id index is complete up to 2027-06-03 09:13:58 UTC. The record holds 2,104 collected relays, history from 2026-01-01.",
   "fix": [],
   "request_id": "01MQJ785FA6CQ643DZVMXXQKFB"
 }
@@ -20,30 +21,33 @@ content-type: application/problem+json
 x-request-id: 01MQJ7860TF5KZNWJ47TAN9ZT2
 
 {
-  "type": "query_too_broad",
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#query-too-broad",
   "title": "The filter needs more than one request budget",
   "status": 422,
-  "detail": "kinds=[1] since 2026-01-01 has no read path inside a kind ordered by time; the plan reads all 216 M rows of events; the budget is 200 M rows or 10 s.",
-  "budget": { "rows": 200000000, "time_seconds": 10 },
-  "fix": ["add authors", "add a single-letter tag such as #t", "narrow since and until to one day", "use SQL for scans"],
+  "detail": "the plan would read about 216 M rows; the budget is 200 M rows or 10 s",
+  "budget": { "max_rows_to_read": 200000000, "max_time_ms": 10000 },
+  "estimate": { "rows": 216000000, "plan": "events_key" },
+  "fix": ["add authors", "narrow since/until", "use SQL for scans"],
   "request_id": "01MQJ7860TF5KZNWJ47TAN9ZT2"
 }
 
 $ curl -si \
-    "http://127.0.0.1:7070/v1/events/$id/sightings?coverage=absent&limit=1000"
+    "http://127.0.0.1:7070/v1/events/$id/sightings?presence=gone&limit=1000"
 {b}HTTP/1.1 400 Bad Request{/}
 content-type: application/problem+json
 x-request-id: 01MQJ7848MV37E3S3E28JT97KB
 
 {
-  "type": "invalid_filter",
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#invalid-filter",
   "title": "The request has invalid parameters",
   "status": 400,
   "detail": "2 of 2 parameters are invalid. Nothing was read.",
   "errors": [
-    { "parameter": "coverage", "value": "absent", "rule": "one or more of seen, not_seen, unknown" },
+    { "parameter": "presence", "value": "gone", "rule": "absent or unknown" },
     { "parameter": "limit", "value": "1000", "rule": "an integer from 1 to 500" }
   ],
-  "fix": ["coverage=not_seen", "limit=500"],
+  "fix": ["presence=absent", "limit=500"],
   "request_id": "01MQJ7848MV37E3S3E28JT97KB"
 }

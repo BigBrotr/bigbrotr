@@ -28,16 +28,13 @@ NARROWEST = 320   # the narrowest window the specimen supports
 SIZES = re.compile(r"(<!-- sizes -->)(.*?)(<!-- /sizes -->)", re.S)
 # the product pages in the table of sizes: file, the path it is served at, words about it
 SIZE_PAGES = [
+    ("index.html", "/", "a token holder"),
+    ("home-public.html", "/", "public mode"),
     ("event.html", "/events/5c8e04b7…", ""),
     ("relay.html", "/relays/wss/relay.damus.io", ""),
-    ("status.html", "/status", ""),
-    ("status-down.html", "/status", "ClickHouse down"),
     ("relays.html", "/relays", ""),
-    ("index.html", "/", ""),
-    ("event-unrecorded.html", "/events/9e4a07c1…", ""),
-    ("empty.html", "/", "on the first start"),
-    ("error.html", "/events/5c8e04b7…", "503"),
-    ("not-found.html", "/events/1b11c0a9…", "404"),
+    ("status.html", "/status", ""),
+    ("stats-events.html", "/stats/events", ""),
     ("docs-article.html", "/docs/configure/levels", ""),
     ("api-docs.html", "/docs", ""),
     ("api-problems.html", "/docs/problems", ""),
@@ -53,6 +50,8 @@ def sizes_html():
     """The table of sizes, from the files as they are."""
     rows = []
     for name, path, words in SIZE_PAGES:
+        if not (STUDY / "product" / name).exists():     # a worktree that draws only some routes
+            continue
         data = (STUDY / "product" / name).read_bytes()
         where = f'<span class="d">{path}</span>' + (f"&nbsp;· {words}" if words else "")
         rows.append(f'<tr><td><code>{name}</code></td><td>{where}</td>'
