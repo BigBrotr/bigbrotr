@@ -194,6 +194,7 @@ Decides: C-CLI-3, C-CLI-4, C-DEP-4, C-DEP-5, C-PRD-4
 | `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
 | `[serve]` | who may read the instance | serve | v0.6 |
+| `[search]` | whether the text index of NIP-50 search is built | maintain | v0.9 |
 
 What is not in the file, and where it lives:
 
@@ -656,6 +657,36 @@ Release: v0.6
 
 Decides: C-OUT-2, C-OUT-4, C-PRD-7, R-41, R-53, R-54
 
+<a id="search"></a>
+## [search]
+
+| Key | Type | Meaning | From |
+|---|---|---|---|
+| `enabled` | boolean, default `true` | build and keep the text index `content_text` of NIP-50 search ([api.md#search](api.md#search)) | v0.9 |
+
+The text index costs disk and insert speed (measured at 120.4 M events with content: 145 B per event with content, 1.04 × the compressed `content` column; bulk insert −58%, [api.md#search](api.md#search)). An operator who does not need search turns it off. The index stays in the schema in both states, so the schema has one form ([data.md#events](data.md#events)); only its data changes. Three per-index settings carry the key; the global settings `materialize_skip_indexes_on_insert` and `materialize_skip_indexes_on_merge` are not used, because they would also stop `ins_mm`:
+
+| Setting | Where | Set by | Effect while it names `content_text` |
+|---|---|---|---|
+| `exclude_materialize_skip_indexes_on_merge` | table setting of `events` | maintain (`MODIFY SETTING` / `RESET SETTING`) | a merge neither builds nor keeps the index |
+| `exclude_materialize_skip_indexes_on_insert` | user setting of `collect` | maintain (`ALTER USER collect MODIFY SETTINGS` / `DROP SETTINGS`) | an insert of collect does not build the index |
+| `exclude_materialize_skip_indexes_on_insert` | profile of `admin` in `deploy/clickhouse/users.d` | `config env` (ClickHouse refuses `ALTER USER` on a user that a file defines; it reads a new `users.d` by itself) | an insert of an import, a restore or a rebuild does not build the index |
+
+maintain applies the whole target state of the key at each start, with statements that can run again after a crash or a failed step:
+
+- Off: a pending `MATERIALIZE INDEX content_text` mutation is killed (`KILL MUTATION`); then the table setting, the user setting of `collect`, then `ALTER TABLE events CLEAR INDEX content_text` while `system.data_skipping_indices` shows data for it. The v0.9 migration adds the index with the table setting already set, so a new installation with the key off builds nothing.
+- On: the change is done when neither the table setting nor the user setting of `collect` names `content_text`; maintain does nothing then. Else, in this order: the user setting of `collect` (it marks a change that is not done); `RESET SETTING` of the table setting; if no `MATERIALIZE INDEX content_text` mutation is pending, `ALTER TABLE events MATERIALIZE INDEX content_text` (a heavy mutation in the background, under the governor, [deploy.md#upgrade](deploy.md#upgrade)); when the mutation is done, `DROP SETTINGS` of the user setting of `collect`. A crash at any step leaves the mark, so the next start runs the rest again. A crash after the mutation ended and before the last step builds the index a second time: on parts that have the index, `MATERIALIZE INDEX` builds it again (measured). Parts that collect writes during the build have no index until their first merge, which builds it; search gives the right rows on them, it only reads them in full.
+
+Measured on ClickHouse 26.8 (text-index study, part 2): with both exclusions, no part has index data (`system.data_skipping_indices` 0 B) after inserts and merges; a change of the user setting applies to the next insert of the user, with no restart of collect; a merge while the table excludes the index drops the index data of its parts; `MATERIALIZE INDEX` builds the index while the table still excludes it. A search on parts without the index still gives the right rows (12 of 12 terms); it reads every part in full (265 s for one term at 120.4 M events). Turning the key on costs one full build: 333 s on 12 cores at 120.4 M events with content, about 5.5 h at 10 G events (estimate, linear: 333 s × 10 G / 166.8 M events); its memory bound is the `Open:` line of [api.md#search](api.md#search). Turning it off costs one `CLEAR INDEX` (3.8 s at 1 M events, measured).
+
+The state comes from the engine, never from the file: maintain reads it at each tick and writes it into its status row, and `/v1/meta` reads that row. `disabled` while the table setting names `content_text`; `building` while a `MATERIALIZE INDEX content_text` mutation is pending (`system.mutations`, with `parts_to_do` for the progress) or the user setting of `collect` still names it; else `ready`.
+
+Restart: maintain; for the `admin` profile, `config env`.
+
+Release: v0.9
+
+Decides: —
+
 <a id="constants"></a>
 ## Constants
 
@@ -816,6 +847,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `[census]` | probe, publishing, databases | census |
 | `[rank]`, `[rank.publish]` | seeds, NIP-85 publication | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
+| `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared | maintain; `config env` for the `admin` profile |
 
 Every role logs the hash of the file at start. `status` compares it with the file on disk and flags a file that changed and was not applied:
 
