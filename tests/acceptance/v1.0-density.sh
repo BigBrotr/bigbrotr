@@ -11,11 +11,13 @@
 # - chain under 50% of the epoch at 1 x live: `chain_epoch_max` < 0.5;
 # - the compaction of the month fits in free disk: `compaction_need_bytes` <= `free_bytes`;
 # - the reads of docs/spec/api.md#read-paths within 2 x the test corpus values: `read_ms` (p99) of each path at each of
-#   1, 10, 30 and 100 parts at most 2 x its value of docs/spec/code.md#load-report (id_index 10.3 ms, address 36 ms,
-#   by_author 7 ms, tags 17.6 ms, by_time 3 ms, relay_sightings 13.5 ms); a path with no value there is reported only;
+#   1, 10, 30 and 100 parts at most 2 x its test corpus value (the single-client p99 of docs/spec/api.md#read-paths,
+#   as code.md#load-report lists them: id_index 10.3 ms, address 36 ms, by_author 7 ms, tags 17.6 ms, by_time 3 ms,
+#   relay_sightings 13.5 ms); a path with no value there is reported only;
 # - equal rows after each import order: `import_unequal` 0;
-# - each scan within the reader's 4 GB: `scan_peak_bytes` of view bb.event and of view bb.sighting at most
-#   4,000,000,000 (max_memory_usage of the profile of `reader`, docs/spec/api.md#sql-limits);
+# - each scan returns its rows within the reader's 4 GB: for view bb.event and view bb.sighting, `scan_rows` is
+#   present (it is absent when the scan failed) and at least 1, and `scan_peak_bytes` is at most 4,000,000,000
+#   (max_memory_usage of the profile of `reader`, docs/spec/api.md#sql-limits);
 # - reported: `day_pass_s` and `rebuild_s`.
 # The script prints the commit of the report (docs/EXIT.md#early-proofs; v1.0-freeze.sh reads it).
 # Tools: jq, git.
@@ -74,7 +76,9 @@ for o in oldest-first newest-first; do
     || acc_fail "import order $o not run: import_orders is $orders, want both oldest-first and newest-first"
 done
 check "$(m import_unequal)" == 0 "import orders whose rows differ from the month written"
-check "$(m scan_peak_bytes view bb.event)" "<=" 4000000000 "scan of bb.event as reader, peak bytes"
-check "$(m scan_peak_bytes view bb.sighting)" "<=" 4000000000 "scan of bb.sighting as reader, peak bytes"
+for v in bb.event bb.sighting; do
+  check "$(m scan_rows view "$v")" ">=" 1 "rows returned by the scan of $v as reader (no scan_rows: the scan failed)"
+  check "$(m scan_peak_bytes view "$v")" "<=" 4000000000 "scan of $v as reader, peak bytes"
+done
 echo "$ACC_NAME: reported (start values): day pass $(m day_pass_s) s, rebuild of the month $(m rebuild_s) s"
 echo "$ACC_NAME: the density rows pass"

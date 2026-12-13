@@ -16,9 +16,10 @@
 # The check counts only what was written since RUN_START, with its own SQL. Pass values (start values unless the spec
 # fixes them; the words of docs/EXIT.md "Runs"):
 # - the run: RUN_COMMIT is an ancestor of the commit under test and the record path is the same (run_commit);
-# - the setup, from the run's own record: collect opened connections (its `open` rows of `checks`, method >= 128) to
-#   exactly 200 relays since RUN_START; they hold at least 5 software families of tests/acceptance/data/families.tsv;
-#   at least 5 of them had an `ok` `neg` session since RUN_START (NIP-77 relays), strfry and at least one other family
+# - the setup: the `[collect] relays` list of the staging bigbrotr.toml (its install folder, the staging install
+#   /work/staging/current of docs/EXIT.md#runs) holds exactly 200 distinct URLs (compared lower case, with no trailing
+#   slash); they hold at least 5 software families of tests/acceptance/data/families.tsv; at least 5 of them had an
+#   `ok` `neg` session since RUN_START (NIP-77 relays, from the run's own record), strfry and at least one other family
 #   among them;
 # - span >= 259200 s (72 h) and relays with sightings >= 180, since RUN_START; every invariant of doctor/1 is 0;
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample, one each minute from
@@ -26,7 +27,8 @@
 # - oom_kill 0 for collect and clickhouse (no_oom: cgroup memory.events, docker `oom` events, the same container and
 #   RestartCount as at RUN_START);
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (hours 1 and 2 are the warm-up);
-# - the live oracle of the sampled hour as v0.1 row 2: 0 missing, 0 found only by another method, covered >= 90%;
+# - the live oracle of the sampled hour as v0.1 row 2: its log started at or after RUN_START; 0 missing, 0 found only
+#   by another method, covered >= 90%;
 # - no InsertRejected (no_insert_rejected: system.query_log and alert_state);
 # - each HistoryCreditZero is printed with the `status --why credit` text taken when it started; when alert_state shows
 #   that it fired since RUN_START, that text must exist;
@@ -116,20 +118,33 @@ echo "commit of the run: $(cat "$RUN_LOG/RUN_COMMIT")"
 run_commit "$RUN_LOG"
 S="fromUnixTimestamp64Milli(toInt64($start))"
 
-# The setup, from the run's own record.
-ch "$DIR" "SELECT r.url, toUInt8(x.relay IN (SELECT relay FROM bigbrotr.sessions WHERE method = 'neg' AND status = 'ok' AND started >= $S))
-  FROM (SELECT DISTINCT relay FROM bigbrotr.checks WHERE method >= 128 AND type = 'open' AND relay != 0 AND at >= $S) AS x
-  INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = x.relay ORDER BY r.url FORMAT TSV" \
-  > "$RUN_LOG/run-relays.tsv" || fail "the relays of the run cannot be read"
-cut -f1 "$RUN_LOG/run-relays.tsv" > "$RUN_LOG/run-relays.txt"
-cut -f1 "$RUN_LOG/run-relays.tsv" | python3 "$ORACLE" software | awk '{ print $2 }' | paste "$RUN_LOG/run-relays.tsv" - > "$RUN_LOG/run-families.tsv"
+# The setup: the relays of the run are the [collect] relays list of the staging bigbrotr.toml; NIP-77 from the record.
+TOML="$DIR/bigbrotr.toml"
+test -s "$TOML" || fail "no bigbrotr.toml of the staging stack at $TOML"
+python3 -c 'import sys, tomllib
+r = tomllib.load(open(sys.argv[1], "rb")).get("collect", {}).get("relays", "discovered")
+if not isinstance(r, list): sys.exit("[collect] relays is %r, not a list of URLs" % (r,))
+print("\n".join(str(u).strip().lower().rstrip("/") for u in r))' "$TOML" > "$RUN_LOG/run-relays.all" \
+  || fail "the [collect] relays of $TOML is not a list of URLs: row 1 runs on a list of 200 relays"
+sort -u "$RUN_LOG/run-relays.all" > "$RUN_LOG/run-relays.txt"
+echo "setup: [collect] relays of $TOML lists $(grep -c . "$RUN_LOG/run-relays.all" || true) URLs, $(grep -c . "$RUN_LOG/run-relays.txt" || true) distinct"
+ch "$DIR" "SELECT DISTINCT r.nurl FROM bigbrotr.sessions AS s
+  INNER JOIN (SELECT id, any(replaceRegexpOne(lower(url), '/+\$', '')) AS nurl FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
+  WHERE s.method = 'neg' AND s.status = 'ok' AND s.started >= $S FORMAT TSV" > "$RUN_LOG/neg-ok.txt" \
+  || fail "the neg sessions since RUN_START cannot be read"
+python3 "$ORACLE" software < "$RUN_LOG/run-relays.txt" | awk '{ print $2 }' > "$RUN_LOG/run-families.txt"
+while read -r u; do if grep -qxF -e "$u" "$RUN_LOG/neg-ok.txt"; then echo 1; else echo 0; fi; done < "$RUN_LOG/run-relays.txt" \
+  > "$RUN_LOG/run-neg.txt"
+paste "$RUN_LOG/run-relays.txt" "$RUN_LOG/run-neg.txt" "$RUN_LOG/run-families.txt" > "$RUN_LOG/run-families.tsv"
+[ "$(grep -c . "$RUN_LOG/run-families.tsv" || true)" = "$(grep -c . "$RUN_LOG/run-relays.txt" || true)" ] \
+  || fail "the software families of the relays of the run cannot be read"
 setup=$(awk -F '\t' '{ n++; if ($3 != "unknown" && !($3 in f)) { f[$3] = 1; nf++ } if ($2 == 1) { k++; if ($3 == "strfry") s++; else if ($3 != "unknown") o++ } }
   END { printf "%d %d %d %d %d\n", n, nf, k, s, o }' "$RUN_LOG/run-families.tsv")
 read -r n_relays n_fam n_neg n_strfry n_other <<EOF
 $setup
 EOF
-echo "setup since RUN_START: $n_relays relays opened by collect, $n_fam families, $n_neg NIP-77 relays ($n_strfry strfry, $n_other of other families)"
-check "$n_relays" == 200 "relays that collect opened since RUN_START"
+echo "setup: $n_relays relays listed, $n_fam families, $n_neg NIP-77 relays since RUN_START ($n_strfry strfry, $n_other of other families)"
+check "$n_relays" == 200 "distinct relays of the [collect] relays list"
 check "$n_fam" ">=" 5 "software families of the relays of the run"
 check "$n_neg" ">=" 5 "relays of the run with an ok neg session (NIP-77)"
 check "$n_strfry" ">=" 1 "strfry relays among the NIP-77 relays"
@@ -167,6 +182,8 @@ awk '$2 ~ /^[0-9]+$/ { n++; t[n] = $1; m[n] = $2; if (n == 1) t0 = $1 } END {
   printf "collector memory: hour 3 %.0f MB, last hour %.0f MB, ratio %.2f\n", a / na / 1e6, b / nb / 1e6, (b / nb) / (a / na)
   exit (b / nb > 1.1 * a / na) }' "$RUN_LOG/memory.tsv" || fail "collector memory grew over 1.1 x, or the samples do not cover the run"
 
+os=$(jq -r '.start_ms // empty' "$RUN_LOG/oracle/done" 2> /dev/null || true)
+check "${os:-none}" ">=" "$start" "start of the live oracle log (Unix ms), against RUN_START"
 oracle_ch check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540 || fail "the live oracle of the sampled hour"
 
 no_insert_rejected "$RUN_LOG" "$DIR"
@@ -198,7 +215,7 @@ cut -f1 "$RUN_LOG/sessions-status.tsv" | python3 "$ORACLE" software > "$RUN_LOG/
 echo "shares of refused and inconsistent sessions, per family:"
 paste "$RUN_LOG/sessions-status.tsv" "$RUN_LOG/sessions-family.txt" | awk '{ n[$6] += $2; r[$6] += $3; i[$6] += $4 }
   END { for (f in n) printf "  %-20s sessions %d · refused %.2f%% · inconsistent %.2f%%\n", f, n[f], 100 * r[f] / n[f], 100 * i[f] / n[f] }'
-pg "$DIR" "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" \
+pg "$DIR" "SELECT rtrim(lower(r.url), '/') FROM relay_status AS s JOIN relay AS r ON r.id = s.relay WHERE s.broad_filters_refused" \
   | grep -Fx -f "$RUN_LOG/run-relays.txt" | python3 "$ORACLE" software | awk '{ print $2 }' | sort | uniq -c \
   | sed 's/^/broad filters refused, relays of the run: /' || true
 days=$(awk -v s="$start" -v n="$(date +%s)" 'BEGIN { printf "%.3f", (n - s / 1000) / 86400 }')

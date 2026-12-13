@@ -13,11 +13,14 @@
 # 2. the documented upgrade to the candidate build (CI artefact `candidate` of the commit under test,
 #    docs/spec/code.md#artefacts), its image pinned by digest (`@sha256:` on its image line), with `upgrade --from`
 #    the files of its push run: `upgrade --from`, `config env`, `migrate --plan`, `docker compose up -d --wait`; then
-#    `doctor` exit 0 and equal bb.* counts;
+#    the upgrade happened: maintain runs the build of the commit under test (same_build) and the migration ledger of
+#    each engine equals the migrations of that commit (ledger_equal); `doctor` exit 0 and equal bb.* counts;
 # 3. the documented rollback from the `pre-<version>` backup: `docker compose down`, the kept compose.yaml.<old>,
 #    BIGBROTR_DATA=./data-rollback, `config env`, the engines, `restore pre-<version>`, `docker compose up -d --wait`:
-#    `doctor` exit 0 and equal bb.* counts;
-# 4. the upgrade again, as in 2, on the rolled-back install: `doctor` exit 0 and equal bb.* counts.
+#    v0.10 runs again: the image of maintain is the BigBrotr image of the v0.10 compose.yaml (the same image id), and
+#    the migration ledger equals the migrations of the v0.10 tag; `doctor` exit 0 and equal bb.* counts;
+# 4. the upgrade again, as in 2, on the rolled-back install: the same build and ledger checks, `doctor` exit 0 and
+#    equal bb.* counts.
 # Equal bb.* counts: for each scan view of the database bb, the count of the rows inserted at or before the cut (`ins`
 # at or before `epoch.ins`; a view with no `ins` column counts every row), by the script's own SQL, equals its count
 # at the backup (as v0.3 row 3).
@@ -51,7 +54,7 @@ test -s "$a/RUN_START" || acc_fail "no $a/RUN_START: run 'sh tests/acceptance/v1
 age=$(($(date +%s) - $(cat "$a/RUN_START") / 1000))
 [ "$age" -ge "$COLLECT_S" ] || acc_fail "$PREV_TAG collected for $age s, under the 86,400 s (24 h) of the row"
 rb=$(release_build "$PREV_TAG") || exit 1
-candidate "$rb"; old=$VERSION
+candidate "$rb"; old=$VERSION; old_image=$IMAGE
 candidate ""; new=$VERSION
 echo "$IMAGE" | grep -q '@sha256:[0-9a-f]\{64\}$' || acc_fail "the candidate image $IMAGE is not pinned by digest"
 [ "$new" != "$old" ] || acc_fail "the candidate has the version of $PREV_TAG ($old)"
@@ -95,6 +98,9 @@ upgrade() {  # upgrade STEP: the documented upgrade to the candidate
   bb "$a" config env > /dev/null || acc_fail "$1: config env after the upgrade failed"
   bb "$a" migrate --plan > "$a/migrate-plan-$1.out" || acc_fail "$1: migrate --plan failed"
   (cd "$a" && docker compose up -d --wait > /dev/null 2>&1) || acc_fail "$1: docker compose up -d after the upgrade failed"
+  same_build "$a" maintain
+  ledger_equal "$a"
+  echo "$ACC_NAME: $1: maintain runs the build of $(sha), the migration ledger equals its migrations"
 }
 
 # 2. The upgrade.
@@ -111,6 +117,13 @@ bb "$a" config env > /dev/null || acc_fail "config env for the rollback failed"
 (cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1) || acc_fail "the engines of the rollback did not start"
 bb "$a" restore "pre-$new" --confirm="$id" > "$a/restore.out" || acc_fail "restore pre-$new exited $?"
 (cd "$a" && docker compose up -d --wait > /dev/null 2>&1) || acc_fail "docker compose up -d after the rollback failed"
+mc=$(cd "$a" && docker compose ps -q maintain | head -n 1)
+[ -n "$mc" ] || acc_fail "rollback: maintain does not run"
+want=$(docker image inspect -f '{{.Id}}' "$old_image" 2> /dev/null) || acc_fail "rollback: the image $old_image of $PREV_TAG is not on this host"
+got=$(docker inspect -f '{{.Image}}' "$mc")
+[ "$got" = "$want" ] || acc_fail "rollback: maintain runs the image $got, not $old_image of $PREV_TAG ($want)"
+(COMMIT=$PREV_TAG; ledger_equal "$a")
+echo "$ACC_NAME: rollback: maintain runs the image of $PREV_TAG, the migration ledger equals the migrations of $PREV_TAG"
 judge rollback
 
 # 4. The upgrade again.

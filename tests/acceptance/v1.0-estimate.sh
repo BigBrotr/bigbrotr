@@ -7,7 +7,9 @@
 # The run must count for the commit under test: RUN_COMMIT is an ancestor with the same record path (run_commit).
 # What init gives: `init --yes --json` of the build of the commit under test (the image of the CI artefact
 # `candidate`), in an empty temporary folder; staging runs the default levels (docs/spec/census.md#seeds), so the
-# defaults are its answers. The keys: estimate.bytes_per_event.{encrypted, app, social, other, total}.
+# defaults are its answers: the script checks that the levels of the staging bigbrotr.toml (`[collect] default` and
+# the table `[collect.kinds]`, read with Python's tomllib; an absent key is its default) equal those of the
+# bigbrotr.toml that `init --yes` wrote. The keys: estimate.bytes_per_event.{encrypted, app, social, other, total}.
 # What was stored, by the script's own SQL on the staging ClickHouse (as admin, through the install folder of the
 # project bigbrotr-staging: the label com.docker.compose.project.working_dir of its collect container) (docs/spec/data.md#kind-group-ids):
 # - the groups: encrypted (the list of docs/spec/config.md#encrypted: 4, 13, 445, 1059, 1234, 7374-7376, 10013,
@@ -18,12 +20,12 @@
 #   changes), merged with OPTIMIZE FINAL; its bytes per event = sum(bytes_on_disk) of its active parts / its rows; its
 #   share = its rows / the rows of the run;
 # - total: sum(bytes_on_disk) of the active parts of every table of the database bigbrotr / the distinct events.
-# Tools: docker compose, jq, gh, git.
+# Tools: docker compose, jq, gh, git, python3.
 set -eu
 ACC_NAME=v1.0-estimate
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" jq gh git
+need "docker compose" jq gh git python3
 P=bigbrotr-staging
 RUN_LOG=/work/staging/run7d
 
@@ -45,6 +47,16 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work "$image" ini
 jq -e '.format == "bigbrotr.init/1" and ([.estimate.bytes_per_event | (.encrypted, .app, .social, .other, .total)
   | type == "number"] | all)' "$dir/init.json" > /dev/null \
   || acc_fail "bigbrotr.init/1 has no number in estimate.bytes_per_event for each of encrypted, app, social, other, total"
+test -s "$dir/bigbrotr.toml" || acc_fail "init --yes --json wrote no bigbrotr.toml"
+test -s "$DIR/bigbrotr.toml" || acc_fail "no bigbrotr.toml of the staging stack at $DIR/bigbrotr.toml"
+python3 -c 'import sys, tomllib
+def levels(p):
+    c = tomllib.load(open(p, "rb")).get("collect", {})
+    return {"default": c.get("default", "full"), "kinds": c.get("kinds", {})}
+a, b = levels(sys.argv[1]), levels(sys.argv[2])
+print("levels of staging: %s; of init --yes: %s" % (a, b))
+sys.exit(0 if a == b else 1)' "$DIR/bigbrotr.toml" "$dir/bigbrotr.toml" \
+  || acc_fail "the staging bigbrotr.toml does not run the default levels of init --yes: the estimate is of other answers"
 
 d0=$((start / 86400000 + 1)); d1=$(((start + 7 * 86400000) / 86400000))  # whole days: d0 <= ins < d1
 run_rows=$(ch "$DIR" "SELECT count() FROM bigbrotr.events FINAL WHERE ins >= $d0 AND ins < $d1")

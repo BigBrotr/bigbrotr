@@ -16,8 +16,9 @@
 #   (docs/spec/data.md#export);
 # - the reference analyses A01 to A08 give in ClickHouse the numbers that DuckDB gives on the export folder with its
 #   views.sql: each analysis, as written in api.md#reference-analyses (A06 in the form of each engine; T in A08 is
-#   cut.as_of_ms / 1000 of the manifest), returns the same rows in both engines; ClickHouse runs them as `reader` with
-#   max_execution_time = 3600; the set S (the keys of A05) is not empty, else A04 to A08 compare nothing;
+#   cut.as_of_ms / 1000 of the manifest), returns the same rows in both engines; ClickHouse runs them as `admin` (the
+#   row; `reader` has a 4 GB memory limit, docs/spec/api.md#sql-limits, and A01 counts the distinct pairs of 1 G
+#   events); the set S (the keys of A05) is not empty, else A04 to A08 compare nothing;
 # - `./bigbrotr import export size-export` exited 0;
 # - the import report equals the manifest: in imports/<N>.json of this import (bigbrotr.import/1, the newest report
 #   of the install folder, docs/spec/cli.md#import), `manifest.events` and `manifest.sightings` equal
@@ -44,8 +45,6 @@ fail() { acc_fail "$@"; }
 EXPORT=$(cd "$EXPORT" && pwd)
 RUN_LOG=$(mkdir -p "$RUN_LOG" && cd "$RUN_LOG" && pwd)
 cd "$INSTALL"
-reader() { docker compose exec -T -e CLICKHOUSE_PASSWORD="$(cat secrets/ch_reader)" clickhouse clickhouse-client --user reader \
-  --max_execution_time 3600 --format TSV --query "$1" < /dev/null; }
 data=$(sed -n 's/^BIGBROTR_DATA=//p' .env | tail -n 1)
 
 if [ "${1:-}" = start ]; then
@@ -95,7 +94,7 @@ tab=$(printf '\t')
 fails=0
 while IFS="$tab" read -r a engine sql; do
   sql=$(echo "$sql" | sed -e "s/{S}/$S/" -e "s/1796813892/$T/g")
-  if [ "$engine" != duckdb ]; then reader "$sql" > "$RUN_LOG/$a.ch.tsv" || fail "$a failed in ClickHouse"; fi
+  if [ "$engine" != duckdb ]; then ch "$INSTALL" "$sql" > "$RUN_LOG/$a.ch.tsv" || fail "$a failed in ClickHouse (as admin)"; fi
   if [ "$engine" != ch ]; then duck "$sql" > "$RUN_LOG/$a.duckdb.tsv" || fail "$a failed in DuckDB"; fi
   [ "$engine" = both ] || continue
   if cmp -s "$RUN_LOG/$a.ch.tsv" "$RUN_LOG/$a.duckdb.tsv"; then echo "$name: $a equal, $(grep -c . "$RUN_LOG/$a.ch.tsv") rows"

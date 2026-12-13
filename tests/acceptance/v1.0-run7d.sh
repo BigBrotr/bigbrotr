@@ -23,14 +23,16 @@
 # Row 2 (row 1 of the table, with these changes):
 # - the run is on the final build (docs/EXIT.md#early-proofs): RUN_COMMIT is an ancestor of the commit under test with
 #   the same record path (run_commit), and no build path (ACC_BUILD_PATHS of lib.sh) changed between them;
+# - the setup: every relay of the registry, so `[collect] relays` of the staging bigbrotr.toml is "discovered" (or
+#   absent: the default, docs/spec/config.md);
 # - span >= 604800 s (the 7 days of the run); the relays with sightings since RUN_START that are `active` now are at
 #   least 90% of the `active` relays of the registry; every invariant of doctor/1 is 0;
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample, one each minute from
 #   RUN_START to the end of the run;
 # - oom_kill 0 for collect and clickhouse (no_oom); no InsertRejected (no_insert_rejected);
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3, and mean of day 7 <= 1.1 x mean of day 2;
-# - the live oracle on 5 relays for the last 24 h as v0.1 row 2: ran >= 86340 s, 0 missing, 0 found only by another
-#   method, covered >= 90%;
+# - the live oracle on 5 relays for the last 24 h as v0.1 row 2: its log started at or after RUN_START + 6 days, ran
+#   >= 86340 s, 0 missing, 0 found only by another method, covered >= 90%;
 # - each HistoryCreditZero printed with the `status --why credit` text (the text must exist when alert_state shows that
 #   it fired since RUN_START); each fired alert printed with its `fix` from the minute samples, and each alert that
 #   alert_state shows as fired since RUN_START but no sample caught, with its documentation anchor (its cause goes into
@@ -44,16 +46,21 @@
 # - free disk above the history guard: every status sample has disk.free_bytes > disk.history_stop_bytes;
 # - history at least 90% of `bandwidth` while work is left, else `roles.collect.bottleneck` names a stage
 #   (docs/spec/flow.md#status): every status sample has the fields relays.history, relays.history_done,
-#   governor.wanted and bottleneck; for each whole day of the run in which every sample had work left
-#   (relays.history_done below relays.history, or governor.wanted above 0), the bytes of the req and neg sessions that
-#   ended that day / 86400 s >= 0.9 x `[resources] bandwidth` of the staging bigbrotr.toml (default "5MB/s",
-#   docs/spec/config.md), or else every sample of that day has a bottleneck that is a stage (not none, not bandwidth);
+#   governor.wanted and bottleneck. A stretch is a run of minute samples, each with work left (relays.history_done
+#   below relays.history, or governor.wanted above 0), with no gap over 90 s; it lasts from its first sample to 60 s
+#   after its last. For each stretch of at least 3,600 s, the bytes of the req and neg sessions inside it (each ended
+#   session's bytes spread evenly over its time from started to ended) / its length >= 0.9 x `[resources] bandwidth`
+#   of the staging bigbrotr.toml (default "5MB/s", docs/spec/config.md), or else every sample of the stretch has a
+#   bottleneck that is a stage (not none, not bandwidth). When the samples with work left add up to 3,600 s or more
+#   and no stretch is judged, the row fails: it cannot be judged;
 # - reported: the shares of refused and inconsistent sessions and the broad-filter flags per family, `sessions` bytes
 #   per day (as v1.0-run72h.sh).
 # Row 3 (the census part, census.md#exit-tests):
 # - every check of the census (open, read, nip11, http, dns, ssl, net, geo; write, stored and retained when the write
-#   probe is on) has a census row (method < 128) with status ok or fail since RUN_START for at least 1,500 relays (a
-#   host or address check counts for every relay of its host); a `skip` or `unknown` row is a check that did not run;
+#   probe is on: `[census] write_probe = true` in the staging bigbrotr.toml) has a census row (method < 128) with
+#   status ok or fail since RUN_START for at least 1,500 relays (a host or address check counts for each relay of its
+#   host that the census measured in the run: a relay with a census `open` row since RUN_START; so aliases and blocked
+#   relays of the host do not count); a `skip` or `unknown` row is a check that did not run;
 # - no health change from an unknown or refused round: 0 rows of relay_state_log (PostgreSQL) since RUN_START that
 #   keep the relay `active` (from and to `active`), whose round outcome is unknown or refused, or whose round is
 #   stored as unknown in `rounds`, with a health other than the row before;
@@ -105,6 +112,17 @@ oracle_ch() {  # the oracle with its SQL as admin of the staging ClickHouse
 opened() {  # the counter bb_net_connections_opened_total of one role, from /metrics on port 9464 (collect.md, roles table)
   ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(cid "$1")" | awk '{ print $1 }')
   curl -fsS "http://$ip:9464/metrics" | awk '$1 ~ /^bb_net_connections_opened_total/ { s += $2 } END { print s + 0 }'
+}
+# toml KEY: the value of a dotted KEY of the staging bigbrotr.toml ($TOML), read with Python's tomllib: a list one
+# item per line, a boolean as true or false; nothing when the key is absent (its default applies).
+toml() {
+  python3 -c 'import sys, tomllib
+t = tomllib.load(open(sys.argv[1], "rb"))
+for k in sys.argv[2].split("."):
+    t = t.get(k) if isinstance(t, dict) else None
+if isinstance(t, bool): print("true" if t else "false")
+elif isinstance(t, list): print("\n".join(str(x) for x in t))
+elif t is not None: print(t)' "$TOML" "$1" || fail "cannot read $1 of $TOML"
 }
 
 if [ "${1:-}" = start ]; then
@@ -168,6 +186,11 @@ run_commit "$RUN_LOG"
 # shellcheck disable=SC2086 # the paths are words
 changed=$(git diff --name-only "$rc" "$(sha)" -- $ACC_BUILD_PATHS | head -n 3 | tr '\n' ' ')
 [ -z "$changed" ] || fail "row 2 must run on the final build, and build paths changed since RUN_COMMIT $rc ($changed): the run starts again"
+TOML="$DIR/bigbrotr.toml"
+test -s "$TOML" || fail "no bigbrotr.toml of the staging stack at $TOML"
+rel=$(toml collect.relays)
+[ "${rel:-discovered}" = discovered ] || fail "[collect] relays of $TOML is not \"discovered\": row 2 runs on every relay of the registry"
+echo "setup: [collect] relays = \"discovered\""
 S="fromUnixTimestamp64Milli(toInt64($start))"
 ST="to_timestamp($start / 1000.0)"
 
@@ -211,6 +234,8 @@ awk -v day=$DAY '$2 ~ /^[0-9]+$/ { n++; t[n] = $1; m[n] = $2; if (n == 1) t0 = $
   exit (hl / nhl > 1.1 * h3 / nh3 || d7 / nd7 > 1.1 * d2 / nd2) }' "$RUN_LOG/memory.tsv" \
   || fail "collector memory grew over 1.1 x (last hour against hour 3, or day 7 against day 2), or the samples do not cover the run"
 
+os=$(jq -r '.start_ms // empty' "$RUN_LOG/oracle/done" 2> /dev/null || true)
+check "${os:-none}" ">=" $((start + 6 * DAY * 1000 - 1000)) "start of the live oracle log (Unix ms), against RUN_START + 6 days: the last 24 h of the run"
 oracle_ch check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds $((DAY - 60)) || fail "the live oracle of the last 24 h"
 
 no_insert_rejected "$RUN_LOG" "$DIR"
@@ -273,41 +298,69 @@ awk '{ n++; if ($2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) { miss++; next } if ($2 + 
         exit (n == 0 || low > 0 || miss > 0) }' "$RUN_LOG/status.tsv" \
   || fail "free disk fell to the history guard, or a status sample has no disk fields"
 
-TOML="$DIR/bigbrotr.toml"
-test -s "$TOML" || fail "no bigbrotr.toml of the staging stack at $TOML"
-bw=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^[[:space:]]*bandwidth[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*/, ""); print; exit }' "$TOML")
+bw=$(toml resources.bandwidth)
 bw=${bw:-5MB/s}
 bps=$(echo "$bw" | awk '{ v = $0 + 0; u = $0; sub(/^[0-9.]+ */, "", u); sub(/\/s$/, "", u)
   f["B"] = 1; f["kB"] = 1e3; f["KB"] = 1e3; f["MB"] = 1e6; f["GB"] = 1e9; f["KiB"] = 1024; f["MiB"] = 1048576; f["GiB"] = 1073741824
   if (!(u in f)) exit 1; printf "%.0f", v * f[u] }') || fail "cannot read [resources] bandwidth \"$bw\" of $TOML"
-ch "$DIR" "SELECT intDiv(toUnixTimestamp(ended) - intDiv(toInt64($start), 1000), $DAY), sum(bytes)
+ch "$DIR" "SELECT toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(ended), bytes
   FROM bigbrotr.sessions FINAL WHERE method IN ('req', 'neg') AND status != 'open' AND ended >= $S
-  GROUP BY 1 ORDER BY 1 FORMAT TSV" > "$RUN_LOG/history-bytes.tsv" || fail "the history sessions cannot be read"
-echo "history against bandwidth $bw ($bps B/s), per whole day of the run with history work left all day:"
-python3 - "$start" "$bps" "$RUN_LOG/status.tsv" "$RUN_LOG/history-bytes.tsv" <<'EOF' || fail "history under 90% of bandwidth while work was left and roles.collect.bottleneck named no stage, or a status sample lacks its history fields"
+    AND started < $S + INTERVAL $RUN_S SECOND FORMAT TSV" > "$RUN_LOG/history-sessions.tsv" || fail "the history sessions cannot be read"
+echo "history against bandwidth $bw ($bps B/s), per stretch of at least 3,600 s with history work left in every sample:"
+python3 - "$start" "$RUN_S" "$bps" "$RUN_LOG/status.tsv" "$RUN_LOG/history-sessions.tsv" <<'EOF' || fail "history under 90% of bandwidth while work was left and roles.collect.bottleneck named no stage, or the row cannot be judged"
 import sys
-t0, bps = int(sys.argv[1]) // 1000, int(sys.argv[2])
-left, named, miss = {}, {}, 0
-for line in open(sys.argv[3]):
+t0, run, bps = int(sys.argv[1]) // 1000, int(sys.argv[2]), int(sys.argv[3])
+samples, miss = [], 0
+for line in open(sys.argv[4]):
     f = line.split()
-    if len(f) < 7 or not all(x.isdigit() for x in f[3:6]) or f[6] in ("null", ""):
+    if len(f) < 7 or not all(x.isdigit() for x in f[:1] + f[3:6]) or f[6] in ("null", ""):
         miss += 1; continue
-    d = (int(f[0]) - t0) // 86400
-    left[d] = left.get(d, True) and (int(f[4]) < int(f[3]) or int(f[5]) > 0)
-    named[d] = named.get(d, True) and f[6] not in ("none", "bandwidth")
+    samples.append((int(f[0]), int(f[4]) < int(f[3]) or int(f[5]) > 0, f[6] not in ("none", "bandwidth")))
 if miss:
     print("  %d status samples lack relays.history, relays.history_done, governor.wanted or bottleneck: the row cannot be judged" % miss)
     sys.exit(1)
-done = {int(d): int(b) for d, b in (l.split() for l in open(sys.argv[4]) if l.strip())}
-bad = 0
-for d in range(7):
-    rate = done.get(d, 0) / 86400
-    if not left.get(d, False):
-        print("  day %d: not all day with work left; %.2f MB/s" % (d + 1, rate / 1e6)); continue
-    ok = rate >= 0.9 * bps or named.get(d, False)
-    print("  day %d: %.2f MB/s, %.0f%% of bandwidth%s" % (d + 1, rate / 1e6, 100 * rate / bps,
-          "" if rate >= 0.9 * bps else (" · a stage named in every sample" if ok else " · a sample names no stage")))
+samples.sort()
+# The bytes per second of the run: each ended session's bytes spread evenly over [started, ended), cut to the run.
+rate = [0.0] * (run + 1)
+for line in open(sys.argv[5]):
+    f = line.split()
+    if len(f) != 3: continue
+    a, b, n = int(f[0]) / 1000, int(f[1]) / 1000, int(f[2])
+    if b <= a: a = b - 1
+    per = n / (b - a)
+    lo, hi = max(int(a) - t0, 0), min(int(b) - t0, run)
+    if lo < hi: rate[lo] += per; rate[hi] -= per
+acc = [0.0] * (run + 1)
+cur = tot = 0.0
+for i in range(run):
+    cur += rate[i]; tot += cur; acc[i + 1] = tot
+def bytes_in(a, b):
+    a, b = min(max(a - t0, 0), run), min(max(b - t0, 0), run)
+    return acc[b] - acc[a]
+stretches, cur = [], None
+for t, left, named in samples:
+    if left and cur is not None and t - cur[1] <= 90:
+        cur[1] = t; cur[2] = cur[2] and named
+    else:
+        if cur is not None: stretches.append(cur)
+        cur = [t, t, named] if left else None
+if cur is not None: stretches.append(cur)
+left_s = sum(b + 60 - a for a, b, _ in stretches)
+judged = bad = 0
+for a, b, named in stretches:
+    n = b + 60 - a
+    if n < 3600: continue
+    judged += 1
+    r = bytes_in(a, b + 60) / n
+    ok = r >= 0.9 * bps or named
+    if not ok or judged <= 20:
+        print("  stretch from +%d s, %d s: %.2f MB/s, %.0f%% of bandwidth%s" % (a - t0, n, r / 1e6, 100 * r / bps,
+              "" if r >= 0.9 * bps else (" · a stage named in every sample" if named else " · a sample names no stage")))
     bad += not ok
+print("  %d stretches with work left (%d s in all), %d judged, %d fail" % (len(stretches), left_s, judged, bad))
+if left_s >= 3600 and not judged:
+    print("  work was left for %d s, but in no stretch of 3,600 s or more: the row cannot be judged" % left_s)
+    sys.exit(1)
 sys.exit(1 if bad else 0)
 EOF
 
@@ -333,10 +386,14 @@ ch "$DIR" "SELECT type, uniqExact(rid) FROM (
     SELECT c.type AS type, r.id AS rid
     FROM (SELECT DISTINCT toString(type) AS type, host FROM bigbrotr.checks
           WHERE method < 128 AND relay = 0 AND at >= $S AND status IN ('ok', 'fail')) AS c
-    INNER JOIN (SELECT id, any(host) AS host FROM bigbrotr.relays GROUP BY id) AS r ON r.host = c.host)
+    INNER JOIN (SELECT id, any(host) AS host FROM bigbrotr.relays
+                WHERE id IN (SELECT relay FROM bigbrotr.checks WHERE method < 128 AND type = 'open' AND relay != 0 AND at >= $S)
+                GROUP BY id) AS r ON r.host = c.host)
   GROUP BY type ORDER BY type FORMAT TSV" > "$RUN_LOG/census-checks.tsv" || fail "the census checks cannot be read"
 kinds="open read nip11 http dns ssl net geo"
-if grep -q '^write	' "$RUN_LOG/census-checks.tsv"; then kinds="$kinds write stored retained"; fi
+wp=$(toml census.write_probe)
+echo "[census] write_probe = ${wp:-false}"
+if [ "$wp" = true ]; then kinds="$kinds write stored retained"; fi
 for t in $kinds; do
   n=$(awk -v t="$t" '$1 == t { print $2 }' "$RUN_LOG/census-checks.tsv")
   echo "census check $t: ${n:-0} relays with an ok or fail row"
@@ -387,7 +444,9 @@ python3 - "$start" "$W" "$RUN_LOG/judge-rounds.tsv" "$RUN_LOG/judge-checks.tsv" 
 #   limited while host_sockets > 0 and the relay answered in the last 7 days; reason blocked-address is never limited;
 # - collect connections (method >= 128) inside the slice, by `at`: a read that answered -> answered; a refused one ->
 #   refused; three failed ones in a row (across rounds) -> one failed round; the live row of the slice turns a failed
-#   or refused one into limited (never a blocked-address one); a limited or answered round ends the run;
+#   or refused one into limited (never a blocked-address one); a limited or answered round ends the run. The census
+#   outcome and the collect rows of a slice are walked together in the order of `at`, and each one's effect on the run
+#   applies before the next row is read;
 # - no fresh connection and a live row overlaps the slice -> answered.
 # Effect: answered -> up (a dormant relay returns to active, up); failed: unknown or up -> flaky, the third failed round
 # in a row -> down; limited, refused, unknown -> no health change. In a row: an answered or limited round, or a round
@@ -499,18 +558,14 @@ def judge(rid, raw_checks, raw_log):
                 near = abs(age - 7 * DAY) <= NEAR
                 o = "limited" if age <= 7 * DAY else "failed"
             else: o = "failed"
-            outs.append((op["at"], o))
+            outs.append((op["at"], 0, o))
         for c in coll.get(i, []):
             fresh = True
-            if answered_read(c): outs.append((c["at"], "answered"))
-            elif refused(c): outs.append((c["at"], "limited" if lv else "refused"))
-            elif failed(c):
-                v["crun"] += 1
-                if v["crun"] == 3:
-                    outs.append((c["at"], "failed" if c["reason"] == "blocked-address" or not lv else "limited"))
-                    v["crun"] = 0
-        if not fresh and lv: outs.append((s, "answered"))
-        return sorted(outs), near
+            if answered_read(c): outs.append((c["at"], 1, "answered"))
+            elif refused(c): outs.append((c["at"], 1, "limited" if lv else "refused"))
+            elif failed(c): outs.append((c["at"], 1, "conn-failed-blocked" if c["reason"] == "blocked-address" else "conn-failed"))
+        if not fresh and lv: outs.append((s, 0, "answered"))
+        return sorted(outs), near, lv
     bad = judged = 0
     events = set(census) | set(coll) | live | unknown_idx | set(rest)
     events = sorted(e for e in events if e < len(rounds))
@@ -533,8 +588,13 @@ def judge(rid, raw_checks, raw_log):
             v["fails"] = v["crun"] = 0   # a round stored as unknown ends the run toward down
             if i in census: v["out"] = "unknown"
         elif v["state"] in ("active", "dormant"):
-            outs, border = outcomes(i, s, f)
-            for t, o in outs:
+            outs, border, lv = outcomes(i, s, f)
+            for t, _, o in outs:   # census and collect rows together, in the order of `at`
+                if o.startswith("conn-failed"):
+                    v["crun"] += 1   # one more failed collect connection; the third in a row is one failed round
+                    if v["crun"] < 3: continue
+                    v["crun"] = 0
+                    o = "failed" if o == "conn-failed-blocked" or not lv else "limited"
                 v["out"] = o
                 if o == "answered":
                     v["state"], v["health"], v["fails"], v["crun"], v["rs"], v["ans"], v["synced"] = "active", "up", 0, 0, None, t, True

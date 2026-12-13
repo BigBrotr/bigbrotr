@@ -10,6 +10,7 @@
 #   total (each `events` partition at most its manifest rows); each PostgreSQL table of `postgres[]` equals its `rows`
 #   (docs/spec/deploy.md#backup);
 # - `doctor` exit 0 on the restored install;
+# - the record is the 7-day record: staging's oldest sighting (src 0) is from RUN_START of the 7-day run or before;
 # - collect fetches the gap: within 3,600 s of the start of the restored install, its record holds events whose
 #   created_at lies between the cut of the backup and that start, first seen after that start by a history method
 #   (req or neg, with or without auth), so a live arrival does not count.
@@ -42,6 +43,10 @@ cid=$(docker compose -p "$P" ps -q collect 2> /dev/null | head -n 1)
 STAGING=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid")
 { [ -x "$STAGING/bigbrotr" ] && [ -f "$STAGING/compose.yaml" ]; } || fail "no staging install folder at '$STAGING' (bigbrotr, compose.yaml)"
 same_build "$STAGING" collect
+# The 7-day record is still on staging: its oldest sighting is from before RUN_START (a schema rebuild would drop it).
+first=$(ch "$STAGING" "SELECT toUnixTimestamp64Milli(min(first_seen)) FROM bigbrotr.sightings WHERE src = 0") \
+  || fail "the staging sightings cannot be read"
+check "${first:-none}" "<=" "$start" "the oldest sighting of staging (Unix ms), against RUN_START of the 7-day run: the record of the run must still be there"
 migrated() {  # the exit code of the one-shot migrate service that `docker compose up -d` started (at most 600 s)
   i=0
   while [ $i -lt 120 ]; do

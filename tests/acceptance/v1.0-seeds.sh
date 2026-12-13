@@ -1,7 +1,8 @@
 #!/bin/sh
-# v1.0 exit, row 10 of docs/EXIT.md#v1.0: the seed list validated over days (docs/spec/census.md#seeds). Run it on the
-# commit of the tag, after the 7-day run of row 2 (v1.0-run7d.sh, run folder /work/staging/run7d), with the staging
-# stack (project bigbrotr-staging), the source of the list, up. The files are read in the forms of census.md#seeds:
+# v1.0 exit, row 10 of docs/EXIT.md#v1.0: the seed list validated over days (docs/spec/census.md#seeds). The files are
+# those of the commit under test (COMMIT, the tag; lib.sh), read with git show, not from the working tree. Run it
+# after the 7-day run of row 2 (v1.0-run7d.sh, run folder /work/staging/run7d), with the staging stack (project
+# bigbrotr-staging), the source of the list, up. The files are read in the forms of census.md#seeds:
 # config/seeds.txt starts with comment lines "# date: <YYYY-MM-DD>" and "# window: <start>/<end>" (UTC, an ISO 8601
 # interval such as 2027-01-19T12:00Z/2027-01-19T18:30Z); config/cdn-ranges.txt has a first line "# date: <YYYY-MM-DD>",
 # then one line per range "<CIDR> <provider> <source URL>". Pass values:
@@ -9,8 +10,9 @@
 #   window of the header spans 30 days (2,592,000 s);
 # - each seed met the criteria of census.md#seeds over that window and over the 7 days of the run, by the script's own
 #   SQL on the staging record:
-#   - the census `open` + `read` check answered (open ok and read ok in the same round) in at least 90% of its
-#     attempts (census open rows with status ok or fail; start value);
+#   - the census `open` + `read` check answered (open ok, and in the same round a read ok or a read fail with a
+#     CLOSED reason other than rate-limited: the answers of census.md#health-evidence) in at least 90% of its attempts
+#     (census open rows with status ok or fail; start value);
 #   - its history sessions end ok, never violation or inconsistent: at least one ok `req` or `neg` session that ended
 #     in the window, and none with status violation or inconsistent;
 #   - it served at least one event in the last 7 days of the window (a sighting with src 0 first seen then);
@@ -18,7 +20,7 @@
 #     payment-required, and no session with access auth, in the window;
 #   - it is not an alias (registry state now), and it is the only URL of its host on the list;
 # - config/seeds.txt and config/cdn-ranges.txt are dated at most 60 days before the tag (start value): the `# date:`
-#   line of each file, against the date of the tag commit (HEAD);
+#   line of each file, against the date of the commit under test;
 # - each range of config/cdn-ranges.txt names its source: every line that is not a comment has a CIDR, a provider and
 #   a source URL (http:// or https://).
 # Tools: docker compose, git, date, awk.
@@ -34,24 +36,27 @@ sdir() { docker inspect -f '{{index .Config.Labels "com.docker.compose.project.w
 sch() { CLICKHOUSE_PASSWORD=$(cat "$(sdir)/secrets/ch_admin") docker compose -p "$P" exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin "$@"; }
 spg() { docker compose -p "$P" exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' ' "$@"; }
 RUN_LOG=/work/staging/run7d
-SEEDS=config/seeds.txt
-RANGES=config/cdn-ranges.txt
 fail() { acc_fail "$@"; }
-
-test -s "$SEEDS" || fail "no $SEEDS: the seed list does not exist yet"
-test -s "$RANGES" || fail "no $RANGES: the CDN range file does not exist yet"
-test -d gates/seeds || fail "no gates/seeds/: the refresh tool does not exist yet"
+c=$(sha) || exit 1
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+SEEDS=$tmp/seeds.txt
+RANGES=$tmp/cdn-ranges.txt
+{ git show "$c:config/seeds.txt" > "$SEEDS" 2> /dev/null && test -s "$SEEDS"; } || fail "no config/seeds.txt in $c: the seed list does not exist yet"
+{ git show "$c:config/cdn-ranges.txt" > "$RANGES" 2> /dev/null && test -s "$RANGES"; } || fail "no config/cdn-ranges.txt in $c: the CDN range file does not exist yet"
+[ "$(git cat-file -t "$c:gates/seeds" 2> /dev/null)" = tree ] || fail "no gates/seeds/ in $c: the refresh tool does not exist yet"
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: the 7-day run of row 2 (v1.0-run7d.sh) has not run"
 run_start=$(($(cat "$RUN_LOG/RUN_START") / 1000))
+echo "files of $c"
 
 # Dates and the window.
-tag_day=$(git log -1 --format=%cs HEAD)
+tag_day=$(git log -1 --format=%cs "$c")
 age() { echo $(( ($(date -u -d "$tag_day" +%s) - $(date -u -d "$1" +%s)) / 86400 )); }
 hdr() { sed -n '/^#/!q; p' "$1" | sed -n "s/^# $2: *//p" | head -n 1; }  # hdr FILE KEY: the value of a header line
 for f in "$SEEDS" "$RANGES"; do
   d=$(hdr "$f" date)
   echo "$d" | grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || fail "$f has no header line '# date: <YYYY-MM-DD>'"
-  echo "$f dated $d, $(age "$d") days before the tag commit ($tag_day)"
+  echo "$(basename "$f") dated $d, $(age "$d") days before the commit under test ($tag_day)"
   [ "$(age "$d")" -le 60 ] || fail "$f is dated more than 60 days before the tag"
 done
 head -n 1 "$RANGES" | grep -qE '^# date: [0-9]{4}-[0-9]{2}-[0-9]{2}$' || fail "the first line of $RANGES is not '# date: <YYYY-MM-DD>'"
@@ -92,7 +97,8 @@ criteria() {  # criteria FROM TO (Unix s): one line per seed that fails, "url at
     LEFT JOIN (SELECT o.relay AS relay, count() AS attempts, countIf(o.status = 'ok' AND rd.ok = 1) AS answered
                FROM (SELECT relay, round, status FROM bigbrotr.checks
                      WHERE type = 'open' AND method < 128 AND status IN ('ok', 'fail') AND at >= $a AND at < $b) AS o
-               LEFT JOIN (SELECT relay, round, max(status = 'ok') AS ok FROM bigbrotr.checks
+               LEFT JOIN (SELECT relay, round, max(status = 'ok' OR (status = 'fail' AND reason NOT IN ('timeout', 'protocol', 'dns',
+                                 'port-closed', 'unreachable', 'tls', 'http', 'blocked-address', 'rate-limited'))) AS ok FROM bigbrotr.checks
                           WHERE type = 'read' AND method < 128 AND at >= $a AND at < $b GROUP BY relay, round) AS rd
                ON rd.relay = o.relay AND rd.round = o.round
                GROUP BY o.relay) AS o ON o.relay = r.id

@@ -14,19 +14,20 @@
 # commit of the run (docs/EXIT.md#early-proofs). Pass values (the words of docs/EXIT.md "Runs"):
 # - the run: RUN_COMMIT is an ancestor of the commit under test and the record path is the same (run_commit);
 # - the stack is the smallest memory: its bigbrotr.toml has `[resources] memory = "6GB"` and a `[collect] relays`
-#   list of 20 URLs (seeds:20);
+#   list that is seeds:20: the first 20 URL lines of config/seeds.txt of RUN_COMMIT (the build that ran, whose init
+#   wrote the list; docs/spec/config.md#which-relays), in their order, compared lower case with no trailing slash;
 # - oom_kill 0 for every service that ran at RUN_START (no_oom: cgroup memory.events, docker `oom` events, the same
 #   container and RestartCount as at RUN_START);
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (start value; hours 1 and 2 are the warm-up),
 #   over samples that cover the 72 h;
 # - every invariant of doctor/1 is 0;
 # - no InsertRejected (no_insert_rejected: system.query_log and alert_state).
-# Tools: docker compose, jq, python3.
+# Tools: docker compose, jq, python3, git.
 set -eu
 ACC_NAME=v1.0-smallmem
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" jq python3
+need "docker compose" jq python3 git
 P=bigbrotr-staging-2
 RUN_LOG=/work/staging-2/run-smallmem
 fail() { acc_fail "$@"; }
@@ -74,8 +75,18 @@ TOML="$DIR/bigbrotr.toml"
 test -s "$TOML" || fail "no bigbrotr.toml at $TOML"
 mem=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^[[:space:]]*memory[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*/, ""); print; exit }' "$TOML")
 [ "$mem" = 6GB ] || fail "$TOML sets [resources] memory = \"$mem\", not \"6GB\""
-urls=$(awk '/^\[/ { c = ($0 ~ /^\[collect\]/) } c && /^[[:space:]]*relays[[:space:]]*=/ { on = 1 } on { n += gsub(/"wss?:\/\/[^"]*"/, "") } on && /\]/ { exit } END { print n + 0 }' "$TOML")
-[ "$urls" -eq 20 ] || fail "the relays list of $TOML holds $urls URLs, not the 20 of seeds:20"
+rc=$(cat "$RUN_LOG/RUN_COMMIT")
+want=$(git show "$rc:config/seeds.txt" 2> /dev/null | grep -oE '^wss?://[^[:space:]#]+' | head -n 20 | tr '[:upper:]' '[:lower:]' | sed 's:/*$::') || true
+[ "$(echo "$want" | grep -c . || true)" = 20 ] || fail "config/seeds.txt of RUN_COMMIT $rc has no 20 URL lines"
+got=$(python3 -c 'import sys, tomllib
+r = tomllib.load(open(sys.argv[1], "rb")).get("collect", {}).get("relays", "discovered")
+if not isinstance(r, list): sys.exit("[collect] relays is %r, not a list of URLs" % (r,))
+print("\n".join(str(u).strip().lower().rstrip("/") for u in r))' "$TOML") || fail "the [collect] relays of $TOML is not a list of URLs"
+if [ "$got" != "$want" ]; then
+  d=$(printf '%s\n' "$got" | grep -nvxF -e "$want" | head -n 1)
+  fail "the [collect] relays of $TOML ($(echo "$got" | grep -c . || true) URLs) is not seeds:20, the first 20 URL lines of config/seeds.txt of $rc in order${d:+; first other URL: $d}"
+fi
+echo "setup: memory \"6GB\", [collect] relays = the first 20 URLs of config/seeds.txt of $rc (seeds:20)"
 
 no_oom "$RUN_LOG" "$DIR"
 echo "oom_kill 0 for: $(cut -d' ' -f1 "$RUN_LOG/restarts" | tr '\n' ' ')"

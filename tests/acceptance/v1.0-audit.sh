@@ -10,7 +10,8 @@
 #   history class `nip77` of relay_status) has an `ok` `neg` audit session (`compared` > 0, docs/spec/collect.md#audit)
 #   that started at or after RUN_START and ended within 604,800 s of it;
 # - less than 1% of the ids of the reference list are missing from `events` (start value); events of an ephemeral kind
-#   (20000-29999) are left out, since no installation stores them (docs/spec/collect.md#verification);
+#   (20000-29999) are left out, since no installation stores them (docs/spec/collect.md#verification); the dumps cover
+#   the days of the run: each whole UTC day inside the 7 days from RUN_START holds events of the dumps (by created_at);
 # - measured and written: the `gone` rows of `transitions` and the ids below the horizons of `retention` (sum of n)
 #   written since RUN_START, each per sighting written since RUN_START;
 # - reported: the size of relay_removal_month (rows, bytes on disk) and the time of its day step (the INSERT queries
@@ -55,16 +56,19 @@ echo "audit round: $nrelays relays active with NIP-77 at the start, $open withou
 [ "$open" = 0 ] || fail "$open of $nrelays relays active with NIP-77 at the start got no ok neg audit session within 604,800 s: the round did not end in less than 7 days"
 
 # 2. Completeness against the outside reference list.
+d0=$((start / 86400000 + 1)); d1=$(((start + 7 * 86400000) / 86400000))  # the whole UTC days of the run: d0 <= day < d1
 for f in "$V0L"/*; do
   case "$f" in *.zst) zstd -dc "$f" ;; *.gz) gzip -dc "$f" ;; *) cat "$f" ;; esac
 done | jq -r 'select(.id | type == "string") | select(.kind < 20000 or .kind > 29999) | [.id, .created_at] | @tsv' \
   | sch --external --file - --name ref --structure 'id String, created_at UInt64' --query "
       SELECT uniqExact(id), uniqExactIf(id, toFixedString(unhex(id), 32) NOT IN (
-          SELECT id FROM bigbrotr.events WHERE created_at >= (SELECT min(created_at) FROM ref) AND created_at <= (SELECT max(created_at) FROM ref)))
+          SELECT id FROM bigbrotr.events WHERE created_at >= (SELECT min(created_at) FROM ref) AND created_at <= (SELECT max(created_at) FROM ref))),
+        uniqExactIf(intDiv(created_at, 86400), created_at >= $d0 * 86400 AND created_at < $d1 * 86400)
       FROM ref FORMAT TSV" > "$RUN_LOG/audit-v0l.tsv"
-read -r ref missing < "$RUN_LOG/audit-v0l.tsv"
-echo "outside reference: $ref ids of the v0l dumps, $missing missing from the record"
+read -r ref missing days < "$RUN_LOG/audit-v0l.tsv"
+echo "outside reference: $ref ids of the v0l dumps, $missing missing from the record; $days of the $((d1 - d0)) whole UTC days of the run covered"
 [ "$ref" -gt 0 ] || fail "the v0l dumps in $V0L hold no event"
+check "$days" == $((d1 - d0)) "whole UTC days of the run with events in the v0l dumps"
 [ $((missing * 100)) -lt "$ref" ] || fail "$missing of $ref ids of the v0l dumps are missing: not less than 1%"
 
 # 3. Measured and written, 4. reported.
