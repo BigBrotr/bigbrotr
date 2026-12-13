@@ -25,6 +25,8 @@ pub struct StoreMetrics {
     pub inserts_delayed_total: Counter,
     pub inserts_rejected_total: Counter,
     pub wanted_rows: Gauge,
+    pub disk_free_ratio: Gauge<f64, AtomicU64>,
+    pub disk_free_min_bytes: Gauge,
 }
 
 /// Registers every store metric under `bb_store_` and returns the handles. One call per registry.
@@ -66,6 +68,16 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         "wanted_rows",
         "The rows of the wanted table: ids that wait for a body",
         m.wanted_rows.clone(),
+    );
+    r.register(
+        "disk_free_ratio",
+        "Free space of the record disk with the least free space, 0 to 1, at the last governor tick",
+        m.disk_free_ratio.clone(),
+    );
+    r.register(
+        "disk_free_min_bytes",
+        "disk_free_min in bytes: the engine refusal; the guards are 4/3 and 5/3 of it",
+        m.disk_free_min_bytes.clone(),
     );
     m
 }

@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::permit::Credit;
 use tokio::sync::{mpsc, watch};
 
+use crate::disk::{self, DiskFreeMin, Guards, Volume};
 use crate::metrics::{StoreMetrics, TableLabel};
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
 use crate::pg::rows::{governor as row, wanted};
@@ -93,33 +94,6 @@ impl State {
             self.with_credit(0).with_bulk(Bulk::Pause)
         } else {
             self.with_credit(c)
-        }
-    }
-}
-
-/// The disk guards as free space in bytes (docs/spec/flow.md#disk). The caller computes them from `disk_free_min`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Guards {
-    /// Below it every live subscription closes.
-    pub collection: u64,
-    /// Below it history stops and the relays above the sole-source value close.
-    pub history: u64,
-    /// A guard is left only this far above it, so it does not flip at each merge.
-    pub resume: u64,
-}
-
-impl Guards {
-    /// The guard that holds at `free` bytes, after `prev` held at the last tick.
-    pub fn disk(&self, free: u64, prev: Disk) -> Disk {
-        let holds = |guard: u64, held: bool| {
-            free < guard || (held && free < guard.saturating_add(self.resume))
-        };
-        if holds(self.collection, prev == Disk::Collection) {
-            Disk::Collection
-        } else if holds(self.history, prev != Disk::None) {
-            Disk::History
-        } else {
-            Disk::None
         }
     }
 }
@@ -328,7 +302,7 @@ struct Reading {
     uptime: u64,
     delayed: u64,
     rejected: u64,
-    disk_free: u64,
+    volume: Volume,
     wanted: i64,
 }
 
@@ -344,20 +318,18 @@ async fn read(store: &Store) -> Result<Reading, Error> {
         .await
         .map_err(ch_error(at))?;
     // One row of aggregates: a metric or an event that has no row yet counts 0.
-    let (merge_tasks, merge_size, uptime, delayed, rejected, disk_free): (i64, i64, u64, u64, u64, u64) = ch
+    let (merge_tasks, merge_size, uptime, delayed, rejected): (i64, i64, u64, u64, u64) = ch
         .query(
-            "SELECT task, size, toUInt64(uptime()), delayed, rejected, free FROM \
+            "SELECT task, size, toUInt64(uptime()), delayed, rejected FROM \
              (SELECT sumIf(value, metric = 'BackgroundMergesAndMutationsPoolTask') AS task, \
                      sumIf(value, metric = 'BackgroundMergesAndMutationsPoolSize') AS size FROM system.metrics) AS m \
              CROSS JOIN (SELECT sumIf(value, event = 'DelayedInserts') AS delayed, \
-                     sumIf(value, event = 'RejectedInserts') AS rejected FROM system.events) AS e \
-             CROSS JOIN (SELECT min(free_space) AS free FROM system.disks WHERE name IN \
-                     (SELECT arrayJoin(disks) FROM system.storage_policies \
-                      WHERE policy_name IN ('record', 'derived'))) AS d",
+                     sumIf(value, event = 'RejectedInserts') AS rejected FROM system.events) AS e",
         )
         .fetch_one()
         .await
         .map_err(ch_error(at))?;
+    let volume = disk::volume(store).await?;
     let wanted = wanted::count(store.postgres()).await?;
     Ok(Reading {
         parts,
@@ -366,7 +338,7 @@ async fn read(store: &Store) -> Result<Reading, Error> {
         uptime,
         delayed,
         rejected,
-        disk_free,
+        volume,
         wanted,
     })
 }
@@ -406,7 +378,7 @@ pub struct Governor {
     credit: Credit,
     /// The history cap, bytes.
     max: u64,
-    guards: Guards,
+    disk_free_min: DiskFreeMin,
     /// The writer sends the chain time of each epoch at its acknowledgement (`try_send`: a full channel drops a time,
     /// never blocks the chain).
     chain_times: mpsc::Receiver<Duration>,
@@ -431,7 +403,7 @@ impl Governor {
     pub fn new(
         credit: Credit,
         max: u64,
-        guards: Guards,
+        disk_free_min: DiskFreeMin,
         chain_times: mpsc::Receiver<Duration>,
         chain_running: watch::Receiver<Option<SystemTime>>,
         epoch_tx: watch::Sender<Duration>,
@@ -442,7 +414,7 @@ impl Governor {
         Governor {
             credit,
             max,
-            guards,
+            disk_free_min,
             chain_times,
             chain_running,
             epoch_tx,
@@ -468,7 +440,13 @@ impl Governor {
         let (next, pressed, reason, signals) = match read(store).await {
             Ok(r) => {
                 let s = self.signals(&r, chain);
-                let step = step(&s, &self.state, self.pressed, self.max, &self.guards);
+                let step = step(
+                    &s,
+                    &self.state,
+                    self.pressed,
+                    self.max,
+                    &self.guards(r.volume),
+                );
                 (step.state, step.pressed, step.reason, Some(s))
             }
             Err(e) => {
@@ -533,6 +511,14 @@ impl Governor {
         Ok(next)
     }
 
+    /// The thresholds on the volume of this tick; sets the disk metrics.
+    fn guards(&self, volume: Volume) -> Guards {
+        let g = Guards::from(self.disk_free_min, volume);
+        self.metrics.disk_free_ratio.set(volume.free_ratio());
+        self.metrics.disk_free_min_bytes.set(int(g.refuse));
+        g
+    }
+
     /// The signals of a reading; updates the counter memory and the engine metrics.
     fn signals(&mut self, r: &Reading, chain_ratio: f64) -> Signals {
         let now = Counters {
@@ -553,7 +539,7 @@ impl Governor {
             chain_ratio,
             delayed_inserts: delayed,
             rejected_inserts: rejected,
-            disk_free: r.disk_free,
+            disk_free: r.volume.free,
             wanted,
         };
         let m = &self.metrics;

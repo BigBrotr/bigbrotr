@@ -5,8 +5,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
+use bigbrotr_store::disk::{DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, Disk, EPOCH_MIN, Governor, Guards, Live, Signals, State, step,
+    self as gov, Bulk, Disk, EPOCH_MIN, Governor, Live, Signals, State, step,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
@@ -22,8 +23,10 @@ const MB: u64 = 1_000_000;
 /// The thresholds of the table of docs/spec/flow.md#disk with `disk_free_min` = 180 GB: collection 240 GB, history
 /// 300 GB, resume 12 GB above a guard.
 const GUARDS: Guards = Guards {
+    refuse: 180 * GB,
     collection: 240 * GB,
     history: 300 * GB,
+    alert: 360 * GB,
     resume: 12 * GB,
 };
 
@@ -425,15 +428,10 @@ fn new_governor(pool: &Pool, m: metrics::StoreMetrics) -> (Governor, Writer) {
     let (ended, ended_rx) = mpsc::channel(16);
     let (running, running_rx) = watch::channel(None);
     let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
-    let guards = Guards {
-        collection: 0,
-        history: 0,
-        resume: 0,
-    };
     let g = Governor::new(
         pool.credit(),
         MAX,
-        guards,
+        DiskFreeMin::Bytes(0),
         ended_rx,
         running_rx,
         epoch_tx,
@@ -560,6 +558,8 @@ async fn signals_from_engine() {
         "bb_store_inserts_delayed_total",
         "bb_store_inserts_rejected_total",
         "bb_store_wanted_rows",
+        "bb_store_disk_free_ratio",
+        "bb_store_disk_free_min_bytes",
     ] {
         // A counter has its HELP line on the family name, without `_total`.
         let family = name.trim_end_matches("_total");
