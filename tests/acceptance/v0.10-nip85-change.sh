@@ -145,6 +145,7 @@ EOF
 fi
 
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: run the start mode on staging, with [rank.publish] enabled = true"
+test -s "$STAGING/compose.yaml" || fail "no staging stack in $STAGING (project bigbrotr-staging)"
 start=$(cat "$RUN_LOG/RUN_START")
 run_commit "$RUN_LOG"
 rc=$(cat "$RUN_LOG/RUN_COMMIT"); s=$(sha) || exit 1
