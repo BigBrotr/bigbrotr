@@ -6,14 +6,14 @@ wss://nos.lol           active  up     nip77 104 ms   48,912,005   1.9 % (of 1,8
 wss://relay.primal.net  active  up     paged 71 ms    44,880,417   4.4 % (of 1,861 covering)
 {dim}…{/} 2,101 more
 2,104 matching {dim}·{/} collected 2,104 on 1,612 addresses and 72 CDN addresses {dim}·{/} known 24,118
-next page: bigbrotr relay list --limit 3 --cursor c1.M3wxNTQwOTE4
+next page: bigbrotr relay list --limit 3 --cursor eyJrIjpbNDQ4ODA0MTcsIndz…
 
 $ bigbrotr relay list --limit 3 | cat
 wss://relay.damus.io	active	up	nip77	88	52204118	0.031
 wss://nos.lol	active	up	nip77	104	48912005	0.019
 wss://relay.primal.net	active	up	paged	71	44880417	0.044
 
-$ bigbrotr relay list --limit 1 --json | jq -c '{format, next, plan}'
-{"format":"bigbrotr.relays/1","next":"c1.MXwxODgxMjA0","plan":"registry"}
+$ bigbrotr relay list --limit 1 --json | jq -c '{format, next: .next[:24], plan}'
+{"format":"bigbrotr.relays/1","next":"eyJrIjpbNTIyMDQxMTgsIndz","plan":"registry"}
 $ bigbrotr relay list --limit 1 --json | jq -c '.items[0] | {url, state, health, class}'
 {"url":"wss://relay.damus.io","state":"active","health":"up","class":"nip77"}

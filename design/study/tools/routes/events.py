@@ -55,7 +55,8 @@ ROWS.sort(key=lambda r: -r[1])                  # newest first, as the list
 FILTER = {"authors": S.NPUB, "kinds": "1, 30023", "since": "1793491200", "limit": "10"}
 QS = f"authors={S.NPUB}&kinds=1,30023&since=1793491200&limit=10"
 QUERY = f'bigbrotr query \'{{"authors":["{S.PUBKEY}"],"kinds":[1,30023],"since":1793491200}}\' --limit 10'
-CURSOR = "eyJrIjpbMTc5NTQwMjIxMSwiOWQxMDllMGMiXSwiZiI6IjQ0ZTAifQ"      # the last row of the page and the hash of its filter
+FHASH = "44e0c1f9a2b7d356"       # the filter hash of this filter (api.md#res-events, #pages)
+CURSOR = W.cursor([ROWS[9][1], ROWS[9][0]], FHASH)      # the last row of the page (created_at, full id) and the filter hash
 
 
 def content_cell(text, level):
@@ -161,18 +162,22 @@ ARRIVAL = [
     (hid("a4"), 1704067261, 1, "First note of 2024, written on a train with no signal.", "full"),
     (hid("a5"), 1796812934, 1, "gm", "full"),
 ]
+# arrived_ms of each row (api.md#arrival): the time w of the epoch of its by_arrival row; epochs of 2 s
+ARRIVED = [(1290439, "2026-12-09 10:42:12.104Z"), (1290439, "2026-12-09 10:42:12.104Z"), (1290440, "2026-12-09 10:42:14.104Z"),
+           (1290440, "2026-12-09 10:42:14.104Z"), (1290441, "2026-12-09 10:42:16.104Z")]
 ARR_QS = "kinds=1&order=arrival"
-ARR_CURSOR = "eyJrIjpbMTI5MDQ0MSwiNjYyMjBlNzEiXSwiZiI6ImI3MWMifQ"      # the last row (arrival order) and the hash of its filter
-ARR_PAGE = W.cursor([1290436, "0c5be2a1"], "b71c")     # the cursor that asked for this page: the last row of the page before
+ARR_HASH = "b71c04d2e9a3f185"      # the filter hash of kinds 1 (api.md#arrival)
+ARR_CURSOR = W.cursor([ARRIVED[-1][0], ARRIVAL[-1][0]], ARR_HASH)     # the last row (epoch, full id) and the filter hash
+ARR_PAGE = W.cursor([1290436, hid("a0")], ARR_HASH)     # the cursor that asked for this page: the last row of the page before
 
 
 def arrival_page():
-    # the rows come in arrival order (insert epoch, then id); a row carries no arrival time (api.md), so none is shown
-    rows_html = W.table([C("<code>created_at</code>", "time", k="created_at"),
+    # the rows come in arrival order (insert epoch, then id); each carries arrived_ms, the time of its epoch (api.md)
+    rows_html = W.table([C("Arrived <code>arrived_ms</code>", "time", k="arrived"), C("<code>created_at</code>", "time", k="created_at"),
                          C("Kind", "val", r=True), C("Author", "val"), C("Content", "words", br=True, k=""),
                          C("Level", "val"), C("Id", "val")],
-                        [[when(ts), kind_cell(k), author_cell(npub1(hid("author " + eid)), None), content_cell(t, lv),
-                          d(lv), short_link(eid)] for eid, ts, k, t, lv in ARRIVAL], size="wide")
+                        [[W.at(arr), when(ts), kind_cell(k), author_cell(npub1(hid("author " + eid)), None), content_cell(t, lv),
+                          d(lv), short_link(eid)] for (eid, ts, k, t, lv), (_, arr) in zip(ARRIVAL, ARRIVED)], size="wide")
     check = (f'<div class="pager"><span>the end of the data at {W.asof()}{SEP}{d(5)} events on this page{SEP}plan '
              f'{d("arrival")}</span><a class="btn" href="/events?{ARR_QS}&amp;cursor={ARR_CURSOR}">Check for new events '
              f'{W.signs.use("arrow-right")}</a></div>')
@@ -235,8 +240,11 @@ def skip_kind_page():
                     f"The levels of this installation are on the {a('/about', 'about page')}.")
     blk = W.block("list", "Events",
                   W.say(W.unknown("not collected") + f": no count, no table. Kind {d(20001)} is not in the counts and in no "
-                        "statistic by kind. The document says so in <code>missing</code>: <code>items</code> is "
-                        "“not collected”."),
+                        "statistic by kind. The document says so: <code>skipped_kinds</code> is <code>[20001]</code>, "
+                        "<code>items</code> is <code>null</code> and <code>missing</code> names it “not collected”; "
+                        "<code>/v1/count</code> answers a <code>count</code> of <code>null</code> the same way.")
+                  + W.say(f"A filter with other kinds too lists them, and this line stands above the list for kind "
+                          f"{d(20001)}, from <code>skipped_kinds</code>."),
                   source=W.src([], json=f"/v1/events?{qs}", words="the level rule of <code>/v1/meta</code>", pg=True))
     body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=["the fields of a NIP-01 filter", "the URL is the filter"])
             + "\n" + filter_form({"kinds": "20001"}) + "\n" + note + "\n" + blk)

@@ -57,13 +57,13 @@ def availability(r):
 
 
 def reach_order(rows):
-    """The order of the items (a spec gap): availability descending, then relay; a relay not measured comes last."""
+    """The order of the items (api.md#res-stats): availability descending, then relay; a relay not measured comes last."""
     return sorted(rows, key=lambda r: (not measured(r), -availability(r) if measured(r) else 0, r[0]))
 
 
 def share(r):
-    """The availability share with its judged and unknown hours in the title (web.md#relay-list: "97.1 % of 712 h
-    judged, 8 h unknown"); under 5 checks "not measured"."""
+    """The availability share with its judged and unknown hours in the title (web.md#relay-list: "97.1 % of 696 h
+    judged, 24 h unknown"); under 5 checks "not measured"."""
     url, reach, unreach, unk, refused, checks = r[:6]
     if not measured(r):
         return f'<span title="{checks} checks in 30 days, fewer than min_checks {MIN_CHECKS}">{W.unknown("not measured")}</span>'
@@ -122,9 +122,14 @@ def reach_sql(network="clearnet"):
             f"WHERE r.network = '{network}'\nORDER BY x.availability DESC NULLS LAST, x.relay_url;")
 
 
-def reach_cite(denom):
-    """relay_reach keeps only its last state, so its cite repeats no as_of (api.md#cut)."""
-    return ST.cite("relay-reach", "days 30, min_checks 5, network clearnet", denom,
+REACH_PARAMS = "days 30 · min_checks 5 · network clearnet"     # params of the answer, every read parameter (api.md#cut)
+
+
+def reach_cite():
+    """relay_reach keeps only its last state, so its cite repeats no as_of (api.md#cut); its denominator slot is the
+    params of the answer."""
+    first, last = S.REACH_DAYS
+    return ST.cite("relay-reach", f"{first}..{last}", REACH_PARAMS,
                    "relay-reach --days 30 --min-checks 5 --network clearnet", as_of=False)
 
 
@@ -160,7 +165,7 @@ def reach_page():
     # down the list, on later pages (relays-reach.html shows them in the relay list).
     rows = [r for r in reach_order(S.REACH) if measured(r) and availability(r) >= 0.99]
     last = rows[-1]
-    cursor = W.cursor([round(availability(last), 4), last[0]], "7c2e")
+    cursor = W.cursor([round(availability(last), 4), last[0]], "days=30&min_checks=5&network=clearnet")
     body = (reach_head()
             + reach_form() + network_filter()
             + W.block("clearnet", f'Clearnet relays <span class="n">{n(CLEARNET)}</span>',
@@ -170,7 +175,7 @@ def reach_page():
                       + reach_cap(rows),
                       aside=f"{n(MEASURED)} measured{SEP}{n(CLEARNET - MEASURED)} with fewer than {d(MIN_CHECKS)} checks",
                       source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql()))
-            + reach_cite(f"relays measured {MEASURED:,} of {CLEARNET:,} collected (clearnet)"))
+            + reach_cite())
     return W.Page("stats-relay-reach.html", "/stats/relay-reach", "Relay reach", body, place="Statistics", json=REACH_JSON,
                   cli=REACH_CLI, state="a token holder, v0.10: the clearnet table")
 
@@ -180,7 +185,7 @@ LIST_N = 3
 
 def reach_list_page():
     """A relay list in place of the registry: every network-wide word becomes "of the N relays this installation
-    collects" (web.md#states). The title says it once; the cite carries it as its denominator."""
+    collects" (web.md#states). The title says it once."""
     rows = reach_order(REACH_ROW[u] for u in ("wss://nos.lol", "wss://relay.primal.net", "wss://relay.damus.io"))
     body = (reach_head(f"of the {n(LIST_N)} relays this installation collects")
             + reach_form()
@@ -190,7 +195,7 @@ def reach_list_page():
                               "network: no other relay is measured here.")
                       + reach_cap(rows),
                       source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql()))
-            + reach_cite(f"relays measured {LIST_N} of the {LIST_N} relays this installation collects"))
+            + reach_cite())
     return W.Page("stats-relay-reach-list.html", "/stats/relay-reach", "Relay reach", body, place="Statistics",
                   json=REACH_JSON, cli=REACH_CLI, state="a relay list of 3 relays in place of the registry")
 
@@ -233,7 +238,7 @@ def reach_list_table():
     rows = []
     for r in sorted(S.RELAY_ROWS, key=lambda r: (-r["events_30d"], r["url"])):     # sort=events_30d, then URL
         x = REACH_ROW.get(r["url"])
-        rows.append([RS.relay_cell(r["url"]), RS.health_cell(r), share(x) if x else W.unknown("not measured"),
+        rows.append([W.relay_short(r["url"]), RS.health_cell(r), share(x) if x else W.unknown("not measured"),
                      rtt_reach(r, x), W.big(r["events_30d"]), RS.soh_cell(r), RS.removals_cell(r), RS.history_cell(r),
                      RS.check_cell(r), f'{d(W.esc(r["software"]))}<span class="lsep">&nbsp;·</span> <br>{RS.nips(r)}'])
     return W.table(REACH_LIST_COLS, rows, form="list", size="xxl", dense=True, extra_cls="relays")
@@ -259,7 +264,8 @@ def relays_reach_page():
                       + W.cap(f"Reach 30 d: the availability of {a('/stats/relay-reach', 'relay reach')}, from this "
                               "installation; its title gives the judged and unknown hours. The title of the RTT cell gives "
                               "the open median of the same 30 days. The column sorts by availability; latency sorts only "
-                              "inside one network filter. No column combines the two."),
+                              "inside one network filter. No column combines the two. A long host is cut in the middle; "
+                              "its title and its link hold the full address."),
                       aside="each word from this installation", source=src))
     return W.Page("relays-reach.html", "/relays", "Relays", body, place="Relays", json=f"/v1/relays?{query}",
                   cli="bigbrotr relay list --state active --network clearnet,tor --sort events_30d",
@@ -358,7 +364,7 @@ def zap_rows():
 # Read as a list, a row has fixed lines: the sum and its median; self; receiver-signed; implausible, invalid and
 # repeated (a br cell takes its own line: a class with its sats does not share a line at 390 px)
 ZAP_COLS = [C("Receiver", "key"), C("Receipts", "num", r=True), C("Sum", "num", k="sum"),
-            C("Median", "num", k="median"), C("Self", "num", k="self", br=True),
+            C("Median <code>msat_median</code>", "num", k="median"), C("Self", "num", k="self", br=True),
             C("Receiver-signed", "num", k="receiver-signed", br=True),
             C("Implausible", "num", k="implausible"), C("Invalid", "num", k="invalid"),
             C("Repeated", "num", k="repeated")]
@@ -387,7 +393,7 @@ def zaps_page():
                                 ("zapped events <code>e</code>", "/stats/zaps?month=2026-11&target_type=e", False, None),
                                 ("stated senders <code>P</code>", "/stats/zaps?month=2026-11&target_type=P", False, None)])])
     last = len(ZAPS) - 1
-    cursor = W.cursor([ZAPS[last][1], zap_key(last)], "9e41")
+    cursor = W.cursor([ZAPS[last][1], zap_key(last)], "month=2026-11&target_type=p")
     body = (zaps_head()
             + W.lede(f"<b>{W.pct(TOP10)} of these receipts were signed by {n(10)} servers.</b> The sums say more about "
                      "those servers than about the network.")
@@ -397,16 +403,15 @@ def zaps_page():
                       + W.pager(f"1–{len(ZAPS)} of {n(84_118)} receivers{SEP}sorted by receipts, then key",
                                 f"/stats/zaps?month=2026-11&target_type=p&cursor={cursor}")
                       + W.cap(f"Sum and median count only the receipts that pass every check and fall in no class below; "
-                              f"the median is beside every sum. Self: the stated sender is the receiver. Receiver-signed: "
+                              f"only the sum has a median. Self and receiver-signed are counts with their sum, never a "
+                              f"median. Self: the stated sender is the receiver. Receiver-signed: "
                               f"the receiver signed the claim of its own income. Implausible: an invoice above "
                               f"{q('1,000,000', 'sats')}, in no sum. Invalid: no valid amount, or a zap request that does not "
                               "match the receipt. Repeated: an invoice counted before. Amounts in sats; the document gives "
                               "msat."),
                       aside=f'<code>"verified": false</code>{SEP}by <code>created_at</code> month of the receipt',
                       source=W.src(["bb.zap_month", "bb.zap_signer_month"], json=ZAPS_JSON, sql=ZAPS_SQL))
-            + ST.cite("zaps", "2026-11, target_type p",
-                      f"relays covered {S.COVERAGE_MONTH['relays_covered']:,} of {S.COVERAGE_MONTH['relays_collected']:,} (2026-11)",
-                      "zaps --month 2026-11 --target-type p"))
+            + ST.cite("zaps", "2026-11, target_type p", "params none", "zaps --month 2026-11 --target-type p"))
     return W.Page("stats-zaps.html", "/stats/zaps", "Receipt amounts (unverified)", body, place="Statistics",
                   json=ZAPS_JSON, cli=ZAPS_CLI, state="a token holder, v0.10: receivers of one month")
 

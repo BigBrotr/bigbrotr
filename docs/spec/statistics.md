@@ -14,7 +14,7 @@ Every number marked `(measured)` comes from the statistics study on the whole te
 4. **Entity tables use idempotent aggregates.** `min`, `max` and sets: the same rows give the same result.
 5. **Sums use insert tokens, with a fixed block size.** A table with `sum` takes `insert_deduplication_token = '<table>:<epoch>:<d>'` and `non_replicated_deduplication_window = 10000`. The epoch changes at every rebuild ([#rebuild](#rebuild)). Every job `INSERT` pins the block size: `max_insert_block_size = 1048449, min_insert_block_size_rows = 1048449, min_insert_block_size_bytes = 268402944` (the 26.8 defaults, written out), because the token is matched per block. Measured (audit study 5): the same `INSERT ... SELECT` run again with another `max_insert_block_size` (100,000 then 70,000 rows) added 300,000 of 1,000,000 rows; with the same block size it added 0, also across thread counts (28 then 4) and with the `GROUP BY` spilled to disk (8 cases). The gate rejects a job `INSERT` that does not name the three settings ([code.md#ci](code.md#ci)). The examples in this file write them out where a token or a block matters (the day pass, the rebuild, `author_kind`, `current`); the job SQL files name them on every `INSERT`.
 6. **Reads are exact.** Reads use `FINAL` or `GROUP BY` the key, through the `bb.*` views ([#reads](#reads)). Each value is exact as of an insert day.
-7. **Event statistics read `events`; relay statistics read `sightings`.** The relay tables need provenance `all`.
+7. **Event statistics read `events`; relay statistics read `sightings`.** The relay tables need provenance `all`. A `created_at` month counts as recorded only when provenance was `all` on every insert day that wrote an event of that month: with provenance `off` the events are written and their sightings are not ([data.md#sightings](data.md#sightings)), so a month that history fills on such a day lacks the sightings of those events. The surfaces count "provenance recorded for N of M months" by this rule ([web.md#states](web.md#states)).
 8. **Relays are canonical.** Every table with a relay column holds canonical relays: the day pass and the rebuilds map each address through the loaded relay map ([data.md#canonical](data.md#canonical)). The `derived` row of each table keeps the map version it was built with (`canon`). A map reload rebuilds every such table. One exception: `relay_reach` keeps the address, as `relay_state_log` does, and its read maps it ([#relay-reach](#relay-reach)).
 9. **Imported evidence counts as presence, never as time.** Pairs (event, relay) come from every source: an imported sighting on a real address says that relay had the event. Pseudo relays of imports (network `import`) are no relay evidence and make no pair. Every time statistic (`delay_first`, `relay_lag`, the spread) reads only local live rows (`src = 0`, method `live` or `live_auth`); the first and last times of `relay_span` read only local rows (`src = 0`).
 10. **Statistics count what was observed.** A removal of whole months (`prune --before`, `--provenance`, `keep`) removes rows from the record and the locators, never from the statistics tables, and a rebuild copies those months unchanged ([#rebuild](#rebuild), [data.md#prune](data.md#prune)). A row that arrives again later in a removed month counts only in `readded` ([#day-job](#day-job)). The partial forms of `prune` (`--kind`, `--author`, `--id`, `--to`) leave their month in the record: the counts stay until the next rebuild, which computes the month again from the record. An import is not an observation of this installation: `prune --import N` starts a rebuild of every table, and the result has no row of import N. A statistic changes otherwise only by a rebuild, which says so.
@@ -226,7 +226,7 @@ An insert token survives `TRUNCATE` and `DROP PARTITION` (measured: the same tok
 
 Rebuild of one table:
 
-1. In PostgreSQL: `state = 'rebuilding'`, `epoch = epoch + 1`. Reads keep reading the current table and say "rebuilding since T" with the age of its last good state.
+1. In PostgreSQL: `state = 'rebuilding'`, `epoch = epoch + 1`. Reads keep reading the current table, its last good state, and say "rebuilding since T" with the day of that state: the documents answer `200` with `rebuilding` on every surface ([api.md#res-stats](api.md#res-stats)).
 2. Create `<table>_next` as the table.
 3. D = the last closed insert day at the start; the relay map is the loaded one.
 4. One `INSERT ... SELECT` into `<table>_next` per `created_at` month of the record that still has record rows and that step 5 does not copy, reading `ins ≤ D` with `FINAL` or `GROUP BY` the key, token `'<table>:<epoch>:m<YYYYMM>'`, the block size pinned ([#rules](#rules)). The rows are exactly those that the day job and the roll-up would have written: tables keyed by the first `ins` of a key get that `ins`, rolled up as [#roll-up](#roll-up) does for the insert days up to `rolled`. The signed-delta table `replication` writes, per event, one delta at each first-insert day on which its relay count changed (rolled up the same way), so their history before D is rebuilt too.
@@ -1232,7 +1232,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'der
 -- one row r1 = r2 per relay of the stored set holds its events of the month
 ```
 
-Built by the monthly job ([#monthly](#monthly)). Each slice writes every pair both ways, and one row per relay of the stored set with `r1 = r2`, where `n` is the events of that relay in the slice. `bb.overlap` publishes, per pair and month (rows with `r1 ≠ r2`), `n`, the Jaccard index n / (events(r1) + events(r2) − n) and the containment of r1 in r2, n / events(r1). It takes events(r) from the row `r1 = r2 = r` of the same run. Why not from `relay_day`: the pairs are counted as of the `as_of` of the run. After the roll-up, `relay_day` with `ins ≤ as_of` is not exact when `as_of` is not a month end ([#roll-up](#roll-up)), and without the `ins` filter it counts pairs that came after the run. Then a relay could fall under the 0.99 threshold against its own stored pairs. The `r1 = r2` rows also keep the stored set, so a relay of the 1,000 that shares no event is still a group of one. They add at most 1,000 rows per month.
+Built by the monthly job ([#monthly](#monthly)). Each slice writes every pair both ways, and one row per relay of the stored set with `r1 = r2`, where `n` is the events of that relay in the slice. `bb.overlap` publishes, per pair and month (rows with `r1 ≠ r2`), the columns `month, relay_url, r2_url, n, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`: `n` the shared events, `events_a` and `events_b` the events of r1 and of r2, the Jaccard index n / (events(r1) + events(r2) − n), and the containment of r1 in r2, `a_in_b` = n / events(r1), and of r2 in r1, `b_in_a` = n / events(r2). It takes events(r) from the row `r1 = r2 = r` of the same run. Why not from `relay_day`: the pairs are counted as of the `as_of` of the run. After the roll-up, `relay_day` with `ins ≤ as_of` is not exact when `as_of` is not a month end ([#roll-up](#roll-up)), and without the `ins` filter it counts pairs that came after the run. Then a relay could fall under the 0.99 threshold against its own stored pairs. The `r1 = r2` rows also keep the stored set, so a relay of the 1,000 that shares no event is still a group of one. They add at most 1,000 rows per month.
 
 ```sql
 -- one slice of month M (monthly job): the events that two relays of the stored set share, each pair
@@ -1433,7 +1433,7 @@ Five questions about what relays give and keep, each answered only on events tha
 
 Each step below ran on a small fixture in the design pass (ClickHouse 26.8.59.11): `arrival_spread` and `id_checks` equal their direct queries in both directions, also after a step ran twice; the four month tables equal a fresh run at a later `as_of`, and their classes match the cases the fixture was built with (measured; condition 5 of selective absence, the NIP-11 limits, was not in the fixture). Sizes and times are not measured.
 
-Names: the test `stats_words_v08` checks that no v0.8 document, CLI text or page prints "propagation", "censorship", "evidence", "lost from Nostr" or "availability" for a number of these tables ([../EXIT.md#v0.8](../EXIT.md#v0.8) row 5).
+Names: the test `stats_words_v08` checks that no v0.8 document, CLI text or page prints "propagation", "censorship", "evidence", "lost from Nostr" or "availability" for a number of these tables ([../EXIT.md#v0.8](../EXIT.md#v0.8) row 5). It reads what the product prints (documents, CLI text, pages), never the sentences of this specification, which name the words to say what is not printed.
 
 Start values of this section: k = 3 other relays, the horizon H = 7 days, the margin of 1 h, the list-honour rate 0.8, 20 expected events on 5 distinct days, the selective shares 0.9 and 0.1, the grace of 1 h after a deletion request.
 
@@ -1750,7 +1750,7 @@ Decides: —
 
 Two numbers per relay, each "from this installation", never combined into one score:
 
-- **Availability**: reachable time over judged time, `reachable_s / (reachable_s + unreachable_s)`, from the intervals of `relay_state_log`, which both writers feed (the census rounds and collect's own connections, [census.md#life-cycle](census.md#life-cycle)). Time with health `unknown`, before the first health, in a census round with status `unknown`, and while the host was paused for a refusal, is left out of both terms and printed beside the share.
+- **Availability**: reachable time over judged time, `reachable_s / (reachable_s + unreachable_s)`, from the intervals of `relay_state_log`, which both writers feed (the census rounds and collect's own connections, [census.md#life-cycle](census.md#life-cycle)). Time with health `unknown`, before the first health, in a census round with status `unknown`, outside every `rounds` slice (a census gap: the census did not run, so nothing was judged, [census.md#canary](census.md#canary)), and while the host was paused for a refusal, is left out of both terms and printed beside the share.
 - **Latency**: the median of the census `open` and `read` times of the window, the clock of [census.md#checks](census.md#checks). It is compared only between relays of one network (clearnet, Tor): a Tor circuit adds seconds that say nothing about the relay.
 
 ```sql
@@ -1760,7 +1760,7 @@ CREATE TABLE bigbrotr.relay_reach (
   day    Date          CODEC(Delta, ZSTD(1)),
   reachable_s   UInt32 CODEC(ZSTD(1)),         -- health up or flaky, and the latest round outcome not refused or unknown
   unreachable_s UInt32 CODEC(ZSTD(1)),         -- health down, and the latest round outcome not refused or unknown
-  unknown_s     UInt32 CODEC(ZSTD(1)),         -- the rest: health unknown or not set yet, or a round outcome unknown
+  unknown_s     UInt32 CODEC(ZSTD(1)),         -- the rest: health unknown or not set yet, a round outcome unknown, or a census gap
   refused_s     UInt32 CODEC(ZSTD(1)),         -- the latest round outcome refused, whatever the health
   checks  UInt32        CODEC(ZSTD(1)),        -- census open checks of the day with status ok or fail
   open_ms Array(UInt32) CODEC(ZSTD(3)),        -- open times of the answered census open checks of the day
@@ -1771,6 +1771,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'der
 -- the seconds of day {day} = [{t0}, {t1}): each relay_state_log row (health and round outcome) holds until the next
 -- row of the relay, in whole seconds (a row counts from the next whole second)
 -- {R}: the last census round that started before {t1}; the step runs only after round {R} has finished (cut by round)
+-- a second outside every rounds slice (a census gap) is judged by no row: it falls into unknown_s
 INSERT INTO bigbrotr.relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms)
 WITH iv AS (
   SELECT relay, health, round_outcome, greatest(sa, {t0}) AS a, least(sz, {t1}) AS z
@@ -1779,20 +1780,29 @@ WITH iv AS (
                  (PARTITION BY relay ORDER BY at ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS sz
         FROM bigbrotr.relay_state_log
         WHERE at < toDateTime64({t1}, 3, 'UTC') AND (round = 0 OR round <= {R}))
-  WHERE sz > {t0} AND sa < {t1})
+  WHERE sz > {t0} AND sa < {t1}),
+rs AS (     -- the round slices of the day; slices follow each other, so they never overlap
+  SELECT intDiv(toUnixTimestamp64Milli(started) + 999, 1000) AS ra, intDiv(toUnixTimestamp64Milli(finished) + 999, 1000) AS rz
+  FROM bigbrotr.rounds
+  WHERE round <= {R} AND finished > toDateTime64({t0}, 3, 'UTC') AND started < toDateTime64({t1}, 3, 'UTC')),
+jv AS (     -- each interval cut to the round slices it overlaps
+  SELECT iv.relay AS relay, iv.health AS health, iv.round_outcome AS round_outcome,
+         greatest(iv.a, rs.ra) AS a, least(iv.z, rs.rz) AS z
+  FROM iv CROSS JOIN rs
+  WHERE rs.rz > iv.a AND rs.ra < iv.z)
 SELECT relay, {day}, reach, unreach, 86400 - reach - unreach - refused, refused, 0, [], []
 FROM (SELECT relay,
              sumIf(z - a, health IN ('up', 'flaky') AND round_outcome NOT IN ('refused', 'unknown')) AS reach,
              sumIf(z - a, health = 'down' AND round_outcome NOT IN ('refused', 'unknown')) AS unreach,
              sumIf(z - a, round_outcome = 'refused') AS refused
-      FROM iv GROUP BY relay);
+      FROM jv GROUP BY relay);
 -- checks, open_ms and read_ms come from the census checks rows of the day in the same step, with the same cut:
 -- at in [{t0}, {t1}) AND method < 128 AND round <= {R}
 ```
 
 <a id="reach-cut"></a>**The cut by round.** A census check takes `at` at its start and is written in a census epoch after it ends, and the life cycle judges a relay when its round ends, so a round that runs across midnight writes `checks` and `relay_state_log` rows with `at` before `{t1}` after the day has ended. The step of day *d* therefore waits until the round in progress at `{t1}` (the last round with `started` before `{t1}`, `{R}`) has `finished`, and reads only rows of rounds up to `{R}` (and the rows with `round = 0`, which no round writes and which are written at once: an operator action, a validation). After that no row with `at` before `{t1}` can arrive, so a re-run of the step reads the same rows and writes the same row.
 
-The seconds of the step equal a direct count of the health and round outcome of each second of the day on a fixture with sub-second change times, a refused and an unknown round, a `limited` round, a relay with no row before the day and a relay down all day (measured, ClickHouse 26.8.59.11). `relay_health_day` of the census ([census.md](census.md)) keeps the state at the end of each day and the daily medians; `relay_reach` keeps the seconds per health and the latency values, so the share and the median of a window are exact. The read shows the row of the canonical relay; an alias address keeps the rows of the time before it became an alias, so no second is counted twice. Refused time is the time whose latest round outcome in `relay_state_log` is `refused` (census or collect rows, [census.md#health-evidence](census.md#health-evidence)); a `limited` round counts under the health it leaves unchanged. The view `bb.relay_reach(days)` reads the trailing window (30 days, start value): the availability share with its four second counts, and the nearest-rank median of `open_ms` and of `read_ms` with the number of values. A share needs at least 5 checks in the window; with fewer it reads "not measured". "Online on day D" (q-49) is a day with at least one answered round; its hours come from this table. Questions: q-85, q-52. Needs: the census (v0.3 for `open` and `read`). Test: `relay_reach_equals_direct` (a fixture with a census gap, a refusal pause, a round with status `unknown`, a `limited` round (a live socket while fresh dials fail), a Tor relay, and collect's evidence of an outage that the census did not see).
+The seconds of the step equal a direct count of the health and round outcome of each second of the day on a fixture with sub-second change times, a refused and an unknown round, a `limited` round, a relay with no row before the day and a relay down all day (measured, ClickHouse 26.8.59.11, on the step without the cut to the round slices, which is not measured; the census gap of the test below checks it). `relay_health_day` of the census ([census.md](census.md)) keeps the state at the end of each day and the daily medians; `relay_reach` keeps the seconds per health and the latency values, so the share and the median of a window are exact. The read shows the row of the canonical relay; an alias address keeps the rows of the time before it became an alias, so no second is counted twice. Refused time is the time whose latest round outcome in `relay_state_log` is `refused` (census or collect rows, [census.md#health-evidence](census.md#health-evidence)); a `limited` round counts under the health it leaves unchanged. The view `bb.relay_reach(days)` reads the trailing window (30 days, start value): the availability share with its four second counts, and the nearest-rank median of `open_ms` and of `read_ms` with the number of values. A share needs at least 5 checks in the window; with fewer it reads "not measured". "Online on day D" (q-49) is a day with at least one answered round; its hours come from this table. Questions: q-85, q-52. Needs: the census (v0.3 for `open` and `read`). Test: `relay_reach_equals_direct` (a fixture with a census gap, a refusal pause, a round with status `unknown`, a `limited` round (a live socket while fresh dials fail), a Tor relay, and collect's evidence of an outage that the census did not see).
 
 Release: v0.10
 
@@ -1951,7 +1961,7 @@ WHERE f.target != toFixedString(unhex(repeat('00', 32)), 32)
 
 **The graph.** One edge per row of that answer, from the follower to the followed key, unweighted; the mass of a node is split evenly over its out-edges. The nodes are the keys of an edge and the seeds, numbered 0 to n − 1 in ascending byte order of the key. A winner at `meta` or an empty winner gives no edge. A node with no out-edge is *dangling*: its mass goes back to the seeds. Mutes and reports are not edges ([#later](#later)). ClickHouse gives the job the edges as pairs of node numbers, sorted by (target, source), so the job holds no keys.
 
-**The computation.** s is the uniform vector over the seeds; r₀ = s; r_{t+1} = α · M · r_t + ((1 − α) + α · D_t) · s, where α = 0.85, M moves the score of each node evenly to its out-edges, and D_t is the score of the dangling nodes in r_t. The scores sum to 1. It stops when the L1 change ‖r_{t+1} − r_t‖₁ is below 10⁻⁸, or after 256 passes. Without convergence the run row says so and no `rank` row is written. Each pass is a pull over the in-edges of each node in source order, and every sum is taken in chunks of 65,536 nodes whose sums are added in chunk order, so the result is the same bytes for any number of threads.
+**The computation.** s is the uniform vector over the seeds; r₀ = s; r_{t+1} = α · M · r_t + ((1 − α) + α · D_t) · s, where α = 0.85, M moves the score of each node evenly to its out-edges, and D_t is the score of the dangling nodes in r_t. The scores sum to 1. It stops when the L1 change ‖r_{t+1} − r_t‖₁ is below 10⁻⁸, or after 256 passes. Without convergence the run row says so (`converged = 0`, `passes = 256`) and no `rank` row is written: the newest converged run stays in force on every surface, and with no converged run at all the state is `no converged run`. `status` prints the last run with its number, `passes` and `converged: false`; no alert fires for it, because the next run starts from a newer cut ([api.md#res-rank](api.md#res-rank)). Each pass is a pull over the in-edges of each node in source order, and every sum is taken in chunks of 65,536 nodes whose sums are added in chunk order, so the result is the same bytes for any number of threads.
 
 **The scale.** The scaled rank of a key with score s, with n the nodes and s_max the largest score of the run:
 

@@ -38,5 +38,5 @@ summary
 same result without questions:
   bigbrotr init --yes
 next:
-  ./bigbrotr config check
+  bigbrotr config check
   docker compose up -d

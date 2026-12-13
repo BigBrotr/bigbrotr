@@ -8,7 +8,6 @@ insert period), event-deleted-public.html (an anonymous visitor in public mode, 
 event-index-incomplete.html (503 index-incomplete), event-not-found.html (404 not-found).
 """
 import pathlib
-import base64
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
@@ -49,7 +48,7 @@ LIVE = [("relay.damus.io", "2026-11-28 14:03:11.412", 81204331),
         (S.ONION, "2026-11-28 14:03:23.900", 81204640),
         ("nostr.bitcoiner.social", "2026-11-28 14:04:52.300", 81204713),
         ("relay.nostr.net", "2026-11-28 17:15:23.600", 81266001)]
-REQ = [("relay.nostr.bg", "2026-11-28 17:15:02.118", 81266012),
+REQ = [("relay.nostr.bg", "2026-11-28 17:05:02.118", 81266012),        # first_seen_ms 1795885502118
        ("nostr.mom", "2026-11-28 18:02:40.551", 81268410),
        ("purplepag.es", "2026-11-28 19:44:09.020", 81270233),
        ("nostr-pub.wellorder.net", "2026-11-28 21:10:55.731", 81272904),
@@ -501,7 +500,7 @@ def list_page(file, which):
                    "WHERE presence = 'unknown'\nORDER BY relay_url;")
     # the cursor holds the key of the last row shown (api.md#pagination): the next page starts after it
     last = (ABSENT if which == "absent" else UNKNOWN)[-1][0]
-    key = base64.urlsafe_b64encode(json.dumps({"k": [last], "f": "c8a1"}, separators=(",", ":")).encode()).decode().rstrip("=")
+    key = W.cursor([last], f"id={S.EID}&presence={which}")
     nxt = f"{EV_PATH}?presence={which}&cursor={key}"
     lensed = W.lens("presence", which, head, True)    # the head carries the lens of the presence it lists
     blk = W.block("list", lensed, W.lede(lede) + tbl
@@ -574,11 +573,13 @@ def small_provenance(eid, p, seen, chart, created):
     shown = p["served"] + p["announced"]
     timeline = W.block("timeline", "Provenance timeline", W.chart(chart),
                        aside=f"x: time after <code>created_at</code>, log scale{SEP}live sightings", h=3)
-    nxt = f"/v1/events/{eid}/sightings?cursor=eyJrIjpbMTc5NjEyMzQ2MDY0MywibiJdLCJmIjoiYzhhMSJ9"
+    last = rows[-1]                 # the sort key of the last row shown: first seen (ms), then the relay URL
+    cur = W.cursor([int(last[3].timestamp() * 1000), url_of(last[0])], f"id={eid}")
+    nxt = f"/v1/events/{eid}/sightings?cursor={cur}"
     seen_b = W.block(
         "seen", holding_now(p['served'], p['announced']),
         sightings_table(rows, later={}, created=created)
-        + W.pager(f"relays {d(1)} to {d(len(rows))} of {n(shown)}{SEP}ordered by first seen", path + "?cursor=eyJrIjpb…",
+        + W.pager(f"relays {d(1)} to {d(len(rows))} of {n(shown)}{SEP}ordered by first seen", f"{path}?cursor={cur}",
                   next_text="More sightings")
         + f'<p class="more">{a(path + "?presence=absent", f"Absent at the last check: {n(p["absent"])} relays")}'
           f"{SEP}list them with their proofs</p>"

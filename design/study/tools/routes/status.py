@@ -33,7 +33,7 @@ def first_start_block(on_home=False):
                    "These do not change the verdict; alerts reach nobody outside this page. Set "
                    "<code>BIGBROTR_BACKUP_URL</code>, write the secret files <code>notify_url</code> and "
                    "<code>heartbeat_url</code> (<a href=\"https://bigbrotr.com/docs/0.6/monitoring\">monitoring</a>), then "
-                   "<code>./bigbrotr config env</code> and <code>docker compose up -d</code>."]),
+                   "<code>bigbrotr config check</code>, <code>bigbrotr config env</code> and <code>docker compose up -d</code>."]),
     ]
     lead = "" if on_home else f'<p class="verdict-big">{W.lens("verdict", "ok")}</p>'     # the status page leads with its verdict
     body = (lead + W.lede("No events stored yet. Live subscriptions are open; the first events usually arrive within seconds "

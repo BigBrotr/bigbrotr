@@ -46,7 +46,7 @@ $ bigbrotr config check
   effect   maintain signs NIP-85 assertions of the floor set after each run: yes
   secret   nip85_key (BIGBROTR_NIP85_KEY_FILE) · mode 0600
   seeds    1 key · sha256 1093…6d96 · algorithm 1
-  service  npub1yp8md5mpm0nx3vsq6ca9pql56au8l9fzr5x8sk5mvwtdv6wtqmwq… (new: the seeds differ from run 412)
+  service  npub1yp8md5mpm0nx3vsq6ca9pql567u8l9fzr5x8skjmvwtdv6wtqmwq… (new: the seeds differ from run 412)
   served   the relay interface answers REQ by the service key (access private: NIP-42 with a pubkey of the tokens file, or a token)
   pushed   none ([rank.publish] relays is empty)
   floor    81,855 keys above the uniform score in run 412
@@ -183,12 +183,12 @@ Decides: —
 <a id="kind-0"></a>
 ## The service key's kind 0
 
-Signed after each run with the assertions. Its `content` is this JSON object, with the values of the run (an example for run 412):
+Signed after each run with the assertions. Its `content` is this JSON object, with the values of the run (an example for run 412, the run of the 10 test seeds of [statistics.md#rank-seeds](statistics.md#rank-seeds) on the test corpus graph):
 
 ```json
 {
-  "name": "BigBrotr rank · seeds 1093b285",
-  "about": "NIP-85 assertions published by one BigBrotr installation. Controlled by npub1q8u0…k2xd (the installation's identity key; [identity] name: Example Observatory). Algorithm 1: personalized PageRank, alpha 0.85, over the kind 3 follow lists that this installation stored, from 1 seed key (seeds sha256 1093b285866046e42dc0893228ccffb4ab8f5162148ca3c20f34eff99bdb6d96: npub18mcvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsgyumg0). Cut: kind 3 versions with created_at before 2026-12-10T00:00:00Z and stored by insert day 2026-12-09. Graph: 6728225 nodes, 6201110 with a stored list, 527115 with no out-edge (their mass returns to the seeds), 50676898 edges. rank: 0 at or below 1/n, 100 at the largest score of the run, floor(100 × ln(n × score) / ln(n × largest score)) between. Floor: the 81855 keys above 1/n have an assertion; absent means below this floor from these seeds, or not in the stored graph. Tags: rank is an opinion from these seeds; followers = authors whose stored kind 3 at the cut lists the key; first_created_at = smallest created_at of stored events (self-declared); post_cnt = stored kind 1 without an e tag; reply_cnt = stored kind 1 with an e tag; reactions_cnt = kind 7 received (last p tag); reports_cnt_recd and reports_cnt_sent = kind 1984 events naming the key or by it. Counts are of this record only, at the cut. Not a measure of trust or reputation.",
+  "name": "BigBrotr rank · seeds be68fc87",
+  "about": "NIP-85 assertions published by one BigBrotr installation. Controlled by npub1q8u0…k2xd (the installation's identity key; [identity] name: Example Observatory). Algorithm 1: personalized PageRank, alpha 0.85, over the kind 3 follow lists that this installation stored, from 10 seed keys (seeds sha256 be68fc87747462f452c6b8c0d94caf27a6e33a82d066567260b570d929b7fa61: npub1qtvl2em0llpnnllffhat8zltugwwz97x79gfmxfz4qk52n6zpk3qq87dze, npub1xapjgsushef5wwn78vac6pxuaqlke9g5hqdfjlanky3uquh0nauqx0cnde, npub105j88a8ty4fx97tl30zukscejagr7tkn6zcn8vd4u3fzn73mqrlsyc7m0f, npub1nxy56ame2gfnfj6fjylzxwq7r94phvgwt037mmvwr60qsqlaseksswlnxl, npub14f26g7dddy6dpltc70da3pg4e5w2p4apzzqjuugnsr2ema6e3y6s2xv7lu, npub1cmmswlckn82se7f2jeftl6ll4szlc6zzh8hrjyyfm9vm3t2afr7svqlr6f, npub16a7m863zhkzpd5ezzkz08rlr900eateap5dwamynssysdv6hhhqsctuk9g, npub1m4ym5v0vuse8k6mx7pf2flw0ryaz779cafc2dh5a9lulrdw0yacsf8sglv, npub1mhcr4j594hsrnen594d7700n2t03n8gdx83zhxzculk6sh9nhwlq7uc226, npub1ml8k4eq3rsdm98vvm9kls7f6ahknfau8vj6s38dr9c8nahm6nchsz2nu2l). Cut: kind 3 versions with created_at before 2026-12-10T00:00:00Z and stored by insert day 2026-12-09. Graph: 6728225 nodes, 6420574 with a stored list, 527115 with no out-edge (their mass returns to the seeds), 50676898 edges. rank: 0 at or below 1/n, 100 at the largest score of the run, floor(100 × ln(n × score) / ln(n × largest score)) between. Floor: the 81855 keys above 1/n have an assertion; absent means below this floor from these seeds, or not in the stored graph. Tags: rank is an opinion from these seeds; followers = authors whose stored kind 3 at the cut lists the key; first_created_at = smallest created_at of stored events (self-declared); post_cnt = stored kind 1 without an e tag; reply_cnt = stored kind 1 with an e tag; reactions_cnt = kind 7 received (last p tag); reports_cnt_recd and reports_cnt_sent = kind 1984 events naming the key or by it. Counts are of this record only, at the cut. Not a measure of trust or reputation.",
   "website": "https://bigbrotr.com/nip85/1"
 }
 ```

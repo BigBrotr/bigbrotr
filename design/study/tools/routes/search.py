@@ -110,16 +110,23 @@ ROWS = [
 # the rows are in the order of the API: the rank key down, then created_at down, then id
 assert ROWS == sorted(ROWS, key=lambda r: (tuple(-x for x in r[5]), -r[1], r[0]))
 # the cursor of the next page: the sort key of the last row and the hash of the filter (api.md#pages)
-CURSOR = W.cursor([*ROWS[-1][5], ROWS[-1][1], ROWS[-1][0][:8]], "7b19")
+CURSOR = W.cursor([*ROWS[-1][5], ROWS[-1][1], ROWS[-1][0]], f"search={QTEXT}")
+MATCHING = 214              # matching of the answer: the candidates that pass the phrase check (api.md#search)
+
+
+def match_cell(key):
+    """match of the item: {phrase, terms}, the first keys of the ranking (api.md#search)."""
+    _, phrase, terms = key
+    return (f'{d("phrase") + SEP if phrase else ""}{n(terms)} <span class="unit">terms</span>')
 
 
 def results_table(rows):
     cols = [C("<code>created_at</code>", "time", k="created_at"), C("Kind", "val", r=True), C("Author", "val"),
-            C("Content", "words", br=True, k=""), C("Id", "val")]
+            C("Content", "words", br=True, k=""), C("Match <code>match</code>", "words", k="match"), C("Id", "val")]
     out = []
-    for eid, ts, kind, text, (npub, name), _ in rows:     # table() adds the kind name to a Kind cell
+    for eid, ts, kind, text, (npub, name), key in rows:     # table() adds the kind name to a Kind cell
         out.append([EV.when(ts), d(kind), EV.author_cell(npub, name), EV.content_cell(text, "full"),
-                    EV.short_link(eid)])
+                    match_cell(key), EV.short_link(eid)])
     return W.table(cols, out, size="wide")
 
 
@@ -130,7 +137,7 @@ SCOPE = ("Search reads the content of the events this installation stored, from 
 
 def results_block(qtext, rows, pager_next=None):
     body = (results_table(rows)
-            + W.pager(f"results {d(1)} to {d(len(rows))}{SEP}plan {d('search')}",
+            + W.pager(f"results {d(1)} to {d(len(rows))} of {n(MATCHING)}{SEP}plan {d('search')}",
                       path(qtext, f"&cursor={CURSOR}") if pager_next else None)
             + W.cap(ORDER) + W.cap(SCOPE))
     return W.block("results", "Results", body, aside="in the order of the API",
@@ -157,7 +164,7 @@ BUILT = 41                                  # the progress of the build, in the 
 def building_page():
     body = (head(QTEXT)
             + index_line("building")
-            + W.notice("warn", f"Search index building ({q(BUILT, '%')})",
+            + W.notice("warn", f"Text index building ({q(BUILT, '%')})",
                        f"The search for <code>{W.esc(QTEXT)}</code> did not run: an index that is not complete would "
                        "return part of the matches as if they were all of them. This is not “no results”.",
                        f"Try again in {q(RETRY, 's')} (the answer carries <code>Retry-After: {RETRY}</code>). Until the "
@@ -183,9 +190,9 @@ def off_page():
                        f"A substring search over content runs in SQL: {recipe_link()}, always with a kind and a time "
                        "range.",
                        ways=["[search] enabled = true", "bigbrotr config check", "bigbrotr config env",
-                             "docker compose restart maintain"],
+                             "docker compose up -d", "docker compose restart maintain"],
                        last="Then the <code>maintain</code> role builds the text index in the background; until it "
-                            "is ready this page says “search index building”.")
+                            "is ready this page says “text index building” with its progress.")
             + W.block("forms", "The forms the box takes", tbl, aside="<code>nsec1…</code> is refused, never stored",
                       source=W.src([], json="/v1/meta",
                                    words="<code>surfaces.search</code> of <code>/v1/meta</code>, read from the engine")))
@@ -205,11 +212,13 @@ def over_budget_page():
                        f"{a(path(more), f'<code>{more}</code>')}. For counts of a word over a period, SQL has no request "
                        f"budget: {recipe_link()}.",
                        ways=[cli(more), "bigbrotr sql"], sr="Refused", last="Nothing was ranked.")
-            + http_line(422, "query-too-broad", f"estimate {W.big(FOUND)} candidates", f"plan {d('search')}")
+            + http_line(422, "query-too-broad", f"<code>estimate.candidates</code> {n(FOUND)}",
+                        f"<code>budget.max_candidates</code> {n(CAP_TOKEN)}", f"plan {d('search')}")
             + ER.problem({"type": "/docs/problems#query-too-broad",
                           "title": "The query has too many candidates", "status": 422,
                           "detail": f"the index counts {FOUND:,} candidates; the cap is {CAP_TOKEN:,}",
                           "estimate": {"candidates": FOUND, "plan": "search"},
+                          "budget": {"max_candidates": CAP_TOKEN},
                           "fix": ["add a term or a phrase", "use SQL for scans"]}))
     return W.Page("search-over-budget.html", path(qtext), "Search: query too broad", body, json=api(qtext), status=422,
                   state="422 query-too-broad: over the candidate cap of a token holder, no partial list")
@@ -218,10 +227,10 @@ def over_budget_page():
 def empty_query_page():
     # the field note is the error; its answer follows it, before the grammar (the form of login-refused: no JSON block)
     body = (head("", invalid="Type at least one word. An empty query is refused.",
-                 answer=http_line(400, "invalid-filter", "field <code>search</code>"))
+                 answer=http_line(422, "invalid-filter", "<code>errors[]</code> names <code>search</code>"))
             + index_line("ready"))
-    return W.Page("search-empty-query.html", "/search?q=", "Search: empty query", body, json=api(""), status=400,
-                  state="400 invalid-filter: an empty query, refused, with the field marked")
+    return W.Page("search-empty-query.html", "/search?q=", "Search: empty query", body, json=api(""), status=422,
+                  state="422 invalid-filter: a query that gives no token, refused, with the field marked")
 
 
 def no_results_page():

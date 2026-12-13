@@ -20,6 +20,6 @@ that month; "of 1,861 covering" is relays_covered, the collected relays that cov
 
 $ bigbrotr relay list --network tor --health down
 URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D    SEEN ONLY HERE 2027-05
-ws://k3vd2oplbqzt6xk4fsmd…  active  {err}○{/} down      nip77        –      63,540  0.0 % (of 1,861 covering)
+ws://k3vd2oplbqzt6xk4fsmd…  active  {err}○{/} down      nip77        –      63,540  0 % (of 1,861 covering)
 ws://w6tpczhm2nfrsdyqa7jx…  active  {err}○{/} down      paged        –           0  –
 2 matching {dim}·{/} network tor {dim}·{/} health down: unreachable from this installation

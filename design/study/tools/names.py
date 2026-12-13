@@ -189,10 +189,11 @@ NUMBERS = [
     ("Size", "`3.4 TB`, `17.6 GB`: powers of ten (GB is 10^9 bytes); `GiB` (2^30) only where the file uses it",
      "integer bytes; the name ends `_bytes`"),
     ("Rate", "`510 sightings/s`, `+10.4 GB/day`, `41 requests/min`", "decimal; the name ends `_per_second`"),
-    ("Share", "`31.0 %`, `100.0 %`: a space before `%`, one decimal; two only when one would hide a real "
-              "difference (`99.95 %`). A gauge read against whole limits stays whole: disk free `39 %`, a "
-              "progress `42 %`.",
+    ("Share", "`31.0 %`, `100.0 %`: a space before `%`, one decimal; a share above 0 and under 0.1 % with two "
+              "significant digits (`0.00026 %`, `0.030 %`), so it never reads as zero; 0 is `0 %`. A gauge read "
+              "against whole limits stays whole: disk free `39 %`, a progress `42 %`.",
      "0 to 1; the name ends `_ratio`, or is `share`"),
+    ("Score", "`3.10e-6`, `1.90e-2`: e-notation with three significant figures", "`Float64`; the name is `score`"),
     ("Duration", "`47 s`, `1 min 36 s`, `2 h 54 min`, `1.8 s`: as it is said, no zero padding. An rtt is always "
                  "in ms: `1,940 ms`.",
      "seconds (`_s`) or whole milliseconds (`_ms`)"),

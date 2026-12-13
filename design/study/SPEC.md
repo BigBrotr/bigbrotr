@@ -151,7 +151,7 @@ The pages are real HTML documents in `product/`. The page `web.html` shows them 
 
 - **Made by the server.** HTML from `serve`, one stylesheet (`system/bigbrotr.css`), charts as SVG drawn by the server, no script, no request to a third party. The pages only read: links, one search field, pages by cursor.
 - **Every page has a twin in `/v1`.** The context line under the bar gives the version, the configuration hash and "data as of"; the footer gives the JSON address of the page. A block gives the JSON address of its own data and its SQL in a disclosure.
-- **One skeleton.** The night bar: the mark and the name, the places (Relays, Events, Coverage, Statistics, Map; Status and Config for a token holder), one search field for an event id, an npub, an naddr or a relay URL. The templates of `tools/web.py` draw it on every page. Then the title line, one line of short facts, up to four figures, the blocks, the footer.
+- **One skeleton.** The night bar: the mark and the name, the places (Relays, Events, Coverage, Statistics, Rank from v0.10 for a token holder, Map; Status and Config for a token holder), one search field for an event id, an npub, an naddr or a relay URL. The templates of `tools/web.py` draw it on every page. Then the title line, one line of short facts, up to four figures, the blocks, the footer.
 - **The title line** is the kind of thing in words and its id in mono: "Event 5c8e04b7…". A 64-character id is one line when it fits, else two lines of 32 (at 16 px under 400 px, so that 32 characters fit). It is never cut on its own page.
 - **A block** is: one ink rule, a head (a name and a short aside), the content, the source line. A chart carries its own source line. The source line has one order: the view, "as of" in one form (`2027-06-03 09:14:03 UTC`), JSON, SQL. A block with no twin says "no JSON"; a block read from PostgreSQL says "no SQL"; a block of steps has no source line. The links of the source line are violet like every link. The large figure of a block is 30 px (21 px under 560 px).
 - **One width.** Content is at most 1160 px on 12 columns. Under 900 px a page has one column: each block takes the full width in source order. A table of things becomes a list when its block is narrower than the table needs (under 480, 620 or 960 px of block width, by the class of the table), not by the width of the window: each row is a block, its first cell is its name, and a later cell says which column it is. A value cell is one line; only words wrap. A table that compares numbers across columns keeps its columns and scrolls inside its own box, and the box says "scrolls sideways". The page never scrolls sideways.
@@ -330,10 +330,8 @@ Open points of the product pages. Reviewers rated them "could": taste or polish,
 - Provenance timeline at 320 to 390 px: when one relay name and its figures do not fit side by side, every row puts its figures under the name (three lines a row).
 - `relays`: "Seen 30 d" mixes short forms ("31.4 M") and full counts ("410,204").
 - `relay`, `relay-stale`: the source lines of the unequal pairs (8/4, 7/5) stand at different heights; only halves (6/6) align them.
-- `relay`: "(v4 and v6)" is only part of the vantage that census.md writes ("v4 and v6 · g u0 · AS 24940"); the relay document has no vantage field (a spec gap).
 - `relay` at 390 px: "sockets: live 1, history 0" can part a label from its value.
-- `relay`: the Health chart carries an "In a terminal" line; other blocks put the command in the footer.
-- `relay-refused`: the tested NIPs line lacks "what this installation saw work"; the health caption says "shares" over a table of counts; three relays fail on the same day 11-27.
+- `relay-refused`: the tested NIPs line lacks "what this installation saw work".
 - `relay-docs`: the table shows the sha256 cut to 4 + 4 characters.
 - `map`: the CDN figure label "In this group" says little.
 - `stats`: the "Complete to" column repeats the lede on every row; at 390 px "gift-wrap" can break at its hyphen.
@@ -343,10 +341,8 @@ Open points of the product pages. Reviewers rated them "could": taste or polish,
 - Forms of the statistics: a hint under one field sets the height of the whole row, so Show starts 40 to 60 px under the last field (`stats-relay-reach`, `stats-zaps`, `stats-arrival-spread`).
 - `stats-arrival-spread`: each row of a band chart joins two buckets of the table, so the chart is coarser than the table under it.
 - `stats-no-holder-left`: one count in two forms ("15.1 M" in the figure, the exact count in the table).
-- `relays-reach` at 1,100 to 1,400 px: an onion address takes four lines in the Relay column; a long host could be shortened in the middle, with the full address in the title (a spec gap).
 - `stats-relay-reach`, `relay-reach`: the median columns do not repeat "30 d"; the window is in the title of the page and of the block.
 - `rank-from`: the block "From another key" holds only the form and has no source line.
-- `search`: "results 1 to 6" has no total, because the answer gives none (a spec gap).
 - Every page: a JSON link is named "JSON" alone, so a list of the links of a page shows several links with one name; the bar's places, the filters and the pager say where they go only by their words.
 - Every page: some facts are only in a `title` (the health rules, the judged hours of a share), which a touch screen and a keyboard do not show.
 - Every page: a notice title is bold text, not a heading, so it is not in the outline.

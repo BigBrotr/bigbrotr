@@ -69,7 +69,9 @@ def error_body():
                 W.block("still", "What still answers", W.marks([
                     (W.mark("ok", "answers"), [W.a("/status", "Status") + ": the roles and the alerts, read from PostgreSQL."]),
                     (W.mark("ok", "answers"), [W.a("/config", "Configuration") + ": read from PostgreSQL and the file."]),
-                    (W.mark("ok", "answers"), ["The home: its last known numbers, with their time."]),
+                    (W.mark("ok", "answers"), [W.a("/about", "About") + ": the meta document of this installation."]),
+                    (W.mark("ok", "answers"), ["The home: the last numbers <code>serve</code> keeps in memory, with their "
+                                               "<code>as_of_ms</code>."]),
                     (W.unknown(""), ["Every other page reads ClickHouse and answers <code>503 store-unavailable</code>: the events, "
                                      "the relays, the coverage and the statistics are <b>unknown now</b>, not zero."])]),
                     source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True, when=W.at("2026-12-09 10:42:10Z")),
