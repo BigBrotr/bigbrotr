@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::migrations::{Mode, migrate};
 use crate::url::ClickHouseUrl;
+use crate::writer::{Epoch, Writer};
 use crate::{Store, clickhouse_client};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them.
@@ -134,6 +135,66 @@ impl TempDb {
             ..self.ch_admin.clone()
         })
     }
+
+    /// The writer as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
+    /// connection: with the store's connection, the 2 of a test.
+    pub async fn writer(&self) -> Writer {
+        match Writer::open(self.clickhouse_as("collect"), self.store.pg_config.clone()).await {
+            Ok(w) => w,
+            Err(e) => panic!("writer of {}: {e}", self.name),
+        }
+    }
+
+    /// Revokes INSERT on the ClickHouse `table` of this database from the user `collect`: the engine refuses the
+    /// writer's insert for real (docs/spec/code.md#integration).
+    pub async fn revoke_insert(&self, table: &str) {
+        let name = &self.name;
+        self.clickhouse()
+            .query(&format!("REVOKE INSERT ON {name}.{table} FROM collect"))
+            .execute()
+            .await
+            .expect("REVOKE INSERT");
+    }
+
+    pub async fn grant_insert(&self, table: &str) {
+        let name = &self.name;
+        self.clickhouse()
+            .query(&format!("GRANT INSERT ON {name}.{table} TO collect"))
+            .execute()
+            .await
+            .expect("GRANT INSERT");
+    }
+
+    /// Makes PostgreSQL refuse every INSERT into `table` of this database, by a trigger: PostgreSQL has one role, a
+    /// superuser, so no right can be revoked from the writer (docs/spec/code.md#isolation).
+    pub async fn refuse_insert_postgres(&self, table: &str) {
+        self.postgres()
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION refuse_insert() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$BEGIN RAISE EXCEPTION 'insert refused by the test'; END$$; \
+                 CREATE TRIGGER refuse_insert BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION refuse_insert()"
+            ))
+            .await
+            .expect("CREATE TRIGGER");
+    }
+
+    pub async fn allow_insert_postgres(&self, table: &str) {
+        self.postgres()
+            .batch_execute(&format!("DROP TRIGGER refuse_insert ON {table}"))
+            .await
+            .expect("DROP TRIGGER");
+    }
+}
+
+/// An open epoch with this number, as `chain::run` makes it.
+pub fn epoch(number: u64) -> Epoch {
+    Epoch::new(number)
+}
+
+/// Seals `epoch` at `at_ms`, as `chain::run` does when the epoch is due: the `ins` of its rows is the UTC day of
+/// that time.
+pub fn seal(epoch: &mut Epoch, at_ms: i64) {
+    epoch.seal(at_ms);
 }
 
 impl Drop for TempDb {

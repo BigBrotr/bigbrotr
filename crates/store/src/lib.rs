@@ -3,25 +3,24 @@
 //! The sub-lanes have their own entry points, so they never edit this file: `migrations` and `pg::rows` (lane
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
+pub mod chain;
+pub mod dedupe;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 mod url;
+pub mod writer;
 
 use std::fmt;
 
 use url::ClickHouseUrl;
 
-// The edges of the layer table (crates/bigbrotr/tests/layers.rs) until code uses them.
-use bigbrotr_core as _;
-
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use blake3 as _;
 use prometheus_client as _;
 use schemars as _;
-use serde as _;
 use serde_json as _;
 
 /// The two engines. The name is the folder of its migrations and the word of every message about it.
@@ -73,6 +72,12 @@ pub enum Error {
         ledger: u32,
         known: u32,
     },
+    /// Another process holds the collect lock of this database (docs/spec/collect.md#role).
+    CollectLocked,
+    /// A row of an epoch cites a relay id that the registry does not hold, so its `relays` copy cannot be written.
+    NoRelay { relay: u32 },
+    /// The PostgreSQL transaction of an epoch did not answer in 5 s (docs/spec/flow.md#epoch).
+    Timeout { at: String },
 }
 
 impl Error {
@@ -80,7 +85,11 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self {
             Error::Url { .. } | Error::Changed { .. } | Error::Newer { .. } => 2,
-            Error::ClickHouse { .. } | Error::Postgres { .. } => 1,
+            Error::ClickHouse { .. }
+            | Error::Postgres { .. }
+            | Error::CollectLocked
+            | Error::NoRelay { .. }
+            | Error::Timeout { .. } => 1,
         }
     }
 }
@@ -107,6 +116,9 @@ impl fmt::Display for Error {
                 f,
                 "schema is newer than this binary: {engine} {ledger:04}; this binary knows up to {engine} {known:04}"
             ),
+            Error::CollectLocked => f.write_str("another collect holds this database"),
+            Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
+            Error::Timeout { at } => write!(f, "postgres: {at}: no answer in 5 s"),
         }
     }
 }
@@ -116,7 +128,12 @@ impl std::error::Error for Error {
         match self {
             Error::ClickHouse { source, .. } => Some(source),
             Error::Postgres { source, .. } => Some(source),
-            Error::Url { .. } | Error::Changed { .. } | Error::Newer { .. } => None,
+            Error::Url { .. }
+            | Error::Changed { .. }
+            | Error::Newer { .. }
+            | Error::CollectLocked
+            | Error::NoRelay { .. }
+            | Error::Timeout { .. } => None,
         }
     }
 }
@@ -136,6 +153,8 @@ pub struct Store {
     ch: clickhouse::Client,
     /// One connection: `migrate` holds its advisory lock and its transactions on it.
     pg: tokio_postgres::Client,
+    /// The PostgreSQL URL: the writer opens its own connection with it, for its transactions.
+    pg_config: tokio_postgres::Config,
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
     /// secret files (v0.3, docs/spec/code.md#isolation).
     ch_password: String,
@@ -181,8 +200,14 @@ impl Store {
         Ok(Store {
             ch: client,
             pg: pg_client,
+            pg_config: pg.clone(),
             ch_password: ch.password.clone(),
         })
+    }
+
+    /// The writer of the record, with the ClickHouse user of this store and a PostgreSQL connection of its own.
+    pub async fn writer(&self) -> Result<writer::Writer, Error> {
+        writer::Writer::open(self.ch.clone(), self.pg_config.clone()).await
     }
 
     pub(crate) fn clickhouse(&self) -> &clickhouse::Client {
