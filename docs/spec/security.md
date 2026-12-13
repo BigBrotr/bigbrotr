@@ -18,15 +18,13 @@ Security is a lane with exit tests at every release. Every byte from outside is 
 
 Release: v0.1.
 
-Decides: R-56 (assets of the threat model).
-
 <a id="threat-model"></a>
 ## Threat model
 
 | Attacker | Can try to | Rule | Test | Release |
 |---|---|---|---|---|
 | Hostile relay | send forged events or forged copies of real events | verification chain: id recomputed always; full signature check for a new id; 8-byte fingerprint of the verified signature for a copy, full check when it differs; no row on failure ([collect.md#verification](collect.md#verification)); only `admit` builds `Admitted` ([code.md#admitted](code.md#admitted)) | `differential::admit_agrees_with_nostr` (`cargo test -p bigbrotr-core --test differential`, [code.md#admitted](code.md#admitted)); replay modes `BadSigs`, `ForgedCopy`; `docs/EXIT.md#v0.2` row 1 (load test row 5) | v0.1, v0.2 |
-| Hostile relay | crash or block a parser with malformed or huge input | size limit on every input ([Input limits](#input-limits)); strict parser with the closed reject list (R-26); no `panic`, no `unwrap` on outside bytes (lints) | fuzz targets every night ([code.md#fuzz](code.md#fuzz)); replay modes `Huge`, `Malformed` | v0.1 |
+| Hostile relay | crash or block a parser with malformed or huge input | size limit on every input ([Input limits](#input-limits)); strict parser with the closed reject list; no `panic`, no `unwrap` on outside bytes (lints) | fuzz targets every night ([code.md#fuzz](code.md#fuzz)); replay modes `Huge`, `Malformed` | v0.1 |
 | Hostile relay | starve other relays or the writer (floods, hostile dates, slow sockets, dead sockets) | per-relay limits, byte permits, cold-part quotas, silence timeout, keepalive ping every 60 s with two misses closing the socket, disconnect above 1% invalid ([flow.md](flow.md), [collect.md](collect.md)) | replay modes `Flood`, `Slow`, `SameSecond`, `NoPong`, `BadSigs`; `docs/EXIT.md#v0.2` row 1 (load test row 5) | v0.2 |
 | Hostile relay | fill the disk within its own rate cap, so live stops for every relay | past the history guard, live reads pause first for the relays above the sole-source share; they recover as `req`; nothing is dropped ([flow.md#give-up-order](flow.md#give-up-order)) | `governor::sole_source_closes_first` (one `Flood` relay past the history guard: the other relays keep live, the flooder's gap is fetched as `req`) | v0.3 |
 | Hostile relay | claim coverage it does not have (NIP-77 announcements without bodies) | a `neg` sighting means "announced"; 20 random announced ids fetched per session; not served: session `violation`; at most 1 M wanted ids per relay ([collect.md#nip77](collect.md#nip77)) | replay modes `Advertise`, `AdvertisePopular` | v0.2 |
@@ -48,8 +46,6 @@ Decides: R-56 (assets of the threat model).
 Each Test cell names its tests in backticks: a test function, a replay mode, an exit row with its script, or a CI workflow. From v0.7 `threats::every_row_names_a_test` and `threats::every_name_resolves` check the table in the full gate ([../EXIT.md#v0.7](../EXIT.md#v0.7) row 5).
 
 Release: v0.1 onward, as in the table.
-
-Decides: R-56.
 
 <a id="input-limits"></a>
 ## Input limits
@@ -77,8 +73,6 @@ Every parser of outside bytes has a fuzz target that runs every night ([code.md#
 
 Release: v0.1; event references v0.3; HTTP limits v0.6; relay frames v0.9.
 
-Decides: R-50, R-26 (the reject list is the parser contract).
-
 <a id="dial-guard"></a>
 ## Dial guard
 
@@ -102,16 +96,12 @@ Also covered, by the rules of [census.md#dial-guard](census.md#dial-guard): nume
 
 Release: v0.1 (collect); v0.3 (URL rules v1, registry, the census `open` and `read` checks); v0.5 (NIP-11 redirects, directories, Tor).
 
-Decides: R-51.
-
 <a id="plain-ws"></a>
 ## Plain `ws` connections
 
 A `ws` connection on clearnet has no transport protection. An on-path party can withhold events (a false absence), and can replay valid signed events as if the relay held them (a false sighting). It cannot forge an event, because admission verifies every signature ([collect.md#verification](collect.md#verification)). BigBrotr dials the scheme as declared and never tries the other one ([census.md#url-rules](census.md#url-rules), R3). The scheme is part of every relay URL, so every record that names a relay carries it (`url` and `network` of `bb.relay`), and a reader can leave out the `ws` relays on clearnet. collect answers NIP-42 on such a connection too; the reason is in [collect.md#auth](collect.md#auth). An overlay name (`.onion`) authenticates and encrypts by itself; `wss` on an overlay name gets the normal certificate checks ([census.md#networks](census.md#networks)).
 
 Release: v0.1 (the `ws` dial), v0.5 (AUTH, Tor).
-
-Decides: R-56.
 
 <a id="outbound"></a>
 ## Outbound connections
@@ -138,8 +128,6 @@ Tests: `user_agent_is_fixed` (the replay server records the header of every upgr
 
 Release: v0.3; NIP-11, directories, publication and Tor v0.5; the proxy v0.6.
 
-Decides: R-56 (outbound connections), C-OUT-11.
-
 <a id="output"></a>
 ## Output
 
@@ -164,8 +152,6 @@ Tests:
 
 Release: v0.3 (terminal and CSV); v0.6 (web).
 
-Decides: R-52 (output), C-WEB-11.
-
 <a id="logs"></a>
 ## Logs
 
@@ -176,8 +162,6 @@ Rule: no Nostr bytes in logs: no content, tags, relay URL, NIP-11 field, `NOTICE
 Test: `logs_hold_no_relay_bytes` runs the replay server with marker strings in content, tags, URLs, NIP-11 documents, `NOTICE` and `CLOSED` reasons, captures the logs of `collect`, `census` and `maintain`, and fails if a marker appears. `secrets_not_logged` starts `serve` with a known token, the census with a known key file and maintain with known alert URLs and S3 secret, and greps the logs for all of them.
 
 Release: v0.1; census and maintain markers v0.3; NIP-11 markers and keys v0.5; tokens v0.6.
-
-Decides: R-52 (logs).
 
 <a id="hostile-reader"></a>
 ## Hostile reader
@@ -196,8 +180,6 @@ Rules:
 Tests: `reader_cannot_write` (INSERT, ALTER, DROP, CREATE as `reader` fail); `reader_cannot_raise_limits` (SET of memory, threads or workload fails); `budget_refuses_before_running` (a scan filter gets 422 or exit 2, and ClickHouse shows no started query); `quota_counts_rows` (429 after the token's rows); the read-load and public-load tests ([code.md#load-test](code.md#load-test)).
 
 Release: v0.3 (`reader` and its limits); v0.4 (budget in the query core); v0.6 (HTTP, quotas).
-
-Decides: R-53, R-27.
 
 <a id="public-mode"></a>
 ## Access modes and trusted proxies
@@ -219,8 +201,6 @@ Rules ([api.md#access](api.md#access), [config.md#serve](config.md#serve), [depl
 Tests: `xff_ignored_from_edge_gateway` (a request from the gateway address of `edge` with a spoofed header keeps the gateway as its rate-limit key); `private_requires_token` (in `private` mode every route gives 401 without a token, from `127.0.0.1`, from the Docker gateway address and from a remote IPv6 client through a `7070:7070` binding); `gateway_address_is_not_trusted` (a request from the gateway address gets no more than a remote one); `public_hides_operator_resources` (anonymous `/v1/status`, `/v1/config`, `/status`, `/config` give 401; `/metrics` is not routed on the main port); `cookie_survives_restart` (and dies when its token leaves the tokens file, and when `serve_cookie_key` changes); `xff_ignored_from_untrusted_peer` (a spoofed header from a peer outside `edge` and `trusted_proxies` does not change the rate-limit key); `xff_used_from_trusted_proxy` (the rightmost untrusted address is the key; a client-supplied left part is ignored); `public_withholds_deleted_content`; the public-load test.
 
 Release: v0.6.
-
-Decides: R-54, C-OUT-4.
 
 <a id="secrets"></a>
 ## Secrets and keys
@@ -257,8 +237,6 @@ Tests: `canon_loader_local_only` (with the release Compose: `canon_loader` logs 
 
 Release: v0.3 (engine secrets, backup credentials, alert targets, the `identity_key` made by `init`, `canon_loader`); v0.5 (the keys used, the `probe_key`); v0.6 (tokens, `ch_reader_public`, `serve_cookie_key`); v0.10 (`nip85_key` and the derivation).
 
-Decides: R-36 (probe key separate from the publication key), R-39 (the identity key answers AUTH).
-
 <a id="containers"></a>
 ## Containers
 
@@ -267,8 +245,6 @@ The rules are in [deploy.md#hardening](deploy.md#hardening): BigBrotr containers
 Test: a CI job starts the release `compose.yaml` as a non-root host user and checks these settings on the running containers (`docker inspect`: user, read-only root, capabilities, security options, published ports) and that each role read its secrets. The release image refuses `wss://127.0.0.1` and `wss://loopback.bigbrotr.test` (no `test-dial`; [collect.md#dial-guard](collect.md#dial-guard)).
 
 Release: v0.3.
-
-Decides: R-55 (containers).
 
 <a id="supply-chain"></a>
 ## Supply chain and releases
@@ -282,8 +258,6 @@ Decides: R-55 (containers).
 - From v1.0, the one exception to "no patch releases" is a serious security or data-loss defect ([deploy.md#upgrade](deploy.md#upgrade)).
 
 Release: v0.1 (pins, audit); v0.3 (`SHA256SUMS`, checked by `upgrade`); v0.7 (SBOM, attestations).
-
-Decides: R-55 (signed releases with a list of dependencies), R-21, R-45 (security exception).
 
 <a id="operator"></a>
 ## Careless operator
@@ -309,8 +283,6 @@ Decides: R-55 (signed releases with a list of dependencies), R-21, R-45 (securit
 
 Release: v0.3; key rows v0.5; serve rows v0.6.
 
-Decides: R-14 (no deletion by a typo), R-07.
-
 <a id="exit-tests"></a>
 ## What each stage must pass
 
@@ -332,5 +304,3 @@ The security row of each exit table in [../EXIT.md](../EXIT.md) runs these tests
 The independent review of the record path (chain, verification, dedupe, URL identity, backup, restore) is row 13 of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
 Release: as in the table.
-
-Decides: R-50, R-51, R-52, R-53, R-54, R-55, R-56.

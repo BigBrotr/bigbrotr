@@ -21,7 +21,7 @@ This folder is the specification of BigBrotr: the decided design, one version on
 | [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay |
 | [web.md](web.md) | the web interface: pages, states, technology, operator view, demo snapshot |
 | [deploy.md](deploy.md) | Compose install, the static binary as the CLI, sizing, disk thresholds, backup, verify and restore, upgrade, hardening, monitoring, staging |
-| [security.md](security.md) | the threat model and the rules R-50 to R-56 with their tests |
+| [security.md](security.md) | the threat model and its rules with their tests |
 | [code.md](code.md) | crates, dependency rules, interfaces between crates, errors, logs, metric names, tests, load test, replay server, gate |
 | [../ARCHITECTURE.md](../ARCHITECTURE.md) | one page: what freezes, the data model, the size budget; links into this folder |
 
@@ -29,15 +29,10 @@ The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at 
 
 Release: —
 
-Decides: —
-
 <a id="cite"></a>
 ## How to cite
 
-Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every section has a stable anchor, written on the line before its heading as `<a id="dedupe-map"></a>` (GitHub keeps the `id` of an empty `a` element; it drops other heading attributes). An anchor does not change when the title changes; a new section gets a new id in lower case with hyphens. Every section ends with two lines:
-
-- `Release: v0.3`: the release that builds it; `per row` when a table names releases per row.
-- `Decides: C-COL-3, R-20`: the choice ids of the earlier design pages and the review rows that the section settles. To find where an id is settled: `grep -rn "Decides:.*C-COL-3\b" docs/spec/`.
+Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every section has a stable anchor, written on the line before its heading as `<a id="dedupe-map"></a>` (GitHub keeps the `id` of an empty `a` element; it drops other heading attributes). An anchor does not change when the title changes; a new section gets a new id in lower case with hyphens. Every section ends with one line, `Release: v0.3`: the release that builds it; `per row` when a table names releases per row.
 
 Every number carries its status: `(measured)` with where it was measured (the test corpus, the development disk), `(estimate)`, or `(start value)` for a threshold set after a real run. A line `Open:` marks a point that waits for a test or for the owner; nothing else is tentative.
 
@@ -67,8 +62,6 @@ The stages that `Release:` lines name, each for one need ([product.md#releases](
 | v1.0 | validate | every long proof, both freezes, the start of the upgrade promise, the first production install |
 
 Release: —
-
-Decides: —
 
 <a id="no-trail"></a>
 ## Nothing built on the way leaves a trail
@@ -104,8 +97,6 @@ Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
 
 Release: v0.10 (the fold and `schema::no_trail`)
-
-Decides: —
 
 <a id="vocabulary"></a>
 ## Vocabulary
@@ -207,5 +198,3 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 | notify URL · heartbeat URL | Two optional secret files, never in `bigbrotr.toml`: `notify_url` receives each alert when it starts and when it ends; `heartbeat_url` receives one request every 5 minutes (start value) while the status verdict is not `fail`, for a dead-man service outside the host. `config check` and `status` print `notify: on|off, heartbeat: on|off`, never a URL ([security.md#secrets](security.md#secrets), [flow.md#alerts](flow.md#alerts)). |
 
 Release: v0.1
-
-Decides: C-PRD-9, C-PRD-10, C-PRD-11, C-PRD-12, C-PRD-13, C-PRD-14, C-PRD-15, C-PRD-16

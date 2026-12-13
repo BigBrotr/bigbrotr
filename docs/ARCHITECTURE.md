@@ -123,6 +123,6 @@ Nothing is built for these now. Each has its trigger.
 | Bitmaps of events per relay | none needed: built from `sightings` | a question that needs set operations on many relays at once; measured cost today 8.3 GB of state for no speed gain |
 | An id store in front of `events` | none needed: built from `events` | event by id p95 above 200 ms cold on a disk of the target class |
 | Cold volume for old months | the `record` storage policy can take a second volume; whole months move by age (`TTL ... TO VOLUME` or `MOVE PARTITION`) | a user with a second disk class asks |
-| A ClickHouse object storage disk | the `record` storage policy can take an S3 disk | an installation outgrows its local disks (R-07) |
+| A ClickHouse object storage disk | the `record` storage policy can take an S3 disk | an installation outgrows its local disks |
 | A read replica | the reader user and the `bb.*` views are the only read contract | reads slow the writer under the limits of [spec/flow.md#reader-limits](spec/flow.md#reader-limits) |
 | The partition overflow values `0` and `1` | dates before 2020 and from 2040 | none: they are the rule for absurd dates |

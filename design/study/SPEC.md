@@ -48,7 +48,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 
 - **The mark is redrawn as geometry**, on a grid of 96 units, by `tools/mark.py`. The old vector was a machine trace of the 790 px bitmap: 1,540 nodes, 30,542 bytes. The redraw has 70 nodes in 1,771 bytes (`mark.svg`). The filled areas overlap the owner's drawing at 0.971 (intersection over union): 0.941 for the camera, 0.925 for the front of the camera, 0.987 for the ostrich alone. The foundations page takes these numbers from the files.
 - **One gap**, G = 1.5 units, separates hood, body and mount; half of it stands between the stem of the mount and the head, so that the stem still shows at 48 px. The camera axis falls 1 in 4. The ostrich is one closed path of nine nodes, with the eye as a hole.
-- **The front of the camera follows the owner's drawing.** The camera is seen from the side and from below. The hood ends in one arc and shows its open underside: a 45° edge, a strip of 1 unit and an inner arc, which leave a pointed hook. The lens is four ovals (cap, hole, ring, glass) that lean 6° more than the camera; the ring is open at the top left and has round ends. Simplified: every curve is an arc or an oval with numbers on the quarter unit, the ovals share one lean, each end of the ring is one curve, and the hood, the body and the mount keep their numbers (the top and the bottom of the camera are 0.25 units from the original). A first redraw had a lens of concentric circles, seen from the front: overlap 0.806 for the camera and 0.462 for its front. The owner rejected it.
+- **The front of the camera follows the owner's drawing.** The camera is seen from the side and from below. The hood ends in one arc and shows its open underside: a 45° edge, a strip of 1 unit and an inner arc, which leave a pointed hook. The lens is four ovals (cap, hole, ring, glass) that lean 6° more than the camera; the ring is open at the top left and has round ends. Simplified: every curve is an arc or an oval with numbers on the quarter unit, the ovals share one lean, each end of the ring is one curve, and the hood, the body and the mount keep their numbers (the top and the bottom of the camera are 0.25 units from the original). A first redraw had a lens of concentric circles, seen from the front: overlap 0.806 for the camera and 0.462 for its front. It is not used.
 - **Three forms.** The *mark* is the drawing on its violet tile: the default. The *glyph* is the drawing alone in the colour of the text around it, from 48 px up. The *small cut* is the head and the whole camera, enlarged: 20 to 47 px, with the lens as one leaning oval and the mount as one block. The *16 px cut* is simpler again (hood and body are one block): 16 to 19 px and the favicon. The ostrich and the camera both read at 16 px.
 - **Sizes.** The mark holds down to 48 px. Sizes under each minimum are drawn on the page and marked "too small", so that the reason for the rule can be seen.
 - **Colours of the mark** are fixed and do not follow the theme: violet `--bb-violet`, white `--bb-white`, night `--bb-night`. Tiles: violet (default), night (where violet is too loud), white (on violet, on photos, in print).
@@ -200,7 +200,7 @@ The page `names.html` is the contract. It has the vocabulary, the closed lists, 
 - **Code.** Crates `bigbrotr-core`, `-net`, `-store`, `-query`, `-jobs`, `-census`, `-serve`, `-replay` and the binary `bigbrotr`. A type has the vocabulary word (`Sighting`, `Session`, `Level`). The public interfaces between crates are few and named on the page.
 - **Written once.** The tables that the terminal page and the names page share (exit codes, numbers and units, the closed lists with their lens, the forms of a message) come from `tools/names.py`, and the lens of each state value comes from one mapping.
 - An epoch or a round number has no separators: `9121877`. A session number is written as web.md writes it: `#81,204,331`. A relay address in a list is whole, with one break after the scheme and one after character 28 of the host (an onion host, 56 characters, breaks anywhere when its column is narrower); in a chart or a sentence a host of up to 24 characters is whole, and a longer one is its first 16 characters and `…`.
-- The review decisions stand: levels `full`, `lean`, `meta`, `skip`; provenance `all` or `off`; `bigbrotr prune`; only 0.x releases.
+- The specification fixes: levels `full`, `lean`, `meta`, `skip`; provenance `all` or `off`; `bigbrotr prune`; only 0.x releases.
 
 ## 13. Decisions
 
@@ -243,7 +243,7 @@ Each row: the choice, the reason, what was rejected.
 | D-33 | Code has two tones, ink and muted, and no syntax colours | Colour means a state and violet means a link; a green string or a violet key would break both rules | The usual coloured syntax |
 | D-34 | Under 640 px a table of text is a list of blocks; only a table that compares numbers scrolls sideways, and its box says so | A phone reader must not lose a column out of sight without a sign | Every wide table scrolls; smaller text |
 | D-35 | A share of rows, relays or time has one decimal; a gauge read against whole limits (disk, progress) is whole | `31.0 %` and `61 %` are both read right, and a table column stays aligned | One rule for every percent |
-| D-36 | Messages on the names page and in the documents are the session files of the terminal page, placed by the generator | One text for one message; the first audit found the same message written three ways | A hand-written copy on each page |
+| D-36 | Messages on the names page and in the documents are the session files of the terminal page, placed by the generator | One text for one message; written by hand, the same message had three forms | A hand-written copy on each page |
 | D-37 | An alert's time is the time it fired, after the wait in its condition | It is the time the operator was told; the cause has its own time on the same page | The time the condition began |
 
 ## 14. Critique of the earlier material
@@ -303,9 +303,9 @@ Where the design strains:
 - **The lens at small sizes.** The dotted form and the ring are close at 9 px on a low-density screen. The word is always beside it.
 - **The data palette with "other".** Some of the 21 pairs are under the floor (the data page prints them per theme and vision type). They are never adjacent today; a new chart could break that. `--d1` on the page ground is 3.00:1: it passes the floor with no margin.
 - **The names page is long**: about 46,000 px at 1400 px. It is a contract, so it is complete. A strip of its sections stays at the top of the window, and the eight groups of changes are folded.
-- **The sample data.** Every figure is invented for one installation at one moment. Three audits found and fixed contradictions; some can remain, because the product pages are written by hand.
+- **The sample data.** Every figure is invented for one installation at one moment. Contradictions can remain, because the product pages are written by hand.
 
-Open points of the product pages. Reviewers rated them "could": taste or polish, no wrong field and no defect at 390 or 1400 px. A web issue that builds the page decides each one:
+Open points of the product pages. Each is a "could": taste or polish, no wrong field and no defect at 390 or 1400 px. A web issue that builds the page decides each one:
 
 - `index`, `home-*`: the hint under the box wraps at about 390 px under a 784 px field; the hatched parts of the coverage meter restart their hatch at each part.
 - `home-demo`: a JSON address that wraps makes one source line two lines tall, so two source lines side by side stand at different heights.

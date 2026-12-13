@@ -22,8 +22,6 @@ Why: a file can be versioned, reviewed and copied; the original Rust plan had 98
 
 Release: v0.1 (the file and `config check`); v0.7 (the format is settled); v1.0 (the format is frozen: from v1.0 no key is removed or renamed without an error that names the new form, and each release tests that the `bigbrotr.toml` of the release before it passes `config check` with no error).
 
-Decides: C-CFG-1, C-CFG-6, C-CFG-22, R-40
-
 <a id="defaults"></a>
 ## One set of defaults
 
@@ -41,15 +39,15 @@ Every key, its default and why. The meaning of each key is in the section of its
 
 | Key | Default | Why this default | Mark |
 |---|---|---|---|
-| `[collect] relays` | `"discovered"` (`init` always writes the answer of question 1 as an active line) | the whole network is the product's sentence and the v0.3 target; at v0.3 and v0.4 `"discovered"` means the relays of the seed list plus the relays the user adds, and discovery from events arrives at v0.5; the 20 best hosts give only 64.8% of the distinct events, the 100 best 83.6% (by host, bucket 00 of the test corpus), so a short default list is a biased sample | measured (audit study 1, M5) |
+| `[collect] relays` | `"discovered"` (`init` always writes the answer of question 1 as an active line) | the whole network is the product's sentence and the v0.3 target; at v0.3 and v0.4 `"discovered"` means the relays of the seed list plus the relays the user adds, and discovery from events arrives at v0.5; the 20 best hosts give only 64.8% of the distinct events, the 100 best 83.6% (by host, bucket 00 of the test corpus), so a short default list is a biased sample | measured |
 | `[collect] networks` | `["clearnet"]` | Tor is a separate legal and technical choice and starts one more service; never on silently | — |
 | `[collect] since` | `"all"` | an observatory measures the whole history, and history costs bandwidth once | — |
 | `[collect] keep` | `"off"` | the file never deletes unless the user writes it | — |
 | `[collect] provenance` | `"all"` | 52 B per event against 365 to 643 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole test corpus); totals estimate |
 | `[collect] default` | `"full"` | every byte an analysis can read stays, and an event can be served back as it was signed | — |
-| `[collect] max_event_size` | `"512KiB"` | 73 of 167.4 M test corpus events (0.00004%) are above 512 KiB; no kind with 1,000 events or more has 0.2% of its events above it; at 1 MiB one small kind is still above 1% of its events, so 1 MiB fixes nothing | start value; shares measured (study corpus rest, #522) |
-| `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (audit study 4) |
-| `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (audit study 1, buckets 00 and 01) |
+| `[collect] max_event_size` | `"512KiB"` | 73 of 167.4 M test corpus events (0.00004%) are above 512 KiB; no kind with 1,000 events or more has 0.2% of its events above it; at 1 MiB one small kind is still above 1% of its events, so 1 MiB fixes nothing | start value; shares measured (test corpus, #522) |
+| `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (test corpus; live NIP-66 feed) |
+| `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (buckets 00 and 01) |
 | ephemeral kinds (no rule) | `skip` | relays do not store them, so history can never cover them | — |
 | `[identity] name`, `contact`, `nip05` | unset | nobody is named without consent (P12); relays see the software and the operators page | — |
 | `[census] canary` | `[]`: a pool of 9 `active` relays on 9 hosts with the most answered census checks in the last 7 days, 3 per probe ([census.md#canary](census.md#canary)) | a fault of this machine's network reads `unknown`, not a relay fault | start value |
@@ -77,8 +75,6 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[serve] surfaces` | every surface of the release | a surface the user does not want is turned off, not turned on | — |
 
 Release: v0.3
-
-Decides: C-PRD-3, C-DEP-13, R-16
 
 <a id="init-rule"></a>
 ## The line between init and the file
@@ -108,7 +104,7 @@ Every other choice is a key with a default. `init` writes nothing that an answer
 | NIP-66, AUTH, serve access, alert targets | — | — | needs keys, consent or a secret URL | never in `init` |
 | `keep` | yes | yes | yes | never asked: when the disk reaches the history guard in less than 3 months at these answers, the summary says so and writes the proposed `keep` as a commented line |
 
-The figures in the table are estimates from [deploy.md#sizing](deploy.md#sizing) and audit study 1.
+The figures in the table are estimates from [deploy.md#sizing](deploy.md#sizing) and the kind shares of [data.md#kind-groups](data.md#kind-groups).
 
 Release: v0.3
 
@@ -184,8 +180,6 @@ Release: v0.3
 
 Release: v0.3 (`init` with the four questions; `--store nothing` at v0.5)
 
-Decides: C-CLI-3, C-CLI-4, C-DEP-4, C-DEP-5, C-PRD-4
-
 <a id="tables"></a>
 ## The tables
 
@@ -213,8 +207,6 @@ What is not in the file, and where it lives:
 
 Release: v0.1
 
-Decides: C-CFG-1, C-DEP-10, R-40
-
 <a id="collect"></a>
 ## [collect]
 
@@ -233,8 +225,6 @@ Defaults and their reasons: [Defaults](#defaults).
 | `[collect.kinds]` | table: rule → level | level per kind, range, the `encrypted` group or NIP-01 class ([Kinds](#kinds)) | v0.3 |
 
 Release: per row
-
-Decides: C-CFG-6, R-13
 
 <a id="levels"></a>
 ## Storage levels
@@ -272,7 +262,7 @@ Size per event, whole test corpus in ClickHouse (167.4 M events, content mean 53
 
 | Level | Bytes in `events` | Source |
 |---|---|---|
-| `full` | 447 B (content 278, tags 66, sig 64, id 32, pubkey 7, time 2) | measured, `9-statistics.md` §1.1 |
+| `full` | 447 B (content 278, tags 66, sig 64, id 32, pubkey 7, time 2) | measured, whole test corpus |
 | `lean` | about 169 B | estimate: the measured columns without content |
 | `meta` | about 42 B | estimate: the measured id, pubkey, time and kind columns |
 
@@ -281,8 +271,6 @@ Content in newer data is larger than in this test corpus, so `full` grows with i
 The one rule that no line of the file shows: ephemeral kinds (20000 to 29999) are `skip` unless a rule names them by number or range. Relays do not store them, so history never covers them. An explicit number or range in 20000 to 29999 at `meta` or `full` is allowed: those kinds are collected live only, and their coverage is always "unknown" ([collect.md#sessions](collect.md#sessions)). `lean` for an ephemeral kind is an error, because its signature can never be checked against a body that comes back later. `config check` prints the rule as a default.
 
 Release: v0.3 in the file; the level column is settled in the schema at the v0.2 close; frozen at v1.0.
-
-Decides: C-CFG-2, C-CFG-3, C-CFG-4, C-CFG-21, C-PRD-5, C-PRD-16, C-RMP-4, R-10, R-12, R-16
 
 <a id="kinds"></a>
 ## Kinds, ranges, the encrypted group and classes
@@ -319,7 +307,7 @@ Release: v0.3
 | 30024 | long-form draft, self-encrypted with NIP-04 (NIP-23 now sends drafts to NIP-37; still on relays: 430 events in test corpus buckets 00 and 01, measured) | NIP-23 |
 | 31234 | draft wrap | NIP-37 |
 
-A kind is in the group only when its NIP says that its content is ciphertext. A kind that is only heavy or carries application data (30078) is not in it, and neither is a kind whose content may hold some encrypted items (the NIP-51 lists). Ephemeral ciphertext kinds (21059, 24133, the NIP-47 requests) are not in it: they follow the ephemeral rule. In the test corpus the group is 9.8% of events and 43.5% of the raw content bytes; kinds 4 and 1059 alone are 58% of the compressed content (measured, audit study 1, M3 and buckets 00 and 01). With `encrypted = "lean"` the default event takes about 480 B in total instead of about 640 B with every kind `full` (estimate, from the coefficients of [deploy.md#sizing](deploy.md#sizing)).
+A kind is in the group only when its NIP says that its content is ciphertext. A kind that is only heavy or carries application data (30078) is not in it, and neither is a kind whose content may hold some encrypted items (the NIP-51 lists). Ephemeral ciphertext kinds (21059, 24133, the NIP-47 requests) are not in it: they follow the ephemeral rule. In the test corpus the group is 9.8% of events and 43.5% of the raw content bytes; kinds 4 and 1059 alone are 58% of the compressed content (measured on buckets 00 and 01; the compressed share on bucket 00). With `encrypted = "lean"` the default event takes about 480 B in total instead of about 640 B with every kind `full` (estimate, from the coefficients of [deploy.md#sizing](deploy.md#sizing)).
 
 The group is a storage group only: it decides how much of an event is stored, never what a session can prove. Which kinds a relay serves only to an authenticated party, so that their absence is never claimed, is a separate set, `restricted` (kinds 4, 78, 1059 and 30078), owned by [collect.md#restricted](collect.md#restricted) and part of the logical model; this file has no key for it. The group is the only named list of kinds in the file. It is defined by a fact of the protocol, not by taste, so it changes only when a NIP defines a new ciphertext kind. Such a change comes with a release: its notes name the kind, and `config check` after the upgrade shows the kind's new level as a change against the running configuration, so nothing changes without a line the user can read. A user who wants another level for one encrypted kind writes that kind by number, which ranks above the group. No other themed group (`dm`, `social`) exists: `init --kinds` expands a list into numbers once, and the file holds only numbers.
 
@@ -354,8 +342,6 @@ Open: the limit of 64 listed kinds waits for a measurement of the filter length 
 
 Release: v0.3
 
-Decides: C-CFG-8, C-CFG-9, R-13
-
 <a id="provenance"></a>
 ## Provenance
 
@@ -384,8 +370,6 @@ Why `off` keeps nothing: the first relay alone means nothing.
 
 Release: v0.3
 
-Decides: C-CFG-5, C-PRD-12, R-11, R-15
-
 <a id="which-relays"></a>
 ## Which relays
 
@@ -408,8 +392,6 @@ No `top:N` form and no patterns in the file: both would change the collected set
 
 Release: v0.1 (list), v0.3 (`"discovered"`, from the seed list and validation), v0.5 (discovery grows it)
 
-Decides: C-CFG-10, C-CFG-16, C-CLI-5, C-CEN-2
-
 <a id="time-window"></a>
 ## Time window
 
@@ -427,8 +409,6 @@ One grammar for durations in `since` and `keep`: a whole number, a space, a unit
 
 Release: v0.2 (`since`), v0.4 (`keep`)
 
-Decides: C-CFG-11, C-CFG-12, C-DEP-15
-
 <a id="event-size"></a>
 ## Event size limit
 
@@ -436,11 +416,9 @@ Decides: C-CFG-11, C-CFG-12, C-DEP-15
 
 The WebSocket message limit is `max_event_size` + 1 KiB (start value): 513 KiB at the default, and 2 MiB inside a NIP-77 session ([flow.md#path](flow.md#path)). The envelope `["EVENT","<subscription id>",` … `]` takes at most 77 B (13 B plus a subscription id of at most 64 B); the rest of the 1 KiB is room for whitespace. A message above the message limit is a message-limit gap of that session: the request closes with a named gap. It is a fact about that relay, not about the event, which can still come from another relay.
 
-A socket reserves 128 KiB for one message; a message above that borrows from a shared pool of byte permits ([Shares](#shares)). In the whole test corpus (167,425,709 events, canonical compact JSON) 0.063% of events are above 64 KiB, 0.0075% above 128 KiB and 73 (0.00004%) above 512 KiB; the largest is 1,966,548 B (kind 20000) (measured, study corpus rest, #522). strfry's default frame limit is 131,072 B.
+A socket reserves 128 KiB for one message; a message above that borrows from a shared pool of byte permits ([Shares](#shares)). In the whole test corpus (167,425,709 events, canonical compact JSON) 0.063% of events are above 64 KiB, 0.0075% above 128 KiB and 73 (0.00004%) above 512 KiB; the largest is 1,966,548 B (kind 20000) (measured on the test corpus, #522). strfry's default frame limit is 131,072 B.
 
 Release: v0.1
-
-Decides: R-13, R-26
 
 <a id="auth"></a>
 ## AUTH to relays
@@ -449,13 +427,11 @@ Decides: R-13, R-26
 
 `auth = "on"`: collect answers a challenge only after a relay refuses a read with `auth-required:` or `restricted:`, with the identity key from the file named by `BIGBROTR_IDENTITY_KEY_FILE`, and repeats the refused request as a new session with `access = auth` ([collect.md#auth](collect.md#auth)). The identity key is stable: one key per installation, never one per session, so a relay operator can recognise it, allow it or ban it ([security.md#secrets](security.md#secrets)). Data read after AUTH stays apart (`access = auth`), so an allow-list cannot change anonymous coverage.
 
-What AUTH gains: a relay that accepts any key gives everything; a member or paid relay gives data only to a key it admitted, so the user imports that key with `bigbrotr key import identity <file>`; a relay that serves direct messages only to the involved key (NIP-17; strfry's shipped configuration for kinds 4 and 1059) gives nothing to any installation key. About 2 to 5% of relays declare AUTH (measured, audit study 4: 2.1% of hosts by NIP-11, 5.3% of relays by `R auth` in the NIP-66 feed).
+What AUTH gains: a relay that accepts any key gives everything; a member or paid relay gives data only to a key it admitted, so the user imports that key with `bigbrotr key import identity <file>`; a relay that serves direct messages only to the involved key (NIP-17; strfry's shipped configuration for kinds 4 and 1059) gives nothing to any installation key. About 2 to 5% of relays declare AUTH (measured: 2.1% of hosts by NIP-11 on the test corpus, 5.3% of relays by `R auth` in the NIP-66 feed).
 
 `auth = "on"` without the identity key file is an error (exit 2) that names `bigbrotr key new identity`.
 
 Release: v0.5
-
-Decides: R-39, C-COL-13
 
 <a id="identity"></a>
 ## [identity]
@@ -475,8 +451,6 @@ The name of the installation in notifications (the `instance` field) is `[identi
 When NIP-66 publishing is on and `name` is set, the identity key publishes a kind 0 with `name`, `nip05` and an `about` line made from the version and `contact`. Without `[identity]` no kind 0 is published (P12), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
 
 Release: v0.3 (the `User-Agent`), v0.5 (the table)
-
-Decides: —
 
 <a id="census"></a>
 ## [census]
@@ -510,9 +484,7 @@ Restart: census (the geo files are read again when they change on disk).
 
 Release: v0.3 (`canary`), v0.5 (the rest); v0.9 (`relays` may be empty)
 
-Open: the kind of the probe event and its AUTH behaviour wait for a test on live relays (R-36).
-
-Decides: C-CEN-2, C-CEN-3, C-CEN-8, C-CEN-9, C-CEN-11, C-CEN-12, C-CEN-17, C-CEN-19, C-CEN-20, R-36, R-37
+Open: the kind of the probe event and its AUTH behaviour wait for a test on live relays.
 
 <a id="rank"></a>
 ## [rank]
@@ -535,8 +507,6 @@ The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`) never signs: the serv
 Restart: maintain (the next run uses the new seeds and settings); census (the push list).
 
 Release: v0.10
-
-Decides: —
 
 <a id="resources"></a>
 ## [resources]
@@ -564,8 +534,6 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 `connections = "auto"`: one live socket per active relay first, then the history pool, at least the history floor of 20 sockets, capped by what the collect share holds ([Shares](#shares)); `config check` prints the number and its parts. An integer caps the sockets lower, and the cap takes from the history pool first, down to the history floor, then from live; an integer that the collect share cannot hold is an error that names the largest valid value.
 
 Release: per row
-
-Decides: C-CFG-13, C-CFG-14, C-CFG-15, C-CFG-16, C-CFG-18, C-DEP-5, C-DEP-14
 
 <a id="shares"></a>
 ## Shares: how memory becomes limits
@@ -607,7 +575,7 @@ The computed need gives every active relay a live socket and the full history po
 
 **Events per day.** The dedupe map uses the events per day measured over the last 7 days. Before there is data, `init` and `config check` scale the network rate in the header of the seed list by the coverage share of the chosen relays: for `seeds:N` the cumulative share of the first N lines ([census.md#seeds](census.md#seeds)); for `"discovered"` the whole network rate. A listed URL that is not in the seed list counts at the rate of the first line (the relay with the most events), as an upper bound for one relay (estimate); `status` prints the measured need after 24 h of collection.
 
-Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (all estimates; the coverage shares are measured by host on the test corpus, audit study 1, M5):
+Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (all estimates; the coverage shares are measured by host on bucket 00 of the test corpus):
 
 | Case | `memory` | Relays · events a day | Socket room | Live + history | Computed need |
 |---|---|---|---|---|---|
@@ -627,8 +595,6 @@ All factors are estimates or start values: 576 KiB per socket is a formula, the 
 Test: `relays::live_first_under_memory` (at `"8GB"` and 1,812 active relays, collect opens 806 live sockets and a history pool of 20, and every relay out of live gets its daily revisit; at `"6GB"` with `"discovered"`, `config check` exits 2 and names `seeds:20`).
 
 Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the computed need, live first with the history floor; these `connections` semantics are settled at the v0.3 close; frozen at v1.0)
-
-Decides: C-CFG-13, C-DEP-6
 
 <a id="serve"></a>
 ## [serve]
@@ -657,8 +623,6 @@ serve refuses to start without a tokens file. The budgets, quotas and error form
 Restart: serve.
 
 Release: v0.6
-
-Decides: C-OUT-2, C-OUT-4, C-PRD-7, R-41, R-53, R-54
 
 <a id="search"></a>
 ## [search]
@@ -762,8 +726,6 @@ Restart: maintain; for the `admin` profile, `config env`.
 
 Release: v0.9
 
-Decides: —
-
 <a id="constants"></a>
 ## Constants
 
@@ -773,9 +735,9 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 |---|---|---|
 | Write chain epoch | 2 s, or 128 MB of events, or 1 M rows; up to 10 s only with credit 0 and more than 300 parts | durability: at most one epoch in RAM is lost in a crash and fetched again |
 | Sockets per relay | 1 live, 1 history (one subscription, one page in flight) | respect for relays; at network scale bandwidth is the limit, and parallel requests only load one relay more |
-| Per resolved address | at most 4 opens per second, 32 live sockets and 16 other sockets (history, audit, body fetch, census checks: collect 12, census 4) per non-CDN address; CDN addresses (the ranges in `config/cdn-ranges.txt`) are exempt from the socket caps; one table for collect and census ([collect.md#limits](collect.md#limits)) | many relays share one machine: 52 hosts (1,522 URLs) sit on one address (measured, audit study 4) |
+| Per resolved address | at most 4 opens per second, 32 live sockets and 16 other sockets (history, audit, body fetch, census checks: collect 12, census 4) per non-CDN address; CDN addresses (the ranges in `config/cdn-ranges.txt`) are exempt from the socket caps; one table for collect and census ([collect.md#limits](collect.md#limits)) | many relays share one machine: 52 hosts (1,522 URLs) sit on one address (measured on the test corpus) |
 | New connections | at most 12 an hour per relay and 60 an hour per host, from all roles together; census lengthens its interval for a crowded host; a `refused` pause wins over the budget ([collect.md#limits](collect.md#limits)) | a polite crawler on hosts that carry many relays |
-| Requests per host | at most 20 a minute, halved on a refusal, raised slowly | the khatru default is 20 filters a minute per address (audit study 4) |
+| Requests per host | at most 20 a minute, halved on a refusal, raised slowly | the khatru default is 20 filters a minute per address (from its code) |
 | Refusal pause | `Retry-After` when present, else 60 s, doubling to 6 h, shared by collect and census per host; a `refused` answer never changes health | a rate limit is "slow down", not "broken" |
 | Relay life cycle | `flaky` after 1 failed round, `down` after 3 in a row, `dormant` after 7 days `down` (reason `down-7d`); "paused (rate limit)" for a run of refused rounds shorter than 7 days, "refuses this installation" from 7 days, `dormant` after 30 days (reason `refused-30d`); an HTTP 503 without `Retry-After` is `limited` for at most 7 days after the last answered round ([census.md#life-cycle](census.md#life-cycle)) | one rule on every surface; the 7-day run of v1.0 sets the values |
 | Published RTT | `rtt-open` and `rtt-read` are the medians of the `ok` census checks of the 24 h before `created_at` ([nip66.md](nip66.md)) | one slow round must not move a published value |
@@ -794,15 +756,13 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | REQ page | min(500, the page size that the probe measures on the relay); from v0.5 also at most the NIP-11 `max_limit`, which the census fetches | the relay shows its own limit; no NIP-11 fetch before v0.5 ([collect.md#class](collect.md#class)) |
 | Dedupe window | 48 h | bounds the map |
 | NIP-77 server | 1,000,000 records per session, 2 sessions per connection, 16 per instance ([api.md#archive-relay](api.md#archive-relay)) | 16 sessions at the cap fit the serve share of the smallest memory ([../EXIT.md#v0.9](../EXIT.md#v0.9) row 5) |
-| Reader limits | 16 concurrent reader queries, at most half of the CPU slots, 4 GB and 4 threads per query; written by `migrate` into the profile `bb_reader` ([flow.md#reader-limits](flow.md#reader-limits)) | reads never slow the writer (R-27) |
+| Reader limits | 16 concurrent reader queries, at most half of the CPU slots, 4 GB and 4 threads per query; written by `migrate` into the profile `bb_reader` ([flow.md#reader-limits](flow.md#reader-limits)) | reads never slow the writer |
 | Compaction | maintain merges a partition when its part count or its known repeated rows pass a threshold, or when a `prune` deleted rows in it since its last compaction; quiet partitions below the engine's merge limit get its own forced merge; exact reads never depend on compaction ([data.md#compaction](data.md#compaction)) | one rule for everyone |
 | Backups | daily backup, coordination dump hourly, every piece that a backup of the last 35 days needs is kept; `backup verify` restores one partition a day ([deploy.md#backup](deploy.md#backup)) | one rule for everyone |
 | Alert heartbeat | one request every 5 minutes to `heartbeat_url` while the status verdict is not `fail` | a dead-man service outside the host learns of a dead host |
 | Seed list and CDN range age | a release fails when `config/seeds.txt` or `config/cdn-ranges.txt` is older than 60 days | every default installation starts from them |
 
 Release: v0.1
-
-Decides: C-CFG-1
 
 <a id="config-check"></a>
 ## config check
@@ -900,8 +860,6 @@ warning: bigbrotr.toml:9:1: default = "skip" keeps replaceable kinds 0, 3, 10002
 
 Release: v0.1; origins, the computed values and the effects of changes at v0.3; the `refetch` line at v0.5
 
-Decides: C-CFG-7, C-CFG-20, R-14
-
 <a id="reload"></a>
 ## How a change is applied
 
@@ -939,8 +897,6 @@ There is no hot reload. It is a reserved mechanism with a trigger: a load test s
 
 Release: v0.1
 
-Decides: C-CFG-17
-
 <a id="change-level"></a>
 ## Changing a level
 
@@ -953,8 +909,6 @@ Decides: C-CFG-17
 Test: a raise of one kind on a replay instance, then `refetch`; every id that the replay server still serves is at the new level with its first `ins`, and the others are counted.
 
 Release: v0.3 (raise for new events), v0.4 (imports), v0.5 (`refetch`)
-
-Decides: C-CFG-7
 
 <a id="prune-keep"></a>
 ## Freeing space: prune and keep
@@ -1015,8 +969,6 @@ Both remove from events, sightings and transitions, and the `samples` of the `as
 `init` never writes `keep` as an active line. When the disk reaches the history guard in less than 3 months at the answers given, the `init` summary says so and writes a proposed `keep` as a commented line: the free space − 2 × the history guard at the steady partition size, rounded down to 10 GB. On a 500 GB disk at 3 M events a day: 500 − 2 × 52 = 396, written as `"390GB"`, which leaves about 110 GB free at that size, above the history guard of 52 GB (estimate). At v0.3 the summary names `prune --before` in place of the commented `keep` line. Making `keep` longer or larger, or `"off"`, stops the removal; removed months do not come back.
 
 Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune`)
-
-Decides: C-CFG-7, C-CFG-12, C-DEP-15, R-14
 
 <a id="errors"></a>
 ## Errors and warnings
@@ -1088,8 +1040,6 @@ collect-1 exited with code 2
 The exact text of TOML syntax errors comes from the `toml` crate.
 
 Release: v0.1
-
-Decides: C-CFG-18, C-CFG-19, C-CFG-20
 
 <a id="examples"></a>
 ## Example files
@@ -1286,5 +1236,3 @@ memory = "6GB"                       # computed need for one relay: 5.1 GB; the 
 A relay that serves direct messages only to the involved key keeps them from every installation, with or without AUTH ([AUTH](#auth)); the copy then holds what the relay gives to an anonymous reader. The `restricted` kinds of such a relay never count as absent ([collect.md#restricted](collect.md#restricted)).
 
 Release: v0.3 (each file is a golden file of the `init` tests of its release)
-
-Decides: —

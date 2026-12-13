@@ -3,11 +3,9 @@
 
 This file specifies every way a program reads an installation: the documents that the CLI and the HTTP API share, the HTTP API, read-only SQL, the export files, and the later protocol surfaces (archive relay, NIP-50 search). It also says how an agent reads an installation through the official ClickHouse MCP server. The web interface is in [web.md](web.md). The command grammar of `bigbrotr sql`, `bigbrotr export` and the read commands is in [cli.md](cli.md). The `[serve]` keys are in [config.md](config.md). The threats and their tests are in [security.md](security.md).
 
-Response bodies in this file are examples: the field names and the shape are the specification, the values are invented. Latencies marked `(measured)` come from the statistics study on the development disk (a virtual disk on SATA SSDs), full test corpus of 167.4 M events and 1.62 G sightings after the alias merge, with a writer at 300 k sightings/s and 20 k events/s.
+Response bodies in this file are examples: the field names and the shape are the specification, the values are invented. Latencies marked `(measured)` come from the development disk (a virtual disk on SATA SSDs), full test corpus of 167.4 M events and 1.62 G sightings after the alias merge, with a writer at 300 k sightings/s and 20 k events/s.
 
 Release: v0.2 to v0.10, as in [Releases](#releases).
-
-Decides: —
 
 <a id="surfaces"></a>
 ## Surfaces
@@ -28,8 +26,6 @@ The first stage that installs (v0.3) is read with the CLI and SQL. The HTTP API 
 The project runs no instance. Every surface reads the user's own installation.
 
 Release: as in the table.
-
-Decides: C-OUT-1 (surface releases), C-OUT-2 (API open to others: OpenAPI published, `allowed_origins`), R-45.
 
 <a id="query-core"></a>
 ## One query core
@@ -69,8 +65,6 @@ Exit tests: v0.6, every CLI read command and the HTTP request for the same resou
 
 Release: v0.3 (the lookup views behind `event` and `relay`); v0.4 (the core, the CLI reads); v0.6 (HTTP and web adapters); v0.9 (the relay adapter and its conformance test).
 
-Decides: C-SYS-16, R-06 (the `Query` door).
-
 <a id="read-paths"></a>
 ## Read paths
 
@@ -98,8 +92,6 @@ Rules:
 
 Release: v0.3 (the `ids` and `addresses` paths behind `event`); v0.4 (every other path).
 
-Decides: R-27 (feeds use `by_time` and `by_author`), R-08 (lookup tables for the API), C-WEB-12 (the per-author read uses the lookup table), the "global feed" and "authors without kinds" gaps of the earlier read-path table (closed by `by_time` and `by_author`).
-
 <a id="budget"></a>
 ## Budget per request
 
@@ -123,8 +115,6 @@ Why a budget and not a timeout: a timeout spends the work and returns nothing; a
 
 Release: v0.4 (operator values, core and CLI); v0.6 (`reader_public`, the queues, the anonymous values and the global cap).
 
-Decides: C-API-10, R-53 (budget per request), R-27.
-
 <a id="conventions"></a>
 ## Conventions
 
@@ -146,8 +136,6 @@ Decides: C-API-10, R-53 (budget per request), R-27.
 | Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`. Every resource: `etag`, the BLAKE3 of the body without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
 
 Release: v0.3 (the words and the input forms on the CLI); v0.6 (headers).
-
-Decides: C-API-4 (hex in views and API), C-API-7, C-API-8, C-WEB-16 ("sighting"), C-PRD-11 (presence words), C-PRD-14 (state and health), R-10, R-12 (signature kept at lean), R-17.
 
 <a id="relay-path"></a>
 ### Relay paths
@@ -177,8 +165,6 @@ Test `relay_path_vs_subresource`: six relays `wss://example.com`, `wss://example
 
 Release: v0.6 (the routes); the path form is fixed from that release, so the web URLs that users bookmark never change.
 
-Decides: —
-
 <a id="presence"></a>
 ### Presence
 
@@ -196,8 +182,6 @@ A relay that removed an event is `absent` at an instant after the removal (a `go
 Test `presence_words_match_bb_presence`: for 1,000 (event, relay, instant) triples of a test database with sightings, closed sessions of every status, kinds of the `restricted` set and `gone`/`back` transitions, the event document, the sightings page and `bb.presence` give the same word, the same reason, the same `absent_as_of` and the same removal cause.
 
 Release: v0.3 (`served`, `announced`, `absent` from sessions with `absent_as_of_ms`, `unknown` with its five reasons); v0.5 (`absent` from transitions and retention, `stopped` and `stopped_by_cause`, with the audit).
-
-Decides: C-PRD-11.
 
 <a id="denominators"></a>
 ### Denominators
@@ -217,8 +201,6 @@ A count of what BigBrotr saw depends on what it asked. Such a count always comes
 When `relays_covered / relays_collected` or `weighted_ratio` (the same ratio weighted by the relays' events in the 3 months before) is below `low_coverage_ratio` (0.8, start value, the one constant of [statistics.md#coverage](statistics.md#coverage)), the document sets `"low_coverage": true` and every text and page prints "low coverage" next to the number. The rule is month-wide, never per relay. The number is never hidden and never replaced by zero. The coverage source is `coverage_month` and `coverage_span`.
 
 Release: v0.3 (presence of one event); v0.4 (replication, seen only here, events, active authors, the outbox check, the coverage tables); v0.5 (removals, the arrival delay of copies).
-
-Decides: —
 
 <a id="cut"></a>
 ### Citing a number: the cut and `as_of`
@@ -251,8 +233,6 @@ Test `stats_as_of_after_rebuild`: a statistics answer of each per-period table i
 Open: the cost of the replication denominator at an earlier cut, computed again from `sessions`, is not measured; it is measured before the v0.4 tag with the other read costs of the coverage tables.
 
 Release: v0.4.
-
-Decides: —
 
 <a id="documents"></a>
 ## One document per object
@@ -313,8 +293,6 @@ Committed schemas. A document is settled from the release whose held-out exit sc
 
 Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessions`, `checks` of the `open` and `read` checks, the text rule); v0.4 (`events`, `count`, `author`, `coverage`, `stats.*`); v0.5 (`stats.delay`, `checks` of every check); v0.6 (HTTP for all, `docs`, `relay_counts`, `meta`, `config`); v0.8 (the analytics `stats.*`); v0.10 (`stats.relay_reach`, `stats.zaps`, `rank`).
 
-Decides: C-CLI-10, C-API-4
-
 <a id="query-encoding"></a>
 ## GET query encoding
 
@@ -329,8 +307,6 @@ Decides: C-CLI-10, C-API-4
 A test sends a tag value that contains a comma and checks that it stays one value. A decoder that splits tag values on commas fails it.
 
 Release: v0.6.
-
-Decides: C-API-5 (REST resources with NIP-01 fields plus POST for long filters).
 
 <a id="pagination"></a>
 ## Pagination
@@ -349,8 +325,6 @@ Every list is a page:
 - `as_of_ms` is the time `w` of the last acknowledged batch ([flow.md](flow.md)): every row received before it is in the answer.
 
 Release: v0.4 (core and CLI); v0.6 (HTTP).
-
-Decides: C-API-6.
 
 <a id="arrival"></a>
 ### Following new data: `order=arrival`
@@ -375,8 +349,6 @@ Test `arrival_walk_survives_locator_skip`: a client polls by arrival while the c
 
 Release: v0.4 (core and CLI); v0.6 (HTTP).
 
-Decides: —
-
 <a id="counts"></a>
 ## Counts
 
@@ -392,8 +364,6 @@ A count from a statistics table says up to which insert day it is complete and c
 Why: ClickHouse does not remove duplicate rows in useful time (15 minutes after a replay, 74% of duplicate sightings and 99.8% of duplicate events were still there (measured)). A fast count of rows is wrong after any replay.
 
 Release: v0.4 (core, `query --count`); v0.6 (HTTP).
-
-Decides: R-09, the earlier "fast count with exact = false" (replaced: counts are exact or refused).
 
 <a id="resources"></a>
 ## Resources
@@ -428,8 +398,6 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 Every resource has its page in [web.md#pages](web.md#pages), except `POST /v1/events/query` and `GET /v1/count` (their CLI twins are `bigbrotr query` and `bigbrotr query --count`; the event list page reads `/v1/events`), and `/openapi.json`, `/docs` and `/docs/problems`, which are the reference itself.
 
 Release: per row ("Data from"); every resource over HTTP from v0.6.
-
-Decides: —
 
 <a id="res-event"></a>
 ### Event
@@ -484,8 +452,6 @@ x-bigbrotr-as-of-ms: 1796812937104
 
 Release: v0.3 (CLI `event`: the event, the presence summary with `unknown_by_reason`, `first_live_ms`, the write relays at `created_at`); v0.4 (marks, references, `write_relay_span`); v0.5 (`stopped`, `stopped_by_cause`); v0.6 (HTTP).
 
-Decides: —
-
 <a id="res-sightings"></a>
 ### Sightings of an event
 
@@ -527,8 +493,6 @@ Open: the v0.3 read of the presence summary scans the closed history sessions of
 
 Release: v0.3 (CLI, the presence words from closed sessions); v0.4 (`coverage_span`); v0.6 (HTTP).
 
-Decides: —
-
 <a id="res-events"></a>
 ### Event list
 
@@ -563,8 +527,6 @@ The body is `{"filter": <NIP-01 filter>, "relay": <URL>?, "order": "created" | "
 - A search answer (`search`, v0.9) adds `matching` to the page and `match` to each item ([Text search](#search)).
 
 Release: v0.4 (core, CLI `query`, `marks`, `skipped_kinds`); v0.6 (HTTP); v0.9 (`matching`, `match`).
-
-Decides: —
 
 <a id="res-relays"></a>
 ### Relays
@@ -631,8 +593,6 @@ $ curl -s 'http://localhost:7070/v1/relays/counts?by=network&scope=known'
 ```
 
 Release: v0.3 (CLI `relay list`: state, health, collection, `collected`, `last_check_ms`, `counts` with `addresses` and `scopes`); v0.4 (`events_30d`, `seen_only_here`); v0.5 (checks, `removals`, `sort=unexplained_share`); v0.6 (HTTP); v0.10 (`reach`, `sort=availability`).
-
-Decides: —
 
 <a id="res-relay"></a>
 ### Relay
@@ -721,8 +681,6 @@ $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/checks?type=op
 `…/-/checks?type=&since=&until=` lists checks; `bigbrotr relay show <url> --checks --since 30d` prints the same page, and it is the source of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). `…/-/docs` lists the NIP-11 versions (sha256, first and last time fetched). `…/-/docs/{sha256}` returns `{"sha256", "fetched_ms", "document": <parsed JSON>}`, or `"raw": "<string>"` when the stored body is not valid JSON. `…/-/sessions?method=&status=&since=&until=` lists sessions with `method`, `access`, `t_from`, `t_to`, `started_ms`, `ended_ms`, `found`, `missing`, `status` (the statuses of [collect.md#sessions](collect.md#sessions), `inconsistent` and `refused` included).
 
 Release: v0.3 (CLI `relay show` with `live`, `copies`, `alerts`; `--sessions`, `--checks` with the `open` and `read` checks); v0.4 (`collection` from the statistics tables); v0.5 (every check, `-/docs`, `removals`, the census alert facts, `health_days`, the place and AS of `latency.vantage`); v0.6 (HTTP).
-
-Decides: —
 
 <a id="res-author"></a>
 ### Author
@@ -894,11 +852,9 @@ LEFT JOIN bigbrotr.relay_declared AS d ON d.relay = a.relay
 ORDER BY events DESC, relay;
 ```
 
-Both queries were run on ClickHouse 26.8.59 on the fixture of `outbox_share_direct` ([statistics.md#claim-tests](statistics.md#claim-tests)), with the tables as this specification writes them. The fixture holds: a list change (a relay with the `read` marker in the old version and no marker in the new one: only the events of the new version are expected there), a kind 4 event (not expected), an event in a gap of the covered windows and an event of a skipped kind (not expected), an event below a horizon (not expected) and a horizon written after the cut (not applied), a saturated second (not expected), a sighting after the cut (not seen), an alias address (it counts for its canonical relay), another key with the same `pk8` (not counted), a relay with only a census check (`not_collected`), a relay that refuses reads (`not_covered`), a relay with all events below a horizon (`below_retention`), a second author whose only event of the window is kind 4 (`no_events`), and a relay that holds 92% of the author's events with `declared_share` 0.3 (not listed) beside one with 0.6 (listed). Each row equalled the value computed by hand from the fixture rows (measured, 2026-12-10). This shows what the queries compute, not their cost at size: time and rows read are not measured.
+Both queries were run on ClickHouse 26.8.59 on the fixture of `outbox_share_direct` ([statistics.md#claim-tests](statistics.md#claim-tests)), with the tables as this specification writes them. The fixture holds: a list change (a relay with the `read` marker in the old version and no marker in the new one: only the events of the new version are expected there), a kind 4 event (not expected), an event in a gap of the covered windows and an event of a skipped kind (not expected), an event below a horizon (not expected) and a horizon written after the cut (not applied), a saturated second (not expected), a sighting after the cut (not seen), an alias address (it counts for its canonical relay), another key with the same `pk8` (not counted), a relay with only a census check (`not_collected`), a relay that refuses reads (`not_covered`), a relay with all events below a horizon (`below_retention`), a second author whose only event of the window is kind 4 (`no_events`), and a relay that holds 92% of the author's events with `declared_share` 0.3 (not listed) beside one with 0.6 (listed). Each row equalled the value computed by hand from the fixture rows (measured). This shows what the queries compute, not their cost at size: time and rows read are not measured.
 
 Release: v0.4 (CLI); v0.6 (HTTP).
-
-Decides: —
 
 <a id="res-stats"></a>
 ### Statistics
@@ -981,8 +937,6 @@ $ curl -s 'http://localhost:7070/v1/stats/active-authors?period=month&since=2026
 
 Release: v0.4 (core and CLI); v0.6 (HTTP); the questions of v0.5, v0.8 and v0.10 as in the column "Data from".
 
-Decides: —
-
 <a id="res-rank"></a>
 ### Rank
 
@@ -1004,8 +958,6 @@ Decides: —
 ```
 
 Release: v0.10.
-
-Decides: —
 
 <a id="res-coverage"></a>
 ### Coverage
@@ -1031,8 +983,6 @@ $ curl -s 'http://localhost:7070/v1/coverage?by=month&month=2026-11'
 - `bigbrotr coverage` prints this document.
 
 Release: v0.4 (CLI); v0.6 (HTTP).
-
-Decides: —
 
 <a id="res-meta"></a>
 ### Meta
@@ -1062,8 +1012,6 @@ $ curl -s http://localhost:7070/v1/meta
 `/v1/meta` holds no host names, paths, relay lists or resource values. In `public` mode it is served to anonymous requests with the anonymous budget; in `private` mode it needs a token like every resource. The page `/about` renders it ([web.md](web.md#about)).
 
 Release: v0.3 (the data, `identity`; no CLI command prints it); v0.6 (HTTP); v0.9 (`search_progress`).
-
-Decides: —
 
 <a id="res-status"></a>
 ### Status and configuration
@@ -1117,8 +1065,6 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
 
 Release: resources as in the table above; `status` on the CLI from v0.2, with `verdict`, `setup`, alerts, `notify` and `heartbeat` from v0.3, `maintain.text_index` from v0.9 and `maintain.rank` from v0.10.
 
-Decides: C-API-5, C-API-8, C-WEB-3 (status from PostgreSQL), R-15, R-22, R-30 (aliases), R-33, R-36, R-54 (no `/status` and `/config` for anonymous requests), C-API-18 (deletion marks, extended to public HTTP).
-
 <a id="errors"></a>
 ## Errors
 
@@ -1159,8 +1105,6 @@ x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
 The 422 says why, how much it would cost and which fields to add. The `503 index-incomplete` keeps "not indexed yet" from looking like "does not exist". An error body echoes input only as JSON strings, cut at 256 characters. On the CLI a 4xx type never exits 1, the class that a script retries: a retry of a too-broad filter never succeeds (exit codes in [cli.md#exit-codes](cli.md#exit-codes)).
 
 Release: v0.3 (the CLI problems of `event` and `relay`); v0.6 (HTTP).
-
-Decides: C-API-9.
 
 <a id="access"></a>
 ## Access modes
@@ -1214,8 +1158,6 @@ Why `public` exists: a user who wants a public dashboard of their own instance s
 
 Release: v0.6.
 
-Decides: C-API-11, C-WEB-14, C-OUT-4, R-53, R-54, R-44 (the `[serve]` table), C-OUT-2 (`allowed_origins`).
-
 <a id="openapi"></a>
 ## OpenAPI
 
@@ -1258,8 +1200,6 @@ A test runs every example of the documentation against a real instance and valid
 
 Release: v0.6.
 
-Decides: C-OUT-11 (OpenAPI yes, no SDK), the OpenAPI section of the API preview.
-
 <a id="versioning"></a>
 ## Versioning
 
@@ -1271,16 +1211,12 @@ Decides: C-OUT-11 (OpenAPI yes, no SDK), the OpenAPI section of the API preview.
 
 Release: v0.7 (settled); v1.0 (frozen).
 
-Decides: C-OUT-1 ("/v1 no longer breaks" at the stable release), R-45.
-
 <a id="sql"></a>
 ## Read-only SQL
 
 Read-only SQL is the most powerful surface and the first one (v0.3). The migration creates the user `reader` with the profile `bb_reader` and two readable databases: `bigbrotr` with the raw tables (binary ids, internal columns) and `bb` with the documented views (hex ids, read rules applied). Tools, notebooks and agents use `reader`, never the write credentials. `bigbrotr sql` connects as `reader` with the Compose secret and prints a table on a terminal, JSONL off a terminal, or writes Parquet or CSV with `--out` ([cli.md](cli.md)). The official ClickHouse client works the same way.
 
 Release: v0.3.
-
-Decides: —
 
 <a id="sql-limits"></a>
 ### The reader users and their limits
@@ -1302,7 +1238,7 @@ GRANT SELECT ON bigbrotr.* TO reader;
 GRANT SELECT ON bb.* TO reader;
 GRANT dictGet ON bigbrotr.canon TO reader;   -- the relay map that every read applies (data.md#canonical)
 
--- the CPU share of every read (R-27): writes first, reads take at most half the cores,
+-- the CPU share of every read: writes first, reads take at most half the cores,
 -- and inside the reads the operator comes before anonymous requests
 CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE WORKLOAD all;
@@ -1332,7 +1268,7 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every 
 ```
 
 - `serve` connects as `reader` for token requests and as `reader_public` for anonymous ones, so every API read is inside the CPU share. The writer users (`collect`, `census`, `admin`) run in `writes`.
-- `reader_public` has `readonly = 1` and its whole budget in the profile with `CONST`, so `serve` sends no setting for an anonymous request and ClickHouse refuses a read over the budget even when the core's estimate is wrong or skipped. A view that sets a setting inside its own definition still runs for this user, and so does a parametric view: on ClickHouse 26.8.59 a `readonly = 1` user ran a view and a parametric view whose definitions carry `SETTINGS do_not_merge_across_partitions_select_final = 1`, a query over the `CONST` row limit failed with `TOO_MANY_ROWS`, a query-level `SETTINGS` clause failed with `READONLY`, and `EXPLAIN ESTIMATE` worked (measured, probe `chprobe`, 2026-12-10).
+- `reader_public` has `readonly = 1` and its whole budget in the profile with `CONST`, so `serve` sends no setting for an anonymous request and ClickHouse refuses a read over the budget even when the core's estimate is wrong or skipped. A view that sets a setting inside its own definition still runs for this user, and so does a parametric view: on ClickHouse 26.8.59 a `readonly = 1` user ran a view and a parametric view whose definitions carry `SETTINGS do_not_merge_across_partitions_select_final = 1`, a query over the `CONST` row limit failed with `TOO_MANY_ROWS`, a query-level `SETTINGS` clause failed with `READONLY`, and `EXPLAIN ESTIMATE` worked (measured).
 - Tests (v0.6): `public_budget_enforced_by_engine` (an anonymous request whose read is over 20 M rows, sent with the core's estimate turned off, is refused by ClickHouse with `TOO_MANY_ROWS` and reaches the client as `422 query-too-broad`); `public_reads_scan_views` (`bb.event` with a kind and a one-day range, and `bb.sightings_of`, run as `reader_public`).
 - `max_concurrent_threads` is written by `migrate` from the core count of the ClickHouse host: half the CPU slots (start value). The limits are the ones of [flow.md](flow.md#reader-limits); this section is their SQL.
 - The values were measured with readers at 4 threads and 4 GB: point reads (event by id, relays of an event, a tag, a relay page, `kind_day`, `replication`) kept the writer at full rate up to 128 clients, p99 under 200 ms except the relays of an event (494 ms at 128 clients) (measured).
@@ -1350,8 +1286,6 @@ Code: 159. DB::Exception: Timeout exceeded: elapsed 600.000312 seconds, maximum:
 `bigbrotr sql` adds a hint to a timeout: "add kind and a created_at range, or raise max_execution_time for this session (SET max_execution_time = 3600)". With `readonly = 2` the user can raise the time up to the profile maximum; memory, result size and the workload stay fixed.
 
 Release: v0.3 (`reader`, the workloads); v0.6 (`reader_public`).
-
-Decides: —
 
 <a id="sql-views"></a>
 ### The documented views
@@ -1371,8 +1305,6 @@ Rules:
 The setting inside a view definition works on ClickHouse 26.8: the scan through a view that sets it took 1.1 s and 634 MiB, as without the view (measured, [data.md#exact-counts](data.md#exact-counts)), and the view runs for a `readonly = 1` user ([The reader users](#sql-limits)). What the v0.3 test above still checks is the full-density month under the reader limits.
 
 Release: v0.3 (base and lookup views); v0.4 (statistics, coverage and current-state views).
-
-Decides: —
 
 <a id="sql-questions"></a>
 ### Question → view
@@ -1406,8 +1338,6 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Anything else over events, sightings, sessions | `bb.event`, `bb.sighting`, `bb.session` | slow: always with a kind and a `created_at` range | v0.3 |
 
 Release: v0.4 (the page); the rows from the release in the table.
-
-Decides: —
 
 <a id="sql-recipes"></a>
 ### Recipes
@@ -1496,7 +1426,7 @@ ORDER BY relay_url, kind;
 Live `first_seen` is the local receive time: the clock offset alert `ClockOffset` (above 100 ms, [flow.md](flow.md)) bounds the error of recipe 8. Recipe 7 reads the statistics table in milliseconds (all months 19 ms, measured); the raw form over `bb.sighting` reads one month in about 6 min (estimate) and is kept only as the test that the table is right. A recipe over a whole archive with no kind and no range hits the profile time limit by design. The view names of recipes 7 and 9 are those of [data.md#views](data.md#views). Recipe 14 shows which relays serve the restricted kinds to a reader without AUTH; that is itself an observation, and collection never leaves these kinds out ([collect.md#restricted](collect.md#restricted)). It scans one month of `bb.sighting`, like recipe 13.
 
 <a id="reference-analyses"></a>
-**The reference analyses A01 to A08.** They are the eight query shapes of the project's first analysis, exposed private keys (the string `nsec1` in events), from the earlier studies of the project. They read only `bb.event`, `bb.sighting`, `bb.current_profile` and `bb.current_follows`, which an export folder holds in its DuckDB form, so each runs in ClickHouse and in DuckDB. They count no `bb.relay` row and never split sightings by `method` or `src`, because an import changes both by design ([data.md#import](data.md#import)). The set `S` is the authors of the events that A02 or A03 find. `T` is the cut of the export (`cut.as_of_ms / 1000` of its manifest), so a run gives the same numbers on both sides; a script puts `T` in place of the number 1796813892 in A08. Each analysis has one result: its rows in the order of its `ORDER BY`. Two runs agree when each of A01 to A08 returns the same rows.
+**The reference analyses A01 to A08.** They are the eight query shapes of the project's first analysis, exposed private keys (the string `nsec1` in events). They read only `bb.event`, `bb.sighting`, `bb.current_profile` and `bb.current_follows`, which an export folder holds in its DuckDB form, so each runs in ClickHouse and in DuckDB. They count no `bb.relay` row and never split sightings by `method` or `src`, because an import changes both by design ([data.md#import](data.md#import)). The set `S` is the authors of the events that A02 or A03 find. `T` is the cut of the export (`cut.as_of_ms / 1000` of its manifest), so a run gives the same numbers on both sides; a script puts `T` in place of the number 1796813892 in A08. Each analysis has one result: its rows in the order of its `ORDER BY`. Two runs agree when each of A01 to A08 returns the same rows.
 
 ```sql
 -- A01. Snapshot counts: events, relays with a sighting, event-relay pairs
@@ -1555,11 +1485,9 @@ FROM bb.event WHERE pubkey IN (SELECT pubkey FROM s)
 GROUP BY pubkey ORDER BY pubkey;
 ```
 
-A06 is the one analysis with two forms and one result: an array join has no spelling that both engines share, and a join by `LIKE` does not scale to 1 G events. Both forms give equal results (checked on ClickHouse 26.8 and DuckDB over the same rows). A test that compares two installations ([EXIT v0.4](../EXIT.md#v0.4) row 3) runs the ClickHouse form on both; a test that compares ClickHouse with DuckDB ([EXIT v1.0](../EXIT.md#v1.0) row 18) runs the form of each engine. A02 to A08 scan every content and tags column, so at 1 G events a script runs them with `max_execution_time = 3600`, the most that the `reader` profile allows. About 1 event in 10,000 of the test corpus holds `nsec1` (17 k of 167 M; estimate from the earlier studies), so a small record can give an empty `S`, and then A04 to A08 compare nothing. A test that uses `S` defines its record so that `S` is not empty ([EXIT v0.4](../EXIT.md#v0.4) row 3), and fails when `S` is empty; a script reports the size of `S` beside the numbers.
+A06 is the one analysis with two forms and one result: an array join has no spelling that both engines share, and a join by `LIKE` does not scale to 1 G events. Both forms give equal results (checked on ClickHouse 26.8 and DuckDB over the same rows). A test that compares two installations ([EXIT v0.4](../EXIT.md#v0.4) row 3) runs the ClickHouse form on both; a test that compares ClickHouse with DuckDB ([EXIT v1.0](../EXIT.md#v1.0) row 18) runs the form of each engine. A02 to A08 scan every content and tags column, so at 1 G events a script runs them with `max_execution_time = 3600`, the most that the `reader` profile allows. About 1 event in 10,000 of the test corpus holds `nsec1` (17 k of 167 M; estimate), so a small record can give an empty `S`, and then A04 to A08 compare nothing. A test that uses `S` defines its record so that `S` is not empty ([EXIT v0.4](../EXIT.md#v0.4) row 3), and fails when `S` is empty; a script reports the size of `S` beside the numbers.
 
 Release: v0.3 (user, base views, recipes 1, 2, 4, 5, 6, 8, 10, 14); v0.4 (recipes 3, 7, 9, 11, 12, 13, the statistics and current-state views, A01 to A08).
-
-Decides: C-API-1 (raw tables plus `bb` views), C-API-2 (`bb`), C-API-3 (`bigbrotr sql`), C-API-4, R-06 (the `bb.*` views are tested; analytics SQL in files), R-27 (reader limits and CPU share), R-53 (read-only SQL user), C-OUT-11 (SQL recipes run in a test).
 
 <a id="export"></a>
 ## Export files
@@ -1606,8 +1534,6 @@ Two exports of the same rows by the same ClickHouse version are byte-identical (
 
 Release: v0.4.
 
-Decides: C-API-12, C-API-13, C-API-14, C-API-15, R-02 (export on demand, round-trip test).
-
 <a id="mcp"></a>
 ## MCP: agents read through the official ClickHouse server
 
@@ -1635,8 +1561,6 @@ An agent reads an installation with SQL, as a researcher does. The documentation
 The agent runs on the installation's host or reaches the ClickHouse HTTP port through an SSH tunnel; the port is never published to the network ([deploy.md](deploy.md)). BigBrotr ships no MCP code. Own MCP tools on the query core are a later row with a trigger: a user asks for an agent answer that SQL through this server cannot give.
 
 Release: v0.4 (the documentation page).
-
-Decides: C-API-19, C-API-20 (replaced: the official server with the `reader` user; own tools are a later row).
 
 <a id="archive-relay"></a>
 ## Archive relay
@@ -1708,8 +1632,6 @@ Open: the NIP-77 limits keep their start values (1,000,000 records per session, 
 
 Release: v0.9.
 
-Decides: C-API-16, C-API-17, C-API-18.
-
 <a id="search"></a>
 ## Text search (NIP-50)
 
@@ -1730,8 +1652,6 @@ Memory. The index needs memory in each insert, merge and build that writes it, a
 
 Release: v0.9.
 
-Decides: the NIP-50 row of the archive relay; the search contract (audit proposal A4).
-
 <a id="releases"></a>
 ## What arrives when
 
@@ -1748,5 +1668,3 @@ Decides: the NIP-50 row of the archive relay; the search contract (audit proposa
 | v0.10 | `/v1/stats/relay-reach`, `/v1/stats/zaps`, `/v1/rank`, `/v1/rank?from=`, `rank`, `counts` and `follows_change` in the author document and `reach` in the relay statistics, `reach` and `sort=availability` in the relay list ([statistics.md#v010](statistics.md#v010)); the NIP-85 assertions as own events ([nip85.md](nip85.md)) |
 
 Release: v0.2 to v0.10, as in the table.
-
-Decides: C-OUT-1, C-OUT-3 (rule: a resource ships with the data it shows), R-45.

@@ -33,8 +33,6 @@ Profiles are only for the optional add-ons that the operator chooses: `observe` 
 
 Release: v0.1 (engines, migrate, collect), v0.3 (the first stage that installs), per row
 
-Decides: C-DEP-2, C-SYS-3, C-SYS-7, C-SYS-17, R-42
-
 <a id="compose"></a>
 ## Install with Compose
 
@@ -104,8 +102,6 @@ BIGBROTR_GENERATED=0.5.0 toml:5e1d07c2 env:9a41c3d0 secrets:3b07e911
 The memory limits are lines of the marked block (`BIGBROTR_MEM_<SERVICE>`, in bytes), and `compose.yaml` reads them, so the limits have one home. What `deploy/` holds, all generated: `deploy/compose.yaml` (the `scale` of collect and tor, the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the storage policies with the local disk `backups` for a `file://` target, the memory overlay), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin`, and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again.
 
 Release: v0.3
-
-Decides: C-DEP-1, C-DEP-4, C-SYS-4, R-42
 
 <a id="compose-yaml"></a>
 ## compose.yaml
@@ -283,8 +279,6 @@ Release: v0.3 (v0.6 form shown)
 
 <a id="tor-image"></a>**The `tor` image.** `dockurr/tor` 0.4.9.18 (Tor 0.4.9.18; amd64, arm64 and armv7 in one index), pinned by digest. Its own entrypoint writes `/etc/tor/torrc`, which a read-only root forbids, so the service runs `tor` directly with every setting on the command line and no torrc. Checked on 2026-12-10 with `docker run` and the settings above (uid 1000, read-only root, the tmpfs, no capabilities, `no-new-privileges`): Tor bootstrapped to 100% in about 20 s, a SOCKS5 greeting on port 9050 got `05 00`, a `CONNECT` by host name through it succeeded, and the container used 65.6 MiB (measured). Why an outside image: the Tor Project publishes none, and a Tor build of our own would add a second image to every release. The image follows the periodic dependency sweep. The v0.3 CI job runs the release Compose as a non-root host user ([Exit tests](#exit-tests)).
 
-Decides: C-DEP-2, R-42, R-55
-
 <a id="secrets"></a>
 ## Secrets
 
@@ -334,8 +328,6 @@ The keys are different: without the same `identity_key`, the installation has a 
 
 Release: v0.3 (engine secrets, backup credentials, alert targets, the `identity_key`), v0.5 (the `probe_key`), v0.6 (serve tokens, `ch_reader_public`, `serve_cookie_key`)
 
-Decides: C-CEN-12, C-OUT-4, R-39, R-54
-
 <a id="compose-override"></a>
 ### Your own changes
 
@@ -347,8 +339,6 @@ Your changes go into two places that no command writes:
 A key that needs a secret needs no hand edit of Compose: `config env` adds the secret to the right service in `deploy/compose.yaml`. When the file is missing, `config check` names it and the command that makes it (exit 2): for example `bigbrotr key new probe` when `[census] write_probe = true`.
 
 Release: v0.3
-
-Decides: C-DEP-4
 
 <a id="data-folder"></a>
 ## Where the data lives
@@ -365,8 +355,6 @@ Rules:
 
 Release: v0.3
 
-Decides: C-DEP-1
-
 <a id="static-binary"></a>
 ## The static binary
 
@@ -375,8 +363,6 @@ Decides: C-DEP-1
 Each release also attaches the static binary (`bigbrotr-<version>-x86_64-linux-musl.tar.gz`, from v0.6 also aarch64). It is the same program as the image. Its supported use is the CLI outside Compose: `config check` of a file before an install, `relay normalize`, `schema json`. Running the roles under systemd with engines the user already runs is a later row with a trigger ("a user cannot run Compose", [ROADMAP.md](../../ROADMAP.md)), because every operator path of this file (backup, restore, upgrade, alerts, the disk guard) would be written and tested twice.
 
 Release: v0.3
-
-Decides: C-DEP-1
 
 <a id="platforms"></a>
 ## Platforms
@@ -393,24 +379,22 @@ Release: v0.3, v0.6 (arm64)
 
 Open: the musl build of secp256k1 on aarch64 and the ClickHouse 26.8 arm64 image on a Raspberry Pi 5 are checked when the arm64 CI job first runs (v0.6).
 
-Decides: C-DEP-3
-
 <a id="sizing"></a>
 ## Sizing
 
 Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md#init)): which relays, what to store, how far back. The inputs come from the header of the shipped `config/seeds.txt`, measured on the staging instance at each refresh ([census.md#seeds](census.md#seeds)): the network rate (new events a day), the bytes per kind, and for each line the cumulative event share and the mean relays per event of the first N lines. `init` and `config check` print the arithmetic below with those values, never with a constant. For `seeds:N` they scale the network rate by the event share of the first N lines and take r from the same line. For a relay URL that is not in the seed list there is no rate: the estimate says "unknown until 24 h of collection", and `status` prints it then. The numbers in this section use the test corpus values and a network rate of 3 M new events a day.
 
-**Bytes per kind group.** The estimate is built per kind group, not per level, because the content bytes are not spread evenly. The coefficients are those of [data.md#kind-groups](data.md#kind-groups). The `encrypted` group is the list of [config.md#encrypted](config.md#encrypted): 9.8% of events, 43.5% of the raw content bytes and 59.5% of the compressed content (measured, audit study 1, test corpus buckets 00 and 01).
+**Bytes per kind group.** The estimate is built per kind group, not per level, because the content bytes are not spread evenly. The coefficients are those of [data.md#kind-groups](data.md#kind-groups). The `encrypted` group is the list of [config.md#encrypted](config.md#encrypted): 9.8% of events, 43.5% of the raw content bytes and 59.5% of the compressed content (measured, test corpus buckets 00 and 01).
 
 | Part of a stored event | Bytes per received event | Source |
 |---|---|---|
-| The event without content (id, pubkey, `created_at`, kind, tags, signature: a `lean` body) | about 169 B | estimate from the measured columns (`9-statistics.md` §1.1) |
-| Content of the `encrypted` group | about 165 B | the whole list holds 59.5% of the content column (278 B per event, measured); audit study 1, test corpus bucket 00, Parquet ZSTD(6) as a proxy within 8% of ClickHouse ([data.md#kind-groups](data.md#kind-groups)) |
+| The event without content (id, pubkey, `created_at`, kind, tags, signature: a `lean` body) | about 169 B | estimate from the measured columns of the whole test corpus |
+| Content of the `encrypted` group | about 165 B | the whole list holds 59.5% of the content column (278 B per event, measured); test corpus bucket 00, Parquet ZSTD(6) as a proxy within 8% of ClickHouse ([data.md#kind-groups](data.md#kind-groups)) |
 | Content of every other kind | about 113 B | the same study: 40.5% of 278 B |
-| `full` body, all three parts | 447 B | measured, whole test corpus, after compaction (`9-statistics.md` §1.1); test corpus content is short (539 B raw mean), newer data is larger |
+| `full` body, all three parts | 447 B | measured, whole test corpus, after compaction; test corpus content is short (539 B raw mean), newer data is larger |
 | `meta` body | about 42 B | estimate: the measured id, pubkey, time and kind columns |
-| Sightings, at r relays per event | 5.38 B per row measured (times in seconds); about 6.6 B with millisecond live times; 64 B per event at r = 9.69 | measured `9-statistics.md` §1.1; +1.25 B per row estimate (`5-infra-probe.md` M9) |
-| r, relays per event | 9.69 on the whole test corpus with aliases mapped to their relay | measured (`9-statistics.md` §1.2); 23.08 per address |
+| Sightings, at r relays per event | 5.38 B per row measured (times in seconds); about 6.6 B with millisecond live times; 64 B per event at r = 9.69 | measured, whole test corpus; +1.25 B per row estimate (from bucket 00) |
+| r, relays per event | 9.69 on the whole test corpus with aliases mapped to their relay | measured; 23.08 per address |
 | Locators and statistics tables | 117 B at `full` and `lean` (`id_index` 16.3 B and `tags` 37 B measured; the rest estimate from 5.3 GB + 5.4 GB on 167.4 M events); 80 B at `meta` (no tags) | measured and estimate |
 | Other record (sessions, relays, checks) | 15 B | estimate |
 | One copy on the wire (live JSON) | 2,500 B | estimate from samples (1,477 to 3,056 B) |
@@ -447,9 +431,7 @@ On a small machine `config env` writes a ClickHouse overlay scaled to `memory`. 
 
 Release: v0.3 (`init` and `config check` print the same arithmetic)
 
-Open: bytes per event of newer data (larger content), the cost of millisecond times and backup increment sizes are measured on the soak on staging; the full-density month (10 G sightings, R-25) is a study in parallel with the build and a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6). The smallest supported memory is set by its load test at v0.3.
-
-Decides: C-DEP-6, C-DEP-13, R-01, R-05
+Open: bytes per event of newer data (larger content), the cost of millisecond times and backup increment sizes are measured on the soak on staging; the full-density month (10 G sightings) is a study in parallel with the build and a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6). The smallest supported memory is set by its load test at v0.3.
 
 <a id="disk-thresholds"></a>
 ## Disk thresholds
@@ -468,8 +450,6 @@ What needs free space is absolute: a merge or a compaction needs about the size 
 The largest record partition is one month of `events` bodies at the default levels (282 B per event, estimate, [data.md#kind-groups](data.md#kind-groups)). On a 2 TB disk at 3 M a day, history stops with 52 GB free, not with 500 GB. Every estimate of the months or years before the history guard (`init`, `config check`, the examples of [config.md](config.md)) uses one rule: the guard at the steady partition size of the answers, not the floor of a new installation. `status` shows the days left before the history guard at the growth of the last 7 days.
 
 Release: v0.2 (thresholds), v0.3 (`auto`, recomputed at each tick; warning in `status` and `doctor`)
-
-Decides: C-DEP-14, C-FLO-14
 
 <a id="move-clickhouse"></a>
 ### Move the data to another disk
@@ -492,8 +472,6 @@ Release: v0.3
 `bigbrotr sql`, the CLI reads and serve run as the ClickHouse user `reader` with the settings profile `bb_reader`, so reads cannot take the writer's resources. `migrate` creates the profile with every limit `CONST` or with a `MAX`, so a reader can run `SET` but cannot lift a limit, and `doctor` checks that it is there. The values (threads, memory, concurrency, CPU share), the measurements under write load, and the rule that feeds and active authors read tables are in [flow.md#reader-limits](flow.md#reader-limits); the budget per request is in [api.md#budget](api.md#budget).
 
 Release: v0.3
-
-Decides: R-27, R-53
 
 <a id="backup"></a>
 ## Backup
@@ -577,8 +555,6 @@ Release: v0.3 (the mechanism, with a fast proof on a small data set: the tests a
 
 Open: the size of increments while merges and compaction rewrite parts is measured at v0.3; in a small test a merged part was copied whole into the next increment (measured). Whether one `BACKUP` statement over several tables is consistent across them is tested at v0.3; until then the order above and the clean-up of `restore` hold. The `s3://` path is checked end to end against an object store in the v0.3 CI case; only the parse of `S3(bb_backup, '<path>')` and the named collection are measured.
 
-Decides: C-DEP-9, C-DEP-10, C-DEP-11, C-DATA-16, R-02
-
 <a id="backup-verify"></a>
 ### Backup verify
 
@@ -596,8 +572,6 @@ The space needed is one partition, never the whole backup (about 86 GB at most a
 `bigbrotr backup verify` runs the next step now; `backup verify <id> --all` proves every partition of one backup, one at a time, in the same bounded space ([cli.md#backup](cli.md#backup)). A whole restore on another host is proven on a small data set at v0.3 and at size at v1.0 ([Exit tests](#exit-tests)).
 
 Release: v0.3 (the daily step, proven on a small data set); v1.0 (a whole cycle at size)
-
-Decides: R-02
 
 <a id="restore"></a>
 ## Restore
@@ -630,8 +604,6 @@ The gap between the backup and now is fetched again from the relays; those event
 This needs free space for a second copy of the record. Without it, restore onto another disk (set `BIGBROTR_DATA` to a folder there).
 
 Release: v0.3 (both procedures, proven on a small data set at the stage: [../EXIT.md#v0.3](../EXIT.md#v0.3)); v1.0 (the restore at size and the rollback across stages, [../EXIT.md#v1.0](../EXIT.md#v1.0))
-
-Decides: C-DEP-8, R-02
 
 <a id="upgrade"></a>
 ## Upgrade and migrations
@@ -696,8 +668,6 @@ The release notes have four sections: what you can do now, upgrade (migrations w
 
 Release: v0.1 (forward-only migrations), v0.3 (`upgrade`, the schema lock and `migration_announce`, the backup check, background heavy migrations, each with its fast proof); v0.10 (the fold of the migrations); v1.0 (the upgrade promise, the upgrade and rollback with data kept from the v0.10 tag)
 
-Decides: C-DEP-7, C-DEP-8, C-SYS-8, C-RMP-6, C-RMP-7, C-RMP-11, C-RMP-12, R-45
-
 <a id="power-loss"></a>
 ## After a power loss
 
@@ -710,8 +680,6 @@ Nothing to type. An acknowledged epoch is on disk (fsync of the record), and the
 The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with `doctor --json`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).
 
 Release: v0.3
-
-Decides: R-02
 
 <a id="monitoring"></a>
 ## Monitoring and alerts
@@ -769,8 +737,6 @@ Release: v0.1 (`bigbrotr health <role>`), v0.2 (`/metrics`), v0.3 (verdict, the 
 
 Open: the 5-minute heartbeat and the 3-tick `RoleDown` are start values, set after the 7-day run (v1.0).
 
-Decides: C-DEP-12, C-SYS-9, C-OUT-11
-
 <a id="public"></a>
 ## Going public
 
@@ -803,8 +769,6 @@ serve trusts `X-Forwarded-For` only by the one rule of [security.md#public-mode]
 
 Release: v0.6
 
-Decides: C-OUT-2, C-OUT-4, R-54
-
 <a id="troubleshooting"></a>
 ## When something goes wrong
 
@@ -835,8 +799,6 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 
 Release: v0.3
 
-Decides: C-DEP-14
-
 <a id="handover"></a>
 ## Taking over an installation
 
@@ -853,8 +815,6 @@ Everything needed to run the installation is in the folder, the backup target an
 A second person with another Unix account cannot read `secrets/` or edit the files, because they belong to `BIGBROTR_UID`. Make them theirs once, with the stack stopped: `docker compose down`, `sudo chown -R <uid>:<gid> .` and the same for the data folder when `BIGBROTR_DATA` is outside the install folder, set `BIGBROTR_UID` and `BIGBROTR_GID` in `.env`, then `bigbrotr config env` and `docker compose up -d`.
 
 Release: v0.3
-
-Decides: C-DEP-4
 
 <a id="exit-tests"></a>
 ## Exit tests
@@ -881,9 +841,7 @@ Release: v0.3, v0.4 and v0.6 (the fast checks), v1.0 (the long proofs)
 
 Open: a restore time objective is written after the restore test on the target disks (v1.0).
 
-The study "Parquet types" measured every type of `events` and `sightings` on one test corpus month: each round-trips through Parquet with equal per-column digests ([../../DECISIONS.md](../../DECISIONS.md)). Open: the full-density round trip, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6) (R-02, R-25).
-
-Decides: R-02, R-25
+The study "Parquet types" measured every type of `events` and `sightings` on one test corpus month: each round-trips through Parquet with equal per-column digests ([../../DECISIONS.md](../../DECISIONS.md)). Open: the full-density round trip, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0) (row 6).
 
 <a id="more-than-one-host"></a>
 ## More than one host
@@ -900,8 +858,6 @@ One host is the product. Each role needs only two addresses, `BIGBROTR_CLICKHOUS
 
 Release: later
 
-Decides: R-07
-
 <a id="reserved"></a>
 ## Reserved rows
 
@@ -917,8 +873,6 @@ These are configuration and documentation, not code. Each comes back when its tr
 
 Release: later
 
-Decides: R-07, C-OUT-11
-
 <a id="hardening"></a>
 ## Container hardening
 
@@ -931,8 +885,6 @@ Decides: R-07, C-OUT-11
 A CI test starts the release `compose.yaml` as a non-root host user and checks these settings on the running containers ([security.md#containers](security.md#containers)).
 
 Release: v0.3
-
-Decides: R-55
 
 <a id="signed-releases"></a>
 ## Signed releases
@@ -947,8 +899,6 @@ $ gh attestation verify oci://ghcr.io/bigbrotr/bigbrotr:0.7.0 --repo BigBrotr/bi
 `cargo audit` and the dependency rules are in [code.md](code.md).
 
 Release: v0.3 (`SHA256SUMS`), v0.7 (attestations and SBOM)
-
-Decides: R-55
 
 <a id="staging"></a>
 ## Staging instance
@@ -979,5 +929,3 @@ These are start values. The project's host budget reads the size from the stagin
 **Cores.** During the build, staging runs on cores 24-27 (cores 0-15 hold the gates, 16-23 `tools/longrun`). In v1.0 no gate needs the cores, so up to three staging stacks run at once, each its own Compose project, on cores 0-7, 8-15 and 16-27, the memory of each from its own `bigbrotr.toml` ([../EXIT.md](../EXIT.md), Runs).
 
 Release: v0.1 (the instance, the soak and the collect check), v0.3 (install, backup, verify, restore, upgrade on staging), v1.0 (the long runs, up to three stacks)
-
-Decides: C-OUT-7

@@ -20,8 +20,6 @@ From NIP-85 as read on 2026-12-10 (`nostr-protocol/nips`, file `85.md`, last cha
 
 Release: none (reference).
 
-Decides: —
-
 <a id="enable"></a>
 ## Turning publication on
 
@@ -61,8 +59,6 @@ warning: bigbrotr.toml:31:10: [rank.publish] relays[0] = "wss://relay.example.or
 
 Release: v0.10.
 
-Decides: —
-
 <a id="service-key"></a>
 ## The service key
 
@@ -97,8 +93,6 @@ What changes the service key: a new `nip85_key`, other seeds, a new algorithm ve
 
 Release: v0.10.
 
-Decides: —
-
 <a id="signing"></a>
 ## The assertions of a run
 
@@ -113,8 +107,6 @@ Nothing is signed when it is read. An own event keeps its bytes until a newer ev
 **Cost** (Rust, `secp256k1` 0.31 and `sha2`, one thread of the development VM, measured): building, hashing and signing one assertion with all nine tags takes 17.3 µs, and the event is 604 B; verification by a reader 22.8 µs. The first run of a view signs the whole floor set: on the test corpus with 10 seeds 81,855 events, about 1.4 s of one core and about 49 MB in PostgreSQL (estimate: the measured floor × 17.3 µs and × 604 B). The daily change set is not measured; the staging instance reports it in the v0.10 exit ([../EXIT.md#v0.10](../EXIT.md#v0.10)).
 
 Release: v0.10.
-
-Decides: —
 
 <a id="serve"></a>
 ## Served and pushed
@@ -137,8 +129,6 @@ Why the floor set is one answer: many assertions share one `created_at` (the fir
 No `expiration` tag on either way: a key that leaves the floor set gets its deletion, and a served answer always holds the stored set.
 
 Release: v0.10.
-
-Decides: —
 
 <a id="events"></a>
 ## What an assertion holds
@@ -169,16 +159,12 @@ The test `nip85::event_vector` builds the tags of this example, checks the id, a
 
 Release: v0.10.
 
-Decides: —
-
 <a id="floor"></a>
 ## The floor
 
 The floor set of a run is every key whose score is above the uniform score 1/n, where n is the number of nodes of the run (start value). Measured on the test corpus with 10 seeds: 81,855 of 6,728,225 nodes (`rank_runs.floor`). Only these keys have an assertion; the kind 0 states the floor and its meaning: "absent means below this floor from these seeds, or not in the stored graph". A top-N set is not published: a client that treats absent keys as strangers would mark the rest of the network as unknown. The rank of any key of the graph, above the floor or not, is on the author document and page ([api.md#res-author](api.md#res-author)).
 
 Release: v0.10.
-
-Decides: —
 
 <a id="kind-0"></a>
 ## The service key's kind 0
@@ -198,8 +184,6 @@ Signed after each run with the assertions. Its `content` is this JSON object, wi
 - The kind 0 names the identity key and never signs with it. The separation rule of [security.md#secrets](security.md#secrets) holds: no service key equals the identity key, the probe key or the `key_file` key.
 
 Release: v0.10.
-
-Decides: —
 
 <a id="readers"></a>
 ## For a user: this installation as a provider
@@ -224,13 +208,9 @@ The documentation page "Use this installation as your NIP-85 provider" holds thi
 
 Release: v0.10.
 
-Decides: —
-
 <a id="tests"></a>
 ## Tests
 
 `nip85::derivation_vectors` (the four rows of [The service key](#service-key) and RFC 5869 test case 1); `nip85::event_vector` (the example event: tags, id, a signature that verifies); `nip85::changed_only` (two runs of a fixture graph: the second signs only the keys whose tags changed or that entered the floor; the others keep their stored bytes); `nip85::leave_floor_deletes` (a key that leaves the floor gets a kind 5 with its `a` tag that replaces its assertion; when it comes back its `created_at` is later than the deletion); `nip85::served_equals_pushed` (on a replay relay, the pushed events equal the events served by `#d` and by author, byte for byte); `nip85::floor_set_complete` (the answer by author holds exactly the floor set, beyond 500 events); `nip85::no_event_below_floor` (a key below the floor, a key outside the graph and a malformed `#d` value give `EOSE` with no event); `nip85::off_signs_nothing` (with `enabled = false` no own event of a service key is written); `nip85::key_separation` (`config check` refuses a `nip85_key` file equal to the identity, probe or `key_file` key); `nip85::seed_change_new_key` (other seeds give another service key and a `config check` line).
 
 Release: v0.10.
-
-Decides: —

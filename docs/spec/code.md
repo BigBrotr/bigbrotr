@@ -7,8 +7,6 @@ Two lessons shape this file. An earlier Rust design had 268,896 lines, 49.5% of 
 
 Release: v0.1 to v0.10, as in [What each release adds in code](#per-release).
 
-Decides: —
-
 <a id="roles"></a>
 ## Roles and processes
 
@@ -74,8 +72,6 @@ Decided in other files and only linked here: Compose shape and profiles, laptop 
 
 Release: v0.1 (collect, migrate, CLI); v0.3 (maintain, the minimal census); v0.5 (the complete census); v0.6 (serve).
 
-Decides: C-SYS-1, C-SYS-2, C-SYS-3, C-SYS-5, C-SYS-6, C-SYS-14, C-SYS-16, R-06, R-07 (one `collect` per database), R-21. Linked: C-SYS-4, C-SYS-7, C-SYS-8, C-SYS-9, C-SYS-17 ([deploy.md](deploy.md)); C-SYS-10, C-SYS-11, C-SYS-12, C-SYS-13, C-SYS-15 ([flow.md](flow.md)).
-
 <a id="workspace"></a>
 ## The workspace
 
@@ -96,8 +92,6 @@ One Cargo workspace, one binary, nine crates. Each crate is a compilation unit, 
 The sum is about 35,200 lines with `replay` and the web; without `replay` (never in the binary) and without the web templates, the product is about 30,350 lines of Rust, with an uncertainty of × 1.5 (estimate). Job SQL under `crates/jobs/sql/` (the analytics tables of v0.8 included) and migrations are not counted.
 
 Release: v0.1 (core, net, store, replay, bigbrotr); v0.3 (census); v0.4 (query, jobs); v0.6 (serve).
-
-Decides: —
 
 <a id="per-release"></a>
 ### What each release adds in code
@@ -153,8 +147,6 @@ enum Cli {
 A new lane touches the binary in one place (its flatten line) and Compose in one line.
 
 Release: v0.1 (core, net, store, replay, bigbrotr); v0.3 (census); v0.4 (query, jobs); v0.6 (serve).
-
-Decides: C-CODE-1, C-CODE-7 (lanes grow with the roles; each crate joins whole, so no path moves halfway).
 
 <a id="dependency-rules"></a>
 ## Dependency rules
@@ -241,8 +233,6 @@ bigbrotr-census depends on the engine client clickhouse
 The tests run in the full gate. The message names the edge, not only the crate. `ALLOWED` already holds the crates of later releases, so a crate joins the workspace without a table change.
 
 Release: v0.1 (rules 1 to 7 hold from the first commit; the checks as in the table).
-
-Decides: C-CODE-2, R-06 (the engine check).
 
 <a id="interfaces"></a>
 ## Interfaces between crates
@@ -362,8 +352,6 @@ The read doors. At v0.3 the commands `event`, `relay show` and `relay list` call
 
 Release: v0.1 (core, net, store doors); v0.3 (the read doors through `store::lookup`); v0.4 (the query core).
 
-Decides: —
-
 <a id="admitted"></a>
 ### The Admitted type
 
@@ -392,8 +380,6 @@ The closure is the dedupe map lookup: `core` stays without I/O, and an id the ma
 - `admit::size_is_canonical`: the same event sent compact, with extra whitespace and with `\uXXXX` escapes gets one size and one verdict; an event of exactly `max_event_size` canonical bytes passes, and one byte more is `too_large`.
 
 Release: v0.1.
-
-Decides: R-21, R-20 (the fingerprint path in the type), R-26 (the reject reasons cross the boundary as one enum), C-CODE-3 (configuration as typed structs).
 
 <a id="codemap"></a>
 ## Where each capability lives
@@ -440,8 +426,6 @@ One capability is one module with its name. The table becomes `docs/CODEMAP.md` 
 
 Release: as in the table.
 
-Decides: the codemap section of the earlier code page, remapped to the release train.
-
 <a id="errors"></a>
 ## Errors
 
@@ -471,8 +455,6 @@ impl std::error::Error for Error { fn source(&self) -> Option<&(dyn std::error::
 
 Release: v0.1.
 
-Decides: C-CODE-4.
-
 <a id="logs"></a>
 ## Logs
 
@@ -483,8 +465,6 @@ Decides: C-CODE-4.
 - Issues and commits follow the same rule: refer to strangers' data by id or count.
 
 Release: v0.1.
-
-Decides: R-52 (no Nostr bytes in logs, written as a test).
 
 <a id="metrics"></a>
 ## Metrics
@@ -506,8 +486,6 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
 ```
 
 Release: v0.2 (`/metrics`); v0.3 (`/healthz`, `/readyz`).
-
-Decides: C-CODE-5.
 
 <a id="migrations"></a>
 ## SQL and migrations
@@ -534,8 +512,6 @@ crates/<crate>/schemas/*.json  -- JSON Schema of each settled document, committe
 - The job SQL pins the insert block size settings, so a job inserts in the same blocks on every run ([statistics.md](statistics.md)). A rebuild of a table uses a new rebuild number in its insert deduplication tokens: ClickHouse remembers tokens after `TRUNCATE` and `DROP PARTITION` (measured).
 
 Release: v0.1 (migrations, `doctor-1.json`); v0.2 (the tests of the settled DDL; the logical hash pinned at the close); v0.3 (the physical hash pinned at the close); v0.10 (the fold, `schema::fold_equals_chain`, `schema::no_trail`); v1.0 (both frozen).
-
-Decides: C-CODE-6, R-06 (analytics SQL in files), R-18 (rebuild tokens).
 
 <a id="tests"></a>
 ## Test strategy
@@ -565,8 +541,6 @@ Rules for every test:
 - No engine mocks. Tests use the engines of `compose.yaml` (ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1, reached through `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`), started once, each test with its own `t_<unix>_<random>` database; the full gate drops those older than 24 h. One exception: `schema::fold_equals_chain` starts an engine pair of its own from the same pinned images, because it compares global objects ([data.md#fold](data.md#fold)). The rules that keep parallel tests apart: [Isolation on the shared engines](#isolation).
 
 Release: v0.1.
-
-Decides: —
 
 <a id="integration"></a>
 ### Integration with real engines
@@ -677,8 +651,6 @@ Tests that other files of this specification define, by release. The owner file 
 
 Release: v0.1; the named tests from the release written next to each.
 
-Decides: —
-
 <a id="confounding-cases"></a>
 ### Statistics of v0.8 and v0.10: their direct-query tests
 
@@ -698,8 +670,6 @@ Each statistic of v0.8 and v0.10 has a test that compares the table with a direc
 | counts beside the rank | `author_counts_equals_direct` | a mention by `e`; a reaction with two `p` tags; a self-reaction; two reports of one author against one key; a gift wrap | v0.10 row 6 |
 
 Release: v0.8; v0.10.
-
-Decides: —
 
 <a id="unit"></a>
 ### Unit and property
@@ -737,8 +707,6 @@ About 450 product lines (estimate).
 
 Release: v0.1; `core::rank` v0.10.
 
-Decides: —
-
 <a id="fuzz"></a>
 ### Fuzzing
 
@@ -760,8 +728,6 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `relay_client_msg` | serve | no panic on `REQ`, `COUNT`, `NEG-OPEN`, `AUTH` frames from a client | v0.9 |
 
 Release: v0.1 and as in the table.
-
-Decides: C-CODE-10, R-50 (each parser fuzzed every night).
 
 <a id="replay"></a>
 ### The replay server and hostile relays
@@ -818,8 +784,6 @@ The dial guard blocks loopback and private addresses, so a test binary reaches t
 The NIP-77 client (`net::neg`) and the replay server use the same `negentropy` crate, so a gate test cannot see an interoperability bug. That proof comes from real relays: the held-out NIP-77 check of v0.2 ([Tests and exit checks by release](#release-tests)).
 
 Release: v0.1 server (paged REQ and live); v0.2 NIP-77 serving (with the `negentropy` crate, for set reconciliation only) and the served log; hostile modes as in the table.
-
-Decides: C-CODE-11, R-20, R-22, R-23, R-24, R-26, R-30 (test modes).
 
 <a id="load-test"></a>
 ### Load test L
@@ -901,8 +865,6 @@ oom_kill 0 · first saturated stage: store (chain 61 % of the epoch at 100×)
 
 Release: v0.2 (rows 0 to 5); v0.3 (rows 6 and 7, one step of scale, smallest supported memory, read load; the harness of the job `multimonth`); v0.6 (public load); v1.0 (the long rows: the whole scale test, full-density month, many months, the full-density Parquet round trip, target disks).
 
-Decides: R-25, R-27 (read load), C-OUT-4 (public load), C-FLO-15 and C-FLO-16 (linked to [flow.md](flow.md)).
-
 <a id="crash-drill"></a>
 ### The crash drill
 
@@ -925,8 +887,6 @@ cycle  load      acked epochs  lost unsynced  present after restart  id_index   
 At v0.2 the `id_index` column reads `gaps in marked days ✓` and the summary line names `locator gaps outside marked days`; the statistics column is absent before v0.4. The text is a rendering of the drill's `crash-drill/1` document ([Load test L](#load-report)), which the held-out scripts read.
 
 Release: v0.2 (exit criterion: epochs, and every locator gap inside a marked day); v0.3 (0 locator gaps after the repair); v0.4 (statistics, `author_kind`, `current`, `by_arrival`).
-
-Decides: C-CODE-12.
 
 <a id="acceptance"></a>
 ### Acceptance checks
@@ -969,8 +929,6 @@ The counts come from the script's own SQL since `RUN_START`; the invariants come
 
 Release: v0.1 (the scripts of v0.1, `run vX.Y`, the live oracle); v0.2 (the history and NIP-77 oracles); v0.4 (the upgrade rows U1 and U2); v1.0 (the 72-hour and 7-day runs, the upgrade and rollback with data kept from the v0.10 tag).
 
-Decides: the release close rule (held-out scripts; a failed long run restarts from zero; only the record path restarts a run).
-
 <a id="release-tests"></a>
 ### Tests and exit checks by release
 
@@ -992,8 +950,6 @@ The tests that start in each release, and a summary of its held-out exit checks.
 
 Release: as in the table.
 
-Decides: —
-
 <a id="staging"></a>
 ### The soak on staging
 
@@ -1004,8 +960,6 @@ A watcher reads the soak: the sweeper, in its maintenance pass, reads `status`, 
 The soak gates nothing: no stage close, no merge and no tag waits for it. Its measures (the refusal measure, the dedupe window sizes, the session bytes per day, the share `f`) are reports; the long runs of v1.0 set the start values from them. The runs of the exit tables (65 min at a stage, 72 h and 7 days at v1.0) use the same stack, with `RUN_START`: the run's build and relays replace the soak for the time of the run, and the soak goes on after it ([Acceptance checks](#acceptance)).
 
 Release: v0.1 (the soak and its watcher); v0.3 (every relay of the registry).
-
-Decides: —
 
 <a id="mutants"></a>
 ### Mutation tests
@@ -1022,8 +976,6 @@ MISSED crates/store/src/governor.rs:141:12: replace Credit::halve with ()
 Critical crates for mutants: `core`, `net`, `store`; `query` from v0.4, when it joins the workspace.
 
 Release: v0.2.
-
-Decides: C-CODE-15, C-CODE-9 (real engines).
 
 <a id="ci"></a>
 ## The gate and the CI tiers
@@ -1061,8 +1013,6 @@ The two test builds are never released: `release.yml` builds neither.
 - A longrun job runs only when the path it needs is in `dev` and one of its paths changed since its last result. No agent waits for a long check: the result comes later, as an issue or a green row in `tools/status`.
 
 Release: v0.1; the committed schemas from the first settled document (`doctor/1`, v0.1); the staging size per release from v0.2.
-
-Decides: C-CODE-13, C-CODE-14.
 
 <a id="quality"></a>
 ## Code quality rules
@@ -1131,8 +1081,6 @@ allow-panic-in-tests = true
 
 Release: v0.1.
 
-Decides: C-CODE-8, C-CODE-16, C-CODE-17.
-
 <a id="dependencies"></a>
 ## Dependency policy
 
@@ -1165,16 +1113,12 @@ Each dependency is other people's code in the hot path, and a shared lockfile is
 
 Release: v0.1.
 
-Decides: C-CODE-18, R-21 (no library verification cache), R-55 (SBOM).
-
 <a id="code-size"></a>
 ## Code size
 
 Code size is a record. At each release close the closing comment gives the product Rust lines per crate (tests and generated files excluded) against the estimate of [The workspace](#workspace) and [What each release adds in code](#per-release). A crate above 1.5 × its estimate becomes a simplification target with a written reason. Beside them, the comment gives the test lines per crate (the crate's `tests/` directories and `#[cfg(test)]` modules); a crate whose test lines are above 3 × its product lines (start value) becomes a target of the `Tests:` sweep, with the reason written (tests that repeat one property, tests of trivial code). No test is removed for the number alone. The total estimate is the last column of [What each release adds in code](#per-release): about 30,350 lines of product Rust up to v0.10, `replay` and web templates excluded, × 1.5 uncertainty (estimate), equal to the sum of the crate rows of [The workspace](#workspace); about 17,100 at the v0.3 close (estimate). The first real measurement is the v0.1 close.
 
 Release: v0.1 onward.
-
-Decides: the code size record (lesson of an earlier Rust design).
 
 <a id="lanes"></a>
 ## Lanes
@@ -1212,8 +1156,6 @@ The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect
 No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
 
 Release: v0.1 (gates, measure, core, net, store, store-schema, store-ops, app, deploy, collect); census v0.3; data, data-io and serve v0.4; web v0.6.
-
-Decides: C-CODE-7.
 
 <a id="critical"></a>
 ## Mechanisms that need an independent review
@@ -1271,5 +1213,3 @@ Checked by the v0.7 row, or by the row of a later stage that completes them (the
 - A migration; the release and signing workflow (`release`).
 
 Release: v0.1 onward: each review in the stage that completes its mechanism; the v0.7 check of every mechanism outside the record path; the v1.0 check of the record path.
-
-Decides: the "critical areas" section of the earlier code page, R-50 to R-56 (security mechanisms on the list).
