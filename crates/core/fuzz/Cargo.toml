@@ -22,3 +22,10 @@ path = "fuzz_targets/event_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "url_canonical"
+path = "fuzz_targets/url_canonical.rs"
+test = false
+doc = false
+bench = false
