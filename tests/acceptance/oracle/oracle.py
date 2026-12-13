@@ -802,18 +802,17 @@ def life_cycle_before(entries, start, evidence):
             refused = (e[0], e[0])
     return start_state(st, h, o, nfail, run, last, valid, refused)
 
-# The reasons of the relay_state_log rows that no census round writes (docs/spec/census.md#life-cycle): validation,
-# the alias test and re-test, and the user's transitions (`relay alias` writes `operator`; `relay block`, `unblock` and
-# the others write `relay-<command>`, docs/spec/data.md#relays; `import:<id>` from v0.4). Such a row has no round and
-# no round outcome (docs/spec/data.md#postgresql: NULL when no round wrote the row).
-NO_ROUND_REASONS = ("validated", "alias-test", "alias-retest", "operator")
-NO_ROUND_PREFIXES = ("relay-", "import:")
+# The closed list of reasons of a relay_state_log row that no census round wrote (round 0, docs/spec/data.md#relays):
+# validation, the alias test and re-test, `relay block` and `unblock`, `relay alias` (`operator`), a URL of a
+# `[collect] relays` list (`listed`) and an import (`import:<id>`). Such a row also has no round outcome
+# (docs/spec/data.md#postgresql: NULL when no round wrote the row).
+NO_ROUND_REASONS = ("validated", "alias-test", "alias-retest", "relay-block", "relay-unblock", "operator", "listed")
 
 def no_round_row(e):
-    """e: a relay_state_log entry (at, from, to, health, outcome, reason, round) with no round. True when a user
-    transition, a validation or an alias test wrote it; a row of a round rule (reason `round`, `down-7d`,
-    `refused-30d`, or a round outcome) is not one."""
-    return e[4] == "" and (e[5] in NO_ROUND_REASONS or e[5].startswith(NO_ROUND_PREFIXES))
+    """e: a relay_state_log entry (at, from, to, health, outcome, reason, round) with no round. True only when its
+    reason is one of the closed list and it has no round outcome; any other row (reason `round`, `down-7d`,
+    `refused-30d`, another word, or a round outcome) is a census rule hidden behind round 0."""
+    return e[4] == "" and (e[5] in NO_ROUND_REASONS or re.fullmatch(r"import:[0-9]+", e[5]) is not None)
 
 def check_states(opt):
     start = run_start(opt.run)
@@ -977,6 +976,10 @@ def self_test():
     # Rows with no round: only a user transition, a validation or an alias test leaves the relay out.
     assert no_round_row((0, "waiting", "active", "unknown", "", "validated", 0))
     assert no_round_row((0, "active", "blocked", "unknown", "", "relay-block", 0))
+    for why in NO_ROUND_REASONS + ("import:12",):
+        assert no_round_row((0, "active", "active", "unknown", "", why, 0)), why
+    for why in ("relay-add", "relay-other", "import:", "import:x", "Validated", "round", "down-7d", "refused-30d", ""):
+        assert not no_round_row((0, "active", "active", "unknown", "", why, 0)), why
     assert no_round_row((0, "alias", "active", "unknown", "", "alias-retest", 0))
     assert not no_round_row((0, "active", "dormant", "unknown", "", "down-7d", 0)), "a round rule with no round"
     assert not no_round_row((0, "active", "active", "flaky", "failed", "round", 0)), "a round outcome with no round"

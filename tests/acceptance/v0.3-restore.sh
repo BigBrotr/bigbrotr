@@ -20,8 +20,11 @@
 #   setting, no data) before the restore and again after it, before the counts, and starts them before the roles start.
 #   SYSTEM STOP MERGES holds only for tables that exist when it runs (measured on 26.8.59.11), and restore creates the
 #   tables; so the rows that a merge on B collapsed between the restore start and the second stop (system.part_log,
-#   MergeParts: read_rows less rows) count as restored rows of their table and partition, for every table but
-#   `events` (a merge also drops the rows a lightweight delete of the orphans hid, so events is not corrected);
+#   MergeParts: read_rows less rows) are added back as restored rows of their table and partition, so a merge of
+#   restored parts is not a loss (docs/EXIT.md#v0.3 row 5; from the restore start: the parts restore attaches can
+#   merge before it ends); for every table but `events`: there a merge also drops the rows that the lightweight
+#   delete of the orphans hid, so read_rows less rows would count the orphans again; `events` keeps its rule
+#   (each partition at most its rows, the total equal to the rows less `orphans_removed`);
 # - `doctor` exits 0 on B;
 # - collect fetches the gap: 10 minutes after B starts, B holds sightings of this installation (src 0) of events with
 #   created_at between the end of the backup and the start of the restore, of a history method (`req` or `neg`, or
