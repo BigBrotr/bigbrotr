@@ -1,10 +1,10 @@
 # The product design specimen
 
-One direction for the design of BigBrotr itself: how the product looks on every surface, and how it is named and shaped below the surface. It is shown at real depth for a small set of cases. The owner approved the direction. Stage 2 builds the full system in it; its first part repaired the craft of these pages and added the checks that keep a class of defect from coming back.
+One direction for the design of BigBrotr itself: how the product looks on every surface, and how it is named and shaped below the surface. It is shown at real depth for a small set of cases. Stage 2 builds the full system in this direction; its first part repaired the craft of these pages and added the checks that keep a class of defect from coming back.
 
 Browse the pages on the site: https://bigbrotr.github.io/bigbrotr/study/
 
-The rules, the decisions with what was rejected, and the critique of the earlier material are in [`SPEC.md`](SPEC.md). Every number on the pages is a mockup unless it is marked measured.
+The rules, the decisions with what was rejected, and where the design strains are in [`SPEC.md`](SPEC.md). Every number on the pages is a mockup unless it is marked measured.
 
 ![The cover of the specimen](screens/study-index-cover-light.webp)
 
@@ -26,7 +26,7 @@ BigBrotr watches what is in plain sight and shows it plainly: it says what it sa
 
 | Page | What it settles |
 |---|---|
-| [`index.html`](index.html) | The overview: the direction, the rules, one fact on every surface, the questions for the owner |
+| [`index.html`](index.html) | The overview: the direction, the rules, one fact on every surface, the pages |
 | [`foundations.html`](foundations.html) | The mark redrawn, the wordmark, colour with measured contrast, type, the lens and the marks, space and lines, the base components, tone |
 | [`terminal.html`](terminal.html) | What the `bigbrotr` command prints: sessions in colour, without colour and in ASCII; an error and a refusal; output for scripts; the rules |
 | [`web.html`](web.html) | The catalogue of every route of the web interface, with its files (`product/`) and the state each shows; the key pages at 390 and 1400 px, light and dark; the page rules |

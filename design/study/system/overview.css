@@ -18,16 +18,6 @@ table.one-name td { vertical-align: top; }
 /* a short sample in a cell: it wraps, so the cell is never a second scroll box inside the table */
 table.one-name pre { margin: 0; background: none; padding: 0; border: 0; color: inherit; font-size: var(--text-md); line-height: var(--lh-md); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.questions { list-style: none; padding: 0; margin: var(--s-3) 0 0; }
-.questions > li { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; display: grid; grid-template-columns: 2.2em minmax(0, 1fr); }
-.questions > li:last-child { border-bottom: var(--hair) solid var(--line); }
-.questions .q { font-family: var(--font-mono); color: var(--muted); }
-.questions h4 { margin: 0 0 var(--s-1); font-size: var(--text-lg); line-height: var(--lh-lg); }
-.questions p { max-width: var(--measure); color: var(--ink-2); }
-.questions .star { color: var(--ink); font-weight: 650; }
-/* the star is in ink: violet means a link, the focus or the selected thing */
-.questions .star::before { content: "★ "; }
-
 /* the system at a glance: one stage per theme */
 .glance > .g-row { padding: var(--s-3) 0; border-top: var(--hair) solid var(--line); }
 .glance > .g-row:first-of-type { border-top: 0; padding-top: 0; }

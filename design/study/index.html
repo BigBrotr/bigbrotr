@@ -30,7 +30,7 @@
       <p class="over">BigBrotr specimen&nbsp;· overview</p>
       <h1>It says what it saw. And what it did not.</h1>
       <p class="lede">BigBrotr watches what is in plain sight on Nostr and shows it plainly: which relay had which event, first seen when, and how it knows. Where it did not look, it says so. It never draws unknown as zero.</p>
-      <p class="lede">This specimen is one direction for the whole product, not for the site that shows the plan: how it looks on the terminal, on the web and in charts, and how it is named and shaped in the command line, the API, SQL, the configuration, the metrics and the code. It is shown at real depth for a small set of cases. The owner approved the direction, and the full system is built from it.</p>
+      <p class="lede">This specimen is one direction for the whole product, not for the site that shows the plan: how it looks on the terminal, on the web and in charts, and how it is named and shaped in the command line, the API, SQL, the configuration, the metrics and the code. It is shown at real depth for a small set of cases. The full system is built from it.</p>
     </div>
     <img class="cover-mark" src="system/mark/mark.svg" alt="The BigBrotr mark: an ostrich with a camera on its head">
   </div>
@@ -250,27 +250,7 @@ pub enum Method { Live, Req, Neg, Import }</pre></td><td data-label="Rule">A typ
       <a class="card-link" href="docs.html"><b>Documents and API</b><span>A page of the documents site, the API reference, the error types, the API as a person sees it, and the README.</span></a>
       <a class="card-link" href="names.html"><b>Names and interfaces</b><span>The vocabulary and the grammar of the command line, the HTTP API, the SQL views, the configuration, the metrics and logs, and the Rust code.</span></a>
     </div>
-    <p class="note">The rules behind these pages, the decisions with what was rejected, the critique of the earlier material and where the design strains are in <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md">the written spec</a>.</p>
-  </section>
-
-  <section class="sec" id="questions">
-    <h2><span class="n">5</span>What the owner decides</h2>
-    <p class="lede">The direction is approved. The questions below stay open until they are answered. The recommended answer has a star.</p>
-<!-- questions -->
-    <ol class="questions">
-      <li><span class="q">01</span><div><h4>The direction</h4><p>Answered: approved. The record, the lens as the state sign, the source line, one violet, rules instead of boxes.</p></div></li>
-      <li><span class="q">02</span><div><h4>The mark</h4><p>Answered: the hood and the lens follow the original drawing. Open: approve the new front of the camera and the crop of the favicon on <a href="foundations.html#camera-front">the foundations page</a>.</p></div></li>
-      <li><span class="q">03</span><div><h4>The typefaces</h4><p><span class="star">Atkinson Hyperlegible Next and Iosevka Fixed.</span> Or a wider mono (0.6 em): easier in long text, but a full event id no longer fits a table row or a phone.</p></div></li>
-      <li><span class="q">04</span><div><h4>Values as stored</h4><p>Answered by the specification: <code>not_asked</code> and <code>refused_size</code> are written exactly, on every surface; a sentence for people may use plain words.</p></div></li>
-      <li><span class="q">05</span><div><h4>Absence</h4><p>Answered by the specification: <code>absent</code> only with a history or audit session that ended <code>ok</code> over <code>created_at</code>, or a recorded removal; a fresh event is mostly <code>unknown</code>, with its reason.</p></div></li>
-      <li><span class="q">06</span><div><h4>Relay life cycle</h4><p>Answered by the specification: two fields, <code>state</code> (active, dormant, alias, blocked) and <code>health</code> (up, flaky, down, unknown). A candidate is not a relay.</p></div></li>
-      <li><span class="q">07</span><div><h4>Presets of init</h4><p>Answered by the specification: no presets. <code>init</code> asks four questions, and the defaults are one set, safe on the smallest supported machine.</p></div></li>
-      <li><span class="q">08</span><div><h4>Exit codes</h4><p><span class="star"><code>4</code> for not found; a <code>doctor</code> warning exits <code>0</code>, and <code>--strict</code> makes it <code>3</code>.</span></p></div></li>
-      <li><span class="q">09</span><div><h4>Theme</h4><p><span class="star">Follow the system, no switch, the bar always night.</span> Or a switch in the bar, which needs a cookie or a script.</p></div></li>
-      <li><span class="q">10</span><div><h4>The full system</h4><p>Every route of the web interface is drawn from one template per route, so pages cannot drift: the <a href="web.html#routes">route catalogue</a> lists each route, its files and their states.</p></div></li>
-    </ol>
-    <p class="note">The <a href="names.html#open">names page</a> has 3 more open points that the specification leaves open, each with its recommendation. Where the design strains and what is not verified: <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md#15-where-the-design-strains-and-what-is-not-verified">the written spec, section 15</a>.</p>
-<!-- /questions -->
+    <p class="note">The rules behind these pages and the decisions with what was rejected are in <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md">the written spec</a>. Where the design strains and what is not verified: <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md#14-where-the-design-strains-and-what-is-not-verified">the written spec, section 14</a>.</p>
   </section>
 
   <footer class="foot"><span>BigBrotr product design&nbsp;· specimen&nbsp;· every number is a mockup unless it is marked measured&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/design/study/SPEC.md">the written spec</a></span><span><a href="foundations.html">Foundations →</a></span></footer>
