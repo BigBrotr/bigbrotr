@@ -21,8 +21,11 @@
 #   fingerprint over id, relay address, method and first_seen, and every sightings row of both names a relay that
 #   bigbrotr.relays holds (no row left out of the join);
 # - the same bb.* counts: bb.event and bb.sighting count the same rows on A and B. An import writes only events,
-#   sightings and registry rows (docs/spec/data.md#import), so the views over the other tables (sessions, checks) of
-#   B are empty by design; the script prints every scan view of both for the record;
+#   sightings, the imports row and registry rows (docs/spec/data.md#import): every other record table that the folder
+#   carries (the tables of the manifest less events, sightings and relays, and sessions, checks, docs, transitions,
+#   retention and samples of data.md#import), where B has it as a MergeTree table not on storage_policy 'derived',
+#   has 0 rows on B (own SQL; B never ran collect or census; sessions must be among them). The script prints every
+#   scan view of both for the record;
 # - sig equal on every event row: the fingerprint over (id, sig) is equal, and B has no event row whose sig differs
 #   from the sig of the same id in the Parquet files (DuckDB), and that join finds every event of B;
 # - two exports of the same cut have equal file lists and checksums: the same relative paths, the same SHA256SUMS, and
@@ -145,6 +148,19 @@ for v in event sighting; do
   nb=$(ch "$b" "SELECT count() FROM bb.$v") || acc_fail "cannot count bb.$v on B"
   [ "$na" = "$nb" ] || acc_fail "bb.$v counts $na rows on A and $nb on B"
 done
+# An import writes only events, sightings, the imports row and the registry rows (data.md#import, "nothing else"). B
+# never ran collect or census, so every other record table that the folder carries is empty on B.
+list=$( (jq -r '.tables | keys[]' "$e1/MANIFEST.json"; printf '%s\n' sessions checks docs transitions retention samples) | sort -u \
+  | grep -vx -e events -e sightings -e relays | sed "s/.*/'&'/" | paste -sd , -)
+held=$(ch "$b" "SELECT name FROM system.tables WHERE database = 'bigbrotr' AND name IN ($list)
+                AND engine LIKE '%MergeTree' AND storage_policy != 'derived' ORDER BY name") \
+  || acc_fail "cannot list the record tables of B"
+echo "$held" | grep -qx sessions || acc_fail "B has no record table bigbrotr.sessions, so the import's other tables cannot be checked"
+for t in $held; do
+  n=$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\`") || acc_fail "cannot count bigbrotr.$t on B"
+  [ "$n" = 0 ] || acc_fail "the import wrote $n rows into bigbrotr.$t of B: an import writes only events, sightings and registry rows"
+done
+echo "$ACC_NAME: the import wrote nothing into the other record tables of B: $(echo "$held" | paste -sd ' ' -)"
 bb_counts "$a" > "$a/counts.txt"; bb_counts "$b" > "$b/counts.txt"
 paste "$a/counts.txt" "$b/counts.txt" | sed "s/^/$ACC_NAME: A and B: /"
 echo "$ACC_NAME: import into an empty installation: same events and sightings, sig equal on every row, same bb.event and bb.sighting counts"
