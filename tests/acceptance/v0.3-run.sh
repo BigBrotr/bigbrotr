@@ -37,7 +37,9 @@
 #   10-minute interval that starts with history work left (status/1 `relays.history_done` below `relays.history`, or
 #   `governor.wanted` above 0), the history and audit bytes of collect (counter bb_net_bytes_received_total, every
 #   method but live; `bandwidth` limits both) are >= 0.9 x `[resources] bandwidth` of STAGING/bigbrotr.toml
-#   (default 5MB/s), or `roles.collect.bottleneck` names a stage (neither `none` nor `bandwidth`); a missed sample
+#   (default 5MB/s), or `roles.collect.bottleneck` names a stage: a name of the STAGE column of `status --stages`
+#   (sockets, hosts, permits, admission, dedupe, writer, chain, engine, wanted, derived); `none`, `bandwidth`, an
+#   empty or any other value names no stage; a missed sample
 #   fails the interval: a failed scrape of the counter at either end, or a status sample at its start without the
 #   history work values; the run needs 7 samples, one each 10 minutes;
 # - each fired alert has its fix: every alert in status/1 has its `fix`; every alert_state row firing, or with since
@@ -223,13 +225,15 @@ if [ -s "$RUN_LOG/disk.bad" ]; then head -n 5 "$RUN_LOG/disk.bad" >&2; acc_fail 
 bw=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^ *bandwidth *=/ { print; exit }' "$STAGING/bigbrotr.toml" \
   | sed -n 's/^ *bandwidth *= *"\([0-9.]*\) *\([KMG]\)B\/s".*/\1 \2/p')
 bw=$(echo "${bw:-5 M}" | awk '{ print $1 * ($2 == "K" ? 1e3 : $2 == "G" ? 1e9 : 1e6) }')
-awk -F '\t' -v bw="$bw" 'NR > 1 && left == "x" { printf "the interval from %d starts with no status sample of the history work\n", t; bad = 1 }
+# The STAGE column of `status --stages` in docs/spec/flow.md#status.
+stages='^(sockets|hosts|permits|admission|dedupe|writer|chain|engine|wanted|derived)$'
+awk -F '\t' -v bw="$bw" -v stages="$stages" 'NR > 1 && left == "x" { printf "the interval from %d starts with no status sample of the history work\n", t; bad = 1 }
   NR > 1 && left == "true" && (b !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) {
     printf "the interval from %d has no history bytes sample at its start or end (a failed scrape of collect)\n", t; bad = 1 }
   NR > 1 && left == "true" && b ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
     rate = ($2 - b) / ($1 - t)
-    if (rate < 0.9 * bw && (neck == "none" || neck == "bandwidth" || neck == "missing")) {
-      printf "history %.1f MB/s from %d, under 90%% of %.1f MB/s, and roles.collect.bottleneck %s names no stage\n", rate / 1e6, t, bw / 1e6, neck; bad = 1 } }
+    if (rate < 0.9 * bw && neck !~ stages) {
+      printf "history %.1f MB/s from %d, under 90%% of %.1f MB/s, and roles.collect.bottleneck \"%s\" names no stage\n", rate / 1e6, t, bw / 1e6, neck; bad = 1 } }
   { t = $1; b = $2; left = $3; neck = $4 }
   END { if (NR < 7) { printf "%d history samples, want one each 10 minutes for 65 minutes (7)\n", NR; bad = 1 } exit bad }' "$RUN_LOG/history.tsv" \
   || acc_fail "history under 90% of bandwidth while work was left, with no stage named, or a history sample missed"

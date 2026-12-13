@@ -4,7 +4,9 @@
 # docs/spec/code.md#load-report:
 # - each of rows 1, 3, 4 and 7 passes its values of docs/EXIT.md#load-test, but row 3's history range is read as
 #   90% to 105% of the `bandwidth` of the 6GB `bigbrotr.toml` of the run (18 to 21 MB/s at 20 MB/s), from
-#   `setup.bandwidth` of the report (a number of bytes per second, or a size such as "5MB/s"; MB is 10^6 B);
+#   `setup.bandwidth_bytes_s` of the report (bytes per second; MB is 10^6 B);
+# - load test row 0 (completeness) passes after each step of row 1 (1 x and 10 x) and during each of rows 3, 4 and 7:
+#   `missing` 0 and `extra` 0 (docs/spec/code.md#load-report);
 # - collector memory, last 10 min at most 1.1 x the 10 min before (`small` `collector_memory_last_previous`);
 # - `oom_kill` 0 for collect and ClickHouse.
 # The script reads the newest report.json of `tests/load/run --memory 6GB --relays seeds:20 --rows 1,3,4,7` with the
@@ -20,11 +22,17 @@ f=$(report loadtest "--memory 6GB --relays seeds:20 --rows 1,3,4,7")
 { [ "$(jq -r .setup.memory "$f")" = 6GB ] && [ "$(jq -r .setup.relays "$f")" = 20 ]; } \
   || acc_fail "$f: setup is not memory 6GB with 20 relays"
 m() { measure "$f" "$@"; }
-bw=$(jq -r '.setup.bandwidth // empty | tostring' "$f" | awk '
-  /^[0-9.]+$/ { print $1 / 1e6; exit }
-  match($0, /^[0-9.]+ *[KMG]B\/s$/) { n = $0 + 0; u = $0; sub(/^[0-9. ]+/, "", u)
-    print n * (u ~ /^K/ ? 1e-3 : u ~ /^G/ ? 1e3 : 1); exit }')
-[ -n "$bw" ] || acc_fail "$f: setup.bandwidth is missing or not a rate: row 3's history range is a share of the bandwidth of the 6GB bigbrotr.toml"
+bw=$(jq -r '.setup.bandwidth_bytes_s // empty' "$f" | awk '/^[0-9.]+$/ { print $1 / 1e6 }')
+[ -n "$bw" ] || acc_fail "$f: setup.bandwidth_bytes_s is missing or not a number: row 3's history range is a share of the bandwidth of the 6GB bigbrotr.toml"
+# Row 0 after each step of row 1 and during rows 3, 4 and 7
+for s in 1 10; do
+  check "$(m 0 missing step "$s")" == 0 "row 0 at step $s: missing"
+  check "$(m 0 extra step "$s")" == 0 "row 0 at step $s: extra"
+done
+for r in 3 4 7; do
+  check "$(m 0 missing during "$r")" == 0 "row 0 during row $r: missing"
+  check "$(m 0 extra during "$r")" == 0 "row 0 during row $r: extra"
+done
 check "$(m 1 collector_cores step 1)" "<=" 1 "row 1 at 1 x: collector cores"
 check "$(m 1 clickhouse_cores step 1)" "<=" 2 "row 1 at 1 x: ClickHouse cores"
 check "$(m 1 live_p95_s step 10)" "<=" 5 "row 1 at 10 x: live p95 s"

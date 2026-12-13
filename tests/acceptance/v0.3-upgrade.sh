@@ -6,7 +6,8 @@
 #      `online` test migration (CI artefact `candidate-next`), config env, migrate --plan, docker compose up -d, doctor;
 #   3. the documented rollback (docs/spec/deploy.md#restore): docker compose down, the kept compose.yaml.<old>, a new
 #      data folder (BIGBROTR_DATA=./data-rollback), config env, the engines, `restore` of the backup tagged pre-<new>,
-#      docker compose up -d, doctor.
+#      docker compose up -d, doctor. For a candidate build the tag drops the suffix (docs/spec/cli.md#upgrade):
+#      `0.4.0-next` takes the backup `pre-0.4.0`.
 # Pass: each step took effect: after the upgrade the first line of compose.yaml names the version of candidate-next,
 # every running BigBrotr service runs its image, `bigbrotr --version` prints that version and the ClickHouse ledger
 # holds tests/upgrade/probe.sql of the commit under test (by its sha256); after the rollback the first line names the
@@ -82,18 +83,19 @@ bb_counts "$a" > "$a/counts.upgrade"
 same "after the upgrade" "$a/counts.upgrade" || exit 1
 echo "$ACC_NAME: upgrade $old -> $new: doctor 0, bb counts equal"
 
-id=$(bb "$a" backup list --json | jq -r --arg t "pre-$new" '[.items[] | select(.tag == $t)][0].id // empty')
-test -n "$id" || acc_fail "no backup tagged pre-$new"
+pre=pre-${new%-next}
+id=$(bb "$a" backup list --json | jq -r --arg t "$pre" '[.items[] | select(.tag == $t)][0].id // empty')
+test -n "$id" || acc_fail "no backup tagged $pre"
 (cd "$a" && docker compose down > /dev/null 2>&1)
 mv "$a/compose.yaml.$old" "$a/compose.yaml"
 sed -i 's|^BIGBROTR_DATA=.*|BIGBROTR_DATA=./data-rollback|' "$a/.env"
 bb "$a" config env > /dev/null || acc_fail "config env for the rollback failed"
 { (cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1); } || acc_fail "the engines of the rollback did not start"
-bb "$a" restore "pre-$new" --confirm="$id" > "$a/restore.out" || acc_fail "restore pre-$new exited $?"
+bb "$a" restore "$pre" --confirm="$id" > "$a/restore.out" || acc_fail "restore $pre exited $?"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the rollback failed"
 bb "$a" doctor > "$a/doctor-rollback.out" || acc_fail "doctor after the rollback exited $? (want 0)"
 runs "$old" "$old_image" "after the rollback"
 ledger_equal "$a"
 bb_counts "$a" > "$a/counts.rollback"
 same "after the rollback" "$a/counts.rollback" || exit 1
-echo "$ACC_NAME: rollback to $old from backup $id (pre-$new): doctor 0, bb counts equal"
+echo "$ACC_NAME: rollback to $old from backup $id ($pre): doctor 0, bb counts equal"

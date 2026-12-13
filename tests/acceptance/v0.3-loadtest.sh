@@ -5,6 +5,8 @@
 # - row 7, ClickHouse data on an 8 GiB volume: credit 0 within 2 ticks (`credit_zero_ticks` <= 2); the guard closes
 #   each live subscription (`live_held_at_guard` 0); 0 rejected inserts (`inserts_rejected`); `prune --before` frees
 #   space (`prune_freed_bytes` > 0); resume under 60 s (`resume_s` < 60); gaps return as `req` (`gaps_not_req` 0).
+# - load test row 0 (completeness) passes during each of rows 6 and 7: `missing` 0 and `extra` 0
+#   (docs/spec/code.md#load-report).
 # The script reads the newest report.json of `tests/load/run --rows 6,7` with the code under test (tools/longrun job
 # `loadtest`), else it runs the harness now.
 # Tools: jq, git.
@@ -16,6 +18,10 @@ need jq git
 f=$(report loadtest "--rows 6,7")
 [ "$(jq -r .format "$f")" = loadtest/1 ] || acc_fail "$f is not loadtest/1"
 m() { measure "$f" "$@"; }
+for r in 6 7; do
+  check "$(m 0 missing during "$r")" == 0 "row 0 during row $r: missing"
+  check "$(m 0 extra during "$r")" == 0 "row 0 during row $r: extra"
+done
 check "$(m 6 live_p95_s)" "<=" 5 "row 6: live p95 s during the id_index rebuild at 10 x live"
 check "$(m 7 credit_zero_ticks)" "<=" 2 "row 7: ticks to credit 0"
 check "$(m 7 live_held_at_guard)" == 0 "row 7: live subscriptions the guard did not close"

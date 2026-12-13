@@ -14,9 +14,12 @@
 # 3. none in `fail`: collect stopped until status/1 says `fail` (RoleDown), then 10 minutes in `fail`: 0 GETs;
 # 4. none after `docker compose stop`: 10 minutes after it, 0 requests of any kind;
 # 5. notify_url gets `firing` and `resolved` for BackupLate, by a drill on this installation: after a backup the
-#    script sets `ended` of the newest `done` job row `backup` 27 h back with its own SQL, so the rule (last successful
-#    backup over 26 h, docs/spec/flow.md#alerts) holds; the firing body is a bigbrotr.notify/1 document with its
-#    verdict, instance, version, since, value, fix and doc; then the script puts the row back and the alert resolves.
+#    script sets `ended` of every `done` job row `backup` of the last 27 h 27 h back with its own SQL (maintain makes
+#    its own daily backups, so there can be more than one), and checks with its own SQL that the newest `done` backup
+#    row ended more than 26 h ago, so the rule (last successful backup over 26 h, docs/spec/flow.md#alerts) holds (a
+#    backup that ends meanwhile is set back too, at most 3 passes); the firing body is a bigbrotr.notify/1 document
+#    with its verdict, instance, version, since, value, fix and doc; then the script puts every row back and the alert
+#    resolves.
 #    The product has no switch for it. Each body is awaited for 10 min at most (the rules run on the 30 s tick).
 # Tools: docker, docker compose, jq, curl, tcpdump, nsenter, sudo, awk.
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
@@ -135,16 +138,32 @@ n=$(count "$s0" "$s1" . .)
 echo "$ACC_NAME: 0 requests in 10 minutes after docker compose stop"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the stop failed"
 
-# 5. BackupLate by a drill (docs/EXIT.md#v0.3 row 15): a backup, then the script sets `ended` of the newest `done`
-#    `backup` job row 27 h back with its own SQL (the rule reads it: docs/spec/flow.md#alerts), waits for the firing
-#    body, puts the row back and waits for the resolved body.
+# 5. BackupLate by a drill (docs/EXIT.md#v0.3 row 15): a backup, then the script sets `ended` of every `done` `backup`
+#    job row of the last 27 h 27 h back with its own SQL (the rule reads the newest: docs/spec/flow.md#alerts), checks
+#    that the newest `done` backup row ended more than 26 h ago, waits for the firing body, puts the rows back and
+#    waits for the resolved body. drill.rows keeps "<id> <ended>" of each row set back.
 bb "$a" backup run > /dev/null || acc_fail "backup run exited $?"
-row=$(pg "$a" "SELECT id, ended FROM job WHERE name = 'backup' AND state = 'done' ORDER BY ended DESC LIMIT 1")
-job=${row%% *}; ended=${row#* }
-{ [ -n "$job" ] && [ "$job" != "$row" ]; } || acc_fail "backup run left no done job row 'backup' (docs/spec/data.md#postgresql)"
-restore_row() { pg "$a" "UPDATE job SET ended = '$ended'::timestamptz WHERE id = $job" > /dev/null; }
-trap 'restore_row || true; cleanup' EXIT
-pg "$a" "UPDATE job SET ended = ended - interval '27 hours' WHERE id = $job" > /dev/null || acc_fail "the drill could not set the backup job row back"
+: > "$a/drill.rows"
+restore_rows() {
+  while read -r j e; do pg "$a" "UPDATE job SET ended = '$e'::timestamptz WHERE id = $j" > /dev/null || return 1; done < "$a/drill.rows"
+}
+trap 'restore_rows || true; cleanup' EXIT
+k=0
+while :; do
+  pg "$a" "SELECT id, ended FROM job WHERE name = 'backup' AND state = 'done' AND ended > now() - interval '27 hours'
+           ORDER BY id" > "$a/drill.new" || acc_fail "the backup job rows cannot be read"
+  [ -s "$a/drill.rows" ] || [ -s "$a/drill.new" ] || acc_fail "backup run left no done job row 'backup' (docs/spec/data.md#postgresql)"
+  cat "$a/drill.new" >> "$a/drill.rows"
+  ids=$(awk '{ print $1 }' "$a/drill.new" | paste -sd, -)
+  if [ -n "$ids" ]; then
+    pg "$a" "UPDATE job SET ended = ended - interval '27 hours' WHERE id IN ($ids)" > /dev/null || acc_fail "the drill could not set the backup job rows back"
+  fi
+  late=$(pg "$a" "SELECT coalesce(max(ended) < now() - interval '26 hours', false) FROM job WHERE name = 'backup' AND state = 'done'") \
+    || acc_fail "the backup job rows cannot be read"
+  [ "$late" = t ] && break
+  k=$((k + 1)); [ "$k" -lt 3 ] || acc_fail "after 3 passes the newest done backup job row still ended less than 26 h ago"
+done
+echo "$ACC_NAME: $(grep -c . "$a/drill.rows") done backup job rows set 27 h back; the newest ended more than 26 h ago"
 notified() {  # notified TYPE SECONDS: the first bigbrotr.notify/1 body of BackupLate with that type, within SECONDS
   end=$(($(date +%s) + $2))
   while [ "$(date +%s)" -lt "$end" ]; do
@@ -155,11 +174,11 @@ notified() {  # notified TYPE SECONDS: the first bigbrotr.notify/1 body of Backu
   done
   return 1
 }
-fired=$(notified firing 600) || acc_fail "notify_url got no firing BackupLate within 10 min of the backup row set 27 h back"
+fired=$(notified firing 600) || acc_fail "notify_url got no firing BackupLate within 10 min of the backup rows set 27 h back"
 echo "$fired" | jq -e '(.verdict | IN("warn", "fail")) and (.instance | length) > 0 and (.bigbrotr | length) > 0
   and (.since | length) > 0 and (.value | length) > 0 and (.fix | length) > 0 and (.doc | length) > 0' > /dev/null \
   || acc_fail "the firing BackupLate body is not a full bigbrotr.notify/1 document"
-restore_row || acc_fail "the drill could not put the backup job row back"
+restore_rows || acc_fail "the drill could not put the backup job rows back"
 trap cleanup EXIT
-notified resolved 600 > /dev/null || acc_fail "notify_url got no resolved BackupLate within 10 min of the backup row put back"
+notified resolved 600 > /dev/null || acc_fail "notify_url got no resolved BackupLate within 10 min of the backup rows put back"
 echo "$ACC_NAME: notify_url got firing and resolved for BackupLate"

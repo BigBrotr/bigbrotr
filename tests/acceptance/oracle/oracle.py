@@ -38,7 +38,8 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           file computes again from the `rounds` and `checks` rows (census and collect writers, `live` rows included),
           with the rules of docs/spec/census.md#life-cycle and #health-evidence: health changes, down-7d,
           refused-30d and the return of a dormant relay included (see judge_relay for each reading of the rules). A
-          relay with a transition of the user in the run is left out and counted.
+          relay with a transition of the user, a validation or an alias test in the run is left out and counted; a
+          row with no round and any other reason (or a round outcome) is a difference.
   software                                                  for each relay URL on stdin: its software family
   self-test                                                 the id, signature, serializer and judging vectors, offline
 """
@@ -801,6 +802,19 @@ def life_cycle_before(entries, start, evidence):
             refused = (e[0], e[0])
     return start_state(st, h, o, nfail, run, last, valid, refused)
 
+# The reasons of the relay_state_log rows that no census round writes (docs/spec/census.md#life-cycle): validation,
+# the alias test and re-test, and the user's transitions (`relay alias` writes `operator`; `relay block`, `unblock` and
+# the others write `relay-<command>`, docs/spec/data.md#relays; `import:<id>` from v0.4). Such a row has no round and
+# no round outcome (docs/spec/data.md#postgresql: NULL when no round wrote the row).
+NO_ROUND_REASONS = ("validated", "alias-test", "alias-retest", "operator")
+NO_ROUND_PREFIXES = ("relay-", "import:")
+
+def no_round_row(e):
+    """e: a relay_state_log entry (at, from, to, health, outcome, reason, round) with no round. True when a user
+    transition, a validation or an alias test wrote it; a row of a round rule (reason `round`, `down-7d`,
+    `refused-30d`, or a round outcome) is not one."""
+    return e[4] == "" and (e[5] in NO_ROUND_REASONS or e[5].startswith(NO_ROUND_PREFIXES))
+
 def check_states(opt):
     start = run_start(opt.run)
     rounds_all = [(int(r), int(a), int(b), st) for r, a, b, st in sql(
@@ -857,8 +871,14 @@ def check_states(opt):
         else:
             nostart += 1
             continue
+        odd = [e for e in during if e[6] == 0 and not no_round_row(e)]
+        if odd:
+            # A row with no round that no user transition, validation or alias test writes: a round rule wrote it
+            # without its round, so it cannot be judged, and it counts as a difference.
+            bad.append((relay, [(0, e[2], e[3], e[4], e[5]) for e in odd], ["a row of a round rule with no round"]))
+            continue
         if any(e[6] == 0 for e in during):
-            user += 1   # a transition of the user in the run (relay add, block, unblock): no rule of a round computes it
+            user += 1   # a transition of the user in the run, a validation or an alias test: no rule of a round computes it
             continue
         want = [(e[6], e[2], e[3], e[4], e[5] if e[2] == "dormant" and e[1] == "active" else "") for e in during]
         judged += 1
@@ -872,7 +892,8 @@ def check_states(opt):
             got = judge_relay(rounds, rows.get(relay, []), st0)
             bad.append((relay, want, got[0] if got else []))
     print("oracle states: %d census rounds since RUN_START (%d unknown); %d relays judged, state changes judged: %s; left "
-          "out: %d with a transition of the user in the run, %d with no state before RUN_START; %d differ"
+          "out: %d with a transition of the user, a validation or an alias test in the run, %d with no state before "
+          "RUN_START; %d differ"
           % (len(rounds), sum(r[3] == "unknown" for r in rounds), judged,
              ", ".join("%s %d" % kv for kv in sorted(changes.items())) or "none", user, nostart, len(bad)))
     for relay, want, got in bad[:20]:
@@ -953,6 +974,13 @@ def self_test():
     b503 = [row("open", 1210000, 5, 1, status="fail", reason="http", http=503, sockets=2)]
     assert jr(rds[4:5], b503, "up", "answered", 0, 1000000) == [(5, "up", "limited")], "503 with a socket: limited"
     assert jr(rds[4:5], b503, "up", "answered", 0, None) == [(5, "flaky", "failed")], "503 after 7 days: failed"
+    # Rows with no round: only a user transition, a validation or an alias test leaves the relay out.
+    assert no_round_row((0, "waiting", "active", "unknown", "", "validated", 0))
+    assert no_round_row((0, "active", "blocked", "unknown", "", "relay-block", 0))
+    assert no_round_row((0, "alias", "active", "unknown", "", "alias-retest", 0))
+    assert not no_round_row((0, "active", "dormant", "unknown", "", "down-7d", 0)), "a round rule with no round"
+    assert not no_round_row((0, "active", "active", "flaky", "failed", "round", 0)), "a round outcome with no round"
+    assert not no_round_row((0, "active", "active", "up", "", "", 0)), "no reason"
     # In a row (docs/spec/census.md#life-cycle): a limited round ends the run toward down, a refused round does not.
     r3 = rds[3:5] + [(6, 1500000, 1800000, "ok")]
     c = lambda at, rnd, **k: row("open", at, rnd, 1, status="fail", **k)
