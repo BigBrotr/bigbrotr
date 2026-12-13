@@ -4,12 +4,14 @@
 # `migrate` of this build on that database: exit 2, nothing written, and one line of its message names the rebuild with
 # the words BIGBROTR_DATA and delete (docs/spec/deploy.md#upgrade).
 # Install A: `release_build v0.6.0`, `init --yes --relays seeds:20 --since none`, `up` of lib.sh (every service, with
-# --wait), then 600 s of collect counted from there, at least one sighting written in them (the script's own SQL), then
+# --wait), then 600 s of collect counted from there: the same collect container runs at the end with the same
+# RestartCount as at the start, and at least one sighting is written in them (the script's own SQL); then
 # `docker compose down`.
 # Install B: the CI artefact `candidate`, `init --yes` (so its bigbrotr.toml is the one of this build), with the data
 # folder (BIGBROTR_DATA) and the engine secrets of A, as an operator moves an installation; only its two engines start.
 # Before `migrate`: nothing of A runs and only clickhouse and postgres of B run (every other service in any state).
-# `migrate` is the Compose service of B (run_migrate of lib.sh, at most 1,800 s).
+# `migrate` is the Compose service of B (run_migrate of lib.sh, at most 1,800 s); it never recreates an engine: the
+# container ids of clickhouse and postgres are the same before and after it.
 # Nothing written (docs/EXIT.md#upgrades): `quiesce` of lib.sh (background merges stopped, none running), `snapshot`
 # before; after `migrate`, wait until no other PostgreSQL client session is left (the roles are stopped, so it is the
 # session of migrate) and 2 s for its counters, `quiesce` again, `snapshot` after; the two are equal.
@@ -30,7 +32,16 @@ trap down_all EXIT
 install v07-u2-old --relays seeds:20 --since none; a=$DIR
 up "$a"
 start=$(($(date +%s) * 1000))
+# collect_state DIR: the container id and RestartCount of its running collect, or nothing when collect does not run.
+collect_state() {
+  c=$(cd "$1" && docker compose ps -q --status running collect)
+  [ -z "$c" ] || docker inspect -f '{{.Id}} {{.RestartCount}}' "$c"
+}
+c0=$(collect_state "$a")
+[ -n "$c0" ] || acc_fail "collect of the $PREV_TAG install does not run after up"
 sleep "$COLLECT_S"
+c1=$(collect_state "$a")
+[ "$c1" = "$c0" ] || acc_fail "collect of the $PREV_TAG install did not run for $COLLECT_S s without a restart: '$c0' at start, '$c1' at end"
 n=$(ch "$a" "SELECT count() FROM bigbrotr.sightings WHERE first_seen >= fromUnixTimestamp64Milli(toInt64($start))") \
   || acc_fail "cannot read bigbrotr.sightings of the $PREV_TAG install"
 [ "$n" -gt 0 ] || acc_fail "the $PREV_TAG install wrote no sighting in $COLLECT_S s of collect: no database to refuse"
@@ -47,11 +58,18 @@ ra=$(cd "$a" && docker compose ps -q --status running)
 [ -z "$ra" ] || acc_fail "a container of the $PREV_TAG install still runs"
 rb=$(cd "$b" && docker compose ps --services --status running | sort | tr '\n' ' ')
 [ "$rb" = "clickhouse postgres " ] || acc_fail "services running before migrate: '$rb', want only clickhouse and postgres"
+engines() { (cd "$1" && docker compose ps -q clickhouse && docker compose ps -q postgres) | tr '\n' ' '; }
+e0=$(engines "$b")
 quiesce "$b"
 snapshot "$b" > "$b/before.tsv"
 code=0; run_migrate "$b" > "$b/migrate.log" || code=$?
+e1=$(engines "$b")
+[ "$e1" = "$e0" ] || acc_fail "the engine containers changed during migrate: '$e0' before, '$e1' after"
 i=0
-while [ "$(pg "$b" "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()")" != 0 ]; do
+while :; do
+  n=$(pg "$b" "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()") \
+    || acc_fail "pg_stat_activity cannot be read after migrate"
+  [ "$n" != 0 ] || break
   i=$((i + 1)); [ $i -le 60 ] || acc_fail "a PostgreSQL session of migrate is still open 60 s after it ended"
   sleep 1
 done
