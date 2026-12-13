@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::cli::Style;
 use crate::config::{Finding, gb};
-use crate::doc::{ConfigCheckDoc, ProblemDoc};
+use crate::doc::{ConfigCheckDoc, ProblemDoc, Threshold};
 
 /// `config check`: the values with their origins, the memory split, what the collect share holds, then the
 /// findings and their count (docs/spec/config.md#config-check).
@@ -24,7 +24,8 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
             .values
             .iter()
             .map(|v| {
-                let value = if style.tty {
+                // The sockets are one sentence in both forms: their total and its parts.
+                let value = if style.tty || v.value.is_object() {
                     value_text(&v.key, &v.value)
                 } else {
                     bare(&v.value)
@@ -39,16 +40,18 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
             .unwrap_or(0)
             .max(5);
         if style.tty && !rows.is_empty() {
-            let _ = writeln!(s, "{:<24} {:<width$}  origin", "key", "value");
+            let _ = writeln!(s, "{:<30} {:<width$}  origin", "key", "value");
         }
         for (key, value, origin) in &rows {
             if style.tty {
-                let _ = writeln!(s, "{key:<24} {value:<width$}  {origin}");
+                let _ = writeln!(s, "{key:<30} {value:<width$}  {origin}");
             } else {
                 let _ = writeln!(s, "{key}\t{value}\t{origin}");
             }
         }
-        if let (Some(m), Some(c)) = (&doc.memory, &doc.collect) {
+        if let (Some(m), Some(c), Some(d), Some(t)) =
+            (&doc.memory, &doc.collect, &doc.disk, &doc.traffic)
+        {
             if style.tty {
                 let _ = writeln!(
                     s,
@@ -64,7 +67,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                 let _ = writeln!(
                     s,
                     "collect   {} sockets × 576 KiB = {} GB · message pool {} · dedupe map {} ({} events a day, \
-                     estimate) · work {} · pool floor {} · room for {} sockets\n          message limit {} B (max_event_size + 1 KiB)",
+                     estimate) · work {} · pool floor {} · room for {} sockets",
                     thousands(c.sockets),
                     gb(c.sockets.saturating_mul(c.socket_bytes)),
                     gb(c.message_pool_bytes),
@@ -73,7 +76,44 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                     gb(c.working_memory_bytes),
                     gb(c.pool_floor_bytes),
                     thousands(c.socket_room),
+                );
+                let out_of_live = c.relays - c.live;
+                let live = if out_of_live == 0 {
+                    "every listed relay has a live socket".to_owned()
+                } else {
+                    format!(
+                        "{} listed relays have no live socket",
+                        thousands(out_of_live)
+                    )
+                };
+                let _ = writeln!(
+                    s,
+                    "          {live}; history pool {} (floor {}) · live pool {} MB · history cap {} MB · cold \
+                     buffers {} MB, {} MB per relay\n          message limit {} B (max_event_size + 1 KiB)",
+                    thousands(c.history_pool),
+                    c.history_floor,
+                    mb(c.live_pool_bytes),
+                    mb(c.history_cap_bytes),
+                    mb(c.cold_total_bytes),
+                    mb(c.cold_per_relay_bytes),
                     thousands(c.message_limit_bytes),
+                );
+                let _ = writeln!(
+                    s,
+                    "disk      inserts refused at {} free · live stops at {} · history stops at {} · alert at {}",
+                    free(&d.refuse),
+                    free(&d.collection_stop),
+                    free(&d.history_stop),
+                    free(&d.alert),
+                );
+                let _ = writeln!(
+                    s,
+                    "traffic   live about {} GB a month (estimate) · history at most {} · transfer {}",
+                    gb(t.live_month_bytes),
+                    t.bandwidth_bytes_per_s
+                        .map_or("no limit".to_owned(), |b| format!("{} MB/s", mb(b))),
+                    t.transfer_per_month_bytes
+                        .map_or("no limit".to_owned(), |b| format!("{} GB a month", gb(b))),
                 );
             } else {
                 for (k, v) in [
@@ -84,9 +124,23 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                     ("memory.postgres_bytes", m.postgres_bytes),
                     ("collect.dedupe_map_bytes", c.dedupe_map_bytes),
                     ("collect.socket_room", c.socket_room),
+                    ("collect.live", c.live),
+                    ("collect.history_pool", c.history_pool),
+                    ("collect.live_pool_bytes", c.live_pool_bytes),
+                    ("collect.history_cap_bytes", c.history_cap_bytes),
+                    ("collect.cold_total_bytes", c.cold_total_bytes),
                     ("collect.message_limit_bytes", c.message_limit_bytes),
+                    ("traffic.live_month_bytes", t.live_month_bytes),
                 ] {
                     let _ = writeln!(s, "{k}\t{v}\tcomputed");
+                }
+                for (k, v) in [
+                    ("disk.refuse", &d.refuse),
+                    ("disk.collection_stop", &d.collection_stop),
+                    ("disk.history_stop", &d.history_stop),
+                    ("disk.alert", &d.alert),
+                ] {
+                    let _ = writeln!(s, "{k}\t{}\tcomputed", free(v));
                 }
             }
         }
@@ -138,11 +192,41 @@ fn value_text(key: &str, value: &Value) -> String {
             format!("{} B", thousands(n.as_u64().unwrap_or(0)))
         }
         ("resources.memory", Value::Number(n)) => format!("{} GB", gb(n.as_u64().unwrap_or(0))),
-        ("resources.connections", Value::Number(n)) => {
-            format!("{} live", thousands(n.as_u64().unwrap_or(0)))
+        ("resources.connections", Value::Object(o)) => {
+            let n = |k: &str| thousands(o.get(k).and_then(Value::as_u64).unwrap_or(0));
+            format!(
+                "{} → {} live + {} history",
+                n("sockets"),
+                n("live"),
+                n("history")
+            )
         }
+        ("resources.disk_free_min", Value::Number(n)) => {
+            format!("{} GB", gb(n.as_u64().unwrap_or(0)))
+        }
+        ("resources.bandwidth", Value::Number(n)) => match n.as_u64().unwrap_or(0) {
+            0 => "no limit".to_owned(),
+            b => format!("{} MB/s", mb(b)),
+        },
+        ("resources.transfer_per_month", Value::Number(n)) => match n.as_u64().unwrap_or(0) {
+            0 => "no limit".to_owned(),
+            b => format!("{} GB", gb(b)),
+        },
         _ => bare(value),
     }
+}
+
+/// A free-space threshold: GB with two decimals, or a percent of the volume.
+fn free(t: &Threshold) -> String {
+    match t {
+        Threshold::Bytes(b) => format!("{} GB", gb(*b)),
+        Threshold::Percent(p) => format!("{p:.2}% of the volume"),
+    }
+}
+
+/// Bytes as whole MB (10^6 B), rounded.
+fn mb(bytes: u64) -> String {
+    thousands((bytes + 500_000) / 1_000_000)
 }
 
 /// A value with no quotes: a list joined with commas, a number as digits.

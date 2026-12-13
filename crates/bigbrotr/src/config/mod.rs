@@ -1,7 +1,9 @@
-//! `bigbrotr.toml` (docs/spec/config.md): the v0.1 keys read into `Config` (phase one: syntax, keys, types, units),
-//! then `Derived`, the limits that `memory` and the relays give (phase two: checks across keys). `config check` and
-//! every role run this one code, so a role never starts with a file that `config check` refuses.
+//! `bigbrotr.toml` (docs/spec/config.md): the v0.2 keys read into `Config` (phase one: syntax, keys, types, units),
+//! then `Derived`, the limits that `memory`, the relays, `bandwidth` and `disk_free_min` give (phase two: checks across
+//! keys). `config check` and every role run this one code, so a role never starts with a file that `config check`
+//! refuses.
 
+mod derived;
 mod size;
 
 use std::collections::HashMap;
@@ -14,135 +16,122 @@ use serde_json::{Value, json};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::date::Date;
 use crate::render::thousands;
+pub(crate) use derived::{
+    COLD_PER_RELAY, Collect, Connections, Disk, DiskFreeMin, Free, HISTORY_FLOOR, MAP_DAYS,
+    MAP_ENTRY, MESSAGE_POOL, POOL_FLOOR, SOCKET, Split, WORKING_MEMORY,
+};
+use derived::{FIRST_LINE_RATE, NETWORK_RATE};
 pub(crate) use size::gb;
-use size::{GB, GIB, KIB, MIB, SizeError};
+use size::{GB, KIB, SizeError};
 
 /// The release whose keys this binary reads.
-const RELEASE: &str = "v0.1";
+const RELEASE: &str = "v0.2";
 
-// The constants of docs/spec/config.md#shares and #constants (start values).
-const CENSUS: u64 = GIB;
-const MAINTAIN: u64 = GIB;
-/// Shares of what the helper roles leave, in percent: ClickHouse, collect, serve, PostgreSQL.
-const SHARES: [u64; 4] = [62, 28, 7, 3];
-/// R: 2 × SO_RCVBUF 128 KiB + 128 KiB read + 128 KiB message + 64 KiB.
-pub(crate) const SOCKET: u64 = 576 * KIB;
-pub(crate) const MESSAGE_POOL: u64 = 64 * MIB;
-pub(crate) const WORKING_MEMORY: u64 = GB / 2;
-pub(crate) const POOL_FLOOR: u64 = GB / 5;
-/// The dedupe map: 64 B per event id over a window of 2 days.
-const MAP_ENTRY: u64 = 64;
-const MAP_DAYS: u64 = 2;
-/// The events a day of the map before the seed list ships (v0.3) has a header to read: each listed URL at the rate
-/// of the first line (17.8% of the network rate), all of them at most the network rate of 3 M a day, the values of
-/// the worked cases (docs/spec/config.md#shares, "Before the seed list").
-const FIRST_LINE_RATE: u64 = 534_000;
-const NETWORK_RATE: u64 = 3_000_000;
 const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
 const MAX_EVENT_SIZE: u64 = 512 * KIB;
 /// The WebSocket message limit is `max_event_size` plus this (docs/spec/config.md#event-size).
 const MESSAGE_MARGIN: u64 = KIB;
+/// `disk_free_min` before v0.3, where `"auto"` is not read: the floor of `"auto"` on a new installation.
+const DISK_FREE_MIN: u64 = 10 * GB;
+const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
+/// `bandwidth = "5MB/s"`.
+const BANDWIDTH: u64 = 5_000_000;
 
-/// The v0.1 keys, each as the file holds it or as its default.
+/// The v0.2 keys, each as the file holds it or as its default.
 #[derive(Debug)]
 pub(crate) struct Config {
     /// Canonical, first occurrence kept (docs/spec/config.md#which-relays).
     pub(crate) relays: Vec<RelayUrl>,
     pub(crate) networks: Vec<Network>,
+    pub(crate) since: Since,
     pub(crate) max_event_size: u64,
     pub(crate) memory: u64,
+    pub(crate) disk_free_min: DiskFreeMin,
+    /// Bytes a second; `None`: no limit (`"0"`).
+    pub(crate) bandwidth: Option<u64>,
+    /// Bytes a calendar month; `None`: no limit (`"0"`).
+    pub(crate) transfer_per_month: Option<u64>,
     pub(crate) connections: Connections,
 }
 
+/// `since` as written (docs/spec/config.md#time-window).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Connections {
-    /// One live socket per listed relay, as many as the collect share holds.
-    Auto,
-    Fixed(u64),
+pub(crate) enum Since {
+    All,
+    /// `"none"`: live only.
+    None,
+    Day(Date),
+    Back(u32, Unit),
 }
 
-/// The limits of docs/spec/config.md#shares, in bytes.
-#[derive(Debug)]
-pub(crate) struct Derived {
-    pub(crate) fixed: u64,
-    pub(crate) clickhouse: u64,
-    pub(crate) collect: u64,
-    pub(crate) serve: u64,
-    pub(crate) postgres: u64,
-    pub(crate) message_limit: u64,
-    /// The events a day that the dedupe map is sized for (an upper bound, see `FIRST_LINE_RATE`).
-    pub(crate) events_per_day: u64,
-    pub(crate) dedupe_map: u64,
-    /// The sockets that the collect share holds after the message pool, the dedupe map, working memory and the pool
-    /// floor.
-    pub(crate) socket_room: u64,
-    pub(crate) sockets: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unit {
+    Days,
+    Months,
+    Years,
 }
 
-impl Derived {
-    fn of(config: &Config) -> Derived {
-        let fixed = CENSUS + MAINTAIN;
-        let rest = config.memory.saturating_sub(fixed);
-        let [clickhouse, collect, serve, postgres] = SHARES.map(|p| share(rest, p));
-        let relays = len(&config.relays);
-        let events_per_day = events_per_day(relays);
-        let dedupe_map = dedupe_map(events_per_day);
-        let socket_room = socket_room(collect, relays);
-        let wanted = match config.connections {
-            Connections::Auto => relays,
-            Connections::Fixed(n) => n.min(relays),
-        };
-        Derived {
-            fixed,
-            clickhouse,
-            collect,
-            serve,
-            postgres,
-            message_limit: config.max_event_size + MESSAGE_MARGIN,
-            events_per_day,
-            dedupe_map,
-            socket_room,
-            sockets: wanted.min(socket_room),
+/// `since` resolved to a date when the role starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Window {
+    /// No lower bound.
+    All,
+    /// No history.
+    LiveOnly,
+    From(Date),
+}
+
+impl Since {
+    pub(crate) fn resolve(self, today: Date) -> Window {
+        match self {
+            Since::All => Window::All,
+            Since::None => Window::LiveOnly,
+            Since::Day(d) => Window::From(d),
+            Since::Back(n, Unit::Days) => Window::From(today.days_ago(n)),
+            Since::Back(n, Unit::Months) => Window::From(today.months_ago(n)),
+            Since::Back(n, Unit::Years) => Window::From(today.months_ago(n.saturating_mul(12))),
         }
     }
 }
 
-fn events_per_day(relays: u64) -> u64 {
-    relays.saturating_mul(FIRST_LINE_RATE).min(NETWORK_RATE)
+/// What the keys give, in bytes and sockets.
+#[derive(Debug)]
+pub(crate) struct Derived {
+    pub(crate) split: Split,
+    pub(crate) message_limit: u64,
+    pub(crate) collect: Collect,
+    pub(crate) disk: Disk,
+    pub(crate) bandwidth: Option<u64>,
+    pub(crate) transfer_per_month: Option<u64>,
+    /// Expected live bytes of a month (estimate, docs/spec/config.md#resources).
+    pub(crate) live_month: u64,
+    pub(crate) since: Window,
 }
 
-fn dedupe_map(events_per_day: u64) -> u64 {
-    MAP_DAYS * events_per_day * MAP_ENTRY
-}
-
-/// What the collect share holds besides the sockets.
-fn fixed_parts(relays: u64) -> u64 {
-    MESSAGE_POOL + dedupe_map(events_per_day(relays)) + WORKING_MEMORY + POOL_FLOOR
-}
-
-/// docs/spec/config.md#shares: (collect share − message pool − dedupe map − working memory − pool floor) ÷ R.
-fn socket_room(collect: u64, relays: u64) -> u64 {
-    collect.saturating_sub(fixed_parts(relays)) / SOCKET
-}
-
-/// The memory whose collect share holds `sockets` and the fixed parts of `relays`, rounded up to a whole GB: the
-/// share is 28% of what the helper roles leave.
-fn memory_for(sockets: u64, relays: u64, fixed: u64) -> u64 {
-    let needs = sockets
-        .saturating_mul(SOCKET)
-        .saturating_add(fixed_parts(relays));
-    needs
-        .saturating_mul(100)
-        .div_ceil(SHARES[1])
-        .saturating_add(fixed)
-        .div_ceil(GB)
-}
-
-fn share(rest: u64, percent: u64) -> u64 {
-    // At most u64::MAX × 62 / 100: u128 holds the product.
-    u64::try_from(u128::from(rest) * u128::from(percent) / 100).unwrap_or(u64::MAX)
+impl Derived {
+    fn of(config: &Config, today: Date) -> Derived {
+        let split = Split::of(config.memory);
+        let relays = len(&config.relays);
+        Derived {
+            split,
+            message_limit: config.max_event_size + MESSAGE_MARGIN,
+            collect: Collect::of(
+                split.collect,
+                relays,
+                derived::events_per_day(relays),
+                config.bandwidth,
+                config.connections,
+            ),
+            disk: Disk::of(config.disk_free_min),
+            bandwidth: config.bandwidth,
+            transfer_per_month: config.transfer_per_month,
+            live_month: derived::live_month(relays),
+            since: config.since.resolve(today),
+        }
+    }
 }
 
 fn len<T>(v: &[T]) -> u64 {
@@ -158,8 +147,9 @@ pub(crate) struct Finding {
     pub(crate) line: Option<u32>,
     pub(crate) column: Option<u32>,
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
-    /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `collect-share`, `duplicate-relay`,
-    /// `out-of-live`, `toml`, `file`.
+    /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
+    /// `since-future`, `disk-free-min`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `toml`,
+    /// `file`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -180,9 +170,9 @@ pub(crate) struct Checked {
     pub(crate) valid: Option<(Config, Derived)>,
 }
 
-/// Reads and checks the file at `path`: phase two runs only when phase one found no error, and all errors of a
-/// phase come out together (docs/spec/config.md#errors).
-pub(crate) fn check(path: &Path) -> Checked {
+/// Reads and checks the file at `path` on the day `today` (UTC): phase two runs only when phase one found no error, and
+/// all errors of a phase come out together (docs/spec/config.md#errors).
+pub(crate) fn check(path: &Path, today: Date) -> Checked {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -193,6 +183,7 @@ pub(crate) fn check(path: &Path) -> Checked {
         errors: Vec::new(),
         warnings: Vec::new(),
         origins: HashMap::new(),
+        today,
     };
     match std::fs::read_to_string(path) {
         Ok(text) => file.text = text,
@@ -217,7 +208,7 @@ pub(crate) fn check(path: &Path) -> Checked {
         }
     };
     let valid = config.filter(|_| file.errors.is_empty()).and_then(|c| {
-        let derived = Derived::of(&c);
+        let derived = Derived::of(&c, today);
         file.phase_two(&c, &derived);
         file.errors.is_empty().then_some((c, derived))
     });
@@ -232,6 +223,8 @@ struct File {
     warnings: Vec<Finding>,
     /// The byte offset of each key written in the file.
     origins: HashMap<&'static str, usize>,
+    /// A `since` after it is an error.
+    today: Date,
 }
 
 /// Keys of later releases: an error that names the release, not an unknown key (docs/spec/config.md#errors).
@@ -242,20 +235,20 @@ const LATER_TABLES: &[(&str, &str)] = &[
     ("serve", "v0.6"),
     ("search", "v0.9"),
 ];
-const COLLECT_KEYS: &[&str] = &["relays", "networks", "max_event_size"];
+const COLLECT_KEYS: &[&str] = &["relays", "networks", "since", "max_event_size"];
 const COLLECT_LATER: &[(&str, &str)] = &[
-    ("since", "v0.2"),
     ("keep", "v0.4"),
     ("provenance", "v0.3"),
     ("default", "v0.3"),
     ("auth", "v0.5"),
     ("kinds", "v0.3"),
 ];
-const RESOURCES_KEYS: &[&str] = &["memory", "connections"];
-const RESOURCES_LATER: &[(&str, &str)] = &[
-    ("disk_free_min", "v0.2"),
-    ("bandwidth", "v0.2"),
-    ("transfer_per_month", "v0.2"),
+const RESOURCES_KEYS: &[&str] = &[
+    "memory",
+    "disk_free_min",
+    "bandwidth",
+    "transfer_per_month",
+    "connections",
 ];
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
 const ALERT_KEYS: &[&str] = &["notify_url", "heartbeat_url"];
@@ -333,6 +326,7 @@ impl File {
 
         let mut relays = None;
         let mut networks = vec![Network::Clearnet];
+        let mut since = Since::All;
         let mut max_event_size = MAX_EVENT_SIZE;
         if let Some(table) = collect {
             for (key, item) in table.iter() {
@@ -346,6 +340,10 @@ impl File {
                         self.origins.insert("collect.networks", at);
                         networks = self.networks(item).unwrap_or(networks);
                     }
+                    "since" => {
+                        self.origins.insert("collect.since", at);
+                        since = self.since(item).unwrap_or(since);
+                    }
                     "max_event_size" => {
                         self.origins.insert("collect.max_event_size", at);
                         max_event_size = self.event_size(item).unwrap_or(max_event_size);
@@ -355,6 +353,9 @@ impl File {
             }
         }
         let mut memory = None;
+        let mut disk_free_min = DiskFreeMin::Bytes(DISK_FREE_MIN);
+        let mut bandwidth = Some(BANDWIDTH);
+        let mut transfer_per_month = None;
         let mut connections = Connections::Auto;
         if let Some(table) = resources {
             for (key, item) in table.iter() {
@@ -364,11 +365,27 @@ impl File {
                         self.origins.insert("resources.memory", at);
                         memory = self.memory(item);
                     }
+                    "disk_free_min" => {
+                        self.origins.insert("resources.disk_free_min", at);
+                        disk_free_min = self.disk_free_min(item).unwrap_or(disk_free_min);
+                    }
+                    "bandwidth" => {
+                        self.origins.insert("resources.bandwidth", at);
+                        bandwidth = self
+                            .limit("resources.bandwidth", item, Quantity::Rate)
+                            .unwrap_or(bandwidth);
+                    }
+                    "transfer_per_month" => {
+                        self.origins.insert("resources.transfer_per_month", at);
+                        transfer_per_month = self
+                            .limit("resources.transfer_per_month", item, Quantity::Size)
+                            .unwrap_or(transfer_per_month);
+                    }
                     "connections" => {
                         self.origins.insert("resources.connections", at);
                         connections = self.connections(item).unwrap_or(connections);
                     }
-                    k => self.other_key(k, "resources", RESOURCES_KEYS, RESOURCES_LATER, at),
+                    k => self.other_key(k, "resources", RESOURCES_KEYS, &[], at),
                 }
             }
         }
@@ -396,8 +413,12 @@ impl File {
         Some(Config {
             relays: relays?,
             networks,
+            since,
             max_event_size,
             memory: memory?,
+            disk_free_min,
+            bandwidth,
+            transfer_per_month,
             connections,
         })
     }
@@ -710,46 +731,232 @@ impl File {
         None
     }
 
+    /// `since`: `"all"`, `"none"`, a past day `"YYYY-MM-DD"`, or a duration in its long form.
+    fn since(&mut self, item: &Item<'_>) -> Option<Since> {
+        let key = "collect.since";
+        let at = item.span().start;
+        let written = self.written(item);
+        let DeValue::String(text) = item.get_ref() else {
+            let message = format!(
+                "since = {written}: wrong type; write \"all\", a date such as \"2025-01-01\", a duration such as \
+                 \"180 days\", or \"none\""
+            );
+            self.error_at(key, at, "type", message);
+            return None;
+        };
+        let refuse = |file: &mut File, rule: &str, why: String| {
+            file.error_at(key, at, rule, format!("since = {written}: {why}"));
+            None
+        };
+        match text.as_ref() {
+            "all" => return Some(Since::All),
+            "none" => return Some(Since::None),
+            _ => {}
+        }
+        if let Some(day) = Date::parse_day(text) {
+            if day > self.today {
+                let why = format!(
+                    "{day} is in the future (today is {}); write a past date, a duration such as \"12 months\", or \
+                     \"all\"",
+                    self.today
+                );
+                return refuse(self, "since-future", why);
+            }
+            return Some(Since::Day(day));
+        }
+        if let Some(month) = Date::parse_month(text) {
+            let why = format!("a month is written as its first day; write \"{month}\"");
+            return refuse(self, "time-window", why);
+        }
+        match duration(text) {
+            Ok(since) => Some(since),
+            Err(Some(long)) => {
+                let rule = if text.contains(' ') {
+                    "time-window"
+                } else {
+                    "short-duration"
+                };
+                refuse(self, rule, format!("write the long form, \"{long}\""))
+            }
+            Err(None) => {
+                let why = "write \"all\", a date such as \"2025-01-01\", a duration such as \"180 days\", \
+                           \"12 months\" or \"2 years\", or \"none\" for live only"
+                    .to_owned();
+                refuse(self, "time-window", why)
+            }
+        }
+    }
+
+    /// `disk_free_min`: a size or a percent from `"10%"` to `"50%"`; `"auto"` is read from v0.3.
+    fn disk_free_min(&mut self, item: &Item<'_>) -> Option<DiskFreeMin> {
+        let key = "resources.disk_free_min";
+        let at = item.span().start;
+        let written = self.written(item);
+        let fix = "write a size such as \"200GB\" or a percent such as \"15%\"";
+        let text = match item.get_ref() {
+            DeValue::String(s) => s.as_ref(),
+            DeValue::Integer(_) | DeValue::Float(_) => {
+                let message = format!(
+                    "disk_free_min = {written}: a bare number has no unit; write \"{written}GB\" or \"{written}%\""
+                );
+                self.error_at(key, at, "unit", message);
+                return None;
+            }
+            _ => {
+                let message = format!("disk_free_min = {written}: wrong type; {fix}");
+                self.error_at(key, at, "type", message);
+                return None;
+            }
+        };
+        if text == "auto" {
+            let message = format!(
+                "disk_free_min = \"auto\" is read from v0.3; this binary is bigbrotr {} ({RELEASE}); {fix}, or \
+                 remove the line for 10 GB",
+                env!("CARGO_PKG_VERSION")
+            );
+            self.error_at(key, at, "later-release", message);
+            return None;
+        }
+        if let Some(digits) = text.strip_suffix('%') {
+            let percent = digits
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| digits.parse::<u8>().ok())
+                .flatten()
+                .filter(|p| DISK_PERCENT.contains(p));
+            if let Some(p) = percent {
+                return Some(DiskFreeMin::Percent(p));
+            }
+            let message = format!(
+                "disk_free_min = {written}: a percent is a whole number from \"10%\" to \"50%\"; {fix}"
+            );
+            self.error_at(key, at, "disk-free-min", message);
+            return None;
+        }
+        match size::parse(text) {
+            Ok(bytes) => Some(DiskFreeMin::Bytes(bytes)),
+            Err(SizeError::NoUnit) => {
+                let message = format!(
+                    "disk_free_min = {written}: a bare number has no unit; write \"{text}GB\" or \"{text}%\""
+                );
+                self.error_at(key, at, "unit", message);
+                None
+            }
+            Err(e) => {
+                self.error_at(
+                    key,
+                    at,
+                    "unit",
+                    format!("disk_free_min = {written}: {e}; {fix}"),
+                );
+                None
+            }
+        }
+    }
+
+    /// `bandwidth` (a rate) or `transfer_per_month` (a size); `"0"` is no limit, `None` inside.
+    fn limit(&mut self, key: &str, item: &Item<'_>, quantity: Quantity) -> Option<Option<u64>> {
+        let at = item.span().start;
+        let written = self.written(item);
+        let short = key.rsplit('.').next().unwrap_or(key);
+        let (example, unit) = match quantity {
+            Quantity::Rate => ("5MB/s", "MB/s"),
+            Quantity::Size => ("500GB", "GB"),
+        };
+        let bare = |file: &mut File, digits: &str| {
+            let message = format!(
+                "{short} = {written}: a bare number has no unit; write \"{digits}{unit}\", or \"0\" for no limit"
+            );
+            file.error_at(key, at, "unit", message);
+            None
+        };
+        let text = match item.get_ref() {
+            DeValue::String(s) if s == "0" => return Some(None),
+            DeValue::String(s) => s.as_ref(),
+            DeValue::Integer(_) | DeValue::Float(_) => return bare(self, &written),
+            _ => {
+                let message = format!(
+                    "{short} = {written}: wrong type; write a value in quotes, such as \"{example}\", or \"0\" for \
+                     no limit"
+                );
+                self.error_at(key, at, "type", message);
+                return None;
+            }
+        };
+        let size = match quantity {
+            Quantity::Size => text,
+            Quantity::Rate => match text.strip_suffix("/s") {
+                Some(t) => t,
+                None if text.bytes().all(|b| b.is_ascii_digit()) => return bare(self, text),
+                None => {
+                    let message = format!(
+                        "{short} = {written}: a rate is a size a second; write a rate such as \"{example}\""
+                    );
+                    self.error_at(key, at, "unit", message);
+                    return None;
+                }
+            },
+        };
+        match size::parse(size) {
+            Ok(0) => Some(None),
+            Ok(bytes) => Some(Some(bytes)),
+            Err(SizeError::NoUnit) => bare(self, size),
+            Err(e) => {
+                let message =
+                    format!("{short} = {written}: {e}; write a value such as \"{example}\"");
+                self.error_at(key, at, "unit", message);
+                None
+            }
+        }
+    }
+
     fn phase_two(&mut self, config: &Config, derived: &Derived) {
         let at = |key| self.origins.get(key).copied();
         let relays = len(&config.relays);
+        let c = &derived.collect;
+        let share = derived.split.collect;
         let parts = format!(
             "{} GB of message pool, {} GB of dedupe map ({} events a day × {MAP_DAYS} days × {MAP_ENTRY} B, an upper \
              bound before the seed list: {} a day per relay, at most {} in all), {} GB of working memory and the {} \
              GB pool floor",
             gb(MESSAGE_POOL),
-            gb(derived.dedupe_map),
-            thousands(derived.events_per_day),
+            gb(c.map_bytes),
+            thousands(c.events_per_day),
             thousands(FIRST_LINE_RATE),
             thousands(NETWORK_RATE),
             gb(WORKING_MEMORY),
             gb(POOL_FLOOR),
         );
-        // One rule for both values of `connections`: the sockets asked for are the listed relays ("auto", which
-        // fails only when no socket is left) or `n`; every fix that the error names passes once applied.
+        // The share must hold the fixed parts and the history floor; `n` must fit in the room as well. `asked` is what
+        // a fix must hold: every listed relay live with the full history pool ("auto"), or `n`, never below the
+        // floor, so every fix that the error names passes once applied.
+        let floor_held = c.socket_room >= HISTORY_FLOOR;
         let (asked, refused) = match config.connections {
-            Connections::Auto => (relays, derived.socket_room == 0),
-            Connections::Fixed(n) => (n, n > derived.socket_room),
+            Connections::Auto => (
+                derived::sockets_needed(relays, config.bandwidth),
+                !floor_held,
+            ),
+            Connections::Fixed(n) => (n.max(HISTORY_FLOOR), !floor_held || n > c.socket_room),
         };
         if refused {
             // What to write in the file; "List at most" comes first when a shorter list holds the sockets asked for.
             let mut writes = Vec::new();
             if let Connections::Fixed(_) = config.connections
-                && derived.socket_room > 0
+                && floor_held
             {
-                writes.push(format!("connections <= {}, \"auto\"", derived.socket_room));
+                writes.push(format!("connections <= {}, \"auto\"", c.socket_room));
             }
             writes.push(format!(
                 "memory >= \"{}GB\"",
-                memory_for(asked, relays, derived.fixed)
+                derived::memory_for(asked, relays)
             ));
             let writes = writes.join(", or ");
             // The largest list that holds the sockets asked for: the map grows with the relays, so count down.
             let fits = (1..=relays).rev().find(|&k| {
-                let room = socket_room(derived.collect, k);
+                let room = derived::room_for(share, k);
                 match config.connections {
-                    Connections::Auto => room >= k,
-                    Connections::Fixed(n) => room >= n,
+                    Connections::Auto => room >= derived::sockets_needed(k, config.bandwidth),
+                    Connections::Fixed(_) => room >= asked,
                 }
             });
             let fixes = match fits {
@@ -757,8 +964,14 @@ impl File {
                 None => format!("Write {writes}"),
             };
             let what = match config.connections {
-                Connections::Auto => format!("{relays} listed relays need"),
-                Connections::Fixed(n) => format!("connections = {n} needs"),
+                Connections::Auto => format!(
+                    "{relays} listed relays need {asked} sockets (one live socket each, the history pool and at \
+                     least the history floor of {HISTORY_FLOOR}):"
+                ),
+                Connections::Fixed(n) if n >= HISTORY_FLOOR => format!("connections = {n} needs"),
+                Connections::Fixed(n) => {
+                    format!("connections = {n} needs the history floor of {HISTORY_FLOOR} sockets:")
+                }
             };
             let message = format!(
                 "{what} {} GB of socket reserve ({asked} × 576 KiB), plus {parts}: {} GB; the collect share of memory \
@@ -766,30 +979,35 @@ impl File {
                 gb(asked.saturating_mul(SOCKET)),
                 gb(asked
                     .saturating_mul(SOCKET)
-                    .saturating_add(fixed_parts(relays))),
+                    .saturating_add(derived::fixed_parts(c.map_bytes))),
                 gb(config.memory),
-                gb(derived.collect),
+                gb(share),
             );
             let key = match config.connections {
-                Connections::Fixed(_) if derived.socket_room > 0 => "resources.connections",
+                Connections::Fixed(_) if floor_held => "resources.connections",
                 _ => "resources.memory",
             };
             let f = self.finding(key, at(key), "collect-share", message);
             self.errors.push(f);
             return;
         }
-        if derived.sockets < relays {
+        if c.live < relays {
             let why = match config.connections {
-                Connections::Fixed(n) if n < derived.socket_room => format!("connections = {n}"),
+                Connections::Fixed(n) if n < c.socket_room => format!(
+                    "connections = {n} gives {} live sockets and a history pool of {}",
+                    c.live, c.history_pool
+                ),
                 _ => format!(
-                    "the collect share of memory {} GB holds {} sockets",
+                    "the collect share of memory {} GB holds {} sockets: {} live and the history floor of \
+                     {HISTORY_FLOOR}",
                     gb(config.memory),
-                    derived.socket_room
+                    c.socket_room,
+                    c.live
                 ),
             };
             let message = format!(
-                "{} of {relays} listed relays get no socket: {why}; list fewer relays or raise memory",
-                relays - derived.sockets
+                "{} of {relays} listed relays get no live socket: {why}; list fewer relays or raise memory",
+                relays - c.live
             );
             let f = self.finding(
                 "resources.connections",
@@ -797,6 +1015,22 @@ impl File {
                 "out-of-live",
                 message,
             );
+            self.warnings.push(f);
+        }
+        if let Some(cap) = derived.transfer_per_month
+            && derived.live_month > cap
+        {
+            let message = format!(
+                "expected live traffic is about {} GB a month (estimate: {} copies a day per relay, at most 9.69 \
+                 copies of each of {} events a day in all, 2,500 B a copy, 30.4 days), above transfer_per_month = {} \
+                 GB; live is never limited, so history gets no quota. Raise transfer_per_month or list fewer relays",
+                gb(derived.live_month),
+                thousands(FIRST_LINE_RATE),
+                thousands(NETWORK_RATE),
+                gb(cap),
+            );
+            let key = "resources.transfer_per_month";
+            let f = self.finding(key, at(key), "transfer", message);
             self.warnings.push(f);
         }
     }
@@ -809,37 +1043,101 @@ impl File {
         };
         let relays: Vec<&str> = config.relays.iter().map(RelayUrl::as_str).collect();
         let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
+        let since = match derived.since {
+            Window::All => "all".to_owned(),
+            Window::LiveOnly => "none".to_owned(),
+            Window::From(d) => d.to_string(),
+        };
+        let disk = match config.disk_free_min {
+            DiskFreeMin::Bytes(b) => json!(b),
+            DiskFreeMin::Percent(p) => json!(format!("{p}%")),
+        };
+        let c = &derived.collect;
         let connections = match config.connections {
-            Connections::Auto => "computed: listed relays, memory".to_owned(),
+            Connections::Auto => "computed: listed relays, memory, bandwidth".to_owned(),
             Connections::Fixed(_) => origin("resources.connections"),
         };
+        let setting = |key: &str, value: Value, origin: String| Setting {
+            key: key.to_owned(),
+            value,
+            origin,
+        };
         vec![
-            Setting {
-                key: "collect.relays".into(),
-                value: json!(relays),
-                origin: origin("collect.relays"),
-            },
-            Setting {
-                key: "collect.networks".into(),
-                value: json!(networks),
-                origin: origin("collect.networks"),
-            },
-            Setting {
-                key: "collect.max_event_size".into(),
-                value: json!(config.max_event_size),
-                origin: origin("collect.max_event_size"),
-            },
-            Setting {
-                key: "resources.memory".into(),
-                value: json!(config.memory),
-                origin: origin("resources.memory"),
-            },
-            Setting {
-                key: "resources.connections".into(),
-                value: json!(derived.sockets),
-                origin: connections,
-            },
+            setting("collect.relays", json!(relays), origin("collect.relays")),
+            setting(
+                "collect.networks",
+                json!(networks),
+                origin("collect.networks"),
+            ),
+            setting("collect.since", json!(since), origin("collect.since")),
+            setting(
+                "collect.max_event_size",
+                json!(config.max_event_size),
+                origin("collect.max_event_size"),
+            ),
+            setting(
+                "resources.memory",
+                json!(config.memory),
+                origin("resources.memory"),
+            ),
+            setting(
+                "resources.disk_free_min",
+                disk,
+                origin("resources.disk_free_min"),
+            ),
+            setting(
+                "resources.bandwidth",
+                json!(config.bandwidth.unwrap_or(0)),
+                origin("resources.bandwidth"),
+            ),
+            setting(
+                "resources.transfer_per_month",
+                json!(config.transfer_per_month.unwrap_or(0)),
+                origin("resources.transfer_per_month"),
+            ),
+            setting(
+                "resources.connections",
+                json!({"sockets": c.sockets(), "live": c.live, "history": c.history_pool}),
+                connections,
+            ),
         ]
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Quantity {
+    Size,
+    Rate,
+}
+
+/// A duration in the long form of the file: `"180 days"`, `"1 month"`, `"2 years"`. On a short or a misspelt form,
+/// `Err` with the long form to propose, when one is clear.
+fn duration(text: &str) -> Result<Since, Option<String>> {
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    let n: u32 = digits.parse().map_err(|_| None)?;
+    let word = text[digits.len()..].trim_start();
+    let unit = match word {
+        "d" | "day" | "days" => Unit::Days,
+        "m" | "mo" | "month" | "months" => Unit::Months,
+        "y" | "year" | "years" => Unit::Years,
+        "w" | "week" | "weeks" => return Err(Some(format!("{} days", n.saturating_mul(7)))),
+        _ => return Err(None),
+    };
+    let name = match unit {
+        Unit::Days => "day",
+        Unit::Months => "month",
+        Unit::Years => "year",
+    };
+    let long = if n == 1 {
+        format!("1 {name}")
+    } else {
+        format!("{n} {name}s")
+    };
+    // The singular is accepted for 1 only; one space, no other form.
+    if text == long || text == format!("{n} {name}s") {
+        Ok(Since::Back(n, unit))
+    } else {
+        Err(Some(long))
     }
 }
 
@@ -859,4 +1157,236 @@ fn distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
+
+    use super::*;
+
+    fn spec(file: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/../../docs/spec/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// The table rows after `anchor`, as trimmed cells without the empty edges.
+    fn rows(text: &str, anchor: &str) -> Vec<Vec<String>> {
+        let part = text
+            .split(&format!("<a id=\"{anchor}\"></a>"))
+            .nth(1)
+            .unwrap();
+        part.lines()
+            .filter(|l| l.starts_with("| "))
+            .map(|l| {
+                let cells: Vec<String> = l.split('|').map(|c| c.trim().to_owned()).collect();
+                cells[1..cells.len() - 1].to_vec()
+            })
+            .collect()
+    }
+
+    /// The first number of a cell, without thousands commas.
+    fn first(cell: &str) -> f64 {
+        let n: String = cell
+            .trim_start_matches(|c: char| !c.is_ascii_digit())
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+            .filter(|c| *c != ',')
+            .collect();
+        n.trim_end_matches('.')
+            .parse()
+            .unwrap_or_else(|_| panic!("no number in {cell:?}"))
+    }
+
+    fn near(got: u64, cell: &str, unit: f64, what: &str) {
+        let want = first(cell);
+        let got = got as f64 / unit;
+        // The table rounds to its last digit.
+        let digits = cell.split_once('.').map_or(0, |(_, f)| {
+            f.chars().take_while(char::is_ascii_digit).count()
+        });
+        let half = 0.5 / 10f64.powi(i32::try_from(digits).unwrap()) + 1e-9;
+        assert!(
+            (got - want).abs() <= half,
+            "{what}: {got} against the table's {cell}"
+        );
+    }
+
+    /// Property: the derived sockets and pools equal the columns of the collector share table, the load test machine
+    /// included (10 M events a day, which no file can name before the seed list), and the live + history split of
+    /// the worked cases. Source of truth: the tables of docs/spec/flow.md#permits and docs/spec/config.md#shares,
+    /// read from the spec text.
+    #[test]
+    fn derived_matches_spec() {
+        let flow = rows(&spec("flow.md"), "permits");
+        let row = |label: &str| -> &Vec<String> {
+            flow.iter()
+                .find(|r| r[0].starts_with(label))
+                .unwrap_or_else(|| panic!("no row {label:?} in flow.md#permits"))
+        };
+        let columns = row("").len() - 1;
+        assert_eq!(columns, 3, "{:?}", row(""));
+        for col in 1..=columns {
+            let inputs: Vec<&str> = row("memory · active relays")[col].split('·').collect();
+            let memory = (first(inputs[0]) * 1e9) as u64;
+            let relays = first(inputs[1]) as u64;
+            let bandwidth = (first(inputs[2]) * 1e6) as u64;
+            let events = (first(inputs[3]) * 1e6) as u64;
+            let split = Split::of(memory);
+            let c = Collect::of(
+                split.collect,
+                relays,
+                events,
+                Some(bandwidth),
+                Connections::Auto,
+            );
+            let what = |w: &str| format!("{} {w}", row("")[col]);
+            let sockets = &row("sockets: live + history pool")[col];
+            assert_eq!(
+                sockets.replace(',', ""),
+                format!("{} + {} = {}", c.live, c.history_pool, c.sockets()),
+                "{}",
+                what("sockets")
+            );
+            near(
+                split.collect,
+                &row("collector share")[col],
+                1e9,
+                &what("share"),
+            );
+            near(
+                c.sockets() * SOCKET,
+                &row("socket reserve")[col],
+                1e9,
+                &what("reserve"),
+            );
+            near(c.map_bytes, &row("dedupe map")[col], 1e9, &what("map"));
+            near(c.rest, &row("rest: pools")[col], 1e9, &what("rest"));
+            near(
+                c.live_bytes,
+                &row("live pool")[col],
+                1e6,
+                &what("live pool"),
+            );
+            near(
+                c.history_cap,
+                &row("history cap")[col],
+                1e6,
+                &what("history cap"),
+            );
+            near(c.cold_total, &row("cold buffers")[col], 1e6, &what("cold"));
+            let left = c.rest - c.live_bytes - c.history_cap - c.cold_total;
+            near(left, &row("left for open windows")[col], 1e9, &what("left"));
+        }
+
+        // The worked cases: memory, relays and events a day give the socket room and live + history.
+        let cases = rows(&spec("config.md"), "shares");
+        let mut checked = 0;
+        for case in cases
+            .iter()
+            .filter(|r| r.len() == 6 && r[1].starts_with("`\""))
+        {
+            let memory = (first(&case[1]) * 1e9) as u64;
+            let relays = first(&case[2]) as u64;
+            let rate = case[2].split('·').nth(1).unwrap();
+            // A seed-list case gives its coverage share of the network rate of 3 M a day.
+            let events = match rate
+                .split_once('(')
+                .map(|(_, p)| p)
+                .filter(|p| p.contains('%'))
+            {
+                Some(share) => (first(share) * 30_000.0).round() as u64,
+                None => (first(rate) * 1e6) as u64,
+            };
+            let split = Split::of(memory);
+            let c = Collect::of(
+                split.collect,
+                relays,
+                events,
+                Some(BANDWIDTH),
+                Connections::Auto,
+            );
+            if case[3].starts_with("none") {
+                assert!(
+                    c.socket_room < HISTORY_FLOOR,
+                    "{}: room {}",
+                    case[0],
+                    c.socket_room
+                );
+            } else {
+                assert_eq!(c.socket_room, first(&case[3]) as u64, "{}", case[0]);
+                let split_cell = case[4].replace(',', "");
+                let want = split_cell.split(';').next().unwrap();
+                assert_eq!(
+                    want,
+                    format!("{} + {} = {}", c.live, c.history_pool, c.sockets()),
+                    "{}",
+                    case[0]
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 8, "the worked cases of config.md#shares");
+
+        // A cap takes from the history pool first, down to the floor, then from live.
+        let split = Split::of(24 * GB);
+        let cap = |n| {
+            let c = Collect::of(
+                split.collect,
+                2000,
+                10_000_000,
+                Some(20 * 1_000_000),
+                Connections::Fixed(n),
+            );
+            (c.live, c.history_pool)
+        };
+        assert_eq!(cap(5000), (2000, 1600));
+        assert_eq!(cap(3000), (2000, 1000));
+        assert_eq!(cap(2020), (2000, 20));
+        assert_eq!(cap(1000), (980, 20));
+        assert_eq!(cap(10), (0, 10));
+    }
+
+    /// Property: `disk_free_min` gives the four thresholds × 1, × 4/3, × 5/3, × 2. Source of truth: the columns
+    /// of the table of docs/spec/flow.md#disk (180 GB and "15%"), and 200 GB computed by hand.
+    #[test]
+    fn disk_thresholds_match_spec() {
+        let table = rows(&spec("flow.md"), "disk");
+        let column = |col: usize| -> Vec<f64> {
+            ["ClickHouse", "collection guard", "history guard", "alert"]
+                .iter()
+                .map(|label| {
+                    let r = table.iter().find(|r| r[0].starts_with(label)).unwrap();
+                    // The alert cell names the growth rule first; its free-space value is the last number.
+                    let cell = r[col]
+                        .rsplit(['<', ' '])
+                        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()));
+                    first(cell.unwrap_or(&r[col]))
+                })
+                .collect()
+        };
+        let all = |d: Disk| [d.refuse, d.collection_stop, d.history_stop, d.alert];
+        let bytes = all(Disk::of(DiskFreeMin::Bytes(180 * GB))).map(|f| match f {
+            Free::Bytes(b) => b as f64 / 1e9,
+            Free::BasisPoints(_) => panic!("bytes"),
+        });
+        assert_eq!(bytes.to_vec(), column(1));
+        let percent = all(Disk::of(DiskFreeMin::Percent(15))).map(|f| match f {
+            Free::BasisPoints(bp) => bp as f64 / 100.0,
+            Free::Bytes(_) => panic!("percent"),
+        });
+        assert_eq!(percent.to_vec(), column(2));
+        assert_eq!(
+            all(Disk::of(DiskFreeMin::Bytes(200 * GB))),
+            [
+                Free::Bytes(200_000_000_000),
+                Free::Bytes(266_666_666_666),
+                Free::Bytes(333_333_333_333),
+                Free::Bytes(400_000_000_000),
+            ]
+        );
+    }
 }
