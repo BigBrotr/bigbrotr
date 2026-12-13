@@ -39,8 +39,8 @@ Optional keys (BigBrotr: DECISIONS.md, the process rows):
   worker_full_after  a non-negative integer: W rises to C after this many merged PRs with no drop (default: slow ramp)
 Workers (W): C = min(lanes, the worker ceiling, the worker builds that fit in memory), S = min(C, worker_start); the
 ceiling is worker_ceiling, else the "Worker ceiling" row of the budget. Gate slots do not bound C: they bound only how
-many full gates tools/gate runs at once (the train runs them). After a "limit:" line of .git/loop.log (tools/tick
---limit writes it) the ceiling is 2 lower, at least 1, for 7 days. The window is the last 10 merged PRs in
+many full gates tools/gate runs at once (the train runs them). A usage limit changes nothing: the run stops and goes
+on when the usage is back. The window is the last 10 merged PRs in
 .git/loop.log, which tools/merge-train writes. Signals: (a) more than 2 conflict drops in the window; (b) under 70% of
 the last merged PRs with no "gate red in the train" drop in the window (conflicts count only in (a)); (c) the median
 gate seconds per test of the last 10 trains over twice the median of the 10 before (gate lines with a test count);
@@ -75,7 +75,7 @@ KEYS = {"scale", "budget", "stakes", "host_slots", "open_issues", "project", "ow
 OPTIONAL = {"models", "review", "close", "gate_kb", "worker_ceiling", "worker_start", "worker_full_after", "lane_cap"}
 GATE_MARGIN = 1.25    # gate = the measured peak of one full gate x this (start value)
 SAMPLE_S = 0.2        # the sampling interval of the gate's memory
-# The memory of one worker build, KB: measured on the probe; measured again with #960. memory.peak of a systemd-run
+# The memory of one worker build, KB: measured on the probe. memory.peak of a systemd-run
 # --user --scope around a cold "cargo test --no-run" with CARGO_BUILD_JOBS=4 (the agents' env) on cores 0-15,
 # 2026-12-10: 993,720 KB for the probe of the audit (tokio, hyper, rustls, clap, serde, regex, sha2) and 2,138,980 KB
 # for a larger set (+ axum, sqlx, reqwest, secp256k1, tokio-tungstenite, tracing, proptest); the larger is the value.
@@ -101,8 +101,9 @@ MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
         "`critical`": ("frozen format, durable state the product cannot rebuild, keys, auth",
                        "+ every issue of a lane marked critical"),
         "Reviewer PR mode": ("opus/high", "opus/xhigh"),
-        "A PR waits for the owner when it changes": ("tests/acceptance, .claude/settings.json, .claude/hooks, tools/project.json; "
-                                                     "the other owner's paths get the reviewer", "the owner's paths: tests/acceptance, .claude, .github, tools"),
+        "A PR waits for the owner when it changes": ("tests/acceptance, the files Claude Code reads, tools/project.json; "
+                                                     "the other owner's paths get the reviewer", "the core: tests/acceptance, the files Claude Code reads (.claude, .mcp.json), "
+                                                     "tools/project.json, tools/profile, gate, merge-train, promote, tick, tools/hooks, .cargo, rust-toolchain.toml"),
         "Done adds, critical lanes": ("-", "oracle or differential check; nightly fuzz per parser; fault injection for durable writes"),
         "Close pass adds": ("-", "mutants on critical paths changed since the previous tag; a full audit before a release that freezes a format")}}
 FIXED = {"coordinator": "opus/high", "coordinator_fallback": "opus/high"}
@@ -111,8 +112,15 @@ IN_FORCE = {"Deep roles: planner, reviewer plan and milestone modes, escalation"
             "Light issue: no lane, only the locks docs or plan": "light", "Reviewer PR mode": "review"}  # matrix row -> its role
 CLOSE = {"small": ["simplify"], "medium": ["dogfood", "simplify", "tests"], "large": ["dogfood", "simplify", "tests", "ci"]}
 PREFIXES = CLOSE["large"]
-PROTECTED = {"normal": ["tests/acceptance", ".claude/settings.json", ".claude/hooks", "tools/project.json"],
-             "high": ["tests/acceptance", ".claude", ".github", "tools"]}
+CLAUDE_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".claude/agents", "CLAUDE.md", "CLAUDE.local.md",
+                ".claude/rules", ".claude/commands", ".claude/skills", ".mcp.json"]  # what Claude Code reads in a repository (CLAUDE.md: any)
+PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"],
+             "high": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json", "tools/profile", "tools/gate", "tools/merge-train",
+                      "tools/promote", "tools/tick", "tools/hooks", ".cargo", "rust-toolchain.toml", ".git/green-trees", ".git/loop.log"]}  # the core;
+# .cargo and rust-toolchain.toml set what every check runs (runner, flags, the toolchain). The other process
+# files (tools/next, status, longrun, publish-issues, signs, .github/ISSUE_TEMPLATE) are under the lock process of ROADMAP.md, and
+# .github/workflows under the lock ci: the run changes them by a reviewed PR. The Edit deny rules of .claude/settings.json are the same
+# list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write.
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 # Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
 # docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone (DECISIONS.md, word caps).
@@ -120,7 +128,6 @@ WORDS = {"AGENTS.md": 900, "docs/LOOP.md": 1300, "ROADMAP.md": 1900, "docs/ARCHI
 OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
 AGENT_WORDS = 900     # each file of .claude/agents/
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
-LIMIT_DAYS = 7        # a usage limit lowers the ceiling by 2 for this many days: about one quota week
 STAMP = re.compile(r"^--- (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) (.*)")
 
 
@@ -171,6 +178,15 @@ def lanes(root, heading="Lanes"):  # the first cell of each row of the table und
     part = re.search(r"^## %s\b[^\n]*\n(.*?)(?=^## |\Z)" % heading, text, re.M | re.S)
     cells = [l.split("|")[1].strip() for l in (part.group(1) if part else "").splitlines() if l.startswith("|")]
     return [c for c in cells[2:] if c and not c.startswith("<")]
+
+
+def lock_paths(root, name):  # the paths of a row of the table "Locks" of ROADMAP.md (lock plan: the plan files)
+    path = os.path.join(root, "ROADMAP.md")
+    text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    part = re.search(r"^## Locks\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    rows = [[c.strip() for c in l.split("|")[1:-1]] for l in (part.group(1) if part else "").splitlines() if l.startswith("|")][2:]
+    cell = next((r[1] for r in rows if len(r) > 1 and r[0] == name), "")
+    return [p.strip().strip("`").rstrip("/") for p in cell.split(",") if p.strip().strip("`")]
 
 
 def events(text):
@@ -233,13 +249,6 @@ def workers(log, c, now, worker_start=3, full_after=None, review="risk"):
             "worker_rule": rule, "ci_signal": bool(flaky or any(x.startswith("gate time") for x in signals))}
 
 
-def limited(log, now):
-    """The time of the last "limit:" line of the log when it is under LIMIT_DAYS old, else None."""
-    hits = [t for t, l in events(log) if l.startswith("limit:") and t]
-    last = max(hits) if hits else None
-    return last if last and now - datetime.datetime.strptime(last, "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc) < datetime.timedelta(days=LIMIT_DAYS) else None
-
-
 def profile(root, log=None, now=None):
     own = load(root)
     lane_list = lanes(root)
@@ -248,9 +257,7 @@ def profile(root, log=None, now=None):
         path = os.path.join(root, git_dir, "loop.log") if git_dir else ""
         log = open(path, encoding="utf-8", errors="replace").read() if path and os.path.exists(path) else ""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    limit = limited(log, now)
     ceiling = own.get("worker_ceiling") or int(cell("budget", "Worker ceiling", own["budget"]))
-    ceiling = max(1, ceiling - 2) if limit else ceiling
     fit = fit_workers(root)
     budget = max(1, min(max(len(lane_list), 1), ceiling, ceiling if fit is None else fit))  # gate slots do not bound C
     slots = gate_slots(root, own["host_slots"], workers=budget)
@@ -268,8 +275,8 @@ def profile(root, log=None, now=None):
     cap = own.get("lane_cap", 1)
     lane_cap = dict({"default": 1}, **cap) if isinstance(cap, dict) else {"default": cap}
     return dict(own, **w, lanes=len(lane_list), ceiling=ceiling, fit=fit, builds=budget, gate_slots=slots, C=c, S=min(c, own.get("worker_start", 3)),
-                limit=limit, held_slots=taken, review=own.get("review", "risk"), lane_cap=lane_cap,
-                protected=PROTECTED[own["stakes"]], owner_paths=OWNER_PATHS,
+                held_slots=taken, review=own.get("review", "risk"), lane_cap=lane_cap,
+                protected=PROTECTED[own["stakes"]], owner_paths=OWNER_PATHS, plan_paths=lock_paths(root, "plan"),
                 open_issues=own["open_issues"] or int(model("scale", "Open issues, the whole train (open_issues 0)")),
                 open_milestones=len(lanes(root, "Release train")) or OPEN_MILESTONES, close=own.get("close") or CLOSE[own["scale"]],
                 models=models)
@@ -288,8 +295,6 @@ def report(p):
         ", %d taken by a long run" % p["held_slots"] if p.get("held_slots") else "", p["gate_slots"], p["host_slots"], ", ".join(p["signals"]) or "none")
     rows.append("workers  %d now (%d while READY issues wait), C %d: %s; n = %d; rule: %s" % (
         p["workers"], p["workers_raised"], p["C"], reason, p["merged_since_rework"], p["worker_rule"]))
-    rows.append("limit    " + ("none in the last %d days" % LIMIT_DAYS if not p["limit"] else
-                               "usage limit at %s: the ceiling is 2 lower for %d days" % (p["limit"], LIMIT_DAYS)))
     kb, source = gate_memory(ROOT)
     rows.append("memory   " + ("gate memory: none (tools/gate sets no LIMIT)" if kb is None else
                                "gate memory: %s, %d KB per full gate%s" % (source, kb, "" if source == "measured" else
@@ -435,7 +440,7 @@ def fit_workers(root, ram=None, staging=None):
     """The worker builds that fit beside the engines, staging and one full gate, at least 0; None when a bound is not
     set or on hosted CI."""
     b, cap = bounds(root), ram_kb(ram)
-    if not b or cap is None or (ram is None and os.environ.get("CI")):
+    if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return None
     gate, _, _, engines = b
     staging = staging_kb(root) if staging is None else staging
@@ -445,7 +450,7 @@ def gate_slots(root, slots, ram=None, staging=None, workers=0):
     """The full gates that fit beside the engines, staging and the worker builds: min(host_slots, floor(room / gate)), at
     least 0; host_slots when a bound is not set or on hosted CI."""
     b, cap = bounds(root), ram_kb(ram)
-    if not b or cap is None or (ram is None and os.environ.get("CI")):
+    if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return slots
     gate, _, _, engines = b
     staging = staging_kb(root) if staging is None else staging
@@ -454,7 +459,7 @@ def gate_slots(root, slots, ram=None, staging=None, workers=0):
 def waits(root, ram=None, staging=None):
     """(need, cap, staging) when the largest long run does not fit beside one gate, the engines and the live staging."""
     b, cap = bounds(root), ram_kb(ram)
-    if not b or cap is None or (ram is None and os.environ.get("CI")):
+    if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return None
     gate, largest, _, engines = b
     staging = staging_kb(root) if staging is None else staging
@@ -474,7 +479,7 @@ def memory(root, slots, ram=None, staging=None, workers=0):
     Row 1: the worker builds of C (workers) and gate_slots, at least 1: it fails only when one gate does not fit beside
     the worker builds, the engines and staging."""
     b, cap = bounds(root), ram_kb(ram)
-    if not b or cap is None or (ram is None and os.environ.get("CI")):
+    if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return None
     gate, largest, static, engines = b
     live = staging_kb(root) if staging is None else staging
@@ -617,8 +622,6 @@ def self_test():
         "a gate line with no test count is not compared"
     fixes = "".join("fix #%d h%d\nfix #%d g%d\n" % (n, n, n, n) for n in range(1, 4))
     assert workers(merged(1, 3) + fixes, 3, now)["signals"] == ["fixes 6 for 2 merged"], "fixes per merged PR"
-    assert limited("--- 2026-01-09T09:00Z limit: usage limit reached\n", now) == "2026-01-09T09:00Z"
-    assert limited("--- 2026-01-02T09:00Z limit: usage limit reached\n", now) is None, "older than 7 days"
     with tempfile.TemporaryDirectory() as root:
         os.makedirs(os.path.join(root, "tools"))
         assert memory(root, 2, ram=100) is None, "no bound set: no check"
@@ -660,9 +663,12 @@ def self_test():
         assert gate_memory(root) == (10, "measured") and bounds(root)[0] == 10, gate_memory(root)
         assert gate_slots(root, 3, ram=200, staging=120) == 3 and memory(root, 3, ram=200, staging=120)[0][1] == 30 + 10 + 120, "room 50 / 10"
         os.remove(os.path.join(root, "tools", "project.json"))
-        ci, os.environ["CI"] = os.environ.get("CI"), "true"
+        saved = {k: os.environ.pop(k) for k in ("CI", "GITHUB_ACTIONS") if k in os.environ}
+        os.environ["CI"] = "true"
+        assert memory(root, 2) is not None, "CI alone is no hosted run (an agent can set it): the memory check holds"
+        os.environ["GITHUB_ACTIONS"] = "true"
         assert memory(root, 2) is None, "hosted CI is not the host: no memory check"
-        os.environ.pop("CI") if ci is None else os.environ.update(CI=ci)
+        os.environ.pop("CI"); os.environ.pop("GITHUB_ACTIONS"); os.environ.update(saved)
     if os.path.isdir("/proc/self"):
         print("--- the peak memory of a process tree: a grandchild that holds 64 MB")
         child = subprocess.Popen([sys.executable, "-c", "import subprocess, sys; subprocess.run([sys.executable, '-c', "
@@ -691,8 +697,19 @@ def self_test():
         assert profile(root, log="", now=now)["open_milestones"] == 3 and lanes(root) == ["a", "b"], "one open milestone per train row"
         open(os.path.join(root, "ROADMAP.md"), "a").write("| v1.1 d | w |\n")
         assert profile(root, log="", now=now)["open_milestones"] == 4
-        assert profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["C"] == 1, "a usage limit: the ceiling 3 falls to 1"
+        assert profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["C"] == profile(root, log="", now=now)["C"], "a usage limit changes nothing"
         assert p["protected"] == PROTECTED["high"] and p["owner"] == "o"
+        settings = os.path.join(ROOT, ".claude", "settings.json")
+        if os.path.exists(settings):  # the core is one list: the Edit deny rules of the settings say the same
+            rules = json.load(open(settings))["permissions"]["deny"]
+            edit = sorted(re.sub(r"^\**/|/\*\*$", "", r[5:-1]) for r in rules if r.startswith("Edit(") and not r.startswith("Edit(//"))
+            assert edit == sorted(PROTECTED["high"]), "the Edit deny rules are the core: %s" % edit
+        assert "tools/next" not in PROTECTED["high"] and ".github" not in PROTECTED["high"], "the run fixes the other process files"
+        assert ".claude/settings.local.json" in PROTECTED["normal"] and ".git/green-trees" in PROTECTED["high"], "settings and skips"
+        real = lock_paths(ROOT, "plan")
+        if real:  # the plan files: a "Plan ..." PR changes only these; never a core file
+            assert real == ["ROADMAP.md", "DECISIONS.md", "docs/ARCHITECTURE.md", "docs/EXIT.md", "docs/spec", "plan"], "the row is pinned: %s" % real
+            assert not [p for p in real for c in PROTECTED["high"] if p == c or p.startswith(c + "/") or c.startswith(p + "/")], real
         assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
                                "critical": "opus/high", "sweeper": "opus/high", "escalation": "opus/xhigh"}, "no models key: the matrix"
         p = dict(p, models=dict(p["models"], workers="sonnet/high", sweeper="sonnet/high"))
@@ -731,8 +748,8 @@ def self_test():
         open(os.path.join(root, "tools", "project.json"), "w").write(json.dumps(dict(own, worker_ceiling=12, worker_start=6, worker_full_after=10)))
         p = profile(root, log=merged(1, 11), now=now)
         assert p["worker_rule"] == "S = min(C, 6), C after n >= 10, n merged since the last drop" and p["S"] == p["C"] == 1, "no lanes: C = 1"
-        assert profile(root, log="", now=now)["ceiling"] == 12 and profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["ceiling"] == 10, \
-            "worker_ceiling replaces the budget row (6); a usage limit lowers it by 2"
+        assert profile(root, log="", now=now)["ceiling"] == 12 and profile(root, log="--- 2026-01-09T09:00Z limit: x\n", now=now)["ceiling"] == 12, \
+            "worker_ceiling replaces the budget row (6); a usage limit does not lower it"
         for key, value in (("models", {"workers": "opus/huge"}), ("models", {"boss": "opus/high"}), ("review", "some"), ("close", ["audit"]), ("extra", 1),
                            ("gate_kb", 0), ("gate_kb", "6GB"), ("worker_ceiling", 0), ("worker_ceiling", True),
                            ("worker_start", 0), ("worker_start", 2.5), ("worker_full_after", -1), ("worker_full_after", "10"),

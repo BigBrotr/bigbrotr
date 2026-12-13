@@ -9,38 +9,44 @@ One train at a time: a run holds flock on .git/merge-train.lock for its whole ru
 Trusted authors: the owner of tools/project.json and the login of gh. A PR from a fork, or by another author, is
 not seen at all (the gate would run its code on this host); a comment by another author counts for nothing.
 The step of each open PR into dev, in this order (--steps prints them as JSON; tools/status shows them):
-  review  no trusted comment starts with "Review:", and it is a draft; a "Plan ..." draft (at scale small only
-          when it changes DECISIONS.md or docs/ARCHITECTURE.md); it closes or refers to ("Refs #N") an issue with
-          the label critical; or, at stakes normal, it changes an owner's path that is not protected (tools/profile).
-          With review "every" (tools/profile): every PR that is not a "Plan ..." PR. In both modes: a PR with a commit
-          after its last "Review:" comment (its "Head: <sha>" line is not the head; with no such line, a commit dated
-          after the comment): the reviewer reads the diff since that comment, whatever its verdict.
+  review  no trusted comment starts with "Review:", and it is a draft; it closes or refers to ("Refs #N") an issue
+          with the label critical; or, at stakes normal, it changes an owner's path that is not protected
+          (tools/profile). With review "every" (tools/profile): every PR. A plan PR: its title starts with "Plan " and
+          every file it changes is under lock plan of ROADMAP.md ("plan_paths" of tools/profile; so never a protected
+          file); it is reviewed until its last "Review:" comment has the lines "Head: <sha>" and, in its first three
+          lines, "Mode: plan" (the reviewer in plan mode, with the deep model). A "Plan " title with any other file is an
+          ordinary PR: it is reviewed in mode pr ("plan": false in its row; tools/status prints mode=pr), and a
+          "Mode: plan" comment counts for nothing on it: the reason says why. The files come from "gh pr list" (at
+          most 100), else from the files API page by page; a list still shorter than "changedFiles" (cut) is no plan
+          PR and goes to the owner, as a protected path. In both modes: a PR with a commit after its last "Review:"
+          comment (its "Head: <sha>" line is not the head; with no such line, a commit dated after the comment): the
+          reviewer reads the diff since that comment, whatever its verdict.
   blocked its body has a "Spec conflict: <anchor>: <reason>" line (AGENTS.md): a settled or frozen item or a DECISIONS.md row is
           wrong for the issue; tools/next prints "replan" and the planner answers with a comment "Spec answer: ...".
           After that comment the step is fix (reason "spec answer"; the implementer removes the line), unless the
           comment names a PR (#Q) that is still open: then blocked until Q merges or closes.
-  owner   a "Plan ..." PR after its review (or that needs none), draft or not, also after a commit or a must-fix:
-          the owner reads it, publishes the wave, then "--owner N" trains it.
   wait    its body has a "Waits on: #N" line and issue N is open: a flaky test it met has its correctness issue
           (docs/spec/code.md#ci); the PR trains when that issue closes. This step comes before review and owner: a
-          PR that waits is read by nobody. The lead's own work in progress waits on the lead's tracking issue.
+          PR that waits is read by nobody.
   blocked a fix is due and four comments started one already (round 4): the closing issue gets the label blocked
           and a "rewrite:" comment; the next plan PR or a Plan restructure rewrites it. Never with review "every": the
           rounds go on, from round 4 with the escalation model (tools/status).
   fix     the status gate/full failed on its head; or the last "Review:" comment is a must-fix and no commit came
-          after it; or a box of the body is open and names no open issue (#N). round = the comments that started a
+          after it (on a plan PR the planner fixes it); or a box of the body is open and names no open issue (#N). round = the comments that started a
           fix (a must-fix review, a drop by the train). The escalation rule is one row of DECISIONS.md, read here:
           "Escalation: fix round N and later run with the ROLE model." Without that row: round 3 runs with the deep
           model (review "risk"), round 4 with the escalation model (review "every"). The row of the PR names the role
           in "escalate"; tools/status prints its model.
   owner   a fix is due (any reason above) and a file is under an Edit deny path of .claude/settings.json: no agent
           can edit it, so the owner fixes it or trains it with "--owner N"; the reason gets ", files no agent can edit".
-  owner   it changes a protected path ("protected" of tools/profile, by stakes): it trains only by
+  owner   it changes a protected path ("protected" of tools/profile, by stakes; a name with no slash, such as CLAUDE.md
+          or .cargo, at any depth, as the Edit rules hold it): it trains only by
           "tools/merge-train --owner N", which the settings deny to an agent.
   wait    stakes high, the issue RED_DEV is open (the full gate is red on dev itself), this PR closes or refers to a
           critical issue and does not close it. Any other reporter issue holds nothing (a red hosted run, a check
           over 10 minutes): main waits at the last green commit.
-  train   every other PR: ready. Oldest first, all of them (--max caps). A draft is made ready before its merge.
+  train   every other PR: ready; a plan PR with a plan-mode "Review: no must-fix" on its head too: no owner step
+          (the coordinator publishes its issue files after the merge: tools/next prints "publish"). Oldest first, all of them (--max caps). A draft is made ready before its merge.
 The open PRs: one list of PAGE PRs; when it is full, pages oldest first by creation time, up to MAX_PRS (a list of
 100 with these fields is over the node limit of GitHub). Each row also has "critical" (it closes or refers to a
 critical issue), "since" (its last review comment or commit, else its creation: when its step began) and "lanes"
@@ -53,7 +59,8 @@ critical issue), "since" (its last review comment or commit, else its creation: 
 1. Fetch. Build the train in a temporary worktree under $BB_CACHE_DIR (else the temporary directory of the system):
    origin/dev, then the squash of each ready PR. A PR that does not apply is dropped: status failure, "conflict in
    the train", and a PR comment.
-2. Run the gate once on the train: $GATE <commit> (default: tools/gate full --no-status). A train whose tree
+2. Run the gate once on the train: tools/gate full --no-status <commit> ($GATE in its place only in the
+   self-test; a real run ignores GATE with a line). A train whose tree
    passed before (.git/green-trees) is not gated again. The gate line logs the seconds and "N tests" when the gate
    prints them.
 3. Red: run the gate on origin/dev alone. Red: run it once more. Green the second time: the line "flaky", drop
@@ -74,11 +81,11 @@ tools/status read them. "fix #N <head> round R: <reason>" (round: the comments t
 Tested by --self-test, in a temporary directory: the steps, the trust filter, the git path, halving, the two
 failure paths and the gh calls against a fake gh. Not tested until a project runs it: GitHub itself.
 """
-import argparse, datetime, fcntl, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, datetime, fcntl, functools, glob, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
-FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,closingIssuesReferences,comments,commits,files,"
+FIELDS = ("number,title,body,isDraft,headRefOid,createdAt,statusCheckRollup,closingIssuesReferences,comments,commits,files,changedFiles,"
           "author,isCrossRepository")
-OWNER_PATHS = ("tests/acceptance", ".claude", ".github", "tools")  # tools/profile "owner_paths" and "protected" are the home
+SELF_TEST = False  # GATE (a gate command in place of tools/gate full) counts only in the self-test
 CAUSE = ("Review: must-fix", "The merge train dropped this PR")  # a comment that starts a fix round
 RULE = re.compile(r"Escalation: fix round (\d+) and later run with the (\w+) model")  # the one row of DECISIONS.md
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}  # the logins of hosted CI
@@ -106,6 +113,10 @@ def red_issue(i, trusted):
 def under(path, dirs):
     return any(path == d or path.startswith(d + "/") for d in dirs)
 
+def core(path, dirs):
+    """under(), and a name with no slash (CLAUDE.md, .cargo, ...) at any depth, as the Edit rules **/name hold it."""
+    return under(path, dirs) or any(("/" + path).endswith("/" + d) or "/%s/" % d in "/" + path for d in dirs if "/" not in d)
+
 def escalation(text, review="risk"):
     """(the first fix round that escalates, the model role), from the rule of DECISIONS.md; the kit default without it."""
     m = RULE.search(text or "")
@@ -121,12 +132,13 @@ def after_review(p, last):
         return not (p.get("headRefOid") or "").startswith(seen.group(1))
     return max([c.get("committedDate") or "" for c in p.get("commits") or []] + [""]) > (last.get("createdAt") or "")
 
-def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stakes="high", scale="medium", protected=OWNER_PATHS,
-          review="risk", rule=None, denied=()):
+def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stakes="high", protected=(),
+          review="risk", rule=None, denied=(), owner_paths=(), plan_paths=()):
     """One row per open PR, oldest first. critical: the open issues with that label; red: the open issues that hold
     critical PRs (holding()); denied: the Edit deny paths (denied_paths());
     approved: the PRs that the owner sends to the train (--owner); open_issues: every open issue number (None: not
     checked); trusted: the logins whose PRs and comments count (None: all, for the self-test of the git path);
+    protected, owner_paths, plan_paths: "protected", "owner_paths" and "plan_paths" of tools/profile;
     rule: (round, role) of escalation() (None: the kit default)."""
     first, role = rule or escalation("", review)
     rows, red, numbers = [], list(red or []), {p["number"] for p in prs}
@@ -138,26 +150,32 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         closes = [c["number"] for c in p.get("closingIssuesReferences") or []]
         refers = [int(n) for n in re.findall(r"(?i)\brefs?\s+#(\d+)", body)]
         gate = next((c.get("state", "").lower() for c in p.get("statusCheckRollup") or [] if c.get("context") == "gate/full"), "none")
-        reviews = [c for c in comments if (c.get("body") or "").startswith("Review:")]
+        files = [f["path"] for f in p.get("files") or []]
+        cut = (p.get("changedFiles") or 0) > len(files)  # its file list is not read whole: it may touch the core
+        outside = [f for f in files if not under(f, plan_paths)]
+        plan = p["title"].startswith("Plan ") and bool(files) and not outside and not cut  # its files: lock plan
+        mode = lambda c: "Mode: plan" in [l.strip() for l in (c.get("body") or "").splitlines()[:3]]  # the third line, not a quote
+        reviews = [c for c in comments if (c.get("body") or "").startswith("Review:") and (plan or not mode(c))]
+        ignored = not plan and any((c.get("body") or "").startswith("Review:") and mode(c) for c in comments)
+        why = ("the title does not start with Plan" if not p["title"].startswith("Plan ") else "its file list is cut" if cut else
+               "%s is outside lock plan" % outside[0] if outside else "no file")
         last = reviews[-1] if reviews else None
         pushed = after_review(p, last)
-        plan = p["title"].startswith("Plan ")  # a must-fix on a plan PR is the owner's decision, not a fixer's
-        must = bool(last) and last["body"].startswith("Review: must-fix") and not pushed and not plan
+        planned = bool(last) and mode(last) and bool(re.search(r"^Head: *[0-9a-f]{7,}", last.get("body") or "", re.M))
+        must = bool(last) and last["body"].startswith("Review: must-fix") and not pushed
         rounds = sum((c.get("body") or "").startswith(CAUSE) for c in comments)
         named = lambda l: [int(n) for n in re.findall(r"#(\d+)", l)]
         open_box = not plan and any(re.match(r"\s*- \[ \]", l) and not any(open_issues is None or n in open_issues for n in named(l))
                                     for l in body.splitlines())
-        files = [f["path"] for f in p.get("files") or []]
-        guarded = any(under(f, protected) for f in files)
-        locked = any(under(f, denied) for f in files)  # no agent can edit it: a fix is the owner's
-        owners = any(under(f, OWNER_PATHS) for f in files) and stakes == "normal"
-        freeze = any(f in ("DECISIONS.md", "docs/ARCHITECTURE.md") for f in files)
+        guarded = cut or any(core(f, protected) for f in files)
+        locked = any(core(f, denied) for f in files)  # no agent can edit it: a fix is the owner's
+        owners = any(core(f, owner_paths) for f in files) and stakes == "normal"
         critical_pr = bool(set(closes + refers) & set(critical))
-        wants = (p["isDraft"] and (not plan or scale != "small" or freeze)) or critical_pr or (owners and not guarded)
+        wants = p["isDraft"] or critical_pr or (owners and not guarded) or p["title"].startswith("Plan ")
         every = review == "every"
         fix = "gate failure" if gate in ("failure", "error") else "must-fix" if must else "box names no open issue" if open_box else ""
         fixing = fix  # the reason of a fix step; a spec conflict or a wait replaces it below
-        again = not plan and pushed  # any commit after the last review: the diff since it is reviewed
+        again = pushed  # any commit after the last review: the diff since it is reviewed
         conflict = re.search(r"^Spec conflict: *\S", body, re.M)
         waits = [int(n) for n in re.findall(r"(?im)^Waits on: *#(\d+)", body) if open_issues is not None and int(n) in open_issues]
         answers = [c["body"] for c in comments if (c.get("body") or "").startswith("Spec answer:")]
@@ -172,9 +190,8 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
             fix = "waits on " + ", ".join("#%d" % n for n in waits)
         step = ("blocked" if conflict else
                 "fix" if fixing == "spec answer" else  # the answer first: a review of a half-built draft is wasted
-                "wait" if waits else  # before review: nobody reads or trains a PR that waits (also the lead's own work)
-                "review" if not reviews and (wants or (every and not plan)) or again else
-                "owner" if plan and p["number"] not in approved else
+                "wait" if waits else  # before review: nobody reads or trains a PR that waits
+                "review" if not reviews and (wants or every) or again or plan and not planned else
                 "blocked" if fixing in ("gate failure", "must-fix") and rounds >= 4 and not every else
                 "owner" if fixing and locked and p["number"] not in approved else
                 "fix" if fixing and not locked else
@@ -184,12 +201,14 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         fix += ", files no agent can edit" if step == "owner" and fixing and locked else ""
         rows.append({"number": p["number"], "step": step, "gate": gate, "closes": closes, "title": p["title"], "head": p["headRefOid"],
                      "draft": p["isDraft"], "round": rounds, "critical": critical_pr, "since": since,
-                     "reason": fix or ("protected path" if step == "owner" and not plan else "commit after review" if step == "owner" and pushed else ""),
+                     "reason": fix or ("file list cut: %d of %d" % (len(files), p["changedFiles"]) if step == "owner" and cut else
+                                       "protected path" if step == "owner" else
+                                       "a Mode: plan review counts for nothing: " + why if ignored and step == "review" else ""), "plan": plan,
                      "escalate": role if step == "fix" and rounds >= first else ""})
     return rows
 
 def holding(issues, trusted):
-    """The open issues that hold critical PRs: the reporter issue RED_DEV only (X5 of the lead)."""
+    """The open issues that hold critical PRs: the reporter issue RED_DEV only."""
     return [i["number"] for i in issues if red_issue(i, trusted) and i["title"].strip() == RED_DEV]
 
 def denied_paths(text):
@@ -228,6 +247,11 @@ def lanes_of(body):  # the values of the first "Lane:" line of an issue body (to
             return [v.strip() for v in m.group(1).split(",") if v.strip()]
     return []
 
+def all_files(number):
+    """Every file of a PR, by the files API page by page (gh pr list gives at most 100); None when that fails."""
+    p = run("gh", "api", "--paginate", "repos/{owner}/{repo}/pulls/%d/files?per_page=100" % number, "--jq", ".[].filename", check=False)
+    return [{"path": f} for f in p.stdout.split()] if p.returncode == 0 else None
+
 def open_prs(approved=()):
     prof = profile()
     trusted = trusted_logins(prof)
@@ -240,8 +264,11 @@ def open_prs(approved=()):
     settings = os.path.join(".claude", "settings.json")
     denied = denied_paths(open(settings, encoding="utf-8").read() if os.path.exists(settings) else "")
     rule = escalation(open("DECISIONS.md", encoding="utf-8").read() if os.path.exists("DECISIONS.md") else "", prof.get("review", "risk"))
+    for p in prs:
+        if (p.get("changedFiles") or 0) > len(p.get("files") or []):
+            p["files"] = all_files(p["number"]) or p.get("files")
     rows = steps(prs, [i["number"] for i in issues if has(i, "critical")], red, approved, {i["number"] for i in issues}, trusted,
-                 prof["stakes"], prof["scale"], prof["protected"], prof.get("review", "risk"), rule, denied)
+                 prof["stakes"], prof["protected"], prof.get("review", "risk"), rule, denied, prof["owner_paths"], prof["plan_paths"])
     body = {i["number"]: i.get("body") for i in issues}
     for r in rows:
         r["lanes"] = sorted({l for n in r["closes"] for l in lanes_of(body.get(n))})
@@ -289,6 +316,12 @@ def add(wt, car):
 def green_trees(repo):
     return os.path.join(repo, git("rev-parse", "--git-common-dir", cwd=repo), "green-trees")
 
+def gate_command():
+    """tools/gate full; GATE in the self-test only: in a real run it is ignored with a line."""
+    if os.environ.get("GATE") and not SELF_TEST:
+        print("merge-train: GATE is ignored outside the self-test")
+    return os.environ["GATE"] if os.environ.get("GATE") and SELF_TEST else "tools/gate full --no-status"
+
 def gate(repo, wt, what, reuse=True):
     """(green, the end of the log, seconds). A tree of a train that passed before is green with no run; dev alone
     always runs, because it asks whether the host or a flaky test turns a green tree red."""
@@ -297,7 +330,7 @@ def gate(repo, wt, what, reuse=True):
         log(repo, "gate: green, tree seen before (%s)" % what)
         return True, "", 0
     start = time.time()
-    cmd = "%s %s" % (os.environ.get("GATE", "tools/gate full --no-status"), git("rev-parse", "HEAD", cwd=wt))
+    cmd = "%s %s" % (gate_command(), git("rev-parse", "HEAD", cwd=wt))
     p = subprocess.run(cmd, shell=True, cwd=repo, capture_output=True, text=True)
     tests = re.search(r" in \d+s, (\d+) tests", p.stdout)  # the last line of tools/gate full
     log(repo, "gate: %s in %ds%s (%s)" % ("green" if p.returncode == 0 else "red", time.time() - start, ", %s tests" % tests.group(1) if tests else "", what))
@@ -486,6 +519,8 @@ a, tmp = sys.argv[1:], os.environ["FAKE"]
 open(tmp + "/calls", "a").write(" ".join(a).split("\n")[0] + "\n")
 if a[:2] == ["issue", "list"]:
     print(os.environ.get("FAKE_ISSUES", "[]"))
+if a[:2] == ["api", "--paginate"] and "/files" in a[2]:  # the pages of the files API, joined; FAKE_FILES "fail": an error
+    sys.exit(1) if os.environ.get("FAKE_FILES") == "fail" else print(os.environ.get("FAKE_FILES", ""))
 if a[:2] == ["pr", "merge"]:  # what GitHub does: the squash of the head onto dev
     m = tmp + "/m"
     for c in (["fetch", "-q", "origin", "dev"], ["worktree", "add", "-q", "--detach", m, "origin/dev"], ["-C", m, "merge", "-q", "--squash", a[-1]],
@@ -493,7 +528,21 @@ if a[:2] == ["pr", "merge"]:  # what GitHub does: the squash of the head onto de
         subprocess.run(["git"] + c, check=True, capture_output=True)
 '''
 
+STEPS = steps  # the self-test binds the lists of tools/profile to it
+
 def self_test():
+    global SELF_TEST
+    here = os.path.dirname(os.path.abspath(__file__))
+    import importlib.machinery, importlib.util  # the lists of tools/profile: no copy here
+    loader = importlib.machinery.SourceFileLoader("profile_lists", os.path.join(here, "profile"))
+    lists = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader)); loader.exec_module(lists)
+    core, plan_files = lists.PROTECTED["high"], lists.lock_paths(os.path.dirname(here), "plan") or ["plan", "docs/spec", "DECISIONS.md"]
+    steps = functools.partial(STEPS, protected=core, owner_paths=core, plan_paths=plan_files)
+    print("--- GATE counts only in the self-test: a real run ignores it with a line")
+    os.environ["GATE"] = "true"
+    assert gate_command() == "tools/gate full --no-status", "a real run ignores GATE"
+    SELF_TEST = True
+    assert gate_command() == "true"
     with tempfile.TemporaryDirectory() as tmp:
         tmp = os.path.realpath(tmp)
         os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
@@ -543,10 +592,13 @@ def self_test():
         assert red_issue({"title": "ci/platforms failed", "author": {"login": "app/github-actions"}}, {"o"})
         assert not red_issue({"title": "ci/platforms failed", "author": {"login": "x"}}, {"o"}) and not red_issue({"title": "dev is red", **me}, {"o"})
         print("--- steps: plan PRs, protected paths, critical by Refs, rounds, open boxes")
-        pr = lambda n, **more: dict(prs[0], number=n, createdAt="2026-02-%02d" % n, **more)
+        plan_file = {"files": [{"path": "plan/wave/a.md"}]}  # a "Plan ..." PR of the cases changes a plan file unless it says
+        pr = lambda n, **more: dict(prs[0], number=n, createdAt="2026-02-%02d" % n, **(plan_file if more.get("title", "").startswith("Plan ")
+                                                                                     and "files" not in more else {}), **more)
+        on_head = "Review: no must-fix\nHead: %s\nMode: plan" % prs[0]["headRefOid"][:9]
         late = lambda when: {"body": "Review: must-fix\n- x", "createdAt": when}
         cases = [(pr(1, isDraft=True, title="Plan the wave v0.3"), "review"),
-                 (pr(2, isDraft=True, title="Plan restructure v0.2: late", comments=[{"body": "Review: no must-fix"}]), "owner"),
+                 (pr(2, isDraft=True, title="Plan restructure v0.2: late", comments=[{"body": on_head}]), "train"),
                  (pr(3, files=[{"path": ".claude/agents/sweeper.md"}]), "owner"), (pr(4, files=[{"path": "tools"}]), "owner"),
                  (pr(5, files=[{"path": "toolsets/a.py"}, {"path": "src/tools/x"}]), "train"),
                  (pr(6, closingIssuesReferences=[], body="Refs #13"), "review"),
@@ -555,7 +607,7 @@ def self_test():
                  (pr(9, body="- [ ] the docs: not done"), "fix"), (pr(10, body="- [ ] the docs: moved to #19\n- [x] a: ok"), "train"),
                  (pr(11, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
                      comments=[{"body": "The merge train dropped this PR: gate red"}] * 4), "blocked"),
-                 (pr(12, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")]), "owner"),
+                 (pr(12, title="Plan the wave v0.4", comments=[{"body": on_head.replace("no must-fix", "must-fix") + "\n- x", "createdAt": "2026-02-07T10:00:00Z"}]), "fix"),
                  (pr(13, body="- [ ] the docs: moved to #18"), "fix")]
         got = steps([c for c, _ in cases], critical=[13], red=None, approved=(4,), open_issues={13, 19})
         assert [r["step"] for r in got] == [w if c["number"] != 4 else "train" for c, w in cases], got
@@ -566,16 +618,53 @@ def self_test():
                  (pr(33, comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T09:00:00Z"}]), "fix"),
                  (pr(34, statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}], comments=[{"body": "Review: no must-fix"}] +
                      [{"body": "The merge train dropped this PR: gate red"}] * 4), "fix"),
-                 (pr(35, isDraft=True, title="Plan the wave v0.3", comments=[{"body": "Review: no must-fix"}]), "owner"),
-                 (pr(36, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "owner"),
-                 (pr(37, title="Plan the wave v0.5", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "train")]
+                 (pr(35, isDraft=True, title="Plan the wave v0.3", comments=[{"body": on_head}]), "train"),
+                 (pr(36, title="Plan the wave v0.4", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "review"),
+                 (pr(37, title="Plan the wave v0.5", comments=[late("2026-02-07T10:00:00Z")], commits=[{"committedDate": "2026-02-07T11:00:00Z"}]), "review")]
         got = steps([c for c, _ in every], critical=[], red=None, review="every", approved=(37,))
         assert [r["step"] for r in got] == [w for _, w in every] and got[4]["round"] == 4, got
-        assert got[6]["reason"] == "commit after review", "a plan PR changed after its review goes back to the owner; --owner 37 trains it"
-        print("--- a plan PR that is not a draft waits for the owner; a fix on a path no agent can edit is the owner's")
+        print("--- a plan PR trains after a plan-mode Review: no must-fix on its head; no owner step")
+        head = prs[0]["headRefOid"]
+        planned = lambda n, text, **more: pr(n, title="Plan decision: x", comments=[{"body": text, "createdAt": "2026-02-07T10:00:00Z"}], **more)
+        plans = [(pr(70, title="Plan decision: x"), "review", ""),
+                 (planned(71, "Review: no must-fix\nHead: %s\nMode: plan" % head[:9]), "train", ""),
+                 (planned(72, "Review: no must-fix\nHead: %s" % head[:9]), "review", ""),  # a pr-mode review does not count
+                 (planned(73, "Review: no must-fix\nHead: 0123456789\nMode: plan"), "review", ""),  # not on its head
+                 (planned(74, "Review: must-fix\nHead: %s\nMode: plan\n- the chain" % head[:9]), "fix", "must-fix"),
+                 (planned(75, "Review: no must-fix\nHead: %s\nMode: plan" % head[:9], files=[{"path": "tools/gate"}]), "review",
+                  "a Mode: plan review counts for nothing: tools/gate is outside lock plan"),
+                 (planned(76, "Review: no must-fix\nMode: plan"), "review", ""),  # a plan review needs its Head: line
+                 # a "Plan" title with a file outside lock plan is an ordinary PR: a plan-mode review does not count
+                 (planned(77, "Review: no must-fix\nHead: %s\nMode: plan" % head[:9], files=[{"path": "crates/store/src/lib.rs"}],
+                          body="- [ ] the rewrite: not done"), "review", "box names no open issue"),
+                 (planned(78, "Review: no must-fix\nHead: %s\nMode: plan" % head[:9], files=[{"path": "tools/next"}, {"path": ".github/workflows/ci.yml"}]),
+                  "review", "a Mode: plan review counts for nothing: tools/next is outside lock plan"),
+                 (planned(79, "Review: no must-fix\nHead: %s" % head[:9], files=[{"path": "plan/wave/a.md"}, {"path": "tools/gate"}]), "owner", "protected path"),
+                 (planned(80, "Review: no must-fix\nHead: %s" % head[:9], files=[{"path": "crates/store/src/lib.rs"}], body="- [ ] x: not done"),
+                  "fix", "box names no open issue"),
+                 # the reviewer's case: a restructure with AGENTS.md (lock docs) is reviewed in mode pr, then trains: no review for ever
+                 (pr(81, title="Plan restructure v0.3: split store", files=[{"path": "ROADMAP.md"}, {"path": "AGENTS.md"}],
+                     comments=[{"body": "Review: no must-fix\nHead: %s\nMode: plan" % head[:9], "createdAt": "2026-02-07T10:00:00Z"}]),
+                  "review", "a Mode: plan review counts for nothing: AGENTS.md is outside lock plan"),
+                 (pr(82, title="Plan restructure v0.3: split store", files=[{"path": "ROADMAP.md"}, {"path": "AGENTS.md"}],
+                     comments=[{"body": "Review: no must-fix\nHead: %s\nMode: plan" % head[:9], "createdAt": "2026-02-07T10:00:00Z"},
+                               {"body": "Review: no must-fix\nHead: %s" % head[:9], "createdAt": "2026-02-07T11:00:00Z"}]), "train", ""),
+                 # a file list that is not read whole may hide a core file: not a plan PR, the owner's
+                 (planned(83, "Review: no must-fix\nHead: %s\nMode: plan" % head[:9], changedFiles=150,
+                          files=[{"path": "plan/wave/%03d.md" % n} for n in range(100)]), "review",
+                  "a Mode: plan review counts for nothing: its file list is cut"),
+                 (pr(84, files=[{"path": "crates/a.rs"}], changedFiles=101, comments=[{"body": "Review: no must-fix\nHead: %s" % head[:9]}]),
+                  "owner", "file list cut: 1 of 101"),
+                 # a pr-mode review that quotes the line further down still counts
+                 (pr(85, files=[{"path": "crates/a.rs"}], comments=[{"body": "Review: no must-fix\nHead: %s\n\nA plan review ends:\nMode: plan" % head[:9]}]),
+                  "train", "")]
+        for mode in ("every", "risk"):
+            got = steps([c for c, _, _ in plans], critical=[], red=None, review=mode)
+            assert [(r["step"], r["reason"]) for r in got] == [(w, why) for _, w, why in plans], (mode, got)
+        print("--- a fix on a path no agent can edit is the owner's")
         deny = denied_paths(json.dumps({"permissions": {"deny": ["Edit(**/tests/acceptance/**)", "Edit(**/tools/gate)", "Edit(//data/**)", "Bash(sudo *)"]}}))
         assert deny == ["tests/acceptance", "tools/gate"], deny
-        held = [(pr(40, title="Plan the wave v0.6"), "owner"), (pr(41, title="Plan the wave v0.7"), "train"),
+        held = [(pr(40, title="Plan the wave v0.6"), "review"), (pr(41, title="Plan the wave v0.7"), "review"),
                 (pr(42, files=[{"path": "tests/acceptance/v0.8-a.sh"}], comments=[late("2026-02-07T10:00:00Z")]), "owner"),
                 (pr(43, files=[{"path": "tests/acceptance/v0.8-b.sh"}], statusCheckRollup=[{"context": "gate/full", "state": "FAILURE"}],
                     comments=[{"body": "Review: no must-fix"}]), "owner"),
@@ -627,15 +716,22 @@ def self_test():
         assert [(r["step"], r["escalate"]) for r in esc] == [("fix", ""), ("fix", "escalation")], esc
         esc = steps([failing(52, 2), failing(53, 3)], [], None, rule=(3, "deep"))
         assert [(r["step"], r["escalate"]) for r in esc] == [("fix", ""), ("fix", "deep")], esc
-        print("--- stakes normal: a tool PR gets the reviewer, then trains; the settings still wait; a small plan PR with no freeze")
-        tool = pr(20, files=[{"path": "tools/next"}])
+        print("--- stakes normal: a tool PR gets the reviewer, then trains; the settings still wait; a plan PR is reviewed")
+        tool = pr(20, files=[{"path": "tools/gate"}])
         prot = lambda **more: dict(stakes="normal", protected=["tests/acceptance", ".claude/settings.json", ".claude/hooks", "tools/project.json"], **more)
         assert [r["step"] for r in steps([tool], [], None, **prot())] == ["review"]
         assert [r["step"] for r in steps([dict(tool, comments=[{"body": "Review: no must-fix"}])], [], None, **prot())] == ["train"]
         assert [r["step"] for r in steps([pr(21, files=[{"path": ".claude/settings.json"}], comments=[{"body": "Review: no must-fix"}])], [], None, **prot())] == ["owner"]
         small = pr(22, isDraft=True, title="Plan the wave v0.3", files=[{"path": "plan/wave/a.md"}])
-        assert [r["step"] for r in steps([small], [], None, scale="small")] == ["owner"], "no freeze at scale small: no plan review"
-        assert [r["step"] for r in steps([dict(small, files=[{"path": "DECISIONS.md"}])], [], None, scale="small")] == ["review"]
+        assert [r["step"] for r in steps([small], [], None)] == ["review"], "every plan PR gets the plan review"
+        print("--- the core: tools/next, tools/longrun and .github/workflows train after review; tools/gate and .claude/agents wait")
+        core = [(pr(90 + n, files=[{"path": f}], comments=[{"body": "Review: no must-fix"}]), w) for n, (f, w) in enumerate(
+            [("tools/next", "train"), ("tools/longrun", "train"), (".github/workflows/ci.yml", "train"), (".github/ISSUE_TEMPLATE/close.md", "train"),
+             ("tools/gate", "owner"), (".claude/agents/planner.md", "owner"), ("tools/profile", "owner"), ("tests/acceptance/v0.1-x.sh", "owner"),
+             ("crates/store/CLAUDE.md", "owner"), ("crates/core/.cargo/config.toml", "owner"), (".cargo/config.toml", "owner"),
+             ("crates/core/src/cargo.rs", "train"), ("docs/CLAUDE.md.txt", "train")])]
+        got = {r["number"]: r["step"] for r in steps([c for c, _ in core], [], None)}
+        assert [got[c["number"]] for c, _ in core] == [w for _, w in core], got
         git("fetch", "--quiet", "origin", "dev", "pull/1/head", "pull/2/head", "pull/4/head", cwd=work)
         here = os.path.join(tmp, "wt-here")  # a worker runs the train from the worktree of its merged PR: it stays
         git("worktree", "add", "--quiet", "--detach", here, heads[0], cwd=work)
@@ -662,6 +758,12 @@ def self_test():
                                                 {"number": 77, "title": "gate/dev failed", "createdAt": stamp_at(30)}])
         assert train(work, cars_of(steps(prs[2:3], [], None), 4)) == 3 and calls()[-1].startswith("issue comment 77"), "open 30 h: the run stops"
         os.environ.pop("FAKE_ISSUES")
+        print("--- the files of a PR past 100: read page by page; a failed read leaves the list cut")
+        os.environ["FAKE_FILES"] = "\n".join("plan/wave/%03d.md" % n for n in range(150))
+        assert len(all_files(5)) == 150 and "pulls/5/files?per_page=100" in calls()[-1], calls()[-1]
+        os.environ["FAKE_FILES"] = "fail"
+        assert all_files(5) is None
+        os.environ.pop("FAKE_FILES")
         print("--- 3b. dev alone red once, then green: the line flaky, nothing dropped, nothing merged")
         open(os.path.join(tmp, "n"), "w").write("0")
         os.environ["GATE"] = "sh -c 'n=$(cat %s/n); echo $((n + 1)) > %s/n; [ $n -ge 2 ]'" % (tmp, tmp)  # red, red, then green

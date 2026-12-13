@@ -6,11 +6,10 @@ usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.
        tools/tick --supervise        run the coordinator session in this terminal; start a fresh one when it ends
        tools/tick --restart          the coordinator, at a quiet point: end this session, the supervisor starts a fresh one
        tools/tick --stop TEXT        stop the run with a reason (.git/loop.stop); the supervisor ends the session and itself
-       tools/tick --limit TEXT       log a usage limit: tools/profile lowers the worker ceiling by 2 for 7 days
        tools/tick --self-test
 
 The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
-turn. It runs under "taskset -c CPUS" (cores 0-15: its agents' builds inherit the mask; the measurements own 16-27)
+turn (TICK_AGENT replaces it only in the self-test, with --test-timing; a real run ignores it with a line). It runs under "taskset -c CPUS" (cores 0-15: its agents' builds inherit the mask; the measurements own 16-27)
 when taskset exists, with TMPDIR=TMP (on /work: /tmp is RAM on this host). It needs a terminal that outlives the
 owner's: run --supervise under tmux, screen or a systemd user unit.
 The supervisor polls every POLL seconds. .git/loop.stop: it ends the session and exits. .git/loop.restart: it ends the
@@ -38,7 +37,7 @@ CPUS = "0-15"                 # the cores of gates and builds (DECISIONS.md)
 TMP = os.environ.get("BB_TMPDIR", "/work/scratch/tmp")
 FALLBACK = "opus/high"        # models.coordinator_fallback when tools/profile cannot say
 POLL, PAUSE, FAST = 5, 60, 300   # seconds: choices
-BEAT = 75 * 60                   # seconds with no tools/status run before a restart: a choice (X4 of the lead)
+BEAT = 75 * 60                   # seconds with no tools/status run before a restart: a choice
 
 ME = os.path.abspath(__file__)
 ROOT = os.path.dirname(os.path.dirname(ME))
@@ -62,10 +61,14 @@ def fallback_model():
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return FALLBACK
 
+TESTING = False  # TICK_AGENT (a stub in place of AGENT) counts only in the self-test and with --test-timing
+
 def command(model=None):
-    """The argv of the session: AGENT (or TICK_AGENT) under taskset; model "name/effort" adds --model and --effort
-    after the word claude."""
-    argv = shlex.split(os.environ.get("TICK_AGENT", AGENT))
+    """The argv of the session: AGENT (TICK_AGENT in a test only; else it is ignored with a line) under taskset; model
+    "name/effort" adds --model and --effort after the word claude."""
+    if os.environ.get("TICK_AGENT") and not TESTING:
+        print("tick: TICK_AGENT is ignored outside the self-test")
+    argv = shlex.split(os.environ["TICK_AGENT"] if os.environ.get("TICK_AGENT") and TESTING else AGENT)
     if model:
         at_claude = argv.index("claude") + 1 if "claude" in argv else len(argv)
         argv[at_claude:at_claude] = ["--model", model.split("/")[0], "--effort", model.split("/")[1]]
@@ -185,9 +188,11 @@ def self_test():
         text = supervised("sleep 30", then=lambda: tick("--stop", "the run is complete"), wait=3)
         assert text and "session end: stop" in text and open(g("loop.stop")).read().strip() == "the run is complete", "4. a stop ends both"
         assert not os.path.exists(g("loop.pid")), "4. the pid file goes"
-        tick("--limit", "usage limit reached")
-        assert "limit: usage limit reached" in open(g("loop.log")).read(), "5. a usage limit is logged for tools/profile"
+        assert tick("--limit", "x").returncode == 2, "5. no --limit: a usage limit needs no machinery"
+        global TESTING
         os.environ["TICK_AGENT"] = 'claude --permission-mode auto "/loop x"'
+        assert command()[-1] == PROMPT, "6. a real run ignores TICK_AGENT"
+        TESTING = True
         argv = command("opus/high")
         assert argv[argv.index("claude") + 1:argv.index("claude") + 5] == ["--model", "opus", "--effort", "high"] and argv[-1] == "/loop x", argv
         assert (argv[:3] == ["taskset", "-c", "0-15"]) == bool(shutil.which("taskset")), "6. the session runs on cores 0-15"
@@ -212,7 +217,6 @@ def main():
     ap.add_argument("--supervise", action="store_true", help="run and restart the coordinator session in this terminal")
     ap.add_argument("--restart", action="store_true", help="end the coordinator session; the supervisor starts a fresh one")
     ap.add_argument("--stop", metavar="TEXT", help="stop the run with this reason")
-    ap.add_argument("--limit", metavar="TEXT", help="log a usage limit")
     ap.add_argument("--test-timing", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--self-test", action="store_true", help="offline test with a stub agent in a temporary directory")
     opt = ap.parse_args()
@@ -221,14 +225,14 @@ def main():
     if opt.start:
         return start(opt.start)
     if opt.supervise:
+        global TESTING
+        TESTING = opt.test_timing
         return supervise(*((0.1, 0, 2, 1) if opt.test_timing else ()))
     if opt.restart:
         return write("loop.restart", "the coordinator asked")
     if opt.stop:
         write("loop.stop", opt.stop)
         return log("stop: " + opt.stop)
-    if opt.limit:
-        return log("limit: " + opt.limit)
     ap.print_help()
     sys.exit(2)
 
