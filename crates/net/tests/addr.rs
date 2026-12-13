@@ -1,0 +1,667 @@
+//! The per-address table and the host budget. Sources of truth: the tables of docs/spec/collect.md#limits (a
+//! hand-written copy, and the rows of the spec file itself), a model of the limits written from that text, which
+//! the property checks every answer of the table against, and the upgrade counts of replay relays on real sockets.
+
+// clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+// The tests sit in `mod addr` so that their names are `addr::<name>`, the names of the issue.
+mod addr {
+    use std::collections::{HashMap, VecDeque};
+    use std::future::Future;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use bigbrotr_core::refusal::Pause;
+    use bigbrotr_core::url::{RelayUrl, canonical};
+    use bigbrotr_net::addr::{
+        CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_SOCKETS, OPENS_PER_SECOND,
+        OTHER_SOCKETS, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table,
+    };
+    use bigbrotr_net::dial::{DialError, Dns, Guard, Limits, Resolve, Socket, dial};
+    use bigbrotr_net::metrics::NetMetrics;
+    use proptest::prelude::*;
+    use tokio::sync::watch;
+    use tokio::task::JoinSet;
+    use tokio::time::Instant;
+
+    const SECOND: Duration = Duration::from_secs(1);
+    const MINUTE: Duration = Duration::from_secs(60);
+    const HOUR: Duration = Duration::from_secs(3600);
+    /// The wall clock of the fake clock at its start: 2026-12-01T00:00:00Z.
+    const UNIX0_MS: i64 = 1_796_083_200_000;
+
+    /// A clock that moves only when the test moves it.
+    struct FakeClock {
+        now: watch::Sender<Duration>,
+    }
+
+    impl FakeClock {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                now: watch::Sender::new(Duration::ZERO),
+            })
+        }
+
+        fn advance(&self, by: Duration) {
+            self.now.send_modify(|now| *now += by);
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now(&self) -> Duration {
+            *self.now.borrow()
+        }
+
+        fn unix_ms(&self) -> i64 {
+            UNIX0_MS + i64::try_from(self.now().as_millis()).unwrap()
+        }
+
+        fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            let until = self.now() + wait;
+            let mut now = self.now.subscribe();
+            Box::pin(async move {
+                // The sender lives as long as the clock, which the table holds.
+                let _ = now.wait_for(|now| *now >= until).await;
+            })
+        }
+    }
+
+    fn table(clock: &Arc<FakeClock>) -> (Table, NetMetrics) {
+        let metrics = NetMetrics::default();
+        (Table::new(clock.clone(), &metrics), metrics)
+    }
+
+    fn relay(n: usize, host: usize) -> RelayUrl {
+        canonical(&format!("wss://h{host}.example.com/r{n}")).unwrap()
+    }
+
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(93, 184, 215, n))
+    }
+
+    fn at(n: u8) -> [SocketAddr; 1] {
+        [SocketAddr::new(ip(n), 443)]
+    }
+
+    /// The rows of the section `<a id="limits">` of docs/spec/collect.md.
+    fn limits_section() -> String {
+        let spec = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/collect.md"),
+        )
+        .unwrap();
+        let start = spec.find("<a id=\"limits\"></a>").unwrap();
+        let rest = &spec[start..];
+        let end = rest[1..].find("<a id=").map_or(rest.len(), |e| e + 1);
+        rest[..end].to_owned()
+    }
+
+    #[test]
+    fn table_matches_spec() {
+        // The hand-written copy of docs/spec/collect.md#limits: each spec row, its value, and the value in the code.
+        // collect holds the "Together" column of the per-host rows until the census shares them (v0.3); the census
+        // column of the other sockets is the census's own cap, from v0.3.
+        let n = |v: u32| usize::try_from(v).unwrap();
+        let rows: [(&str, usize, usize); 8] = [
+            (
+                "| connection opens | 4 a second, shared |",
+                4,
+                OPENS_PER_SECOND,
+            ),
+            ("| live sockets | 32 |", 32, LIVE_SOCKETS),
+            (
+                "| other sockets (history, audit, body fetch; census checks) | 12 | 4 |",
+                12,
+                OTHER_SOCKETS,
+            ),
+            (
+                "| new connections per relay | the rest | 2 an hour | 12 an hour |",
+                12,
+                CONNECTIONS_PER_RELAY,
+            ),
+            (
+                "| new connections per host, all relays of the host | the rest | lengthens its interval for that host ([census.md#pace](census.md#pace)) | 60 an hour |",
+                60,
+                CONNECTIONS_PER_HOST,
+            ),
+            (
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute |",
+                18,
+                n(REQUESTS_PER_MINUTE),
+            ),
+            (
+                "collect's request rate halves (down to 1 a minute)",
+                1,
+                n(REQUESTS_FLOOR),
+            ),
+            (
+                "then rises by 1 every 10 min without a refusal",
+                600,
+                usize::try_from(RISE_EVERY.as_secs()).unwrap(),
+            ),
+        ];
+        let section = limits_section();
+        for (row, written, code) in rows {
+            assert!(section.contains(row), "the spec has no row {row:?}");
+            assert_eq!(code, written, "{row}");
+        }
+    }
+
+    #[test]
+    fn ceiling_after_refusal() {
+        // (wait before the step, refusal at the step, the ceiling after it): 18 a minute, halved at each refusal
+        // down to 1, then +1 every 10 min without a refusal, up to 18.
+        let cases: [(Duration, bool, u32); 16] = [
+            (Duration::ZERO, false, 18),
+            (Duration::ZERO, true, 9),
+            (Duration::ZERO, true, 4),
+            (Duration::ZERO, true, 2),
+            (Duration::ZERO, true, 1),
+            (Duration::ZERO, true, 1),
+            (Duration::from_secs(599), false, 1),
+            (SECOND, false, 2),
+            (Duration::from_secs(600), false, 3),
+            (Duration::from_secs(5 * 60), true, 1),
+            (Duration::from_secs(10 * 60), false, 2),
+            (Duration::from_secs(160 * 60), false, 18),
+            (Duration::from_secs(100 * 60), false, 18),
+            (Duration::ZERO, true, 9),
+            (Duration::from_secs(10 * 60), false, 10),
+            (Duration::from_secs(1), true, 5),
+        ];
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        // The ceiling is of the host: a refusal of one relay lowers it for the other relay of the host too.
+        let (refuser, other, elsewhere) = (relay(0, 0), relay(1, 0), relay(0, 1));
+        for (n, (wait, refused, want)) in cases.into_iter().enumerate() {
+            clock.advance(wait);
+            if refused {
+                table.on_refused(&refuser);
+            }
+            assert_eq!(table.ceiling(&refuser), want, "step {n}");
+            assert_eq!(table.ceiling(&other), want, "step {n}: same host");
+            assert_eq!(table.ceiling(&elsewhere), 18, "step {n}: another host");
+        }
+        // The ceiling bounds the requests of the minute: at 5, five go out and the sixth waits a whole minute.
+        clock.advance(MINUTE);
+        assert_eq!(table.ceiling(&refuser), 5);
+        for relay in [&refuser, &other, &refuser, &other, &refuser] {
+            let _slot = table.try_request(relay).unwrap();
+        }
+        assert_eq!(table.try_request(&refuser).unwrap_err(), MINUTE);
+        assert_eq!(table.try_request(&other).unwrap_err(), MINUTE);
+    }
+
+    #[test]
+    fn pause_holds_everything() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        let pause = Pause {
+            until_ms: UNIX0_MS + 120_000,
+            wait_s: 120,
+        };
+        // The pause is of the host: the other relay of the host has it, a relay of another host does not.
+        let (other, elsewhere) = (relay(1, 0), relay(0, 1));
+        table.pause(&r, pause);
+        assert_eq!(table.paused(&r), Some(pause));
+        assert_eq!(table.paused(&other), Some(pause));
+        assert_eq!(table.paused(&elsewhere), None);
+        assert_eq!(
+            table.try_request(&other).unwrap_err(),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            table.try_admit(&r, &at(0), Kind::Live).unwrap_err(),
+            Some(Duration::from_secs(120))
+        );
+        assert!(table.try_request(&elsewhere).is_ok());
+        clock.advance(Duration::from_secs(120));
+        assert_eq!(table.paused(&r), None);
+        assert!(table.try_request(&r).is_ok());
+        assert_eq!(table.try_admit(&r, &at(0), Kind::Live).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn live_connection_goes_first() {
+        // The host is full for the hour: its first connection leaves the window at 60 min, the others at 90 min.
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        table.try_admit(&relay(0, 0), &at(0), Kind::Other).unwrap();
+        clock.advance(Duration::from_secs(30 * 60));
+        for n in 1..CONNECTIONS_PER_HOST {
+            table.try_admit(&relay(n, 0), &at(0), Kind::Other).unwrap();
+        }
+        let mut waiting = JoinSet::new();
+        for (n, kind) in [(100, Kind::Other), (101, Kind::Live)] {
+            let table = table.clone();
+            waiting.spawn(async move {
+                drop(table.admit(&relay(n, 0), &at(0), kind).await);
+                kind
+            });
+        }
+        // Both wait: on this one-thread runtime each yield runs every ready task once, so both are on the host
+        // before the clock moves.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        clock.advance(Duration::from_secs(30 * 60));
+        // At 60 min one place of the hour is free. Before any waiter runs, a new history dial finds it kept for the
+        // live waiter: this check does not depend on the order in which the runtime wakes the two waiters.
+        assert_eq!(
+            table
+                .try_admit(&relay(102, 0), &at(0), Kind::Other)
+                .unwrap_err(),
+            Some(Duration::from_secs(30 * 60))
+        );
+        assert_eq!(waiting.join_next().await.unwrap().unwrap(), Kind::Live);
+        assert!(
+            waiting.try_join_next().is_none(),
+            "the other connection took a second place"
+        );
+        clock.advance(Duration::from_secs(30 * 60));
+        assert_eq!(waiting.join_next().await.unwrap().unwrap(), Kind::Other);
+        assert_eq!(metrics.connections_opened.get(), 62);
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Open(u8),
+        Socket(u8, bool),
+        Drop(usize),
+        Request(usize),
+        /// A relay, live or not, and the address of its dial; relay `n` is on host `n % HOSTS`.
+        Connection(usize, bool, u8),
+        Refuse(usize),
+        AdvanceMs(u64),
+    }
+
+    const ADDRS: u8 = 2;
+    const HOSTS: usize = 2;
+    /// 6 relays a host: 72 connections an hour, so the host count binds before the relay counts.
+    const RELAYS: usize = 12;
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => (0..ADDRS).prop_map(Op::Open),
+            5 => (0..ADDRS, any::<bool>()).prop_map(|(a, live)| Op::Socket(a, live)),
+            2 => any::<usize>().prop_map(Op::Drop),
+            4 => (0..HOSTS).prop_map(Op::Request),
+            4 => (0..RELAYS, any::<bool>(), 0..ADDRS).prop_map(|(r, live, a)| Op::Connection(r, live, a)),
+            1 => (0..HOSTS).prop_map(Op::Refuse),
+            3 => prop_oneof![0..2_000u64, 0..120_000u64, 0..1_800_000u64].prop_map(Op::AdvanceMs),
+        ]
+    }
+
+    /// The count of `stamps` in the span that ends at `now`: the limits hold for every span, not aligned ones.
+    fn in_span(stamps: &VecDeque<Duration>, now: Duration, span: Duration) -> usize {
+        stamps.iter().filter(|s| **s + span > now).count()
+    }
+
+    /// The ceiling of a host from the spec text: 18, halved at each refusal down to 1, then +1 each 10 min.
+    #[derive(Clone, Copy)]
+    struct Ceiling {
+        rate: u64,
+        since: Duration,
+    }
+
+    impl Ceiling {
+        fn at(self, now: Duration) -> u64 {
+            (self.rate + (now - self.since).as_secs() / 600).min(18)
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn caps_hold(ops in proptest::collection::vec(op(), 1..600)) {
+            let clock = FakeClock::new();
+            let (table, metrics) = table(&clock);
+            let mut opens: HashMap<u8, VecDeque<Duration>> = HashMap::new();
+            let mut held: Vec<(u8, Kind, SocketSlot)> = Vec::new();
+            let mut requests: HashMap<usize, VecDeque<Duration>> = HashMap::new();
+            let mut ceilings = [Ceiling { rate: 18, since: Duration::ZERO }; HOSTS];
+            let mut by_relay: HashMap<usize, VecDeque<Duration>> = HashMap::new();
+            let mut by_host: HashMap<usize, VecDeque<Duration>> = HashMap::new();
+            let (mut sent, mut connected) = (0u64, 0u64);
+            for op in ops {
+                let now = clock.now();
+                match op {
+                    Op::Open(a) => {
+                        let stamps = opens.entry(a).or_default();
+                        let room = in_span(stamps, now, SECOND) < 4;
+                        prop_assert_eq!(table.try_open(ip(a)).is_ok(), room, "open {} at {:?}", a, now);
+                        if room {
+                            stamps.push_back(now);
+                        }
+                    }
+                    Op::Socket(a, live) => {
+                        let (kind, cap) = if live { (Kind::Live, 32) } else { (Kind::Other, 12) };
+                        let count = held.iter().filter(|(x, k, _)| *x == a && *k == kind).count();
+                        let got = table.socket(ip(a), kind);
+                        prop_assert_eq!(got.is_some(), count < cap, "{:?} on {} holding {}", kind, a, count);
+                        if let Some(slot) = got {
+                            held.push((a, kind, slot));
+                        }
+                    }
+                    Op::Drop(i) => {
+                        if !held.is_empty() {
+                            held.swap_remove(i % held.len());
+                        }
+                    }
+                    Op::Request(h) => {
+                        let stamps = requests.entry(h).or_default();
+                        let ceiling = ceilings[h].at(now);
+                        let room = u64::try_from(in_span(stamps, now, MINUTE)).unwrap() < ceiling;
+                        prop_assert_eq!(table.try_request(&relay(0, h)).is_ok(), room, "request {} at {:?}", h, now);
+                        if room {
+                            stamps.push_back(now);
+                            sent += 1;
+                        }
+                    }
+                    Op::Connection(r, live, a) => {
+                        let h = r % HOSTS;
+                        let (kind, cap) = if live { (Kind::Live, 32) } else { (Kind::Other, 12) };
+                        let place = held.iter().filter(|(x, k, _)| *x == a && *k == kind).count() < cap;
+                        let ours = by_relay.entry(r).or_default();
+                        let host = by_host.entry(h).or_default();
+                        let room = in_span(ours, now, HOUR) < 12 && in_span(host, now, HOUR) < 60;
+                        // The step of a dial, in one answer: a live dial with no place gets none and counts
+                        // nothing; else the counts decide; then a dial that is not live and has no place waits for
+                        // a returned place. Ok(places given), or Err(whether the wait has a time).
+                        let want = match (live, place, room) {
+                            (true, false, _) => Ok(0),
+                            (_, _, false) => Err(true),
+                            (false, false, true) => Err(false),
+                            (_, true, true) => Ok(1),
+                        };
+                        let got = table.try_admit(&relay(r, h), &at(a), kind);
+                        prop_assert_eq!(
+                            got.as_ref().map(Vec::len).map_err(Option::is_some), want,
+                            "{:?} relay {} on {} at {:?}", kind, r, a, now
+                        );
+                        if let Some((_, slot)) = got.ok().and_then(|mut places| places.pop()) {
+                            held.push((a, kind, slot));
+                            ours.push_back(now);
+                            host.push_back(now);
+                            connected += 1;
+                        }
+                    }
+                    Op::Refuse(h) => {
+                        // Another relay of the host than the one of the requests: the ceiling is of the host.
+                        table.on_refused(&relay(1, h));
+                        ceilings[h] = Ceiling { rate: (ceilings[h].at(now) / 2).max(1), since: now };
+                    }
+                    Op::AdvanceMs(ms) => clock.advance(Duration::from_millis(ms)),
+                }
+            }
+            prop_assert_eq!(metrics.requests.get(), sent);
+            prop_assert_eq!(metrics.connections_opened.get(), connected);
+            // Every slot returns when dropped: with none held, each address has its whole caps again.
+            drop(held);
+            for a in 0..ADDRS {
+                for (kind, cap) in [(Kind::Live, LIVE_SOCKETS), (Kind::Other, OTHER_SOCKETS)] {
+                    let slots: Vec<_> = (0..cap).map_while(|_| table.socket(ip(a), kind)).collect();
+                    prop_assert_eq!(slots.len(), cap);
+                    prop_assert!(table.socket(ip(a), kind).is_none());
+                }
+            }
+        }
+    }
+
+    /// Every name is the loopback address: the relays are replay relays on 127.0.0.1, one port each.
+    struct Loopback;
+
+    impl Resolve for Loopback {
+        async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
+            Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        }
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
+    async fn forty_relays_on_one_address() {
+        const RELAYS: usize = 40;
+        let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
+            corpus: Vec::new(),
+            relays: RELAYS,
+            rate: bigbrotr_replay::Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let resolver = Arc::new(Loopback);
+        let mut dials = JoinSet::new();
+        // The second `n` of the fake clock starts at `marks[n]` of the tokio clock, which the server stamps with.
+        let mut marks = vec![Instant::now()];
+        for n in 0..RELAYS {
+            let url = canonical(&format!("ws://relay{n}.test:{}", net.addr(n).port())).unwrap();
+            let (table, resolver) = (table.clone(), resolver.clone());
+            dials.spawn(async move {
+                let limits = Limits {
+                    max_event_size: 512 * 1024,
+                };
+                let got = dial(
+                    &url,
+                    &Guard::default(),
+                    &*resolver,
+                    &table,
+                    Kind::Live,
+                    limits,
+                )
+                .await;
+                (n, got)
+            });
+        }
+        let mut open: Vec<(usize, Socket)> = Vec::new();
+        let mut revisit = Vec::new();
+        // Each second of the fake clock lets 4 opens through; the clock moves only when those 4 have their socket.
+        for second in 1..=LIVE_SOCKETS / OPENS_PER_SECOND {
+            while open.len() < second * OPENS_PER_SECOND || revisit.len() < RELAYS - LIVE_SOCKETS {
+                match dials.join_next().await.unwrap().unwrap() {
+                    (n, Ok(socket)) => open.push((n, socket)),
+                    (n, Err(DialError::Revisit)) => revisit.push(n),
+                    (n, Err(e)) => panic!("relay {n}: {e}"),
+                }
+            }
+            marks.push(Instant::now());
+            clock.advance(SECOND);
+        }
+        assert!(dials.join_next().await.is_none());
+        assert_eq!(open.len(), LIVE_SOCKETS);
+        assert_eq!(revisit.len(), RELAYS - LIVE_SOCKETS);
+        assert_eq!(DialError::Revisit.to_string(), "revisit");
+        // What the server saw: one upgrade per relay with a socket, none for a relay in `revisit`, 4 a second.
+        let mut upgrades = Vec::new();
+        for n in 0..RELAYS {
+            let seen = net.counters(n).upgrades;
+            let want = usize::from(open.iter().any(|(m, _)| *m == n));
+            assert_eq!(seen.len(), want, "relay {n}");
+            upgrades.extend(seen);
+        }
+        assert_eq!(upgrades.len(), LIVE_SOCKETS);
+        for pair in marks.windows(2) {
+            let in_second = upgrades
+                .iter()
+                .filter(|at| **at >= pair[0] && **at < pair[1])
+                .count();
+            assert_eq!(in_second, OPENS_PER_SECOND);
+        }
+        // A socket that closes gives its place to a relay in `revisit`.
+        let (_, socket) = open.pop().unwrap();
+        drop(socket);
+        let n = revisit[0];
+        let url = canonical(&format!("ws://relay{n}.test:{}", net.addr(n).port())).unwrap();
+        let limits = Limits {
+            max_event_size: 512 * 1024,
+        };
+        let socket = dial(
+            &url,
+            &Guard::default(),
+            &Loopback,
+            &table,
+            Kind::Live,
+            limits,
+        )
+        .await;
+        assert!(socket.is_ok(), "{:?}", socket.err());
+        assert_eq!(net.counters(n).upgrades.len(), 1);
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
+    async fn paused_host_holds_no_place() {
+        let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: bigbrotr_replay::Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        let url = canonical(&format!("ws://relay0.test:{}", net.addr(0).port())).unwrap();
+        table.pause(
+            &url,
+            Pause {
+                until_ms: UNIX0_MS + 120_000,
+                wait_s: 120,
+            },
+        );
+        let dialling = {
+            let table = table.clone();
+            tokio::spawn(async move {
+                let limits = Limits {
+                    max_event_size: 512 * 1024,
+                };
+                dial(
+                    &url,
+                    &Guard::default(),
+                    &Loopback,
+                    &table,
+                    Kind::Live,
+                    limits,
+                )
+                .await
+            })
+        };
+        // On this one-thread runtime each yield runs the dial once more: it reaches its wait for the pause.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        // Waiting for the pause, the dial holds none of the 32 live places of the address and counts nothing.
+        let places: Vec<_> = (0..LIVE_SOCKETS)
+            .map_while(|_| table.socket(IpAddr::V4(Ipv4Addr::LOCALHOST), Kind::Live))
+            .collect();
+        assert_eq!(places.len(), LIVE_SOCKETS);
+        drop(places);
+        assert_eq!(metrics.connections_opened.get(), 0);
+        assert!(net.counters(0).upgrades.is_empty());
+        clock.advance(Duration::from_secs(120));
+        let socket = dialling.await.unwrap();
+        assert!(socket.is_ok(), "{:?}", socket.err());
+        assert_eq!(metrics.connections_opened.get(), 1);
+        assert_eq!(net.counters(0).upgrades.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn relay_at_its_ceiling_keeps_no_host_place() {
+        // Relay r1 has its 12 of the hour and the host 59 of 60. The live dial of r1 waits on its own relay, not on
+        // the host count, so the last place of the host goes to another relay of the host.
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        for _ in 0..CONNECTIONS_PER_RELAY {
+            table.try_admit(&relay(1, 0), &at(0), Kind::Live).unwrap();
+        }
+        for n in 2..CONNECTIONS_PER_HOST - CONNECTIONS_PER_RELAY + 1 {
+            table.try_admit(&relay(n, 0), &at(0), Kind::Live).unwrap();
+        }
+        assert_eq!(metrics.connections_opened.get(), 59);
+        let waiting = {
+            let table = table.clone();
+            tokio::spawn(async move { table.admit(&relay(1, 0), &at(0), Kind::Live).await.len() })
+        };
+        // On this one-thread runtime each yield runs the waiting task once: it is in its wait.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            table
+                .try_admit(&relay(100, 0), &at(0), Kind::Other)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(metrics.connections_opened.get(), 60);
+        assert!(!waiting.is_finished());
+        // At the end of the hour the relay and the host have room again: the live dial gets its place.
+        clock.advance(HOUR);
+        assert_eq!(waiting.await.unwrap(), 1);
+        assert_eq!(metrics.connections_opened.get(), 61);
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
+    async fn host_at_its_ceiling_leaves_the_address() {
+        // Host a.test has its 60 connections of the hour, and 12 history and 32 live dials of it wait. They hold no
+        // place on 127.0.0.1, so host b.test on the same address gets a live and a history socket at once.
+        let net = bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: bigbrotr_replay::Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let port = net.addr(0).port();
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        let on_a = |n: usize| canonical(&format!("ws://a.test:{port}/r{n}")).unwrap();
+        let loopback = [SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)];
+        for n in 0..CONNECTIONS_PER_HOST {
+            table.try_admit(&on_a(n), &loopback, Kind::Live).unwrap();
+        }
+        let limits = Limits {
+            max_event_size: 512 * 1024,
+        };
+        let mut waiting = JoinSet::new();
+        let kinds = [(OTHER_SOCKETS, Kind::Other), (LIVE_SOCKETS, Kind::Live)];
+        for (n, kind) in kinds
+            .into_iter()
+            .flat_map(|(cap, kind)| (0..cap).map(move |_| kind))
+            .enumerate()
+        {
+            let (table, url) = (table.clone(), on_a(100 + n));
+            waiting.spawn(async move {
+                dial(&url, &Guard::default(), &Loopback, &table, kind, limits)
+                    .await
+                    .map(drop)
+            });
+        }
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let on_b = canonical(&format!("ws://b.test:{port}")).unwrap();
+        let mut sockets = Vec::new();
+        for kind in [Kind::Live, Kind::Other] {
+            let got = dial(&on_b, &Guard::default(), &Loopback, &table, kind, limits).await;
+            sockets.push(got.unwrap_or_else(|e| panic!("{kind:?}: {e}")));
+        }
+        assert_eq!(net.counters(0).upgrades.len(), 2);
+        assert_eq!(metrics.connections_opened.get(), 62);
+        assert!(
+            waiting.try_join_next().is_none(),
+            "a dial of a.test went past its host"
+        );
+    }
+}

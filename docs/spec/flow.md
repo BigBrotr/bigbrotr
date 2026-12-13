@@ -251,10 +251,12 @@ The governor is one loop inside collect, every 10 s. It reads the engine, not th
 |---|---|---|
 | P | `SELECT max(c) FROM (SELECT count() c FROM system.parts WHERE active AND database = 'bigbrotr' GROUP BY table, partition)` | most active parts in one partition |
 | M | `system.metrics`: `BackgroundMergesAndMutationsPoolTask` / `BackgroundMergesAndMutationsPoolSize` | merge pool use, 0 to 1 |
-| L | the writer: median chain time of the epochs in the last tick / epoch length | how much of the epoch the chain uses |
-| delayed, rejected | `system.events`: `DelayedInserts`, `RejectedInserts` (a missing row means 0); the governor keeps the last value and uses the difference | the engine's own defences fired |
+| L | the writer: the longer of the median chain time of the epochs acknowledged in the last tick and the age of the chain in flight at the tick, / epoch length; 0 when no epoch ended and no chain is in flight | how much of the epoch the chain uses |
+| delayed, rejected | `system.events`: `DelayedInserts`, `RejectedInserts` (a missing row means 0); the governor keeps the last value and uses the difference; after a server restart (a lower `uptime()`, or a value below the last one) the new value | the engine's own defences fired |
 | disk | `system.disks`: lowest free space of the policy, against the thresholds of [#disk](#disk); with `"auto"` the thresholds are recomputed in the same tick from the partition sizes in `system.parts` | [#disk](#disk) |
 | wanted | PostgreSQL: `SELECT count(*) FROM wanted` | ids waiting for a body |
+
+The writer sends the chain time of each epoch at its acknowledgement, and publishes the time at which the chain took the epoch in flight (none after the acknowledgement). In a disk stall no part is written and no insert is delayed, so P and the delayed inserts stay calm and only the age of the stuck chain shows it, at the first tick at which the chain is older than half an epoch. The age, not the time since the last acknowledgement, because at an 8 or 10 s epoch a healthy chain can end no epoch inside a 10 s tick. With no chain in flight nothing waits on the disk, so L is 0: an idle writer, and the governor tick of a job while collect is stopped, which no writer feeds, read L = 0. No signal from the engine is no proof of calm, so an engine that cannot be read halves the credit, and before its first read the governor writes no row (an absent or old row is no go-ahead).
 
 These names were read on ClickHouse 26.8 in the engine probe. The cold quota is not a signal: it acts at once, outside the tick ([#cold-quota](#cold-quota)).
 
@@ -447,7 +449,7 @@ Five ways to load the same machine; which stage saturates first, and who reacts.
 
 | Stage | A · live | B · `REQ` history | C · NIP-77 history | D · local import | E · rebuild |
 |---|---|---|---|---|---|
-| Producer | 2,671 copies/s at r = 23.08 (4,050 at r = 35) | 1,070 relays × 1 subscription × 18 pages a minute × 500 = 160,500 copies/s | 641 relays × 15,625 ids per round trip | the local file | inside ClickHouse |
+| Producer | 2,671 copies/s at r = 23.08 (4,050 at r = 35) | 929 relays × 1 subscription × 18 pages a minute × 500 = 139,350 copies/s | 580 relays × 15,625 ids per round trip | the local file | inside ClickHouse |
 | Line | 2 to 3% | capped by `bandwidth` | about 6% | — | — |
 | CPU (parse, id, signature) | 0.05 core | about 1.3 core | about 0.3 core | about 1.6 core | sort |
 | `sightings` writes | 1% | about 8% of the 300,000/s need at 24,000 copies/s | the writer: 2 M/s held, 3 M/s falls behind (measured) | 705,500 rows/s per INSERT stream (measured) | — |
@@ -462,7 +464,7 @@ The same on a laptop (8 cores, 16 GB, NVMe, 100 Mb/s line; `bandwidth = "5MB/s"`
 |---|---|---|---|
 | live, 20 relays | about 1,000 copies/s, 2.5 MB/s (20% of the line) | the relays | under 0.1 core; fewer kinds in the live filter cut bytes ([collect.md#live](collect.md#live)) |
 | `REQ` history | about 2,000 copies/s over 20 relays | `bandwidth`; on one relay, its request budget | one relay with 10 M events in about 18.5 h (one subscription, 18 pages a minute) |
-| NIP-77 history, 7 relays | tens of thousands of ids/s | the relays (round trips) | about 66 B per id; each body once |
+| NIP-77 history, 7 relays | tens of thousands of ids/s | the relays (round trips) | 64 B per id (measured); each body once |
 | local import | the local file | not measured (NVMe, 8 cores) | starts only on a calm tick, as on the server |
 
 In live the machine is almost idle; that is why the governor raises the credit when calm instead of holding a fixed safe value. The earlier weak point, one `sightings` insert stream at 300,000 rows/s, is measured with a wide margin. The weak points now: the chain p95 tail from the `events` INSERT, disk stalls under large buffered writes, and reader CPU.

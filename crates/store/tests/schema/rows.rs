@@ -1,0 +1,560 @@
+//! The coordination row functions of `store::pg::rows` on a migrated `TempDb` (docs/spec/data.md#postgresql).
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
+use bigbrotr_store::pg::rows::relay_status::{self, Class, Outcome, Refusal, Socket, Tick};
+use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::json;
+
+/// 2026-12-09 00:00:00 UTC: insert day 20796, the day of the epoch example of docs/spec/data.md#postgresql.
+const DAY: i32 = 20796;
+const DAY_START: u64 = 1_796_774_400;
+
+fn t(secs: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(secs)
+}
+
+/// A host with `n` relays: (host id, relay ids). The registry rows are census rows, written here by hand.
+async fn host(db: &TempDb, name: &str, n: usize) -> (i32, Vec<i32>) {
+    let pg = db.postgres();
+    let host: i32 = pg
+        .query_one(
+            "INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id",
+            &[&name],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut relays = Vec::new();
+    for i in 0..n {
+        let url = format!("wss://{name}/{i}");
+        let id: i32 = pg
+            .query_one(
+                "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, \
+                   discovered_source) \
+                 VALUES ($1, 1, $2, 'clearnet', 'active', now(), now(), 'seed') RETURNING id",
+                &[&url, &host],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        relays.push(id);
+    }
+    (host, relays)
+}
+
+fn id(b: u8) -> [u8; 32] {
+    [b; 32]
+}
+
+// Property: wanted rows come back as written; a second announcement keeps the first row; the third failed attempt
+// removes an id and returns it, the first two only count; delete_in removes exactly the named pairs.
+// Source of truth: the rule "after 3 attempts the id leaves" of docs/spec/data.md#postgresql, and the rows written
+// here.
+#[tokio::test]
+async fn wanted_round_trip() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (_, r) = host(&db, "wanted.example", 2).await;
+    let (a, b) = (r[0], r[1]);
+
+    assert_eq!(
+        wanted::insert(pg, a, t(DAY_START), &[id(1), id(2), id(3)])
+            .await
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        wanted::insert(pg, b, t(DAY_START + 5), &[id(1), id(4)])
+            .await
+            .unwrap(),
+        2
+    );
+    // A second announcement of a wanted id keeps its row: its time and its attempts.
+    assert_eq!(
+        wanted::insert(pg, a, t(DAY_START + 9), &[id(1)])
+            .await
+            .unwrap(),
+        0
+    );
+    let row = |b: u8, relay: i32, at: u64, attempts: i16| Wanted {
+        key: Key { id: id(b), relay },
+        at: t(at),
+        attempts,
+    };
+    assert_eq!(
+        wanted::list_relay(pg, a).await.unwrap(),
+        [
+            row(1, a, DAY_START, 0),
+            row(2, a, DAY_START, 0),
+            row(3, a, DAY_START, 0)
+        ]
+    );
+    assert_eq!(wanted::count(pg).await.unwrap(), 5);
+    assert_eq!(wanted::count_relay(pg, a).await.unwrap(), 3);
+    assert_eq!(wanted::count_relay(pg, b).await.unwrap(), 2);
+
+    let a1 = Key {
+        id: id(1),
+        relay: a,
+    };
+    // One key twice in one call is one attempt.
+    assert_eq!(wanted::attempt(pg, &[a1, a1]).await.unwrap(), []);
+    assert_eq!(wanted::attempt(pg, &[a1]).await.unwrap(), []);
+    assert_eq!(wanted::list_relay(pg, a).await.unwrap()[0].attempts, 2);
+    let b1 = Key {
+        id: id(1),
+        relay: b,
+    };
+    assert_eq!(wanted::attempt(pg, &[a1, b1]).await.unwrap(), [a1]);
+    assert_eq!(
+        wanted::list_relay(pg, a).await.unwrap(),
+        [row(2, a, DAY_START, 0), row(3, a, DAY_START, 0)]
+    );
+    assert_eq!(
+        wanted::list_relay(pg, b).await.unwrap(),
+        [row(1, b, DAY_START + 5, 1), row(4, b, DAY_START + 5, 0)]
+    );
+
+    // The pair (id 2, relay b) is no row: only the two named rows go.
+    let gone = [
+        Key {
+            id: id(2),
+            relay: a,
+        },
+        Key {
+            id: id(2),
+            relay: b,
+        },
+        Key {
+            id: id(4),
+            relay: b,
+        },
+    ];
+    assert_eq!(wanted::delete_in(pg, &gone).await.unwrap(), 2);
+    assert_eq!(
+        wanted::list_relay(pg, a).await.unwrap(),
+        [row(3, a, DAY_START, 0)]
+    );
+    assert_eq!(
+        wanted::list_relay(pg, b).await.unwrap(),
+        [row(1, b, DAY_START + 5, 1)]
+    );
+    assert_eq!(wanted::count(pg).await.unwrap(), 2);
+
+    // An id that is not 32 bytes is refused on read, never cut.
+    pg.execute(
+        "INSERT INTO wanted (id, relay, at) VALUES ('\\x01', $1, now())",
+        &[&a],
+    )
+    .await
+    .unwrap();
+    assert!(wanted::list_relay(pg, a).await.is_err());
+}
+
+fn gov(at: u64) -> Governor {
+    Governor {
+        at: t(at),
+        credit: 1 << 30,
+        cap: 1 << 31,
+        epoch_ms: 1000,
+        live: Live::Reading,
+        bulk: Bulk::MayStart,
+        guard: Guard::None,
+        p: Some(0.25),
+        m: Some(0.5),
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 500 << 30,
+        wanted: 12_408,
+        reason: "start".to_owned(),
+        stages: json!({"chain": {"p95_ms": 352}, "wanted": 12408}),
+    }
+}
+
+// Property: the governor table holds one row: each upsert replaces every column, a read gives the last upsert back,
+// and a second row cannot exist. Source of truth: the CHECK (id = 1) of docs/spec/data.md#postgresql and the values
+// written here.
+#[tokio::test]
+async fn governor_upsert_keeps_one_row() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    assert_eq!(governor::read(pg).await.unwrap(), None);
+
+    let first = gov(DAY_START);
+    governor::upsert(pg, &first).await.unwrap();
+    assert_eq!(governor::read(pg).await.unwrap(), Some(first));
+
+    let second = Governor {
+        at: t(DAY_START + 10),
+        credit: 0,
+        cap: 1,
+        epoch_ms: 2500,
+        live: Live::SoleClosed,
+        bulk: Bulk::Stop,
+        guard: Guard::Collection,
+        p: None,
+        m: None,
+        l: Some(0.75),
+        delayed: 7,
+        rejected: 3,
+        disk_free: 1,
+        wanted: 5_000_001,
+        reason: "disk guard".to_owned(),
+        stages: json!([]),
+    };
+    governor::upsert(pg, &second).await.unwrap();
+    assert_eq!(governor::read(pg).await.unwrap(), Some(second));
+    let rows: i64 = pg
+        .query_one("SELECT count(*) FROM governor", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 1);
+    assert!(
+        pg.execute(
+            "INSERT INTO governor SELECT 2, at, credit, cap, epoch_ms, live, bulk, guard, p, m, l, delayed, \
+               rejected, disk_free, wanted, reason, stages FROM governor",
+            &[]
+        )
+        .await
+        .is_err()
+    );
+}
+
+// Property: a mark of a marked day changes nothing, its first time stays; marks of other tables or days are kept
+// apart; a table name outside the locators is refused on read. Source of truth: the key (tbl, ins) of
+// docs/spec/data.md#postgresql and the marks written here.
+#[tokio::test]
+async fn marked_day_is_idempotent() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    assert!(
+        marked_day::mark(pg, Locator::Tags, DAY, t(DAY_START))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !marked_day::mark(pg, Locator::Tags, DAY, t(DAY_START + 60))
+            .await
+            .unwrap()
+    );
+    assert!(
+        marked_day::mark(pg, Locator::IdIndex, DAY, t(DAY_START + 60))
+            .await
+            .unwrap()
+    );
+    assert!(
+        marked_day::mark(pg, Locator::Tags, DAY - 1, t(DAY_START + 60))
+            .await
+            .unwrap()
+    );
+    let mark = |tbl, ins, since| Mark {
+        tbl,
+        ins,
+        since: t(since),
+    };
+    assert_eq!(
+        marked_day::list(pg).await.unwrap(),
+        [
+            mark(Locator::IdIndex, DAY, DAY_START + 60),
+            mark(Locator::Tags, DAY - 1, DAY_START + 60),
+            mark(Locator::Tags, DAY, DAY_START),
+        ]
+    );
+
+    pg.execute(
+        "INSERT INTO marked_day (tbl, ins, since) VALUES ('by_arrival', 1, now())",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(marked_day::list(pg).await.is_err());
+}
+
+// Property: a pause written for one host is read back from each of its 3 relays, also those without a row before,
+// and from no relay of another host; conns_day of a host is the sum over its relays and starts again at 0 when the
+// UTC day changes, with the other day counters; a count with an older time never resets a newer day.
+// Source of truth: the counts made here, summed by hand, and the day counter rule of docs/spec/data.md#postgresql.
+#[tokio::test]
+async fn host_pause_reaches_every_relay() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (h1, r) = host(&db, "paused.example", 3).await;
+    let (h2, other) = host(&db, "other.example", 2).await;
+    let noon = DAY_START + 12 * 3600;
+
+    // One relay of each host has a tick row already.
+    relay_status::upsert_changed(pg, t(noon), &[Tick::new(r[0]), Tick::new(other[0])])
+        .await
+        .unwrap();
+    let until = t(noon + 60);
+    assert_eq!(
+        relay_status::pause_host(pg, h1, t(noon), until, 60)
+            .await
+            .unwrap(),
+        3
+    );
+    for &relay in &r {
+        let s = relay_status::read(pg, relay).await.unwrap().unwrap();
+        assert_eq!(
+            (s.refused_until, s.refused_wait),
+            (Some(until), Some(60)),
+            "relay {relay}"
+        );
+    }
+    let s = relay_status::read(pg, other[0]).await.unwrap().unwrap();
+    assert_eq!((s.refused_until, s.refused_wait), (None, None));
+    assert_eq!(relay_status::read(pg, other[1]).await.unwrap(), None);
+
+    // A tick never writes over the pause.
+    let ticked = Tick {
+        socket: Socket::Refused,
+        ..Tick::new(r[0])
+    };
+    relay_status::upsert_changed(pg, t(noon + 10), &[ticked])
+        .await
+        .unwrap();
+    let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
+    assert_eq!(
+        (s.tick.socket, s.refused_until),
+        (Socket::Refused, Some(until))
+    );
+
+    // Day D: relay 0 two connections, relay 1 one, relay 2 none; the other host one.
+    for relay in [r[0], r[0], r[1], other[1]] {
+        relay_status::count_connection(pg, relay, t(noon))
+            .await
+            .unwrap();
+    }
+    relay_status::count_request(pg, r[2], t(noon))
+        .await
+        .unwrap();
+    relay_status::count_refusal(pg, r[0], t(noon), Refusal::Http429, true)
+        .await
+        .unwrap();
+    relay_status::count_refusal(pg, r[0], t(noon), Refusal::Http429, false)
+        .await
+        .unwrap();
+    relay_status::count_refusal(pg, r[1], t(noon), Refusal::Notice, false)
+        .await
+        .unwrap();
+
+    let h = relay_status::read_host(pg, h1, t(noon)).await.unwrap();
+    assert_eq!(
+        h,
+        relay_status::HostStatus {
+            refused_until: Some(until),
+            refused_wait: Some(60),
+            conns_hour: 3,
+            conns_day: 3,
+            requests_day: 1,
+            refusals_day: 3,
+        }
+    );
+    let h = relay_status::read_host(pg, h2, t(noon)).await.unwrap();
+    assert_eq!((h.refused_until, h.conns_day, h.requests_day), (None, 1, 0));
+    let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
+    assert_eq!(
+        (s.day, s.conns_day, s.refusals_day, s.refused_after_success),
+        (Some(DAY), 2, Some(json!({"429": 2})), 1)
+    );
+
+    // The next hour of the same day: the hour starts again, the day goes on.
+    let later = noon + 3600;
+    relay_status::count_connection(pg, r[1], t(later))
+        .await
+        .unwrap();
+    let h = relay_status::read_host(pg, h1, t(later)).await.unwrap();
+    assert_eq!((h.conns_hour, h.conns_day), (1, 4));
+
+    // Day D + 1: nothing counted yet, so the host counts 0; one count starts the day of its relay again.
+    let next = noon + 86_400;
+    let h = relay_status::read_host(pg, h1, t(next)).await.unwrap();
+    assert_eq!(
+        (h.conns_hour, h.conns_day, h.requests_day, h.refusals_day),
+        (0, 0, 0, 0)
+    );
+    relay_status::count_connection(pg, r[0], t(next))
+        .await
+        .unwrap();
+    let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            s.day,
+            s.conns_hour,
+            s.conns_day,
+            s.requests_day,
+            s.refusals_day,
+            s.refused_after_success
+        ),
+        (Some(DAY + 1), 1, 1, 0, None, 0)
+    );
+    // A role whose clock is behind counts into the newer day of the row.
+    relay_status::count_connection(pg, r[0], t(later))
+        .await
+        .unwrap();
+    let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
+    assert_eq!((s.day, s.conns_day, s.conns_hour), (Some(DAY + 1), 2, 2));
+    assert_eq!(
+        relay_status::read_host(pg, h1, t(next))
+            .await
+            .unwrap()
+            .conns_day,
+        2
+    );
+}
+
+fn full_tick(relay: i32) -> Tick {
+    Tick {
+        relay,
+        socket: Socket::Connected,
+        class: Some(Class::Nip77),
+        probed_at: Some(t(DAY_START - 3600)),
+        page: Some(500),
+        depth_limit: Some(1_600_000_000),
+        auth_required: Some(false),
+        refused_since: Some(t(DAY_START - 60)),
+        outcome: Some(Outcome::Answered),
+        outcome_reason: Some("ok".to_owned()),
+        outcome_at: Some(t(DAY_START - 1)),
+        failed_run: 2,
+        spot_checks_day: Some(json!({"have": {"pass": 3}})),
+        broad_filters_refused: Some(true),
+        attempts: 4,
+        next_attempt: Some(t(DAY_START + 300)),
+        last_error: Some("tls: certificate expired".to_owned()),
+        live_rate: Some(12.5),
+        live_event_at: Some(t(DAY_START - 2)),
+        bucket: Some(0.5),
+        read_pause_ms: Some(250),
+        credit_bytes: Some(1 << 20),
+        served_today: Some(1 << 24),
+        cold_bytes: Some(1 << 10),
+        pinned: Some(1_796_000_000),
+        wanted: Some(3634),
+        invalid: Some(json!({"bad_sig": 1})),
+        silence_closes: Some(1),
+        sole_source: Some(0.125),
+    }
+}
+
+// Property: the tick writes every one of its columns and reads them back; it writes a row only when a value other
+// than `at` changed; it never touches the counters. Source of truth: the values written here.
+#[tokio::test]
+async fn tick_writes_only_changed_rows() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (_, r) = host(&db, "tick.example", 2).await;
+    relay_status::count_connection(pg, r[0], t(DAY_START))
+        .await
+        .unwrap();
+
+    let ticks = [full_tick(r[0]), Tick::new(r[1])];
+    assert_eq!(
+        relay_status::upsert_changed(pg, t(DAY_START + 10), &ticks)
+            .await
+            .unwrap(),
+        2
+    );
+    let s = relay_status::read(pg, r[0]).await.unwrap().unwrap();
+    assert_eq!((s.at, &s.tick), (t(DAY_START + 10), &ticks[0]));
+    assert_eq!((s.day, s.conns_day, s.conns_hour), (Some(DAY), 1, 1));
+
+    assert_eq!(
+        relay_status::upsert_changed(pg, t(DAY_START + 20), &ticks)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        relay_status::read(pg, r[0]).await.unwrap().unwrap().at,
+        t(DAY_START + 10)
+    );
+
+    let changed = [
+        ticks[0].clone(),
+        Tick {
+            invalid: Some(json!({"bad_id": 2})),
+            ..ticks[1].clone()
+        },
+    ];
+    assert_eq!(
+        relay_status::upsert_changed(pg, t(DAY_START + 30), &changed)
+            .await
+            .unwrap(),
+        1
+    );
+    let s = relay_status::read(pg, r[1]).await.unwrap().unwrap();
+    assert_eq!((s.at, &s.tick), (t(DAY_START + 30), &changed[1]));
+}
+
+// Property: what collect writes reaches both engines: the four PostgreSQL tables through the row functions, as the
+// one PostgreSQL role, which owns them (no grant: docs/spec/code.md#isolation); and a session row as the ClickHouse
+// user collect, whose final version (remote_ids 70,000, status inconsistent) reads back alone from sessions FINAL.
+// Source of truth: the owner of each table in pg_tables, and the rows written here.
+#[tokio::test]
+async fn collect_user_writes() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let owned: i64 = pg
+        .query_one(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner = current_user \
+               AND tablename IN ('wanted', 'governor', 'relay_status', 'marked_day')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(owned, 4);
+    let (_, r) = host(&db, "collect.example", 1).await;
+    assert_eq!(
+        wanted::insert(pg, r[0], t(DAY_START), &[id(9)])
+            .await
+            .unwrap(),
+        1
+    );
+    governor::upsert(pg, &gov(DAY_START)).await.unwrap();
+    assert_eq!(
+        relay_status::upsert_changed(pg, t(DAY_START), &[full_tick(r[0])])
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        marked_day::mark(pg, Locator::ByTime, DAY, t(DAY_START))
+            .await
+            .unwrap()
+    );
+    assert_eq!(wanted::count(pg).await.unwrap(), 1);
+    assert!(governor::read(pg).await.unwrap().is_some());
+    assert!(relay_status::read(pg, r[0]).await.unwrap().is_some());
+    assert_eq!(marked_day::list(pg).await.unwrap().len(), 1);
+
+    let collect = db.clickhouse_as("collect");
+    // The open row of the session, then its final row: ReplacingMergeTree(ended) keeps the final one.
+    for (ended, remote_ids, status) in [(0, 0, "open"), (60_000, 70_000, "inconsistent")] {
+        collect
+            .query(
+                "INSERT INTO sessions (id, relay, access, method, started, ended, remote_ids, status) \
+                 VALUES (7, 1, 'anon', 'neg', fromUnixTimestamp64Milli(toInt64(1796774400000)), \
+                   fromUnixTimestamp64Milli(toInt64(1796774400000 + ?)), ?, ?)",
+            )
+            .bind(ended)
+            .bind(remote_ids)
+            .bind(status)
+            .execute()
+            .await
+            .unwrap();
+    }
+    let rows: Vec<(u64, String)> = collect
+        .query("SELECT remote_ids, toString(status) FROM sessions FINAL WHERE id = 7")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(rows, [(70_000, "inconsistent".to_owned())]);
+}

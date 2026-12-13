@@ -165,6 +165,7 @@ dependencies = [
  "bigbrotr-core",
  "bigbrotr-replay",
  "bytes",
+ "futures-util",
  "hex",
  "hickory-resolver",
  "negentropy",

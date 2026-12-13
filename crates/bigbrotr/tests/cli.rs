@@ -1,0 +1,343 @@
+//! The rules of every command: the JSON contract and the exit codes (docs/spec/cli.md#json-contract, #exit-codes),
+//! and `migrate` through the binary on the engines of compose.yaml (docs/spec/cli.md#migrate).
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::net::TcpListener;
+use std::process::{Command, Output};
+
+use bigbrotr_store::testkit::TempDb;
+use serde_json::Value;
+
+/// Environment variables of one run.
+type Env<'a> = &'a [(&'a str, &'a str)];
+
+const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
+const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
+
+fn bigbrotr(args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+    cmd.args(args)
+        .env_remove("BIGBROTR_CLICKHOUSE_URL")
+        .env_remove("BIGBROTR_POSTGRES_URL")
+        .env_remove("BIGBROTR_CONFIG");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.output().unwrap()
+}
+
+fn example() -> String {
+    format!("{}/../../config/example.toml", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The engine URLs of the test pair: the engines of the gate with the database of `db`.
+fn urls(db: &TempDb) -> (String, String) {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
+    let pg_base = pg.rsplit_once('/').unwrap().0;
+    (
+        format!("{}/{}", ch.trim_end_matches('/'), db.name()),
+        format!("{pg_base}/{}", db.name()),
+    )
+}
+
+/// A port of 127.0.0.1 where nothing listens: bound, then closed.
+fn closed_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// The migrations of this checkout, read from the folders: (engine, version, name).
+fn files() -> Vec<(String, u64, String)> {
+    let mut out = Vec::new();
+    for engine in ["clickhouse", "postgres"] {
+        let dir = format!("{}/../../migrations/{engine}", env!("CARGO_MANIFEST_DIR"));
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".sql"))
+            .collect();
+        names.sort();
+        for n in names {
+            let (v, name) = n.trim_end_matches(".sql").split_once('_').unwrap();
+            out.push((engine.to_owned(), v.parse().unwrap(), name.to_owned()));
+        }
+    }
+    out
+}
+
+/// Property: `migrate` applies every migration of this binary on empty engines and exits 0; a second run applies
+/// nothing; `--json` prints `bigbrotr.migrate/1` with `ok`. Source of truth: the files of migrations/, read here.
+#[tokio::test]
+async fn migrate_applies_once() {
+    let db = TempDb::unmigrated().await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let first = bigbrotr(&["migrate", "--json"], &env);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let doc: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(doc["format"], "bigbrotr.migrate/1");
+    assert_eq!(doc["ok"], true);
+    let applied: Vec<(String, u64, String)> = doc["applied"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["engine"].as_str().unwrap().to_owned(),
+                a["version"].as_u64().unwrap(),
+                a["name"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(applied, files());
+
+    let second = bigbrotr(&["migrate"], &env);
+    assert_eq!(second.status.code(), Some(0));
+    let text = String::from_utf8(second.stdout).unwrap();
+    assert!(!text.contains("applied\t"), "{text}");
+    let third = bigbrotr(&["migrate", "--json"], &env);
+    let doc: Value = serde_json::from_slice(&third.stdout).unwrap();
+    assert_eq!(doc["applied"], serde_json::json!([]));
+    assert_eq!(doc["ok"], true);
+}
+
+/// Property: every document that a command prints with `--json` is one line that starts with `"format"`, a command
+/// document then `"ok"`, and `bigbrotr schema json` knows its name. Source of truth: docs/spec/cli.md#json-contract
+/// and api.md#errors (a problem has no `ok`).
+#[tokio::test]
+async fn every_json_document_starts_with_format_then_ok() {
+    let db = TempDb::unmigrated().await;
+    let (ch, pg) = urls(&db);
+    let engines = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let bad = format!("{}/bad.toml", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(&bad, "[collect]\nrelays = []\n").unwrap();
+    let example = example();
+    let runs: Vec<(Vec<&str>, Env)> = vec![
+        (vec!["config", "check", &example, "--json"], &[]),
+        (vec!["config", "check", &bad, "--json"], &[]),
+        (vec!["migrate", "--json"], &engines),
+        (vec!["--json", "migrate"], &engines),
+        (vec!["migrate", "--json"], &[]),
+        (vec!["schema", "json", "nosuch", "--json"], &[]),
+        (vec!["nosuch", "--json"], &[]),
+    ];
+    let mut seen = Vec::new();
+    for (args, env) in runs {
+        let out = bigbrotr(&args, env);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(text.lines().count(), 1, "{args:?}: {text}");
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        let format = doc["format"].as_str().unwrap();
+        let (name, major) = format
+            .strip_prefix("bigbrotr.")
+            .and_then(|f| f.split_once('/'))
+            .unwrap();
+        assert_eq!(major, "1");
+        if name == "problem" {
+            assert!(
+                text.starts_with("{\"format\":\"bigbrotr.problem/1\","),
+                "{args:?}: {text}"
+            );
+            assert!(doc.get("ok").is_none());
+            assert_ne!(out.status.code(), Some(0));
+        } else {
+            assert!(
+                text.starts_with(&format!("{{\"format\":\"{format}\",\"ok\":")),
+                "{args:?}: {text}"
+            );
+            assert_eq!(doc["ok"] == true, out.status.code() == Some(0), "{args:?}");
+        }
+        let words: Vec<&str> = name.split('.').collect();
+        let schema = bigbrotr(&[&["schema", "json"][..], &words].concat(), &[]);
+        assert_eq!(schema.status.code(), Some(0), "schema json {name}");
+        seen.push(name.to_owned());
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen, ["config.check", "migrate", "problem"]);
+}
+
+/// Property: one exit code per outcome: usage 2, an engine that does not answer 1, success 0, a missing engine
+/// URL 2. Source of truth: the table of docs/spec/cli.md#exit-codes.
+#[test]
+fn exit_codes() {
+    let example = example();
+    assert_eq!(
+        bigbrotr(&["config", "check", &example], &[]).status.code(),
+        Some(0)
+    );
+    assert_eq!(bigbrotr(&["--no-such-flag"], &[]).status.code(), Some(2));
+    assert_eq!(bigbrotr(&["nosuch"], &[]).status.code(), Some(2));
+    assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
+    assert_eq!(bigbrotr(&["--help"], &[]).status.code(), Some(0));
+
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let pg = format!(
+        "postgres://bigbrotr:bigbrotr@127.0.0.1:{}/postgres",
+        closed_port()
+    );
+    let out = bigbrotr(
+        &["migrate", "--json"],
+        &[
+            ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["type"], "/docs/problems#store-unavailable");
+    // The message never holds an engine URL: it can hold a password.
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(!stderr.contains("bigbrotr:bigbrotr"), "{stderr}");
+
+    let out = bigbrotr(&["migrate"], &[("BIGBROTR_CLICKHOUSE_URL", ch.as_str())]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("BIGBROTR_POSTGRES_URL")
+    );
+}
+
+/// Property: an engine that refuses the login is named as such, with the URL variable to fix, never "does not
+/// answer", and the wrong password is never printed. Source of truth: the engines of compose.yaml, asked with a
+/// password that they refuse; docs/spec/cli.md#rules (what, why, ways forward).
+#[test]
+fn refused_login_names_the_url() {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
+    let wrong = |url: &str| {
+        let (head, host) = url.split_once('@').unwrap();
+        let (user, _) = head.rsplit_once(':').unwrap();
+        format!("{user}:refused-pw@{host}")
+    };
+    for (engine, ch, pg, var) in [
+        (
+            "ClickHouse",
+            wrong(&ch),
+            pg.clone(),
+            "BIGBROTR_CLICKHOUSE_URL",
+        ),
+        (
+            "PostgreSQL",
+            ch.clone(),
+            wrong(&pg),
+            "BIGBROTR_POSTGRES_URL",
+        ),
+    ] {
+        let out = bigbrotr(
+            &["migrate", "--json"],
+            &[
+                ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+                ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+            ],
+        );
+        assert_ne!(out.status.code(), Some(0), "{engine}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["title"], format!("{engine} refused the login"), "{doc}");
+        assert!(doc["fix"][0].as_str().unwrap().contains(var), "{doc}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stderr.contains("refused-pw") && !doc.to_string().contains("refused-pw"));
+    }
+}
+
+/// Property: `status`, `relay probe` and `relay sync` print the flags of their row of the command tree, and each
+/// accepted `--window` form parses while a malformed or reversed one is a usage error (exit 2). Source of truth: the
+/// rows of docs/spec/cli.md#command-tree (v0.2: `--why credit|disk`; `relays` and `backup` are v0.3) and the time
+/// arguments of docs/spec/cli.md#grammar.
+#[test]
+fn v02_commands_print_their_flags() {
+    for (args, words) in [
+        (
+            &["status", "--help"][..],
+            &["--watch", "--stages", "--why", "credit", "disk", "relay"][..],
+        ),
+        (&["status", "relay", "--help"][..], &["<URL>"][..]),
+        (&["relay", "probe", "--help"][..], &["<URL>"][..]),
+        (
+            &["relay", "sync", "--help"][..],
+            &["<URL>", "--window", "YYYY-MM", "from..to", "--dry-run"][..],
+        ),
+        (&["relay", "--help"][..], &["probe", "sync"][..]),
+    ] {
+        let out = bigbrotr(args, &[]);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        for w in words {
+            assert!(text.contains(w), "{args:?} lacks {w}: {text}");
+        }
+    }
+    let sync = |window: &str| {
+        bigbrotr(
+            &[
+                "relay",
+                "sync",
+                "wss://relay.example.com",
+                "--window",
+                window,
+                "--json",
+            ],
+            &[],
+        )
+    };
+    for window in [
+        "2026-11",
+        "2026-11-03",
+        "2026-01..2026-03",
+        "2026-01-05..2026-02",
+        "2026-02-01..2026-02-01",
+    ] {
+        let out = sync(window);
+        // The arguments are read; the work comes with the scheduler, so the command says so and exits 1.
+        assert_eq!(out.status.code(), Some(1), "{window}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["type"], "/docs/problems#unbuilt", "{window}");
+    }
+    for window in [
+        "2026-13",
+        "11-2026",
+        "2026-03..2026-01",
+        "2026-1",
+        "all",
+        "2026-01..",
+    ] {
+        assert_eq!(sync(window).status.code(), Some(2), "{window}");
+    }
+    assert_eq!(
+        bigbrotr(&["status", "--why", "relays"], &[]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        bigbrotr(&["status", "--why", "disk"], &[]).status.code(),
+        Some(1)
+    );
+    assert_eq!(
+        bigbrotr(&["status", "relay", "wss://relay.example.com"], &[])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        bigbrotr(&["relay", "probe", "wss://relay.example.com"], &[])
+            .status
+            .code(),
+        Some(1)
+    );
+}

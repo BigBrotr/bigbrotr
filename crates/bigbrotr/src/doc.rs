@@ -1,0 +1,262 @@
+//! The documents that the binary itself defines (docs/spec/cli.md#json-contract), and the list of every document
+//! type that `bigbrotr schema json` prints: core's, each `*Cmd`'s, and these.
+
+use bigbrotr_core::doc::{self as core_doc, Document};
+use bigbrotr_store::StoreCmd;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::config::{self, Checked, Finding, Free, Setting};
+
+/// Every document type of the binary, by the name that `schema json` takes.
+pub(crate) fn documents() -> Vec<Document> {
+    let own = [
+        Document {
+            name: "config.check",
+            major: 1,
+            schema: || schemars::schema_for!(ConfigCheckDoc),
+        },
+        Document {
+            name: "problem",
+            major: 1,
+            schema: || schemars::schema_for!(ProblemDoc),
+        },
+    ];
+    core_doc::DOCUMENTS
+        .iter()
+        .copied()
+        .chain(StoreCmd::documents())
+        .chain(own)
+        .collect()
+}
+
+/// `bigbrotr.config.check/1`: every value used with its origin, what memory becomes, the errors and the warnings
+/// (docs/spec/config.md#config-check).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct ConfigCheckDoc {
+    // The first two keys of a command document: serde writes the fields in order.
+    pub(crate) format: ConfigCheckFormat,
+    /// No error, and no warning under `--strict`.
+    pub(crate) ok: bool,
+    /// The file as named on the command line or by `-c`.
+    pub(crate) file: String,
+    /// Empty when the file has an error.
+    pub(crate) values: Vec<Setting>,
+    /// `null` when the file has an error.
+    pub(crate) memory: Option<MemorySplit>,
+    /// `null` when the file has an error.
+    pub(crate) collect: Option<CollectPlan>,
+    /// `null` when the file has an error.
+    pub(crate) disk: Option<DiskPlan>,
+    /// `null` when the file has an error.
+    pub(crate) traffic: Option<TrafficPlan>,
+    pub(crate) errors: Vec<Finding>,
+    pub(crate) warnings: Vec<Finding>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) enum ConfigCheckFormat {
+    #[serde(rename = "bigbrotr.config.check/1")]
+    V1,
+}
+
+/// docs/spec/config.md#shares: the helper roles first, then 62/28/7/3% of the rest.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct MemorySplit {
+    pub(crate) memory_bytes: u64,
+    /// census and maintain, 1 GiB each.
+    pub(crate) fixed_bytes: u64,
+    pub(crate) clickhouse_bytes: u64,
+    pub(crate) collect_bytes: u64,
+    pub(crate) serve_bytes: u64,
+    pub(crate) postgres_bytes: u64,
+}
+
+/// What the collect share holds (docs/spec/flow.md#permits).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct CollectPlan {
+    pub(crate) relays: u64,
+    /// `live` + `history_pool`.
+    pub(crate) sockets: u64,
+    pub(crate) live: u64,
+    pub(crate) history_pool: u64,
+    /// The sockets the share holds after the message pool, the dedupe map, working memory and the pool floor.
+    pub(crate) socket_room: u64,
+    pub(crate) history_floor: u64,
+    pub(crate) socket_bytes: u64,
+    pub(crate) message_pool_bytes: u64,
+    /// The events a day the dedupe map is sized for: an upper bound until the seed list ships (estimate).
+    pub(crate) events_per_day: u64,
+    pub(crate) dedupe_map_bytes: u64,
+    pub(crate) working_memory_bytes: u64,
+    pub(crate) pool_floor_bytes: u64,
+    /// The reserved byte permits of live: 1/64 of the rest, at least 16 MB.
+    pub(crate) live_pool_bytes: u64,
+    /// The cap of the history credit: 1/8 of the rest, at most 1 GB.
+    pub(crate) history_cap_bytes: u64,
+    /// The total cold buffer quota: 1/8 of the rest, at most 512 MB.
+    pub(crate) cold_total_bytes: u64,
+    pub(crate) cold_per_relay_bytes: u64,
+    pub(crate) max_event_size_bytes: u64,
+    /// The WebSocket message limit: `max_event_size` + 1 KiB.
+    pub(crate) message_limit_bytes: u64,
+}
+
+/// The four free-space thresholds of `disk_free_min` (docs/spec/flow.md#disk).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct DiskPlan {
+    /// The engine refuses inserts: × 1.
+    pub(crate) refuse: Threshold,
+    /// Live reads stop: × 4/3.
+    pub(crate) collection_stop: Threshold,
+    /// History stops: × 5/3.
+    pub(crate) history_stop: Threshold,
+    /// The alert floor: × 2.
+    pub(crate) alert: Threshold,
+}
+
+/// Free space in bytes, or a percent of the ClickHouse volume.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Threshold {
+    Bytes(u64),
+    Percent(f64),
+}
+
+impl From<Free> for Threshold {
+    fn from(free: Free) -> Threshold {
+        match free {
+            Free::Bytes(b) => Threshold::Bytes(b),
+            #[allow(clippy::as_conversions)] // at most 10,000 basis points: exact in f64
+            Free::BasisPoints(bp) => Threshold::Percent(bp as f64 / 100.0),
+        }
+    }
+}
+
+/// The network limits and the expected live traffic (docs/spec/config.md#resources).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct TrafficPlan {
+    /// The history and audit ceiling; `null`: no limit.
+    pub(crate) bandwidth_bytes_per_s: Option<u64>,
+    /// `null`: no limit.
+    pub(crate) transfer_per_month_bytes: Option<u64>,
+    /// Expected live bytes of a month (estimate).
+    pub(crate) live_month_bytes: u64,
+}
+
+impl ConfigCheckDoc {
+    pub(crate) fn new(file: String, checked: Checked, strict: bool) -> ConfigCheckDoc {
+        let plans = checked.valid.as_ref().map(|(c, d)| {
+            let k = &d.collect;
+            (
+                MemorySplit {
+                    memory_bytes: c.memory,
+                    fixed_bytes: d.split.fixed,
+                    clickhouse_bytes: d.split.clickhouse,
+                    collect_bytes: d.split.collect,
+                    serve_bytes: d.split.serve,
+                    postgres_bytes: d.split.postgres,
+                },
+                CollectPlan {
+                    relays: u64::try_from(c.relays.len()).unwrap_or(u64::MAX),
+                    sockets: k.sockets(),
+                    live: k.live,
+                    history_pool: k.history_pool,
+                    socket_room: k.socket_room,
+                    history_floor: config::HISTORY_FLOOR,
+                    socket_bytes: config::SOCKET,
+                    message_pool_bytes: config::MESSAGE_POOL,
+                    events_per_day: k.events_per_day,
+                    dedupe_map_bytes: k.map_bytes,
+                    working_memory_bytes: config::WORKING_MEMORY,
+                    pool_floor_bytes: config::POOL_FLOOR,
+                    live_pool_bytes: k.live_bytes,
+                    history_cap_bytes: k.history_cap,
+                    cold_total_bytes: k.cold_total,
+                    cold_per_relay_bytes: config::COLD_PER_RELAY,
+                    max_event_size_bytes: c.max_event_size,
+                    message_limit_bytes: d.message_limit,
+                },
+                DiskPlan {
+                    refuse: d.disk.refuse.into(),
+                    collection_stop: d.disk.collection_stop.into(),
+                    history_stop: d.disk.history_stop.into(),
+                    alert: d.disk.alert.into(),
+                },
+                TrafficPlan {
+                    bandwidth_bytes_per_s: d.bandwidth,
+                    transfer_per_month_bytes: d.transfer_per_month,
+                    live_month_bytes: d.live_month,
+                },
+            )
+        });
+        let (memory, collect, disk, traffic) = match plans {
+            Some((m, c, d, t)) => (Some(m), Some(c), Some(d), Some(t)),
+            None => (None, None, None, None),
+        };
+        ConfigCheckDoc {
+            format: ConfigCheckFormat::V1,
+            ok: checked.errors.is_empty() && !(strict && !checked.warnings.is_empty()),
+            file,
+            values: checked.values,
+            memory,
+            collect,
+            disk,
+            traffic,
+            errors: checked.errors,
+            warnings: checked.warnings,
+        }
+    }
+
+    /// docs/spec/cli.md#exit-codes: 2 with an error, 3 with a warning under `--strict`.
+    pub(crate) fn exit(&self) -> u8 {
+        if !self.errors.is_empty() {
+            2
+        } else if self.ok {
+            0
+        } else {
+            3
+        }
+    }
+}
+
+/// `bigbrotr.problem/1`: a failed command (docs/spec/api.md#errors), on stdout with `--json`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct ProblemDoc {
+    pub(crate) format: ProblemFormat,
+    /// `/docs/problems#<name>`; the name is stable.
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+    pub(crate) title: String,
+    /// The HTTP status of the same error in the API.
+    pub(crate) status: u16,
+    pub(crate) detail: String,
+    /// Commands to go on, the most likely first.
+    pub(crate) fix: Vec<String>,
+}
+
+impl ProblemDoc {
+    /// `name` is the stable name of the type: `/docs/problems#<name>`.
+    pub(crate) fn new(
+        name: &str,
+        title: String,
+        status: u16,
+        detail: String,
+        fix: Vec<String>,
+    ) -> ProblemDoc {
+        ProblemDoc {
+            format: ProblemFormat::V1,
+            kind: format!("/docs/problems#{name}"),
+            title,
+            status,
+            detail,
+            fix,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) enum ProblemFormat {
+    #[serde(rename = "bigbrotr.problem/1")]
+    V1,
+}

@@ -1,30 +1,252 @@
-//! The `bigbrotr` binary: the CLI and the roles. Subcommands arrive with the v0.1 issues.
+//! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
-use std::io::Write;
+mod cli;
+mod config;
+mod date;
+mod doc;
+mod render;
+
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
-    let mut out = std::io::stdout();
-    if std::env::args().nth(1).as_deref() == Some("--version") {
-        return match writeln!(out, "bigbrotr {}", env!("CARGO_PKG_VERSION")) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(1),
-        };
-    }
-    // Exit code 2: wrong usage (docs/spec/cli.md).
-    let _ = writeln!(std::io::stderr(), "usage: bigbrotr --version");
-    ExitCode::from(2)
-}
+use bigbrotr_store::{Error, Report, Store, StoreCmd};
+use clap::Parser;
+use clap::error::ErrorKind;
+
+use cli::{Cli, Command, ConfigCmd, Global, Out, RelayCmd, SchemaCmd};
+use doc::{ConfigCheckDoc, ProblemDoc};
 
 // The edges of the layer table (tests/layers.rs) until code uses them.
-use bigbrotr_core as _;
 use bigbrotr_net as _;
-use bigbrotr_store as _;
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
-use clap as _;
 use prometheus_client as _;
-use serde as _;
-use serde_json as _;
-use toml as _;
-use tracing_subscriber as _;
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return ExitCode::from(usage(&e)),
+    };
+    cli::logs(&cli.global);
+    let out = Out::new(&cli.global);
+    ExitCode::from(run(cli.command, &cli.global, &out))
+}
+
+/// clap's own text on stderr (help and version on stdout, exit 0); a usage error exits 2, with `--json` also as a
+/// problem document.
+fn usage(e: &clap::Error) -> u8 {
+    if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+        return match e.print() {
+            Ok(()) => 0,
+            Err(_) => 1,
+        };
+    }
+    let _ = e.print();
+    if std::env::args().any(|a| a == "--json") {
+        let detail = e.to_string();
+        cli::usage_doc(&ProblemDoc::new(
+            "usage",
+            "wrong usage".into(),
+            400,
+            detail
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches("error: ")
+                .to_owned(),
+            vec!["bigbrotr --help".into()],
+        ));
+    }
+    2
+}
+
+fn run(command: Command, global: &Global, out: &Out) -> u8 {
+    match command {
+        Command::Config(ConfigCmd::Check { file, strict }) => {
+            let path = file.unwrap_or_else(|| global.config.clone());
+            let checked = config::check(&path, date::Date::today());
+            let doc = ConfigCheckDoc::new(path.display().to_string(), checked, strict);
+            match out.document(&doc, |style| render::config_check(&doc, style)) {
+                0 => doc.exit(),
+                failed => failed,
+            }
+        }
+        Command::Schema(SchemaCmd::Json { command }) => schema_json(&command, out),
+        Command::Store(cmd) => store(cmd, out),
+        // The parsed arguments go to their owners: status to the status module (#555), the relay commands to the
+        // collect scheduler (#584). Until each is built, the command says so and does nothing.
+        Command::Status(_) => unbuilt("status", out),
+        Command::Relay(RelayCmd::Probe { .. }) => unbuilt("relay probe", out),
+        Command::Relay(RelayCmd::Sync { .. }) => unbuilt("relay sync", out),
+    }
+}
+
+/// A command whose arguments this build reads but whose work is not in it yet: exit 1, nothing done.
+fn unbuilt(command: &str, out: &Out) -> u8 {
+    out.problem(
+        &ProblemDoc::new(
+            "unbuilt",
+            format!("bigbrotr {command} is not in this build"),
+            501,
+            format!("this build reads the arguments of {command} but does not run it yet; nothing was done"),
+            vec!["bigbrotr --version".into()],
+        ),
+        1,
+    )
+}
+
+fn schema_json(words: &[String], out: &Out) -> u8 {
+    let name = words.join(".");
+    let documents = doc::documents();
+    match documents.iter().find(|d| d.name == name) {
+        Some(d) => match serde_json::to_string_pretty(&(d.schema)()) {
+            Ok(text) => out.raw(&format!("{text}\n")),
+            Err(e) => out.problem(
+                &ProblemDoc::new(
+                    "internal",
+                    format!("the schema of {name} cannot be written"),
+                    500,
+                    e.to_string(),
+                    Vec::new(),
+                ),
+                1,
+            ),
+        },
+        None => {
+            let known: Vec<String> = documents.iter().map(|d| d.name.replace('.', " ")).collect();
+            out.problem(
+                &ProblemDoc::new(
+                    "usage",
+                    format!("no command \"{}\" prints a JSON document", words.join(" ")),
+                    400,
+                    format!("the commands with a document: {}", known.join(", ")),
+                    vec!["bigbrotr schema json <command>".into()],
+                ),
+                2,
+            )
+        }
+    }
+}
+
+/// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
+/// (docs/spec/config.md#tables).
+fn store(cmd: StoreCmd, out: &Out) -> u8 {
+    let urls = ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"]
+        .map(|name| (name, std::env::var(name)));
+    let (ch, pg) = match urls {
+        [(_, Ok(ch)), (_, Ok(pg))] => (ch, pg),
+        _ => {
+            let missing: Vec<&str> = urls
+                .iter()
+                .filter(|(_, v)| v.is_err())
+                .map(|(n, _)| *n)
+                .collect();
+            return out.problem(
+                &ProblemDoc::new(
+                    "engine-url",
+                    format!("{} not set", missing.join(" and ")),
+                    400,
+                    "the engine addresses come from the environment, never from bigbrotr.toml".into(),
+                    vec![
+                        "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
+                            .into(),
+                    ],
+                ),
+                2,
+            );
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            return out.problem(
+                &ProblemDoc::new(
+                    "internal",
+                    "the async runtime does not start".into(),
+                    500,
+                    e.to_string(),
+                    Vec::new(),
+                ),
+                1,
+            );
+        }
+    };
+    let report = runtime.block_on(async {
+        let store = Store::connect(&ch, &pg).await?;
+        cmd.run(&store).await
+    });
+    match report {
+        Ok(Report::Migrate(doc)) => out.document(&doc, |style| render::migrate(&doc, style)),
+        Ok(Report::Ops(never)) => match never {},
+        Err(e) => out.problem(&store_problem(&e), e.exit_code()),
+    }
+}
+
+fn store_problem(e: &Error) -> ProblemDoc {
+    let (name, title, status, fix) = match e {
+        Error::Url { .. } => (
+            "engine-url",
+            "an engine URL cannot be read",
+            400,
+            "check BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
+        ),
+        // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
+        Error::ClickHouse { source, .. } if clickhouse_refused(&source.to_string()) => (
+            "store-unavailable",
+            "ClickHouse refused the login",
+            503,
+            "check the user and password in BIGBROTR_CLICKHOUSE_URL",
+        ),
+        // SQLSTATE class 28: invalid authorization specification (28000, 28P01).
+        Error::Postgres { source, .. }
+            if source
+                .as_db_error()
+                .is_some_and(|d| d.code().code().starts_with("28")) =>
+        {
+            (
+                "store-unavailable",
+                "PostgreSQL refused the login",
+                503,
+                "check the user and password in BIGBROTR_POSTGRES_URL",
+            )
+        }
+        Error::ClickHouse { .. } => (
+            "store-unavailable",
+            "ClickHouse does not answer",
+            503,
+            "docker compose ps clickhouse",
+        ),
+        Error::Postgres { .. } | Error::Timeout { .. } => (
+            "store-unavailable",
+            "PostgreSQL does not answer",
+            503,
+            "docker compose ps postgres",
+        ),
+        Error::CollectLocked => (
+            "collect-locked",
+            "another collect holds this database",
+            503,
+            "docker compose ps collect",
+        ),
+        Error::NoRelay { .. } => (
+            "internal",
+            "an epoch cites a relay that the registry does not hold",
+            500,
+            "bigbrotr doctor",
+        ),
+        Error::Changed { .. } | Error::Newer { .. } => (
+            "schema-mismatch",
+            "the schema does not match this binary",
+            409,
+            "bigbrotr doctor",
+        ),
+    };
+    ProblemDoc::new(name, title.into(), status, e.to_string(), vec![fix.into()])
+}
+
+/// The ClickHouse error names of a refused login: `AUTHENTICATION_FAILED` (516), `REQUIRED_PASSWORD` (194).
+fn clickhouse_refused(text: &str) -> bool {
+    text.contains("(AUTHENTICATION_FAILED)") || text.contains("(REQUIRED_PASSWORD)")
+}

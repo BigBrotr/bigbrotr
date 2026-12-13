@@ -4,18 +4,22 @@
 //! answers `REQ` with the stored events that match (newest first, NIP-01), then `EOSE`, then live events. A relay of
 //! class `nip77` also answers `COUNT` (NIP-45) and `NEG-*` (NIP-77) like strfry. It speaks its own encoding
 //! (`wire`), so it shares no code with `net` (docs/spec/code.md#replay). The served log has a line per copy sent.
+//! A relay also takes `EVENT` writes by the NIP-01 storage rules, and answers a request that is not an upgrade with
+//! its NIP-11 document (`Handle::set_nip11`) or 404 (`http`).
 //! A hostile relay (`Hostile`) plays one mode of the table of docs/spec/code.md#replay among the normal ones.
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use bigbrotr_core::{Event, EventId};
-use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
@@ -26,11 +30,14 @@ use clap as _;
 
 pub mod fixtures;
 mod hostile;
+mod http;
 mod neg;
 mod served;
 mod wire;
 
-pub use hostile::{Hostile, Refusal};
+use hostile::{Access, View};
+pub use hostile::{Header, Hostile, Over, Pair, Redirect, Refusal};
+pub use http::HttpRequest;
 use served::Method;
 pub use served::ServedLog;
 pub use wire::Filter;
@@ -139,6 +146,8 @@ pub struct Counters {
     pub skipped: u64,
     /// Frames that left but whose served-log lines failed to write: each one makes the log short.
     pub served_log_failures: u64,
+    /// Every HTTP request, the upgrades too, with its path and headers, on every listener.
+    pub http: Vec<HttpRequest>,
 }
 
 pub struct Server;
@@ -154,13 +163,8 @@ impl Server {
             served_log,
         } = config;
         let count = normal + hostile.len();
-        for mode in &hostile {
-            if let Hostile::Refuse(Refusal::Upgrade { status, .. }) = *mode
-                && hostile::upgrade_refusal(status, None, false).is_none()
-            {
-                let what = format!("upgrade refusal status {status} is not 400 to 599");
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
-            }
+        if let Some(what) = hostile.iter().find_map(hostile::invalid) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
         }
         for class in &classes {
             if let Class::Nip77(n) = class
@@ -176,26 +180,40 @@ impl Server {
         let mut relays = Vec::with_capacity(count);
         let mut listeners = Vec::with_capacity(count);
         for i in 0..count {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let mode = i.checked_sub(normal).map(|j| hostile[j].clone());
-            let stored = match mode {
-                Some(Hostile::Flood { months, .. }) => {
-                    let mut all = stored.clone();
-                    all.extend(hostile::flood_history(months));
-                    all.sort_by_key(newest_first);
-                    all.dedup_by_key(|e| e.id);
-                    all
-                }
-                _ => stored.clone(),
+            let (first, v6) = if mode == Some(Hostile::BrokenAaaa) {
+                let (listener, v6) = bind_v4_beside_closed_v6().await?;
+                (listener, Some(v6))
+            } else {
+                (TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?, None)
+            };
+            let mut ports = vec![first];
+            if let Some(Hostile::TwoPorts(_)) = mode {
+                ports.push(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?);
+            }
+            let held = hostile::hold(mode.as_ref(), &stored);
+            let streamed = match mode {
+                Some(Hostile::Flood { per_s, .. }) => Some((per_s, true)),
+                Some(Hostile::BadSigs { per_s }) => Some((per_s, false)),
+                _ => None,
             };
             relays.push(Mutex::new(Relay {
-                addr: listener.local_addr()?,
+                addr: ports[0].local_addr()?,
+                second: ports.get(1).map(TcpListener::local_addr).transpose()?,
+                nip11: None,
+                nip11_gets: 0,
                 class: classes
                     .get(i)
                     .copied()
                     .unwrap_or(Class::Nip77(Nip77::default())),
-                stored,
+                stored: held.stored,
+                announced: held.announced,
+                depth_from: held.depth_from,
+                streamed,
                 hostile: mode,
+                v6,
+                backend_down: false,
+                open: HashMap::new(),
                 conns: HashMap::new(),
                 next_conn: 0,
                 next_live: 0,
@@ -203,7 +221,7 @@ impl Server {
                 counters: Counters::default(),
                 tasks: Vec::new(),
             }));
-            listeners.push(listener);
+            listeners.push(ports);
         }
         let shared = Arc::new(Shared {
             relays,
@@ -213,8 +231,8 @@ impl Server {
             started: Instant::now(),
             served_log,
         });
-        for (relay, listener) in listeners.into_iter().enumerate() {
-            start(&shared, relay, listener);
+        for (relay, ports) in listeners.into_iter().enumerate() {
+            start(&shared, relay, ports);
         }
         Ok(Handle { shared })
     }
@@ -243,15 +261,25 @@ impl Handle {
         lock(&self.shared.relays[relay]).addr
     }
 
+    /// The second listener of a `Hostile::TwoPorts` relay.
+    pub fn second_url(&self, relay: usize) -> Option<String> {
+        self.second_addr(relay).map(|a| format!("ws://{a}"))
+    }
+
+    pub fn second_addr(&self, relay: usize) -> Option<SocketAddr> {
+        lock(&self.shared.relays[relay]).second
+    }
+
+    /// The NIP-11 document the relay serves to a GET with `Accept: application/nostr+json` on any path; `None`, the
+    /// start value, answers 404. A hostile mode may add its fields or change the answer (`Hostile`).
+    pub fn set_nip11(&self, relay: usize, doc: Option<Value>) {
+        lock(&self.shared.relays[relay]).nip11 = doc;
+    }
+
     /// Stores the event on the relay, if new, and sends it to every open subscription of the relay that matches.
     pub fn publish(&self, relay: usize, event: Event) {
         let mut r = lock(&self.shared.relays[relay]);
-        if let Err(at) = r
-            .stored
-            .binary_search_by_key(&newest_first(&event), newest_first)
-        {
-            r.stored.insert(at, event.clone());
-        }
+        r.store(&event);
         r.push_live(&event, true);
         lock(&self.shared.pushed).push(Pushed {
             relay,
@@ -299,12 +327,85 @@ impl Handle {
         lock(&self.shared.relays[relay]).conns.clear();
     }
 
-    /// Starts a killed relay again on the same address, with the same stored events.
+    /// Starts a killed relay again on the same addresses, with the same stored events.
     pub async fn restart(&self, relay: usize) -> io::Result<()> {
-        let listener = TcpListener::bind(self.addr(relay)).await?;
-        start(&self.shared, relay, listener);
+        let mut ports = vec![TcpListener::bind(self.addr(relay)).await?];
+        if let Some(second) = self.second_addr(relay) {
+            ports.push(TcpListener::bind(second).await?);
+        }
+        start(&self.shared, relay, ports);
         Ok(())
     }
+
+    /// The egress loss of an outage: every relay refuses TCP and its open sockets close (`kill` of each).
+    pub async fn cut_all(&self) {
+        for relay in 0..self.shared.relays.len() {
+            self.kill(relay).await;
+        }
+    }
+
+    /// Ends `cut_all`: every relay serves again on its address (`restart` of each).
+    pub async fn restore_all(&self) -> io::Result<()> {
+        for relay in 0..self.shared.relays.len() {
+            self.restart(relay).await?;
+        }
+        Ok(())
+    }
+
+    /// The fixed-table answer for a `Hostile::BrokenAaaa` relay: its host name, an IPv6 address on which nothing
+    /// listens, and the IPv4 address that serves, on one port. `None` for a relay of another mode at spawn.
+    pub fn broken_aaaa(&self, relay: usize) -> Option<(String, SocketAddr, SocketAddr)> {
+        let r = lock(&self.shared.relays[relay]);
+        let (v6, _) = r.v6.as_ref()?;
+        Some((format!("relay{relay}.replay.test"), *v6, r.addr))
+    }
+
+    /// The mode a new connection of the relay plays from its upgrade on; `None` makes it normal. A connection
+    /// opened before keeps the mode it opened with. The held events, the NIP-77 set and the streamed events of
+    /// `Flood` and `BadSigs` stay those of the mode at spawn. `BrokenAaaa` is only a mode at spawn, and
+    /// `TwoPorts` only on a relay that had it at spawn: the listeners are bound there.
+    pub fn set_hostile(&self, relay: usize, mode: Option<Hostile>) -> io::Result<()> {
+        let mut r = lock(&self.shared.relays[relay]);
+        let what = match &mode {
+            Some(Hostile::BrokenAaaa) => Some("BrokenAaaa is only a mode at spawn".to_owned()),
+            Some(Hostile::TwoPorts(_)) if r.second.is_none() => {
+                Some("TwoPorts needs the second listener of a TwoPorts relay at spawn".to_owned())
+            }
+            Some(m) => hostile::invalid(m),
+            None => None,
+        };
+        if let Some(what) = what {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
+        }
+        r.hostile = mode;
+        Ok(())
+    }
+
+    /// The relay behind its proxy is gone: from now on every upgrade gets HTTP 503 without `Retry-After`, and the
+    /// open sockets close.
+    pub fn stop_backend(&self, relay: usize) {
+        let mut r = lock(&self.shared.relays[relay]);
+        r.backend_down = true;
+        for conn in r.conns.values() {
+            let _ = conn.tx.send(Out::Close);
+        }
+    }
+}
+
+/// A listener on `127.0.0.1` and a socket bound, not listening, on the same port of `::1`: a connection to it is
+/// refused. Another process may hold that IPv6 port, so a few ports are tried.
+async fn bind_v4_beside_closed_v6() -> io::Result<(TcpListener, (SocketAddr, TcpSocket))> {
+    let mut last = io::Error::from(io::ErrorKind::AddrInUse);
+    for _ in 0..16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, listener.local_addr()?.port()));
+        let socket = TcpSocket::new_v6()?;
+        match socket.bind(v6) {
+            Ok(()) => return Ok((listener, (v6, socket))),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 impl Drop for Handle {
@@ -328,10 +429,28 @@ struct Shared {
 
 struct Relay {
     addr: SocketAddr,
+    /// The second listener of `Hostile::TwoPorts`.
+    second: Option<SocketAddr>,
+    nip11: Option<Value>,
+    /// The NIP-11 GETs that got a document.
+    nip11_gets: u64,
     class: Class,
     /// Sorted newest first, one copy per id.
     stored: Vec<Event>,
+    /// In the NIP-77 set beside `stored`, never served (`hostile::Holding`).
+    announced: Vec<Event>,
+    depth_from: u64,
+    /// The rate of `Hostile::Flood` (signed events) or `Hostile::BadSigs` (wrong signatures) at spawn: a restart
+    /// streams these, whatever `Handle::set_hostile` set later.
+    streamed: Option<(u32, bool)>,
+    /// The mode of a new connection (`Handle::set_hostile`).
     hostile: Option<Hostile>,
+    /// `Hostile::BrokenAaaa`: the IPv6 address on the port of `addr` and its bound socket that does not listen.
+    v6: Option<(SocketAddr, TcpSocket)>,
+    /// `Handle::stop_backend`: every upgrade gets HTTP 503.
+    backend_down: bool,
+    /// `Hostile::LimitConn`: the open connections per client address that the limit let through.
+    open: HashMap<IpAddr, usize>,
     conns: HashMap<u64, Conn>,
     next_conn: u64,
     /// The corpus index of the next live push; a restart goes on from it.
@@ -344,11 +463,18 @@ struct Relay {
 }
 
 struct Conn {
+    /// The mode of the relay when the connection opened.
+    mode: Option<Hostile>,
     tx: mpsc::UnboundedSender<Out>,
     /// Live events queued and not yet taken by the writer.
     queued: Arc<AtomicUsize>,
     subs: HashMap<String, Vec<Filter>>,
     negs: HashMap<String, neg::Session>,
+    /// The NIP-42 challenge the connection got, if any, and the keys that answered it.
+    challenge: Option<String>,
+    authed: Vec<PubKey>,
+    /// The listener: 1 for the second one of `Hostile::TwoPorts`.
+    port: usize,
 }
 
 enum Out {
@@ -386,17 +512,38 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The key under which NIP-01 keeps one version of a replaceable or addressable event; `None` for the other kinds.
+fn replace_key(e: &Event) -> Option<(PubKey, Kind, &str)> {
+    let d = || {
+        let tag = e.tags.iter().find(|t| t.first().is_some_and(|n| n == "d"));
+        tag.and_then(|t| t.get(1)).map_or("", String::as_str)
+    };
+    match e.kind.class() {
+        Some(KindClass::Replaceable) => Some((e.pubkey, e.kind, "")),
+        Some(KindClass::Addressable) => Some((e.pubkey, e.kind, d())),
+        _ => None,
+    }
+}
+
+const DUPLICATE: &str = "duplicate: this relay holds this event or a newer version";
+
 impl Relay {
     /// Sends the event to every subscription that matches; an invalid event is no copy, so it has no served-log
     /// line.
     fn push_live(&mut self, event: &Event, valid: bool) {
-        let buffer = match self.hostile {
-            Some(Hostile::DropWhenUnread { buffer }) => buffer,
-            _ => usize::MAX,
-        };
         for conn in self.conns.values() {
+            let buffer = match conn.mode {
+                Some(Hostile::DropWhenUnread { buffer }) => buffer,
+                _ => usize::MAX,
+            };
+            let view = View {
+                mode: conn.mode.as_ref(),
+                depth_from: self.depth_from,
+                authed: &conn.authed,
+                port: conn.port,
+            };
             for (sub, filters) in &conn.subs {
-                if !filters.iter().any(|f| f.matches(event)) {
+                if !filters.iter().any(|f| view.shows(f, event, Access::Req)) {
                     continue;
                 }
                 if conn.queued.load(Ordering::Relaxed) >= buffer {
@@ -414,7 +561,7 @@ impl Relay {
 
     /// The answer of a `Hostile::Refuse` relay to a request instead of the normal one, after the request is
     /// counted.
-    fn refusal(&mut self, sub: &str, neg: bool) -> Option<Vec<u8>> {
+    fn refusal(&mut self, mode: Option<&Hostile>, sub: &str, neg: bool) -> Option<Vec<u8>> {
         let now = Instant::now();
         let recent = self
             .counters
@@ -424,9 +571,9 @@ impl Relay {
             .take_while(|t| now.duration_since(**t) < hostile::MINUTE)
             .count();
         self.counters.requests.push(now);
-        match self.hostile {
+        match mode {
             Some(Hostile::Refuse(Refusal::Notice)) => Some(wire::notice_msg(hostile::RATE_NOTICE)),
-            Some(Hostile::Refuse(Refusal::RateLimited { per_minute })) if recent >= per_minute => {
+            Some(Hostile::Refuse(Refusal::RateLimited { per_minute })) if recent >= *per_minute => {
                 Some(if neg {
                     wire::neg_err_msg(sub, hostile::RATE_LIMITED)
                 } else {
@@ -437,16 +584,96 @@ impl Relay {
         }
     }
 
-    fn on_text(&mut self, conn: u64, text: &[u8]) {
-        if !self.conns.contains_key(&conn) {
-            return;
+    /// Stores the event by the NIP-01 rules: one copy per id, and one version per replaceable or addressable key,
+    /// the newest (the lowest id in one second). Returns whether it was stored.
+    fn store(&mut self, e: &Event) -> bool {
+        if let Some(key) = replace_key(e)
+            && let Some(at) = self.stored.iter().position(|s| replace_key(s) == Some(key))
+        {
+            if newest_first(&self.stored[at]) <= newest_first(e) {
+                return false;
+            }
+            self.stored.remove(at);
         }
+        match self
+            .stored
+            .binary_search_by_key(&newest_first(e), newest_first)
+        {
+            Ok(_) => false,
+            Err(at) => {
+                self.stored.insert(at, e.clone());
+                true
+            }
+        }
+    }
+
+    /// An `EVENT` write on a connection of `mode`: `OK`, then a taken event goes to the open subscriptions; an
+    /// ephemeral one is not stored.
+    fn write(
+        &mut self,
+        mode: Option<&Hostile>,
+        tx: &mpsc::UnboundedSender<Out>,
+        id: &str,
+        raw: &[u8],
+    ) {
+        let (fresh, text) = match hostile::admit_write(mode, raw) {
+            Err(reason) => (None, Err(reason)),
+            Ok(e) if e.kind.class() == Some(KindClass::Ephemeral) || self.store(&e) => {
+                (Some(e), Ok(""))
+            }
+            Ok(_) => (None, Ok(DUPLICATE)),
+        };
+        let ok = match text {
+            Ok(text) => wire::ok_msg(id, true, text),
+            Err(reason) => wire::ok_msg(id, false, reason),
+        };
+        let _ = tx.send(Out::Frame(wire::text_frame(&ok)));
+        if let Some(e) = fresh {
+            self.push_live(&e, true);
+        }
+    }
+
+    /// The answer to an HTTP request that is not an upgrade, on the listener `local`.
+    fn http_answer(&mut self, req: &HttpRequest, local: SocketAddr) -> Vec<u8> {
+        if !req.wants_nip11() {
+            return http::not_found();
+        }
+        let route = req.route();
+        match &self.hostile {
+            Some(Hostile::Rebind(redirect)) => {
+                if let Some(location) = hostile::location(redirect, route, local) {
+                    return http::redirect(&location);
+                }
+            }
+            Some(Hostile::CatchAll {
+                nip11_root_only: true,
+                ..
+            }) if route != "/" => return http::not_found(),
+            _ => {}
+        }
+        match hostile::document(
+            self.hostile.as_ref(),
+            self.nip11.as_ref(),
+            self.nip11_gets + 1,
+        ) {
+            Some(doc) => {
+                self.nip11_gets += 1;
+                http::document(&doc)
+            }
+            None => http::not_found(),
+        }
+    }
+
+    fn on_text(&mut self, conn: u64, text: &[u8]) {
+        let Some(mode) = self.conns.get(&conn).map(|c| c.mode.clone()) else {
+            return;
+        };
         let msg = wire::parse_client(text);
         let refused = match &msg {
             Ok(wire::ClientMsg::Req { sub, .. } | wire::ClientMsg::Count { sub, .. }) => {
-                self.refusal(sub, false)
+                self.refusal(mode.as_ref(), sub, false)
             }
-            Ok(wire::ClientMsg::NegOpen { sub, .. }) => self.refusal(sub, true),
+            Ok(wire::ClientMsg::NegOpen { sub, .. }) => self.refusal(mode.as_ref(), sub, true),
             _ => None,
         };
         let Some(c) = self.conns.get_mut(&conn) else {
@@ -456,16 +683,34 @@ impl Relay {
             c.send_text(&answer);
             return;
         }
+        // A copy: the `AUTH` branch adds to the keys while the view is held.
+        let authed = c.authed.clone();
+        let view = View {
+            mode: mode.as_ref(),
+            depth_from: self.depth_from,
+            authed: &authed,
+            port: c.port,
+        };
         match msg {
             Ok(wire::ClientMsg::Req { sub, filters }) => {
-                if let Some(Hostile::Huge { bytes }) = self.hostile {
+                self.counters.reqs.push(Req {
+                    sub: sub.clone(),
+                    filters: filters.clone(),
+                });
+                let mut filters = filters;
+                if mode == Some(Hostile::IgnoreUntil) {
+                    for f in &mut filters {
+                        f.until = None;
+                    }
+                }
+                if let Some(Hostile::Huge { bytes }) = mode {
                     c.send_text(&wire::event_msg(&sub, &hostile::huge(bytes, &sub)));
                 }
                 let first = self
                     .stored
                     .iter()
-                    .find(|e| filters.iter().any(|f| f.matches(e)));
-                if let (Some(Hostile::Malformed), Some(base)) = (&self.hostile, first) {
+                    .find(|e| filters.iter().any(|f| view.shows(f, e, Access::Req)));
+                if let (Some(Hostile::Malformed), Some(base)) = (&mode, first) {
                     let (rejected, extra_key) = hostile::malformed(&sub, base);
                     for case in rejected {
                         c.send_text(&case);
@@ -475,23 +720,23 @@ impl Relay {
                 // Each filter takes its own `limit` of matching events; the answer is their union, each once.
                 let mut take = vec![false; self.stored.len()];
                 for f in &filters {
-                    let matching = self.stored.iter().enumerate().filter(|(_, e)| f.matches(e));
+                    let matching = self
+                        .stored
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| view.shows(f, e, Access::Req));
                     for (i, _) in matching.take(f.limit.unwrap_or(usize::MAX)) {
                         take[i] = true;
                     }
                 }
                 for (e, _) in self.stored.iter().zip(take).filter(|(_, t)| *t) {
                     c.send_event(&sub, e, Method::Req);
-                    if self.hostile == Some(Hostile::ForgedCopy) {
+                    if mode == Some(Hostile::ForgedCopy) {
                         c.send_text(&wire::event_msg(&sub, &hostile::forged(e)));
                     }
                 }
                 c.send_text(&wire::eose_msg(&sub));
                 self.counters.eoses += 1;
-                self.counters.reqs.push(Req {
-                    sub: sub.clone(),
-                    filters: filters.clone(),
-                });
                 // Registered under the same lock as the answer, so every live push comes after `EOSE`.
                 c.subs.insert(sub, filters);
             }
@@ -505,7 +750,7 @@ impl Relay {
                     let n = self
                         .stored
                         .iter()
-                        .filter(|e| filters.iter().any(|f| f.matches(e)))
+                        .filter(|e| filters.iter().any(|f| view.shows(f, e, Access::Req)))
                         .count();
                     c.send_text(&wire::count_msg(&sub, n));
                 }
@@ -515,8 +760,16 @@ impl Relay {
                 // A new NEG-OPEN on an open subscription id replaces its session (NIP-77).
                 c.negs.remove(&sub);
                 let answer = match self.class {
-                    Class::Nip77(limits) => neg::Session::open(&self.stored, &filter, limits)
-                        .and_then(|mut s| s.answer(&msg).map(|a| (s, a))),
+                    Class::Nip77(limits) => {
+                        let stored = self
+                            .stored
+                            .iter()
+                            .filter(|e| view.shows(&filter, e, Access::Set));
+                        let announced = self.announced.iter().filter(|e| filter.matches(e));
+                        let members: Vec<&Event> = stored.chain(announced).collect();
+                        neg::Session::open(&members, limits)
+                            .and_then(|mut s| s.answer(&msg).map(|a| (s, a)))
+                    }
                     Class::Paged => Err("error: NIP-77 is not served".to_owned()),
                 };
                 match answer {
@@ -526,6 +779,23 @@ impl Relay {
                     }
                     Err(reason) => c.send_text(&wire::neg_err_msg(&sub, &reason)),
                 }
+            }
+            Ok(wire::ClientMsg::Auth { id, event }) => {
+                let answer = match &c.challenge {
+                    Some(challenge) => hostile::authenticate(&event, challenge),
+                    None => Err("error: AUTH is not served"),
+                };
+                match answer {
+                    Ok(key) => {
+                        c.authed.push(key);
+                        c.send_text(&wire::ok_msg(&id, true, ""));
+                    }
+                    Err(reason) => c.send_text(&wire::ok_msg(&id, false, reason)),
+                }
+            }
+            Ok(wire::ClientMsg::Event { id, event }) => {
+                let tx = c.tx.clone();
+                self.write(mode.as_ref(), &tx, &id, &event);
             }
             Ok(wire::ClientMsg::NegMsg { sub, msg }) => {
                 let answer = match c.negs.get_mut(&sub) {
@@ -563,28 +833,39 @@ impl Relay {
     }
 }
 
-fn start(shared: &Arc<Shared>, relay: usize, listener: TcpListener) {
-    let mut tasks = vec![tokio::spawn(accept(shared.clone(), relay, listener))];
+/// Starts the relay on its listeners: the first, and the second of `Hostile::TwoPorts`.
+fn start(shared: &Arc<Shared>, relay: usize, listeners: Vec<TcpListener>) {
+    let mut tasks: Vec<JoinHandle<()>> = listeners
+        .into_iter()
+        .enumerate()
+        .map(|(port, l)| tokio::spawn(accept(shared.clone(), relay, port, l)))
+        .collect();
     if let Some(period) = shared.period
         && !shared.corpus.is_empty()
     {
         tasks.push(tokio::spawn(live(shared.clone(), relay, period)));
     }
     let mut r = lock(&shared.relays[relay]);
-    if let Some(Hostile::Flood { per_s, .. } | Hostile::BadSigs { per_s }) = r.hostile
+    if let Some((per_s, valid)) = r.streamed
         && let Some(period) = Rate::live(f64::from(per_s)).period()
     {
-        tasks.push(tokio::spawn(stream(shared.clone(), relay, period, per_s)));
+        tasks.push(tokio::spawn(stream(
+            shared.clone(),
+            relay,
+            period,
+            per_s,
+            valid,
+        )));
     }
     r.tasks.extend(tasks);
 }
 
-async fn accept(shared: Arc<Shared>, relay: usize, listener: TcpListener) {
-    // Owned here, so aborting this task drops every connection of the relay.
+async fn accept(shared: Arc<Shared>, relay: usize, port: usize, listener: TcpListener) {
+    // Owned here, so aborting this task drops every connection of the listener.
     let mut conns = JoinSet::new();
     loop {
         if let Ok((tcp, _)) = listener.accept().await {
-            conns.spawn(serve(shared.clone(), relay, tcp));
+            conns.spawn(serve(shared.clone(), relay, port, tcp));
         }
         while conns.try_join_next().is_some() {}
     }
@@ -607,18 +888,15 @@ async fn live(shared: Arc<Shared>, relay: usize, period: Duration) {
 }
 
 /// The live events of `Hostile::Flood` (signed) or `Hostile::BadSigs` (wrong signatures), one each period.
-async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32) {
+async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32, valid: bool) {
     let keys = fixtures::keys();
     let mut ticks = tokio::time::interval_at(Instant::now() + period, period);
     loop {
         let at = ticks.tick().await;
-        let (n, valid) = {
+        let n = {
             let mut r = lock(&shared.relays[relay]);
             r.next_streamed += 1;
-            (
-                r.next_streamed - 1,
-                matches!(r.hostile, Some(Hostile::Flood { .. })),
-            )
+            r.next_streamed - 1
         };
         // Signed outside the lock: a Flood relay signs thousands of events a second.
         let event = hostile::streamed(&keys, n, per_s, valid);
@@ -631,47 +909,129 @@ async fn stream(shared: Arc<Shared>, relay: usize, period: Duration, per_s: u32)
     }
 }
 
-/// One client connection: the HTTP upgrade by tokio-tungstenite, then the frames of `wire`.
-async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
+/// One client connection: the proxy of `Hostile::LimitConn`, the request head, then an HTTP answer, or the upgrade
+/// by tokio-tungstenite and the frames of `wire`.
+async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStream) {
     // Each message goes out at once: Nagle and a delayed ACK would hold small answers for 40 ms.
     let _ = tcp.set_nodelay(true);
-    let mode = lock(&shared.relays[relay]).hostile.clone();
-    let upgrade = |_: &Request, response| {
-        lock(&shared.relays[relay])
-            .counters
-            .upgrades
-            .push(Instant::now());
-        // `Server::spawn` refused a status that gives no answer.
-        let refusal = match mode {
-            Some(Hostile::Refuse(Refusal::Upgrade {
-                status,
-                retry_after_s,
-                challenge,
-            })) => hostile::upgrade_refusal(status, retry_after_s, challenge),
-            _ => None,
-        };
-        refusal.map_or(Ok(response), Err)
-    };
-    // The client sends no frame before the upgrade answer, so the upgrade buffers no byte of the first frame.
-    let Ok(ws) = tokio_tungstenite::accept_hdr_async(tcp, upgrade).await else {
+    let Ok(local) = tcp.local_addr() else {
         return;
     };
-    let (rd, mut wr) = ws.into_inner().into_split();
+    let mode = lock(&shared.relays[relay]).hostile.clone();
+    let mut over = None;
+    // The place of the connection in the count of its address. It goes back before the bytes that end the
+    // connection for the client, the HTTP answer or the close frame: a client that read them finds the place free.
+    // Else it goes back when the task ends, however it ends.
+    let mut counted = match (&mode, tcp.peer_addr()) {
+        (
+            Some(Hostile::LimitConn {
+                per_address,
+                over: o,
+            }),
+            Ok(peer),
+        ) => {
+            let mut r = lock(&shared.relays[relay]);
+            let open = r.open.entry(peer.ip()).or_default();
+            if *open < *per_address {
+                *open += 1;
+                Some(Counted {
+                    shared: &shared,
+                    relay,
+                    ip: peer.ip(),
+                })
+            } else {
+                over = Some(*o);
+                None
+            }
+        }
+        _ => None,
+    };
+    if over == Some(Over::Drop) {
+        // The proxy reads until the client goes and never answers: the request never reaches the relay.
+        let _ = tokio::io::copy(&mut tcp, &mut tokio::io::sink()).await;
+        return;
+    }
+    let (mut rd, mut wr) = tcp.into_split();
+    let Some((head, request)) = http::read_head(&mut rd).await else {
+        return;
+    };
+    let answer = {
+        let mut r = lock(&shared.relays[relay]);
+        r.counters.http.push(request.clone());
+        // The proxy answers a GET, as an upgrade, with 503 when it is over the limit or its backend is gone.
+        let unavailable = r.backend_down || over == Some(Over::Http503);
+        (!request.is_upgrade()).then(|| {
+            if unavailable {
+                http::unavailable()
+            } else {
+                r.http_answer(&request, local)
+            }
+        })
+    };
+    if let Some(answer) = answer {
+        drop(counted);
+        let _ = wr.write_all(&answer).await;
+        let _ = wr.shutdown().await;
+        return;
+    }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let queued = Arc::new(AtomicUsize::new(0));
-    let id = {
+    let mut registered = None;
+    let upgrade = |_: &Request, response| {
         let mut r = lock(&shared.relays[relay]);
+        r.counters.upgrades.push(Instant::now());
+        // `Server::spawn` and `Handle::set_hostile` refused a refusal that gives no answer.
+        let refusal = if r.backend_down || over == Some(Over::Http503) {
+            hostile::unavailable()
+        } else if let Some(Hostile::Refuse(Refusal::Upgrade {
+            status,
+            retry_after_s,
+            headers,
+        })) = &mode
+        {
+            hostile::upgrade_refusal(*status, *retry_after_s, headers)
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            return Err(refusal);
+        }
+        // Registered under the lock that read `backend_down`: `stop_backend` closes every connection that got 101.
+        // Its frames wait in the channel until the writer runs.
         let id = r.next_conn;
         r.next_conn += 1;
+        let challenge = hostile::challenges(mode.as_ref(), port).then(|| {
+            let challenge = format!("replay-{relay}-{id}");
+            let _ = tx.send(Out::Frame(wire::text_frame(&wire::auth_msg(&challenge))));
+            challenge
+        });
         let conn = Conn {
+            mode: mode.clone(),
             tx: tx.clone(),
             queued: queued.clone(),
             subs: HashMap::new(),
             negs: HashMap::new(),
+            challenge,
+            authed: Vec::new(),
+            port,
         };
         r.conns.insert(id, conn);
-        id
+        registered = Some(id);
+        Ok(response)
     };
+    // The handshake reads the head again. The client sends no frame before the upgrade answer, so neither the head
+    // nor the handshake buffers a byte of the first frame.
+    let stream = tokio::io::join(std::io::Cursor::new(head).chain(rd), wr);
+    let accepted = tokio_tungstenite::accept_hdr_async(stream, upgrade).await;
+    let (Ok(ws), Some(id)) = (accepted, registered) else {
+        // The 101 failed to leave after the connection was registered.
+        if let Some(id) = registered {
+            lock(&shared.relays[relay]).conns.remove(&id);
+        }
+        return;
+    };
+    let (read_side, mut wr) = ws.into_inner().into_inner();
+    let (_, rd) = read_side.into_inner();
     let read = async {
         let mut frames = FrameReader::new(BufReader::new(rd));
         loop {
@@ -690,7 +1050,7 @@ async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
         // The writer ends the connection once the close frame is out.
         std::future::pending::<()>().await;
     };
-    let url = format!("ws://{}", lock(&shared.relays[relay]).addr);
+    let url = format!("ws://{local}");
     let slow = match mode {
         Some(Hostile::Slow { bytes_per_s }) => Some(bytes_per_s.max(1)),
         _ => None,
@@ -706,7 +1066,10 @@ async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
                     queued.fetch_sub(1, Ordering::Relaxed);
                     (bytes, Some((Method::Live, vec![id])), false)
                 }
-                Out::Close => (wire::close_frame(), None, true),
+                Out::Close => {
+                    drop(counted.take());
+                    (wire::close_frame(), None, true)
+                }
             };
             let written = match slow {
                 None => wr.write_all(&bytes).await,
@@ -738,4 +1101,20 @@ async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
         () = write => {}
     }
     lock(&shared.relays[relay]).conns.remove(&id);
+}
+
+/// One connection that a `Hostile::LimitConn` limit let through; dropping it gives its place back.
+struct Counted<'a> {
+    shared: &'a Shared,
+    relay: usize,
+    ip: IpAddr,
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        let mut r = lock(&self.shared.relays[self.relay]);
+        if let Some(open) = r.open.get_mut(&self.ip) {
+            *open = open.saturating_sub(1);
+        }
+    }
 }
