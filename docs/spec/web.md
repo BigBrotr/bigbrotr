@@ -7,8 +7,6 @@ Every page arrives at v0.6, together with the HTTP API and `public` mode. Before
 
 Release: v0.6; search v0.9; analytics pages v0.8; graph pages v0.10.
 
-Decides: —
-
 <a id="technology"></a>
 ## Technology
 
@@ -30,8 +28,6 @@ Why server HTML: the interface can never be a different version than the API, it
 
 Release: v0.6.
 
-Decides: C-WEB-1, C-WEB-2, C-OUT-2, R-52 (escaped output, see [security.md](security.md#output)).
-
 <a id="data-source"></a>
 ## Where the pages read
 
@@ -42,8 +38,6 @@ Decides: C-WEB-1, C-WEB-2, C-OUT-2, R-52 (escaped output, see [security.md](secu
 - A command that a page prints is written `bigbrotr <command>`, the form of every surface ([cli.md#grammar](cli.md#grammar)).
 
 Release: v0.6.
-
-Decides: C-WEB-3, C-OUT-3 (the CLI-first rule), C-SYS-16.
 
 <a id="access"></a>
 ## Read-only, and the operator view
@@ -57,8 +51,6 @@ Decides: C-WEB-3, C-OUT-3 (the CLI-first rule), C-SYS-16.
 Why read-only: a panel that writes is a second product, with strong login, permissions and a second path that changes state. The file plus the CLI is one path that can be versioned and reviewed.
 
 Release: v0.6.
-
-Decides: R-41, C-WEB-13, C-WEB-14, R-54.
 
 <a id="pages"></a>
 ## Map of the pages
@@ -85,8 +77,6 @@ Decides: R-41, C-WEB-13, C-WEB-14, R-54.
 Every route of the table arrives at v0.6, except `/search` (v0.9), `/rank` (v0.10) and the statistics pages of later questions, which arrive with their data. No page draws the follow graph ([statistics.md#later](statistics.md#later)). The column "Data from" is the release whose data the page needs. A relay page keeps the relay URL as path segments, as the API does ([api.md#relay-path](api.md#relay-path)); its sub-views are query parameters, so a relay path can never be read as a sub-view.
 
 Release: v0.6; the analytics pages v0.8; search v0.9; relay reach, zaps and the ranking page v0.10.
-
-Decides: C-OUT-3 (the page list), C-WEB-4 (replaced by C-OUT-3).
 
 <a id="home"></a>
 ### Home: the universal box and the overview
@@ -124,8 +114,6 @@ The universal box sends `GET /go?q=<input>`. The resolver of the core decides th
 The request log holds the route template, never the query string, so nothing typed into the box is logged.
 
 Release: v0.6.
-
-Decides: C-WEB-5.
 
 <a id="status"></a>
 ### Status (operator)
@@ -177,8 +165,6 @@ A place of the bar whose data does not exist yet (Events before the first stored
 
 Release: v0.6.
 
-Decides: C-WEB-6, C-WEB-5 (first start).
-
 <a id="relay-list"></a>
 ### Relay list
 
@@ -215,8 +201,6 @@ JSON: /v1/relays?scope=collected&state=active&network=clearnet,tor&nip=77&sort=e
 
 Release: v0.6.
 
-Decides: C-WEB-7, C-WEB-8.
-
 <a id="relay"></a>
 ### Relay page
 
@@ -244,8 +228,6 @@ The page of an alias address shows "alias of <relay>" with the link and the date
 A known relay that is not collected (`collected: false`: it is not `active`, `[collect] relays` is a list that does not name it, or collect is off) shows the census blocks (header, the census numbers, health, latest checks, NIP-11 document, reach) and says "not collected" on every block of the record (live session, copies, events seen, removals, history coverage, sessions, the analytics blocks). A relay that no census round checks (outside a `[collect] relays` list) says "not measured by this installation" on the census blocks too.
 
 Release: v0.6.
-
-Decides: C-WEB-9.
 
 <a id="event"></a>
 ### Event page
@@ -288,16 +270,12 @@ JSON: /v1/events/9d2d…f06b · /v1/events/9d2d…f06b/sightings   SQL: bb.sight
 
 Release: v0.6 ("relays stopped serving it" needs `presence.stopped`, v0.5).
 
-Decides: C-WEB-10, C-WEB-11, C-PRD-11.
-
 <a id="coverage"></a>
 ### Coverage
 
 For the collected relays: what part of the history each relay was asked for, by method, and with which result. One row per relay with a small coverage band on the `created_at` axis, the share covered by an `ok` session, the interrupted and refused windows, and the queue position of the next window. Filters: network, state, method, status. It answers "how much of the past do I really have, and where are the holes". It reads `GET /v1/coverage` with `by=relay` ([api.md#res-coverage](api.md#res-coverage)); a month table at the top reads `by=month`, the same data as `bigbrotr coverage`, with the columns of that resource: collected, covered, partly, refused, paused, not asked; the five parts add up to collected, and a month with `low_coverage` says "low coverage". These months are the denominators that the statistics pages print ([api.md#denominators](api.md#denominators)).
 
 Release: v0.6.
-
-Decides: C-OUT-3 (page list).
 
 <a id="events"></a>
 ### Event list
@@ -308,8 +286,6 @@ A form with the NIP-01 filter fields (ids, addresses, authors, kinds, tags, sinc
 - A kind of the filter at level `skip` gets the line "kind 20001 is not collected by this installation (level `skip`)", from `skipped_kinds`; when every kind of the filter is at `skip` the list is not drawn (`items` is `null` and `missing` says "not collected"), never an empty list ([api.md#res-events](api.md#res-events)).
 
 Release: v0.6.
-
-Decides: C-OUT-3 (page list).
 
 <a id="author"></a>
 ### Author page
@@ -331,8 +307,6 @@ A kind stored `lean` says "counts are exact, content is not kept". A gift-wrap k
 
 Release: v0.6.
 
-Decides: C-WEB-12 (the timeline reads the lookup table `by_author`).
-
 <a id="stats"></a>
 ### Statistics
 
@@ -348,16 +322,12 @@ One page per statistics question of [api.md#res-stats](api.md#res-stats), each a
 
 Release: v0.6; v0.8; v0.10.
 
-Decides: C-OUT-3 (page list).
-
 <a id="map"></a>
 ### Map
 
 Relays by country and by network, from the `geo` check, read through `GET /v1/relays/counts` with `by=country` and `by=network` ([api.md#res-relays](api.md#res-relays)), each count with its distinct addresses. The page is a table and an SVG chart; a map drawing is a visual design choice made in `design/study/system/`. Relays on addresses in the shipped CDN ranges are one group outside the map, "behind a CDN: N relays on M addresses", never in the country of the CDN edge ([census.md#geo](census.md#geo)). The page says that every place is the place of the address the relay answered on, seen from this installation. Without a geo database given by the user the page says "location not measured: no geo database in [census]" and shows only the network split and the CDN group.
 
 Release: v0.6.
-
-Decides: C-OUT-3 (page list).
 
 <a id="config"></a>
 ### Configuration (operator)
@@ -366,8 +336,6 @@ The configuration in force and the values the binary derived from it at start (m
 
 Release: v0.6.
 
-Decides: C-OUT-3 (page list).
-
 <a id="about"></a>
 ### About this instance
 
@@ -375,16 +343,12 @@ Renders `/v1/meta`: version, access mode, the operator's identity (`[identity] n
 
 Release: v0.6.
 
-Decides: C-OUT-3 (page list).
-
 <a id="rank"></a>
 ### Ranking
 
 One page for the ranking of [statistics.md#rank](statistics.md#rank): the run first (cut, seed keys with their profiles, seeds hash, nodes, with a stored list, with no out-edge, edges, lists older than one year, passes, the last L1 change, converged, the floor), then a page of keys by position with rank, profile name and followers, and a field to find one key. Under the run: "Personalized PageRank over the kind 3 follows that this installation stored, from the point of view of these seeds. It is an opinion of the seeds." A second field, "From another key", shows the estimate of `/v1/rank?from=` with the line "estimate by 1,000,000 walks". When NIP-85 publication is on, the service key, where its events go (served, pushed) and the number of stored assertions, which is the `floor` count of the run: once a run is signed, every key of its floor set has one stored assertion and no other key has one ([nip85.md#signing](nip85.md#signing)). With no seeds the page shows the setup line of `status`, not an empty table; over the memory bound it shows the counts, the need and the bound; with seeds and no converged run it says "no converged run yet" with the last run (its passes, `l1` and `converged: false`). A run that does not converge leaves the newest converged run in force ([statistics.md#rank](statistics.md#rank)). Scores are printed in e-notation with three significant figures (`3.10e-6`). No graph drawing: the edges are in the export. The page is not public ([#access](#access)).
 
 Release: v0.10.
-
-Decides: —
 
 <a id="search"></a>
 ### Search
@@ -397,8 +361,6 @@ A search box with the grammar of [api.md](api.md#search), a page of results orde
 - With `search` `building` the page says "text index building (41 %)" from `search_progress`; with `disabled` it says "search off" and lists the accepted forms of the box. The words are the ones of [#states](#states).
 
 Release: v0.9.
-
-Decides: C-OUT-3 (page list).
 
 <a id="states"></a>
 ## When data is missing
@@ -444,8 +406,6 @@ The words are three, on every surface: "not recorded" (provenance was off), "not
 
 Release: v0.6; the rows of v0.8 and v0.10 surfaces as they arrive.
 
-Decides: R-15 (provenance off reads "not recorded"), R-09 (counts are exact: no "estimated" count state).
-
 <a id="conventions"></a>
 ## Conventions
 
@@ -466,8 +426,6 @@ Decides: R-15 (provenance off reads "not recorded"), R-09 (counts are exact: no 
 
 Release: v0.6.
 
-Decides: C-WEB-15, C-WEB-16.
-
 <a id="demo"></a>
 ## Demo snapshot
 
@@ -478,8 +436,6 @@ The project runs no live instance. At each release from v0.6, a static snapshot 
 - **The Close attaches it.** Staging is not reachable from hosted CI, so the Close issue of each release from v0.6 makes the snapshot from staging on the development host, runs the two checkers, and attaches the folder as `demo-<version>.tar.gz` to the draft release; the site build publishes it to `/demo/`.
 
 Release: v0.6.
-
-Decides: C-OUT-7.
 
 <a id="releases"></a>
 ## What arrives when
@@ -509,5 +465,3 @@ The sum is about 4,450 lines; about 3,700 at v0.6 (estimate).
 Out of the interface by choice: configuration editing, user management, admin actions, user-configurable charts (SQL and any BI tool connected as `reader` cover them).
 
 Release: v0.6 to v0.10, as in the table.
-
-Decides: C-OUT-3, R-41.

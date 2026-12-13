@@ -25,8 +25,6 @@ BigBrotr is that crawler and that archive, done once, for everyone. It is open-s
 
 Release: v0.1 (the record), v0.3 (the first stage that installs), v1.0 (data kept from here)
 
-Decides: C-PRD-1, C-PRD-9, C-PRD-12
-
 <a id="why"></a>
 ## Why it is needed
 
@@ -49,8 +47,6 @@ The test corpus was collected by an earlier crawler. Its limits came from design
 
 Release: —
 
-Decides: —
-
 <a id="principles"></a>
 ## Principles
 
@@ -72,8 +68,6 @@ Twelve rules. When two proposals conflict, the principle decides.
 | P12 | No writes to Nostr without a key and consent | A test installation must not dilute the network's NIP-66 data. | BigBrotr reads. It signs NIP-66 only with the identity key (or the user's `key_file`) and an explicit setting ([nip66.md#enable](nip66.md#enable)), and NIP-85 (v0.10) only with a service key derived from a secret made on request, and an explicit setting ([nip85.md#enable](nip85.md#enable)). Signed events are pushed only to relays the operator lists, and served only by the installation's own relay interface ([What leaves and what is served](#outbound)). The write probe uses its own key, made only when the probe is turned on, and an event that expires ([census.md#write-probe](census.md#write-probe)). |
 
 Release: v0.1
-
-Decides: C-PRD-17, C-OUT-3, R-01, R-40
 
 <a id="roles"></a>
 ## Roles
@@ -132,11 +126,9 @@ Where the 15 services of the original Rust plan went:
 | dvm | a later row (trigger below) | later |
 | contextvm | not in the product | — |
 
-The archive publisher of the original Rust plan (RocksDB, DuckLake) is gone: ClickHouse is the store of record (R-01). Pensieve archives are not an import format; JSONL of signed events is ([cli.md#import](cli.md#import)). Emergency locks become "stop the role", `[census.publish] enabled = false`, or `relay block`.
+The archive publisher of the original Rust plan (RocksDB, DuckLake) is gone: ClickHouse is the store of record. Pensieve archives are not an import format; JSONL of signed events is ([cli.md#import](cli.md#import)). Emergency locks become "stop the role", `[census.publish] enabled = false`, or `relay block`.
 
 Release: per row
-
-Decides: C-SYS-3, R-01, R-06, R-07, R-41
 
 <a id="layers"></a>
 ## Layers, from far to near
@@ -153,8 +145,6 @@ Decides: C-SYS-3, R-01, R-06, R-07, R-41
 | 8. The installation | Compose (the static binary is the CLI), one file of configuration, secrets as files, backup, upgrade, alerts | [config.md](config.md), [deploy.md](deploy.md) |
 
 Release: —
-
-Decides: —
 
 <a id="users"></a>
 ## Who installs it
@@ -200,8 +190,6 @@ What they do not get, by design:
 
 Release: v0.3, v0.4, v0.5, v0.6, v0.9
 
-Decides: C-PRD-2, C-PRD-5, C-PRD-6, C-PRD-7, C-PRD-8
-
 <a id="first-run"></a>
 ## The first run and the default installation
 
@@ -217,8 +205,6 @@ Enter at every question gives the default installation, which is exactly the key
 On a machine that cannot hold it, `init` says so before it writes and names a narrower answer that fits (with 8 GB of RAM, the best 20 relays of the seed list at `"6GB"`); the user then narrows a choice they understand. On a machine with less available memory than `"6GB"`, `init` writes nothing and exits 2 ([config.md#detection](config.md#detection)). The word "profile" means only a Compose profile.
 
 Release: v0.3
-
-Decides: C-PRD-3, C-PRD-4, C-CLI-4, C-DEP-4, C-DEP-13
 
 <a id="releases"></a>
 ## What each release lets a user do
@@ -255,13 +241,11 @@ Later rows, each with the event that brings it back:
 | PoW write probes | relays that require proof of work for writes become a measurable share of the census |
 | I2P and Lokinet | a measurable relay population on these networks ([census.md#networks](census.md#networks)) |
 | Read replica; object storage disk | an installation outgrows one host or its local disks ([deploy.md#reserved](deploy.md#reserved)) |
-| Bitmaps of sightings | a measurement shows that a direct count over sightings is too slow (R-05) |
+| Bitmaps of sightings | a measurement shows that a direct count over sightings is too slow |
 | Id-check job on paged relays | the v0.8 answers to id checks from `samples` are not enough for a user ([collect.md#audit](collect.md#audit)) |
 | NIP-46 remote signing | a publisher of NIP-66 or NIP-85 will not keep the key on the host |
 
 Release: per row
-
-Decides: C-OUT-1, C-RMP-1, C-RMP-2, C-RMP-3, C-RMP-10, R-25, R-38, R-43, R-45
 
 <a id="outbound"></a>
 ## What leaves and what is served
@@ -288,8 +272,6 @@ The same table is on the documentation page "What this installation sends and se
 
 Release: per row.
 
-Decides: —
-
 <a id="not"></a>
 ## What BigBrotr is not
 
@@ -310,8 +292,6 @@ Decides: —
 
 Release: —
 
-Decides: C-WEB-13, R-40, R-41
-
 <a id="out-of-scope"></a>
 ## Outside the product
 
@@ -330,8 +310,6 @@ A web interface that a user hosts for their own instance is a product feature, n
 
 Release: —
 
-Decides: C-OUT-11
-
 <a id="artefacts"></a>
 ## Release artefacts
 
@@ -349,8 +327,6 @@ Decides: C-OUT-11
 Release notes have four sections: what you can do now, upgrade, measured, known limits ([deploy.md#upgrade](deploy.md#upgrade)). A release that changes the list of encrypted kinds names it under upgrade ([config.md#encrypted](config.md#encrypted)).
 
 Release: v0.3, v0.6, v0.7
-
-Decides: C-DEP-3, R-55
 
 <a id="smaller-outputs"></a>
 ## Smaller outputs
@@ -385,8 +361,6 @@ Decides: C-DEP-3, R-55
 
 Release: v0.3 (documentation, site), v0.4 (SQL reference), v0.6 (demo)
 
-Decides: C-OUT-5, C-OUT-6, C-OUT-7, C-OUT-8, C-OUT-9, C-OUT-10, C-OUT-11
-
 <a id="project-choices"></a>
 ## Project choices
 
@@ -398,5 +372,3 @@ Decides: C-OUT-5, C-OUT-6, C-OUT-7, C-OUT-8, C-OUT-9, C-OUT-10, C-OUT-11
 | Repository language | Simple Technical English: short sentences, common words, one term per concept ([README.md#vocabulary](README.md#vocabulary)) |
 
 Release: v0.1
-
-Decides: C-PRD-17, C-PRD-18, C-PRD-19, C-PRD-20, C-CLI-17

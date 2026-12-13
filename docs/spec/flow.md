@@ -14,15 +14,13 @@ Three rules, and only three:
 2. **Byte permits.** Every byte between a socket and a confirmed epoch holds a permit from one of two pools: live (reserved) and history (its size is the credit). An actor without a permit stops reading its socket; only that relay is affected.
 3. **One governor.** Every 10 s it reads the engine and sets the history credit: up when the machine is idle, halved when it heats, zero when needed.
 
-**Stopping is safe for us, not for the relay.** A relay does not wait for a reader that stops: nostr-rs-relay keeps 16,384 events of its stream per subscriber and skips the rest without a message, and strfry closes a connection with more than 32 MiB unsent (from their code, audit study 4). History is pull, so a history request that waits loses nothing. A live socket that stays unread is a possible loss, so a live pause longer than 10 s in 60 s ends the live session at the instant reading stopped, and the gap is fetched again as `req` ([collect.md#live](collect.md#live)). The disk guards close live subscriptions instead of holding sockets unread ([#disk](#disk)). No session claims a window that collect did not read.
+**Stopping is safe for us, not for the relay.** A relay does not wait for a reader that stops: nostr-rs-relay keeps 16,384 events of its stream per subscriber and skips the rest without a message, and strfry closes a connection with more than 32 MiB unsent (from their code). History is pull, so a history request that waits loses nothing. A live socket that stays unread is a possible loss, so a live pause longer than 10 s in 60 s ends the live session at the instant reading stopped, and the gap is fetched again as `req` ([collect.md#live](collect.md#live)). The disk guards close live subscriptions instead of holding sockets unread ([#disk](#disk)). No session claims a window that collect did not read.
 
 **The unit is bytes**, everywhere between socket and confirmation. A Nostr event weighs 0.2 to 500 KB, so 10,000 rows can be 2 MB or 5 GB; a limit in rows or messages does not limit memory.
 
 Expected result: live lag p95 under 5 s whatever history does; collector memory flat under its share; history uses the part of the machine that live leaves idle.
 
 Release: v0.2.
-
-Decides: C-FLO-2
 
 <a id="path"></a>
 ## The path of one copy
@@ -66,8 +64,6 @@ Each limit has an owner: the relay (1, 2, 6, 11), history (3, 5, 9), the whole p
 
 Release: v0.2 (all steps), v0.3 (step 12, the minimal census).
 
-Decides: C-FLO-1 (limits part), R-50 (input size limits)
-
 <a id="permits"></a>
 ## Byte permits
 
@@ -86,7 +82,7 @@ At v0.1 a bounded channel from the actors to the writer limits the memory of col
 2. After admission the permit drops to the bytes of the kept row: about 48 B for a known copy (id, relay, time, method; estimate), the whole row for a new body until its epoch is confirmed.
 3. A history request reserves its worst case before it goes out: page × the relay's p95 event size (2,500 B until the relay has a measurement; for a `NEG-MSG`, twice the last answer, at most 2 MiB). After admission the difference returns. If an answer is larger than the reservation, the actor asks for a top-up before reading the next message; without one it stops reading (at most one message, inside the socket reserve). The spot check requests of a session take their permit from the session's reservation ([collect.md#spot-checks](collect.md#spot-checks)).
 4. The local set of a running NIP-77 session (about 40 B per id) and its held `neg` sightings and gone records (about 48 B per id, until its spot checks pass) hold history permits.
-5. The first 128 KiB of the frame being parsed sit in the fixed socket reserve, outside the pools. A live message above 128 KiB takes the rest from the shared **message pool** (64 MiB, start value) before it is read; while the pool is empty that socket waits, and the pause rule applies. Why a shared pool: 0.008% of events are larger than 128 KiB (measured, audit study 1, test corpus buckets 00 and 01), and strfry's default frame limit is 131,072 B, so a reserve of the whole message limit on every socket would hold memory that is almost never used.
+5. The first 128 KiB of the frame being parsed sit in the fixed socket reserve, outside the pools. A live message above 128 KiB takes the rest from the shared **message pool** (64 MiB, start value) before it is read; while the pool is empty that socket waits, and the pause rule applies. Why a shared pool: 0.008% of events are larger than 128 KiB (measured, test corpus buckets 00 and 01), and strfry's default frame limit is 131,072 B, so a reserve of the whole message limit on every socket would hold memory that is almost never used.
 
 A test checks that every pool returns to zero when the process is idle.
 
@@ -169,8 +165,6 @@ Tests: `relays::live_first_under_memory` ([collect.md#relays](collect.md#relays)
 
 Release: v0.2 (pools, credit, the history pool, the message pool), v0.3 (computed sockets, live first with the history floor, the live budget on every relay of the registry; the meaning of `connections` is settled at the v0.3 close; frozen at v1.0).
 
-Decides: C-FLO-3, C-FLO-4, C-FLO-5, C-CFG-13 (collector side)
-
 Open: the 48 B per known copy, R, the message pool and the pool sizes are checked by load test rows 1 and 3 (v0.2) and by the 72 h run of v1.0; the history pool of 80 sockets per MB/s and the history floor of 20 by the smallest-memory run (v0.3), and on real relays by the scale test and the 7-day run of v1.0.
 
 <a id="epoch"></a>
@@ -244,8 +238,6 @@ Tests: `chain::by_arrival_never_skipped` (the other locators have more than 300 
 
 Release: v0.1 (chain, epoch), v0.2 (hot and cold months, quotas, derived deadline), v0.3 (the repair of the derived tables after an unclean stop of the engine or the host; collect's `checks` rows in step 3; `samples` in step 4), v0.4 (`by_arrival` in step 2). The fsync policy is settled with the physical layout at the v0.3 close; frozen at v1.0.
 
-Decides: C-FLO-1, C-SYS-10, C-SYS-11, C-SYS-12, R-03 (insert day on every row), R-09 (no dependency on merges), R-18 (sighting invariant, import fsync)
-
 Open: the chain with 4 hot months, cold parts, `tags`, `sessions` and the PostgreSQL step, and the p95 at the need (1.03 s against 1.0 s), wait for the load test with real sockets (v0.2) and for the disk class run of v1.0.
 
 <a id="governor"></a>
@@ -307,8 +299,6 @@ The caller remembers the previous tick: when the credit is 0 and P > 300 for two
 - At the measured need (300,000 sightings/s + 20,000 events/s), L is about 0.30 (chain p50 0.59 s, measured): the dead band. ClickHouse's own limits (delayed inserts from 1,000 parts, refusal at 3,000) are the last guard, never the control.
 
 Release: v0.2 (the governor, the credit law, the epoch rule), v0.3 (the bulk go-ahead for import and maintain, the monthly transfer).
-
-Decides: see [Give-up order](#give-up-order).
 
 <a id="give-up-order"></a>
 ### Give-up order
@@ -372,8 +362,6 @@ Tests: `governor::decide` (case tables), `governor::sole_source_closes_first` (p
 
 Release: v0.2 (governor, credit, epoch rule, the live states), v0.3 (bulk go-ahead for import and maintain, monthly transfer, the sole-source step).
 
-Decides: C-FLO-6, C-FLO-7, C-FLO-8, C-FLO-9, C-FLO-10, C-SYS-6, C-CFG-14, C-CFG-15
-
 Open: credit settling (within 25% in 5 min) is checked by load test row 3.
 
 <a id="disk"></a>
@@ -418,8 +406,6 @@ Tests: `disk::auto_value` (case table of partition sizes; a partition that grows
 
 Release: v0.2 (thresholds, a size or a percent), v0.3 (`"auto"` recomputed by the governor at each tick and written to the engine by maintain, the time-left rule and alert, drops under the guards with `prune --before`), v0.5 (rewriting prune forms under the history guard).
 
-Decides: C-FLO-14, C-DEP-14
-
 <a id="reader-limits"></a>
 ## Reads never slow the writer
 
@@ -452,8 +438,6 @@ The two heavy reads used 26 to 28 of 28 cores: the cause is CPU, not memory or d
 
 Release: v0.3 (the `reader` user and its limits for `bigbrotr sql`), v0.4 (the query core).
 
-Decides: R-27, R-53 (reader side)
-
 Open: the CPU share and the concurrency cap are measured before v0.3; reads of `by_time` and `by_author` under load are not measured yet.
 
 <a id="scenarios"></a>
@@ -484,8 +468,6 @@ The same on a laptop (8 cores, 16 GB, NVMe, 100 Mb/s line; `bandwidth = "5MB/s"`
 In live the machine is almost idle; that is why the governor raises the credit when calm instead of holding a fixed safe value. The earlier weak point, one `sightings` insert stream at 300,000 rows/s, is measured with a wide margin. The weak points now: the chain p95 tail from the `events` INSERT, disk stalls under large buffered writes, and reader CPU.
 
 Release: v0.2.
-
-Decides: none (analysis)
 
 <a id="metrics"></a>
 ## Metrics
@@ -519,8 +501,6 @@ Metrics per stage:
 | alerts | `bb_jobs_alerts_firing{alert}` · `bb_jobs_notify_failed_total` · `bb_jobs_heartbeat_sent_total` | what fires, and does the notification reach its target? |
 
 Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.5 (discovery metrics).
-
-Decides: C-DEP-12 (flow metrics part)
 
 <a id="alerts"></a>
 ## Alerts
@@ -569,8 +549,6 @@ A failed post is retried 3 times (after 1, 5 and 15 min; start values), counted,
 Tests: `alerts::every_rule_has_fix_and_anchor` (every rule has a severity, a fix and an anchor that exists on the documentation page), `alerts::notify_delivers` (a local webhook receives `firing` and `resolved`; a dead webhook is retried and counted), `alerts::heartbeat_stops_when_unhealthy` (a local receiver gets one request every 5 min; a firing `warn` alert keeps them; a forced `RoleDown` or a stopped maintain stops them), `alerts::targets_never_printed` (`config check`, `status` and the logs hold no byte of either URL), `alerts::rules_file_matches_code` (the Prometheus rules file is generated from the same list), `alerts::setup_gaps_do_not_set_verdict` (a default installation with no backup target and no alert files: verdict `ok`, the `setup` line names the three gaps, `BackupLate` is not evaluated).
 
 Release: v0.2 (the metrics and the `status` lines that the rules read; no rule is evaluated), v0.3 (the rules: maintain evaluates them, writes `alert_state` and delivers them; severities, the verdict and the `setup` line; the `notify_url` and `heartbeat_url` secret files; the time-left `DiskLow`, `RefusedHigh`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`; the optional `observe` profile with the generated rules file), v0.4 (`RelayMapCycle`: the relay map exists from v0.3, and imports and `relay alias` can bring alias chains from v0.4).
-
-Decides: C-FLO-12, C-FLO-13
 
 Open: the 25% of `SoleSourceHigh` and the 5% of `RefusedHigh` are start values, set after the 7-day run on every relay of the registry (v1.0). With 3 reconnects to a failed round, every relay restart longer than about 14 s writes a `flaky` row; the same run decides whether a failed round from collect needs more reconnects.
 
@@ -626,8 +604,6 @@ The status page of the web interface shows the same stages ([web.md](web.md)).
 
 Release: v0.2 (`status`), v0.3 (the politeness and spot-check lines), v0.6 (status page).
 
-Decides: none beyond the sections above (views of the same data)
-
 <a id="load-test"></a>
 ## Flow tests
 
@@ -655,7 +631,7 @@ Next to it:
 - **Crash drill** ([code.md#crash-drill](code.md#crash-drill), [../EXIT.md#v0.2](../EXIT.md#v0.2) row 3): 20 cycles at 10 × live, each ended by the loss of the page cache. At v0.2, after each cycle: no acknowledged event is lost, every locator gap is inside a marked day, and the start repair left no cursor ahead of its sessions. From v0.3, after maintain's repair: `id_index` covers every acknowledged event (a row of the v0.3 exit). From v0.4: every statistics table equals its rebuild. `kill -9` alone does not test fsync.
 - **Scale test** (one step of 20 min at v0.3, [../EXIT.md#v0.3](../EXIT.md#v0.3) row 2; the whole test a long row of [../EXIT.md#v1.0](../EXIT.md#v1.0)): 5,000 registered relays and 2,500 live sockets with the replay server, at the computed memory; a full-density month (10 G sightings) on the engines.
 - **Multi-month test** (a long row of [../EXIT.md#v1.0](../EXIT.md#v1.0)): 6 months at full density, then a simulated history sync that inserts into all six at once; measured: the compaction backlog time, the peak free-disk need, and the `bb.*` read times during it ([code.md#load-test](code.md#load-test)).
-- **Disk class run** ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 8, which states its scope): the owner's run on the named disk class (two mirrored SATA SSDs, R-25), an owner step of v1.0. Its disk probe scripts are files of `tests/acceptance/`.
+- **Disk class run** ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 8, which states its scope): the owner's run on the named disk class (two mirrored SATA SSDs), an owner step of v1.0. Its disk probe scripts are files of `tests/acceptance/`.
 - **Smallest supported memory** (a fast row of [../EXIT.md#v0.3](../EXIT.md#v0.3) on replay, about 2 h; 72 h at that memory on staging, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)): rows 1, 3, 4 and 7 at `memory = "6GB"` with `--relays seeds:20`, with live units and history scaled to that file; from v0.9 with search on, the default: the parts of these runs stay in the first row of [config.md#search-cost](config.md#search-cost) (estimate). `config check` refuses a smaller `memory` (exit 2) ([config.md#resources](config.md#resources)).
 
 **Long runs.** Their pass values are rows of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)), and this file keeps no copy: the 72 h run on staging and the 7-day run on every relay of the registry. No stage v0.1 to v0.10 waits for them: a stage has a 65-min run on staging (v0.2 and v0.3, rows of their tables), and the soak on staging reports the same measures earlier, as issues ([code.md#staging](code.md#staging)). Both runs report the refusal measure, the `inconsistent` sessions, the broad-filter flags and the depth limits per relay software family, taken from the families fixture of the acceptance tests ([../EXIT.md](../EXIT.md), [collect.md#limits](collect.md#limits), [collect.md#spot-checks](collect.md#spot-checks)). [../EXIT.md](../EXIT.md) also says which merges restart a long run.
@@ -691,6 +667,4 @@ What still waits for this test (the engine probe used one local driver over HTTP
 
 Release: v0.2 (rows 0 to 5, the crash drill without the locator check, the 65-min run), v0.3 (rows 6 and 7, the locator check of the crash drill, the smallest-memory run on replay, one step of the scale test, the 65-min run), v0.4 (the statistics check of the crash drill), v1.0 (the 72 h run, the 7-day run, the scale test, the multi-month test, the disk class run; the physical layout freezes after them).
 
-Decides: C-FLO-15, C-FLO-16, R-25, C-SYS-13 (row 4), C-RMP-5
-
-Open: the full-density month and the multi-month test run first as studies, in parallel with the build (`tools/longrun` job `density`, R-25); a result that changes the physical layout arrives before v1.0 as a plan pull request. The scale test of v1.0 repeats the month.
+Open: the full-density month and the multi-month test run first as studies, in parallel with the build (`tools/longrun` job `density`); a result that changes the physical layout arrives before v1.0 as a plan pull request. The scale test of v1.0 repeats the month.

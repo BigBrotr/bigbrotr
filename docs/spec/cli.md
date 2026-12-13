@@ -26,8 +26,6 @@ Terminal output in this file is plain text: it fixes the content of each command
 
 Release: v0.1
 
-Decides: C-CLI-6, C-CLI-17, C-PRD-20
-
 <a id="grammar"></a>
 ## Grammar
 
@@ -40,8 +38,6 @@ Event references (`event`, the `#e` and `#a` values of `query`) take hex, `note1
 One command form. Every command that a surface prints (a hint of the CLI, a `fix` of a document, the command of a `cite`, a page) and every command that this specification names in a sentence is written `bigbrotr <command>`: the name of the static binary and of the wrapper alike. In the install folder a person types `./bigbrotr`, the wrapper that `init` writes ([deploy.md#static-binary](deploy.md#static-binary)). A shell example of this specification often types `$ bigbrotr …` for short: in the install folder that stands for `./bigbrotr …`, which an example with a path in its prompt types in full (`/srv/bigbrotr $ ./bigbrotr import …`). The static binary runs only the commands of [deploy.md#static-binary](deploy.md#static-binary).
 
 Release: v0.1; `naddr` and coordinates v0.3
-
-Decides: C-CLI-1, C-CLI-2
 
 <a id="command-tree"></a>
 ## Command tree
@@ -166,8 +162,6 @@ Docs: https://bigbrotr.com/docs/0.6/
 
 Release: per row
 
-Decides: C-CLI-1, C-CLI-2, C-PRD-8, R-02, R-14, R-44
-
 <a id="exit-codes"></a>
 ## Exit codes
 
@@ -183,8 +177,6 @@ Decides: C-CLI-1, C-CLI-2, C-PRD-8, R-02, R-14, R-44
 "Not found" (4) and "cannot answer" (1) are different: with an incomplete id index a command never says "not found".
 
 Release: v0.1 (0 to 3), v0.3 (4)
-
-Decides: C-CLI-7, C-CLI-16
 
 <a id="output"></a>
 ## Output conventions
@@ -226,8 +218,6 @@ Error messages have one form: what (one sentence, with the exact object), why (t
 
 Release: v0.1
 
-Decides: C-CLI-8, C-CLI-9, C-CLI-12, C-CLI-13, C-CLI-14, C-CLI-15, C-CLI-18
-
 <a id="json-contract"></a>
 ## JSON contract
 
@@ -249,8 +239,6 @@ Decides: C-CLI-8, C-CLI-9, C-CLI-12, C-CLI-13, C-CLI-14, C-CLI-15, C-CLI-18
 `doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document from v0.7, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
 
 Release: v0.1
-
-Decides: C-CLI-10, C-CLI-11
 
 <a id="init"></a>
 ## init
@@ -464,8 +452,6 @@ Tests: the golden files of [config.md#init-tests](config.md#init-tests). They fi
 
 Release: v0.3 (the `identity_key` written, `--force`); `--store nothing` v0.5; the serve token and serve secrets v0.6
 
-Decides: C-CLI-3, C-CLI-4, C-DEP-4, C-DEP-5, C-PRD-4
-
 <a id="status"></a>
 ## status
 
@@ -560,8 +546,6 @@ $ ./bigbrotr status --json
 ```
 
 Release: v0.2 (collect lines), v0.3 (verdict, `setup`, every role, disk, backup, alerts, notify), v0.6 (serve line)
-
-Decides: C-CFG-17
 
 <a id="relay"></a>
 ## relay
@@ -727,16 +711,12 @@ $ echo $?
 
 Release: v0.2 (`probe`, `sync`), v0.3 (`list`, `show` with `live`, `copies`, `alerts`, `--sessions`, `--checks`; `add`, `normalize`, `block`, `unblock`), v0.4 (`SEEN 30D`, `SEEN ONLY HERE`, `relay alias`), v0.5 (`check`, every check in `show` and `--checks`, the `removals` line, `--sort unexplained_share`, NIP-11)
 
-Decides: C-CLI-5, C-CLI-6, C-PRD-14, R-30, R-32, R-33
-
 <a id="census"></a>
 ## census
 
 `census status` prints the census loop (the last `open` and `read` checks, the next ones), the registry counts by state and health with their addresses, the relays paused (rate limit) and those that refuse this installation, the `limited` rounds, the vantage, the canary; from v0.5 also the counts per network, the last 24 hours of discovery, the write probe and publication. `census discover` (v0.5) runs one discovery pass now; `--dry-run --since 24h` writes nothing and prints what each source found, the URLs the rules rejected and the per-event and per-host caps. Both outputs, and their JSON form `bigbrotr.census.status/1`, are fixed in [census.md#reading](census.md#reading) and [census.md#sources](census.md#sources).
 
 Release: v0.3 (`status`), v0.5 (`discover`, the full status)
-
-Decides: R-34, R-35
 
 <a id="event"></a>
 ## event
@@ -814,8 +794,6 @@ $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf
 
 Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`)
 
-Decides: C-CLI-2, C-CLI-13, C-PRD-8, C-PRD-11, C-PRD-13
-
 <a id="author-coverage-query"></a>
 ## author, coverage, query
 
@@ -863,8 +841,6 @@ not asked  no session over the month yet; counts that need these relays are unkn
 The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_ratio` is below `low_coverage_ratio` (0.8) prints "low coverage" after its share. Without `--by month` the command prints one row per relay and method, with its windows.
 
 Release: v0.4
-
-Decides: C-CLI-2, C-PRD-8, C-PRD-10, C-PRD-11
 
 <a id="stats"></a>
 ## stats
@@ -923,8 +899,6 @@ The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res
 
 Release: v0.4; the second set v0.5; the analytics questions v0.8; `relay-reach`, `zaps` and `rank` v0.10
 
-Decides: C-PRD-8, R-08, R-44
-
 <a id="sql"></a>
 ## sql
 
@@ -948,8 +922,6 @@ A query over the `bb_reader` limits fails with the ClickHouse error and exit 1. 
 Agents read through the official ClickHouse MCP server with the `reader` user; the documentation shows the setup. It inherits every limit of `bb_reader`.
 
 Release: v0.3
-
-Decides: R-53
 
 <a id="import"></a>
 ## import
@@ -1006,8 +978,6 @@ Every line ends in exactly one counter (3,103,208 + 1,018 + 6,776,751 + 1,433 = 
 
 Release: v0.4
 
-Decides: R-18, R-31, R-44
-
 <a id="export"></a>
 ## export
 
@@ -1042,8 +1012,6 @@ events    ████████████████  3,412,077 written ·
 `--dry-run` stops after the plan. Time is never predicted before the start. Export then `import export` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)).
 
 Release: v0.4
-
-Decides: R-02
 
 <a id="doctor"></a>
 ## doctor
@@ -1143,8 +1111,6 @@ At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at 
 
 Release: v0.1 (`doctor/1` settled; frozen at v1.0), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`), v0.6 (`public mode without a proxy`)
 
-Decides: C-CLI-16, R-18
-
 <a id="backup"></a>
 ## backup and restore
 
@@ -1227,8 +1193,6 @@ With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` 
 
 Release: v0.3
 
-Decides: C-CLI-6, R-02
-
 <a id="prune"></a>
 ## prune
 
@@ -1282,8 +1246,6 @@ Type the import number to confirm: 2
 
 Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
-Decides: C-CFG-7, R-14
-
 <a id="refetch"></a>
 ## refetch
 
@@ -1302,8 +1264,6 @@ plan     kind 30023 lean → full · 481,220 rows created since 2024-01 · holde
 A relay that no longer serves an id leaves that row at its level; the final line counts rows made richer, rows not served, and rows with no holder. `--json` prints `bigbrotr.refetch/1`.
 
 Release: v0.5
-
-Decides: C-CFG-7
 
 <a id="key"></a>
 ## key
@@ -1337,8 +1297,6 @@ $ ./bigbrotr key import identity /tmp/registered.nsec
 
 Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show` prints "used from v0.5"); v0.5 (`key new probe`, the keys used by collect and census); v0.10 (`key new nip85`)
 
-Decides: R-36, R-39
-
 <a id="upgrade"></a>
 ## upgrade
 
@@ -1370,8 +1328,6 @@ Without a backup target, `upgrade` says that a rollback is then impossible and a
 
 Release: v0.3 (the command with `<version>` and `--from <dir>`, with a fast proof); v1.0 (the upgrade promise)
 
-Decides: C-DEP-7, C-RMP-11
-
 <a id="rebuild"></a>
 ## maintain rebuild
 
@@ -1387,8 +1343,6 @@ relay_day rebuilt · 19,812,334 rows · 6 min 29 s · daily job continues at 202
 ```
 
 Release: v0.3 (locators), v0.4 (statistics tables)
-
-Decides: R-18
 
 <a id="migrate"></a>
 ## migrate
@@ -1421,8 +1375,6 @@ Migration names, numbers and versions in these examples are made up and fix noth
 
 Release: v0.1 (`migrate`), v0.3 (`--plan`, `--confirm`, `--no-backup`, the schema lock)
 
-Decides: C-DEP-7, C-DEP-8
-
 <a id="short-commands"></a>
 ## Roles and short commands
 
@@ -1439,8 +1391,6 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | `schema json <command>` · `schema docs` | the JSON Schema of the `--json` document of a command; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`) | 0; 2 for an unknown command |
 
 Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`), v0.6 (`open`)
-
-Decides: C-CLI-7, C-CLI-16
 
 <a id="errors"></a>
 ## Errors under stress
@@ -1497,5 +1447,3 @@ Meanwhile collect stops acknowledging. A live pause longer than 10 s ends the li
 The exact texts of TOML syntax errors come from the `toml` crate, and those of usage errors from `clap`; the examples in this file fix the content of each message, not its wording. The speeds and durations in the import, export, backup and restore examples are examples; the load test (v0.2) and the restore test (v0.3) give the measured values for the documentation.
 
 Release: v0.3
-
-Decides: C-CLI-18

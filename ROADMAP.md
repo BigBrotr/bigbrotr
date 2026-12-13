@@ -4,7 +4,7 @@ The whole product as an ordered train: every goal has a row or a trigger. Mechan
 
 ## Product
 
-Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. Stages are tagged `0.x.0` and `1.0.0`; no patch release, except from v1.0 for a serious security or data-loss defect (DECISIONS.md, R-45).
+Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. Stages are tagged `0.x.0` and `1.0.0`; no patch release, except from v1.0 for a serious security or data-loss defect (DECISIONS.md).
 
 ## Release train
 
@@ -41,15 +41,15 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | Serve or the engines on a second host | one host is measured too small for serve beside collect |
 | Opt-out by `robots.txt`; AUTH keys derived per relay | a relay operator asks |
 | NIP-66 as a project-signed profile article | the NIP-66 author agrees on the form |
-| DVM read gateway; LNURL lookups; multi-letter tags, client usage; author filter (R-13) | a user asks |
+| DVM read gateway; LNURL lookups; multi-letter tags, client usage; author filter | a user asks |
 | PoW write probes | PoW-for-write relays become a measurable share of the census |
 | Loss estimate on paged relays from `missing_known` | the first months of v0.8 data |
 | Rank history; other edge kinds; a graph page; NIP-85 kinds 30383 to 30385, per-user keys, zap tags | a user asks |
 | I2P, Lokinet | a measurable relay population on them (today 0 in the NIP-66 feed) |
-| Read replica; ClickHouse object storage disk | an installation outgrows one host or one disk (R-07) |
-| Bitmaps of sightings | a direct count over sightings is measured too slow (R-05) |
+| Read replica; ClickHouse object storage disk | an installation outgrows one host or one disk |
+| Bitmaps of sightings | a direct count over sightings is measured too slow |
 | NIP-46 remote signing | a publisher of NIP-66 or NIP-85 will not keep the key on the host |
-| Stand-alone dashboard; client libraries; Helm chart; Grafana dashboards; packages; crates.io | C-OUT-11: a user asks, or a maintainer offers |
+| Stand-alone dashboard; client libraries; Helm chart; Grafana dashboards; packages; crates.io | a user asks, or a maintainer offers |
 
 ## Studies
 
@@ -64,7 +64,7 @@ Each study is a `Study:` issue of v1.0, with no lane or worker slot, run by the 
 | NIP-77 share | one hour over the NIP-66 relay list: the share `f` of relays where `NEG-OPEN` completes | the NIP-77 bytes value |
 | Sessions bytes per day | `sessions` bytes per day on the soak (estimate 15 B per event) | codecs |
 
-Also: reader CPU limits (R-27); for v0.5, on live relays: transitions per sighting on 20 relays for 14 days, alias test thresholds (R-30), the write probe kind (R-36).
+Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 20 relays for 14 days, alias test thresholds, the write probe kind.
 
 ## Lanes
 

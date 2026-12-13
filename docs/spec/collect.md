@@ -45,8 +45,6 @@ Rules:
 
 Release: v0.1 (actor, verify, writer, chain), v0.2 (dedupe map, scheduler, governor), v0.3 (collect writes no relay state; its connections as `checks` rows).
 
-Decides: C-SYS-3, C-SYS-5, C-SYS-6, C-SYS-14, R-06, R-07, R-21
-
 <a id="relays"></a>
 ## Which relays collect connects to
 
@@ -85,8 +83,6 @@ Tests: `relays::live_budget_order` (a case table: budget, shares, seed order), `
 
 Release: v0.1 (list), v0.3 (`"discovered"` from the seed list and the census, the computed live budget with live first; it is settled with the meaning of `connections` at the v0.3 close; frozen at v1.0), v0.4 (relays of an imported export folder), v0.5 (discovery, aliases), v0.9 (own URL excluded).
 
-Decides: C-CFG-16, R-13, R-30, C-COL-12 (live budget part)
-
 <a id="class"></a>
 ## Relay class and probe
 
@@ -108,7 +104,7 @@ Why step 4 also uses ids held elsewhere: a relay that refuses broad filters neve
 
 **Limits from measurement.** The page size starts at 500 (start value) and is written to `page`. A page that ends with `EOSE` with fewer events than asked, followed by a page that still has new ids, shows that the relay cuts at its own limit: `page` becomes that count ([#req-walk](#req-walk)). A request by ids carries at most 500 ids (about 33 KB). The client's NIP-77 frames are limited to the size of the largest frame the relay sent in step 2, at least 4,096 B (the smallest frame limit that the negentropy reference implementation accepts) and at most 500,000 B (the strfry frame). A relay that closes the socket or answers `NOTICE` right after one of our NIP-77 frames halves its frame limit, down to 4,096 B, until the next probe. From v0.5 a NIP-11 `max_limit` below 500 in the census's latest `nip11` check lowers the first page size; it is a hint, and the measured value wins.
 
-**Broad filters refused.** A relay that serves an id by `ids` but answers a broad filter with an immediate empty `EOSE` ignores us for every filter that is not by id: nostr-rs-relay with `limit_scrapers`, which its configuration recommends, does this for a filter with fewer than 2 of ids, authors, kinds and tags (from its code, audit study 4). A live subscription there stays open and receives nothing, so it would claim coverage it does not have. A flagged relay gets no live subscription and no `REQ` walk; it keeps NIP-77 if step 2 passed, and it serves bodies to the body fetcher by id. `status` and `relay show` name the flag.
+**Broad filters refused.** A relay that serves an id by `ids` but answers a broad filter with an immediate empty `EOSE` ignores us for every filter that is not by id: nostr-rs-relay with `limit_scrapers`, which its configuration recommends, does this for a filter with fewer than 2 of ids, authors, kinds and tags (from its code). A live subscription there stays open and receives nothing, so it would claim coverage it does not have. A flagged relay gets no live subscription and no `REQ` walk; it keeps NIP-77 if step 2 passed, and it serves bodies to the body fetcher by id. `status` and `relay show` name the flag.
 
 The probe runs when the actor starts a relay with no class, every 7 days, and after 3 NIP-77 errors in a row. Two rules move a relay down one class until the next probe: history requests that end 3 times in a row without `EOSE` ([#req-walk](#req-walk), rule 8); and 3 sessions in a row of one method that end `violation` or `inconsistent` (`nip77` → `paged`, `paged` → `live`; [#spot-checks](#spot-checks)), except an `inconsistent` session below a depth limit. The result goes to the relay's status row: `class`, `probed_at`, `page`, `auth_required`, the broad-filters flag ([data.md#postgresql](data.md#postgresql)). A new probe clears the depth limit. `bigbrotr relay probe` prints the probe; it writes the class only when collect is not using that relay at that moment. It dials through the same budget as the roles ([#limits](#limits)).
 
@@ -128,8 +124,6 @@ Names: the method values in the data are `live`, `req`, `neg` (like the `NEG-*` 
 Tests: `probe::classify` (case table of the four answers), `probe::broad_filters_refused` (a replay relay that answers broad filters with an empty `EOSE` and serves ids: flagged, no live subscription, no walk; run twice: with a known id of that relay, and on a fresh database with no sighting of it, where step 4 uses the ids held elsewhere), `probe::until_ignored_is_not_paged` (a replay relay that returns its newest event for any `until`: step 3 does not pass), `probe::page_from_short_page` (a replay relay that cuts at 300: `page` becomes 300).
 
 Release: v0.2 (the probe and the limits from measurement), v0.5 (the NIP-11 hint and the `nip-11` line).
-
-Decides: C-COL-1, C-COL-17
 
 <a id="dial-guard"></a>
 ## Connection and the dial guard
@@ -174,8 +168,6 @@ Connection limits: open timeout 10 s on clearnet, 30 s on Tor. WebSocket limits 
 
 Release: v0.1 (guard, vectors, the two-family dial of RFC 8305), v0.2 (refused upgrade answers), v0.3 (the per-family outcomes in the `checks` rows, [census.md#health-evidence](census.md#health-evidence)), v0.5 (Tor).
 
-Decides: R-51, R-50 (input limits on the relay socket)
-
 <a id="user-agent"></a>
 ## What relays see
 
@@ -197,8 +189,6 @@ The identity on the Nostr layer (the identity key that answers NIP-42 when `auth
 Tests: `net::user_agent_on_every_request` (a replay relay records the headers of every upgrade and every HTTP request of collect and census: all equal the constant form, with the contact only when set).
 
 Release: v0.3 (the header and the operators page), v0.5 (the contact from `[identity]`).
-
-Decides: —
 
 <a id="backoff"></a>
 ## Socket states, retries and refusals
@@ -236,7 +226,7 @@ The spread keeps 1,000 relays that fail together (one provider, one network) fro
 
 collect follows the whole ladder for every relay it reads; its reconnects are the census rounds for that relay, so a relay that does not answer gets one schedule from one installation, not two. The census uses the same ladder only for the `down` relays that collect does not read ([census.md#cadence](census.md#cadence)). After 7 days down the census makes the relay `dormant`; collect drops its actor and never connects to it again until the census brings it back.
 
-**The refusal pause is per host and shared by both roles.** The limits of the common relay software are per IP address or per process, not per URL and not per role: khatru by default allows 1 new connection per 5 min per IP after a burst of 100 and answers HTTP 429 beyond it, and answers more than 20 filters a minute per IP with `CLOSED rate-limited:` (from its code, audit study 4). So a refusal pauses the whole host:
+**The refusal pause is per host and shared by both roles.** The limits of the common relay software are per IP address or per process, not per URL and not per role: khatru by default allows 1 new connection per 5 min per IP after a burst of 100 and answers HTTP 429 beyond it, and answers more than 20 filters a minute per IP with `CLOSED rate-limited:` (from its code). So a refusal pauses the whole host:
 
 1. The role that gets the refusal writes the pause end (`refused_until`) and the current wait (`refused_wait`) into the relay status rows (`relay_status`) of every relay of that host ([data.md#postgresql](data.md#postgresql)). Both roles read them before every new connection and every new request to that host. A refusal pause always wins over the connection budget ([#limits](#limits)).
 2. During the pause no new connection and no new request goes to any relay of that host. Established live subscriptions stay open: they cost the relay nothing new.
@@ -246,7 +236,7 @@ collect follows the whole ladder for every relay it reads; its reconnects are th
 6. The words follow one rule on every surface ([census.md#refusals](census.md#refusals)): "paused (rate limit)" while the relay's run of refused rounds is shorter than 7 days, "refuses this installation" from 7 days, never `down`; after 30 days of refusals the census makes the relay `dormant` with the reason `refused-30d`, and collect drops its actor. The rule is per relay, not per host. A round in which a socket of collect to the relay delivered is `limited`, not refused, so a relay that streams on its live socket while it refuses new connections stays `up` and is never shown as refusing.
 7. A relay whose every refused round for 7 days was HTTP 403 on the upgrade: the census sets the pause of its host to 24 h (`refused_wait` = 86,400 s) and renews it at each further 403; while the pause is longer than 6 h, collect drops the actors of that host's relays that hold no open socket, so the census's daily re-check is the only new connection ([census.md#refusals](census.md#refusals)). A socket that is open and delivers is never closed by this rule. The first answer that is not a 403 ends the rule, and collect takes the relays up again from the probe. Why: the pause doubles only up to 6 h, so without this rule a relay that refuses the installation would still get about 4 connections a day for ever. The operators page states it ([#user-agent](#user-agent)).
 
-Why a refusal never changes health: a rate limit is the relay operator's polite "slow down", not "down". Read as a failure, it makes a live relay `flaky`, `down` and `dormant`, and a retry every few seconds spends a new token each time and keeps the limit on. How common: the crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 in three months (measured, audit study 4, test corpus 2026-03-15 to 2026-06-15).
+Why a refusal never changes health: a rate limit is the relay operator's polite "slow down", not "down". Read as a failure, it makes a live relay `flaky`, `down` and `dormant`, and a retry every few seconds spends a new token each time and keeps the limit on. How common: the crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 in three months (measured, test corpus 2026-03-15 to 2026-06-15).
 
 ```
 $ bigbrotr relay list --health down --sort since
@@ -268,8 +258,6 @@ Tests: `retry::ladder` (case table: wait after n failures and t since the first)
 
 Release: v0.1 (failure ladder), v0.2 (the refused class with the shared host pause, the violation ladder), v0.3 (the census executes the life cycle from collect's `checks` rows, `live` rows included; collect writes no state; rules 6 and 7).
 
-Decides: C-COL-2, R-24, R-35, C-CEN-10 (one executor)
-
 Open: the ladder steps, the refusal waits and the `NOTICE` words are start values; the 7-day run of v1.0 on all relays sets them from the refusal measure ([#limits](#limits)), and the soak on staging reports the measure earlier ([code.md#staging](code.md#staging)).
 
 <a id="live"></a>
@@ -279,7 +267,7 @@ Live is one subscription per relay with `{"limit":0}`: nothing stored, only what
 
 **The filter.** With a `default` level other than `skip`, live asks for all kinds: NIP-01 has no negation. With `default = "skip"`, live lists the kept kinds when they are at most 64 kinds in total; otherwise it asks for all kinds and drops the rest at admission. The filter is written in `sessions.filter`, with the skipped kinds, so the absence of a kind that was not asked for stays unknown.
 
-**A pause in reading ends the session.** collect stops reading a live socket when the relay's token bucket is empty, when no live permit is free, when the relay's cold quota is full ([flow.md#epoch](flow.md#epoch)), or when the chain cannot confirm (ClickHouse down). The relay does not wait for a reader that stops: nostr-rs-relay keeps 16,384 events of its stream for each subscriber and skips the rest without a message, and strfry closes a connection with more than 32 MiB unsent (from their code, audit study 4; nostr-rs-relay is the most common software by host, 673 hosts, measured on the test corpus NIP-11 documents). So a pause is a possible loss, and no session may cover it:
+**A pause in reading ends the session.** collect stops reading a live socket when the relay's token bucket is empty, when no live permit is free, when the relay's cold quota is full ([flow.md#epoch](flow.md#epoch)), or when the chain cannot confirm (ClickHouse down). The relay does not wait for a reader that stops: nostr-rs-relay keeps 16,384 events of its stream for each subscriber and skips the rest without a message, and strfry closes a connection with more than 32 MiB unsent (from their code; nostr-rs-relay is the most common software by host, 673 hosts, measured on the test corpus NIP-11 documents). So a pause is a possible loss, and no session may cover it:
 
 1. **The live pause limit.** When the actor has not read a live socket for more than 10 s in total within the last 60 s (start values; this is the live pause limit that code.md and the load test cite), the live session ends `interrupted` at the instant reading first stopped in that span.
 2. A new live session starts on the same subscription only after the socket has been read without a pause for 60 s (start value); it starts at the end of those 60 s. The events read in those 60 s are stored as `live` copies, and no session covers that time. The gap from the instant reading stopped − 120 s to the start of the new session is asked as `req` (the normal recovery below).
@@ -314,8 +302,6 @@ Why 10 s in 60 s: at the live rate cap of 500 events/s, 10 s is 5,000 events, un
 Tests: `live::keepalive`, `live::recovery_from_gap`, `live::pause_ends_session` (a replay relay with a 16,384-event buffer that drops for a slow reader; a 60 s stall of the chain: the live session ends at the stall start, and every event the relay dropped arrives as `req`), `live::guard_closes_subscriptions` (at each disk guard no live socket is held unread; resume asks every gap), `live::no_thrash_above_bucket` (a replay relay sends 600 events/s for 1 h: at most 3 live sessions ended by the pause limit, then `CLOSE` for 1 h and one recovery `req` for the span; row 0 of the load test passes for it).
 
 Release: v0.1 (live, keepalive, recovery), v0.2 (token bucket, renewal, the pause rule, the 60 s restart and the no-thrash rule, `CLOSE` at the disk guards).
-
-Decides: C-COL-3, C-COL-4, C-COL-9 (live part), C-FLO-11, R-23
 
 Open: the recovery margin (120 s) is checked in v0.2 by counting copies that arrive between W − 10 min and W − 120 s. The pause limit (10 s in 60 s), the 60 s restart and the no-thrash rule (3 in 1 h) are checked by load test rows 0 and 5 ([flow.md#load-test](flow.md#load-test)).
 
@@ -391,8 +377,6 @@ Tests that fix these rules: `walk::boundary_second_not_lost`, `walk::saturated_s
 
 Release: v0.2.
 
-Decides: C-COL-5, C-COL-6, C-COL-9 (history part), R-26 (out-of-filter part)
-
 Open: page size and the request ceiling are checked in v0.2 on real relays (pages per second, refusals).
 
 <a id="nip77"></a>
@@ -451,14 +435,12 @@ Tests: `neg::local_set_own_sightings_only`, `neg::window_cut_by_count`, `neg::ne
 
 Release: v0.2 (NIP-77 history, wanted, body fetch, the samples, `remote_ids`, the interoperability check, the probe of `f`; `remote_ids` is settled with the logical model at the v0.2 close; frozen at v1.0), v0.3 (NIP-77 on every relay of the registry that serves it), v0.5 (audit and gone records).
 
-Decides: C-COL-7, C-COL-8, R-22
-
 Open: window cutting, ids per second and the bytes per id are measured in v0.2 on at least 5 real NIP-77 relays, strfry and at least one other implementation ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 6); the study "NIP-77 share" measures the bytes per id first.
 
 <a id="spot-checks"></a>
 ## Spot checks: what makes an answer proof
 
-A session claims two kinds of fact about a relay: "it has E" (an `EVENT`, a NIP-77 need id) and "it does not have E" (the end of a walk, a NIP-77 have id). Bytes that arrive are verified ([#verification](#verification)). Bytes that do not arrive are the harder claim: a relay that refuses broad filters, refuses deep `until` values, or leaves kinds out of its NIP-77 set for an anonymous reader looks exactly like a relay that does not have the events. Real cases (from their code, audit study 4): nostr-rs-relay with `limit_scrapers` answers a broad filter with an immediate empty `EOSE`; strfry's shipped configuration leaves kinds 4 and 1059 out of `REQ` answers and out of the NIP-77 set for a reader who is not authenticated and involved; and a hostile relay can leave any event out of its NIP-77 set while it still serves it. So every claim is sampled by id, the one filter that every relay serves.
+A session claims two kinds of fact about a relay: "it has E" (an `EVENT`, a NIP-77 need id) and "it does not have E" (the end of a walk, a NIP-77 have id). Bytes that arrive are verified ([#verification](#verification)). Bytes that do not arrive are the harder claim: a relay that refuses broad filters, refuses deep `until` values, or leaves kinds out of its NIP-77 set for an anonymous reader looks exactly like a relay that does not have the events. Real cases (from their code): nostr-rs-relay with `limit_scrapers` answers a broad filter with an immediate empty `EOSE`; strfry's shipped configuration leaves kinds 4 and 1059 out of `REQ` answers and out of the NIP-77 set for a reader who is not authenticated and involved; and a hostile relay can leave any event out of its NIP-77 set while it still serves it. So every claim is sampled by id, the one filter that every relay serves.
 
 | Claim | Sample (at most 20, random; all if fewer) | Asked | Fails when | Result |
 |---|---|---|---|---|
@@ -510,8 +492,6 @@ Tests: `spot::need_sample_not_served_is_violation`, `spot::have_sample_served_is
 
 Release: v0.2; the `samples` rows and `missing_known` v0.3; the check of deleted targets v0.8.
 
-Decides: —
-
 Open: how many relays refuse broad filters, refuse deep `until` values, or filter `REQ` and NEG differently: no NIP-11 field says it. The 65-min runs of v0.2 and v0.3 report the flags, and the 72 h and 7-day runs of v1.0 count them, the depth limits and the `inconsistent` sessions per relay software family, taken from the families fixture of the acceptance tests ([../EXIT.md](../EXIT.md)). A client that broadcasts an old event to the relay between the walk and its check makes an id held elsewhere served without any hiding; the same runs count how often a served id held elsewhere is the only failure of a session, and whether the row needs 2 served ids to fail.
 
 <a id="restricted"></a>
@@ -521,7 +501,7 @@ Some kinds are served by relays only to a party of the event, after NIP-42 AUTH.
 
 | Kind | Who is the party | Why relays restrict it |
 |---|---|---|
-| 4 | the author and the `p`-tagged receiver | NIP-04 says to use it only with relays that restrict who can fetch kind 4 by AUTH; strfry's shipped configuration serves it only to an authenticated key in the filter's `authors` or `#p` (from its configuration, audit study 4) |
+| 4 | the author and the `p`-tagged receiver | NIP-04 says to use it only with relays that restrict who can fetch kind 4 by AUTH; strfry's shipped configuration serves it only to an authenticated key in the filter's `authors` or `#p` (from its configuration) |
 | 1059 | the `p`-tagged receiver | NIP-17: relays SHOULD serve kind 1059 only to the users it `p`-tags, enforced with AUTH; strfry's shipped configuration does so |
 | 78 | the author | NIP-78: relays SHOULD serve kinds 78 and 30078 only to the authenticated author |
 | 30078 | the author | NIP-78, as kind 78 |
@@ -540,8 +520,6 @@ The set is part of the logical model: it is settled at the v0.2 close and frozen
 Tests: `spot::restricted_never_sampled` ([#spot-checks](#spot-checks)), `presence::restricted_is_unknown` (a closed `ok` history session covers a kind 1059 event of another relay: presence on this relay answers `unknown` with `restricted_kind`, under `anon` and `auth`).
 
 Release: v0.2 (the set and the rule; settled at the v0.2 close; frozen at v1.0); v0.3 (`presence::restricted_is_unknown`, with the presence rule).
-
-Decides: —
 
 <a id="verification"></a>
 ## Verification chain
@@ -574,8 +552,6 @@ Accepted with a note: an event with an extra unknown key; the key is dropped and
 At v0.1 every copy gets a full Schnorr check (20 relays, low rate). The fingerprint arrives with the dedupe map at v0.2.
 
 Release: v0.1 (steps 1 to 7, full check of every copy), v0.2 (step 8).
-
-Decides: R-20, R-21, R-24, R-26, C-COL-15, C-CFG-21
 
 <a id="dedupe-map"></a>
 ## Dedupe map
@@ -625,8 +601,6 @@ Tests: `dedupe::stored_without_sighting_is_known` (three cases: provenance `off`
 
 Release: v0.2.
 
-Decides: C-COL-16, C-CFG-9 (the 48 h `skipped` flag)
-
 Open: the 99% target and the window sizes are checked in the 65-min run of v0.2 ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 4) and over days in the 72 h run of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0)); the soak on staging reports them from v0.2. The fallback read on the `events` key (50,000 keys per batch) is measured in the v0.2 load test; the measured 0.21 s cold and 0.15 s warm for 50,000 pairs were on the `sightings` key.
 
 <a id="scheduler"></a>
@@ -664,8 +638,6 @@ A relay that showed events out of order on live gets the daily 48 h `REQ` visit,
 **Budget.** When the governor removes the credit, or the monthly transfer quota runs out ([flow.md#governor](flow.md#governor)), open history sessions close as `budget` at the point reached and restart when credit comes back.
 
 Release: v0.2 (rules 1 to 4, history order), v0.3 (revisits by class and the fair scheduler on every relay of the registry), v0.5 (audit cycle).
-
-Decides: C-COL-11, C-COL-12, C-CFG-11
 
 Open: the 7-day audit round is measured in a row of [../EXIT.md#v1.0](../EXIT.md#v1.0).
 
@@ -745,8 +717,6 @@ Tests: `session::written_window_is_read_window` (property test over random walks
 
 Release: v0.1 (live sessions, the live oracle), v0.2 (history sessions, all statuses, `remote_ids`, the history oracle; the columns and status values are settled with the logical model at the v0.2 close; frozen at v1.0).
 
-Decides: C-COL-10, R-17 (sessions answer "is it still there")
-
 <a id="audit"></a>
 ## Audit and transitions
 
@@ -775,8 +745,6 @@ Tests: `audit::walk_gone_rows` (a paged replay relay deletes 5 known ids: an `ok
 Exit tests of v0.5: the gate tests of the audit on replay relays, `audit::walk_gone_rows` included. Rows of [../EXIT.md#v1.0](../EXIT.md#v1.0), because they are long: a full audit round over all NIP-77 relays ends in less than 7 days; over the window the check is given, less than 1% of the ids of an external reference list (the v0l JSONL dumps of that window) is missing from the record (start value). The window is one month in normal operation; the v1.0 row ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 15) gives it the days of the 7-day run, because no stage keeps a month of data; the gone rows and retention facts per sighting are measured and written.
 
 Release: v0.5.
-
-Decides: R-17
 
 Open: that the v0l monthly dumps are still published is not verified; without them the completeness exit uses the held-out oracle of [#sessions](#sessions) on a larger relay sample.
 
@@ -811,7 +779,7 @@ A `paged` relay gets one 48 h walk a day instead of 24 NEG sessions. A `down` re
 
 **The connection budget is shared through PostgreSQL.** Each role counts its new connections and NIP-11 `GET`s per relay and per host and UTC clock hour in the relay status rows (`relay_status`, columns `hour_start`, the start of that hour, and `conns_hour`; the count of a host is the sum over its relays), in the same statement that reads the host pause before a new connection ([data.md#postgresql](data.md#postgresql)). census writes its `open` + `read` connections, its other checks and its NIP-11 and HTTP `GET`s there too; collect writes its live, history, audit and body fetch connections. The CLI commands that dial a relay (the validation of `relay add`, `relay check`, `relay probe`, `relay sync`) go through the same statement: they read the host pause and count their connections and requests in the same columns. Every reader of the counts reads the same columns, so the total holds across processes. The columns hold only the current hour; the hourly counts of the past are the `checks` rows, because from v0.3 every new connection of collect and of the census writes one ([#backoff](#backoff)). The CLI writes no `checks` row; its connections are counted only in the budget columns. A `refused` pause always wins: during the pause nothing new goes out, whatever budget is left. The live socket of a relay uses about 1 new connection a day and the hourly revisit up to 24, so 12 an hour per relay leaves room for the failure ladder's first minutes.
 
-Why these values: khatru's defaults allow 1 new connection per 5 min per IP and 20 filters a minute per IP, each after a burst of 100; nostr-rs-relay's configuration recommends about 10 subscriptions a minute (from their code and configuration, audit study 4). A host with many relay paths shares one budget: its relays take turns, and the census stretches its interval for them ([census.md#pace](census.md#pace)). One relay with 10 M events needs 20,000 pages: about 18.5 h at 18 pages a minute (estimate).
+Why these values: khatru's defaults allow 1 new connection per 5 min per IP and 20 filters a minute per IP, each after a burst of 100; nostr-rs-relay's configuration recommends about 10 subscriptions a minute (from their code and configuration). A host with many relay paths shares one budget: its relays take turns, and the census stretches its interval for them ([census.md#pace](census.md#pace)). One relay with 10 M events needs 20,000 pages: about 18.5 h at 18 pages a minute (estimate).
 
 **Per resolved address: one table in `net`** (used by collect and the census; start values):
 
@@ -821,7 +789,7 @@ Why these values: khatru's defaults allow 1 new connection per 5 min per IP and 
 | live sockets | 32 | — | the relays beyond get no live socket (socket state `revisit`, [#relays](#relays)) |
 | other sockets (history, audit, body fetch; census checks) | 12 | 4 | requests wait |
 
-Shared CDN addresses are exempt from the socket caps, not from the open rate, because thousands of unrelated hosts share them (3,993 URLs of the test corpus on Cloudflare, measured). An address is a CDN address when it is inside the published address ranges of a CDN provider that publishes them, Cloudflare first. The release ships these ranges in one small file, `config/cdn-ranges.txt`, made by `gates/seeds/` from the providers' published lists together with `config/seeds.txt`, refreshed by a pull request before each release; the release check refuses either file when it is older than 60 days ([code.md](code.md)). No ASN database and no file from the user is needed. Every other rule still holds for a CDN address. Why caps: one non-CDN address of the test corpus carries 52 host names (1,522 URLs), another 20 hosts (288 URLs), and 8 addresses carry 10 or more hosts (measured, audit study 4, test corpus).
+Shared CDN addresses are exempt from the socket caps, not from the open rate, because thousands of unrelated hosts share them (3,993 URLs of the test corpus on Cloudflare, measured). An address is a CDN address when it is inside the published address ranges of a CDN provider that publishes them, Cloudflare first. The release ships these ranges in one small file, `config/cdn-ranges.txt`, made by `gates/seeds/` from the providers' published lists together with `config/seeds.txt`, refreshed by a pull request before each release; the release check refuses either file when it is older than 60 days ([code.md](code.md)). No ASN database and no file from the user is needed. Every other rule still holds for a CDN address. Why caps: one non-CDN address of the test corpus carries 52 host names (1,522 URLs), another 20 hosts (288 URLs), and 8 addresses carry 10 or more hosts (measured on the test corpus).
 
 **Per relay:**
 
@@ -848,8 +816,6 @@ Tests: `addr::table_matches_spec` (the per-address table in the code equals this
 
 Release: v0.1 (4 opens a second per address), v0.2 (per relay, the per-address table, the request ceiling, the refusal counters), v0.3 (the connection budget shared with the census and the CLI, the shipped CDN ranges, the refusal measure from `checks` rows).
 
-Decides: C-COL-12, C-FLO-11, C-FLO-12 (no cap part)
-
 Open: every value of this section is a start value; the 7-day run of v1.0 sets them from the refusal measure, and the soak on staging reports the measure earlier.
 
 <a id="levels"></a>
@@ -871,12 +837,10 @@ Ephemeral kinds (20000 to 29999) are `skip` by default. An explicit number or ra
 
 Release: v0.2 (the mechanism), v0.3 (the keys `default`, `provenance`, `since` and `[collect.kinds]` with the `encrypted` group, [config.md](config.md)), v0.5 (`refetch`).
 
-Decides: R-10, R-11, R-15 (collection side)
-
 <a id="auth"></a>
 ## AUTH to relays
 
-NIP-42 AUTH is **off by default** (`[collect] auth = "off"`, [config.md#auth](config.md#auth)). Without it, a relay that needs AUTH to read gives sessions with status `refused_auth`, and the relay reads "auth required" in `relay show`. Why off: about 2 to 5% of relays declare AUTH: 41 of 1,960 hosts with a NIP-11 document state `auth_required: true` (2.1%, measured, audit study 4, test corpus), and 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%, measured, audit study 4, two days of kind 30166 read 2026-12-10). The largest AUTH-gated class of events, direct messages, is closed to every installation key by design (NIP-17).
+NIP-42 AUTH is **off by default** (`[collect] auth = "off"`, [config.md#auth](config.md#auth)). Without it, a relay that needs AUTH to read gives sessions with status `refused_auth`, and the relay reads "auth required" in `relay show`. Why off: about 2 to 5% of relays declare AUTH: 41 of 1,960 hosts with a NIP-11 document state `auth_required: true` (2.1%, measured on the test corpus), and 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%, measured on live relays, two days of kind 30166 read 2026-12-10). The largest AUTH-gated class of events, direct messages, is closed to every installation key by design (NIP-17).
 
 With `auth = "on"`, collect answers with the **identity key**: the installation's one stable name on the network, read from the file named by `BIGBROTR_IDENTITY_KEY_FILE` (`init` makes it at v0.3; the file rules are in [security.md#secrets](security.md#secrets), the file format in [census.md#keys](census.md#keys)). The same key signs the NIP-66 events when publishing is on, unless `[census.publish] key_file` names another key. One separation rule holds: the probe key (`BIGBROTR_PROBE_KEY_FILE`, made by `bigbrotr key new probe` only when the write probe is turned on), the identity key and a `key_file` key are three different keys, and `config check` refuses two equal ones. The identity key is never the user's personal key. `bigbrotr key show` prints its npub and the roles that use it; `bigbrotr key new identity` makes a new one (relays that allow-listed the old key must be told); `bigbrotr key import identity <file>` takes a key that a paid or member relay already admitted ([cli.md](cli.md)).
 
@@ -900,8 +864,6 @@ AUTH is never sent over a connection that failed TLS checks (such connections do
 
 Release: v0.5.
 
-Decides: R-39, C-COL-13
-
 <a id="tor"></a>
 ## Tor
 
@@ -912,8 +874,6 @@ Decides: R-39, C-COL-13
 I2P and Lokinet are a later row, with their own trigger ([../../ROADMAP.md](../../ROADMAP.md)).
 
 Release: v0.5.
-
-Decides: C-COL-14, R-38
 
 <a id="start-stop-crash"></a>
 ## Start, stop and crash
@@ -984,8 +944,6 @@ Tests: `start::repair_after_unclean_stop` (cursors moved ahead of their sessions
 
 Release: v0.1 (chain, crash path), v0.2 (crash drill, the repair at start), v0.3 (the schema lock and the announcement).
 
-Decides: C-COL-18, C-SYS-9, C-SYS-12, C-SYS-13, C-SYS-15
-
 <a id="traffic"></a>
 ## Traffic and capacity
 
@@ -1015,7 +973,5 @@ Capacity per method (estimates on the reference machine, except where marked):
 At network scale the per-host budget changes nothing: `bandwidth` is the limit. It matters for one relay: a relay with 10 M events takes about 18.5 h by pages (estimate).
 
 Release: v0.2 (model; f from the study "NIP-77 share", which gates nothing).
-
-Decides: none beyond the sections above (model and capacity)
 
 Open: f moves the history traffic by an order of magnitude; the study "NIP-77 share" measures it in parallel with the build, and the soak on staging measures it again on every relay of the registry from v0.3.

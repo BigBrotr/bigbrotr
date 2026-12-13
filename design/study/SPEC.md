@@ -200,7 +200,7 @@ The page `names.html` is the contract. It has the vocabulary, the closed lists, 
 - **Code.** Crates `bigbrotr-core`, `-net`, `-store`, `-query`, `-jobs`, `-census`, `-serve`, `-replay` and the binary `bigbrotr`. A type has the vocabulary word (`Sighting`, `Session`, `Level`). The public interfaces between crates are few and named on the page.
 - **Written once.** The tables that the terminal page and the names page share (exit codes, numbers and units, the closed lists with their lens, the forms of a message) come from `tools/names.py`, and the lens of each state value comes from one mapping.
 - An epoch or a round number has no separators: `9121877`. A session number is written as web.md writes it: `#81,204,331`. A relay address in a list is whole, with one break after the scheme and one after character 28 of the host (an onion host, 56 characters, breaks anywhere when its column is narrower); in a chart or a sentence a host of up to 24 characters is whole, and a longer one is its first 16 characters and `…`.
-- The review decisions stand: levels `full`, `lean`, `meta`, `skip`; provenance `all` or `off`; `bigbrotr prune`; only 0.x releases.
+- The specification fixes: levels `full`, `lean`, `meta`, `skip`; provenance `all` or `off`; `bigbrotr prune`; only 0.x releases.
 
 ## 13. Decisions
 
@@ -243,7 +243,7 @@ Each row: the choice, the reason, what was rejected.
 | D-33 | Code has two tones, ink and muted, and no syntax colours | Colour means a state and violet means a link; a green string or a violet key would break both rules | The usual coloured syntax |
 | D-34 | Under 640 px a table of text is a list of blocks; only a table that compares numbers scrolls sideways, and its box says so | A phone reader must not lose a column out of sight without a sign | Every wide table scrolls; smaller text |
 | D-35 | A share of rows, relays or time has one decimal; a gauge read against whole limits (disk, progress) is whole | `31.0 %` and `61 %` are both read right, and a table column stays aligned | One rule for every percent |
-| D-36 | Messages on the names page and in the documents are the session files of the terminal page, placed by the generator | One text for one message; the first audit found the same message written three ways | A hand-written copy on each page |
+| D-36 | Messages on the names page and in the documents are the session files of the terminal page, placed by the generator | One text for one message; written by hand, the same message had three forms | A hand-written copy on each page |
 | D-37 | An alert's time is the time it fired, after the wait in its condition | It is the time the operator was told; the cause has its own time on the same page | The time the condition began |
 
 ## 14. Critique of the earlier material
@@ -303,9 +303,9 @@ Where the design strains:
 - **The lens at small sizes.** The dotted form and the ring are close at 9 px on a low-density screen. The word is always beside it.
 - **The data palette with "other".** Some of the 21 pairs are under the floor (the data page prints them per theme and vision type). They are never adjacent today; a new chart could break that. `--d1` on the page ground is 3.00:1: it passes the floor with no margin.
 - **The names page is long**: about 46,000 px at 1400 px. It is a contract, so it is complete. A strip of its sections stays at the top of the window, and the eight groups of changes are folded.
-- **The sample data.** Every figure is invented for one installation at one moment. Three audits found and fixed contradictions; some can remain, because the product pages are written by hand.
+- **The sample data.** Every figure is invented for one installation at one moment. Contradictions can remain, because the product pages are written by hand.
 
-Open points of the product pages. Reviewers rated them "could": taste or polish, no wrong field and no defect at 390 or 1400 px. A web issue that builds the page decides each one:
+Open points of the product pages. Each is a "could": taste or polish, no wrong field and no defect at 390 or 1400 px. A web issue that builds the page decides each one:
 
 - `index`, `home-*`: the hint under the box wraps at about 390 px under a 784 px field; the hatched parts of the coverage meter restart their hatch at each part.
 - `home-demo`: a JSON address that wraps makes one source line two lines tall, so two source lines side by side stand at different heights.
