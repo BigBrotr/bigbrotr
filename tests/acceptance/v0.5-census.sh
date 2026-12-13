@@ -1,7 +1,10 @@
 #!/bin/sh
 # v0.5 exit, row 5 of docs/EXIT.md#v0.5: the census on real relays, on the staging stack ($STAGING, default /work/staging,
-# project bigbrotr-staging), at most about 2 h (estimate) (docs/spec/census.md#exit-tests; docs/EXIT.md#runs). Tor is on
-# in the staging bigbrotr.toml (networks = ["clearnet", "tor"]). Two modes:
+# project bigbrotr-staging; its install folder $STAGING_DIR, default $STAGING/current; the run folder $RUN, default
+# $STAGING/run-v0.5-census, outside the install folder), at most about 2 h (estimate) (docs/spec/census.md#exit-tests;
+# docs/EXIT.md#runs; docs/spec/deploy.md#staging). Compose in the install folder must resolve to the project
+# bigbrotr-staging (its .env sets COMPOSE_PROJECT_NAME), else the script fails. Tor is on in the staging bigbrotr.toml
+# (networks = ["clearnet", "tor"]). Two modes:
 #   sh tests/acceptance/v0.5-census.sh start   when the run starts: writes RUN_START (Unix ms) and RUN_COMMIT (the label
 #                                              org.opencontainers.image.revision of the collect image) into $RUN, the
 #                                              RestartCount of collect, census and maintain (lib.sh run_marks), the
@@ -10,14 +13,16 @@
 # SQL is the script's own, through lib.sh ch and pg on the staging folder (ClickHouse user admin, secrets/ch_admin).
 # The check first judges the run (docs/EXIT.md#runs): RUN_COMMIT is an ancestor of the commit under test with the same
 # record path (lib.sh run_commit); collect and census run the build of RUN_COMMIT (the label
-# org.opencontainers.image.revision of their images), in the same containers as at RUN_START with oom_kill 0 (lib.sh
-# no_oom); no InsertRejected (lib.sh no_insert_rejected). The census code is outside the record path: to judge the run
-# on the exact build it ran, run the check with COMMIT=$(cat $RUN/RUN_COMMIT) (default COMMIT: origin/dev, lib.sh).
+# org.opencontainers.image.revision of their images). Printed, not judged (row 5 lists neither): the same containers as
+# at RUN_START with oom_kill 0 (lib.sh no_oom) and no InsertRejected (lib.sh no_insert_rejected). The census code is
+# outside the record path: to judge the run on the exact build it ran, run the check with COMMIT=$(cat $RUN/RUN_COMMIT)
+# (default COMMIT: origin/dev, lib.sh).
 # Pass values, one check each (docs/EXIT.md#v0.5 row 5):
 # - at least 5,000 candidates validated, by validations that ran to their end, counted apart: passes, the rows of
 #   relay_state_log with reason `validated` into `active` or `alias` since RUN_START that are the first registry row of
 #   the relay (from_state empty: a candidate, not a re-validated alias or dormant row); failures, the attempts added to
-#   `candidate` since RUN_START (attempts at the end less attempts at RUN_START, per URL);
+#   `candidate` since RUN_START (attempts at the end less attempts at RUN_START, per URL), only for the URLs with no
+#   `relay` row at the check (so a pass that also adds an attempt is not counted twice);
 # - a verdict in alias_tests for every URL the alias test tests: each relay with a relay_state_log row into or out of
 #   `alias` since RUN_START, and each candidate validated since RUN_START on an endpoint (scheme, host, port) that is
 #   catch-all at RUN_START or at the check, has an alias_tests row since RUN_START: the row of its URL (or its relay
@@ -33,9 +38,10 @@
 #   than before and not older than the relay_canon row since RUN_START that maps A to B, and the map at that version
 #   maps A to B (so the check holds also when the daily reload applied the decision during the run, before the manual
 #   rebuild: the version is compared, not the pending changes); relay_day has no row of A; the sum of
-#   n of B per day equals the direct count of distinct (created_at, id) of the sightings whose address maps to B
-#   (dictGetOrDefault over bigbrotr.canon, ins up to the new done_ins, pseudo relays left out); and the sightings did not
-#   change: count and checksum of every column of all sightings (FINAL) with ins up to the old done_ins are equal before
+#   n of B per day equals the direct count of distinct (created_at, id) of the sightings whose address maps to B in
+#   the map at that version (the script's own argMax(canonical, version) over relay_canon rows with version up to it,
+#   an address with no such row is its own relay; not the product's dictionary), ins up to the new done_ins, pseudo
+#   relays left out; and the sightings did not change: count and checksum of every column of all sightings (FINAL) with ins up to the old done_ins are equal before
 #   and after, and no mutation of bigbrotr.sightings was created during the rebuild;
 # - at least 5 Tor relays with an `open` check `ok` or `fail` since RUN_START, by census or collect.
 # Tools: docker compose, docker, git, python3, awk, comm.
@@ -47,8 +53,12 @@ ACC_NAME=v0.5-census
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need "docker compose" docker git python3 awk comm
-test -s "$STAGING/compose.yaml" || acc_fail "no staging stack in $STAGING (compose.yaml): the run did not happen"
-d=$STAGING
+d=${STAGING_DIR:-$STAGING/current}
+test -s "$d/compose.yaml" || acc_fail "no staging stack in $d (compose.yaml): the run did not happen"
+case "$(cd "$RUN" 2> /dev/null && pwd -P)/" in "$(cd "$d" && pwd -P)"/*) acc_fail "the run folder $RUN is inside the install folder $d";; esac
+p=$(cd "$d" && docker compose config --no-interpolate --format json < /dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["name"])' 2> /dev/null) \
+  || acc_fail "docker compose config failed in $d"
+[ "$p" = bigbrotr-staging ] || acc_fail "Compose in $d addresses the project '$p', not bigbrotr-staging (set COMPOSE_PROJECT_NAME in $d/.env)"
 # The port of a relay URL in PostgreSQL: written, else the default of its scheme.
 PORT="coalesce(substring(r.url from '^wss?://(?:\[[^]]*\]|[^/:]*):([0-9]+)')::integer, CASE WHEN r.url LIKE 'wss:%' THEN 443 ELSE 80 END)"
 # The first registry row of a relay: a candidate that enters the registry (no state before).
@@ -80,8 +90,11 @@ for v in collect census; do
   r=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$c" 2> /dev/null) || r=""
   [ "$r" = "$rc" ] || acc_fail "$v in $d runs the build of '${r:-no revision label}', not of RUN_COMMIT $rc"
 done
-no_oom "$RUN" "$d"
-no_insert_rejected "$RUN" "$d"
+# Printed, not judged: row 5 does not list oom_kill or InsertRejected (docs/EXIT.md#runs: only in the rows that list them).
+for f in no_oom no_insert_rejected; do
+  if r=$( ($f "$RUN" "$d") 2>&1); then echo "$ACC_NAME: $f: ok (printed only, row 5 does not list it)"
+  else echo "$ACC_NAME: $f: not met (printed only, row 5 does not list it): $(echo "$r" | sed "s/^$ACC_NAME: //" | tr '\n' ' ')"; fi
+done
 since="fromUnixTimestamp64Milli(toInt64($start))"
 pgsince="to_timestamp($start / 1000.0)"
 echo "$ACC_NAME: $(( ($(date +%s) - start / 1000) / 60 )) min since RUN_START (the row: at most about 2 h, estimate)"
@@ -90,10 +103,11 @@ echo "$ACC_NAME: $(( ($(date +%s) - start / 1000) / 60 )) min since RUN_START (t
 passed=$(pg "$d" "SELECT count(*) FROM relay_state_log WHERE reason = 'validated' AND to_state IN ('active', 'alias') AND $FIRST
                    AND at >= $pgsince") \
   || acc_fail "cannot read relay_state_log"
-pg "$d" "SELECT url, attempts FROM candidate" > "$RUN/candidates.end" || acc_fail "cannot read the candidate table"
+pg "$d" "SELECT c.url, c.attempts FROM candidate AS c WHERE NOT EXISTS (SELECT 1 FROM relay AS r WHERE r.url = c.url)" \
+  > "$RUN/candidates.end" || acc_fail "cannot read the candidate table"
 failed=$(awk 'FILENAME == ARGV[1] { a[$1] = $2; next } { x = $2 - ($1 in a ? a[$1] : 0); if (x > 0) n += x } END { print n + 0 }' \
   "$RUN/candidates.start" "$RUN/candidates.end")
-echo "$ACC_NAME: validations since RUN_START: $passed passes (relay_state_log, reason validated), $failed failures (attempts added)"
+echo "$ACC_NAME: validations since RUN_START: $passed passes (relay_state_log, reason validated), $failed failures (attempts added, URLs with no relay row)"
 check $((passed + failed)) ">=" 5000 "candidates validated since RUN_START (passes + failures)"
 
 # The alias test writes a verdict for every URL it tests.
@@ -132,7 +146,7 @@ changed=$(pg "$d" "SELECT r.id, r.alias_of FROM relay AS r WHERE r.state = 'alia
   AND EXISTS (SELECT 1 FROM relay_state_log AS l WHERE l.relay = r.id AND l.at >= $pgsince AND l.from_state = 'active' AND l.to_state = 'alias')
   AND EXISTS (SELECT 1 FROM relay AS t WHERE t.id = r.alias_of AND t.state <> 'alias')
   ORDER BY r.id") || acc_fail "cannot read the registry"
-[ -n "$changed" ] || acc_fail "no relay turned from active into an alias by the live test since RUN_START: the statistics change cannot be judged"
+[ -n "$changed" ] || acc_fail "no relay turned from active into an alias by the live test since RUN_START: the statistics change cannot be judged; run again"
 read -r canon0 done0 epoch0 <<EOF
 $(pg "$d" "SELECT canon, done_ins, epoch FROM derived WHERE tbl = 'relay_day'")
 EOF
@@ -146,7 +160,7 @@ ids=$(echo "$changed" | cut -d ' ' -f1 | paste -sd, -)
 a=$(ch "$d" "SELECT relay FROM bigbrotr.sightings WHERE relay IN ($ids) AND ins <= $done0
                AND toYYYYMM(toDate(toDateTime(least(created_at, 4294967295)))) NOT IN [${removed:-0}]
              GROUP BY relay ORDER BY relay LIMIT 1") || acc_fail "cannot read bigbrotr.sightings"
-[ -n "$a" ] || acc_fail "no relay that changed to an alias since RUN_START has sightings with ins up to $done0: the statistics change cannot be judged"
+[ -n "$a" ] || acc_fail "no relay that changed to an alias since RUN_START has sightings with ins up to $done0: the statistics change cannot be judged; run again"
 b=$(echo "$changed" | awk -v a="$a" '$1 == a { print $2 }')
 sum="SELECT count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, ins, kind)) FROM bigbrotr.sightings FINAL
      WHERE ins <= $done0 SETTINGS do_not_merge_across_partitions_select_final = 1 FORMAT TSV"
@@ -170,15 +184,16 @@ EOF
   || acc_fail "after the rebuild relay_day still counts relay $a apart from $b: the statistics did not change"
 ch "$d" "SELECT day, sum(n) FROM bigbrotr.relay_day FINAL WHERE relay = $b AND ins <= $done1 AND $kept GROUP BY day ORDER BY day FORMAT TSV" \
   > "$RUN/relay_day-b.tsv" || acc_fail "cannot read bigbrotr.relay_day"
-ch "$d" "SELECT day, count() FROM (
+ch "$d" "WITH m AS (SELECT relay, argMax(canonical, version) AS c FROM bigbrotr.relay_canon WHERE version <= $canon1 GROUP BY relay)
+         SELECT day, count() FROM (
            SELECT created_at, id FROM bigbrotr.sightings
-           WHERE ins <= $done1 AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) = $b
+           WHERE ins <= $done1 AND (relay IN (SELECT relay FROM m WHERE c = $b) OR (relay = $b AND relay NOT IN (SELECT relay FROM m)))
              AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
            GROUP BY created_at, id)
          GROUP BY toDate(toDateTime(least(created_at, 4294967295))) AS day HAVING $kept ORDER BY day FORMAT TSV" \
   > "$RUN/direct-b.tsv" || acc_fail "cannot count the pairs of relay $b in bigbrotr.sightings"
 cmp -s "$RUN/relay_day-b.tsv" "$RUN/direct-b.tsv" || { diff "$RUN/relay_day-b.tsv" "$RUN/direct-b.tsv" | head -n 6 >&2
-  acc_fail "after the rebuild relay_day of $b differs from the direct count of its pairs through the relay map"; }
+  acc_fail "after the rebuild relay_day of $b differs from the direct count of its pairs through the relay map at version $canon1"; }
 [ "$(ch "$d" "$sum")" = "$before" ] || acc_fail "the sightings changed in the rebuild (count or checksum, ins <= $done0)"
 m=$(ch "$d" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND table = 'sightings' AND create_time >= toDateTime($t0)")
 [ "$m" = 0 ] || acc_fail "the rebuild created $m mutations of bigbrotr.sightings"

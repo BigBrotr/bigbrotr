@@ -17,7 +17,7 @@
 #   DateTime64(3) to DateTime64(6). So a failure of frozen_ddl_hash comes from the census hash.
 # - Each test is the one test of bigbrotr-store whose path is schema::<name> (or schema::tests::<name>), from
 #   `cargo test -- --list`, and runs with --exact; a failure counts only as the test's own failure (libtest
-#   "---- <path> stdout ----").
+#   "---- <path> stdout ----") whose text names the changed table or column (frozen_ddl_hash: or the word "census").
 # No study gates this row: the studies run beside the build (ROADMAP.md, Studies).
 # Tools: cargo, git, python3.
 set -eu
@@ -60,9 +60,15 @@ passes() {
   cargo_test "$1" || { tail -n 20 "$w/test.out" >&2; acc_fail "$1 fails$2"; }
   grep -q 'test result: ok. [1-9]' "$w/test.out" || acc_fail "$1 did not run$2"
 }
-fails() {  # fails PATH WHAT: the test PATH must fail by its own assertion on the changed worktree
+# fails PATH WHAT NAMES: the test PATH must fail by its own assertion on the changed worktree, and its failure text
+# (libtest "---- <path> stdout ----" up to "failures:") must name one of NAMES (an ERE of words), so a failure for
+# another reason (a later migration that no longer applies) does not count.
+fails() {
   if cargo_test "$1"; then acc_fail "$1 passes with $2: the row is not met"; fi
   grep -qF -- "---- $1 stdout ----" "$w/test.out" || { tail -n 20 "$w/test.out" >&2; acc_fail "with $2, $1 did not run to its own failure (build error?)"; }
+  awk -v h="---- $1 stdout ----" '$0 == h { on = 1; next } on && /^failures:$/ { exit } on' "$w/test.out" \
+    | grep -Eiq "(^|[^[:alnum:]_/])($3)([^[:alnum:]_/]|\$)" \
+    || { tail -n 20 "$w/test.out" >&2; acc_fail "with $2, $1 fails, but its failure text does not name $(echo "$3" | sed 's/|/ or /g')"; }
 }
 # change TABLE WHERE: one column type of bigbrotr.TABLE changed in every migration that creates it, and with WHERE
 # = both also in docs/spec/data.md; prints "<column> <old type> -> <new type>".
@@ -119,10 +125,10 @@ passes "$match" " on the commit"
 passes "$hash" " on the commit"
 for t in $tables; do
   c=$(change "$t" migrations) || acc_fail "cannot change a column of bigbrotr.$t in the migrations"
-  fails "$match" "bigbrotr.$t changed in the migrations only ($c)"
+  fails "$match" "bigbrotr.$t changed in the migrations only ($c)" "$t|${c%% *}"
   restore
   c=$(change "$t" both) || acc_fail "cannot change a column of bigbrotr.$t in the migrations and data.md"
-  fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)"
+  fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)" "$t|${c%% *}|census"
   restore
   echo "$ACC_NAME: bigbrotr.$t ($c): $match fails on a change in the migrations only, $hash on a change in both"
 done
