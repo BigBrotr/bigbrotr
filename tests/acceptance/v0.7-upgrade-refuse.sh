@@ -14,7 +14,8 @@
 # container ids of clickhouse and postgres are the same before and after it.
 # Nothing written (docs/EXIT.md#upgrades): `quiesce` of lib.sh (background merges stopped, none running), `snapshot`
 # before; after `migrate`, wait until no other PostgreSQL client session is left (the roles are stopped, so it is the
-# session of migrate) and 2 s for its counters, `quiesce` again, `snapshot` after; the two are equal.
+# session of migrate) and 2 s for its counters, then `quiesce` again, which also waits until no other ClickHouse query
+# runs (a query of migrate over HTTP can run on after its client ends), then `snapshot` after; the two are equal.
 # Each install is its own Compose project with no host port and its own edge subnet (lib.sh `install`).
 # Tools: docker, docker compose, gh, git, sha256sum.
 set -eu

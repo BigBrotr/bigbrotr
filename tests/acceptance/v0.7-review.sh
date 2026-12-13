@@ -3,16 +3,20 @@
 # (docs/spec/code.md#critical, docs/spec/code.md#review-rule), accepted by the rule of docs/EXIT.md#early-proofs.
 # Independence is by procedure (docs/LOOP.md); every agent posts as one login, so the script checks what a comment shows.
 # The mechanisms are the backticked names of the row (less the mode `record`); the stage of each is the column Stage of
-# the table `| Mechanism | Stage | Lane |` under docs/spec/code.md#review-rule, both read from the files of the commit
-# under test. For each mechanism the script reads, with gh, the comments of the Close issues ("Close vX.Y", milestone
-# vX.Y; every such issue of the milestone) from its stage up to v0.7 (a comment on the Close issue of an earlier stage
-# is not accepted). Only comments of the project's own accounts count (author_association OWNER, MEMBER or
-# COLLABORATOR). It takes the newest such comment with a line that starts "Record review: <mechanism>:" (leading
-# spaces, blank lines and code fences before it do not matter) and checks:
-# - that line is "Record review: <mechanism>: no must-fix";
-# - its line "Head: <commit>" is a hex object name (7 to 40 digits, no ref name such as HEAD or a tag) that resolves
-#   to a commit of this repository; the full sha is used below;
-# - each path of its line "Paths: <path> ..." exists at that commit; paths are literal (no glob, no pathspec magic);
+# the table `| Mechanism | Stage | Lane |` under docs/spec/code.md#review-rule, both read from the files of the tag
+# v0.7.0 when it exists, else of the commit under test. For each mechanism the script reads, with gh, the comments of
+# the Close issues ("Close vX.Y", milestone vX.Y; every such issue of the milestone) from its stage up to v0.7 (a
+# comment on the Close issue of an earlier stage is not accepted). Only comments of the project's own accounts count
+# (author_association OWNER, MEMBER or COLLABORATOR). It takes the newest such comment with a line that starts
+# "Record review: <mechanism>:" (leading spaces, blank lines and code fences do not matter). The review of the
+# mechanism is that line and the lines after it, up to the next line that starts "Record review:" or the end of the
+# comment; Head and Paths come only from these lines. It checks:
+# - the comment has only one line that starts "Record review: <mechanism>:", and that line is
+#   "Record review: <mechanism>: no must-fix";
+# - the review has exactly one line "Head: <commit>" and exactly one line "Paths: <path> ..." (else it is ambiguous);
+# - Head is a hex object name (7 to 40 digits, no ref name such as HEAD or a tag) that resolves to a commit of this
+#   repository; the full sha is used below;
+# - each path of Paths exists at that commit; paths are literal (no glob, no pathspec magic);
 # - `git diff --stat <Head>..<tag> -- <Paths>` is empty. The tag is v0.7.0, after `git fetch --tags origin` (the script
 #   fails when the fetch fails); before the tag exists, the commit under test.
 # Tools: gh, jq, git.
@@ -28,17 +32,18 @@ s=$(sha)
 work=$(mktemp -d "${TMPDIR:-/tmp}/acc-v07-review.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# The mechanisms of the row and the table of the review rule, from the commit under test.
+if ref=$(git rev-parse -q --verify "refs/tags/v0.7.0^{commit}"); then :; else ref=$s; echo "$ACC_NAME: no tag v0.7.0 yet: checking against $s"; fi
+
+# The mechanisms of the row and the table of the review rule, from the tag (before the tag, the commit under test).
 # shellcheck disable=SC2016 # the backticks are text
-mechs=$(git show "$s:docs/EXIT.md" | awk -F '|' '/^<a id="v0.7"><\/a>/ { v = 1 } v && $2 ~ /^ *4 *$/ { print $3; exit }' \
+mechs=$(git show "$ref:docs/EXIT.md" | awk -F '|' '/^<a id="v0.7"><\/a>/ { v = 1 } v && $2 ~ /^ *4 *$/ { print $3; exit }' \
   | grep -o '`[a-z0-9-]*`' | tr -d '`' | grep -vx record | tr '\n' ' ')
 [ -n "$mechs" ] || acc_fail "docs/EXIT.md has no v0.7 row 4 with backticked mechanism names"
-git show "$s:docs/spec/code.md" | awk '/<a id="review-rule"><\/a>/ { r = 1; next }
+git show "$ref:docs/spec/code.md" | awk '/<a id="review-rule"><\/a>/ { r = 1; next }
   r && /^[|]/ { if (!h) { if ($0 != "| Mechanism | Stage | Lane |") exit 3; h = 1; next } if ($0 !~ /^[|]-/) print; next }
   r && h { exit }' > "$work/table" || acc_fail "the table under code.md#review-rule does not start with '| Mechanism | Stage | Lane |'"
 stage_of() { awk -F '|' -v m="\`$1\`" '{ gsub(/^ +| +$/, "", $2); gsub(/^ +| +$/, "", $3) } $2 == m { print $3; exit }' "$work/table"; }
 
-if ref=$(git rev-parse -q --verify "refs/tags/v0.7.0^{commit}"); then :; else ref=$s; echo "$ACC_NAME: no tag v0.7.0 yet: checking against $s"; fi
 # The comments of the Close issues of v0.1 to v0.7, one file per stage (every issue of that title in the milestone).
 i=1
 while [ $i -le $LAST ]; do
@@ -67,11 +72,20 @@ for m in $mechs; do
               | select(any(.l[]; startswith("Record review: " + $m + ":"))))
         | sort_by(.created_at) | last // empty
         | if . == null then empty else .l as $l
-          | { url: .html_url, first: ([$l[] | select(startswith("Record review: " + $m + ":"))][0]),
-              head: ([$l[] | select(startswith("Head:")) | sub("^Head: *"; "")][0] // ""),
-              paths: ([$l[] | select(startswith("Paths:")) | sub("^Paths: *"; "")][0] // "") } end' $files)
+          | [range(0; $l | length) | select($l[.] | startswith("Record review:"))] as $rs
+          | [$rs[] | select($l[.] | startswith("Record review: " + $m + ":"))] as $mine
+          | $mine[0] as $i | ([$rs[] | select(. > $i)][0] // ($l | length)) as $j | $l[$i + 1:$j] as $b
+          | { url: .html_url, n: ($mine | length), first: $l[$i],
+              heads: [$b[] | select(startswith("Head:")) | sub("^Head: *"; "")],
+              paths: [$b[] | select(startswith("Paths:")) | sub("^Paths: *"; "")] } end' $files)
   if [ -z "$r" ]; then echo "$m: no Record review comment by an OWNER, MEMBER or COLLABORATOR on the Close issues of $st to v0.7"; bad="$bad $m"; continue; fi
-  first=$(echo "$r" | jq -r .first); head=$(echo "$r" | jq -r .head); paths=$(echo "$r" | jq -r .paths); url=$(echo "$r" | jq -r .url)
+  url=$(echo "$r" | jq -r .url)
+  if [ "$(echo "$r" | jq .n)" != 1 ]; then echo "$m: the newest comment has more than one 'Record review: $m:' line, so it is ambiguous ($url)"; bad="$bad $m"; continue; fi
+  if [ "$(echo "$r" | jq '.heads | length')" != 1 ] || [ "$(echo "$r" | jq '.paths | length')" != 1 ]; then
+    echo "$m: its review in the newest comment has not exactly one Head line and one Paths line before the next Record review line ($url)"
+    bad="$bad $m"; continue
+  fi
+  first=$(echo "$r" | jq -r .first); head=$(echo "$r" | jq -r '.heads[0]'); paths=$(echo "$r" | jq -r '.paths[0]')
   if [ "$first" != "Record review: $m: no must-fix" ]; then echo "$m: the newest review is '$first' ($url)"; bad="$bad $m"; continue; fi
   if ! echo "$head" | grep -qxE '[0-9a-f]{7,40}' || ! head=$(git rev-parse -q --verify "$head^{commit}"); then
     echo "$m: no Head line with the hex name of a commit of this repository ($url)"; bad="$bad $m"; continue
