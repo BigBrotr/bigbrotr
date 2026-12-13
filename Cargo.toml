@@ -26,6 +26,9 @@ bytes = "=1.12.2"
 clap = { version = "=4.6.10", features = ["derive", "env"] }  # env: BIGBROTR_CONFIG (docs/spec/cli.md)
 # Plain HTTP on the internal network of the host: no TLS, no compression.
 clickhouse = { version = "=0.15.3", default-features = false }
+# sink, std: StreamExt::next and SinkExt::send, the only read and write of a WebSocketStream; tokio-tungstenite
+# builds the crate with the same features, so the tree gains none.
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 hex = "=0.4.3"
 hickory-resolver = "=0.26.4"  # the defaults are the need: system-config (/etc/resolv.conf, /etc/hosts) and tokio
 idna = "=1.1.0"
