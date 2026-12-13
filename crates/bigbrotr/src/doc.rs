@@ -83,7 +83,7 @@ pub(crate) struct KindLine {
 pub(crate) struct FilterPlan {
     /// The kinds that live asks for; `null`: all kinds, the skipped ones dropped at admission.
     pub(crate) live_kinds: Option<Vec<u16>>,
-    /// The kinds that history asks for; `null`: all kinds.
+    /// The kinds that history asks for; `null`: all kinds; `[]`: history sends no request.
     pub(crate) history_kinds: Option<Vec<u16>>,
     /// Ephemeral kinds stored from live only: history never asks for them.
     pub(crate) live_only: Vec<u16>,

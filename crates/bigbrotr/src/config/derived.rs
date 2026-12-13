@@ -264,7 +264,7 @@ pub(crate) fn history_wanted(bandwidth: Option<u64>) -> u64 {
 
 /// The sockets that give every listed relay a live socket and the full history pool, at least the floor.
 pub(crate) fn sockets_needed(relays: u64, bandwidth: Option<u64>) -> u64 {
-    relays.saturating_add(HISTORY_FLOOR.max(relays.min(history_wanted(bandwidth))))
+    sockets_of_need(relays, bandwidth).max(relays.saturating_add(HISTORY_FLOOR))
 }
 
 fn map(events_per_day: u64) -> u64 {

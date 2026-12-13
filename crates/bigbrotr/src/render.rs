@@ -6,7 +6,7 @@ use bigbrotr_store::MigrateDoc;
 use serde_json::Value;
 
 use crate::cli::Style;
-use crate::config::{Finding, gb, kinds};
+use crate::config::{Finding, gb, gb1, kinds};
 use crate::doc::{ConfigCheckDoc, ProblemDoc, Threshold};
 
 /// `config check`: the values with their origins, the memory split, what the collect share holds, then the
@@ -332,12 +332,6 @@ fn free(t: &Threshold) -> String {
         Threshold::Bytes(b) => format!("{} GB", gb(*b)),
         Threshold::Percent(p) => format!("{p:.2}% of the volume"),
     }
-}
-
-/// GB with one decimal.
-fn gb1(bytes: u64) -> String {
-    let tenths = (bytes + 50_000_000) / 100_000_000;
-    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// Bytes as whole MB (10^6 B), rounded.

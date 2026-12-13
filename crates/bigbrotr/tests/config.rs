@@ -1324,6 +1324,21 @@ fn level_warnings_and_filters() {
     let (out, doc) = check(&wide, &[]);
     assert_eq!(out.status.code(), Some(0), "{doc}");
     assert!(doc["filters"]["live_kinds"].is_null(), "{doc}");
+
+    // Only ephemeral kinds kept: relays do not keep them, so history sends no request, and the text never shows
+    // `kinds []`, which a relay can read as all kinds.
+    let ephemeral = file(
+        "only-ephemeral",
+        "default = \"skip\"\n",
+        "encrypted = \"skip\"\n\"20001\" = \"full\"\n",
+    );
+    let (out, doc) = check(&ephemeral, &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["filters"]["live_kinds"], serde_json::json!([20001]));
+    assert_eq!(doc["filters"]["history_kinds"], serde_json::json!([]));
+    let history = doc["filters"]["history"].as_str().unwrap();
+    assert!(history.starts_with("no request"), "{history}");
+    assert!(!history.contains("[]"), "{history}");
 }
 
 /// Property: the rates come from the seed list, so a list that cannot be read refuses the file and names the list;
@@ -1366,5 +1381,68 @@ fn seed_list_is_read() {
         assert_eq!(doc["collect"]["events_per_day"], rate, "{doc}");
         assert_eq!(doc["collect"]["dedupe_map_bytes"], 2 * rate * 64);
         assert_eq!(doc["collect"]["relays"], 1812);
+    }
+}
+
+/// Property: a key `notify_url` or `heartbeat_url` in any table, also a table inside an array, is an `alert-target`
+/// error, and no message of the run prints its value, in text or JSON, on stdout or stderr. Source of truth: the
+/// alert target row of docs/spec/config.md#errors ("in any table", "never prints the value"); the inputs are the
+/// failing cases of the review of #1130.
+#[test]
+fn alert_target_in_any_table_is_never_printed() {
+    let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
+    let cases = [
+        (
+            "inline-table",
+            format!(
+                "{relays}[resources]\nmemory = {{notify_url = \"https://hooks.example.com/SECRET1\"}}\n"
+            ),
+            "resources.memory.notify_url",
+        ),
+        (
+            "canary-array",
+            format!(
+                "{relays}[resources]\nmemory = \"6GB\"\n[census]\ncanary = [{{notify_url = \"https://hooks.example.com/SECRET1\"}}]\n"
+            ),
+            "census.canary[0].notify_url",
+        ),
+        (
+            "networks-array",
+            format!(
+                "{relays}networks = [{{heartbeat_url = \"https://hooks.example.com/SECRET1\"}}]\n[resources]\nmemory = \"6GB\"\n"
+            ),
+            "collect.networks[0].heartbeat_url",
+        ),
+        (
+            "nested-array",
+            format!(
+                "{relays}relays_extra = [[{{x = {{heartbeat_url = \"https://hooks.example.com/SECRET1\"}}}}]]\n[resources]\nmemory = \"6GB\"\n"
+            ),
+            "collect.relays_extra[0][0].x.heartbeat_url",
+        ),
+    ];
+    for (name, text, key) in cases {
+        let path = named(&format!("alert-{name}"), &text);
+        let (json, doc) = check(&path, &[]);
+        assert_eq!(json.status.code(), Some(2), "{name}: {doc}");
+        assert!(
+            doc["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["rule"] == "alert-target" && e["key"] == key),
+            "{name}: {doc}"
+        );
+        let text_run = bin().args(["config", "check"]).arg(&path).output().unwrap();
+        assert_eq!(text_run.status.code(), Some(2), "{name}");
+        for out in [&json, &text_run] {
+            for stream in [&out.stdout, &out.stderr] {
+                let s = String::from_utf8_lossy(stream);
+                assert!(
+                    !s.contains("SECRET1") && !s.contains("hooks.example.com"),
+                    "{name}: {s}"
+                );
+            }
+        }
     }
 }

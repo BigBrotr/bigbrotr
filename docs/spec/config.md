@@ -1026,7 +1026,7 @@ The smallest memory with the whole network (the error of [Shares](#shares)):
 
 ```
 $ bigbrotr config check
-error: bigbrotr.toml:43:10: memory = "6GB" gives collect 1.08 GB; with relays = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need 1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20, history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays live), memory >= "11GB" (every relay live), or relays = the first 20 URLs of config/seeds.txt (seeds:20, need 5.9 GB)
+error: bigbrotr.toml:44:10: memory = "6GB" gives collect 1.08 GB; with relays = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need 1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20, history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays live), memory >= "11GB" (every relay live), or relays = the first 20 URLs of config/seeds.txt (seeds:20, need 5.9 GB)
 1 error. Nothing was started.
 ```
 

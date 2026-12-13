@@ -13,7 +13,8 @@ pub(crate) const MAX_LISTED: usize = 64;
 pub(crate) struct Filters {
     /// The kinds that live asks for; `None`: all kinds.
     pub(crate) live: Option<Vec<u16>>,
-    /// The kinds that history asks for; `None`: all kinds.
+    /// The kinds that history asks for; `None`: all kinds; empty: history sends no request, because a filter with
+    /// an empty kind list can read as all kinds to a relay.
     pub(crate) history: Option<Vec<u16>>,
     /// Ephemeral kinds stored live only, never asked by history.
     pub(crate) live_only: Vec<u16>,
@@ -55,6 +56,7 @@ impl Filters {
     /// The `history filter` line.
     pub(crate) fn history_text(&self) -> String {
         let mut s = match &self.history {
+            Some(kinds) if kinds.is_empty() => "no request: every kept kind is ephemeral".into(),
             Some(kinds) => format!("kinds {}", json_list(kinds)),
             None => "all kinds".into(),
         };

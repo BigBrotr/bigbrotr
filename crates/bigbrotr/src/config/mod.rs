@@ -353,6 +353,17 @@ const ALERT_KEYS: &[&str] = &["notify_url", "heartbeat_url"];
 type Table<'i> = DeTable<'i>;
 type Item<'i> = Spanned<DeValue<'i>>;
 
+/// Whether a value is or holds a table with a key `notify_url` or `heartbeat_url`, at any depth.
+fn holds_alert_target(value: &DeValue<'_>) -> bool {
+    match value {
+        DeValue::Table(t) => t.iter().any(|(k, v)| {
+            ALERT_KEYS.contains(&k.get_ref().as_ref()) || holds_alert_target(v.get_ref())
+        }),
+        DeValue::Array(a) => a.iter().any(|v| holds_alert_target(v.get_ref())),
+        _ => false,
+    }
+}
+
 /// The keys of `[collect]` as written, before the levels are put together.
 struct CollectKeys {
     relays: Option<Relays>,
@@ -441,8 +452,12 @@ impl File {
         self.errors.push(f);
     }
 
-    /// The value as written in the file, for a message.
+    /// The value as written in the file, for a message. A value that holds an alert target is never shown: its
+    /// `alert-target` error names the key (docs/spec/config.md#errors).
     fn written(&self, item: &Item<'_>) -> String {
+        if holds_alert_target(item.get_ref()) {
+            return "(a value with an alert target, not shown)".to_owned();
+        }
         let span = item.span();
         self.text.get(span).unwrap_or("").trim().to_owned()
     }
@@ -700,9 +715,20 @@ impl File {
                 );
                 self.error_at(&format!("{path}{name}"), at, "alert-target", message);
             }
-            if let DeValue::Table(t) = item.get_ref() {
-                self.alert_targets(t, &format!("{path}{name}."));
+            self.alert_targets_in(item.get_ref(), &format!("{path}{name}"));
+        }
+    }
+
+    /// The tables inside a value, also inside arrays, for `alert_targets`.
+    fn alert_targets_in(&mut self, value: &DeValue<'_>, path: &str) {
+        match value {
+            DeValue::Table(t) => self.alert_targets(t, &format!("{path}.")),
+            DeValue::Array(a) => {
+                for (i, entry) in a.iter().enumerate() {
+                    self.alert_targets_in(entry.get_ref(), &format!("{path}[{i}]"));
+                }
             }
+            _ => {}
         }
     }
 
@@ -1745,7 +1771,7 @@ fn kind_left(name: &str) -> Result<Left, String> {
 }
 
 /// GB with one decimal: the computed need.
-fn gb1(bytes: u64) -> String {
+pub(crate) fn gb1(bytes: u64) -> String {
     let tenths = (bytes + GB / 20) / (GB / 10);
     format!("{}.{}", tenths / 10, tenths % 10)
 }
