@@ -119,7 +119,7 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (kind, pubkey, created_at, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
-         min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 0,
+         min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
          storage_policy = 'record';
@@ -245,7 +245,7 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
 ORDER BY (created_at, id, relay, method, src)
 PRIMARY KEY (created_at, id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
-         min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 0,
+         min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
          storage_policy = 'record';
@@ -366,7 +366,7 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (created_at, id, relay, at)       -- same head as sightings: read together
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
-         min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 0,
+         min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1, storage_policy = 'record';
 ```
 
@@ -1319,7 +1319,7 @@ The month is the unit of compaction, of `prune` by date, of `keep` and of a move
 
 A block of random events touches many partitions: up to 135 for one 1 M-row block of the test corpus (measured). Bulk inserts set `max_partitions_per_insert_block = 0`. The limits on cold parts per epoch are in [flow.md#path](flow.md#path).
 
-**The largest partition.** A compaction or a prune rewrite of a partition needs about its size free, so the disk guard `disk_free_min = "auto"` is computed from the largest record partition ([flow.md#disk](flow.md#disk)). `maintain` reads it each day:
+**The largest partition.** A compaction or a prune rewrite of a partition needs about its size free (up to 1.34 × measured at full density, [#compaction](#compaction)), so the disk guard `disk_free_min = "auto"` is computed from the largest record partition ([flow.md#disk](flow.md#disk)). `maintain` reads it each day:
 
 ```sql
 SELECT max(b) FROM (
@@ -1335,13 +1335,13 @@ SELECT max(b) FROM (
 | `events`, a month of 300 M events at the default levels | 300 M | about 85 GB (estimate: 282 B × 300 M) |
 | `events`, a month of 300 M events, heavy bodies, every kind `full` | 300 M | about 345 GB (estimate: 1,150 B × 300 M) |
 | `sightings`, a month of 300 M events | 2.9 G to 6.9 G | about 19 to 46 GB (estimate: 64.2 to 153 B × 300 M) |
-| `events`, the full-density month: 433 M events, every kind `full`, test corpus bodies | 433,256,487 | 195.9 GB = 182.4 GiB in one part after `OPTIMIZE` (measured, merged); 191.7 GiB in 54 parts before (measured) |
-| `sightings`, the same month, one row per address, live millisecond times | 9,999,752,306 | 52.5 GB = 48.9 GiB (measured, merged) |
+| `events`, the full-density month: 434 M events, every kind `full`, test corpus bodies | 434,401,737 | 195.9 GB = 182.4 GiB in one part after `OPTIMIZE` (measured, merged); 191.7 GiB in 54 parts before (measured) |
+| `sightings`, the same month, one row per address, live millisecond times | 10,026,331,550 | 52.5 GB = 48.9 GiB (measured, merged) |
 
 The engine merges in the background only up to `max_bytes_to_merge_at_max_space_in_pool` (150 GiB, the 26.8 default, measured). A month in the base case stays below the limit (433 M events × 282 B = 114 GiB, estimate). A month with every kind `full` at full density does not: 182.4 GiB merged (measured), and a heavy month is 345 GB = 321 GiB (estimate). Such a month stays in several parts. What the engine does with it (measured on the full-density month, #523):
 
 - Background merges stop at parts that fit the limit together: after the bulk fill, 4 parts (119.2, 54.5, 6.6 and 2.7 GiB); after 30 minutes of writes at 10 × live, 13 parts.
-- The forced merge of a quiet month keeps the limit (`enable_max_bytes_limit_for_min_age_to_force_merge = 1`, the 26.8 default; engine source, `MergeTreeDataMergerMutator.cpp`). With `min_age_to_force_merge_on_partition_only = 1` it merges only a whole partition, so a month above the limit never gets one: 13 parts stayed 13 for 25 min with the age lowered to 300 s, and three small parts stayed beside the large one for two days. With `min_age_to_force_merge_on_partition_only = 0`, which the record tables name, it merges every range of old parts that fits the limit: the three small parts became one within 6 min, and the 182.4 GiB part was not touched (measured). A month below the limit still ends in one part.
+- The forced merge of a quiet month keeps the limit (`enable_max_bytes_limit_for_min_age_to_force_merge = 1`, the 26.8 default; engine source, `MergeTreeDataMergerMutator.cpp`). With `min_age_to_force_merge_on_partition_only = 1`, which the record tables name, it merges only a whole partition, so a month above the limit never gets it: 13 parts stayed 13 for 25 min with the age lowered to 300 s (measured). The value `0` would merge any range of old parts that fits the limit (three small parts beside the 182.4 GiB part became one within 6 min, measured), but on a month below the limit it also rewrites the whole month for each late part, 30 days after the part lands (measured at small size on 26.8.59.11): with the weekly audit of v0.5, that is the weekly rewrite that [#compaction](#compaction) rejects. So the tables keep `1`, and a month above the limit is left to maintain's harm rule.
 - `OPTIMIZE ... FINAL` ignores the limit: 13 parts became 1 part of 182.4 GiB in 1,985 s, with 1.07 × the partition free at the peak ([#compaction](#compaction)).
 
 Several parts cost little up to 30 parts. On the full-density month, warm p50 at 1, 10, 30 and 100 parts: relays of one event 3.1, 3.9, 4.7, 6.8 ms; event by id 8.5, 10.1, 11.6, 14.5 ms; latest kind 0 of a pubkey 3.7, 4.5, 6.2, 11.9 ms; `tags` only 2.2, 2.3, 2.3, 28.2 ms; `REPLACE PARTITION` of the month 18, 45, 119, 361 ms (measured). `FINAL` is cheap only on one part: one day of sightings with `FINAL` took 85 ms on 1 part and 2.5 to 2.6 s at 10 to 100 parts (measured). maintain's harm rule (`OPTIMIZE` above 30 parts, [#compaction](#compaction)) keeps a month out of the costly range. So the partition is the month, and it stays the month: half a month would still be 160.6 GiB in the heavy case, and a week crosses the month border that `prune --before`, `keep` and a move by age use. A higher merge limit is not used: it buys about 0.2 ms per lookup (3.1 ms on 1 part, 3.3 ms on 4 parts) and makes every late part of a quiet month cost a rewrite of the whole month, 33 min of disk at full density.
@@ -1409,7 +1409,7 @@ Collection is at least once ([flow.md#epoch](flow.md#epoch)). A crash, a retry o
 
 **Rule: compact on harm, not on age.** Two mechanisms:
 
-1. **The engine merges a quiet month by itself.** `events`, `sightings` and `transitions` set `min_age_to_force_merge_seconds = 2592000` (30 days, start value), `min_age_to_force_merge_on_partition_only = 0` and `enable_max_bytes_limit_for_min_age_to_force_merge = 1`: parts older than 30 days are merged together as far as the engine's merge size limit allows ([#partitions](#partitions)). A quiet month below the limit becomes one part; a month above it becomes one large part and one part of the rest (measured on the full-density month). No job and no schedule.
+1. **The engine merges a quiet month by itself.** `events`, `sightings` and `transitions` set `min_age_to_force_merge_seconds = 2592000` (30 days, start value), `min_age_to_force_merge_on_partition_only = 1` and `enable_max_bytes_limit_for_min_age_to_force_merge = 1`: once every part of a partition is older than 30 days, the engine merges the partition, within its own merge size limit ([#partitions](#partitions)). A month above the limit never gets this merge (measured on the full-density month); the harm rule below covers it. No job and no schedule.
 2. **`maintain` runs `OPTIMIZE TABLE ... PARTITION ... FINAL` only on harm.** Once a day, at the hour for heavy jobs, on each partition of `events`, `sightings` and `transitions` that meets one of these (start values):
    - more than 30 active parts (also a month above the merge limit: `OPTIMIZE ... FINAL` is not bound by it and makes one part; 1,985 s and 1.07 × the partition free for the full-density month, measured);
    - known repeated rows above 5% of the partition's rows: the writer adds, in the epoch transaction, the rows it knows to repeat a stored key (every row of an epoch replayed after a crash, a body of an id it found stored, a `req` page of a window already covered) to `repeats.rows` for that partition;
@@ -1417,7 +1417,7 @@ Collection is at least once ([flow.md#epoch](flow.md#epoch)). A crash, a retry o
 
    Both counters are reset when the partition is compacted.
 
-Order: the partition with the most harm first (a pruned partition counts as harm above any repeat share); one partition at a time per table; only when free disk minus the size of the partition stays above the history guard (an `OPTIMIZE` needs about the size of the partition free: 1.07 × measured on the full-density month); never under the history guard ([flow.md#disk](flow.md#disk)). The current month is left to background merges.
+Order: the partition with the most harm first (a pruned partition counts as harm above any repeat share); one partition at a time per table; only when free disk minus 1.4 × the size of the partition stays above the history guard (an `OPTIMIZE` took up to 1.34 × the size of the partition free on the full-density month: 1.07 × for `events`, 1.34 × for `sightings`, measured; so the check reserves 1.4 × the partition size); never under the history guard ([flow.md#disk](flow.md#disk)). The current month is left to background merges.
 
 A trickle of late rows into old months (audit `neg` sightings, late bodies) adds a few small parts and repeats nothing, so it triggers no rule. From v0.5 the audit writes into old months every week, so a month seldom stays quiet for 30 days and the forced merge seldom runs; the harm rules cover what it leaves, and a few parts cost little. Why not a daily rewrite of each partition that got rows: from v0.5 the audit writes into every old month every week, so that rule would rewrite the whole record each week (5.3 to 13.2 TB at 10 G events, 270 to 690 TB written a year, estimate) for no gain in correctness. ClickHouse documents `OPTIMIZE ... FINAL` as an administration tool, not a daily operation.
 
@@ -1591,7 +1591,7 @@ The configuration file never deletes. `bigbrotr prune` deletes; its grammar is i
 
 Every form with a lightweight delete sets `repeats.pruned_at` for each partition it touched, so the next daily compaction rewrites them ([#compaction](#compaction)).
 
-<a id="drop-limits"></a>**The engine's drop limits.** ClickHouse refuses to remove a partition or a table above 50 GB (`max_partition_size_to_drop`, `max_table_size_to_drop`, the 26.8 defaults; error `TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT`). A full-density month is 196 GB, and the refusal covers `DROP PARTITION`, `REPLACE PARTITION` over a stored partition, `TRUNCATE` and `DROP TABLE` (measured on that month, #523). So every such statement that bigbrotr runs (prune and `keep` by month, the provenance prune, the rebuilds and the month replace of [statistics.md#rebuild](statistics.md#rebuild)) ends with `SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0`. The server keeps its defaults, so the limit still protects a person at the SQL prompt. Test `prune::drops_pass_engine_limits`: with both limits set to 1 byte in the profile of the test user, `prune --before`, a locator rebuild and a month replace succeed.
+<a id="drop-limits"></a>**The engine's drop limits.** ClickHouse refuses to remove a partition or a table above 50 GB (`max_partition_size_to_drop`, `max_table_size_to_drop`, the 26.8 defaults; error `TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT`). A full-density month is 196 GB, and the refusal covers `DROP PARTITION`, `REPLACE PARTITION` over a stored partition, `TRUNCATE` and `DROP TABLE` (measured on that month, #523). A base-case month (about 85 GB) passes the limit too. `DROP DATABASE` is refused the same way (measured at small size with a 1-byte limit). So every such statement that bigbrotr runs (prune and `keep` by month, the provenance prune, the rebuilds and the month replace of [statistics.md#rebuild](statistics.md#rebuild), the `TRUNCATE` of `absence_pairs`, the drop of old `rank` partitions, the clean-up of `backup verify` in [deploy.md#backup-verify](deploy.md#backup-verify)) ends with `SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0`. The server keeps its defaults, so the limit still protects a person at the SQL prompt. Test `prune::drops_pass_engine_limits`: with both limits set to 1 byte in the profile of the test user, `prune --before`, a locator rebuild, a month replace and a `backup verify` succeed.
 
 <a id="prune-restart"></a>**Restart after a crash.** `prune` and `keep` are restartable: a crash in the middle never leaves the record in a state that the next start does not finish. One action runs at a time, under the PostgreSQL advisory lock `prune`, which its session holds; a crash frees it. Every form takes the same steps, in this order:
 
@@ -1796,8 +1796,8 @@ Measured on the test corpus in this DDL, after `OPTIMIZE FINAL`, on the developm
 | statistics, first set (v0.4) | | 6.80 GB | 40.6 B |
 | statistics, second set (v0.5) | | 0.02 GB | 0.1 B |
 | **Record (`events` + address `sightings`), as imported** | | **86.5 GB** | **516.4 B** |
-| `events`, full-density month (every kind `full`, synthetic copies of the test corpus, one part) | 433,256,487 | 195.9 GB | 450.9 B |
-| `sightings`, the same month, one row per address, live millisecond times, one part | 9,999,752,306 | 52.5 GB | 120.7 B (5.23 B/row × 23.08) |
+| `events`, full-density month (every kind `full`, synthetic copies of the test corpus, one part) | 434,401,737 | 195.9 GB | 450.9 B |
+| `sightings`, the same month, one row per address, live millisecond times, one part | 10,026,331,550 | 52.5 GB | 120.7 B (5.23 B/row × 23.08) |
 | locators of the same month: `tags`, `id_index`, `by_arrival`, `by_time`, `by_author` | | 39.1 GB | 38.3, 15.4, 13.1, 11.5, 11.5 B |
 
 The same test corpus is 111 GB as Parquet with URL strings (663 B per event). 9.69 sightings per event count canonical relays; 23.08 count addresses. The `src` column adds about 0.0007 B per row (measured, infra probe M9a). The test corpus content is short (539 B raw per event); newer data may have more, which changes the `events` bytes, not the `sightings` bytes. At the default levels (`encrypted = "lean"`) the test corpus `events` would take about 282 B per event (estimate, [#kind-groups](#kind-groups)). The full-density rows (#523) confirm `events` within 1% (450.9 against 447.1 B); before the merge the same month took 475.1 B per event in 54 parts.
