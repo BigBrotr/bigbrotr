@@ -30,11 +30,11 @@ Steps:
    `rtt-write`, or `c` tag of a check that did not run (write, stored, retained, net, geo).
 4. Send. A fresh key signs the event, with a NIP-40 `expiration` of 1 h. It goes to each relay once (a relay that
    did not open gets one more try after RETRY_S); then a read back by id on a new connection (a second try after
-   RETRY_S for a relay that stores late). The event is signed just before the first send, so its `expiration` does
+   RETRY_S for a relay that stores late; a second read that did not happen keeps the first state). The event is signed just before the first send, so its `expiration` does
    not depend on how long the checks took. DIR/event.json is written before the first send, and a DIR that holds it
    is refused. DIR/sent.tsv (each answer with the relay's text), DIR/result.tsv: served is yes, no (the relay
-   answered without the event) or fault (the read back did not happen: no connection, no upgrade, neither the
-   event nor an EOSE).
+   answered without the event: an EOSE or a CLOSED) or fault (the read back did not happen: no connection, no
+   upgrade, no event, no EOSE and no CLOSED).
 
 Relay URLs are kept in one form (canon()): lower case host without a trailing dot, no default port, no trailing
 slash. So one relay is one candidate and gets the event once.
@@ -122,26 +122,27 @@ async def messages(sock, seconds):
             yield m
 
 async def req(sock, flt, seconds=TIMEOUT):
-    """One REQ to its EOSE: the events (those with an id and a created_at) and whether the EOSE came."""
+    """One REQ to its end: the events (those with an id and a created_at) and how it ended: "EOSE", "CLOSED" (the
+    relay refused the REQ: an answer, but not a complete one) or None (no end in `seconds`)."""
     sock.send(json.dumps(["REQ", "p", flt]))
-    got, eose = [], False
+    got, end = [], None
     async for m in messages(sock, seconds):
         if m[0] == "EVENT" and len(m) >= 3 and isinstance(m[2], dict) and isinstance(m[2].get("id"), str) and type(m[2].get("created_at")) is int:
             got.append(m[2])
         elif m[0] in ("EOSE", "CLOSED"):
-            eose = m[0] == "EOSE"
+            end = m[0]
             break
     sock.send(json.dumps(["CLOSE", "p"]))
-    return got, eose
+    return got, end
 
 async def fetch(url, flt):
     """The valid events of one REQ on a new connection; None when the REQ got no answer (no connection, no upgrade,
-    neither an event nor an EOSE): that is not an empty answer."""
+    no event, no EOSE and no CLOSED): that is not an empty answer."""
     sock = None
     try:
         sock = await Conn().open(url)
-        got, eose = await req(sock, flt)
-        return [e for e in got if valid(e)] if eose or got else None
+        got, end = await req(sock, flt)
+        return [e for e in got if valid(e)] if end or got else None
     except FAULTS:
         return None
     finally:
@@ -202,14 +203,14 @@ async def walk(url, since, gate):
             sock = await Conn().open(url)
             t0 = time.monotonic()
             for _ in range(PAGES):
-                got, eose = await req(sock, {"kinds": [30166], "since": since, "until": until, "limit": PAGE}, 60)
+                got, end_msg = await req(sock, {"kinds": [30166], "since": since, "until": until, "limit": PAGE}, 60)
                 new = [e for e in got if e.get("kind") == 30166 and e["created_at"] >= since and e["id"] not in ids]
                 ids.update(e["id"] for e in new)
                 keys.update(str(e.get("pubkey")) for e in new)
                 for e in new:
                     note(seen, e)
                 if not new or time.monotonic() - t0 > WALK_S:
-                    end = "all" if eose and not new else "partial" if not new else "time"
+                    end = "all" if end_msg == "EOSE" and not new else "partial" if not new else "time"
                     break
                 until = min(e["created_at"] for e in new)
         except FAULTS:
@@ -362,8 +363,18 @@ async def send(url, e):
     finally:
         sock.close()
 
+async def read_back(urls, accepted, e, wait=RETRY_S):
+    """url -> served(): one read on each relay, then after `wait` s a second read on each relay that accepted the
+    event and did not serve it (it can store late). A second read that did not happen keeps the first state."""
+    back = dict(zip(urls, await asyncio.gather(*(served(u, e) for u in urls))))
+    late = [u for u in urls if accepted[u] and back[u] != "yes"]
+    if late:
+        await asyncio.sleep(wait)
+        back.update((u, b) for u, b in zip(late, await asyncio.gather(*(served(u, e) for u in late))) if b != "fault")
+    return back
+
 async def served(url, e):
-    """yes, no (the relay answered without the event) or fault (the read back did not happen)."""
+    """yes, no (the relay answered without the event: an EOSE or a CLOSED) or fault (the read back did not happen)."""
     got = await fetch(url, {"ids": [e["id"]]})
     return "fault" if got is None else "yes" if any(x == e for x in got) else "no"
 
@@ -407,11 +418,7 @@ async def run(out, dry):
         await asyncio.sleep(RETRY_S)
         answers.update(zip(closed, await asyncio.gather(*(send(u, e) for u in closed))))
     save("sent.tsv", ("%s\t%s\t%s\t%s" % (u, answers[u][0], answers[u][1], json.dumps(answers[u][2])) for u in urls))
-    back = dict(zip(urls, await asyncio.gather(*(served(u, e) for u in urls))))
-    late = [u for u in urls if answers[u][0] and back[u] != "yes"]
-    if late:
-        await asyncio.sleep(RETRY_S)
-        back.update(zip(late, await asyncio.gather(*(served(u, e) for u in late))))
+    back = await read_back(urls, {u: answers[u][0] for u in urls}, e)
     save("result.tsv", ("%s\t%s\t%s\t%s" % (u, answers[u][0], answers[u][1], back[u]) for u in urls))
     for u in urls:
         ok, why = answers[u][:2]
@@ -479,32 +486,38 @@ def self_test():
         assert not spent(d)
         open(os.path.join(d, "event.json"), "w").close()
         assert spent(d)
-    # A read back that did not happen is "fault", not "no": fake relays on 127.0.0.1.
-    states = asyncio.run(read_backs())
-    assert states == ("yes", "no", "fault", "fault", "fault"), states
+    # A read back that did not happen is "fault", not "no"; a CLOSED is an answer without the event: "no". A second
+    # read that fails keeps the state of the first. Fake relays on 127.0.0.1.
+    states, late = asyncio.run(read_backs())
+    assert states == ("yes", "no", "no", "fault", "fault", "fault"), states
+    assert late == {"once": "no", "event": "yes", "503": "fault"}, late
     print("self-test ok: the builder (full, bare, the size of example 1, signed at send time), the timeout orders, the write relays, "
           "the feed notes, the ranking, the one form of a URL, the prefixes, the spent DIR, the read-back states")
 
 async def read_backs():
-    """served() against five fake relays: one returns the event, one only EOSE, one answers HTTP 503, one closes
-    after the REQ, one refuses the connection."""
+    """served() against six fake relays: one returns the event, one only EOSE, one CLOSED, one answers HTTP 503, one
+    closes after the REQ, one refuses the connection. Then read_back() of three relays that accepted the event: one
+    answers EOSE once and HTTP 503 after, the event relay and the 503 relay."""
     e = build({"url": "ws://127.0.0.1", "at": int(time.time()), "open_ms": 1, "read_ms": None, "auth": False, "nip11": None}, newkey())
     def frame(m):
         """A server frame: final, text, not masked."""
         data = json.dumps(m).encode()
         return (bytes([0x81, len(data)]) if len(data) < 126 else bytes([0x81, 126]) + len(data).to_bytes(2, "big")) + data
     def relay(answer):
+        reads = []
         async def serve(r, w):
             try:
                 await r.readuntil(b"\r\n\r\n")
-                if answer == "503":
+                reads.append(1)
+                if answer == "503" or answer == "once" and len(reads) > 1:
                     w.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
                     return await w.drain()
                 w.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
                 sock = Socket()
                 sock.r, sock.w = r, w
                 sub = json.loads(await sock.recv())[1]
-                for m in ([["EVENT", sub, e]] if answer == "event" else []) + ([["EOSE", sub]] if answer != "close" else []):
+                end = [["CLOSED", sub, "blocked: no"]] if answer == "closed" else [] if answer == "close" else [["EOSE", sub]]
+                for m in ([["EVENT", sub, e]] if answer == "event" else []) + end:
                     w.write(frame(m))
                 await w.drain()
                 await asyncio.sleep(0.5 if answer != "close" else 0)
@@ -513,14 +526,17 @@ async def read_backs():
             finally:
                 w.close()
         return serve
-    servers = [await asyncio.start_server(relay(a), "127.0.0.1", 0) for a in ("event", "eose", "503", "close")]
-    urls = ["ws://127.0.0.1:%d" % s.sockets[0].getsockname()[1] for s in servers]
+    kinds = ("event", "eose", "closed", "503", "close", "once")
+    servers = [await asyncio.start_server(relay(a), "127.0.0.1", 0) for a in kinds]
+    url = {a: "ws://127.0.0.1:%d" % s.sockets[0].getsockname()[1] for a, s in zip(kinds, servers)}
     closed = socket.socket()
     closed.bind(("127.0.0.1", 0))
-    urls.append("ws://127.0.0.1:%d" % closed.getsockname()[1])
+    url["refused"] = "ws://127.0.0.1:%d" % closed.getsockname()[1]
     closed.close()
     try:
-        return tuple(await asyncio.gather(*(served(u, e) for u in urls)))
+        states = tuple(await asyncio.gather(*(served(url[a], e) for a in ("event", "eose", "closed", "503", "close", "refused"))))
+        late = await read_back([url[a] for a in ("once", "event", "503")], dict.fromkeys(url.values(), True), e, 0)
+        return states, {a: late[url[a]] for a in ("once", "event", "503")}
     finally:
         for s in servers:
             s.close()
