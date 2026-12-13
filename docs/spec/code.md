@@ -748,10 +748,13 @@ let net = replay::Server::spawn(replay::Config {
     hostile: vec![ Hostile::Flood { months: 242, per_s: 5_000 }, Hostile::Huge { bytes: 64 << 20 },
                    Hostile::BadSigs { per_s: 10_000 }, Hostile::ForgedCopy, Hostile::Slow { bytes_per_s: 1 },
                    Hostile::SameSecond { events: 600 }, Hostile::Advertise { ids: 1_000_000, serve: false },
-                   Hostile::Malformed, Hostile::NoPong, Hostile::Refuse { status: 429, retry_after_s: 120 },
+                   Hostile::Malformed, Hostile::NoPong,
+                   Hostile::Refuse(Refusal::Upgrade { status: 429, retry_after_s: Some(120), challenge: false }),
                    Hostile::DropWhenUnread { buffer: 16_384 }, Hostile::EmptyAnswer, Hostile::HideFromSet ],
 }).await;
 ```
+
+Relay `relays + j` plays `hostile[j]`, after the normal relays. `Refuse` takes one answer of the refused class (`Refusal`): `Upgrade` (an HTTP status with or without `Retry-After` and `cf-mitigated: challenge`), `RateLimited` (`CLOSED rate-limited:` above a count of requests a minute) or `Notice` (a rate `NOTICE`, no other answer).
 
 | Hostile relay | What it does | Expected behaviour | Release |
 |---|---|---|---|
