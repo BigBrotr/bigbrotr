@@ -51,8 +51,10 @@
 #   after its last. For each stretch of at least 3,600 s, the bytes of the req and neg sessions inside it (each ended
 #   session's bytes spread evenly over its time from started to ended) / its length >= 0.9 x `[resources] bandwidth`
 #   of the staging bigbrotr.toml (default "5MB/s", docs/spec/config.md), or else every sample of the stretch has a
-#   bottleneck that is a stage (not none, not bandwidth). When the samples with work left add up to 3,600 s or more
-#   and no stretch is judged, the row fails: it cannot be judged;
+#   bottleneck that is a stage (not none, not bandwidth). A session still open at the check has no final bytes, so
+#   each stretch is cut at the start of the oldest req or neg session still open (status `open`, FINAL), and only the
+#   part before that is judged. When the samples with work left add up to 3,600 s or more and no stretch is judged,
+#   the row fails: it cannot be judged;
 # - reported: the shares of refused and inconsistent sessions and the broad-filter flags per family, `sessions` bytes
 #   per day (as v1.0-run72h.sh).
 # Row 3 (the census part, census.md#exit-tests):
@@ -306,10 +308,14 @@ bps=$(echo "$bw" | awk '{ v = $0 + 0; u = $0; sub(/^[0-9.]+ */, "", u); sub(/\/s
 ch "$DIR" "SELECT toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(ended), bytes
   FROM bigbrotr.sessions FINAL WHERE method IN ('req', 'neg') AND status != 'open' AND ended >= $S
     AND started < $S + INTERVAL $RUN_S SECOND FORMAT TSV" > "$RUN_LOG/history-sessions.tsv" || fail "the history sessions cannot be read"
+cut=$(ch "$DIR" "SELECT if(count() = 0, 0, toUnixTimestamp64Milli(min(started))) FROM bigbrotr.sessions FINAL
+  WHERE method IN ('req', 'neg') AND status = 'open' AND started < $S + INTERVAL $RUN_S SECOND") \
+  || fail "the open history sessions cannot be read"
 echo "history against bandwidth $bw ($bps B/s), per stretch of at least 3,600 s with history work left in every sample:"
-python3 - "$start" "$RUN_S" "$bps" "$RUN_LOG/status.tsv" "$RUN_LOG/history-sessions.tsv" <<'EOF' || fail "history under 90% of bandwidth while work was left and roles.collect.bottleneck named no stage, or the row cannot be judged"
+python3 - "$start" "$RUN_S" "$bps" "$RUN_LOG/status.tsv" "$RUN_LOG/history-sessions.tsv" "$cut" <<'EOF' || fail "history under 90% of bandwidth while work was left and roles.collect.bottleneck named no stage, or the row cannot be judged"
 import sys
 t0, run, bps = int(sys.argv[1]) // 1000, int(sys.argv[2]), int(sys.argv[3])
+cut = int(sys.argv[6]) // 1000 if int(sys.argv[6]) > 0 else None   # start of the oldest history session still open
 samples, miss = [], 0
 for line in open(sys.argv[4]):
     f = line.split()
@@ -346,12 +352,15 @@ for t, left, named in samples:
         cur = [t, t, named] if left else None
 if cur is not None: stretches.append(cur)
 left_s = sum(b + 60 - a for a, b, _ in stretches)
+if cut is not None:
+    print("  the oldest req or neg session still open started at +%d s: stretches are judged only before it" % (cut - t0))
 judged = bad = 0
 for a, b, named in stretches:
-    n = b + 60 - a
+    e = b + 60 if cut is None else min(b + 60, cut)
+    n = e - a
     if n < 3600: continue
     judged += 1
-    r = bytes_in(a, b + 60) / n
+    r = bytes_in(a, e) / n
     ok = r >= 0.9 * bps or named
     if not ok or judged <= 20:
         print("  stretch from +%d s, %d s: %.2f MB/s, %.0f%% of bandwidth%s" % (a - t0, n, r / 1e6, 100 * r / bps,
@@ -359,7 +368,8 @@ for a, b, named in stretches:
     bad += not ok
 print("  %d stretches with work left (%d s in all), %d judged, %d fail" % (len(stretches), left_s, judged, bad))
 if left_s >= 3600 and not judged:
-    print("  work was left for %d s, but in no stretch of 3,600 s or more: the row cannot be judged" % left_s)
+    print("  work was left for %d s, but in no stretch of 3,600 s or more%s: the row cannot be judged" % (
+        left_s, "" if cut is None else " before the oldest open session"))
     sys.exit(1)
 sys.exit(1 if bad else 0)
 EOF
