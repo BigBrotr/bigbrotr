@@ -1,0 +1,245 @@
+//! Byte permits (docs/spec/flow.md#permits): every byte between a socket and a confirmed epoch holds a permit from a
+//! pool, and a dropped permit gives its bytes back. Three pools: live (reserved, history never takes from it), history
+//! (its level is the credit, between 0 and its cap) and the shared message pool for live frames above the socket
+//! reserve. No I/O and no async runtime: a waiting caller registers a `std::task::Waker`.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
+
+/// The pool a permit comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PoolKind {
+    Live,
+    History,
+    Message,
+}
+
+/// The three pools of one process. Clones share the same pools.
+#[derive(Clone, Debug)]
+pub struct Pool {
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Debug)]
+struct State {
+    live: Room,
+    history: Room,
+    message: Room,
+    /// The level of the history pool, at most `history.size`. 0 after every start; only the governor raises it.
+    credit: u64,
+}
+
+#[derive(Debug)]
+struct Room {
+    size: u64,
+    used: u64,
+    /// The tasks that wait for bytes of this pool. All are woken when bytes come back: each polls again and takes
+    /// what fits, so no waiter depends on the order of the others.
+    waiters: Vec<Waker>,
+}
+
+impl Room {
+    fn new(size: u64) -> Self {
+        Self {
+            size,
+            used: 0,
+            waiters: Vec::new(),
+        }
+    }
+}
+
+impl State {
+    fn room(&mut self, kind: PoolKind) -> &mut Room {
+        match kind {
+            PoolKind::Live => &mut self.live,
+            PoolKind::History => &mut self.history,
+            PoolKind::Message => &mut self.message,
+        }
+    }
+
+    /// The most bytes in use after a take: the credit for history, the size for the others.
+    fn limit(&self, kind: PoolKind) -> u64 {
+        match kind {
+            PoolKind::Live => self.live.size,
+            PoolKind::History => self.credit,
+            PoolKind::Message => self.message.size,
+        }
+    }
+
+    fn try_add(&mut self, kind: PoolKind, bytes: u64) -> bool {
+        let limit = self.limit(kind);
+        let room = self.room(kind);
+        match room.used.checked_add(bytes) {
+            Some(used) if used <= limit => {
+                room.used = used;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns the bytes and hands back the waiters to wake once the lock is released.
+    fn give_back(&mut self, kind: PoolKind, bytes: u64) -> Vec<Waker> {
+        let room = self.room(kind);
+        // A permit gives back at most what it took, so `used` never goes below zero.
+        room.used = room.used.saturating_sub(bytes);
+        if bytes == 0 {
+            return Vec::new();
+        }
+        std::mem::take(&mut room.waiters)
+    }
+}
+
+fn wake(waiters: Vec<Waker>) {
+    for waker in waiters {
+        waker.wake();
+    }
+}
+
+impl Pool {
+    /// The three pools, in bytes. The history credit starts at 0 (docs/spec/flow.md#permits).
+    pub fn new(live: u64, history_cap: u64, message: u64) -> Self {
+        let state = State {
+            live: Room::new(live),
+            history: Room::new(history_cap),
+            message: Room::new(message),
+            credit: 0,
+        };
+        Self {
+            state: Arc::new(Mutex::new(state)),
+        }
+    }
+
+    // No code path panics while it holds the lock, so a poisoned lock still holds consistent numbers.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A permit for `bytes` from `kind`, or `None` when the pool (for history: the credit) has no room now.
+    pub fn try_take(&self, kind: PoolKind, bytes: u64) -> Option<Permit> {
+        self.lock().try_add(kind, bytes).then(|| Permit {
+            pool: self.clone(),
+            kind,
+            bytes,
+        })
+    }
+
+    /// As `try_take`, but a caller without room registers its waker and is woken when bytes come back or the
+    /// credit rises. `Ready(None)`: the request is larger than the whole pool (for history: its cap) and never fits.
+    pub fn poll_take(
+        &self,
+        kind: PoolKind,
+        bytes: u64,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Permit>> {
+        let mut state = self.lock();
+        if bytes > state.room(kind).size {
+            return Poll::Ready(None);
+        }
+        if state.try_add(kind, bytes) {
+            return Poll::Ready(Some(Permit {
+                pool: self.clone(),
+                kind,
+                bytes,
+            }));
+        }
+        let waiters = &mut state.room(kind).waiters;
+        if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
+            waiters.push(cx.waker().clone());
+        }
+        Poll::Pending
+    }
+
+    /// The bytes held by the permits of `kind`.
+    pub fn in_use(&self, kind: PoolKind) -> u64 {
+        self.lock().room(kind).used
+    }
+
+    /// The size of `kind`; for history, its cap.
+    pub fn size(&self, kind: PoolKind) -> u64 {
+        self.lock().room(kind).size
+    }
+
+    /// The handle of the governor on the history credit.
+    pub fn credit(&self) -> Credit {
+        Credit { pool: self.clone() }
+    }
+}
+
+/// Bytes taken from one pool. Dropping it gives them back and wakes the waiters of that pool.
+#[derive(Debug)]
+#[must_use = "a dropped permit gives its bytes back at once"]
+pub struct Permit {
+    pool: Pool,
+    kind: PoolKind,
+    bytes: u64,
+}
+
+impl Permit {
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn kind(&self) -> PoolKind {
+        self.kind
+    }
+
+    /// After admission: keep only `bytes` (the kept row) and give the rest back. A larger value changes nothing.
+    pub fn shrink_to(&mut self, bytes: u64) {
+        if bytes >= self.bytes {
+            return;
+        }
+        let extra = self.bytes - bytes;
+        self.bytes = bytes;
+        let waiters = self.pool.lock().give_back(self.kind, extra);
+        wake(waiters);
+    }
+
+    /// A top-up of `bytes` from the same pool, under the same rule as a take; `false` leaves the permit as it was.
+    pub fn try_grow(&mut self, bytes: u64) -> bool {
+        let Some(total) = self.bytes.checked_add(bytes) else {
+            return false;
+        };
+        if !self.pool.lock().try_add(self.kind, bytes) {
+            return false;
+        }
+        self.bytes = total;
+        true
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let waiters = self.pool.lock().give_back(self.kind, self.bytes);
+        wake(waiters);
+    }
+}
+
+/// The level of the history pool. The governor sets it every 10 s (docs/spec/flow.md#governor).
+#[derive(Clone, Debug)]
+pub struct Credit {
+    pool: Pool,
+}
+
+impl Credit {
+    /// Sets the credit, clamped to the history cap, and returns the value set. A credit below the bytes in flight
+    /// blocks new history takes and top-ups; it never revokes a permit. A rise wakes the waiting history takes.
+    pub fn set(&self, bytes: u64) -> u64 {
+        let mut state = self.pool.lock();
+        let credit = bytes.min(state.history.size);
+        let raised = credit > state.credit;
+        state.credit = credit;
+        let waiters = if raised {
+            std::mem::take(&mut state.history.waiters)
+        } else {
+            Vec::new()
+        };
+        drop(state);
+        wake(waiters);
+        credit
+    }
+
+    pub fn get(&self) -> u64 {
+        self.pool.lock().credit
+    }
+}

@@ -1,0 +1,455 @@
+//! The paged REQ walk of one history window (docs/spec/collect.md#req-walk), a pure state machine: it names each next
+//! request from the pages received and ends with the window that the session may write. The actor sends what `next`
+//! names and feeds back what the relay answered; silence timing, permits and the request ceiling (rules 6 to 8) stay
+//! in the actor. NIP-67 `EOSE` hints are not read (rule 11).
+
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::mem;
+
+use bigbrotr_core::{EventId, Kind};
+
+/// Pages between two spot checks of the walked stretch (docs/spec/collect.md#spot-checks, start value).
+pub const CHECK_EVERY: u32 = 100;
+
+/// A window of `created_at`, `[from, to)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub from: u64,
+    pub to: u64,
+}
+
+/// One NIP-01 filter. `since` and `until` are both included; `kinds: None` asks every kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filter {
+    pub since: u64,
+    pub until: u64,
+    pub kinds: Option<Vec<Kind>>,
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The next `REQ` of the history subscription: it replaces the one before.
+    Request(Filter),
+    /// The spot check of the missing known ids of `stretch` (docs/spec/collect.md#spot-checks), then `on_check`.
+    /// The ids of the `saturated` seconds are left out: the walk claims nothing there.
+    Check {
+        stretch: Window,
+        saturated: Vec<u64>,
+    },
+    Done(Outcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckResult {
+    /// No sampled id was served, or there was nothing to sample.
+    Passed,
+    /// A missing known id was served by id: the walk's claim of absence is false.
+    Served,
+}
+
+/// The status of the session row (docs/spec/collect.md#sessions) that a walk can end with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Interrupted,
+    Saturated,
+    Refused,
+    RefusedAuth,
+    Violation,
+    Budget,
+    Inconsistent,
+}
+
+/// A second with at least a page of events that the walk could not read whole (filter key `saturated`). `kinds`: the
+/// kinds that still filled a page alone. The whole second is a gap: in a walk over every kind, the kinds that were
+/// on no page cannot be asked (NIP-01 has no negation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gap {
+    pub second: u64,
+    pub kinds: Vec<Kind>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub status: Status,
+    /// `[t_from, t_to)` of the session row: the stretch read and checked; `t_from = t_to` when it covers nothing.
+    pub window: Window,
+    /// The gaps inside `window`, newest first.
+    pub saturated: Vec<Gap>,
+    /// Events outside the asked filter, counted and dropped (rule 9).
+    pub out_of_filter: usize,
+    /// The relay's page when a page showed a cut below the one the walk started with (rule 4).
+    pub page: Option<usize>,
+}
+
+pub struct Walk {
+    window: Window,
+    kinds: Option<Vec<Kind>>,
+    start_page: usize,
+    page: usize,
+    mode: Mode,
+    acc: Acc,
+    /// The ids of the boundary second, the `until` of the request out: asked twice, so they are not new.
+    seen: HashSet<EventId>,
+    /// A short page; a next page with new ids shows that the relay cut there (rule 4).
+    short: Option<Short>,
+    /// `[checked, to)` is read and its last spot check passed.
+    checked: u64,
+    pages_since_check: u32,
+    gaps: Vec<Gap>,
+    out_of_filter: usize,
+}
+
+enum Mode {
+    Walk {
+        until: u64,
+    },
+    Split(Split),
+    Check {
+        stretch: Window,
+        resume: Option<u64>,
+    },
+    End(Status),
+}
+
+/// The requests of one saturated second: one per kind present, then, with a kinds list, its other kinds together.
+struct Split {
+    second: u64,
+    ask: Vec<Kind>,
+    queue: VecDeque<Vec<Kind>>,
+    filled: Vec<Kind>,
+    /// Kinds not asked remain: a walk over every kind.
+    open: bool,
+}
+
+struct Short {
+    count: usize,
+    /// The second that rule 2 took as complete from this page, with the kinds of the page.
+    complete: Option<(u64, BTreeSet<Kind>)>,
+}
+
+/// One page as it arrives, until its `EOSE`.
+#[derive(Default)]
+struct Acc {
+    received: usize,
+    out: usize,
+    new: usize,
+    newest: u64,
+    oldest: Option<u64>,
+    at_oldest: HashSet<EventId>,
+    kinds_at_oldest: BTreeSet<Kind>,
+}
+
+impl Walk {
+    /// A walk of `window` for `kinds` (`None`: every kind) with the relay's `page` (docs/spec/collect.md#class).
+    pub fn new(window: Window, kinds: Option<Vec<Kind>>, page: usize) -> Self {
+        let kinds = kinds.map(|k| k.into_iter().collect::<BTreeSet<_>>().into_iter().collect());
+        let page = page.max(1);
+        let mode = match window.to.checked_sub(1) {
+            Some(until) if window.from < window.to => Mode::Walk { until },
+            _ => Mode::End(Status::Ok),
+        };
+        Self {
+            window,
+            kinds,
+            start_page: page,
+            page,
+            mode,
+            acc: Acc::default(),
+            seen: HashSet::new(),
+            short: None,
+            checked: window.to,
+            pages_since_check: 0,
+            gaps: Vec::new(),
+            out_of_filter: 0,
+        }
+    }
+
+    /// What the actor does next. The same until the next input.
+    pub fn next(&self) -> Step {
+        match &self.mode {
+            Mode::Walk { until } => Step::Request(Filter {
+                since: self.window.from,
+                until: *until,
+                kinds: self.kinds.clone(),
+                limit: self.page,
+            }),
+            Mode::Split(s) => Step::Request(Filter {
+                since: s.second,
+                until: s.second,
+                kinds: Some(s.ask.clone()),
+                limit: self.page,
+            }),
+            Mode::Check { stretch, .. } => Step::Check {
+                stretch: *stretch,
+                saturated: self
+                    .gaps
+                    .iter()
+                    .map(|g| g.second)
+                    .filter(|s| (stretch.from..stretch.to).contains(s))
+                    .collect(),
+            },
+            Mode::End(status) => Step::Done(self.outcome(*status)),
+        }
+    }
+
+    /// Events of the request out, in the order received; `eose`: this call ends the page (rule 3: only `EOSE` does).
+    /// Returns, for each event, whether it is inside the asked filter; the others are counted and must be dropped.
+    pub fn on_page(&mut self, events: &[(EventId, u64, Kind)], eose: bool) -> Vec<bool> {
+        let Step::Request(asked) = self.next() else {
+            return vec![false; events.len()];
+        };
+        let boundary = match self.mode {
+            Mode::Walk { until } => Some(until),
+            _ => None,
+        };
+        let mut keep = Vec::with_capacity(events.len());
+        for &(id, created_at, kind) in events {
+            let inside = (asked.since..=asked.until).contains(&created_at)
+                && asked
+                    .kinds
+                    .as_ref()
+                    .is_none_or(|k| k.binary_search(&kind).is_ok());
+            keep.push(inside);
+            let a = &mut self.acc;
+            a.received += 1;
+            if !inside {
+                a.out += 1;
+                continue;
+            }
+            if boundary != Some(created_at) || !self.seen.contains(&id) {
+                a.new += 1;
+            }
+            if a.oldest.is_none_or(|o| created_at < o) {
+                a.oldest = Some(created_at);
+                a.at_oldest.clear();
+                a.kinds_at_oldest.clear();
+            }
+            if a.oldest == Some(created_at) {
+                a.at_oldest.insert(id);
+                a.kinds_at_oldest.insert(kind);
+            }
+            a.newest = a.newest.max(created_at);
+        }
+        if eose {
+            self.end_page();
+        }
+        keep
+    }
+
+    pub fn on_check(&mut self, result: CheckResult) {
+        if let Mode::Check { stretch, resume } = self.mode {
+            self.mode = match result {
+                CheckResult::Served => Mode::End(Status::Inconsistent),
+                CheckResult::Passed => {
+                    self.checked = stretch.from;
+                    resume.map_or_else(|| Mode::End(self.finished()), |until| Mode::Walk { until })
+                }
+            };
+        }
+    }
+
+    /// The request out got no `EOSE`: 30 s of silence, the socket closed, two missed pongs (rule 8).
+    pub fn on_silence(&mut self) {
+        self.stop(Status::Interrupted);
+    }
+
+    /// `CLOSED` with its machine-readable prefix, the text before the first `:`. A host pause that stops the next
+    /// request is a refusal too: the actor passes `rate-limited` (docs/spec/collect.md#backoff).
+    pub fn on_closed(&mut self, prefix: &str) {
+        self.stop(match prefix {
+            "rate-limited" => Status::Refused,
+            "auth-required" | "restricted" => Status::RefusedAuth,
+            _ => Status::Interrupted,
+        });
+    }
+
+    /// The governor removed the credit, or the monthly cap: the next page cannot go out.
+    pub fn on_budget(&mut self) {
+        self.stop(Status::Budget);
+    }
+
+    fn stop(&mut self, status: Status) {
+        if !matches!(self.mode, Mode::End(_)) {
+            self.mode = Mode::End(status);
+        }
+    }
+
+    fn end_page(&mut self) {
+        let acc = mem::take(&mut self.acc);
+        self.pages_since_check = self.pages_since_check.saturating_add(1);
+        self.out_of_filter += acc.out;
+        if acc.out > acc.received / 100 {
+            self.mode = Mode::End(Status::Violation);
+            return;
+        }
+        match mem::replace(&mut self.mode, Mode::End(Status::Interrupted)) {
+            Mode::Walk { until } => self.walk_page(until, acc),
+            Mode::Split(split) => self.split_page(split, &acc),
+            other => self.mode = other,
+        }
+    }
+
+    fn walk_page(&mut self, until: u64, acc: Acc) {
+        if let Some(short) = self.short.take()
+            && acc.new > 0
+        {
+            self.page = self.page.min(short.count);
+            if let Some((second, kinds)) = short.complete {
+                // The cut shows that the page of that second was full: it is a saturated second. The walk asks it
+                // and then asks again below it, so this page counts only as the measure.
+                self.seen.clear();
+                return self.saturated(second, &kinds);
+            }
+        }
+        let Some(oldest) = acc.oldest else {
+            // An empty page: the end of the walk, once its spot check passes (rule 3).
+            return self.advance(None);
+        };
+        if acc.received >= self.page && oldest == acc.newest {
+            self.seen.clear();
+            return self.saturated(oldest, &acc.kinds_at_oldest);
+        }
+        if acc.new == 0 {
+            // A short page of ids already seen, all at `until`: that second is complete (rule 2), unless the next
+            // page shows a cut.
+            self.seen.clear();
+            self.short = Some(Short {
+                count: acc.received,
+                complete: Some((until, acc.kinds_at_oldest)),
+            });
+            return self.advance(until.checked_sub(1));
+        }
+        if acc.received < self.page {
+            self.short = Some(Short {
+                count: acc.received,
+                complete: None,
+            });
+        }
+        // Rule 2: the oldest second is asked again, and its ids seen so far are not new.
+        if oldest != until {
+            self.seen.clear();
+        }
+        self.seen.extend(acc.at_oldest);
+        self.advance(Some(oldest));
+    }
+
+    /// A full page inside `second` with `present` kinds: the second is asked kind by kind.
+    fn saturated(&mut self, second: u64, present: &BTreeSet<Kind>) {
+        let mut split = Split {
+            second,
+            ask: Vec::new(),
+            queue: VecDeque::new(),
+            filled: Vec::new(),
+            open: false,
+        };
+        split.full(self.kinds.as_deref(), present);
+        self.split_next(split);
+    }
+
+    fn split_page(&mut self, mut split: Split, acc: &Acc) {
+        if acc.received >= self.page {
+            let ask = mem::take(&mut split.ask);
+            split.full(Some(&ask), &acc.kinds_at_oldest);
+        }
+        self.split_next(split);
+    }
+
+    fn split_next(&mut self, mut split: Split) {
+        if let Some(ask) = split.queue.pop_front() {
+            split.ask = ask;
+            self.mode = Mode::Split(split);
+            return;
+        }
+        if split.open || !split.filled.is_empty() {
+            split.filled.sort_unstable();
+            self.gaps.push(Gap {
+                second: split.second,
+                kinds: split.filled,
+            });
+        }
+        self.advance(split.second.checked_sub(1));
+    }
+
+    /// The walk goes on at `until`, or ends at `None` or at an `until` below `since`; a spot check comes first at the
+    /// end and every `CHECK_EVERY` pages.
+    fn advance(&mut self, until: Option<u64>) {
+        let until = until.filter(|u| *u >= self.window.from);
+        // [walked, to) is read now, but for the gaps.
+        let walked = until.map_or(self.window.from, |u| u + 1);
+        let stretch = Window {
+            from: walked,
+            to: self.checked,
+        };
+        self.mode = match until {
+            Some(until) if self.pages_since_check < CHECK_EVERY || stretch.from >= stretch.to => {
+                Mode::Walk { until }
+            }
+            _ if stretch.from >= stretch.to => Mode::End(self.finished()),
+            resume => {
+                self.pages_since_check = 0;
+                Mode::Check { stretch, resume }
+            }
+        };
+    }
+
+    fn finished(&self) -> Status {
+        if self.gaps.is_empty() {
+            Status::Ok
+        } else {
+            Status::Saturated
+        }
+    }
+
+    fn outcome(&self, status: Status) -> Outcome {
+        let from = match status {
+            Status::Ok
+            | Status::Saturated
+            | Status::Interrupted
+            | Status::Refused
+            | Status::Budget => self.checked,
+            Status::RefusedAuth | Status::Violation | Status::Inconsistent => self.window.to,
+        };
+        let window = Window {
+            from: from.min(self.window.to),
+            to: self.window.to,
+        };
+        Outcome {
+            status,
+            window,
+            saturated: self
+                .gaps
+                .iter()
+                .filter(|g| g.second >= window.from)
+                .cloned()
+                .collect(),
+            out_of_filter: self.out_of_filter,
+            page: (self.page < self.start_page).then_some(self.page),
+        }
+    }
+}
+
+impl Split {
+    /// `ask` (`None`: every kind) came back as a full page of this second with `present` kinds.
+    fn full(&mut self, ask: Option<&[Kind]>, present: &BTreeSet<Kind>) {
+        if let Some(&[kind]) = ask {
+            self.filled.push(kind);
+            return;
+        }
+        self.queue.extend(present.iter().map(|k| vec![*k]));
+        match ask {
+            None => self.open = true,
+            Some(ask) => {
+                let rest: Vec<Kind> = ask
+                    .iter()
+                    .filter(|k| !present.contains(k))
+                    .copied()
+                    .collect();
+                if !rest.is_empty() {
+                    self.queue.push_back(rest);
+                }
+            }
+        }
+    }
+}

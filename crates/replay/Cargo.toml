@@ -17,5 +17,9 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 # handshake: accept_async and client_async on plain sockets; replay has no TLS.
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 
+[dev-dependencies]
+# test-util: the paused clock of the live rate test.
+tokio = { workspace = true, features = ["rt", "test-util"] }
+
 [lints]
 workspace = true
