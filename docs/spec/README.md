@@ -101,7 +101,7 @@ One term per concept, the same in SQL columns, API fields, CLI output, web label
 |---|---|
 | relay | A canonical URL with its path, under URL rules v1. `ws://h` and `wss://h` are two relays. An internal id, never reused. |
 | host | The host name of a relay URL. Host-level checks (DNS, TLS, address, location) run once per host or address. |
-| alias | An address that is a copy of another relay on the same scheme, host and port: proved by the alias test of the census (v0.5), or declared by the user with `bigbrotr relay alias <url> --of <url>` and undone with `--none` (v0.4). Recorded, never connected, never measured. Its canonical relay is a versioned mapping that reads apply; a sighting keeps the address that produced it. |
+| alias | An address that is a copy of another relay on the same endpoint (scheme, host and port), or a `ws` address that is a copy of a `wss` relay of the same host on the default ports (the scheme pair, [census.md#scheme-pair](census.md#scheme-pair)): proved by the alias test of the census (v0.5), or declared by the user with `bigbrotr relay alias <url> --of <url>` and undone with `--none` (v0.4). Recorded, never connected, never measured. Its canonical relay is a versioned mapping that reads apply; a sighting keeps the address that produced it. |
 | registry | The list of known relays with state, health, aliases and discovery source, in PostgreSQL. |
 | candidate | A URL found but not yet validated, in the candidate queue: `waiting` or `expired`. A candidate is not a relay. |
 | state | What BigBrotr does with a relay: `active`, `dormant`, `alias`, `blocked`. Only the user sets `blocked`. |
