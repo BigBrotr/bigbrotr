@@ -178,6 +178,11 @@ pub(crate) enum ClientMsg {
     NegClose {
         sub: String,
     },
+    /// NIP-42: the event as JSON, and its `id` as sent, for the `OK` answer.
+    Auth {
+        id: String,
+        event: Vec<u8>,
+    },
 }
 
 /// Why a message was not acted on: the answer is `NEG-ERR` for a `NEG-*` message, else `CLOSED` with a
@@ -197,6 +202,18 @@ pub(crate) fn parse_client(text: &[u8]) -> Result<ClientMsg, Refused> {
     let Ok(Value::Array(parts)) = serde_json::from_slice::<Value>(text) else {
         return Err(refused(None, "error: not a JSON array"));
     };
+    if let [Value::String(verb), event @ Value::Object(fields)] = &parts[..]
+        && verb == "AUTH"
+    {
+        return Ok(ClientMsg::Auth {
+            id: fields
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            event: serde_json::to_vec(event).unwrap_or_default(),
+        });
+    }
     let (Some(Value::String(verb)), Some(Value::String(sub))) = (parts.first(), parts.get(1))
     else {
         return Err(refused(None, "error: no verb and subscription id"));
@@ -250,7 +267,7 @@ pub(crate) fn parse_client(text: &[u8]) -> Result<ClientMsg, Refused> {
         "NEG-CLOSE" => Ok(ClientMsg::NegClose { sub }),
         _ => Err(refused(
             None,
-            "error: replay serves REQ, CLOSE, COUNT and NEG-* only",
+            "error: replay serves REQ, CLOSE, COUNT, NEG-* and AUTH only",
         )),
     }
 }
@@ -359,6 +376,15 @@ pub(crate) fn count_msg(sub: &str, count: usize) -> Vec<u8> {
         format!(",{{\"count\":{count}}}]").as_bytes(),
     ]
     .concat()
+}
+
+pub(crate) fn auth_msg(challenge: &str) -> Vec<u8> {
+    [&b"[\"AUTH\","[..], &quoted(challenge), b"]"].concat()
+}
+
+/// NIP-01 `OK`: `["OK", id, accepted, text]`.
+pub(crate) fn ok_msg(id: &str, accepted: bool, text: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!(["OK", id, accepted, text])).unwrap_or_default()
 }
 
 pub(crate) fn neg_msg(sub: &str, msg: &[u8]) -> Vec<u8> {
