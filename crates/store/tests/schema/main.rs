@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod rows;
+mod settled;
 
 use std::path::{Path, PathBuf};
 
