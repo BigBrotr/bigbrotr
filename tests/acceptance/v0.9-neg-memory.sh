@@ -3,8 +3,11 @@
 # on the stack bigbrotr-staging-2 (install folder /work/staging-2/current, docs/spec/deploy.md#staging) at
 # memory = "6GB", collect stopped, with a record of more than the cap (docs/EXIT.md, Runs: a row that stops collect or
 # changes the memory runs on its own stack). Pass values, as the row gives them:
-# - the cap is read from the server: a NEG-OPEN over the whole record gets NEG-ERR with the text
-#   `blocked: <n> records, limit <cap>; narrow the filter` (docs/spec/api.md#archive-relay), and n is above the cap;
+# - the cap is read from the server: a NEG-OPEN over a bounded window of past created_at that holds more than the cap
+#   gets NEG-ERR with the text `blocked: <n> records, limit <cap>; narrow the filter` (docs/spec/api.md#archive-relay),
+#   and n is above the cap. The windows end an hour ago and start 1 h, 2 h, 4 h, ... before that; a window the server
+#   accepts (NEG-MSG) is closed and widened. So the server never has to count the whole record (which can be outside
+#   the request budget, docs/spec/api.md#budget);
 # - serve's mem_limit is its share (docs/spec/config.md#shares item 3), so the pass is: memory.max of the serve cgroup
 #   is a number of bytes at most the serve share of 6GB, 269,676,144 B; one session at the cap and 16 at once complete
 #   (each at the cap); and the oom_kill count of serve (memory.events) is 0 for both;
@@ -26,9 +29,10 @@
 # peer, docs/spec/security.md#public-mode), so 16 sessions come from 16 addresses. All 16 start at one moment.
 # "All 16 open together for at least 1 s" is judged from session activity, not from process times: the websocat of
 # each container logs every NEG-OPEN, NEG-MSG and NEG-ERR it passes (websocat's log: overlay) with the host uptime
-# (/proc/uptime, the same clock in every container); a session is open from the time its NEG-OPEN is sent to serve to
-# the time its last NEG-MSG or NEG-ERR is received from serve, and the latest such start is at least 1 s before the
-# earliest such end. So a serve that answers a session in one NEG-MSG is judged as well as one that needs many.
+# (/proc/uptime, the same clock in every container); a session is open from the time its first NEG-MSG is received
+# from serve (serve has loaded its set and answers) to the time its last NEG-MSG or NEG-ERR is received from serve, and
+# the latest such start is at least 1 s before the earliest such end. A NEG-OPEN that waits unanswered does not count
+# as open, so a serve that runs the sessions one after the other fails.
 # Serve is reached from containers on the default network of bigbrotr-staging-2, never through a port serve publishes
 # (up to three staging stacks run at once): the NIP-11, NEG-OPEN and COUNT of this host go through a TCP relay to
 # serve:7070 (websocat in a container on that network, published on a free port of 127.0.0.1).
@@ -96,43 +100,65 @@ done
 if dc ps --status running --status restarting --services | grep -qx collect; then restart=1; fi
 dc stop collect > /dev/null 2>&1 || acc_fail "cannot stop collect on bigbrotr-staging-2"
 
-# The cap, from the NEG-ERR answer to a NEG-OPEN over the whole record (an empty negentropy v1 message: one range to the
-# end, an id list of 0 ids).
-python3 - "$relay" > "$dir/cap" <<'EOF' || { cat "$dir/cap" >&2; acc_fail "no cap read from a NEG-ERR"; }
+# All windows end at UNTIL, an hour ago.
+UNTIL=$(($(date +%s) - 3600))
+# The cap, from the NEG-ERR answer to a NEG-OPEN over a bounded window that holds more than the cap: {since, UNTIL}
+# with since 1 h, 2 h, 4 h, ... before UNTIL (down to 0); a window the server accepts gets NEG-CLOSE and is widened.
+# Each NEG-OPEN is an empty negentropy v1 message: one range to the end, an id list of 0 ids.
+python3 - "$relay" "$UNTIL" > "$dir/cap" <<'EOF' || { cat "$dir/cap" >&2; acc_fail "no cap read from a NEG-ERR"; }
 import atexit, json, os, re, select, subprocess, sys
-relay = sys.argv[1]
+relay, until = sys.argv[1], int(sys.argv[2])
 ws = subprocess.Popen(["websocat", "-t", "-B", "2097152", relay, "-H", "Authorization: Bearer " + os.environ["TOKEN"]],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 atexit.register(ws.kill)
-ws.stdin.write((json.dumps(["NEG-OPEN", "n", {}, "6100000200"]) + "\n").encode())
 buf = b""
+def answer(sub):
+    """The first message of subscription `sub` from the relay."""
+    global buf
+    while True:
+        while b"\n" not in buf:
+            r, _, _ = select.select([ws.stdout], [], [], 600)
+            chunk = os.read(ws.stdout.fileno(), 1 << 20) if r else b""
+            if not chunk:
+                print("no answer to NEG-OPEN %s from the relay" % sub); sys.exit(1)
+            buf += chunk
+        l, buf = buf.split(b"\n", 1)
+        m = json.loads(l)
+        if isinstance(m, list) and len(m) > 1 and m[1] == sub:
+            return m
+def send(m):
+    ws.stdin.write((json.dumps(m) + "\n").encode())
+span, k = 3600, 0
 while True:
-    while b"\n" not in buf:
-        r, _, _ = select.select([ws.stdout], [], [], 600)
-        chunk = os.read(ws.stdout.fileno(), 1 << 20) if r else b""
-        if not chunk:
-            print("no answer to NEG-OPEN from the relay"); sys.exit(1)
-        buf += chunk
-    l, buf = buf.split(b"\n", 1)
-    m = json.loads(l)
-    if m[0] == "NEG-ERR" and m[1] == "n":
-        g = re.fullmatch(r"blocked: (\d+) records, limit (\d+); narrow the filter", m[2] if len(m) > 2 else "")
-        if not g:
-            print("the NEG-ERR text is not 'blocked: <n> records, limit <cap>; narrow the filter': %r" % (m[2:],)); sys.exit(1)
-        n, cap = int(g.group(1)), int(g.group(2))
-        if n <= cap:
-            print("NEG-ERR names %d records, not above its limit %d" % (n, cap)); sys.exit(1)
-        print(cap, n); sys.exit(0)
-    if m[0] == "NEG-MSG" and m[1] == "n":
-        print("the server accepted a NEG-OPEN over the whole record: the record is not above the cap"); sys.exit(1)
+    lo, k = max(0, until - span), k + 1
+    f, sub = {"since": lo, "until": until}, "n%d" % k
+    send(["NEG-OPEN", sub, f, "6100000200"])
+    m = answer(sub)
+    if m[0] == "NEG-MSG":
+        send(["NEG-CLOSE", sub])
+        if lo == 0:
+            print("the server accepted a NEG-OPEN over every created_at up to %d: the record is not above the cap" % until)
+            sys.exit(1)
+        span *= 2
+        continue
+    if m[0] != "NEG-ERR":
+        print("NEG-OPEN %s got %r, not NEG-MSG or NEG-ERR" % (json.dumps(f), m)); sys.exit(1)
+    g = re.fullmatch(r"blocked: (\d+) records, limit (\d+); narrow the filter", m[2] if len(m) > 2 else "")
+    if not g:
+        print("the NEG-ERR text for %s is not 'blocked: <n> records, limit <cap>; narrow the filter': %r"
+              % (json.dumps(f), m[2:])); sys.exit(1)
+    n, cap = int(g.group(1)), int(g.group(2))
+    if n <= cap:
+        print("NEG-ERR names %d records, not above its limit %d" % (n, cap)); sys.exit(1)
+    print(cap, n, json.dumps(f)); sys.exit(0)
 EOF
-read -r CAP whole < "$dir/cap"
-echo "$ACC_NAME: NEG-ERR: the whole record is $whole records, the cap $CAP"
+read -r CAP above capwin < "$dir/cap"
+echo "$ACC_NAME: NEG-ERR: the window $capwin holds $above records, the cap $CAP"
 
 # A window of past created_at with the largest record count (COUNT) <= CAP, by a bisection of `since` to 1 s.
-python3 - "$relay" "$CAP" > "$dir/window" <<'EOF' || { cat "$dir/window" >&2; acc_fail "no window at the cap"; }
-import atexit, json, os, select, subprocess, sys, time
-relay, cap = sys.argv[1], int(sys.argv[2])
+python3 - "$relay" "$CAP" "$UNTIL" > "$dir/window" <<'EOF' || { cat "$dir/window" >&2; acc_fail "no window at the cap"; }
+import atexit, json, os, select, subprocess, sys
+relay, cap, until = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 ws = subprocess.Popen(["websocat", "-t", "-B", "2097152", relay, "-H", "Authorization: Bearer " + os.environ["TOKEN"]],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 atexit.register(ws.kill)
@@ -153,7 +179,6 @@ def count(f):
             return m[2]["count"]
         if m[0] == "CLOSED" and m[1] == "c":
             raise RuntimeError("COUNT refused: " + str(m[2:]))
-until = int(time.time()) - 3600
 hi, n_hi = until, count({"since": until, "until": until})   # the count falls as `since` grows
 if n_hi > cap:
     print("the second %d alone holds %d records, above the cap %d: no window at the cap" % (until, n_hi, cap)); sys.exit(1)
@@ -208,15 +233,15 @@ done
 addrs=$(for i in $(seq 1 16); do docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "bbacc-neg-$$-$i"; done | sort -u | grep -c .)
 check "$addrs" == 16 "client addresses of the 16 sessions"
 # session N [T0]: one NIP-77 session from the empty strfry N, started when the host uptime reaches T0; prints
-# "<records> <uptime when its NEG-OPEN was sent> <uptime of its last NEG-MSG or NEG-ERR from serve>" ("none" for a
-# missing value).
+# "<records> <uptime of its first NEG-MSG from serve> <uptime of its last NEG-MSG or NEG-ERR from serve>" ("none" for
+# a missing value).
 session() {
   docker exec -e WINDOW="$window" -e T0="${2:-0}" "bbacc-neg-$$-$1" sh -c '
     while awk -v t="$T0" "{ exit !(\$1 < t) }" /proc/uptime; do sleep 0.05; done
     n=$(./strfry sync ws://127.0.0.1:7777 --filter "$WINDOW" --dir none 2>&1 \
           | grep -o "Set reconcile complete. Have [0-9]* need [0-9]*" | sed "s/.* need //")
     sleep 1
-    a=$(awk "\$2 == \"WRIT\" && \$3 == \"NEG-OPEN\" { print \$1; exit }" /tmp/neg.log)
+    a=$(awk "\$2 == \"READ\" && \$3 == \"NEG-MSG\" { print \$1; exit }" /tmp/neg.log)
     b=$(awk "\$2 == \"READ\" && \$3 != \"NEG-OPEN\" { b = \$1 } END { print b }" /tmp/neg.log)
     echo "${n:-none} ${a:-none} ${b:-none}"'
 }
@@ -258,11 +283,11 @@ sixteen=$(cat "$CG/memory.peak"); oom_sixteen=$(oom) || exit 1; ev_sixteen=$(eve
 for i in $(seq 1 16); do
   read -r ni ai bi < "$dir/n.$i" || ni=""
   at_cap "$ni" || acc_fail "session $i of 16 gave ${ni:-no} records, not in [0.95 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
-  check "${ai:-none}" ">" 0 "uptime when the NEG-OPEN of session $i of 16 was sent, s"
+  check "${ai:-none}" ">" 0 "uptime of the first NEG-MSG from serve in session $i of 16, s"
   check "${bi:-none}" ">=" "$ai" "uptime of the last NEG-MSG or NEG-ERR from serve in session $i of 16, s"
 done
 overlap=$(cat "$dir"/n.* | awk 'NR == 1 || $2 > s { s = $2 } NR == 1 || $3 < e { e = $3 } END { printf "%.2f", e - s }')
-echo "$ACC_NAME: all 16 sessions were open at once for $overlap s (latest NEG-OPEN sent to earliest last NEG-MSG or NEG-ERR received)"
+echo "$ACC_NAME: all 16 sessions were open at once for $overlap s (latest first NEG-MSG from serve to earliest last NEG-MSG or NEG-ERR from serve)"
 check "$overlap" ">=" 1 "seconds when all 16 sessions were open at once"
 
 mb() { awk -v b="$1" 'BEGIN { printf "%.0f MB", b / 1e6 }'; }
@@ -273,4 +298,5 @@ echo "$ACC_NAME: serve memory.peak, 16 sessions at once: $(mb "$sixteen") ($sixt
 echo "$ACC_NAME: serve share of 6GB: $SHARE B; serve memory.max: $MAX B; oom_kill of serve: $oom_one with one session, $oom_sixteen with 16"
 check "$oom_one" == 0 "oom_kill of serve with one session"
 check "$oom_sixteen" == 0 "oom_kill of serve with 16 sessions"
+check "$sixteen" "<=" "$SHARE" "serve memory.peak with 16 sessions at once, B"
 echo "$ACC_NAME: 16 NIP-77 sessions at the cap $CAP complete within the serve share of the smallest memory"

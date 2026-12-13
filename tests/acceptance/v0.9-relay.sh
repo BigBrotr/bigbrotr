@@ -30,11 +30,14 @@
 # - a floor, so an empty record or a filter set that matches nothing proves nothing: more than 0 events compared and
 #   more than 0 filters whose HTTP answer has servable items;
 # - strfry syncs from the archive relay with NIP-77: after `strfry sync <relay> --filter <window> --dir down` from an
-#   empty database (exit 0), strfry holds every id the relay returns by REQ for that filter; a CLOSED on a page of that
-#   REQ walk fails the walk, so the ids compared are all the ids of the window. The window ends at the newest
-#   created_at the relay serves (REQ limit 1; now when that REQ is CLOSED) and starts at the oldest created_at of a REQ
-#   walk back from there that stops at 1,000 ids or at the end of the record (no COUNT, which the row does not need);
-#   at least 1 id walked.
+#   empty database (exit 0), strfry holds every id the relay returns by REQ for that filter. The window ends at the
+#   newest created_at the relay serves (REQ limit 1; now when that REQ is CLOSED) and starts at the oldest created_at
+#   of a REQ walk back from there that stops at 1,000 ids or at created_at 0 (no COUNT, which the row does not need);
+#   at least 1 id walked. The walk reads pages of 500 inside bounded windows of since / until
+#   (docs/spec/api.md#read-paths: only since / until is inside the budget only for short windows): 1 h at the start,
+#   doubled after a window is read to its end, halved after a CLOSED (down to 1 s, where a CLOSED fails the walk).
+#   The ids compared are all the ids of the window: each page is read from the oldest created_at of the page before,
+#   and the oldest second is read alone.
 # Before it changes anything: serve of bigbrotr-staging-2 runs the build of the commit under test (lib.sh same_build),
 # and no long run uses the stack (docs/EXIT.md, Runs: no run folder /work/staging-2/*/ with RUN_START has a file
 # written in the last 10 minutes; a run's start mode writes a sample every minute).
@@ -439,8 +442,10 @@ def line(timeout=120):
     return json.loads(l)
 def send(m):
     ws.stdin.write((json.dumps(m) + "\n").encode())
+closed = ""
 def page(f, sub):
-    """The events of one REQ up to EOSE, or None after CLOSED."""
+    """The events of one REQ up to EOSE, or None after CLOSED (its text in `closed`)."""
+    global closed
     send(["REQ", sub, f])
     evs = []
     while True:
@@ -451,34 +456,52 @@ def page(f, sub):
             send(["CLOSE", sub])
             return evs
         elif m[0] == "CLOSED" and m[1] == sub:
-            print("the relay closed REQ %s at %s: %s" % (sub, json.dumps(f), m[2] if len(m) > 2 else ""))
+            closed = "%s: %s" % (json.dumps(f), m[2] if len(m) > 2 else "")
             return None
 newest = page({"limit": 1}, "n")       # None (CLOSED): search back from now
 if newest == []:
     print("the relay serves no event (REQ limit 1)"); sys.exit(1)
 until = newest[0]["created_at"] if newest else int(time.time())
 
-def walk(f, stop):
-    """The ids of filter f, read back from its until by REQ pages of 500, until `stop` ids or the end; and the oldest
-    created_at read (None when no event)."""
-    ids, u, low = set(), f["until"], None
-    while len(ids) < stop:
-        evs = page(dict(f, until=u, limit=500), "w")
-        if evs is None:
-            print("the walk stopped at until %d after %d ids" % (u, len(ids))); sys.exit(1)
-        new = {e["id"] for e in evs} - ids
-        if not new:
+# The walk: REQ pages of 500 back from `until`, each inside a bounded window {since: lo, until: u} (api.md#read-paths:
+# only since / until is inside the budget only for short windows). The window starts at 1 h; it is doubled after it is
+# read to its end (a page of fewer than 500 events) and halved when the relay answers CLOSED (down to 1 s). The walk
+# stops at 1,000 ids or after the window that starts at created_at 0. Every event from `low`, the oldest created_at
+# read, up to `until` is read: a page holds the newest 500 events of its window, the next page ends at the oldest
+# created_at of the page before, and the second `low` is read alone at the end.
+ids, low, u, span = {}, None, until, 3600
+while len(ids) < 1000:
+    lo = max(0, u - span)
+    evs = page({"since": lo, "until": u, "limit": 500}, "w")
+    if evs is None:
+        if span == 1:
+            print("the relay closed REQ %s after %d ids: the walk cannot go on" % (closed, len(ids)))
+            sys.exit(1)
+        span //= 2
+        continue
+    for e in evs:
+        ids[e["id"]] = e["created_at"]
+    oldest = min((e["created_at"] for e in evs), default=None)
+    if oldest is not None:
+        low = oldest if low is None else min(low, oldest)
+    if len(evs) < 500:                    # the window is read to its end
+        if lo == 0:
             break
-        ids |= new
-        low = min(e["created_at"] for e in evs)
-        if low == u and len(evs) == 500:
-            print("more than 500 events at created_at %d: the walk cannot go on" % u); sys.exit(1)
-        u = low
-    return ids, low
-
-_, low = walk({"until": until}, 1000)     # the window: back from the newest event to 1,000 ids or the end
-f = {"since": until if low is None else low, "until": until}
-ids, _ = walk(f, float("inf"))            # every id of the window, also all of its oldest second
+        u, span = lo - 1, span * 2
+    elif oldest == u:
+        print("more than 500 events at created_at %d: the walk cannot go on" % u); sys.exit(1)
+    else:
+        u = oldest
+if low is None:
+    print("the relay serves no event up to %d (REQ walk)" % until); sys.exit(1)
+evs = page({"since": low, "until": low, "limit": 500}, "w")    # all of the oldest second
+if evs is None:
+    print("the relay closed REQ %s: the walk cannot go on" % closed); sys.exit(1)
+if len(evs) == 500:
+    print("more than 500 events at created_at %d: the walk cannot go on" % low); sys.exit(1)
+for e in evs:
+    ids[e["id"]] = e["created_at"]
+f = {"since": low, "until": until}
 ws.stdin.close(); ws.terminate()
 print(json.dumps(f))
 for i in sorted(ids):
