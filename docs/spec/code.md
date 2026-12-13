@@ -1154,6 +1154,7 @@ Each dependency is other people's code in the hot path, and a shared lockfile is
 | Template engine | `askama` | v0.6 | 10 | MIT OR Apache-2.0 |
 | OpenAPI generator | `utoipa` | v0.6 | 6 | MIT OR Apache-2.0 |
 | SOCKS5 client of collect and the census (overlay networks) | `tokio-socks` | v0.5 | 3 | MIT |
+| Regular expressions of the test `schema::no_trail` (a dev-dependency of `store`) | `regex` | v0.10 | 3 (`memchr` and `regex-syntax` are in the tree) | MIT OR Apache-2.0 |
 
   The session cookie MAC uses keyed BLAKE3, already in the set.
 - No `thiserror`, no `anyhow`, no metrics facade, no ORM, no MCP crate (agents use the official ClickHouse MCP server, [api.md#mcp](api.md#mcp)).
