@@ -967,6 +967,8 @@ The project runs a staging instance on the development VM, under `/work/staging`
 
 These are start values. The project's host budget reads the size from the staging `bigbrotr.toml` (`memory`) in `/work/staging/current`: `tools/profile --check` takes it as the staging share and lowers the number of parallel gate slots (`host_slots`) so that the gates, the engines of the gates and staging fit in the host together (for example 2 gate slots while staging holds 16 GB).
 
+**Disk.** Staging shares the development pool `/work` (6 TB, no redundancy). The multi-month run of v1.0 needs about 1.8 TB, up to 2.3 TB at its peak (estimate from the full-density month, #523: 287 GB per merged month with every kind `full`); a 7-day run at the planning rate needs about 35 GB. So the multi-month run runs alone among the large data sets on `/work`: before it starts, its script checks that `/work` has 2.5 TB free (start value) and refuses to start otherwise.
+
 **Cores.** During the build, staging runs on cores 24-27 (cores 0-15 hold the gates, 16-23 `tools/longrun`). In v1.0 no gate needs the cores, so up to three staging stacks run at once, each its own Compose project, on cores 0-7, 8-15 and 16-27, the memory of each from its own `bigbrotr.toml` ([../EXIT.md](../EXIT.md), Runs).
 
 Release: v0.1 (the instance, the soak and the collect check), v0.3 (install, backup, verify, restore, upgrade on staging), v1.0 (the long runs, up to three stacks)
