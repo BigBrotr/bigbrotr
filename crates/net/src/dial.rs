@@ -22,6 +22,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, tungstenite};
 
+use crate::addr::{Kind, SocketSlot, Table};
+
 /// The open timeout on clearnet: lookup, TCP, TLS and the upgrade together.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// RFC 8305, Connection Attempt Delay: the first IPv4 attempt starts this long after the first IPv6 attempt.
@@ -119,7 +121,7 @@ impl Guard {
 }
 
 /// The address a connection reaches: an IPv4-mapped or NAT64 answer is its embedded IPv4 address (step 2).
-fn reached(ip: IpAddr) -> IpAddr {
+pub(crate) fn reached(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6)
             if url::BY_IPV4.iter().any(|b| match b.net {
@@ -213,6 +215,9 @@ pub enum DialError {
     Closed,
     /// The upgrade answer broke the WebSocket handshake.
     Protocol,
+    /// No live socket: every address of the race holds its cap of live sockets (docs/spec/collect.md#limits). The
+    /// relay's socket state is `revisit`; no connection was made and it is no failure.
+    Revisit,
 }
 
 impl fmt::Display for DialError {
@@ -230,6 +235,7 @@ impl fmt::Display for DialError {
             DialError::Http(status) => write!(f, "http {status}"),
             DialError::Closed => f.write_str("socket closed"),
             DialError::Protocol => f.write_str("protocol"),
+            DialError::Revisit => f.write_str("revisit"),
         }
     }
 }
@@ -256,25 +262,61 @@ impl Limits {
 pub struct Socket {
     pub ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     pub peer: SocketAddr,
+    /// The socket's place on `peer` in the per-address table: it returns when the socket drops.
+    _slot: SocketSlot,
 }
 
 /// Opens the WebSocket of `url`: the only way to a relay socket. The binary passes `Guard::default()` with the
-/// engine endpoints and a `HostResolver`.
+/// engine endpoints, a `HostResolver` and the one `Table` of the process.
+///
+/// Step 4 sits between the lookup and the connection: the end of the host's refusal pause, a socket place on the
+/// addresses of the race (none for a live socket: `DialError::Revisit`), then the hourly counts of the relay and
+/// the host, then one open on each address. The waits for room are not part of the open timeout.
 pub async fn dial(
     url: &RelayUrl,
     guard: &Guard,
     resolver: &impl Resolve,
+    table: &Table,
+    kind: Kind,
     limits: Limits,
 ) -> Result<Socket, DialError> {
-    let open = async {
-        let addrs = guard.resolve(url, resolver).await?;
-        let (tcp, peer) = connect(&addrs).await?;
-        let ws = upgrade(url, tcp, limits).await?;
-        Ok(Socket { ws, peer })
-    };
-    tokio::time::timeout(OPEN_TIMEOUT, open)
+    let start = Instant::now();
+    let addrs = tokio::time::timeout(OPEN_TIMEOUT, guard.resolve(url, resolver))
         .await
-        .unwrap_or(Err(DialError::Timeout))
+        .unwrap_or(Err(DialError::Timeout))?;
+    let lookup = start.elapsed();
+    // A paused host holds no socket place while it waits; `connection` checks the pause again.
+    table.unpaused(url.host()).await;
+    let mut places = table.sockets(&attempts(&addrs), kind).await;
+    if places.is_empty() {
+        return Err(DialError::Revisit);
+    }
+    table.connection(url, kind).await;
+    // Both families open before the race, so no attempt waits inside the open timeout. A second family that the
+    // race does not reach still counted one open: the safe side of the limit.
+    for (addr, _) in &places {
+        table.open(addr.ip()).await;
+    }
+    let checked: Vec<SocketAddr> = places.iter().map(|(addr, _)| *addr).collect();
+    let open = async {
+        let (tcp, peer) = connect(&checked).await?;
+        let ws = upgrade(url, tcp, limits).await?;
+        Ok((ws, peer))
+    };
+    let (ws, peer) = tokio::time::timeout(OPEN_TIMEOUT.saturating_sub(lookup), open)
+        .await
+        .unwrap_or(Err(DialError::Timeout))?;
+    // `connect` returns one of `checked`; the loser's place returns when `places` drops.
+    let at = places
+        .iter()
+        .position(|(addr, _)| *addr == peer)
+        .ok_or(DialError::Unreachable)?;
+    let (_, slot) = places.swap_remove(at);
+    Ok(Socket {
+        ws,
+        peer,
+        _slot: slot,
+    })
 }
 
 /// Runs the `Race` on real sockets. Only checked addresses reach it; it never resolves.
@@ -425,6 +467,12 @@ fn tls_cause(e: &rustls::Error) -> &'static str {
     }
 }
 
+/// The addresses that a race tries, in start order: the first IPv6 answer, then the first IPv4 answer.
+fn attempts(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
+    let first = |v6: bool| addrs.iter().find(|a| a.is_ipv6() == v6).copied();
+    first(true).into_iter().chain(first(false)).collect()
+}
+
 /// An input of the `Race`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -463,8 +511,7 @@ pub struct Race {
 
 impl Race {
     pub fn new(addrs: &[SocketAddr]) -> Self {
-        let first = |v6: bool| addrs.iter().find(|a| a.is_ipv6() == v6).copied();
-        let addrs: Vec<SocketAddr> = first(true).into_iter().chain(first(false)).collect();
+        let addrs = attempts(addrs);
         Self {
             running: vec![false; addrs.len()],
             addrs,

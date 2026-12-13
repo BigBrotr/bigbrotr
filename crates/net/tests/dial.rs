@@ -16,6 +16,7 @@ mod dial {
     use std::time::Duration;
 
     use bigbrotr_core::url::{Block, HostError, RelayUrl, Special, UrlError, blocked, canonical};
+    use bigbrotr_net::addr::{Kind, TokioClock};
     use bigbrotr_net::dial::{
         ATTEMPT_DELAY, Action, DialError, Dns, Event, Guard, HostResolver, Limits, Race, Resolve,
         Why, dial,
@@ -26,6 +27,14 @@ mod dial {
     const LIMITS: Limits = Limits {
         max_event_size: 512 * 1024,
     };
+    /// A per-address table of its own, so no test waits on the opens of another.
+    fn budget() -> bigbrotr_net::addr::Table {
+        bigbrotr_net::addr::Table::new(
+            std::sync::Arc::new(TokioClock::default()),
+            &bigbrotr_net::metrics::NetMetrics::default(),
+        )
+    }
+
     const ONION: &str = "oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion";
 
     /// A fixed table of answers per host name, in process, with no DNS server: query `n` of a host gets its `n`-th
@@ -412,8 +421,9 @@ mod dial {
             .then("relay.test", &["127.0.0.2"]);
         let relay = url(&format!("ws://relay.test:{port}"));
         let guard = Guard::default();
+        let budget = budget();
         let (got, _) = tokio::join!(
-            dial(&relay, &guard, &table, LIMITS),
+            dial(&relay, &guard, &table, &budget, Kind::Live, LIMITS),
             answer_once(
                 &first,
                 b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"
@@ -433,8 +443,9 @@ mod dial {
         let table = Table::new(&[("relay.test", &["127.0.0.1"])]);
         let relay = url(&format!("ws://relay.test:{port}"));
         let guard = Guard::default();
+        let budget = budget();
         let (got, head) = tokio::join!(
-            dial(&relay, &guard, &table, LIMITS),
+            dial(&relay, &guard, &table, &budget, Kind::Live, LIMITS),
             answer_once(
                 &listener,
                 b"HTTP/1.1 301 Moved Permanently\r\nLocation: ws://127.0.0.1/\r\ncontent-length: 0\r\n\r\n"
@@ -472,7 +483,9 @@ mod dial {
         let ip = engine.ip().to_string();
         let table = Table::new(&[("clickhouse.test", &[ip.as_str()])]);
         let relay = url(&format!("ws://clickhouse.test:{}", engine.port()));
-        let err = dial(&relay, &guard, &table, LIMITS).await.unwrap_err();
+        let err = dial(&relay, &guard, &table, &budget(), Kind::Live, LIMITS)
+            .await
+            .unwrap_err();
         assert_eq!(
             err,
             DialError::Blocked {
@@ -485,7 +498,9 @@ mod dial {
         let other_port = SocketAddr::new(engine.ip(), engine.port().wrapping_add(1));
         let relay = url(&format!("ws://clickhouse.test:{}", other_port.port()));
         assert_eq!(
-            dial(&relay, &guard, &table, LIMITS).await.unwrap_err(),
+            dial(&relay, &guard, &table, &budget(), Kind::Live, LIMITS)
+                .await
+                .unwrap_err(),
             DialError::Blocked {
                 addr: other_port,
                 why: Why::Engine,
@@ -665,7 +680,11 @@ mod dial {
             socket.read_exact(&mut record[5..]).await.unwrap();
             record
         };
-        let (got, hello) = tokio::join!(dial(&relay, &guard, &table, LIMITS), hello);
+        let budget = budget();
+        let (got, hello) = tokio::join!(
+            dial(&relay, &guard, &table, &budget, Kind::Live, LIMITS),
+            hello
+        );
         assert_eq!(hello.first(), Some(&0x16), "not a TLS handshake record");
         assert!(
             hello.windows(18).any(|w| w == b"relay.example.test"),
@@ -694,9 +713,16 @@ mod dial {
         let ip = at.ip().to_string();
         let table = Table::new(&[("replay.test", &[ip.as_str()])]);
         let relay = url(&format!("ws://replay.test:{}", at.port()));
-        let mut socket = dial(&relay, &Guard::default(), &table, LIMITS)
-            .await
-            .unwrap();
+        let mut socket = dial(
+            &relay,
+            &Guard::default(),
+            &table,
+            &budget(),
+            Kind::Live,
+            LIMITS,
+        )
+        .await
+        .unwrap();
         assert_eq!(socket.peer, at);
         socket.ws.close(None).await.unwrap();
     }
