@@ -1,0 +1,94 @@
+//! Property: the `refused` class and the host pause of docs/spec/collect.md#backoff. Each answer of the refused row
+//! of its table is a refusal, each answer of the failure row that is an upgrade status or a `CLOSED` is not; the
+//! pause starts at max(60 s, the relay's own value up to 24 h) and doubles up to 6 h, within ±20%.
+//! Source of truth: the rows and start values of that table, copied here by hand, one case each.
+
+use bigbrotr_core::refusal::{Pause, Refusal, SPREAD_PERMILLE};
+
+#[test]
+fn class_table() {
+    // The refused row.
+    assert_eq!(Refusal::from_upgrade(429, false), Some(Refusal::Http(429)));
+    assert_eq!(Refusal::from_upgrade(403, false), Some(Refusal::Http(403)));
+    assert_eq!(Refusal::from_upgrade(503, true), Some(Refusal::Http(503)));
+    assert_eq!(
+        Refusal::from_closed("rate-limited: slow down"),
+        Some(Refusal::ClosedRateLimited)
+    );
+    for notice in ["you are rate limited", "Limit reached", "please SLOW down"] {
+        assert_eq!(
+            Refusal::from_notice(notice, false),
+            Some(Refusal::Notice),
+            "{notice}"
+        );
+    }
+
+    // The failure row: the upgrade statuses and the `CLOSED` answers.
+    assert_eq!(Refusal::from_upgrade(503, false), None);
+    assert_eq!(Refusal::from_upgrade(502, true), None);
+    for status in [300, 301, 302, 307, 308] {
+        assert_eq!(Refusal::from_upgrade(status, true), None, "{status}");
+    }
+    for closed in [
+        "error: shutting down",
+        "auth-required: sign in",
+        "blocked: no",
+        "",
+        "rate-limited",
+    ] {
+        assert_eq!(Refusal::from_closed(closed), None, "{closed}");
+    }
+
+    // A `NOTICE` counts by its words, and only when nothing else answered the request.
+    assert_eq!(Refusal::from_notice("rate limit", true), None);
+    assert_eq!(Refusal::from_notice("error: bad filter", false), None);
+}
+
+/// `wait_s` without spread, and `until_ms` inside ±20% of it, for the lowest, middle and highest spread.
+fn check(refusal: Refusal, own: Option<u32>, prev: u32, expected_s: u32) {
+    let now = 1_765_000_000_000_i64;
+    let wait_ms = i64::from(expected_s) * 1000;
+    for spread in [-SPREAD_PERMILLE, 0, SPREAD_PERMILLE, i32::MIN, i32::MAX] {
+        let pause = Pause::next(refusal, own, prev, now, spread);
+        assert_eq!(
+            pause.wait_s, expected_s,
+            "{refusal:?} own {own:?} prev {prev}"
+        );
+        let off = pause.until_ms - now;
+        assert!(
+            off >= wait_ms * 8 / 10 && off <= wait_ms * 12 / 10,
+            "{refusal:?} own {own:?} prev {prev} spread {spread}: {off} ms"
+        );
+        if spread == 0 {
+            assert_eq!(off, wait_ms);
+        }
+    }
+}
+
+#[test]
+fn pause_ladder() {
+    let http = Refusal::Http(429);
+    // The first pause: the larger of 60 s and the relay's own value.
+    check(http, None, 0, 60);
+    check(http, Some(30), 0, 60);
+    check(http, Some(600), 0, 600);
+    check(Refusal::ClosedRateLimited, Some(120), 0, 120);
+    // The own value is obeyed up to 24 h.
+    check(http, Some(86_400), 0, 86_400);
+    check(http, Some(200_000), 0, 86_400);
+    // A `NOTICE` carries no own value.
+    check(Refusal::Notice, Some(600), 0, 60);
+    // Each further refusal in a row doubles the pause, up to 6 h.
+    let mut prev = 0;
+    for expected in [
+        60, 120, 240, 480, 960, 1_920, 3_840, 7_680, 15_360, 21_600, 21_600,
+    ] {
+        check(http, None, prev, expected);
+        prev = expected;
+    }
+    // After a 24 h own value the ladder is back at its 6 h cap, unless the relay says 24 h again.
+    check(http, None, 86_400, 21_600);
+    check(http, Some(86_400), 86_400, 86_400);
+    // An own value above the doubled wait wins.
+    check(http, Some(3_600), 600, 3_600);
+}

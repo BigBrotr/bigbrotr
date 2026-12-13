@@ -1,10 +1,12 @@
-//! The types that cross lanes: the event, its parsing and verification, the admitted copy, the session status, byte permits, canonical URLs. No I/O, not async.
+//! The types that cross lanes: the event, its parsing and verification, the admitted copy, the session status, byte permits, the refused class, canonical URLs. No I/O, not async.
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use idna as _;
 use schemars as _;
 
 mod event;
+pub mod permit;
+pub mod refusal;
 pub mod session;
 pub mod verify;
 
@@ -74,6 +76,21 @@ pub enum Method {
     Req,
     Neg,
     Import,
+}
+
+/// The access of a session; store writes (`Method`, `Auth`) as the reserved `live_auth`, `req_auth`, `neg_auth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Access {
+    Anon,
+    Auth,
+}
+
+/// How history is asked from a relay (docs/spec/collect.md#class).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Class {
+    Nip77,
+    Paged,
+    Live,
 }
 
 /// One message as a relay sent it: the event object, its bytes untouched. The byte permit joins it at v0.2
