@@ -23,9 +23,10 @@
 # of bigbrotr-staging-2 with its own address and opens one connection, straight to serve (the client address is the TCP
 # peer, docs/spec/security.md#public-mode), so 16 sessions come from 16 addresses. All 16 start at one moment.
 # "All 16 open together for at least 1 s" is judged from session activity, not from process times: the websocat of
-# each container logs every NEG-MSG it passes (websocat's log: overlay) with the host uptime (/proc/uptime, the same
-# clock in every container); a session is open from the first NEG-MSG answer of serve (its set is built) to the last
-# NEG-MSG of either side, and the latest such start is at least 1 s before the earliest such end.
+# each container logs every NEG-OPEN, NEG-MSG and NEG-ERR it passes (websocat's log: overlay) with the host uptime
+# (/proc/uptime, the same clock in every container); a session is open from the time its NEG-OPEN is sent to serve to
+# the time its last NEG-MSG or NEG-ERR is received from serve, and the latest such start is at least 1 s before the
+# earliest such end. So a serve that answers a session in one NEG-MSG is judged as well as one that needs many.
 # Serve is reached from containers on the default network of bigbrotr-staging-2, never through a port serve publishes
 # (up to three staging stacks run at once): the NIP-11, NEG-OPEN and COUNT of this host go through a TCP relay to
 # serve:7070 (websocat in a container on that network, published on a free port of 127.0.0.1).
@@ -173,12 +174,13 @@ EOF
 window=$(cat "$dir/window")
 
 # 17 strfry containers with empty databases, each with its own address on that network and a websocat in front of
-# serve, started before the measure, so the 16 sessions start within a moment. The websocat logs each NEG-MSG it
-# passes, READ (from serve) or WRIT (to serve), after the host uptime, to /tmp/neg.log of its container. With the
-# log: overlay websocat needs --no-line, else it waits for a newline that a WebSocket message never has.
+# serve, started before the measure, so the 16 sessions start within a moment. The websocat logs each NEG-OPEN,
+# NEG-MSG and NEG-ERR it passes as "<uptime> READ|WRIT <type>" (READ from serve, WRIT to serve) to /tmp/neg.log.
+# With the log: overlay websocat needs --no-line, else it waits for a newline that a WebSocket message never has.
 # shellcheck disable=SC2016 # an awk program, run in the container
-NEGLOG='substr($0, 1, 40) ~ /^(READ|WRITE) [0-9]+ .*NEG-MSG/ { getline t < "/proc/uptime"; close("/proc/uptime")
-  split(t, u, " "); print u[1], substr($0, 1, 4); fflush() }'
+NEGLOG='{ h = substr($0, 1, 40) } h ~ /^(READ|WRITE) [0-9]+ .*NEG-(OPEN|MSG|ERR)/ { getline t < "/proc/uptime"
+  close("/proc/uptime"); split(t, u, " "); match(h, /NEG-(OPEN|MSG|ERR)/)
+  print u[1], substr(h, 1, 4), substr(h, RSTART, RLENGTH); fflush() }'
 for i in $(seq 0 16); do
   c="bbacc-neg-$$-$i"
   docker run -d --network "$net" --name "$c" -v "$WEBSOCAT:/usr/local/bin/websocat:ro" --entrypoint sh "$STRFRY" \
@@ -198,15 +200,16 @@ done
 addrs=$(for i in $(seq 1 16); do docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "bbacc-neg-$$-$i"; done | sort -u | grep -c .)
 check "$addrs" == 16 "client addresses of the 16 sessions"
 # session N [T0]: one NIP-77 session from the empty strfry N, started when the host uptime reaches T0; prints
-# "<records> <uptime of the first NEG-MSG from serve> <uptime of the last NEG-MSG>" ("none" for a missing value).
+# "<records> <uptime when its NEG-OPEN was sent> <uptime of its last NEG-MSG or NEG-ERR from serve>" ("none" for a
+# missing value).
 session() {
   docker exec -e WINDOW="$window" -e T0="${2:-0}" "bbacc-neg-$$-$1" sh -c '
     while awk -v t="$T0" "{ exit !(\$1 < t) }" /proc/uptime; do sleep 0.05; done
     n=$(./strfry sync ws://127.0.0.1:7777 --filter "$WINDOW" --dir none 2>&1 \
           | grep -o "Set reconcile complete. Have [0-9]* need [0-9]*" | sed "s/.* need //")
     sleep 1
-    a=$(awk "\$2 == \"READ\" { print \$1; exit }" /tmp/neg.log)
-    b=$(awk "END { print \$1 }" /tmp/neg.log)
+    a=$(awk "\$2 == \"WRIT\" && \$3 == \"NEG-OPEN\" { print \$1; exit }" /tmp/neg.log)
+    b=$(awk "\$2 == \"READ\" && \$3 != \"NEG-OPEN\" { b = \$1 } END { print b }" /tmp/neg.log)
     echo "${n:-none} ${a:-none} ${b:-none}"'
 }
 at_cap() { [ -n "$1" ] && [ "$1" != none ] && [ "$1" -le "$CAP" ] && [ $((100 * $1)) -ge $((95 * CAP)) ]; }
@@ -247,11 +250,11 @@ sixteen=$(cat "$CG/memory.peak"); oom_sixteen=$(oom) || exit 1; ev_sixteen=$(eve
 for i in $(seq 1 16); do
   read -r ni ai bi < "$dir/n.$i" || ni=""
   at_cap "$ni" || acc_fail "session $i of 16 gave ${ni:-no} records, not in [0.95 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
-  check "${ai:-none}" ">" 0 "uptime of the first NEG-MSG from serve in session $i of 16, s"
-  check "${bi:-none}" ">=" "$ai" "uptime of the last NEG-MSG in session $i of 16, s"
+  check "${ai:-none}" ">" 0 "uptime when the NEG-OPEN of session $i of 16 was sent, s"
+  check "${bi:-none}" ">=" "$ai" "uptime of the last NEG-MSG or NEG-ERR from serve in session $i of 16, s"
 done
 overlap=$(cat "$dir"/n.* | awk 'NR == 1 || $2 > s { s = $2 } NR == 1 || $3 < e { e = $3 } END { printf "%.2f", e - s }')
-echo "$ACC_NAME: all 16 sessions were open at once for $overlap s (latest first NEG-MSG from serve to earliest last NEG-MSG)"
+echo "$ACC_NAME: all 16 sessions were open at once for $overlap s (latest NEG-OPEN sent to earliest last NEG-MSG or NEG-ERR received)"
 check "$overlap" ">=" 1 "seconds when all 16 sessions were open at once"
 
 mb() { awk -v b="$1" 'BEGIN { printf "%.0f MB", b / 1e6 }'; }
