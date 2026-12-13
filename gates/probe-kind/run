@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""The probe of the study of issue #953: which kind does a live relay accept from an unknown key, and what does AUTH
+change for the write and for the read-back (docs/spec/census.md#write-probe).
+
+It has no product code. The NIP-01 serialization, the curve arithmetic and the software family are the oracle's
+(tests/acceptance/oracle/oracle.py); the WebSocket client is here, because it dials only public addresses, bounds what
+a relay can send, and says in its User-Agent what it is.
+
+usage: gates/probe-kind/run --out DIR [--relays 300] [--seed 953]   measure, write DIR, print the counts
+       gates/probe-kind/run --report DIR                             print the counts of a finished run again
+       gates/probe-kind/run --self-test                              the BIP-340 vector and one signed event, offline
+
+The sample: the relay URLs (`d`) of the kind 30166 events of the last 24 h that carry `rtt-open`, read from FEEDS;
+clearnet only; no URL that can hold a secret; one URL per host; a shuffle with the seed. A relay is active when the
+upgrade succeeds and a `REQ` with limit 1 gets `EVENT`, `EOSE`, `CLOSED` or `AUTH` in 10 s. The first N active relays
+of the shuffled list are the sample; only these get a write.
+
+Per relay: the NIP-11 document, then per kind of KINDS, in a random order, each step on its own connection:
+  write      `EVENT` with an `expiration` of 1 h, signed by a key made for this run. On `OK false` with `auth-required`:
+             NIP-42 with the same key, then the same `EVENT` once more; the second answer is the result. The same
+             after no `OK` in 10 s on a connection with a challenge; the report counts that case apart.
+  anonymous  after an accepted write: `REQ` by id; an `AUTH` challenge is not answered.
+  authenticated   the same `REQ`; when a challenge has come (up to 2 s after an empty answer), NIP-42, then the `REQ`
+             again. No challenge: the connection stays anonymous, and the record says so.
+Each read-back that does not find the event asks once more after 2 s. A relay gets at most 11 new connections, one at
+a time, 1 s apart; an address holds at most 4 connections of the probe at once; the whole probe opens 2 connections a
+second (RATE: the limit of the development host's network, not of the relays).
+
+DIR: candidates.txt (the shuffled list), relays.jsonl (one line per relay of the sample, with the text of each answer),
+and at the end run.json (the parameters, the public key). The report prints counts and NIP-01 prefixes only, never a
+relay's text.
+The six counts per kind, over the relays of the sample:
+  accepted                   the first answer is `OK true`
+  auth-required              the first answer is `OK false` with the prefix `auth-required`
+  accepted-after-auth        the first answer is `auth-required` and the answer after NIP-42 is `OK true`
+  blocked-or-restricted      the result is `OK false` with the prefix `blocked` or `restricted`
+  served-anonymous           an accepted event that the anonymous read-back finds
+  served-only-authenticated  an accepted event that only the read-back after NIP-42 finds
+"""
+import argparse, asyncio, base64, collections, errno, hashlib, ipaddress, json, os, random, socket, ssl, struct, sys, time
+import urllib.parse
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "acceptance", "oracle"))
+import oracle  # noqa: E402
+
+ISSUE = "https://github.com/BigBrotr/bigbrotr/issues/953"
+AGENT = "bigbrotr-study/953 (+%s)" % ISSUE
+FEEDS = ("wss://relay.nostr.watch", "wss://relaypag.es", "wss://monitorlizard.nostr1.com")
+KINDS = (30078, 30167, 1)  # NIP-78; an addressable kind with no row in the kinds table of the NIPs; the control
+PREFIXES = ("auth-required", "payment-required", "pow", "restricted", "blocked", "rate-limited", "invalid", "unsupported",
+            "duplicate", "mute", "error")  # docs/spec/census.md#check-result
+TIMEOUT = 10             # seconds: a dial, an upgrade, an answer (the `write` and `stored` checks of the specification)
+MAX_MESSAGE = 1 << 20    # bytes of one WebSocket message, and of a NIP-11 body
+MAX_BYTES = 8 << 20      # bytes a relay may send on one connection of the probe
+PER_ADDRESS = 4          # connections of the probe to one address at once
+PARALLEL = 6             # relays at once: with RATE, the steps of one relay follow each other in a few seconds
+# The network of the development host refuses every new IPv4 TCP connection of the host for about a minute (connect
+# fails with EHOSTUNREACH in milliseconds, to any address; IPv6 and ICMP go on) after some hundred new connections in
+# a few seconds: measured 2026-12-13, when a run at 40 relays at once lost 800 of 900 writes to it. So the whole probe
+# opens RATE connections a second, and a connection that fails this way dials again, up to DIALS times, after PAUSE
+# seconds when the canary fails too: a local fault is not a relay's answer (docs/spec/census.md#canary).
+RATE = 2
+LOCAL = (errno.EHOSTUNREACH, errno.ENETUNREACH)
+DIALS = 6
+PAUSE = 60
+PACE = {"next": 0.0, "pauses": 0}
+ADDRESSES = collections.defaultdict(lambda: asyncio.Semaphore(PER_ADDRESS))
+
+
+class Key:
+    """A secp256k1 key that signs with BIP-340."""
+
+    def __init__(self, secret):
+        point = oracle.mul(oracle.G, secret)
+        self.d = secret if point[1] % 2 == 0 else oracle.N - secret
+        self.x = point[0].to_bytes(32, "big")
+
+    def sign(self, msg, aux):
+        t = (self.d ^ int.from_bytes(oracle.tagged("BIP0340/aux", aux), "big")).to_bytes(32, "big")
+        k = int.from_bytes(oracle.tagged("BIP0340/nonce", t + self.x + msg), "big") % oracle.N
+        r = oracle.mul(oracle.G, k)
+        k = k if r[1] % 2 == 0 else oracle.N - k
+        rx = r[0].to_bytes(32, "big")
+        e = int.from_bytes(oracle.tagged("BIP0340/challenge", rx + self.x + msg), "big") % oracle.N
+        return rx + ((k + e * self.d) % oracle.N).to_bytes(32, "big")
+
+    def event(self, kind, tags, content):
+        e = {"pubkey": self.x.hex(), "created_at": int(time.time()), "kind": kind, "tags": tags, "content": content}
+        e["id"] = hashlib.sha256(oracle.serial(e).encode()).hexdigest()
+        e["sig"] = self.sign(bytes.fromhex(e["id"]), os.urandom(32)).hex()
+        return e
+
+
+async def connect(host, port, **how):
+    """The next turn of the probe to open a connection, then the connection."""
+    now = time.monotonic()
+    PACE["next"] = max(PACE["next"], now) + 1 / RATE
+    await asyncio.sleep(PACE["next"] - 1 / RATE - now)
+    return await asyncio.wait_for(asyncio.open_connection(host, port, **how), TIMEOUT)
+
+
+async def canary():
+    """True when this host can open a TCP connection over IPv4 to the first feed relay."""
+    try:
+        _, writer = await connect(urllib.parse.urlsplit(FEEDS[0]).hostname, 443, family=socket.AF_INET)
+    except OSError:
+        return False
+    writer.close()
+    return True
+
+
+async def dial(url):
+    """A stream to a public address of the URL's host, with TLS for wss and https. Holds one slot of the address."""
+    u = urllib.parse.urlsplit(url)
+    tls = u.scheme in ("wss", "https")
+    port = u.port or (443 if tls else 80)
+    found = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(u.hostname, port, type=socket.SOCK_STREAM), TIMEOUT)
+    addresses = sorted({i[4][0] for i in found}, key=lambda a: (":" in a, a))  # IPv4 first
+    if not addresses or not all(ipaddress.ip_address(a).is_global for a in addresses):
+        raise ConnectionError("no public address")
+    slot = ADDRESSES[addresses[0]]
+    await slot.acquire()
+    try:
+        for left in reversed(range(DIALS)):
+            try:
+                reader, writer = await connect(addresses[0], port, ssl=ssl.create_default_context() if tls else None,
+                                               server_hostname=u.hostname if tls else None)
+                return reader, writer, slot
+            except OSError as e:
+                if not left or e.errno not in LOCAL:
+                    raise
+                if not await canary():
+                    PACE["pauses"] += 1
+                    PACE["next"] = max(PACE["next"], time.monotonic() + PAUSE)
+    except BaseException:
+        slot.release()
+        raise
+
+
+def hang_up(writer, slot):
+    slot.release()
+    writer.close()
+
+
+class Conn:
+    """One WebSocket connection (RFC 6455) of Nostr messages. A task reads; `wait` takes from its queue."""
+
+    def __init__(self, url, limit=MAX_BYTES):
+        self.url, self.limit, self.challenge, self.inbox = url, limit, None, asyncio.Queue()
+
+    async def __aenter__(self):
+        u = urllib.parse.urlsplit(self.url)
+        self.reader, self.writer, self.slot = await dial(self.url)
+        try:
+            host = u.hostname + ("" if u.port is None else ":%d" % u.port)
+            self.writer.write(("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nUser-Agent: %s\r\n\r\n"
+                               % (u.path or "/", host, base64.b64encode(os.urandom(16)).decode(), AGENT)).encode())
+            head = await asyncio.wait_for(self.reader.readuntil(b"\r\n\r\n"), TIMEOUT)
+            if not head.startswith(b"HTTP/1.1 101"):
+                raise ConnectionError("HTTP " + (head[9:12].decode() if head[9:12].isdigit() else "answer"))
+        except BaseException:
+            hang_up(self.writer, self.slot)
+            raise
+        self.task = asyncio.create_task(self.read())
+        return self
+
+    async def __aexit__(self, *_):
+        self.task.cancel()
+        self.frame(struct.pack(">H", 1000), 8)
+        hang_up(self.writer, self.slot)
+
+    async def read(self):
+        """Puts each JSON array with a string first into the queue, then None when the connection ends."""
+        try:
+            parts, size, total = [], 0, 0
+            while True:
+                b0, b1 = await self.reader.readexactly(2)
+                n = b1 & 0x7F
+                if n > 125:
+                    n = struct.unpack(">H" if n == 126 else ">Q", await self.reader.readexactly(2 if n == 126 else 8))[0]
+                size, total = size + n, total + n
+                if size > MAX_MESSAGE or total > self.limit or b1 & 0x80:
+                    break  # too large, or a masked frame from a server
+                data, op = await self.reader.readexactly(n), b0 & 0x0F
+                if op == 9:
+                    self.frame(data, 10)
+                elif op == 8:
+                    break
+                elif op in (0, 1, 2):
+                    parts.append(data)
+                    if b0 & 0x80:
+                        msg, parts, size = json.loads(b"".join(parts)), [], 0
+                        if isinstance(msg, list) and msg and isinstance(msg[0], str):
+                            if msg[0] == "AUTH" and len(msg) > 1 and isinstance(msg[1], str):
+                                self.challenge = msg[1]
+                            self.inbox.put_nowait(msg + [None] * 3)  # padded: an index up to 3 always exists
+        except Exception:  # the relay closed, or sent what is no frame or no JSON: the connection ends here
+            pass
+        self.inbox.put_nowait(None)
+
+    def frame(self, data, opcode):
+        mask, n = os.urandom(4), len(data)
+        head = bytes([0x80 | opcode]) + (bytes([0x80 | n]) if n < 126 else bytes([0xFE]) + struct.pack(">H", n) if n < 65536
+                                         else bytes([0xFF]) + struct.pack(">Q", n))
+        self.writer.write(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def send(self, msg):
+        self.frame(json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode(), 1)
+
+    async def wait(self, want, seconds=TIMEOUT):
+        """The first message that `want` takes, or None after the seconds. Raises when the connection has ended."""
+        try:
+            async with asyncio.timeout(seconds):
+                while True:
+                    msg = await self.inbox.get()
+                    if msg is None:
+                        self.inbox.put_nowait(None)
+                        raise ConnectionError("closed")
+                    if want(msg):
+                        return msg
+        except TimeoutError:
+            return None
+
+    async def ok(self, event):
+        return answer(await self.wait(lambda m: m[0] == "OK" and m[1] == event["id"]))
+
+    async def auth(self, key):
+        """NIP-42 with the challenge of this connection: the relay's answer to the kind 22242 event."""
+        event = key.event(22242, [["relay", self.url], ["challenge", self.challenge]], "")
+        self.send(["AUTH", event])
+        return await self.ok(event)
+
+    async def fetch(self, eid):
+        """`found`, `empty`, `closed:<prefix>` or `no-answer` for a `REQ` by id."""
+        sub = os.urandom(4).hex()
+        self.send(["REQ", sub, {"ids": [eid]}])
+        msg = await self.wait(lambda m: m[1] == sub and (m[0] in ("EOSE", "CLOSED") or
+                                                         m[0] == "EVENT" and isinstance(m[2], dict) and m[2].get("id") == eid))
+        self.send(["CLOSE", sub])
+        if msg is None:
+            return "no-answer"
+        return {"EVENT": "found", "EOSE": "empty"}.get(msg[0]) or "closed:" + prefix(msg[2])
+
+
+def prefix(text):
+    """The NIP-01 prefix of an `OK` or `CLOSED` text: one of PREFIXES, `none` for no text, else `other`."""
+    if not isinstance(text, str) or not text.strip():
+        return "none"
+    head = text.split(":", 1)[0].strip().lower()
+    return head if ":" in text and head in PREFIXES else "other"
+
+
+def answer(msg):
+    if msg is None:
+        return {"ok": False, "prefix": "no-answer"}
+    return {"ok": msg[2] is True, "prefix": prefix(msg[3]), "text": msg[3][:200] if isinstance(msg[3], str) else ""}
+
+
+async def step(work):
+    """The result of one step, or its error: every byte of a relay is untrusted, and whatever it breaks is the error
+    of that step in the record and in the report, never the end of the run. The error is the type, the errno name of a
+    plain OSError, or the text of a ConnectionError, which only this file raises."""
+    try:
+        return await work
+    except Exception as e:
+        return {"error": errno.errorcode.get(e.errno, "OSError") if type(e) is OSError else
+                str(e) if type(e) is ConnectionError else type(e).__name__}
+
+
+async def is_active(url):
+    async with Conn(url) as c:
+        c.send(["REQ", "a", {"limit": 1}])
+        return await c.wait(lambda m: m[0] in ("EVENT", "EOSE", "CLOSED", "AUTH")) is not None
+
+
+async def write(url, key, event):
+    async with Conn(url) as c:
+        c.send(["EVENT", event])
+        out = {"first": await c.ok(event)}
+        if out["first"]["prefix"] == "auth-required" and not out["first"]["ok"] and c.challenge is None:
+            await c.wait(lambda m: m[0] == "AUTH", 2)
+        # The rule of the specification retries after `auth-required`. The probe also retries after no answer on a
+        # connection with a challenge, and the report counts that case apart: it shows what the rule leaves out.
+        if out["first"]["prefix"] in ("auth-required", "no-answer") and not out["first"]["ok"] and c.challenge is not None:
+            out["auth"] = await c.auth(key)
+            c.send(["EVENT", event])
+            out["retry"] = await c.ok(event)
+        return out | {"challenge": c.challenge is not None}
+
+
+async def read_back(url, eid, key):
+    """The read-back of one event on a new connection; with a key, after NIP-42 when the relay sends a challenge."""
+    async with Conn(url) as c:
+        out = {"result": await c.fetch(eid)}
+        if key:
+            if c.challenge is None and out["result"] != "found":
+                await c.wait(lambda m: m[0] == "AUTH", 2)
+            if c.challenge is None:
+                out["auth"] = {"ok": False, "prefix": "no-challenge"}
+            else:
+                out["before_auth"], out["auth"] = out["result"], await c.auth(key)
+                out["result"] = await c.fetch(eid)
+        if out["result"] != "found":
+            await asyncio.sleep(2)
+            again = await step(c.fetch(eid))
+            out["result"] = again if isinstance(again, str) else out["result"]  # a relay that hung up: the first answer
+        return out
+
+
+async def nip11(url):
+    """The fields of the NIP-11 document that the report reads, or an error. No redirect is followed."""
+    u = urllib.parse.urlsplit(url)
+    reader, writer, slot = await dial(url.replace("ws", "http", 1))
+    try:
+        host = u.hostname + ("" if u.port is None else ":%d" % u.port)
+        writer.write(("GET %s HTTP/1.1\r\nHost: %s\r\nAccept: application/nostr+json\r\nUser-Agent: %s\r\n"
+                      "Connection: close\r\n\r\n" % (u.path or "/", host, AGENT)).encode())
+        data = b""
+        try:
+            async with asyncio.timeout(TIMEOUT):
+                while len(data) <= MAX_MESSAGE and (chunk := await reader.read(65536)):
+                    data += chunk
+        except TimeoutError:
+            pass  # a server that keeps the connection open: the body is whole or the parse fails
+    finally:
+        hang_up(writer, slot)
+    head, _, body = data.partition(b"\r\n\r\n")
+    if head.split(b"\r\n")[0].split(b" ")[1:2] != [b"200"]:
+        raise ValueError("no document")
+    if b"transfer-encoding: chunked" in head.lower():
+        chunks, rest = [], body
+        while rest:
+            size, _, rest = rest.partition(b"\r\n")
+            n = int(size.split(b";")[0], 16)
+            if n == 0:
+                break
+            chunks.append(rest[:n])
+            rest = rest[n + 2:]
+        body = b"".join(chunks)
+    doc = json.loads(body)
+    if not isinstance(doc, dict):
+        raise ValueError("no document")
+    limits = doc.get("limitation") if isinstance(doc.get("limitation"), dict) else {}
+    nips = doc.get("supported_nips") if isinstance(doc.get("supported_nips"), list) else []
+    return {"nips": sorted({n for n in nips if type(n) is int})[:200], "family": oracle.family(doc.get("software"))[:40],
+            "auth_required": limits.get("auth_required") is True, "payment_required": limits.get("payment_required") is True,
+            "restricted_writes": limits.get("restricted_writes") is True}
+
+
+async def probe(url, key, rnd):
+    record = {"url": url, "nip11": await step(nip11(url)), "kinds": {}}
+    order = list(KINDS)
+    rnd.shuffle(order)
+    for kind in order:
+        token = os.urandom(8).hex()  # one event per relay and kind: no copy from another relay answers a read-back
+        tags = [["expiration", str(int(time.time()) + 3600)]]
+        if kind >= 30000:
+            tags.insert(0, ["d", "bigbrotr-study-953:" + token])
+        event = key.event(kind, tags, "BigBrotr study: does a relay accept and serve this kind from an unknown key. "
+                          "One event per kind; it expires in 1 hour. %s %s" % (ISSUE, token))
+        await asyncio.sleep(1)
+        result = record["kinds"][str(kind)] = {"order": order.index(kind), "id": event["id"], "write": await step(write(url, key, event))}
+        if result["write"].get("retry", result["write"].get("first", {})).get("ok"):
+            for name, who in (("anonymous", None), ("authenticated", key)):
+                await asyncio.sleep(1)
+                result[name] = await step(read_back(url, event["id"], who))
+    return record
+
+
+async def feed(url, since, deadline, urls):
+    """Adds the relay URLs (`d`) of the kind 30166 events with `rtt-open` that the feed relay holds since the time."""
+    seen, until = set(), None
+    async with Conn(url, limit=1 << 30) as c:
+        while time.time() < deadline:
+            sub, new = os.urandom(4).hex(), 0
+            c.send(["REQ", sub, {"kinds": [30166], "since": since, "limit": 500} | ({"until": until} if until else {})])
+            while (msg := await c.wait(lambda m: m[1] == sub and m[0] in ("EVENT", "EOSE", "CLOSED"), 20)) and msg[0] == "EVENT":
+                e = msg[2] if isinstance(msg[2], dict) else {}
+                tags = [t for t in e.get("tags") or [] if isinstance(t, list) and t and all(isinstance(x, str) for x in t)]
+                if e.get("kind") != 30166 or type(e.get("created_at")) is not int or e["created_at"] < since or e.get("id") in seen:
+                    continue
+                seen.add(e.get("id"))
+                new, until = new + 1, min(until or e["created_at"], e["created_at"])
+                if any(t[0] == "rtt-open" for t in tags):
+                    urls.update(t[1] for t in tags if t[0] == "d" and len(t) > 1)
+            c.send(["CLOSE", sub])
+            if not new:
+                break
+
+
+def relay_url(text):
+    """The URL in the form the probe dials, or None: clearnet, ws or wss, nothing that can hold a secret."""
+    try:
+        u = urllib.parse.urlsplit(text.strip())
+        host, port = (u.hostname or "").lower(), u.port
+    except ValueError:
+        return None
+    if u.scheme not in ("ws", "wss") or u.username or u.password or u.query or u.fragment or "." not in host:
+        return None
+    if host.endswith((".onion", ".i2p", ".loki", ".local")) or any(len(p) >= 32 for p in u.path.split("/")):
+        return None
+    if not all(c.isalnum() or c in "-._~/" for c in host + u.path):
+        return None
+    default = port in (None, 443 if u.scheme == "wss" else 80)
+    return "%s://%s%s%s" % (u.scheme, host, "" if default else ":%d" % port, u.path.rstrip("/"))
+
+
+async def measure(opt):
+    os.makedirs(opt.out, exist_ok=True)
+    path = os.path.join(opt.out, "relays.jsonl")
+    if os.path.exists(path):
+        sys.exit("run: %s holds a run; give a new folder" % opt.out)
+    start, rnd, key = int(time.time()), random.Random(opt.seed), Key(int.from_bytes(os.urandom(32), "big") % (oracle.N - 1) + 1)
+    feeds = {f: set() for f in FEEDS}
+    await asyncio.gather(*(step(feed(f, start - 86400, start + 180, urls)) for f, urls in feeds.items()))
+    by_host = {}
+    for text in sorted(set().union(*feeds.values())):
+        url = relay_url(text)
+        if url:
+            by_host.setdefault(urllib.parse.urlsplit(url).hostname, []).append(url)
+    candidates = [rnd.choice(by_host[h]) for h in sorted(by_host)]
+    rnd.shuffle(candidates)
+    with open(os.path.join(opt.out, "candidates.txt"), "w") as f:
+        f.write("".join(u + "\n" for u in candidates))
+
+    gate = asyncio.Semaphore(PARALLEL)
+    async def limited(work):
+        async with gate:
+            return await work
+    sample, tried = [], 0
+    while len(sample) < opt.relays and tried < len(candidates):
+        batch = candidates[tried:tried + (opt.relays - len(sample)) * 9 // 8 + 1]
+        answers = await asyncio.gather(*(limited(step(is_active(u))) for u in batch))
+        for url, yes in zip(batch, answers):
+            if len(sample) < opt.relays:
+                tried += 1
+                if yes is True:
+                    sample.append(url)
+    with open(path, "w") as out:
+        async def one(url):
+            out.write(json.dumps(await limited(probe(url, key, rnd))) + "\n")
+            out.flush()
+        await asyncio.gather(*(one(u) for u in sample))
+    with open(os.path.join(opt.out, "run.json"), "w") as f:
+        json.dump({"start": start, "seconds": int(time.time()) - start, "seed": opt.seed, "relays": len(sample),
+                   "feeds": {f: len(urls) for f, urls in feeds.items()}, "hosts": len(candidates), "tried": tried,
+                   "pauses": PACE["pauses"], "pubkey": key.x.hex(), "kinds": KINDS}, f)
+
+
+def report(folder):
+    run = json.load(open(os.path.join(folder, "run.json")))
+    relays = [json.loads(line) for line in open(os.path.join(folder, "relays.jsonl"))]
+    n = len(relays)
+    print("relays %d" % n)
+    print("hosts in the feed %d, tried %d, not active %d; %d s; connections that waited for the local network: %d" % (
+        run["hosts"], run["tried"], run["tried"] - run["relays"], run["seconds"], run["pauses"]))
+    count = lambda rows: ", ".join("%s %d" % kv for kv in sorted(collections.Counter(rows).items())) or "none"
+    result = lambda k: k["write"].get("retry") or k["write"].get("first") or {"ok": False, "prefix": "connection"}
+    found = lambda k, who: k[who].get("result") == "found"
+    authed = lambda k: k["authenticated"].get("auth", {}).get("ok") is True
+    # A read-back finds the event, is empty (`EOSE` with no event: `missing` in the specification), or fails (no `EOSE`
+    # in 10 s, `CLOSED`, a lost connection: `skip` `dependency`).
+    reads = lambda k, who: {"found": "finds", "empty": "empty"}.get(k[who].get("result"), "fails")
+
+    def state(k):  # the authenticated read-back: how far NIP-42 went, and what the `REQ` after it gave
+        auth = k["authenticated"].get("auth", {"ok": False, "prefix": "no-challenge"})  # a lost connection sent none
+        who = "authenticated" if auth["ok"] else "no challenge" if auth["prefix"] == "no-challenge" else "AUTH refused"
+        return "%s %s" % (who, reads(k, "authenticated"))
+
+    first = lambda k: k["write"].get("first") or {"ok": False, "prefix": "connection"}
+    silent = lambda k: first(k)["prefix"] == "no-answer" and "retry" in k["write"]
+    taken = {}
+    for kind in run["kinds"]:
+        rows = [(r, r["kinds"][str(kind)]) for r in relays]
+        got = [(r, k) for r, k in rows if result(k)["ok"]]
+        taken[kind] = {r["url"] for r, _ in got}
+        print("kind %d  accepted %d  auth-required %d  accepted-after-auth %d  blocked-or-restricted %d  served-anonymous %d"
+              "  served-only-authenticated %d" % (
+                  kind, sum(first(k)["ok"] for _, k in rows), sum(first(k)["prefix"] == "auth-required" and not first(k)["ok"] for _, k in rows),
+                  sum("retry" in k["write"] and not silent(k) for _, k in got),
+                  sum(result(k)["prefix"] in ("blocked", "restricted") for _, k in rows if not result(k)["ok"]),
+                  sum(found(k, "anonymous") for _, k in got),
+                  sum(not found(k, "anonymous") and authed(k) and found(k, "authenticated") for _, k in got)))
+        print("  accepted with or without AUTH %d (%.1f%%); not accepted, by prefix: %s" % (
+            len(got), 100 * len(got) / max(n, 1), count(result(k)["prefix"] for _, k in rows if not result(k)["ok"])))
+        print("  `auth-required` with no challenge: %d; no answer to the first `EVENT` on a connection with a challenge: %d,"
+              " accepted after AUTH: %d" % (
+                  sum(first(k)["prefix"] == "auth-required" and not first(k)["ok"] and "retry" not in k["write"] for _, k in rows),
+                  sum(silent(k) for _, k in rows), sum(silent(k) for _, k in got)))
+        # The read-back rule of the specification: authenticated after an after-auth write, or when NIP-11 lists 42.
+        for name, part in (("written after AUTH", [k for _, k in got if "retry" in k["write"]]),
+                           ("written without AUTH, NIP-11 lists 42", [k for r, k in got if "retry" not in k["write"] and 42 in r["nip11"].get("nips", ())]),
+                           ("written without AUTH, NIP-11 without 42", [k for r, k in got if "retry" not in k["write"] and 42 not in r["nip11"].get("nips", ())])):
+            print("  %s: %d" % (name, len(part)))
+            for anonymous in ("finds", "empty", "fails"):
+                side = [k for k in part if reads(k, "anonymous") == anonymous]
+                if side:
+                    print("    anonymous read-back %s: %d (authenticated read-back: %s)" % (anonymous, len(side), count(state(k) for k in side)))
+    control = run["kinds"][-1]
+    for kind in run["kinds"][:-1]:  # a refusal of the kind alone: the control kind is accepted at once on the same relay
+        print("kind %d accepted at once %d; the first answer to kind %d on these relays: %s" % (
+            control, sum(first(r["kinds"][str(control)])["ok"] for r in relays), kind,
+            count("accepted" if first(r["kinds"][str(kind)])["ok"] else first(r["kinds"][str(kind)])["prefix"]
+                  for r in relays if first(r["kinds"][str(control)])["ok"])))
+    base, other = run["kinds"][0], run["kinds"][1]
+    print("kind %d against kind %d, accepted with or without AUTH: %+.1f points; only %d: %d relays; only %d: %d relays" % (
+        other, base, 100 * (len(taken[other]) - len(taken[base])) / max(n, 1), other, len(taken[other] - taken[base]),
+        base, len(taken[base] - taken[other])))
+    steps = [("NIP-11", r["nip11"]) for r in relays] + [(name, k[name]) for r in relays for k in r["kinds"].values()
+                                                        for name in ("write", "anonymous", "authenticated") if name in k]
+    print("steps with an error, by step and type: %s" % count("%s %s" % (name, s["error"]) for name, s in steps if "error" in s))
+    families = collections.Counter(r["nip11"].get("family", "no NIP-11") for r in relays)
+    print("software families %d; the largest: %s" % (len(families), ", ".join("%s %d" % f for f in families.most_common(6))))
+
+
+def self_test():
+    # BIP-340, test vector 0 (bips/bip-0340/test-vectors.csv): secret key 3, aux and message of 32 zero bytes.
+    key = Key(3)
+    assert key.x.hex().upper() == "F9308A019258C31049344F85F89D5229B531C845836F99B08601F113BCE036F9"
+    assert key.sign(bytes(32), bytes(32)).hex().upper() == ("E907831F80848D1069A5371B402410364BDF1C5F8307B0084C55F1CE2DCA8215"
+                                                           "25F66A4A85EA8B71E482A74F382D2CE5EBEEE8FDB2172F477DF4900D310536C0")
+    # An event of a key with an odd y: the oracle's check of id and signature takes it.
+    odd = next(Key(s) for s in range(4, 99) if oracle.mul(oracle.G, s)[1] % 2)
+    assert oracle.valid(odd.event(30078, [["d", "x"], ["expiration", "1"]], 'a "quoted"\nline'))
+    assert relay_url("WSS://Relay.Example.com:443/") == "wss://relay.example.com"
+    assert relay_url("ws://relay.example.com:8080/inbox/") == "ws://relay.example.com:8080/inbox"
+    for bad in ("https://relay.example.com", "wss://user@relay.example.com", "wss://relay.example.com/?key=1", "wss://abc.onion",
+                "wss://relay.example.com/" + "a" * 32, "wss://localhost", "wss://relay.example.com/a b", "wss://[::1"):
+        assert relay_url(bad) is None, bad
+    assert [prefix(t) for t in ("blocked: no", "Auth-Required: x", "nope", "", None, "weird: x")] == \
+        ["blocked", "auth-required", "other", "none", "none", "other"]
+    assert answer(["OK", "i", True, ""]) == {"ok": True, "prefix": "none", "text": ""} and answer(None)["prefix"] == "no-answer"
+    print("probe-kind self-test: ok")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out"); ap.add_argument("--report"); ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--relays", type=int, default=300); ap.add_argument("--seed", type=int, default=953)
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    if opt.out:
+        self_test()
+        asyncio.run(measure(opt))
+    if not (opt.out or opt.report):
+        ap.error("--out DIR, --report DIR or --self-test")
+    report(opt.out or opt.report)
+
+
+if __name__ == "__main__":
+    main()
