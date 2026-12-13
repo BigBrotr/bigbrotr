@@ -37,8 +37,8 @@ Nothing here is installable before v0.3, and no stage before v1.0 keeps data. Ea
 ## Build
 
 ```
-docker compose up -d --wait clickhouse postgres   # ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1
-tools/gate fast                                   # format, lints, design site check
+docker compose up -d --wait --no-recreate clickhouse postgres   # ClickHouse 26.8 and PostgreSQL 18 on 127.0.0.1
+tools/gate fast                                                 # format, lints, design site check
 cargo test --workspace --locked
 cargo run -p bigbrotr -- --version
 ```
