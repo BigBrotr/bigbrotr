@@ -237,15 +237,15 @@ def collected():
 
 # scope known, network tor, sorted by URL: every relay of the registry, the collected ones included. With [collect]
 # relays = "discovered" collect reads every active relay, so a known relay that is not collected is dormant, blocked
-# or an alias: it has no health word (health is judged only inside active) and "not collected" in place of what this
+# or an alias: its health is unknown (health is judged only inside active, census.md) and "not collected" in place of what this
 # installation saw there. url, state, health, rtt ms, software, declared, tested, last check, seen 30 d
 KNOWN_ROWS = [
     ("ws://2jsnlhfnelig5acq6iacydmzdbdmg7xwunm4xl6qwbvzacw4lwrjmlyd.onion", "active", "up", 2214, "strfry 0.9.6", [11, 40, 77], [11], "6 min", 120_330),
-    ("ws://3fr4i6v5gqbm4bkq2xmrw5p6x7ktvh2ws43wl5cdnfxgvxc2dpxuksad.onion", "dormant", None, None, "strfry 0.9.6", [11, 77], [11], "6 h 12 min", None),
+    ("ws://3fr4i6v5gqbm4bkq2xmrw5p6x7ktvh2ws43wl5cdnfxgvxc2dpxuksad.onion", "dormant", "unknown", None, "strfry 0.9.6", [11, 77], [11], "6 h 12 min", None),
     (S.ONION, "active", "up", S.ROW[S.ONION]["rtt"], S.ROW[S.ONION]["software"], S.ROW[S.ONION]["declared"],
      S.ROW[S.ONION]["tested"], S.ROW[S.ONION]["check"], S.ROW[S.ONION]["events_30d"]),
     ("ws://jgqaglhautb4k6e6i2g34jakxiemqp6z4wynlirltuukgkft2xuglmqd.onion", "active", "up", 1842, "strfry 1.0.4", [11, 77], [11], "3 min", 88_412),
-    ("ws://k3vd2oplbqzt6xk4fsmdqxj2zrw4rhtyb7cvm5ab6nqfg2keoasiwhid.onion", "blocked", None, None, "unknown", [], [], "none", None),
+    ("ws://k3vd2oplbqzt6xk4fsmdqxj2zrw4rhtyb7cvm5ab6nqfg2keoasiwhid.onion", "blocked", "unknown", None, "unknown", [], [], "none", None),
     ("ws://nostrnetl6yd5whkldj3vqsxyyaq3tkuspy23a3qgx7cdepb4564qgqd.onion", "active", "flaky", 3012, "khatru 0.12", [11, 42, 77], [11, 42], "2 min", 61_904),
     ("ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion", "active", "up", 1977, "strfry 1.0.4", [11, 77], [11], "9 min", 21_402),
 ]
