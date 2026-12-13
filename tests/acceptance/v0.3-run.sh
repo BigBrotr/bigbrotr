@@ -14,10 +14,12 @@
 #                                           data folder beside it, history work, `roles.collect.bottleneck`, alerts with
 #                                           their fix, the `status --why credit` text while HistoryCreditZero fires)
 #                                           and, every 10 minutes, the history bytes counter of collect with the rx
-#                                           bytes of the network namespace of collect
+#                                           bytes of the network namespace of collect; when the 65 minutes end it writes
+#                                           RUN_END (Unix ms)
 #   sh tests/acceptance/v0.3-run.sh         the check, after the run
-# The check counts only what was written since RUN_START, with its own SQL. Pass values (start values unless the spec
-# fixes them; the words of a run: docs/EXIT.md#runs):
+# The check counts only what was written in [RUN_START, RUN_END), with its own SQL: staging collects on after the run
+# (docs/EXIT.md#runs), so a row written later never counts. No RUN_END: the run did not finish, and the check fails.
+# Pass values (start values unless the spec fixes them; the words of a run: docs/EXIT.md#runs):
 # - the run is on the code under test: RUN_COMMIT an ancestor of COMMIT and the record path the same (lib.sh run_commit);
 # row 1 (v0.2 row 4, with these changes):
 # - span >= 3600 s; the `active` relays with sightings since RUN_START >= 90% of the `active` relays of the registry at
@@ -31,7 +33,8 @@
 #   with its `status --why credit` text;
 # - credit settles within 5 min inside 25% (docs/spec/flow.md#credit-settles): in each window of 3,600 s from
 #   RUN_START, each 10 s sample of credit_ratio after the first 300 s of the window lies within +-25% of the median of
-#   those samples;
+#   those samples; "each" sample: a sample with no credit_ratio, or more than 15 s with no sample (so a 10 s tick with
+#   no sample) in that part of a window before RUN_END, is a missed sample and fails; the script prints each;
 # - free disk above the history guard: in every sample both status/1 `disk.free_bytes` and the free bytes that `df`
 #   gives for the ClickHouse data folder (BIGBROTR_DATA/clickhouse) are above `disk.history_stop_bytes`;
 # - history at least 90% of `bandwidth` while work is left, else a stage named (docs/spec/flow.md#status): for each
@@ -65,7 +68,8 @@
 # - new connections per relay and UTC clock hour from the `open` rows of `checks` (census and collect) at most 12,
 #   per host at most 60 (docs/spec/collect.md: the budget hours are UTC clock hours);
 # - connections that write no `checks` row, counted from the counter bb_net_connections_opened_total of collect
-#   and census less the `open` rows since RUN_START: the script prints the number (a failed scrape fails the row);
+#   and census (copied at the start and at RUN_END) less the `open` rows in [RUN_START, RUN_END): the script prints the
+#   number (a failed scrape fails the row);
 # - reported: the relay_state_log rows since RUN_START in PostgreSQL and in its ClickHouse copy.
 # Tools: docker, docker compose, jq, curl, python3, awk, df, git.
 set -eu
@@ -155,6 +159,7 @@ if [ "${1:-}" = start ]; then
     n=$((n + 1))
     sleep $(( t + 10 - $(date +%s) > 0 ? t + 10 - $(date +%s) : 0 ))
   done
+  python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN_LOG/RUN_END"
   active_ids > "$RUN_LOG/active.end"
   conns > "$RUN_LOG/conns.end" || true
   exit 0
@@ -162,6 +167,10 @@ fi
 
 test -s "$RUN_LOG/RUN_START" || acc_fail "no $RUN_LOG/RUN_START: run the start mode when the run starts"
 start=$(cat "$RUN_LOG/RUN_START")
+test -s "$RUN_LOG/RUN_END" || acc_fail "no $RUN_LOG/RUN_END: the run did not finish its 65 minutes"
+end=$(cat "$RUN_LOG/RUN_END")
+# t0, t1: RUN_START and RUN_END in the ClickHouse SQL of the check.
+t0="fromUnixTimestamp64Milli(toInt64($start))"; t1="fromUnixTimestamp64Milli(toInt64($end))"
 test -s "$RUN_LOG/active.end" || acc_fail "no $RUN_LOG/active.end: the start mode has not finished its 65 minutes"
 { test -s "$RUN_LOG/status.jsonl" && test -s "$RUN_LOG/history.tsv" && test -s "$RUN_LOG/credit.tsv"; } \
   || acc_fail "no status samples in $RUN_LOG: the start mode did not run"
@@ -172,11 +181,11 @@ no_insert_rejected "$RUN_LOG" "$STAGING"
 
 # Row 1.
 ch "$STAGING" "SELECT DISTINCT relay FROM (SELECT relay, min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0
-  GROUP BY created_at, id, relay, method HAVING fs >= fromUnixTimestamp64Milli(toInt64($start)))" | sort -u > "$RUN_LOG/sighted.txt" \
+  GROUP BY created_at, id, relay, method HAVING fs >= $t0 AND fs < $t1)" | sort -u > "$RUN_LOG/sighted.txt" \
   || acc_fail "the relays with sightings since RUN_START cannot be read"
 span=$(ch "$STAGING" "SELECT toInt64(toUnixTimestamp64Milli(max(fs)) - toUnixTimestamp64Milli(min(fs)))
   FROM (SELECT min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0
-        GROUP BY created_at, id, relay, method HAVING fs >= fromUnixTimestamp64Milli(toInt64($start)))") || acc_fail "the span cannot be read"
+        GROUP BY created_at, id, relay, method HAVING fs >= $t0 AND fs < $t1)") || acc_fail "the span cannot be read"
 check "$span" ">=" 3600000 "first_seen span since RUN_START in ms"
 for w in end start; do
   a=$(grep -c . "$RUN_LOG/active.$w" || true); hit=$(comm -12 "$RUN_LOG/active.$w" "$RUN_LOG/sighted.txt" | grep -c . || true)
@@ -204,8 +213,8 @@ python3 "$ORACLE" check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-sec
 jq -s -e 'all(.[].alerts[]?; (.fix | length) > 0)' "$RUN_LOG/status.jsonl" > /dev/null || acc_fail "status/1 showed an alert without its fix"
 pg "$STAGING" "SELECT alert, state, coalesce(to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '-'),
                       coalesce(to_char(resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '-')
-               FROM alert_state WHERE alert != 'heartbeat' AND (state = 'firing' OR since >= to_timestamp($start / 1000.0)
-                                                              OR resolved_at >= to_timestamp($start / 1000.0))
+               FROM alert_state WHERE alert != 'heartbeat' AND coalesce(since < to_timestamp($end / 1000.0), true)
+                 AND (state = 'firing' OR since >= to_timestamp($start / 1000.0) OR resolved_at >= to_timestamp($start / 1000.0))
                ORDER BY alert" > "$RUN_LOG/alerts.txt" || acc_fail "alert_state cannot be read"
 git show "$(sha):docs/spec/flow.md" | awk -F '|' '/^\| Alert \| Severity/ { f = 1; next } f && /^\| `/ { a = $2; gsub(/[` ]/, "", a); x = $6
   gsub(/^ +| +$/, "", x); print a "\t" x; next } f && !/^\|/ { exit }' > "$RUN_LOG/alert-rules.tsv"
@@ -224,17 +233,27 @@ if [ -s "$RUN_LOG/credit.txt" ]; then
   echo "HistoryCreditZero fired; name the cause of each in the Close comment:"; cat "$RUN_LOG/credit.txt"
 fi
 
-awk -F '\t' -v s="$s0" '
+# Credit settles (docs/spec/flow.md#credit-settles): judged part of window w = [s0 + 3600 w + 300, s0 + 3600 (w + 1)),
+# cut at RUN_END. A missed sample: a line with no credit_ratio, or more than 15 s with no line (a 10 s tick with no
+# sample) from the start of the judged part, between two lines, or up to its end.
+e0=$((end / 1000))
+awk -F '\t' -v s="$s0" -v e="$e0" '
   function median(a, k,   i, j, x) { for (i = 2; i <= k; i++) { x = a[i]; for (j = i - 1; j >= 1 && a[j] > x; j--) a[j + 1] = a[j]; a[j + 1] = x }
                                      return k % 2 ? a[(k + 1) / 2] : (a[k / 2] + a[k / 2 + 1]) / 2 }
-  $2 == "null" { missed++; next }
-  { w = int(($1 - s) / 3600); if ($1 - s - 3600 * w >= 300) { n[w]++; v[w, n[w]] = $2 + 0; all++ } }
-  END { for (w in n) { k = n[w]; for (i = 1; i <= k; i++) b[i] = v[w, i]; m = median(b, k)
-          for (i = 1; i <= k; i++) { d = v[w, i] - m; if (d < 0) d = -d
-            if ((m == 0 && d > 0) || (m != 0 && d / m > 0.25)) { printf "window %d: sample %s off the median %s by more than 25%%\n", w, v[w, i], m; bad = 1; break } } }
-        if (all < 290) { printf "%d credit samples after the first 300 s of a window (%d without credit_ratio), want one each 10 s\n", all, missed; bad = 1 }
+  { t = $1 + 0; if (t < s || t >= e) next; w = int((t - s) / 3600); if (t - s - 3600 * w < 300) next
+    m[w]++; at[w, m[w]] = t
+    if ($2 == "null" || $2 == "") { printf "missed sample at %d (window %d): no credit_ratio\n", t, w; holes++; next }
+    n[w]++; v[w, n[w]] = $2 + 0 }
+  END { for (w = 0; s + 3600 * w + 300 < e; w++) {
+          lo = s + 3600 * w + 300; hi = s + 3600 * (w + 1); if (hi > e) hi = e; p = lo
+          for (i = 1; i <= m[w]; i++) { if (at[w, i] - p > 15) { printf "missed sample from %d to %d (window %d): no sample\n", p, at[w, i], w; holes++ }; p = at[w, i] }
+          if (hi - p > 15) { printf "missed sample from %d to %d (window %d): no sample\n", p, hi, w; holes++ } }
+        for (w in n) { k = n[w]; for (i = 1; i <= k; i++) b[i] = v[w, i]; x = median(b, k)
+          for (i = 1; i <= k; i++) { d = v[w, i] - x; if (d < 0) d = -d
+            if ((x == 0 && d > 0) || (x != 0 && d / x > 0.25)) { printf "window %d: sample %s off the median %s by more than 25%%\n", w, v[w, i], x; bad = 1; break } } }
+        if (holes) { printf "%d missed credit samples after the first 300 s of a window: each 10 s sample is judged\n", holes; bad = 1 }
         exit bad }' "$RUN_LOG/credit.tsv" >&2 \
-  || acc_fail "credit does not settle within 5 min inside 25% (docs/spec/flow.md#credit-settles)"
+  || acc_fail "credit does not settle within 5 min inside 25%, or a credit sample was missed (docs/spec/flow.md#credit-settles)"
 jq -s -r '.[] | select(.free == null or .df == null or .guard == null or .free <= .guard or .df <= .guard)
   | "\(.t): free_bytes \(.free), df \(.df), history_stop_bytes \(.guard)"' "$RUN_LOG/status.jsonl" > "$RUN_LOG/disk.bad"
 if [ -s "$RUN_LOG/disk.bad" ]; then head -n 5 "$RUN_LOG/disk.bad" >&2; acc_fail "free disk fell to the history guard, or a sample has no disk value"; fi
@@ -281,13 +300,13 @@ ch "$STAGING" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open')
              AND (coalesce(c.http_status, 0) IN (429, 403) OR (coalesce(c.http_status, 0) = 503 AND c.retry_after IS NOT NULL)))
             OR (c.type = 'read' AND c.status = 'fail' AND c.reason = 'rate-limited'))
   FROM bigbrotr.checks AS c INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = c.relay
-  WHERE c.at >= fromUnixTimestamp64Milli(toInt64($start)) AND c.relay != 0 AND c.type IN ('open', 'read')
+  WHERE c.at >= $t0 AND c.at < $t1 AND c.relay != 0 AND c.type IN ('open', 'read')
   GROUP BY r.url, toDate(c.at)" > "$RUN_LOG/refusals.tsv" || acc_fail "the refusals cannot be read from checks"
 echo "refusals per family from the checks rows (reported; the pass value is a v1.0 row):"
 python3 "$ORACLE" refusal --samples "$RUN_LOG/refusals.tsv" --share 0.10 --relays 0.05 || true
 ch "$STAGING" "SELECT r.url, count(), countIf(toString(s.status) = 'refused'), countIf(toString(s.status) = 'inconsistent')
   FROM bigbrotr.sessions AS s FINAL INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
-  WHERE s.started >= fromUnixTimestamp64Milli(toInt64($start)) GROUP BY r.url" > "$RUN_LOG/sessions-status.tsv" \
+  WHERE s.started >= $t0 AND s.started < $t1 GROUP BY r.url" > "$RUN_LOG/sessions-status.tsv" \
   || acc_fail "the sessions cannot be read"
 echo "refused and inconsistent shares of the sessions since RUN_START, per family (reported):"
 cut -f1 "$RUN_LOG/sessions-status.tsv" | python3 "$ORACLE" software > "$RUN_LOG/sessions-family.txt" || acc_fail "the families of the sessions cannot be read"
@@ -302,35 +321,36 @@ pg "$STAGING" "SELECT r.url FROM relay_status AS s JOIN relay AS r ON r.id = s.r
 # relay_state_log is read in PostgreSQL, its authority (docs/spec/data.md#relays: the census writes it in the
 # transaction of the change and the ClickHouse copy after it). The rounds are a ClickHouse table.
 unknown=$(ch "$STAGING" "SELECT arrayStringConcat(groupArray(toString(round)), ',') FROM bigbrotr.rounds
-  WHERE toString(status) = 'unknown' AND started >= fromUnixTimestamp64Milli(toInt64($start)) - INTERVAL 1 DAY") \
+  WHERE toString(status) = 'unknown' AND started >= $t0 - INTERVAL 1 DAY AND started < $t1") \
   || acc_fail "the rounds cannot be read"
 n=$(pg "$STAGING" "SELECT count(*) FROM (
     SELECT relay, at, from_state, to_state, health, round_outcome, round,
            lag(health) OVER (PARTITION BY relay ORDER BY at) AS before
     FROM relay_state_log) AS l
-  WHERE at >= to_timestamp($start / 1000.0) AND from_state IS NOT DISTINCT FROM to_state AND before IS NOT NULL
+  WHERE at >= to_timestamp($start / 1000.0) AND at < to_timestamp($end / 1000.0) AND from_state IS NOT DISTINCT FROM to_state AND before IS NOT NULL
     AND health IS DISTINCT FROM before
     AND (round_outcome IN ('unknown', 'refused') OR round = ANY('{${unknown}}'::integer[]))") \
   || acc_fail "relay_state_log cannot be read"
 echo "$ACC_NAME: health changes from an unknown or refused round since RUN_START: $n"
 check "$n" == 0 "health changes from an unknown or refused round"
-pgn=$(pg "$STAGING" "SELECT count(*) FROM relay_state_log WHERE at >= to_timestamp($start / 1000.0)") || pgn="?"
+pgn=$(pg "$STAGING" "SELECT count(*) FROM relay_state_log WHERE at >= to_timestamp($start / 1000.0) AND at < to_timestamp($end / 1000.0)") || pgn="?"
 chn=$(ch "$STAGING" "SELECT count() FROM (SELECT DISTINCT relay, at FROM bigbrotr.relay_state_log
-                     WHERE at >= fromUnixTimestamp64Milli(toInt64($start)))") || chn="?"
+                     WHERE at >= $t0 AND at < $t1)") || chn="?"
 echo "$ACC_NAME: relay_state_log rows since RUN_START: PostgreSQL $pgn, ClickHouse copy $chn (reported)"
 
 python3 "$ORACLE" check-states --run "$RUN_LOG" || acc_fail "relay_state_log differs from the state computed again from the checks rows"
 
 ch "$STAGING" "SELECT 'relay', toString(relay), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND relay != 0 AND at >= fromUnixTimestamp64Milli(toInt64($start)) GROUP BY relay, toStartOfHour(at, 'UTC') HAVING count() > 12
+    WHERE type = 'open' AND relay != 0 AND at >= $t0 AND at < $t1 GROUP BY relay, toStartOfHour(at, 'UTC') HAVING count() > 12
   UNION ALL
   SELECT 'host', toString(host), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND relay != 0 AND at >= fromUnixTimestamp64Milli(toInt64($start)) GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
+    WHERE type = 'open' AND relay != 0 AND at >= $t0 AND at < $t1 GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
   > "$RUN_LOG/connections-over.tsv" || acc_fail "the open rows of checks cannot be read"
 if [ -s "$RUN_LOG/connections-over.tsv" ]; then
   head -n 20 "$RUN_LOG/connections-over.tsv"; acc_fail "new connections in an hour over 12 for a relay or over 60 for a host"
 fi
 { test -s "$RUN_LOG/conns.start" && test -s "$RUN_LOG/conns.end"; } || acc_fail "no bb_net_connections_opened_total copies in $RUN_LOG: the connections without a checks row cannot be counted"
-opens=$(ch "$STAGING" "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND relay != 0 AND at >= fromUnixTimestamp64Milli(toInt64($start))")
-echo "$ACC_NAME: connections that wrote no checks row: $(($(cat "$RUN_LOG/conns.end") - $(cat "$RUN_LOG/conns.start") - opens)) (bb_net_connections_opened_total of collect and census since RUN_START, less the $opens open rows of checks; collect and census kept their containers, but a restart of a role resets its counter)"
+opens=$(ch "$STAGING" "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND relay != 0 AND at >= $t0
+                                  AND at < $t1") || acc_fail "the open rows of checks cannot be counted"
+echo "$ACC_NAME: connections that wrote no checks row: $(($(cat "$RUN_LOG/conns.end") - $(cat "$RUN_LOG/conns.start") - opens)) (bb_net_connections_opened_total of collect and census in the run, less the $opens open rows of checks in [RUN_START, RUN_END); collect and census kept their containers, but a restart of a role resets its counter)"
 echo "$ACC_NAME: rows 1 and 11 pass"

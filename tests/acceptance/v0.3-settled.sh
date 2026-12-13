@@ -9,9 +9,12 @@
 #   data.md#freeze settles at the v0.3 close (partition granularity, fsync policy, codecs, index granularity):
 #   - a codec of each of events, sightings, sessions and samples: the first column of the table in data.md with a
 #     ZSTD(n) codec gets ZSTD(n+1);
-#   - the index granularity of events: index_granularity = N becomes 2N;
-#   - the fsync policy of events: fsync_part_directory = 1 becomes 0;
-#   - the partition granularity of events: toYYYYMM( becomes toYYYYMMDD(.
+#   - the index granularity of events, sightings and sessions: index_granularity = N becomes 2N (a table with no
+#     index_granularity has the engine default 8192 and gets index_granularity = 16384);
+#   - the fsync policy of each synced table (data.md#freeze: record, statistics, derived_state, by_arrival; read as
+#     every table of data.md with fsync_part_directory = 1 that a migration of the commit creates):
+#     fsync_part_directory = 1 becomes 0;
+#   - the partition granularity of events and sightings: toYYYYMM( becomes toYYYYMMDD(.
 #   A codec, a granularity or a setting is not a logical item, so only the physical hash can see the change;
 # - "the right test fails for the right reason" (data.md#freeze): with one column type of events and one of samples
 #   changed in the migrations only, tables_match_data_md fails, and its failure text names the table and the column.
@@ -138,8 +141,12 @@ elif item == "codec":
         "codec of %s ZSTD(%d) -> ZSTD(%d)" % (col, n, n + 1)
     rep = lambda m: "%s%d)" % (m.group(1), n + 1)
 elif item == "granularity":
-    pat, part, what = re.compile(r"(\bindex_granularity\s*=\s*)(\d+)"), 1, "index_granularity doubled"
+    # index_granularity = N becomes 2N; a table with no index_granularity has the engine default 8192, so it gets
+    # index_granularity = 16384 as the first setting.
+    gran = re.compile(r"(\bindex_granularity\s*=\s*)(\d+)")
+    pat, part, what = gran, 1, "index_granularity doubled (8192 when not set)"
     rep = lambda m: "%s%d" % (m.group(1), 2 * int(m.group(2)))
+    unset = (re.compile(r"(\bSETTINGS\s+)"), lambda m: m.group(1) + "index_granularity = 16384, ")
 elif item == "fsync":
     pat, part, what = re.compile(r"(\bfsync_part_directory\s*=\s*)1\b"), 1, "fsync_part_directory 1 -> 0"
     rep = lambda m: m.group(1) + "0"
@@ -152,7 +159,10 @@ def edit(path):
     text, n, out, last = open(path).read(), 0, [], 0
     for s, e, end in blocks(text):
         a, z = (s, e) if part == 0 else (e, end)
-        new_part, k = pat.subn(rep, text[a:z], count=1)
+        p, r = pat, rep
+        if item == "granularity" and not gran.search(text[a:z]):
+            p, r = unset
+        new_part, k = p.subn(r, text[a:z], count=1)
         out += [text[last:a], new_part]; last = z; n += k
     out.append(text[last:])
     if n:
@@ -172,17 +182,42 @@ match=$(test_path tables_match_data_md)
 hash=$(test_path frozen_ddl_hash)
 passes "$match" " on the commit"
 passes "$hash" " on the commit"
-for it in "codec events" "codec sightings" "codec sessions" "codec samples" "granularity events" "fsync events" "partition events"; do
+# The synced tables (data.md#freeze, fsync policy): every table of data.md whose DDL has fsync_part_directory = 1 and
+# that a migration of the commit creates (a table of a later stage is not built yet).
+synced=$(cd "$w" && python3 -I - migrations/clickhouse/*.sql <<'PY'
+import re, sys
+nc = lambda text: re.sub(r"--[^\n]*", "", text)   # without SQL comments: a comment may hold a ';'
+doc = nc(open("docs/spec/data.md").read())
+migs = nc("".join(open(p).read() for p in sys.argv[1:]))
+for m in re.finditer(r"CREATE TABLE bigbrotr\.(\w+) \((.*?);", doc, re.S):
+    t = m.group(1)
+    if re.search(r"\bfsync_part_directory\s*=\s*1\b", m.group(2)) and \
+            re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?bigbrotr`?\.`?%s`?\s*\(" % t, migs, re.I):
+        print(t)
+PY
+) || acc_fail "cannot read the synced tables of docs/spec/data.md"
+echo "$synced" | grep -qx events || acc_fail "no synced table events in docs/spec/data.md and the migrations"
+items="codec events
+codec sightings
+codec sessions
+codec samples
+granularity events
+granularity sightings
+granularity sessions
+partition events
+partition sightings
+$(echo "$synced" | sed 's/^/fsync /')"
+echo "$items" | while read -r it; do
   # shellcheck disable=SC2086 # ITEM TABLE are two words
   c=$(change $it both) || acc_fail "cannot change the $it in the migrations and data.md"
   fails "$hash" "bigbrotr.${it#* } changed in the migrations and data.md ($c)" physical
   restore
   echo "$ACC_NAME: bigbrotr.${it#* } ($c): $hash fails and names physical"
-done
+done || exit 1
 for t in events samples; do
   c=$(change type "$t" migrations) || acc_fail "cannot change a column type of bigbrotr.$t in the migrations"
   fails "$match" "bigbrotr.$t changed in the migrations only ($c)" "$t" "${c%% *}"
   restore
   echo "$ACC_NAME: bigbrotr.$t ($c): $match fails and names the table and the column"
 done
-echo "$ACC_NAME: $match and $hash pass at $s; the physical hash is pinned over codecs, index granularity, fsync and partition"
+echo "$ACC_NAME: $match and $hash pass at $s; the physical hash is pinned over codecs, index granularity, fsync and partition (the items above)"

@@ -22,7 +22,9 @@ seeds=$(git show "$c:config/seeds.txt" 2> /dev/null) || seeds=""
 cdn=$(git show "$c:config/cdn-ranges.txt" 2> /dev/null) || cdn=""
 { [ -n "$seeds" ] && [ -n "$cdn" ]; } \
   || acc_fail "no config/seeds.txt or config/cdn-ranges.txt in $c: the seed list and the CDN ranges are not shipped yet (gates/seeds/, lane census)"
-tag=$(git log -1 --format=%cs v0.3.0 2> /dev/null || date -u +%F)
+# The date the tag was made (for an annotated tag its tagger date; for a plain tag the date of its commit).
+tag=$(git for-each-ref --format='%(creatordate:short)' refs/tags/v0.3.0)
+[ -n "$tag" ] || tag=$(date -u +%F)
 h=$(printf '%s\n' "$seeds" | awk '/^#/ { print; next } { exit }')
 keys=$(echo "$h" | sed -n 's/^# \([a-z_]*\): .*/\1/p' | uniq | tr '\n' ' ')
 [ "$keys" = "date staging criteria window network_rate relays_per_event bytes " ] \

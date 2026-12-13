@@ -17,7 +17,8 @@
 #   presence: served + announced + absent + unknown = relays, and served at least 1; the relay the oracle got the
 #   event from is a `served` relay of `bigbrotr event <id>` (the first page of its sightings; bb.sightings_of as reader
 #   when that page is full);
-# - `bigbrotr sql` (the reader user) returns that id from bb.event.
+# - `bigbrotr sql` (the reader user: currentUser() in the same query is `reader`, docs/spec/cli.md#sql) returns that id
+#   from bb.event.
 # Tools: docker, jq, python3, gh, git, sha256sum.
 set -eu
 ACC_NAME=v0.3-install
@@ -143,8 +144,10 @@ elif [ "$lines" -ge 100 ]; then
 else
   acc_fail "event $id does not list $url, the relay the oracle got it from, as served"
 fi
-bb "$a" sql "SELECT id FROM bb.event WHERE kind = $kind AND created_at = $created AND id = '$id'" --json > "$a/sql.json" \
+bb "$a" sql "SELECT id, currentUser() AS user FROM bb.event WHERE kind = $kind AND created_at = $created AND id = '$id'" --json > "$a/sql.json" \
   || acc_fail "sql as reader exited $?"
 jq -e --arg id "$id" '.format == "bigbrotr.sql/1" and (.items | length) == 1
   and (.items[0] | if type == "object" then .id else .[0] end) == $id' "$a/sql.json" > /dev/null \
   || acc_fail "sql as reader does not return $id from bb.event"
+jq -e '.items[0] | (if type == "object" then .user else .[1] end) == "reader"' "$a/sql.json" > /dev/null \
+  || acc_fail "bigbrotr sql did not run as the user reader (currentUser() in the same query)"

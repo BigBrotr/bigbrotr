@@ -6,9 +6,10 @@
 # working tree (docs/spec/census.md#seeds: `# bytes: <group> <share> <bytes per event>`).
 # The share is `estimate.event_share` (the row's words) or the share of the header line: a group over 1% in either is
 # compared, so a share that init reports wrongly cannot hide a group.
-# Reported, no pass value: the bytes per event of the row 1 run (RUN_START in $RUN_LOG, default
-# /work/staging/run-v0.3) by the definition of docs/spec/data.md#kind-group-ids, measured by the script's own SQL on
-# the staging ClickHouse (STAGING: see v0.3-run.sh). The script only reads staging (SELECT): it writes nothing there.
+# Reported, no pass value, but the row is not complete without it: the bytes per event of the row 1 run (RUN_START in
+# $RUN_LOG, default /work/staging/run-v0.3) by the definition of docs/spec/data.md#kind-group-ids, measured by the
+# script's own SQL on the staging ClickHouse (STAGING: see v0.3-run.sh). When the run or its measure is absent, the
+# script fails with one line. The script only reads staging (SELECT): it writes nothing there.
 # For each group the events first stored on the UTC days of the run (`ins`) are read from staging (FORMAT Native) into
 # a scratch ClickHouse of the same image, a container of its own with its data in $ACC_WORK/estimate/ch (removed
 # after, also by a trap when the script stops early), in a table with the DDL of bigbrotr.events of staging (SHOW
@@ -54,40 +55,43 @@ echo "$ACC_NAME: $n values of estimate.bytes_per_event equal the seeds header"
 
 echo "$ACC_NAME: reported, the row 1 run by docs/spec/data.md#kind-group-ids: bytes per event of each group, and the total of the record"
 start=$(cat "$RUN_LOG/RUN_START" 2> /dev/null) || start=""
+end=$(cat "$RUN_LOG/RUN_END" 2> /dev/null) || end=""
+incomplete="the row is not complete without the bytes per event of the row 1 run beside them"
 if [ -z "$start" ] || [ ! -s "$STAGING/secrets/ch_admin" ]; then
-  echo "$ACC_NAME: no row 1 run ($RUN_LOG/RUN_START) or no staging stack in $STAGING: nothing reported"; exit 0
+  acc_fail "no row 1 run ($RUN_LOG/RUN_START) or no staging stack in $STAGING: $incomplete"
 fi
-d0=$((start / 86400000)); d1=$(((start + 3900000) / 86400000))
+[ -n "$end" ] || acc_fail "no $RUN_LOG/RUN_END: the row 1 run did not finish, and $incomplete"
+d0=$((start / 86400000)); d1=$((end / 86400000))
 ch "$STAGING" "SELECT 'total of the record', round((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
-                                   / (SELECT uniqExact(id) FROM bigbrotr.events))" || echo "$ACC_NAME: the total of the staging record cannot be read"
+                                   / (SELECT uniqExact(id) FROM bigbrotr.events))" || acc_fail "the total of the staging record cannot be read: $incomplete"
 need_b=$(ch "$STAGING" "SELECT toUInt64(4 * (SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND table = 'events' AND active)
   * (SELECT count() FROM bigbrotr.events WHERE ins BETWEEN $d0 AND $d1) / greatest((SELECT count() FROM bigbrotr.events), 1))") || need_b=""
 free_b=$(df -B1 --output=avail "$ACC_WORK" | tail -n 1 | tr -d ' ')
 if [ -z "$need_b" ] || [ -z "$free_b" ] || [ "$free_b" -le "$need_b" ]; then
-  echo "$ACC_NAME: $ACC_WORK has not 4 times the bytes of the run's events free: groups not measured"; exit 0
+  acc_fail "$ACC_WORK has not 4 times the bytes of the run's events free, so the groups are not measured: $incomplete"
 fi
 img=$(docker inspect -f '{{.Config.Image}}' "$(cd "$STAGING" && docker compose ps -q clickhouse | head -n 1)" 2> /dev/null) || img=""
 ddl=$(ch "$STAGING" "SHOW CREATE TABLE bigbrotr.events FORMAT TSVRaw") || ddl=""
-if [ -z "$img" ] || [ -z "$ddl" ]; then echo "$ACC_NAME: the ClickHouse image or the events DDL of staging cannot be read: groups not measured"; exit 0; fi
+if [ -z "$img" ] || [ -z "$ddl" ]; then acc_fail "the ClickHouse image or the events DDL of staging cannot be read: $incomplete"; fi
 # The DDL on the scratch server: table est.events, no storage_policy (the scratch server has only its default disk).
 ddl=$(printf '%s\n' "$ddl" | sed "s/^CREATE TABLE [^ (]*events\b/CREATE TABLE est.events/; s/storage_policy = '[^']*', //; s/, storage_policy = '[^']*'//; s/SETTINGS storage_policy = '[^']*'//")
 x=acc-estimate-ch
 mkdir -p "$dir/ch"
 trap 'docker rm -f "$x" > /dev/null 2>&1 || true; rm -rf "$dir/ch" || true' EXIT
 docker rm -f "$x" > /dev/null 2>&1 || true
-docker run -d --name "$x" --user "$(id -u):$(id -g)" --network none -v "$dir/ch:/var/lib/clickhouse" "$img" > /dev/null || { echo "$ACC_NAME: the scratch ClickHouse did not start: groups not measured"; exit 0; }
+docker run -d --name "$x" --user "$(id -u):$(id -g)" --network none -v "$dir/ch:/var/lib/clickhouse" "$img" > /dev/null || acc_fail "the scratch ClickHouse did not start: $incomplete"
 est() { docker exec -i "$x" clickhouse-client --query "$1"; }
 for _ in $(seq 60); do est "SELECT 1" > /dev/null 2>&1 && break; sleep 1; done
 grp="multiIf(kind IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234), 'encrypted',
              kind IN (30078, 1000, 334), 'app', kind IN (0, 1, 3, 5, 6, 7, 9735, 10002), 'social', 'other')"
-{
-  est "CREATE DATABASE est" && est "$ddl"
-  for g in encrypted app social other; do
-    est "TRUNCATE TABLE est.events"
-    ch "$STAGING" "SELECT * FROM bigbrotr.events WHERE ins BETWEEN $d0 AND $d1 AND $grp = '$g' FORMAT Native" \
-      | est "INSERT INTO est.events FORMAT Native"
-    est "OPTIMIZE TABLE est.events FINAL"
-    est "SELECT '$g', (SELECT count() FROM est.events) AS n,
-                round((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'est' AND table = 'events' AND active) / n)"
-  done
-} || echo "$ACC_NAME: the groups of the run cannot be measured"
+{ est "CREATE DATABASE est" && est "$ddl"; } || acc_fail "the events DDL of staging does not load on the scratch ClickHouse: $incomplete"
+for g in encrypted app social other; do
+  est "TRUNCATE TABLE est.events" || acc_fail "the scratch table cannot be emptied: $incomplete"
+  ch "$STAGING" "SELECT * FROM bigbrotr.events WHERE ins BETWEEN $d0 AND $d1 AND $grp = '$g' FORMAT Native" > "$dir/ch/$g.native" \
+    || acc_fail "the $g events of the run cannot be read from staging: $incomplete"
+  est "INSERT INTO est.events FORMAT Native" < "$dir/ch/$g.native" || acc_fail "the $g events of the run do not load: $incomplete"
+  rm -f "$dir/ch/$g.native"
+  { est "OPTIMIZE TABLE est.events FINAL" && est "SELECT '$g', (SELECT count() FROM est.events) AS n,
+      round((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'est' AND table = 'events' AND active) / n)"; } \
+    || acc_fail "the $g group of the run cannot be measured: $incomplete"
+done

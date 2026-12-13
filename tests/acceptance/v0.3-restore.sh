@@ -8,10 +8,10 @@
 # - B's engine passwords differ from A's;
 # - `restore --json` exits 0 and prints bigbrotr.restore/1 with `orphans_removed` (docs/spec/cli.md#backup);
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
-#   restored rows (count() of that partition on B, before any role starts), those of `events` less `orphans_removed`
-#   (over the table: the removed events lie in any partition, and no partition holds more than the manifest), and
-#   the ClickHouse identity copies `relays` and `hosts` hold at least their rows; each PostgreSQL table of
-#   `postgres[]` other than `cursor` and `relay` equals its `rows`, and `relay` holds at least its `rows`
+#   restored rows (count() of that partition on B, before any role starts), those of `events` as below with
+#   `orphans_removed` (over the table: the removed events lie in any partition), and the ClickHouse identity copies
+#   `relays` and `hosts` hold at least their rows; each PostgreSQL table of `postgres[]` other than `cursor` and
+#   `relay` equals its `rows`, and `relay` holds at least its `rows`
 #   (docs/spec/deploy.md#backup; restore's reconcile rebuilds the cursors from the sessions and copies missing rows
 #   between the engines both ways, docs/spec/deploy.md#restore step 6 and docs/spec/data.md#relays, so those may
 #   differ);
@@ -22,14 +22,16 @@
 #   tables; so the rows that a merge on B collapsed between the restore start and the second stop (system.part_log,
 #   MergeParts: read_rows less rows) are added back as restored rows of their table and partition, so a merge of
 #   restored parts is not a loss (docs/EXIT.md#v0.3 row 5; from the restore start: the parts restore attaches can
-#   merge before it ends). For `events` the add-back is split at the orphan DELETE of restore (the earliest start of a
-#   DELETE of bigbrotr.events in system.query_log of B since the restore start): a merge that ended before it read no
-#   row that the delete hid, so its rows are added back exactly; a merge that ended at or after it may also drop the
-#   hidden rows (read_rows less rows would count orphans again). So for `events`: each partition holds at most its
-#   rows less its exact add-back, and over the table the rows plus the exact add-back equal the rows less
-#   `orphans_removed`; when a merge of `events` ended at or after the DELETE start, the table is judged by the bound
-#   want - removed - late <= got + exact <= want - removed (late: read_rows less rows of those merges), and the script
-#   prints that it used the bound. With `orphans_removed` above 0, query_log of B must hold that DELETE;
+#   merge before it ends). For `events`, the orphan DELETE of restore may be a lightweight DELETE (it masks rows; a
+#   later merge drops them) or a mutation (MutatePart drops them). Measured on 26.8.59.11: count() with
+#   `apply_deleted_mask = 0` counts the physical rows, masked ones too; MergeParts read_rows counts the masked rows it
+#   drops; MutatePart read_rows less rows is the rows a mutation removed, and 0 for a lightweight DELETE. So each
+#   partition of `events` is exact: physical rows + (read_rows less rows of every MergeParts and MutatePart of it since
+#   the restore start) = its `rows`. Then `orphans_removed`, over the table: masked = physical less visible rows,
+#   mutated = the MutatePart sum, late = read_rows less rows of the merges that ended at or after the start of the
+#   DELETE (the earliest DELETE of bigbrotr.events in system.query_log of B since the restore start; only these can
+#   drop masked rows): masked + mutated <= removed <= masked + mutated + late, so removed = masked + mutated when no
+#   merge ended after the DELETE start. With `orphans_removed` above 0, query_log of B must hold that DELETE;
 # - `doctor` exits 0 on B;
 # - collect fetches the gap: 10 minutes after B starts, B holds sightings of this installation (src 0) of events with
 #   created_at between the end of the backup and the start of the restore, of a history method (`req` or `neg`, or
@@ -52,10 +54,15 @@ rm -rf "$ACC_BACKUP"; mkdir -p "$ACC_BACKUP"
 sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$ACC_BACKUP|" "$a/.env"
 up "$a"
 sleep 600
-bb "$a" backup run > "$a/backup.out" || acc_fail "backup run exited $?"
+# The backup this script made: its id from `backup run --json` (bigbrotr.backup.run/1, docs/spec/cli.md#json-contract; the id
+# key as in the items of bigbrotr.backup.list/1, docs/spec/cli.md#backup), never the newest of the list, which can be
+# a daily backup of maintain that ended later.
+bb "$a" backup run --json > "$a/backup.json" || acc_fail "backup run --json exited $?"
 backup_end=$(date +%s)
-id=$(bb "$a" backup list --json | jq -r '.items | sort_by(.id) | last | .id // empty')
-test -n "$id" || acc_fail "backup list names no backup"
+id=$(jq -r 'select(.format == "bigbrotr.backup.run/1" and .ok == true) | .id // empty' "$a/backup.json")
+test -n "$id" || acc_fail "backup run --json printed no bigbrotr.backup.run/1 with ok true and an id"
+bb "$a" backup list --json | jq -e --arg id "$id" 'any(.items[]; .id == $id)' > /dev/null \
+  || acc_fail "backup list does not name the backup $id that backup run made"
 bb "$a" backup verify "$id" --all > "$a/verify.out" || acc_fail "backup verify $id --all exited $? (want 0)"
 manifest="$ACC_BACKUP/backups/$id/BACKUP.json"
 jq -e '.format == "bigbrotr.backup/1"' "$manifest" > /dev/null || acc_fail "no bigbrotr.backup/1 manifest at $manifest"
@@ -63,6 +70,7 @@ jq -e '.format == "bigbrotr.backup/1"' "$manifest" > /dev/null || acc_fail "no b
 
 install restore-b; b=$DIR
 for s in ch_admin ch_collect ch_census ch_reader pg_bigbrotr; do
+  { test -s "$a/secrets/$s" && test -s "$b/secrets/$s"; } || acc_fail "secrets/$s is missing or empty on the old or the new host"
   cmp -s "$a/secrets/$s" "$b/secrets/$s" && acc_fail "secrets/$s of the new host equals the old one"
 done
 sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$ACC_BACKUP|" "$b/.env"
@@ -92,34 +100,37 @@ if [ "$del_n" = 0 ]; then
 else
   echo "$ACC_NAME: the orphan DELETE of restore started at $del_t (Unix us, system.query_log of B)"
 fi
-# merged.txt: table, partition, then the rows that merges on B collapsed since the restore start, of the merges that
-# ended before the DELETE start, then of those that ended at or after it.
+# merged.txt: table, partition, then read_rows less rows since the restore start: of the merges that ended before the
+# DELETE start, of the merges that ended at or after it, and of the mutations (MutatePart).
 ch "$b" "SELECT table, partition_id,
-                sumIf(toInt64(read_rows) - toInt64(rows), toUnixTimestamp64Micro(event_time_microseconds) < $del_t),
-                sumIf(toInt64(read_rows) - toInt64(rows), toUnixTimestamp64Micro(event_time_microseconds) >= $del_t)
+                sumIf(toInt64(read_rows) - toInt64(rows), event_type = 'MergeParts' AND toUnixTimestamp64Micro(event_time_microseconds) < $del_t),
+                sumIf(toInt64(read_rows) - toInt64(rows), event_type = 'MergeParts' AND toUnixTimestamp64Micro(event_time_microseconds) >= $del_t),
+                sumIf(toInt64(read_rows) - toInt64(rows), event_type = 'MutatePart')
           FROM system.part_log
-          WHERE database = 'bigbrotr' AND event_type = 'MergeParts' AND event_time >= toDateTime($restore_start)
+          WHERE database = 'bigbrotr' AND event_type IN ('MergeParts', 'MutatePart') AND event_time >= toDateTime($restore_start)
           GROUP BY table, partition_id" > "$b/merged.txt" || acc_fail "system.part_log of the new host cannot be read"
-# merged T P [WHICH]: the rows that merges on B collapsed in table T, partition P (every partition when P is empty);
-# WHICH: all (default), exact (merges that ended before the DELETE start) or late (at or after it).
+# merged T P [WHICH]: read_rows less rows on B in table T, partition P (every partition when P is empty); WHICH:
+# merges (default: every merge), late (the merges that ended at or after the DELETE start) or mutated (MutatePart).
 merged() {
-  awk -v t="$1" -v p="$2" -v w="${3:-all}" '$1 == t && (p == "" || $2 == p) { n += (w == "late" ? 0 : $3) + (w == "exact" ? 0 : $4) }
+  awk -v t="$1" -v p="$2" -v w="${3:-merges}" '$1 == t && (p == "" || $2 == p) {
+      n += (w == "merges" ? $3 + $4 : w == "late" ? $4 : $5) }
     END { print n + 0 }' "$b/merged.txt"
 }
 
 jq -e '(.tables | length) > 0 and ([.tables[].table] | index("events")) != null and (.postgres | length) > 0' "$manifest" > /dev/null \
   || acc_fail "BACKUP.json names no partition of events, or no PostgreSQL table"
 jq -r '.tables[] | "\(.table) \(.partition) \(.rows)"' "$manifest" > "$b/manifest-rows.txt"
-ev_want=0; ev_got=0
+masked=0
 while read -r t p want; do
   if [ -n "$p" ]; then where="WHERE _partition_id = '$p'"; else where=""; fi
   got=$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\` $where") || acc_fail "count of $t partition $p on B failed"
   if [ "$t" = events ]; then
-    m=$(merged events "$p" exact)
-    [ "$m" = 0 ] || echo "$ACC_NAME: merges on B that ended before the orphan DELETE collapsed $m rows of events partition '$p'"
-    got=$((got + m))
-    ev_want=$((ev_want + want)); ev_got=$((ev_got + got))
-    [ "$got" -le "$want" ] || acc_fail "restored events partition $p has $got rows with the add-back, more than the $want of BACKUP.json"
+    phys=$(ch "$b" "SELECT count() FROM bigbrotr.events $where SETTINGS apply_deleted_mask = 0") \
+      || acc_fail "physical count of events partition $p on B failed"
+    m=$(merged events "$p"); x=$(merged events "$p" mutated)
+    [ $((phys + m + x)) = "$want" ] \
+      || acc_fail "restored events partition '$p': $phys physical rows + $m collapsed by merges + $x removed by mutations = $((phys + m + x)), BACKUP.json $want"
+    masked=$((masked + phys - got))
     continue
   fi
   m=$(merged "$t" "$p")
@@ -130,13 +141,13 @@ while read -r t p want; do
     *) [ "$got" = "$want" ] || acc_fail "restored $t partition '$p' has $got rows, BACKUP.json $want" ;;
   esac
 done < "$b/manifest-rows.txt"
-late=$(merged events "" late)
+late=$(merged events "" late); mutated=$(merged events "" mutated); lo=$((masked + mutated))
+echo "$ACC_NAME: events: $masked rows masked by a DELETE, $mutated removed by mutations, $late collapsed by merges after the DELETE start; orphans_removed $removed"
 if [ "$late" = 0 ]; then
-  [ "$ev_got" = $((ev_want - removed)) ] || acc_fail "restored events: $ev_got rows with the add-back, BACKUP.json $ev_want less orphans_removed $removed"
+  [ "$removed" = "$lo" ] || acc_fail "orphans_removed $removed, but $lo events rows were masked or removed on B (no merge after the DELETE start)"
 else
-  echo "$ACC_NAME: merges of events ended at or after the orphan DELETE start (read_rows less rows: $late), so events are judged by the bound"
-  { [ "$ev_got" -le $((ev_want - removed)) ] && [ "$ev_got" -ge $((ev_want - removed - late)) ]; } \
-    || acc_fail "restored events: $ev_got rows with the add-back, want $((ev_want - removed - late)) to $((ev_want - removed)) (BACKUP.json $ev_want less orphans_removed $removed, less $late for the merges after the DELETE start)"
+  { [ "$removed" -ge "$lo" ] && [ "$removed" -le $((lo + late)) ]; } \
+    || acc_fail "orphans_removed $removed outside $lo to $((lo + late)) (masked $masked + mutated $mutated, plus $late of the merges after the DELETE start)"
 fi
 jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > "$b/manifest-pg.txt"
 while read -r t want; do
@@ -147,7 +158,7 @@ while read -r t want; do
     *) [ "$got" = "$want" ] || acc_fail "restored PostgreSQL $t has $got rows, BACKUP.json $want" ;;
   esac
 done < "$b/manifest-pg.txt"
-echo "$ACC_NAME: every table and partition of BACKUP.json restored ($(wc -l < "$b/manifest-rows.txt") partitions), events less $removed"
+echo "$ACC_NAME: every table and partition of BACKUP.json restored ($(wc -l < "$b/manifest-rows.txt") partitions), orphans_removed $removed"
 mv "$b/bigbrotr.toml.restored" "$b/bigbrotr.toml"
 { bb "$b" config check > /dev/null && bb "$b" config env > /dev/null; } || acc_fail "config check or config env with the restored bigbrotr.toml failed"
 

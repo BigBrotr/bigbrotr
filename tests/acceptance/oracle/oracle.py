@@ -34,12 +34,15 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           checks rows from v0.3; the largest copy of a day counts), the relays with refusals above the share
           of their connection attempts on any day are at most the relay share of the relays of the run; per family.
   check-states --run DIR                                    the census part of the v0.3 run: the relay_state_log rows
-          (PostgreSQL, the authority; PG replaces its psql command) of the census rounds since RUN_START equal the state, health, round outcome and dormant reason that this
-          file computes again from the `rounds` and `checks` rows (census and collect writers, `live` rows included),
-          with the rules of docs/spec/census.md#life-cycle and #health-evidence: health changes, down-7d,
-          refused-30d and the return of a dormant relay included (see judge_relay for each reading of the rules). A
-          relay with a transition of the user, a validation or an alias test in the run is left out and counted; a
-          row with no round and any other reason (or a round outcome) is a difference.
+          (PostgreSQL, the authority; PG replaces its psql command) of the census rounds that start in
+          [RUN_START, RUN_END) equal the state, health, round outcome and dormant reason that this file computes again
+          from the `rounds` and `checks` rows (census and collect writers, `live` rows included), with the rules of
+          docs/spec/census.md#life-cycle and #health-evidence: health changes, down-7d, refused-30d and the return of
+          a dormant relay included (see judge_relay for each reading of the rules). A row with no round (round 0: a
+          transition of the user, a validation, an alias test; the closed list of docs/spec/data.md#relays) is taken
+          as given, its state and health, and the rounds between and after such rows are computed again (judge_log);
+          a row with no round and any other reason (or a round outcome) is a difference. It prints the relays and
+          rounds judged.
   software                                                  for each relay URL on stdin: its software family
   self-test                                                 the id, signature, serializer and judging vectors, offline
 """
@@ -278,6 +281,13 @@ def run_start(folder):
     path = os.path.join(folder, "RUN_START")
     if not os.path.exists(path):
         sys.exit("oracle: no %s: run the start mode of the script when the run starts" % path)
+    return int(open(path).read().split()[0])
+
+def run_end(folder):
+    """RUN_END of a run: the Unix ms that its start mode wrote when the run ended."""
+    path = os.path.join(folder, "RUN_END")
+    if not os.path.exists(path) or not open(path).read().split():
+        sys.exit("oracle: no %s: the run did not finish" % path)
     return int(open(path).read().split()[0])
 
 # --- judging, pure functions (self-test) -------------------------------------------------------------------------
@@ -776,9 +786,11 @@ def judge_relay(rounds, rows, start, want=None):
     return [list(o) for o in outs]
 
 def life_cycle_before(entries, start, evidence):
-    """The start_state of a relay at RUN_START from its relay_state_log rows before it (at, from, to, health, outcome,
-    reason, round) and evidence: (newest answered read row, newest answered read or live row) of the 8 days before
-    RUN_START, outside unknown slices, or (None, None)."""
+    """The start_state of a relay at time start (RUN_START, or the time of a row with no round) from its
+    relay_state_log rows up to it (at, from, to, health, outcome, reason, round) and evidence: (newest answered read
+    row, newest answered read or live row) of the 8 days before RUN_START, outside unknown slices, or (None, None); or
+    None when no evidence was read (a time inside the run): then the last answered round lies anywhere between the
+    newest answered row and the row after it (or start)."""
     at, _, st, h, o, _, _ = entries[-1]
     nfail = (1, 2) if h == "flaky" else (3,) if h == "down" else (0,)
     run = (0, 1, 2) if st == "active" else (0,)
@@ -788,9 +800,10 @@ def life_cycle_before(entries, start, evidence):
     if idx:
         i = idx[-1]
         lo, hi = entries[i][0], entries[i + 1][0] if i + 1 < len(entries) else start
-        e_read, e_all = evidence
-        lo = max(lo, e_read or lo)
-        hi = min(hi, e_all) if e_all else min(hi, start - 8 * DAY_MS)
+        if evidence is not None:
+            e_read, e_all = evidence
+            lo = max(lo, e_read or lo)
+            hi = min(hi, e_all) if e_all else min(hi, start - 8 * DAY_MS)
         last = (lo, max(lo, hi))
     valid = next(((e[0], e[0]) for e in reversed(entries) if e[5] == "validated"), None)
     # The first refused round of the current run of refusals: unknown rounds neither end nor clear it.
@@ -814,15 +827,73 @@ def no_round_row(e):
     `refused-30d`, another word, or a round outcome) is a census rule hidden behind round 0."""
     return e[4] == "" and (e[5] in NO_ROUND_REASONS or re.fullmatch(r"import:[0-9]+", e[5]) is not None)
 
+def log_row(e):
+    """The form of a relay_state_log entry that judge_relay writes: (round, to, health, outcome, reason of a dormant
+    change)."""
+    return (e[6], e[2], e[3], e[4], e[5] if e[2] == "dormant" and e[1] == "active" else "")
+
+def judge_log(rounds, earlier, entries, rows, start, horizon, evidence=(None, None)):
+    """One relay against the rules. rounds: the judged rounds (round, started_ms, finished_ms, status), in time order;
+    earlier: the ids of the rounds that started before RUN_START; entries: its relay_state_log rows (at, from, to,
+    health, outcome, reason, round) in time order; rows: its checks rows; start: RUN_START; horizon: the end of the
+    last judged round. Rows with no round in the run cut the judged rounds into parts: a round belongs to the part
+    in which it finished. A row with no round is taken as given (its state and health; its round outcome the one before
+    it, or none), and each part is computed again from its start. The start of the first part: the rows before
+    RUN_START; with none, a first row with no round of the closed list is taken as given (the part before it judges
+    nothing), else the relay starts as the rules make a new relay: active, health unknown, no outcome.
+    Returns None when the relay has no row in the run or before it, else a dict: rounds (the rounds judged), given
+    (rows with no round taken as given), fresh (started as a new relay), odd (rows with no round outside the closed
+    list), want and got (the first part that differs, else None)."""
+    judged_ids = {r[0] for r in rounds}
+    before = [e for e in entries if (e[0] < start and e[6] not in judged_ids) or (e[6] in earlier)]
+    during = [e for e in entries if e[6] in judged_ids or (e[6] == 0 and start <= e[0] <= horizon)]
+    if not before and not during:
+        return None
+    res = {"rounds": 0, "given": 0, "fresh": False, "odd": [], "want": None, "got": None}
+    res["odd"] = [e for e in during if e[6] == 0 and not no_round_row(e)]
+    if res["odd"]:
+        return res
+    marks = [e for e in during if e[6] == 0]
+    for i in range(len(marks) + 1):
+        lo = marks[i - 1][0] if i else None
+        hi = marks[i][0] if i < len(marks) else None
+        part = [r for r in rounds if (lo is None or r[2] > lo) and (hi is None or r[2] <= hi)]
+        ids = {r[0] for r in part}
+        want = [log_row(e) for e in during if e[6] in ids]
+        if i == 0:
+            if before:
+                starts = [life_cycle_before(before, start, evidence)]
+            elif marks and not want:
+                continue   # the relay had no row yet: the part before its first row with no round judges nothing
+            else:
+                starts = [start_state("active", "unknown", "", since=start)]
+                res["fresh"] = True
+        else:
+            m = marks[i - 1]
+            res["given"] += 1
+            if m[5] == "validated":
+                starts = [start_state(m[2], m[3] or "unknown", "", valid=(m[0], m[0]), since=m[0])]
+            else:
+                upto = [e for e in entries if e[0] <= m[0]]
+                s0 = dict(life_cycle_before(upto, m[0], None), since=m[0])
+                prev = next((e[4] for e in reversed(upto) if e[4]), "")
+                starts = [s0] + ([dict(s0, outcome=prev)] if prev else [])
+        res["rounds"] += len(part)
+        if not any(judge_relay(part, rows, s0, want) for s0 in starts):
+            got = judge_relay(part, rows, starts[0])
+            res["want"], res["got"] = want, got[0] if got else []
+            return res
+    return res
+
 def check_states(opt):
-    start = run_start(opt.run)
+    start, end = run_start(opt.run), run_end(opt.run)
     rounds_all = [(int(r), int(a), int(b), st) for r, a, b, st in sql(
         "SELECT round, toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(finished), toString(status) FROM %s.rounds "
         "WHERE started >= fromUnixTimestamp64Milli(toInt64(%d)) - %d AND finished > started ORDER BY started"
         % (DB, start, 8 * DAY_MS))]
-    rounds = [r for r in rounds_all if r[1] >= start]
+    rounds = [r for r in rounds_all if start <= r[1] < end]
     if not rounds:
-        sys.exit("oracle: no finished census round since RUN_START: the census part of the run cannot be judged")
+        sys.exit("oracle: no finished census round that starts in [RUN_START, RUN_END): the census part of the run cannot be judged")
     judged_ids = {r[0] for r in rounds}
     horizon = max(r[2] for r in rounds)
     earlier = {r[0] for r in rounds_all if r[1] < start}
@@ -849,52 +920,39 @@ def check_states(opt):
     for f in sql("SELECT relay, toString(type), toUnixTimestamp64Milli(at), round, method, toString(status), toString(reason), "
                  "ifNull(http_status, 0), ifNull(retry_after, ''), host_sockets, auth_challenge, "
                  "ifNull(toUnixTimestamp64Milli(last_at), toUnixTimestamp64Milli(at)) FROM %s.checks "
-                 "WHERE type IN ('open', 'read', 'live') AND relay != 0 AND at >= fromUnixTimestamp64Milli(toInt64(%d)) - 600000"
-                 % (DB, start)):
+                 "WHERE type IN ('open', 'read', 'live') AND relay != 0 AND at >= fromUnixTimestamp64Milli(toInt64(%d)) - 600000 "
+                 "AND at < fromUnixTimestamp64Milli(toInt64(%d))" % (DB, start, horizon)):
         rows.setdefault(int(f[0]), []).append({"type": f[1], "at": int(f[2]), "round": int(f[3]), "method": int(f[4]),
             "status": f[5], "reason": f[6], "http": int(f[7]), "retry": f[8] != "", "sockets": int(f[9]),
             "auth": f[10] == "1", "last_at": int(f[11])})
-    judged, user, nostart, changes, bad = 0, 0, 0, {}, []
+    judged, nrounds, given, fresh, changes, bad = 0, 0, 0, 0, {}, []
     for relay, entries in sorted(log.items()):
-        # Before: the rows before RUN_START and those of the round that ran across it; during: the rows of the judged
-        # rounds and the rows of no round (round 0) since RUN_START. Rows of a round that had not finished are not read.
-        before = [e for e in entries if (e[0] < start and e[6] not in judged_ids) or (e[6] in earlier)]
-        during = [e for e in entries if e[6] in judged_ids or (e[6] == 0 and e[0] >= start)]
-        during = [e for e in during if e[6] != 0 or e[0] <= horizon]
-        since = 0
-        if not before and during and during[0][6] == 0 and during[0][2] == "active" and during[0][5] == "validated":
-            first, during = during[0], during[1:]   # validated in the run: active and unknown from then on
-            st0 = start_state("active", "unknown", "", (0,), (0,), None, (first[0], first[0]), None, first[0])
-        elif before:
-            st0 = life_cycle_before(before, start, evidence.get(relay, (None, None)))
-        else:
-            nostart += 1
+        r = judge_log(rounds, earlier, entries, rows.get(relay, []), start, horizon, evidence.get(relay, (None, None)))
+        if r is None:
             continue
-        odd = [e for e in during if e[6] == 0 and not no_round_row(e)]
-        if odd:
+        if r["odd"]:
             # A row with no round that no user transition, validation or alias test writes: a round rule wrote it
             # without its round, so it cannot be judged, and it counts as a difference.
-            bad.append((relay, [(0, e[2], e[3], e[4], e[5]) for e in odd], ["a row of a round rule with no round"]))
+            bad.append((relay, [(0, e[2], e[3], e[4], e[5]) for e in r["odd"]], ["a row of a round rule with no round"]))
             continue
-        if any(e[6] == 0 for e in during):
-            user += 1   # a transition of the user in the run, a validation or an alias test: no rule of a round computes it
-            continue
-        want = [(e[6], e[2], e[3], e[4], e[5] if e[2] == "dormant" and e[1] == "active" else "") for e in during]
         judged += 1
-        prev = st0["state"]
-        for w in want:
-            if w[1] != prev:
-                k = w[4] or "%s to %s" % (prev, w[1])
-                changes[k] = changes.get(k, 0) + 1
-            prev = w[1]
-        if not judge_relay(rounds, rows.get(relay, []), st0, want):
-            got = judge_relay(rounds, rows.get(relay, []), st0)
-            bad.append((relay, want, got[0] if got else []))
-    print("oracle states: %d census rounds since RUN_START (%d unknown); %d relays judged, state changes judged: %s; left "
-          "out: %d with a transition of the user, a validation or an alias test in the run, %d with no state before "
-          "RUN_START; %d differ"
-          % (len(rounds), sum(r[3] == "unknown" for r in rounds), judged,
-             ", ".join("%s %d" % kv for kv in sorted(changes.items())) or "none", user, nostart, len(bad)))
+        nrounds += r["rounds"]
+        given += r["given"]
+        fresh += r["fresh"]
+        prev = None
+        for e in entries:
+            if e[6] in judged_ids or e[6] == 0 and start <= e[0] <= horizon:
+                if prev is not None and e[2] != prev:
+                    k = (e[5] if e[2] == "dormant" and e[1] == "active" else "") or "%s to %s" % (prev, e[2])
+                    changes[k] = changes.get(k, 0) + 1
+            prev = e[2]
+        if r["want"] is not None:
+            bad.append((relay, r["want"], r["got"]))
+    print("oracle states: %d census rounds in [RUN_START, RUN_END) (%d unknown); %d relays judged over %d relay rounds; "
+          "state changes: %s; %d rows with no round taken as given; %d relays with no row before RUN_START started as "
+          "a new relay; %d differ"
+          % (len(rounds), sum(r[3] == "unknown" for r in rounds), judged, nrounds,
+             ", ".join("%s %d" % kv for kv in sorted(changes.items())) or "none", given, fresh, len(bad)))
     for relay, want, got in bad[:20]:
         print("differ   relay %d: relay_state_log %s · computed %s" % (relay, want[:6], got[:6]))
     sys.exit(0 if judged and not bad else 1)
@@ -1031,6 +1089,42 @@ def self_test():
     assert judge_relay(rd, ok_c + fail_c, start_state("alias", "unknown", "")) == [[]], "an alias is never judged by a round"
     assert judge_relay(rd[:1], fail_c, st(health="flaky", nfail=(1, 2), last=(T - DAY_MS,) * 2)) == \
         [[], [(7, "active", "down", "failed", "")]], "the failed rounds of a flaky relay: the log does not keep them"
+    # judge_log: rows with no round are taken as given, and the rounds around them are computed again.
+    # Entries: (at, from, to, health, outcome, reason, round); RUN_START 0; rounds 1, 2, 4, 5 of rds (3 is unknown).
+    rk = [r for r in rds if r[3] == "ok"]
+    hz = max(r[2] for r in rk)
+    ans = lambda at, rnd: [row("open", at, rnd, 1), row("read", at + 500, rnd, 1)]
+    bad_c = lambda at, rnd: [row("open", at, rnd, 1, status="fail", reason="timeout")]
+    val = (150000, None, "active", "unknown", "", "validated", 0)
+    good = judge_log(rk, set(), [val, (310000, "active", "active", "up", "answered", "round", 2)], ans(310000, 2), 0, hz)
+    assert good["want"] is None and good["given"] == 1 and good["rounds"] == 4 and not good["fresh"], good
+    wrong = judge_log(rk, set(), [val, (310000, "active", "active", "flaky", "failed", "round", 2)], ans(310000, 2), 0, hz)
+    assert wrong["want"] == [(2, "active", "flaky", "failed", "")] and wrong["got"] == [(2, "active", "up", "answered", "")], wrong
+    # A relay that was up before RUN_START fails round 1, then the operator makes it an alias: an alias has no rounds.
+    old = (-DAY_MS, None, "active", "up", "answered", "validated", 9)
+    alias = (350000, "active", "alias", "", "", "operator", 0)
+    seq = [old, (300100, "active", "active", "flaky", "failed", "round", 1), alias]
+    rws = bad_c(10000, 1) + ans(910000, 4)
+    r = judge_log(rk, set(), seq, rws, 0, hz)
+    assert r["want"] is None and r["given"] == 1 and r["rounds"] == 4, r
+    r = judge_log(rk, set(), seq + [(1200100, "alias", "active", "up", "answered", "round", 4)], rws, 0, hz)
+    assert r["want"] == [(4, "active", "up", "answered", "")] and r["got"] == [], "an alias is not judged by a round"
+    # The part before the alias is judged too: a wrong health there is found.
+    r = judge_log(rk, set(), [old, (300100, "active", "active", "down", "failed", "round", 1), alias], rws, 0, hz)
+    assert r["want"] == [(1, "active", "down", "failed", "")], r
+    # Blocked, then unblocked in the run: the next answered round writes up, with or without the old outcome.
+    blk = [old, (100000, "active", "blocked", "", "", "relay-block", 0), (320000, "blocked", "active", "unknown", "", "relay-unblock", 0)]
+    r = judge_log(rk, set(), blk + [(1200100, "active", "active", "up", "answered", "round", 4)], ans(910000, 4), 0, hz)
+    assert r["want"] is None and r["given"] == 2, r
+    # No row before RUN_START and a round row first: it starts as a new relay (active, unknown).
+    r = judge_log(rk, set(), [(300100, None, "active", "up", "answered", "round", 1)], ans(10000, 1), 0, hz)
+    assert r["want"] is None and r["fresh"] and r["rounds"] == 4, r
+    r = judge_log(rk, set(), [(300100, None, "active", "flaky", "failed", "round", 1)], ans(10000, 1), 0, hz)
+    assert r["want"] is not None, "a new relay that answered is up"
+    # A row with no round outside the closed list is a difference; a relay with no row is not judged.
+    r = judge_log(rk, set(), [old, (300100, "active", "dormant", "unknown", "", "down-7d", 0)], [], 0, hz)
+    assert len(r["odd"]) == 1, r
+    assert judge_log(rk, set(), [(hz + 1, None, "active", "unknown", "", "validated", 0)], [], 0, hz) is None
     print("oracle self-test ok")
 
 def main():
