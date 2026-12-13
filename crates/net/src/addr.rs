@@ -393,12 +393,15 @@ impl Table {
             .collect())
     }
 
-    /// One request to `host` now, or the wait: the refusal pause, then the ceiling.
-    pub fn try_request(&self, host: &str) -> Result<RequestSlot, Duration> {
+    // The calls on a host take the `RelayUrl`, never a host text: a name in another spelling would be a second host
+    // with a budget of its own, and `admit` would not see its pause.
+
+    /// One request to `relay` now, or the wait: the refusal pause of its host, then the ceiling of its host.
+    pub fn try_request(&self, relay: &RelayUrl) -> Result<RequestSlot, Duration> {
         let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
-        let host = state.hosts.entry(host.to_owned()).or_default();
+        let host = state.hosts.entry(relay.host().to_owned()).or_default();
         if let Some(wait) = host.paused_for(unix_ms) {
             return Err(wait);
         }
@@ -409,48 +412,49 @@ impl Table {
         Ok(RequestSlot { _given: () })
     }
 
-    /// Waits for room under the ceiling of `host`. Waiting for room is not silence (docs/spec/collect.md#req-walk,
-    /// rule 6): the silence clock of the caller starts when the request goes out.
-    pub async fn request(&self, host: &str) -> RequestSlot {
-        self.wait(|| self.try_request(host).map_err(Some)).await
+    /// Waits for room under the ceiling of the host of `relay`. Waiting for room is not silence
+    /// (docs/spec/collect.md#req-walk, rule 6): the silence clock of the caller starts when the request goes out.
+    pub async fn request(&self, relay: &RelayUrl) -> RequestSlot {
+        self.wait(|| self.try_request(relay).map_err(Some)).await
     }
 
-    /// The request rate of `host` now, per minute.
-    pub fn ceiling(&self, host: &str) -> u32 {
+    /// The request rate of the host of `relay` now, per minute.
+    pub fn ceiling(&self, relay: &RelayUrl) -> u32 {
         let now = self.inner.clock.now();
         self.inner
             .state()
             .hosts
-            .get(host)
+            .get(relay.host())
             .map_or(REQUESTS_PER_MINUTE, |h| h.ceiling.at(now))
     }
 
-    /// `host` refused a request or a connection: its request rate halves, down to `REQUESTS_FLOOR`.
-    pub fn on_refused(&self, host: &str) {
+    /// `relay` refused a request or a connection: the request rate of its host halves, down to `REQUESTS_FLOOR`.
+    pub fn on_refused(&self, relay: &RelayUrl) {
         let now = self.inner.clock.now();
         let mut state = self.inner.state();
-        let host = state.hosts.entry(host.to_owned()).or_default();
+        let host = state.hosts.entry(relay.host().to_owned()).or_default();
         host.ceiling = Ceiling {
             rate: (host.ceiling.at(now) / 2).max(REQUESTS_FLOOR),
             since: now,
         };
     }
 
-    /// Sets the refusal pause of `host`: nothing new goes to it before `pause.until_ms`, whatever budget is left.
-    pub fn pause(&self, host: &str, pause: Pause) {
+    /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,
+    /// whatever budget is left.
+    pub fn pause(&self, relay: &RelayUrl, pause: Pause) {
         self.inner
             .state()
             .hosts
-            .entry(host.to_owned())
+            .entry(relay.host().to_owned())
             .or_default()
             .pause = Some(pause);
     }
 
-    /// The refusal pause of `host`, while it runs.
-    pub fn paused(&self, host: &str) -> Option<Pause> {
+    /// The refusal pause of the host of `relay`, while it runs.
+    pub fn paused(&self, relay: &RelayUrl) -> Option<Pause> {
         let unix_ms = self.inner.clock.unix_ms();
         let state = self.inner.state();
-        let host = state.hosts.get(host)?;
+        let host = state.hosts.get(relay.host())?;
         host.paused_for(unix_ms).and(host.pause)
     }
 

@@ -173,25 +173,25 @@ mod addr {
         ];
         let clock = FakeClock::new();
         let (table, _) = table(&clock);
+        // The ceiling is of the host: a refusal of one relay lowers it for the other relay of the host too.
+        let (refuser, other, elsewhere) = (relay(0, 0), relay(1, 0), relay(0, 1));
         for (n, (wait, refused, want)) in cases.into_iter().enumerate() {
             clock.advance(wait);
             if refused {
-                table.on_refused("h0.example.com");
+                table.on_refused(&refuser);
             }
-            assert_eq!(table.ceiling("h0.example.com"), want, "step {n}");
-            assert_eq!(
-                table.ceiling("h1.example.com"),
-                18,
-                "step {n}: another host"
-            );
+            assert_eq!(table.ceiling(&refuser), want, "step {n}");
+            assert_eq!(table.ceiling(&other), want, "step {n}: same host");
+            assert_eq!(table.ceiling(&elsewhere), 18, "step {n}: another host");
         }
         // The ceiling bounds the requests of the minute: at 5, five go out and the sixth waits a whole minute.
         clock.advance(MINUTE);
-        assert_eq!(table.ceiling("h0.example.com"), 5);
-        for _ in 0..5 {
-            let _slot = table.try_request("h0.example.com").unwrap();
+        assert_eq!(table.ceiling(&refuser), 5);
+        for relay in [&refuser, &other, &refuser, &other, &refuser] {
+            let _slot = table.try_request(relay).unwrap();
         }
-        assert_eq!(table.try_request("h0.example.com").unwrap_err(), MINUTE);
+        assert_eq!(table.try_request(&refuser).unwrap_err(), MINUTE);
+        assert_eq!(table.try_request(&other).unwrap_err(), MINUTE);
     }
 
     #[test]
@@ -203,20 +203,24 @@ mod addr {
             until_ms: UNIX0_MS + 120_000,
             wait_s: 120,
         };
-        table.pause(r.host(), pause);
-        assert_eq!(table.paused(r.host()), Some(pause));
+        // The pause is of the host: the other relay of the host has it, a relay of another host does not.
+        let (other, elsewhere) = (relay(1, 0), relay(0, 1));
+        table.pause(&r, pause);
+        assert_eq!(table.paused(&r), Some(pause));
+        assert_eq!(table.paused(&other), Some(pause));
+        assert_eq!(table.paused(&elsewhere), None);
         assert_eq!(
-            table.try_request(r.host()).unwrap_err(),
+            table.try_request(&other).unwrap_err(),
             Duration::from_secs(120)
         );
         assert_eq!(
             table.try_admit(&r, &at(0), Kind::Live).unwrap_err(),
             Some(Duration::from_secs(120))
         );
-        assert!(table.try_request("h1.example.com").is_ok());
+        assert!(table.try_request(&elsewhere).is_ok());
         clock.advance(Duration::from_secs(120));
-        assert_eq!(table.paused(r.host()), None);
-        assert!(table.try_request(r.host()).is_ok());
+        assert_eq!(table.paused(&r), None);
+        assert!(table.try_request(&r).is_ok());
         assert_eq!(table.try_admit(&r, &at(0), Kind::Live).unwrap().len(), 1);
     }
 
@@ -350,8 +354,7 @@ mod addr {
                         let stamps = requests.entry(h).or_default();
                         let ceiling = ceilings[h].at(now);
                         let room = u64::try_from(in_span(stamps, now, MINUTE)).unwrap() < ceiling;
-                        let host = format!("h{h}.example.com");
-                        prop_assert_eq!(table.try_request(&host).is_ok(), room, "request {} at {:?}", h, now);
+                        prop_assert_eq!(table.try_request(&relay(0, h)).is_ok(), room, "request {} at {:?}", h, now);
                         if room {
                             stamps.push_back(now);
                             sent += 1;
@@ -386,7 +389,8 @@ mod addr {
                         }
                     }
                     Op::Refuse(h) => {
-                        table.on_refused(&format!("h{h}.example.com"));
+                        // Another relay of the host than the one of the requests: the ceiling is of the host.
+                        table.on_refused(&relay(1, h));
                         ceilings[h] = Ceiling { rate: (ceilings[h].at(now) / 2).max(1), since: now };
                     }
                     Op::AdvanceMs(ms) => clock.advance(Duration::from_millis(ms)),
@@ -526,7 +530,7 @@ mod addr {
         let (table, metrics) = table(&clock);
         let url = canonical(&format!("ws://relay0.test:{}", net.addr(0).port())).unwrap();
         table.pause(
-            url.host(),
+            &url,
             Pause {
                 until_ms: UNIX0_MS + 120_000,
                 wait_s: 120,
