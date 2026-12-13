@@ -310,7 +310,7 @@ The machine facts above are shown to check the answers, never to choose them.
     is not stored; to keep it: --encrypted full (643 B per event, 59 GB a month)
 
 ? 3/4 How far back should history go? all, a duration (180d), a month (2025-01), or none   [all]
-  → about 1.4 G events: about 669 GB once, then 44 GB a month · download about 6.7 TB once
+  → about 1.4 G events: about 669 GB once, then 44 GB a month · download about 6.6 TB once
     this disk reaches the history guard in about 5 years
 
 ? 4/4 Memory for the whole installation (computed need for these answers: 10.9 GB)      [11GB]
@@ -322,7 +322,7 @@ summary
   history   all · about 669 GB once
   disk      about 44 GB a month · history guard in about 5 years (estimate)
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free · elsewhere: --data <dir>
-  traffic   live about 2.2 TB a month, history about 6.7 TB once (estimate)
+  traffic   live about 2.2 TB a month, history about 6.6 TB once (estimate)
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 58.2 GB available
   setup     backup none: set BIGBROTR_BACKUP_URL in .env (deploy.md#backup)

@@ -61,7 +61,6 @@ Each study is a `Study:` issue of v1.0, with no lane or worker slot, run by the 
 | Write path at p95 1 s | chain p95 at most 1 s at 300,000 sightings/s | fsync policy |
 | Multi-month | 6 full months, then one history sync into all 6 | partitions |
 | Live `first_seen` in ms | the cost per sighting (estimate +1.25 B) on the staging record | time units |
-| NIP-77 share | one hour over the NIP-66 relay list: the share `f` of relays where `NEG-OPEN` completes | the NIP-77 bytes value |
 | Sessions bytes per day | `sessions` bytes per day on the soak (estimate 15 B per event) | codecs |
 
 Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 20 relays for 14 days, alias test thresholds, what the NIP-66 feed relays serve.
