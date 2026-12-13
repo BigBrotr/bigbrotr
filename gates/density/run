@@ -438,8 +438,10 @@ step_optimize() {  # TABLE: one OPTIMIZE FINAL of the month, free disk every sec
     --data-binary "OPTIMIZE TABLE $DB.$tb PARTITION ID '$PART' FINAL" > /dev/null) &
   OPT=$!
   while kill -0 "$OPT" 2> /dev/null; do echo "$(date +%s) $(free_bytes)" >> "$OUT/.free"; sleep 1; done
-  wait "$OPT"   # its exit status: set -e stops the run when the OPTIMIZE failed
+  # the curl has ended here; clear OPT before wait reaps it, so finish never kills a reused pid
+  local opt=$OPT
   OPT=
+  wait "$opt"   # its exit status: set -e stops the run when the OPTIMIZE failed
   local dt=$(($(date +%s) - t0))
   echo "$(date +%s) $(free_bytes)" >> "$OUT/.free"
   low=$(awk -v f="$f0" 'BEGIN { m = f } $2 != "" && $2 < m { m = $2 } END { printf "%d", m }' "$OUT/.free")
