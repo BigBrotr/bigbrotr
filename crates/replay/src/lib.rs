@@ -180,6 +180,11 @@ impl Server {
                 (TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?, None)
             };
             let held = hostile::hold(mode.as_ref(), &stored);
+            let streamed = match mode {
+                Some(Hostile::Flood { per_s, .. }) => Some((per_s, true)),
+                Some(Hostile::BadSigs { per_s }) => Some((per_s, false)),
+                _ => None,
+            };
             relays.push(Mutex::new(Relay {
                 addr: listener.local_addr()?,
                 class: classes
@@ -189,6 +194,7 @@ impl Server {
                 stored: held.stored,
                 announced: held.announced,
                 depth_from: held.depth_from,
+                streamed,
                 hostile: mode,
                 v6,
                 backend_down: false,
@@ -396,6 +402,9 @@ struct Relay {
     /// In the NIP-77 set beside `stored`, never served (`hostile::Holding`).
     announced: Vec<Event>,
     depth_from: u64,
+    /// The rate of `Hostile::Flood` (signed events) or `Hostile::BadSigs` (wrong signatures) at spawn: a restart
+    /// streams these, whatever `Handle::set_hostile` set later.
+    streamed: Option<(u32, bool)>,
     /// The mode of a new connection (`Handle::set_hostile`).
     hostile: Option<Hostile>,
     /// `Hostile::BrokenAaaa`: the IPv6 address on the port of `addr` and its bound socket that does not listen.
@@ -691,10 +700,9 @@ fn start(shared: &Arc<Shared>, relay: usize, listener: TcpListener) {
         tasks.push(tokio::spawn(live(shared.clone(), relay, period)));
     }
     let mut r = lock(&shared.relays[relay]);
-    if let Some(Hostile::Flood { per_s, .. } | Hostile::BadSigs { per_s }) = r.hostile
+    if let Some((per_s, valid)) = r.streamed
         && let Some(period) = Rate::live(f64::from(per_s)).period()
     {
-        let valid = matches!(r.hostile, Some(Hostile::Flood { .. }));
         tasks.push(tokio::spawn(stream(
             shared.clone(),
             relay,
@@ -791,6 +799,9 @@ async fn serve(shared: Arc<Shared>, relay: usize, mut tcp: TcpStream) {
         let _ = tokio::io::copy(&mut tcp, &mut tokio::io::sink()).await;
         return;
     }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let mut registered = None;
     let upgrade = |_: &Request, response| {
         let mut r = lock(&shared.relays[relay]);
         r.counters.upgrades.push(Instant::now());
@@ -807,17 +818,11 @@ async fn serve(shared: Arc<Shared>, relay: usize, mut tcp: TcpStream) {
         } else {
             None
         };
-        refusal.map_or(Ok(response), Err)
-    };
-    // The client sends no frame before the upgrade answer, so the upgrade buffers no byte of the first frame.
-    let Ok(ws) = tokio_tungstenite::accept_hdr_async(tcp, upgrade).await else {
-        return;
-    };
-    let (rd, mut wr) = ws.into_inner().into_split();
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let queued = Arc::new(AtomicUsize::new(0));
-    let id = {
-        let mut r = lock(&shared.relays[relay]);
+        if let Some(refusal) = refusal {
+            return Err(refusal);
+        }
+        // Registered under the lock that read `backend_down`: `stop_backend` closes every connection that got 101.
+        // Its frames wait in the channel until the writer runs.
         let id = r.next_conn;
         r.next_conn += 1;
         let conn = Conn {
@@ -833,8 +838,19 @@ async fn serve(shared: Arc<Shared>, relay: usize, mut tcp: TcpStream) {
             conn.send_text(&wire::auth_msg(&conn.challenge));
         }
         r.conns.insert(id, conn);
-        id
+        registered = Some(id);
+        Ok(response)
     };
+    // The client sends no frame before the upgrade answer, so the upgrade buffers no byte of the first frame.
+    let accepted = tokio_tungstenite::accept_hdr_async(tcp, upgrade).await;
+    let (Ok(ws), Some(id)) = (accepted, registered) else {
+        // The 101 failed to leave after the connection was registered.
+        if let Some(id) = registered {
+            lock(&shared.relays[relay]).conns.remove(&id);
+        }
+        return;
+    };
+    let (rd, mut wr) = ws.into_inner().into_split();
     let read = async {
         let mut frames = FrameReader::new(BufReader::new(rd));
         loop {

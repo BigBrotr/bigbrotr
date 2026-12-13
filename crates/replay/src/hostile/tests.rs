@@ -1278,3 +1278,90 @@ fn cut_all_and_back() {
         );
     }
 }
+
+/// Property: `cut_all` and `restore_all` bring back the `Flood` and `BadSigs` streams of the mode at spawn, not
+/// those of `set_hostile`: the Flood relay switched to normal streams again, the normal relay switched to `BadSigs`
+/// streams nothing. Source of truth: the doc of `Handle::set_hostile` and the rates of the two modes.
+#[test]
+fn restart_keeps_spawn_streams() {
+    let rt = paused();
+    let flood = Hostile::Flood {
+        months: 1,
+        per_s: 1_000,
+    };
+    let handle = spawn_beside(&rt, Vec::new(), 1, vec![flood]);
+    handle.set_hostile(1, None).unwrap();
+    handle
+        .set_hostile(0, Some(Hostile::BadSigs { per_s: 10_000 }))
+        .unwrap();
+    rt.block_on(handle.cut_all());
+    let before = handle.pushed().len();
+    rt.block_on(handle.restore_all()).unwrap();
+
+    let url = handle.url(1);
+    let tcp = dial(&handle, 1);
+    let blocking = move || {
+        let mut ws = tungstenite::client(url, tcp).unwrap().0;
+        send(&mut ws, &json!(["REQ", "live", {"limit": 0}]));
+        assert!(until_eose(&mut ws, "live").is_empty());
+        ws
+    };
+    let mut ws = rt
+        .block_on(async { tokio::task::spawn_blocking(blocking).await })
+        .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let got: Vec<bool> = (0..3)
+            .map(|_| verdict(raw_event(&text(&mut ws), "live"), &[]).is_ok())
+            .collect();
+        let _ = tx.send(got);
+    });
+    // Three signed events of the Flood relay: its stream is back.
+    assert_eq!(rt.block_on(rx).unwrap(), vec![true; 3]);
+    // In the 3 ms of the paused clock a BadSigs stream of 10,000 a second would have pushed about 30 events.
+    let after: Vec<usize> = handle.pushed()[before..].iter().map(|p| p.relay).collect();
+    assert!(
+        after.len() >= 3 && after.iter().all(|r| *r == 1),
+        "{after:?}"
+    );
+}
+
+/// Reads until the server ends the socket. A read that runs into the read limit fails: the server left it open.
+fn closed_by_server(ws: &mut Ws) {
+    loop {
+        match ws.read() {
+            Ok(Message::Close(_))
+            | Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                return;
+            }
+            Ok(Message::Text(t)) => panic!("a message on a socket that should close: {t:.200}"),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                panic!("the server left the socket open")
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Property: a client whose upgrade got 101 is closed by a `stop_backend` that runs right after it, with no step
+/// between: the connection is registered under the lock that answered the upgrade. Each of 64 relays plays the
+/// sequence once on a runtime of several threads, so the server task may still run when `stop_backend` does.
+/// Source of truth: the design of #632 ("the open sockets close").
+#[test]
+fn stop_backend_closes_a_fresh_upgrade() {
+    let rt = running();
+    let handle = spawn_beside(&rt, Vec::new(), 64, Vec::new());
+    for relay in 0..64 {
+        let mut ws = connect(&handle, relay);
+        handle.stop_backend(relay);
+        closed_by_server(&mut ws);
+        let (status, _) = refused_upgrade(&handle, relay);
+        assert_eq!(status, 503, "relay {relay}");
+    }
+}
