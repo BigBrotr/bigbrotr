@@ -13,9 +13,10 @@
 #   `partition_id`, `all` for a table with no PARTITION BY; docs/spec/deploy.md#backup). Left out: the tables that
 #   deploy.md#backup does not back up: the locators `id_index`, `tags`, `by_time`, `by_author`, `by_arrival`
 #   ("not copied; rebuilt from the record"), and the derived tables that are neither record nor statistics tables
-#   (docs/spec/data.md#tables): `relay_latest`, `relay_health_day`, `derived_state`, the working table `prune_keys`
-#   and the ledger `schema_migrations`. Every table of the user schemas of A's PostgreSQL is in `postgres[]` ("the
-#   binary copies every table");
+#   (docs/spec/data.md#tables): `relay_latest`, `relay_health_day`, `derived_state`, and the working tables
+#   `prune_keys`, `day_pairs`, `day_events`, `day_new`, `absence_pairs`, `follows_next`. The ClickHouse ledger
+#   `schema_migrations` is copied as a piece, so it is not left out. Every table of the user schemas of A's
+#   PostgreSQL, its ledger included, is in `postgres[]` ("the binary copies every table");
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
 #   restored rows (count() of that partition on B, before any role starts), and the ClickHouse identity copies
 #   `relays` and `hosts` hold at least their rows; each PostgreSQL table of `postgres[]` other than `cursor`,
@@ -66,7 +67,8 @@ sleep 600
 parts() {
   ch "$a" "SELECT DISTINCT table, partition_id FROM system.parts WHERE database = 'bigbrotr' AND active
              AND table NOT IN ('id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_latest', 'relay_health_day',
-                               'derived_state', 'prune_keys', 'schema_migrations')
+                               'derived_state', 'prune_keys', 'day_pairs', 'day_events', 'day_new', 'absence_pairs',
+                               'follows_next')
              AND NOT startsWith(table, '.inner') FORMAT TSV" > "$1.tsv" || acc_fail "system.parts of the old host cannot be read"
   tr '\t' ' ' < "$1.tsv" | LC_ALL=C sort -u > "$1"
   # A masked row is on disk and in the backup but not in count(): the events counts of B need none on A.

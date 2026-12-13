@@ -30,7 +30,7 @@ need docker "docker compose" jq git sha256sum
 ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/upgrade}
 nx=$(artefact candidate-next)
 candidate "$nx"; next=$CANDIDATE; new=$VERSION; new_image=$IMAGE
-candidate ""; old=$VERSION; old_image=$IMAGE
+candidate ""; old=$VERSION; prev_image=$IMAGE
 s=$(sha)
 git cat-file -e "$s:tests/upgrade/probe.sql" 2> /dev/null || acc_fail "the commit under test has no tests/upgrade/probe.sql (docs/spec/code.md#artefacts)"
 probe=$(git show "$s:tests/upgrade/probe.sql" | sha256sum | cut -c1-64)
@@ -106,7 +106,7 @@ bb "$a" config env > /dev/null || acc_fail "config env for the rollback failed"
 bb "$a" restore "$pre" --confirm="$id" > "$a/restore.out" || acc_fail "restore $pre exited $?"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the rollback failed"
 bb "$a" doctor > "$a/doctor-rollback.out" || acc_fail "doctor after the rollback exited $? (want 0)"
-runs "$old" "$old_image" "after the rollback"
+runs "$old" "$prev_image" "after the rollback"
 ledger_equal "$a"
 counts "$a" > "$a/counts.rollback"
 same "after the rollback" "$a/counts.rollback" || exit 1
