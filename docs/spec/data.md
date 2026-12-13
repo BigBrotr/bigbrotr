@@ -545,7 +545,8 @@ Every read applies it the same way: `dictGetOrDefault('bigbrotr.canon', 'canonic
 
 1. the last reload is at least 7 days old (start value);
 2. an import that brought alias decisions has ended ([#import](#import));
-3. the user asks for it with `bigbrotr maintain rebuild` of a relay statistics table ([cli.md#rebuild](cli.md#rebuild)).
+3. the user asks for it with `bigbrotr maintain rebuild` of a relay statistics table ([cli.md#rebuild](cli.md#rebuild));
+4. `bigbrotr relay alias` changed the registry since the last reload ([cli.md#relay](cli.md#relay)): an operator decision is rare and takes effect at the next day pass.
 
 A reload writes the changed rows with version V + 1, runs `SYSTEM RELOAD DICTIONARY bigbrotr.canon`, and starts the rebuild of every statistics table that has a relay column, with a new epoch ([statistics.md#rebuild](statistics.md#rebuild)). The record views switch at the reload; each statistics table switches when its rebuild swaps in. While changes wait, every surface that shows a relay number says "relay map: N changes pending since T". Why batched: a rebuild of the relay tables takes hours at 10 G events (estimate, [statistics.md#rebuild](statistics.md#rebuild)), and alias changes come in bursts (the first census pass, an import).
 
@@ -941,7 +942,7 @@ CREATE TABLE relay (
   recheck_at        timestamptz,               -- next alias test or dormant check
   secret_path       boolean NOT NULL DEFAULT false,  -- never published
   discovered_at     timestamptz NOT NULL,
-  discovered_source text NOT NULL,             -- seed | event | nip66 | directory:<name> | operator | import:<source>
+  discovered_source text NOT NULL,             -- seed | event | nip66 | directory:<name> | operator | import:<id>
   discovered_from   bytea,                     -- id of the first source event; NULL for seed, operator, directory
   last_mentioned_at timestamptz
 );
