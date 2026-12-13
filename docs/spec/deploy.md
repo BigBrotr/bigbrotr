@@ -511,6 +511,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 | PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
+| The working tables (`prune_keys`, `day_pairs`, `day_events`, `day_new`, `absence_pairs`, `follows_next`) and the migration ledger `schema_migrations` | not copied as pieces: a working table is truncated or rebuilt at the start of each run; `schema` of BACKUP.json keeps the highest version of each ledger | — |
 | `relay_latest`, `relay_health_day`, `derived_state` | not copied; written again by their writers after a restore: census writes `relay_latest` after each round, maintain writes `relay_health_day` for each ended day and `derived_state` after each job ([data.md#tables](data.md#tables)) | — |
 | Secrets and keys | never in a backup | — |
 
