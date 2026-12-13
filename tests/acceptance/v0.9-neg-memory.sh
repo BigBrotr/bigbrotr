@@ -79,6 +79,7 @@ cleanup() {
   rm -rf "$dir"
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM HUP   # dash runs the EXIT trap only on exit
 # The default network of bigbrotr-staging-2, where serve listens on serve:7070, and a TCP relay to it on that network.
 net=$(docker network ls -q --filter label=com.docker.compose.project=bigbrotr-staging-2 \
         --filter label=com.docker.compose.network=default | head -n 1)

@@ -79,6 +79,7 @@ cleanup() {
   rm -rf "$dir"
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM HUP   # dash runs the EXIT trap only on exit
 
 s=$(sha) || exit 1
 git show "$s:$FILTERS" > "$dir/filters.jsonl" 2> /dev/null || : > "$dir/filters.jsonl"
@@ -485,9 +486,10 @@ until = newest[0]["created_at"] if newest else int(time.time())
 # read, up to `until` is read: a page holds the newest 500 events of its window, the next page ends at the oldest
 # created_at of the page before, and the second `low` is read alone at the end.
 ids, low, u, span = {}, None, until, 3600
+wn = iter(range(1 << 30))   # a new subscription id per page: a late CLOSED of the page before is not its answer
 while len(ids) < 1000:
     lo = max(0, u - span)
-    evs = page({"since": lo, "until": u, "limit": 500}, "w")
+    evs = page({"since": lo, "until": u, "limit": 500}, "w%d" % next(wn))
     if evs is None:
         if span == 1:
             print("the relay closed REQ %s after %d ids: the walk cannot go on" % (closed, len(ids)))
@@ -509,7 +511,7 @@ while len(ids) < 1000:
         u = oldest
 if low is None:
     print("the relay serves no event up to %d (REQ walk)" % until); sys.exit(1)
-evs = page({"since": low, "until": low, "limit": 500}, "w")    # all of the oldest second
+evs = page({"since": low, "until": low, "limit": 500}, "w%d" % next(wn))    # all of the oldest second
 if evs is None:
     print("the relay closed REQ %s: the walk cannot go on" % closed); sys.exit(1)
 if len(evs) == 500:
