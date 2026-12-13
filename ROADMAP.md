@@ -27,7 +27,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 ## How the work is ordered
 
 - Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed, whatever its stage; the earlier stage and the label `critical` go first (`tools/next`).
-- The planner writes the issues of every stage whose specification is decided; the coordinator publishes them.
+- The planner writes the issues of each decided stage; the coordinator publishes them.
 - A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
 - A longer proof is a v1.0 row; an error it finds is fixed at v1.0.

@@ -24,7 +24,8 @@ The PRs of the close say `Refs #<this issue>`. The run never tags.
 - [ ] The run's `Close report:` comment has: each row of the exit table in
       `docs/EXIT.md` with its script and its result on the real target
       (`tests/acceptance/run <milestone>`); the build and gate times of the
-      `CI:` comment; what slipped and why; the open risks; the commit of
+      `CI:` comment; the product and test lines per crate
+      (`docs/spec/code.md#code-size`); what slipped and why; the open risks; the commit of
       `main` to tag (`tools/promote`), whose hosted run is green and whose
       artefact installs on a clean target; and the owner's exact commands.
 - [ ] The owner read the report and

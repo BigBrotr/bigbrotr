@@ -23,7 +23,10 @@ lock only when no in-flight issue holds it; never a settled or frozen format
 those are boxes. The gate passes before and after. A move or a split shows
 the same test list and equal outputs before and after.
 
-**code**: a table in the comment, one row per module: lines, "can it be
+**code**: at a close, start from the `Simpler:` lines (not "none") of the
+`Review:` comments on the PRs merged since the previous tag:
+`gh pr list --state merged --search "merged:>=<its date>" --limit 500 --json comments`.
+Then a table in the comment, one row per module: lines, "can it be
 smaller?", lines saved. One PR for the best row. In this order: code with no
 caller, unused items, flags, dependencies (planned code that an open issue
 or a train row names waits for its caller: a box "wire <item>"); the same
@@ -48,6 +51,7 @@ defect); many examples of one rule (one table or property); a test over its
 time budget (smaller input, or the nightly run, with the delay stated); a
 sleep or wall-clock assertion. A deletion needs proof in the PR: the test
 that still fails for the same defect, shown by one seeded bug or mutant.
+Also the crates over the test-line ratio of `docs/spec/code.md#code-size`.
 With "mutants": the `MISSED` lines that `tools/longrun` posted on this issue
 (`docs/spec/code.md#mutants`); each is a box; the PR kills the first ones with
 independent expected values.
@@ -69,7 +73,7 @@ and `doctor --json`, the alert lines of
 and the newest oracle result under `/work/staging/`. A defect: an invariant
 above 0, a failed `doctor` check, an alert that fired, a failed oracle
 check, memory that grows over 1.1 × in a day. Give each a key
-`<source>: <name>` (`alert: DiskLow`).
+`<source>: <name>`.
 At most one issue per defect: `gh issue list --state all --search
 "Soak: <key> in:title"`. An open one: nothing. None: `gh issue create`
 with the title `Soak: <key>`, the label `correctness`, no milestone, the
@@ -79,12 +83,9 @@ comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
 **report** (no PR): run `tests/acceptance/run <milestone>`; `C` =
 `origin/main`, which holds the last merge of the milestone (else end);
-install the artefact of its green hosted run in scratch. The comment: each
-exit row with its script and result, the gate times of `CI:`, what slipped,
-the open risks, `C` and the version it prints; last, the owner's exact
-commands, one per line, that you never run: the diff stat of the core paths
-since the previous tag, an annotated tag vX.Y.0 on C, its push, the close of
-the milestone and the issue.
+install its green hosted run's artefact in scratch. The comment holds what
+the Close issue asks, then the owner's exact commands, one
+per line, that you never run: diff stat, tag vX.Y.0 on C, push, closes.
 
 Run `tools/gate fast` and the tests of what you changed. Push once. End.
 Report in at most 8 lines: what changed (lines, tests, measured seconds,
