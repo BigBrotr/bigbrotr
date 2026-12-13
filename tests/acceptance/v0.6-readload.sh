@@ -14,9 +14,9 @@ ACC_NAME=v0.6-readload
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need jq git
-f=$(report loadtest "--read-load --through-serve")
-[ "$(jq -r .format "$f")" = loadtest/1 ] || acc_fail "$f is not loadtest/1"
-m() { measure "$f" read "$1"; }
+rep=$(report loadtest "--read-load --through-serve")
+[ "$(jq -r .format "$rep")" = loadtest/1 ] || acc_fail "$rep is not loadtest/1"
+m() { measure "$rep" read "$1"; }
 check "$(m point_clients)" ">=" 128 "point-read clients through serve"
 check "$(m scan_clients)" ">=" 32 "heavy scan clients"
 check "$(m fed_sightings_per_s)" ">=" 300000 "fed sightings/s"
@@ -26,4 +26,4 @@ check "$(m point_p99_ms)" "<=" 200 "point reads through serve p99 ms"
 check "$(m relays_of_event_p99_ms)" "<=" 500 "relays of an event p99 ms"
 check "$(m writer_sightings_per_s)" ">=" 300000 "writer sightings/s while the scans run"
 check "$(m writer_events_per_s)" ">=" 20000 "writer events/s while the scans run"
-echo "$ACC_NAME: every value of the row passes in $f"
+echo "$ACC_NAME: every value of the row passes in $rep"

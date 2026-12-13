@@ -17,13 +17,13 @@ candidate
 trap down_all EXIT
 install v06-u1
 up "$DIR" clickhouse postgres
-c=$(ch "$DIR" "SELECT count() FROM system.tables
+ch_n=$(ch "$DIR" "SELECT count() FROM system.tables
                WHERE database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA') AND NOT is_temporary") \
   || acc_fail "cannot read the ClickHouse of the new install"
-p=$(pg "$DIR" "SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+pg_n=$(pg "$DIR" "SELECT count(*) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'
                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')") || acc_fail "cannot read the PostgreSQL of the new install"
-{ [ "$c" = 0 ] && [ "$p" = 0 ]; } || acc_fail "the new install is not empty before migrate: $c ClickHouse and $p PostgreSQL tables or views"
+{ [ "$ch_n" = 0 ] && [ "$pg_n" = 0 ]; } || acc_fail "the new install is not empty before migrate: $ch_n ClickHouse and $pg_n PostgreSQL tables or views"
 code=0; run_migrate "$DIR" > "$DIR/migrate.log" || code=$?
 [ "$code" = 0 ] || { tail -n 20 "$DIR/migrate.log" >&2; acc_fail "migrate on an empty database exited $code, want 0"; }
 ledger_equal "$DIR"

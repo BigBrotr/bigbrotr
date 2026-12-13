@@ -19,9 +19,9 @@ ACC_NAME=v0.6-publicload
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need jq git
-f=$(report loadtest "--public-load")
-[ "$(jq -r .format "$f")" = loadtest/1 ] || acc_fail "$f is not loadtest/1"
-m() { measure "$f" public "$1"; }
+rep=$(report loadtest "--public-load")
+[ "$(jq -r .format "$rep")" = loadtest/1 ] || acc_fail "$rep is not loadtest/1"
+m() { measure "$rep" public "$1"; }
 anon=$(m anon_addresses)
 check "$anon" ">=" 1000 "anonymous client addresses"
 check "$(m addresses_at_limit)" == "$anon" "of the anonymous client addresses, those refused at least once with 429"
@@ -37,4 +37,4 @@ check "$(m over_budget_other_status)" == 0 "over-budget anonymous requests answe
 check "$(m over_budget_slower)" == 0 "over-budget anonymous requests answered after their budget"
 check "$(m operator_point_p99_ms)" "<=" 200 "operator point-read p99 ms"
 check "$(m operator_503_busy)" == 0 "operator requests answered 503 busy"
-echo "$ACC_NAME: every value of the row passes in $f"
+echo "$ACC_NAME: every value of the row passes in $rep"

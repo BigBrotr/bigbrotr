@@ -30,43 +30,43 @@ new=$(artefact candidate)
 old=$(release_build "$PREV_TAG")
 candidate "$old"
 trap down_all EXIT
-install v06-u2-old --relays seeds:20 --since none; a=$DIR
-up "$a"
+install v06-u2-old --relays seeds:20 --since none; old_dir=$DIR
+up "$old_dir"
 start=$(($(date +%s) * 1000))
 sleep "$COLLECT_S"
-n=$(ch "$a" "SELECT count() FROM bigbrotr.sightings WHERE first_seen >= fromUnixTimestamp64Milli(toInt64($start))") \
+sightings=$(ch "$old_dir" "SELECT count() FROM bigbrotr.sightings WHERE first_seen >= fromUnixTimestamp64Milli(toInt64($start))") \
   || acc_fail "cannot read bigbrotr.sightings of the $PREV_TAG install"
-[ "$n" -gt 0 ] || acc_fail "the $PREV_TAG install wrote no sighting in $COLLECT_S s of collect: no database to refuse"
-data=$(sed -n 's/^BIGBROTR_DATA=//p' "$a/.env" | tail -n 1)
-data=$(cd "$a" && cd "$data" && pwd) || acc_fail "the data folder of the $PREV_TAG install is not found"
-(cd "$a" && docker compose down > /dev/null 2>&1) || acc_fail "docker compose down of the $PREV_TAG install failed"
+[ "$sightings" -gt 0 ] || acc_fail "the $PREV_TAG install wrote no sighting in $COLLECT_S s of collect: no database to refuse"
+data=$(sed -n 's/^BIGBROTR_DATA=//p' "$old_dir/.env" | tail -n 1)
+data=$(cd "$old_dir" && cd "$data" && pwd) || acc_fail "the data folder of the $PREV_TAG install is not found"
+(cd "$old_dir" && docker compose down > /dev/null 2>&1) || acc_fail "docker compose down of the $PREV_TAG install failed"
 
 candidate "$new"
-install v06-u2-new; b=$DIR
-sed -i "s|^BIGBROTR_DATA=.*|BIGBROTR_DATA=$data|" "$b/.env"
-cp -p "$a/secrets/"* "$b/secrets/"
-up "$b" clickhouse postgres
-ra=$(cd "$a" && docker compose ps -q --status running)
+install v06-u2-new; new_dir=$DIR
+sed -i "s|^BIGBROTR_DATA=.*|BIGBROTR_DATA=$data|" "$new_dir/.env"
+cp -pR "$old_dir/secrets/." "$new_dir/secrets/" || acc_fail "cannot copy the secrets of the $PREV_TAG install into the new install"
+up "$new_dir" clickhouse postgres
+ra=$(cd "$old_dir" && docker compose ps -q --status running)
 [ -z "$ra" ] || acc_fail "a container of the $PREV_TAG install still runs"
-rb=$(cd "$b" && docker compose ps --services --status running | sort | tr '\n' ' ')
+rb=$(cd "$new_dir" && docker compose ps --services --status running | sort | tr '\n' ' ')
 [ "$rb" = "clickhouse postgres " ] || acc_fail "services running before migrate: '$rb', want only clickhouse and postgres"
-engines() { (cd "$b" && docker compose ps -q clickhouse postgres | xargs -r docker inspect -f '{{.Id}} {{.State.StartedAt}}' | sort); }
+engines() { (cd "$new_dir" && docker compose ps -q clickhouse postgres | xargs -r docker inspect -f '{{.Id}} {{.State.StartedAt}}' | sort); }
 e0=$(engines)
 [ "$(printf '%s\n' "$e0" | grep -c .)" = 2 ] || acc_fail "the two engines of the new install are not found in its Compose project"
-quiesce "$b"
-snapshot "$b" > "$b/before.tsv"
-code=0; run_migrate "$b" > "$b/migrate.log" || code=$?
-i=0
-while [ "$(pg "$b" "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()")" != 0 ]; do
-  i=$((i + 1)); [ $i -le 60 ] || acc_fail "a PostgreSQL session of migrate is still open 60 s after it ended"
+quiesce "$new_dir"
+snapshot "$new_dir" > "$new_dir/before.tsv"
+code=0; run_migrate "$new_dir" > "$new_dir/migrate.log" || code=$?
+tries=0
+while [ "$(pg "$new_dir" "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()")" != 0 ]; do
+  tries=$((tries + 1)); [ $tries -le 60 ] || acc_fail "a PostgreSQL session of migrate is still open 60 s after it ended"
   sleep 1
 done
 sleep 2  # PostgreSQL publishes the counters of a session when it ends
 [ "$(engines)" = "$e0" ] || acc_fail "an engine of the new install was recreated or restarted during migrate"
-quiesce "$b"
-snapshot "$b" > "$b/after.tsv"
-[ "$code" = 2 ] || { tail -n 20 "$b/migrate.log" >&2; acc_fail "migrate of this build on the $PREV_TAG database exited $code, want 2"; }
-cmp -s "$b/before.tsv" "$b/after.tsv" || { diff "$b/before.tsv" "$b/after.tsv" | head -n 10 >&2; acc_fail "migrate wrote to the database it refused"; }
-grep -F BIGBROTR_DATA "$b/migrate.log" | grep -q -w delete \
-  || { tail -n 20 "$b/migrate.log" >&2; acc_fail "no line of the message of migrate names the rebuild with both words BIGBROTR_DATA and delete"; }
+quiesce "$new_dir"
+snapshot "$new_dir" > "$new_dir/after.tsv"
+[ "$code" = 2 ] || { tail -n 20 "$new_dir/migrate.log" >&2; acc_fail "migrate of this build on the $PREV_TAG database exited $code, want 2"; }
+cmp -s "$new_dir/before.tsv" "$new_dir/after.tsv" || { diff "$new_dir/before.tsv" "$new_dir/after.tsv" | head -n 10 >&2; acc_fail "migrate wrote to the database it refused"; }
+grep -F BIGBROTR_DATA "$new_dir/migrate.log" | grep -q -w delete \
+  || { tail -n 20 "$new_dir/migrate.log" >&2; acc_fail "no line of the message of migrate names the rebuild with both words BIGBROTR_DATA and delete"; }
 echo "$ACC_NAME: exit 2, nothing written, one line of the message names BIGBROTR_DATA and delete"
