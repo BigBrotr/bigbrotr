@@ -527,7 +527,6 @@ Release: v0.5.
 <a id="open"></a>
 ## Open points
 
-- Open: the probe kind and the probe's AUTH behaviour wait for a live test ([census.md#write-probe](census.md#write-probe)).
 - Open: which `rtt-read` definition and which `timeout` order the main readers (nostr.watch, applesauce, Amethyst) use, and how many publish relays accept a 38-tag, 1.6 KB 30166 from a new key (the study of #951).
 
 Release: v0.5
