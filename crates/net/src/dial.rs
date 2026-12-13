@@ -37,8 +37,8 @@ pub const MESSAGE_SLACK: usize = 1024;
 pub struct Guard {
     /// Loopback and the Compose test network may be dialled: only `Guard::default()` of a `test-dial` build.
     test_network: bool,
-    /// Step 8: the resolved engine endpoints, refused in every build.
-    engines: Vec<SocketAddr>,
+    /// Step 8: the resolved addresses of the engine endpoints, refused on every port and in every build.
+    engines: Vec<IpAddr>,
 }
 
 impl Default for Guard {
@@ -62,25 +62,26 @@ impl Guard {
     }
 
     /// Also refuses the resolved addresses of the ClickHouse and PostgreSQL endpoints (step 8), so a relay URL never
-    /// reaches an engine port, also when the engines run on public addresses.
-    pub fn with_engines(mut self, engines: impl IntoIterator<Item = SocketAddr>) -> Self {
+    /// reaches an engine port, also when the engines run on public addresses. The rule is the whole address: an
+    /// engine serves more ports than the configured one (ClickHouse: native, MySQL, PostgreSQL wire, TLS).
+    pub fn with_engines(mut self, engines: impl IntoIterator<Item = IpAddr>) -> Self {
         self.engines.extend(engines.into_iter().map(reached));
         self
     }
 
     /// Whether a connection may go to `addr`.
     pub fn check(&self, addr: SocketAddr) -> Result<(), DialError> {
-        let target = reached(addr);
+        let target = reached(addr.ip());
         if self.engines.contains(&target) {
             return Err(DialError::Blocked {
                 addr,
                 why: Why::Engine,
             });
         }
-        if self.test_network && test_network(target.ip()) {
+        if self.test_network && test_network(target) {
             return Ok(());
         }
-        match url::blocked(target.ip()) {
+        match url::blocked(target) {
             Some(block) => Err(DialError::Blocked {
                 addr,
                 why: Why::Table(block),
@@ -118,8 +119,8 @@ impl Guard {
 }
 
 /// The address a connection reaches: an IPv4-mapped or NAT64 answer is its embedded IPv4 address (step 2).
-fn reached(addr: SocketAddr) -> SocketAddr {
-    let ip = match addr.ip() {
+fn reached(ip: IpAddr) -> IpAddr {
+    match ip {
         IpAddr::V6(v6)
             if url::BY_IPV4.iter().any(|b| match b.net {
                 IpAddr::V6(net) => {
@@ -133,8 +134,7 @@ fn reached(addr: SocketAddr) -> SocketAddr {
             IpAddr::V4(Ipv4Addr::new(a, b, c, d))
         }
         ip => ip,
-    };
-    SocketAddr::new(ip, addr.port())
+    }
 }
 
 /// The allow list of a `test-dial` build: loopback, and the Compose test network, which compose.yaml leaves to

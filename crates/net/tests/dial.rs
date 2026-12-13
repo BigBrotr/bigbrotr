@@ -211,22 +211,35 @@ mod dial {
     #[tokio::test]
     async fn vector_engine_endpoint_blocked() {
         // A public engine address: the address table lets it pass, the engine rule does not.
-        let engine = addr("93.184.215.14:8123");
+        let engine: IpAddr = "93.184.215.14".parse().unwrap();
         let guard = Guard::strict().with_engines([engine]);
-        let table = Table::new(&[("relay.example.com", &["93.184.215.14"])]);
-        let got = resolve(&guard, "ws://relay.example.com:8123", &table).await;
-        assert_eq!(
-            got,
-            Err(DialError::Blocked {
-                addr: engine,
-                why: Why::Engine,
-            })
-        );
-        // The rule is the engine port, not the whole host: the same address on another port passes.
-        let other = resolve(&guard, "wss://relay.example.com", &table).await;
-        assert_eq!(other, Ok(vec![addr("93.184.215.14:443")]));
-        // A mapped or NAT64 answer reaches the same engine.
-        for form in ["[::ffff:93.184.215.14]:8123", "[64:ff9b::5db8:d70e]:8123"] {
+        let table = Table::new(&[
+            ("relay.example.com", &["93.184.215.14"]),
+            ("other.example.com", &["93.184.215.15"]),
+        ]);
+        // The rule is the whole address, not the configured port: every other port of the engine host is refused
+        // (ClickHouse native 9000, MySQL 9004, PostgreSQL wire 9005, HTTPS 8443, native TLS 9440, and 443).
+        for port in [8123, 9000, 9004, 9005, 8443, 9440, 443] {
+            let got = resolve(&guard, &format!("wss://relay.example.com:{port}"), &table).await;
+            assert_eq!(
+                got,
+                Err(DialError::Blocked {
+                    addr: SocketAddr::new(engine, port),
+                    why: Why::Engine,
+                }),
+                "{port}"
+            );
+        }
+        // The next address is not the engine: the refusal above is the engine rule.
+        let other = resolve(&guard, "wss://other.example.com:9000", &table).await;
+        assert_eq!(other, Ok(vec![addr("93.184.215.15:9000")]));
+        // A mapped or NAT64 answer reaches the same engine, on any port.
+        for form in [
+            "[::ffff:93.184.215.14]:8123",
+            "[64:ff9b::5db8:d70e]:8123",
+            "[::ffff:93.184.215.14]:9005",
+            "[64:ff9b::5db8:d70e]:9000",
+        ] {
             let got = guard.check(addr(form));
             assert_eq!(
                 got,
@@ -455,7 +468,7 @@ mod dial {
     #[tokio::test]
     async fn engine_endpoints_refused() {
         let engine = clickhouse();
-        let guard = Guard::default().with_engines([engine]);
+        let guard = Guard::default().with_engines([engine.ip()]);
         let ip = engine.ip().to_string();
         let table = Table::new(&[("clickhouse.test", &[ip.as_str()])]);
         let relay = url(&format!("ws://clickhouse.test:{}", engine.port()));
@@ -468,10 +481,19 @@ mod dial {
             }
         );
         assert_eq!(err.to_string(), "blocked-address");
-        // A test-dial build allows the loopback address itself, so the refusal above is the engine rule.
+        // Every other port of the engine host is refused too, in both builds.
         let other_port = SocketAddr::new(engine.ip(), engine.port().wrapping_add(1));
+        let relay = url(&format!("ws://clickhouse.test:{}", other_port.port()));
         assert_eq!(
-            guard.check(other_port).is_ok(),
+            dial(&relay, &guard, &table, LIMITS).await.unwrap_err(),
+            DialError::Blocked {
+                addr: other_port,
+                why: Why::Engine,
+            }
+        );
+        // With no engine, a test-dial build allows the loopback address itself: the refusals above are the engine rule.
+        assert_eq!(
+            Guard::default().check(other_port).is_ok(),
             cfg!(feature = "test-dial") && engine.ip().is_loopback()
         );
     }
