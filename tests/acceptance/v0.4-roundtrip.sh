@@ -16,13 +16,21 @@
 #    import runs without collect (docs/spec/flow.md#governor); its registry holds two active addresses of A, one of
 #    them blocked with `relay block <url> --confirm=<host>` (another state, not an alias decision); both must be
 #    relays of B before the import. Then `import export` of A's folder into B: exit 0.
-# 5. `current` is computed per closed insert day (docs/spec/statistics.md#current, #day-job): the script waits until the
-#    UTC day D of the end of the import has ended and maintain has run its job for D on A and on B: every `derived` row
-#    has state ok and `done_ins` at least D (own SQL), less the locators, whose row holds only a state, and
-#    relay_health_day, which follows the UTC days of census checks (B runs no census); and A and B map every address
-#    of the folder to the same canonical URL through the loaded relay map (dictGetOrDefault('bigbrotr.canon', ...)),
-#    with each alias address of A mapped to its root (the map reloads at a day pass, docs/spec/data.md#canonical).
-#    At most until 03:00 UTC of D + 1. A's collect and B's import end on or before D, so every insert day of both is
+# 5. The relay map: after the alias decisions on A, and after the import on B, `maintain rebuild relay_day` on each
+#    (exit 0). A rebuild of a relay table first reloads the relay map when changes wait, and the reload rebuilds every
+#    relay table (docs/spec/cli.md#rebuild, trigger 3 of docs/spec/data.md#canonical). So the map never waits for the
+#    hour of heavy jobs. A rebuild ends at step 7 of docs/spec/statistics.md#rebuild: its `derived` row has
+#    state ok and canon = the loaded map version. The script waits, at most 60 min after B's rebuild, until on A and
+#    on B the map has a version (max(version) of relay_canon, above 0: both hold aliases) and every `derived` row of a
+#    relay table (the list of statistics.md#rebuild) has state ok and canon equal to it, relay_day among them.
+# 6. `current` is computed per closed insert day (docs/spec/statistics.md#current, #day-job): the script waits until the
+#    UTC day D of the end of the import has ended and maintain has run its job for D on A and on B: A and B have the
+#    same set of `derived` rows, and every one has state ok and `done_ins` at least D (own SQL), less the locators,
+#    whose row holds only a state, and relay_health_day, which follows the UTC days of census checks (B runs no
+#    census); and A and B map every address of the folder to the same canonical URL through the loaded relay map
+#    (dictGetOrDefault('bigbrotr.canon', ...)), with each alias address of A mapped to its root.
+#    maintain checks the closed days at 00:15 UTC and then every 5 minutes (statistics.md#day-job), so the wait is
+#    at most until 03:00 UTC of D + 1. A's collect and B's import end on or before D, so every insert day of both is
 #    closed then. So the wall time is up to about 24 h: started between 22:00 and 23:15 UTC, the script ends in
 #    about 2 h.
 # Pass:
@@ -73,7 +81,9 @@ sleep 5
 bb "$a" relay add "$url" > /dev/null || acc_fail "relay add of the replay relay failed"
 roots="SELECT url FROM relay WHERE state = 'active' AND network = 'clearnet' AND url ~ '^wss://[^/]+/?\$' ORDER BY id LIMIT 10"
 i=0
-while [ "$(pg "$a" "SELECT count(*) FROM ($roots) AS r")" -lt 3 ]; do
+while :; do
+  c=$(pg "$a" "SELECT count(*) FROM ($roots) AS r") || acc_fail "cannot read the relays of A"
+  [ "$c" -lt 3 ] || break
   i=$((i + 1)); [ $i -le 60 ] || acc_fail "A has fewer than 3 active root relays 10 min after its start"
   sleep 10
 done
@@ -89,19 +99,22 @@ done
 sleep 600
 made=$(wc -l < "$a/made/events.jsonl")
 ids=$(jq -r '.id' "$a/made/events.jsonl" | sed "s/.*/unhex('&')/" | paste -sd, -)
-got=$(ch "$a" "SELECT uniqExact(id) FROM bigbrotr.events WHERE id IN ($ids)")
+got=$(ch "$a" "SELECT uniqExact(id) FROM bigbrotr.events WHERE id IN ($ids)") || acc_fail "cannot count the made events on A"
 [ "$got" -eq "$made" ] || acc_fail "A holds $got of the $made made events after 10 minutes of collect"
-got=$(ch "$a" "SELECT countIf(level = 'full') FROM bigbrotr.events FINAL WHERE id IN ($ids)")
+got=$(ch "$a" "SELECT countIf(level = 'full') FROM bigbrotr.events FINAL WHERE id IN ($ids)") || acc_fail "cannot read the levels of the made events on A"
 [ "$got" -eq "$made" ] || acc_fail "A holds $got of the $made made events at level full (their kinds are full by default)"
 : > "$a/aliased.txt"
 while read -r id au u; do
-  [ "$(ch "$a" "SELECT count() FROM bigbrotr.sightings WHERE relay = $id")" -gt 0 ] || continue
+  c=$(ch "$a" "SELECT count() FROM bigbrotr.sightings WHERE relay = $id") || acc_fail "cannot count the sightings of relay $id on A"
+  [ "$c" -gt 0 ] || continue
   bb "$a" relay alias "$au" --of "$u" --confirm="$au" < /dev/null > /dev/null || acc_fail "relay alias $au --of $u failed"
   echo "$au $u" >> "$a/aliased.txt"
 done < "$a/aliases.txt"
 n=$(grep -c . "$a/aliased.txt") || true
 [ "$n" -ge 3 ] || acc_fail "only $n path addresses have sightings on A to make an alias of (want at least 3)"
 [ "$(pg "$a" "SELECT count(*) FROM relay WHERE state = 'alias' AND alias_method = 'operator'")" -ge 3 ] || acc_fail "A holds fewer than 3 operator aliases"
+bb "$a" maintain rebuild relay_day < /dev/null > "$a/rebuild.out" 2>&1 \
+  || { tail -n 20 "$a/rebuild.out" >&2; acc_fail "maintain rebuild relay_day on A after the alias decisions exited non-zero"; }
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1) || acc_fail "docker compose stop collect census failed on A"
 bb "$a" export --out exports/a > "$a/export.out" || acc_fail "export exited $?"
 ex="$a/exports/a"
@@ -153,11 +166,32 @@ rep=""
 for f in "$b"/imports/*.json; do [ -f "$f" ] && rep=$f; done
 test -n "$rep" || acc_fail "the import wrote no report imports/<N>.json in $b"
 jq -e '.format == "bigbrotr.import/1"' "$rep" > /dev/null || acc_fail "$rep is not bigbrotr.import/1"
+bb "$b" maintain rebuild relay_day < /dev/null > "$b/rebuild.out" 2>&1 \
+  || { tail -n 20 "$b/rebuild.out" >&2; acc_fail "maintain rebuild relay_day on B after the import exited non-zero"; }
 
-# 5. Wait until maintain has closed the insert day of the import, and so every insert day of A's collect, on A and B.
+# 5. Wait until the map reloads have ended on A and B: every relay table rebuilt with the loaded map version.
+relay_tables="'relay_day', 'relay_kind_month', 'relay_span', 'replication', 'seen_only_here', 'replication_month',
+  'author_relay', 'relay_declared', 'relay_lag', 'overlap', 'coverage_span', 'coverage_month', 'relay_removal_month',
+  'arrival_spread', 'id_checks', 'deletion_compliance', 'no_holder_left', 'selective_absence', 'selective_absence_author'"
+rebuilt() {  # rebuilt DIR: the map has a version V > 0; every derived row of a relay table is ok with canon = V
+  v=$(ch "$1" "SELECT max(version) FROM bigbrotr.relay_canon") || return 1
+  [ "$v" -gt 0 ] || return 1
+  [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR canon != $v), count(*) FILTER (WHERE tbl = 'relay_day')
+                FROM derived WHERE tbl IN ($relay_tables)")" = "0 1" ]
+}
+end=$(( $(date -u +%s) + 3600 ))
+for x in "$a" "$b"; do
+  until rebuilt "$x"; do
+    [ "$(date -u +%s)" -lt "$end" ] || acc_fail "60 min after the rebuild on B, $(basename "$x") has no relay map version above 0, or a relay table is not ok at that version (derived.canon)"
+    sleep 30
+  done
+done
+echo "$ACC_NAME: the relay map reloaded on A and B; every relay table rebuilt with it"
+
+# 6. Wait until maintain has closed the insert day of the import, and so every insert day of A's collect, on A and B.
 d=$(( $(date -u +%s) / 86400 ))
 for x in "$a" "$b"; do
-  m=$(ch "$x" "SELECT max(ins) FROM bigbrotr.events")
+  m=$(ch "$x" "SELECT max(ins) FROM bigbrotr.events") || acc_fail "cannot read max(ins) on $(basename "$x")"
   [ "$m" -le "$d" ] || acc_fail "$(basename "$x") has events with insert day $m after the day $d of the end of the import"
 done
 deadline=$(( (d + 1) * 86400 + 3 * 3600 ))
@@ -184,6 +218,8 @@ while :; do
   why=""
   day_done "$a" || why="maintain has not closed insert day $d on A (a derived row not ok or behind)"
   [ -n "$why" ] || day_done "$b" || why="maintain has not closed insert day $d on B (a derived row not ok or behind)"
+  [ -n "$why" ] || [ "$(pg "$a" "SELECT string_agg(tbl, ' ' ORDER BY tbl) FROM derived")" = "$(pg "$b" "SELECT string_agg(tbl, ' ' ORDER BY tbl) FROM derived")" ] \
+    || why="A and B have other sets of derived tables"
   [ -n "$why" ] || same_map || why="the relay maps of A and B differ on the folder addresses, or A does not map its aliases to their roots"
   [ -n "$why" ] || break
   [ "$(date -u +%s)" -lt "$deadline" ] || acc_fail "$why at $(date -u '+%F %R') UTC"

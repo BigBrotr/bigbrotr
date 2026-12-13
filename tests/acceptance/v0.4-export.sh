@@ -41,7 +41,7 @@ install export-a; a=$DIR
 up "$a"
 sleep 600
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1) || acc_fail "docker compose stop collect census failed on A"
-n=$(ch "$a" "SELECT count() FROM bigbrotr.events")
+n=$(ch "$a" "SELECT count() FROM bigbrotr.events") || acc_fail "cannot count the events of A"
 [ "$n" -gt 0 ] || acc_fail "10 minutes of collect wrote no event"
 bb "$a" export --out exports/one > "$a/export-one.out" || acc_fail "export --out exports/one exited $?"
 bb "$a" export --out exports/two > "$a/export-two.out" || acc_fail "export --out exports/two exited $?"
@@ -141,7 +141,8 @@ r=$(dq -c "SELECT count(*), count(*) FILTER (WHERE lower(p.sig) != b.sig)
 [ "${r%,*}" -eq "$nb" ] || acc_fail "only ${r%,*} of the $nb events of B match an id of the Parquet files (the sig check would be empty)"
 [ "${r#*,}" -eq 0 ] || acc_fail "${r#*,} event rows of B have a sig other than the Parquet files"
 for v in event sighting; do
-  na=$(ch "$a" "SELECT count() FROM bb.$v"); nb=$(ch "$b" "SELECT count() FROM bb.$v")
+  na=$(ch "$a" "SELECT count() FROM bb.$v") || acc_fail "cannot count bb.$v on A"
+  nb=$(ch "$b" "SELECT count() FROM bb.$v") || acc_fail "cannot count bb.$v on B"
   [ "$na" = "$nb" ] || acc_fail "bb.$v counts $na rows on A and $nb on B"
 done
 bb_counts "$a" > "$a/counts.txt"; bb_counts "$b" > "$b/counts.txt"

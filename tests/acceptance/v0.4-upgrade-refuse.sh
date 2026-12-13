@@ -13,8 +13,8 @@
 #   mutations; every PostgreSQL relation with kind and columns, every table with exact rows and
 #   n_tup_ins + n_tup_upd + n_tup_del). Both snapshots are taken after lib.sh quiesce (merges stopped, none running);
 #   the second one when no session of migrate is left in pg_stat_activity, and 2 s later, so its statistics are in;
-#   the container of each engine is the same before and after migrate (a restarted ClickHouse starts its merges again,
-#   so the snapshots would not compare the same state);
+#   the container of each engine and its RestartCount are the same before and after migrate (a restarted ClickHouse
+#   starts its merges again, so the snapshots would not compare the same state);
 # - one line of the message of migrate names the rebuild with both words BIGBROTR_DATA and delete
 #   (docs/spec/deploy.md#upgrade).
 # Install ports and subnets: lib.sh install gives the stack its own (no fixed values).
@@ -32,7 +32,7 @@ trap down_all EXIT
 install u2; a=$DIR
 up "$a"
 sleep 600
-n=$(ch "$a" "SELECT count() FROM bigbrotr.sightings")
+n=$(ch "$a" "SELECT count() FROM bigbrotr.sightings") || acc_fail "cannot count the sightings of the v0.3.0 build"
 [ "$n" -gt 0 ] || acc_fail "10 minutes of collect on the v0.3.0 build wrote no sighting"
 others=$(cd "$a" && docker compose config --services | grep -vx -e clickhouse -e postgres | paste -sd ' ' -)
 # shellcheck disable=SC2086 # the service names are words
@@ -50,7 +50,12 @@ rm -rf "$t"
 bb "$a" config env > /dev/null || acc_fail "config env of this build on its own bigbrotr.toml failed"
 (cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1) \
   || acc_fail "the engines did not start on the compose.yaml of this build"
-engines() { for e in clickhouse postgres; do (cd "$a" && docker compose ps -q "$e" | head -n 1); done | paste -sd ' ' -; }
+engines() {  # engines: "<container id>:<RestartCount>" of each engine (a restart inside the container counts)
+  for e in clickhouse postgres; do
+    c=$(cd "$a" && docker compose ps -q "$e" | head -n 1)
+    [ -z "$c" ] || docker inspect -f '{{.Id}}:{{.RestartCount}}' "$c"
+  done | paste -sd ' ' -
+}
 ids=$(engines)
 [ "$(echo "$ids" | wc -w)" -eq 2 ] || acc_fail "an engine does not run before migrate (containers '$ids')"
 quiesce "$a"

@@ -8,7 +8,8 @@
 #   nothing proves nothing); 0 locator gaps (docs/EXIT.md#v0.3 row 13 stays);
 # - after maintain's repair every statistics table equals a rebuild: statistics_differences 0 in each cycle, and
 #   statistics_tables names every statistics table of the commit, taken from the commit itself: each CREATE TABLE
-#   bigbrotr.<t> in migrations/clickhouse/ of the commit with storage_policy 'derived', less the tables that
+#   bigbrotr.<t> (also CREATE OR REPLACE TABLE) in migrations/clickhouse/ of the commit with storage_policy 'derived'
+#   (string literals removed before the split on ";", so a COMMENT with ";" keeps its table), less the tables that
 #   docs/spec/data.md#tables and docs/spec/statistics.md name as no statistics table: the locators (id_index, tags,
 #   by_time, by_author, by_arrival), relay_latest, relay_health_day, derived_state, the working tables (day_pairs,
 #   day_events, day_new, absence_pairs, and prune_keys of data.md#small-record, which has no rebuild) and the rebuild
@@ -24,7 +25,7 @@ need jq git python3
 f=$(report crash-drill "--cycles 20")
 [ "$(jq -r .format "$f")" = crash-drill/1 ] || acc_fail "$f is not crash-drill/1"
 check "$(jq '.cycles | length' "$f")" == 20 "cycles in $f"
-for c in 'select((.lost_unsynced_bytes // 0) <= 0)|lost no unsynced bytes' \
+for c in 'select((.lost_unsynced_bytes | type) != "number" or .lost_unsynced_bytes <= 0)|lost no unsynced bytes (a number above 0)' \
          'select((.acked_epochs | type) != "number" or (.present_epochs | type) != "number")|have no epoch counts' \
          'select((.acked_epochs // 0) <= 0)|acknowledged no epoch' \
          'select(.present_epochs != .acked_epochs)|lost an acknowledged epoch' \
@@ -41,9 +42,12 @@ want=$(git ls-tree --name-only "$s" migrations/clickhouse/ | grep '\.sql$' | whi
 import re, sys
 skip = {"id_index", "tags", "by_time", "by_author", "by_arrival", "relay_latest", "relay_health_day", "derived_state",
         "day_pairs", "day_events", "day_new", "absence_pairs", "prune_keys"}
-sql = re.sub(r"--[^\n]*", "", sys.stdin.read())
+# String literals first (a COMMENT may hold ";" or "--"); the policy name is kept, every other string becomes empty.
+lit = re.compile(r"\x27(?:[^\x27\\]|\\.|\x27\x27)*\x27", re.S)
+sql = lit.sub(lambda m: m.group(0) if m.group(0) == "\x27derived\x27" else "\x27\x27", sys.stdin.read())
+sql = re.sub(r"--[^\n]*", "", sql)
 for st in sql.split(";"):
-    m = re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?bigbrotr`?\.`?(\w+)", st, re.I)
+    m = re.search(r"CREATE\s+(?:OR\s+REPLACE\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?bigbrotr`?\.`?(\w+)", st, re.I)
     if m and re.search(r"storage_policy\s*=\s*\x27derived\x27", st) and m.group(1) not in skip \
             and not m.group(1).endswith("_next"):
         print(m.group(1))
