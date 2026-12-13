@@ -39,7 +39,8 @@ The step of each open PR into dev, in this order (--steps prints them as JSON; t
           in "escalate"; tools/status prints its model.
   owner   a fix is due (any reason above) and a file is under an Edit deny path of .claude/settings.json: no agent
           can edit it, so the owner fixes it or trains it with "--owner N"; the reason gets ", files no agent can edit".
-  owner   it changes a protected path ("protected" of tools/profile, by stakes): it trains only by
+  owner   it changes a protected path ("protected" of tools/profile, by stakes; a name with no slash, such as CLAUDE.md
+          or .cargo, at any depth, as the Edit rules hold it): it trains only by
           "tools/merge-train --owner N", which the settings deny to an agent.
   wait    stakes high, the issue RED_DEV is open (the full gate is red on dev itself), this PR closes or refers to a
           critical issue and does not close it. Any other reporter issue holds nothing (a red hosted run, a check
@@ -112,6 +113,10 @@ def red_issue(i, trusted):
 def under(path, dirs):
     return any(path == d or path.startswith(d + "/") for d in dirs)
 
+def core(path, dirs):
+    """under(), and a name with no slash (CLAUDE.md, .cargo, ...) at any depth, as the Edit rules **/name hold it."""
+    return under(path, dirs) or any(("/" + path).endswith("/" + d) or "/%s/" % d in "/" + path for d in dirs if "/" not in d)
+
 def escalation(text, review="risk"):
     """(the first fix round that escalates, the model role), from the rule of DECISIONS.md; the kit default without it."""
     m = RULE.search(text or "")
@@ -162,9 +167,9 @@ def steps(prs, critical, red, approved=(), open_issues=None, trusted=None, stake
         named = lambda l: [int(n) for n in re.findall(r"#(\d+)", l)]
         open_box = not plan and any(re.match(r"\s*- \[ \]", l) and not any(open_issues is None or n in open_issues for n in named(l))
                                     for l in body.splitlines())
-        guarded = cut or any(under(f, protected) for f in files)
-        locked = any(under(f, denied) for f in files)  # no agent can edit it: a fix is the owner's
-        owners = any(under(f, owner_paths) for f in files) and stakes == "normal"
+        guarded = cut or any(core(f, protected) for f in files)
+        locked = any(core(f, denied) for f in files)  # no agent can edit it: a fix is the owner's
+        owners = any(core(f, owner_paths) for f in files) and stakes == "normal"
         critical_pr = bool(set(closes + refers) & set(critical))
         wants = p["isDraft"] or critical_pr or (owners and not guarded) or p["title"].startswith("Plan ")
         every = review == "every"
@@ -722,8 +727,11 @@ def self_test():
         print("--- the core: tools/next, tools/longrun and .github/workflows train after review; tools/gate and .claude/agents wait")
         core = [(pr(90 + n, files=[{"path": f}], comments=[{"body": "Review: no must-fix"}]), w) for n, (f, w) in enumerate(
             [("tools/next", "train"), ("tools/longrun", "train"), (".github/workflows/ci.yml", "train"), (".github/ISSUE_TEMPLATE/close.md", "train"),
-             ("tools/gate", "owner"), (".claude/agents/planner.md", "owner"), ("tools/profile", "owner"), ("tests/acceptance/v0.1-x.sh", "owner")])]
-        assert [r["step"] for r in steps([c for c, _ in core], [], None)] == [w for _, w in core], steps([c for c, _ in core], [], None)
+             ("tools/gate", "owner"), (".claude/agents/planner.md", "owner"), ("tools/profile", "owner"), ("tests/acceptance/v0.1-x.sh", "owner"),
+             ("crates/store/CLAUDE.md", "owner"), ("crates/core/.cargo/config.toml", "owner"), (".cargo/config.toml", "owner"),
+             ("crates/core/src/cargo.rs", "train"), ("docs/CLAUDE.md.txt", "train")])]
+        got = {r["number"]: r["step"] for r in steps([c for c, _ in core], [], None)}
+        assert [got[c["number"]] for c, _ in core] == [w for _, w in core], got
         git("fetch", "--quiet", "origin", "dev", "pull/1/head", "pull/2/head", "pull/4/head", cwd=work)
         here = os.path.join(tmp, "wt-here")  # a worker runs the train from the worktree of its merged PR: it stays
         git("worktree", "add", "--quiet", "--detach", here, heads[0], cwd=work)

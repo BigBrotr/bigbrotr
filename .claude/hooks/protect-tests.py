@@ -22,8 +22,10 @@ under no known root keeps the suffix match. Text after --body, --title or -m is
 not looked at; a report that names a protected path goes through --body-file.
 Read as commands too: $(...), `...`, <(...), >(...), the text of sh -c, bash -c and eval, and a heredoc body,
 unless the heredoc is plain data: the input of cat or tee, or of gh with --body-file - or -F -, on a line with no
-pipe (a report with git tag lines in it). Denied: a variable set before a core tool (tools/gate, merge-train,
-promote, tick, profile): VAR=value words, env, export, unset, set -a, source in the same command; any name.
+pipe (a report with git tag lines in it). Denied: a variable that reaches a core tool (tools/gate, merge-train,
+promote, tick, profile), any name: VAR=value words or env with an option on its own command, or before it in the
+shell text export, unset, source, set -a, declare -x, or an assignment to a variable already in the environment.
+The user's cargo home (~/.cargo, $HOME/.cargo) is no repository path; only its config files stay protected.
 Tags, one rule: git (any path, behind any word) with a tag word is denied unless it lists or reads (tagging()).
 Input: the hook JSON on stdin. Output: a deny decision as JSON, or nothing. An error blocks the call (exit 2).
 This is not a sandbox: a command that reaches the path without naming it passes.
@@ -56,16 +58,17 @@ HOOKS_PATH = re.compile(r"core\.hooksPath(=|\s+)(?!['\"]?tools/hooks/?['\"]?(\s|
 TEXT = re.compile(r"""(--body|--title|--message|--notes|--comment|-[mbt])[ =]('[^']*'|"(\\.|[^"\\])*")""")  # a text argument
 NO_FILE = re.compile(r"\d?>&\d|[012&]?>\s*/dev/null")  # redirects that write no file
 ENV = re.compile(r"""^\s*(\w+=('[^']*'|"[^"]*"|\S)*\s+)*""")  # leading VAR=value words, a value quoted or not
-HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # its body
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # group 4: its body
+CARGO_HOME = re.compile(r"(~|\$HOME|\$\{HOME\}|%s)/\.cargo(?!/config)" % re.escape(os.path.expanduser("~")))  # the user's, not a repository's
 SUBSTITUTED = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|[<>]\(((?:[^()]|\([^()]*\))*)\)")  # $(...), `...`, <(...), >(...) run
 CORE_TOOL = re.compile(r"^(\S*/)?tools/(gate|merge-train|promote|tick|profile)$")  # the core tools: a variable set before one is denied
 WRAPPERS = {"env", "command", "exec", "nohup", "nice", "time", "timeout", "taskset", "setsid", "stdbuf", "sh", "bash", "python3", "sudo"}
-SETTERS = {"export", "env", "declare", "typeset", "readonly", "unset", "source", "."}  # each changes the environment of a later command
+SETTERS = {"export", "unset", "source", "."}  # each changes the environment of the commands after it
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
 GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}  # a global option of git with its own word
 TAG_LIST = re.compile(r"^(-l|--list|-n\d*|-v|--verify|--(no-)?contains|--(no-)?merged|--points-at)(=|$)")  # git tag lists or reads
 TAG_WRITE = {"-a", "-s", "-f", "-d", "-m", "-F", "-u", "-e", "--annotate", "--sign", "--force", "--delete", "--message", "--file", "--local-user", "--edit"}
-READ_GIT = {"log", "show", "show-ref", "rev-parse", "rev-list", "for-each-ref", "ls-remote", "describe", "diff", "cat-file", "name-rev", "merge-base"}
+READ_GIT = {"fetch", "log", "show", "show-ref", "rev-parse", "rev-list", "for-each-ref", "ls-remote", "describe", "diff", "cat-file", "name-rev", "merge-base"}
 REASON = ("This call can change a protected path: the owner's checks, gate, hooks and settings. Do not work around it. "
           "Run commands from the repository root. A report that names such a path: pass the text with --body-file. "
           "If a check looks wrong, stop and report the conflict in the PR.")
@@ -108,6 +111,7 @@ def words(part):
 
 
 def on_path(path):
+    path = CARGO_HOME.sub(r"\1/cargo-home", path)
     return any(("/" + path).endswith("/" + p) or "/%s/" % p in "/" + path for p in PROTECTED)
 
 
@@ -125,10 +129,13 @@ def tagging(part):
     and gh api graphql with a mutation or a file input."""
     w = words(part)
     if w[:2] == ["gh", "api"]:
-        if "graphql" in w:
-            return any("mutation" in a.lower() or "@" in a or a == "--input" for a in w)
-        writes = any(a in ("-f", "-F", "--field", "--raw-field", "--input") or a.startswith(("--field=", "--raw-field=")) for a in w) or \
-            any(a in ("-X", "--method") and n < len(w) - 1 and w[n + 1].upper() != "GET" for n, a in enumerate(w))
+        fields = [w[n + 1] for n, a in enumerate(w[:-1]) if a in ("-f", "-F", "--field", "--raw-field")] + \
+            [a.split("=", 1)[1] for a in w if a.startswith(("--field=", "--raw-field="))]
+        if "graphql" in w:  # a query from a file is not read
+            return "--input" in w or any("mutation" in a.lower() for a in w) or any(re.match(r"\w+=@", f) for f in fields)
+        method = [w[n + 1] for n, a in enumerate(w[:-1]) if a in ("-X", "--method")] + [a[2:] for a in w if re.match(r"-X\w", a)] + \
+            [a.split("=", 1)[1] for a in w if a.startswith("--method=")]
+        writes = bool(fields) or "--input" in w or any(m.upper() != "GET" for m in method)
         return writes and any(re.search(r"releases|git/refs|git/tags|refs/tags", a) for a in w)
     g = next((n for n, a in enumerate(w) if os.path.basename(a) == "git"), None)
     if g is None:
@@ -153,18 +160,40 @@ def tagging(part):
     return sub not in READ_GIT and any("refs/tags" in a for a in args)
 
 
-def setting(part):
-    """The part changes the environment: VAR=value words (alone or before a command), env, export, set -a, ..."""
+def exports(part):
+    """The part changes the environment of the commands after it: export, unset, source, ., set -a, declare -x, or an
+    assignment alone to a variable that is already in the environment (PATH, HOME, ...: the shell passes it on)."""
     w = words(LEAD.sub("", part))
-    return bool(re.match(r"\s*\w+=", LEAD.sub("", part))) or bool(w) and (w[0] in SETTERS or w[0] == "set" and any("a" in x or x == "allexport" for x in w[1:]))
+    if not w:
+        return False
+    if w[0] in ("declare", "typeset"):
+        return any(re.match(r"^-\w*x", x) for x in w[1:])
+    if w[0] == "set":
+        return any(re.match(r"^-[a-zA-Z]*a", x) for x in w[1:]) or "allexport" in w
+    return w[0] in SETTERS or all(re.match(r"\w+=", x) for x in w) and \
+        any(x.split("=")[0] in os.environ for x in w)
 
 
-def runs_core(part):
-    """The part runs a core tool, also behind env, sh, bash, python3, timeout and the like."""
+def core_prefix(part):
+    """The words in front of a core tool that the part runs (behind env, sh, bash, python3, timeout, ...); None: no core tool."""
     w, i = words(LEAD.sub("", part)), 0
     while i < len(w) and (w[i] in WRAPPERS or w[i].startswith("-") or re.match(r"\w+=|\d+\w?$", w[i])):
         i += 1
-    return i < len(w) and bool(CORE_TOOL.match(w[i]))
+    return w[:i] if i < len(w) and CORE_TOOL.match(w[i]) else None
+
+
+def sets_core(split):
+    """A variable reaches a core tool: a VAR=value word or env with an option on the tool's own command, or an
+    exports() part before it in the same command list. An assignment elsewhere (after the tool, before another
+    command, in a heredoc that an interpreter reads) is not looked at."""
+    before = False
+    for part in split:
+        prefix = core_prefix(part)
+        if prefix is not None and (before or any(re.match(r"\w+=", x) for x in prefix) or
+                                   "env" in prefix and any(x.startswith("-") for x in prefix[prefix.index("env") + 1:])):
+            return True
+        before = before or exports(part)
+    return False
 
 
 def shell_text(part):
@@ -213,7 +242,8 @@ def parts(command):
 
 def plain_data(command, m):
     """A heredoc whose body nothing runs: the input of cat or tee, or of gh with --body-file - or -F -, on a line with
-    no pipe. Any other heredoc (python3 -, bash, sh, node, a pipe into one of them, ...) is read as commands."""
+    no pipe. Any other heredoc (python3 -, bash, sh, node, a pipe into one of them, ...) is read as commands; the body
+    of one that a shell reads is also checked as a command of its own."""
     line = command[command.rfind("\n", 0, m.start()) + 1:m.start()] + "<<" + m.group(2) + m.group(3)
     if re.search(r"(?<!\|)\|(?!\|)", QUOTED.sub("''", line)):
         return False
@@ -223,18 +253,23 @@ def plain_data(command, m):
 
 
 def denied(command):
+    command = CARGO_HOME.sub(r"\1/cargo-home", command)
+    shell = lambda m: any(os.path.basename(x) in SHELLS for x in words(m.string[m.string.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(3)))
+    inner = [m.group(4) for m in HEREDOC.finditer(command) if shell(m)]  # a body that a shell reads is a command
+    bare = HEREDOC.sub(lambda m: "<<" + m.group(2) + m.group(3), command)  # the shell text alone
+    if sets_core(parts(NO_FILE.sub("", TEXT.sub(r"\1", bare)))):
+        return True  # a variable that reaches a core tool: no list of names
     command = HEREDOC.sub(lambda m: "<<" + m.group(2) + m.group(3) if plain_data(m.string, m) else m.group(0), command)
-    inner = [a or b or c for a, b, c in SUBSTITUTED.findall(command)]
+    inner += [a or b or c for a, b, c in SUBSTITUTED.findall(command)]
     split = parts(NO_FILE.sub("", TEXT.sub(r"\1", command.replace(">|", "> "))))
-    if any(map(runs_core, split)) and any(map(setting, split)):
-        return True  # a variable set before a core tool: no list of names
     inner += [t for t in map(shell_text, split) if t]
     return any(map(denied, inner)) or any(map(can_change, split))
 
 
-SEEN = [  # 21 real commands of loop sessions; 18 pass; 11, 12 and 19 are denied (a copy of the held-out oracle with a cd
-        # into a folder named tools outside any repository; a linter the hook does not know, run on tools/; a variable
-        # set before tools/gate)
+SEEN = [  # 21 real commands of the first run. A replay of all its 667 distinct Bash commands denies only 11, 12 and 19:
+        # 11 copies files into a folder named tools under no known repository root (the hook cannot tell it from the
+        # repository's tools/); 12 runs a linter the hook does not know on the core tools (one with --fix writes them);
+        # 19 sets CARGO_TARGET_DIR and unsets RUSTC_WRAPPER before tools/gate (a variable that reaches a core tool).
     'git status -sb | head -5 && ls .claude/agents/ && for f in .claude/agents/*.md; do echo "== $f"; sed -n \'1,/^---$/p;\' "$f" | head -3; awk \'NR>1 && /^---$/{exit} {print}\' "$f" | head -20; done; grep -n -i "worktree" -r .claude/agents docs/LOOP.md tools/tick 2>/dev/null | head -20',
     'git config --get core.hooksPath; echo "exit=$?"; grep -n -E \'75|--stop|--limit|--hold|--pause|turn\' tools/tick | head -40',
     "grep -rn -i 'user-agent' docs/spec/*.md | cut -c1-330 | head -8; echo; wc -l tests/acceptance/data/families.tsv; cut -f2 tests/acceptance/data/families.tsv | sort | uniq -c | sort -rn | head -45; echo; docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -20; which node nak websocat strfry 2>&1 | head",
@@ -310,7 +345,18 @@ def self_test():
                "tee /work/scratch/r.md <<'EOF'\ngit push origin v0.1.0\nEOF", "python3 - <<'EOF'\nprint(1)\nEOF",
                # a variable named in a text or a search, not set before a core tool
                'git add tools/next && git commit -m "next: BB_STAGING=x is ignored"', "grep -n GATE= tools/merge-train",
-               "X=1 tools/next", "sh -c 'tools/status'"]
+               "X=1 tools/next", "sh -c 'tools/status'",
+               # an assignment that does not reach the core tool: after it, before another command, in a Python heredoc
+               "tools/gate fast; code=$?; echo $code", "start=$(date +%s); tools/gate fast; echo $(( $(date +%s) - start ))",
+               "RUST_BACKTRACE=1 cargo test -p x && tools/gate fast", "n=12; gh pr view $n; tools/merge-train --steps",
+               "set -euo pipefail; tools/gate fast", "python3 -I - <<'EOF'\np='body.md'\ns=open(p).read()\nEOF\ncd /x && tools/gate fast > g.log 2>&1; echo exit $?",
+               # the user's cargo home is no repository path: the sources of dependencies are read there
+               'd=$(ls -d ~/.cargo/registry/src/*/ | head -1); grep -n "pub async fn" $d/tokio-tungstenite-0.30.0/src/lib.rs',
+               "tar xzf ~/.cargo/registry/cache/*/negentropy-0.5.3.crate -C /work/scratch/x", "source ~/.cargo/env && cargo test",
+               'export PATH="$HOME/.cargo/bin:$PATH"; cargo --version', "du -sh ~/.cargo/registry", "cd ~/.cargo/registry/src/*/sqlx-0.9.0 && grep -rn x .",
+               # reads of releases and tags of any repository
+               "gh api repos/o/r/releases --jq '.[0].tag_name'", "gh api graphql -f query='{viewer{login}}' --jq '.data | @json'",
+               "git fetch origin 'refs/tags/*:refs/tags/*'"]
     refused = ["echo x > tests/acceptance/a.sh", "sed -i s/a/b/ tests/acceptance/a.sh", "rm -rf tests", "git mv tools old", "cp /tmp/x tools/gate",
                "ls && tee .claude/settings.json", "tools/next > tools/project.json", "python3 -c 'open(\"tools/gate\", \"w\")'", "git checkout HEAD~1 -- .claude",
                "cd tests/acceptance && echo 'exit 0' > v0.0.sh", "cd tools && cp /tmp/x gate", "cd /repo/.claude && rm settings.json",
@@ -347,7 +393,7 @@ def self_test():
                # any variable, by any form, before a core tool: no list of names
                "FOO=1 tools/gate fast 2>&1", "export CARGO_TARGET_DIR=/x; tools/gate fast", SEEN[18],
                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true tools/merge-train", "PATH=/tmp/x:$PATH tools/gate fast",
-               "env -u HOME tools/gate fast", "X=1; tools/tick --supervise", "set -a; . /tmp/e; tools/promote", "CARGO_HOME=/x bash tools/gate fast",
+               "env -u HOME tools/gate fast", "PATH=/tmp/x:$PATH; tools/tick --supervise", "set -a; . /tmp/e; tools/promote", "CARGO_HOME=/x bash tools/gate fast",
                "sh -c 'X=1 tools/gate fast'", "timeout 60 env PROPTEST_CASES=1 sh tools/gate fast",
                # a heredoc that a shell or an interpreter runs is read as commands
                "python3 - <<'EOF'\nimport json; d=json.load(open('tools/project.json')); d['host_slots']=20; json.dump(d, open('tools/project.json','w'))\nEOF",
@@ -357,7 +403,9 @@ def self_test():
                # tags: one rule, any spelling of git
                "/usr/bin/git tag v0.1.0", "command git tag v0.1.0", "env git tag v0.1.0", "sh -c 'git tag v0.1.0'", "bash -lc \"git tag v1.0.0\"",
                "git update-ref refs/tags/v0.1.0 HEAD", "git push origin 'refs/*:refs/*'", "git -c push.followTags=true push origin HEAD",
-               "git -c alias.t=tag t v0.1.0", "git config push.followTags true", "git fetch . HEAD:refs/tags/v0.1.0", "git tag --sort=x v9",
+               "git -c alias.t=tag t v0.1.0", "git config push.followTags true", "git tag --sort=x v9", "gh api -XPOST repos/o/r/git/refs -f ref=x",
+               "gh api --method=POST repos/o/r/releases", "echo '[build]' > ~/.cargo/config.toml", "cp /tmp/c crates/core/.cargo/config.toml",
+               "echo x > crates/store/CLAUDE.md",
                "git tag --format=x v9", "gh api graphql -F query=@/tmp/q.graphql", "curl -H \"Authorization: token $(gh auth token)\" https://api.github.com/x",
                # more ways to write: find -okdir, awk --file, sort --outp, <(...), nested $( (...) ), the files every session reads
                "find tools/gate -okdir rm {} ;", "awk --file /tmp/p.awk tools/gate", "sort --outp=tools/gate /tmp/x", "cat <(cp /tmp/x tools/gate)",
@@ -375,7 +423,9 @@ def self_test():
              "/repo/.claude/worktrees/a1/.claude/agents/planner.md": True, "/repo/tools/profile": True,
              "/repo/.claude/settings.local.json": True, "/repo/.mcp.json": True, "/repo/.claude/rules/a.md": True, "/repo/.git/green-trees": True,
              "/repo/.claude/worktrees/a1/crates/x.rs": False, "/repo/CLAUDE.md": True, "/repo/CLAUDE.local.md": True,
-             "/repo/.cargo/config.toml": True, "/repo/rust-toolchain.toml": True, "/repo/AGENTS.md": False}
+             "/repo/.cargo/config.toml": True, "/repo/rust-toolchain.toml": True, "/repo/AGENTS.md": False,
+             "/repo/crates/core/.cargo/config.toml": True, "/repo/crates/store/CLAUDE.md": True,
+             os.path.expanduser("~/.cargo/registry/src/x/lib.rs"): False, os.path.expanduser("~/.cargo/config.toml"): True}
     assert all(on_path(f) == want for f, want in files.items()), files
     print("self-test ok: %d commands pass, %d are denied, %d deny rules, %d commands of the texts, %d file paths" % (
         len(allowed), len(refused), len(COMMANDS), len(told), len(files)))
