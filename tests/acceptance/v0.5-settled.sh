@@ -5,7 +5,7 @@
 # Pass:
 # - the migrations of the commit create the eight tables: a CREATE TABLE bigbrotr.<t> in migrations/clickhouse/ for
 #   rounds, checks, docs, certs, ip_info, alias_tests, transitions and retention (own grep, not the product);
-# - schema::tables_match_data_md and schema::frozen_ddl_hash of bigbrotr-store pass on the commit;
+# - tables_match_data_md and frozen_ddl_hash of the test target schema of bigbrotr-store pass on the commit;
 # - "with these tables": for each of the eight tables, with one column type changed in the migrations only,
 #   tables_match_data_md fails. So the test compares every one of these tables;
 # - "with their hash": for each of the eight tables, with the same column type changed in the migrations and in
@@ -15,9 +15,15 @@
 #   logical item settled at v0.2: relay ids, time units, ins, src, the event key, method; data.md#freeze) and whose type
 #   has a change: UInt8 to UInt64 one size wider (UInt64 one size smaller), FixedString(N) to FixedString(N+1),
 #   DateTime64(3) to DateTime64(6). So a failure of frozen_ddl_hash comes from the census hash.
-# - Each test is the one test of bigbrotr-store whose path is schema::<name> (or schema::tests::<name>), from
-#   `cargo test -- --list`, and runs with --exact; a failure counts only as the test's own failure (libtest
-#   "---- <path> stdout ----") whose text names the changed table or column (frozen_ddl_hash: or the word "census").
+# - Each test is the one test of the test target `schema` of bigbrotr-store (crates/store/tests/schema/,
+#   docs/spec/code.md) whose path is <name> or <module>::<name>, from `cargo test -p bigbrotr-store --test schema --
+#   --list` (libtest prints the paths relative to the target, with no "schema::"), and runs with --exact; a failure
+#   counts only as the test's own failure (libtest "---- <path> stdout ----"). The text of that failure must name the
+#   changed table or column (tables_match_data_md), or the third pinned value (frozen_ddl_hash: the word "census" or
+#   "v0.5"; the name of the table or column is not enough, because the logical (v0.2) or physical (v0.3) hash could
+#   also hold the table by mistake).
+# - A proxy: one column type per table is the only change. A hash that leaves out the keys, enum values or codecs of
+#   these tables still passes here; the test itself (tables_match_data_md, data.md#freeze) must compare those.
 # No study gates this row: the studies run beside the build (ROADMAP.md, Studies).
 # Tools: cargo, git, python3.
 set -eu
@@ -34,7 +40,7 @@ for t in $tables; do
     || acc_fail "migrations/clickhouse/ of $s creates no table bigbrotr.$t: not built, so not passed"
 done
 for t in tables_match_data_md frozen_ddl_hash; do
-  git grep -q "fn $t" "$s" -- crates/store/ || acc_fail "the test schema::$t does not exist yet (lane store): not built, so not passed"
+  git grep -q "fn $t" "$s" -- crates/store/tests/ || acc_fail "the test $t of crates/store/tests/ does not exist yet (lane store): not built, so not passed"
 done
 
 w="$ACC_WORK/settled-v0.5"
@@ -45,17 +51,20 @@ mkdir -p "$ACC_WORK"
 git worktree add -q --detach "$w" "$s" > /dev/null 2>&1 || acc_fail "git worktree add $w $s failed"
 trap cleanup EXIT
 
-# test_path NAME: the path of the one test of bigbrotr-store named schema::NAME (or schema::tests::NAME).
+# test_path NAME: the path of the one test NAME (or <module>::NAME) of the test target schema of bigbrotr-store.
 test_path() {
-  (cd "$w" && cargo test --locked -q -p bigbrotr-store -- --list > "$w/list.out" 2> "$w/list.err") \
-    || { tail -n 20 "$w/list.err" >&2; acc_fail "cargo test -p bigbrotr-store -- --list failed on $s"; }
-  p=$(sed -n "s/^\(schema::\(tests::\)\{0,1\}$1\): test\$/\1/p" "$w/list.out")
-  [ -n "$p" ] || acc_fail "bigbrotr-store has no test schema::$1 on $s: not built, so not passed"
-  [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] || acc_fail "bigbrotr-store has more than one test schema::$1: $(echo "$p" | tr '\n' ' ')"
+  if ! (cd "$w" && cargo test --locked -q -p bigbrotr-store --test schema -- --list > "$w/list.out" 2> "$w/list.err"); then
+    tail -n 20 "$w/list.err" >&2
+    grep -q 'no test target named' "$w/list.err" && acc_fail "bigbrotr-store has no test target schema on $s: not built, so not passed"
+    acc_fail "cargo test -p bigbrotr-store --test schema -- --list failed on $s"
+  fi
+  p=$(sed -n "s/^\(\([A-Za-z0-9_]*::\)*$1\): test\$/\1/p" "$w/list.out")
+  [ -n "$p" ] || acc_fail "the test target schema of bigbrotr-store has no test $1 on $s: not built, so not passed"
+  [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] || acc_fail "the test target schema of bigbrotr-store has more than one test $1: $(echo "$p" | tr '\n' ' ')"
   echo "$p"
 }
-# cargo_test PATH: run exactly the test PATH of bigbrotr-store in the worktree; its output in $w/test.out.
-cargo_test() { (cd "$w" && cargo test --locked -q -p bigbrotr-store -- --exact "$1" > "$w/test.out" 2>&1); }
+# cargo_test PATH: run exactly the test PATH of the target schema of bigbrotr-store in the worktree; output in $w/test.out.
+cargo_test() { (cd "$w" && cargo test --locked -q -p bigbrotr-store --test schema -- --exact "$1" > "$w/test.out" 2>&1); }
 passes() {
   cargo_test "$1" || { tail -n 20 "$w/test.out" >&2; acc_fail "$1 fails$2"; }
   grep -q 'test result: ok. [1-9]' "$w/test.out" || acc_fail "$1 did not run$2"
@@ -128,7 +137,7 @@ for t in $tables; do
   fails "$match" "bigbrotr.$t changed in the migrations only ($c)" "$t|${c%% *}"
   restore
   c=$(change "$t" both) || acc_fail "cannot change a column of bigbrotr.$t in the migrations and data.md"
-  fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)" "$t|${c%% *}|census"
+  fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)" 'census|v0\.5'
   restore
   echo "$ACC_NAME: bigbrotr.$t ($c): $match fails on a change in the migrations only, $hash on a change in both"
 done
