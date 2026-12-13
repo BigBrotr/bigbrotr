@@ -16,9 +16,10 @@ CONFIG_PUBLIC = "8d07e5b1"
 CONFIG_BEHIND = {"config-restart.html": ("census", "3c1f9a02")}     # role, hash it runs
 CONFIG_OF = {f: "5e7b2c40" for f in ("home-first-start.html", "status-first-start.html", "stats-first-start.html")}
 CONFIG_OF.update({f: "61d4a9e3" for f in ("home-monitor-only.html", "relay-monitor-only.html", "coverage-monitor-only.html",
-                                          "stats-monitor-only.html")})
+                                          "stats-monitor-only.html", "relays-monitor-only.html")})
 CONFIG_OF.update({"event-imported.html": "0a93f5c8", "config-restart.html": "9b62e0f4", "relays-census-off.html": "c40e6f18",
-                  "map-no-geo.html": "2b9a5d73", "stats-replication-list.html": "7d20c9b1"})                                     # the same file with serve.access = "public"
+                  "map-no-geo.html": "2b9a5d73", "stats-replication-list.html": "7d20c9b1",
+                  "relay-not-collected.html": "7d20c9b1"})                                     # the same file with serve.access = "public"
 LISTEN = "127.0.0.1:7070"
 AS_OF = datetime(2026, 12, 9, 10, 42, 17, tzinfo=UTC)        # as_of_ms 1796812937104
 AS_OF_MS = 1796812937104
@@ -43,10 +44,12 @@ CANDIDATES = 1184
 ALIASES = 27
 
 # the month of the coverage resource (by=month); the five parts add up to relays_collected of the month
-COVERAGE_MONTH = {"month": MONTH, "relays_collected": 1604, "relays_covered": 1301, "partial": 151, "refused": 96,
-                  "paused": 11, "not_asked": 45, "weighted_ratio": 0.91, "low_coverage": False, "events": 58212004}
-assert sum(COVERAGE_MONTH[k] for k in ("relays_covered", "partial", "refused", "paused", "not_asked")) == 1604
-RELAYS_COVERED = 1301        # relays_covered of the month for the kind-less form of seen_only_here
+# (api.md#res-coverage, cli.md: 1,294 of 1,482 for the kind-less form; kind 1 has its own pair, KIND1_COVERED)
+COVERAGE_MONTH = {"month": MONTH, "relays_collected": 1482, "relays_covered": 1294, "partial": 92, "refused": 40,
+                  "paused": 12, "not_asked": 44, "weighted_ratio": 0.91, "low_coverage": False, "events": 58212004}
+assert sum(COVERAGE_MONTH[k] for k in ("relays_covered", "partial", "refused", "paused", "not_asked")) == 1482
+RELAYS_COVERED = 1294        # relays_covered of the month for the kind-less form of seen_only_here
+KIND1_COVERED = (1301, 0.93)  # relays_covered(2026-11, kind 1) and its weighted ratio (api.md#res-stats, web.md#stats)
 
 # ---------------------------------------------------------------- the example event
 EID = "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b"
@@ -104,13 +107,14 @@ DRAWN = {
 # The kind-less coverage of each created_at month (the denominators of events, active authors and new authors):
 # (month, relays_collected, relays_covered, weighted_ratio). relays_collected(M) counts every relay read from the
 # start of M to the cut, so an older month has more; a month is low coverage when covered / collected or the
-# weighted ratio is under 0.8. 2026-11 is COVERAGE_MONTH; 2026-12 is the month so far, to COMPLETE_TO.
+# weighted ratio is under 0.8. 2026-11 is COVERAGE_MONTH; 2026-12 is the month so far, to COMPLETE_TO. Every relay
+# collected today was read in 2026-12 and none stopped since 2026-11-01, so both months count the 1,482 of today.
 COVERAGE_MONTHS = [
-    ("2025-12", 1968, 1290, 0.78), ("2026-01", 1931, 1561, 0.86), ("2026-02", 1897, 1534, 0.88),
-    ("2026-03", 1862, 1371, 0.69), ("2026-04", 1820, 1478, 0.89), ("2026-05", 1781, 1449, 0.90),
-    ("2026-06", 1745, 1420, 0.90), ("2026-07", 1712, 1395, 0.91), ("2026-08", 1683, 1372, 0.90),
-    ("2026-09", 1655, 1350, 0.91), ("2026-10", 1630, 1329, 0.92), ("2026-11", 1604, 1301, 0.91),
-    ("2026-12", 1531, 1240, 0.90),
+    ("2025-12", 1846, 1290, 0.78), ("2026-01", 1809, 1561, 0.86), ("2026-02", 1775, 1534, 0.88),
+    ("2026-03", 1740, 1371, 0.69), ("2026-04", 1698, 1478, 0.89), ("2026-05", 1659, 1449, 0.90),
+    ("2026-06", 1623, 1420, 0.90), ("2026-07", 1590, 1395, 0.91), ("2026-08", 1561, 1372, 0.90),
+    ("2026-09", 1533, 1350, 0.91), ("2026-10", 1508, 1316, 0.92), ("2026-11", 1482, 1294, 0.91),
+    ("2026-12", 1482, 1240, 0.90),
 ]
 assert COVERAGE_MONTHS[-2][1:] == (COVERAGE_MONTH["relays_collected"], COVERAGE_MONTH["relays_covered"],
                                    COVERAGE_MONTH["weighted_ratio"])
@@ -159,11 +163,11 @@ RELAY_ROWS = [
     dict(url="wss://nostr.mom", network="clearnet", health="up", rtt=120, cdn=None, software="strfry 1.0.4",
          declared=[11, 77], tested=[11, 77], events_30d=1_120_334, soh=(23_527, 0.021, (14_351, 8_235, 941)),
          removals=(2, 380_004), history=("2023-08", 0.93, "refused"), check="1 min", reason=None,
-         paused_until="11:12Z"),
+         paused_until="11:12Z", refusal="HTTP 429"),
     dict(url="wss://relay.nostr.bg", network="clearnet", health="up", rtt=None, cdn=None, software="strfry 0.9.6",
          declared=[11, 77], tested=[11], events_30d=210_440, soh=(7_980, 0.029, (4_868, 2_793, 319)),
          removals=(0, 160_220), history=("2024-01", 0.41, "refused"), check="5 h 30 min", reason="http 429",
-         refuses_since="2026-12-02", next_try="11:12Z"),
+         refuses_since="2026-12-02", next_try="11:12Z", refusal="HTTP 429"),
     dict(url=ONION, network="tor", health="up", rtt=1904, cdn=None, software="strfry 1.0.4",
          declared=[11, 77], tested=[11, 77], events_30d=410_204, soh=(29_534, 0.072, (18_016, 10_337, 1_181)),
          removals=(1, 380_112), history=("2024-06", 1.0, "ok"), check="4 min", reason=None),
@@ -191,7 +195,12 @@ assert sum(c[3] for c in COUNTRIES) + OTHER_COUNTRIES[2] + NO_GEO[1] == NETWORKS
 def npub_of(label):
     """A made-up public key for a label, as a valid bech32 npub (NIP-19): the specimen keeps it at every build."""
     import hashlib
-    data = hashlib.sha256(label.encode()).digest()
+    return npub_hex(hashlib.sha256(label.encode()).hexdigest())
+
+
+def npub_hex(hx):
+    """The bech32 npub (NIP-19) of a public key in hex, and the hex."""
+    data = bytes.fromhex(hx)
     cs = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
     acc, bits, five = 0, 0, []
     for b in data:
@@ -234,27 +243,27 @@ DRAWN.update({
 # relay reach of the last 30 closed days (bb.relay_reach(30)), clearnet: url, reachable, unreachable, unknown, refused
 # hours, checks, open p50 ms, read p50 ms, latency values. The four hours add up to the 720 h of the window.
 # The census did not run on 2026-11-21 (the health chart of the relay page): no relay has a check that day, so at most
-# 29 × 48 rounds, and each relay measured before it has 22.5 h unknown from it (from 3 round intervals after its last
-# round). relay.damus.io: 3 failed rounds in a row on 11-27 make it down until the next round answered, 0.5 h; 2 unknown
+# 29 × 48 checks, and the whole day is unknown for every relay: a time outside every census round slice is judged by
+# nothing (statistics.md#relay-reach). relay.damus.io: 3 failed rounds in a row on 11-27 make it down until the next round answered, 0.5 h; 2 unknown
 # rounds on 12-06 (the canary). relay.nostr.bg refuses this installation since ROW["refuses_since"]: 7 days refused,
 # 12 tries on the first day and 4 a day after it (the 6 h pause).
 REACH_DAYS = ("2026-11-09", "2026-12-08")
-REACH_GAP_H = 22.5
+REACH_GAP_H = 24.0
 REACH_MAX_CHECKS = 29 * 48
 REACH = [
-    ("wss://relay.snort.social", 697.0, 0.0, 23.0, 0.0, 1391, 96, 140, 1389),
-    ("wss://nos.lol", 695.5, 1.5, 23.0, 0.0, 1390, 104, 150, 1387),
+    ("wss://relay.snort.social", 696.0, 0.0, 24.0, 0.0, 1391, 96, 140, 1389),
+    ("wss://nos.lol", 694.5, 1.5, 24.0, 0.0, 1390, 104, 150, 1387),
     ("wss://offchain.pub", 692.0, 2.0, 26.0, 0.0, 1388, 31, 44, 1383),
-    ("wss://relay.nostr.bg", 527.0, 2.0, 23.0, 168.0, 1092, 118, 171, 1048),
+    ("wss://relay.nostr.bg", 526.0, 2.0, 24.0, 168.0, 1092, 118, 171, 1048),
     ("wss://nostr.mom", 670.0, 6.0, 24.0, 20.0, 1362, 120, 166, 1350),
-    ("wss://relay.primal.net", 689.5, 7.0, 23.5, 0.0, 1390, 74, 96, 1386),
+    ("wss://relay.primal.net", 689.0, 7.0, 24.0, 0.0, 1390, 74, 96, 1386),
     ("wss://nostr.wine", 675.8, 20.2, 24.0, 0.0, 1389, 142, 201, 1360),
-    ("wss://relay.damus.io", 696.0, 0.5, 23.5, 0.0, REACH_MAX_CHECKS, 92, 128, 1387),
-    ("wss://relay.nostr.band", 540.2, 156.8, 23.0, 0.0, 1380, 598, 1210, 1102),
-    ("wss://nostr.oxtr.dev", 402.0, 295.5, 22.5, 0.0, 1385, 133, 188, 801),
+    ("wss://relay.damus.io", 695.5, 0.5, 24.0, 0.0, REACH_MAX_CHECKS, 92, 128, 1387),
+    ("wss://relay.nostr.band", 539.2, 156.8, 24.0, 0.0, 1380, 598, 1210, 1102),
+    ("wss://nostr.oxtr.dev", 400.5, 295.5, 24.0, 0.0, 1385, 133, 188, 801),
     ("wss://relay.example.net", 1.5, 0.0, 718.5, 0.0, 3, 210, 260, 3),        # first round 2026-12-08 22:30Z
 ]
-REACH_TOR = [(ONION, 687.5, 10.0, 22.5, 0.0, 1388, 1904, 2402, 1360)]
+REACH_TOR = [(ONION, 686.0, 10.0, 24.0, 0.0, 1388, 1904, 2402, 1360)]
 for _r in REACH + REACH_TOR:
     assert abs(sum(_r[1:5]) - 720) < 1e-6 and _r[3] >= REACH_GAP_H and _r[5] <= REACH_MAX_CHECKS, _r
     if ROW.get(_r[0], {}).get("refuses_since"):          # the refused hours run from that day to the end of the window

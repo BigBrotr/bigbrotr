@@ -55,12 +55,20 @@ def as_of_field(value="", hint=None, complete=S.COMPLETE_TO):
                    hint=hint or f"the numbers as they were then; empty: {d(complete)}")
 
 
-def cite(question, filt, denom, cmd, as_of=True, config=None):
-    """The cite string of the document (api.md#cut), printed unchanged. A question kept only in its last state refuses
-    as_of (api.md#cut): its command has none."""
+def cite(question, filt, denom, cmd, as_of=True, config=None, cut_to=None):
+    """The cite string of the document (api.md#cut), printed unchanged. The denominator slot follows the table of
+    api.md#cut. A question kept only in its last state refuses as_of (api.md#cut): its command has none."""
     cut = S.CITE_CUT.replace("config 3c1f9a02e7d4", f"config {config}") if config else S.CITE_CUT
-    return W.cite(f"bigbrotr {W.VERSION_MARK} · {question} {filt} · {cut} · {denom} · ./bigbrotr stats {cmd}"
-                  + (f" --as-of {S.COMPLETE_TO}" if as_of else ""))
+    to = cut_to or S.COMPLETE_TO
+    cut = cut.replace(f"cut ins ≤ {S.COMPLETE_TO}", f"cut ins ≤ {to}")
+    return W.cite(f"bigbrotr {W.VERSION_MARK} · {question} {filt} · {cut} · {denom} · bigbrotr stats {cmd}"
+                  + (f" --as-of {to}" if as_of else ""))
+
+
+def covered_slot(month, cov=None):
+    """The denominator slot of events and active-authors: the kind-less coverage of the last month of the answer."""
+    collected, covered, _ = (cov or COV)[month]
+    return f"relays covered {covered:,} of {collected:,}"
 
 
 def covered_words(month, kind=None, covered=None, weighted=None):
@@ -206,8 +214,8 @@ def events_page():
     body = (head("Events per day, per month and kind", "/v1/stats/events?period=month&since=2025-12&until=2026-12",
                  f"by <code>created_at</code>{SEP}counts what this installation stored, among the relays it covered")
             + form + figs + W.grid(months, cover, days, kinds)
-            + cite("events", "2025-12..2026-12, period month", f"relays covered {CM['relays_covered']:,} of "
-                   f"{CM['relays_collected']:,} (2026-11)", "events --period month --since 2025-12 --until 2026-12"))
+            + cite("events", "2025-12..2026-12, period month", covered_slot(S.MONTH_OPEN),
+                   "events --period month --since 2025-12 --until 2026-12"))
     return W.Page("stats-events.html", "/stats/events", "Events", body, place="Statistics",
                   json="/v1/stats/events?period=month&since=2025-12&until=2026-12",
                   cli="bigbrotr stats events --period month --since 2025-12 --until 2026-12")
@@ -219,7 +227,7 @@ REPL = [("1 relay", 1, 1, 4_620_117), ("2 relays", 2, 2, 2_190_044), ("3 to 5", 
         ("51 or more", 51, None, 284_836)]
 KIND1 = 15_120_448
 assert sum(r[3] for r in REPL) == KIND1
-COV_KIND = {1: 1318, 7: 1322, 0: 1330, 3: 1330, 10002: 1331}      # relays_covered(2026-11, K): at least the kind-less 1,301
+COV_KIND = {1: S.KIND1_COVERED[0], 7: 1322, 0: 1330, 3: 1330, 10002: 1331}   # relays_covered(2026-11, K): at least the kind-less 1,294
 REPL_KINDS = [(1, "text note", KIND1, 4_620_117, "3 to 5"), (7, "reaction", 23_904_112, 9_120_884, "2"),
               (0, "metadata", 812_330, 98_117, "11 to 20"), (3, "follows", 402_118, 61_330, "6 to 10"),
               (10002, "relay list", 301_207, 30_904, "11 to 20")]
@@ -324,7 +332,7 @@ def authors_page():
             + form + figs + W.grid(chart, coverage_block(AUTHORS, "Authors", "/v1/stats/active-authors?period=month"
                                                                              "&since=2025-12&until=2026-12", so_far=AUTHORS_DEC), weeks)
             + cite("active-authors", "2025-12..2026-12, period month",
-                   f"relays covered {CM['relays_covered']:,} of {CM['relays_collected']:,} (2026-11)",
+                   covered_slot(S.MONTH_OPEN),
                    "active-authors --period month --since 2025-12 --until 2026-12", as_of=False))
     return W.Page("stats-active-authors.html", "/stats/active-authors", "Active authors", body, place="Statistics",
                   json="/v1/stats/active-authors?period=month&since=2025-12&until=2026-12",
@@ -428,8 +436,16 @@ def pair_row(a_url, b_url, sh, ea, eb):
         words = f"the events of {code_host(b_url)} are also on {code_host(a_url)}"
     else:
         words = "partial overlap: neither holds the other"
-    return [W.relay("wss://" + a_url), W.relay("wss://" + b_url), n(sh), d(f"{jac:.3f}"), d(f"{aib:.3f}"),
+    return [W.relay("wss://" + a_url), W.relay("wss://" + b_url), n(sh), n(ea), n(eb), d(f"{jac:.3f}"), d(f"{aib:.3f}"),
             d(f"{bia:.3f}"), words]
+
+
+PAIR_COLS = [C("Relay A", "key"), C("Relay B", "val", k="relay B", br=True), C("Shared", "num"),
+             C("Events of A", "num", k="events A"), C("Events of B", "num", k="events B"),
+             C("Jaccard", "num", k="Jaccard"), C("A in B", "num", k="A in B"), C("B in A", "num", k="B in A"),
+             C("Reads", "words", k="")]
+OVERLAP_SQL = ("SELECT relay_url, r2_url, n AS shared, events_a, events_b, jaccard, a_in_b, b_in_a\nFROM bb.overlap\n"
+               "WHERE month = 202611 AND relay_url != r2_url\nORDER BY shared DESC\nLIMIT 100;")
 
 
 def code_host(h):
@@ -440,7 +456,8 @@ def overlap_page():
     form = qform("/stats/overlap", [
         W.field("month", "Created in", value="2026-11"),
         W.field("group_containment", "A group from", value="0.99", hint="containment both ways"),
-        W.field("group_min_shared", "and at least", value="10000", hint="shared events")],
+        W.field("group_min_shared", "and at least", value="10000", hint="shared events"),
+        W.field("a", "One pair: relay", hint="wss://…, with b"), W.field("b", "and relay", hint="wss://…, with a")],
         note='No <code>as_of</code>: overlap keeps only its last state. At an earlier cut: '
              f'<a href="{W.doc("api#sql-recipes")}">SQL recipe 13</a>.')
     figs = W.figs([(f"Distinct content groups, {d(S.MONTH)}", n(GROUPS), f"of the {n(1000)} relays of the stored set"),
@@ -463,16 +480,13 @@ def overlap_page():
     rows = [pair_row(*p) for p in sorted(pairs_of, key=lambda p: -p[2])]       # ORDER BY shared DESC, as the SQL says
     pairs = W.block(
         "pairs", "Pairs",
-        tbl([C("Relay A", "key"), C("Relay B", "val", k="relay B", br=True), C("Shared", "num"),
-                 C("Jaccard", "num", k="Jaccard"), C("A in B", "num", k="A in B"), C("B in A", "num", k="B in A"),
-                 C("Reads", "words", k="")], rows, size="wide", dense=True,
+        tbl(PAIR_COLS, rows, size="wide", dense=True,
                 cap="Jaccard: shared over the events of either. A in B: the share of the events of A that B also "
                         "holds. One-way containment joins no group: a small relay whose users' clients also write to a "
                         "large relay is contained in it with no copy between the two.")
         + W.more(a("/stats/overlap?month=2026-11&limit=100", "Every pair of the month")),
         source=W.src(["bb.overlap"], json="/v1/stats/overlap?month=2026-11",
-                     sql="SELECT relay_url, r2_url, n AS shared, jaccard, containment\nFROM bb.overlap\n"
-                         "WHERE month = 202611\nORDER BY shared DESC\nLIMIT 100;"))
+                     sql=OVERLAP_SQL))
     grows = [[W.relay("wss://" + h), n(k), n(ev)] for h, k, ev in GROUPED]
     groups = W.block(
         "groups", "Content groups of more than one relay",
@@ -485,11 +499,49 @@ def overlap_page():
     body = (head("Overlap between relays", "/v1/stats/overlap?month=2026-11",
                  f"Jaccard and containment per pair{SEP}provenance <code>all</code>")
             + form + figs + W.grid(matrix, pairs, groups)
-            + cite("overlap", "2026-11, group_containment 0.99, group_min_shared 10000",
-                   f"relays covered {CM['relays_covered']:,} of {CM['relays_collected']:,}",
+            + cite("overlap", "2026-11, group_containment 0.99, group_min_shared 10000", "denominator none",
                    "overlap --month 2026-11", as_of=False))
     return W.Page("stats-overlap.html", "/stats/overlap", "Overlap", body, place="Statistics",
                   json="/v1/stats/overlap?month=2026-11", cli="bigbrotr stats overlap --month 2026-11")
+
+
+PAIR_A, PAIR_B = "relay.damus.io", "small.relay.example"
+PAIR_QS = f"a=wss://{PAIR_A}&b=wss://{PAIR_B}&since=2026-09&until=2026-11"
+PAIR_NOT_STORED = ["2026-09", "2026-10"]          # small.relay.example was outside the 1,000 relays with the most events
+
+
+def overlap_pair_page():
+    """Fields a and b: the stored item of one pair for each month of the filter, with events_a and events_b; a month
+    where a relay is outside the stored set has no item, and not_stored names it with SQL recipe 13 (api.md#res-stats)."""
+    form = qform("/stats/overlap", [
+        W.field("since", "Created from", value="2026-09"), W.field("until", "Created to", value="2026-11"),
+        W.field("a", "One pair: relay", value=f"wss://{PAIR_A}", hint="wss://…, with b"),
+        W.field("b", "and relay", value=f"wss://{PAIR_B}", hint="wss://…, with a")],
+        note="The stored item of the pair for each month; no count runs for it.")
+    row = pair_row(PAIR_A, PAIR_B, 98_204, EV6[0], 98_812)
+    stored = W.block(
+        "pair", f"The pair, {d(S.MONTH)}",
+        tbl(PAIR_COLS, [row], size="wide", dense=True,
+            cap="Read from the rows the overlap table already has: events of A and events of B are its rows of each "
+                "relay with itself."),
+        source=W.src(["bb.overlap"], json=f"/v1/stats/overlap?{PAIR_QS}",
+                     sql="SELECT month, relay_url, r2_url, n AS shared, events_a, events_b, jaccard, a_in_b, b_in_a\n"
+                         "FROM bb.overlap\nWHERE month >= 202609 AND month <= 202611\n"
+                         f"  AND relay_url = 'wss://{PAIR_A}' AND r2_url = 'wss://{PAIR_B}'\nORDER BY month;"))
+    missing = W.block(
+        "not-stored", "Months with no stored item",
+        W.say(" and ".join(d(m) for m in PAIR_NOT_STORED) + f": <b>not in the stored set</b>. {code_host(PAIR_B)} was "
+              f"not among the {n(STORED)} relays with the most events of the month, so the table has no pair for it. "
+              f"<a href=\"{W.doc('api#sql-recipes')}\">SQL recipe 13</a> counts the pair from the record."),
+        source=W.src([], json=f"/v1/stats/overlap?{PAIR_QS}", words="<code>not_stored</code> of the document"))
+    body = (head("Overlap between relays", f"/v1/stats/overlap?{PAIR_QS}", "one pair")
+            + form + W.grid(stored, missing)
+            + cite("overlap", f"2026-09..2026-11, a wss://{PAIR_A}, b wss://{PAIR_B}", "denominator none",
+                   f"overlap --since 2026-09 --until 2026-11 --a wss://{PAIR_A} --b wss://{PAIR_B}", as_of=False))
+    return W.Page("stats-overlap-pair.html", f"/stats/overlap?{PAIR_QS}", "Overlap: one pair", body, place="Statistics",
+                  json=f"/v1/stats/overlap?{PAIR_QS}",
+                  cli=f"bigbrotr stats overlap --since 2026-09 --until 2026-11 --a wss://{PAIR_A} --b wss://{PAIR_B}",
+                  state="one pair (a and b): the stored item, and the months not in the stored set")
 
 
 # ---------------------------------------------------------------- delay
@@ -554,7 +606,7 @@ def delay_page():
     body = (head("Delay of the first live arrival", "/v1/stats/delay?month=2026-11&kinds=1",
                  f"by kind{SEP}kind {d(1059)} left out{SEP}live arrivals at this host only")
             + form + figs + W.grid(chart, late, kinds)
-            + cite("delay", "2026-11, kinds 1", "first live arrivals 13,854,016", "delay --month 2026-11 --kinds 1"))
+            + cite("delay", "2026-11, kinds 1", "denominator none", "delay --month 2026-11 --kinds 1"))
     return W.Page("stats-delay.html", "/stats/delay", "Delay", body, place="Statistics",
                   json="/v1/stats/delay?month=2026-11&kinds=1", cli="bigbrotr stats delay --month 2026-11 --kinds 1")
 
@@ -606,6 +658,8 @@ def index_page():
 
 # ---------------------------------------------------------------- states
 BEHIND_TO = "2026-12-04"
+# the denominators at that cut: 3 relays were first read after 12-04, so both months count 1,479 collected relays
+BEHIND_COV = {S.MONTH: (1479, 1291, 0.91), S.MONTH_OPEN: (1479, 1236, 0.90)}
 
 
 def behind_page():
@@ -618,17 +672,17 @@ def behind_page():
                     ways=["bigbrotr status", "docker compose ps maintain"])
     days = W.block(
         "per-day", "Per day, last 30 days",
-        W.say(f"Denominator at this cut: {n(1295)} of {n(1601)} collected relays covered {d(S.MONTH)}; {d('2026-12')} so far: "
-              f"{n(1240)} of {n(1528)}. {d('2026-12-05')} to "
+        W.say(f"Denominator at this cut: {n(BEHIND_COV[S.MONTH][1])} of {n(BEHIND_COV[S.MONTH][0])} collected relays "
+              f"covered {d(S.MONTH)}; {d('2026-12')} so far: {n(BEHIND_COV[S.MONTH_OPEN][1])} of "
+              f"{n(BEHIND_COV[S.MONTH_OPEN][0])}. {d('2026-12-05')} to "
               f"{W.day(S.DAY)}: not counted yet, hatched. They appear when the job catches up.")
         + W.chart("stats-behind-day"),
         aside=f"by <code>created_at</code> day{SEP}complete to {d(BEHIND_TO)}{SEP}{lag} behind")
     body = (W.title("Events per day, per month and kind", json="/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                     sub=[a("/stats", "Statistics"), f"complete to {W.day(BEHIND_TO)}", f"{lag} behind"])
             + events_form("day", "2026-11-09", "2026-12-08", complete=BEHIND_TO) + note + W.grid(days)
-            + W.cite(f"bigbrotr {W.VERSION_MARK} · events 2026-11-09..2026-12-08, period day · cut ins ≤ {BEHIND_TO} · map 14 "
-                     f"· imports 1 · config 3c1f9a02e7d4 · schema 9 · relays covered 1,295 of 1,601 (2026-11) · "
-                     f"./bigbrotr stats events --period day --since 2026-11-09 --until 2026-12-08 --as-of {BEHIND_TO}"))
+            + cite("events", "2026-11-09..2026-12-08, period day", covered_slot(S.MONTH_OPEN, BEHIND_COV),
+                   "events --period day --since 2026-11-09 --until 2026-12-08", cut_to=BEHIND_TO))
     return W.Page("stats-events-behind.html", "/stats/events", "Events", body, place="Statistics", verdict="warn",
                   json="/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                   cli="bigbrotr stats events --period day --since 2026-11-09 --until 2026-12-08", state="statistics behind (DerivedLag)")
@@ -656,7 +710,7 @@ def provenance_page():
     body = (head("Delay of the first live arrival", "/v1/stats/delay?since=2026-01&until=2026-11&kinds=1",
                  f"by kind{SEP}live arrivals at this host only")
             + delay_form("", "2026-01", "2026-11") + note + W.grid(chart)
-            + cite("delay", "2026-01..2026-11, kinds 1", "provenance recorded for 9 of 11 months",
+            + cite("delay", "2026-01..2026-11, kinds 1", "denominator none",
                    "delay --since 2026-01 --until 2026-11 --kinds 1"))
     return W.Page("stats-delay-provenance.html", "/stats/delay", "Delay", body, place="Statistics",
                   json="/v1/stats/delay?since=2026-01&until=2026-11&kinds=1",
@@ -694,7 +748,7 @@ GOOD_AT_DT = datetime(2026, 12, 9, 8, 31, 2, tzinfo=UTC)
 
 
 def rebuilding_page():
-    note = W.notice("note", f"Rebuilding since {W.at('2026-12-09 08:31Z')}{SEP}last good state {q(2, 'h')} {q(11, 'min')} old",
+    note = W.notice("note", f"Rebuilding since {W.at('2026-12-09 08:31Z')}; numbers as of {W.day(S.COMPLETE_TO)}",
                     f"The replication table is being rebuilt after a reload of the relay map (map {d(14)} to {d(15)}). "
                     f"Until the rebuild ends, this page reads the last good state: complete to {W.day(S.COMPLETE_TO)}, "
                     f"built with map {d(14)}. The counts below do not yet use map {d(15)}.",
@@ -758,7 +812,7 @@ AS_OF_DAY = "2026-12-01"
 # the same months with insert days up to 2026-12-01 only: late rows of history had not arrived yet
 EVENTS_THEN = {m: v for m, v in S.EVENTS_MONTH.items()}
 EVENTS_THEN.update({"2026-09": 54_388_204, "2026-10": 56_802_117, "2026-11": 55_904_330})
-COV_THEN = (1598, 1288, 0.90)          # 2026-11 at that cut, computed again from the sessions that had ended
+COV_THEN = (CM["relays_collected"] - 6, 1287, 0.90)   # 2026-11 at that cut, computed again from the sessions that had ended
 # every month at that cut: relays_collected(M) counts the relays read from the start of M to the cut, so the 6 relays
 # first read after 2026-12-01 leave every month; a month already closed keeps its covered relays
 COV_AT_CUT = {m: (c - 6, cov, w) for m, (c, cov, w) in COV.items()} | {S.MONTH: COV_THEN}
@@ -787,9 +841,8 @@ def as_of_page():
                     sub=[a("/stats", "Statistics"), f"as of insert day {W.day(AS_OF_DAY)}", "by <code>created_at</code>"])
             + form + note + W.grid(months, coverage_block(EVENTS_THEN, "Events", f"/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of={AS_OF_DAY}",
                                                           cov=COV_AT_CUT, when=f"insert day {W.day(AS_OF_DAY)}"))
-            + W.cite(f"bigbrotr {W.VERSION_MARK} · events 2025-12..2026-11, period month · cut ins ≤ {AS_OF_DAY} · map 14 · "
-                     f"imports 1 · config 3c1f9a02e7d4 · schema 9 · relays covered {COV_THEN[1]:,} of {COV_THEN[0]:,} "
-                     f"(2026-11) · ./bigbrotr stats events --period month --since 2025-12 --until 2026-11 --as-of {AS_OF_DAY}"))
+            + cite("events", "2025-12..2026-11, period month", covered_slot(S.MONTH, COV_AT_CUT),
+                   "events --period month --since 2025-12 --until 2026-11", cut_to=AS_OF_DAY))
     return W.Page("stats-events-as-of.html", "/stats/events", "Events", body, place="Statistics",
                   json=f"/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of={AS_OF_DAY}",
                   cli=f"bigbrotr stats events --period month --since 2025-12 --until 2026-11 --as-of {AS_OF_DAY}",
@@ -888,8 +941,8 @@ API = {
                               "SELECT toStartOfMonth(day) AS month, kind, sum(n) AS requests\nFROM bb.kind_day\n"
                               "WHERE kind IN (5, 62) AND day >= '2025-12-01' AND day < '2026-12-01'\nGROUP BY month, kind\nORDER BY month, kind;"),
     "stats-overlap": ("/v1/stats/overlap?month=2026-11",
-                      "SELECT relay_url, r2_url, n AS shared, containment\nFROM bb.overlap\nWHERE month = 202611\n"
-                      "ORDER BY shared DESC;"),
+                      "SELECT relay_url, r2_url, a_in_b, b_in_a\nFROM bb.overlap\nWHERE month = 202611 AND relay_url != r2_url\n"
+                      "ORDER BY relay_url, r2_url;"),
     "stats-delay": ("/v1/stats/delay?month=2026-11&kinds=1",
                     "SELECT b, late != 'no' AS late, sum(n) AS events\nFROM bb.delay_first\nWHERE month = 202611 AND "
                     "kind = 1\nGROUP BY b, late\nORDER BY late, b;\n-- b 0 and 1 make < 2 s; b 11 and 12 not late make "
@@ -907,6 +960,6 @@ API = {
 
 
 def pages():
-    return [index_page(), events_page(), replication_page(), authors_page(), deletions_page(), overlap_page(),
+    return [index_page(), events_page(), replication_page(), authors_page(), deletions_page(), overlap_page(), overlap_pair_page(),
             delay_page(), as_of_page(), behind_page(), provenance_page(), list_page(), rebuilding_page(), monitor_page(),
             first_start_page()]

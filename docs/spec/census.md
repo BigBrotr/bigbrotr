@@ -630,7 +630,7 @@ One row per check per subject per round in `checks` (ClickHouse), never updated,
 | `relay`, `host` | relay id (0 at host and address level), host id (always set) |
 | `at` | start of the check, ms |
 | `port` | `ssl`: the port of the handshake; 0 otherwise |
-| `round`, `monitor`, `method` | round id (0 in collect rows: the census assigns them to a round by `at`); vantage id of this installation; version of the check definition (from v1.0 raised when a probe changes; before v1.0 a change edits version 1): census definitions are numbered from 1 (`census-v1` = 1), collect definitions from 128 (`collect-v1` = 128) |
+| `round`, `monitor`, `method` | round id: the number of the census round in the installation, counted from 1 and never reset, so round 1748 is the 1,748th round since the first start (0 in collect rows: the census assigns them to a round by `at`); vantage id of this installation; version of the check definition (from v1.0 raised when a probe changes; before v1.0 a change edits version 1): census definitions are numbered from 1 (`census-v1` = 1), collect definitions from 128 (`collect-v1` = 128) |
 | `status` | `ok`, `fail`, `skip`, `unknown` |
 | `reason` | closed list below; empty only with plain `ok` |
 | `reason_text` | the raw text of the relay or the error, with URLs and addresses replaced by placeholders, at most 200 characters |
@@ -1074,7 +1074,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
 
 `open_success` gives counts, not an "uptime" percentage: census rounds attempted, answered (`ok`), `limited`, refused and unknown (the last three left out of any judgement). `latency` gives the medians of the `ok` census checks of the last 24 h (start value) on the clock of [checks](#checks), with their count: the same values as `rtt-open` and `rtt-read` ([nip66.md#layer-1](nip66.md#layer-1)). `tested_nips` and `latest.nip11.declared_nips` follow [checks](#checks); `latest.nip11.limitation` and `retention` are the NIP-11 fields as the relay states them, `null` when absent. The check history is under `/-/checks` with the envelope `{items, next, plan, as_of_ms}` ([api.md#pagination](api.md#pagination)).
 
-**Web** (relay page, [web.md](web.md)): URL, health, network, software, discovery date and source; a strip of the last 4 hours of rounds (answered, `limited`, failed, refused, unknown); the latest `open`, `read` and `write` values; certificate and DNS (host-level, with the count of relays on the host); what NIP-11 declares; the aliases of the relay and its twin; the collection facts from the record (sightings, events seen only here, history covered, method).
+**Web** (relay page, [web.md](web.md)): URL, health, network, software, discovery date and source; a strip of the last 4 hours of rounds (answered, `limited`, failed, refused, unknown); a strip of 30 days of rounds by outcome, with the daily medians of `open` and `read` (`health_days`, from `relay_health_day`, v0.5); the latest `open`, `read` and `write` values; certificate and DNS (host-level, with the count of relays on the host); what NIP-11 declares; the aliases of the relay and its twin; the collection facts from the record (sightings, events seen only here, history covered, method).
 
 Release: v0.3 (`census status`, `relay show` and `relay show --checks`, `relay list`, `bb.relay_check_latest`, each with `open` and `read`), v0.5 (every check on these surfaces, `bb.relay_health_day`), v0.6 (HTTP and web).
 Decides: C-CEN-21.

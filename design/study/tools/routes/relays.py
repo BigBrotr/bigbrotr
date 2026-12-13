@@ -1,7 +1,9 @@
-"""The relay list (`/relays`): the relays this installation collects from, and the relays it knows (web.md#relay-list).
+"""The relay list (`/relays`) in two scopes (web.md#relay-list): `collected`, the relays that collect reads now, and
+`known`, every relay of the registry, the collected ones included.
 
 Files: relays.html (scope collected), relays-known.html (scope known), relays-census-off.html (the census is off:
-health and checks are not measured by this installation).
+health and checks are not measured by this installation), relays-census-behind.html, relays-monitor-only.html (collect
+is off: scope collected is empty, the list opens on scope known).
 """
 import re
 
@@ -18,7 +20,7 @@ LAST_CURSOR = W.cursor([_LAST["events_30d"], _LAST["url"]], "a3e7")
 CENSUS_OFF = ('The census is off (<code>surfaces.census</code> is <code>"off"</code> in <code>/v1/meta</code>): the '
               "<code>census</code> role does not run, so no relay is checked from here.")
 CENSUS_WAYS = ["docker compose up -d census", "bigbrotr census status"]
-KNOWN_QUERY = "scope=known&health=up&network=tor"
+KNOWN_QUERY = "scope=known&network=tor&sort=url"
 SORT_UNEXPLAINED = "/relays?scope=collected&state=active&network=clearnet,tor&sort=unexplained_share"
 MATCH = S.COLLECTED - 5                     # the active collected relays on clearnet and Tor: not the 4 i2p and 1 loki
 
@@ -35,10 +37,10 @@ def nips(r):
 
 
 def health_cell(r, census=True):
-    """The health word from the census, or the refusal words in its place (census.md#refusals)."""
+    """The health word from the census, or the refusal line in its place (census.md#reading, unchanged)."""
     if r.get("refuses_since"):
-        nt = f'{SEP}next try at {d(r["next_try"])}' if r.get("next_try") else ""
-        return W.unknown(f'refuses this installation since {W.day(r["refuses_since"])}') + nt
+        return W.unknown(f'refuses this installation since {W.day(r["refuses_since"])} ({W.esc(r["refusal"])}; '
+                         f'host paused until {d(r["next_try"])})')
     word = W.lens("relay_health", r["health"])
     if r["health"] == "down":
         word = f'<span title="unreachable from this installation">{word}</span>'
@@ -61,13 +63,7 @@ def soh_cell(r):
             f'<span class="muted">({n(S.RELAYS_COVERED)})</span>')
 
 
-def small_pct(ratio):
-    """A small share with two significant digits, so a share above zero never reads as zero."""
-    if ratio == 0:
-        return q("0", "%")
-    v = ratio * 100
-    places = max(1, 1 - int(f"{v:e}".split("e")[1]))
-    return q(f"{v:.{places}f}", "%")
+small_pct = W.pct          # a share under 0.1 % has two significant digits, so it never reads as zero (web.md#conventions)
 
 
 def removals_cell(r):
@@ -96,9 +92,11 @@ def age(s):
 
 
 def check_cell(r):
+    """The age of the latest check that ran (last_check_ms) and its reason (last_check_reason); a relay in a refusal
+    pause shows its last check before the pause, and the refusal line."""
     out = age(r["check"])
     if r.get("paused_until"):
-        out += f'{SEP}paused (rate limit) until {d(r["paused_until"])}'
+        out += f'{SEP}paused (rate limit) until {d(r["paused_until"])} ({W.esc(r["refusal"])})'
     elif r.get("reason"):
         # the words in the text face, a time in them a value ("timeout 10:35Z")
         rs = re.sub(r"(\d{2}:\d{2}Z)", lambda m: d(m.group(1)), W.esc(r["reason"]))
@@ -169,7 +167,7 @@ def th(words, tip):
 COLS = [C("Relay", "key"),
         C(th("Health", "from this installation: up when the last round answered; flaky after 1 failed round; "
                        "down after 3 failed rounds in a row (unreachable from this installation); unknown: no round yet, "
-                       "or the last round is older than 3 round intervals; grey, never red"), "words", k="health", r=True, cls="hc"),
+                       "or its last census check is older than 3 × its check interval; grey, never red"), "words", k="health", r=True, cls="hc"),
         C("RTT p50<br>24 h", "num", k="RTT p50 24 h"),
         C(th("Seen 30 d", "seen by this installation"), "num", k="seen 30 d"), C("Seen only here<br>(of covering)", "val", k="seen only here"),
         C(a(SORT_UNEXPLAINED, th(f"Unexplained<br>{S.MONTH}", "copies the relay stopped serving with no removal cause, "
@@ -195,7 +193,7 @@ def collected_table(census=True, stopped=False):
     rows = []
     for r in sorted(S.RELAY_ROWS, key=lambda r: (-r["events_30d"], r["url"])):     # sort=events_30d, then URL
         # the census is behind: health is unknown since its last round; a refusal run in force keeps its words
-        health = ('<span class="long">' + W.lens("relay_health", "unknown") + f'{SEP}last round at {d(LAST_ROUND[11:])}'
+        health = ('<span class="long">' + W.lens("relay_health", "unknown") + f'{SEP}last check at {d(LAST_ROUND[11:])}'
                   + (SEP + health_cell(r) if r.get("refuses_since") else "") + "</span>" if stopped else health_cell(r))
         # a reason is the one of the last round: a time in it is at or before that round
         check = check_cell(dict(r, check=BEHIND_AGE.get(r["url"], behind_age(r["url"])),
@@ -221,7 +219,8 @@ def heads_note(census=True):
 
 def collected():
     src = W.src(["bb.relay", "bb.relay_check_latest"], json=f"/v1/relays?{QUERY}",
-                sql="SELECT r.url, r.state, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
+                sql="-- collected: with [collect] relays = \"discovered\", every active relay (bb.relay has no column for it)\n"
+                    "SELECT r.url, r.state, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
                     "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
                     "WHERE r.state = 'active' AND r.network IN ('clearnet', 'tor') AND r.url = r.canonical_url\nORDER BY r.url;")
     body = (head("collected")
@@ -236,43 +235,104 @@ def collected():
                   cli="bigbrotr relay list --state active --network clearnet,tor --sort events_30d", state="a token holder, scope collected")
 
 
+# scope known, network tor, sorted by URL: every relay of the registry, the collected ones included. With [collect]
+# relays = "discovered" collect reads every active relay, so a known relay that is not collected is dormant, blocked
+# or an alias: its health is unknown (health is judged only inside active, census.md) and "not collected" in place of what this
+# installation saw there. url, state, health, rtt ms, software, declared, tested, last check, seen 30 d
 KNOWN_ROWS = [
-    ("ws://mlzqqphwzxizjbdkbw7dx2ow6i7vtavokvjtsfxdlqrlpjaqte63hyzr.onion", "up", 2610, "nostr-rs-relay 0.9.0", [1, 11, 42, 77], [11], "1 min"),
-    ("ws://jgqaglhautb4k6e6i2g34jakxiemqp6z4wynlirltuukgkft2xuglmqd.onion", "up", 1842, "strfry 1.0.4", [11, 77], [11], "3 min"),
-    ("ws://2jsnlhfnelig5acq6iacydmzdbdmg7xwunm4xl6qwbvzacw4lwrjmlyd.onion", "up", 2214, "strfry 0.9.6", [11, 40, 77], [11], "6 min"),
-    ("ws://nostrnetl6yd5whkldj3vqsxyyaq3tkuspy23a3qgx7cdepb4564qgqd.onion", "up", 3012, "khatru 0.12", [11, 42, 77], [11, 42], "2 min"),
-    ("ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion", "up", 1977, "strfry 1.0.4", [11, 77], [11], "9 min"),
+    ("ws://2jsnlhfnelig5acq6iacydmzdbdmg7xwunm4xl6qwbvzacw4lwrjmlyd.onion", "active", "up", 2214, "strfry 0.9.6", [11, 40, 77], [11], "6 min", 120_330),
+    ("ws://3fr4i6v5gqbm4bkq2xmrw5p6x7ktvh2ws43wl5cdnfxgvxc2dpxuksad.onion", "dormant", "unknown", None, "strfry 0.9.6", [11, 77], [11], "6 h 12 min", None),
+    (S.ONION, "active", "up", S.ROW[S.ONION]["rtt"], S.ROW[S.ONION]["software"], S.ROW[S.ONION]["declared"],
+     S.ROW[S.ONION]["tested"], S.ROW[S.ONION]["check"], S.ROW[S.ONION]["events_30d"]),
+    ("ws://jgqaglhautb4k6e6i2g34jakxiemqp6z4wynlirltuukgkft2xuglmqd.onion", "active", "up", 1842, "strfry 1.0.4", [11, 77], [11], "3 min", 88_412),
+    ("ws://k3vd2oplbqzt6xk4fsmdqxj2zrw4rhtyb7cvm5ab6nqfg2keoasiwhid.onion", "blocked", "unknown", None, "unknown", [], [], "none", None),
+    ("ws://nostrnetl6yd5whkldj3vqsxyyaq3tkuspy23a3qgx7cdepb4564qgqd.onion", "active", "flaky", 3012, "khatru 0.12", [11, 42, 77], [11, 42], "2 min", 61_904),
+    ("ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion", "active", "up", 1977, "strfry 1.0.4", [11, 77], [11], "9 min", 21_402),
 ]
+KNOWN_MATCH = 693                 # the tor relays of the registry (api.md#res-relays counts): the 89 collected and the dormant, blocked and aliases
+COLLECTED_HEAD = C(th("Seen 30 d", "seen by this installation; not collected: collect does not read the relay"), "num",
+                   k="seen 30 d")
+STATE_HEAD = C("State", "val", k="state")
+
+
+def known_cols(seen=True):
+    """The columns of the collected list where they mean the same (one table spec); Seen 30 d says which relays
+    collect reads."""
+    return ([COLS[0]] + ([STATE_HEAD] if seen else []) + [COLS[1], COLS[2]] + ([COLLECTED_HEAD] if seen else [])
+            + [C("Last check", "words", k="last check", cls="lc"), C("Software, NIPs declared (tested)", "words", k="software")])
 
 
 def known():
     query = KNOWN_QUERY
     rows = []
-    for url, health, rtt, sw, dec, tes, check in sorted(KNOWN_ROWS):          # sorted by URL, as the pager says
+    for url, state, health, rtt, sw, dec, tes, check, seen in KNOWN_ROWS:          # sorted by URL, as the pager says
         r = {"declared": dec, "tested": tes}
-        rows.append([relay_cell(url), W.lens("relay_health", health), q(f"{rtt / 1000:.1f}", "s"), age(check), f"{d(sw)}{SEP}{nips(r)}"])
-    # the columns of the collected list, where they mean the same (one table spec)
-    cols = [COLS[0], COLS[1], COLS[2], C("Last check", "words", k="last check", cls="lc"),
-            C("Software, NIPs declared (tested)", "words", k="software")]
+        hw = (W.lens("relay_health", health) if health else
+              '<span class="muted" title="health is judged only for an active relay">–</span>')
+        rt = q(f"{rtt / 1000:.1f}", "s") if rtt else '<span class="muted" title="no ok open check in 24 h">—</span>'
+        sv = W.big(seen) if seen is not None else W.unknown("not collected")
+        ck = age(check) if check != "none" else '<span class="muted">none: a blocked relay is not checked</span>'
+        soft = f"{d(sw)}{SEP}{nips(r)}" if dec else '<span class="muted">no document</span>'
+        rows.append([relay_cell(url), d(state), hw, rt, sv, ck, soft])
+    assert [r[0] for r in KNOWN_ROWS] == sorted(r[0] for r in KNOWN_ROWS)
     src = W.src(["bb.relay", "bb.relay_check_latest"], json=f"/v1/relays?{query}",
-                sql="SELECT r.url, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
+                sql="SELECT r.url, r.state, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
                     "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
-                    "WHERE r.network = 'tor' AND r.health = 'up' AND r.url = r.canonical_url\nORDER BY r.url;")
+                    "WHERE r.network = 'tor' AND r.url = r.canonical_url\nORDER BY r.url;")
     body = (head("known")
-            + filter_rows("known", current={"health": ["up"], "network": ["tor"]})
+            + filter_rows("known", current={"network": ["tor"], "sort": ["url"]})
             + counts_line()
             + W.block("list", "Known relays",
-                      match_line(41, f"/v1/relays?{query}&format=csv")
-                      + W.say("Known relays are discovered and validated, and this installation does not collect from them: "
-                              "seen 30 d, seen only here, unexplained and history are <b>not collected</b>, so they have no "
-                              "column here. The census checks them as it checks the collected relays.")
-                      + W.table(cols, rows, form="list", size="wide", dense=True, extra_cls="relays")
+                      match_line(KNOWN_MATCH, f"/v1/relays?{query}&format=csv")
+                      + W.say("Known relays are every relay of the registry, the collected ones included. Collect reads "
+                              "every <code>active</code> relay here; a dormant or blocked relay is not collected, so it says "
+                              "<b>not collected</b> in place of what this installation saw there, and its health is <code>unknown</code>: health is judged only for an active relay.")
+                      + W.table(known_cols(), rows, form="list", size="wide", dense=True, extra_cls="relays")
                       + W.cap("RTT on Tor is through a circuit: it compares only with other Tor relays.")
-                      + W.pager(f"1–{len(KNOWN_ROWS)} of {n(41)}{SEP}sorted by URL",
-                                f"/relays?{query}&cursor={W.cursor([sorted(KNOWN_ROWS)[-1][0]], '5d02')}"),
+                      + W.pager(f"1–{len(KNOWN_ROWS)} of {n(KNOWN_MATCH)}{SEP}sorted by URL",
+                                f"/relays?{query}&cursor={W.cursor([KNOWN_ROWS[-1][0]], query)}"),
                       aside="each word from this installation", source=src))
     return W.Page("relays-known.html", "/relays?scope=known", "Known relays", body, place="Relays", json=f"/v1/relays?{query}",
-                  cli="bigbrotr relay list --scope known --health up --network tor", state="a token holder, scope known")
+                  cli="bigbrotr relay list --scope known --network tor --sort url", state="a token holder, scope known")
+
+
+MONITOR_QUERY = "scope=known&state=active&sort=url"
+
+
+def monitor_only():
+    """Collect is off (web.md#relay-list, #states): scope collected holds no relay, so the list opens on scope known
+    and says "checked by the census" in place of "collected"."""
+    rows = []
+    for r in sorted(S.RELAY_ROWS, key=lambda r: r["url"]):
+        rows.append([relay_cell(r["url"]), health_cell(r), rtt_cell(r), check_cell(r), f'{d(W.esc(r["software"]))}{SEP}{nips(r)}'])
+    head_ = W.title("Relays", json=f"/v1/relays?{MONITOR_QUERY}",
+                    sub=[f'{n(S.KNOWN)} known on {n(S.KNOWN_ADDRESSES)} addresses (+{n(S.KNOWN_ADDRESSES_CDN)} CDN), '
+                         f'checked by the census', "open and read checks every 30 min, from this installation"])
+    filt = W.filters([("scope", [("collected", "/relays?scope=collected", False, 0),
+                                 ("known", "/relays?scope=known", True, S.KNOWN)]),
+                      ("state", [("all", "/relays?scope=known", False, None), ("active", f"/relays?{MONITOR_QUERY}", True, None),
+                                 ("dormant", "/relays?scope=known&state=dormant", False, None)])])
+    src = W.src(["bb.relay", "bb.relay_check_latest"], json=f"/v1/relays?{MONITOR_QUERY}",
+                sql="SELECT r.url, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
+                    "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
+                    "WHERE r.state = 'active' AND r.url = r.canonical_url\nORDER BY r.url;")
+    body = (head_ + filt
+            + W.notice("note", "Not collected: this installation runs only the census",
+                       "<code>collection.roles</code> is <code>[\"census\"]</code> in <code>/v1/meta</code>: collect reads "
+                       "no relay, so scope <code>collected</code> holds none. The list opens on scope <code>known</code>: "
+                       "every relay of the registry, checked by the census.",
+                       ways=W.MONITOR_WAYS)
+            + W.block("list", "Relays checked by the census",
+                      match_line(S.HEALTH["up"] + S.HEALTH["flaky"] + S.HEALTH["down"], f"/v1/relays?{MONITOR_QUERY}&format=csv")
+                      + W.table(known_cols(seen=False), rows, form="list", size="wide", dense=True, extra_cls="relays")
+                      + W.cap("Health is the word the census wrote, from this installation. What collect would see on a "
+                              "relay (seen 30 d, seen only here, unexplained, history) is not collected here.")
+                      + W.pager(f"1–{len(rows)} of {n(S.COLLECTED)}{SEP}sorted by URL",
+                                f"/relays?{MONITOR_QUERY}&cursor={W.cursor([max(r['url'] for r in S.RELAY_ROWS)], MONITOR_QUERY)}"),
+                      aside="each word from this installation", source=src))
+    return W.Page("relays-monitor-only.html", "/relays", "Relays", body, place="Relays", json=f"/v1/relays?{MONITOR_QUERY}",
+                  cli="bigbrotr relay list --scope known --state active --sort url", disabled=W.MONITOR_OFF,
+                  state="monitor only: scope collected is empty, the list opens on scope known")
 
 
 def census_off():
@@ -302,9 +362,9 @@ def census_stopped():
                     "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
                     "WHERE r.state = 'active' AND r.network IN ('clearnet', 'tor') AND r.url = r.canonical_url\nORDER BY r.url;")
     note = W.notice("warn", "The census is behind: health unknown",
-                    f"The last census round ended at {W.at(LAST_ROUND)}, {q(1, 'h')} {q(51, 'min')} ago: more than 3 round "
-                    f"intervals ({q(1, 'h')} {q(30, 'min')}). A health word that old is not shown as current: it reads "
-                    "<code>unknown</code> with a grey lens until a new round ends. Collection goes on: seen 30 d and history are current.",
+                    f"The last census checks ran at {W.at(LAST_ROUND)}, {q(1, 'h')} {q(51, 'min')} ago: more than 3 × the check "
+                    f"interval ({q(1, 'h')} {q(30, 'min')}). A health word that old is not shown as current: it reads "
+                    "<code>unknown</code> with a grey lens until a new check runs. Collection goes on: seen 30 d and history are current.",
                     ways=["bigbrotr census status", "docker compose ps census"])
     body = (head("collected") + note
             + filter_rows("collected", current={"state": ["active"], "network": ["clearnet", "tor"], "sort": ["events_30d"]})
@@ -320,4 +380,4 @@ def census_stopped():
 
 
 def pages():
-    return [collected(), known(), census_off(), census_stopped()]
+    return [collected(), known(), census_off(), census_stopped(), monitor_only()]

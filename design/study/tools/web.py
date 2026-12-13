@@ -65,7 +65,14 @@ def big(v):
 
 
 def pct(ratio, places=1):
-    return q(f"{ratio * 100:.{places}f}", "%")
+    """A share (web.md#conventions): one decimal; above 0 and under 0.1 % two significant digits, so it never reads as
+    zero (0.00026 %, 0.030 %); 0 is 0 %. places=0: a gauge read against whole limits."""
+    v = ratio * 100
+    if v == 0:
+        return q("0", "%")
+    if 0 < v < 0.1 and places:
+        return q(f"{v:.{1 - int(f'{v:e}'.split('e')[1])}f}", "%")
+    return q(f"{v:.{places}f}", "%")
 
 
 def day(s):
@@ -100,6 +107,17 @@ def relay(url, path=None):
     scheme, _, host = url.partition("://")
     rest = fmt.relay(url).split("<wbr>", 1)[1] if len(host) > 36 else esc(host)
     return f'<a class="url" href="{href(path or relay_path(url))}"><span>{esc(scheme)}://</span><span class="h">{rest}</span></a>'
+
+
+def relay_short(url, head=14, tail=12):
+    """A relay address that may be cut in the middle (web.md#relay-list): a host over 36 characters keeps its first
+    and last characters around "…"; the full address is in the title and in the link."""
+    scheme, _, host = url.partition("://")
+    if len(host) <= 36:
+        return relay(url)
+    cut = f"{host[:head]}…{host[-tail:]}"
+    return (f'<a class="url" href="{href(relay_path(url))}" title="{esc(url)}"><span>{esc(scheme)}://</span>'
+            f'<span class="h">{esc(cut)}</span></a>')
 
 
 def relay_path(url):
@@ -321,8 +339,8 @@ def unbroken(text):
     """A command or a cite string that breaks only at a plain space: a flag keeps its value ("--period month"),
     a date keeps its hyphens, a dot never starts a line. A token longer than 30 characters (an id, a URL) may break
     anywhere, so it fits a phone."""
-    # "./bigbrotr stats arrival-spread": the program and its command stay on one line
-    tokens = re.findall(r"\./bigbrotr (?:stats )?[^\s·-]\S*|--\S+ (?!--)[^\s·]+|\S+ ·|\S+", text)
+    # "bigbrotr stats arrival-spread": the program and its command stay on one line
+    tokens = re.findall(r"(?<!\S)bigbrotr (?:stats )?[^\s·\x00-]\S*|--\S+ (?!--)[^\s·]+|\S+ ·|\S+", text)
     def long(tok):                     # an address kind:pubkey:d breaks after its colons, never inside a part
         parts = tok.split(":")
         if len(parts) == 3 and len(parts[1]) == 64:
@@ -333,7 +351,7 @@ def unbroken(text):
             flag, val = tok.split(" ", 1)
             return f'<span class="nowrap">{flag}</span> {val}'
         return tok
-    return " ".join(f'<span class="nowrap">{tok}</span>' if len(tok) <= 30 or tok.startswith("./bigbrotr ") else long(tok)
+    return " ".join(f'<span class="nowrap">{tok}</span>' if len(tok) <= 30 or tok.startswith("bigbrotr ") else long(tok)
                     for tok in tokens)
 
 
@@ -502,7 +520,8 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
             forms = {}
             for t in texts:
                 m = DEC_CELL.fullmatch(re.sub(r"\s+", " ", t))
-                if m and m.group(0).split(" ")[0] != "0":
+                # a share above 0 and under 0.1 % has two significant figures (the share rule of web.md): its own form
+                if m and m.group(0).split(" ")[0] != "0" and not ((m.group(2) or "") == "%" and t.startswith("0.0")):
                     whole = m.group(0).split(" ")[0].split(".")[0].replace(",", "")
                     forms.setdefault((m.group(2) or "", len(whole)), set()).add(len(m.group(1) or ""))
             if any(len(v) > 1 for v in forms.values()):
@@ -530,9 +549,14 @@ def table(cols, rows, form="list", size="", dense=False, caption=None, extra_cls
 
 
 def cursor(key, fhash):
-    """A page cursor (api.md#pages): the sort key of the last row and the hash of the filter, base64url JSON."""
+    """A page cursor (api.md#pages): base64url with no padding of {"k": the sort key of the last row, "f": the filter
+    hash}. The filter hash is 16 lower-case hex characters (the first 8 bytes of BLAKE3 over the canonical JSON of the
+    filter): fhash is either those 16 characters or the filter in words, whose hash the specimen makes up from it."""
     import base64
+    import hashlib
     import json
+    if not re.fullmatch(r"[0-9a-f]{16}", fhash):
+        fhash = hashlib.blake2b(fhash.encode(), digest_size=8).hexdigest()
     raw = json.dumps({"k": key, "f": fhash}, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 

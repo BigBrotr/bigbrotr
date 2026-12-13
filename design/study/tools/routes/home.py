@@ -46,7 +46,12 @@ KINDS = [(7, "reaction", 23_904_112), (1, "text note", 15_120_448), (1059, "gift
 CM = S.COVERAGE_MONTH
 
 
-STALE = "2026-12-09 10:36:39Z"      # the store-down state: the moment of the last values serve read
+STALE = "2026-12-09 10:36:39Z"      # the store-down state: the as_of_ms of the last answers that serve keeps in memory
+# /v1/relays/counts?by=health: the collected relays per health, with their distinct addresses (addresses,
+# addresses_cdn) and the total of each scope (scopes: collected, known). bb.relay has no column for "collected": with
+# [collect] relays = "discovered" the collected relays are the active ones (data.md#views); the addresses have no view.
+HEALTH_SQL = ("-- collected: with [collect] relays = \"discovered\", every active relay\n"
+              "SELECT health, count() AS relays\nFROM bb.relay\nWHERE state = 'active' AND url = canonical_url\nGROUP BY health;")
 
 
 def overview(operator=True, snapshot=False, stale=False):
@@ -56,7 +61,7 @@ def overview(operator=True, snapshot=False, stale=False):
         "ov-relays", a("/relays", "Relays"),
         W.figs([("Collected", a("/relays", n(S.COLLECTED)),
                  f"on {n(S.ADDRESSES)} addresses (+{n(S.ADDRESSES_CDN)} CDN)"),
-                ("Known", a("/relays?scope=known", n(S.KNOWN)), "discovered, validated, not collected")],
+                ("Known", a("/relays?scope=known", n(S.KNOWN)), "every relay of the registry, the collected ones included")],
                "Relays in short")
         + W.say(f"Health of the collected relays, from this installation: "
                 f"{a('/relays?health=up', W.lens('relay_health', 'up') + ' ' + n(h['up']))}{SEP}"
@@ -65,8 +70,7 @@ def overview(operator=True, snapshot=False, stale=False):
                 f"{a('/relays?health=unknown', W.lens('relay_health', 'unknown') + ' ' + n(S.HEALTH_UNKNOWN))}. "
                 "A word, not a score: latency never enters it."),
         aside=f"last known at {d('10:36:39Z')}" if stale else f"as of {W.at('2026-12-09 00:45:03Z') if snapshot else W.asof()}", span=6,
-        source=W.src(["bb.relay"], json="/v1/relays/counts?by=health",
-                     sql="SELECT health, count() AS relays\nFROM bb.relay\nGROUP BY health;"))
+        source=W.src(["bb.relay"], json="/v1/relays/counts?by=health", sql=HEALTH_SQL))
     # the snapshot holds no event list: a kind is a plain value there
     kinds = SEP.join(f"kind {d(k) if snapshot else a(f'/events?kinds={k}', d(k))}: {W.big(v)}" for k, nm, v in KINDS[:3])
     events = W.block(
@@ -130,23 +134,29 @@ def overview(operator=True, snapshot=False, stale=False):
             + W.cap(cap + " Counts are what this installation saw, among the relays it covered.") + "\n</section>")
 
 
+MONITOR_COUNTS = "/v1/relays/counts?by=health&scope=known"
+
+
 def overview_monitor():
     """Monitor only: the census runs, collect does not (web.md#states). Relays keep their checks and health; every
     event, author and coverage number says "not collected"."""
     h = S.HEALTH
     gone = ("not collected: this installation runs only the census")
+    # scope collected holds no relay: the block opens on scope known, "checked by the census" (web.md#relay-list)
     relays = W.block(
-        "ov-relays", a("/relays", "Relays"),
-        W.figs([("Checked by the census", a("/relays", n(S.COLLECTED)), f"on {n(S.ADDRESSES)} addresses (+{n(S.ADDRESSES_CDN)} CDN)"),
-                ("Known", a("/relays?scope=known", n(S.KNOWN)), "discovered and validated")], "Relays in short")
+        "ov-relays", a("/relays?scope=known", "Relays"),
+        W.figs([("Known, checked by the census", a("/relays?scope=known", n(S.KNOWN)),
+                 f"on {n(S.KNOWN_ADDRESSES)} addresses (+{n(S.KNOWN_ADDRESSES_CDN)} CDN)"),
+                ("Active", a("/relays?scope=known&state=active", n(S.COLLECTED)), "checked every 30 min")], "Relays in short")
         + W.say(f"Health, from the census of this installation: "
-                f"{a('/relays?health=up', W.lens('relay_health', 'up') + ' ' + n(h['up']))}{SEP}"
-                f"{a('/relays?health=flaky', W.lens('relay_health', 'flaky') + ' ' + n(h['flaky']))}{SEP}"
-                f"{a('/relays?health=down', W.lens('relay_health', 'down') + ' ' + n(h['down']))}{SEP}"
-                f"{a('/relays?health=unknown', W.lens('relay_health', 'unknown') + ' ' + n(S.HEALTH_UNKNOWN))}."),
+                f"{a('/relays?scope=known&health=up', W.lens('relay_health', 'up') + ' ' + n(h['up']))}{SEP}"
+                f"{a('/relays?scope=known&health=flaky', W.lens('relay_health', 'flaky') + ' ' + n(h['flaky']))}{SEP}"
+                f"{a('/relays?scope=known&health=down', W.lens('relay_health', 'down') + ' ' + n(h['down']))}{SEP}"
+                f"{a('/relays?scope=known&health=unknown', W.lens('relay_health', 'unknown') + ' ' + n(S.HEALTH_UNKNOWN))}. "
+                "Collected: none, collect is off."),
         aside=f"as of {W.asof()}", span=6,
-        source=W.src(["bb.relay"], json="/v1/relays/counts?by=health",
-                     sql="SELECT health, count() AS relays\nFROM bb.relay\nGROUP BY health;"))
+        source=W.src(["bb.relay"], json=MONITOR_COUNTS,
+                     sql="SELECT health, count() AS relays\nFROM bb.relay\nWHERE url = canonical_url\nGROUP BY health;"))
     # events, authors and coverage are one block: the same reason holds for all three
     rest = W.block("ov-collect", "Events, authors, coverage",
                    W.say(W.unknown(gone) + ". Every kind is <code>skip</code> in <code>[collect]</code>; a level for "
@@ -196,8 +206,10 @@ def pages():
     down = (box_head(off="Opens nothing while ClickHouse does not answer: every page it would open answers 503") + "\n"
             + W.notice("warn", "ClickHouse does not answer",
                        f"Since {W.at('2026-12-09 10:36:41Z')} ClickHouse refuses connections. "
-                       f"The numbers below are the last values that serve read, at {W.at(STALE)}: they are not current.",
-                       f"The status page still answers: it reads PostgreSQL. {a('/status', 'Status')}",
+                       f"Every page that reads ClickHouse answers {d(503)} <code>store-unavailable</code>. The numbers "
+                       f"below are the last answers that serve keeps in memory, as of {W.at(STALE)}: they are not current.",
+                       f"The status, configuration and about pages still answer: they read PostgreSQL and the file. "
+                       f"{a('/status', 'Status')}",
                        ways=["docker compose ps clickhouse", "docker compose logs clickhouse --tail 50", "bigbrotr doctor"])
             + '\n<div class="last-known">' + overview(stale=True) + "</div>")
     out.append(W.Page("home-store-down.html", "/", "Home", down, home=True, json=HOME_JSON, verdict="warn", verdict_reason="LiveLagHigh",
@@ -207,7 +219,7 @@ def pages():
     out.append(W.Page("home-monitor-only.html", "/", "Home",
                       box_head(only="A relay URL or a host name opens its page. Events and authors are not collected: this "
                                     "installation runs only the census.") + "\n" + overview_monitor(), home=True,
-                      json=["/v1/relays/counts?by=health", "/v1/stats/events?period=month"],
+                      json=[MONITOR_COUNTS, "/v1/stats/events?period=month"],
                       disabled=W.MONITOR_OFF,
                       state="a token holder, monitor only (census without collect)"))
     first = (box_head() + "\n"

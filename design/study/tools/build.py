@@ -387,10 +387,26 @@ def product_rules(text):
         | set(re.findall(r"bigbrotr ([0-9]+\.[0-9]+\.[0-9]+) ·", text))
     if len(versions) != 1:
         problems.append(f"the page names the versions {sorted(versions)}: one release per page")
-    # a cite keeps its program and its command on one line ("./bigbrotr stats arrival-spread")
+    # a cite keeps its program and its command on one line ("bigbrotr stats arrival-spread")
     for cite in re.findall(r'<p class="cite-s">(.*?)</p>', text, re.S):
-        if "./bigbrotr" in cite and not re.search(r'<span class="nowrap">\./bigbrotr (?:stats )?[\w-]+', cite):
-            problems.append("a cite breaks inside its command: ./bigbrotr and the command stay in one nowrap span")
+        if "bigbrotr stats" in cite and not re.search(r'<span class="nowrap">bigbrotr stats [\w-]+', cite):
+            problems.append("a cite breaks inside its command: bigbrotr stats and the command stay in one nowrap span")
+    # a command that a page prints is written `bigbrotr <command>` (cli.md#grammar); ./bigbrotr is typed, not printed
+    if re.search(r"\./bigbrotr\b", text):
+        problems.append("the page prints ./bigbrotr: a command on a page is written bigbrotr <command> (cli.md#grammar)")
+    # every cursor is base64url, no padding, of {"k": [...], "f": "<16 hex>"} (api.md#pages)
+    for c in set(re.findall(r"(?:cursor=|--cursor |&quot;next&quot;: ?&quot;|\"next\": ?\")([A-Za-z0-9_.\-…]+)", text)):
+        import base64, json as _json
+        if c.endswith("…"):             # a cursor cut on purpose in running text
+            continue
+        try:
+            doc = _json.loads(base64.urlsafe_b64decode(c + "=" * (-len(c) % 4)))
+            ok = set(doc) == {"k", "f"} and isinstance(doc["k"], list) and re.fullmatch(r"[0-9a-f]{16}", doc["f"]) \
+                and "=" not in c
+        except Exception:
+            ok = False
+        if not ok:
+            problems.append(f"the cursor {c[:24]}… is not base64url of {{\"k\": [...], \"f\": \"<16 hex>\"}} (api.md#pages)")
     # the binary serves /docs and /docs/problems; the rest of the documentation is on the site of the page's release
     for h in re.findall(r'href="(/docs[^"]*)"', text):
         if h != "/docs" and not h.startswith("/docs/problems"):

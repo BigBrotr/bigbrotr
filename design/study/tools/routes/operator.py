@@ -22,7 +22,11 @@ def origin(o):
 ENCRYPTED = ["4", "13", "445", "1059", "1234", "7374-7376", "10013", "17375", "30024", "31234"]
 
 # key, value, origin: the default installation of config.md#config-check, at 0.6.0
+IDENTITY = ("Example Observatory", "mailto:ops@example.org")      # [identity] name, contact: identity of /v1/meta
+USER_AGENT = f"bigbrotr/{S.VERSION} (+https://bigbrotr.com/operators; {IDENTITY[1]})"     # config.md#identity
 KEYS = [
+    ("identity.name", f"<code>\"{IDENTITY[0]}\"</code>", "bigbrotr.toml:3"),
+    ("identity.contact", f"<code>\"{IDENTITY[1]}\"</code>", "bigbrotr.toml:4"),
     ("collect.relays", f"<code>\"discovered\"</code> → {n(1482)} collected relays", "bigbrotr.toml:9"),
     ("collect.networks", "<code>[\"clearnet\", \"tor\"]</code>", "bigbrotr.toml:12"),
     ("collect.since", "<code>\"all\"</code>", "default"),
@@ -82,7 +86,7 @@ def derived_block():
         ("kinds stored", f"<code>full</code> by default{SEP}encrypted and kind {d(7)} <code>lean</code>{SEP}{d('20000-29999')} <code>skip</code>",
          "encrypted content is not stored", True),
         ("history start", "<code>since = \"all\"</code>: every event a relay gives", None, True),
-        ("relays see", "<code>bigbrotr/0.6.0</code> <code>(+https://bigbrotr.com/operators)</code>", "the <code>User-Agent</code>; no operator contact", True)])
+        ("relays see", f"<code>{W.esc(USER_AGENT)}</code>", "the <code>User-Agent</code>, with the contact of <code>[identity]</code>", True)])
     return W.block("derived", "What the binary derived at start", body, aside="the same lines as <code>bigbrotr config check</code>",
                    source=CFG_ROWS, span=6)
 
@@ -120,10 +124,15 @@ def roles_block(stale=False):
 
 
 def change_block():
+    """The steps after a change of config.md#reload, the same on every surface."""
     steps = [("1", ["Edit <code>bigbrotr.toml</code> on the host."]),
              ("2", ["Check it: <code>bigbrotr config check</code>. It prints every effect, the rows already stored that "
                     "change, and which roles to restart. A role never starts with a file that it refuses."]),
-             ("3", ["Restart the roles it names, for example <code class='nowrap'>docker compose restart census</code>."])]
+             ("3", ["When it says that the generated files are stale: <code class='nowrap'>bigbrotr config env</code>, "
+                    "then <code class='nowrap'>docker compose up -d</code>, which recreates the services whose Compose "
+                    "definition changed."]),
+             ("4", ["Restart each role it names that <code>up -d</code> did not recreate, for example "
+                    "<code class='nowrap'>docker compose restart census</code>. A changed file alone needs the restart."])]
     body = W.marks([(f'<span class="d">{k}</span>', v) for k, v in steps])
     return W.block("change", "How to change it", body,
                    aside="this page changes nothing (<a href=\"https://bigbrotr.com/docs/0.6/configuration\">configuration</a>)")
@@ -137,7 +146,8 @@ def config_body(stale=False):
                         f"<code>census</code> loaded the hash {d(S.CONFIG)}; the file is {d(EDITED)}. "
                         "The edit set <code>census.publish.enabled</code> to <code>true</code>, which needs the secret "
                         "<code>identity_key</code>, so the generated files are stale too. "
-                        "<a class=\"nowrap\" href=\"#roles\">See the roles</a>", ways=["./bigbrotr config env", "docker compose up -d census"],
+                        "<a class=\"nowrap\" href=\"#roles\">See the roles</a>", ways=["bigbrotr config check", "bigbrotr config env",
+                                                                                    "docker compose up -d", "docker compose restart census"],
                         sr="Warning") if stale else "")
             + roles_block(stale) + keys_block(stale) + W.grid(derived_block(), secrets_block()) + change_block())
 
@@ -146,6 +156,9 @@ def config_body(stale=False):
 def about_body():
     meta = facts([
         ("version", f"{d(S.VERSION)}{SEP}commit {d(S.COMMIT)}", None),
+        ("operator", f"<code>[identity] name</code> {W.esc(IDENTITY[0])}{SEP}<code>contact</code> "
+                     f'<a href="{IDENTITY[1]}"><code>{IDENTITY[1]}</code></a>',
+         "the same contact that the <code>User-Agent</code> sends to relays", True),
         ("schema", f"ClickHouse {d(9)}{SEP}PostgreSQL {d(6)}", None),
         ("access", "<code>private</code>", "every page and resource needs a token, but the login page", True),
         ("collection", f"roles <code>collect</code>, <code>census</code>{SEP}scope <code>registry</code>",

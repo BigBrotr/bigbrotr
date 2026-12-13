@@ -143,9 +143,9 @@ def key():
 
 # by=month for 2026-03..2026-11: (month, partly, refused, paused, not asked). Collected, covered, weighted ratio and
 # low coverage come from S.COVERAGE_MONTHS, events from S.EVENTS_MONTH, so every page shows the same months.
-PARTS = [("2026-03", 210, 214, 19, 48), ("2026-04", 170, 112, 14, 46), ("2026-05", 165, 107, 13, 47),
-         ("2026-06", 161, 104, 12, 48), ("2026-07", 158, 101, 12, 46), ("2026-08", 156, 99, 11, 45),
-         ("2026-09", 154, 97, 10, 44), ("2026-10", 152, 96, 9, 44),
+PARTS = [("2026-03", 150, 160, 15, 44), ("2026-04", 110, 56, 12, 42), ("2026-05", 104, 52, 12, 42),
+         ("2026-06", 100, 50, 11, 42), ("2026-07", 97, 46, 11, 41), ("2026-08", 95, 43, 10, 41),
+         ("2026-09", 93, 42, 6, 42), ("2026-10", 96, 41, 11, 44),
          (S.MONTH, S.COVERAGE_MONTH["partial"], S.COVERAGE_MONTH["refused"], S.COVERAGE_MONTH["paused"],
           S.COVERAGE_MONTH["not_asked"])]
 CM = S.COVERAGE_MONTH

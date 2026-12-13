@@ -25,13 +25,11 @@ for _s, _r in ((1.486e-7, 0), (2.973e-7, 5), (1e-6, 16), (1e-5, 35), (1e-4, 55),
     assert scaled(_s, 6_728_225, 1.902e-2) == _r, (_s, _r)     # the worked values of statistics.md#rank
 
 
-def score(s, sci=False):
-    """One form for every score: three significant figures, in e-notation under 0.001. A column of scores takes
-    sci=True: every cell in e-notation, so the points line up ("1.78e-1" over "9.40e-3")."""
-    if s < 0.001 or sci:
-        m, e = f"{s:.2e}".split("e")
-        return d(f"{m}e{int(e)}")
-    return d(f"{s:#.3g}")
+def score(s, sci=True):
+    """One form for every score (web.md#conventions): e-notation with three significant figures, "3.10e-6", so the
+    points of a column line up ("1.78e-1" over "9.40e-3")."""
+    m, e = f"{s:.2e}".split("e")
+    return d(f"{m}e{int(e)}")
 
 
 # ---- the ranking page
@@ -41,14 +39,25 @@ def score(s, sci=False):
 # rank-from-not-in-graph.html (404), rank-nip85.html (publication on: served and pushed), rank-no-seeds.html (404,
 # the setup line), rank-no-run.html (503: seeds set, no converged run), rank-over-memory.html (503: over the bound).
 # The one run of the specimen: /rank, the author page and the NIP-85 block read it from here. The numbers are the
-# measured run of the test corpus graph with 10 seeds (statistics.md#rank). listed: 6,035,340 aged lists are 94 %
-# of it (statistics.md#rank-and-rank_runs), so 6,420,574; api.md and nip85.md print 6,201,110 (a spec gap).
-SEEDS = [S.npub_of(f"seed-{i}") + (nm,) for i, nm in enumerate(
-    ["kestrel", "orchid", None, "tamsin", "fjord", "beacon", None, "larch", "pallas", "wren"])]
+# measured run 412 of the test corpus graph with the 10 test seeds (statistics.md#rank-seeds, the fixture
+# tests/acceptance/data/rank-seeds.tsv, in its order); their seeds hash is be68fc87…fa61, as api.md and nip85.md print.
+SEED_HEX = ["c6f7077f1699d50cf92a9652bfebffac05fc6842b9ee391089d959b8ad5d48fd",
+            "99894d7779521334cb49913e23381e196a1bb10e5be3eded8e1e9e0803fd866d",
+            "3743244390be53473a7e3b3b8d04dce83f6c9514b81a997fb3b123c072ef9f78",
+            "ddf03aca85ade039e6742d5bef3df352df199d0d31e22b9858e7eda85cb3bbbe",
+            "dd49ba31ece4327b6b66f052a4fdcf193a2f78b8ea70a6de9d2ff9f1b5cf2771",
+            "dfcf6ae4111c1bb29d8cd96df8793aeded34f78764b5089da32e0f3edf7a9e2f",
+            "d77db3ea22bd8416d3221584f38fe32bdf9eaf3d0d1aeeec93840906b357bdc1",
+            "aa55a479ad6934d0fd78f3dbd88515cd1ca0d7a110812e711380d59df7598935",
+            "7d2473f4eb255262f97f8bc5cb431997503f2ed3d0b133b1b5e45229fa3b00ff",
+            "02d9f5676fffc339ffe94dfab38bebe21ce117c6f1509d9922a82d454f420da2"]
+# the run lists its seeds sorted by key, as api.md and nip85.md print them; test keys: no profile name is made up
+SEEDS = [S.npub_hex(h) + (None,) for h in sorted(SEED_HEX)]
 RUN = dict(run=412, as_of=S.COMPLETE_TO, started="2026-12-09 00:41:12Z", ended="2026-12-09 00:41:44Z", algorithm=1,
            nodes=6_728_225, listed=6_420_574, dangling=527_115, edges=50_676_898, aged_lists=6_035_340, passes=80,
            l1="8.7e-9", converged=True, floor=81_855, max_score=0.01902,
            seeds_hash=hashlib.sha256(b"".join(sorted(bytes.fromhex(h) for _, h, _ in SEEDS))).hexdigest())
+assert RUN["seeds_hash"] == "be68fc87747462f452c6b8c0d94caf27a6e33a82d066567260b570d929b7fa61"
 T_RUN = "2026-12-09 00:00:00Z"              # T of the run: the first second after the day of as_of (nip85.md#signing)
 
 
@@ -57,9 +66,9 @@ def rank_of(s, run=RUN):
 
 
 # positions 1 to 20 of the run: (label, profile name, score, followers); the rank comes from the score
-TOP = [("seed-0", "kestrel", 0.01902, 112_408), ("k2", "halyard", 0.01884, 98_215), ("seed-3", "tamsin", 0.01861, 61_330),
-       ("k4", None, 0.01843, 87_902), ("k5", "quill", 0.01822, 54_117), ("seed-1", "orchid", 0.01790, 49_806),
-       ("k7", "marten", 0.01768, 71_244), ("k8", "sorrel", 0.01741, 38_510), ("seed-5", "beacon", 0.01722, 35_092),
+TOP = [("seed-0", None, 0.01902, 112_408), ("k2", "halyard", 0.01884, 98_215), ("seed-3", None, 0.01861, 61_330),
+       ("k4", None, 0.01843, 87_902), ("k5", "quill", 0.01822, 54_117), ("seed-1", None, 0.01790, 49_806),
+       ("k7", "marten", 0.01768, 71_244), ("k8", "sorrel", 0.01741, 38_510), ("seed-5", None, 0.01722, 35_092),
        ("k10", "tern", 0.01698, 44_871), ("k11", None, 0.01574, 29_604), ("k12", "aster", 0.01402, 52_388),
        ("k13", "corvid", 0.01351, 27_115), ("k14", "skerry", 0.01209, 31_902), ("k15", "fulmar", 0.01102, 24_660),
        ("k16", None, 0.01061, 19_807), ("k17", "gannet", 0.00961, 22_413), ("k18", "linnet", 0.00874, 40_216),
@@ -67,7 +76,7 @@ TOP = [("seed-0", "kestrel", 0.01902, 112_408), ("k2", "halyard", 0.01884, 98_21
 assert rank_of(TOP[9][2]) == 99 and TOP[0][2] == RUN["max_score"]   # position 10 has rank 99 (statistics.md#rank)
 SENTENCE = ("Personalized PageRank over the kind 3 follows that this installation stored, from the point of view of "
             "these seeds. It is an opinion of the seeds.")
-CURSOR = "eyJwIjoyMCwiciI6NDEyfQ"
+CURSOR = W.cursor([20], "run=412")      # the position of the last row, and the hash of the run and its filter
 RUN_COLS = ("run, as_of, seeds, seeds_hash, nodes, listed, dangling, edges, aged_lists, passes, l1, converged, floor,\n"
             "       max_score")
 SQL_RUN = f"SELECT {RUN_COLS}\nFROM bb.rank_runs\nWHERE converged = 1\nORDER BY run DESC\nLIMIT 1;"
@@ -88,7 +97,8 @@ def gb(v):
 
 
 # ---- the states: one form (web.md#states); /rank adds the HTTP line, the author page the rank_state
-APPLY = ["bigbrotr config check", "bigbrotr config env", "docker compose up -d"]
+APPLY = ["bigbrotr config check", "docker compose restart maintain census"]     # [rank] (config.md#reload)
+APPLY_MEMORY = ["bigbrotr config check", "bigbrotr config env", "docker compose up -d"]     # memory: new limits
 NO_SEEDS = ("note", "No ranking: set <code>[rank] seeds</code>, for example your own key",
             "A personalized rank is a point of view: the program never chooses whose. With no seed keys there is no "
             "ranking job and no rank on any surface. The first run comes after the next closed day.",
@@ -98,7 +108,7 @@ OVER_STATE = ("err", "The follow graph is over the memory bound",
               f"The job counts keys and edges before it loads the graph, and does not run over the bound, 1/16 of "
               f"<code>memory</code>: the counts are below. Fewer seeds do not help: the graph is the same for any seeds. With "
               f"{MEM}={NB}{q(OVER_MEMORY, 'GB')} the bound is {gb(OVER_MEMORY / 16)}, if the machine has that memory.",
-              [f'[resources] memory = "{OVER_MEMORY}GB"'] + APPLY)
+              [f'[resources] memory = "{OVER_MEMORY}GB"'] + APPLY_MEMORY)
 # The words of web.md#author in place of a rank, by rank_state: the author page shows one line and links /rank,
 # which keeps the full notice.
 ABSENT = {"no seeds": "no ranking: set <code>[rank] seeds</code>, for example your own key",
@@ -180,8 +190,13 @@ def nip85_off():
                  "<code>[rank.publish]</code>.")
 
 
+def npub_label(label):
+    """A key of the specimen: "seed-i" is the seed of the fixture at line i, any other label a made-up key."""
+    return S.npub_hex(SEED_HEX[int(label[5:])])[0] if label.startswith("seed-") else S.npub_of(label)[0]
+
+
 def keys_block():
-    rows = [[key_link(S.npub_of(label)[0], name), d(i), d(rank_of(s)), n(foll)]
+    rows = [[key_link(npub_label(label), name), d(i), d(rank_of(s)), n(foll)]
             for i, (label, name, s, foll) in enumerate(TOP, 1)]
     tbl = W.table([C("Key and profile name", "key"), C("Position", "num", k="position"), C("Rank", "num", k="rank"),
                    C("Followers", "num", k="followers")], rows)
@@ -324,8 +339,11 @@ def no_run_page():
                 ended="2026-12-09 00:43:02Z")
     st = ("warn", "No converged run yet",
           f"Run {d(last['run'])} stopped after {d(256)} passes with an L1 change of {d(last['l1'])}, above {d('1e-8')}. "
-          f"A run that does not converge writes no rank, so no key has one. The next run starts when the insert day "
-          f"{W.day('2026-12-09')} closes; nothing in the configuration changes this.",
+          f"A run that does not converge writes no rank, and no run has converged yet, so no key has one. Once one "
+          f"has, a later run that does not converge changes nothing: the newest converged run stays in force, and "
+          f"status prints the last run with its passes and <code>converged: false</code>. No alert fires: the next run "
+          f"starts from a newer cut, when the insert day {W.day('2026-12-09')} closes; nothing in the configuration "
+          f"changes this.",
           ["bigbrotr rank", "bigbrotr status"])
     body = (W.title("Ranking", json="/v1/rank", sub=[f"{d(len(SEEDS))} seeds", "no converged run"])
             + state(st, http(503, "index-incomplete", a("/status", "status page")))

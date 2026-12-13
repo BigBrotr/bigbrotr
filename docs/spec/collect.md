@@ -701,7 +701,7 @@ The status values, with their stored numbers ([data.md#sessions](data.md#session
 | `saturated` | a second with more events than the page, even split by kind | all but that second | the second stays a named gap |
 | `refused_auth` | `CLOSED auth-required:` or `restricted:` | nothing | NIP-42 if `auth = "on"` |
 | `refused_size` | NIP-77 refused even at a 1 h window | nothing | paged `REQ` on that window |
-| `refused_age` | the relay refuses dates past an age | nothing | no attempt further back |
+| `refused_age` | `neg` only: NIP-77 refused the window for its age | nothing | no attempt further back |
 | `refused` | the host pause began: `CLOSED rate-limited:`, or a refusal that stopped the next request | `req`: the stretch walked and checked; `neg`: nothing; live: `[started, ended)` | after the pause, the rest |
 | `inconsistent` | a spot check found a claimed absence false | nothing | asked again at the next visit; 3 in a row: one class down |
 | `violation` | invalid ids or signatures > 1%; announced and not served > 1%; a sampled need id not served; out of filter > 1% of a page | nothing | violation wait from 15 min; its wanted rows are deleted |
