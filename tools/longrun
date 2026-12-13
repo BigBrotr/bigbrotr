@@ -48,10 +48,14 @@ JOBS = {  # name: (command, a regex whose first group counts what ran, hours bet
     "scale": ("tests/load/run --scale", r"rows_passed (\d+)", 168),                           # 5,000 relays, 2,500 live sockets (EXIT v1.0)
     "multimonth": ("gates/multimonth/run", r"months (\d+)", 24 * 365),                        # study, then EXIT v1.0: 6 full months
     "alias": ("gates/alias/run", r"pairs_measured (\d+)", 24 * 365),                          # study: the alias test on live hosts, two runs 1 h apart
+    # study (gates nothing): the NIP-77 share on live relays. It needs the IPv4 path of the host for itself: about
+    # 80 minutes at one new IPv4 connection a second, 120 at most; exit 1 ("NOT VALID") when the path was taken.
+    "nip77-share": ("gates/nip77-share/run", r"relays (\d+) complete", 24 * 365),
 }
 REQUIRES = {"density": "gates/density/run", "mutants": "crates/core/src/lib.rs", "crash": "tests/load/crash-drill",
             "loadtest": "tests/load/run", "scale": "tests/load/run", "multimonth": "gates/multimonth/run",
-            "alias": "gates/alias/run"}  # a job is due only when this path exists in origin/dev
+            "alias": "gates/alias/run", "nip77-share": "gates/nip77-share/run"}  # a job is due only when this path
+            # exists in origin/dev
 PATHS = {"mutants": ["crates/core", "crates/net", "crates/store"], "crash": ["crates", "migrations"],
          "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
 CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
@@ -61,9 +65,10 @@ STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "multi
                        # (docs/spec/flow.md), the same bound for density, crash and multimonth; scale runs at the
                        # computed memory of the whole network, "11GB" (docs/spec/config.md)
 STAGING_KB = 6000000   # the memory limits of the staging stack in /work/staging sum to at most this (start value)
-TIMEOUT = {"multimonth": 96 * 3600}  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
+TIMEOUT = {"multimonth": 96 * 3600,  # seconds per job: 6 full months plus one history sync into all 6 take about 3 days
+           "nip77-share": 3 * 3600}  # its own limit is 2 h; the build and the last sessions come on top
 OK_EXIT = {"mutants": (0, 2)}        # cargo mutants exits 2 when a mutant survives: a result (its docs)
-STUDY = {"density": 523, "multimonth": 950, "alias": 948}  # the study issue that waits, with the label blocked, for the job's result
+STUDY = {"density": 523, "multimonth": 950, "alias": 948, "nip77-share": 952}  # the study issue that waits, with the label blocked, for the job's result
 DEFAULT_TIMEOUT = 12 * 3600           # (estimate); every other job: a full-density month, 10 G sightings at 300,000
                                       # rows/s, is about 9.3 h (estimate)
 
