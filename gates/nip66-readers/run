@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""The probe of the study of issue #951 (docs/spec/nip66.md#open): do the relays where NIP-66 monitors publish accept
+and serve a kind 30166 of the form that the census will publish, from a key they never saw.
+
+usage: gates/nip66-readers/run --out DIR --dry    steps 1 to 3: the relay list and a preview of the event; nothing is sent
+       gates/nip66-readers/run --out DIR          steps 3 and 4 on the relay list of DIR (steps 1 and 2 first when DIR
+                                                  has none); it refuses a DIR that holds a result
+       gates/nip66-readers/run self-test          offline: the builder against the oracle's id and signature check
+
+It publishes to public relays: one event, to each relay once. Run it once per study. The key is made in memory
+and never written. It prints counts, ids and relay URLs of a plain form only; what relays and monitors sent stays in
+DIR. Python standard library only, with the WebSocket frames, the NIP-01 id and the BIP-340 signer of the oracle
+(tests/acceptance/oracle/). It opens at most RATE connections a second.
+
+Steps:
+1. Monitors. From each START relay (the relays that nostr.watch, applesauce and Amethyst read the feed from): every
+   kind 10166, then the kind 10002 of each monitor. DIR/monitors.tsv holds the newest valid 10166 per key: its
+   `frequency` and the order of its `timeout` tags.
+2. Ranking. A paged REQ walk of the kind 30166 events of the last 24 h, newest first, on each START relay; then
+   the same walk on every candidate: PUBLISH, the write relays of the monitors' 10002, and each relay that the
+   feed of the START relays names in `d` with an `rtt-open` from at least 2 keys. The count is distinct ids
+   (signatures are not checked: the count only orders the relays). DIR/ranking.tsv. The relay list is PUBLISH plus
+   the TOP relays with the most events: DIR/relays.txt. DIR/form.txt: FORM_TRIES other relays of the feed with at
+   least FORM_N `N` tags, the fewest first, so that the event is the smallest one of the size of example 1.
+3. Check. A real check of each relay of the list, under the census names (docs/spec/census.md#checks): dns, open
+   (with ssl and http), read (`REQ` with `limit:1`: the time to the first `EVENT` and to `EOSE`), nip11.
+   DIR/checks.tsv. The event reports the first relay whose event has at least FORM_TAGS tags and FORM_BYTES bytes
+   (example 1 of docs/spec/nip66.md). When no relay of the list gives one, the relays of DIR/form.txt are checked
+   in their order until one does; else the largest event. The event holds only what this probe measured: no `g`,
+   `rtt-write`, or `c` tag of a check that did not run (write, stored, retained, net, geo).
+4. Send. A fresh key signs the event, with a NIP-40 `expiration` of 1 h. It goes to each relay once (a relay that
+   did not open gets one more try after RETRY_S); then a read back by id on a new connection (a second try after
+   RETRY_S for a relay that stores late). DIR/event.json, DIR/sent.tsv (each answer with the relay's text),
+   DIR/result.tsv.
+"""
+import argparse, asyncio, base64, errno, json, os, re, socket, ssl, statistics, sys, time, urllib.parse, urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "acceptance", "oracle"))
+from oracle import Socket, valid  # noqa: E402
+from events import event, newkey  # noqa: E402
+
+START = ("wss://relay.nostr.watch", "wss://relaypag.es", "wss://monitorlizard.nostr1.com")
+PUBLISH = ("wss://relay.damus.io", "wss://nos.lol")  # [census.publish] relays of docs/spec/nip66.md#enable
+TOP = 20
+FORM_TAGS, FORM_BYTES, FORM_TRIES = 38, 1600, 20
+FORM_N = FORM_TAGS - 17     # the fewest `N` tags that reach FORM_TAGS beside d n rtt-open rtt-read, 4 R, L l, 6 c, expiration
+AGENT = "nip66-probe"       # a generic name: the probe is not an installation
+TIMEOUT = 15                # seconds, each step on one connection
+WALK_S, PAGE, PAGES = 150, 500, 60
+RETRY_S = 20
+RATE = 2                    # new connections a second: the IPv4 path of the development host refuses bursts
+LOCAL = (errno.EHOSTUNREACH, errno.ENETUNREACH, socket.EAI_AGAIN)  # what the host gets then (its gateway's answer,
+LOCAL_TRIES = 9             # or no resolver): open() waits RETRY_S and tries again, for about 3 minutes
+PLAIN = re.compile(r"wss://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/?")  # a relay URL that is safe to print and dial
+PREFIXES = ("duplicate", "pow", "blocked", "rate-limited", "invalid", "restricted", "mute", "error", "auth-required",
+            "payment-required", "unsupported")
+FAULTS = (asyncio.TimeoutError, OSError, ConnectionError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError)
+
+def ms(t0):
+    return int((time.monotonic() - t0) * 1000)
+
+class Conn(Socket):
+    """The oracle's socket with the probe's handshake: paced, the address resolved first (the open time has no DNS
+    in it), a generic User-Agent, and the open time kept."""
+    next_at = 0.0
+
+    async def open(self, url, timeout=TIMEOUT):
+        u = urllib.parse.urlsplit(url)
+        tls, port = u.scheme == "wss", u.port or (443 if u.scheme == "wss" else 80)
+        for left in range(LOCAL_TRIES - 1, -1, -1):
+            Conn.next_at = max(Conn.next_at, time.monotonic()) + 1 / RATE
+            await asyncio.sleep(Conn.next_at - 1 / RATE - time.monotonic())
+            try:
+                infos = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(u.hostname, port, type=socket.SOCK_STREAM), timeout)
+                t0 = time.monotonic()
+                self.r, self.w = await asyncio.wait_for(asyncio.open_connection(
+                    infos[0][4][0], port, ssl=ssl.create_default_context() if tls else None, server_hostname=u.hostname if tls else None), timeout)
+                break
+            except OSError as e:
+                if not left or e.errno not in LOCAL:
+                    raise
+                await asyncio.sleep(RETRY_S)
+        host = u.hostname + ("" if u.port is None else ":%d" % u.port)
+        self.w.write(("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+                      "Sec-WebSocket-Version: 13\r\nUser-Agent: %s\r\n\r\n"
+                      % (u.path or "/", host, base64.b64encode(os.urandom(16)).decode(), AGENT)).encode())
+        if not (await asyncio.wait_for(self.r.readuntil(b"\r\n\r\n"), timeout)).startswith(b"HTTP/1.1 101"):
+            raise ConnectionError("no upgrade")
+        self.open_ms = ms(t0)
+        return self
+
+async def messages(sock, seconds):
+    """The relay's messages as lists, until the time is over or the connection ends."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            m = json.loads(await asyncio.wait_for(sock.recv(), max(0.1, end - time.monotonic())))
+        except FAULTS:
+            return
+        if isinstance(m, list) and m and isinstance(m[0], str):
+            yield m
+
+async def req(sock, flt, seconds=TIMEOUT):
+    """One REQ to its EOSE: the events (those with an id and a created_at) and whether the EOSE came."""
+    sock.send(json.dumps(["REQ", "p", flt]))
+    got, eose = [], False
+    async for m in messages(sock, seconds):
+        if m[0] == "EVENT" and len(m) >= 3 and isinstance(m[2], dict) and isinstance(m[2].get("id"), str) and type(m[2].get("created_at")) is int:
+            got.append(m[2])
+        elif m[0] in ("EOSE", "CLOSED"):
+            eose = m[0] == "EOSE"
+            break
+    sock.send(json.dumps(["CLOSE", "p"]))
+    return got, eose
+
+async def fetch(url, flt):
+    """The valid events of one REQ on a new connection; [] when the relay does not answer."""
+    sock = None
+    try:
+        sock = await Conn().open(url)
+        return [e for e in (await req(sock, flt))[0] if valid(e)]
+    except FAULTS:
+        return []
+    finally:
+        sock and sock.close()
+
+# --- 1. monitors ---------------------------------------------------------------------------------------------------
+def timeout_order(tags):
+    """How a 10166 writes its `timeout` tags: check (check name, then ms), ms (ms, then check name), bare (ms only),
+    mixed, or none."""
+    seen = set()
+    for t in tags:
+        if t[:1] == ["timeout"]:
+            a, b = (t + ["", ""])[1:3]
+            seen.add("check" if b.isdigit() and not a.isdigit() else "ms" if a.isdigit() and b and not b.isdigit() else
+                     "bare" if a.isdigit() and not b else "other")
+    return "none" if not seen else seen.pop() if len(seen) == 1 else "mixed"
+
+def frequency(tags):
+    v = next((t[1] for t in tags if t[:1] == ["frequency"] and len(t) > 1), "")
+    return int(v) if v.isdigit() else None
+
+def write_relays(tags):
+    """The write relays of a kind 10002, plain URLs only, without the root slash."""
+    return {t[1].rstrip("/") for t in tags if t[:1] == ["r"] and len(t) > 1 and (len(t) < 3 or t[2] == "write") and PLAIN.fullmatch(t[1])}
+
+async def monitors():
+    """The newest valid 10166 per key over the START relays, and the write relays of those keys."""
+    newest, pages = {}, await asyncio.gather(*(fetch(u, {"kinds": [10166], "limit": PAGE}) for u in START))
+    if not all(pages):
+        sys.exit("a START relay serves no 10166: the feed is not complete (the network of this host, or the relay)")
+    for evs in pages:
+        for e in evs:
+            if e["kind"] == 10166 and (e["pubkey"] not in newest or e["created_at"] > newest[e["pubkey"]]["created_at"]):
+                newest[e["pubkey"]] = e
+    keys, relays = sorted(newest), set()
+    for evs in await asyncio.gather(*(fetch(u, {"kinds": [10002], "authors": keys}) for u in START)):
+        for e in evs:
+            if e["kind"] == 10002 and e["pubkey"] in newest:
+                relays |= write_relays(e["tags"])
+    return newest, relays
+
+# --- 2. ranking ----------------------------------------------------------------------------------------------------
+def note(seen, e):
+    """Adds what one 30166 says of its relay to seen: plain `d` -> [the keys that report an `rtt-open`, the most `N` tags]."""
+    tags = [t for t in e.get("tags") or [] if isinstance(t, list) and len(t) > 1 and all(isinstance(x, str) for x in t)] if isinstance(e.get("tags"), list) else []
+    d = next((t[1] for t in tags if t[0] == "d"), "")
+    if PLAIN.fullmatch(d):
+        r = seen.setdefault(d.rstrip("/"), [set(), 0])
+        r[0].update([str(e.get("pubkey"))] if any(t[0] == "rtt-open" for t in tags) else [])
+        r[1] = max(r[1], sum(t[0] == "N" for t in tags))
+
+async def walk(url, since, gate):
+    """(distinct ids, distinct keys, how the walk ended, seen) of the kind 30166 events since `since` that a relay
+    serves; seen as in note()."""
+    ids, keys, seen, until, end, sock = set(), set(), {}, int(time.time()) + 600, "pages", None
+    async with gate:
+        try:
+            sock = await Conn().open(url)
+            t0 = time.monotonic()
+            for _ in range(PAGES):
+                got, eose = await req(sock, {"kinds": [30166], "since": since, "until": until, "limit": PAGE}, 60)
+                new = [e for e in got if e.get("kind") == 30166 and e["created_at"] >= since and e["id"] not in ids]
+                ids.update(e["id"] for e in new)
+                keys.update(str(e.get("pubkey")) for e in new)
+                for e in new:
+                    note(seen, e)
+                if not new or time.monotonic() - t0 > WALK_S:
+                    end = "all" if eose and not new else "partial" if not new else "time"
+                    break
+                until = min(e["created_at"] for e in new)
+        except FAULTS:
+            end = "fault"
+        finally:
+            sock and sock.close()
+    return len(ids), len(keys), end, seen
+
+async def walks(urls, since):
+    """url -> walk(), at most 32 relays at a time."""
+    gate = asyncio.Semaphore(32)
+    return dict(zip(urls, await asyncio.gather(*(walk(u, since, gate) for u in urls))))
+
+def ranked(counts):
+    """PUBLISH, then the TOP other relays that serve the most events (at least one), ties by URL."""
+    rest = sorted((u for u in counts if u not in PUBLISH and counts[u][0] > 0), key=lambda u: (-counts[u][0], u))
+    return list(PUBLISH) + rest[:TOP]
+
+async def lists(save):
+    """Steps 1 and 2: DIR/monitors.tsv, DIR/ranking.tsv, DIR/form.txt and DIR/relays.txt."""
+    newest, relays = await monitors()
+    orders = [timeout_order(e["tags"]) for e in newest.values()]
+    freqs = sorted(f for f in (frequency(e["tags"]) for e in newest.values()) if f)
+    save("monitors.tsv", ("%s\t%d\t%s\t%s" % (k, e["created_at"], frequency(e["tags"]), timeout_order(e["tags"])) for k, e in sorted(newest.items())))
+    print("monitors %d: timeout %s; frequency s p50 %s min %s max %s (%d with a value)" % (
+        len(newest), ", ".join("%s %d" % (o, orders.count(o)) for o in ("check", "ms", "bare", "mixed", "other", "none")),
+        statistics.median(freqs) if freqs else "-", freqs[0] if freqs else "-", freqs[-1] if freqs else "-", len(freqs)))
+    since = int(time.time()) - 86400
+    counts, feed = await walks(list(START), since), {}
+    if not all(c[0] for c in counts.values()):
+        sys.exit("a START relay serves no 30166: the feed is not complete (the network of this host, or the relay)")
+    for c in counts.values():
+        for d, (keys, nips) in c[3].items():
+            r = feed.setdefault(d, [set(), 0])
+            r[0], r[1] = r[0] | keys, max(r[1], nips)
+    up = {d for d in feed if len(feed[d][0]) >= 2}
+    counts.update(await walks(sorted((set(PUBLISH) | relays | up) - set(START)), since))
+    save("ranking.tsv", ("%s\t%d\t%d\t%s" % ((u,) + counts[u][:3]) for u in sorted(counts, key=lambda u: (-counts[u][0], u))))
+    urls = ranked(counts)
+    save("form.txt", sorted((d for d in up - set(urls) if feed[d][1] >= FORM_N), key=lambda d: (feed[d][1], d))[:FORM_TRIES])
+    save("relays.txt", urls)
+    print("feed relays %d, with rtt-open from 2 keys %d; candidates %d: no answer %d, with 30166 of the last 24 h %d; list %d" % (
+        len(feed), len(up), len(counts), sum(c[2] == "fault" for c in counts.values()), sum(c[0] > 0 for c in counts.values()), len(urls)))
+
+# --- 3. check ------------------------------------------------------------------------------------------------------
+def nip11(url):
+    """The NIP-11 document: (raw text, parsed object), or None when the answer is not a JSON object of at most 16 KiB."""
+    q = urllib.request.Request("http" + url[2:], headers={"Accept": "application/nostr+json", "User-Agent": AGENT})
+    try:
+        with urllib.request.urlopen(q, timeout=TIMEOUT) as r:
+            raw = r.read(16385)
+        doc = json.loads(raw)
+        return (raw.decode(), doc) if len(raw) <= 16384 and isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return None
+
+async def check(url):
+    """One check of a relay: None when it does not open, else the facts of the builder (times in ms and Unix s)."""
+    sock = None
+    try:
+        sock = await Conn().open(url)
+        c = {"url": url, "at": int(time.time()), "open_ms": sock.open_ms, "first_ms": None, "eose_ms": None, "auth": False}
+        t0 = time.monotonic()
+        sock.send(json.dumps(["REQ", "r", {"limit": 1}]))
+        async for m in messages(sock, TIMEOUT):
+            if m[0] == "AUTH":
+                c["auth"] = True
+            elif m[0] == "EVENT" and c["first_ms"] is None:
+                c["first_ms"] = ms(t0)
+            elif m[0] in ("EOSE", "CLOSED"):
+                c["eose_ms"] = ms(t0) if m[0] == "EOSE" else None
+                break
+    except FAULTS:
+        return None
+    finally:
+        sock and sock.close()
+    c["read_ms"] = c["first_ms"] if c["first_ms"] is not None else c["eose_ms"]
+    c["nip11"], c["nip11_at"] = await asyncio.to_thread(nip11, url), int(time.time())
+    return c
+
+def build(c, sk):
+    """The 30166 of one check, in the tag order of example 1 (docs/spec/nip66.md#examples), signed by sk."""
+    u = urllib.parse.urlsplit(c["url"])
+    tags = [["d", "%s://%s%s" % (u.scheme, u.netloc.lower(), u.path.rstrip("/") or "/")], ["n", "clearnet"], ["rtt-open", str(c["open_ms"])]]
+    if c["read_ms"] is not None:
+        tags.append(["rtt-read", str(c["read_ms"])])
+    raw, doc = c["nip11"] or ("", {})
+    lim = doc.get("limitation") if isinstance(doc.get("limitation"), dict) else {}
+    nips = [n for n in doc.get("supported_nips") or [] if type(n) is int and n >= 0] if isinstance(doc.get("supported_nips"), list) else []
+    tags += [["N", str(n)] for n in list(dict.fromkeys(nips))[:64]]
+    if c["read_ms"] is not None and not c["auth"] and lim.get("auth_required") is False:
+        tags.append(["R", "!auth"])
+    for key, name in (("payment_required", "payment"), ("restricted_writes", "writes")):
+        if type(lim.get(key)) is bool:
+            tags.append(["R", name if lim[key] else "!" + name])
+    if c["nip11"]:
+        pow_bits = lim.get("min_pow_difficulty")
+        tags.append(["R", "pow", str(pow_bits)] if type(pow_bits) is int and pow_bits > 0 else ["R", "!pow"])
+    tags += [["t", t] for t in doc.get("tags") or [] if isinstance(t, str) and t] if isinstance(doc.get("tags"), list) else []
+    langs = [l for l in doc.get("language_tags") or [] if isinstance(l, str) and re.fullmatch("[a-z]{2}", l)] if isinstance(doc.get("language_tags"), list) else []
+    tags += [["L", "ISO-639-1"]] + [["l", l, "ISO-639-1"] for l in langs] if langs else []
+    tags.append(["c", "open", "ok"])
+    if c["read_ms"] is not None:
+        tags.append(["c", "read", "ok"])
+    if c["nip11"]:
+        tags.append(["c", "nip11", "ok", str(c["nip11_at"])])
+    tags += [["c", "http", "ok", str(c["at"])]] + ([["c", "ssl", "ok", str(c["at"])]] if u.scheme == "wss" else []) + [["c", "dns", "ok", str(c["at"])]]
+    tags.append(["expiration", str(c["at"] + 3600)])
+    return event(sk, 30166, raw, tags, c["at"])
+
+def wire(e):
+    return json.dumps(e, separators=(",", ":"), ensure_ascii=False)
+
+def formed(e):
+    """True when the event has the size of example 1: at least FORM_TAGS tags and FORM_BYTES bytes."""
+    return len(e["tags"]) >= FORM_TAGS and len(wire(e).encode()) >= FORM_BYTES
+
+def pick(events):
+    """The first event of the size of example 1, else the largest."""
+    return next((e for e in events if formed(e)), max(events, key=lambda e: len(wire(e).encode())))
+
+# --- 4. send -------------------------------------------------------------------------------------------------------
+def prefix(text):
+    m = re.match(r"([a-z-]+):", text if isinstance(text, str) else "")
+    return m.group(1) if m and m.group(1) in PREFIXES else "none" if not text else "other"
+
+async def send(url, e):
+    """(accepted, reason, the relay's text): the answer to one EVENT. reason: a NIP-01 prefix, none, other, connect
+    (the relay does not open) or no-ok (no OK for the id in TIMEOUT s)."""
+    sock = None
+    try:
+        sock = await Conn().open(url)
+    except FAULTS:
+        return False, "connect", ""
+    try:
+        sock.send(wire(["EVENT", e]))
+        async for m in messages(sock, TIMEOUT):
+            if m[0] == "OK" and len(m) >= 3 and m[1] == e["id"]:
+                text = m[3] if len(m) > 3 else ""
+                return m[2] is True, prefix(text), text
+        return False, "no-ok", ""
+    finally:
+        sock.close()
+
+async def served(url, e):
+    return any(x == e for x in await fetch(url, {"ids": [e["id"]]}))
+
+async def run(out, dry):
+    def save(name, lines):
+        with open(os.path.join(out, name), "w") as f:
+            f.writelines(l + "\n" for l in lines)
+    def load(name):
+        with open(os.path.join(out, name)) as f:
+            return f.read().split()
+    if not os.path.exists(os.path.join(out, "relays.txt")):
+        await lists(save)
+    urls, sk = load("relays.txt"), newkey()
+    checks = [c for c in [await check(u) for u in urls] if c]
+    listed = len(checks)
+    for u in load("form.txt"):
+        if any(formed(build(c, sk)) for c in checks):
+            break
+        checks += [c for c in [await check(u)] if c]
+    if not checks:
+        sys.exit("no relay of the list opens")
+    events = [build(c, sk) for c in checks]
+    save("checks.tsv", ("%s\t%d\t%s\t%s\t%d\t%d" % (c["url"], c["open_ms"], c["first_ms"], c["eose_ms"], len(e["tags"]), len(wire(e).encode()))
+                        for c, e in zip(checks, events)))
+    gaps = sorted(c["eose_ms"] - c["first_ms"] for c in checks if c["first_ms"] is not None and c["eose_ms"] is not None)
+    print("read %d relays of the list checked and %d of the feed for the form, %d with an EVENT and an EOSE: first EVENT to EOSE ms p50 %s max %s" % (
+        listed, len(checks) - listed, len(gaps), statistics.median(gaps) if gaps else "-", gaps[-1] if gaps else "-"))
+    e = pick(events)
+    assert valid(e)
+    print("event %s for %s tags %d bytes %d" % (e["id"], e["tags"][0][1], len(e["tags"]), len(wire(e).encode())))
+    if dry:
+        return
+    save("event.json", [wire(e)])
+    answers = dict(zip(urls, await asyncio.gather(*(send(u, e) for u in urls))))
+    closed = [u for u in urls if answers[u][1] == "connect"]  # nothing went to these: one more try is still "once"
+    if closed:
+        await asyncio.sleep(RETRY_S)
+        answers.update(zip(closed, await asyncio.gather(*(send(u, e) for u in closed))))
+    save("sent.tsv", ("%s\t%s\t%s\t%s" % (u, answers[u][0], answers[u][1], json.dumps(answers[u][2])) for u in urls))
+    back = dict(zip(urls, await asyncio.gather(*(served(u, e) for u in urls))))
+    late = [u for u in urls if answers[u][0] and not back[u]]
+    if late:
+        await asyncio.sleep(RETRY_S)
+        back.update(zip(late, await asyncio.gather(*(served(u, e) for u in late))))
+    save("result.tsv", ("%s\t%s\t%s\t%s" % (u, answers[u][0], answers[u][1], back[u]) for u in urls))
+    for u in urls:
+        ok, why = answers[u][:2]
+        print("relay %s accepted %s%s served %s" % (u, "yes" if ok else "no", "" if ok and why == "none" else " (%s)" % why, "yes" if back[u] else "no"))
+    print("relays %d accepted %d served %d" % (len(urls), sum(answers[u][0] for u in urls), sum(back.values())))
+
+def self_test():
+    def doc(text):
+        return text, json.loads(text)
+    c = {"url": "wss://Relay.Example.com", "at": 1796825112, "open_ms": 187, "first_ms": 243, "eose_ms": 250, "read_ms": 243,
+         "auth": False, "nip11_at": 1796825113,
+         "nip11": doc('{"supported_nips":[1,2,2,"x",40],"tags":["bitcoin"],"language_tags":["en","*"],"limitation":{"auth_required":false,'
+                      '"payment_required":true,"min_pow_difficulty":16}}')}
+    e = build(c, newkey())
+    assert valid(e) and e["kind"] == 30166 and e["created_at"] == 1796825112 and e["content"] == c["nip11"][0]
+    assert e["tags"] == [["d", "wss://relay.example.com/"], ["n", "clearnet"], ["rtt-open", "187"], ["rtt-read", "243"],
+                         ["N", "1"], ["N", "2"], ["N", "40"], ["R", "!auth"], ["R", "payment"], ["R", "pow", "16"], ["t", "bitcoin"],
+                         ["L", "ISO-639-1"], ["l", "en", "ISO-639-1"], ["c", "open", "ok"], ["c", "read", "ok"],
+                         ["c", "nip11", "ok", "1796825113"], ["c", "http", "ok", "1796825112"], ["c", "ssl", "ok", "1796825112"],
+                         ["c", "dns", "ok", "1796825112"], ["expiration", "1796828712"]], e["tags"]
+    # A relay with no read answer, an AUTH challenge and no NIP-11: no value tag and no `c` tag of those checks.
+    bare = build(dict(c, url="ws://relay.example.com/inbox/", read_ms=None, auth=True, nip11=None), newkey())
+    assert valid(bare) and bare["content"] == "" and bare["tags"] == [
+        ["d", "ws://relay.example.com/inbox"], ["n", "clearnet"], ["rtt-open", "187"], ["c", "open", "ok"],
+        ["c", "http", "ok", "1796825112"], ["c", "dns", "ok", "1796825112"], ["expiration", "1796828712"]], bare["tags"]
+    assert pick([bare, e]) is e and not formed(e)
+    big = build(dict(c, nip11=doc(json.dumps({"supported_nips": list(range(30)), "description": "x" * 900}))), newkey())
+    assert formed(big) and pick([e, big, bare]) is big
+    assert [timeout_order(t) for t in ([["timeout", "open", "5000"]], [["timeout", "5000", "open"]], [["timeout", "5000"]],
+                                       [["timeout", "open", "5000"], ["timeout", "5000", "read"]], [["c", "open"]], [["timeout", "a", "b"]])] == \
+        ["check", "ms", "bare", "mixed", "none", "other"]
+    assert frequency([["frequency", "3600"]]) == 3600 and frequency([["frequency", "1h"]]) is None and frequency([]) is None
+    assert write_relays([["r", "wss://a.example/"], ["r", "wss://b.example", "read"], ["r", "wss://c.example/x", "write"],
+                         ["r", "wss://d.example/<script>"], ["r", "ws://e.example"]]) == {"wss://a.example", "wss://c.example/x"}
+    counts = dict({"wss://r%02d.example" % i: (i, 1, "all", {}) for i in range(30)}, **{PUBLISH[0]: (0, 0, "fault", {}), PUBLISH[1]: (9, 1, "all", {})})
+    assert ranked(counts) == list(PUBLISH) + ["wss://r%02d.example" % i for i in range(29, 9, -1)]
+    seen = {}
+    for e in ({"pubkey": "a", "tags": [["d", "wss://a.example/"], ["rtt-open", "5"], ["N", "1"], ["N", "2"]]},
+              {"pubkey": "b", "tags": [["d", "wss://a.example"], ["N", "1"]]}, {"pubkey": "c", "tags": [["d", "wss://x.example/<b>"], ["rtt-open", "1"]]},
+              {"pubkey": "d", "tags": "x"}, {"pubkey": "e", "tags": [["d"], [1, 2], ["d", "wss://b.example"], ["rtt-open", "7"]]}):
+        note(seen, e)
+    assert seen == {"wss://a.example": [{"a"}, 2], "wss://b.example": [{"e"}, 0]}, seen
+    assert [prefix(t) for t in ("blocked: no", "", "Blocked: x", "<b>: x", None)] == ["blocked", "none", "other", "other", "none"]
+    print("self-test ok: the builder (full, bare, the size of example 1), the timeout orders, the write relays, the feed notes, the ranking, the prefixes")
+
+def main():
+    ap = argparse.ArgumentParser(usage="%(prog)s --out DIR [--dry] | self-test")
+    ap.add_argument("cmd", nargs="?", choices=["self-test"])
+    ap.add_argument("--out")
+    ap.add_argument("--dry", action="store_true")
+    opt = ap.parse_args()
+    if opt.cmd:
+        return self_test()
+    if not opt.out:
+        ap.error("--out DIR is required")
+    os.makedirs(opt.out, exist_ok=True)
+    if os.path.exists(os.path.join(opt.out, "sent.tsv")):
+        sys.exit("%s holds a result: the event goes to each relay once" % opt.out)
+    asyncio.run(run(opt.out, opt.dry))
+
+if __name__ == "__main__":
+    main()
