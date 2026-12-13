@@ -12,8 +12,9 @@ since its last result and origin/dev moved since then, its REQUIRES path exists 
 changed since its last result. Memory: a job needs MEM_KB for its own processes plus STACK_KB[job] for the containers
 it starts (their compose limits). It starts only when the host has that much available (MemAvailable of /proc/meminfo);
 else it stays queued, the runner stops, and the next "start" tries again ("late" reports a job that waits over twice
-its cadence). While it runs, .git/longrun/hold holds "<job> <KB>": tools/profile lowers the workers by the full-gate
-slots that the job takes. The runner takes the oldest queued job, runs it in a clean checkout of origin/dev
+its cadence). While it runs, .git/longrun/hold holds "<job> <KB> <pid of the runner>": tools/profile lowers the workers
+by the full-gate slots that the job takes, and "start" does not queue that job again while that pid is alive (a job
+with no result line is due, and its result line comes only at its end). The runner takes the oldest queued job, runs it in a clean checkout of origin/dev
 under "nice -n 19" and "taskset -c CPUS" when taskset exists (nice does not reach the containers of a job, which are
 children of dockerd: their compose files set the same cpuset), with LONGRUN_BASE = the commit of the job's last ok
 result (else the first commit), TIMEOUT and a memory bound of
@@ -108,11 +109,25 @@ def exists(head, path):
 def changed(head, since, paths):
     return subprocess.run(["git", "diff", "--quiet", since, head, "--", *paths], cwd=ROOT, capture_output=True).returncode != 0
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # a process of another user has this pid
+        pass
+    return True
+
+def running():
+    """The job of the hold file while its runner is alive, else None: a runner that died loses its job."""
+    f = (lines("hold") or [""])[0].split()
+    return f[0] if len(f) >= 3 and f[2].isdigit() and alive(int(f[2])) else None
+
 def due(jobs, head, at):
     """The jobs whose command exists in head, whose cadence has passed since their last result, whose last result is
-    not of this commit, and one of whose PATHS changed since that result."""
-    done = last(jobs)
-    ready = [j for j in jobs if j not in REQUIRES or exists(head, REQUIRES[j])]
+    not of this commit, and one of whose PATHS changed since that result; never the job that runs now."""
+    done, held = last(jobs), running()
+    ready = [j for j in jobs if j != held and (j not in REQUIRES or exists(head, REQUIRES[j]))]
     return [j for j in ready if j not in done or
             (at - parse(done[j][0]) >= datetime.timedelta(hours=jobs[j][2]) and not done[j][-1].endswith("=" + head)
              and (j not in PATHS or changed(head, done[j][-1].split("=", 1)[1], PATHS[j])))]
@@ -154,7 +169,7 @@ def run_one(job, jobs, gh="gh"):
         return "waiting"
     hold = os.path.join(home(), "hold")
     with open(hold, "w") as f:
-        f.write("%s %d\n" % (job, need(job)))
+        f.write("%s %d %d\n" % (job, need(job), os.getpid()))
     rest = [l for l in lines("queue") if l.split()[1] != job]  # it leaves the queue when it starts: "late" is a wait
     with open(os.path.join(home(), "queue"), "w") as f:
         f.write("".join(l + "\n" for l in rest))
@@ -248,6 +263,17 @@ def self_test():
         assert calls.count("issue create --title longrun/soak failed") == 1 and "longrun/crash failed" in calls and "fuzz" not in calls, calls
         head = git("rev-parse", "HEAD")
         assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == ["slow"], "ran within its cadence: not due"
+        print("--- a job with no result yet that runs now is not due; when its runner died, it is due again")
+        hold = os.path.join(home(), "hold")
+        with open(hold, "w") as f:
+            f.write("slow 5 %d\n" % os.getpid())  # this process is alive: the runner of slow
+        assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == [], "slow runs now: start does not queue it again"
+        dead = subprocess.Popen(["true"])
+        dead.wait()  # a reaped child: its pid names no process
+        with open(hold, "w") as f:
+            f.write("slow 5 %d\n" % dead.pid)
+        assert due(jobs, head, t0 + datetime.timedelta(hours=1)) == ["slow"], "its runner died: slow is due again"
+        os.remove(hold)
         print("--- memory: a job whose stack is not free waits in the queue; the hold file names it while it runs")
         saved_available, STACK_KB = available, {"big": 50}
         big = {"big": ("cat %s" % os.path.join(home(), "hold"), r"big (\d+)", 24)}
@@ -309,7 +335,7 @@ def self_test():
         STUDY = {"dens": 523}
         assert run_one("dens", {"dens": ("echo rows 9", r"rows (\d+)", 1)}, fake) == "ok"
         assert "issue edit 523 --remove-label blocked" in calls() and "issue comment 523 --body Measurement done" in calls(), calls()
-    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, late, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study")
+    print("self-test ok: ok, empty, failed, timeout per job, queue once, due, not the running job, late, REQUIRES, PATHS, LONGRUN_BASE, leave at start, mutants, study")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
