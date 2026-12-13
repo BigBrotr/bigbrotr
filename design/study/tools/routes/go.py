@@ -102,7 +102,7 @@ def relay_unknown_body():
             + W.block("next", "Ways forward", W.marks([
                 ("·", ['Check the address: the same host as <span class="url"><span>wss://</span><span class="h">relay.example.com</span></span> '
                        "is not known either."]),
-                ("·", ["If you run this installation, add the relay on the host. This page changes nothing."])])
+                ("·", ["To collect this relay, the operator of this installation adds it on the host. This page changes nothing."])])
                 + f'<p class="ways">On the host:<code>bigbrotr relay add {canon}</code></p>')
             + ER.problem({"type": "/docs/problems#not-found", "title": "Not known here: no relay with this address in the registry", "status": 404,
                           "detail": f"no relay or alias {canon}", "fix": [f"bigbrotr relay add {canon}"]},
