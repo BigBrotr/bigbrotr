@@ -114,6 +114,7 @@ pub(crate) fn splitmix64(state: &mut u64) -> u64 {
 mod tests {
     use std::collections::HashSet;
 
+    use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::verify::{Reject, admit};
     use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId};
 
@@ -121,12 +122,15 @@ mod tests {
 
     /// The full admission of core: id and Schnorr signature.
     fn admitted(e: &Event) -> Result<(), Reject> {
+        let raw = e.to_json();
+        let len = u64::try_from(raw.len()).unwrap();
         let r = Received {
             relay: RelayId(0),
             session: SessionId(0),
             method: Method::Req,
-            raw: e.to_json().into(),
+            raw: raw.into(),
             recv_ms: 0,
+            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
         };
         admit(&r, &KindPolicy::all(Level::Full), 1 << 20, |_| None).map(|_| ())
     }

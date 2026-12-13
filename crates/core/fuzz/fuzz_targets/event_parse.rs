@@ -3,6 +3,7 @@
 //! refused. `admit` runs on the same bytes: the whole chain, Schnorr check included.
 #![no_main]
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Reject, admit};
 use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId, SessionId, parse};
 use libfuzzer_sys::fuzz_target;
@@ -21,6 +22,9 @@ fuzz_target!(|data: &[u8]| {
         twice.extend_from_slice(format!(",\"kind\":{}}}", event.kind.0).as_bytes());
         assert_eq!(parse(&twice), Err(Reject::DuplicateKey));
     }
-    let received = Received { relay: RelayId(1), session: SessionId(1), method: Method::Live, raw: data.to_vec().into(), recv_ms: 0 };
+    let len = u64::try_from(data.len()).expect("a usize fits in u64");
+    let permit = Pool::new(len, 0, 0).try_take(PoolKind::Live, len).expect("a pool of the message size");
+    let received =
+        Received { relay: RelayId(1), session: SessionId(1), method: Method::Live, raw: data.to_vec().into(), recv_ms: 0, permit };
     let _ = admit(&received, &KindPolicy::all(Level::Full), 512 * 1024, |_| None);
 });

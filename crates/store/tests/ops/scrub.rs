@@ -6,6 +6,7 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, Kind, KindPolicy, Level, Method, Received, SessionId};
@@ -68,12 +69,15 @@ async fn through_chain_at(db: &TempDb, events: &[Event], policy: Option<&KindPol
         let admitted = match policy {
             None => copy(e, relay, 1_796_860_000_000),
             Some(policy) => {
+                let raw = e.to_json();
+                let len = u64::try_from(raw.len()).unwrap();
                 let r = Received {
                     relay,
                     session: SessionId(1),
                     method: Method::Req,
-                    raw: e.to_json().into(),
+                    raw: raw.into(),
                     recv_ms: 1_796_860_000_000,
+                    permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
                 };
                 admit(&r, policy, 1 << 20, |_| None).unwrap()
             }

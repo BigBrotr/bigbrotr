@@ -874,6 +874,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             method: s.method,
             raw,
             recv_ms,
+            permit,
         };
         let admitted = s.admit(&r, &self.ctx.shared.limits);
         if matches!(admitted, Ok(Some(_))) {
@@ -883,7 +884,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.last_frame_ms = recv_ms;
         match admitted {
             Ok(Some(copy)) => {
-                self.ctx.report(Report::Copy { copy, permit }).await;
+                self.ctx
+                    .report(Report::Copy {
+                        copy,
+                        permit: r.permit,
+                    })
+                    .await;
                 None
             }
             Ok(None) => None,
