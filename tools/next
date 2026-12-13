@@ -10,11 +10,12 @@ tools/project.json and the login of gh; the title of an issue by another author 
 Lines of the issue body: "Depends on: #N, #M"; "Lane: <name>, <name>" (no line: no lane); "Locks: <name>, <name>".
 A lane holds up to lane_cap issues at once (tools/profile; default 1, BigBrotr: 2, store-schema 1); a lock holds one.
 An issue whose title starts with "Study:" holds no lane and takes no worker slot: the planner runs it.
-"Replaces: #N" (a line by a trusted author, written by a Plan restructure): while the issue with this line is open,
-the open issue N is no row of the wave. It never starts and is never the bottleneck; the issues that wait for N keep
-waiting, and count as waiting for the replacing issue too. The PR of the replacing issue closes both. Closing N at
-the restructure would make every issue that waits for N ready before the work exists. When the replacing issue is
-closed and N is still open, N is a row again, with its label blocked: the replan line shows it.
+"Replaces: #N" (a whole line of the body, by a trusted author; in a plan file the first line of the body, before
+**Goal.**; a Plan restructure writes it): while the issue with this line is open, the open issue N is no row of the
+wave. It never starts, is never the bottleneck and holds no lane; the issues that wait for N keep waiting, and count
+as waiting for the replacing issue too. The PR of the replacing issue closes both. Closing N at the restructure would
+make every issue that waits for N ready before the work exists. When the replacing issue is closed and N is still
+open, N is a row again, with its label blocked: the replan line shows it.
 
 RED     = a reporter issue: its title ends in " failed" and hosted CI or a trusted login wrote it. First, with or
           without a milestone.
@@ -208,7 +209,7 @@ def deps(body):  # issue numbers on the "Depends on" lines of an issue body
     lines = [l for l in (body or "").splitlines() if re.match(r"\W*depends on\b", l, re.I)]
     return sorted({int(n) for l in lines for n in re.findall(r"#(\d+)", l)})
 
-def replaces(body):  # issue numbers on the "Replaces: #N" line of an issue body (tools/publish-issues writes it)
+def replaces(body):  # issue numbers on a line "Replaces: #N" of an issue body: the whole line, never a sentence
     lines = [l for l in (body or "").splitlines() if re.fullmatch(r"Replaces: *#\d+(, *#\d+)*", l.strip())]
     return sorted({int(n) for l in lines for n in re.findall(r"#(\d+)", l)})
 

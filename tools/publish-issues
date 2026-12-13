@@ -13,9 +13,6 @@ One file per issue, <slug>.md. The header lines come first, then an empty line, 
     Locks: format                   optional
     Depends on: other-slug, #12     optional: a slug of this folder, the number of an issue that exists,
                                     or "*": every other file of the same milestone (the close issue)
-    Replaces: #12                   optional, in a Plan restructure: the open issue whose work this issue does. That
-                                    issue stays open, and tools/next shows no row for it, until the PR of this issue
-                                    closes both: the issues that wait for #12 never see it closed too early
 Checked before any call: the header values, a body of at most 400 words with 3 to 6 boxes (1 to 6 for a
 needs-owner, "Hardening ...", "Close ..." or "Study: ..." issue; a later issue: no box, at most 60 words, no
 milestone but its own Milestone line, no dependency), no cycle,
@@ -23,7 +20,7 @@ open issues plus new issues inside open_issues of tools/profile, and at stakes h
 issue of a lane whose "Critical" cell in ROADMAP.md says yes.
 Order: needs-owner issues first, "*" issues last, each issue after its dependencies. Each milestone that does
 not exist is created first, in stage order (v0.2 < v0.10 < v1.0), with a title only: a milestone has no due date.
-The published body starts with the Lane, Locks, Depends on and Replaces lines: tools/next reads them there.
+The published body starts with the Lane, Locks and Depends on lines: tools/next reads them there.
 A slug becomes #N on the Depends on line, and where the body says "#<slug>". A body that names "#<slug>" (a lower-case
 word after #) with no file of that slug in the folder is refused: GitHub would show it as plain text.
 - A title never stops a run. An issue with the title created after the file's last commit (open or closed) was
@@ -39,7 +36,7 @@ Tested: --self-test, with a fake gh. Not tested: the calls against GitHub.
 """
 import argparse, contextlib, datetime, io, json, os, pathlib, re, subprocess, sys, tempfile
 
-HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Locks", "Depends on", "Replaces")
+HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Locks", "Depends on")
 TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "correctness", "later")
 SLUG = re.compile(r"(?<![\w/.#&`])#([a-z][\w-]*)")  # "#slug" in a body; not a path anchor (docs/x.md#a), code (`#a`) or "#12"
 
@@ -91,7 +88,6 @@ def check(issues, lanes, critical=()):
         bad += ["label %r is not one of %s" % (l, ", ".join(LABELS)) for l in split(head.get("Labels")) if l not in LABELS]
         bad += ["lane %r is not in ROADMAP.md" % l for l in split(head.get("Lane")) if lanes and l not in lanes]
         bad += ["%d words; the limit is 400" % words] * (words > 400)
-        bad += ["Replaces %r is not a list of issue numbers (#12)" % r for r in [head.get("Replaces")] if r and not re.fullmatch(r"#\d+(, *#\d+)*", r)]
         bad += ["#%s names no file of this folder: write its issue number" % r for r in bad_refs]
         bad += ["lane %r is critical (stakes high): add the label critical" % l for l in split(head.get("Lane"))
                 if l in critical and "critical" not in split(head.get("Labels"))]
@@ -137,8 +133,6 @@ def body(issue, number):
     top = ["%s: %s" % (key, issue["head"][key]) for key in ("Lane", "Locks") if issue["head"].get(key)]
     if issue["deps"]:
         top.append("Depends on: " + ", ".join(d if d.startswith("#") else "#%d" % number[d] for d in issue["deps"]))
-    if issue["head"].get("Replaces"):
-        top.append("Replaces: " + issue["head"]["Replaces"])
     text = re.sub(r"(?<![\w/.])#([A-Za-z0-9][\w-]*)", lambda m: "#%d" % number[m.group(1)] if m.group(1) in number else m.group(0), issue["body"])
     return "\n".join(top + [""] * bool(top) + [text]) + "\n"
 
@@ -221,7 +215,7 @@ def self_test():
     boxes = box + "- [ ] `y` exits 0\n- [ ] `z` exits 0\n"
     files = {"b-reader": "Title: Reader\nType: Task\nLane: io\nDepends on: a-format, old, #3\n\n**Goal.** Read. See #a-format and #3, not docs/spec.md#a-format." + boxes,
              "a-format": "Title: Format\nType: Feature\nLabels: critical\nMilestone: v0.10\nLocks: format\n\n**Goal.** Write." + boxes,
-             "d-later": "Title: Later stage\nMilestone: v0.2\nLane: io\nReplaces: #7\n\n**Goal.** Next." + boxes,
+             "d-later": "Title: Later stage\nMilestone: v0.2\nLane: io\n\n**Goal.** Next." + boxes,
              "old": "Title: Old one\nLane: io\n\nBody." + boxes,
              "c-board": "Title: Flash the board\nLabels: needs-owner\n\nDo." + box,
              "close": "Title: Close v0.1\nLabels: needs-owner\nLocks: plan\nDepends on: *\n\nClose." + box,
@@ -245,7 +239,6 @@ def self_test():
         idea = next(c for c in calls if c[:2] == ("issue", "create") and "An idea" in c)
         assert "--milestone" not in idea and idea[-2:] == ("--label", "later"), idea  # a later issue: no milestone
         assert made[2] == "Lane: io\nDepends on: #22, #7, #3\n\n**Goal.** Read. See #22 and #3, not docs/spec.md#a-format." + boxes, made[2]
-        assert made[3] == "Lane: io\nReplaces: #7\n\n**Goal.** Next." + boxes, made[3]  # tools/next reads the line: #7 is no row while this issue is open
         created = [c[2:] for c in calls if c[0] == "api" and len(c) > 2]
         assert created == [("-f", "title=v0.1"), ("-f", "title=v0.2"), ("-f", "title=v0.10")], "stage order, no due date: %s" % created
         create = next(c for c in calls if c[:2] == ("issue", "create") and "Format" in c)
@@ -260,12 +253,12 @@ def self_test():
             assert "1 open issues + 6 new = 7" in str(error), error
         opt.cap = 7
         try:
-            check([{"slug": "x", "head": {"Title": "X", "Type": "Epic", "Labels": "big", "Lane": "moon", "Replaces": "old-slug"}, "body": "no box"},
+            check([{"slug": "x", "head": {"Title": "X", "Type": "Epic", "Labels": "big", "Lane": "moon"}, "body": "no box"},
                    {"slug": "y", "head": {"Title": "Y"}, "body": box}, {"slug": "w", "head": {"Title": "W", "Labels": "later"}, "body": box}, {"slug": "z", "head": {"Title": "Hardening v0.1: io", "Lane": "io"}, "body": box}],
                   ["io"], lanes_of("## Lanes\n| Lane | Paths | Owns | Critical |\n|---|---|---|---|\n| io | x | none | yes |\n| ui | y | none | no |\n", True))
             raise AssertionError("no refusal")
         except SystemExit as error:
-            assert all(w in str(error) for w in ("Epic", "big", "moon", "Replaces 'old-slug' is not a list of issue numbers", "0 boxes; this issue has 3 to 6", "y: 1 boxes", "z: lane 'io' is critical", "w: a later issue has no box")), error
+            assert all(w in str(error) for w in ("Epic", "big", "moon", "0 boxes; this issue has 3 to 6", "y: 1 boxes", "z: lane 'io' is critical", "w: a later issue has no box")), error
     print("--- a title match never stops a run: an open one is skipped, a closed one is a new issue with a line, one published")
     print("    from this file (created after its commit) is skipped, open or closed")
     listed[:] = [{"number": 7, "title": "Old one", "state": "OPEN", "createdAt": "2026-01-01T00:00:00Z"},
