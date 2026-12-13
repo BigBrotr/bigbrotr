@@ -618,7 +618,7 @@ def report(runs, bots=None):
         times = [r["t"] for r in run.values()]
         lines.append("run %d: %s to %s, endpoints %d, connections %d; a second chance for %d endpoints, %d of them answered" % (
             n, stamp(min(times)) if times else "-", stamp(max(times)) if times else "-", len(run), sum(r["opens"] for r in run.values()),
-            sum("first" in r for r in run.values()), sum("first" in r and host_behaviour(r) != "down" for r in run.values())))
+            sum("first" in r for r in run.values()), sum("first" in r and host_behaviour(r) not in ("down", "not_measured") for r in run.values())))
         lines.append("step 1 run %d: %s" % (n, count(host_behaviour(r) for r in run.values())))
         lines.append("  down, by reason: %s" % count(r.get("fail") or r["step1"]["fail"] for r in run.values() if host_behaviour(r) == "down"))
         routes = [r["step1"] for r in run.values() if host_behaviour(r) == "routes"]
@@ -918,6 +918,9 @@ def self_test():
         assert "step 1 run 1: catch-all %d, not_measured %d" % (50 - bad, bad) in text and "  down, by reason: none" in text, text
         assert "not measured run 1: %d of 50 endpoints, a local fault" % bad in text, text
         assert any(line.startswith("NOT VALID") for line in text) != valid, (bad, text)
+    # A local fault again after the second chance is not an answer.
+    text = report([{"wss://l.example": dict(local(0), ep="wss://l.example", first="local")}, {}])
+    assert any(line.endswith("a second chance for 1 endpoints, 0 of them answered") for line in text), text
     data = b"x" * 70000
     for body in (b"", b"hello", b"y" * 300, data):
         f = frame(body)
