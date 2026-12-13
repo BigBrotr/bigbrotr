@@ -10,13 +10,12 @@ Milestone: v0.1
 **Design.** After PR #1023 is merged: in the paragraph "A restructure", replace the text from "the body has" to "`open_issues`." with:
 
 ```
-an issue that open issues wait for stays open: its new file has the line
-`Replaces: #N` first in its body, and the PR of that issue closes both; the
-body has `Closes #N` only for a replaced issue that no open issue waits for;
-inside `open_issues`.
+a replaced issue that open issues wait for stays open: its new file starts
+its body with `Replaces: #N`; the PR body has `Closes #N` for each other
+one; inside `open_issues`.
 ```
 
-Then `tools/profile --apply` if the front matter changed, and commit to `dev` through a PR that the owner trains (`tools/merge-train --owner <PR>`).
+The file has 888 words of 900 today: this text is 31 words for 20. Commit to `dev` through a PR that the owner trains (`tools/merge-train --owner <PR>`).
 
 **Acceptance**
 - [ ] `grep -c 'Replaces: #N' .claude/agents/planner.md` prints `1`, and `tools/profile --check` passes (the word cap of an agent file)
