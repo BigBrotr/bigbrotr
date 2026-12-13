@@ -350,6 +350,135 @@ def sheet_rules(path, body):
     return [f"{shown(path)}: {p} is not from the tokens" for p in sorted(set(problems))]
 
 
+def source_texts(text):
+    """The words of each source line (div.src), with its nested parts."""
+    from html.parser import HTMLParser
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.out = 0, []
+
+        def handle_starttag(self, tag, attrs):
+            if self.depth:
+                self.depth += tag == "div"
+            elif tag == "div" and "src" in (dict(attrs).get("class") or "").split():
+                self.depth = 1
+                self.out.append("")
+
+        def handle_endtag(self, tag):
+            if self.depth and tag == "div":
+                self.depth -= 1
+
+        def handle_data(self, data):
+            if self.depth:
+                self.out[-1] += data
+
+    p = P()
+    p.feed(text)
+    return [re.sub(r"\s+", " ", s) for s in p.out]
+
+
+def product_rules(text):
+    """The classes of defects that reviews found on more than one page: each is a check, so it cannot return."""
+    problems = []
+    # one version per page: the context line, the footer and the cite name the release that brings the route
+    versions = set(re.findall(r'BigBrotr <span class="d">([0-9.]+)</span>', text)) \
+        | set(re.findall(r"bigbrotr ([0-9]+\.[0-9]+\.[0-9]+) ·", text))
+    if len(versions) != 1:
+        problems.append(f"the page names the versions {sorted(versions)}: one release per page")
+    # a link goes somewhere
+    if 'href="#"' in text:
+        problems.append('a link to "#": a link names the page or the document it opens')
+    # a source line gives its SQL, or one reason why there is none
+    for s in source_texts(text):
+        if s.count("no SQL") > 1:
+            problems.append(f"a source line says \"no SQL\" twice: {s.strip()[:80]}")
+    return problems
+
+
+def top_level(text):
+    """The elements right under <body>: (tag, attributes)."""
+    from html.parser import HTMLParser
+    void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.out, self.body = 0, [], False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "body":
+                self.body = True
+                return
+            if not self.body or tag in void:
+                if self.body and self.depth == 0 and tag in void:
+                    self.out.append((tag, dict(attrs)))
+                return
+            if self.depth == 0:
+                self.out.append((tag, dict(attrs)))
+            self.depth += 1
+
+        def handle_startendtag(self, tag, attrs):
+            if self.body and self.depth == 0:
+                self.out.append((tag, dict(attrs)))
+
+        def handle_endtag(self, tag):
+            if tag == "body":
+                self.body = False
+            elif self.body and tag not in void:
+                self.depth -= 1
+
+    p = P()
+    p.feed(text)
+    return p.out
+
+
+def access_rules(text):
+    """What a script can check of accessibility on a product page (axe-core found each of these on the pages)."""
+    problems = []
+    body = re.sub(r"<pre\b.*?</pre>|<svg\b.*?</svg>", "", text, flags=re.S)
+    if len(re.findall(r"<main\b", body)) != 1:
+        problems.append("not exactly one main landmark")
+    if not re.search(r'<a class="skip" href="#main">', body) or 'id="main"' not in body:
+        problems.append("no skip link to #main")
+    last = 0
+    for lvl in (int(h) for h in re.findall(r"<h([1-6])\b", body)):
+        if last and lvl > last + 1:
+            problems.append(f"a heading h{lvl} after h{last}: a level is skipped")
+            break
+        last = lvl
+    if len(re.findall(r"<h1\b", body)) != 1:
+        problems.append("not exactly one h1")
+    for tag in re.findall(r"<(?:nav|form)\b[^>]*>", body):
+        if ("<nav" in tag or 'role="search"' in tag) and "aria-label" not in tag:
+            problems.append(f"a landmark with no name: {tag[:60]}")
+    names = re.findall(r'<(?:nav|form)\b[^>]*aria-label="([^"]+)"', body)
+    if len(names) != len(set(names)):
+        problems.append(f"two landmarks with one name: {sorted(n for n in set(names) if names.count(n) > 1)}")
+    for tag in re.findall(r'<(?:pre|div) class="(?:code|term|scroll-x)\b[^>]*>', text):
+        if "tabindex" not in tag:
+            problems.append(f"a box that scrolls sideways takes no keyboard focus: {tag[:60]}")
+    depth = 0
+    for m in re.finditer(r"<svg\b[^>]*>|</svg>", text):
+        tag = m.group(0)
+        if tag == "</svg>":
+            depth -= 1
+            continue
+        if depth == 0 and not re.search(r'aria-hidden="true"|aria-label|role="presentation"', tag):
+            problems.append(f"a picture with no text alternative: {tag[:60]}")
+        depth += 1
+    for tag, attrs in top_level(text):
+        ok = (tag in ("header", "main", "footer", "nav", "script") or (tag == "a" and attrs.get("class") == "skip")
+              or (tag == "section" and "aria-label" in attrs) or attrs.get("aria-hidden") == "true")
+        if not ok:
+            problems.append(f"content outside the landmarks: a <{tag} class={attrs.get('class')!r}> in the body")
+    for tag in re.findall(r"<img\b[^>]*>", text):
+        if "alt=" not in tag:
+            problems.append(f"an image with no alt: {tag[:60]}")
+    return problems
+
+
 def page_rules(page, text):
     """What every page has."""
     problems = []
@@ -375,6 +504,9 @@ def page_rules(page, text):
             problems.append(f"a product page links the one product stylesheet, not {sheets}")
         if "Specimen: every number on this page is a mockup." not in text:
             problems.append("the footer does not say that the page is a specimen")
+        if page.name not in routes.DOCS:
+            problems += product_rules(text)
+        problems += access_rules(text)
     return problems + term_pictures(page, text) + signs.lint(text)
 
 
@@ -462,9 +594,14 @@ def main(check_only):
     product_pages = routes.all_pages()
     web_page = STUDY / "web.html"
     files[web_page] = catalogue.fill(files.get(web_page) or web_page.read_text(), product_pages)
+    failures += web.PROBLEMS
     for p in product_pages:
         path = STUDY / "product" / p.file
         text, unknown = charts.render_page(web.render(p), product=True)
+        text = web.keyboard_scroll(text)
+        # an answer that is not 200 says its status and its problem type where the visitor reads it
+        if p.status >= 400 and not re.search(rf"HTTP\s*(?:<[^>]+>\s*)*{p.status}\b", text):
+            failures.append(f"product/{p.file}: status {p.status}, but the page has no line \"HTTP {p.status}\"")
         if unknown:
             failures.append(f"product/{p.file}: unknown charts {unknown}")
         files[path] = text

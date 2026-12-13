@@ -47,7 +47,7 @@
 
   <section class="sec" id="three"><h2><span class="n">1</span>One transcript, three ways</h2>
   <p class="lede"><code>bigbrotr event</code> with <code>--absence</code> is the command that says most plainly what BigBrotr saw, and what it can prove it did not see. Here it is three times, from one file: <code>tools/sessions/event-absence.txt</code>. Read the second picture: no state is lost without colour, because each mark has its word beside it. Read the third: no column moves, because each fallback takes the cells of its mark.</p>
-  <div class="ex"><div><div class="tw"><div class="label"><b>Colour and Unicode</b><span class="c"><!-- cols:event-absence:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:event-absence:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr event \
+  <div class="ex"><div><div class="tw"><div class="label"><b>Colour and Unicode</b><span class="c"><!-- cols:event-absence:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:event-absence:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 --absence
 <b>kind 1</b> <span class="dim">·</span> created 2027-06-03 09:11:40 UTC <span class="dim">·</span> level full <span class="dim">·</span> id <span class="ok">✓</span> signature <span class="ok">✓</span>
 id       5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
@@ -74,7 +74,7 @@ id       5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
       </table>
       <p class="cap">Colour and marks are decided apart, so a fourth way exists: colour with ASCII marks. Each stream is decided on its own: data piped from stdout loses its colour while messages on stderr keep theirs. <code>--color always</code> keeps colour in a pipe, for example into <code>less -R</code>.</p>
   </div></div>
-  <div class="ex"><div><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:event-absence:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:event-absence:plain --><pre class="term cols-80 l80">$ bigbrotr event \
+  <div class="ex"><div><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:event-absence:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:event-absence:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 --absence
 kind 1 · created 2027-06-03 09:11:40 UTC · level full · id ✓ signature ✓
 id       5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
@@ -95,7 +95,7 @@ unknown on 2,085 relays · not asked 2,071 · refused 9 · not provable 5
         <li>This is the form for <code>NO_COLOR</code>, for a pager without <code>-R</code>, and for a terminal with a theme where a colour is weak (<a href="#colour">5.1</a>).</li>
       </ul>
   </div></div>
-  <div class="ex"><div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:event-absence:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:event-absence:ascii --><pre class="term cols-80 l80">$ bigbrotr event \
+  <div class="ex"><div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:event-absence:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:event-absence:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 --absence
 kind 1 | created 2027-06-03 09:11:40 UTC | level full | id + signature +
 id       5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
@@ -121,7 +121,7 @@ unknown on 2,085 relays | not asked 2,071 | refused 9 | not provable 5
 
   <section class="sec" id="sessions"><h2><span class="n">2</span>The sessions</h2>
   <p class="lede">One session for each thing an operator does, in the order an operator meets them. All figures belong to one installation: BigBrotr 0.6.0 on one host, started <code>2027-05-12</code>, looked at on <code>2027-06-03</code> at <code>09:14:03 UTC</code>. Every number is a mockup unless it is marked measured. Open <em>Two more ways</em> under a picture to see it with no colour and in ASCII.</p>
-  <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status</code></b><span class="c"><!-- cols:status:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:status:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr status
+  <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status</code></b><span class="c"><!-- cols:status:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:status:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr status
 verdict   warn <span class="dim">·</span> ClockOffset: the host clock is 140 ms off
           fix: timedatectl status
 setup     heartbeat off
@@ -138,7 +138,7 @@ maintain  <span class="ok">●</span> idle      next: backup in 2 h 10 min
 disk      0.3 TB used <span class="dim">·</span> 2.2 TB free on ./data
           history guard at 52 GB free: about 6 years at +10.4 GB/day
 alerts    ClockOffset since 08:51 <span class="dim">·</span> fix: timedatectl status
-notify    on <span class="dim">·</span> heartbeat off</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:status:plain --><pre class="term cols-80 l77">$ bigbrotr status
+notify    on <span class="dim">·</span> heartbeat off</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:status:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
 verdict   warn · ClockOffset: the host clock is 140 ms off
           fix: timedatectl status
 setup     heartbeat off
@@ -155,7 +155,7 @@ maintain  ● idle      next: backup in 2 h 10 min
 disk      0.3 TB used · 2.2 TB free on ./data
           history guard at 52 GB free: about 6 years at +10.4 GB/day
 alerts    ClockOffset since 08:51 · fix: timedatectl status
-notify    on · heartbeat off</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:status:ascii --><pre class="term cols-80 l77">$ bigbrotr status
+notify    on · heartbeat off</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:status:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
 verdict   warn | ClockOffset: the host clock is 140 ms off
           fix: timedatectl status
 setup     heartbeat off
@@ -182,7 +182,7 @@ notify    on | heartbeat off</pre><!-- /term --></div></details></div><div class
 <li>An alert is named once, the same name as on the status page, in the notification and in Prometheus (<code>ClockOffset</code>), with its fix.</li>
 <li><code>status</code> exits 0 even with alerts: it worked, and it reports. For pass or fail in a script, use <code>doctor</code>.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status --why disk</code></b><span class="c"><!-- cols:status-why-disk:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr status --why disk
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status --why disk</code></b><span class="c"><!-- cols:status-why-disk:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr status --why disk
 <b>disk</b> <span class="dim">·</span> ./data on /dev/nvme0n1p2 <span class="dim">·</span> 5.6 TB <span class="dim">·</span> 2.2 TB free (39 %)
 
   used by    BigBrotr 0.3 TB <span class="dim">·</span> other data 3.1 TB
@@ -203,7 +203,7 @@ notify    on | heartbeat off</pre><!-- /term --></div></details></div><div class
     bigbrotr prune --before 2026-02 --dry-run
                             what dropping January 2026 frees; deletes nothing
     bigbrotr config check
-                            what a lower level in [collect.kinds] changes</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-why-disk:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:plain --><pre class="term cols-80 l77">$ bigbrotr status --why disk
+                            what a lower level in [collect.kinds] changes</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-why-disk:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status --why disk
 disk · ./data on /dev/nvme0n1p2 · 5.6 TB · 2.2 TB free (39 %)
 
   used by    BigBrotr 0.3 TB · other data 3.1 TB
@@ -224,7 +224,7 @@ disk · ./data on /dev/nvme0n1p2 · 5.6 TB · 2.2 TB free (39 %)
     bigbrotr prune --before 2026-02 --dry-run
                             what dropping January 2026 frees; deletes nothing
     bigbrotr config check
-                            what a lower level in [collect.kinds] changes</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-why-disk:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:ascii --><pre class="term cols-80 l77">$ bigbrotr status --why disk
+                            what a lower level in [collect.kinds] changes</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-why-disk:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status --why disk
 disk | ./data on /dev/nvme0n1p2 | 5.6 TB | 2.2 TB free (39 %)
 
   used by    BigBrotr 0.3 TB | other data 3.1 TB
@@ -253,7 +253,7 @@ disk | ./data on /dev/nvme0n1p2 | 5.6 TB | 2.2 TB free (39 %)
 <li>One sentence answers the fear: nothing is deleted at any step.</li>
 <li>Both ways forward change nothing until the operator decides: a dry run, then a check of the file.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay list</code></b><span class="c"><!-- cols:relay-list:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay list --limit 8
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay list</code></b><span class="c"><!-- cols:relay-list:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr relay list --limit 8
 URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D
 wss://relay.damus.io        active  <span class="ok">●</span> up        nip77    88 ms  52,204,118
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005
@@ -276,7 +276,7 @@ ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> flaky     ni
 ws://oa7lqsaj2xuid5zzzzg6…  active  <span class="ok">●</span> up        paged 3,122 ms     186,450
 <span class="dim">…</span> 37 more
 41 matching <span class="dim">·</span> network tor
-the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:relay-list:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:plain --><pre class="term cols-80 l77">$ bigbrotr relay list --limit 8
+the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:relay-list:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay list --limit 8
 URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D
 wss://relay.damus.io        active  ● up        nip77    88 ms  52,204,118
 wss://nos.lol               active  ● up        nip77   104 ms  48,912,005
@@ -299,7 +299,7 @@ ws://h2kvj72ceuvw75efr6ed…  active  ◐ flaky     nip77 2,604 ms     282,300
 ws://oa7lqsaj2xuid5zzzzg6…  active  ● up        paged 3,122 ms     186,450
 … 37 more
 41 matching · network tor
-the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:relay-list:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:ascii --><pre class="term cols-80 l77">$ bigbrotr relay list --limit 8
+the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:relay-list:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay list --limit 8
 URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D
 wss://relay.damus.io        active  * up        nip77    88 ms  52,204,118
 wss://nos.lol               active  * up        nip77   104 ms  48,912,005
@@ -332,7 +332,7 @@ the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div></d
 <li>The footer gives <code>matching</code> and the counts of the registry, addresses and CDN addresses apart, and the refusals. The next page is a command.</li>
 <li>The second list asks for 4 of the 41 Tor relays. The onion addresses are cut; <code>-q</code> prints them in full.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay show relay.damus.io</code></b><span class="c"><!-- cols:relay-show:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr relay show relay.damus.io
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay show relay.damus.io</code></b><span class="c"><!-- cols:relay-show:colour -->78 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr relay show relay.damus.io
 <b>wss://relay.damus.io</b> <span class="dim">·</span> clearnet <span class="dim">·</span> state active <span class="dim">·</span> health <span class="ok">●</span> up <span class="dim">·</span> class nip77
 discovered  2027-05-12 14:21:07 UTC <span class="dim">·</span> source seed
 aliases     wss://relay.damus.io/ws (its sightings count here)
@@ -363,7 +363,7 @@ sessions <span class="dim">·</span> the last 4 of 1,204 <span class="dim">·</s
     9120612  req     2027-06-03 08:00 → 09:00   09:01  <span class="ok">●</span> ok             71,066
     9119560  req     2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
     9119551  neg     2026-11-03 → 2026-11-04    08:51  <span class="err">○</span> refused_size        0
-  all sessions: bigbrotr relay show relay.damus.io --sessions</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:relay-show:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:plain --><pre class="term cols-80 l80">$ bigbrotr relay show relay.damus.io
+  all sessions: bigbrotr relay show relay.damus.io --sessions</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:relay-show:plain -->78 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr relay show relay.damus.io
 wss://relay.damus.io · clearnet · state active · health ● up · class nip77
 discovered  2027-05-12 14:21:07 UTC · source seed
 aliases     wss://relay.damus.io/ws (its sightings count here)
@@ -394,7 +394,7 @@ sessions · the last 4 of 1,204 · started on 2027-06-03 (UTC)
     9120612  req     2027-06-03 08:00 → 09:00   09:01  ● ok             71,066
     9119560  req     2026-11-03 14:00 → 22:00   08:52  ◐ open            3,118
     9119551  neg     2026-11-03 → 2026-11-04    08:51  ○ refused_size        0
-  all sessions: bigbrotr relay show relay.damus.io --sessions</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:relay-show:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:ascii --><pre class="term cols-80 l80">$ bigbrotr relay show relay.damus.io
+  all sessions: bigbrotr relay show relay.damus.io --sessions</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:relay-show:ascii -->78 of 80 columns<!-- /cols --></span></div><!-- term:relay-show:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr relay show relay.damus.io
 wss://relay.damus.io | clearnet | state active | health * up | class nip77
 discovered  2027-05-12 14:21:07 UTC | source seed
 aliases     wss://relay.damus.io/ws (its sightings count here)
@@ -434,7 +434,7 @@ sessions | the last 4 of 1,204 | started on 2027-06-03 (UTC)
 <li>The last 4 sessions by number, with each status as stored. An <code>open</code> session is in progress: its half lens has no colour. <code>refused_size</code> has the red ring: the relay refused the request.</li>
 <li>The window column is one cell wider than its widest value, so the ASCII arrow <code>-&gt;</code> takes that cell and the columns after it stay in place.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr event 5c8e04b7…</code></b><span class="c"><!-- cols:event:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:event:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr event \
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr event 5c8e04b7…</code></b><span class="c"><!-- cols:event:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:event:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
 <b>kind 1</b> <span class="dim">·</span> created 2027-06-03 09:11:40 UTC <span class="dim">·</span> level full <span class="dim">·</span> id <span class="ok">✓</span> signature <span class="ok">✓</span>
 id       5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
@@ -458,7 +458,7 @@ on 3 of the author's 4 write relays (their kind 10002 at created_at)
 absent   an ok history session covered 09:11:40 without it <span class="dim">·</span> --absence
 unknown  not asked: no ok session covers that time yet
          refused: the relay refused that window
-         not provable: a session exists but cannot prove absence</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:event:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:event:plain --><pre class="term cols-80 l77">$ bigbrotr event \
+         not provable: a session exists but cannot prove absence</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:event:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:event:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
 kind 1 · created 2027-06-03 09:11:40 UTC · level full · id ✓ signature ✓
 id       5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
@@ -482,7 +482,7 @@ of 2,104 collected relays, at 2027-06-03 09:14:03 UTC:
 absent   an ok history session covered 09:11:40 without it · --absence
 unknown  not asked: no ok session covers that time yet
          refused: the relay refused that window
-         not provable: a session exists but cannot prove absence</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:event:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:event:ascii --><pre class="term cols-80 l77">$ bigbrotr event \
+         not provable: a session exists but cannot prove absence</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:event:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:event:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
 kind 1 | created 2027-06-03 09:11:40 UTC | level full | id + signature +
 id       5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
@@ -516,7 +516,7 @@ unknown  not asked: no ok session covers that time yet
 <li>With <code>--absence</code> (section 1) the relays where the event is <code>absent</code> follow, each with the session that proves it and the time it proves it at.</li>
 <li><code>absent</code> needs a history session that ended <code>ok</code> over <code>created_at</code>, or a later audit that found it gone. A live session proves that an event arrived, never that it did not. So a two-minute-old event is mostly unknown (<code>2,085</code> of the <code>2,104</code> collected relays, <code>not_asked</code> for most), and the count falls as the history pass asks.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, valid, then with a warning</b><span class="c"><!-- cols:config-check:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr config check
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, valid, then with a warning</b><span class="c"><!-- cols:config-check:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr config check
 <span class="ok">✓</span> <b>bigbrotr.toml is valid.</b> 14 keys set, 38 from defaults <span class="dim">·</span> hash 3c1f9a02
 
   collect     discovered relays <span class="dim">·</span> clearnet, tor <span class="dim">·</span> since 2026-01-01
@@ -541,7 +541,7 @@ unknown  not asked: no ok session covers that time yet
     bigbrotr prune --kind 30023 --to skip --dry-run
                             what deleting the old rows frees
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l77">$ bigbrotr config check
+0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr config check
 ✓ bigbrotr.toml is valid. 14 keys set, 38 from defaults · hash 3c1f9a02
 
   collect     discovered relays · clearnet, tor · since 2026-01-01
@@ -566,7 +566,7 @@ $ bigbrotr config check
     bigbrotr prune --kind 30023 --to skip --dry-run
                             what deleting the old rows frees
 $ echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l77">$ bigbrotr config check
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr config check
 + bigbrotr.toml is valid. 14 keys set, 38 from defaults | hash 3c1f9a02
 
   collect     discovered relays | clearnet, tor | since 2026-01-01
@@ -598,7 +598,7 @@ $ echo $?
 <li>A change to what is collected is a warning, not an error. The roles still run the old hash until they restart; the warning says so.</li>
 <li>It names the key, the old and new value, what happens to new events and what happens to the rows already stored: nothing. Freeing space is a separate, explicit command.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr init</code>, on a terminal</b><span class="c"><!-- cols:init:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr init
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr init</code>, on a terminal</b><span class="c"><!-- cols:init:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr init
 <b>bigbrotr init 0.6.0</b> <span class="dim">·</span> writes bigbrotr.toml, .env, secrets/, deploy/, data/
 this machine   16 cores <span class="dim">·</span> 64.0 GB RAM, 58.2 GB available <span class="dim">·</span> Docker 27.4
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) <span class="dim">·</span> 3.6 TB free
@@ -639,7 +639,7 @@ same result without questions:
   bigbrotr init --yes
 next:
   ./bigbrotr config check
-  docker compose up -d</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:init:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:plain --><pre class="term cols-80 l77">$ bigbrotr init
+  docker compose up -d</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:init:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr init
 bigbrotr init 0.6.0 · writes bigbrotr.toml, .env, secrets/, deploy/, data/
 this machine   16 cores · 64.0 GB RAM, 58.2 GB available · Docker 27.4
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
@@ -680,7 +680,7 @@ same result without questions:
   bigbrotr init --yes
 next:
   ./bigbrotr config check
-  docker compose up -d</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:init:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:ascii --><pre class="term cols-80 l77">$ bigbrotr init
+  docker compose up -d</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:init:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:init:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr init
 bigbrotr init 0.6.0 | writes bigbrotr.toml, .env, secrets/, deploy/, data/
 this machine   16 cores | 64.0 GB RAM, 58.2 GB available | Docker 27.4
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) | 3.6 TB free
@@ -730,7 +730,7 @@ next:
 <li>Before the files, a summary: what will be collected and what it costs. The disk figure says it is an estimate.</li>
 <li>Each file written is a result line with its figures. The last block is the command for the second install and the next two steps.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr init</code>, without a terminal</b><span class="c"><!-- cols:init-notty:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr init &lt; /dev/null
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr init</code>, without a terminal</b><span class="c"><!-- cols:init-notty:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr init &lt; /dev/null
 <span class="err">✗</span> <b>init asks questions only on a terminal, and stdin is not one.</b>
 
   Ways forward:
@@ -753,7 +753,7 @@ Nothing was written.
     mv bigbrotr.toml bigbrotr.toml.old
                             then run init again
 
-Nothing was written.</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:init-notty:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:plain --><pre class="term cols-80 l77">$ bigbrotr init &lt; /dev/null
+Nothing was written.</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:init-notty:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr init &lt; /dev/null
 ✗ init asks questions only on a terminal, and stdin is not one.
 
   Ways forward:
@@ -776,7 +776,7 @@ $ bigbrotr init --yes
     mv bigbrotr.toml bigbrotr.toml.old
                             then run init again
 
-Nothing was written.</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:init-notty:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:ascii --><pre class="term cols-80 l77">$ bigbrotr init &lt; /dev/null
+Nothing was written.</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:init-notty:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:init-notty:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr init &lt; /dev/null
 x init asks questions only on a terminal, and stdin is not one.
 
   Ways forward:
@@ -806,7 +806,7 @@ Nothing was written.</pre><!-- /term --></div></details></div><div class="notes"
 <li>The flags are the same words as the answers: <code>seeds:100</code>, <code>180d</code>.</li>
 <li>The second run is the scripted form; the third shows that init never overwrites a file.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr doctor</code>, with a problem</b><span class="c"><!-- cols:doctor:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr doctor
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr doctor</code>, with a problem</b><span class="c"><!-- cols:doctor:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr doctor
 <b>bigbrotr 0.4.0</b> <span class="dim">·</span> as of 2027-06-03 09:14:03 UTC <span class="dim">·</span> config 3c1f9a02
 
 <span class="ok">✓</span> engines     ClickHouse 26.8 <span class="dim">·</span> PostgreSQL 18.1 <span class="dim">·</span> 4 users answer
@@ -842,7 +842,7 @@ Nothing was written.</pre><!-- /term --></div></details></div><div class="notes"
     timedatectl timesync-status
                             is the time service in sync?
 <span class="p">$</span> echo $?
-3</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l77">$ bigbrotr doctor
+3</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr doctor
 bigbrotr 0.4.0 · as of 2027-06-03 09:14:03 UTC · config 3c1f9a02
 
 ✓ engines     ClickHouse 26.8 · PostgreSQL 18.1 · 4 users answer
@@ -878,7 +878,7 @@ bigbrotr 0.4.0 · as of 2027-06-03 09:14:03 UTC · config 3c1f9a02
     timedatectl timesync-status
                             is the time service in sync?
 $ echo $?
-3</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l77">$ bigbrotr doctor
+3</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr doctor
 bigbrotr 0.4.0 | as of 2027-06-03 09:14:03 UTC | config 3c1f9a02
 
 + engines     ClickHouse 26.8 | PostgreSQL 18.1 | 4 users answer
@@ -921,7 +921,7 @@ $ echo $?
 <li>A problem says how many, what it means for the record, and a fix that deletes nothing.</li>
 <li><code>doctor</code> changes nothing; that is why it has no closing state line.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr import export</code>, running</b><span class="c"><!-- cols:import:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr import export /srv/exports/bigbrotr-2027-05
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr import export</code>, running</b><span class="c"><!-- cols:import:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr import export /srv/exports/bigbrotr-2027-05
 <b>export</b> <span class="dim">·</span> bigbrotr.export/1 <span class="dim">·</span> written by bigbrotr 0.4.0 <span class="dim">·</span> manifest ok <span class="dim">·</span> 111 GB
 
   holds      167,425,709 events <span class="dim">·</span> 669,702,836 sightings <span class="dim">·</span> 19,286 relay URLs
@@ -936,7 +936,7 @@ $ echo $?
   events      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  42 % <span class="dim">·</span> about 1 h 40 min left        1 h 14 min
               16,020 events/s over 5 min <span class="dim">·</span> credit 0.74 <span class="dim">·</span> live lag 2.2 s (p95)
   sightings   <span class="dim">▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁</span>  after events
-  check       <span class="dim">▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁</span></pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import:plain --><pre class="term cols-80 l80">$ bigbrotr import export /srv/exports/bigbrotr-2027-05
+  check       <span class="dim">▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁</span></pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr import export /srv/exports/bigbrotr-2027-05
 export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 GB
 
   holds      167,425,709 events · 669,702,836 sightings · 19,286 relay URLs
@@ -951,7 +951,7 @@ export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 G
   events      ██████▁▁▁▁▁▁▁▁▁▁  42 % · about 1 h 40 min left        1 h 14 min
               16,020 events/s over 5 min · credit 0.74 · live lag 2.2 s (p95)
   sightings   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁  after events
-  check       ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import:ascii --><pre class="term cols-80 l80">$ bigbrotr import export /srv/exports/bigbrotr-2027-05
+  check       ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr import export /srv/exports/bigbrotr-2027-05
 export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
 
   holds      167,425,709 events | 669,702,836 sightings | 19,286 relay URLs
@@ -974,7 +974,7 @@ export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
 <li>The running phase has a second line: the measured rate, and its pace against live collection.</li>
 <li>Time left appears only after 5 minutes of steady rate, and says <em>about</em>. The plan never predicts a time.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Ctrl-C during a phase</b><span class="c"><!-- cols:import-interrupt:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:colour --><pre class="term cols-80 l80">  relays      <span class="dim">████████████████</span>  19,286 URLs → 2,312 relays                 3 s
+<div class="ex"><div><div class="tw"><div class="label"><b>Ctrl-C during a phase</b><span class="c"><!-- cols:import-interrupt:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:colour --><pre class="term cols-80 l80" tabindex="0">  relays      <span class="dim">████████████████</span>  19,286 URLs → 2,312 relays                 3 s
   events      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  42 % <span class="dim">·</span> about 1 h 40 min left        1 h 14 min
               16,020 events/s over 5 min <span class="dim">·</span> credit 0.74 <span class="dim">·</span> live lag 2.2 s (p95)
 ^C
@@ -987,7 +987,7 @@ export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
   go on     bigbrotr import export /srv/exports/bigbrotr-2027-05
             it goes on from the last acknowledged epoch; no row is written twice
 <span class="p">$</span> echo $?
-130</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-interrupt:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:plain --><pre class="term cols-80 l80">  relays      ████████████████  19,286 URLs → 2,312 relays                 3 s
+130</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-interrupt:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:plain --><pre class="term cols-80 l80" tabindex="0">  relays      ████████████████  19,286 URLs → 2,312 relays                 3 s
   events      ██████▁▁▁▁▁▁▁▁▁▁  42 % · about 1 h 40 min left        1 h 14 min
               16,020 events/s over 5 min · credit 0.74 · live lag 2.2 s (p95)
 ^C
@@ -1000,7 +1000,7 @@ Stopped at your request, during events.
   go on     bigbrotr import export /srv/exports/bigbrotr-2027-05
             it goes on from the last acknowledged epoch; no row is written twice
 $ echo $?
-130</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-interrupt:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:ascii --><pre class="term cols-80 l80">  relays      ################  19,286 URLs -&gt; 2,312 relays                3 s
+130</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-interrupt:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-interrupt:ascii --><pre class="term cols-80 l80" tabindex="0">  relays      ################  19,286 URLs -&gt; 2,312 relays                3 s
   events      ######..........  42 % | about 1 h 40 min left        1 h 14 min
               16,020 events/s over 5 min | credit 0.74 | live lag 2.2 s (p95)
 ^C
@@ -1019,7 +1019,7 @@ $ echo $?
 <li>Nothing is lost: the stop waits for the epoch in flight to be acknowledged. A second Ctrl-C stops at once and names the epoch it dropped.</li>
 <li>Exit 130, as for every interrupted command.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>The same command again</b><span class="c"><!-- cols:import-resume:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr import export /srv/exports/bigbrotr-2027-05
+<div class="ex"><div><div class="tw"><div class="label"><b>The same command again</b><span class="c"><!-- cols:import-resume:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr import export /srv/exports/bigbrotr-2027-05
 <b>export</b> <span class="dim">·</span> bigbrotr.export/1 <span class="dim">·</span> written by bigbrotr 0.4.0 <span class="dim">·</span> manifest ok <span class="dim">·</span> 111 GB
   Going on from the stop at 2027-06-03 10:28 UTC: the manifest has not changed.
 
@@ -1030,7 +1030,7 @@ $ echo $?
 
 <span class="ok">✓</span> <b>import 1 is done.</b> 167,425,709 events <span class="dim">·</span> 669,702,836 sightings <span class="dim">·</span> 5 h 46 min
   Each of its sightings has src = 1. To undo it: bigbrotr prune --import 1
-  next: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-resume:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:plain --><pre class="term cols-80 l80">$ bigbrotr import export /srv/exports/bigbrotr-2027-05
+  next: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-resume:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr import export /srv/exports/bigbrotr-2027-05
 export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 GB
   Going on from the stop at 2027-06-03 10:28 UTC: the manifest has not changed.
 
@@ -1041,7 +1041,7 @@ export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 G
 
 ✓ import 1 is done. 167,425,709 events · 669,702,836 sightings · 5 h 46 min
   Each of its sightings has src = 1. To undo it: bigbrotr prune --import 1
-  next: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-resume:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:ascii --><pre class="term cols-80 l80">$ bigbrotr import export /srv/exports/bigbrotr-2027-05
+  next: bigbrotr coverage --relay relay.damus.io</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-resume:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-resume:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr import export /srv/exports/bigbrotr-2027-05
 export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
   Going on from the stop at 2027-06-03 10:28 UTC: the manifest has not changed.
 
@@ -1058,7 +1058,7 @@ export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
 <li>A phase done before shows <code>kept</code> in place of its time. The time on the result line is this run's.</li>
 <li>The result line holds the counts that matter. The note under it explains the one that surprises: <code>3,864,316,584</code> sightings become <code>669,702,836</code> when aliases merge per host, 4.0 per event, measured on a sample of 2.6 M events. <span class="tag measured">measured</span></li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Not a terminal</b><span class="c"><!-- cols:import-piped:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:colour --><pre class="term cols-80 l80"><span class="p">$</span> bigbrotr import export /srv/exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
+<div class="ex"><div><div class="tw"><div class="label"><b>Not a terminal</b><span class="c"><!-- cols:import-piped:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr import export /srv/exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
 <span class="p">$</span> head -12 import.log
 export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 GB
 
@@ -1077,7 +1077,7 @@ export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 G
 2027-06-03 12:08:18 UTC  events     done  167,425,709 · 0 rejected   2 h 54 min
 2027-06-03 16:11:30 UTC  sightings  done  669,702,836 · src = 1      4 h 03 min
 2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
-✓ import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-piped:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:plain --><pre class="term cols-80 l80">$ bigbrotr import export /srv/exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
+✓ import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:import-piped:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr import export /srv/exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
 $ head -12 import.log
 export · bigbrotr.export/1 · written by bigbrotr 0.4.0 · manifest ok · 111 GB
 
@@ -1096,7 +1096,7 @@ $ tail -4 import.log
 2027-06-03 12:08:18 UTC  events     done  167,425,709 · 0 rejected   2 h 54 min
 2027-06-03 16:11:30 UTC  sightings  done  669,702,836 · src = 1      4 h 03 min
 2027-06-03 16:13:31 UTC  check      done  counts equal the manifest       2 min
-✓ import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-piped:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:ascii --><pre class="term cols-80 l80">$ bigbrotr import export /srv/exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
+✓ import 1 is done. 167,425,709 events · 669,702,836 sightings · 6 h 59 min</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:import-piped:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:import-piped:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr import export /srv/exports/bigbrotr-2027-05 &gt; import.log 2&gt;&amp;1 &amp;
 $ head -12 import.log
 export | bigbrotr.export/1 | written by bigbrotr 0.4.0 | manifest ok | 111 GB
 
@@ -1121,7 +1121,7 @@ $ tail -4 import.log
 <li>Each line stands alone: the time, the phase, the share, the count and the elapsed time. <code>tail</code> and <code>grep</code> work on it.</li>
 <li>The same lines go to a job log under systemd or cron.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr --help</code></b><span class="c"><!-- cols:help:colour -->76 of 80 columns<!-- /cols --></span></div><!-- term:help:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr --help
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr --help</code></b><span class="c"><!-- cols:help:colour -->76 of 80 columns<!-- /cols --></span></div><!-- term:help:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance.
 
 <b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
@@ -1177,7 +1177,7 @@ Discover, monitor and archive the Nostr network, with provenance.
 
 <b>Exit codes:</b> 0 ok <span class="dim">·</span> 1 runtime error <span class="dim">·</span> 2 usage or configuration
             3 a check found a problem <span class="dim">·</span> 4 not found <span class="dim">·</span> 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:help:plain --><pre class="term cols-80 l77">$ bigbrotr --help
+Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:help:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance.
 
 Usage: bigbrotr [OPTIONS] &lt;COMMAND&gt;
@@ -1233,7 +1233,7 @@ Options:
 
 Exit codes: 0 ok · 1 runtime error · 2 usage or configuration
             3 a check found a problem · 4 not found · 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:help:ascii --><pre class="term cols-80 l77">$ bigbrotr --help
+Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:help:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance.
 
 Usage: bigbrotr [OPTIONS] &lt;COMMAND&gt;
@@ -1296,7 +1296,7 @@ Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term --></div></details></div><d
 <li>One line per command, no full stop. A value is in angle brackets (<code>&lt;FILE&gt;</code>); <code>...</code> means one or more (the <code>…</code> mark only means a cut).</li>
 <li>A flag shows its default and its variable. The exit codes close the page.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay --help</code></b><span class="c"><!-- cols:help-relay:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay --help
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr relay --help</code></b><span class="c"><!-- cols:help-relay:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr relay --help
 The registry: every relay BigBrotr knows, with its state and its health.
 
 <b>Usage:</b> bigbrotr relay [OPTIONS] &lt;COMMAND&gt;
@@ -1326,7 +1326,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
   bigbrotr relay list --health down,flaky --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
-  bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help-relay:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:plain --><pre class="term cols-80 l77">$ bigbrotr relay --help
+  bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help-relay:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay --help
 The registry: every relay BigBrotr knows, with its state and its health.
 
 Usage: bigbrotr relay [OPTIONS] &lt;COMMAND&gt;
@@ -1356,7 +1356,7 @@ Examples:
   bigbrotr relay list --health down,flaky --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
-  bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help-relay:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:ascii --><pre class="term cols-80 l77">$ bigbrotr relay --help
+  bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help-relay:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay --help
 The registry: every relay BigBrotr knows, with its state and its health.
 
 Usage: bigbrotr relay [OPTIONS] &lt;COMMAND&gt;
@@ -1398,7 +1398,7 @@ Examples:
   <section class="sec" id="messages"><h2><span class="n">3</span>When it refuses, errs or warns</h2>
   <p class="lede">Four message forms, the same in every command and on the web: result, warning, error, refusal. A message says what happened, why with the numbers, what to do next as commands that can be copied, and the state that was left.</p>
   <h3>The four forms, line by line</h3>
-  <!-- term:anatomy:anno --><div class="anat scroll-x"><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr backup run
+  <!-- term:anatomy:anno --><div class="anat scroll-x"><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr backup run
 <span class="ok">✓</span> <b>backup 2027-06-03 is written.</b> increment <span class="dim">·</span> 17.6 GB <span class="dim">·</span> 14 min 36 s
   next: bigbrotr backup verify 2027-06-03
 
@@ -1482,7 +1482,7 @@ the state: nothing happened</pre></div><ul class="anat-key" aria-label="What eac
     <li><b>The state that was left, at column 0.</b> <em>Nothing was changed.</em>, <em>Nothing was deleted.</em>, <em>Nothing was written.</em> A refusal always has it.</li>
     <li><b>The exit code.</b> Result and warning 0; error and refusal 1; usage and configuration 2; a problem found 3; not found 4.</li>
   </ol>
-  <div class="ex"><div><div class="tw"><div class="label"><b>An error: ClickHouse cannot be reached</b><span class="c"><!-- cols:error-engine:colour -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr relay list
+  <div class="ex"><div><div class="tw"><div class="label"><b>An error: ClickHouse cannot be reached</b><span class="c"><!-- cols:error-engine:colour -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr relay list
 <span class="err">✗</span> <b>Cannot reach ClickHouse at http://clickhouse:8123.</b>
 
   Connection refused, 3 tries in 6 s. PostgreSQL answers.
@@ -1498,7 +1498,7 @@ the state: nothing happened</pre></div><ul class="anat-key" aria-label="What eac
 
 Collection resumes by itself when ClickHouse answers.
 <span class="p">$</span> echo $?
-1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:error-engine:plain -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:plain --><pre class="term cols-80 l69">$ bigbrotr relay list
+1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:error-engine:plain -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:plain --><pre class="term cols-80 l69" tabindex="0">$ bigbrotr relay list
 ✗ Cannot reach ClickHouse at http://clickhouse:8123.
 
   Connection refused, 3 tries in 6 s. PostgreSQL answers.
@@ -1514,7 +1514,7 @@ Collection resumes by itself when ClickHouse answers.
 
 Collection resumes by itself when ClickHouse answers.
 $ echo $?
-1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:error-engine:ascii -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:ascii --><pre class="term cols-80 l69">$ bigbrotr relay list
+1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:error-engine:ascii -->68 of 80 columns<!-- /cols --></span></div><!-- term:error-engine:ascii --><pre class="term cols-80 l69" tabindex="0">$ bigbrotr relay list
 x Cannot reach ClickHouse at http://clickhouse:8123.
 
   Connection refused, 3 tries in 6 s. PostgreSQL answers.
@@ -1538,7 +1538,7 @@ $ echo $?
 <li>The ways forward are the commands an operator types first, the most likely first. <code>bigbrotr status</code> reads PostgreSQL only, so it still answers.</li>
 <li>The state line says what the system does meanwhile.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>A refusal: <code>prune</code> of what the file still collects</b><span class="c"><!-- cols:refusal-prune:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr prune --kind 7 --until 2027-01-01
+<div class="ex"><div><div class="tw"><div class="label"><b>A refusal: <code>prune</code> of what the file still collects</b><span class="c"><!-- cols:refusal-prune:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr prune --kind 7 --until 2027-01-01
 <span class="err">✗</span> <b>prune refused: the file still collects kind 7 for this period.</b>
 
   bigbrotr.toml:18 stores kind 7 at level meta, since 2026-01-01. prune
@@ -1556,7 +1556,7 @@ $ echo $?
 
 Nothing was deleted.
 <span class="p">$</span> echo $?
-1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:refusal-prune:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:plain --><pre class="term cols-80 l77">$ bigbrotr prune --kind 7 --until 2027-01-01
+1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:refusal-prune:plain -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr prune --kind 7 --until 2027-01-01
 ✗ prune refused: the file still collects kind 7 for this period.
 
   bigbrotr.toml:18 stores kind 7 at level meta, since 2026-01-01. prune
@@ -1574,7 +1574,7 @@ Nothing was deleted.
 
 Nothing was deleted.
 $ echo $?
-1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:refusal-prune:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:ascii --><pre class="term cols-80 l77">$ bigbrotr prune --kind 7 --until 2027-01-01
+1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:refusal-prune:ascii -->74 of 80 columns<!-- /cols --></span></div><!-- term:refusal-prune:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr prune --kind 7 --until 2027-01-01
 x prune refused: the file still collects kind 7 for this period.
 
   bigbrotr.toml:18 stores kind 7 at level meta, since 2026-01-01. prune
@@ -1599,7 +1599,7 @@ $ echo $?
 <li>The ways forward are a sequence that works, then a way that is always safe.</li>
 <li>It ends with the state: <em>Nothing was deleted.</em></li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>A refusal: <code>restore</code> into engines that are not empty</b><span class="c"><!-- cols:refusal-restore:colour -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr restore 2027-06-01 --from file:///mnt/backup
+<div class="ex"><div><div class="tw"><div class="label"><b>A refusal: <code>restore</code> into engines that are not empty</b><span class="c"><!-- cols:refusal-restore:colour -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr restore 2027-06-01 --from file:///mnt/backup
 <span class="err">✗</span> <b>restore refused: the engines are not empty.</b>
 
   ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay
@@ -1614,7 +1614,7 @@ $ echo $?
 
 Nothing was changed.
 <span class="p">$</span> echo $?
-1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:refusal-restore:plain -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:plain --><pre class="term cols-80 l73">$ bigbrotr restore 2027-06-01 --from file:///mnt/backup
+1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:refusal-restore:plain -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:plain --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr restore 2027-06-01 --from file:///mnt/backup
 ✗ restore refused: the engines are not empty.
 
   ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay
@@ -1629,7 +1629,7 @@ Nothing was changed.
 
 Nothing was changed.
 $ echo $?
-1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:refusal-restore:ascii -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:ascii --><pre class="term cols-80 l73">$ bigbrotr restore 2027-06-01 --from file:///mnt/backup
+1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:refusal-restore:ascii -->71 of 80 columns<!-- /cols --></span></div><!-- term:refusal-restore:ascii --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr restore 2027-06-01 --from file:///mnt/backup
 x restore refused: the engines are not empty.
 
   ClickHouse holds 216,317,536 events and PostgreSQL holds 19,286 relay
@@ -1650,7 +1650,7 @@ $ echo $?
 <li>The safe way first: verify the backup in a scratch database.</li>
 <li>A way forward may be a short sequence, indented under its sentence.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>A warning: <code>relay add</code> of a relay that collect does not read yet</b><span class="c"><!-- cols:warning-relay-add:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay add wss://relay.example.org
+<div class="ex"><div><div class="tw"><div class="label"><b>A warning: <code>relay add</code> of a relay that collect does not read yet</b><span class="c"><!-- cols:warning-relay-add:colour -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr relay add wss://relay.example.org
 <span class="ok">✓</span> <b>relay.example.org is in the registry as a candidate.</b>
 <span class="warn">!</span> <b>collect does not connect to a candidate.</b>
   bigbrotr.toml has relays = "discovered": collect connects to a relay when
@@ -1663,7 +1663,7 @@ $ echo $?
     bigbrotr relay show relay.example.org
                             its state after the checks
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:warning-relay-add:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:plain --><pre class="term cols-80 l77">$ bigbrotr relay add wss://relay.example.org
+0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:warning-relay-add:plain -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay add wss://relay.example.org
 ✓ relay.example.org is in the registry as a candidate.
 ! collect does not connect to a candidate.
   bigbrotr.toml has relays = "discovered": collect connects to a relay when
@@ -1676,7 +1676,7 @@ $ echo $?
     bigbrotr relay show relay.example.org
                             its state after the checks
 $ echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:warning-relay-add:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:ascii --><pre class="term cols-80 l77">$ bigbrotr relay add wss://relay.example.org
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:warning-relay-add:ascii -->75 of 80 columns<!-- /cols --></span></div><!-- term:warning-relay-add:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay add wss://relay.example.org
 + relay.example.org is in the registry as a candidate.
 ! collect does not connect to a candidate.
   bigbrotr.toml has relays = "discovered": collect connects to a relay when
@@ -1696,7 +1696,7 @@ $ echo $?
 <li>The why names the key of the file and the time of the next round.</li>
 <li>The ways forward do not wait for that round: check the relay now, then look at its state.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Errors in the file</b><span class="c"><!-- cols:config-error:colour -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr config check
+<div class="ex"><div><div class="tw"><div class="label"><b>Errors in the file</b><span class="c"><!-- cols:config-error:colour -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr config check
 <span class="err">✗</span> <b>bigbrotr.toml has 2 errors and 1 warning.</b>
 
 <span class="err">✗</span> bigbrotr.toml:18:7  collect.kinds."7" = "header"
@@ -1714,7 +1714,7 @@ $ echo $?
 
 Nothing was started.
 <span class="p">$</span> echo $?
-2</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-error:plain -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:plain --><pre class="term cols-80 l73">$ bigbrotr config check
+2</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-error:plain -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:plain --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr config check
 ✗ bigbrotr.toml has 2 errors and 1 warning.
 
 ✗ bigbrotr.toml:18:7  collect.kinds."7" = "header"
@@ -1732,7 +1732,7 @@ Nothing was started.
 
 Nothing was started.
 $ echo $?
-2</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-error:ascii -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:ascii --><pre class="term cols-80 l73">$ bigbrotr config check
+2</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-error:ascii -->70 of 80 columns<!-- /cols --></span></div><!-- term:config-error:ascii --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr config check
 x bigbrotr.toml has 2 errors and 1 warning.
 
 x bigbrotr.toml:18:7  collect.kinds."7" = "header"
@@ -1757,7 +1757,7 @@ $ echo $?
 <li>The ways forward are the values to paste, with their lines.</li>
 <li>No role starts on a file with an error: exit 2, and a role that tries prints the same text.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Not found, and cannot say</b><span class="c"><!-- cols:not-found:colour -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr event \
+<div class="ex"><div><div class="tw"><div class="label"><b>Not found, and cannot say</b><span class="c"><!-- cols:not-found:colour -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr event \
     ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
 ○ <b>No event with this id in the record.</b>
 
@@ -1779,7 +1779,7 @@ $ echo $?
 
 Nothing was changed.
 <span class="p">$</span> echo $?
-1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:not-found:plain -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:plain --><pre class="term cols-80 l73">$ bigbrotr event \
+1</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:not-found:plain -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:plain --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr event \
     ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
 ○ No event with this id in the record.
 
@@ -1801,7 +1801,7 @@ $ bigbrotr event \
 
 Nothing was changed.
 $ echo $?
-1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:not-found:ascii -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:ascii --><pre class="term cols-80 l73">$ bigbrotr event \
+1</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:not-found:ascii -->73 of 80 columns<!-- /cols --></span></div><!-- term:not-found:ascii --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr event \
     ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
 o No event with this id in the record.
 
@@ -1829,7 +1829,7 @@ $ echo $?
 <li>It says how complete the look was: the index is 5 s behind; kinds that are older than <code>since</code> or skipped are never stored.</li>
 <li>When the index is being rebuilt the command cannot look, and says so with the dotted lens, the words <em>Cannot say now</em> and exit 1. It never prints "not found" when it did not look.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Usage errors</b><span class="c"><!-- cols:usage:colour -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay lsit
+<div class="ex"><div><div class="tw"><div class="label"><b>Usage errors</b><span class="c"><!-- cols:usage:colour -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr relay lsit
 <span class="err">✗</span> <b>relay has no command "lsit".</b> Did you mean "list"?
 
   Ways forward:
@@ -1847,7 +1847,7 @@ $ echo $?
     bigbrotr relay list --json | jq -s 'sort_by(.rtt_open_seconds)'
     bigbrotr relay list --help
 <span class="p">$</span> echo $?
-2</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:usage:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:plain --><pre class="term cols-80 l77">$ bigbrotr relay lsit
+2</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:usage:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay lsit
 ✗ relay has no command "lsit". Did you mean "list"?
 
   Ways forward:
@@ -1865,7 +1865,7 @@ $ bigbrotr relay list --sort rtt
     bigbrotr relay list --json | jq -s 'sort_by(.rtt_open_seconds)'
     bigbrotr relay list --help
 $ echo $?
-2</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:usage:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:ascii --><pre class="term cols-80 l77">$ bigbrotr relay lsit
+2</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:usage:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:usage:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay lsit
 x relay has no command "lsit". Did you mean "list"?
 
   Ways forward:
@@ -1889,7 +1889,7 @@ $ echo $?
 <li>A missing flag gets a way that works today: <code>--json</code> and <code>jq</code>.</li>
 <li>No state line here: the command did not start, so there is nothing to say about what was written.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b>Alarms in <code>status</code>, later the same day</b><span class="c"><!-- cols:status-alarm:colour -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr status
+<div class="ex"><div><div class="tw"><div class="label"><b>Alarms in <code>status</code>, later the same day</b><span class="c"><!-- cols:status-alarm:colour -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 <b>bigbrotr 0.6.0</b> <span class="dim">·</span> config 3c1f9a02 applied <span class="dim">·</span> up 7 h 2 min
@@ -1903,7 +1903,7 @@ alerts    RoleDown since 10:21 <span class="dim">·</span> critical
             fix: timedatectl status
 notify    on <span class="dim">·</span> last alert sent 10:21 <span class="ok">✓</span> <span class="dim">·</span> heartbeat off
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-alarm:plain -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:plain --><pre class="term cols-80 l73">$ bigbrotr status
+0</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-alarm:plain -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:plain --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr status
 verdict   fail · RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 bigbrotr 0.6.0 · config 3c1f9a02 applied · up 7 h 2 min
@@ -1917,7 +1917,7 @@ alerts    RoleDown since 10:21 · critical
             fix: timedatectl status
 notify    on · last alert sent 10:21 ✓ · heartbeat off
 $ echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-alarm:ascii -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:ascii --><pre class="term cols-80 l73">$ bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-alarm:ascii -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:ascii --><pre class="term cols-80 l73" tabindex="0">$ bigbrotr status
 verdict   fail | RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 bigbrotr 0.6.0 | config 3c1f9a02 applied | up 7 h 2 min
@@ -1950,7 +1950,7 @@ $ echo $?
     <div><h4>The exit code: the outcome</h4><ul><li>The same six codes in every command (table below).</li><li>A script reads the code first, then the data.</li></ul></div>
   </div>
   <!-- gen:exit --><table class="spec exit k2"><thead><tr><th class="num">Code</th><th>Meaning</th><th>Examples</th></tr></thead><tbody><tr><td class="num">0</td><td data-label="Meaning">Done, possibly with warnings.</td><td data-label="Examples"><code>doctor</code> with a warning; <code>status</code> with active warnings; a role stopped with SIGTERM after its last epoch.</td></tr><tr><td class="num">1</td><td data-label="Meaning">An environment error during the run: a retry later can succeed.</td><td data-label="Examples">ClickHouse or PostgreSQL unreachable; not enough disk for an import; the id index being rebuilt (Cannot say now); <code>migrate</code> waited 300 s for the schema lock.</td></tr><tr><td class="num">2</td><td data-label="Meaning">Usage or configuration: a retry without a change fails again.</td><td data-label="Examples">An unknown option; an invalid <code>bigbrotr.toml</code>; <code>--confirm</code> missing outside a terminal; <code>init</code> without a terminal and without <code>--yes</code>; <code>query</code> over budget (<code>query-too-broad</code>); <code>prune</code> while the file still collects the data.</td></tr><tr><td class="num">3</td><td data-label="Meaning">The check completed and found a problem.</td><td data-label="Examples"><code>doctor</code> with an invariant above 0; <code>scrub</code> with wrong rows; <code>backup verify</code> with different counts; <code>relay add</code> or <code>import</code> with rejected rows; <code>config check --strict</code> with a warning.</td></tr><tr><td class="num">4</td><td data-label="Meaning">Not found, and the answer is complete.</td><td data-label="Examples"><code>event</code>, <code>author</code>, <code>relay show</code>, <code>relay alias</code> or <code>restore</code> with an id or URL that does not exist.</td></tr><tr><td class="num">130</td><td data-label="Meaning">Interrupted (Ctrl-C).</td><td data-label="Examples">The command says what it already wrote.</td></tr></tbody></table><!-- /gen -->
-  <div class="ex wide"><div><div class="tw"><div class="label"><b><code>--json</code>: the document</b><span class="c"><!-- cols:json-event:colour -->476 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:json-event:colour --><pre class="term cols-machine"><span class="p">$</span> bigbrotr event \
+  <div class="ex wide"><div><div class="tw"><div class="label"><b><code>--json</code>: the document</b><span class="c"><!-- cols:json-event:colour -->476 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:json-event:colour --><pre class="term cols-machine" tabindex="0"><span class="p">$</span> bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071 --raw
 {"id":"5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071","pubkey":"82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2","created_at":1812013900,"kind":1,"tags":[["t","relay"],["t","raspberrypi"]],"content":"Running a relay on a Raspberry Pi for a year: 2.1 M events, 41 GB, no downtime except two power cuts.","sig":"a4abd4448c49562d828115d13a1fccea927f52b4d5459297f8b43e42da89238bc13626e43dcb38ddb082488927ec904fb42057443983e88585179d50551afe62"}
 <span class="p">$</span> bigbrotr event \
@@ -1991,7 +1991,7 @@ $ echo $?
 <li>A document is printed on one line; <code>jq</code> makes it readable and picks the keys shown here.</li>
 </ul></div></div>
 
-  <div class="ex wide"><div><div class="tw"><div class="label"><b>Pipes, <code>-q</code>, NDJSON, and <code>--json</code> on failure</b><span class="c"><!-- cols:pipes:colour -->97 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:pipes:colour --><pre class="term cols-machine"><span class="p">$</span> bigbrotr relay list --limit 3 | cat
+  <div class="ex wide"><div><div class="tw"><div class="label"><b>Pipes, <code>-q</code>, NDJSON, and <code>--json</code> on failure</b><span class="c"><!-- cols:pipes:colour -->97 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:pipes:colour --><pre class="term cols-machine" tabindex="0"><span class="p">$</span> bigbrotr relay list --limit 3 | cat
 wss://relay.damus.io	active	up	nip77	88	52204118	0.031
 wss://nos.lol	active	up	nip77	104	48912005	0.019
 wss://relay.primal.net	active	up	paged	71	44880417	0.044
@@ -2074,7 +2074,7 @@ wss://offchain.pub
     <div>
       <!-- gen:ruler:80 --><pre class="colruler cols-80" aria-hidden="true">        10        20        30        40        50        60        70        80
 ····:····|····:····|····:····|····:····|····:····|····:····|····:····|····:····|</pre><!-- /gen -->
-      <div class="tw"><div class="label"><b>The right edge of the picture is column 80</b><span class="c"><!-- cols:relay-list:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay list --limit 8
+      <div class="tw"><div class="label"><b>The right edge of the picture is column 80</b><span class="c"><!-- cols:relay-list:colour -->74 of 80 columns<!-- /cols --></span></div><!-- term:relay-list:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr relay list --limit 8
 URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D
 wss://relay.damus.io        active  <span class="ok">●</span> up        nip77    88 ms  52,204,118
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005
@@ -2126,7 +2126,7 @@ the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div>
   <!-- gen:numbers --><table class="spec fit numbers k2"><thead><tr><th>What</th><th>For people</th><th>In JSON and SQL</th></tr></thead><tbody><tr><td>Count</td><td data-label="For people"><code>3,864,316,584</code>: exact, with separators, in results. Rounded only in running text, with "about" and a word: about 3.9 billion.</td><td data-label="In JSON and SQL">integer; the name is a plural noun: <code>events</code>, <code>sightings</code></td></tr><tr><td>Size</td><td data-label="For people"><code>3.4 TB</code>, <code>17.6 GB</code>: powers of ten (GB is 10^9 bytes); <code>GiB</code> (2^30) only where the file uses it</td><td data-label="In JSON and SQL">integer bytes; the name ends <code>_bytes</code></td></tr><tr><td>Rate</td><td data-label="For people"><code>510 sightings/s</code>, <code>+10.4 GB/day</code>, <code>41 requests/min</code></td><td data-label="In JSON and SQL">decimal; the name ends <code>_per_second</code></td></tr><tr><td>Share</td><td data-label="For people"><code>31.0 %</code>, <code>100.0 %</code>: a space before <code>%</code>, one decimal; two only when one would hide a real difference (<code>99.95 %</code>). A gauge read against whole limits stays whole: disk free <code>39 %</code>, a progress <code>42 %</code>.</td><td data-label="In JSON and SQL">0 to 1; the name ends <code>_ratio</code>, or is <code>share</code></td></tr><tr><td>Duration</td><td data-label="For people"><code>47 s</code>, <code>1 min 36 s</code>, <code>2 h 54 min</code>, <code>1.8 s</code>: as it is said, no zero padding. An rtt is always in ms: <code>1,940 ms</code>.</td><td data-label="In JSON and SQL">seconds (<code>_s</code>) or whole milliseconds (<code>_ms</code>)</td></tr><tr><td>Delay</td><td data-label="For people">after <code>created_at</code>, for <code>live</code> sightings only: <code>&lt; 2 s</code> under 2 s (<code>created_at</code> has whole seconds), then <code>+3.9 s</code>, <code>+1 min 36 s</code></td><td data-label="In JSON and SQL">whole milliseconds: <code>delay_ms</code>; <code>null</code> for <code>req</code>, <code>neg</code> and <code>import</code></td></tr><tr><td>Nostr time</td><td data-label="For people"><code>2027-06-03 09:11:40 UTC</code></td><td data-label="In JSON and SQL"><code>created_at</code>, <code>since</code>, <code>until</code>: integer seconds, as signed</td></tr><tr><td>BigBrotr instant</td><td data-label="For people"><code>2027-06-03 09:14:03 UTC</code>; milliseconds only where BigBrotr measured them (<code>first_seen</code>, an acknowledged epoch): <code>2027-06-03 09:11:40.418 UTC</code>. <code>09:11:20 UTC</code> alone only in a block whose header has the date.</td><td data-label="In JSON and SQL">integer milliseconds, the name ends <code>_ms</code> (<code>first_seen_ms</code>, <code>as_of_ms</code>); SQL <code>DateTime64(3, 'UTC')</code></td></tr><tr><td>Day</td><td data-label="For people"><code>2027-06-03</code></td><td data-label="In JSON and SQL"><code>"2027-06-03"</code>; SQL <code>Date</code> (<code>ins</code>)</td></tr><tr><td>Window</td><td data-label="For people"><code>24 h</code>, <code>30 d</code></td><td data-label="In JSON and SQL">a suffix after the name: <code>events_30d</code>; or a field <code>window</code>: <code>"7d"</code></td></tr><tr><td>Event id</td><td data-label="For people">64 hex characters: in full in a view, cut at the end in a list (<code>5c8e04b7…</code>)</td><td data-label="In JSON and SQL">hex</td></tr><tr><td>Author</td><td data-label="For people"><code>npub1…</code></td><td data-label="In JSON and SQL">hex <code>pubkey</code></td></tr><tr><td>Relay</td><td data-label="For people">the canonical URL with its scheme: <code>wss://relay.damus.io</code>; cut at its end only in a narrow column</td><td data-label="In JSON and SQL">the full URL</td></tr><tr><td>Not measured</td><td data-label="For people">the word of <code>missing</code> (<code>not recorded</code>, <code>not collected</code>, <code>not audited</code>, <code>not measured</code>), or <code>unknown</code> with its reason (<code>not_asked</code>); never <code>0</code></td><td data-label="In JSON and SQL"><code>null</code>, with its cause in <code>missing</code>; never <code>0</code>, never a missing key</td></tr><tr><td>Cannot exist</td><td data-label="For people"><code>–</code> (the time of a check that did not run)</td><td data-label="In JSON and SQL"><code>null</code></td></tr></tbody></table><!-- /gen -->
 
   <h3 id="progress">5.6 Progress</h3>
-  <!-- term:progress:ruler --><div class="ruled scroll-x"><pre class="term cols-80 l80">  relays      <span class="dim">████████████████</span>  19,286 URLs → 2,312 relays                 3 s
+  <!-- term:progress:ruler --><div class="ruled scroll-x"><pre class="term cols-80 l80" tabindex="0">  relays      <span class="dim">████████████████</span>  19,286 URLs → 2,312 relays                 3 s
   events      ██████<span class="dim">▁▁▁▁▁▁▁▁▁▁</span>  42 % <span class="dim">·</span> about 1 h 40 min left        1 h 14 min
               16,020 events/s over 5 min <span class="dim">·</span> credit 0.74 <span class="dim">·</span> live lag 2.2 s (p95)
   sightings   <span class="dim">▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁</span>  after events
@@ -2147,7 +2147,7 @@ the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div>
 
   <section class="sec" id="logs"><h2><span class="n">6</span>Logs</h2>
   <p class="lede">The roles write logs on stderr. On a terminal, one readable line per event; elsewhere (Compose, systemd), one JSON object per line. The fields are the same, with the same names as the JSON of the commands.</p>
-  <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr collect</code> on a terminal</b><span class="c"><!-- cols:logs-tty:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:logs-tty:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr collect -v
+  <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr collect</code> on a terminal</b><span class="c"><!-- cols:logs-tty:colour -->77 of 80 columns<!-- /cols --></span></div><!-- term:logs-tty:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr collect -v
 2027-06-02 UTC <span class="dim">·</span> bigbrotr 0.4.0 <span class="dim">·</span> collect <span class="dim">·</span> config 3c1f9a02
 09:14:01.871  DEBUG  chain.epoch_acknowledged  epoch=918230 rows=1022
 09:14:02.551  WARN   chain.insert_failed       epoch=918231 engine=clickhouse
@@ -2167,7 +2167,7 @@ the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div>
 <li><b>No Nostr bytes.</b> Content, tags, NIP-11 text and relay NOTICE messages never reach a log. A relay is named by its <code>relay_id</code>, never by its URL as received.</li>
 </ul></div></div>
 
-  <div class="ex wide"><div><div class="tw"><div class="label"><b>The same role under Compose: stderr is not a terminal</b><span class="c"><!-- cols:logs-json:colour -->238 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:logs-json:colour --><pre class="term cols-machine"><span class="p">$</span> docker compose logs collect --no-log-prefix --tail 3
+  <div class="ex wide"><div><div class="tw"><div class="label"><b>The same role under Compose: stderr is not a terminal</b><span class="c"><!-- cols:logs-json:colour -->238 columns&nbsp;· machine output is not cut<!-- /cols --></span></div><!-- term:logs-json:colour --><pre class="term cols-machine" tabindex="0"><span class="p">$</span> docker compose logs collect --no-log-prefix --tail 3
 {"ts":"2027-06-02T09:14:02.551Z","level":"WARN","role":"collect","name":"chain.insert_failed","msg":"ClickHouse did not take epoch 918231; it is retried","epoch":918231,"engine":"clickhouse","error":"engine_unreachable","retry_seconds":1}
 {"ts":"2027-06-02T09:14:02.560Z","level":"WARN","role":"collect","name":"engine.unreachable","msg":"ClickHouse does not answer","engine":"clickhouse","error":"engine_unreachable","fix":"docker compose ps clickhouse"}
 {"ts":"2027-06-02T09:14:49.877Z","level":"INFO","role":"collect","name":"engine.reachable","msg":"ClickHouse answers again after 47.3 s","engine":"clickhouse","duration_seconds":47.3}</pre><!-- /term --></div></div><div class="notes">
@@ -2181,7 +2181,7 @@ the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div>
   <h3>Six stock themes</h3>
   <p>The hues each default theme gives to the colours the command names. The figures are in the table of <a href="#colour">5.1</a>: where a colour falls under 3:1 (yellow and green on xterm's white, Solarized), the mark and the word still say the state.</p>
   <!-- palette-data -->
-  <div class="pals"><div class="tw"><div class="label"><b>xterm, its own default</b><span class="c"><!-- cols:status-alarm:pal-xterm -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-xterm --><pre data-check-skip="contrast" class="term pal cols-80 l73" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00cd00;--term-warn:#cdcd00;--term-err:#cd0000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
+  <div class="pals"><div class="tw"><div class="label"><b>xterm, its own default</b><span class="c"><!-- cols:status-alarm:pal-xterm -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-xterm --><pre data-check-skip="contrast" class="term pal cols-80 l73" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00cd00;--term-warn:#cdcd00;--term-err:#cd0000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 <b>bigbrotr 0.6.0</b> <span class="dim">·</span> config 3c1f9a02 applied <span class="dim">·</span> up 7 h 2 min
@@ -2195,7 +2195,7 @@ alerts    RoleDown since 10:21 <span class="dim">·</span> critical
             fix: timedatectl status
 notify    on <span class="dim">·</span> last alert sent 10:21 <span class="ok">✓</span> <span class="dim">·</span> heartbeat off
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>macOS Terminal, Basic</b><span class="c"><!-- cols:status-alarm:pal-basic -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-basic --><pre data-check-skip="contrast" class="term pal cols-80 l73" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00a600;--term-warn:#999900;--term-err:#990000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>macOS Terminal, Basic</b><span class="c"><!-- cols:status-alarm:pal-basic -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-basic --><pre data-check-skip="contrast" class="term pal cols-80 l73" tabindex="0" style="--term-bg:#ffffff;--term-ink:#000000;--term-dim:#808080;--term-ok:#00a600;--term-warn:#999900;--term-err:#990000;--term-line:#ffffff"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 <b>bigbrotr 0.6.0</b> <span class="dim">·</span> config 3c1f9a02 applied <span class="dim">·</span> up 7 h 2 min
@@ -2209,7 +2209,7 @@ alerts    RoleDown since 10:21 <span class="dim">·</span> critical
             fix: timedatectl status
 notify    on <span class="dim">·</span> last alert sent 10:21 <span class="ok">✓</span> <span class="dim">·</span> heartbeat off
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Light</b><span class="c"><!-- cols:status-alarm:pal-solarized-light -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-light --><pre data-check-skip="contrast" class="term pal cols-80 l73" style="--term-bg:#fdf6e3;--term-ink:#657b83;--term-dim:#b1b8b3;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#fdf6e3"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Light</b><span class="c"><!-- cols:status-alarm:pal-solarized-light -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-light --><pre data-check-skip="contrast" class="term pal cols-80 l73" tabindex="0" style="--term-bg:#fdf6e3;--term-ink:#657b83;--term-dim:#b1b8b3;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#fdf6e3"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 <b>bigbrotr 0.6.0</b> <span class="dim">·</span> config 3c1f9a02 applied <span class="dim">·</span> up 7 h 2 min
@@ -2223,7 +2223,7 @@ alerts    RoleDown since 10:21 <span class="dim">·</span> critical
             fix: timedatectl status
 notify    on <span class="dim">·</span> last alert sent 10:21 <span class="ok">✓</span> <span class="dim">·</span> heartbeat off
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>GNOME Terminal, GNOME dark</b><span class="c"><!-- cols:status-alarm:pal-gnome -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-gnome --><pre data-check-skip="contrast" class="term pal cols-80 l73" style="--term-bg:#171421;--term-ink:#d0cfcc;--term-dim:#747276;--term-ok:#26a269;--term-warn:#a2734c;--term-err:#c01c28;--term-line:#171421"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>GNOME Terminal, GNOME dark</b><span class="c"><!-- cols:status-alarm:pal-gnome -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-gnome --><pre data-check-skip="contrast" class="term pal cols-80 l73" tabindex="0" style="--term-bg:#171421;--term-ink:#d0cfcc;--term-dim:#747276;--term-ok:#26a269;--term-warn:#a2734c;--term-err:#c01c28;--term-line:#171421"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 <b>bigbrotr 0.6.0</b> <span class="dim">·</span> config 3c1f9a02 applied <span class="dim">·</span> up 7 h 2 min
@@ -2237,7 +2237,7 @@ alerts    RoleDown since 10:21 <span class="dim">·</span> critical
             fix: timedatectl status
 notify    on <span class="dim">·</span> last alert sent 10:21 <span class="ok">✓</span> <span class="dim">·</span> heartbeat off
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Windows Terminal, Campbell</b><span class="c"><!-- cols:status-alarm:pal-campbell -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-campbell --><pre data-check-skip="contrast" class="term pal cols-80 l73" style="--term-bg:#0c0c0c;--term-ink:#cccccc;--term-dim:#6c6c6c;--term-ok:#13a10e;--term-warn:#c19c00;--term-err:#c50f1f;--term-line:#0c0c0c"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Windows Terminal, Campbell</b><span class="c"><!-- cols:status-alarm:pal-campbell -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-campbell --><pre data-check-skip="contrast" class="term pal cols-80 l73" tabindex="0" style="--term-bg:#0c0c0c;--term-ink:#cccccc;--term-dim:#6c6c6c;--term-ok:#13a10e;--term-warn:#c19c00;--term-err:#c50f1f;--term-line:#0c0c0c"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 <b>bigbrotr 0.6.0</b> <span class="dim">·</span> config 3c1f9a02 applied <span class="dim">·</span> up 7 h 2 min
@@ -2251,7 +2251,7 @@ alerts    RoleDown since 10:21 <span class="dim">·</span> critical
             fix: timedatectl status
 notify    on <span class="dim">·</span> last alert sent 10:21 <span class="ok">✓</span> <span class="dim">·</span> heartbeat off
 <span class="p">$</span> echo $?
-0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Dark</b><span class="c"><!-- cols:status-alarm:pal-solarized-dark -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-dark --><pre data-check-skip="contrast" class="term pal cols-80 l73" style="--term-bg:#002b36;--term-ink:#839496;--term-dim:#426066;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#002b36"><span class="p">$</span> bigbrotr status
+0</pre><!-- /term --></div><div class="tw"><div class="label"><b>Solarized Dark</b><span class="c"><!-- cols:status-alarm:pal-solarized-dark -->73 of 80 columns<!-- /cols --></span></div><!-- term:status-alarm:pal-solarized-dark --><pre data-check-skip="contrast" class="term pal cols-80 l73" tabindex="0" style="--term-bg:#002b36;--term-ink:#839496;--term-dim:#426066;--term-ok:#859900;--term-warn:#b58900;--term-err:#dc322f;--term-line:#002b36"><span class="p">$</span> bigbrotr status
 verdict   fail <span class="dim">·</span> RoleDown: serve stopped at 10:21 UTC
           fix: docker compose logs serve --tail 50
 <b>bigbrotr 0.6.0</b> <span class="dim">·</span> config 3c1f9a02 applied <span class="dim">·</span> up 7 h 2 min
@@ -2268,7 +2268,7 @@ notify    on <span class="dim">·</span> last alert sent 10:21 <span class="ok">
 0</pre><!-- /term --></div></div>
   <!-- /palette-data -->
   <h3>A wide terminal: more columns, not wider ones</h3>
-  <div class="ex wide"><div><div class="tw"><div class="label"><b><code>bigbrotr relay list</code> at 120 columns</b><span class="c"><!-- cols:relay-list-wide:colour -->110 of 120 columns<!-- /cols --></span></div><!-- term:relay-list-wide:colour --><pre class="term cols-120"><span class="p">$</span> bigbrotr relay list --limit 10
+  <div class="ex wide"><div><div class="tw"><div class="label"><b><code>bigbrotr relay list</code> at 120 columns</b><span class="c"><!-- cols:relay-list-wide:colour -->110 of 120 columns<!-- /cols --></span></div><!-- term:relay-list-wide:colour --><pre class="term cols-120" tabindex="0"><span class="p">$</span> bigbrotr relay list --limit 10
 URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D    SEEN ONLY HERE 2027-05
 wss://relay.damus.io        active  <span class="ok">●</span> up        nip77    88 ms  52,204,118  3.1 % (of 1,861 covering)
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005  1.9 % (of 1,861 covering)
@@ -2296,7 +2296,7 @@ ws://w6tpczhm2nfrsdyqa7jx…  active  <span class="err">○</span> down      pag
 <ul><li>The second command filters to two relays, so the end of the order is on the screen. A down relay shows its failed check as stored, <code>fail: timeout</code>. The second one had no session in the last 24 h, so its count reads <code>no session</code>, never <code>0</code>, and it sorts last.</li></ul></div></div>
 
   <h3>A narrow terminal: under 80 columns</h3>
-  <div class="ex"><div><div class="tw"><div class="label"><b>The import at 60 columns</b><span class="c"><!-- cols:import-60:colour -->58 of 60 columns<!-- /cols --></span></div><!-- term:import-60:colour --><pre class="term cols-60">  relays      19,286 URLs → 2,312 relays               3 s
+  <div class="ex"><div><div class="tw"><div class="label"><b>The import at 60 columns</b><span class="c"><!-- cols:import-60:colour -->58 of 60 columns<!-- /cols --></span></div><!-- term:import-60:colour --><pre class="term cols-60" tabindex="0">  relays      19,286 URLs → 2,312 relays               3 s
   events      42 % <span class="dim">·</span> about 1 h 40 min left      1 h 14 min
               16,020 events/s <span class="dim">·</span> credit 0.74
   sightings   after events

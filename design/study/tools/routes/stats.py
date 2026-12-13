@@ -59,7 +59,7 @@ def cite(question, filt, denom, cmd, as_of=True, config=None):
     """The cite string of the document (api.md#cut), printed unchanged. A question kept only in its last state refuses
     as_of (api.md#cut): its command has none."""
     cut = S.CITE_CUT.replace("config 3c1f9a02e7d4", f"config {config}") if config else S.CITE_CUT
-    return W.cite(f"bigbrotr {S.VERSION} · {question} {filt} · {cut} · {denom} · ./bigbrotr stats {cmd}"
+    return W.cite(f"bigbrotr {W.VERSION_MARK} · {question} {filt} · {cut} · {denom} · ./bigbrotr stats {cmd}"
                   + (f" --as-of {S.COMPLETE_TO}" if as_of else ""))
 
 
@@ -627,7 +627,7 @@ def behind_page():
     body = (W.title("Events per day, per month and kind", json="/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
                     sub=[a("/stats", "Statistics"), f"complete to {W.day(BEHIND_TO)}", f"{lag} behind"])
             + events_form("day", "2026-11-09", "2026-12-08", complete=BEHIND_TO) + note + W.grid(days)
-            + W.cite(f"bigbrotr {S.VERSION} · events 2026-11-09..2026-12-08, period day · cut ins ≤ {BEHIND_TO} · map 14 "
+            + W.cite(f"bigbrotr {W.VERSION_MARK} · events 2026-11-09..2026-12-08, period day · cut ins ≤ {BEHIND_TO} · map 14 "
                      f"· imports 1 · config 3c1f9a02e7d4 · schema 9 · relays covered 1,295 of 1,601 (2026-11) · "
                      f"./bigbrotr stats events --period day --since 2026-11-09 --until 2026-12-08 --as-of {BEHIND_TO}"))
     return W.Page("stats-events-behind.html", "/stats/events", "Events", body, place="Statistics", verdict="warn",
@@ -788,7 +788,7 @@ def as_of_page():
                     sub=[a("/stats", "Statistics"), f"as of insert day {W.day(AS_OF_DAY)}", "by <code>created_at</code>"])
             + form + note + W.grid(months, coverage_block(EVENTS_THEN, "Events", f"/v1/stats/events?period=month&since=2025-12&until=2026-11&as_of={AS_OF_DAY}",
                                                           cov=COV_AT_CUT, when=f"insert day {W.day(AS_OF_DAY)}"))
-            + W.cite(f"bigbrotr {S.VERSION} · events 2025-12..2026-11, period month · cut ins ≤ {AS_OF_DAY} · map 14 · "
+            + W.cite(f"bigbrotr {W.VERSION_MARK} · events 2025-12..2026-11, period month · cut ins ≤ {AS_OF_DAY} · map 14 · "
                      f"imports 1 · config 3c1f9a02e7d4 · schema 9 · relays covered {COV_THEN[1]:,} of {COV_THEN[0]:,} "
                      f"(2026-11) · ./bigbrotr stats events --period month --since 2025-12 --until 2026-11 --as-of {AS_OF_DAY}"))
     return W.Page("stats-events-as-of.html", "/stats/events", "Events", body, place="Statistics",

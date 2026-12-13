@@ -14,6 +14,10 @@ QUERY = "scope=collected&state=active&network=clearnet,tor&sort=events_30d"
 # the next page starts after the last row of this one: its sort key (events_30d, then URL) and the filter hash
 _LAST = min(S.RELAY_ROWS, key=lambda r: (r["events_30d"], [-ord(c) for c in r["url"]]))
 LAST_CURSOR = W.cursor([_LAST["events_30d"], _LAST["url"]], "a3e7")
+# the census is off (web.md#states): the words of /v1/meta, and the commands that start the census again
+CENSUS_OFF = ('The census is off (<code>surfaces.census</code> is <code>"off"</code> in <code>/v1/meta</code>): the '
+              "<code>census</code> role does not run, so no relay is checked from here.")
+CENSUS_WAYS = ["docker compose up -d census", "bigbrotr census status"]
 KNOWN_QUERY = "scope=known&health=up&network=tor"
 SORT_UNEXPLAINED = "/relays?scope=collected&state=active&network=clearnet,tor&sort=unexplained_share"
 MATCH = S.COLLECTED - 5                     # the active collected relays on clearnet and Tor: not the 4 i2p and 1 loki
@@ -81,7 +85,7 @@ def history_cell(r):
         frm, ratio = COV.history_of(r["url"])   # the latest closed history session (history.last_status)
     out = f'{W.pct(ratio)} <span class="nowrap">from {W.day(frm)}</span>'
     if last != "ok":                            # the last status on a line of its own: the cell never goes ragged
-        out += f' <br><span class="nowrap">last {W.lens("session_status", last)}</span>'      # a space: the list form hides the br
+        out += f'<span class="lsep">&nbsp;·</span> <br><span class="nowrap">last {W.lens("session_status", last)}</span>'   # the list form hides the br and shows the dot
     return out
 
 
@@ -275,10 +279,9 @@ def census_off():
     src = W.src(["bb.relay"], json=f"/v1/relays?{QUERY}",
                 sql="SELECT url, state, network\nFROM bb.relay\nWHERE state = 'active' AND network IN ('clearnet', 'tor') AND url = canonical_url\nORDER BY url;")
     note = W.notice("note", "Health, RTT, checks, software and NIPs: not measured by this installation",
-                    "The census is off (<code>surfaces.census</code> is <code>\"off\"</code> in <code>/v1/meta</code>), so no relay is checked from here and no "
-                    "NIP-11 document is fetched. The "
+                    CENSUS_OFF + " No NIP-11 document is fetched. The "
                     "collection data stay: what this installation saw on each relay, and its history sessions.",
-                    ways=["bigbrotr config check", "bigbrotr census status"])
+                    ways=CENSUS_WAYS)
     body = (W.title("Relays", json=f"/v1/relays?{QUERY}",
                     sub=[f'{n(S.COLLECTED)} collected on {n(S.ADDRESSES)} addresses (+{n(S.ADDRESSES_CDN)} CDN){SEP}'
                          f'{a("/relays?scope=known", f"{n(S.KNOWN)} known")}', "no checks: the census is off"])

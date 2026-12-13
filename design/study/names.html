@@ -34,7 +34,7 @@
 <h2>One name in every interface</h2>
 <p>Read this first: it shows what the contract does for one name, before the lists.</p>
 <p>The name is <b>sighting</b>: the fact "relay R served or announced event E". The example is the sample event <code>5c8e04b7…</code> of this installation and its first sighting: <code>relay.damus.io</code>, method <code>live</code>, first seen at <code>2027-06-03 09:11:40.418 UTC</code>. Every interface below uses the same word and the same field names for this one fact.</p>
-<!-- term:names-sighting:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr event \
+<!-- term:names-sighting:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr event \
     5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
 <span class="dim">…</span>
 <b>of 2,104 collected relays</b>, at 2027-06-03 09:14:03 UTC:
@@ -302,7 +302,7 @@
 </tbody>
 </table>
 <p class="rule">The counts of the four words add up to the collected relays at T. A page may group <code>served</code> and <code>announced</code> under "seen on N", and then splits them ("seen on 7: served 6, announced 1"); it prints <code>unknown</code> with its split by reason, never "not asked" for the whole of it.</p>
-<!-- term:names-coverage:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr event \
+<!-- term:names-coverage:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr event \
     note1tj8qfdl36zdrcm3tw7svg86c62d7q7jyzmpashc2rvkr6njlvpcsmfw0fu --absence
 <b>kind 1</b> <span class="dim">·</span> created 2027-06-03 09:11:40 UTC <span class="dim">·</span> level full <span class="dim">·</span> id <span class="ok">✓</span> signature <span class="ok">✓</span>
 <span class="dim">…</span>
@@ -425,7 +425,7 @@
 </tbody>
 </table></div>
 <p class="note">There is no <code>seal</code> command: a month is never closed for correctness. There is no <code>alerts</code> command: <code>status</code> lists the alerts firing now with their fix. A command that reads a resource prints the document of that resource, the body of its HTTP path.</p>
-<!-- term:help:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr --help
+<!-- term:help:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance.
 
 <b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
@@ -555,7 +555,7 @@ Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term -->
 <p class="rule">A command that reads a resource prints the document of that resource, equal to the HTTP body: <code>bigbrotr event ID --json</code> is the body of <code>/v1/events/{id}</code>.</p>
 <p class="rule">A command that is not a resource prints its own document <code>bigbrotr.&lt;command&gt;/1</code>, with <code>"format"</code> first and then <code>"ok"</code>; the name is the command words joined with dots.</p>
 <p class="rule">A list is a page with the keys <code>format</code>, <code>items</code>, <code>next</code>, <code>plan</code> and <code>as_of_ms</code>, in this order. <code>next</code> is <code>null</code> on the last page.</p>
-<!-- term:output-forms:colour --><pre class="term cols-100"><span class="p">$</span> bigbrotr relay list --limit 3
+<!-- term:output-forms:colour --><pre class="term cols-100" tabindex="0"><span class="p">$</span> bigbrotr relay list --limit 3
 URL                     STATE   HEALTH CLASS RTT P50  SEEN 30D     SEEN ONLY HERE 2027-05
 wss://relay.damus.io    active  up     nip77 88 ms    52,204,118   3.1 % (of 1,861 covering)
 wss://nos.lol           active  up     nip77 104 ms   48,912,005   1.9 % (of 1,861 covering)
@@ -608,7 +608,7 @@ wss://relay.primal.net	active	up	paged	71	44880417	0.044
 <p>The state sentence comes from a closed list: <code>Nothing was changed.</code>&nbsp;· <code>Nothing was written.</code>&nbsp;· <code>Nothing was deleted.</code>&nbsp;· <code>No acknowledged epoch was lost.</code>&nbsp;· <code>Collection goes on.</code>&nbsp;· <code style="white-space:normal">Collection resumes by itself when ClickHouse answers.</code>&nbsp;· <code>Nothing was started.</code>&nbsp;· <code style="white-space:normal">Wrote N of M; run the same command again to finish.</code></p>
 
 <h3>A refusal with the arithmetic</h3>
-<!-- term:refusal-export:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr export --out /mnt/usb/bigbrotr-2027-06
+<!-- term:refusal-export:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr export --out /mnt/usb/bigbrotr-2027-06
 <span class="err">✗</span> <b>Not enough space at /mnt/usb for this export.</b>
 
   The export holds every event and sighting up to as_of: about 3.0 TB
@@ -626,7 +626,7 @@ Nothing was written.
 <p><span class="tag mock">mockup</span> Needed: 0.74 TB + 2.21 TB = 2.95 TB, about 3.0 TB. Free: 1.8 TB. The export does not start, because it cannot finish.</p>
 
 <h3>A refusal that protects data</h3>
-<!-- term:refusal-prune:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr prune --kind 7 --until 2027-01-01
+<!-- term:refusal-prune:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr prune --kind 7 --until 2027-01-01
 <span class="err">✗</span> <b>prune refused: the file still collects kind 7 for this period.</b>
 
   bigbrotr.toml:18 stores kind 7 at level meta, since 2026-01-01. prune
@@ -645,7 +645,7 @@ Nothing was written.
 Nothing was deleted.
 <span class="p">$</span> echo $?
 1</pre><!-- /term -->
-<!-- term:prune-confirm:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
+<!-- term:prune-confirm:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
 prune <span class="dim">·</span> kind 4 full → lean <span class="dim">·</span> 12,804,117 rows
   frees     about 9.8 GB of content (from part statistics)
   keeps     id, pubkey, kind, created_at, tags, sig, content_bytes
@@ -656,7 +656,7 @@ Type the kind to confirm: 4
 <p><span class="tag mock">mockup</span> The second prune is allowed: the file stores kind 4 at <code>lean</code> (the default level), so the deleted content does not come back. Outside a terminal the same answer is <code>--confirm=4</code>; with <code>--until</code>, the object is the <code>--until</code> value.</p>
 
 <h3>An error from the environment</h3>
-<!-- term:error-engine:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr relay list
+<!-- term:error-engine:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr relay list
 <span class="err">✗</span> <b>Cannot reach ClickHouse at http://clickhouse:8123.</b>
 
   Connection refused, 3 tries in 6 s. PostgreSQL answers.
@@ -673,7 +673,7 @@ Type the kind to confirm: 4
 Collection resumes by itself when ClickHouse answers.
 <span class="p">$</span> echo $?
 1</pre><!-- /term -->
-<!-- term:error-engine-json:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr relay list --json
+<!-- term:error-engine-json:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr relay list --json
 {"format":"bigbrotr.relay.list/1","ok":false,"error":{
  "type":"engine_unreachable",
  "title":"Cannot reach ClickHouse at http://clickhouse:8123.","status":503,
@@ -686,7 +686,7 @@ Collection resumes by itself when ClickHouse answers.
 <p><span class="tag mock">mockup</span> When a command fails, <code>--json</code> prints one document: <code>format</code>, <code>"ok": false</code> and <code>error</code>. <code>title</code> and <code>detail</code> are the sentences of the message for people. The error object has the first four fields of the API problem object (<code>type</code>, <code>title</code>, <code>status</code>, <code>detail</code>) and <code>fix</code>, the ways forward as a list, so one parser reads both. It has no <code>request_id</code> and no <code>as_of</code>: a command is not a request. <code>bigbrotr status</code> reads PostgreSQL only, so it still answers here.</p>
 
 <h3>Not found, and cannot answer</h3>
-<!-- term:not-found:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr event \
+<!-- term:not-found:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr event \
     ba72499bfa121e836b2ac15726ee7d6b0af6ab13c38e92cae0d15057b159987f
 ○ <b>No event with this id in the record.</b>
 
@@ -712,7 +712,7 @@ Nothing was changed.
 <p><span class="tag mock">mockup</span> The second run is a different scenario: an index rebuild after a restore. A <code>WHERE id = …</code> on a scan view reads every row, so it is slow, but it does not need the id index.</p>
 
 <h3>Configuration errors</h3>
-<!-- term:config-error:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr config check
+<!-- term:config-error:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr config check
 <span class="err">✗</span> <b>bigbrotr.toml has 2 errors and 1 warning.</b>
 
 <span class="err">✗</span> bigbrotr.toml:18:7  collect.kinds."7" = "header"
@@ -734,7 +734,7 @@ Nothing was started.
 <p class="rule">A configuration error names the place (<code>file:line:column</code>), the key, the value, the rule and one fix.</p>
 
 <h3>A result line</h3>
-<!-- term:export-result:colour --><pre class="term cols-80 l77"><span class="p">$</span> bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-05-31 \
+<!-- term:export-result:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-05-31 \
     --out ./exports/notes-2027-05
 <span class="dim">…</span>
 <span class="ok">✓</span> ./exports/notes-2027-05 <span class="dim">·</span> 2.8 GB <span class="dim">·</span> 31 files <span class="dim">·</span> 2 min 58 s
@@ -830,7 +830,7 @@ Nothing was started.
 <p class="rule">A walk by <code>created_at</code> is not a snapshot; to follow new data, walk by arrival (<code>order=arrival</code>). A fixed set comes from SQL or from an export with an insert-day cut.</p>
 
 <h3>One event</h3>
-<!-- term:api-event:colour --><pre class="term cols-machine"><span class="p">$</span> id=5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
+<!-- term:api-event:colour --><pre class="term cols-machine" tabindex="0"><span class="p">$</span> id=5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
 <span class="p">$</span> curl -si http://127.0.0.1:7070/v1/events/$id
 <b>HTTP/1.1 200 OK</b>
 content-type: application/json

@@ -43,7 +43,7 @@ KEYS = [
     ("serve.surfaces", "<code>[\"web\", \"api\"]</code>", "default"),
     ("serve.allowed_origins", "none", "default"),
     ("serve.trusted_proxies", "none", "default"),
-    ("resources.memory", q(11, "GB"), "bigbrotr.toml:43"),
+    ("resources.memory", q(S.MEMORY_GB, "GB"), "bigbrotr.toml:43"),
     ("resources.connections", f"{n(1882)} → {n(1482)} live + {n(400)} history", "computed: active relays, bandwidth"),
     ("resources.disk_free_min", q(31, "GB"), f"computed: auto, {d('1.2')} × the largest partition ({q(26, 'GB')})"),
     ("resources.bandwidth", q(5, "MB/s"), "default"),
@@ -212,6 +212,7 @@ def login_body(refused=False):
             + W.lede("This installation runs in <code>private</code> mode: every page needs a token.")
             + login_form("This token was not accepted: it is not a token of <code>secrets/serve_tokens</code>, or it was "
                          "removed from the file. Nothing was stored." if refused else None)
+            + (W.cap(f"HTTP {d(401)} <code>token-required</code>") if refused else "")
             + W.grid(
                 W.block("open", "The quick way", W.marks([
                     ("1", ["On the host, run <code>bigbrotr open</code>. It prints a link "

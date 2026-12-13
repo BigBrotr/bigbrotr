@@ -36,8 +36,7 @@ def author_cell(npub=S.NPUB, name=S.NAME):
         f" <span class=\"muted\">{W.esc(name)}</span>" if name else "")
 
 
-KIND_NAME = {1: "text note", 30023: "long-form content", 7: "reaction", 6: "repost", 0: "profile", 1059: "gift wrap",
-             3: "follow list", 10002: "relay list", 5: "deletion request"}
+KIND_NAME = S.KIND_NAME
 
 # an author's notes and articles, newest first (the example of api.md#res-events, then older ones)
 ROWS = [

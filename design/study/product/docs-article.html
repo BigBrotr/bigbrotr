@@ -20,7 +20,7 @@
   <span class="end">documents for 0.6.0</span>
 </div></header>
 
-<div class="wrap dsite">
+<main class="wrap dsite" id="main">
 
 <details class="side dnav">
   <summary><span><b>Pages</b> <span class="where">Configure / Storage levels and provenance</span></span><span class="open"></span></summary>
@@ -81,7 +81,7 @@
   </nav>
 </details>
 
-<header class="dhead" id="main">
+<header class="dhead">
   <ol class="crumbs" aria-label="Where this page is"><li><a href="#">Documents</a></li><li><a href="#">Configure</a></li><li aria-current="page">Storage levels and provenance</li></ol>
   <h1>Storage levels and provenance</h1>
   <p class="lede">For each kind of event, you choose how much BigBrotr stores: all of it, all but the content, only the facts that count and date it, or nothing. Separately, you choose whether BigBrotr records every relay that had each event. Both choices are lines in <code>bigbrotr.toml</code>. A change applies to new rows. No change of the file deletes a row.</p>
@@ -134,7 +134,7 @@
 
 <figure class="code">
   <figcaption><span>bigbrotr.toml</span><span class="lang">TOML&nbsp;· excerpt</span></figcaption>
-<pre class="code">[collect.kinds]
+<pre class="code" tabindex="0">[collect.kinds]
 default = "lean"           <span class="c"># a kind that no line names</span>
 "0" = "full"               <span class="c"># profiles</span>
 "1" = "full"               <span class="c"># notes</span>
@@ -147,7 +147,7 @@ ephemeral = "skip"         <span class="c"># 20000-29999: counted, never stored<
 <p>The most specific line wins. A kind is more specific than a range, a narrow range more than a wide one, a range more than a class, and every line more than <code>default</code>. So the order of the lines does not matter. Two ranges that overlap, where neither holds the other, are an error.</p>
 <p>To see which line decides a kind, give the kinds to <a href="#" title="Command reference"><code>bigbrotr config check</code></a>:</p>
 
-<!-- term:docs-kinds:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr config check --kind 1,4,7,1059,30023,20001
+<!-- term:docs-kinds:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr config check --kind 1,4,7,1059,30023,20001
 <span class="ok">✓</span> <b>bigbrotr.toml is valid.</b> 14 keys set, 38 from defaults <span class="dim">·</span> hash 3c1f9a02
 
   kind   level  line                  class
@@ -167,7 +167,7 @@ ephemeral = "skip"         <span class="c"># 20000-29999: counted, never stored<
   </li>
   <li>
     <p><b>Check the file.</b> <code>config check</code> prints the effect of each change on the rows already stored. It writes nothing.</p>
-<!-- term:docs-level-change:colour --><pre class="term cols-80 l73"><span class="p">$</span> bigbrotr config check
+<!-- term:docs-level-change:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> bigbrotr config check
 <span class="ok">✓</span> <b>bigbrotr.toml is valid.</b> 14 keys set, 38 from defaults <span class="dim">·</span> hash 3c1f9a02
 <span class="warn">!</span> <b>It changes what is collected.</b> The roles still run 5b7d20e8.
 
@@ -183,11 +183,11 @@ ephemeral = "skip"         <span class="c"># 20000-29999: counted, never stored<
   </li>
   <li>
     <p><b>Restart collect.</b> The role reads the file when it starts. Open live sessions end as <code>interrupted</code>, and collect asks the relays again for the gap, so no event is lost.</p>
-<!-- term:docs-restart:colour --><pre class="term cols-80 l69"><span class="p">$</span> docker compose restart collect</pre><!-- /term -->
+<!-- term:docs-restart:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> docker compose restart collect</pre><!-- /term -->
   </li>
   <li>
     <p><b>Free the space, if you want it back.</b> <a href="#" title="Command reference"><code>bigbrotr prune</code></a> shows what it would delete, then asks you to type the object it touches: here the kind.</p>
-<!-- term:docs-prune:colour --><pre class="term cols-80 l69"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
+<!-- term:docs-prune:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr prune --kind 4 --to lean
 <b>prune</b> <span class="dim">·</span> kind 4 full → lean <span class="dim">·</span> 12,804,117 rows
   frees     about 9.8 GB of content (from part statistics)
   keeps     id, pubkey, kind, created_at, tags, sig, content_bytes
@@ -224,7 +224,7 @@ Type the kind to confirm: 4
 
 <figure class="code">
   <figcaption><span>bigbrotr.toml</span><span class="lang">TOML&nbsp;· excerpt</span></figcaption>
-<pre class="code">[collect]
+<pre class="code" tabindex="0">[collect]
 keep = "180d"     <span class="c"># delete whole months older than 180 days</span>
                   <span class="c"># absent: keep every month</span></pre>
 </figure>
@@ -242,7 +242,7 @@ keep = "180d"     <span class="c"># delete whole months older than 180 days</spa
 
 <figure class="code">
   <figcaption><span>GET /v1/events/9f1e2a7c…</span><span class="lang">JSON&nbsp;· excerpt, a kind 7 event at meta</span></figcaption>
-<pre class="code">{
+<pre class="code" tabindex="0">{
   "event": {
     "id": "9f1e2a7c40d1b58e3f6a92c07d4e1b3a85c6f2097e1d4ab3c58f60e2d7a1b20c",
     "pubkey": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
@@ -276,7 +276,7 @@ keep = "180d"     <span class="c"># delete whole months older than 180 days</spa
 <p class="edit">Something wrong or not clear on this page? <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/docs/configure/levels.md">Edit <code>docs/configure/levels.md</code></a> or <a href="https://github.com/BigBrotr/bigbrotr/issues/new">open an issue</a>.</p>
 
 </article>
-</div>
+</main>
 
 <footer class="foot-web"><div class="wrap">
   <p class="ver">This page describes <b>BigBrotr <span class="d">0.6.0</span></b></p>

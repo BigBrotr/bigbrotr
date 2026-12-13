@@ -141,7 +141,7 @@ def outbox_block():
               "retention horizon), and how many of them it was seen holding.")
         + W.table([C("Relay", "key"), C("Marker", "val", r=True, k="marker"), C("Seen, 90 d", "num", k="seen, 90 d"),
                    C("What it says", "words", k="")], rows, size="wide")
-        + "<h4>Not declared, holds 90 % or more</h4>"
+        + "<h3 class=\"minor\">Not declared, holds 90 % or more</h3>"
         + f'<ul class="found">{found}</ul>'
         + W.cap("A relay that holds most of the author’s events is listed only when most of its events come from "
                 "authors who declare it: an aggregator or an inbox relay holds them because other clients send them there."),

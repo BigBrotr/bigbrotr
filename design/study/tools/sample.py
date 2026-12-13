@@ -185,3 +185,87 @@ NO_GEO = (33, 26)                      # clearnet relays whose address has no an
 CDN = (118, 58)                        # relays on addresses in the shipped CDN ranges, and those addresses
 assert sum(c[2] for c in COUNTRIES) + OTHER_COUNTRIES[1] + NO_GEO[0] + CDN[0] == NETWORKS[0][1]
 assert sum(c[3] for c in COUNTRIES) + OTHER_COUNTRIES[2] + NO_GEO[1] == NETWORKS[0][2]
+
+
+# ---------------------------------------------------------------- search, rank
+def npub_of(label):
+    """A made-up public key for a label, as a valid bech32 npub (NIP-19): the specimen keeps it at every build."""
+    import hashlib
+    data = hashlib.sha256(label.encode()).digest()
+    cs = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    acc, bits, five = 0, 0, []
+    for b in data:
+        acc, bits = (acc << 8) | b, bits + 8
+        while bits >= 5:
+            bits -= 5
+            five.append((acc >> bits) & 31)
+    if bits:
+        five.append((acc << (5 - bits)) & 31)
+    gen = [0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3]
+    chk = 1
+    for v in [ord(c) >> 5 for c in "npub"] + [0] + [ord(c) & 31 for c in "npub"] + five + [0] * 6:
+        top, chk = chk >> 25, (chk & 0x1FFFFFF) << 5 ^ v
+        for i in range(5):
+            chk ^= gen[i] if (top >> i) & 1 else 0
+    chk ^= 1
+    return "npub1" + "".join(cs[v] for v in five) + "".join(cs[(chk >> 5 * (5 - i)) & 31] for i in range(6)), data.hex()
+
+
+DRAWN.update({
+    "/search": "search.html",
+    "/rank": "rank.html",
+    f"/rank?from={NPUB}": "rank-from.html",
+})
+
+
+# analytics: the routes of the analytics pages of v0.8 (tools/routes/analytics.py)
+DRAWN.update({
+    "/stats/arrival-spread": "stats-arrival-spread.html",
+    "/stats/id-checks": "stats-id-checks.html",
+    "/stats/deletion-compliance": "stats-deletion-compliance.html",
+    "/stats/no-holder-left": "stats-no-holder-left.html",
+    "/stats/selective-absence": "stats-selective-absence.html",
+})
+# reach, zaps, author rank
+DRAWN.update({
+    "/stats/relay-reach": "stats-relay-reach.html",
+    "/stats/zaps": "stats-zaps.html",
+})
+# relay reach of the last 30 closed days (bb.relay_reach(30)), clearnet: url, reachable, unreachable, unknown, refused
+# hours, checks, open p50 ms, read p50 ms, latency values. The four hours add up to the 720 h of the window.
+# The census did not run on 2026-11-21 (the health chart of the relay page): no relay has a check that day, so at most
+# 29 × 48 rounds, and each relay measured before it has 22.5 h unknown from it (from 3 round intervals after its last
+# round). relay.damus.io: 3 failed rounds in a row on 11-27 make it down until the next round answered, 0.5 h; 2 unknown
+# rounds on 12-06 (the canary). relay.nostr.bg refuses this installation since ROW["refuses_since"]: 7 days refused,
+# 12 tries on the first day and 4 a day after it (the 6 h pause).
+REACH_DAYS = ("2026-11-09", "2026-12-08")
+REACH_GAP_H = 22.5
+REACH_MAX_CHECKS = 29 * 48
+REACH = [
+    ("wss://relay.snort.social", 697.0, 0.0, 23.0, 0.0, 1391, 96, 140, 1389),
+    ("wss://nos.lol", 695.5, 1.5, 23.0, 0.0, 1390, 104, 150, 1387),
+    ("wss://offchain.pub", 692.0, 2.0, 26.0, 0.0, 1388, 31, 44, 1383),
+    ("wss://relay.nostr.bg", 527.0, 2.0, 23.0, 168.0, 1092, 118, 171, 1048),
+    ("wss://nostr.mom", 670.0, 6.0, 24.0, 20.0, 1362, 120, 166, 1350),
+    ("wss://relay.primal.net", 689.5, 7.0, 23.5, 0.0, 1390, 74, 96, 1386),
+    ("wss://nostr.wine", 675.8, 20.2, 24.0, 0.0, 1389, 142, 201, 1360),
+    ("wss://relay.damus.io", 696.0, 0.5, 23.5, 0.0, REACH_MAX_CHECKS, 92, 128, 1387),
+    ("wss://relay.nostr.band", 540.2, 156.8, 23.0, 0.0, 1380, 598, 1210, 1102),
+    ("wss://nostr.oxtr.dev", 402.0, 295.5, 22.5, 0.0, 1385, 133, 188, 801),
+    ("wss://relay.example.net", 1.5, 0.0, 718.5, 0.0, 3, 210, 260, 3),        # first round 2026-12-08 22:30Z
+]
+REACH_TOR = [(ONION, 687.5, 10.0, 22.5, 0.0, 1388, 1904, 2402, 1360)]
+for _r in REACH + REACH_TOR:
+    assert abs(sum(_r[1:5]) - 720) < 1e-6 and _r[3] >= REACH_GAP_H and _r[5] <= REACH_MAX_CHECKS, _r
+    if ROW.get(_r[0], {}).get("refuses_since"):          # the refused hours run from that day to the end of the window
+        _days = (datetime.fromisoformat(REACH_DAYS[1]) - datetime.fromisoformat(ROW[_r[0]]["refuses_since"])).days + 1
+        assert _r[4] == _days * 24, _r
+
+
+# the names of the kinds the pages show (NIP-01 and the NIPs of each kind): a Kind cell is the number and its name
+KIND_NAME = {0: "profile", 1: "text note", 3: "follow list", 5: "deletion request", 6: "repost", 7: "reaction",
+             62: "request to vanish", 1059: "gift wrap", 1984: "report", 9734: "zap request", 9735: "zap receipt",
+             10002: "relay list", 30023: "long-form content"}
+
+# [resources] memory of this installation (bigbrotr.toml): the configuration page and the rank bound read it
+MEMORY_GB = 11

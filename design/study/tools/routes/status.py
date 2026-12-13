@@ -381,18 +381,18 @@ RULE = {
 
 
 def alerts_block(firing=(), warnings_=(), resolved=None, notify=None, source=None, early=None):
-    parts = [f'<h4>Firing: <span class="d">{len(firing)}</span></h4>']
+    parts = [f'<h3 class="minor">Firing: <span class="d">{len(firing)}</span></h3>']
     parts.append(W.table(ALERT_COLS, list(firing), size="wide", extra_cls="alerts") if firing else W.say("No alert is firing."))
     # when the early signs cannot be evaluated, their count is unknown, never 0
     wn = f'{unk()} for <span class="d">2</span>' if early else f'<span class="d">{len(warnings_)}</span>'
-    parts.append(f'<h4>Warnings, which wake nobody: {wn}</h4>')
+    parts.append(f'<h3 class="minor">Warnings, which wake nobody: {wn}</h3>')
     parts.append(W.table(ALERT_COLS, list(warnings_), size="wide", extra_cls="alerts") if warnings_ else
                  W.say((early or "Neither <code>PartsHigh</code> nor <code>ChainSlow</code> is firing.") + " They are early signs, apart from "
                        "the alerts above: they come about half an hour before <code>LiveLagHigh</code>."))
     res = resolved if resolved is not None else [
         ["<code>LiveLagHigh</code>", sev("warn"), W.at("2026-12-09 03:30:20Z"), W.at("2026-12-09 03:36:02Z"),
          RULE["LiveLagHigh"], f"<span class='nowrap'>live p95 {q('6.2', 's')}{SEP}{doc('LiveLagHigh', 'live-lag-high')}</span>"]]
-    parts.append(f'<h4>Resolved in the last {q(24, "h")}: <span class="d">{len(res)}</span></h4>')
+    parts.append(f'<h3 class="minor">Resolved in the last {q(24, "h")}: <span class="d">{len(res)}</span></h3>')
     parts.append(W.table(RESOLVED_COLS, res, size="wide", extra_cls="alerts") if res else W.say("None."))
     parts.append(facts([
         ("notify", notify or f"<code>on</code>{SEP}last sent {t('03:36:02')} ({W.mark('ok')}delivered)", "never the URL"),

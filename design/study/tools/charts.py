@@ -613,7 +613,7 @@ def svg(inner, h, pad=(0, 0), cls="", label="", uid="", above="", below=""):
     pl, pr = pad
     style = f"padding:0 {pr}px 0 {pl}px" if (pl or pr) else None
     s = (f'<svg class="ch {cls}" width="100%" height="{num(h)}"' + (f' style="{style}"' if style else "") +
-         f' role="img" aria-label="{esc(label)}">' + pattern(uid) + inner + "</svg>")
+         f' role="{"group" if "<a " in inner else "img"}" aria-label="{esc(label)}">' + pattern(uid) + inner + "</svg>")
     return (f'<p class="chart-y">{above}</p>' if above else "") + s + (f'<p class="chart-x">{below}</p>' if below else "")
 
 
@@ -686,7 +686,7 @@ def table(head, rows, num_cols=(), caption=None, cls="tbl dense"):
                 tds.append(f'<td{" class=\"num\"" if i in num_cols else ""}>{c}</td>')
         body.append("<tr>" + "".join(tds) + "</tr>")
     cap = f"<caption>{caption}</caption>" if caption else ""
-    return f'<div class="scroll-x"><table class="{cls}">{cap}<thead><tr>{th}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
+    return f'<div class="scroll-x" tabindex="0"><table class="{cls}">{cap}<thead><tr>{th}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
 
 
 def state_html(state, word, value=True):
@@ -1888,7 +1888,7 @@ def overlap_html(d):
         body.append(f'<tr><th scope="row"><span class="d muted">{r + 1}</span> <span class="d">{esc(name)}</span></th>{"".join(cells)}'
                     f'<td class="num ev">{n(d["sightings"][r])}</td></tr>')
     scale = "".join(f'<span class="q q{i}">{lo} to {lo + 19.9 if lo < 80 else 100:g}</span>' for i, lo in zip(range(1, 6), range(0, 100, 20)))
-    return (f'<div class="scroll-x"><table class="ch-matrix"><thead><tr><th>Of the events of this relay …</th>{head}'
+    return (f'<div class="scroll-x" tabindex="0"><table class="ch-matrix"><thead><tr><th>Of the events of this relay …</th>{head}'
             f'<th class="num ev">Events, {rich_html(d["window"])}</th></tr></thead><tbody>{"".join(body)}</tbody></table></div>'
             f'<p class="chart-key ramp-key"><span>… the share, in %, also seen on relay <span class="d">1</span> to <span class="d">6</span>, {rich_html(d["window"])}:</span> {scale}</p>')
 
@@ -2186,7 +2186,7 @@ def palette_measured(m):
         t2 = labelled(f'<table class="spec pal-tbl"><thead><tr><th>Pairs</th><th>Vision</th><th>Worst pair</th><th class="num">Distance</th>'
                       f'<th class="num">Floor</th><th>Result</th></tr></thead><tbody>{"".join(checks)}</tbody></table>')
         out.append(f'<div class="stage pal-theme" data-theme="{name}"><div class="label"><span>{name}: each colour, then the worst pairs</span><span>computed from tokens.css</span></div>'
-                   f'<div class="scroll-x">{t1}</div><div class="scroll-x">{t2}</div></div>')
+                   f'<div class="scroll-x" tabindex="0">{t1}</div><div class="scroll-x" tabindex="0">{t2}</div></div>')
         # the full matrices
         mats = []
         for v in VISIONS:

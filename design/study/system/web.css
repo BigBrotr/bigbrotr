@@ -205,9 +205,9 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .block p.cli { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
 .block p.cli code { font-size: var(--text-sm); color: var(--ink-2); white-space: normal; overflow-wrap: break-word; }   /* an argument moves to the next line whole; it breaks only when wider than the box */
 .block .cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--s-2); max-width: var(--measure); }
-.block h4 { margin: var(--s-4) 0 var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); font-weight: 400; }
-.block h4:first-of-type { margin-top: 0; }
-.block > * + h4, .block > .marks + h4 { margin-top: var(--s-5); }
+.block :is(h4, h3.minor) { margin: var(--s-4) 0 var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); font-weight: 400; }
+.block :is(h4, h3.minor):first-of-type { margin-top: 0; }
+.block > * + :is(h4, h3.minor), .block > .marks + :is(h4, h3.minor) { margin-top: var(--s-5); }
 .block > .marks + .chart { margin-top: var(--s-3); }
 /* parts of a page that are not blocks of the grid: the space comes from here, never from a style attribute */
 main > .block, .state-page > .block { margin-top: var(--s-6); }
@@ -359,6 +359,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 /* ---------- lists of marks: checks of a fresh start, alarms ---------- */
 /* The first column holds the sign (a mark, a lens) or a step number; the text keeps the measure. */
 .marks { list-style: none; padding: 0; margin: 0; }
+.block > .marks { max-width: calc(var(--measure) + var(--s-5)); }   /* its rules end where its words end */
 .marks > li { display: grid; grid-template-columns: var(--s-5) minmax(0, 1fr); padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
 .marks > li:first-child { border-top: 0; }
 .marks > li > .m { font-family: var(--font-mono); color: var(--muted); }
@@ -577,6 +578,37 @@ main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(-
   .tbl.rows.xl tr:target, .tbl.rows.xl tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
   .tbl.rows.xl tr:target > td, .tbl.rows.xl tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
+/* the relay list with reach 30 d has one column more in the same block: as a table its cells stand 12 px apart, not
+   16, and its two-line cells drop the dot of the list; under 1,100 px of block it becomes a list (the table needs 1,076 px) */
+@container (min-width: 1100px) {
+  .tbl.rows.xxl th:not(:last-child), .tbl.rows.xxl td:not(:last-child) { padding-right: var(--s-3); }
+}
+@container (max-width: 1099px) {
+  .tbl.rows.xxl, .tbl.rows.xxl tbody, .tbl.rows.xxl tr, .tbl.rows.xxl td { display: block; }
+  .tbl.rows.xxl thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tbl.rows.xxl tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-3); padding: var(--s-2) 0; border-bottom: var(--hair) solid var(--line); }
+  .tbl.rows.xxl > tbody:last-child > tr:last-child { border-bottom: 0; }
+  .tbl.rows.xxl td { order: 4; padding: 0; border: 0; text-align: left; white-space: normal; }
+  .tbl.rows.xxl td:first-child, .tbl.rows.xxl td.lead { order: 1; flex: 1 1 0; min-width: 50%; overflow-wrap: anywhere; }
+  .tbl.rows.xxl td.r { order: 2; margin-left: auto; text-align: right; }
+  .tbl.rows.xxl tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
+  .tbl.rows.xxl td.br { flex-basis: 100%; }
+  .tbl.rows.xxl td.w > .say { display: inline; }
+  .tbl.rows.xxl td br { display: none; }   /* a cell read as a list item is one line: "0.0012 % of 9.1 M ids" */
+  .tbl.rows.xxl td.idx, .tbl.rows.xxl td.hide-n { display: none; }
+  .tbl.rows.xxl td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
+  .tbl.rows.xxl tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows.xxl tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows.xxl tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows.xxl tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows.xxl tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
+  .tbl.rows.xxl td .meter { flex-basis: 100%; }
+  .tbl.rows.xxl td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
+  .tbl.rows.xxl tr:target, .tbl.rows.xxl tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
+  .tbl.rows.xxl tr:target > td, .tbl.rows.xxl tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
+}
+@container (max-width: 1099px) { .tbl.rows.xxl td:empty { display: none; } }
+@container (max-width: 1099px) { .tbl.rows.xxl td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
 
 /* the health and last check words of the relay list: wide enough that a refusal or a pause keeps whole words */
 .tbl.relays td.hc { min-width: 12ch; overflow-wrap: normal; }
@@ -588,6 +620,13 @@ main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(-
 @container (max-width: 619px) { .tbl.rows.mid td:empty { display: none; } }
 @container (max-width: 959px) { .tbl.rows.wide td:empty { display: none; } }
 @container (max-width: 1079px) { .tbl.rows.xl td:empty { display: none; } }
+/* a cell of two lines (a br) reads as one line in the list form, where the br is hidden: a dot (.lsep) parts them there */
+.tbl td .lsep { display: none; }
+@container (max-width: 479px) { .tbl.rows td .lsep { display: inline; } }
+@container (max-width: 619px) { .tbl.rows.mid td .lsep { display: inline; } }
+@container (max-width: 959px) { .tbl.rows.wide td .lsep { display: inline; } }
+@container (max-width: 1079px) { .tbl.rows.xl td .lsep { display: inline; } }
+@container (max-width: 1099px) { .tbl.rows.xxl td .lsep { display: inline; } }
 
 
 /* ---------- pages: status, config, about, login, go, errors ---------- */
@@ -602,8 +641,8 @@ main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(-
 /* the setup line and the alert targets: words, never a URL */
 dl.facts.setup { margin-top: 0; }
 dl.facts + dl.facts.setup > dt:first-of-type, dl.facts + dl.facts.setup > dd:first-of-type { border-top: var(--hair) solid var(--line); }
-.block > h4 + .tbl, .block > h4 + p.say { margin-top: var(--s-2); }
-.block > .tbl + dl.facts, .block > p.say + dl.facts.setup, .block > .tbl + h4 { margin-top: var(--s-4); }
+.block > :is(h4, h3.minor) + .tbl, .block > :is(h4, h3.minor) + p.say { margin-top: var(--s-2); }
+.block > .tbl + dl.facts, .block > p.say + dl.facts.setup, .block > .tbl + :is(h4, h3.minor) { margin-top: var(--s-4); }
 /* the find form of the bar sits on the middle line of the bar, as the brand and the places */
 .bar .find { align-self: center; }
 /* a short state phrase in a cell holds together: the sign and its words never part */
@@ -688,3 +727,43 @@ p.hint .id64 > span { display: block; }   /* an id under the box: two lines of 3
 }
 p.first, .notice p, p.say { text-wrap: pretty; }   /* no word alone on the last line of a sentence */
 .figs .fig-num .unit { line-height: 1; }   /* a unit in the text face never makes the figure line taller */
+
+/* ---------------------------------------------------------------- search, rank, analytics, graph (v0.8 to v0.10) */
+/* the grammar under the search field, then the state of the text index */
+details.grammar { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+details.grammar .marks { max-width: var(--measure); }
+.index-state { margin-top: var(--s-3); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.index-state .k { color: var(--ink-2); }
+/* the ranking: the seed keys of a run, one per line under their count */
+dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
+/* the `meaning` of a document: what the number counts, in the words of its section, before any number */
+.meaning { max-width: var(--measure); margin-top: var(--s-4); color: var(--ink-2); }
+.meaning .mk { display: block; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); }
+.meaning + .say { margin-top: var(--s-2); max-width: var(--measure); color: var(--ink-2); }
+/* the other explanations of a missing event: under the heading, before the first number */
+.explain { margin-top: var(--s-5); max-width: var(--measure); }
+.explain > h2 { font-size: var(--text-md); line-height: var(--lh-md); }
+.explain-list { margin: var(--s-2) 0 0; padding-left: var(--s-5); }
+.explain-list > li { max-width: var(--measure); }
+.explain-list > li + li { margin-top: var(--s-1); }
+.explain .cap { margin-top: var(--s-2); }
+.block .cell-h { max-width: var(--measure); margin-top: var(--s-4); color: var(--ink-2); }
+.block .cell-h + .explain-list { color: var(--ink-2); }
+/* the conditions of "expected": an ordered list that keeps the measure */
+.block ol.rules { margin: 0; padding-left: var(--s-5); }
+.block ol.rules > li { max-width: var(--measure); }
+.block ol.rules > li + li { margin-top: var(--s-1); }
+.block ul.plain { margin: 0; padding: 0; list-style: none; }
+.block ul.plain > li + li { margin-top: var(--s-1); }
+/* a part of a block with its own heading: the rank after the measured counts */
+.block .sub-h { margin-top: var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); font-weight: 650; }
+.block .sub-h + .figs { margin-top: var(--s-2); }
+/* the 720 hours of the reach window: one meter, its key under it; each swatch is the part it names */
+.meter.reach { margin-top: var(--s-4); }
+.meter-key .sw { display: inline-block; width: 12px; height: 8px; margin-right: var(--s-1); background: var(--ink); vertical-align: baseline; }
+.meter-key .sw.ok { background: var(--ok); }
+.meter-key .sw.err { background: var(--err); }
+.meter-key .sw.unknown { background: var(--hatch); }
+.meter-key .sw.none { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
+/* the zaps page: the claim of the receipts stays under the title */
+.title + .say.claim { margin-top: var(--s-2); }
