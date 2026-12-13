@@ -575,6 +575,8 @@ The computed need gives every active relay a live socket and the full history po
 
 **Events per day.** The dedupe map uses the events per day measured over the last 7 days. Before there is data, `init` and `config check` scale the network rate in the header of the seed list by the coverage share of the chosen relays: for `seeds:N` the cumulative share of the first N lines ([census.md#seeds](census.md#seeds)); for `"discovered"` the whole network rate. A listed URL that is not in the seed list counts at the rate of the first line (the relay with the most events), as an upper bound for one relay (estimate); `status` prints the measured need after 24 h of collection.
 
+**Before the seed list.** `config/seeds.txt` ships from v0.3, so v0.1 and v0.2 have no header to read. Until then the dedupe map uses an upper bound with the values of the worked cases below: each listed URL counts as a URL outside the seed list, at the rate of the first line, 534,000 events a day (17.8% of 3 M), and all listed URLs together at most the whole network rate of 3 M a day, because the map holds each distinct event once. So 1 relay at `"6GB"` has the socket room 412 of the table, and 1,812 relays at `"11GB"` the room 2,250. At `"6GB"`, 5 or more listed relays leave no socket: `config check` exits 2 and names the largest number of listed relays that fits (4) and the memory that the listed relays need. From v0.3 the header gives both rates, and the two constants go.
+
 Worked cases at a network rate of 3 M new events a day, `bandwidth = "5MB/s"` (all estimates; the coverage shares are measured by host on bucket 00 of the test corpus):
 
 | Case | `memory` | Relays · events a day | Socket room | Live + history | Computed need |
