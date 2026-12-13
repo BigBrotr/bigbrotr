@@ -1,0 +1,236 @@
+//! `migrate` on the engines of compose.yaml (docs/spec/data.md#migrations, docs/spec/cli.md#migrate).
+//! Each test finds a migration by its name part, never by its number (docs/spec/cli.md#migrate).
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use bigbrotr_store::migrations::{Mode, migrate};
+use bigbrotr_store::testkit::TempDb;
+use sha2::{Digest, Sha256};
+
+/// One file of `migrations/<engine>/` as the ledger must record it: (version, name, SHA-256 of the bytes).
+/// Read from the folder here, not from the static list of the crate.
+fn files(engine: &str) -> Vec<(u32, String, String)> {
+    let dir = format!("{}/../../migrations/{engine}", env!("CARGO_MANIFEST_DIR"));
+    let mut out: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "sql"))
+        .map(|p| {
+            let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
+            let (n, name) = stem.split_once('_').unwrap();
+            (
+                n.parse().unwrap(),
+                name.to_owned(),
+                hex::encode(Sha256::digest(std::fs::read(&p).unwrap())),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// (version, name, sha256, applied as text) of the ClickHouse ledger.
+async fn ch_ledger(db: &TempDb) -> Vec<(u32, String, String, String)> {
+    db.clickhouse()
+        .query("SELECT version, name, CAST(sha256 AS String), toString(applied) FROM schema_migrations ORDER BY version")
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+async fn pg_ledger(db: &TempDb) -> Vec<(u32, String, String, String)> {
+    let rows = db
+        .postgres()
+        .query(
+            "SELECT version, name, sha256, applied::text FROM schema_migrations ORDER BY version",
+            &[],
+        )
+        .await
+        .unwrap();
+    rows.iter()
+        .map(|r| {
+            (
+                u32::try_from(r.get::<_, i32>(0)).unwrap(),
+                r.get(1),
+                r.get(2),
+                r.get(3),
+            )
+        })
+        .collect()
+}
+
+fn without_time(ledger: &[(u32, String, String, String)]) -> Vec<(u32, String, String)> {
+    ledger
+        .iter()
+        .map(|(v, n, s, _)| (*v, n.clone(), s.clone()))
+        .collect()
+}
+
+/// The tables of both engines, to see that a refused migrate built nothing.
+async fn tables(db: &TempDb) -> (Vec<String>, Vec<String>) {
+    let ch = db
+        .clickhouse()
+        .query("SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name")
+        .fetch_all()
+        .await
+        .unwrap();
+    let pg = db
+        .postgres()
+        .query(
+            "SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                WHERE n.nspname = 'public' ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    (ch, pg)
+}
+
+// Property: a second migrate applies nothing and writes nothing; the ledger of each engine has one row per file,
+// with the SHA-256 of its bytes. Source of truth: the files of migrations/, hashed here.
+#[tokio::test]
+async fn twice_is_noop() {
+    let db = TempDb::new().await;
+    let (ch, pg) = (ch_ledger(&db).await, pg_ledger(&db).await);
+    assert_eq!(without_time(&ch), files("clickhouse"));
+    assert_eq!(without_time(&pg), files("postgres"));
+    let before = tables(&db).await;
+    assert!(before.0.contains(&"events".to_owned()) && before.1.contains(&"relay".to_owned()));
+
+    assert_eq!(migrate(db.store(), Mode::Apply).await.unwrap(), []);
+    assert_eq!(migrate(db.store(), Mode::Check).await.unwrap(), []);
+    assert_eq!(
+        ch_ledger(&db).await,
+        ch,
+        "the ClickHouse ledger, applied times included"
+    );
+    assert_eq!(
+        pg_ledger(&db).await,
+        pg,
+        "the PostgreSQL ledger, applied times included"
+    );
+    assert_eq!(tables(&db).await, before);
+}
+
+// Property: a ledger whose SHA-256 differs from the file is refused with exit 2 and a message that names the file,
+// in each engine, by Apply and by Check. Source of truth: the file names of migrations/.
+#[tokio::test]
+async fn changed_file_refused() {
+    let db = TempDb::new().await;
+    let record = files("postgres")
+        .into_iter()
+        .find(|(_, n, _)| n == "record")
+        .unwrap();
+
+    db.postgres()
+        .execute(
+            "UPDATE schema_migrations SET sha256 = repeat('0', 64) WHERE name = 'record'",
+            &[],
+        )
+        .await
+        .unwrap();
+    for mode in [Mode::Apply, Mode::Check] {
+        let e = migrate(db.store(), mode).await.unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        let want = format!("migrations/postgres/{:04}_record.sql", record.0);
+        assert!(e.to_string().contains(&want), "{mode:?}: {e}");
+    }
+    db.postgres()
+        .execute(
+            "UPDATE schema_migrations SET sha256 = $1 WHERE name = 'record'",
+            &[&record.2],
+        )
+        .await
+        .unwrap();
+    assert_eq!(migrate(db.store(), Mode::Check).await.unwrap(), []);
+
+    let record = files("clickhouse")
+        .into_iter()
+        .find(|(_, n, _)| n == "record")
+        .unwrap();
+    db.clickhouse()
+        .query("ALTER TABLE schema_migrations UPDATE sha256 = repeat('0', 64) WHERE name = 'record' SETTINGS mutations_sync = 2")
+        .execute()
+        .await
+        .unwrap();
+    for mode in [Mode::Apply, Mode::Check] {
+        let e = migrate(db.store(), mode).await.unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        let want = format!("migrations/clickhouse/{:04}_record.sql", record.0);
+        assert!(e.to_string().contains(&want), "{mode:?}: {e}");
+    }
+}
+
+// Property: a ledger version above the last file of this binary, in either engine, gives exit 2, a message with both
+// versions, and no change in either engine: nothing of the other engine is applied either.
+// Source of truth: the last file number of migrations/ and the ledger DDL of docs/spec/data.md#migrations.
+#[tokio::test]
+async fn newer_schema_refused() {
+    let db = TempDb::unmigrated().await;
+    let last = files("clickhouse").last().unwrap().0;
+    db.clickhouse()
+        .query(
+            "CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
+             sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version",
+        )
+        .execute()
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query("INSERT INTO schema_migrations VALUES (?, 'future', repeat('0', 64), now64(3))")
+        .bind(last + 1)
+        .execute()
+        .await
+        .unwrap();
+    let ledger = ch_ledger(&db).await;
+    let before = tables(&db).await;
+    assert_eq!(before, (vec!["schema_migrations".to_owned()], vec![]));
+
+    for mode in [Mode::Apply, Mode::Check] {
+        let e = migrate(db.store(), mode).await.unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        let msg = e.to_string();
+        assert!(
+            msg.contains(&format!("clickhouse {:04}", last + 1))
+                && msg.contains(&format!("{last:04}")),
+            "{msg}"
+        );
+    }
+    assert_eq!(ch_ledger(&db).await, ledger);
+    assert_eq!(tables(&db).await, before);
+
+    // The same in PostgreSQL, on a pair of its own.
+    let db = TempDb::unmigrated().await;
+    let last = files("postgres").last().unwrap().0;
+    db.postgres()
+        .batch_execute(
+            "CREATE TABLE schema_migrations (version integer PRIMARY KEY, name text NOT NULL, \
+             sha256 char(64) NOT NULL, applied timestamptz NOT NULL)",
+        )
+        .await
+        .unwrap();
+    let newer = i32::try_from(last + 1).unwrap();
+    db.postgres()
+        .execute(
+            "INSERT INTO schema_migrations VALUES ($1, 'future', repeat('0', 64), now())",
+            &[&newer],
+        )
+        .await
+        .unwrap();
+    let before = tables(&db).await;
+    let e = migrate(db.store(), Mode::Apply).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    let msg = e.to_string();
+    assert!(
+        msg.contains(&format!("postgres {:04}", last + 1)) && msg.contains(&format!("{last:04}")),
+        "{msg}"
+    );
+    assert_eq!(tables(&db).await, before);
+    assert_eq!(
+        before.0,
+        Vec::<String>::new(),
+        "no ClickHouse table, not even the ledger"
+    );
+}
