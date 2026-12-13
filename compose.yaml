@@ -2,7 +2,11 @@
 # The roles (migrate, collect, ...) join this file with their v0.1 issues; the release compose.yaml is built from
 # deploy/ (docs/spec/deploy.md). Ports bind to 127.0.0.1 only. A fixed project name, so that a gate in a clean
 # checkout finds the running engines instead of starting a second pair.
-#   docker compose up -d --wait clickhouse postgres
+#   docker compose up -d --wait --no-recreate clickhouse postgres
+# Every worktree and gate shares these engines, so no start recreates them (docs/spec/code.md#isolation). The issue
+# that changes a service applies the change once, from its branch: docker compose up -d --wait <service>.
+# ClickHouse recreated without the storage policies (DDL fails with code 478, or the server exits 222), after git fetch:
+#   git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse
 name: bigbrotr-dev
 
 services:
@@ -14,6 +18,7 @@ services:
       CLICKHOUSE_PASSWORD: bigbrotr   # a development value: never used outside this VM
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     volumes: ["clickhouse:/var/lib/clickhouse"]
+    configs: [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     mem_limit: 8g
     healthcheck:
@@ -39,3 +44,17 @@ services:
 volumes:
   clickhouse:
   postgres:
+
+# The storage policies that every table of docs/spec/data.md#conventions names. On this one disk each is one volume
+# on the disk default; an installation defines its own disks (v0.3). Inline, so no path of a checkout is bound.
+configs:
+  clickhouse-storage:
+    content: |
+      <clickhouse>
+        <storage_configuration>
+          <policies>
+            <record><volumes><main><disk>default</disk></main></volumes></record>
+            <derived><volumes><main><disk>default</disk></main></volumes></derived>
+          </policies>
+        </storage_configuration>
+      </clickhouse>

@@ -10,11 +10,24 @@ publish.workspace = true
 [dependencies]
 bigbrotr-core.workspace = true
 blake3.workspace = true
+clap.workspace = true
 clickhouse.workspace = true
+hex.workspace = true
 prometheus-client.workspace = true
 schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-postgres.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+bigbrotr-replay.workspace = true
+# TempDb in the own tests of store too: the dev-dependency on itself turns testkit on in test builds only.
+bigbrotr-store = { path = ".", features = ["testkit"] }
+nostr.workspace = true  # the reference of scrub's test only, never a normal dependency
+proptest.workspace = true
 
 [features]
 # TempDb for the tests of other crates, as a dev-dependency (docs/spec/code.md#integration).

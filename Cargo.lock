@@ -127,9 +127,14 @@ version = "0.1.0"
 dependencies = [
  "bigbrotr-core",
  "bigbrotr-net",
+ "bigbrotr-replay",
  "bigbrotr-store",
  "clap",
+ "hex",
+ "prometheus-client",
+ "proptest",
  "schemars",
+ "serde",
  "serde_json",
  "tokio",
  "toml",
@@ -158,14 +163,19 @@ name = "bigbrotr-net"
 version = "0.1.0"
 dependencies = [
  "bigbrotr-core",
+ "bigbrotr-replay",
  "bytes",
+ "hex",
  "hickory-resolver",
  "negentropy",
+ "prometheus-client",
+ "proptest",
  "rand 0.10.5",
  "rustls",
  "socket2",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
  "webpki-roots",
 ]
 
@@ -176,6 +186,7 @@ dependencies = [
  "bigbrotr-core",
  "clap",
  "negentropy",
+ "proptest",
  "secp256k1 0.33.1",
  "serde_json",
  "tokio",
@@ -187,12 +198,22 @@ name = "bigbrotr-store"
 version = "0.1.0"
 dependencies = [
  "bigbrotr-core",
+ "bigbrotr-replay",
+ "bigbrotr-store",
  "blake3",
+ "clap",
  "clickhouse",
+ "hex",
+ "nostr",
  "prometheus-client",
+ "proptest",
  "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
  "tokio",
  "tokio-postgres",
+ "tracing",
 ]
 
 [[package]]

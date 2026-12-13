@@ -23,3 +23,10 @@ path = "fuzz_targets/neg_msg.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "walk_closed"
+path = "fuzz_targets/walk_closed.rs"
+test = false
+doc = false
+bench = false

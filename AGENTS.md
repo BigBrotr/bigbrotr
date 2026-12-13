@@ -12,7 +12,7 @@ Dependencies only, no dates: `ROADMAP.md`, "How the work is ordered". The close 
 
 | Task | Command |
 |---|---|
-| Set up | `docker compose up -d --wait clickhouse postgres`; `git config core.hooksPath tools/hooks` |
+| Set up | `docker compose up -d --wait --no-recreate clickhouse postgres`; `git config core.hooksPath tools/hooks` |
 | Fast gate (pre-push) | `tools/gate fast` |
 | Held-out checks of a release | `tests/acceptance/run vX.Y` |
 | Merge ready PRs: full gate, status `gate/full` | `tools/merge-train` (the coordinator only) |
