@@ -183,6 +183,11 @@ pub(crate) enum ClientMsg {
         id: String,
         event: Vec<u8>,
     },
+    /// A write: the event as JSON, and its `id` as sent, for the `OK` answer.
+    Event {
+        id: String,
+        event: Vec<u8>,
+    },
 }
 
 /// Why a message was not acted on: the answer is `NEG-ERR` for a `NEG-*` message, else `CLOSED` with a
@@ -203,15 +208,18 @@ pub(crate) fn parse_client(text: &[u8]) -> Result<ClientMsg, Refused> {
         return Err(refused(None, "error: not a JSON array"));
     };
     if let [Value::String(verb), event @ Value::Object(fields)] = &parts[..]
-        && verb == "AUTH"
+        && (verb == "AUTH" || verb == "EVENT")
     {
-        return Ok(ClientMsg::Auth {
-            id: fields
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            event: serde_json::to_vec(event).unwrap_or_default(),
+        let id = fields
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let event = serde_json::to_vec(event).unwrap_or_default();
+        return Ok(if verb == "AUTH" {
+            ClientMsg::Auth { id, event }
+        } else {
+            ClientMsg::Event { id, event }
         });
     }
     let (Some(Value::String(verb)), Some(Value::String(sub))) = (parts.first(), parts.get(1))
@@ -267,7 +275,7 @@ pub(crate) fn parse_client(text: &[u8]) -> Result<ClientMsg, Refused> {
         "NEG-CLOSE" => Ok(ClientMsg::NegClose { sub }),
         _ => Err(refused(
             None,
-            "error: replay serves REQ, CLOSE, COUNT, NEG-* and AUTH only",
+            "error: replay serves EVENT, REQ, CLOSE, COUNT, NEG-* and AUTH only",
         )),
     }
 }
