@@ -24,13 +24,11 @@ open PR never holds back a start.
 3. RED: reporter issues (`ci/JOB failed`), oldest first: a fresh
    `implementer` with the issue and the suspect PR's number.
 4. OWNER: only the owner acts; agents skip it.
-5. `correctness` issues. While `fixes first` shows, stop here.
+5. `correctness` issues.
 6. `start`: READY issues of any stage, in the printed order (earlier stage,
    `critical`, `blocks N`), up to the workers.
 7. `study`, `replan`, the `close` pass (beside later work).
 8. `plan` for a dry lane; then a due `sweep` or `soak`.
-
-Never a `later` issue.
 
 ## A turn
 
@@ -98,7 +96,7 @@ of the release train, in its order. That session does three things.
    - `gh ruleset check dev` shows the required status `gate/full`;
      `gh ruleset check main` shows no deletion and no force-push.
    - `tools/promote` ran (`main` is the newest green commit of `dev`), and
-     `git config core.hooksPath` prints `tools/hooks`.
+     `git config core.hooksPath` prints `tools/hooks` or its absolute path.
 2. `tools/tick --start A,B`. At C = 1 this session then runs the turns. At
    C ≥ 2 it starts the supervisor in tmux, or prints the command to run in a
    terminal that outlives this session.
