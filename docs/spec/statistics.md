@@ -231,7 +231,7 @@ Rebuild of one table:
 3. D = the last closed insert day at the start; the relay map is the loaded one.
 4. One `INSERT ... SELECT` into `<table>_next` per `created_at` month of the record that still has record rows and that step 5 does not copy, reading `ins ≤ D` with `FINAL` or `GROUP BY` the key, token `'<table>:<epoch>:m<YYYYMM>'`, the block size pinned ([#rules](#rules)). The rows are exactly those that the day job and the roll-up would have written: tables keyed by the first `ins` of a key get that `ins`, rolled up as [#roll-up](#roll-up) does for the insert days up to `rolled`. The signed-delta table `replication` writes, per event, one delta at each first-insert day on which its relay count changed (rolled up the same way), so their history before D is rebuilt too.
 5. For tables keyed by `created_at` day or month: copy into `<table>_next`, unchanged, the rows of the months removed as a whole: `prune_log.what` = `months` or `keep` for every such table, and also `provenance` for the tables that read `sightings`. Those rows hold the re-added counts of the month too (`readded`, [#day-job](#day-job)). So a rebuild never erases what the statistics observed ([#rules](#rules)); only `bigbrotr maintain rebuild <table> --drop-removed` skips this step, on the user's request ([cli.md#rebuild](cli.md#rebuild)). Nothing else is copied. The partial forms of `prune` (`--kind`, `--author`, `--id`, `--to`) leave their months in the record, so step 4 computes those months again from the record as it is; the rebuild report and `prune` say so. Import N after `prune --import N` is not in the record, so it is in no row. The copied rows keep the relay map of the build that wrote them: `canon_removed` = the oldest map version among the copied months (0 when step 5 copies nothing), and the cut names it apart from `canon` ([#reads](#reads)). The entity tables (`relay_span`, `author_kind`, `author_relay`, `current`, `deletion`) have no month in their key: every rebuild computes them from the record as it is, so after `prune` or `keep` they cover only the months still in the record; their `bb.*` views print "since <oldest kept month>", the rebuild report names the removed months they no longer count, and `config check` prints this limit when `keep` is set ([config.md#keep](config.md#keep)).
-6. `EXCHANGE TABLES <table>_next AND <table>`, then drop the old table, `OPTIMIZE TABLE ... FINAL`.
+6. `EXCHANGE TABLES <table>_next AND <table>`, then drop the old table, `OPTIMIZE TABLE ... FINAL`. The drop and every `TRUNCATE` of a rebuild carry the drop settings of [data.md#drop-limits](data.md#drop-limits): `tags` passes the engine's 50 GB limit after about three full-density months (16.6 GB a month, measured, #523).
 7. `done_ins = D`, `canon` = the loaded map version, `canon_removed` as in step 5, `state = 'ok'`. The daily job continues at D + 1.
 
 Step 4 for `relay_day`, one month (`{m_start}` and `{m_end}` are the bounds of the month in Unix seconds; the range prunes to one partition):
@@ -286,7 +286,7 @@ Decides: R-18
 
 A table keyed by `(…, ins)` grows with the insert days times the cells each day touches, not with events: from v0.5 the audit writes late pairs into every month every day. `replication` had 1.68 M rows after 16 wide days (about 105,000 per day, measured); after 1,800 insert days that would be about 190 M rows (estimate), and every read sums them all.
 
-Once a month `maintain` rolls each per-period table up. It rolls only whole insert months that ended before today − 90 days (start value): the rows with `ins` in such a month become one row per key and insert month, with `ins` = the last day of that month. The cut is always a month end: `rolled` in the table's `derived` row is set to the last day of the newest rolled month. It builds `<table>_next` with the rolled rows and the newer rows unchanged, swaps it in with `EXCHANGE TABLES`, and holds the job lock of the table's day step from the build of `<table>_next` to the swap, so no day is written into the old table between the two ([#day-job](#day-job)). Signed deltas and counts sum correctly; no token is needed, because the swap replaces the whole table.
+Once a month `maintain` rolls each per-period table up. It rolls only whole insert months that ended before today − 90 days (start value): the rows with `ins` in such a month become one row per key and insert month, with `ins` = the last day of that month. The cut is always a month end: `rolled` in the table's `derived` row is set to the last day of the newest rolled month. It builds `<table>_next` with the rolled rows and the newer rows unchanged, swaps it in with `EXCHANGE TABLES`, drops the old table with the drop settings of [data.md#drop-limits](data.md#drop-limits), and holds the job lock of the table's day step from the build of `<table>_next` to the swap, so no day is written into the old table between the two ([#day-job](#day-job)). Signed deltas and counts sum correctly; no token is needed, because the swap replaces the whole table.
 
 Tables: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts` (its counts are summed and `first_ca` takes the minimum).
 
@@ -363,7 +363,7 @@ Three tables need the whole set of relays of each event of a month, so one job b
 
 1. `CREATE TABLE IF NOT EXISTS <table>_next AS <table>`, then `TRUNCATE TABLE <table>_next`. A run always starts empty; a run that stops is started again from this step.
 2. One `INSERT INTO <table>_next … SELECT` per slice, every row with `month = M` and `as_of` = the last closed insert day, the block size pinned ([#rules](#rules)). Each slice writes its own counts. Rows of one key from two slices stay apart, and the view sums them by the key ([#reads](#reads)): the slices are disjoint by `created_at` day, so the sum is exact, `days` of `selective_absence_author` included.
-3. `ALTER TABLE <table> REPLACE PARTITION M FROM <table>_next`. When the run wrote no row for M, `ALTER TABLE <table> DROP PARTITION M` instead: ClickHouse 26.8 refuses `REPLACE PARTITION` from an empty source partition (measured on 26.8.59.11, `BAD_ARGUMENTS`), so an empty month needs its own step.
+3. `ALTER TABLE <table> REPLACE PARTITION M FROM <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits) (here and in steps 1 and 4). When the run wrote no row for M, `ALTER TABLE <table> DROP PARTITION M` instead: ClickHouse 26.8 refuses `REPLACE PARTITION` from an empty source partition (measured on 26.8.59.11, `BAD_ARGUMENTS`), so an empty month needs its own step.
 4. `TRUNCATE TABLE <table>_next`.
 
 No insert token is needed: only step 3 writes into the table, and a repeated run replaces the month again. Test `month_replace_leaves_no_old_row`: a run for M writes a key that the next run of M does not write; after the second run the key is gone, and a third run that writes nothing for M leaves the partition empty.
@@ -854,7 +854,7 @@ WHERE e.kind = 3
   AND t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$') AND t[2] != repeat('0', 64)
   AND unhex(t[2]) != e.pubkey;
 EXCHANGE TABLES bigbrotr.follows_next AND bigbrotr.follows;
-DROP TABLE bigbrotr.follows_next;
+DROP TABLE bigbrotr.follows_next SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0;  -- data.md#drop-limits
 ```
 
 Rebuilt after each `current` step from the current kind 3 winners: valid 64-hex `p` tags, no self-follows, no key of 32 zero bytes (no secp256k1 point has x = 0, because 7 is not a square modulo the field prime; `follow_span` uses that key for the row of a version). Mutes are not subtracted: a follow is what the author declared. Questions: q-27, q-81, q-82, q-86 (with `author_relay`). Needs: `lean` or `full` for kind 3. Measured: 50,676,158 edges, 1.64 GB; rebuild 23.0 s; followers of the top pubkey 2–3 ms (direct 6.0 s), 2,259,849 both ways. Followers per pubkey p50 1, p90 48, p99 431, max 2,259,849.
@@ -1707,7 +1707,7 @@ CREATE TABLE bigbrotr.selective_absence_author (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
-The month step fills the working table `absence_pairs` (one row per expected or excluded (event, relay) with its class `present`, `refused_or_never`, `removed` or `out`; truncated at the start of each run), then writes both tables from it:
+The month step fills the working table `absence_pairs` (one row per expected or excluded (event, relay) with its class `present`, `refused_or_never`, `removed` or `out`; truncated at the start of each run, with the drop settings of [data.md#drop-limits](data.md#drop-limits)), then writes both tables from it:
 
 ```sql
 CREATE TABLE bigbrotr.absence_pairs (    -- working table of the month step; not read by any surface
@@ -1990,7 +1990,7 @@ CREATE TABLE bigbrotr.rank_runs (                -- one row per computation, kep
   listed       UInt32,                           -- nodes whose winner at the cut has known tags
   dangling     UInt32,                           -- nodes with no out-edge
   edges        UInt64,
-  old_lists    UInt32,                           -- listed winners with created_at before T - 365 days
+  aged_lists   UInt32,                           -- listed winners with created_at before T - 365 days
   passes       UInt16,
   l1           Float64,                          -- the last L1 change
   converged    UInt8,
@@ -2018,7 +2018,7 @@ CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 ```
 
-After a converged run is written, maintain drops every `rank` partition but the two newest. `rank_runs` is never truncated or rebuilt; the backup copies it with the statistics tables. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`old_lists`), and 527,115 nodes are dangling.
+After a converged run is written, maintain drops every `rank` partition but the two newest (with the drop settings of [data.md#drop-limits](data.md#drop-limits)). `rank_runs` is never truncated or rebuilt; the backup copies it with the statistics tables. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
 
 **From another key, on request.** `GET /v1/rank?from=<pubkey>` ([api.md#res-rank](api.md#res-rank)) and `bigbrotr rank --from <key>` estimate the personalized PageRank from one key over the graph of the last converged run, by Monte Carlo walks. The rule, exact so that two implementations give the same counts:
 
