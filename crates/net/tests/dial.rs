@@ -18,8 +18,8 @@ mod dial {
     use bigbrotr_core::url::{Block, HostError, RelayUrl, Special, UrlError, blocked, canonical};
     use bigbrotr_net::addr::{Kind, TokioClock};
     use bigbrotr_net::dial::{
-        ATTEMPT_DELAY, Action, DialError, Dns, Event, Guard, HostResolver, Limits, Race, Resolve,
-        Why, dial,
+        ATTEMPT_DELAY, Action, DialError, Dns, Event, Family, Guard, HostResolver, KEPT_CHARS,
+        Kept, Limits, Outcomes, Race, Resolve, Tcp, Why, dial,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -382,7 +382,10 @@ mod dial {
             vec![Action::Connect(0, public)]
         );
         assert_eq!(race.wake(), None);
-        assert_eq!(race.on(ms(10), Event::Failed(0)), vec![Action::Fail]);
+        assert_eq!(
+            race.on(ms(10), Event::Failed(0, Tcp::Timeout)),
+            vec![Action::Fail]
+        );
         assert_eq!(table.asked("relay.example.com"), 1);
     }
 
@@ -429,7 +432,7 @@ mod dial {
                 b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"
             ),
         );
-        assert_eq!(got.unwrap_err(), DialError::Http(404));
+        assert_eq!(got.unwrap_err().reason, DialError::Http(404));
         assert_eq!(table.asked("relay.test"), 1);
         no_more_connections(first);
         no_more_connections(second);
@@ -452,7 +455,7 @@ mod dial {
             ),
         );
         let err = got.unwrap_err();
-        assert_eq!(err, DialError::Http(301));
+        assert_eq!(err.reason, DialError::Http(301));
         assert_eq!(err.to_string(), "http 301");
         // The Host header keeps the name of the URL.
         let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
@@ -487,7 +490,7 @@ mod dial {
             .await
             .unwrap_err();
         assert_eq!(
-            err,
+            err.reason,
             DialError::Blocked {
                 addr: engine,
                 why: Why::Engine,
@@ -500,7 +503,8 @@ mod dial {
         assert_eq!(
             dial(&relay, &guard, &table, &budget(), Kind::Live, LIMITS)
                 .await
-                .unwrap_err(),
+                .unwrap_err()
+                .reason,
             DialError::Blocked {
                 addr: other_port,
                 why: Why::Engine,
@@ -582,7 +586,11 @@ mod dial {
                 answers: &[V6, V4],
                 steps: &[
                     (0, Event::Tick, &[Action::Connect(0, PLACEHOLDER)]),
-                    (10, Event::Failed(0), &[Action::Connect(1, PLACEHOLDER)]),
+                    (
+                        10,
+                        Event::Failed(0, Tcp::PortClosed),
+                        &[Action::Connect(1, PLACEHOLDER)],
+                    ),
                     (60, Event::Connected(1), &[Action::Use(1)]),
                     (250, Event::Tick, &[]),
                 ],
@@ -593,8 +601,8 @@ mod dial {
                 steps: &[
                     (0, Event::Tick, &[Action::Connect(0, PLACEHOLDER)]),
                     (250, Event::Tick, &[Action::Connect(1, PLACEHOLDER)]),
-                    (300, Event::Failed(1), &[]),
-                    (400, Event::Failed(0), &[Action::Fail]),
+                    (300, Event::Failed(1, Tcp::PortClosed), &[]),
+                    (400, Event::Failed(0, Tcp::Timeout), &[Action::Fail]),
                 ],
             },
             Case {
@@ -609,7 +617,7 @@ mod dial {
                         &[Action::Use(1), Action::Close(0)],
                     ),
                     (300, Event::Connected(0), &[Action::Close(0)]),
-                    (310, Event::Failed(0), &[]),
+                    (310, Event::Failed(0, Tcp::Unreachable), &[]),
                 ],
             },
             Case {
@@ -618,7 +626,7 @@ mod dial {
                 steps: &[
                     (0, Event::Tick, &[Action::Connect(0, PLACEHOLDER)]),
                     (250, Event::Tick, &[]),
-                    (10_000, Event::Failed(0), &[Action::Fail]),
+                    (10_000, Event::Failed(0, Tcp::Timeout), &[Action::Fail]),
                 ],
             },
             Case {
@@ -631,8 +639,12 @@ mod dial {
                 ],
                 steps: &[
                     (0, Event::Tick, &[Action::Connect(0, PLACEHOLDER)]),
-                    (5, Event::Failed(0), &[Action::Connect(1, PLACEHOLDER)]),
-                    (9, Event::Failed(1), &[Action::Fail]),
+                    (
+                        5,
+                        Event::Failed(0, Tcp::Unreachable),
+                        &[Action::Connect(1, PLACEHOLDER)],
+                    ),
+                    (9, Event::Failed(1, Tcp::Unreachable), &[Action::Fail]),
                 ],
             },
         ];
@@ -690,9 +702,10 @@ mod dial {
             hello.windows(18).any(|w| w == b"relay.example.test"),
             "no SNI with the host name"
         );
+        let reason = got.unwrap_err().reason;
         assert!(
-            matches!(got, Err(DialError::Closed | DialError::Tls(_))),
-            "{got:?}"
+            matches!(reason, DialError::Closed | DialError::Tls(_)),
+            "{reason:?}"
         );
     }
 
@@ -722,7 +735,8 @@ mod dial {
             LIMITS,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .socket;
         assert_eq!(socket.peer, at);
         socket.ws.close(None).await.unwrap();
     }
@@ -760,7 +774,8 @@ mod dial {
             LIMITS,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .socket;
         // Relay 0, its first connection.
         assert_eq!(
             socket.ws.next().await.unwrap().unwrap(),
@@ -888,5 +903,335 @@ mod dial {
     #[test]
     fn message_limit_is_event_size_and_1_kib() {
         assert_eq!(LIMITS.message(), 513 * 1024);
+    }
+
+    // v0.3: what the `open` rows store. Source of truth: the field rules of docs/spec/census.md#check-result, the
+    // answers that the replay relay is told to give, and the connect results of the operating system.
+
+    async fn replay(hostile: Vec<bigbrotr_replay::Hostile>) -> bigbrotr_replay::Handle {
+        bigbrotr_replay::Server::spawn(bigbrotr_replay::Config {
+            corpus: Vec::new(),
+            relays: 0,
+            rate: bigbrotr_replay::Rate::off(),
+            hostile,
+            classes: Vec::new(),
+            served_log: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    /// `ms` is the sum of the phases after DNS; a phase not used counts nothing.
+    fn sum_after_dns(p: bigbrotr_net::dial::Phases) -> Option<u32> {
+        Some(p.tcp_ms? + p.tls_ms.unwrap_or(0) + p.upgrade_ms?)
+    }
+
+    /// Property: a host name with an AAAA address that refuses TCP and an A address that serves is dialled on IPv4
+    /// (RFC 8305: the refusal starts IPv4 at once), and the `open` outcome of each family is what the operating
+    /// system answered: IPv6 refused, IPv4 connected.
+    #[tokio::test]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
+    async fn both_families() {
+        let net = replay(vec![bigbrotr_replay::Hostile::BrokenAaaa]).await;
+        let (host, v6, v4) = net.broken_aaaa(0).unwrap();
+        let (v6_ip, v4_ip) = (v6.ip().to_string(), v4.ip().to_string());
+        let table = Table::new(&[(host.as_str(), &[v6_ip.as_str(), v4_ip.as_str()])]);
+        let relay = url(&format!("ws://{host}:{}", v4.port()));
+        let dialed = dial(
+            &relay,
+            &Guard::default(),
+            &table,
+            &budget(),
+            Kind::Other,
+            LIMITS,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dialed.family, Family::V4);
+        assert_eq!(dialed.socket.peer, v4);
+        let phases = dialed.phases;
+        assert!(phases.dns_ms.is_some(), "{phases:?}");
+        assert_eq!(phases.tls_ms, None, "ws has no TLS");
+        assert_eq!(phases.ms, sum_after_dns(phases), "{phases:?}");
+        assert_eq!(
+            dialed.families.settled().await,
+            Outcomes {
+                v4: Some(Tcp::Ok),
+                v6: Some(Tcp::PortClosed),
+            }
+        );
+        assert_eq!(table.asked(&host), 1);
+    }
+
+    /// Property: each phase is set only when the dial reached it, and an answer other than 101 keeps its four
+    /// headers, each cut to 64 characters.
+    #[tokio::test]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
+    async fn phases_and_headers() {
+        use bigbrotr_replay::{Header, Hostile, Refusal};
+
+        let via = format!("1.1 {}", "v".repeat(96));
+        assert_eq!(via.chars().count(), 100);
+        let net = replay(vec![
+            Hostile::EmptyAnswer,
+            Hostile::Refuse(Refusal::Upgrade {
+                status: 503,
+                retry_after_s: Some(120),
+                headers: vec![
+                    (Header::Server, "nginx".to_owned()),
+                    (Header::CfMitigated, "challenge".to_owned()),
+                    (Header::Via, via.clone()),
+                ],
+            }),
+        ])
+        .await;
+        let ip = net.addr(0).ip().to_string();
+        let table = Table::new(&[
+            ("served.test", &[ip.as_str()]),
+            ("refused.test", &[ip.as_str()]),
+        ]);
+        let on = |host: &str, relay: usize| url(&format!("ws://{host}:{}", net.addr(relay).port()));
+
+        // A `ws` URL: DNS, TCP and the upgrade, no TLS.
+        let dialed = dial(
+            &on("served.test", 0),
+            &Guard::default(),
+            &table,
+            &budget(),
+            Kind::Other,
+            LIMITS,
+        )
+        .await
+        .unwrap();
+        let phases = dialed.phases;
+        assert!(
+            phases.dns_ms.is_some() && phases.upgrade_ms.is_some(),
+            "{phases:?}"
+        );
+        assert_eq!(phases.tls_ms, None);
+        assert_eq!(phases.ms, sum_after_dns(phases), "{phases:?}");
+
+        // 503 with Retry-After: the four kept headers, cut to 64; the failure came after TCP, so it has `ms`.
+        let failed = dial(
+            &on("refused.test", 1),
+            &Guard::default(),
+            &table,
+            &budget(),
+            Kind::Other,
+            LIMITS,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failed.reason, DialError::Http(503));
+        assert_eq!(
+            failed.kept,
+            Kept {
+                retry_after: Some("120".to_owned()),
+                server: Some("nginx".to_owned()),
+                cf_mitigated: Some("challenge".to_owned()),
+                via: Some(via.chars().take(64).collect()),
+            }
+        );
+        assert_eq!(KEPT_CHARS, 64);
+        let phases = failed.phases;
+        assert!(
+            phases.ms.is_some() && phases.upgrade_ms.is_some(),
+            "{phases:?}"
+        );
+        assert_eq!(phases.ms, sum_after_dns(phases), "{phases:?}");
+        assert_eq!(
+            failed.families.settled().await,
+            Outcomes {
+                v4: Some(Tcp::Ok),
+                v6: None,
+            }
+        );
+
+        // An IP literal has no DNS; a failure before TCP has no `ms`, no TCP outcome and no kept header.
+        let engine: IpAddr = "93.184.215.14".parse().unwrap();
+        let literal = Guard::strict().with_engines([engine]);
+        let failed = dial(
+            &url("wss://93.184.215.14"),
+            &literal,
+            &table,
+            &budget(),
+            Kind::Other,
+            LIMITS,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(failed.reason, DialError::Blocked { .. }),
+            "{failed:?}"
+        );
+        assert_eq!(failed.phases, bigbrotr_net::dial::Phases::default());
+        assert_eq!(failed.kept, Kept::default());
+        assert_eq!(failed.families.settled().await, Outcomes::default());
+        // A host name that does not resolve: DNS was reached, nothing after it.
+        let failed = dial(
+            &url("wss://nowhere.test"),
+            &Guard::default(),
+            &table,
+            &budget(),
+            Kind::Other,
+            LIMITS,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failed.reason, DialError::Dns(Dns::NoName));
+        assert!(failed.phases.dns_ms.is_some());
+        assert_eq!(
+            (failed.phases.tcp_ms, failed.phases.ms),
+            (None, None),
+            "{failed:?}"
+        );
+    }
+
+    /// Property: the outcome of a family is what its attempt met. Sources: RFC 8305 for the order, the connect
+    /// results of the operating system, and the Linux errno table (`ENETUNREACH` is 101).
+    #[tokio::test]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
+    async fn family_outcomes() {
+        // IPv6 connects before the IPv4 attempt is due: IPv4 is not tried.
+        let both = [addr(V4), addr(V6)];
+        let mut race = Race::new(&both);
+        race.on(Duration::ZERO, Event::Tick);
+        assert_eq!(race.on(ms(40), Event::Connected(0)), vec![Action::Use(0)]);
+        assert_eq!(
+            race.outcomes(),
+            Outcomes {
+                v4: Some(Tcp::NotTried),
+                v6: Some(Tcp::Ok),
+            }
+        );
+
+        // Both refuse on real sockets: the dial fails with both outcomes, after TCP, with `ms`.
+        let (v4, v6) = closed_pair();
+        let table = Table::new(&[("closed.test", &["127.0.0.1", "::1"])]);
+        let failed = dial(
+            &url(&format!(
+                "ws://closed.test:{}",
+                v4.local_addr().unwrap().port()
+            )),
+            &Guard::default(),
+            &table,
+            &budget(),
+            Kind::Other,
+            LIMITS,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failed.reason, DialError::PortClosed);
+        assert_eq!(failed.to_string(), "port-closed");
+        assert_eq!(failed.phases.ms, failed.phases.tcp_ms);
+        assert!(failed.phases.ms.is_some());
+        assert_eq!(
+            failed.families.settled().await,
+            Outcomes {
+                v4: Some(Tcp::PortClosed),
+                v6: Some(Tcp::PortClosed),
+            }
+        );
+        drop((v4, v6));
+
+        // ENETUNREACH is `monitor`: a local fault. It never hides the relay evidence of the other family.
+        let unreachable = std::io::Error::from_raw_os_error(101);
+        assert_eq!(Tcp::of(&unreachable), Tcp::Monitor);
+        let mut race = Race::new(&both);
+        race.on(Duration::ZERO, Event::Tick);
+        race.on(ms(1), Event::Failed(0, Tcp::of(&unreachable)));
+        assert_eq!(
+            race.on(ms(30), Event::Failed(1, Tcp::PortClosed)),
+            vec![Action::Fail]
+        );
+        let outcomes = race.outcomes();
+        assert_eq!(outcomes.v6, Some(Tcp::Monitor));
+        assert_eq!(outcomes.reason(), DialError::PortClosed);
+        let only_monitor = Outcomes {
+            v4: None,
+            v6: Some(Tcp::Monitor),
+        };
+        assert_eq!(only_monitor.reason(), DialError::Monitor);
+        assert_eq!(only_monitor.reason().to_string(), "monitor");
+        // The other kinds of connect error.
+        for (errno, want) in [
+            (111, Tcp::PortClosed),
+            (110, Tcp::Timeout),
+            (113, Tcp::Unreachable),
+        ] {
+            assert_eq!(
+                Tcp::of(&std::io::Error::from_raw_os_error(errno)),
+                want,
+                "{errno}"
+            );
+        }
+    }
+
+    /// A socket bound and not listening on one port of 127.0.0.1 and of ::1: a connect to either is refused.
+    fn closed_pair() -> (tokio::net::TcpSocket, tokio::net::TcpSocket) {
+        loop {
+            let v4 = tokio::net::TcpSocket::new_v4().unwrap();
+            v4.bind(addr("127.0.0.1:0")).unwrap();
+            let port = v4.local_addr().unwrap().port();
+            let v6 = tokio::net::TcpSocket::new_v6().unwrap();
+            if v6
+                .bind(SocketAddr::new("::1".parse().unwrap(), port))
+                .is_ok()
+            {
+                return (v4, v6);
+            }
+        }
+    }
+
+    /// Property: an attempt that lost runs on after the dial returned and is closed with no byte sent: no TLS, no
+    /// upgrade. Its outcome comes when it ends. Source: the bytes the listener reads, and the kernel, which drops a
+    /// SYN to a listener whose accept queue is full and takes its retry once there is room.
+    #[tokio::test]
+    #[cfg_attr(not(feature = "test-dial"), ignore = "needs the feature test-dial")]
+    async fn loser_runs_on_without_tls() {
+        let (v6, v4) = full_v6_beside_v4();
+        let port = v4.local_addr().unwrap().port();
+        // The one place of the IPv6 accept queue is taken: the SYN of the dial is dropped and IPv4 wins at 250 ms.
+        let filler = std::net::TcpStream::connect(v6.local_addr().unwrap()).unwrap();
+        let table = Table::new(&[("late.test", &["::1", "127.0.0.1"])]);
+        let relay = url(&format!("ws://late.test:{port}"));
+        let (guard, budget) = (Guard::default(), budget());
+        let (got, _) = tokio::join!(
+            dial(&relay, &guard, &table, &budget, Kind::Other, LIMITS),
+            answer_once(&v4, b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"),
+        );
+        let failed = got.unwrap_err();
+        assert_eq!(failed.reason, DialError::Http(404));
+        // Room in the queue: the retried SYN connects the loser, which closes at once.
+        let (queued, _) = v6.accept().await.unwrap();
+        drop((queued, filler));
+        let outcomes = failed.families.settled().await;
+        assert_eq!(
+            outcomes,
+            Outcomes {
+                v4: Some(Tcp::Ok),
+                v6: Some(Tcp::Ok),
+            }
+        );
+        let (mut late, _) = v6.accept().await.unwrap();
+        let mut sent = Vec::new();
+        late.read_to_end(&mut sent).await.unwrap();
+        assert_eq!(sent, Vec::<u8>::new(), "the loser sent bytes");
+    }
+
+    /// A listener on ::1 with an accept queue of one place, and a listener on the same port of 127.0.0.1.
+    fn full_v6_beside_v4() -> (TcpListener, TcpListener) {
+        loop {
+            let v6 = tokio::net::TcpSocket::new_v6().unwrap();
+            v6.bind(addr("[::1]:0")).unwrap();
+            let port = v6.local_addr().unwrap().port();
+            let v4 = tokio::net::TcpSocket::new_v4().unwrap();
+            if v4
+                .bind(SocketAddr::new("127.0.0.1".parse().unwrap(), port))
+                .is_ok()
+            {
+                return (v6.listen(0).unwrap(), v4.listen(16).unwrap());
+            }
+        }
     }
 }
