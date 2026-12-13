@@ -194,7 +194,7 @@ Check vocabulary (the same names as the `c` values of 10166):
 | `geo` | location of the same address | `g` |
 | `http` | headers of the WebSocket upgrade response | none (extended: `http-server`) |
 
-Readers SHOULD map the legacy names seen live: `ws` = `open` + `read`; `info` = `nip11`.
+Readers SHOULD map the earlier names that other monitors still publish: `ws` = `open` + `read`; `info` = `nip11`.
 
 Reason vocabulary:
 
@@ -249,7 +249,7 @@ Decides: C-CEN-13, C-CEN-14.
 ```
 
 - A 30166 carries no marker of its own: a reader finds the format in the 10166 of the same author.
-- The page is part of the documentation site, and the format is a constant of the binary. A published version never changes; a change is a new name (`bigbrotr-2`), and the 10166 then names the new one.
+- The page is part of the documentation site, and the format is a constant of the binary. From v1.0 a published version never changes; a change is the next name (`bigbrotr-` and the next number), and the 10166 then names the new one. Before v1.0 a change edits `bigbrotr-1` ([README.md#no-trail](README.md#no-trail)).
 - No project key, no signed article and no `a` tag: the declaration is the monitor's own statement about its own events. A signed description is a later row (trigger: a reader asks for these tags in 30166).
 
 Principles: flat two-element tags (except the NIP-32 labels), one fact per tag, no JSON in tags; units fixed by the format; only fields with analytic value; a value only when its check is `c … ok`.
@@ -286,7 +286,7 @@ Rules for a reader:
 3. It MAY open the page named in the `extension` tag and show it to a person.
 4. It never treats the absence of extended tags as a result. Only `c` tags carry outcomes.
 
-**Label namespaces.** The ASN labels use the namespace `IANA-asn` and the country labels `ISO-3166-1`. These names are final for `bigbrotr-1`. Why: each names the registry that owns the values, as `ISO-639-1` already does in live events and in NIP-32. BigBrotr publishes its format without waiting for an upstream agreement: a different name agreed later is a new format version (`bigbrotr-2`), and a reader tells the two apart by the `extension` tag of the 10166.
+**Label namespaces.** The ASN labels use the namespace `IANA-asn` and the country labels `ISO-3166-1`. These names are final for `bigbrotr-1`. Why: each names the registry that owns the values, as `ISO-639-1` already does in live events and in NIP-32. BigBrotr publishes its format without waiting for an upstream agreement: a different name agreed before v1.0 edits `bigbrotr-1` ([README.md#no-trail](README.md#no-trail)); one agreed after v1.0 is the next format version, and a reader tells the two apart by the `extension` tag of the 10166.
 
 Release: v0.5.
 Decides: R-37, C-CEN-16.
@@ -538,7 +538,7 @@ Decides: R-37.
 1. **Store** every measurement: `open` and `read` from v0.3, every check from v0.5. Nothing published depends on it; every later form is built from it.
 2. **Publish layers 1 and 2** with the identity key (v0.5, opt-in with `enabled = true`). Layer 2 is harmless to old readers and gives BigBrotr's events a meaning that today's events lack. The extended tags go out only with `extended = true`.
 3. **Open the small PR** (owner step, after v0.5 ships) with BigBrotr as the implementation.
-4. **Follow review.** If reviewers rename an element of the `c` tag or the `timeout` rule before merge, BigBrotr follows in the next release. A change to the extended format is a new name (`bigbrotr-2`); `bigbrotr-1` stays valid.
+4. **Follow review.** If reviewers rename an element of the `c` tag or the `timeout` rule before merge, BigBrotr follows in the next release. From v1.0 a change to the extended format is the next name, and `bigbrotr-1` stays valid; before v1.0 the change edits `bigbrotr-1` ([README.md#no-trail](README.md#no-trail)).
 
 Release: v0.5.
 Decides: R-37, C-CEN-16.

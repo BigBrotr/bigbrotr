@@ -232,7 +232,7 @@ Decides: C-CLI-8, C-CLI-9, C-CLI-12, C-CLI-13, C-CLI-14, C-CLI-15, C-CLI-18
 - A command that reads a resource prints the document of that resource as [api.md#documents](api.md#documents) defines it, equal to the HTTP body (the comparison test is in [api.md#documents](api.md#documents)): `bigbrotr status --json` is the body of `/v1/status`, `bigbrotr event <ref> --json` the body of `/v1/events/{id}`, `bigbrotr relay list --json` a `bigbrotr.relays/1` page. `api.md` owns these shapes; this file shows the same examples. Before v0.6 the documents exist only in the CLI; their shapes are already those of `api.md`.
 - A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, `census status`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document `bigbrotr.<command>/1`, with `"format"` first and then `"ok"`. The name is the command words joined with dots: `bigbrotr.config.check/1`, `bigbrotr.backup.list/1`, `bigbrotr.key.show/1`. Its list form is a page as in the API: `{"format", "ok", "items", "next"}`.
 - Every document starts with `"format"`; one schema name per shape, the same in `openapi.json`, in `bigbrotr schema json` and in this file.
-- Inside a major version only additions: new keys, and new values of an enum documented as open. Removing, renaming, changing a type or a meaning makes `/2`. Readers ignore unknown keys. From v1.0, for two releases after a `/2`, `--json-format <name>/1` still prints the old form.
+- Inside a major version only additions: new keys, and new values of an enum documented as open. From v1.0, removing, renaming, changing a type or a meaning makes the next major version, and for two releases after it `--json-format <name>/1` still prints the form before. Before v1.0 the name stays `/1` and a plan pull request changes it with every consumer ([README.md#no-trail](README.md#no-trail)). Readers ignore unknown keys.
 - Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; `null` for "not measured".
 - A failed command with `--json` prints a `bigbrotr.problem/1` document on stdout, the same object as an API error ([api.md#errors](api.md#errors)), and the text for people on stderr; the exit code stays the one of the table.
 - `bigbrotr schema json <command>` prints the JSON Schema. The `schemars` crate generates it from the Rust type of the document. The gate generates every schema and checks each example document of this file and of [api.md](api.md) against it, and the release attaches the schemas ([code.md#ci](code.md#ci)).
@@ -242,7 +242,7 @@ Decides: C-CLI-8, C-CLI-9, C-CLI-12, C-CLI-13, C-CLI-14, C-CLI-15, C-CLI-18
 |---|---|
 | new key (`doctor` adds `census` and `keys` at v0.3) | `/1` stays |
 | new value of an open enum (`"health": "unknown"`) | `/1` stays |
-| key renamed or removed; type changed; meaning changed | `/2` |
+| key renamed or removed; type changed; meaning changed | from v1.0 the next major version; before v1.0 `/1` stays, changed by a plan pull request |
 
 `doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document from v0.7, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
 
