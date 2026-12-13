@@ -1,0 +1,57 @@
+//! The served log: one line per copy a relay sent (`live`, `req`) and per id it announced in a NIP-77 `IdList`
+//! (`neg`), which the load test compares with `sightings FINAL` (docs/spec/code.md#load-test, row 0). It is a file
+//! outside the engines, so a fault of the record cannot hide in it.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::EventId;
+
+use crate::{lock, wire};
+
+/// How a copy left: the method values of the record (docs/spec/collect.md, "Words used in this file").
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Method {
+    /// An `EVENT` after the `EOSE` of its subscription.
+    Live,
+    /// An `EVENT` before the `EOSE`.
+    Req,
+    /// An id in an `IdList` of a `NEG-MSG`.
+    Neg,
+}
+
+/// Lines of `<relay url> TAB <id hex> TAB <method> TAB <unix ms>`, appended after the frame that carries the copies
+/// is written to the socket. A frame that never left has no line.
+pub struct ServedLog {
+    file: Mutex<File>,
+}
+
+impl ServedLog {
+    /// Creates the file, or empties it.
+    pub fn create(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            file: Mutex::new(File::create(path)?),
+        })
+    }
+
+    /// One write per frame: the lines of a frame are never split by another connection's lines. The write blocks
+    /// the connection's task; a test server takes that for a line that is on disk when the next frame leaves.
+    pub(crate) fn append(&self, relay: &str, method: Method, ids: &[EventId]) -> io::Result<()> {
+        let method = match method {
+            Method::Live => "live",
+            Method::Req => "req",
+            Method::Neg => "neg",
+        };
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let mut lines = String::new();
+        for id in ids {
+            lines.push_str(&format!("{relay}\t{}\t{method}\t{ms}\n", wire::hex(&id.0)));
+        }
+        lock(&self.file).write_all(lines.as_bytes())
+    }
+}

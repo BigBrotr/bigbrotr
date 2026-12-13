@@ -1,8 +1,9 @@
 //! Fake relays on real sockets, with hostile modes, for tests and the load test. Never in the binary or the image.
 //!
 //! `Server::spawn` starts one listener per relay on `127.0.0.1`. Every relay holds every event of the corpus and
-//! answers `REQ` with the stored events that match (newest first, NIP-01), then `EOSE`, then live events. It speaks
-//! its own encoding (`wire`), so it shares no code with `net` (docs/spec/code.md#replay).
+//! answers `REQ` with the stored events that match (newest first, NIP-01), then `EOSE`, then live events. A relay of
+//! class `nip77` also answers `COUNT` (NIP-45) and `NEG-*` (NIP-77) like strfry. It speaks its own encoding
+//! (`wire`), so it shares no code with `net` (docs/spec/code.md#replay). The served log has a line per copy sent.
 
 use std::collections::HashMap;
 use std::io;
@@ -19,11 +20,14 @@ use tokio::time::Instant;
 
 // The dependency set of v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use clap as _;
-use negentropy as _;
 
 pub mod fixtures;
+mod neg;
+mod served;
 mod wire;
 
+use served::Method;
+pub use served::ServedLog;
 pub use wire::Filter;
 use wire::{FrameReader, Incoming};
 
@@ -34,6 +38,39 @@ pub struct Config {
     pub relays: usize,
     pub rate: Rate,
     pub hostile: Vec<Hostile>,
+    /// The class of relay `i` is `classes[i]`; a relay past the end of the list is `Class::Nip77` with the
+    /// default limits.
+    pub classes: Vec<Class>,
+    /// Where the copies are logged; `None` logs nothing.
+    pub served_log: Option<ServedLog>,
+}
+
+/// How a relay serves history beside paged `REQ` (docs/spec/collect.md#class).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// Answers `COUNT` and `NEG-*`.
+    Nip77(Nip77),
+    /// Answers `NEG-OPEN` with `NEG-ERR` and `COUNT` with `CLOSED`.
+    Paged,
+}
+
+/// The NIP-77 limits of a relay; the defaults are strfry's (docs/spec/collect.md#nip77).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Nip77 {
+    /// The largest set a `NEG-OPEN` gets; a larger one gets `NEG-ERR blocked`.
+    pub max_sync: usize,
+    /// The largest negentropy message the relay sends, in bytes before hex; at least 4,096, the smallest the
+    /// `negentropy` crate takes.
+    pub frame_max: u64,
+}
+
+impl Default for Nip77 {
+    fn default() -> Self {
+        Self {
+            max_sync: 1_000_000,
+            frame_max: 500_000,
+        }
+    }
 }
 
 /// How fast each relay pushes live events.
@@ -90,6 +127,8 @@ pub struct Counters {
     pub closes: u64,
     /// WebSocket pings from clients; each one got its pong.
     pub pings: u64,
+    /// Frames that left but whose served-log lines failed to write: each one makes the log short.
+    pub served_log_failures: u64,
 }
 
 pub struct Server;
@@ -102,16 +141,30 @@ impl Server {
             relays: count,
             rate,
             hostile: _,
+            classes,
+            served_log,
         } = config;
+        for class in &classes {
+            if let Class::Nip77(n) = class
+                && n.frame_max < 4096
+            {
+                let what = format!("frame_max {} is below 4096", n.frame_max);
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
+            }
+        }
         let mut stored = corpus.clone();
         stored.sort_by_key(newest_first);
         stored.dedup_by_key(|e| e.id);
         let mut relays = Vec::with_capacity(count);
         let mut listeners = Vec::with_capacity(count);
-        for _ in 0..count {
+        for i in 0..count {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             relays.push(Mutex::new(Relay {
                 addr: listener.local_addr()?,
+                class: classes
+                    .get(i)
+                    .copied()
+                    .unwrap_or(Class::Nip77(Nip77::default())),
                 stored: stored.clone(),
                 conns: HashMap::new(),
                 next_conn: 0,
@@ -127,6 +180,7 @@ impl Server {
             corpus,
             period: rate.period(),
             started: Instant::now(),
+            served_log,
         });
         for (relay, listener) in listeners.into_iter().enumerate() {
             start(&shared, relay, listener);
@@ -238,10 +292,12 @@ struct Shared {
     corpus: Vec<Event>,
     period: Option<Duration>,
     started: Instant,
+    served_log: Option<ServedLog>,
 }
 
 struct Relay {
     addr: SocketAddr,
+    class: Class,
     /// Sorted newest first, one copy per id.
     stored: Vec<Event>,
     conns: HashMap<u64, Conn>,
@@ -256,10 +312,13 @@ struct Relay {
 struct Conn {
     tx: mpsc::UnboundedSender<Out>,
     subs: HashMap<String, Vec<Filter>>,
+    negs: HashMap<String, neg::Session>,
 }
 
 enum Out {
     Frame(Vec<u8>),
+    /// A frame that carries copies: their served-log lines are written once it has left.
+    Copies(Vec<u8>, Method, Vec<EventId>),
     Close,
 }
 
@@ -267,6 +326,16 @@ impl Conn {
     fn send_text(&self, msg: &[u8]) {
         // An error means the connection is ending; its task removes it.
         let _ = self.tx.send(Out::Frame(wire::text_frame(msg)));
+    }
+
+    fn send_copies(&self, msg: &[u8], method: Method, ids: Vec<EventId>) {
+        let _ = self
+            .tx
+            .send(Out::Copies(wire::text_frame(msg), method, ids));
+    }
+
+    fn send_event(&self, sub: &str, event: &Event, method: Method) {
+        self.send_copies(&wire::event_msg(sub, event), method, vec![event.id]);
     }
 }
 
@@ -284,7 +353,7 @@ impl Relay {
         for conn in self.conns.values() {
             for (sub, filters) in &conn.subs {
                 if filters.iter().any(|f| f.matches(event)) {
-                    conn.send_text(&wire::event_msg(sub, event));
+                    conn.send_event(sub, event, Method::Live);
                 }
             }
         }
@@ -305,7 +374,7 @@ impl Relay {
                     }
                 }
                 for (e, _) in self.stored.iter().zip(take).filter(|(_, t)| *t) {
-                    c.send_text(&wire::event_msg(&sub, e));
+                    c.send_event(&sub, e, Method::Req);
                 }
                 c.send_text(&wire::eose_msg(&sub));
                 self.counters.eoses += 1;
@@ -320,11 +389,66 @@ impl Relay {
                 c.subs.remove(&sub);
                 self.counters.closes += 1;
             }
+            Ok(wire::ClientMsg::Count { sub, filters }) => match self.class {
+                Class::Nip77(_) => {
+                    // Every stored event that matches a filter, once; `limit` does not cut a count.
+                    let n = self
+                        .stored
+                        .iter()
+                        .filter(|e| filters.iter().any(|f| f.matches(e)))
+                        .count();
+                    c.send_text(&wire::count_msg(&sub, n));
+                }
+                Class::Paged => c.send_text(&wire::closed_msg(&sub, "unsupported: COUNT")),
+            },
+            Ok(wire::ClientMsg::NegOpen { sub, filter, msg }) => {
+                // A new NEG-OPEN on an open subscription id replaces its session (NIP-77).
+                c.negs.remove(&sub);
+                let answer = match self.class {
+                    Class::Nip77(limits) => neg::Session::open(&self.stored, &filter, limits)
+                        .and_then(|mut s| s.answer(&msg).map(|a| (s, a))),
+                    Class::Paged => Err("error: NIP-77 is not served".to_owned()),
+                };
+                match answer {
+                    Ok((session, (out, ids))) => {
+                        c.send_copies(&wire::neg_msg(&sub, &out), Method::Neg, ids);
+                        c.negs.insert(sub, session);
+                    }
+                    Err(reason) => c.send_text(&wire::neg_err_msg(&sub, &reason)),
+                }
+            }
+            Ok(wire::ClientMsg::NegMsg { sub, msg }) => {
+                let answer = match c.negs.get_mut(&sub) {
+                    Some(session) => session.answer(&msg),
+                    None => Err("closed: no open reconciliation".to_owned()),
+                };
+                match answer {
+                    Ok((out, ids)) => c.send_copies(&wire::neg_msg(&sub, &out), Method::Neg, ids),
+                    Err(reason) => {
+                        c.negs.remove(&sub);
+                        c.send_text(&wire::neg_err_msg(&sub, &reason));
+                    }
+                }
+            }
+            Ok(wire::ClientMsg::NegClose { sub }) => {
+                c.negs.remove(&sub);
+            }
             Err(wire::Refused {
                 sub: Some(sub),
+                neg: true,
+                reason,
+            }) => {
+                c.negs.remove(&sub);
+                c.send_text(&wire::neg_err_msg(&sub, &reason));
+            }
+            Err(wire::Refused {
+                sub: Some(sub),
+                neg: false,
                 reason,
             }) => c.send_text(&wire::closed_msg(&sub, &reason)),
-            Err(wire::Refused { sub: None, reason }) => c.send_text(&wire::notice_msg(&reason)),
+            Err(wire::Refused {
+                sub: None, reason, ..
+            }) => c.send_text(&wire::notice_msg(&reason)),
         }
     }
 }
@@ -383,6 +507,7 @@ async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
         let conn = Conn {
             tx: tx.clone(),
             subs: HashMap::new(),
+            negs: HashMap::new(),
         };
         r.conns.insert(id, conn);
         id
@@ -403,14 +528,21 @@ async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
         // The writer ends the connection once the close frame is out.
         std::future::pending::<()>().await;
     };
+    let url = format!("ws://{}", lock(&shared.relays[relay]).addr);
     let write = async {
         while let Some(out) = rx.recv().await {
-            let (bytes, last) = match out {
-                Out::Frame(bytes) => (bytes, false),
-                Out::Close => (wire::close_frame(), true),
+            let (bytes, copies, last) = match out {
+                Out::Frame(bytes) => (bytes, None, false),
+                Out::Copies(bytes, method, ids) => (bytes, Some((method, ids)), false),
+                Out::Close => (wire::close_frame(), None, true),
             };
             if wr.write_all(&bytes).await.is_err() || last {
                 break;
+            }
+            if let (Some(log), Some((method, ids))) = (&shared.served_log, copies)
+                && log.append(&url, method, &ids).is_err()
+            {
+                lock(&shared.relays[relay]).counters.served_log_failures += 1;
             }
         }
     };
