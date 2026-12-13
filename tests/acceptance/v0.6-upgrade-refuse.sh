@@ -13,6 +13,9 @@
 # Nothing written (docs/EXIT.md#upgrades): `quiesce` of lib.sh (background merges stopped, none running), `snapshot`
 # before; after `migrate`, wait until no other PostgreSQL client session is left (the roles are stopped, so it is the
 # session of migrate) and 2 s for its counters, `quiesce` again, `snapshot` after; the two are equal.
+# migrate runs with --no-deps (lib.sh run_migrate) in B's Compose project, so it uses B's two engines and never
+# recreates them: their container ids and start times are the same before and after migrate, else SYSTEM STOP MERGES
+# may be lost and the script fails.
 # Each install is its own Compose project with no host port and its own edge subnet (lib.sh `install`).
 # Tools: docker, docker compose, gh, git, sha256sum.
 set -eu
@@ -47,6 +50,9 @@ ra=$(cd "$a" && docker compose ps -q --status running)
 [ -z "$ra" ] || acc_fail "a container of the $PREV_TAG install still runs"
 rb=$(cd "$b" && docker compose ps --services --status running | sort | tr '\n' ' ')
 [ "$rb" = "clickhouse postgres " ] || acc_fail "services running before migrate: '$rb', want only clickhouse and postgres"
+engines() { (cd "$b" && docker compose ps -q clickhouse postgres | xargs -r docker inspect -f '{{.Id}} {{.State.StartedAt}}' | sort); }
+e0=$(engines)
+[ "$(printf '%s\n' "$e0" | grep -c .)" = 2 ] || acc_fail "the two engines of the new install are not found in its Compose project"
 quiesce "$b"
 snapshot "$b" > "$b/before.tsv"
 code=0; run_migrate "$b" > "$b/migrate.log" || code=$?
@@ -56,6 +62,7 @@ while [ "$(pg "$b" "SELECT count(*) FROM pg_stat_activity WHERE backend_type = '
   sleep 1
 done
 sleep 2  # PostgreSQL publishes the counters of a session when it ends
+[ "$(engines)" = "$e0" ] || acc_fail "an engine of the new install was recreated or restarted during migrate"
 quiesce "$b"
 snapshot "$b" > "$b/after.tsv"
 [ "$code" = 2 ] || { tail -n 20 "$b/migrate.log" >&2; acc_fail "migrate of this build on the $PREV_TAG database exited $code, want 2"; }
