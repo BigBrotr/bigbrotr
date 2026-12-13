@@ -640,7 +640,8 @@ def judge_relay(rounds, rows, start, want=None):
     - a census connection belongs to the round its `round` column names; a collect row to the slice that holds `at`;
       a live row counts for every slice that overlaps [at, last_at];
     - every fresh connection is one round outcome, in the order of `at`; a slice with a live row and no fresh
-      connection is one answered round (a `skip` row is no connection; an open that succeeded with no read row: either); a slice stored as unknown is one unknown round for every active relay, and
+      connection is one answered round (a `skip` row is no connection; an open that succeeded with no read row, or an
+      unknown one: either); a slice stored as unknown is one unknown round for every active relay, and
       for a dormant relay only when the census checked it in that slice (else either);
     - three failed collect connections in a row are one failed round (each further three one more); an answered or
       limited round, and an unknown slice, end that run;
@@ -747,6 +748,7 @@ def judge_relay(rounds, rows, start, want=None):
                 for c in cur:
                     ends += dormant(c, rid, b_end, False)
             else:
+                pre = cur
                 for (op, rd), by_collect in conns:
                     o = connection_outcome(op, rd)
                     if o is None:
@@ -778,11 +780,12 @@ def judge_relay(rounds, rows, start, want=None):
                     cur = step
                     own = True
                 fresh = [cn for cn, _ in conns if cn[0]["status"] != "skip"]   # a skip row: the check did not run
-                if live and not any(connection_outcome(*cn) is not None for cn in fresh):
-                    ans = [c for c in (outcome(c, rid, a, "answered") for c in cur) if c is not None]
-                    # An open that succeeded with no read row (a history or audit connection) proves no outcome:
-                    # read as a fresh connection it leaves the slice without a round, read as the socket it is
-                    # the live row answers. With no such open the slice is answered.
+                if live and all(connection_outcome(*cn) in (None, "unknown") for cn in fresh):
+                    ans = [c for c in (outcome(c, rid, a, "answered") for c in pre) if c is not None]
+                    # An open that succeeded with no read row (a history or audit connection) proves no outcome,
+                    # and an unknown one is a fault on the census side, "never counted as relay evidence": read as
+                    # a fresh connection it gives the slice its outcome (none, or unknown), read as no connection
+                    # the live row answers. With no such row the slice is answered.
                     cur = cur + ans if fresh else ans
                     own = own or not fresh
                 ends = []
@@ -1064,6 +1067,10 @@ def self_test():
     st0 = start_state("active", "flaky", "failed", (1,), (0,), None, (0, 0))
     assert judge_relay(rds[3:4], [row("open", 910000)] + live, st0) == [[], [(4, "active", "up", "answered", "")]], \
         "an open with no read row beside a live row: no round, or the live row answers"
+    unk_live = [row("open", 910000, 4, 1, status="unknown")] + live
+    assert judge_relay(rds[3:4], unk_live, st0) == [[(4, "active", "flaky", "unknown", "")],
+                                                   [(4, "active", "up", "answered", "")]], \
+        "an unknown census check beside a live row: the unknown round, or the live row answers"
     one_unk = [row("open", 10000, 1, 1, status="fail", reason="timeout"), row("open", 310000, 2, 1, status="unknown"),
                row("open", 910000, 4, 1, status="fail", reason="timeout"),
                row("open", 1210000, 5, 1, status="fail", reason="timeout")]
