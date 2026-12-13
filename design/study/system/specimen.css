@@ -274,7 +274,7 @@ pre.mdsrc { white-space: pre-wrap; overflow-wrap: anywhere; }   /* the source wr
 .shot > figcaption { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
 .anat { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-5); }
 .anat > li { display: grid; grid-template-columns: 2em minmax(0, 1fr); padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); }
-.anat > li > div { max-width: var(--measure); }
+.anat > li > div { max-width: 30em; }   /* a note beside the picture: a little under the measure, so that no browser sets a line over 75 characters */
 .anat > li > .n { font-family: var(--font-mono); color: var(--muted); }
 @media (max-width: 900px) { .anat { grid-template-columns: minmax(0, 1fr); } }
 .spec.sizes td:first-child { white-space: nowrap; }

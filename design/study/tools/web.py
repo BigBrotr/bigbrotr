@@ -275,7 +275,8 @@ def marks(items):
 
 def filters(rows, label="Filters"):
     """Filters are links; the current one is selected. rows: (name, [(text, path, current, count)])."""
-    out = [f'<dl class="filters" aria-label="{esc(label)}">']
+    # a set of choices, not running text: the measure of a line does not apply
+    out = [f'<dl class="filters" aria-label="{esc(label)}" data-check-skip="measure">']
     for name, links in rows:
         out.append(f"<dt>{name}</dt><dd>")
         for text, path, current, count in links:

@@ -22,7 +22,7 @@ PARTS = [
                    '"Config", and the field "Event id, npub or relay URL". Night in both themes; the current place is underlined.'),
     (".ctx", '<b>The context line</b>: the version, the configuration hash and "data as of" on every page; for a token holder '
              'the verdict "status ●ok", linked to the status page, and "log out".'),
-    ("main .title", '<b>The title line</b>: "Event", then the id in mono; the link "JSON" at the right. Under it the facts: '
+    ("main .title", '<b>The title line</b>: "Event" and the id in mono, the link "JSON" at the right. Under it the facts: '
                     'kind, "id recomputed", "signature verified", level, the bech32 form.'),
     ("main .answer", '<b>The answer in short</b>: three lines, as web.md writes them: the author\'s write relays at the '
                      'time of the event; presence over the collected relays (served, announced, absent, unknown with its '
