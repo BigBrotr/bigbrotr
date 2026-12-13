@@ -10,13 +10,16 @@ use std::net::TcpStream;
 use std::process::Command;
 use std::time::Duration;
 
-use bigbrotr_core::{Event, EventId};
-use bigbrotr_replay::{Class, Config, Handle, Nip77, Rate, ServedLog, Server, fixtures};
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_replay::{
+    Class, Config, Handle, Hostile, Nip77, Over, Pair, Rate, Redirect, ServedLog, Server, fixtures,
+};
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
 use proptest::{collection, option, sample};
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 type Ws = tungstenite::WebSocket<TcpStream>;
@@ -476,10 +479,15 @@ fn notice_and_closed_carry_the_text() {
         recv(&mut ws),
         json!(["CLOSED", "tags", "unsupported: filter field #e"])
     );
-    send(&mut ws, &json!(["EVENT", {}]));
+    send(&mut ws, &json!(["PUBLISH", {}]));
     assert_eq!(
         recv(&mut ws),
         json!(["NOTICE", "error: no verb and subscription id"])
+    );
+    send(&mut ws, &json!(["EVENT", {}]));
+    assert_eq!(
+        recv(&mut ws),
+        json!(["OK", "", false, "invalid: the event does not verify"])
     );
 
     // "gone" is closed: the published event reaches only the subscription opened after it.
@@ -936,4 +944,575 @@ fn served_log_is_exact() {
     let mut c = connect(&handle, 0);
     assert_eq!(req(&mut c, "five", &[json!({"limit": 5})]).len(), 5);
     assert_eq!(handle.counters(0).served_log_failures, 5);
+}
+
+/// The `User-Agent` of every request of the tests of the v0.5 modes.
+const AGENT: &str = "replay-test/1 (+agent)";
+
+/// The relays of `hostile`, after no normal relay.
+fn spawn_hostile(
+    rt: &tokio::runtime::Runtime,
+    corpus: Vec<Event>,
+    hostile: Vec<Hostile>,
+) -> Handle {
+    let mut cfg = config(corpus, 0, Rate::off());
+    cfg.hostile = hostile;
+    rt.block_on(Server::spawn(cfg)).unwrap()
+}
+
+/// A WebSocket client on `path` of the listener `addr`, with `User-Agent: AGENT`.
+fn connect_at(addr: std::net::SocketAddr, path: &str) -> Ws {
+    let mut request = format!("ws://{addr}{path}").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("user-agent", AGENT.parse().unwrap());
+    tungstenite::client(request, dial(addr)).unwrap().0
+}
+
+/// One answer of an HTTP request written and read by hand: the status, the headers (names in lower case) and the
+/// body, whose length is the `content-length`.
+struct Answer {
+    status: u16,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn document(&self) -> Value {
+        assert_eq!(self.status, 200);
+        assert_eq!(self.headers["content-type"], "application/nostr+json");
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+/// A NIP-11 GET of `path` on the listener `addr`, by hand over a std socket; the relay closes the socket after
+/// its answer.
+fn nip11_get(addr: std::net::SocketAddr, path: &str) -> Answer {
+    use std::io::{Read, Write};
+    let mut tcp = dial(addr);
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nAccept: application/nostr+json\r\nUser-Agent: {AGENT}\r\n\r\n"
+    );
+    tcp.write_all(head.as_bytes()).unwrap();
+    let mut all = Vec::new();
+    tcp.read_to_end(&mut all).unwrap();
+    let end = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = std::str::from_utf8(&all[..end]).unwrap();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let headers: HashMap<String, String> = lines
+        .map(|l| {
+            let (n, v) = l.split_once(':').unwrap();
+            (n.trim().to_ascii_lowercase(), v.trim().to_owned())
+        })
+        .collect();
+    let body = all[end + 4..].to_vec();
+    assert_eq!(headers["content-length"], body.len().to_string());
+    Answer {
+        status,
+        headers,
+        body,
+    }
+}
+
+/// An event signed here by the secret key `[secret; 32]`, with secp256k1 directly: the replay fixtures are not the
+/// source of truth of these tests.
+fn sign(secret: u8, created_at: u64, kind: u16, tags: &[&[&str]], content: &str) -> Event {
+    let key = secp256k1::Keypair::from_secret_bytes([secret; 32]).unwrap();
+    let mut event = Event {
+        id: EventId([0; 32]),
+        pubkey: PubKey(key.x_only_public_key().0.to_byte_array()),
+        created_at,
+        kind: Kind(kind),
+        tags: tags
+            .iter()
+            .map(|t| t.iter().map(|s| (*s).to_owned()).collect())
+            .collect(),
+        content: content.to_owned(),
+        sig: [0; 64],
+    };
+    event.id = event.computed_id();
+    event.sig = secp256k1::schnorr::sign_no_aux_rand(&event.id.0, &key).to_byte_array();
+    event
+}
+
+fn event_json(e: &Event) -> Value {
+    serde_json::from_slice(&e.to_json()).unwrap()
+}
+
+/// Writes the event and returns the `OK` answer: accepted, and the text.
+fn write(ws: &mut Ws, e: &Event) -> (bool, String) {
+    send(ws, &json!(["EVENT", event_json(e)]));
+    let ok = recv(ws);
+    assert_eq!(
+        (&ok[0], &ok[1]),
+        (&json!("OK"), &json!(hex(&e.id.0))),
+        "{ok}"
+    );
+    (ok[2].as_bool().unwrap(), ok[3].as_str().unwrap().to_owned())
+}
+
+/// The challenge of the `AUTH` message that a relay sends first on a connection.
+fn challenge(ws: &mut Ws) -> String {
+    let msg = recv(ws);
+    assert_eq!(msg[0], "AUTH", "{msg}");
+    msg[1].as_str().unwrap().to_owned()
+}
+
+/// Answers the challenge with a kind 22242 event of the key `[secret; 32]`; the relay takes it.
+fn authenticate(ws: &mut Ws, secret: u8, challenge: &str) {
+    let auth = sign(
+        secret,
+        fixtures::SYNTHETIC_BASE,
+        22242,
+        &[&["relay", "ws://replay"], &["challenge", challenge]],
+        "",
+    );
+    send(ws, &json!(["AUTH", event_json(&auth)]));
+    let ok = recv(ws);
+    assert_eq!((&ok[0], &ok[2]), (&json!("OK"), &json!(true)), "{ok}");
+}
+
+fn ids_filter(events: &[&Event]) -> Value {
+    json!({"ids": events.iter().map(|e| hex(&e.id.0)).collect::<Vec<_>>()})
+}
+
+/// The first `NEG-MSG` a relay answers to the `NEG-OPEN` of a client with an empty set, as sent.
+fn first_neg_reply(ws: &mut Ws) -> Value {
+    let mut empty = NegentropyStorageVector::new();
+    empty.seal().unwrap();
+    let mut client = Negentropy::owned(empty, 0).unwrap();
+    send(
+        ws,
+        &json!(["NEG-OPEN", "n", {}, hex(&client.initiate().unwrap())]),
+    );
+    let reply = recv(ws);
+    assert_eq!(reply[0], "NEG-MSG", "{reply}");
+    send(ws, &json!(["NEG-CLOSE", "n"]));
+    reply
+}
+
+/// Property: a `CatchAll` relay serves the same ids on `/`, `/a/b` and `/bb-<16 hex>`, every event of its corpus;
+/// a NIP-11 GET gets the document only at `/` and 404 elsewhere, and two documents differ only in
+/// `limitation.created_at_lower_limit`; a normal relay serves its document on any path, and 404 without one.
+/// Source of truth: the corpus, and the HTTP answers parsed here by hand.
+#[test]
+fn catch_all() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(40);
+    let mut cfg = config(corpus.clone(), 1, Rate::off());
+    cfg.hostile = vec![Hostile::CatchAll {
+        nip11_root_only: true,
+        volatile_limit: true,
+    }];
+    let handle = rt.block_on(Server::spawn(cfg)).unwrap();
+    let base = json!({"name": "catch-all", "limitation": {"max_limit": 500}});
+    handle.set_nip11(1, Some(base.clone()));
+    let all: HashSet<EventId> = corpus.iter().map(|e| e.id).collect();
+    for path in ["/", "/a/b", "/bb-0123456789abcdef"] {
+        let mut ws = connect_at(handle.addr(1), path);
+        let got = req(&mut ws, "all", &[json!({})]);
+        assert_eq!(got.len(), all.len(), "{path}");
+        assert_eq!(got.into_iter().collect::<HashSet<_>>(), all, "{path}");
+    }
+    let first = nip11_get(handle.addr(1), "/").document();
+    let second = nip11_get(handle.addr(1), "/").document();
+    let limit = |d: &Value| d["limitation"]["created_at_lower_limit"].as_u64().unwrap();
+    assert_ne!(limit(&first), limit(&second));
+    for mut doc in [first, second] {
+        doc["limitation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("created_at_lower_limit");
+        assert_eq!(doc, base);
+    }
+    for path in ["/a/b", "/bb-0123456789abcdef", "/a?x=/"] {
+        let answer = nip11_get(handle.addr(1), path);
+        assert_eq!(answer.status, 404, "{path}");
+    }
+
+    assert_eq!(nip11_get(handle.addr(0), "/").status, 404);
+    let plain = json!({"name": "plain"});
+    handle.set_nip11(0, Some(plain.clone()));
+    assert_eq!(nip11_get(handle.addr(0), "/a/b").document(), plain);
+}
+
+/// Property: a `TwoPorts` relay of one relay gives the same ids, the same NIP-77 first reply and the same NIP-11
+/// document on both listeners; the split variant gives each listener other ids, together the corpus; the
+/// challenge variant sends an `AUTH` challenge on the second listener only. Source of truth: the corpus and the
+/// first message of each connection.
+#[test]
+fn two_ports() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(60);
+    let modes = [Pair::Same, Pair::Split, Pair::AuthSecond];
+    let handle = spawn_hostile(&rt, corpus.clone(), modes.map(Hostile::TwoPorts).to_vec());
+    let all: HashSet<EventId> = corpus.iter().map(|e| e.id).collect();
+    for (relay, pair) in modes.into_iter().enumerate() {
+        let doc = json!({"name": format!("{pair:?}")});
+        handle.set_nip11(relay, Some(doc.clone()));
+        let second = handle.second_addr(relay).unwrap();
+        assert_ne!(second, handle.addr(relay));
+        assert_eq!(handle.second_url(relay).unwrap(), format!("ws://{second}"));
+        let mut ids = Vec::new();
+        let mut neg = Vec::new();
+        for (port, addr) in [handle.addr(relay), second].into_iter().enumerate() {
+            let mut ws = connect_at(addr, "/");
+            if pair == Pair::AuthSecond && port == 1 {
+                challenge(&mut ws);
+            }
+            // A connection without a challenge gets nothing before the answer to its first message.
+            let got = req(&mut ws, "all", &[json!({})]);
+            ids.push(got.into_iter().collect::<HashSet<_>>());
+            neg.push(first_neg_reply(&mut ws));
+            assert_eq!(nip11_get(addr, "/").document(), doc);
+        }
+        if pair == Pair::Split {
+            assert!(ids[0].is_disjoint(&ids[1]));
+            assert!(!ids[0].is_empty() && !ids[1].is_empty());
+            assert_eq!(&ids[0] | &ids[1], all);
+            assert_ne!(neg[0], neg[1]);
+        } else {
+            assert_eq!((&ids[0], &ids[1]), (&all, &all), "{pair:?}");
+            assert_eq!(neg[0], neg[1], "{pair:?}");
+        }
+    }
+}
+
+/// Property: on an `AuthorOnly` relay a kind 30078 written after AUTH by key K is served by `ids` only to K: an
+/// anonymous connection and one authenticated as another key get `EOSE` with no event; a newer version under the
+/// same `d` replaces it, and the older one written again is a duplicate. Source of truth: the events signed here
+/// and the NIP-01 rule of addressable events.
+#[test]
+fn author_only_read_back() {
+    let rt = runtime();
+    let handle = spawn_hostile(&rt, fixtures::synthetic(10), vec![Hostile::AuthorOnly]);
+    let at = fixtures::SYNTHETIC_BASE + 5_000;
+    let first = sign(1, at, 30078, &[&["d", "probe"]], "first");
+    let newer = sign(1, at + 1, 30078, &[&["d", "probe"]], "newer");
+    let mut k = connect_at(handle.addr(0), "/");
+    let c = challenge(&mut k);
+    authenticate(&mut k, 1, &c);
+    assert_eq!(write(&mut k, &first), (true, String::new()));
+    assert_eq!(req(&mut k, "r", &[ids_filter(&[&first])]), vec![first.id]);
+
+    let mut anonymous = connect_at(handle.addr(0), "/");
+    challenge(&mut anonymous);
+    let mut other = connect_at(handle.addr(0), "/");
+    let c = challenge(&mut other);
+    authenticate(&mut other, 2, &c);
+    for ws in [&mut anonymous, &mut other] {
+        assert!(req(ws, "r", &[ids_filter(&[&first])]).is_empty());
+    }
+
+    assert_eq!(write(&mut k, &newer), (true, String::new()));
+    let (accepted, text) = write(&mut k, &first);
+    assert!(accepted && text.starts_with("duplicate:"), "{text}");
+    let both = ids_filter(&[&first, &newer]);
+    assert_eq!(
+        req(&mut k, "r", std::slice::from_ref(&both)),
+        vec![newer.id]
+    );
+    for ws in [&mut anonymous, &mut other] {
+        assert!(req(ws, "r", std::slice::from_ref(&both)).is_empty());
+    }
+}
+
+/// Property: a `WriteAuth` relay serves reads and answers every `EVENT` with `OK false` and `auth-required:`,
+/// also after AUTH, and its NIP-11 document has `limitation.auth_required: true`; the variant sends a challenge
+/// first and answers every `REQ` with only `EOSE`. Source of truth: the corpus and the answers of the Design of the
+/// mode.
+#[test]
+fn write_auth() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(20);
+    let modes = vec![
+        Hostile::WriteAuth { challenge: false },
+        Hostile::WriteAuth { challenge: true },
+    ];
+    let handle = spawn_hostile(&rt, corpus.clone(), modes);
+    let note = sign(3, fixtures::SYNTHETIC_BASE + 9_000, 1, &[], "note");
+    for (relay, challenged) in [(0, false), (1, true)] {
+        let mut ws = connect_at(handle.addr(relay), "/");
+        let c = challenged.then(|| challenge(&mut ws));
+        let all = req(&mut ws, "all", &[json!({})]);
+        assert_eq!(all.len(), if challenged { 0 } else { corpus.len() });
+        let (accepted, text) = write(&mut ws, &note);
+        assert!(!accepted && text.starts_with("auth-required:"), "{text}");
+        if let Some(c) = c {
+            authenticate(&mut ws, 3, &c);
+            let (accepted, text) = write(&mut ws, &note);
+            assert!(!accepted && text.starts_with("auth-required:"), "{text}");
+            assert!(req(&mut ws, "all", &[json!({})]).is_empty());
+        }
+        let doc = nip11_get(handle.addr(relay), "/").document();
+        assert_eq!(doc, json!({"limitation": {"auth_required": true}}));
+    }
+}
+
+/// Property: a `KindAllowList` relay takes a kind 1 write and then serves it, answers a kind 30078 write with
+/// `OK false` and `blocked:` and does not serve it, and adds `limitation.restricted_writes: false` to its NIP-11
+/// document, keeping the other fields. Source of truth: the events signed here and the Design of the mode.
+#[test]
+fn kind_allow_list() {
+    let rt = runtime();
+    let handle = spawn_hostile(&rt, fixtures::synthetic(5), vec![Hostile::KindAllowList]);
+    handle.set_nip11(
+        0,
+        Some(json!({"name": "kinds", "limitation": {"max_limit": 100}})),
+    );
+    let at = fixtures::SYNTHETIC_BASE + 9_000;
+    let note = sign(4, at, 1, &[], "note");
+    let app = sign(4, at, 30078, &[&["d", "probe"]], "app");
+    let mut ws = connect_at(handle.addr(0), "/");
+    assert_eq!(write(&mut ws, &note), (true, String::new()));
+    let (accepted, text) = write(&mut ws, &app);
+    assert!(!accepted && text.starts_with("blocked:"), "{text}");
+    assert_eq!(
+        req(&mut ws, "r", &[ids_filter(&[&note, &app])]),
+        vec![note.id]
+    );
+    let doc = nip11_get(handle.addr(0), "/").document();
+    let want =
+        json!({"name": "kinds", "limitation": {"max_limit": 100, "restricted_writes": false}});
+    assert_eq!(doc, want);
+}
+
+/// Property: a normal relay takes a valid write and serves it, by `ids` and live to an open subscription; the same
+/// event again is `duplicate:`; an ephemeral event goes live and is not stored; a replaceable event keeps only its
+/// newest version; a wrong signature gets `OK false` with `invalid:`. Source of truth: the NIP-01 rules applied
+/// here to events signed here.
+#[test]
+fn event_writes_follow_nip01() {
+    let rt = runtime();
+    let handle = rt
+        .block_on(Server::spawn(config(
+            fixtures::synthetic(5),
+            1,
+            Rate::off(),
+        )))
+        .unwrap();
+    let at = fixtures::SYNTHETIC_BASE + 9_000;
+    let note = sign(5, at, 1, &[], "note");
+    let ephemeral = sign(5, at, 20_001, &[], "now");
+    let (meta, meta_newer) = (sign(5, at, 0, &[], "{}"), sign(5, at + 1, 0, &[], "{}"));
+    let mut reader = connect_at(handle.addr(0), "/");
+    assert!(req(&mut reader, "live", &[json!({"since": at})]).is_empty());
+    let mut ws = connect_at(handle.addr(0), "/");
+    for e in [&note, &ephemeral, &meta_newer] {
+        assert_eq!(write(&mut ws, e), (true, String::new()));
+        let (sub, live) = event_of(&recv(&mut reader)).unwrap();
+        assert_eq!((sub.as_str(), live.id), ("live", e.id));
+    }
+    for e in [&note, &meta] {
+        let (accepted, text) = write(&mut ws, e);
+        assert!(accepted && text.starts_with("duplicate:"), "{text}");
+    }
+    let mut forged = note.clone();
+    forged.content = "changed".to_owned();
+    forged.id = forged.computed_id();
+    let (accepted, text) = write(&mut ws, &forged);
+    assert!(!accepted && text.starts_with("invalid:"), "{text}");
+    let asked = ids_filter(&[&note, &ephemeral, &meta, &meta_newer, &forged]);
+    let mut got = req(&mut ws, "r", &[asked]);
+    got.sort_unstable();
+    assert_eq!(got, sorted(vec![note.id, meta_newer.id]));
+}
+
+/// Property: a `Rebind` relay answers a NIP-11 GET with 302 to `http://10.0.0.5/`; the chain variant serves 4
+/// redirects on its own listener, then the document; the counters hold the path and the `User-Agent` of every
+/// HTTP request, the WebSocket upgrades included. Source of truth: the requests made here, in order.
+#[test]
+fn nip11_redirect() {
+    let rt = runtime();
+    let modes = vec![
+        Hostile::Rebind(Redirect::To("http://10.0.0.5/".to_owned())),
+        Hostile::Rebind(Redirect::Chain(4)),
+    ];
+    let handle = spawn_hostile(&rt, fixtures::synthetic(5), modes);
+    let doc = json!({"name": "chain end"});
+    handle.set_nip11(1, Some(doc.clone()));
+
+    let answer = nip11_get(handle.addr(0), "/");
+    assert_eq!(answer.status, 302);
+    assert_eq!(answer.headers["location"], "http://10.0.0.5/");
+    let mut ws = connect_at(handle.addr(0), "/ws");
+    assert_eq!(req(&mut ws, "r", &[json!({"limit": 1})]).len(), 1);
+
+    let prefix = format!("http://{}", handle.addr(1));
+    let mut path = "/".to_owned();
+    let mut paths = vec![path.clone()];
+    let answer = loop {
+        let answer = nip11_get(handle.addr(1), &path);
+        if answer.status != 302 {
+            break answer;
+        }
+        path = answer.headers["location"]
+            .strip_prefix(&prefix)
+            .unwrap()
+            .to_owned();
+        paths.push(path.clone());
+    };
+    assert_eq!(answer.document(), doc);
+    assert_eq!(paths, ["/", "/hop/1", "/hop/2", "/hop/3", "/hop/4"]);
+
+    let seen = |relay| -> Vec<(String, String)> {
+        handle
+            .counters(relay)
+            .http
+            .iter()
+            .map(|r| (r.path.clone(), r.header("user-agent").unwrap().to_owned()))
+            .collect()
+    };
+    let agent = |p: &str| (p.to_owned(), AGENT.to_owned());
+    assert_eq!(seen(0), [agent("/"), agent("/ws")]);
+    assert_eq!(seen(1), paths.iter().map(|p| agent(p)).collect::<Vec<_>>());
+}
+
+/// Property: an `EVENT` write gets the answer of the mode its connection opened with, not the mode of the relay at
+/// the write: a socket opened before `set_hostile(WriteAuth)` still takes a kind 1 while a new one gets
+/// `auth-required:`, and a socket opened under `KindAllowList` still gets `blocked:` for kind 30078 after
+/// `set_hostile(None)` while a new one takes it. Source of truth: the events signed here and the order of the calls.
+#[test]
+fn write_mode_is_the_mode_of_the_connection() {
+    let rt = runtime();
+    let handle = rt
+        .block_on(Server::spawn(config(Vec::new(), 1, Rate::off())))
+        .unwrap();
+    let at = fixtures::SYNTHETIC_BASE + 9_000;
+    let mut before = connect_at(handle.addr(0), "/");
+    handle
+        .set_hostile(0, Some(Hostile::WriteAuth { challenge: false }))
+        .unwrap();
+    let mut after = connect_at(handle.addr(0), "/");
+    let (accepted, text) = write(&mut after, &sign(5, at, 1, &[], "after"));
+    assert!(!accepted && text.starts_with("auth-required:"), "{text}");
+    assert_eq!(
+        write(&mut before, &sign(5, at, 1, &[], "before")),
+        (true, String::new())
+    );
+
+    handle.set_hostile(0, Some(Hostile::KindAllowList)).unwrap();
+    let mut listed = connect_at(handle.addr(0), "/");
+    handle.set_hostile(0, None).unwrap();
+    let mut plain = connect_at(handle.addr(0), "/");
+    let (accepted, text) = write(&mut listed, &sign(5, at, 30078, &[&["d", "a"]], "a"));
+    assert!(!accepted && text.starts_with("blocked:"), "{text}");
+    assert_eq!(
+        write(&mut plain, &sign(5, at, 30078, &[&["d", "b"]], "b")),
+        (true, String::new())
+    );
+}
+
+/// Property: the `LimitConn` proxy counts every open TCP connection of one address, a NIP-11 GET too, until its
+/// answer goes out: with one socket open a GET gets the document and leaves its place before the client can read
+/// the answer, so a second socket still gets 101; with two open, a GET gets 503 without `Retry-After`, like the
+/// third upgrade. The relay records each request that reached it with its path and `User-Agent`. Source of truth:
+/// the order of the connections and nginx `limit_conn`, which answers 503.
+#[test]
+fn limit_conn_counts_nip11_gets() {
+    let rt = runtime();
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn_hostile(&rt, fixtures::synthetic(5), vec![mode]);
+    let doc = json!({"name": "limited"});
+    handle.set_nip11(0, Some(doc.clone()));
+    let addr = handle.addr(0);
+    let mut first = connect_at(addr, "/");
+    assert_eq!(nip11_get(addr, "/info").document(), doc);
+    let mut second = connect_at(addr, "/");
+    for ws in [&mut first, &mut second] {
+        assert_eq!(req(ws, "all", &[json!({})]).len(), 5);
+    }
+    let over = nip11_get(addr, "/info");
+    assert_eq!(over.status, 503);
+    assert!(!over.headers.contains_key("retry-after"));
+    let mut third = format!("ws://{addr}/").into_client_request().unwrap();
+    third
+        .headers_mut()
+        .insert("user-agent", AGENT.parse().unwrap());
+    match tungstenite::client(third, dial(addr)) {
+        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r))) => {
+            assert_eq!(r.status(), 503);
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    let http = handle.counters(0).http;
+    let seen: Vec<(&str, Option<&str>)> = http
+        .iter()
+        .map(|r| (r.path.as_str(), r.header("user-agent")))
+        .collect();
+    let (ws, get) = (("/", Some(AGENT)), ("/info", Some(AGENT)));
+    assert_eq!(seen, vec![ws, get, ws, get, ws]);
+}
+
+/// Property: a `LimitConn` relay gives the place of a closed socket back before its close frame goes out: a client
+/// at the limit that closed one socket and read the close frame of the relay opens another at once, and both
+/// sockets serve. Source of truth: the limit of the mode and the order of the connections.
+#[test]
+fn limit_conn_frees_the_place_of_a_closed_socket() {
+    let rt = runtime();
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn_hostile(&rt, fixtures::synthetic(5), vec![mode]);
+    let addr = handle.addr(0);
+    let mut first = connect_at(addr, "/");
+    let mut second = connect_at(addr, "/");
+    first.close(None).unwrap();
+    while !matches!(first.read().unwrap(), Message::Close(_)) {}
+    let mut third = connect_at(addr, "/");
+    for ws in [&mut second, &mut third] {
+        assert_eq!(req(ws, "all", &[json!({})]).len(), 5);
+    }
+}
+
+/// Property: `cut_all` closes both listeners of a `TwoPorts` relay and `restore_all` opens both again on the same
+/// addresses, each serving the corpus; `set_hostile` takes `TwoPorts` only on a relay that has the second listener.
+/// Source of truth: the corpus and the addresses read before the cut.
+#[test]
+fn two_ports_cut_and_back() {
+    let rt = runtime();
+    let corpus = fixtures::synthetic(8);
+    let mut cfg = config(corpus.clone(), 1, Rate::off());
+    cfg.hostile = vec![Hostile::TwoPorts(Pair::Same)];
+    let handle = rt.block_on(Server::spawn(cfg)).unwrap();
+    let ports = [handle.addr(1), handle.second_addr(1).unwrap()];
+    rt.block_on(handle.cut_all());
+    for addr in ports {
+        let refused = TcpStream::connect(addr).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::ConnectionRefused,
+            "{addr}"
+        );
+    }
+    rt.block_on(handle.restore_all()).unwrap();
+    assert_eq!(handle.second_addr(1), Some(ports[1]));
+    for addr in ports {
+        let mut ws = connect_at(addr, "/");
+        assert_eq!(
+            req(&mut ws, "all", &[json!({})]).len(),
+            corpus.len(),
+            "{addr}"
+        );
+    }
+
+    let refused = handle
+        .set_hostile(0, Some(Hostile::TwoPorts(Pair::Same)))
+        .unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    handle
+        .set_hostile(1, Some(Hostile::TwoPorts(Pair::Split)))
+        .unwrap();
 }

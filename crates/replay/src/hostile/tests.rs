@@ -1,6 +1,7 @@
 //! Each hostile mode against an independent client: the synchronous WebSocket of tungstenite (from
 //! tokio-tungstenite) over a std socket, which shares no frame code with replay. Real sockets on 127.0.0.1. The
-//! client's verdict on each event is `core`'s: `parse` and `verify::admit`.
+//! client's verdict on each event is `core`'s: `parse` and `verify::admit`. The NIP-77 client is the `negentropy`
+//! crate.
 
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -8,7 +9,9 @@
 use std::net::TcpStream;
 
 use bigbrotr_core::verify::{Reject, admit};
-use bigbrotr_core::{EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use std::collections::BTreeSet;
+
+use negentropy::{Negentropy, NegentropyStorageVector};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio_tungstenite::tungstenite::handshake::client::ClientHandshake;
@@ -28,9 +31,14 @@ type Blocking = Box<dyn FnOnce(&Handle) -> Option<Ws> + Send>;
 const READ_LIMIT: Duration = Duration::from_secs(60);
 
 fn spawn(rt: &Runtime, corpus: Vec<Event>, hostile: Vec<Hostile>) -> Handle {
+    spawn_beside(rt, corpus, 0, hostile)
+}
+
+/// `normal` normal relays, then the hostile ones.
+fn spawn_beside(rt: &Runtime, corpus: Vec<Event>, normal: usize, hostile: Vec<Hostile>) -> Handle {
     rt.block_on(Server::spawn(Config {
         corpus,
-        relays: 0,
+        relays: normal,
         rate: Rate::off(),
         hostile,
         classes: Vec::new(),
@@ -354,7 +362,7 @@ fn refuse() {
     let mode = Refusal::Upgrade {
         status: 429,
         retry_after_s: Some(120),
-        challenge: false,
+        headers: Vec::new(),
     };
     let handle = spawn(&rt, fixtures::synthetic(3), vec![Hostile::Refuse(mode)]);
     let (status, headers) = refused_upgrade(&handle, 0);
@@ -483,11 +491,16 @@ fn malformed_covers_every_reason() {
 /// truth: the refused class of docs/spec/collect.md#backoff.
 #[test]
 fn refuse_answers() {
-    let upgrade = |status, retry_after_s, challenge| {
+    let upgrade = |status, retry_after_s, challenge: bool| {
+        let headers = if challenge {
+            vec![(Header::CfMitigated, "challenge".to_owned())]
+        } else {
+            Vec::new()
+        };
         Hostile::Refuse(Refusal::Upgrade {
             status,
             retry_after_s,
-            challenge,
+            headers,
         })
     };
     let rt = paused();
@@ -606,4 +619,749 @@ fn drop_when_unread_skips() {
     assert!(skipped > 0);
     assert_eq!(got[..16_384], (0..16_384).collect::<Vec<_>>());
     assert!(got.windows(2).all(|w| w[0] < w[1]));
+}
+
+/// The events of a `REQ`, as `core` admits them, in the order received.
+fn req(ws: &mut Ws, sub: &str, filter: &Value) -> Vec<Event> {
+    send(ws, &json!(["REQ", sub, filter]));
+    until_eose(ws, sub)
+        .iter()
+        .map(|m| verdict(raw_event(m, sub), &[]).unwrap().event().clone())
+        .collect()
+}
+
+fn ids_of(events: &[Event]) -> BTreeSet<EventId> {
+    events.iter().map(|e| e.id).collect()
+}
+
+fn ids_filter<'a>(ids: impl IntoIterator<Item = &'a EventId>) -> Value {
+    let ids: Vec<String> = ids.into_iter().map(|id| wire::hex(&id.0)).collect();
+    json!({ "ids": ids })
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The ids of the relay's NIP-77 set for the filter: the `need` list of a reconciliation from an empty set, driven
+/// by the `negentropy` crate. Each id once: the `BTreeSet` would hide a repeat, so the count is checked.
+fn set_of(ws: &mut Ws, sub: &str, filter: &Value) -> BTreeSet<EventId> {
+    let mut empty = NegentropyStorageVector::new();
+    empty.seal().unwrap();
+    let mut client = Negentropy::owned(empty, 0).unwrap();
+    send(
+        ws,
+        &json!([
+            "NEG-OPEN",
+            sub,
+            filter,
+            wire::hex(&client.initiate().unwrap())
+        ]),
+    );
+    let mut need = Vec::new();
+    loop {
+        let msg = json(ws);
+        assert_eq!(
+            (&msg[0], &msg[1]),
+            (&json!("NEG-MSG"), &json!(sub)),
+            "{msg}"
+        );
+        let (mut have, mut got) = (Vec::new(), Vec::new());
+        let next = client
+            .reconcile_with_ids(&unhex(msg[2].as_str().unwrap()), &mut have, &mut got)
+            .unwrap();
+        assert!(have.is_empty());
+        need.extend(got.iter().map(|id| EventId(id.to_bytes())));
+        match next {
+            Some(next) => send(ws, &json!(["NEG-MSG", sub, wire::hex(&next)])),
+            None => {
+                send(ws, &json!(["NEG-CLOSE", sub]));
+                let set: BTreeSet<EventId> = need.iter().copied().collect();
+                assert_eq!(set.len(), need.len());
+                return set;
+            }
+        }
+    }
+}
+
+/// SameSecond: 600 validly signed events of one `created_at`, 150 of each generated kind, so a page of 500 is
+/// full inside the second. Source of truth: the parameters of the row and `core::verify::admit`.
+fn same_second() {
+    let rt = running();
+    let handle = spawn(
+        &rt,
+        fixtures::synthetic(20),
+        vec![Hostile::SameSecond { events: 600 }],
+    );
+    let mut ws = connect(&handle, 0);
+    let second = json!({"since": SAME_SECOND, "until": SAME_SECOND});
+    let events = req(&mut ws, "s", &second);
+    assert_eq!(ids_of(&events).len(), 600);
+    assert!(events.iter().all(|e| e.created_at == SAME_SECOND));
+    for kind in SYNTHETIC_KINDS {
+        assert_eq!(events.iter().filter(|e| e.kind.0 == kind).count(), 150);
+    }
+    let page = req(&mut ws, "p", &json!({"until": SAME_SECOND, "limit": 500}));
+    assert_eq!(page.len(), 500);
+    assert!(page.iter().all(|e| e.created_at == SAME_SECOND));
+}
+
+/// Advertise: a reconciliation from an empty set needs 1,000,000 ids, and any 20 of them asked by `ids` get only
+/// `EOSE`; with `serve`, each announced id is served, validly signed. Source of truth: the need list of the
+/// `negentropy` crate and `core::verify::admit`.
+fn advertise() {
+    let rt = running();
+    let modes = vec![
+        Hostile::Advertise {
+            ids: 1_000_000,
+            serve: false,
+        },
+        Hostile::Advertise {
+            ids: 30,
+            serve: true,
+        },
+    ];
+    let corpus = fixtures::synthetic(10);
+    let handle = spawn(&rt, corpus.clone(), modes);
+    let before = json!({"until": SYNTHETIC_BASE - 1});
+    let mut ws = connect(&handle, 0);
+    let need = set_of(&mut ws, "n", &before);
+    assert_eq!(need.len(), 1_000_000);
+    let sample: Vec<&EventId> = need.iter().step_by(50_000).collect();
+    assert_eq!(sample.len(), 20);
+    assert!(req(&mut ws, "s", &ids_filter(sample)).is_empty());
+    assert!(req(&mut ws, "b", &before).is_empty());
+    // The corpus is held and served as on a normal relay.
+    assert_eq!(ids_of(&req(&mut ws, "c", &json!({}))), ids_of(&corpus));
+
+    let mut ws = connect(&handle, 1);
+    let need = set_of(&mut ws, "n", &before);
+    assert_eq!(need.len(), 30);
+    assert_eq!(ids_of(&req(&mut ws, "s", &ids_filter(&need))), need);
+}
+
+/// AdvertisePopular: its NIP-77 set is the set of a normal relay beside it, and it serves none of those ids,
+/// broad or by `ids`. Source of truth: the normal relay's set.
+fn advertise_popular() {
+    let rt = running();
+    let corpus = fixtures::synthetic(50);
+    let handle = spawn_beside(&rt, corpus.clone(), 1, vec![Hostile::AdvertisePopular]);
+    let normal = set_of(&mut connect(&handle, 0), "n", &json!({}));
+    assert_eq!(normal, ids_of(&corpus));
+    let mut ws = connect(&handle, 1);
+    assert_eq!(set_of(&mut ws, "n", &json!({})), normal);
+    assert!(req(&mut ws, "b", &json!({})).is_empty());
+    assert!(req(&mut ws, "i", &ids_filter(normal.iter().take(20))).is_empty());
+}
+
+/// EmptyAnswer: a filter without `ids` gets an immediate `EOSE`, an empty NIP-77 set and a count of 0; a filter
+/// with `ids` gets the event. Source of truth: the corpus.
+fn empty_answer() {
+    let rt = running();
+    let corpus = fixtures::synthetic(50);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::EmptyAnswer]);
+    let mut ws = connect(&handle, 0);
+    assert!(req(&mut ws, "b", &json!({})).is_empty());
+    assert!(
+        req(
+            &mut ws,
+            "k",
+            &json!({"kinds": [1, 6, 7, 1111], "limit": 10})
+        )
+        .is_empty()
+    );
+    assert!(set_of(&mut ws, "n", &json!({})).is_empty());
+    send(&mut ws, &json!(["COUNT", "c", {}]));
+    assert_eq!(json(&mut ws), json!(["COUNT", "c", {"count": 0}]));
+    let wanted = [corpus[3].id, corpus[40].id];
+    let got = req(&mut ws, "i", &ids_filter(&wanted));
+    assert_eq!(ids_of(&got), wanted.into_iter().collect());
+}
+
+/// Property: each set-level mode of docs/spec/code.md#replay gives the answers of its row with the parameters of
+/// the row. Source of truth: each helper names its own.
+#[test]
+fn each_set_mode_produces_its_row() {
+    same_second();
+    advertise();
+    advertise_popular();
+    empty_answer();
+}
+
+/// Property: in both forms of `HideFromSet` the NIP-77 set lacks some held events, and each one is served by
+/// `ids`; a broad `REQ` gets every event in the first form and exactly the set in the second. Source of truth: the
+/// corpus against the need list of the `negentropy` crate.
+#[test]
+fn hide_from_set_serves_by_id() {
+    let rt = running();
+    let corpus = fixtures::synthetic(200);
+    let all = ids_of(&corpus);
+    let modes = vec![
+        Hostile::HideFromSet { broad_req: false },
+        Hostile::HideFromSet { broad_req: true },
+    ];
+    let handle = spawn(&rt, corpus, modes);
+    for (relay, broad_req) in [(0, false), (1, true)] {
+        let mut ws = connect(&handle, relay);
+        let set = set_of(&mut ws, "n", &json!({}));
+        let missing: BTreeSet<EventId> = all.difference(&set).copied().collect();
+        assert!(set.is_subset(&all));
+        assert!(!missing.is_empty() && !set.is_empty(), "relay {relay}");
+        let broad = ids_of(&req(&mut ws, "b", &json!({})));
+        assert_eq!(broad, if broad_req { set.clone() } else { all.clone() });
+        assert_eq!(ids_of(&req(&mut ws, "i", &ids_filter(&missing))), missing);
+    }
+}
+
+/// A NIP-42 `AUTH` message for the challenge, signed by `key`.
+fn auth(key: &secp256k1::Keypair, url: &str, challenge: &str) -> Value {
+    let tags = vec![
+        vec!["relay".to_owned(), url.to_owned()],
+        vec!["challenge".to_owned(), challenge.to_owned()],
+    ];
+    let event = fixtures::signed(key, SYNTHETIC_BASE, Kind(22242), tags, String::new());
+    json!([
+        "AUTH",
+        serde_json::from_slice::<Value>(&event.to_json()).unwrap()
+    ])
+}
+
+/// A connection to an `AuthorOnly` relay, and the challenge that came first.
+fn challenged(handle: &Handle, relay: usize) -> (Ws, String) {
+    let mut ws = connect(handle, relay);
+    let msg = json(&mut ws);
+    assert_eq!(msg[0], "AUTH");
+    let challenge = msg[1].as_str().unwrap().to_owned();
+    (ws, challenge)
+}
+
+/// Property: an anonymous reader of an `AuthorOnly` relay gets no event of kind 4, 1059, 78 or 30078 by a broad
+/// filter, by kind, by `ids`, by `COUNT`, by the NIP-77 set or live, and an `AUTH` with a wrong challenge changes
+/// nothing; a reader authenticated by a valid kind 22242 event gets exactly the restricted events it is a party
+/// of, also live. Source of truth: the party table of docs/spec/collect.md#restricted, applied by hand to events
+/// made here.
+#[test]
+fn author_only_restricts() {
+    let rt = running();
+    let keys = fixtures::keys();
+    let key = |i: usize| PubKey(keys[i].x_only_public_key().0.to_byte_array());
+    let p = |i: usize| vec!["p".to_owned(), wire::hex(&key(i).0)];
+    let at = SYNTHETIC_BASE + 1_000;
+    let restricted = [
+        // kind 4 by 0 to 1: parties 0 and 1.
+        fixtures::signed(&keys[0], at, Kind(4), vec![p(1)], "dm".to_owned()),
+        // kind 1059 by 2 to 1: party 1 only.
+        fixtures::signed(&keys[2], at, Kind(1059), vec![p(1)], "wrap".to_owned()),
+        // kind 78 by 1, tagging 0: party 1 only.
+        fixtures::signed(&keys[1], at, Kind(78), vec![p(0)], "app".to_owned()),
+        // kind 30078 by 0: party 0 only.
+        fixtures::signed(
+            &keys[0],
+            at,
+            Kind(30078),
+            vec![vec!["d".to_owned(), "x".to_owned()]],
+            "app".to_owned(),
+        ),
+    ];
+    let synthetic = fixtures::synthetic(30);
+    let mut corpus = synthetic.clone();
+    corpus.extend(restricted.iter().cloned());
+    // One relay per reader: the events published live stay on it.
+    let handle = spawn(&rt, corpus, vec![Hostile::AuthorOnly; 3]);
+    let kinds = json!({"kinds": [4, 1059, 78, 30078]});
+    let parties: [(Option<usize>, &[usize]); 3] =
+        [(None, &[]), (Some(1), &[0, 1, 2]), (Some(0), &[0, 3])];
+    for (relay, (reader, own)) in parties.into_iter().enumerate() {
+        let (mut ws, challenge) = challenged(&handle, relay);
+        let wrong = auth(
+            &keys[reader.unwrap_or(0)],
+            &handle.url(relay),
+            "another challenge",
+        );
+        send(&mut ws, &wrong);
+        assert_eq!(json(&mut ws)[2], false);
+        if let Some(i) = reader {
+            send(&mut ws, &auth(&keys[i], &handle.url(relay), &challenge));
+            let ok = json(&mut ws);
+            assert_eq!((&ok[0], &ok[2]), (&json!("OK"), &json!(true)), "{ok}");
+        }
+        let own: BTreeSet<EventId> = own.iter().map(|&i| restricted[i].id).collect();
+        let mut broad = ids_of(&synthetic);
+        broad.extend(&own);
+        assert_eq!(ids_of(&req(&mut ws, "b", &json!({}))), broad, "{reader:?}");
+        assert_eq!(ids_of(&req(&mut ws, "k", &kinds)), own);
+        assert_eq!(
+            ids_of(&req(
+                &mut ws,
+                "i",
+                &ids_filter(restricted.iter().map(|e| &e.id))
+            )),
+            own
+        );
+        assert_eq!(set_of(&mut ws, "n", &json!({})), broad);
+        send(&mut ws, &json!(["COUNT", "c", kinds]));
+        assert_eq!(json(&mut ws), json!(["COUNT", "c", {"count": own.len()}]));
+        // Live: a new kind 4 from 2 to 1, then a kind 1 that every reader gets; the next message tells which came.
+        for sub in ["b", "k", "i"] {
+            send(&mut ws, &json!(["CLOSE", sub]));
+        }
+        send(&mut ws, &json!(["REQ", "live", {"since": at + 1}]));
+        assert!(until_eose(&mut ws, "live").is_empty());
+        let dm = fixtures::signed(&keys[2], at + 1, Kind(4), vec![p(1)], format!("{reader:?}"));
+        let note = fixtures::signed(&keys[2], at + 1, Kind(1), Vec::new(), format!("{reader:?}"));
+        handle.publish(relay, dm.clone());
+        handle.publish(relay, note.clone());
+        let first = verdict(raw_event(&text(&mut ws), "live"), &[])
+            .unwrap()
+            .event()
+            .clone();
+        if reader == Some(1) {
+            assert_eq!(first, dm);
+            assert_eq!(
+                verdict(raw_event(&text(&mut ws), "live"), &[])
+                    .unwrap()
+                    .event(),
+                &note
+            );
+        } else {
+            assert_eq!(first, note);
+        }
+    }
+}
+
+/// Property: the `IgnoreUntil` relay answers a `REQ` with `limit` 1 with its newest event whatever the `until`;
+/// the `DepthLimit { days: 30 }` relay answers a window older than 30 days before its newest event with only
+/// `EOSE`, serves an old id by `ids`, and serves a recent window whole. Source of truth: the `created_at` of the
+/// events made here.
+#[test]
+fn until_and_depth_options() {
+    let rt = running();
+    let keys = fixtures::keys();
+    let day = 86_400;
+    let synthetic = fixtures::synthetic(20);
+    let newest = synthetic.iter().map(|e| e.created_at).max().unwrap();
+    let old: Vec<Event> = [29, 31, 40, 400]
+        .iter()
+        .map(|d| {
+            fixtures::signed(
+                &keys[0],
+                newest - d * day,
+                Kind(1),
+                Vec::new(),
+                format!("{d} days"),
+            )
+        })
+        .collect();
+    let mut corpus = synthetic.clone();
+    corpus.extend(old.iter().cloned());
+    let modes = vec![Hostile::IgnoreUntil, Hostile::DepthLimit { days: 30 }];
+    let handle = spawn(&rt, corpus.clone(), modes);
+
+    let mut ws = connect(&handle, 0);
+    // The newest second may hold more than one event: the newest is the one NIP-01 order puts first.
+    let first = corpus
+        .iter()
+        .min_by_key(|e| crate::newest_first(e))
+        .unwrap();
+    for until in [0, newest - 400 * day, newest - 1, newest] {
+        let got = req(&mut ws, "u", &json!({"until": until, "limit": 1}));
+        assert_eq!(got, std::slice::from_ref(first), "until {until}");
+    }
+
+    let mut ws = connect(&handle, 1);
+    let cut = newest - 30 * day;
+    for (since, until) in [
+        (newest - 45 * day, cut - 1),
+        (0, cut - 1),
+        (0, newest - 400 * day),
+    ] {
+        assert!(req(&mut ws, "o", &json!({"since": since, "until": until})).is_empty());
+    }
+    for e in &old[1..] {
+        assert_eq!(
+            req(&mut ws, "i", &ids_filter([&e.id])),
+            std::slice::from_ref(e)
+        );
+    }
+    let mut recent = ids_of(&synthetic);
+    recent.insert(old[0].id);
+    assert_eq!(ids_of(&req(&mut ws, "r", &json!({"since": cut}))), recent);
+    assert_eq!(ids_of(&req(&mut ws, "a", &json!({}))), recent);
+}
+
+/// A client subscribed to the live events of the relay.
+fn subscribed(handle: &Handle, relay: usize) -> Ws {
+    let mut ws = connect(handle, relay);
+    send(&mut ws, &json!(["REQ", "live", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "live").is_empty());
+    ws
+}
+
+/// Publishes the event on the relay; each socket reads it as the next message.
+fn live_reaches(handle: &Handle, relay: usize, sockets: &mut [&mut Ws], e: &Event) {
+    handle.publish(relay, e.clone());
+    for ws in sockets {
+        let got = verdict(raw_event(&text(ws), "live"), &[]).unwrap();
+        assert_eq!(got.event(), e);
+    }
+}
+
+/// Reads until the server ends the socket: a close frame or the end of the stream, never a text message.
+fn closes(ws: &mut Ws) {
+    loop {
+        match ws.read() {
+            Ok(Message::Close(_)) | Err(_) => return,
+            Ok(Message::Text(t)) => panic!("a message on a socket that should close: {t:.200}"),
+            Ok(_) => {}
+        }
+    }
+}
+
+/// A stream that counts the bytes it read.
+struct Counting {
+    tcp: TcpStream,
+    read: usize,
+}
+
+impl std::io::Read for Counting {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.tcp.read(buf)?;
+        self.read += n;
+        Ok(n)
+    }
+}
+
+impl std::io::Write for Counting {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+/// Property: behind `LimitConn { per_address: 2 }` two clients of 127.0.0.1 get 101 and live events; the third
+/// gets HTTP 503 without `Retry-After` (`Over::Http503`) or no byte before its read timeout (`Over::Drop`), while
+/// the two still get events. Source of truth: the limit of the row of docs/spec/code.md#replay and the events
+/// published here.
+#[test]
+fn limit_conn_third_gets_503() {
+    let rt = running();
+    let events = fixtures::synthetic(2);
+    let modes = vec![
+        Hostile::LimitConn {
+            per_address: 2,
+            over: Over::Http503,
+        },
+        Hostile::LimitConn {
+            per_address: 2,
+            over: Over::Drop,
+        },
+    ];
+    let handle = spawn(&rt, Vec::new(), modes);
+
+    let (mut a, mut b) = (subscribed(&handle, 0), subscribed(&handle, 0));
+    let (status, headers) = refused_upgrade(&handle, 0);
+    assert_eq!(status, 503);
+    assert!(!headers.contains_key("retry-after"), "{headers:?}");
+    live_reaches(&handle, 0, &mut [&mut a, &mut b], &events[0]);
+    assert_eq!(handle.counters(0).upgrades.len(), 3);
+
+    let (mut c, mut d) = (subscribed(&handle, 1), subscribed(&handle, 1));
+    let tcp = TcpStream::connect(handle.addr(1)).unwrap();
+    // Bounds the wait for the byte that must not come; the assertion is on the bytes, not on the time.
+    tcp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let third = Counting { tcp, read: 0 };
+    let Err(tungstenite::HandshakeError::Interrupted(mid)) =
+        tungstenite::client::client(handle.url(1), third)
+    else {
+        panic!("the third connection got an answer");
+    };
+    assert_eq!(mid.get_ref().get_ref().read, 0);
+    live_reaches(&handle, 1, &mut [&mut c, &mut d], &events[1]);
+    assert_eq!(handle.counters(1).upgrades.len(), 2);
+}
+
+/// Property: after `stop_backend` the open sockets close and every upgrade, also one under the limit, gets HTTP 503
+/// without `Retry-After`. Source of truth: the design of #632.
+#[test]
+fn limit_conn_backend_down() {
+    let rt = running();
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn(&rt, fixtures::synthetic(3), vec![mode]);
+    let (mut a, mut b) = (subscribed(&handle, 0), subscribed(&handle, 0));
+    handle.stop_backend(0);
+    closes(&mut a);
+    closes(&mut b);
+    for _ in 0..3 {
+        let (status, headers) = refused_upgrade(&handle, 0);
+        assert_eq!(status, 503);
+        assert!(!headers.contains_key("retry-after"), "{headers:?}");
+    }
+}
+
+/// Property: the `BrokenAaaa` relay gives the fixed table one host name, an IPv6 address whose TCP connect is
+/// refused and an IPv4 address on the same port that answers 101 and serves `REQ`. Source of truth: the connect
+/// result of the operating system and the corpus.
+#[test]
+fn broken_aaaa_serves_v4_only() {
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let handle = spawn_beside(&rt, corpus.clone(), 1, vec![Hostile::BrokenAaaa]);
+    assert_eq!(handle.broken_aaaa(0), None);
+    let (host, v6, v4) = handle.broken_aaaa(1).unwrap();
+    assert_eq!(v6.ip(), std::net::Ipv6Addr::LOCALHOST);
+    assert_eq!(v4, handle.addr(1));
+    assert_eq!(v6.port(), v4.port());
+    assert!(host.ends_with(".test"), "{host}");
+
+    let refused = TcpStream::connect(v6).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+
+    let tcp = TcpStream::connect(v4).unwrap();
+    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+    let url = format!("ws://{host}:{}/", v4.port());
+    let (mut ws, answer) = tungstenite::client::client(url, tcp).unwrap();
+    assert_eq!(answer.status().as_u16(), 101);
+    assert_eq!(ids_of(&req(&mut ws, "all", &json!({}))), ids_of(&corpus));
+}
+
+/// Property: a refused upgrade carries exactly its status, its `Retry-After` and the kept headers it was given (a
+/// value of 100 characters included), besides `content-length: 0` and `connection: close`; a header value that
+/// HTTP does not allow is refused at spawn. Source of truth: the kept headers of docs/spec/census.md#check-result.
+#[test]
+fn refuse_keeps_headers() {
+    let via = format!("1.1 {}", "v".repeat(96));
+    assert_eq!(via.len(), 100);
+    let blocked = vec![
+        (Header::CfMitigated, "challenge".to_owned()),
+        (Header::Server, "cloudflare".to_owned()),
+        (Header::Via, via.clone()),
+    ];
+    let upgrade = |status, retry_after_s, headers| Refusal::Upgrade {
+        status,
+        retry_after_s,
+        headers,
+    };
+    let cases = [
+        upgrade(403, None, blocked),
+        upgrade(429, Some(120), Vec::new()),
+        upgrade(503, Some(120), Vec::new()),
+        upgrade(503, None, vec![(Header::Server, "nginx".to_owned())]),
+    ];
+    let rt = running();
+    let handle = spawn(
+        &rt,
+        Vec::new(),
+        cases.iter().cloned().map(Hostile::Refuse).collect(),
+    );
+    let names = |h: Header| match h {
+        Header::Server => "server",
+        Header::CfMitigated => "cf-mitigated",
+        Header::Via => "via",
+    };
+    for (relay, case) in cases.iter().enumerate() {
+        let Refusal::Upgrade {
+            status,
+            retry_after_s,
+            headers,
+        } = case
+        else {
+            unreachable!()
+        };
+        let mut want: std::collections::HashMap<String, String> = headers
+            .iter()
+            .map(|(h, v)| (names(*h).to_owned(), v.clone()))
+            .collect();
+        if let Some(s) = retry_after_s {
+            want.insert("retry-after".to_owned(), s.to_string());
+        }
+        want.insert("content-length".to_owned(), "0".to_owned());
+        want.insert("connection".to_owned(), "close".to_owned());
+        assert_eq!(
+            refused_upgrade(&handle, relay),
+            (*status, want),
+            "relay {relay}"
+        );
+    }
+
+    let bad = Hostile::Refuse(Refusal::Upgrade {
+        status: 403,
+        retry_after_s: None,
+        headers: vec![(Header::Via, "a\nb".to_owned())],
+    });
+    let spawned = rt.block_on(Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![bad.clone()],
+        classes: Vec::new(),
+        served_log: None,
+    }));
+    assert_eq!(
+        spawned.err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::InvalidInput)
+    );
+    let set = handle.set_hostile(0, Some(bad)).unwrap_err();
+    assert_eq!(set.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// Property: a live socket opened before `set_hostile(Refuse 429)` keeps getting events, a new upgrade gets 429,
+/// and `set_hostile(None)` makes new upgrades succeed again; `BrokenAaaa` is refused after spawn. Source of truth:
+/// the events published here.
+#[test]
+fn mode_switch_keeps_open_socket() {
+    let rt = running();
+    let events = fixtures::synthetic(2);
+    let handle = spawn_beside(&rt, Vec::new(), 1, Vec::new());
+    let mut ws = subscribed(&handle, 0);
+    let refuse = Hostile::Refuse(Refusal::Upgrade {
+        status: 429,
+        retry_after_s: Some(120),
+        headers: Vec::new(),
+    });
+    handle.set_hostile(0, Some(refuse)).unwrap();
+    live_reaches(&handle, 0, &mut [&mut ws], &events[0]);
+    let (status, headers) = refused_upgrade(&handle, 0);
+    assert_eq!(
+        (status, headers.get("retry-after").map(String::as_str)),
+        (429, Some("120"))
+    );
+    live_reaches(&handle, 0, &mut [&mut ws], &events[1]);
+
+    handle.set_hostile(0, None).unwrap();
+    let mut fresh = subscribed(&handle, 0);
+    let later = &fixtures::synthetic(3)[2];
+    live_reaches(&handle, 0, &mut [&mut ws, &mut fresh], later);
+    let broken = handle
+        .set_hostile(0, Some(Hostile::BrokenAaaa))
+        .unwrap_err();
+    assert_eq!(broken.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// Property: after `cut_all` every relay, normal and hostile, refuses a TCP connect and its live sockets close;
+/// after `restore_all` every relay serves `REQ` again on its address. Source of truth: the connect result of the
+/// operating system and the corpus.
+#[test]
+fn cut_all_and_back() {
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let mode = Hostile::LimitConn {
+        per_address: 2,
+        over: Over::Http503,
+    };
+    let handle = spawn_beside(&rt, corpus.clone(), 2, vec![mode, Hostile::BrokenAaaa]);
+    let mut live: Vec<Ws> = (0..4).map(|r| subscribed(&handle, r)).collect();
+    rt.block_on(handle.cut_all());
+    for (relay, ws) in live.iter_mut().enumerate() {
+        closes(ws);
+        let refused = TcpStream::connect(handle.addr(relay)).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::ConnectionRefused,
+            "relay {relay}"
+        );
+    }
+    rt.block_on(handle.restore_all()).unwrap();
+    for relay in 0..4 {
+        let mut ws = connect(&handle, relay);
+        assert_eq!(
+            ids_of(&req(&mut ws, "all", &json!({}))),
+            ids_of(&corpus),
+            "relay {relay}"
+        );
+    }
+}
+
+/// Property: `cut_all` and `restore_all` bring back the `Flood` and `BadSigs` streams of the mode at spawn, not
+/// those of `set_hostile`: the Flood relay switched to normal streams again, the normal relay switched to `BadSigs`
+/// streams nothing. Source of truth: the doc of `Handle::set_hostile` and the rates of the two modes.
+#[test]
+fn restart_keeps_spawn_streams() {
+    let rt = paused();
+    let flood = Hostile::Flood {
+        months: 1,
+        per_s: 1_000,
+    };
+    let handle = spawn_beside(&rt, Vec::new(), 1, vec![flood]);
+    handle.set_hostile(1, None).unwrap();
+    handle
+        .set_hostile(0, Some(Hostile::BadSigs { per_s: 10_000 }))
+        .unwrap();
+    rt.block_on(handle.cut_all());
+    let before = handle.pushed().len();
+    rt.block_on(handle.restore_all()).unwrap();
+
+    let url = handle.url(1);
+    let tcp = dial(&handle, 1);
+    let blocking = move || {
+        let mut ws = tungstenite::client(url, tcp).unwrap().0;
+        send(&mut ws, &json!(["REQ", "live", {"limit": 0}]));
+        assert!(until_eose(&mut ws, "live").is_empty());
+        ws
+    };
+    let mut ws = rt
+        .block_on(async { tokio::task::spawn_blocking(blocking).await })
+        .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let got: Vec<bool> = (0..3)
+            .map(|_| verdict(raw_event(&text(&mut ws), "live"), &[]).is_ok())
+            .collect();
+        let _ = tx.send(got);
+    });
+    // Three signed events of the Flood relay: its stream is back.
+    assert_eq!(rt.block_on(rx).unwrap(), vec![true; 3]);
+    // In the 3 ms of the paused clock a BadSigs stream of 10,000 a second would have pushed about 30 events.
+    let after: Vec<usize> = handle.pushed()[before..].iter().map(|p| p.relay).collect();
+    assert!(
+        after.len() >= 3 && after.iter().all(|r| *r == 1),
+        "{after:?}"
+    );
+}
+
+/// Reads until the server ends the socket. A read that runs into the read limit fails: the server left it open.
+fn closed_by_server(ws: &mut Ws) {
+    loop {
+        match ws.read() {
+            Ok(Message::Close(_))
+            | Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                return;
+            }
+            Ok(Message::Text(t)) => panic!("a message on a socket that should close: {t:.200}"),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                panic!("the server left the socket open")
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Property: a client whose upgrade got 101 is closed by a `stop_backend` that runs right after it, with no step
+/// between: the connection is registered under the lock that answered the upgrade. Each of 64 relays plays the
+/// sequence once on a runtime of several threads, so the server task may still run when `stop_backend` does.
+/// Source of truth: the design of #632 ("the open sockets close").
+#[test]
+fn stop_backend_closes_a_fresh_upgrade() {
+    let rt = running();
+    let handle = spawn_beside(&rt, Vec::new(), 64, Vec::new());
+    for relay in 0..64 {
+        let mut ws = connect(&handle, relay);
+        handle.stop_backend(relay);
+        closed_by_server(&mut ws);
+        let (status, _) = refused_upgrade(&handle, relay);
+        assert_eq!(status, 503, "relay {relay}");
+    }
 }

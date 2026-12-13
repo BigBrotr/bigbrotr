@@ -1,16 +1,20 @@
-//! The hostile relay modes that act on the socket or on single messages (docs/spec/code.md#replay): what each
-//! one sends, built from `core` types and test keys. `lib.rs` applies them to the relay that plays the mode.
+//! The hostile relay modes (docs/spec/code.md#replay): what each one holds, sends and shows to a connection,
+//! built from `core` types and test keys. `lib.rs` applies them to the relay that plays the mode.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_core::verify::admit;
+use bigbrotr_core::{
+    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
+};
 use secp256k1::Keypair;
 use serde_json::Value;
 use tokio_tungstenite::tungstenite::handshake::server::ErrorResponse;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 
-use crate::fixtures::{self, SYNTHETIC_BASE};
-use crate::wire;
+use crate::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
+use crate::wire::{self, Filter};
 
 /// The start value of `max_event_size` (docs/spec/config.md#event-size): the `too_large` case of `Malformed` is
 /// one byte over it.
@@ -50,17 +54,130 @@ pub enum Hostile {
     DropWhenUnread {
         buffer: usize,
     },
+    /// Also holds `events` signed events of one `created_at`, `SYNTHETIC_BASE - 1`, of the kinds of
+    /// `fixtures::SYNTHETIC_KINDS` in turn.
+    SameSecond {
+        events: usize,
+    },
+    /// Also has `ids` kind 1 events of the test keys in its NIP-77 set, `ADVERTISED_PER_S` a second before
+    /// `SYNTHETIC_BASE`. With `serve` they are signed at spawn and served like the corpus; without, their ids are
+    /// made up, they are unsigned, and no `REQ` gets them.
+    Advertise {
+        ids: usize,
+        serve: bool,
+    },
+    /// Has the corpus, the ids every normal relay holds, in its NIP-77 set, and serves none of them.
+    AdvertisePopular,
+    /// Leaves the events of `hidden` out of its NIP-77 set, and with `broad_req` out of the answers of a filter
+    /// without `ids` too; a filter with `ids` gets them.
+    HideFromSet {
+        broad_req: bool,
+    },
+    /// A filter without `ids` matches nothing, in `REQ`, `COUNT` and the NIP-77 set: `REQ` gets an immediate
+    /// `EOSE`. A filter with `ids` is served.
+    EmptyAnswer,
+    /// Sends an `AUTH` challenge on each connection. The restricted kinds (docs/spec/collect.md#restricted) go only
+    /// to a connection authenticated as a party of the event: kind 4 its author or a `p`-tagged key, kind 1059 a
+    /// `p`-tagged key, kinds 78 and 30078 its author.
+    AuthorOnly,
+    /// Ignores the `until` of a `REQ` filter, for the stored answer and the live events.
+    IgnoreUntil,
+    /// A filter without `ids` gets no event older than `days` days before the newest event held at spawn; a filter
+    /// with `ids` gets every event.
+    DepthLimit {
+        days: u32,
+    },
+    /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
+    /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
+    /// A place is free before the answer of its GET or the close frame of its socket goes out, so a client that
+    /// read one opens another connection at once.
+    LimitConn {
+        per_address: usize,
+        over: Over,
+    },
+    /// Its host name has an IPv6 address on which nothing listens and an IPv4 address that serves
+    /// (`Handle::broken_aaaa`). Only at spawn: the IPv6 port is held from then on.
+    BrokenAaaa,
+    /// Answers on every path of its host with the same events and NIP-77 set: replay never reads the path of an
+    /// upgrade. With `nip11_root_only` a NIP-11 GET gets the document only at `/` and 404 on any other path; with
+    /// `volatile_limit` the document has a `limitation.created_at_lower_limit` that is new on each GET.
+    CatchAll {
+        nip11_root_only: bool,
+        volatile_limit: bool,
+    },
+    /// Also serves on a second listener (`Handle::second_addr`), with the same NIP-11 document.
+    TwoPorts(Pair),
+    /// The NIP-11 part of `Rebind`: a NIP-11 GET answers 302.
+    Rebind(Redirect),
+    /// Reads open; every `EVENT` gets `OK false` with `auth-required:`; the NIP-11 document has
+    /// `limitation.auth_required: true`. With `challenge`, each connection gets an `AUTH` challenge and every read
+    /// matches nothing: a `REQ` gets only `EOSE`.
+    WriteAuth {
+        challenge: bool,
+    },
+    /// Takes an `EVENT` of kind 1 and answers any other kind with `blocked:`; the NIP-11 document has
+    /// `limitation.restricted_writes: false`.
+    KindAllowList,
+}
+
+/// The two listeners of `TwoPorts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pair {
+    /// One relay: the same events, answers and NIP-77 set on both.
+    Same,
+    /// Two relays with other events: the first listener serves the events whose id starts with an even byte, the
+    /// second the others.
+    Split,
+    /// One relay that sends an `AUTH` challenge on the second listener only.
+    AuthSecond,
+}
+
+/// Where the NIP-11 GET of `Rebind` goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Redirect {
+    /// 302 to this `Location`, from every path.
+    To(String),
+    /// `n` redirects on this server: a path that is not `/hop/<k>` goes to `/hop/1`, `/hop/<k>` to `/hop/<k + 1>`,
+    /// and `/hop/<n>` gets the document.
+    Chain(u32),
+}
+
+/// What a `Hostile::LimitConn` proxy does with a connection past its limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// HTTP 503 without `Retry-After`, as the `limit_conn` of nginx answers.
+    Http503,
+    /// Accepts the TCP connection and never sends a byte.
+    Drop,
+}
+
+/// The response headers that a v0.3 `open` row keeps beside `Retry-After` (docs/spec/census.md#check-result).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Header {
+    Server,
+    CfMitigated,
+    Via,
+}
+
+impl Header {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::CfMitigated => "cf-mitigated",
+            Self::Via => "via",
+        }
+    }
 }
 
 /// The answers of the refused class, and its neighbour (docs/spec/collect.md#backoff).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The upgrade gets HTTP `status` (400 to 599) instead of 101, with `Retry-After` when set and
-    /// `cf-mitigated: challenge` when `challenge`.
+    /// The upgrade gets HTTP `status` (400 to 599) instead of 101, with `Retry-After` when set and each header of
+    /// `headers` (for example `cf-mitigated: challenge`). A value must be a valid HTTP header value.
     Upgrade {
         status: u16,
         retry_after_s: Option<u32>,
-        challenge: bool,
+        headers: Vec<(Header, String)>,
     },
     /// A request (`REQ`, `COUNT`, `NEG-OPEN`) after `per_minute` requests in the last 60 s of the tokio clock gets
     /// `CLOSED` (`NEG-ERR` for `NEG-OPEN`) with `rate-limited:`. Every request counts, the refused ones too.
@@ -73,11 +190,12 @@ pub(crate) const RATE_LIMITED: &str = "rate-limited: more than the requests allo
 pub(crate) const RATE_NOTICE: &str = "rate limit: slow down";
 pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 
-/// The answer of a `Refusal::Upgrade`; `None` for a status outside 400 to 599, which `Server::spawn` refuses.
+/// The answer of a `Refusal::Upgrade`; `None` for a status outside 400 to 599 or a header value that HTTP does not
+/// allow, which `Server::spawn` and `Handle::set_hostile` refuse.
 pub(crate) fn upgrade_refusal(
     status: u16,
     retry_after_s: Option<u32>,
-    challenge: bool,
+    kept: &[(Header, String)],
 ) -> Option<ErrorResponse> {
     let status = StatusCode::from_u16(status)
         .ok()
@@ -88,16 +206,281 @@ pub(crate) fn upgrade_refusal(
     if let Some(s) = retry_after_s {
         headers.insert("retry-after", HeaderValue::from(s));
     }
-    if challenge {
-        headers.insert("cf-mitigated", HeaderValue::from_static("challenge"));
+    for (header, value) in kept {
+        headers.append(header.name(), HeaderValue::from_str(value).ok()?);
     }
     headers.insert("content-length", HeaderValue::from_static("0"));
     headers.insert("connection", HeaderValue::from_static("close"));
     Some(answer)
 }
 
+/// The 503 of `Over::Http503` and of a stopped backend (`Handle::stop_backend`): no `Retry-After`.
+pub(crate) fn unavailable() -> Option<ErrorResponse> {
+    upgrade_refusal(503, None, &[])
+}
+
+/// Why `mode` cannot be played, if it cannot.
+pub(crate) fn invalid(mode: &Hostile) -> Option<String> {
+    match mode {
+        Hostile::Refuse(Refusal::Upgrade {
+            status,
+            retry_after_s,
+            headers,
+        }) if upgrade_refusal(*status, *retry_after_s, headers).is_none() => Some(format!(
+            "upgrade refusal status {status} is not 400 to 599, or a header value is not valid HTTP"
+        )),
+        _ => None,
+    }
+}
+
+/// The made-up ids of `Advertise` without `serve` share each second with this many others.
+const ADVERTISED_PER_S: usize = 1_000;
+
+/// The `created_at` of `SameSecond`.
+const SAME_SECOND: u64 = SYNTHETIC_BASE - 1;
+
+/// What a relay holds at spawn.
+pub(crate) struct Holding {
+    /// Served, sorted newest first, one copy per id.
+    pub(crate) stored: Vec<Event>,
+    /// In the NIP-77 set beside `stored` and never served; an event of it may be unsigned or made up.
+    pub(crate) announced: Vec<Event>,
+    /// `DepthLimit`: the oldest `created_at` a filter without `ids` gets.
+    pub(crate) depth_from: u64,
+}
+
+/// What the relay playing `mode` holds, given the sorted corpus.
+pub(crate) fn hold(mode: Option<&Hostile>, corpus: &[Event]) -> Holding {
+    let mut stored = corpus.to_vec();
+    let mut announced = Vec::new();
+    let mut depth_from = 0;
+    match mode {
+        Some(Hostile::Flood { months, .. }) => stored.extend(flood_history(*months)),
+        Some(Hostile::SameSecond { events }) => stored.extend(same_second(*events)),
+        Some(Hostile::Advertise { ids, serve: true }) => stored.extend(advertised(*ids, true)),
+        Some(Hostile::Advertise { ids, serve: false }) => announced = advertised(*ids, false),
+        Some(Hostile::AdvertisePopular) => announced = std::mem::take(&mut stored),
+        Some(Hostile::DepthLimit { days }) => {
+            let newest = corpus.iter().map(|e| e.created_at).max().unwrap_or(0);
+            depth_from = newest.saturating_sub(u64::from(*days) * 86_400);
+        }
+        _ => {}
+    }
+    stored.sort_by_key(crate::newest_first);
+    stored.dedup_by_key(|e| e.id);
+    Holding {
+        stored,
+        announced,
+        depth_from,
+    }
+}
+
+/// The events of `SameSecond`.
+fn same_second(events: usize) -> Vec<Event> {
+    let keys = fixtures::keys();
+    (0..events)
+        .map(|n| {
+            let kind = Kind(SYNTHETIC_KINDS[n % SYNTHETIC_KINDS.len()]);
+            let content = format!("same second {n}");
+            fixtures::signed(
+                &keys[n % keys.len()],
+                SAME_SECOND,
+                kind,
+                Vec::new(),
+                content,
+            )
+        })
+        .collect()
+}
+
+/// The `ids` entries of `Advertise`, newest first from `SYNTHETIC_BASE - 1`. A made-up one is kind 1 of a test key
+/// with a random id and no signature: a million real ones would take minutes to sign.
+fn advertised(ids: usize, signed: bool) -> Vec<Event> {
+    let keys = fixtures::keys();
+    let pubkeys: Vec<PubKey> = keys
+        .iter()
+        .map(|k| PubKey(k.x_only_public_key().0.to_byte_array()))
+        .collect();
+    let mut seed = 0xad5e_u64;
+    (0..ids)
+        .map(|n| {
+            let at = SYNTHETIC_BASE - 1 - u64::try_from(n / ADVERTISED_PER_S).unwrap_or(0);
+            if signed {
+                let content = format!("advertised {n}");
+                return fixtures::signed(&keys[n % keys.len()], at, Kind(1), Vec::new(), content);
+            }
+            let mut id = [0u8; 32];
+            for chunk in id.chunks_mut(8) {
+                chunk.copy_from_slice(&fixtures::splitmix64(&mut seed).to_be_bytes());
+            }
+            Event {
+                id: EventId(id),
+                pubkey: pubkeys[n % pubkeys.len()],
+                created_at: at,
+                kind: Kind(1),
+                tags: Vec::new(),
+                content: String::new(),
+                sig: [0; 64],
+            }
+        })
+        .collect()
+}
+
+/// The events `HideFromSet` hides: those whose id starts with an even byte, about half.
+fn hidden(e: &Event) -> bool {
+    e.id.0[0].is_multiple_of(2)
+}
+
+/// How a filter reaches an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// A `REQ` (its stored answer and its live events) or a `COUNT`.
+    Req,
+    /// The NIP-77 set of a `NEG-OPEN`.
+    Set,
+}
+
+/// What one connection of a relay may get.
+pub(crate) struct View<'a> {
+    pub(crate) mode: Option<&'a Hostile>,
+    pub(crate) depth_from: u64,
+    /// The keys the connection authenticated by NIP-42.
+    pub(crate) authed: &'a [PubKey],
+    /// The listener of the connection: 1 for the second listener of `TwoPorts`, else 0.
+    pub(crate) port: usize,
+}
+
+impl View<'_> {
+    /// Whether a held event reaches the connection by the filter.
+    pub(crate) fn shows(&self, f: &Filter, e: &Event, access: Access) -> bool {
+        let by_ids = f.ids.is_some();
+        f.matches(e)
+            && match self.mode {
+                Some(Hostile::HideFromSet { broad_req }) => match access {
+                    Access::Set => !hidden(e),
+                    Access::Req => by_ids || !broad_req || !hidden(e),
+                },
+                Some(Hostile::EmptyAnswer) => by_ids,
+                Some(Hostile::AuthorOnly) => !e.kind.is_restricted() || self.party(e),
+                Some(Hostile::DepthLimit { .. }) => by_ids || e.created_at >= self.depth_from,
+                Some(Hostile::TwoPorts(Pair::Split)) => usize::from(e.id.0[0] % 2) == self.port,
+                Some(Hostile::WriteAuth { challenge }) => !challenge,
+                _ => true,
+            }
+    }
+
+    /// Whether an authenticated key is a party of a restricted event (docs/spec/collect.md#restricted).
+    fn party(&self, e: &Event) -> bool {
+        let author = self.authed.contains(&e.pubkey);
+        let tagged = || {
+            e.tags.iter().any(|t| {
+                t.first().is_some_and(|n| n == "p")
+                    && t.get(1)
+                        .is_some_and(|k| self.authed.iter().any(|a| wire::hex(&a.0) == *k))
+            })
+        };
+        match e.kind.0 {
+            4 => author || tagged(),
+            1059 => tagged(),
+            _ => author,
+        }
+    }
+}
+
+/// The key of a NIP-42 `AUTH` event for the connection's challenge: the event passes `core`'s admission (id and
+/// signature), is kind 22242 and carries the challenge. The `relay` tag is not compared: the challenge is new on each
+/// connection, so it already ties the event to this one, and clients write the URL in more than one form.
+pub(crate) fn authenticate(raw: &[u8], challenge: &str) -> Result<PubKey, &'static str> {
+    let e = verified(raw).ok_or("invalid: the AUTH event does not verify")?;
+    if e.kind != Kind(22242) {
+        return Err("invalid: the AUTH event is not kind 22242");
+    }
+    let tag = |t: &Vec<String>| {
+        t.first().is_some_and(|n| n == "challenge") && t.get(1).is_some_and(|c| c == challenge)
+    };
+    if !e.tags.iter().any(tag) {
+        return Err("invalid: the AUTH event does not carry the challenge");
+    }
+    Ok(e.pubkey)
+}
+
+/// The event, when it passes `core`'s admission (id and signature).
+fn verified(raw: &[u8]) -> Option<Event> {
+    let r = Received {
+        relay: RelayId(0),
+        session: SessionId(0),
+        method: Method::Req,
+        raw: raw.to_vec().into(),
+        recv_ms: 0,
+    };
+    let max = u32::try_from(MAX_EVENT_SIZE).unwrap_or(u32::MAX);
+    let admitted = admit(&r, &KindPolicy::all(Level::Full), max, |_| None).ok()?;
+    Some(admitted.event().clone())
+}
+
+/// The event of an `EVENT` write that the relay playing `mode` takes, or the text of its `OK false`.
+pub(crate) fn admit_write(mode: Option<&Hostile>, raw: &[u8]) -> Result<Event, &'static str> {
+    if let Some(Hostile::WriteAuth { .. }) = mode {
+        return Err("auth-required: this relay takes writes only after AUTH");
+    }
+    let e = verified(raw).ok_or("invalid: the event does not verify")?;
+    if mode == Some(&Hostile::KindAllowList) && e.kind != Kind(1) {
+        return Err("blocked: this relay takes kind 1 only");
+    }
+    Ok(e)
+}
+
+/// Whether the relay playing `mode` sends an `AUTH` challenge on a new connection of listener `port`.
+pub(crate) fn challenges(mode: Option<&Hostile>, port: usize) -> bool {
+    match mode {
+        Some(Hostile::AuthorOnly | Hostile::WriteAuth { challenge: true }) => true,
+        Some(Hostile::TwoPorts(Pair::AuthSecond)) => port == 1,
+        _ => false,
+    }
+}
+
+/// The NIP-11 document of the relay playing `mode`: `base`, the one of `Handle::set_nip11`, with the `limitation`
+/// fields of the mode; a mode with such fields serves a document also without `base`. `gets` counts the GETs that
+/// got a document, this one included.
+pub(crate) fn document(mode: Option<&Hostile>, base: Option<&Value>, gets: u64) -> Option<Value> {
+    let field = match mode {
+        Some(Hostile::CatchAll {
+            volatile_limit: true,
+            ..
+        }) => ("created_at_lower_limit", Value::from(SYNTHETIC_BASE + gets)),
+        Some(Hostile::WriteAuth { .. }) => ("auth_required", Value::Bool(true)),
+        Some(Hostile::KindAllowList) => ("restricted_writes", Value::Bool(false)),
+        _ => return base.cloned(),
+    };
+    let mut doc = base
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    if let Some(Value::Object(limitation)) = doc.as_object_mut().map(|d| {
+        d.entry("limitation")
+            .or_insert_with(|| Value::Object(Default::default()))
+    }) {
+        limitation.insert(field.0.to_owned(), field.1);
+    }
+    Some(doc)
+}
+
+/// The `Location` of the 302 that `redirect` gives a NIP-11 GET of `route` on the listener `local`; `None`: the GET
+/// gets the document.
+pub(crate) fn location(redirect: &Redirect, route: &str, local: SocketAddr) -> Option<String> {
+    match redirect {
+        Redirect::To(location) => Some(location.clone()),
+        Redirect::Chain(n) => {
+            let hop = route
+                .strip_prefix("/hop/")
+                .and_then(|k| k.parse::<u32>().ok())
+                .unwrap_or(0);
+            (hop < *n).then(|| format!("http://{local}/hop/{}", hop + 1))
+        }
+    }
+}
+
 /// The history of `Flood`: one event a day for `months` × 30 days before `SYNTHETIC_BASE`, newest first.
-pub(crate) fn flood_history(months: u32) -> Vec<Event> {
+fn flood_history(months: u32) -> Vec<Event> {
     let keys = fixtures::keys();
     (1..=u64::from(months) * 30)
         .map(|day| {

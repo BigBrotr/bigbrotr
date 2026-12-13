@@ -36,11 +36,18 @@ pub const CLICKHOUSE: &[Migration] = &[Migration {
 }];
 
 /// The files of `migrations/postgres/`, in order.
-pub const POSTGRES: &[Migration] = &[Migration {
-    version: 1,
-    name: "record",
-    sql: include_str!("../../../../migrations/postgres/0001_record.sql"),
-}];
+pub const POSTGRES: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "record",
+        sql: include_str!("../../../../migrations/postgres/0001_record.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "coordination",
+        sql: include_str!("../../../../migrations/postgres/0002_coordination.sql"),
+    },
+];
 
 pub fn list(engine: Engine) -> &'static [Migration] {
     match engine {

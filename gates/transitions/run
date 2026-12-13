@@ -11,6 +11,8 @@
 //   gates/transitions/run collect        the measurement (the container of compose.yaml runs it, Node 22 or later)
 //   gates/transitions/run check < URLS   one line per relay URL: does NEG-OPEN complete, the ids of the last
 //                                        hour, the COUNT of the last 90 days. It chose the relays of relays.tsv.
+//                                        It keeps the pace of DECISIONS.md, "A probe of live relays" (see check).
+//   gates/transitions/run self-test      offline: the pace and the control connect of check, on 127.0.0.1
 //
 // The measurement is a cohort. Day 0: a paged REQ walk of the last 90 days of each relay builds its local set
 // (id, created_at, kind; ids are recomputed from the body, signatures are not checked, no body is kept). Then
@@ -100,20 +102,22 @@ for (const [a, p] of [['::', 127], ['64:ff9b::', 96], ['fc00::', 7], ['fe80::', 
   SPECIAL.addSubnet(a, p, 'ipv6');
 }
 
-// A check before the dial, not the dial guard of the product: the socket resolves the name again.
-async function guard(url) {
+// A check before the dial, not the dial guard of the product: the socket resolves the name again. It returns the
+// addresses it found (none for a local relay).
+async function guard(url, lookup = dns.lookup) {
   let u;
   try { u = new URL(url); } catch { throw new Fail('refused', 'not a URL'); }
-  if (local(url)) return;
+  if (local(url)) return [];
   if (u.protocol !== 'wss:' || u.username || u.password) throw new Fail('refused', 'not a plain wss URL');
   const host = u.hostname.replace(/^\[|\]$/g, '');
   let found;
   try {
-    found = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
+    found = net.isIP(host) ? [{ address: host }] : await lookup(host, { all: true });
   } catch { throw new Fail('interrupted', 'no address', true); }
   for (const { address } of found) {
     if (SPECIAL.check(address, net.isIPv6(address) ? 'ipv6' : 'ipv4')) throw new Fail('refused', 'special address');
   }
+  return found.map((f) => f.address);
 }
 
 const lastDial = new Map();  // url -> ms
@@ -585,36 +589,173 @@ async function collect() {
 
 // ---- the check of candidate relays
 
-async function check() {
-  const neg = require(path.join(__dirname, 'Negentropy.js'));
-  const urls = fs.readFileSync(0, 'utf8').split('\n').map((l) => l.split('\t')[0].trim()).filter(Boolean);
-  const t = now() - MARGIN;
-  console.log('url\tneg\tids_1h\tcount_90d');
+// The check is a lookup of candidates, not a measurement: it keeps the pace of the row "A probe of live relays" of
+// DECISIONS.md as a rate, has no 5% rule, and each line stands alone. The socket resolves the name and tries the
+// addresses in turn, so a dial takes one second of the pace for each IPv4 address of its host, and at least one.
+// After a dial with no connection, a control connect takes the next slot: when it fails too, the path of the host
+// was broken and the line says `not measured`, not a state of the relay.
+const CONTROL = { host: '1.1.1.1', port: 443 };
+
+// One pace for every new connection of the process. `slot(n, first)` resolves at the start of the caller's turn,
+// n seconds after the start of the turn before it took n; a `first` turn (a control) goes before the waiting dials.
+function pacer(clock) {
+  const waiting = [];
+  let free = -Infinity, busy = false;
+  const pump = async () => {
+    busy = true;
+    while (waiting.length) {
+      await clock.sleep(free - clock.now());
+      const i = waiting.findIndex((w) => w.first);
+      const w = waiting.splice(i < 0 ? 0 : i, 1)[0];
+      free = clock.now() + Math.max(1, w.n) * 1000;
+      w.go();
+    }
+    busy = false;
+  };
+  return (n, first = false) => new Promise((go) => {
+    waiting.push({ n, first, go });
+    if (!busy) pump();
+  });
+}
+
+// A TCP connect: true when it opens within 10 s.
+function reach({ host, port }) {
+  return new Promise((done) => {
+    const s = net.connect({ host, port, timeout: 10000 });
+    const end = (ok) => { s.destroy(); done(ok); };
+    s.once('connect', () => end(true));
+    s.once('error', () => end(false));
+    s.once('timeout', () => end(false));
+  });
+}
+
+// One line per URL. `io`: clock { now, sleep }, lookup (as dns.lookup), open(url) -> conn, measure(conn) ->
+// { ids, count }, control() -> bool, print(line). 16 workers; their dials take turns of one pace.
+async function check(urls, io) {
+  const slot = pacer(io.clock);
+  io.print('url\tneg\tids_1h\tcount_90d');
   let next = 0;
   const worker = async () => {
     while (next < urls.length) {
       const url = urls[next++];
       let state = 'ok', ids = 0, count = '-', conn = null;
       try {
-        conn = await Conn.open(url);
-        ids = (await reconcile(neg, conn, emptySet(), t - 3600, t, { windows: 0, rounds: 0 }, true)).need.length;
-        const sub = await conn.ask('COUNT', { since: t - SPAN + 1, until: t });
+        const v4 = (await guard(url, io.lookup)).filter((a) => net.isIPv4(a)).length;
+        if (!local(url)) await slot(v4);
         try {
-          for (;;) {
-            const m = await conn.recv();
-            if (m[0] === 'COUNT' && m[1] === sub && m[2] && Number.isInteger(m[2].count)) { count = m[2].count; break; }
-            if (m[0] === 'NOTICE' || (m[0] === 'CLOSED' && m[1] === sub)) break;
-          }
-        } catch { /* no COUNT on this relay */ }
+          conn = await io.open(url);
+        } catch (e) {
+          if (!(e instanceof Fail && e.dial && e.message === 'no connection')) throw e;
+          await slot(1, true);
+          if (!(await io.control())) throw new Fail('not measured', '');
+          throw e;
+        }
+        ({ ids, count } = await io.measure(conn));
       } catch (e) {
-        state = e instanceof Fail ? e.status + ': ' + e.message : 'error';
+        state = e instanceof Fail ? (e.message ? e.status + ': ' + e.message : e.status) : 'error';
       }
       if (conn) conn.close();
-      console.log([url, state, ids, count].join('\t'));
+      io.print([url, state, ids, count].join('\t'));
     }
   };
   await Promise.all(Array.from({ length: 16 }, worker));
+}
+
+async function checkRelays() {
+  const neg = require(path.join(__dirname, 'Negentropy.js'));
+  const urls = fs.readFileSync(0, 'utf8').split('\n').map((l) => l.split('\t')[0].trim()).filter(Boolean);
+  const t = now() - MARGIN;
+  const measure = async (conn) => {
+    const ids = (await reconcile(neg, conn, emptySet(), t - 3600, t, { windows: 0, rounds: 0 }, true)).need.length;
+    let count = '-';
+    const sub = await conn.ask('COUNT', { since: t - SPAN + 1, until: t });
+    try {
+      for (;;) {
+        const m = await conn.recv();
+        if (m[0] === 'COUNT' && m[1] === sub && m[2] && Number.isInteger(m[2].count)) { count = m[2].count; break; }
+        if (m[0] === 'NOTICE' || (m[0] === 'CLOSED' && m[1] === sub)) break;
+      }
+    } catch { /* no COUNT on this relay */ }
+    return { ids, count };
+  };
+  await check(urls, { clock: { now: Date.now, sleep }, lookup: dns.lookup, open: (url) => Conn.open(url), measure,
+    control: () => reach(CONTROL), print: (line) => console.log(line) });
   process.exit(0);  // a socket that never opened would keep the process up
+}
+
+// Offline: `check` on a clock and a resolver of the test, with dials and control connects to 127.0.0.1. A URL is
+// served when its dial opens a TCP connection to a listening port, and has no connection when its port is closed.
+// The clock moves only when no connect is in flight, so each turn of the pace is decided after every failure that
+// came before it.
+async function selfTest() {
+  const fail = (what) => { console.error('self-test: ' + what); process.exit(1); };
+  const server = net.createServer((s) => s.destroy());
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const shut = net.createServer();
+  await new Promise((r) => shut.listen(0, '127.0.0.1', r));
+  const open = server.address().port, closed = shut.address().port;
+  await new Promise((r) => shut.close(r));
+
+  let t = 1e6, flying = 0;
+  const timers = [];
+  const clock = { now: () => t, sleep: (ms) => (ms <= 0 ? Promise.resolve() : new Promise((go) => timers.push({ at: t + ms, go }))) };
+  // URL -> the addresses of the test resolver and the port of its dial.
+  const hosts = {
+    'wss://a.test/': [['203.0.113.1'], open],
+    'wss://b.test/': [['203.0.113.2', '203.0.113.3', '2001:db8::2'], open],
+    'wss://c.test/': [['203.0.113.4'], closed],
+    'wss://d.test/': [['2001:db8::4'], open],
+    'wss://e.test/': [['203.0.113.5'], closed],
+  };
+  const controls = [closed, open];  // the path is broken at the first control and whole at the second
+  const events = [], lines = [];
+  const connect = async (port) => { flying++; try { return await reach({ host: '127.0.0.1', port }); } finally { flying--; } };
+  const io = {
+    clock,
+    lookup: async (host) => hosts[`wss://${host}/`][0].map((address) => ({ address })),
+    open: async (url) => {
+      events.push({ what: 'dial', url, at: t });
+      if (!(await connect(hosts[url][1]))) throw new Fail('interrupted', 'no connection', true);
+      return { close() {} };
+    },
+    measure: async () => ({ ids: 0, count: '-' }),
+    control: async () => { events.push({ what: 'control', at: t }); return connect(controls.shift()); },
+    print: (line) => lines.push(line),
+  };
+  let ended = false;
+  const run = check(Object.keys(hosts), io).then(() => { ended = true; });
+  for (;;) {
+    await new Promise((r) => setImmediate(r));
+    if (ended) break;
+    if (flying) { await new Promise((r) => setTimeout(r, 1)); continue; }
+    timers.sort((x, y) => x.at - y.at);
+    const due = timers.shift();
+    if (!due) fail('no turn is due and check has not ended');
+    t = due.at;
+    due.go();
+  }
+  await run;
+  server.close();
+
+  const dials = events.filter((e) => e.what === 'dial');
+  if (dials.length !== 5) fail(`${dials.length} dials of 5 URLs`);
+  for (let i = 1; i < events.length; i++) {
+    const before = events[i - 1], v4 = before.what === 'dial' ? hosts[before.url][0].filter((a) => net.isIPv4(a)).length : 1;
+    if (events[i].at - before.at < 1000 * Math.max(1, v4)) {
+      fail(`${events[i].what} at ${events[i].at - before.at} ms after the ${before.what} before it (${v4} IPv4)`);
+    }
+  }
+  const after = (url) => events[events.findIndex((e) => e.url === url) + 1];
+  if (after('wss://b.test/').at - dials.find((d) => d.url === 'wss://b.test/').at < 2000) fail('the turn after b');
+  for (const url of ['wss://c.test/', 'wss://e.test/']) {
+    if (!after(url) || after(url).what !== 'control') fail(`the turn after the dial of ${url} is not its control`);
+  }
+  const state = (url) => (lines.find((l) => l.startsWith(url + '\t')) || '').split('\t')[1];
+  const want = { 'wss://a.test/': 'ok', 'wss://b.test/': 'ok', 'wss://c.test/': 'not measured',
+    'wss://d.test/': 'ok', 'wss://e.test/': 'interrupted: no connection' };
+  for (const [url, s] of Object.entries(want)) if (state(url) !== s) fail(`${url}: ${state(url)}, not ${s}`);
+  console.log('self-test ok: 5 URLs on 16 workers dial 1 s apart or more, 2 s after a host with 2 IPv4 addresses,'
+    + ' a control takes the turn after a dial with no connection, not measured when it fails');
 }
 
 // ---- the report
@@ -736,7 +877,7 @@ async function report(withBytes) {
 }
 
 const mode = process.argv[2];
-const main = mode === 'collect' ? collect() : mode === 'check' ? check()
+const main = mode === 'collect' ? collect() : mode === 'check' ? checkRelays() : mode === 'self-test' ? selfTest()
   : mode === undefined || mode === '--bytes' ? report(mode === '--bytes') : null;
-if (!main) { console.error('usage: run [--bytes] | run collect | run check < URLS'); process.exit(2); }
+if (!main) { console.error('usage: run [--bytes] | run collect | run check < URLS | run self-test'); process.exit(2); }
 main.catch((e) => { console.error('run:', e.message); process.exit(1); });

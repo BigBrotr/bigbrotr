@@ -105,7 +105,8 @@ fast() {
   cargo clippy --workspace --all-targets --locked -- -D warnings
   # No absolute home path in tracked files.
   if git grep -nIE '/(Users|home)/[A-Za-z]' -- . ':!tools/gate'; then echo "tools/gate: a host path is tracked" >&2; exit 1; fi
-  (cd design && python3 study/tools/build.py --check > /dev/null)
+  # The design check prints its FAIL lines on stdout: show them only when it fails, so a red gate names its reason.
+  out=$(cd design && python3 study/tools/build.py --check 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
 }
 
 engines() {
@@ -119,15 +120,16 @@ engines() {
 }
 
 # Test databases older than 24 h are dropped. A failure here fails nothing. Hosted CI starts empty engines.
+# Only whole names t_<unix>_<hex> match, as TempDb and the gates make them: no space to split, no stamp to overflow.
 prune() {
   [ -z "${CI:-}" ] || return 0
   old=$(( $(date +%s) - 86400 ))
   for d in $(curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary \
-      "SELECT name FROM system.databases WHERE match(name, '^t_[0-9]+_') AND toUInt64(extract(name, '^t_([0-9]+)_')) < $old"); do
+      "SELECT name FROM system.databases WHERE match(name, '^t_[0-9]{1,10}_[0-9a-f]+\$') AND toUInt64OrZero(extract(name, '^t_([0-9]+)_')) < $old"); do
     curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary "DROP DATABASE IF EXISTS \`$d\`" > /dev/null
   done
   for d in $(docker compose exec -T postgres psql -U bigbrotr -d postgres -Atc \
-      "SELECT datname FROM pg_database WHERE datname ~ '^t_[0-9]+_' AND split_part(datname, '_', 2)::bigint < $old"); do
+      "SELECT datname FROM pg_database WHERE datname ~ '^t_[0-9]{1,10}_[0-9a-f]+\$' AND split_part(datname, '_', 2)::bigint < $old"); do
     docker compose exec -T postgres psql -U bigbrotr -d postgres -qc "DROP DATABASE IF EXISTS \"$d\""
   done
 }

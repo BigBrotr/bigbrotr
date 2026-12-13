@@ -12,7 +12,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::verify::{Check, Reject, admit};
-use bigbrotr_core::{Kind, KindPolicy, Level};
+use bigbrotr_core::{Kind, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use common::{MAX_EVENT_SIZE, Signer, nostr_admits, received};
 
 fn verdict(raw: &str, policy: &KindPolicy, max: u32) -> Result<u32, Reject> {
@@ -101,6 +101,32 @@ fn every_reject_reason_is_reachable() {
             "skipped"
         ]
     );
+}
+
+/// An admitted copy keeps what its `Received` says of where and when it came, and its length is the bytes as
+/// received, not the canonical size (docs/spec/code.md#admitted). Source of truth: the `Received` built here.
+#[test]
+fn admitted_keeps_its_receipt() {
+    let s = Signer::new(2);
+    let compact = s.sign(1_765_000_000, 1, &[], "hello");
+    // The same event with a space after each comma: more bytes on the wire, the same canonical size.
+    let spaced = compact.replace(",\"", ", \"");
+    assert!(spaced.len() > compact.len());
+    let r = Received {
+        relay: RelayId(4_000_000_001),
+        session: SessionId(u64::MAX - 3),
+        method: Method::Neg,
+        raw: spaced.clone().into(),
+        recv_ms: -1_765_000_000_123,
+    };
+    let a = admit(&r, &KindPolicy::all(Level::Lean), MAX_EVENT_SIZE, |_| None).unwrap();
+    assert_eq!(a.relay(), r.relay);
+    assert_eq!(a.session(), r.session);
+    assert_eq!(a.method(), r.method);
+    assert_eq!(a.recv_ms(), r.recv_ms);
+    assert_eq!(a.raw_len(), u32::try_from(spaced.len()).unwrap());
+    assert_eq!(a.level(), Level::Lean);
+    assert_eq!(a.check(), Check::Full);
 }
 
 /// Where the rules of collect.md#verification and the `nostr` crate differ: the differential test does not
