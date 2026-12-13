@@ -561,16 +561,20 @@ fn percent_encode(segment: &str) -> String {
     out
 }
 
-/// R11: 32 or more hex characters; 40 or more of base64url or base58 (whose alphabet is inside base64url's);
-/// or 20 or more ASCII letters and digits with at least one of each (the `nwc.primal.net` tokens have 30).
+/// R11: a run of 32 or more hex characters, single dashes between them allowed (a UUID); a run of 40 or more of
+/// base64url or base58 (whose alphabet is inside base64url's); or a whole segment of 20 or more ASCII letters and
+/// digits with at least one of each (the `nwc.primal.net` tokens have 30). A run, not the whole segment, for the first
+/// two: a token joined to a name (`<npub>:<name>`) is still a token.
 fn secret(segment: &str) -> bool {
     let n = segment.len();
     let bytes = segment.as_bytes();
-    (n >= 32 && bytes.iter().all(u8::is_ascii_hexdigit))
-        || (n >= 40
-            && bytes
-                .iter()
-                .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    segment
+        .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
+        .flat_map(|run| run.split("--"))
+        .any(|run| run.bytes().filter(u8::is_ascii_hexdigit).count() >= 32)
+        || segment
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .any(|run| run.len() >= 40)
         || (n >= 20
             && bytes.iter().all(u8::is_ascii_alphanumeric)
             && bytes.iter().any(u8::is_ascii_digit)

@@ -167,7 +167,7 @@ A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is
 | R8 | Query and fragment removed. They are not part of the identity, and they often hold tokens. A relay that needs `?token=` fails validation with reason `auth-required` or `protocol`. |
 | R9 | Network from the host: `.onion` → `tor`, `.i2p` → `i2p`, `.loki` → `loki`, otherwise `clearnet`. Overlay names are validated: onion v3 = 56 base32 characters, i2p `.b32` = 52 base32 characters, Lokinet = 52 characters. The network value is the NIP-66 `n` value everywhere: no translation. |
 | R10 | Host that is `localhost` or a literal address in a private, loopback or reserved block (the address table of the [dial guard](#dial-guard)): rejected. A host name is checked again at each connection by the dial guard. |
-| R11 | Secret path: a path segment of 32 or more hex characters, of 40 or more characters from the base64url or base58 alphabet, or of 20 or more ASCII letters and digits with at least one letter and one digit, sets `secret_path = true` (start value). The URL is kept and measured, but never published in a NIP-66 `d` tag and never printed in public mode. Example: `nwc.primal.net/<token>`, a token of 30 lower-case letters and digits (122 of the 132 `nwc.primal.net` URLs in the test corpus, measured; no other segment of the corpus is caught by the third form). |
+| R11 | Secret path: a path segment that holds a run of 32 or more hex characters (single dashes between them allowed, as in a UUID) or a run of 40 or more characters from the base64url or base58 alphabet, or that is 20 or more ASCII letters and digits with at least one letter and one digit, sets `secret_path = true` (start value). A run, not the whole segment, so that a key joined to a name (`<npub>:<name>`) is caught too. The URL is kept and measured, but never published in a NIP-66 `d` tag and never printed in public mode. Example: `nwc.primal.net/<token>`, a token of 30 lower-case letters and digits (122 of the 132 `nwc.primal.net` URLs in the test corpus, measured; no other segment of the corpus is caught by the third form). The rule marks 447 of the 19,286 URLs of the test corpus; the runs add 7 to the whole-segment forms: 6 with an npub joined to a name by `:` and 1 with a UUID (measured). |
 
 At publication the root is written with a slash (`wss://relay.example.com/`), see [nip66.md#layer-1](nip66.md#layer-1). The internal form has no slash.
 
@@ -197,6 +197,8 @@ Test vectors. Each row is a test in `core::url`. The v0.2 exit requires all of t
 | `wss://relay.example.com:99999` | rejected: port out of range | R6 |
 | `wss://nwc.example.com/4f1c8e…(64 hex)` | kept, `secret_path = true` | R11 |
 | `wss://nwc.example.com/k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad` (30 letters and digits) | kept, `secret_path = true` | R11 |
+| `wss://relay.example.com/3f2a9c1e-7b4d-4e8a-9c0f-1d2e3f4a5b6c` (a UUID) | kept, `secret_path = true` | R11 |
+| `wss://groups.example.com/npub1…(63 characters):myroom` | kept, `secret_path = true` | R11 |
 
 ```
 $ bigbrotr relay normalize 'WSS://Relay.Example.COM:443//nostr/?token=abc#x' 'ws://abc.onion'
