@@ -1,9 +1,10 @@
-//! The types that cross lanes: the event, its parsing and verification, the admitted copy, byte permits, canonical URLs. No I/O, not async.
+//! The types that cross lanes: the event, its parsing and verification, the admitted copy, the session status, byte permits, canonical URLs. No I/O, not async.
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use schemars as _;
 
 mod event;
+pub mod session;
 pub mod url;
 pub mod verify;
 
