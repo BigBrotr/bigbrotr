@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use bigbrotr_core::{Event, EventId};
+use bigbrotr_core::{Event, EventId, PubKey};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -30,6 +30,7 @@ mod neg;
 mod served;
 mod wire;
 
+use hostile::{Access, View};
 pub use hostile::{Hostile, Refusal};
 use served::Method;
 pub use served::ServedLog;
@@ -178,23 +179,16 @@ impl Server {
         for i in 0..count {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
             let mode = i.checked_sub(normal).map(|j| hostile[j].clone());
-            let stored = match mode {
-                Some(Hostile::Flood { months, .. }) => {
-                    let mut all = stored.clone();
-                    all.extend(hostile::flood_history(months));
-                    all.sort_by_key(newest_first);
-                    all.dedup_by_key(|e| e.id);
-                    all
-                }
-                _ => stored.clone(),
-            };
+            let held = hostile::hold(mode.as_ref(), &stored);
             relays.push(Mutex::new(Relay {
                 addr: listener.local_addr()?,
                 class: classes
                     .get(i)
                     .copied()
                     .unwrap_or(Class::Nip77(Nip77::default())),
-                stored,
+                stored: held.stored,
+                announced: held.announced,
+                depth_from: held.depth_from,
                 hostile: mode,
                 conns: HashMap::new(),
                 next_conn: 0,
@@ -331,6 +325,9 @@ struct Relay {
     class: Class,
     /// Sorted newest first, one copy per id.
     stored: Vec<Event>,
+    /// In the NIP-77 set beside `stored`, never served (`hostile::Holding`).
+    announced: Vec<Event>,
+    depth_from: u64,
     hostile: Option<Hostile>,
     conns: HashMap<u64, Conn>,
     next_conn: u64,
@@ -349,6 +346,9 @@ struct Conn {
     queued: Arc<AtomicUsize>,
     subs: HashMap<String, Vec<Filter>>,
     negs: HashMap<String, neg::Session>,
+    /// The NIP-42 challenge of a `Hostile::AuthorOnly` relay, and the keys that answered it.
+    challenge: String,
+    authed: Vec<PubKey>,
 }
 
 enum Out {
@@ -395,8 +395,13 @@ impl Relay {
             _ => usize::MAX,
         };
         for conn in self.conns.values() {
+            let view = View {
+                mode: self.hostile.as_ref(),
+                depth_from: self.depth_from,
+                authed: &conn.authed,
+            };
             for (sub, filters) in &conn.subs {
-                if !filters.iter().any(|f| f.matches(event)) {
+                if !filters.iter().any(|f| view.shows(f, event, Access::Req)) {
                     continue;
                 }
                 if conn.queued.load(Ordering::Relaxed) >= buffer {
@@ -456,15 +461,32 @@ impl Relay {
             c.send_text(&answer);
             return;
         }
+        // A copy: the `AUTH` branch adds to the keys while the view is held.
+        let authed = c.authed.clone();
+        let view = View {
+            mode: self.hostile.as_ref(),
+            depth_from: self.depth_from,
+            authed: &authed,
+        };
         match msg {
             Ok(wire::ClientMsg::Req { sub, filters }) => {
+                self.counters.reqs.push(Req {
+                    sub: sub.clone(),
+                    filters: filters.clone(),
+                });
+                let mut filters = filters;
+                if self.hostile == Some(Hostile::IgnoreUntil) {
+                    for f in &mut filters {
+                        f.until = None;
+                    }
+                }
                 if let Some(Hostile::Huge { bytes }) = self.hostile {
                     c.send_text(&wire::event_msg(&sub, &hostile::huge(bytes, &sub)));
                 }
                 let first = self
                     .stored
                     .iter()
-                    .find(|e| filters.iter().any(|f| f.matches(e)));
+                    .find(|e| filters.iter().any(|f| view.shows(f, e, Access::Req)));
                 if let (Some(Hostile::Malformed), Some(base)) = (&self.hostile, first) {
                     let (rejected, extra_key) = hostile::malformed(&sub, base);
                     for case in rejected {
@@ -475,7 +497,11 @@ impl Relay {
                 // Each filter takes its own `limit` of matching events; the answer is their union, each once.
                 let mut take = vec![false; self.stored.len()];
                 for f in &filters {
-                    let matching = self.stored.iter().enumerate().filter(|(_, e)| f.matches(e));
+                    let matching = self
+                        .stored
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| view.shows(f, e, Access::Req));
                     for (i, _) in matching.take(f.limit.unwrap_or(usize::MAX)) {
                         take[i] = true;
                     }
@@ -488,10 +514,6 @@ impl Relay {
                 }
                 c.send_text(&wire::eose_msg(&sub));
                 self.counters.eoses += 1;
-                self.counters.reqs.push(Req {
-                    sub: sub.clone(),
-                    filters: filters.clone(),
-                });
                 // Registered under the same lock as the answer, so every live push comes after `EOSE`.
                 c.subs.insert(sub, filters);
             }
@@ -505,7 +527,7 @@ impl Relay {
                     let n = self
                         .stored
                         .iter()
-                        .filter(|e| filters.iter().any(|f| f.matches(e)))
+                        .filter(|e| filters.iter().any(|f| view.shows(f, e, Access::Req)))
                         .count();
                     c.send_text(&wire::count_msg(&sub, n));
                 }
@@ -515,8 +537,16 @@ impl Relay {
                 // A new NEG-OPEN on an open subscription id replaces its session (NIP-77).
                 c.negs.remove(&sub);
                 let answer = match self.class {
-                    Class::Nip77(limits) => neg::Session::open(&self.stored, &filter, limits)
-                        .and_then(|mut s| s.answer(&msg).map(|a| (s, a))),
+                    Class::Nip77(limits) => {
+                        let stored = self
+                            .stored
+                            .iter()
+                            .filter(|e| view.shows(&filter, e, Access::Set));
+                        let announced = self.announced.iter().filter(|e| filter.matches(e));
+                        let members: Vec<&Event> = stored.chain(announced).collect();
+                        neg::Session::open(&members, limits)
+                            .and_then(|mut s| s.answer(&msg).map(|a| (s, a)))
+                    }
                     Class::Paged => Err("error: NIP-77 is not served".to_owned()),
                 };
                 match answer {
@@ -525,6 +555,19 @@ impl Relay {
                         c.negs.insert(sub, session);
                     }
                     Err(reason) => c.send_text(&wire::neg_err_msg(&sub, &reason)),
+                }
+            }
+            Ok(wire::ClientMsg::Auth { id, event }) => {
+                let answer = match self.hostile {
+                    Some(Hostile::AuthorOnly) => hostile::authenticate(&event, &c.challenge),
+                    _ => Err("error: AUTH is not served"),
+                };
+                match answer {
+                    Ok(key) => {
+                        c.authed.push(key);
+                        c.send_text(&wire::ok_msg(&id, true, ""));
+                    }
+                    Err(reason) => c.send_text(&wire::ok_msg(&id, false, reason)),
                 }
             }
             Ok(wire::ClientMsg::NegMsg { sub, msg }) => {
@@ -668,7 +711,12 @@ async fn serve(shared: Arc<Shared>, relay: usize, tcp: TcpStream) {
             queued: queued.clone(),
             subs: HashMap::new(),
             negs: HashMap::new(),
+            challenge: format!("replay-{relay}-{id}"),
+            authed: Vec::new(),
         };
+        if mode == Some(Hostile::AuthorOnly) {
+            conn.send_text(&wire::auth_msg(&conn.challenge));
+        }
         r.conns.insert(id, conn);
         id
     };

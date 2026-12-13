@@ -1,6 +1,7 @@
 //! Each hostile mode against an independent client: the synchronous WebSocket of tungstenite (from
 //! tokio-tungstenite) over a std socket, which shares no frame code with replay. Real sockets on 127.0.0.1. The
-//! client's verdict on each event is `core`'s: `parse` and `verify::admit`.
+//! client's verdict on each event is `core`'s: `parse` and `verify::admit`. The NIP-77 client is the `negentropy`
+//! crate.
 
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -8,7 +9,9 @@
 use std::net::TcpStream;
 
 use bigbrotr_core::verify::{Reject, admit};
-use bigbrotr_core::{EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use std::collections::BTreeSet;
+
+use negentropy::{Negentropy, NegentropyStorageVector};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio_tungstenite::tungstenite::handshake::client::ClientHandshake;
@@ -28,9 +31,14 @@ type Blocking = Box<dyn FnOnce(&Handle) -> Option<Ws> + Send>;
 const READ_LIMIT: Duration = Duration::from_secs(60);
 
 fn spawn(rt: &Runtime, corpus: Vec<Event>, hostile: Vec<Hostile>) -> Handle {
+    spawn_beside(rt, corpus, 0, hostile)
+}
+
+/// `normal` normal relays, then the hostile ones.
+fn spawn_beside(rt: &Runtime, corpus: Vec<Event>, normal: usize, hostile: Vec<Hostile>) -> Handle {
     rt.block_on(Server::spawn(Config {
         corpus,
-        relays: 0,
+        relays: normal,
         rate: Rate::off(),
         hostile,
         classes: Vec::new(),
@@ -606,4 +614,375 @@ fn drop_when_unread_skips() {
     assert!(skipped > 0);
     assert_eq!(got[..16_384], (0..16_384).collect::<Vec<_>>());
     assert!(got.windows(2).all(|w| w[0] < w[1]));
+}
+
+/// The events of a `REQ`, as `core` admits them, in the order received.
+fn req(ws: &mut Ws, sub: &str, filter: &Value) -> Vec<Event> {
+    send(ws, &json!(["REQ", sub, filter]));
+    until_eose(ws, sub)
+        .iter()
+        .map(|m| verdict(raw_event(m, sub), &[]).unwrap().event().clone())
+        .collect()
+}
+
+fn ids_of(events: &[Event]) -> BTreeSet<EventId> {
+    events.iter().map(|e| e.id).collect()
+}
+
+fn ids_filter<'a>(ids: impl IntoIterator<Item = &'a EventId>) -> Value {
+    let ids: Vec<String> = ids.into_iter().map(|id| wire::hex(&id.0)).collect();
+    json!({ "ids": ids })
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The ids of the relay's NIP-77 set for the filter: the `need` list of a reconciliation from an empty set, driven
+/// by the `negentropy` crate. Each id once: the `BTreeSet` would hide a repeat, so the count is checked.
+fn set_of(ws: &mut Ws, sub: &str, filter: &Value) -> BTreeSet<EventId> {
+    let mut empty = NegentropyStorageVector::new();
+    empty.seal().unwrap();
+    let mut client = Negentropy::owned(empty, 0).unwrap();
+    send(
+        ws,
+        &json!([
+            "NEG-OPEN",
+            sub,
+            filter,
+            wire::hex(&client.initiate().unwrap())
+        ]),
+    );
+    let mut need = Vec::new();
+    loop {
+        let msg = json(ws);
+        assert_eq!(
+            (&msg[0], &msg[1]),
+            (&json!("NEG-MSG"), &json!(sub)),
+            "{msg}"
+        );
+        let (mut have, mut got) = (Vec::new(), Vec::new());
+        let next = client
+            .reconcile_with_ids(&unhex(msg[2].as_str().unwrap()), &mut have, &mut got)
+            .unwrap();
+        assert!(have.is_empty());
+        need.extend(got.iter().map(|id| EventId(id.to_bytes())));
+        match next {
+            Some(next) => send(ws, &json!(["NEG-MSG", sub, wire::hex(&next)])),
+            None => {
+                send(ws, &json!(["NEG-CLOSE", sub]));
+                let set: BTreeSet<EventId> = need.iter().copied().collect();
+                assert_eq!(set.len(), need.len());
+                return set;
+            }
+        }
+    }
+}
+
+/// SameSecond: 600 validly signed events of one `created_at`, 150 of each generated kind, so a page of 500 is
+/// full inside the second. Source of truth: the parameters of the row and `core::verify::admit`.
+fn same_second() {
+    let rt = running();
+    let handle = spawn(
+        &rt,
+        fixtures::synthetic(20),
+        vec![Hostile::SameSecond { events: 600 }],
+    );
+    let mut ws = connect(&handle, 0);
+    let second = json!({"since": SAME_SECOND, "until": SAME_SECOND});
+    let events = req(&mut ws, "s", &second);
+    assert_eq!(ids_of(&events).len(), 600);
+    assert!(events.iter().all(|e| e.created_at == SAME_SECOND));
+    for kind in SYNTHETIC_KINDS {
+        assert_eq!(events.iter().filter(|e| e.kind.0 == kind).count(), 150);
+    }
+    let page = req(&mut ws, "p", &json!({"until": SAME_SECOND, "limit": 500}));
+    assert_eq!(page.len(), 500);
+    assert!(page.iter().all(|e| e.created_at == SAME_SECOND));
+}
+
+/// Advertise: a reconciliation from an empty set needs 1,000,000 ids, and any 20 of them asked by `ids` get only
+/// `EOSE`; with `serve`, each announced id is served, validly signed. Source of truth: the need list of the
+/// `negentropy` crate and `core::verify::admit`.
+fn advertise() {
+    let rt = running();
+    let modes = vec![
+        Hostile::Advertise {
+            ids: 1_000_000,
+            serve: false,
+        },
+        Hostile::Advertise {
+            ids: 30,
+            serve: true,
+        },
+    ];
+    let corpus = fixtures::synthetic(10);
+    let handle = spawn(&rt, corpus.clone(), modes);
+    let before = json!({"until": SYNTHETIC_BASE - 1});
+    let mut ws = connect(&handle, 0);
+    let need = set_of(&mut ws, "n", &before);
+    assert_eq!(need.len(), 1_000_000);
+    let sample: Vec<&EventId> = need.iter().step_by(50_000).collect();
+    assert_eq!(sample.len(), 20);
+    assert!(req(&mut ws, "s", &ids_filter(sample)).is_empty());
+    assert!(req(&mut ws, "b", &before).is_empty());
+    // The corpus is held and served as on a normal relay.
+    assert_eq!(ids_of(&req(&mut ws, "c", &json!({}))), ids_of(&corpus));
+
+    let mut ws = connect(&handle, 1);
+    let need = set_of(&mut ws, "n", &before);
+    assert_eq!(need.len(), 30);
+    assert_eq!(ids_of(&req(&mut ws, "s", &ids_filter(&need))), need);
+}
+
+/// AdvertisePopular: its NIP-77 set is the set of a normal relay beside it, and it serves none of those ids,
+/// broad or by `ids`. Source of truth: the normal relay's set.
+fn advertise_popular() {
+    let rt = running();
+    let corpus = fixtures::synthetic(50);
+    let handle = spawn_beside(&rt, corpus.clone(), 1, vec![Hostile::AdvertisePopular]);
+    let normal = set_of(&mut connect(&handle, 0), "n", &json!({}));
+    assert_eq!(normal, ids_of(&corpus));
+    let mut ws = connect(&handle, 1);
+    assert_eq!(set_of(&mut ws, "n", &json!({})), normal);
+    assert!(req(&mut ws, "b", &json!({})).is_empty());
+    assert!(req(&mut ws, "i", &ids_filter(normal.iter().take(20))).is_empty());
+}
+
+/// EmptyAnswer: a filter without `ids` gets an immediate `EOSE`, an empty NIP-77 set and a count of 0; a filter
+/// with `ids` gets the event. Source of truth: the corpus.
+fn empty_answer() {
+    let rt = running();
+    let corpus = fixtures::synthetic(50);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::EmptyAnswer]);
+    let mut ws = connect(&handle, 0);
+    assert!(req(&mut ws, "b", &json!({})).is_empty());
+    assert!(
+        req(
+            &mut ws,
+            "k",
+            &json!({"kinds": [1, 6, 7, 1111], "limit": 10})
+        )
+        .is_empty()
+    );
+    assert!(set_of(&mut ws, "n", &json!({})).is_empty());
+    send(&mut ws, &json!(["COUNT", "c", {}]));
+    assert_eq!(json(&mut ws), json!(["COUNT", "c", {"count": 0}]));
+    let wanted = [corpus[3].id, corpus[40].id];
+    let got = req(&mut ws, "i", &ids_filter(&wanted));
+    assert_eq!(ids_of(&got), wanted.into_iter().collect());
+}
+
+/// Property: each set-level mode of docs/spec/code.md#replay gives the answers of its row with the parameters of
+/// the row. Source of truth: each helper names its own.
+#[test]
+fn each_set_mode_produces_its_row() {
+    same_second();
+    advertise();
+    advertise_popular();
+    empty_answer();
+}
+
+/// Property: in both forms of `HideFromSet` the NIP-77 set lacks some held events, and each one is served by
+/// `ids`; a broad `REQ` gets every event in the first form and exactly the set in the second. Source of truth: the
+/// corpus against the need list of the `negentropy` crate.
+#[test]
+fn hide_from_set_serves_by_id() {
+    let rt = running();
+    let corpus = fixtures::synthetic(200);
+    let all = ids_of(&corpus);
+    let modes = vec![
+        Hostile::HideFromSet { broad_req: false },
+        Hostile::HideFromSet { broad_req: true },
+    ];
+    let handle = spawn(&rt, corpus, modes);
+    for (relay, broad_req) in [(0, false), (1, true)] {
+        let mut ws = connect(&handle, relay);
+        let set = set_of(&mut ws, "n", &json!({}));
+        let missing: BTreeSet<EventId> = all.difference(&set).copied().collect();
+        assert!(set.is_subset(&all));
+        assert!(!missing.is_empty() && !set.is_empty(), "relay {relay}");
+        let broad = ids_of(&req(&mut ws, "b", &json!({})));
+        assert_eq!(broad, if broad_req { set.clone() } else { all.clone() });
+        assert_eq!(ids_of(&req(&mut ws, "i", &ids_filter(&missing))), missing);
+    }
+}
+
+/// A NIP-42 `AUTH` message for the challenge, signed by `key`.
+fn auth(key: &secp256k1::Keypair, url: &str, challenge: &str) -> Value {
+    let tags = vec![
+        vec!["relay".to_owned(), url.to_owned()],
+        vec!["challenge".to_owned(), challenge.to_owned()],
+    ];
+    let event = fixtures::signed(key, SYNTHETIC_BASE, Kind(22242), tags, String::new());
+    json!([
+        "AUTH",
+        serde_json::from_slice::<Value>(&event.to_json()).unwrap()
+    ])
+}
+
+/// A connection to an `AuthorOnly` relay, and the challenge that came first.
+fn challenged(handle: &Handle, relay: usize) -> (Ws, String) {
+    let mut ws = connect(handle, relay);
+    let msg = json(&mut ws);
+    assert_eq!(msg[0], "AUTH");
+    let challenge = msg[1].as_str().unwrap().to_owned();
+    (ws, challenge)
+}
+
+/// Property: an anonymous reader of an `AuthorOnly` relay gets no event of kind 4, 1059, 78 or 30078 by a broad
+/// filter, by kind, by `ids`, by `COUNT`, by the NIP-77 set or live, and an `AUTH` with a wrong challenge changes
+/// nothing; a reader authenticated by a valid kind 22242 event gets exactly the restricted events it is a party
+/// of, also live. Source of truth: the party table of docs/spec/collect.md#restricted, applied by hand to events
+/// made here.
+#[test]
+fn author_only_restricts() {
+    let rt = running();
+    let keys = fixtures::keys();
+    let key = |i: usize| PubKey(keys[i].x_only_public_key().0.to_byte_array());
+    let p = |i: usize| vec!["p".to_owned(), wire::hex(&key(i).0)];
+    let at = SYNTHETIC_BASE + 1_000;
+    let restricted = [
+        // kind 4 by 0 to 1: parties 0 and 1.
+        fixtures::signed(&keys[0], at, Kind(4), vec![p(1)], "dm".to_owned()),
+        // kind 1059 by 2 to 1: party 1 only.
+        fixtures::signed(&keys[2], at, Kind(1059), vec![p(1)], "wrap".to_owned()),
+        // kind 78 by 1, tagging 0: party 1 only.
+        fixtures::signed(&keys[1], at, Kind(78), vec![p(0)], "app".to_owned()),
+        // kind 30078 by 0: party 0 only.
+        fixtures::signed(
+            &keys[0],
+            at,
+            Kind(30078),
+            vec![vec!["d".to_owned(), "x".to_owned()]],
+            "app".to_owned(),
+        ),
+    ];
+    let synthetic = fixtures::synthetic(30);
+    let mut corpus = synthetic.clone();
+    corpus.extend(restricted.iter().cloned());
+    // One relay per reader: the events published live stay on it.
+    let handle = spawn(&rt, corpus, vec![Hostile::AuthorOnly; 3]);
+    let kinds = json!({"kinds": [4, 1059, 78, 30078]});
+    let parties: [(Option<usize>, &[usize]); 3] =
+        [(None, &[]), (Some(1), &[0, 1, 2]), (Some(0), &[0, 3])];
+    for (relay, (reader, own)) in parties.into_iter().enumerate() {
+        let (mut ws, challenge) = challenged(&handle, relay);
+        let wrong = auth(
+            &keys[reader.unwrap_or(0)],
+            &handle.url(relay),
+            "another challenge",
+        );
+        send(&mut ws, &wrong);
+        assert_eq!(json(&mut ws)[2], false);
+        if let Some(i) = reader {
+            send(&mut ws, &auth(&keys[i], &handle.url(relay), &challenge));
+            let ok = json(&mut ws);
+            assert_eq!((&ok[0], &ok[2]), (&json!("OK"), &json!(true)), "{ok}");
+        }
+        let own: BTreeSet<EventId> = own.iter().map(|&i| restricted[i].id).collect();
+        let mut broad = ids_of(&synthetic);
+        broad.extend(&own);
+        assert_eq!(ids_of(&req(&mut ws, "b", &json!({}))), broad, "{reader:?}");
+        assert_eq!(ids_of(&req(&mut ws, "k", &kinds)), own);
+        assert_eq!(
+            ids_of(&req(
+                &mut ws,
+                "i",
+                &ids_filter(restricted.iter().map(|e| &e.id))
+            )),
+            own
+        );
+        assert_eq!(set_of(&mut ws, "n", &json!({})), broad);
+        send(&mut ws, &json!(["COUNT", "c", kinds]));
+        assert_eq!(json(&mut ws), json!(["COUNT", "c", {"count": own.len()}]));
+        // Live: a new kind 4 from 2 to 1, then a kind 1 that every reader gets; the next message tells which came.
+        for sub in ["b", "k", "i"] {
+            send(&mut ws, &json!(["CLOSE", sub]));
+        }
+        send(&mut ws, &json!(["REQ", "live", {"since": at + 1}]));
+        assert!(until_eose(&mut ws, "live").is_empty());
+        let dm = fixtures::signed(&keys[2], at + 1, Kind(4), vec![p(1)], format!("{reader:?}"));
+        let note = fixtures::signed(&keys[2], at + 1, Kind(1), Vec::new(), format!("{reader:?}"));
+        handle.publish(relay, dm.clone());
+        handle.publish(relay, note.clone());
+        let first = verdict(raw_event(&text(&mut ws), "live"), &[])
+            .unwrap()
+            .event()
+            .clone();
+        if reader == Some(1) {
+            assert_eq!(first, dm);
+            assert_eq!(
+                verdict(raw_event(&text(&mut ws), "live"), &[])
+                    .unwrap()
+                    .event(),
+                &note
+            );
+        } else {
+            assert_eq!(first, note);
+        }
+    }
+}
+
+/// Property: the `IgnoreUntil` relay answers a `REQ` with `limit` 1 with its newest event whatever the `until`;
+/// the `DepthLimit { days: 30 }` relay answers a window older than 30 days before its newest event with only
+/// `EOSE`, serves an old id by `ids`, and serves a recent window whole. Source of truth: the `created_at` of the
+/// events made here.
+#[test]
+fn until_and_depth_options() {
+    let rt = running();
+    let keys = fixtures::keys();
+    let day = 86_400;
+    let synthetic = fixtures::synthetic(20);
+    let newest = synthetic.iter().map(|e| e.created_at).max().unwrap();
+    let old: Vec<Event> = [29, 31, 40, 400]
+        .iter()
+        .map(|d| {
+            fixtures::signed(
+                &keys[0],
+                newest - d * day,
+                Kind(1),
+                Vec::new(),
+                format!("{d} days"),
+            )
+        })
+        .collect();
+    let mut corpus = synthetic.clone();
+    corpus.extend(old.iter().cloned());
+    let modes = vec![Hostile::IgnoreUntil, Hostile::DepthLimit { days: 30 }];
+    let handle = spawn(&rt, corpus.clone(), modes);
+
+    let mut ws = connect(&handle, 0);
+    // The newest second may hold more than one event: the newest is the one NIP-01 order puts first.
+    let first = corpus
+        .iter()
+        .min_by_key(|e| crate::newest_first(e))
+        .unwrap();
+    for until in [0, newest - 400 * day, newest - 1, newest] {
+        let got = req(&mut ws, "u", &json!({"until": until, "limit": 1}));
+        assert_eq!(got, std::slice::from_ref(first), "until {until}");
+    }
+
+    let mut ws = connect(&handle, 1);
+    let cut = newest - 30 * day;
+    for (since, until) in [
+        (newest - 45 * day, cut - 1),
+        (0, cut - 1),
+        (0, newest - 400 * day),
+    ] {
+        assert!(req(&mut ws, "o", &json!({"since": since, "until": until})).is_empty());
+    }
+    for e in &old[1..] {
+        assert_eq!(
+            req(&mut ws, "i", &ids_filter([&e.id])),
+            std::slice::from_ref(e)
+        );
+    }
+    let mut recent = ids_of(&synthetic);
+    recent.insert(old[0].id);
+    assert_eq!(ids_of(&req(&mut ws, "r", &json!({"since": cut}))), recent);
+    assert_eq!(ids_of(&req(&mut ws, "a", &json!({}))), recent);
 }
