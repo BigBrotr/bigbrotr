@@ -1,6 +1,7 @@
 //! The hostile relay modes (docs/spec/code.md#replay): what each one holds, sends and shows to a connection,
 //! built from `core` types and test keys. `lib.rs` applies them to the relay that plays the mode.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use bigbrotr_core::verify::admit;
@@ -86,8 +87,8 @@ pub enum Hostile {
     DepthLimit {
         days: u32,
     },
-    /// An nginx-like proxy before the relay: at most `per_address` open connections per client address; a
-    /// connection past the limit gets `over`. The open ones are served as usual.
+    /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
+    /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
     LimitConn {
         per_address: usize,
         over: Over,
@@ -95,6 +96,48 @@ pub enum Hostile {
     /// Its host name has an IPv6 address on which nothing listens and an IPv4 address that serves
     /// (`Handle::broken_aaaa`). Only at spawn: the IPv6 port is held from then on.
     BrokenAaaa,
+    /// Answers on every path of its host with the same events and NIP-77 set: replay never reads the path of an
+    /// upgrade. With `nip11_root_only` a NIP-11 GET gets the document only at `/` and 404 on any other path; with
+    /// `volatile_limit` the document has a `limitation.created_at_lower_limit` that is new on each GET.
+    CatchAll {
+        nip11_root_only: bool,
+        volatile_limit: bool,
+    },
+    /// Also serves on a second listener (`Handle::second_addr`), with the same NIP-11 document.
+    TwoPorts(Pair),
+    /// The NIP-11 part of `Rebind`: a NIP-11 GET answers 302.
+    Rebind(Redirect),
+    /// Reads open; every `EVENT` gets `OK false` with `auth-required:`; the NIP-11 document has
+    /// `limitation.auth_required: true`. With `challenge`, each connection gets an `AUTH` challenge and every read
+    /// matches nothing: a `REQ` gets only `EOSE`.
+    WriteAuth {
+        challenge: bool,
+    },
+    /// Takes an `EVENT` of kind 1 and answers any other kind with `blocked:`; the NIP-11 document has
+    /// `limitation.restricted_writes: false`.
+    KindAllowList,
+}
+
+/// The two listeners of `TwoPorts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pair {
+    /// One relay: the same events, answers and NIP-77 set on both.
+    Same,
+    /// Two relays with other events: the first listener serves the events whose id starts with an even byte, the
+    /// second the others.
+    Split,
+    /// One relay that sends an `AUTH` challenge on the second listener only.
+    AuthSecond,
+}
+
+/// Where the NIP-11 GET of `Rebind` goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Redirect {
+    /// 302 to this `Location`, from every path.
+    To(String),
+    /// `n` redirects on this server: a path that is not `/hop/<k>` goes to `/hop/1`, `/hop/<k>` to `/hop/<k + 1>`,
+    /// and `/hop/<n>` gets the document.
+    Chain(u32),
 }
 
 /// What a `Hostile::LimitConn` proxy does with a connection past its limit.
@@ -301,6 +344,8 @@ pub(crate) struct View<'a> {
     pub(crate) depth_from: u64,
     /// The keys the connection authenticated by NIP-42.
     pub(crate) authed: &'a [PubKey],
+    /// The listener of the connection: 1 for the second listener of `TwoPorts`, else 0.
+    pub(crate) port: usize,
 }
 
 impl View<'_> {
@@ -316,6 +361,8 @@ impl View<'_> {
                 Some(Hostile::EmptyAnswer) => by_ids,
                 Some(Hostile::AuthorOnly) => !e.kind.is_restricted() || self.party(e),
                 Some(Hostile::DepthLimit { .. }) => by_ids || e.created_at >= self.depth_from,
+                Some(Hostile::TwoPorts(Pair::Split)) => usize::from(e.id.0[0] % 2) == self.port,
+                Some(Hostile::WriteAuth { challenge }) => !challenge,
                 _ => true,
             }
     }
@@ -342,17 +389,7 @@ impl View<'_> {
 /// signature), is kind 22242 and carries the challenge. The `relay` tag is not compared: the challenge is new on each
 /// connection, so it already ties the event to this one, and clients write the URL in more than one form.
 pub(crate) fn authenticate(raw: &[u8], challenge: &str) -> Result<PubKey, &'static str> {
-    let r = Received {
-        relay: RelayId(0),
-        session: SessionId(0),
-        method: Method::Req,
-        raw: raw.to_vec().into(),
-        recv_ms: 0,
-    };
-    let max = u32::try_from(MAX_EVENT_SIZE).unwrap_or(u32::MAX);
-    let admitted = admit(&r, &KindPolicy::all(Level::Full), max, |_| None)
-        .map_err(|_| "invalid: the AUTH event does not verify")?;
-    let e = admitted.event();
+    let e = verified(raw).ok_or("invalid: the AUTH event does not verify")?;
     if e.kind != Kind(22242) {
         return Err("invalid: the AUTH event is not kind 22242");
     }
@@ -363,6 +400,81 @@ pub(crate) fn authenticate(raw: &[u8], challenge: &str) -> Result<PubKey, &'stat
         return Err("invalid: the AUTH event does not carry the challenge");
     }
     Ok(e.pubkey)
+}
+
+/// The event, when it passes `core`'s admission (id and signature).
+fn verified(raw: &[u8]) -> Option<Event> {
+    let r = Received {
+        relay: RelayId(0),
+        session: SessionId(0),
+        method: Method::Req,
+        raw: raw.to_vec().into(),
+        recv_ms: 0,
+    };
+    let max = u32::try_from(MAX_EVENT_SIZE).unwrap_or(u32::MAX);
+    let admitted = admit(&r, &KindPolicy::all(Level::Full), max, |_| None).ok()?;
+    Some(admitted.event().clone())
+}
+
+/// The event of an `EVENT` write that the relay playing `mode` takes, or the text of its `OK false`.
+pub(crate) fn admit_write(mode: Option<&Hostile>, raw: &[u8]) -> Result<Event, &'static str> {
+    if let Some(Hostile::WriteAuth { .. }) = mode {
+        return Err("auth-required: this relay takes writes only after AUTH");
+    }
+    let e = verified(raw).ok_or("invalid: the event does not verify")?;
+    if mode == Some(&Hostile::KindAllowList) && e.kind != Kind(1) {
+        return Err("blocked: this relay takes kind 1 only");
+    }
+    Ok(e)
+}
+
+/// Whether the relay playing `mode` sends an `AUTH` challenge on a new connection of listener `port`.
+pub(crate) fn challenges(mode: Option<&Hostile>, port: usize) -> bool {
+    match mode {
+        Some(Hostile::AuthorOnly | Hostile::WriteAuth { challenge: true }) => true,
+        Some(Hostile::TwoPorts(Pair::AuthSecond)) => port == 1,
+        _ => false,
+    }
+}
+
+/// The NIP-11 document of the relay playing `mode`: `base`, the one of `Handle::set_nip11`, with the `limitation`
+/// fields of the mode; a mode with such fields serves a document also without `base`. `gets` counts the GETs that
+/// got a document, this one included.
+pub(crate) fn document(mode: Option<&Hostile>, base: Option<&Value>, gets: u64) -> Option<Value> {
+    let field = match mode {
+        Some(Hostile::CatchAll {
+            volatile_limit: true,
+            ..
+        }) => ("created_at_lower_limit", Value::from(SYNTHETIC_BASE + gets)),
+        Some(Hostile::WriteAuth { .. }) => ("auth_required", Value::Bool(true)),
+        Some(Hostile::KindAllowList) => ("restricted_writes", Value::Bool(false)),
+        _ => return base.cloned(),
+    };
+    let mut doc = base
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    if let Some(Value::Object(limitation)) = doc.as_object_mut().map(|d| {
+        d.entry("limitation")
+            .or_insert_with(|| Value::Object(Default::default()))
+    }) {
+        limitation.insert(field.0.to_owned(), field.1);
+    }
+    Some(doc)
+}
+
+/// The `Location` of the 302 that `redirect` gives a NIP-11 GET of `route` on the listener `local`; `None`: the GET
+/// gets the document.
+pub(crate) fn location(redirect: &Redirect, route: &str, local: SocketAddr) -> Option<String> {
+    match redirect {
+        Redirect::To(location) => Some(location.clone()),
+        Redirect::Chain(n) => {
+            let hop = route
+                .strip_prefix("/hop/")
+                .and_then(|k| k.parse::<u32>().ok())
+                .unwrap_or(0);
+            (hop < *n).then(|| format!("http://{local}/hop/{}", hop + 1))
+        }
+    }
 }
 
 /// The history of `Flood`: one event a day for `months` × 30 days before `SYNTHETIC_BASE`, newest first.

@@ -1,6 +1,8 @@
 //! The tests of the migrations themselves (docs/spec/code.md#migrations). Lane store-schema.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod rows;
+
 use std::path::{Path, PathBuf};
 
 use bigbrotr_store::Engine;

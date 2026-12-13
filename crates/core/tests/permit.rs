@@ -193,6 +193,7 @@ fn credit_zero_blocks_history_only() {
     credit.set(0);
     assert_eq!(count.0.load(Ordering::SeqCst), 0, "no rise, no wake");
     assert_eq!(credit.set(5_000), 1_000, "clamped to the cap");
+    assert_eq!(credit.get(), 1_000, "the clamped value is the credit");
     assert_eq!(
         count.0.load(Ordering::SeqCst),
         1,
@@ -224,4 +225,16 @@ fn credit_zero_blocks_history_only() {
         pool.poll_take(PoolKind::History, 1_001, &mut cx),
         Poll::Ready(None)
     ));
+
+    // A request of exactly the cap can fit: it waits for the credit, and takes once the credit is the cap.
+    assert!(
+        pool.poll_take(PoolKind::History, 1_000, &mut cx)
+            .is_pending()
+    );
+    credit.set(1_000);
+    let Poll::Ready(Some(whole)) = pool.poll_take(PoolKind::History, 1_000, &mut cx) else {
+        panic!("a take of the whole cap fits a credit equal to the cap");
+    };
+    assert_eq!(pool.in_use(PoolKind::History), 1_000);
+    drop(whole);
 }
