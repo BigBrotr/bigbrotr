@@ -25,9 +25,10 @@ for _s, _r in ((1.486e-7, 0), (2.973e-7, 5), (1e-6, 16), (1e-5, 35), (1e-4, 55),
     assert scaled(_s, 6_728_225, 1.902e-2) == _r, (_s, _r)     # the worked values of statistics.md#rank
 
 
-def score(s):
-    """One form for every score: three significant figures, in e-notation under 0.001."""
-    if s < 0.001:
+def score(s, sci=False):
+    """One form for every score: three significant figures, in e-notation under 0.001. A column of scores takes
+    sci=True: every cell in e-notation, so the points line up ("1.78e-1" over "9.40e-3")."""
+    if s < 0.001 or sci:
         m, e = f"{s:.2e}".split("e")
         return d(f"{m}e{int(e)}")
     return d(f"{s:#.3g}")
@@ -92,13 +93,18 @@ NO_SEEDS = ("note", "No ranking: set <code>[rank] seeds</code>, for example your
             "A personalized rank is a point of view: the program never chooses whose. With no seed keys there is no "
             "ranking job and no rank on any surface. The first run comes after the next closed day.",
             ['[rank] seeds = ["npub1…"]'] + APPLY)
-OVER_STATE = ("err", f"The follow graph is over the memory bound ({n(OVER['nodes'])} keys, {n(OVER['edges'])} edges; "
-                     f"need {gb(OVER_NEED)}, bound {gb(BOUND)})",
-              f"The bound is 1/16 of <code>memory</code> ({q(MEMORY_GB, 'GB')}). The job counts keys and edges before it "
-              f"loads the graph, and does not run over the bound. Fewer seeds do not help: the graph is the same for any "
-              f"seeds. With <code>memory</code> = {q(OVER_MEMORY, 'GB')} the bound is {gb(OVER_MEMORY / 16)}, if the "
-              "machine has that memory.",
+MEM = f"<code>memory</code>{NB}"            # "memory = 14 GB" never parts at the end of a line
+OVER_STATE = ("err", "The follow graph is over the memory bound",
+              f"The job counts keys and edges before it loads the graph, and does not run over the bound, 1/16 of "
+              f"<code>memory</code>: the counts are below. Fewer seeds do not help: the graph is the same for any seeds. With "
+              f"{MEM}={NB}{q(OVER_MEMORY, 'GB')} the bound is {gb(OVER_MEMORY / 16)}, if the machine has that memory.",
               [f'[resources] memory = "{OVER_MEMORY}GB"'] + APPLY)
+# The words of web.md#author in place of a rank, by rank_state: the author page shows one line and links /rank,
+# which keeps the full notice.
+ABSENT = {"no seeds": "no ranking: set <code>[rank] seeds</code>, for example your own key",
+          "no converged run": "no converged run yet",
+          "over the memory bound": "the follow graph is over the memory bound",
+          "not in the graph": "not in the follow graph"}
 
 
 def state(st, tail=None):
@@ -112,12 +118,7 @@ def http(status, typ, *more):
     return f"HTTP {d(status)} <code>{typ}</code>" + "".join(f"{SEP}{m}" for m in more)
 
 
-def key_link(npub, name=False):
-    """A key: the short npub (the whole one in its title); with name, its profile name or "no profile stored"."""
-    short = W.a(f"/authors/{npub}", f'<span class="d" title="{npub}">{npub[:12]}…{npub[-6:]}</span>')
-    if name is False:
-        return short
-    return short + " " + (W.esc(name) if name else '<span class="muted">no profile stored</span>')
+key_link = W.key_cell          # the one key component of every table
 
 
 def seeds_list():
@@ -129,16 +130,17 @@ def run_block(nip85=None, run=RUN, head="The run", aside="the newest converged r
     done = r["converged"]
     rows = [
         ("cut", f"insert day {W.day(r['as_of'])}", "the follow lists stored to the end of that day"),
-        ("seed keys", f"{d(len(SEEDS))} keys{SEP}hash {W.short(r['seeds_hash'])}" + seeds_list()),
+        ("seed keys", f"{d(len(SEEDS))}{NB}keys{SEP}hash{NB}{W.short(r['seeds_hash'])}" + seeds_list()),
         ("nodes", n(r["nodes"]), "keys of an edge, and the seeds"),
         ("with a stored list", n(r["listed"]), "nodes whose follow list at the cut is stored with its tags"),
         ("with no out-edge", n(r["dangling"]), "their score goes back to the seeds"),
         ("edges", n(r["edges"])),
         ("lists older than one year", n(r["aged_lists"]), f"{W.pct(r['aged_lists'] / r['listed'], 0)} of the stored lists"),
         ("passes", d(r["passes"]), f"the last L1 change {d(r['l1'])}"),
-        ("converged", W.lens("check_status", "ok", "yes") if done else W.lens("check_status", "fail", "no"),
+        # a run that did not converge is a temporary state (the next run may): the warn lens, as its notice
+        ("converged", W.lens("verdict", "ok", "yes") if done else W.lens("verdict", "warn", "no"),
          f"below {d('1e-8')}, at most {d(256)} passes"),
-        ("floor", n(r["floor"]), "keys with a score above 1/n; a key just above it can still have rank 0")
+        ("floor", n(r["floor"]), f"keys with a score above 1/n; a key just above it can still have rank{NB}{d(0)}")
         if done else ("floor", W.unknown("no rank was written"), "a run that does not converge writes no rank"),
     ] + ([("largest score", score(r["max_score"]), "the key at rank 100")] if done else []) + [
         ("run", f"{d(r['run'])}{SEP}algorithm {d(r['algorithm'])}{SEP}{W.at(r['started'])} to {W.at(r['ended'])}"),
@@ -151,16 +153,22 @@ def run_block(nip85=None, run=RUN, head="The run", aside="the newest converged r
 
 def run_line(r=RUN):
     """The run of a rank printed beside it (web.md#author, statistics.md#rank-and-rank_runs): cut, seeds and hash,
-    nodes, with a stored list, with no out-edge, edges, passes, converged."""
-    return W.say(f"Run {d(r['run'])}{SEP}cut insert day {W.day(r['as_of'])}{SEP}{a('/rank', f'seeds: {d(len(SEEDS))} keys')}"
-                 f"{SEP}hash {W.short(r['seeds_hash'])}{SEP}{n(r['nodes'])} nodes{SEP}{n(r['listed'])} with a stored "
-                 f"list{SEP}{n(r['dangling'])} with no out-edge{SEP}{n(r['edges'])} edges{SEP}{d(r['passes'])} passes"
-                 f"{SEP}converged.")
+    nodes, with a stored list, with no out-edge, edges, passes, converged. Each value keeps its noun on its line:
+    the line breaks only after a dot."""
+    def glue(text):
+        return text.replace(" ", NB)
+    items = [f"Run{NB}{d(r['run'])}", f"{glue('cut insert day')}{NB}{W.day(r['as_of'])}",
+             a('/rank', f"seeds:{NB}{d(len(SEEDS))}{NB}keys"), f"hash{NB}{W.short(r['seeds_hash'])}",
+             f"{n(r['nodes'])}{NB}nodes", f"{n(r['listed'])}{NB}{glue('with a stored list')}",
+             f"{n(r['dangling'])}{NB}{glue('with no out-edge')}", f"{n(r['edges'])}{NB}edges",
+             f"{d(r['passes'])}{NB}passes", "converged."]
+    return W.say(SEP.join(items))
 
 
 def key_figs(s, position, label="The rank of one key"):
     """The figures of one key of the run: the same on /rank?pubkey= and on the author page."""
-    return W.figs([("Rank", f'{n(rank_of(s))} <span class="unit">of</span> {n(100)}', "0 at or under 1/n, 100 at the top"),
+    # the value is the figure; "of 100" is its unit, small, as "times" beside "Over 1/n"
+    return W.figs([("Rank", f'{n(rank_of(s))} <span class="unit">of{NB}{d(100)}</span>', "0 at or under 1/n, 100 at the top"),
                    ("Position", n(position), f"of {n(RUN['nodes'])} nodes"),
                    ("Score", score(s), "personalized PageRank"),
                    ("Over 1/n", f'{n(round(RUN["nodes"] * s))} <span class="unit">times</span>',
@@ -197,7 +205,7 @@ def from_form(value="", primary=True):
     return W.block("from", "From another key",
                    form + W.cap(f"The personalized PageRank from that one key over the graph of run {d(RUN['run'])}, "
                                 f"estimate by {n(1_000_000)} walks. The same key and run give the same answer."),
-                   aside=f"at most {d(2)} at once")
+                   aside=f"at most {d(2)} estimates run at once")
 
 
 def title(sub=None):
@@ -207,7 +215,7 @@ def title(sub=None):
 
 def rank_page():
     body = title() + run_block(nip85_off()) + keys_block() + from_form(primary=False)
-    return W.Page("rank.html", "/rank", "Ranking", body, json="/v1/rank", cli="bigbrotr rank",
+    return W.Page("rank.html", "/rank", "Ranking", body, place="Rank", json="/v1/rank", cli="bigbrotr rank",
                   state="the newest converged run, the keys by position; NIP-85 publication off")
 
 
@@ -216,14 +224,17 @@ def key_page():
     one = W.block("key", f"One key: {key_link(npub, 'selkie')}",
                   key_figs(8.9e-5, 1_414)
                   + W.facts([("followers", n(812), "the keys whose stored list follows it, in the graph of the run", True)])
+                  + run_line()
                   + W.say(f"The measured counts of this key (followers, muted by, reports, posts) are on its "
-                          f"{W.a(f'/authors/{npub}', 'author page')}, first."),
-                  source=W.src(["bb.rank"], json=f"/v1/rank?pubkey={npub}",
+                          f"{W.a(f'/authors/{npub}', 'author page')}, first. The whole run is on "
+                          f"{W.a('/rank', 'the ranking')}."),
+                  source=W.src(["bb.rank", "bb.rank_runs"], json=f"/v1/rank?pubkey={npub}",
                                sql=f"SELECT position, rank, score, followers\nFROM bb.rank\nWHERE run = {RUN['run']} "
-                                   f"AND pubkey = unhex('{hx}');"))
-    body = title() + one + run_block(nip85_off())
-    return W.Page("rank-key.html", f"/rank?pubkey={npub}", "Ranking: one key", body, json=f"/v1/rank?pubkey={npub}",
-                  cli=f"bigbrotr rank {npub}", state="one key and the run (the field “Find one key”)")
+                                   f"AND pubkey = unhex('{hx}');\n\n" + SQL_RUN))
+    # one key with the run line, as on the author page: the whole run is on /rank, one link away
+    body = title() + one
+    return W.Page("rank-key.html", f"/rank?pubkey={npub}", "Ranking: one key", body, place="Rank", json=f"/v1/rank?pubkey={npub}",
+                  cli=f"bigbrotr rank {npub}", state="one key and the line of its run (the field “Find one key”)")
 
 
 FROM_LIMIT = 10
@@ -235,7 +246,7 @@ def from_page():
            ("f8", "wren", 0.0024), ("f9", None, 0.0021)]
     s_max = est[0][2]                       # the rank of an answer: n of the run, s_max of the answer
     rows = [[key_link(S.NPUB if label == "me" else S.npub_of(label)[0], name), d(i),
-             d(scaled(s, RUN["nodes"], s_max)), score(s)] for i, (label, name, s) in enumerate(est, 1)]
+             d(scaled(s, RUN["nodes"], s_max)), score(s, sci=True)] for i, (label, name, s) in enumerate(est, 1)]
     assert len(rows) == FROM_LIMIT
     tbl = W.table([C("Key and profile name", "key"), C("Position", "num", k="position"), C("Rank", "num", k="rank"),
                    C("Score", "num", k="score")], rows)
@@ -252,9 +263,10 @@ def from_page():
                           "view of one key, not the ranking of the run."),
                   aside="the largest score first",
                   source=W.src([], json=f"/v1/rank?from={S.NPUB}&limit={FROM_LIMIT}",
-                               words=f"serve walks the graph of run {d(RUN['run'])} in memory: no view holds the answer"))
+                               words=f"serve walks the graph of run {d(RUN['run'])} in memory: no view "
+                                     f"holds{NB}the{NB}answer"))
     body = title(["from another key", f"run {d(RUN['run'])}"]) + from_form(S.NPUB) + blk
-    return W.Page("rank-from.html", f"{path}&limit={FROM_LIMIT}", "Ranking: from another key", body,
+    return W.Page("rank-from.html", f"{path}&limit={FROM_LIMIT}", "Ranking: from another key", body, place="Rank",
                   json=f"/v1/rank?from={S.NPUB}&limit={FROM_LIMIT}",
                   cli=f"bigbrotr rank --from {S.NPUB} --limit {FROM_LIMIT}",
                   state="the estimate from one key: walks over the graph of the run")
@@ -271,7 +283,7 @@ def from_not_in_graph_page():
     i = note.index('class="ways"')
     note = note[:i] + break_ways(note[i:], npub)       # the long key breaks at its middle, in the command only
     body = title(["from another key", f"run {d(RUN['run'])}"]) + note + from_form(npub)
-    return W.Page("rank-from-not-in-graph.html", f"/rank?from={npub}", "Ranking: not in the graph", body,
+    return W.Page("rank-from-not-in-graph.html", f"/rank?from={npub}", "Ranking: not in the graph", body, place="Rank",
                   json=f"/v1/rank?from={npub}", status=404,
                   state="404: a key that is not a node of the graph of the run")
 
@@ -293,7 +305,7 @@ def nip85_page():
         source=W.src(["bb.rank_runs"], json="/v1/meta",
                      sql=f"SELECT run, as_of, floor, service_key\nFROM bb.rank_runs\nWHERE run = {RUN['run']};"))
     body = title() + run_block() + pub + keys_block() + from_form(primary=False)
-    return W.Page("rank-nip85.html", "/rank", "Ranking", body, json="/v1/rank", cli="bigbrotr rank",
+    return W.Page("rank-nip85.html", "/rank", "Ranking", body, place="Rank", json="/v1/rank", cli="bigbrotr rank",
                   state="NIP-85 publication on: the service key, served and pushed, the stored assertions")
 
 
@@ -303,7 +315,7 @@ def no_seeds_page():
             + W.block("setup", "The setup line of status",
                       '<pre class="code">setup  heartbeat off · ranking off: set [rank] seeds, for example your own key</pre>',
                       source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True)))
-    return W.Page("rank-no-seeds.html", "/rank", "Ranking: no seeds", body, json="/v1/rank", status=404,
+    return W.Page("rank-no-seeds.html", "/rank", "Ranking: no seeds", body, place="Rank", json="/v1/rank", status=404,
                   state="no seeds: the setup line of status, not an empty table")
 
 
@@ -318,7 +330,7 @@ def no_run_page():
     body = (W.title("Ranking", json="/v1/rank", sub=[f"{d(len(SEEDS))} seeds", "no converged run"])
             + state(st, http(503, "index-incomplete", a("/status", "status page")))
             + run_block(run=last, head="The last run", aside="the newest run: it did not converge", sql=SQL_LAST))
-    return W.Page("rank-no-run.html", "/rank", "Ranking: no converged run", body, json="/v1/rank", status=503,
+    return W.Page("rank-no-run.html", "/rank", "Ranking: no converged run", body, place="Rank", json="/v1/rank", status=503,
                   state="seeds set, no converged run: the last run row and the reason")
 
 
@@ -329,10 +341,10 @@ def over_memory_page():
                 ("keys", n(OVER["nodes"]), "4 B for the offsets, 4 B for the out-degree and two 8 B scores each", True),
                 ("edges", n(OVER["edges"]), "4 B each", True),
                 ("need", gb(OVER_NEED), None, True),
-                ("bound", gb(BOUND), f"<code>memory</code> / 16 ({q(MEMORY_GB, 'GB')}), a fixed share of maintain while "
+                ("bound", gb(BOUND), f"{MEM}/{NB}16 ({q(MEMORY_GB, 'GB')}), a fixed share of maintain while "
                                      "seeds are set", True)]),
                 source=W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True)))
-    return W.Page("rank-over-memory.html", "/rank", "Ranking: over the memory bound", body, json="/v1/rank", status=503,
+    return W.Page("rank-over-memory.html", "/rank", "Ranking: over the memory bound", body, place="Rank", json="/v1/rank", status=503,
                   state="the graph over the memory bound: the counts, the need and the bound")
 
 

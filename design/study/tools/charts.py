@@ -2686,7 +2686,8 @@ def figure(name, counter):
     key = parts.get("key", "")
     cap = f'<p class="chart-cap">{rich_html(parts["caption"])}</p>' if parts.get("caption") else ""
     tbl = (f'<details class="chart-nums"><summary>The numbers</summary>{parts["table"]}</details>' if parts.get("table") else "")
-    src = src_line(entry, base) if parts_fn else ""
+    # "src_line": False: charts of one group whose document, JSON and SQL are already the source line of a block
+    src = src_line(entry, base) if parts_fn and entry.get("src_line", True) else ""
     return f'<figure class="chart" data-chart="{name}">{key}{svgs}{parts.get("key_after", "")}{cap}{tbl}{src}</figure>'
 
 

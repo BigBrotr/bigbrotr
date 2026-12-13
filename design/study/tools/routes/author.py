@@ -147,8 +147,7 @@ def outbox_block():
                 "authors who declare it: an aggregator or an inbox relay holds them because other clients send them there."),
         aside=f"last {q(90, 'days')}{SEP}to {W.day(S.COMPLETE_TO)}",
         source=W.src(["bb.current_relay_list", "bb.write_relay_span", "bb.coverage", "bb.retention", "bb.author_relay"],
-                     json=JSON, sql=f"-- the outbox check in SQL (API reference, the author resource), with\n"
-                                    f"-- P = '{S.PUBKEY}'\n-- now = the end of insert day {S.COMPLETE_TO}"))
+                     json=JSON, sql_doc="api#author"))   # the query of the outbox check is 80 lines: its text in the docs
 
 
 def activity_block():

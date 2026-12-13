@@ -21,12 +21,13 @@ RELEASE = "0.9.0"
 ANALYZER = f'<span class="nowrap">analyzer <code>bigbrotr</code> v{d(1)}</span>'
 SCOPE_WORDS = "every stored event of a kind at level <code>full</code>"
 # the source of a search: the text index of the events table, through the core; it is not a view, so it has no SQL
-SRC_WORDS = "the text index <code>content_text</code> of <code>bigbrotr.events</code>, read by the core, not a view"
-RECIPE = "/docs/sql#recipe-10"
+SRC_WORDS = "the text index <code>content_text</code> of <code>bigbrotr.events</code> (no view)"
+RECIPE = W.doc("api#sql-recipes")
 ORDER = ("Order of the API: whole match, then phrase match, then the number of distinct terms, then "
          "<code>created_at</code> DESC, then <code>id</code>.")
 CAP_ANON, CAP_TOKEN = 10000, 25000          # the candidates a search ranks at most (api.md#search, start values)
 RETRY = 30                                  # Retry-After of a 503 index-incomplete, in seconds
+FOUND = 41200000                            # the candidates the index counts for "gm" (search-over-budget)
 
 
 def path(qtext, extra=""):
@@ -41,8 +42,9 @@ def cli(qtext):
     return "bigbrotr query '" + '{"search":"' + qtext.replace('"', '\\"') + '"}' + "'"
 
 
-def box(value="", invalid=None):
-    """The search field, then the grammar in four lines: what the person can type and what the index does with it."""
+def box(value="", invalid=None, answer=""):
+    """The search field, then the grammar in four lines: what the person can type and what the index does with it.
+    A refused query marks the field; its answer (the HTTP line) comes right under the field note, before the grammar."""
     v = f' value="{W.esc(value)}"' if value else ""
     inv = ' aria-invalid="true" aria-describedby="s-err"' if invalid else ""
     err = f'<p class="field-note" id="s-err">{W.mark("err")}<span>{invalid}</span></p>' if invalid else ""
@@ -58,8 +60,8 @@ def box(value="", invalid=None):
     ])
     return (f'<form class="ubox search" action="/search" role="search" aria-label="Search the content of events"><label class="sr" for="s-q">Words to search in the '
             f'content of events</label><input class="field" id="s-q" name="q" type="search"{v}{inv} '
-            f'placeholder="Words or a &quot;phrase&quot;" spellcheck="false" autocomplete="off">'
-            f'<button class="btn primary">Search</button></form>{err}'
+            f'placeholder="Words or a “phrase”" spellcheck="false" autocomplete="off">'
+            f'<button class="btn primary">Search</button></form>{err}{answer}'
             f'<details class="grammar"><summary>What the box takes</summary>{grammar}</details>')
 
 
@@ -75,8 +77,9 @@ def index_line(state):
             f'{SEP}<a href="/v1/meta"><code>/v1/meta</code></a></p>')
 
 
-def head(value="", invalid=None):
-    return W.title("Search", sub=["NIP-50 text search over the content of the stored events"]) + box(value, invalid)
+def head(value="", invalid=None, answer=""):
+    return (W.title("Search", sub=["NIP-50 text search over the content of the stored events"])
+            + box(value, invalid, answer))
 
 
 # ---------------------------------------------------------------- the results of "relay overlap"
@@ -145,7 +148,7 @@ def http_line(status, typ, *more):
 
 
 def recipe_link():
-    return a(RECIPE, "SQL recipe 10")
+    return a(RECIPE, '<span class="nowrap">SQL recipe 10</span>')     # the name of a recipe never parts
 
 
 BUILT = 41                                  # the progress of the build, in the detail of the 503 (api.md#problems)
@@ -163,7 +166,7 @@ def building_page():
                        ways=[cli(QTEXT), "bigbrotr sql"])
             + http_line(503, "index-incomplete", f"<code>Retry-After: {RETRY}</code>")
             + ER.problem({"type": "/docs/problems#index-incomplete", "title": "The text index is not complete",
-                          "status": 503, "detail": f"search index building ({BUILT} %)",
+                          "status": 503, "detail": f"text index building ({BUILT} %)",
                           "fix": ["wait for Retry-After"]}))
     return W.Page("search-building.html", path(QTEXT), "Search: index building", body, json=api(QTEXT), status=503,
                   cli=cli(QTEXT), state=f"503 index-incomplete: the index is building ({BUILT} %), the search did not run, never “no results”")
@@ -181,8 +184,8 @@ def off_page():
                        "range.",
                        ways=["[search] enabled = true", "bigbrotr config check", "bigbrotr config env",
                              "docker compose restart maintain"],
-                       last="maintain then builds the index in the background; until it is ready this page says "
-                            "“search index building”.")
+                       last="Then the <code>maintain</code> role builds the text index in the background; until it "
+                            "is ready this page says “search index building”.")
             + W.block("forms", "The forms the box takes", tbl, aside="<code>nsec1…</code> is refused, never stored",
                       source=W.src([], json="/v1/meta",
                                    words="<code>surfaces.search</code> of <code>/v1/meta</code>, read from the engine")))
@@ -192,40 +195,38 @@ def off_page():
 
 def over_budget_page():
     qtext, more = "gm", "gm coffee"
-    found = 41200000                         # the candidates the index counts for the term
     body = (head(qtext)
             + index_line("ready")
             + W.notice("err", "Refused: the query has too many candidates",
-                       f"The term <code>gm</code> is in about {q('41', 'M')} events; a search ranks at most "
+                       f"The index counts {W.big(FOUND)} candidates for the term <code>gm</code>; a search ranks at most "
                        f"{q(CAP_TOKEN, 'candidates')} for a token holder ({n(CAP_ANON)} anonymous). Search ranks the "
                        "whole candidate set or nothing: it never shows the most recent part as if it were the top.",
                        f"Add a term or a phrase, so that fewer events hold all of them: "
                        f"{a(path(more), f'<code>{more}</code>')}. For counts of a word over a period, SQL has no request "
                        f"budget: {recipe_link()}.",
                        ways=[cli(more), "bigbrotr sql"], sr="Refused", last="Nothing was ranked.")
-            + http_line(422, "query-too-broad", f"estimate {q(found, 'candidates')}", f"plan {d('search')}")
+            + http_line(422, "query-too-broad", f"estimate {W.big(FOUND)} candidates", f"plan {d('search')}")
             + ER.problem({"type": "/docs/problems#query-too-broad",
                           "title": "The query has too many candidates", "status": 422,
-                          "detail": f"the index gives about 41.2 M candidates; the cap is {CAP_TOKEN:,}",
-                          "estimate": {"candidates": found, "plan": "search"},
+                          "detail": f"the index counts {FOUND:,} candidates; the cap is {CAP_TOKEN:,}",
+                          "estimate": {"candidates": FOUND, "plan": "search"},
                           "fix": ["add a term or a phrase", "use SQL for scans"]}))
     return W.Page("search-over-budget.html", path(qtext), "Search: query too broad", body, json=api(qtext), status=422,
                   state="422 query-too-broad: over the candidate cap of a token holder, no partial list")
 
 
 def empty_query_page():
-    body = (head("", invalid="Type at least one word. An empty query is refused.")
-            + index_line("ready")
-            + http_line(400, "invalid-filter", "field <code>search</code>")
-            + ER.problem({"type": "/docs/problems#invalid-filter", "title": "The filter is not valid", "status": 400,
-                          "detail": "an empty query is refused",
-                          "errors": [{"field": "search", "detail": "empty query"}], "fix": ["type at least one word"]}))
+    # the field note is the error; its answer follows it, before the grammar (the form of login-refused: no JSON block)
+    body = (head("", invalid="Type at least one word. An empty query is refused.",
+                 answer=http_line(400, "invalid-filter", "field <code>search</code>"))
+            + index_line("ready"))
     return W.Page("search-empty-query.html", "/search?q=", "Search: empty query", body, json=api(""), status=400,
                   state="400 invalid-filter: an empty query, refused, with the field marked")
 
 
 def no_results_page():
     qtext = "\"outbox relay\" negentropy"
+    loose = qtext.replace('"', "")              # the same words with no phrase
     body = (head(qtext)
             + index_line("ready")
             + W.block("results", "Results",
@@ -237,7 +238,7 @@ def no_results_page():
                           ("·", [f"Not searched: content not kept (levels <code>lean</code> and <code>meta</code>), and "
                                  "events that no collected relay gave this installation."]),
                           ("·", ["The analyzer does no stemming: <code>relays</code> and <code>relay</code> are two "
-                                 "terms. Fewer terms, or no phrase, find more."])]),
+                                 f"terms. Fewer terms, or no phrase, find more: {a(path(loose), f'<code>{loose}</code>')}."])]),
                       source=W.src([], json=api(qtext), words=SRC_WORDS)))
     return W.Page("search-no-results.html", path(qtext), "Search: no results", body, json=api(qtext), cli=cli(qtext),
                   state="the search ran and no stored event matches: what was searched")
@@ -245,7 +246,8 @@ def no_results_page():
 
 def go_search_page():
     # after the 303 the page cannot know where the words came from (web.md#home), so it is the search page as it is
-    return ready_page("go-search.html", QTEXT, "free text from the universal box (303 from /go): the search page")
+    return ready_page("go-search.html", QTEXT, "the same page as search.html, reached by 303 from /go: free text "
+                                               "from the universal box")
 
 
 def pages():

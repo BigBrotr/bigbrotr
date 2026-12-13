@@ -373,12 +373,18 @@ def sightings_table(rows, later=LATER, created=CREATED):
     return W.table(cols, out, size="wide")
 
 
+def holding_now(served, announced):
+    """The heading of the sightings: the relays that hold the event now. A relay that stopped serving it is in its own
+    block; with it, the count is the "seen holding at any time" of the replication statistic."""
+    return f"Holding it now: {n(served + announced)} relays{SEP}served {n(served)}{SEP}announced {n(announced)}"
+
+
 def provenance_group():
     rows = rows_of_sightings()
     timeline = W.block("timeline", "Provenance timeline", W.chart("event-timeline"),
                        aside=f"x: time after <code>created_at</code>, log scale{SEP}live sightings", h=3)
     seen = W.block(
-        "seen", f"Seen on {n(P['served'] + P['announced'])} relays: served {n(P['served'])}{SEP}announced {n(P['announced'])}",
+        "seen", holding_now(P['served'], P['announced']),
         sightings_table(rows)
         + f'<p class="more">{a(EV_PATH + "?presence=absent", f"Absent at the last check: {n(P["absent"])} relays")}'
           f"{SEP}list them with their proofs</p>"
@@ -570,7 +576,7 @@ def small_provenance(eid, p, seen, chart, created):
                        aside=f"x: time after <code>created_at</code>, log scale{SEP}live sightings", h=3)
     nxt = f"/v1/events/{eid}/sightings?cursor=eyJrIjpbMTc5NjEyMzQ2MDY0MywibiJdLCJmIjoiYzhhMSJ9"
     seen_b = W.block(
-        "seen", f"Seen on {n(shown)} relays: served {n(p['served'])}{SEP}announced {n(p['announced'])}",
+        "seen", holding_now(p['served'], p['announced']),
         sightings_table(rows, later={}, created=created)
         + W.pager(f"relays {d(1)} to {d(len(rows))} of {n(shown)}{SEP}ordered by first seen", path + "?cursor=eyJrIjpb…",
                   next_text="More sightings")

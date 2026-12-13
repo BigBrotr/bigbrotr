@@ -201,7 +201,7 @@ def normal():
                       aside=f"{d('2026-03')} to {d('2026-11')}{SEP}complete to {W.day(S.COMPLETE_TO)}",
                       source=W.src(["bb.coverage_month"], json="/v1/coverage?by=month&since=2026-03&until=2026-11",
                                    sql="-- one row per relay, access and method; the five parts follow from these rows\n"
-                                       "-- by the rule of the denominators (api.md#denominators)\n"
+                                       "-- by the rule of the denominators (statistics, coverage)\n"
                                        "SELECT relay_url, access, method, covered_s / window_s AS covered, kinds_skipped, statuses\n"
                                        "FROM bb.coverage_month WHERE month = 202611\nORDER BY relay_url, access, method;"))
             + W.block("relays", "By relay and method",

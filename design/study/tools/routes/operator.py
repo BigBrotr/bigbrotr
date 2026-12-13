@@ -1,4 +1,4 @@
-"""Configuration (`/config`, operator), About this instance (`/about`) and the token login (`/login`, `/logout`)
+"""Configuration (`/config`, operator), About this installation (`/about`) and the token login (`/login`, `/logout`)
 (web.md#config, #about, #access; api.md#res-status, #res-meta, #access).
 
 Files: config.html, config-restart.html, about.html, login.html, login-refused.html.
@@ -142,7 +142,7 @@ def config_body(stale=False):
             + roles_block(stale) + keys_block(stale) + W.grid(derived_block(), secrets_block()) + change_block())
 
 
-# ---------------------------------------------------------------- about this instance: /v1/meta
+# ---------------------------------------------------------------- about this installation: /v1/meta
 def about_body():
     meta = facts([
         ("version", f"{d(S.VERSION)}{SEP}commit {d(S.COMMIT)}", None),
@@ -180,8 +180,11 @@ def about_body():
         ["<code>rank</code>", off, "no ranking: set <code>[rank] seeds</code>, for example your own key (<code>no seeds</code>)"]],
         size="mid", dense=True)
     src = W.src(["bigbrotr.meta/1"], json="/v1/meta", pg=True)
-    return (W.title("About this instance", json="/v1/meta",
+    return (W.title("About this installation", json="/v1/meta",
                     sub=["what this installation has", "every page reads its missing words from here"])
+            + W.lede("BigBrotr discovers, monitors and archives the Nostr network, with provenance, on the machine of "
+                     "whoever installs it. This installation collects public events from relays, checks the "
+                     "relays, and shows what it saw; what it did not ask a relay is “unknown”, never “zero”.")
             + W.grid(W.block("meta", "This installation", meta, source=src, span=6),
                      W.block("provenance", "Provenance", prov, source=src, span=6),
                      W.block("levels", "Storage levels per kind", levels, source=src, span=6),
@@ -233,7 +236,7 @@ def pages():
                cli="bigbrotr config check", state="every role runs the file in force"),
         W.Page("config-restart.html", "/config", "Configuration", config_body(stale=True), place="Config",
                json="/v1/config", cli="bigbrotr config check", state="a role runs an older hash: restart needed"),
-        W.Page("about.html", "/about", "About this instance", about_body(), json="/v1/meta",
+        W.Page("about.html", "/about", "About this installation", about_body(), json="/v1/meta",
                state="a token holder: the meta document of this installation"),
         W.Page("login.html", "/login", "Operator login", login_body(), state="an anonymous visitor, private mode", **anon),
         W.Page("login-refused.html", "/login", "Operator login", login_body(refused=True), status=401,

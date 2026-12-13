@@ -87,7 +87,7 @@ input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-of
 /* ---------- cite this: the cite string, printed unchanged; one click selects it whole ---------- */
 .cite { margin-top: var(--s-4); max-width: calc(var(--measure) + 2 * var(--s-4)); padding: var(--s-3) var(--s-4); background: var(--well); border-radius: var(--radius); }
 .cite-h { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
-.cite-s { margin-top: var(--s-1); }
+.cite-s { margin-top: var(--s-1); text-wrap: wrap; }   /* nowrap groups: "pretty" would end lines early */
 .cite-s code { font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; overflow-wrap: break-word; user-select: all; -webkit-user-select: all; }
 .cite .cap { margin-top: var(--s-1); }
 
@@ -216,7 +216,7 @@ main > .notice, .state-page > .notice { margin-top: var(--s-5); }
 /* ---------- facts: wider keys on entity pages ---------- */
 dl.facts > dd .unit, dl.facts > dd .muted { font-family: var(--font-text); }
 /* a value keeps the measure, its rule runs to the edge of the block, as a table row does */
-dl.facts { overflow-x: clip; }
+dl.facts { overflow-x: clip; overflow-clip-margin: 4px; }   /* the focus ring of a link in a value stays visible */
 dl.facts > dd { position: relative; }
 dl.facts > dd::after { content: ""; position: absolute; top: calc(-1 * var(--hair)); left: 100%; width: 100vw; border-top: inherit; pointer-events: none; }
 dl.facts > dd > .note { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
@@ -436,6 +436,7 @@ main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(
 .foot-web .wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); justify-items: start; }
 .foot-web p { margin: 0; max-width: min(var(--measure), 100%); }
 .foot-web p:first-child { max-width: 100%; }       /* the version and the server: one line where it fits */
+.foot-web p.twin { max-width: 100%; }        /* an address and a command are mono values, not running text: they use the width */
 .foot-web p.specimen { margin-top: var(--s-2); }
 .foot-web .d { color: var(--ink-2); }
 .foot-web a, .foot-web code { overflow-wrap: break-word; white-space: normal; }   /* a JSON address breaks after ? and &, a value stays whole */
@@ -579,9 +580,11 @@ main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(-
   .tbl.rows.xl tr:target > td, .tbl.rows.xl tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
 }
 /* the relay list with reach 30 d has one column more in the same block: as a table its cells stand 12 px apart, not
-   16, and its two-line cells drop the dot of the list; under 1,100 px of block it becomes a list (the table needs 1,076 px) */
+   16, and its two-line cells drop the dot of the list; under 1,100 px of block it becomes a list (the table needs 1,100 px:
+   "edge 31 ms" keeps one line, so the software may break between its name and its version) */
 @container (min-width: 1100px) {
   .tbl.rows.xxl th:not(:last-child), .tbl.rows.xxl td:not(:last-child) { padding-right: var(--s-3); }
+  .tbl.rows.xxl td:last-child .say > .d:first-child { white-space: normal; }   /* the software, not the NIP lists */
 }
 @container (max-width: 1099px) {
   .tbl.rows.xxl, .tbl.rows.xxl tbody, .tbl.rows.xxl tr, .tbl.rows.xxl td { display: block; }
@@ -627,6 +630,15 @@ main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(-
 @container (max-width: 959px) { .tbl.rows.wide td .lsep { display: inline; } }
 @container (max-width: 1079px) { .tbl.rows.xl td .lsep { display: inline; } }
 @container (max-width: 1099px) { .tbl.rows.xxl td .lsep { display: inline; } }
+/* a link in a column head (a sort) cannot live in the hidden head of the list form: there it leaves the tab order,
+   and the line .lonly above the table, shown only in the list form, holds it */
+.tbl .sort-t { display: none; }
+.lonly { display: none; margin: 0 0 var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+@container (max-width: 479px) { .tbl.rows thead a { display: none; } .tbl.rows thead .sort-t { display: inline; } .lonly.ls- { display: block; } }
+@container (max-width: 619px) { .tbl.rows.mid thead a { display: none; } .tbl.rows.mid thead .sort-t { display: inline; } .lonly.ls-mid { display: block; } }
+@container (max-width: 959px) { .tbl.rows.wide thead a { display: none; } .tbl.rows.wide thead .sort-t { display: inline; } .lonly.ls-wide { display: block; } }
+@container (max-width: 1079px) { .tbl.rows.xl thead a { display: none; } .tbl.rows.xl thead .sort-t { display: inline; } .lonly.ls-xl { display: block; } }
+@container (max-width: 1099px) { .tbl.rows.xxl thead a { display: none; } .tbl.rows.xxl thead .sort-t { display: inline; } .lonly.ls-xxl { display: block; } }
 
 
 /* ---------- pages: status, config, about, login, go, errors ---------- */
@@ -669,7 +681,6 @@ main > .cap { margin-top: var(--s-4); }
 /* the cite string keeps the measure, as every line of words */
 /* the form of a question: a hint under one field does not move the fields beside it */
 .qform .form { align-items: start; }
-.qform .form .f.go { margin-top: calc(var(--lh-sm) + var(--s-1)); }   /* the button stands on the line of the fields */
 /* figures on a phone: two in a row, so a large number keeps its size */
 @media (max-width: 560px) {
   .figs, .figs.n3 { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--s-4); }
@@ -736,6 +747,8 @@ details.grammar .marks { max-width: var(--measure); }
 .index-state .k { color: var(--ink-2); }
 /* the ranking: the seed keys of a run, one per line under their count */
 dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
+/* the field "Find one key" asks; the table under it answers: a step between them, as between two parts */
+#keys > .form { margin-bottom: var(--s-5); }
 /* the `meaning` of a document: what the number counts, in the words of its section, before any number */
 .meaning { max-width: var(--measure); margin-top: var(--s-4); color: var(--ink-2); }
 .meaning .mk { display: block; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); }
@@ -755,10 +768,17 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 .block ol.rules > li + li { margin-top: var(--s-1); }
 .block ul.plain { margin: 0; padding: 0; list-style: none; }
 .block ul.plain > li + li { margin-top: var(--s-1); }
+/* stats-v08: the two tables of questions share one set of column widths, so their edges line up (the list form
+   of a phone is display: block and does not read them) */
+.grid.qsets .tbl.rows { table-layout: fixed; }
+.grid.qsets .tbl.rows th:nth-child(1) { width: 20%; }
+.grid.qsets .tbl.rows th:nth-child(2) { width: 25%; }
+.grid.qsets .tbl.rows th:nth-child(4) { width: 13%; }
 /* a part of a block with its own heading: the rank after the measured counts */
 .block .sub-h { margin-top: var(--s-5); font-size: var(--text-md); line-height: var(--lh-md); font-weight: 650; }
 .block .sub-h + .figs { margin-top: var(--s-2); }
-/* the 720 hours of the reach window: one meter, its key under it; each swatch is the part it names */
+/* the 720 hours of the reach window: one meter, its key in words under it (as the coverage meter of the home page);
+   the swatches of .meter-key below are the key of the drawn charts (charts.py) */
 .meter.reach { margin-top: var(--s-4); }
 .meter-key .sw { display: inline-block; width: 12px; height: 8px; margin-right: var(--s-1); background: var(--ink); vertical-align: baseline; }
 .meter-key .sw.ok { background: var(--ok); }

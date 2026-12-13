@@ -20,7 +20,7 @@ from routes import stats as ST
 from web import C, NB, SEP, a, d, esc, n, q
 
 RELEASE = "0.8.0"
-DOCS = "/docs/0.8"
+DOCS = W.doc("")[:-1]
 LATEST = "no <code>as_of</code>: latest state"          # the fact of a month table (api.md#cut), on each of its pages
 # the time of the NIP-11 document of relay.damus.io: the one the relay page's NIP-11 block shows
 NIP11_AT = R.NIP11_AT
@@ -56,7 +56,13 @@ def cite(question, filt, denom, cmd, exact):
 def no_as_of(section):
     """A month table: the form offers no as_of; the page says why and links the section of its table."""
     return W.say(f"No <code>as_of</code>: this table keeps only its latest state, so an earlier insert day cannot be "
-                 f'shown. How it is computed: <a href="{DOCS}/statistics#{section}">statistics, {esc(section)}</a>.')
+                 f"shown. {computed(section)}.")
+
+
+def computed(section, words="How it is computed"):
+    """The link to the section of statistics.md that computes a table: the words are the link, so a line never
+    breaks inside the name of the section."""
+    return f'<a href="{DOCS}/statistics#{section}">{words}</a>'
 
 
 def pct_or(served, not_served, rate, min_answers=20):
@@ -109,11 +115,20 @@ def nearest(raw, p):
     return len(raw) - 1
 
 
-# the rows of a chart merge the small and the long buckets; each row is still a whole number of buckets
-SHOWN = [(0, 6, "under 64 ms"), (7, 7, "64 to 128 ms"), (8, 8, "128 to 256 ms"), (9, 9, "256 to 512 ms"),
-         (10, 10, "512 to 1,024 ms"), (11, 11, "1,024 to 2,048 ms"), (12, 12, "2,048 to 4,096 ms"),
-         (13, 13, "4,096 to 8,192 ms"), (14, 14, "8,192 to 16,384 ms"), (15, 15, "16,384 to 32,768 ms"),
-         (16, 16, "32,768 to 65,536 ms"), (17, 22, "65,536 to 4,194,304 ms"), (23, B_MAX, "4,194,304 ms or more")]
+HORIZON_MS = 7 * 86_400_000                            # the last bucket ends at the horizon of 7 days
+
+
+def shown_label(lo, hi):
+    """The words of a chart row: milliseconds up to 131,072 ms, then the unit a reader counts in."""
+    a_, b_ = bounds(lo)[0], min(bounds(hi)[1], HORIZON_MS)
+    if lo == 0:
+        return f"under {b_:,} ms"
+    return f"{a_:,} to {b_:,} ms" if b_ <= 131_072 else span_words(a_, b_).replace(NB, " ")
+
+
+# Every row of a chart is two buckets, a factor of 4 in time, so no row is wider than another and a bar is never a
+# peak by its width. The last row takes bucket 30 too: it ends at the horizon of 7 days (a factor of 4.5).
+SHOWN = [(b, b + 1) for b in range(0, 28, 2)] + [(28, B_MAX)]
 SPREAD = {kb: raw_buckets(total, c, s, kb) for kb, _, total, c, s in BANDS}
 SPREAD_JSON = "/v1/stats/arrival-spread?month=2026-11&kinds=1"
 SPREAD_SQL = ("SELECT kb, b, sum(n) AS events\nFROM bb.arrival_spread\nWHERE month = 202611 AND kind = 1\n"
@@ -122,7 +137,7 @@ SPREAD_SQL = ("SELECT kb, b, sum(n) AS events\nFROM bb.arrival_spread\nWHERE mon
 
 def band_rows(kb):
     raw = SPREAD[kb]
-    return [(lab, sum(raw[lo:hi + 1]), None, None) for lo, hi, lab in SHOWN]
+    return [(shown_label(lo, hi), sum(raw[lo:hi + 1]), None, None) for lo, hi in SHOWN]
 
 
 def span_words(lo, hi):
@@ -160,8 +175,8 @@ def spread_table(bands=BANDS):
         top = max(b for b, v in enumerate(raw) if v)
         rows.append([d(kb), words, n(total), bound_cell(nearest(raw, .5)), bound_cell(nearest(raw, .95)),
                      bound_cell(top, long=True)])
-    return W.table([C("Band <code>k_band</code>", "key", k="band"), C("Relays with a live arrival", "words", k="relays"),
-                    C("Events", "num"), C("p50", "val"), C("p95", "val"), C("Largest", "val", k="largest")],
+    return W.table([C("Band <code>k_band</code>", "key"), C("Relays with a live arrival", "words"),
+                    C("Events", "num"), C("p50", "val", br=True), C("p95", "val"), C("Largest", "val")],
                    rows, size="wide", dense=True)
 
 
@@ -171,8 +186,13 @@ SPREAD_MEANING = ("For one event, the time between its first and its last local 
 
 def spread_page():
     form = ST.qform("/stats/arrival-spread", spread_fields())
-    charts = [W.block(f"k{kb}", f"Band {d(kb)}: {words} relays", W.chart(f"an-spread-{kb}"),
-                      aside=f"{n(total)} events", span=6) for kb, words, total, *_ in BANDS]
+    charts = W.group(
+        "spread", "Events by spread, one chart per band",
+        f"Each row is two buckets of the table, a factor of {d(4)} in time, so every row but the first and the last has the same width on a "
+        f"log scale. Each band is drawn on its own scale: compare the shapes, not the bar lengths. {q(131_072, 'ms')} is "
+        f"{q('2.2', 'min')}. The source of the six charts is the one of the table above.",
+        *[W.block(f"k{kb}", f"Band {d(kb)}: {words} relays", W.chart(f"an-spread-{kb}"),
+                  aside=f"{n(total)} events", span=6, h=3) for kb, words, total, *_ in BANDS])
     bands = W.block(
         "bands", "By band of k",
         spread_table()
@@ -185,7 +205,7 @@ def spread_page():
             + W.say("Relays do not pass events to each other: clients send to several relays, and other clients send "
                     "again. It is measured from this host, on the relays it holds live sockets to: a <code>req</code>, "
                     "<code>neg</code> or import time is never an arrival.")
-            + form + W.grid(bands, *charts)
+            + form + W.grid(bands) + charts
             + cite("arrival-spread", "2026-11, kinds 1", "live arrivals at this host only", "arrival-spread --month 2026-11 --kinds 1",
                    True))
     return page("stats-arrival-spread.html", "/stats/arrival-spread", "Arrival spread across relays", body,
@@ -223,23 +243,31 @@ def sort_key(r):
 
 
 def idc_cols(first):
-    """The columns of the two rates, on /stats/id-checks (first: the relay) and on the relay page (first: the month)."""
-    return [first, C("Announced and not served", "num", k="announced, not served"),
-            C("Not served, of answers", "num", k="not served"), C("Not checkable", "num", k="not checkable"),
-            C("Claimed absent and served by id", "num", k="claimed absent, served", br=True),
-            C("Served, of answers", "num", k="served"), C("Not checkable", "num", k="not checkable")]
+    """The columns of the two rates, on /stats/id-checks (first: the relay) and on the relay page (first: the month).
+    Each claim has two columns and says its name in each head, so a head never comes twice and the list form reads
+    alone. A rate has its counts under it, in the same cell."""
+    # in the list form every cell starts its own line: a rate has its count under it, so two cells never share a line
+    return [first, C("Announced: not served", "num", br=True), C("Announced: not checkable", "num", br=True),
+            C("Claimed absent: served by id", "num", br=True), C("Claimed absent: not checkable", "num", br=True)]
+
+
+def rate_cell(served, not_served, rate_, num):
+    """A rate (or the words "fewer than 20 answers") and, under it, the count it is made of: "18 of 348 answers"."""
+    return f'{pct_or(served, not_served, rate_)}<span class="why">{of(num, served + not_served)} answers</span>'
 
 
 def idc_cells(an, ca):
     ar, cr = rate(an[0], an[1], an[1]), rate(ca[0], ca[1], ca[0])
-    return [pct_or(an[0], an[1], ar), of(an[1], an[0] + an[1]), n(an[2]),
-            pct_or(ca[0], ca[1], cr), of(ca[0], ca[0] + ca[1]), n(ca[2])]
+    return [rate_cell(an[0], an[1], ar, an[1]), n(an[2]), rate_cell(ca[0], ca[1], cr, ca[0]), n(ca[2])]
+
+
+CLAIMED = '<span class="nowrap">claimed absent: served by id</span>'     # a link never breaks inside its words
 
 
 def idc_table(rows):
     out = [[host(u), *idc_cells(an, ca)] for u, an, ca, _, _ in rows]
-    sort = (f'Order: <b>announced and not served</b>, highest first{SEP}'
-            f'{a("/stats/id-checks?month=2026-11&sort=served_rate", "claimed absent and served by id")}{SEP}'
+    sort = (f'Order: <b>announced: not served</b>, highest first{SEP}'
+            f'{a("/stats/id-checks?month=2026-11&sort=served_rate", CLAIMED)}{SEP}'
             f'{a("/stats/id-checks?month=2026-11&sort=relay", "relay")}')
     last = rows[-1]
     nxt = f"/stats/id-checks?month=2026-11&cursor={W.cursor([sort_key(last), last[0]], 'a41f')}"
@@ -252,16 +280,16 @@ def idc_page():
     form = ST.qform("/stats/id-checks", [
         W.field("month", "Asked in", value="2026-11"),
         W.field("relay", "Only this", placeholder="wss://relay.damus.io", wide=True),
-        W.field("min_answers", "Answers for a rate", placeholder="20", hint="classified answers: served and not served"),
+        W.field("min_answers", "Answers for a rate", placeholder="20", hint="served plus not served"),
         ST.as_of_field()])
     rows = sorted(IDC_ROWS, key=sort_key, reverse=True)
     claims = W.block(
         "claims", "Two rates, never one",
         W.table([C("Field", "key"), C("Of which answers", "words", k=""), C("What it says", "words", k="")], [
             ["not_served_rate", "claim <code>announced</code>: the relay listed the id in its NIP-77 set",
-             "announced and not served: the relay listed the id and did not give it when asked by id"],
+             "the column “Announced: not served”: the relay listed the id and did not give it when asked by id"],
             ["served_rate", "claims <code>known</code> and <code>elsewhere</code>: a walk or the set said “not here”",
-             "claimed absent and served by id: the relay gave the id when asked by id; only <code>served</code> "
+             "the column “Claimed absent: served by id”: the relay gave the id when asked by id; only <code>served</code> "
              "carries information, most such ids are gone or were never sent to the relay"]], size="mid", dense=True)
         + W.cap(f"A rate needs at least {n(20)} classified answers (served and not served); with fewer it reads “fewer "
                 "than 20 answers”, never a rate of 0. <code>not_checkable</code> is beside it: the relay closed, timed "
@@ -273,7 +301,7 @@ def idc_page():
         source=W.src(["bb.id_checks"], json=IDC_JSON, sql=IDC_SQL))
     body = (head("Answers to id checks", IDC_JSON, f"asked in {d(S.MONTH)}", f"<code>min_answers</code> {d(20)}")
             + meaning("What a relay did when a spot check asked it for an id by id.")
-            + form + W.grid(claims, table)
+            + form + W.grid(table, claims)
             + cite("id-checks", "2026-11", "min_answers 20", "id-checks --month 2026-11", True))
     return page("stats-id-checks.html", "/stats/id-checks", "Answers to id checks", body, json=IDC_JSON,
                 cli="bigbrotr stats id-checks --month 2026-11")
@@ -338,11 +366,11 @@ def dc_page():
         "relays", f"By relay and kind, targets created in {d(S.MONTH)}",
         W.table(dc_cols(C("Relay", "key")), dc_rows(DC), size="mid", dense=True)
         + no_as_of("deletion-compliance"),
-        aside=f"kinds {d(5)} and {d(62)} requests{SEP}{n(len(DC))} rows",
+        aside=f"requests of kinds {d(5)} and {d(62)}{SEP}{n(len(DC))} rows",
         source=W.src(["bb.deletion_compliance"], json=DC_JSON, sql=DC_SQL))
     body = (dc_head()
             + meaning(DC_MEANING)
-            + dc_form() + W.grid(classes, table)
+            + dc_form() + W.grid(table, classes)
             + cite("deletion-compliance", "2026-11", "told per relay", "deletion-compliance --month 2026-11", False))
     return page("stats-deletion-compliance.html", "/stats/deletion-compliance", "Deletion compliance", body,
                 json=DC_JSON, cli="bigbrotr stats deletion-compliance --month 2026-11")
@@ -354,8 +382,8 @@ def dc_as_of_page():
                     "Deletion compliance keeps only its latest state, so it cannot show the numbers as they were on "
                     f"{W.day('2026-10-31')}. The latest state answers without <code>as_of</code>: "
                     f"{a('/stats/deletion-compliance', 'deletion compliance now')}.",
-                    f'How the table is computed: <a href="{DOCS}/statistics#deletion-compliance">statistics, '
-                    "deletion-compliance</a>. No SQL recipe gives it at an earlier cut.",
+                    f"{computed('deletion-compliance', 'How the table is computed')}. No SQL recipe gives it at an "
+                    "earlier cut.",
                     ways=["bigbrotr stats deletion-compliance --month 2026-11"], sr="Refused")
     body = (W.title("Deletion compliance", json="/v1/stats/deletion-compliance?month=2026-11&as_of=2026-10-31",
                     sub=[a("/stats", "Statistics"), LATEST])
@@ -428,9 +456,9 @@ def nhl_page(prov=None):
         span=12)
     kinds = W.block(
         "kinds", f"By kind, {d(S.MONTH)}",
-        W.table([C("Kind", "key"), C("Events with a holder", "num", k="events"),
-                 C("No audited holder has it", "num", k="none left"), C("Gone for a stated cause", "num", k="caused"),
-                 C("Not audited", "num", k="not audited")],
+        W.table([C("Kind", "key"), C("Events with a holder", "num"),
+                 C("No audited holder has it", "num", br=True), C("Gone for a stated cause", "num"),
+                 C("Not audited", "num")],
                 [[d(k), n(ev), n(nl), n(ca), n(na)] for k, ev, na, ca, nl in NHL_KINDS], size="wide", dense=True)
         + W.cap(f"Restricted kinds are out: no audit marks them gone. Kind {d(0)} is replaceable: an older version that "
                 "a relay drops is superseded, a stated cause.")
@@ -446,8 +474,8 @@ def nhl_page(prov=None):
                     "below.") if prov else ""
     body = (nhl_head()
             + meaning(NHL_MEANING)
-            + W.lede(OUTSIDE)
-            + note + nhl_form() + figs + W.grid(chart, kinds)
+            + W.say(OUTSIDE)
+            + nhl_form() + note + figs + W.grid(chart, kinds)
             + cite("no-holder-left", "2026-06..2026-11, kinds 1", recorded or "events with a holder",
                    "no-holder-left --since 2026-06 --until 2026-11 --kinds 1", False))
     return page("stats-no-holder-left-provenance.html" if prov else "stats-no-holder-left.html", "/stats/no-holder-left",
@@ -479,9 +507,10 @@ SA = sorted([("wss://relay.damus.io", 7, 1_102_881, 4_402, 11, 1_054_220, None),
              ("wss://nostr.mom", 1, 58_330, 902, 0, 57_118, None),
              ("wss://relay.damus.io", 0, 40_117, 88, 0, 39_880, None)], key=lambda r: -r[2])
 SA_LIMITED = [("wss://nostr.wine", 1, 61_204, 22_117, 0, 0, "payment_required")]
-# (relay, author hex, kind, expected, days, refused_or_never, removed, audited)
-SA_AUTH = [("wss://relay.primal.net", "c7e1f4a29b03d6e85f1a2b7c9d0e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e", 1, 64, 11, 61, 0, 60),
-           ("wss://relay.nostr.band", "3a9f0c1d2e4b5a6978c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2", 1, 41, 9, 38, 1, 30),
+# (relay, author hex, kind, expected, days, refused_or_never, removed, audited); each author has its npub, for its link
+SA_NPUB = {S.PUBKEY: S.NPUB, **{h: p for p, h in (S.npub_of("selective-absence-a"), S.npub_of("selective-absence-b"))}}
+SA_AUTH = [("wss://relay.primal.net", S.npub_of("selective-absence-a")[1], 1, 64, 11, 61, 0, 60),
+           ("wss://relay.nostr.band", S.npub_of("selective-absence-b")[1], 1, 41, 9, 38, 1, 30),
            ("wss://relay.damus.io", S.PUBKEY, 1, 22, 6, 20, 1, 21)]
 SA_JSON = "/v1/stats/selective-absence?month=2026-11"
 SA_SQL = ("SELECT relay_url, kind, expected, refused_or_never, removed, audited\nFROM bb.selective_absence\n"
@@ -547,8 +576,7 @@ def expected_block():
 def authors_table(rows):
     out = []
     for u, pk, k, exp, days, ron, rm, aud in rows:
-        who = a(f"/authors/{S.NPUB}", W.short(pk)) if pk == S.PUBKEY else W.short(pk)
-        out.append([host(u), who, d(k), of(ron, exp), n(days), removed_cell(rm, aud)])
+        out.append([host(u), a(f"/authors/{SA_NPUB[pk]}", W.short(pk)), d(k), of(ron, exp), n(days), removed_cell(rm, aud)])
     return W.table([C("Relay", "key"), C("Author", "val"), C("Kind", "val", k="kind", r=True),
                     C("Missing, of expected", "num", k="missing"), C("Days", "num", k="distinct days"),
                     C("Removed, of audited", "num", k="removed")], out, size="wide", dense=True)
@@ -557,7 +585,7 @@ def authors_table(rows):
 def sa_form():
     return ST.qform("/stats/selective-absence", [
         W.field("month", "Created in", value="2026-11"),
-        W.field("relay", "Only this", placeholder="wss://relay.damus.io", wide=True),
+        W.field("relay", "Only this", placeholder="wss://relay.damus.io"),     # five fields: one row at 1400 px
         W.field("kinds", "Only these", placeholder="1"),
         W.field("author_share", "Author share, at least", placeholder="0.9"),
         W.field("relay_share", "Relay share, below", placeholder="0.1")])
@@ -588,7 +616,7 @@ def sa_body(rows, limited, auth, extra="", coverage=None):
                 "one failure of one client, so the day count is part of the cell. Each cell has the other explanations "
                 "above."),
         span=12, source=W.src(["bb.selective_absence_author"], json=SA_JSON, sql=SA_AUTH_SQL)) if auth else ""
-    return extra + W.grid(expected_block(), per, lim, cells)
+    return extra + W.grid(per, lim, cells, expected_block())        # the answer first, then what "expected" means
 
 
 def sa_page():
@@ -616,8 +644,7 @@ def sa_list_page():
                           "docker compose restart collect census"])
     rows = "".join(f"<li>{host(u)}</li>" for u in LIST3)
     body = (head("Author-selective absence", SA_JSON, f"created {d(S.MONTH)}", f"of the {n(3)} relays this installation collects")
-            + meaning(SA_MEANING)
-            + explanations_block()
+            + meaning(SA_MEANING)          # no event is expected here, so no missing event needs other explanations
             + sa_form() + note
             + W.block("list", f"The {n(3)} relays this installation collects", f'<ul class="plain">{rows}</ul>'
                       + W.cap("A relay outside the list: not collected."),
@@ -655,7 +682,7 @@ def monitor_page():
                     "installation needs the collect role.",
                     ways=W.MONITOR_WAYS)
     body = (head("No audited holder still has it", NHL_JSON, f"kind {d(1)}, created {d('2026-06')} to {d(S.MONTH)}")
-            .replace(f"complete to {W.day(S.COMPLETE_TO)}", "nothing to count")
+            .replace(f"complete to {W.day(S.COMPLETE_TO)}", "not collected")    # the words of the notice
             + meaning(NHL_MEANING)
             + note)
     return page("stats-analytics-monitor-only.html", "/stats/no-holder-left", "No audited holder still has it", body,
@@ -677,24 +704,42 @@ def v08_questions():
         ("selective-absence", "Author-selective absence", "expected events missing on a relay",
          f"{d(S.MONTH)}: {n(len(SA_AUTH))} author cells pass the thresholds"),
     ]
+    return questions_table(ans)
+
+
+def questions_table(ans):
+    """Questions of a later release on /stats: (slug, name, what it asks, the answer now), as the table of v0.6."""
     rows = [[a(f"/stats/{slug}", name), what, answer, W.day(S.COMPLETE_TO)] for slug, name, what, answer in ans]
     return W.table([C("Question", "key", cls="w"), C("Asks", "words", k=""), C("The answer now", "words", k="answer", br=True),
                     C("Complete to", "time", k="complete to")], rows, size="wide")
 
 
+def index_blocks():
+    """The blocks of /stats at v0.8; a later release adds its own block after them."""
+    return [W.block("questions", "Questions", ST.questions(),
+                    source=W.src(["bb.kind_day", "bb.replication", "bb.active_authors", "bb.deletion", "bb.overlap",
+                                  "bb.delay_first"], words="each answer is a field of its question's document",
+                                 sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nORDER BY tbl;")),
+            W.block("analytics", "What relays give and keep",
+                    v08_questions()
+                    + W.say("Each is answered only on events that the relay was expected to hold or was asked for, "
+                            "each with its denominator. They count what this installation saw; relays outside it "
+                            "may differ."),
+                    source=W.src(["bb.arrival_spread", "bb.id_checks", "bb.deletion_compliance", "bb.no_holder_left",
+                                  "bb.selective_absence_author"], words="each answer is a field of its question's document",
+                                 sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nWHERE tbl IN ('arrival_spread', "
+                                     "'id_checks', 'deletion_compliance',\n  'no_holder_left', 'selective_absence_author')\n"
+                                     "ORDER BY tbl;"))]
+
+
+def index_head():
+    return W.title("Statistics", sub=["one page per question",
+                                      "counts of what this installation saw, among the relays it covered"])
+
+
 def index_page():
-    body = (W.title("Statistics", sub=["one page per question",
-                                       "counts of what this installation saw, among the relays it covered"])
-            + W.block("questions", "Questions", ST.questions(),
-                      source=W.src(["bb.kind_day", "bb.replication", "bb.active_authors", "bb.deletion", "bb.overlap",
-                                    "bb.delay_first"], words="each answer is a field of its question's document"))
-            + W.block("analytics", "What relays give and keep",
-                      v08_questions()
-                      + W.say("Each is answered only on events that the relay was expected to hold or was asked for, "
-                              "each with its denominator. They count what this installation saw; relays outside it may "
-                              "differ."),
-                      source=W.src(["bb.arrival_spread", "bb.id_checks", "bb.deletion_compliance", "bb.no_holder_left",
-                                    "bb.selective_absence_author"], words="each answer is a field of its question's document")))
+    # the tables of questions share one set of column widths (web.css: .grid.qsets), so their edges line up
+    body = index_head() + W.grid(*index_blocks(), cls="qsets")
     return page("stats-v08.html", "/stats", "Statistics", body, state="the questions of v0.8 added")
 
 
@@ -712,7 +757,7 @@ def relay_idc_block():
     rows = [[d(m), *idc_cells(an, ca)] for m, an, ca in R_IDC]
     return W.block(
         "id-checks", "Answers to id checks",
-        W.table(idc_cols(C("Month", "key")), rows, size="wide", dense=True)
+        W.table(idc_cols(C("Month", "key")), rows, form="compare", dense=True)    # months × numbers: as Removals
         + W.cap(f"Two rates, never one; with fewer than {n(20)} classified answers a rate reads “fewer than 20 answers”.")
         + W.more(a("/stats/id-checks", "Answers to id checks of every relay")),
         aside="spot checks of the history sessions", span=12,
@@ -725,11 +770,11 @@ def relay_dc_block():
     rows = [[d(m), d(k), n(t), n(ss), n(sa), n(rm), n(u)] for m, k, t, ss, sa, rm, u in R_DC]
     return W.block(
         "deletion-compliance", "Deletion compliance",
-        W.table(dc_cols(C("Month", "key")), rows, size="mid", dense=True)
+        W.table(dc_cols(C("Month", "key")), rows, form="compare", dense=True)     # months × numbers: as Removals
         + W.cap(f"Targets of requests that reached this relay, by the month of the target. Kind {d(1059)} is restricted: "
                 "its targets stay unknown.")
         + W.more(a("/stats/deletion-compliance", "Deletion compliance of every relay")),
-        aside="latest state", span=6,
+        aside="latest state", span=12,
         source=W.src(["bb.deletion_compliance"], json="/v1/stats/deletion-compliance?relay=wss://relay.damus.io&since=2026-09&until=2026-11",
                      sql="SELECT month, kind, told, still_served, still_announced, removed,\n"
                          "       told - still_served - still_announced - removed AS unknown\nFROM bb.deletion_compliance\n"
@@ -742,7 +787,7 @@ def relay_sa_block():
     cell = (f'<p class="cell-h">One author cell passes the thresholds: {a(f"/authors/{S.NPUB}", W.short(pk))}, <span class="nowrap">kind {d(k)}</span>: '
             f"{of(ron, exp)} expected events missing, never or refused, on {n(days)} distinct days; removed "
             f"{of(rm, aud)} audited.</p>"
-            + explanation_items())
+            + '<p class="cell-h">Other explanations of a missing event:</p>' + explanation_items())
     return W.block(
         "selective-absence", "Selective absence",
         W.table([C("Kind", "key"), C("Expected", "num"), C("Missing, never or refused", "num", k="never or refused"),
@@ -751,7 +796,7 @@ def relay_sa_block():
         + W.cap(f"Stated limits: none. The NIP-11 document of {W.at(NIP11_AT)} states no payment, restricted "
                 "writes, proof of work or size limit.")
         + W.more(a("/stats/selective-absence", "Author-selective absence of every relay")),
-        aside=f"created {d(S.MONTH)}", span=6,
+        aside=f"created {d(S.MONTH)}", span=12,
         source=W.src(["bb.selective_absence", "bb.selective_absence_author"],
                      json="/v1/stats/selective-absence?relay=wss://relay.damus.io&month=2026-11",
                      sql="SELECT kind, expected, refused_or_never, removed, audited\nFROM bb.selective_absence\n"
@@ -762,21 +807,20 @@ def relay_page():
     body = (R.header(S.RELAY, R.damus_facts(), R.JSON, [R.LIMITED, "No alert about this relay."])
             + R.tabs("summary")
             + R.numbers()
-            + W.grid(R.health_block(), R.latest_checks(), R.nip11_block(), R.seen_block(), R.soh_block(), R.removals_block(),
-                     relay_idc_block(), relay_dc_block(), relay_sa_block(), R.history_block(), R.delay_block(),
-                     R.sessions_block()))
+            # the order of relay.html, its NIP-11 block as there; the three blocks of v0.8 come after Removals
+            + W.grid(R.health_block(), R.latest_checks(), R.seen_block(), R.soh_block(), R.history_block(),
+                     R.nip11_block(span=12), R.removals_block(), relay_idc_block(), relay_dc_block(), relay_sa_block(),
+                     R.delay_block(), R.sessions_block()))
     return page("relay-analytics.html", R.BASE, "Relay relay.damus.io", body, place="Relays", json=R.JSON,
                 cli="bigbrotr relay show wss://relay.damus.io", state="the relay page of v0.8, with its three new blocks")
 
 
 # ---------------------------------------------------------------- the charts of these pages
-CHARTS = {f"an-spread-{kb}": {"form": "hbars", "src": ["bb.arrival_spread"], "asof": S.AS_OF,
+CHARTS = {f"an-spread-{kb}": {"form": "hbars", "src": ["bb.arrival_spread"], "asof": S.AS_OF, "src_line": False,
                               "data": {"rows": band_rows(kb), "what": f"Events by arrival spread, band {kb}",
-                                       "above": f"events whose live arrivals on {words} relays spread over this time; "
+                                       # the words of the six charts are said once, in the intro of their group
+                                       "above": f"events by spread across {words} relays; this band's own scale; "
                                                 f"kind 1, created {S.MONTH}",
-                                       "below": "each bucket is twice as wide as the one before it; the first row and "
-                                                "the last two rows hold several buckets. 65,536 ms is 1 min 6 s; "
-                                                "4,194,304 ms is 1 h 9 min 54 s",
                                        "tip": "events", "col_label": "Spread", "col_value": "Events"}}
           for kb, words, *_ in BANDS}
 

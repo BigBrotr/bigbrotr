@@ -30,7 +30,7 @@ REACH_ROW = {r[0]: r for r in S.REACH + S.REACH_TOR}
 MIN_CHECKS = 5
 CLEARNET = dict((x[0], x[1]) for x in S.NETWORKS)["clearnet"]
 MEASURED = CLEARNET - 17                    # the clearnet relays with 5 checks or more in the window
-REACH_DOCS = "/docs/0.10/statistics#relay-reach"
+REACH_DOCS = W.doc("statistics#relay-reach")
 # the `meaning` of the document (api.md#res-stats): the sentence of statistics.md#relay-reach
 REACH_MEANING = ("Two numbers per relay, each from this installation, never combined into one score: availability, the "
                  "reachable time over the judged time, and latency, the median of the census <code>open</code> and "
@@ -43,8 +43,9 @@ def hnum(v):
     return f"{v:,.0f}" if v == int(v) else f"{v:,.1f}"
 
 
-def hours(v):
-    return q(hnum(v), "h")
+def hours(v, dec=None):
+    """dec: the decimals of a column; one form per column, so the points line up (in words: hnum)."""
+    return q(hnum(v) if dec is None else f"{v:,.{dec}f}", "h")
 
 
 def measured(r):
@@ -75,21 +76,28 @@ def latency(ms):
     return q(f"{ms / 1000:.1f}", "s") if ms >= 1000 else q(ms, "ms")
 
 
+# The words of the reach pages: "Availability" and "Open, median" / "Read, median", as in the Reach block of the relay
+# page; the window (30 days) is in the title of the page and of the block. Read as a list, a row has fixed lines: the
+# hours, the checks, the two medians, the latency values (a br cell takes its own line).
 REACH_COLS = [C("Relay", "key"), C("Availability", "num", r=True), C("Judged", "num", k="judged"),
-              C("Unknown", "num", k="unknown"), C("Refused", "num", k="refused"), C("Checks", "num", k="checks"),
-              C("Open p50", "num", k="open p50", br=True), C("Read p50", "num", k="read p50"),
-              C("Values", "num", k="values")]
+              C("Unknown", "num", k="unknown"), C("Refused", "num", k="refused"), C("Checks", "num", k="checks", br=True),
+              C("Open, median", "num", k="open, median"), C("Read, median", "num", k="read, median"),
+              C("Latency values", "num", k="latency values", br=True)]
 
 
 def reach_rows(rows):
     out = []
+    # one form per column: one decimal in every cell of a column where one value has a half hour
+    dec = [int(any(v != int(v) for v in vals)) for vals in zip(*[(r[1] + r[2], r[3], r[4]) for r in rows])] or [0, 0, 0]
     for r in rows:
         url, reach, unreach, unk, refused, checks, open_ms, read_ms, values = r
         cdn = (S.ROW.get(url) or {}).get("cdn")
         # "edge" stands before the number, as in the RTT column of the relay list: the numbers stay aligned
         edge = f'<span class="muted words" title="the time to the edge of {W.esc(cdn)}, not to the relay">edge</span> ' if cdn else ""
-        out.append([RS.relay_cell(url), share(r), hours(reach + unreach), hours(unk), hours(refused), n(checks),
-                    edge + latency(open_ms), latency(read_ms), n(values)])
+        opened = f'<span class="nowrap">{edge}{latency(open_ms)}</span>' if cdn else latency(open_ms)
+        out.append([RS.relay_cell(url), share(r), hours(reach + unreach, dec[0]), hours(unk, dec[1]),
+                    hours(refused, dec[2]), n(checks),
+                    opened, latency(read_ms), n(values)])
     return out
 
 
@@ -99,8 +107,8 @@ def reach_form(network="clearnet"):
         W.field("days", "Last closed", value="30"),
         W.field("min_checks", "Fewest checks", value=str(MIN_CHECKS), hint="fewer: “not measured”"),
         f'<input type="hidden" name="network" value="{network}">'],
-        note="No <code>as_of</code>: relay reach keeps only its last state, one row per relay and day. How it is "
-             f'computed: <a href="{REACH_DOCS}">statistics, relay-reach</a>.')
+        note="No <code>as_of</code>: relay reach keeps only its last state, one row per relay and day. "
+             f'<a href="{REACH_DOCS}">How it is computed</a>.')
 
 
 def network_filter(current="clearnet"):
@@ -132,7 +140,9 @@ def reach_cap(rows):
     """The words under the table: how to read each column. A sentence about refused time or a CDN edge comes only
     when a row of the table has one."""
     refusing = [r for r in rows if r[4] and S.ROW.get(r[0], {}).get("refuses_since")]
-    refused = (" (" + ", ".join(f"{W.relay(r[0])} since {W.day(S.ROW[r[0]]['refuses_since'])}" for r in refusing) + ")"
+    # the bracket stays with the address it opens: a line never ends on "("
+    refused = (" " + ", ".join(f'<span class="nowrap">{"(" if i == 0 else ""}{W.relay(r[0])}</span> since '
+                               f"{W.day(S.ROW[r[0]]['refuses_since'])}" for i, r in enumerate(refusing)) + ")"
                if refusing else "")
     edge = (" Edge: a relay behind a CDN answers from the edge of the CDN."
             if any((S.ROW.get(r[0]) or {}).get("cdn") for r in rows) else "")
@@ -140,9 +150,9 @@ def reach_cap(rows):
                  f"<code>unknown</code>, before the first health, a round with status <code>unknown</code>, or no census "
                  f"round (on {W.day('2026-11-21')} the census did not run). Refused: the latest round said the relay "
                  f"refused this installation{refused}; never unreachable. Unknown and refused time stay out of the share. "
-                 f"Under {d(MIN_CHECKS)} checks the share reads “not measured”, never 0, and the relay comes last. Open "
-                 f"and read p50 compare only inside one network: a Tor circuit adds seconds that say nothing about the "
-                 f"relay.{edge}")
+                 f"Under {d(MIN_CHECKS)} checks the share reads “not measured”, never 0, and the relay comes last. The "
+                 f"open and read medians take the latency values of the window and compare only inside one network: a "
+                 f"Tor circuit adds seconds that say nothing about the relay.{edge}")
 
 
 def reach_page():
@@ -155,9 +165,9 @@ def reach_page():
             + reach_form() + network_filter()
             + W.block("clearnet", f'Clearnet relays <span class="n">{n(CLEARNET)}</span>',
                       W.table(REACH_COLS, reach_rows(rows), size="wide", dense=True)
-                      + reach_cap(rows)
                       + W.pager(f"1–{len(rows)} of {n(CLEARNET)}{SEP}sorted by availability, then relay; not measured last",
-                                f"/stats/relay-reach?network=clearnet&cursor={cursor}"),
+                                f"/stats/relay-reach?network=clearnet&cursor={cursor}")
+                      + reach_cap(rows),
                       aside=f"{n(MEASURED)} measured{SEP}{n(CLEARNET - MEASURED)} with fewer than {d(MIN_CHECKS)} checks",
                       source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql()))
             + reach_cite(f"relays measured {MEASURED:,} of {CLEARNET:,} collected (clearnet)"))
@@ -191,7 +201,7 @@ def reach_census_off_page():
                        f"{CENSUS_OFF} There is no health over time and no open or read time to take a median of. The "
                        f"collection data stay on the {a('/relays', 'relay pages')}.",
                        ways=CENSUS_WAYS)
-            + W.block("clearnet", "Clearnet relays",
+            + W.block("relays", "Relays",
                       W.say(W.unknown("not measured by this installation") + ": the census is off, so the view has no row."),
                       source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql())))
     return W.Page("stats-relay-reach-census-off.html", "/stats/relay-reach", "Relay reach", body, place="Statistics",
@@ -200,8 +210,10 @@ def reach_census_off_page():
 
 # ---------------------------------------------------------------- reach on the relay list
 # one column more than the relay list in the same 1,112 px of block: the software and the NIPs take two lines (a <br>
-# that the list form drops; the dot between them shows only there), and so does "edge" over its time
-REACH_LIST_COLS = (RS.COLS[:2] + [C("Reach<br>30 d", "num", k="reach 30 d")] + RS.COLS[2:-1]
+# that the list form drops; the dot between them shows only there); "edge 31 ms" stays on one line, as in the relay list
+# the column sorts by availability (web.md:200): its head is the sort link, as "Unexplained" is
+REACH_LIST_COLS = (RS.COLS[:2] + [C(a(RS.SORT_UNEXPLAINED.replace("unexplained_share", "availability"), "Reach<br>30 d"),
+                                    "num", k="reach 30 d")] + RS.COLS[2:-1]
                    + [C("Software,<br>NIPs declared (tested)", "words", k="software")])
 
 
@@ -210,8 +222,10 @@ def rtt_reach(r, x):
     inside another hides the outer one."""
     facts = (["no ok open check in 24 h"] if r["rtt"] is None else []) + (
         [f"the time to the edge of {r['cdn']}, not to the relay"] if r["cdn"] else []) + (
-        [f"open, median of 30 d: {x[6]:,} ms of {x[8]:,} values"] if x and measured(x) else [])
-    plain = re.sub(r' title="[^"]*"', "", RS.rtt_cell(r)).replace("edge</span> ", "edge</span> <br>")
+        [f"open, median 30 d: {x[6]:,} ms of {x[8]:,} latency values"] if x and measured(x) else [])
+    plain = re.sub(r' title="[^"]*"', "", RS.rtt_cell(r))
+    if r["cdn"]:
+        plain = f'<span class="nowrap">{plain}</span>'
     return f'<span title="{W.esc("; ".join(facts))}">{plain}</span>' if facts else plain
 
 
@@ -239,13 +253,13 @@ def relays_reach_page():
             + RS.counts_line()
             + W.block("list", f'Collected relays <span class="n">{n(RS.MATCH)}</span>',
                       RS.match_line(RS.MATCH, f"/v1/relays?{query}&format=csv") + reach_list_table()
+                      + W.pager(f"1–{len(S.RELAY_ROWS)} of {n(RS.MATCH)}{SEP}sorted by seen 30 d, then URL",
+                                f"/relays?{query}&cursor={RS.LAST_CURSOR}")
                       + RS.heads_note()
                       + W.cap(f"Reach 30 d: the availability of {a('/stats/relay-reach', 'relay reach')}, from this "
                               "installation; its title gives the judged and unknown hours. The title of the RTT cell gives "
                               "the open median of the same 30 days. The column sorts by availability; latency sorts only "
-                              "inside one network filter. No column combines the two.")
-                      + W.pager(f"1–{len(S.RELAY_ROWS)} of {n(RS.MATCH)}{SEP}sorted by seen 30 d, then URL",
-                                f"/relays?{query}&cursor={RS.LAST_CURSOR}"),
+                              "inside one network filter. No column combines the two."),
                       aside="each word from this installation", source=src))
     return W.Page("relays-reach.html", "/relays", "Relays", body, place="Relays", json=f"/v1/relays?{query}",
                   cli="bigbrotr relay list --state active --network clearnet,tor --sort events_30d",
@@ -256,17 +270,20 @@ def relays_reach_page():
 def reach_block(url=S.RELAY):
     url_, reach, unreach, unk, refused, checks, open_ms, read_ms, values = REACH_ROW[url]
     judged = reach + unreach
-    parts = [(reach, "ok", "reachable"), (unreach, "err", "unreachable"), (unk, "unknown", "unknown"),
-             (refused, "none", "refused")]
-    meter = "".join(f'<i class="{c}" style="flex:{v} 1 0" title="{w} {v:,.1f} h"></i>' for v, c, w in parts if v)
-    key = ('<p class="chart-key meter-key">'
-           + "".join(f'<span class="kp"><i class="sw {c}"></i>{w} {hours(v)}</span>' for v, c, w in parts) + "</p>")
+    # the vocabulary of every meter (base.css, the coverage meter of the home page): solid for what was seen, an
+    # outline for "looked, nothing there" (unreachable), the hatch for what was not judged (unknown, refused); the key
+    # is in words, and names the refused hours apart
+    parts = [(reach, "ok", "reachable"), (unreach, "none", "unreachable"), (unk, "unknown", "unknown"),
+             (refused, "unknown", "refused")]
+    meter = "".join(f'<i class="{c}" style="flex:{v} 1 0" title="{w} {hnum(v)} h"></i>' for v, c, w in parts if v)
+    label = ", ".join(f"{w} {hnum(v)} h" for v, _, w in parts)
     body = (W.figs([("Availability", W.pct(reach / judged), f"of {hours(judged)} judged{SEP}{hours(unk)} unknown"),
-                    ("Open, median", latency(open_ms), f"of {n(values)} values"),
-                    ("Read, median", latency(read_ms), f"of {n(values)} values")], "Reach in short")
-            + f'<div class="meter reach" role="img" aria-label="The 720 hours of the window: reachable, unreachable, '
-              f'unknown, refused">{meter}</div>' + key
-            + W.say(f"Two numbers from this installation, never one score. The open and read medians compare only with "
+                    ("Open, median", latency(open_ms), f"of {n(values)} latency values"),
+                    ("Read, median", latency(read_ms), f"of {n(values)} latency values")], "Reach in short")
+            + f'<div class="meter reach" role="img" aria-label="The 720 hours of the window: {label}">{meter}</div>'
+            + W.say(f"Solid: {hours(reach)} reachable. Outline: {hours(unreach)} unreachable. Hatched, not judged: "
+                    f"{hours(unk)} unknown{SEP}{hours(refused)} refused. The parts add up to the 720 hours of the window. "
+                    f"Two numbers from this installation, never one score. The open and read medians compare only with "
                     f"other clearnet relays. {n(checks)} census checks in the window; on {W.day('2026-11-21')} the census "
                     "did not run."))
     return W.block("reach", "Reach, 30 days", body,
@@ -338,9 +355,12 @@ def zap_rows():
     return rows
 
 
-ZAP_COLS = [C("Receiver", "key"), C("Receipts", "num", r=True), C("Sum", "num", k="sum", br=True),
-            C("Median", "num", k="median"), C("Self", "num", k="self"), C("Receiver-signed", "num", k="receiver-signed"),
-            C("Implausible", "num", k="implausible", br=True), C("Invalid", "num", k="invalid"),
+# Read as a list, a row has fixed lines: the sum and its median; self; receiver-signed; implausible, invalid and
+# repeated (a br cell takes its own line: a class with its sats does not share a line at 390 px)
+ZAP_COLS = [C("Receiver", "key"), C("Receipts", "num", r=True), C("Sum", "num", k="sum"),
+            C("Median", "num", k="median"), C("Self", "num", k="self", br=True),
+            C("Receiver-signed", "num", k="receiver-signed", br=True),
+            C("Implausible", "num", k="implausible"), C("Invalid", "num", k="invalid"),
             C("Repeated", "num", k="repeated")]
 ZAPS_SQL = ("SELECT target, receipts, msat, msat_median, self_n, self_msat, recv_n, recv_msat,\n"
             "       implausible, invalid, repeated\nFROM bb.zap_month\n"
@@ -348,8 +368,9 @@ ZAPS_SQL = ("SELECT target, receipts, msat, msat_median, self_n, self_msat, recv
 
 
 def zaps_head():
-    return (W.title("Receipt amounts (unverified)", json=ZAPS_JSON,
-                    sub=[a("/stats", "Statistics"), f"complete to {W.day(S.COMPLETE_TO)}"])
+    """The title and its facts, what it counts, then the claim: the order of every statistics page."""
+    return (ST.head("Receipt amounts (unverified)", ZAPS_JSON, f"created {d(S.MONTH)}")
+            + AN.meaning(ZAP_MEANING)
             + W.say("A receipt is a claim of its publisher: BigBrotr does not ask the receiver's LNURL server and does not "
                     "check the signature of the zap request inside it.", ).replace('class="say"', 'class="say claim"', 1))
 
@@ -357,7 +378,7 @@ def zaps_head():
 def zaps_page():
     # zap_month keeps ins in its key, so as_of is exact (api.md#cut); the target is the filter row under the form
     form = ST.qform("/stats/zaps", [
-        W.field("month", "Only one month", value=S.MONTH),
+        W.field("month", "Created in", value=S.MONTH),
         W.field("since", "Created from", placeholder="YYYY-MM"),
         W.field("until", "Created to", placeholder="YYYY-MM"),
         ST.as_of_field(),
@@ -370,18 +391,17 @@ def zaps_page():
     body = (zaps_head()
             + W.lede(f"<b>{W.pct(TOP10)} of these receipts were signed by {n(10)} servers.</b> The sums say more about "
                      "those servers than about the network.")
-            + AN.meaning(ZAP_MEANING)
             + form + tt
             + W.block("receivers", f"Receivers, {d(S.MONTH)}",
                       W.table(ZAP_COLS, zap_rows(), size="wide", dense=True)
+                      + W.pager(f"1–{len(ZAPS)} of {n(84_118)} receivers{SEP}sorted by receipts, then key",
+                                f"/stats/zaps?month=2026-11&target_type=p&cursor={cursor}")
                       + W.cap(f"Sum and median count only the receipts that pass every check and fall in no class below; "
                               f"the median is beside every sum. Self: the stated sender is the receiver. Receiver-signed: "
                               f"the receiver signed the claim of its own income. Implausible: an invoice above "
                               f"{q('1,000,000', 'sats')}, in no sum. Invalid: no valid amount, or a zap request that does not "
                               "match the receipt. Repeated: an invoice counted before. Amounts in sats; the document gives "
-                              "msat.")
-                      + W.pager(f"1–{len(ZAPS)} of {n(84_118)} receivers{SEP}sorted by receipts, then key",
-                                f"/stats/zaps?month=2026-11&target_type=p&cursor={cursor}"),
+                              "msat."),
                       aside=f'<code>"verified": false</code>{SEP}by <code>created_at</code> month of the receipt',
                       source=W.src(["bb.zap_month", "bb.zap_signer_month"], json=ZAPS_JSON, sql=ZAPS_SQL))
             + ST.cite("zaps", "2026-11, target_type p",
@@ -392,7 +412,7 @@ def zaps_page():
 
 
 def zaps_skip_page():
-    body = (zaps_head() + AN.meaning(ZAP_MEANING)
+    body = (zaps_head()
             + W.notice("note", f"Kind {d(9735)} is not collected by this installation (level <code>skip</code>)",
                        "Zap receipts are not stored, so there is no amount to count. Receipt amounts need kind "
                        f"{d(9735)} at <code>lean</code> or <code>full</code>: the amount and the zap request are in its "
@@ -416,6 +436,12 @@ COUNTS = {"followers": 1873, "muted_by": 12, "reports_recd": 3, "reports_sent": 
 AUTHOR_SCORE, AUTHOR_POSITION = 3.1e-6, 20_518         # rank 25 by the scale of the run (statistics.md#rank)
 RANK_SQL = (f"SELECT position, rank, score, followers\nFROM bb.rank\nWHERE run = {RK.RUN['run']} "
             f"AND pubkey = unhex('{S.PUBKEY}');\n\n" + RK.SQL_RUN)
+# the measured counts (api.md#res-author): they exist with no rank too; with no run, followers come from the follows
+COUNTS_SQL = (f"SELECT posts, replies, reactions_recd, reports_recd, reports_sent, first_ca, as_of\nFROM bb.author_counts\n"
+              f"WHERE pubkey = unhex('{S.PUBKEY}');\n\nSELECT count() AS muted_by\nFROM bb.mutes\n"
+              f"WHERE dst = unhex('{S.PUBKEY}');")
+FOLLOWERS_SQL = (f"SELECT count() AS followers\nFROM bb.follow_span\nWHERE target = unhex('{S.PUBKEY}')\n"
+                 "  AND t_to = 18446744073709551615;")
 
 
 def counts_part(cut):
@@ -434,7 +460,7 @@ def counts_part(cut):
 
 
 def rank_part():
-    return ('<h3 class="sub-h">Rank</h3>'
+    return (f'<h3 class="sub-h">Rank of run {d(RK.RUN["run"])}</h3>'
             + RK.key_figs(AUTHOR_SCORE, AUTHOR_POSITION, "Rank of the newest converged run")
             + RK.run_line()
             + W.say("<b>An opinion from the point of view of these seeds.</b> The rank says how close this key is to the "
@@ -442,17 +468,24 @@ def rank_part():
                     f"See {a('/rank', 'the ranking of run ' + d(RK.RUN['run']))}."))
 
 
-def rank_absent(st, rank_state):
-    """No rank: the state in the one form of routes/rank.py, then what the document says (api.md#res-author)."""
+def rank_absent(rank_state):
+    """No rank on a page that answers 200: one unknown line in the words of web.md#author, what the document says
+    (api.md#res-author), and a link to /rank, which keeps the full notice with its ways forward."""
     return ('<h3 class="sub-h">Rank</h3>'
-            + RK.state(st, f"<code>rank</code> <code>null</code>{SEP}<code>rank_state</code> "
-                           f"<code>\"{rank_state}\"</code>{SEP}the counts stay"))
+            + W.say(f"{W.unknown(RK.ABSENT[rank_state])}. The reason and the ways forward are on "
+                    f"{a('/rank', 'the ranking page')}.")
+            + W.cap(f"<code>rank</code> <code>null</code>{SEP}<code>rank_state</code> "
+                    f"<code>\"{rank_state}\"</code>{SEP}the counts stay"))
 
 
 def rank_block(rank_html, cut="run"):
+    # a page with no rank cites only the views that hold its counts
+    views, sql = ((["bb.author_counts", "bb.mutes", "bb.rank", "bb.rank_runs"], COUNTS_SQL + "\n\n" + RANK_SQL)
+                  if cut == "run" else
+                  (["bb.author_counts", "bb.mutes", "bb.follow_span"], COUNTS_SQL + "\n\n" + FOLLOWERS_SQL))
     return W.block("rank", "Rank and counts", counts_part(cut) + rank_html,
                    aside="measured counts first; the rank is an opinion of the seeds", span=12,
-                   source=W.src(["bb.author_counts", "bb.mutes", "bb.rank", "bb.rank_runs"], json=AU.JSON, sql=RANK_SQL))
+                   source=W.src(views, json=AU.JSON, sql=sql))
 
 
 def follows_block():
@@ -490,15 +523,38 @@ def author_rank_page():
 
 def author_no_seeds_page():
     return author_with(
-        rank_absent(RK.NO_SEEDS, "no seeds"), "day", "author-rank-no-seeds.html", "no seeds: the counts stay, no rank")
+        rank_absent("no seeds"), "day", "author-rank-no-seeds.html", "no seeds: the counts stay, no rank")
 
 
 def author_over_bound_page():
     return author_with(
-        rank_absent(RK.OVER_STATE, "over the memory bound"), "day", "author-rank-over-bound.html",
+        rank_absent("over the memory bound"), "day", "author-rank-over-bound.html",
         "the follow graph over the memory bound: the counts stay, no rank")
 
 
+# ---------------------------------------------------------------- the questions at v0.10 on /stats
+def v010_questions():
+    top = reach_order(S.REACH)[0]
+    return [("relay-reach", "Relay reach", "availability and open time per relay, from this installation",
+             f"30 days, clearnet: {n(MEASURED)} relays measured; the most available {AN.host(top[0])} {share(top)}"),
+            ("zaps", "Receipt amounts (unverified)", "the amounts that zap receipts state",
+             f"{d(S.MONTH)}: {W.pct(TOP10)} of the receipts signed by {n(10)} servers")]
+
+
+def index_page():
+    """/stats at v0.10: the blocks of v0.8, then the questions of v0.10 (web.md:74). /rank is a place of its own."""
+    block = W.block("v010", "Reach and receipts",
+                    AN.questions_table(v010_questions())
+                    + W.say("Reach is measured from this installation only. Receipt amounts are claims of their "
+                            "publishers, not payments."),
+                    source=W.src(["bb.relay_reach(days)", "bb.zap_month"], words="each answer is a field of its question's document",
+                                 sql="SELECT tbl, done_ins, state\nFROM bb.derived_state\nWHERE tbl IN ('relay_reach', "
+                                     "'zap_month')\nORDER BY tbl;"))
+    body = AN.index_head() + W.grid(*AN.index_blocks(), block, cls="qsets")
+    return W.Page("stats-v010.html", "/stats", "Statistics", body, place="Statistics",
+                  state="the questions of v0.10 added")
+
+
 def pages():
-    return [reach_page(), reach_list_page(), reach_census_off_page(), relays_reach_page(), relay_reach_page(),
+    return [index_page(), reach_page(), reach_list_page(), reach_census_off_page(), relays_reach_page(), relay_reach_page(),
             zaps_page(), zaps_skip_page(), author_rank_page(), author_no_seeds_page(), author_over_bound_page()]

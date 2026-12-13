@@ -158,7 +158,7 @@ The pages are real HTML documents in `product/`. The page `web.html` shows them 
 - **States.** A lens and the value; colour is an extra. A zero is `0`. Unknown is a word with its reason. A dash means "cannot exist". A period that was not recorded is a hatched row in the table, never an empty list.
 - **Cut by a link, never by a script.** "Show all 12 relays" is a URL with a twin in `/v1`. The row named by the URL is selected with CSS `:target`.
 - **Content from strangers** is escaped text in mono with its line breaks. Each line takes the direction of its first strong letter. A script that the two faces do not hold falls to a font of the reader's system: it is the one place where that may happen. URLs in it are text, not links. No image is loaded. Invisible and control characters show their code.
-- **Errors are pages.** Error, not found, the first start and "provenance was off" are designed: what happened, what still works, as of when, the next step as commands, the HTTP status and the problem type of the JSON twin. "Not in this record" (404) is not "the index is incomplete" (503) and not "not an id" (400).
+- **Errors are pages.** Error, not found, the first start and "provenance was off" are designed: what happened, what still works, as of when, the next step as commands, the HTTP status and the problem type of the JSON twin. "Not in this record" (404) is not "the index is incomplete" (503) and not "not an id" (400). An error has two forms, chosen by what fails. When the whole route fails (not found, a bad id, a refused login, a store that does not answer), the page is the head of the route and the problem: the notice, the ways forward, the HTTP line. When one part of a route fails and the rest still answers (a field of a form, a block whose data is not there yet, a run over the memory bound), the page keeps its blocks and the notice stands in the place of the part that failed.
 - **The operator view** reads PostgreSQL, so it answers when ClickHouse is down, and it says which figures are unknown then.
 - **Documents and API.** A name is in mono, exactly as a person types it, and links to its entry. The API reference is made from `/openapi.json`. `/v1` always answers JSON; the page for people has its own address. JSON has one form: `format` first, 2-space indent, `as_of_ms` last, `null` for unknown.
 - **Sizes.** The product stylesheet is about 101 KB (about 24 KB compressed): tokens, base, signs, charts, web and documents in one file, and a product page links nothing else. Every rule for the document pages is under the class `docs`. The six font files are 111 KB.
@@ -340,12 +340,22 @@ Open points of the product pages. Reviewers rated them "could": taste or polish,
 - `stats-replication`, `stats-delay`: the order of the By kind rows is not explained, and the selected kind is not marked.
 - `stats-delay` at 390 px: "the rest" stays on the events line where the other rows wrap.
 - Forms of the statistics: legends write the parameter in brackets ("One row per (period)"), labels do not.
+- Forms of the statistics: a hint under one field sets the height of the whole row, so Show starts 40 to 60 px under the last field (`stats-relay-reach`, `stats-zaps`, `stats-arrival-spread`).
+- `stats-arrival-spread`: each row of a band chart joins two buckets of the table, so the chart is coarser than the table under it.
+- `stats-no-holder-left`: one count in two forms ("15.1 M" in the figure, the exact count in the table).
+- `relays-reach` at 1,100 to 1,400 px: an onion address takes four lines in the Relay column; a long host could be shortened in the middle, with the full address in the title (a spec gap).
+- `stats-relay-reach`, `relay-reach`: the median columns do not repeat "30 d"; the window is in the title of the page and of the block.
+- `rank-from`: the block "From another key" holds only the form and has no source line.
+- `search`: "results 1 to 6" has no total, because the answer gives none (a spec gap).
+- Every page: a JSON link is named "JSON" alone, so a list of the links of a page shows several links with one name; the bar's places, the filters and the pager say where they go only by their words.
+- Every page: some facts are only in a `title` (the health rules, the judged hours of a share), which a touch screen and a keyboard do not show.
+- Every page: a notice title is bold text, not a heading, so it is not in the outline.
 
 What is not verified:
 
 - No product code exists. Every command, answer, page and query is designed, not run. The SQL in source lines was never executed.
 - Chromium is the engine of the design. The rendered checks also pass in Firefox, and Firefox and WebKit (the builds of the pinned package, on Linux) draw every page with no sideways scroll at five widths. Safari and the browsers of real devices are not tested; the charts place SVG parts with CSS `calc()`.
-- Print rules exist; no page was printed. No screen reader was used. Keyboard order was read from the HTML, not tested by a person.
+- Print rules exist; no page was printed. axe-core ran on every page in both schemes. A script walked the keyboard order and the visible focus, and read the pages at 200 % zoom, on one page of each template. No screen reader was used, and no person tested the keyboard order.
 - Terminal colours are measured on the published default values of six themes, typed in by hand; faint is modelled as an even mix. No real terminal with wide "ambiguous" characters (some CJK setups) was tried.
 - The small cuts of the mark are rasterised with cairo, not with a browser.
 - The contrast figures use the WCAG 2 formula on flat colours. Text on the hatch always sits on a solid ground, so the hatch itself is not measured as a ground.

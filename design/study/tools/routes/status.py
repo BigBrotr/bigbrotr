@@ -148,7 +148,7 @@ def lag_block(mode="ok"):
     if mode == "down":
         na = '<span class="na">–</span>'
         rows = [["socket → admitted", q("0.03", "s"), "check and dedupe of each copy", na],
-                ["admitted → epoch closed", q("2.0", "s"), f"about the epoch: one write each {q(2, 's')}", na],
+                ["admitted → epoch closed", q("2.00", "s"), f"about the epoch: one write each {q(2, 's')}", na],
                 ["epoch → chain acknowledged", unk(), "the engine wrote the epoch",
                  f"none since {t('10:36:39')}; one epoch waits; reading paused"],
                 ["acknowledged → derived", unk(), "the read indexes have the rows", f"last at {t('10:36:39')}"],
@@ -156,10 +156,10 @@ def lag_block(mode="ok"):
                  f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}", "firing"]]
     else:
         rows = [["socket → admitted", q("0.03", "s"), "check and dedupe of each copy"],
-                ["admitted → epoch closed", q("2.0", "s"), f"about the epoch: one write each {q(2, 's')}"],
+                ["admitted → epoch closed", q("2.00", "s"), f"about the epoch: one write each {q(2, 's')}"],
                 ["epoch → chain acknowledged", q("0.31", "s"), f"the engine wrote the epoch; {d('16')} % of the epoch"],
-                ["acknowledged → derived", q("0.9", "s"), "the read indexes have the rows"],
-                ["<b>receive → queryable, p95</b>", f"<b>{q('3.4', 's')}</b>",
+                ["acknowledged → derived", q("0.90", "s"), "the read indexes have the rows"],
+                ["<b>receive → queryable, p95</b>", f"<b>{q("3.40", "s")}</b>",
                  f"<code>LiveLagHigh</code> above {q(5, 's')} for {q(5, 'min')}"]]
     cols = [W.C("Stage", "words"), W.C("Seconds", "num", r=True), W.C("What it is", "words", br=True)]
     if mode == "down":

@@ -32,8 +32,7 @@ def short_link(eid):
 
 
 def author_cell(npub=S.NPUB, name=S.NAME):
-    return a(f"/authors/{npub}", f'<span class="d" title="{npub}">{npub[:17]}…{npub[-7:]}</span>') + (
-        f" <span class=\"muted\">{W.esc(name)}</span>" if name else "")
+    return W.key_cell(npub, name)
 
 
 KIND_NAME = S.KIND_NAME
@@ -65,7 +64,8 @@ def content_cell(text, level):
     if not text:                                   # a relay list or a deletion request: the data is in the tags
         return '<span class="muted">empty: the data is in the tags</span>'
     cut = text if len(text) <= 140 else text[:138].rsplit(" ", 1)[0] + " …"
-    return f'<span class="stranger" data-check-skip="record">{W.esc(cut)}</span>'     # content from strangers: mono, as on the event page
+    # content from strangers: mono, as on the event page; a dot in it is their character, not our separator
+    return f'<span class="stranger" data-check-skip="record dots">{W.esc(cut)}</span>'
 
 
 def kind_cell(kind):

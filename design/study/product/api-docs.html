@@ -29,16 +29,16 @@
   <ul class="inline pagefacts">
     <li>BigBrotr <span class="d">0.6.0</span></li>
     <li>OpenAPI <span class="d">3.1</span></li>
-    <li><span class="d">22</span> resources</li>
+    <li><span class="d">19</span> resources</li>
     <li>error types: <a href="api-problems.html"><code>/docs/problems</code></a></li>
   </ul>
 </header>
 
 <details class="side aidx">
-  <summary><span><b>Paths</b> <span class="where">22 resources in 5 groups</span></span><span class="open"></span></summary>
+  <summary><span><b>Paths</b> <span class="where">19 resources in 5 groups</span></span><span class="open"></span></summary>
   <nav aria-label="Paths" class="cols">
     <div>
-      <h2>Basics</h2>
+      <p class="grp">Basics</p>
       <ul>
         <li><a class="w" href="#basics" aria-current="location">Address, answers, null, units</a></li>
         <li><a class="w" href="#versions">Versions</a></li>
@@ -46,31 +46,31 @@
       </ul>
     </div>
     <div>
-      <h2>Installation</h2>
+      <p class="grp">Installation</p>
       <ul>
         <li><a href="#ep-get-v1-meta"><span class="m">GET</span><span class="p">/v1/meta</span></a></li><li><a href="#ep-get-v1-status"><span class="m">GET</span><span class="p">/v1/status</span></a></li><li><a href="#ep-get-v1-config"><span class="m">GET</span><span class="p">/v1/config</span></a></li>
       </ul>
     </div>
     <div>
-      <h2>Events</h2>
+      <p class="grp">Events</p>
       <ul>
         <li><a href="#ep-get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li><li><a href="#ep-get-v1-events-id-sightings"><span class="m">GET</span><span class="p">/v1/events/{id}/sightings</span></a></li><li><a href="#ep-get-v1-events"><span class="m">GET</span><span class="p">/v1/events?…</span></a></li><li><a href="#ep-post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li><li><a href="#ep-get-v1-count"><span class="m">GET</span><span class="p">/v1/count?…</span></a></li>
       </ul>
     </div>
     <div>
-      <h2>Relays</h2>
+      <p class="grp">Relays</p>
       <ul>
         <li><a href="#ep-get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays?…</span></a></li><li><a href="#ep-get-v1-relays-counts-by"><span class="m">GET</span><span class="p">/v1/relays/counts?by=…</span></a></li><li><a href="#ep-get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/{relay}</span></a></li><li><a href="#ep-get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/sessions</span></a></li><li><a href="#ep-get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/checks</span></a></li><li><a href="#ep-get-v1-relays-relay-docs"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/docs</span></a></li>
       </ul>
     </div>
     <div>
-      <h2>Coverage, authors, statistics, rank</h2>
+      <p class="grp">Coverage, authors, statistics</p>
       <ul>
-        <li><a href="#ep-get-v1-coverage"><span class="m">GET</span><span class="p">/v1/coverage?…</span></a></li><li><a href="#ep-get-v1-authors-pubkey"><span class="m">GET</span><span class="p">/v1/authors/{pubkey}</span></a></li><li><a href="#ep-get-v1-stats-events"><span class="m">GET</span><span class="p">/v1/stats/events</span></a></li><li><a href="#ep-get-v1-stats-arrival-spread"><span class="m">GET</span><span class="p">/v1/stats/arrival-spread</span></a></li><li><a href="#ep-get-v1-stats-relay-reach"><span class="m">GET</span><span class="p">/v1/stats/relay-reach</span></a></li><li><a href="#ep-get-v1-rank"><span class="m">GET</span><span class="p">/v1/rank?…</span></a></li>
+        <li><a href="#ep-get-v1-coverage"><span class="m">GET</span><span class="p">/v1/coverage?…</span></a></li><li><a href="#ep-get-v1-authors-pubkey"><span class="m">GET</span><span class="p">/v1/authors/{pubkey}</span></a></li><li><a href="#ep-get-v1-stats-events"><span class="m">GET</span><span class="p">/v1/stats/events</span></a></li>
       </ul>
     </div>
     <div>
-      <h2>Documents</h2>
+      <p class="grp">Documents</p>
       <ul>
         <li><a href="#ep-get-openapi-json"><span class="m">GET</span><span class="p">/openapi.json</span></a></li><li><a href="#ep-get-docs-problems"><span class="m">GET</span><span class="p">/docs/problems</span></a></li>
       </ul>
@@ -287,25 +287,16 @@
 </section>
 
 <section class="agroup" aria-labelledby="g-read">
-  <h2 id="g-read">Coverage, authors, statistics, rank <span class="n">6</span></h2>
+  <h2 id="g-read">Coverage, authors, statistics <span class="n">3</span></h2>
   <div class="eps">
   <details class="ep" id="ep-get-v1-coverage">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/coverage?…</span></p><p class="say">History coverage of the collected relays, per relay or per month. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
   <details class="ep" id="ep-get-v1-authors-pubkey">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/authors/<var>{pubkey}</var></span></p><p class="say">Current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month; rank with its run and the counts beside it, follows gained and lost. <span class="muted">Data from v0.4; <code>rank</code>, <code>counts</code>, <code>follows_change</code> v0.10.</span></p></summary>
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/authors/<var>{pubkey}</var></span></p><p class="say">Current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
   <details class="ep" id="ep-get-v1-stats-events">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/events</span></p><p class="say">One statistics question. Also: <code>GET /v1/stats/events</code>, <code>/replication</code>, <code>/active-authors</code>, <code>/delay</code>, <code>/deletions</code>, <code>/overlap</code>, <code>/relays/{relay}</code>. <span class="muted">Data from v0.4; <code>delay</code>, <code>arrival_delay</code> and <code>removals</code> v0.5.</span></p></summary>
-  </details>
-  <details class="ep" id="ep-get-v1-stats-arrival-spread">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/arrival-spread</span></p><p class="say">One analytics question. Also: <code>GET /v1/stats/arrival-spread</code>, <code>/id-checks</code>, <code>/deletion-compliance</code>, <code>/no-holder-left</code>, <code>/selective-absence</code>. <span class="muted">Data from v0.8.</span></p></summary>
-  </details>
-  <details class="ep" id="ep-get-v1-stats-relay-reach">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/relay-reach</span></p><p class="say">Relay reach; zap receipt amounts (unverified). Also: <code>GET /v1/stats/relay-reach</code>, <code>/zaps</code>. <span class="muted">Data from v0.10.</span></p></summary>
-  </details>
-  <details class="ep" id="ep-get-v1-rank">
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/rank?…</span></p><p class="say">The keys of the newest converged run, by position, with the run; with <code>from</code>, an estimate from one key by walks. <span class="muted">Data from v0.10.</span></p></summary>
   </details>
   </div>
 </section>

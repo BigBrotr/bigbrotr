@@ -36,7 +36,7 @@
 
 /* the list of pages: section labels, then links; the current page carries the violet rule.
    The words start at the edge of the column; the rule and the soft ground hang 14 px to the left of it. */
-.docs .dnav h2 { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); margin: 0 0 var(--s-1); }
+.docs .dnav .grp { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); margin: 0 0 var(--s-1); }
 .docs .dnav .cols > div + div { margin-top: var(--s-5); }
 .docs .dnav ul { list-style: none; padding: 0; margin: 0 0 0 calc(-1 * (var(--s-3) + 2px)); }
 .docs .dnav li a { display: block; padding: 6px var(--s-2) 6px var(--s-3); color: var(--ink-2); text-decoration: none; border-left: 2px solid transparent; font-size: var(--text-md); line-height: var(--lh-md); }
@@ -194,7 +194,7 @@
 
 /* the index: groups of paths; the method word in mono, the path wraps after a slash where it must.
    Like the list of pages, the words start at the edge of the column. */
-.docs .aidx h2 { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); margin: 0 0 var(--s-1); }
+.docs .aidx .grp { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); margin: 0 0 var(--s-1); }
 .docs .aidx .cols > div + div { margin-top: var(--s-5); }
 .docs .aidx ul { list-style: none; padding: 0; margin: 0 0 0 calc(-1 * (var(--s-3) + 2px)); }
 .docs .aidx li a { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); padding: 3px var(--s-2) 3px var(--s-3); border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); }

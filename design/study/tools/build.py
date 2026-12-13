@@ -387,9 +387,31 @@ def product_rules(text):
         | set(re.findall(r"bigbrotr ([0-9]+\.[0-9]+\.[0-9]+) ·", text))
     if len(versions) != 1:
         problems.append(f"the page names the versions {sorted(versions)}: one release per page")
-    # a link goes somewhere
-    if 'href="#"' in text:
-        problems.append('a link to "#": a link names the page or the document it opens')
+    # a cite keeps its program and its command on one line ("./bigbrotr stats arrival-spread")
+    for cite in re.findall(r'<p class="cite-s">(.*?)</p>', text, re.S):
+        if "./bigbrotr" in cite and not re.search(r'<span class="nowrap">\./bigbrotr (?:stats )?[\w-]+', cite):
+            problems.append("a cite breaks inside its command: ./bigbrotr and the command stay in one nowrap span")
+    # the binary serves /docs and /docs/problems; the rest of the documentation is on the site of the page's release
+    for h in re.findall(r'href="(/docs[^"]*)"', text):
+        if h != "/docs" and not h.startswith("/docs/problems"):
+            problems.append(f"a link to {h}, which the binary does not serve: use web.doc()")
+    release = ".".join(sorted(versions)[0].split(".")[:2]) if len(versions) == 1 else None
+    for v in set(re.findall(r'href="https://bigbrotr\.com/docs/([0-9.]+)/', text)):
+        if release and v != release:
+            problems.append(f"a link to the documentation of {v} on a page of {release}")
+    # a link in the head of a table that reads as a list has its twin in the line above it (the head hides there)
+    for m in re.finditer(r'<table class="tbl[^"]*\brows\b[^"]*">.*?</thead>', text, re.S):
+        for h in re.findall(r'<a href="([^"]+)"', m.group(0)):
+            before = text[max(0, m.start() - 600):m.start()]
+            if not any(f'href="{h}"' in q for q in re.findall(r'<p class="lonly[^"]*">.*?</p>', before, re.S)):
+                problems.append(f"a link in a table head with no twin for the list form: {h[:60]}")
+    # an SQL disclosure holds a statement, and its comments name no file of the specification
+    for q in re.findall(r"<summary>SQL</summary><pre>(.*?)</pre>", text, re.S):
+        lines = [x.strip() for x in q.splitlines() if x.strip()]
+        if not any(not x.startswith("--") for x in lines):
+            problems.append("an SQL disclosure with only comments: give the statement, or link its text (src sql_doc)")
+        if re.search(r"\b\w+\.md\b", q):
+            problems.append("an SQL comment names a file of the specification: a visitor cannot open it")
     # a source line gives its SQL, or one reason why there is none
     for s in source_texts(text):
         if s.count("no SQL") > 1:
@@ -442,8 +464,13 @@ def access_rules(text):
         problems.append("not exactly one main landmark")
     if not re.search(r'<a class="skip" href="#main">', body) or 'id="main"' not in body:
         problems.append("no skip link to #main")
+    if 'href="#"' in text:
+        problems.append('a link to "#": a link names the page or the document it opens')
+    levels = [int(h) for h in re.findall(r"<h([1-6])\b", body)]
+    if levels and levels[0] != 1:
+        problems.append(f"the first heading is h{levels[0]}: the h1 comes first, so the outline starts at the page")
     last = 0
-    for lvl in (int(h) for h in re.findall(r"<h([1-6])\b", body)):
+    for lvl in levels:
         if last and lvl > last + 1:
             problems.append(f"a heading h{lvl} after h{last}: a level is skipped")
             break
@@ -633,6 +660,10 @@ def main(check_only):
         hits = sorted(set(literal.findall(body)))
         if hits:
             failures.append(f"{shown(path)}: colour literals {hits[:8]}")
+        raw = path.read_text()
+        if path.suffix == ".css" and (raw.count("/*") != raw.count("*/")
+                                      or re.search(r"/\*(?:(?!\*/).)*?/\*", raw, re.S)):
+            failures.append(f"{shown(path)}: a comment opens before the last one closed: the rules between are lost")
         if path.suffix == ".css" and path.name != "base.css" and fonts.search(body):
             failures.append(f"{shown(path)}: a font name outside tokens.css and base.css")
         if path.suffix == ".css":

@@ -24,30 +24,11 @@
   <h1>Search</h1>
   
 </div>
-<ul class="inline sub"><li><span class="nowrap">NIP-50</span> text search over the content of the stored events</li></ul><form class="ubox search" action="/search" role="search" aria-label="Search the content of events"><label class="sr" for="s-q">Words to search in the content of events</label><input class="field" id="s-q" name="q" type="search" aria-invalid="true" aria-describedby="s-err" placeholder="Words or a &quot;phrase&quot;" spellcheck="false" autocomplete="off"><button class="btn primary">Search</button></form><p class="field-note" id="s-err"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span>Type at least one word. An empty query is refused.</span></p><details class="grammar"><summary>What the box takes</summary><ul class="marks"><li><span class="m">·</span><div><p>Terms are joined by AND: <code class="nowrap">relay overlap</code> finds events that hold both.</p></div></li><li><span class="m">·</span><div><p><code>"…"</code> is a phrase: <code class="nowrap">"relay overlap"</code> finds the two words next to each other, in this order. A word that gives more than one token is a phrase too: <code>e-mail</code>, <code>比特币</code>.</p></div></li><li><span class="m">·</span><div><p>An unknown <code>key:value</code> token is ignored. An empty query is refused.</p></div></li><li><span class="m">·</span><div><p>The <span class="nowrap">analyzer <code>bigbrotr</code> v<span class="d">1</span></span>: Unicode NFKC, then lower case. A token is a run of letters, marks and digits; each Han, Hiragana or Katakana character and each emoji is a token of its own. No stemming and no stop words: <code>relays</code> does not find <code>relay</code>.</p></div></li></ul></details><p class="index-state"><span class="k">text index</span> <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ready</span>&nbsp;· <span class="nowrap">analyzer <code>bigbrotr</code> v<span class="d">1</span></span>&nbsp;· every stored event of a kind at level <code>full</code>&nbsp;· <a href="/v1/meta"><code>/v1/meta</code></a></p><p class="cap">HTTP <span class="d">400</span> <code>invalid-filter</code>&nbsp;· field <code>search</code></p><section class="block" id="problem" aria-labelledby="h-problem">
-  <div class="head"><h2 id="h-problem">The same answer as JSON</h2><span class="aside"><code>application/problem+json</code></span></div>
-  <pre class="code" tabindex="0" data-lang="json">{
-  &quot;format&quot;: &quot;bigbrotr.problem/1&quot;,
-  &quot;type&quot;: &quot;/docs/problems#invalid-filter&quot;,
-  &quot;title&quot;: &quot;The filter is not valid&quot;,
-  &quot;status&quot;: 400,
-  &quot;detail&quot;: &quot;an empty query is refused&quot;,
-  &quot;errors&quot;: [
-    {
-      &quot;field&quot;: &quot;search&quot;,
-      &quot;detail&quot;: &quot;empty query&quot;
-    }
-  ],
-  &quot;fix&quot;: [
-    &quot;type at least one word&quot;
-  ],
-  &quot;request_id&quot;: &quot;01JEZ7BJ26AY54Y15KHQ4K3A0M&quot;
-}</pre>
-</section>
+<ul class="inline sub"><li><span class="nowrap">NIP-50</span> text search over the content of the stored events</li></ul><form class="ubox search" action="/search" role="search" aria-label="Search the content of events"><label class="sr" for="s-q">Words to search in the content of events</label><input class="field" id="s-q" name="q" type="search" aria-invalid="true" aria-describedby="s-err" placeholder="Words or a “phrase”" spellcheck="false" autocomplete="off"><button class="btn primary">Search</button></form><p class="field-note" id="s-err"><svg class="sign err" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-err"/></svg><span>Type at least one word. An empty query is refused.</span></p><p class="cap">HTTP <span class="d">400</span> <code>invalid-filter</code>&nbsp;· field <code>search</code></p><details class="grammar"><summary>What the box takes</summary><ul class="marks"><li><span class="m">·</span><div><p>Terms are joined by AND: <code class="nowrap">relay overlap</code> finds events that hold both.</p></div></li><li><span class="m">·</span><div><p><code>"…"</code> is a phrase: <code class="nowrap">"relay overlap"</code> finds the two words next to each other, in this order. A word that gives more than one token is a phrase too: <code>e-mail</code>, <code>比特币</code>.</p></div></li><li><span class="m">·</span><div><p>An unknown <code>key:value</code> token is ignored. An empty query is refused.</p></div></li><li><span class="m">·</span><div><p>The <span class="nowrap">analyzer <code>bigbrotr</code> v<span class="d">1</span></span>: Unicode NFKC, then lower case. A token is a run of letters, marks and digits; each Han, Hiragana or Katakana character and each emoji is a token of its own. No stemming and no stop words: <code>relays</code> does not find <code>relay</code>.</p></div></li></ul></details><p class="index-state"><span class="k">text index</span> <span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg>ready</span>&nbsp;· <span class="nowrap">analyzer <code>bigbrotr</code> v<span class="d">1</span></span>&nbsp;· every stored event of a kind at level <code>full</code>&nbsp;· <a href="/v1/meta"><code>/v1/meta</code></a></p>
 </main>
 <footer class="foot-web"><div class="wrap">
   <p><b>BigBrotr <span class="d">0.9.0</span></b>&nbsp;· read-only&nbsp;· served by <code>serve</code> on <span class="d">127.0.0.1:7070</span>&nbsp;· private mode</p>
-  <p>this page as JSON: <a href="/v1/events?search="><code>/v1/events?<wbr>search=</code></a></p>
+  <p class="twin" data-check-skip="measure">this page as JSON: <a href="/v1/events?search="><code>/v1/events?<wbr>search=</code></a></p>
   <p><a href="about.html">About this installation</a>&nbsp;· <a href="/docs">API reference</a></p>
   <p class="specimen">Specimen: every number on this page is a mockup.</p>
 </div></footer>
