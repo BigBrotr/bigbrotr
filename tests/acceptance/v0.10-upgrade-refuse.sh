@@ -48,7 +48,8 @@ sleep 10
 sleep "$COLLECT_S"
 events=$(ch "$d" "SELECT count() FROM bigbrotr.events") || acc_fail "bigbrotr.events of $PREV_TAG cannot be read"
 echo "$ACC_NAME: $PREV_TAG collected for $COLLECT_S s: $events events"
-check "$events" ">" 0 "events of the $PREV_TAG install after $COLLECT_S s of collect (no database to refuse)"
+# A precondition of the script, not a pass value of the row: an empty database proves no refusal.
+check "$events" ">" 0 "precondition, not in the row: events of the $PREV_TAG install after $COLLECT_S s of collect (an empty database proves no refusal; the seed relays sent nothing, so run again)"
 
 # 2. Every role stops, whatever its state; only the engines run.
 roles=$(cd "$d" && docker compose ps -a --services | grep -vx -e clickhouse -e postgres | tr '\n' ' ') || roles=""
