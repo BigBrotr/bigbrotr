@@ -443,6 +443,8 @@ bad=$(awk '$3 != $2 { print $1 " to " $3 " (not " $2 ")" }' "$RUN/judged-map.txt
 [ -z "$bad" ] || acc_fail "the relay map at version $canon1 does not map each relay to its new canonical relay: $(echo "$bad" | head -n 5 | tr '\n' ';')"
 same=$(awk '$4 == $2 { print $1 }' "$RUN/judged-map.txt" | paste -sd ' ' -)
 [ -z "$same" ] || echo "$ACC_NAME: relays whose map at RUN_START already gave the new canonical relay (only that relay judged): $same"
+[ -n "$(awk '$4 != $2' "$RUN/judged-map.txt")" ] \
+  || acc_fail "no judged relay changed its relay map since RUN_START (O = B for all): the change of relay_day cannot be judged; run again"
 aids=$(awk '$1 != $2 && $4 != $2 { print $1 }' "$RUN/judged-map.txt" | paste -sd, -)
 if [ -n "$aids" ]; then
   left=$(ch "$d" "SELECT DISTINCT relay FROM bigbrotr.relay_day FINAL WHERE relay IN ($aids) AND $kept ORDER BY relay FORMAT TSV") \
