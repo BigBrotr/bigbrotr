@@ -251,10 +251,12 @@ The governor is one loop inside collect, every 10 s. It reads the engine, not th
 |---|---|---|
 | P | `SELECT max(c) FROM (SELECT count() c FROM system.parts WHERE active AND database = 'bigbrotr' GROUP BY table, partition)` | most active parts in one partition |
 | M | `system.metrics`: `BackgroundMergesAndMutationsPoolTask` / `BackgroundMergesAndMutationsPoolSize` | merge pool use, 0 to 1 |
-| L | the writer: median chain time of the epochs in the last tick / epoch length | how much of the epoch the chain uses |
-| delayed, rejected | `system.events`: `DelayedInserts`, `RejectedInserts` (a missing row means 0); the governor keeps the last value and uses the difference | the engine's own defences fired |
+| L | the writer: the longer of the median chain time of the epochs acknowledged in the last tick and the age of the chain in flight at the tick, / epoch length; 0 when no epoch ended and no chain is in flight | how much of the epoch the chain uses |
+| delayed, rejected | `system.events`: `DelayedInserts`, `RejectedInserts` (a missing row means 0); the governor keeps the last value and uses the difference; after a server restart (a lower `uptime()`, or a value below the last one) the new value | the engine's own defences fired |
 | disk | `system.disks`: lowest free space of the policy, against the thresholds of [#disk](#disk); with `"auto"` the thresholds are recomputed in the same tick from the partition sizes in `system.parts` | [#disk](#disk) |
 | wanted | PostgreSQL: `SELECT count(*) FROM wanted` | ids waiting for a body |
+
+The writer sends the chain time of each epoch at its acknowledgement, and publishes the time at which the chain took the epoch in flight (none after the acknowledgement). In a disk stall no part is written and no insert is delayed, so P and the delayed inserts stay calm and only the age of the stuck chain shows it, at the first tick at which the chain is older than half an epoch. The age, not the time since the last acknowledgement, because at an 8 or 10 s epoch a healthy chain can end no epoch inside a 10 s tick. With no chain in flight nothing waits on the disk, so L is 0: an idle writer, and the governor tick of a job while collect is stopped, which no writer feeds, read L = 0. No signal from the engine is no proof of calm, so an engine that cannot be read halves the credit, and before its first read the governor writes no row (an absent or old row is no go-ahead).
 
 These names were read on ClickHouse 26.8 in the engine probe. The cold quota is not a signal: it acts at once, outside the tick ([#cold-quota](#cold-quota)).
 
