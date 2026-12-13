@@ -90,6 +90,7 @@
   --bar-bg: #0F0D15;
   --bar-ink: #EAE7F2;
   --bar-muted: #A29AB4;
+  --bar-off: #817A91;        /* a place shown, not a link: 4.7:1 on the bar */
   --bar-line: #2F2A3D;
   --bar-accent: #C3ADFA;   /* the focus ring on the bar */
   /* terminal picture: one ground in both themes, so one set of measured colours */
@@ -151,6 +152,7 @@
     --bar-bg: #0A0810;
     --bar-ink: #EAE7F2;
     --bar-muted: #A29AB4;
+    --bar-off: #817A91;        /* a place shown, not a link: 4.7:1 on the bar */
     --bar-line: #2F2A3D;
     --bar-accent: #C3ADFA;
     --term-bg: #0A0810;
@@ -208,6 +210,7 @@
   --bar-bg: #0A0810;
   --bar-ink: #EAE7F2;
   --bar-muted: #A29AB4;
+  --bar-off: #817A91;        /* a place shown, not a link: 4.7:1 on the bar */
   --bar-line: #2F2A3D;
   --bar-accent: #C3ADFA;
   --term-bg: #0A0810;
@@ -366,6 +369,8 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 /* the SQL that gives the same rows opens in place, with no script. It opens like a link, so it is violet like the
    JSON link beside it. A long line of SQL goes on in the next line: the box never scrolls and never widens the page */
 .src details { display: inline; }
+.src .twins { display: inline-flex; flex-wrap: wrap; gap: 0 var(--s-3); min-width: 0; }
+.src .twins:has(details[open]) { flex-basis: 100%; }
 .src details[open] { flex-basis: 100%; min-width: 0; }
 .src summary { display: inline; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
 .src summary::before { text-decoration: none; display: inline-block; }
@@ -396,7 +401,7 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 /* ---------- facts: a key and its value ---------- */
 /* The label column has one width on every list, so the values of lists that stand under each other share an edge.
    One hairline runs under the label and the value. */
-dl.facts { display: grid; grid-template-columns: var(--facts-label, 128px) minmax(0, 1fr); }
+dl.facts { display: grid; grid-template-columns: minmax(var(--facts-label, 128px), max-content) minmax(0, max(var(--measure), 448px)); }   /* 448 px: an id of 64 mono characters on one line */   /* a long key widens its column and never runs into its value; a value keeps the measure */
 dl.facts > dt { color: var(--muted); padding: var(--cell) var(--s-4) var(--cell) 0; border-top: var(--hair) solid var(--line); }
 dl.facts > dt code { background: none; padding: 0; font-size: 1em; }   /* a key that is a stored name is mono */
 dl.facts > dd { margin: 0; padding: var(--cell) 0; border-top: var(--hair) solid var(--line); font-family: var(--font-mono); overflow-wrap: anywhere; }
@@ -550,12 +555,14 @@ pre.term.light .acc { color: var(--accent); }
    nothing moves when the selection changes. Used by tabs, filters and the places of the bar (there in bar ink). */
 /* A tab has 4 px of air at each side, so that its focus ring (inside, the box clips) does not touch its words;
    the line of the selected tab is as wide as the words. */
-.tabs { display: flex; gap: var(--s-2); border-bottom: var(--hair) solid var(--line); overflow-x: auto; }
+.tabs { display: flex; gap: var(--s-2); border-bottom: var(--hair) solid var(--line); overflow-x: auto; margin-top: var(--s-3); }
+.tabs > a:first-child { padding-left: 0; }   /* the first tab starts on the left edge, as the text above it */
 .tabs a { padding: var(--s-2) var(--s-1); color: var(--muted); text-decoration: none; white-space: nowrap; }
 .tabs a:hover, .tabs a.is-hover { color: var(--ink); }
 .tabs a:focus-visible, .tabs a.is-focus { outline-offset: -2px; }
 .tabs a .d { margin-left: var(--s-1); font-size: var(--text-sm); color: var(--muted); }
 .tabs a[aria-current] { color: var(--ink); background: linear-gradient(var(--accent), var(--accent)) center bottom / calc(100% - 2 * var(--s-1)) 2px no-repeat; }
+.tabs > a:first-child[aria-current] { background-position: left bottom; background-size: calc(100% - var(--s-1)) 2px; }
 
 /* ---------- disclosure: more of the record, folded; it opens with no script ---------- */
 details.fold { border-top: var(--hair) solid var(--line); }
@@ -592,6 +599,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .meter > i.warn { background: var(--warn); }
 .meter > i.err { background: var(--err); }
 .meter > i.none { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
+.meter > i.open { background: linear-gradient(to top, var(--ink-2) 50%, transparent 50%); box-shadow: inset 0 0 0 1px var(--ink-2); }
 .meter > i.unknown { background: var(--hatch); min-width: 10px; }
 .meter > i.rest { background: var(--well); min-width: 0; flex: 1 1 0; }
 
@@ -748,6 +756,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .ch .lead { stroke: var(--line-strong); stroke-width: 1; }
 .ch .lead-r { fill: var(--line-strong); }
 .ch .track-r { fill: var(--line); }
+/* the first two seconds after created_at: one value, "< 2 s" (D-21); a quiet ground under the rows */
 .ch .pct { stroke: var(--ink-2); stroke-width: 1; }
 .ch .sel { stroke: var(--accent); stroke-width: 1; }
 
@@ -864,9 +873,81 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
   .bar .brand { order: 1; }
   .find, .bar .end { order: 2; flex: 1; justify-content: flex-end; text-align: right; }
   .find .field { width: auto; flex: 1; max-width: 360px; }
-  .bar nav { order: 3; flex-basis: 100%; }
+  .bar nav { order: 3; flex-basis: 100%; flex-wrap: wrap; overflow: visible; }   /* every place stays in sight: no hidden scroll */
+  @media (max-width: 560px) { .bar nav { display: grid; grid-template-columns: repeat(4, max-content); }   /* two even rows, never one place alone */
+    .bar nav:has(> a:nth-child(5):last-child) { grid-template-columns: repeat(3, max-content); } }
   .bar nav a { padding: var(--s-2); }
 }
+
+/* a field name in the words of a source line keeps the size of the line */
+.src .w code { font-size: var(--text-xs); background: none; padding: 0; }
+
+/* the snapshot names a JSON resource as text: a long address breaks anywhere */
+.src .json-text { min-width: 0; overflow-wrap: break-word; }   /* it breaks after ? and & */
+
+/* a choice of a form is violet, as every control of the page */
+input[type="radio"], input[type="checkbox"] { accent-color: var(--accent); }
+/* a radio drawn by the system: a ring when off, the ring with a violet dot when on, the same in both schemes */
+input[type="radio"] { appearance: none; font: inherit; width: 16px; height: 16px; margin: 0; flex: none; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--bg); display: inline-grid; place-content: center; vertical-align: -3px; }
+input[type="radio"]:checked { border-color: var(--accent); }
+input[type="radio"]:checked::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* a word with no sign in a line of facts starts where the words start */
+.inline .state.nolens { padding-left: 0; }
+
+/* a plain note has no mark: its words take the whole width */
+.notice:not(:has(> .mark)) { grid-template-columns: minmax(0, 1fr); }
+.notice:not(:has(> .mark)) > * { grid-column: 1; }
+
+/* a place whose data does not exist yet: shown, muted, with the reason in its title; it is not a link */
+.bar nav a.off { color: var(--bar-off); cursor: default; text-decoration: none; }   /* shown, not a link: its title says why */
+
+/* ---------- the context line: version, configuration hash, "data as of"; the verdict for a token holder ---------- */
+/* web.md#data-source: the header of every page shows the version, the configuration hash and "data as of". It is a
+   line on the page ground under the bar, not a second filled area. */
+.ctx { border-bottom: var(--hair) solid var(--line); font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); }
+.ctx > .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s-1) var(--s-5); padding-top: var(--s-2); padding-bottom: var(--s-2); }
+.ctx .d { color: var(--ink-2); }
+.ctx .who { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-1); }
+.ctx a.verdict { color: var(--ink-2); text-decoration: none; }
+.ctx a.verdict:hover { color: var(--accent); text-decoration: underline; }
+.ctx a.verdict .state { font-size: var(--text-xs); }
+.ctx form.out { display: inline; margin: 0; }
+.ctx form.out button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 0.18em; }
+.ctx form.out button:hover { color: var(--accent-strong); }
+
+/* ---------- the universal box: any identifier goes to its page ---------- */
+.ubox { display: flex; gap: var(--s-2); margin-top: var(--s-5); max-width: 860px; }
+.ubox .field { flex: 1; height: 44px; font-size: var(--text-lg); }
+.ubox .btn { height: 44px; padding: 0 var(--s-5); }
+.ubox + .hint, .f .hint { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--s-1); max-width: var(--measure); }
+@media (max-width: 560px) { .ubox .field { font-size: var(--text-md); } .ubox .field::placeholder { font-size: var(--text-sm); } }
+
+/* ---------- a form that only reads: GET, its fields are the parameters of the API ---------- */
+.form { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: var(--s-3) var(--s-4); margin-top: var(--s-5); align-items: end; }
+.form .f { display: flex; flex-direction: column; gap: var(--s-1); min-width: 0; }
+.form .f.wide { grid-column: span 2; }
+.form .f.go { flex-direction: row; align-items: center; gap: var(--s-3); grid-column: 1 / -1; }   /* the button starts the row under the fields, on every form */
+.form label { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.form label code { color: var(--ink-2); }
+.form .field { width: 100%; }
+.form .field.t { font-family: var(--font-text); }
+.form .field::placeholder { font-family: var(--font-mono); }   /* an example value: the face of a value, in the muted ink */
+@media (max-width: 560px) { .form { grid-template-columns: minmax(0, 1fr); } .form .f.wide { grid-column: auto; } }
+
+/* ---------- cite this: the cite string, printed unchanged; one click selects it whole ---------- */
+.cite { margin-top: var(--s-4); max-width: calc(var(--measure) + 2 * var(--s-4)); padding: var(--s-3) var(--s-4); background: var(--well); border-radius: var(--radius); }
+.cite-h { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.cite-s { margin-top: var(--s-1); }
+.cite-s code { font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; overflow-wrap: break-word; user-select: all; -webkit-user-select: all; }
+.cite .cap { margin-top: var(--s-1); }
+
+/* ---------- the presence line of an event: words with their denominator and instant ---------- */
+.answer { margin-top: var(--s-5); display: grid; gap: var(--s-2); }   /* its lines keep the measure, its source line runs to the edge */
+.answer > p { font-size: var(--text-lg); line-height: var(--lh-read); }
+.answer > p.first { font-size: var(--text-h3); line-height: var(--lh-read); font-weight: 650; }
+.answer .state { white-space: nowrap; }
 
 /* ---------- page and grid ---------- */
 .wrap { max-width: var(--page); margin: 0 auto; padding: 0 var(--s-5); }
@@ -900,7 +981,7 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .title .twin { flex: none; font-size: var(--text-sm); line-height: var(--lh-sm); white-space: nowrap; padding-bottom: var(--s-1); }
 .title + .sub, .title + .lede, ul.inline.sub { margin-top: var(--s-3); }
 .lede + .sub { margin-top: var(--s-4); }
-@media (max-width: 560px) { .title h1 { font-size: var(--text-h2); } }
+@media (max-width: 560px) { .title h1 { font-size: var(--text-h2); line-height: var(--lh-h2); } }
 /* A 64-character id is two lines of 32 characters. Under 400 px the id is 16 px, so that 32 characters (256 px)
    fit a phone of 320 px. */
 @media (max-width: 400px) { .title h1 .ent { font-size: var(--text-lg); line-height: var(--lh-lg); } }
@@ -915,9 +996,11 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .inline > li { position: relative; margin-right: 1.2em; white-space: normal; }
 .inline > li:last-child { margin-right: 0; }
 .d, .inline .state { white-space: nowrap; }
-.state.w { white-space: normal; }   /* a phrase after a lens may wrap; the lens holds to its first word */   /* a value, a date or a number with its unit never breaks */
+.state.w { white-space: normal; }   /* a phrase after a lens may wrap; the lens holds to its first word */
+.nowrap > .state.w, .nowrap > a > .state.w { white-space: nowrap; }   /* a part that must stay whole stays whole */   /* a value, a date or a number with its unit never breaks */
 .inline > li + li::before { content: "\00B7"; position: absolute; left: -0.72em; color: var(--muted); }
 .inline .d { color: var(--ink); }
+.inline a .d, a .state { color: inherit; }   /* a value inside a link takes the link colour */
 .d { font-family: var(--font-mono); }
 
 /* ---------- figures: one block, hairlines between ---------- */
@@ -927,17 +1010,41 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 /* The one large figure of a block is 30 px; on a phone, where two figures share a line, 21 px. */
 .figs .fig-num { font-size: var(--text-h1); line-height: var(--lh-h1); }
 .figs .fig-num .unit { margin-left: 0; }
+/* in a sentence on a tinted ground a muted unit breaks the phrase up: it takes the color of its words */
+.notice .unit { color: inherit; }
+.notice p > b:first-child { text-wrap: balance; }   /* a notice head never leaves one word alone */
 @media (max-width: 560px) { .figs .fig-num { font-size: var(--text-h2); line-height: var(--lh-h2); } }
+/* the parts of every figure share three rows: when a label wraps, the numbers of a row still line up */
+.figs > div { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; row-gap: 0; }
 .figs .fig-sub { overflow-wrap: anywhere; }
 .figs .fig-sub .state { white-space: normal; }
 .figs .lines { list-style: none; padding: 0; margin: 0; font-size: var(--text-md); line-height: var(--lh-md); }
 .figs .lines li { white-space: nowrap; }
 .figs .lines .d { display: inline-block; min-width: 5.5ch; text-align: right; margin-right: var(--s-2); }
 .figs + .src { margin-top: var(--s-4); }
+/* figures inside a block: the block has the ink rule; one, two or three figures share its width */
+.block .figs { border-top: 0; margin-top: 0; }
+.block .figs > div { padding-top: 0; }
+.figs.n1 { grid-template-columns: minmax(0, 1fr); }
+.figs.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.figs.n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.block .figs + * { margin-top: var(--s-3); }
+/* a figure that links to its page: violet is the sign of a link, the line comes under the pointer */
+.fig-num a { text-decoration: none; }
+/* last known values, not current: the figures lose the accent and keep their ink */
+.last-known { display: contents; }
+.last-known .fig-num, .last-known .fig-num a { color: var(--ink-2); }
+.fig-num a:hover { text-decoration: underline; text-decoration-thickness: 2px; }
+/* the overview of the home: a heading over its blocks */
+.ov-h { margin-top: var(--s-7); }
+.overview > .grid { margin-top: var(--s-4); }
+.overview > .cap { margin-top: var(--s-5); max-width: var(--measure); }
 @media (max-width: 900px) {
   .figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .figs > div:nth-child(odd) { border-left: 0; padding-left: 0; }
   .figs > div:nth-child(n+3) { border-top: var(--hair) solid var(--line); margin-top: var(--s-3); }
+  .figs > div:last-child:nth-child(odd) { grid-column: 1 / -1; }      /* a last figure alone takes the row and its rule */
+  .figs + .figs > div:nth-child(-n+2) { border-top: var(--hair) solid var(--line); margin-top: var(--s-3); }
 }
 
 /* ---------- blocks: additions to base ---------- */
@@ -946,6 +1053,9 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .block > p.say { color: var(--ink-2); max-width: var(--measure); margin-bottom: var(--s-3); }
 .block > .tbl + p.say { margin-top: var(--s-3); }
 .block .more { margin-top: var(--s-3); font-size: var(--text-md); line-height: var(--lh-md); max-width: var(--measure); }
+/* the terminal twin of a block, under it: the command breaks between its words, never inside one */
+.block p.cli { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
+.block p.cli code { font-size: var(--text-sm); color: var(--ink-2); white-space: normal; overflow-wrap: break-word; }   /* an argument moves to the next line whole; it breaks only when wider than the box */
 .block .cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--s-2); max-width: var(--measure); }
 .block h4 { margin: var(--s-4) 0 var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); font-weight: 400; }
 .block h4:first-of-type { margin-top: 0; }
@@ -957,9 +1067,12 @@ main > .notice, .state-page > .notice { margin-top: var(--s-5); }
 
 /* ---------- facts: wider keys on entity pages ---------- */
 dl.facts > dd .unit, dl.facts > dd .muted { font-family: var(--font-text); }
+/* a value keeps the measure, its rule runs to the edge of the block, as a table row does */
+dl.facts { overflow-x: clip; }
+dl.facts > dd { position: relative; }
+dl.facts > dd::after { content: ""; position: absolute; top: calc(-1 * var(--hair)); left: 100%; width: 100vw; border-top: inherit; pointer-events: none; }
 dl.facts > dd > .note { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
 dl.facts > dd ul { list-style: none; padding: 0; margin: 0; }
-dl.facts > dd.w { max-width: var(--measure); }   /* words in a list of facts keep the measure */
 dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in a list of keys */
 
 /* ---------- note content: stored text, shown as escaped text ---------- */
@@ -977,6 +1090,9 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 /* raw JSON keeps its lines: a long id or signature scrolls inside the box, and the box says so. */
 
 /* ---------- tables: additions ---------- */
+/* Words in a cell keep the measure: a cell cannot take a max-width in a table, so the template wraps the words of
+   a words column in .say, which can. In the list form the words follow their label on the same line. */
+.tbl td.w > .say { display: block; max-width: var(--measure); }
 .tbl td .unit { font-size: var(--text-sm); }
 .tbl td.spark { width: 132px; }
 .tbl td.w .d { font-family: var(--font-mono); }
@@ -984,7 +1100,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 .tbl td .why { display: block; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); white-space: normal; }
 /* A period that is not recorded is one row of one cell over every column: the hatch is its whole ground, the words
    stand on a plate with the padding of a cell. In the list form the hatch is a band over the words. */
-.tbl tr.unrec > td.hatch { white-space: normal; }
+.tbl tr.unrec > td.hatch { white-space: normal; font-family: var(--font-text); }   /* words on the hatch; a value in them keeps its .d */
 .tbl td.idx, .tbl th.idx { width: 3ch; color: var(--muted); text-align: right; padding-right: var(--s-3); }
 .tbl tbody th[scope="rowgroup"] { text-align: left; font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); padding: var(--s-4) 0 var(--s-1); border-bottom: var(--hair) solid var(--line-strong); white-space: normal; }
 .tbl tbody:first-of-type th[scope="rowgroup"] { padding-top: var(--s-1); }
@@ -1007,7 +1123,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
 
 /* A relay address: the scheme, then the host. A long host (an onion address) breaks once, after its 28th
    character (fmt.relay writes the <wbr>), and its second line starts under the first letter of the host. */
-.url { display: inline-flex; align-items: baseline; max-width: 100%; }
+.url { display: inline-flex; align-items: baseline; max-width: 100%; font-family: var(--font-mono); }
 .url > :first-child { flex: none; white-space: nowrap; overflow-wrap: normal; }
 .url > .h { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
@@ -1031,6 +1147,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows td.r { order: 2; margin-left: auto; text-align: right; }
   .tbl.rows tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
   .tbl.rows td.br { flex-basis: 100%; }
+  .tbl.rows td.w > .say { display: inline; }
   .tbl.rows td.idx, .tbl.rows td.hide-n { display: none; }
   .tbl.rows td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
@@ -1053,6 +1170,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows.mid td.r { order: 2; margin-left: auto; text-align: right; }
   .tbl.rows.mid tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
   .tbl.rows.mid td.br { flex-basis: 100%; }
+  .tbl.rows.mid td.w > .say { display: inline; }
   .tbl.rows.mid td.idx, .tbl.rows.mid td.hide-n { display: none; }
   .tbl.rows.mid td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows.mid tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
@@ -1076,6 +1194,7 @@ dl.facts > dd .k { color: var(--muted); }   /* a stored key before its value, in
   .tbl.rows.wide td.r { order: 2; margin-left: auto; text-align: right; }
   .tbl.rows.wide tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
   .tbl.rows.wide td.br { flex-basis: 100%; }
+  .tbl.rows.wide td.w > .say { display: inline; }
   .tbl.rows.wide td.idx, .tbl.rows.wide td.hide-n { display: none; }
   .tbl.rows.wide td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
   .tbl.rows.wide tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
@@ -1105,7 +1224,7 @@ td > .sign.ok, td > .sign.warn, td > .sign.err, dd > .sign.ok, dd > .sign.warn, 
 /* "Ways forward": the words in the text face, then each command on its own line */
 .ways { margin-top: var(--s-2); }
 .ways > code { display: table; margin-top: var(--s-1); }
-.ways > code { color: var(--ink); }
+.ways > code { color: var(--ink); padding-left: 2ch; text-indent: -2ch; }   /* a wrapped command goes on indented: it reads as one command */
 
 /* ---------- the disk: a meter with the three guards ---------- */
 .gauge { position: relative; margin: var(--s-3) 0 var(--s-5); }
@@ -1120,15 +1239,17 @@ td > .sign.ok, td > .sign.warn, td > .sign.err, dd > .sign.ok, dd > .sign.warn, 
 .gauge .g2 > span { top: calc(-1 * var(--s-5)); }
 .gauge .g3 > span { transform: translateX(var(--s-1)); }
 .gauge + .cap { margin-top: 0; }
-.disk-line .fig-num { font-size: var(--text-h2); line-height: var(--lh-h2); }
+.disk-line .fig-num { font-size: var(--text-h1); line-height: var(--lh-h1); }   /* the large figure of a block, as in Summary */
 
 /* ---------- filters: links, the current one is selected ---------- */
 .filters { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s-1) var(--s-4); margin-top: var(--s-5); font-size: var(--text-md); }
 /* The selected filter is drawn as a selected tab: ink words and a violet line of 2 px; no fill, no weight change. */
 .filters > dt { color: var(--muted); padding: var(--s-1) 0; }
 .filters > dd { margin: 0; display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }
+.filters + .chart-key { margin-top: var(--s-5); }   /* the key of a table under its filters: apart from them */
 .filters a { padding: var(--s-1) 0; text-decoration: none; color: var(--ink-2); white-space: nowrap; border-bottom: 2px solid transparent; }
 .filters a .d { color: var(--muted); font-size: var(--text-sm); margin-left: var(--s-1); }
+.filters a .fv { font-family: var(--font-mono); font-size: var(--text-sm); }
 .filters a:hover, .filters a.is-hover { color: var(--ink); text-decoration: underline; }
 .filters a[aria-current] { color: var(--ink); border-bottom-color: var(--accent); }
 @media (max-width: 560px) { .filters { grid-template-columns: minmax(0, 1fr); } .filters > dt { padding-bottom: 0; font-size: var(--text-sm); line-height: var(--lh-sm); } }
@@ -1140,8 +1261,9 @@ td > .sign.ok, td > .sign.warn, td > .sign.err, dd > .sign.ok, dd > .sign.warn, 
 /* A state page uses the page grid. Its notice is as wide as the half block under it, so the two share an edge;
    the words in a notice keep the measure. */
 .notice p { max-width: var(--measure); }
-main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2); }
-@media (max-width: 900px) { main > .notice, .state-page > .notice { max-width: none; } }
+main > .notice, .state-page > .notice { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(--measure) + var(--s-5) + 2 * var(--s-4))); }
+main > .notice + .ubox { max-width: min(calc((100% - var(--s-6)) / 2), calc(var(--measure) + var(--s-5) + 2 * var(--s-4))); }   /* the search under a notice ends where it ends */
+@media (max-width: 900px) { main > .notice, .state-page > .notice, main > .notice + .ubox { max-width: none; } }
 .state-page .lede { margin-top: var(--s-3); }
 .state-page .grid { margin-top: var(--s-6); }
 .cmds { margin-top: var(--s-2); }
@@ -1162,13 +1284,13 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .foot-web { border-top: var(--hair) solid var(--line); padding: var(--s-4) 0 var(--s-7); color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
 /* One footer on every page under the product bar, three lines: the version and the server; the facts of the page
    (as of and its JSON, or what the page is made from); the specimen note. */
-.foot-web .wrap { display: grid; gap: var(--s-1); justify-items: start; }
-.foot-web p { margin: 0; max-width: var(--measure); }
+.foot-web .wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); justify-items: start; }
+.foot-web p { margin: 0; max-width: min(var(--measure), 100%); }
+.foot-web p:first-child { max-width: 100%; }       /* the version and the server: one line where it fits */
 .foot-web p.specimen { margin-top: var(--s-2); }
 .foot-web .d { color: var(--ink-2); }
-.foot-web a, .foot-web code { overflow-wrap: anywhere; white-space: normal; }
-/* the JSON address of a page with a 64-character id is one line where the page has room for it */
-@media (min-width: 640px) { .foot-web a > code { white-space: nowrap; } }
+.foot-web a, .foot-web code { overflow-wrap: break-word; white-space: normal; }   /* a JSON address breaks after ? and &, a value stays whole */
+.foot-web code { font-size: var(--text-xs); }
 
 /* ---------- print: the record on paper ---------- */
 @media print {
@@ -1189,6 +1311,235 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 /* On a narrow screen an inline list of facts is one fact per line. */
 @media (max-width: 560px) { .inline { display: block; clip-path: none; } .inline > li { display: block; margin-right: 0; } .inline > li + li { margin-top: var(--s-1); } .inline > li + li::before { content: none; } }
+
+/* ====================================================================================================
+   The pages of the routes. Each group of pages adds its own rules under its own heading; the shared rules
+   stay above. */
+
+/* ---------- pages: event, events, author ---------- */
+/* the author of an event: the avatar is drawn from the pubkey, never fetched */
+.author-line { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-2); font-size: var(--text-md); line-height: var(--lh-md); }
+.author-line > span { min-width: 0; overflow-wrap: anywhere; }
+.avatar { flex: none; color: var(--ink-2); border-radius: var(--radius); background: var(--well); padding: 2px; box-sizing: content-box; }
+.avatar rect { fill: currentColor; }
+/* an naddr breaks every 32 characters */
+dl.facts .d.long { white-space: normal; }
+/* a long id in a command breaks only at its middle */
+.ways > code:has(wbr) { overflow-wrap: normal; }
+/* words of a cell that read as one unit */
+.tbl .nowrap { white-space: nowrap; }
+/* content from strangers in a list: the face of the record, as on the event page (SPEC, content from strangers) */
+.tbl td .stranger { font-family: var(--font-mono); font-size: var(--text-sm); }
+/* words inside a mono cell or figure ("3 to 5 relays"): the text face; each number keeps its own .d */
+.num .words, .fig-num .words, .tbl td .words, dl.facts > dd .words, .d .words { font-family: var(--font-text); }
+/* the answer: a part in parentheses is quieter than the claim */
+.answer .aside-w { font-weight: 400; color: var(--ink-2); }
+.answer > .src { margin-top: var(--s-1); }
+.answer > p { max-width: var(--measure); }
+/* the way back from a list to the thing it lists */
+.back { margin-top: var(--s-5); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.back + .title { margin-top: var(--s-2); }
+/* the signed event: one click selects all of it, so it copies with no script */
+pre.code.signed { user-select: all; -webkit-user-select: all; }
+/* a block whose data was not recorded: the hatch is its ground, the words sit on a plate */
+.unrec-box { padding: var(--s-5); border-radius: var(--radius); }
+.unrec-box > .on-hatch { padding: var(--s-2) var(--s-3); margin: 0; }
+/* the order of an event list: two choices, each a word and its parameter value */
+.form fieldset.order { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--s-1); align-items: flex-start; min-width: 0; }
+.form fieldset.order > legend { padding: 0; margin-bottom: var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+.form .opt { display: inline-flex; align-items: center; gap: var(--s-1); font-size: var(--text-md); line-height: var(--lh-md); }
+.form .opt code { color: var(--muted); }
+.form .opt input { margin: 0; }
+/* the filter of an event list: folded into one line that names it; the list stays in the first screen */
+details.filters { display: block; margin-top: var(--s-4); }
+details.filters > summary { cursor: pointer; font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; max-width: var(--measure); }
+details.filters > summary .d { white-space: normal; }
+details.filters > .form { margin-top: var(--s-3); }
+/* the fields a too-broad filter needs: each a link that adds it */
+.notice ul.adds { margin: var(--s-1) 0 var(--s-2); padding-left: var(--s-5); list-style: "–  "; }   /* a dash: a round bullet would read as the full lens */
+.notice ul.adds > li { max-width: var(--measure); }
+/* the profile of an author: the avatar is drawn from the pubkey */
+.profile { display: flex; gap: var(--s-4); align-items: flex-start; margin-top: var(--s-3); }
+.profile > div { min-width: 0; }
+.profile .p-name { font-size: var(--text-h3); line-height: var(--lh-h3); font-weight: 650; font-family: var(--font-mono); }   /* content from strangers: mono */
+.profile .p-key { overflow-wrap: anywhere; }
+.profile .p-key .d { white-space: normal; }
+.profile .p-nip05, .profile .p-key { font-size: var(--text-sm); line-height: var(--lh-sm); margin-top: var(--s-1); }
+.profile .p-about { margin-top: var(--s-2); max-width: var(--measure); font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--lh-sm); }
+ul.found { margin-top: var(--s-2); padding-left: var(--s-5); list-style: "–  "; }   /* a dash: a round bullet would read as the full lens */
+ul.found > li { max-width: var(--measure); padding: var(--s-1) 0; }
+
+
+/* ---------- pages: relays, relay, coverage, map ---------- */
+/* the health of a relay: census rounds per day by outcome. Answered is the quiet ground; a round that limited,
+   refused or failed stands out; unknown is hatched (the chart draws it). Colour never carries it alone: the key,
+   the title of each day and the numbers say the word. */
+.ch .seg-ans { fill: var(--ok); }
+.ch .seg-lim { fill: var(--warn); }
+.ch .seg-ref { fill: var(--muted); }
+.ch .seg-fail { fill: var(--err); }
+.ch .seg-unk { fill: var(--line-strong); }
+.ch .l-open { stroke: var(--ink); stroke-width: 2; }
+.ch .l-read { stroke: var(--muted); stroke-width: 1.5; }
+.ch .dot-open { fill: var(--ink); }
+.ch .dot-read { fill: var(--muted); }
+/* a history band in a table cell (coverage, relay page): the created_at axis from 2020 to now, a thin line at each
+   new year; no text inside, so it scales with its cell */
+.tbl td.bandc { width: 30%; min-width: 160px; vertical-align: top; }
+.tbl td.bandc .ch-band { display: block; margin: 4px 0; }
+/* the years under the head of a band column, at the place of their year lines */
+.tbl .yticks { position: relative; display: block; height: var(--lh-xs); margin-top: var(--s-1); font: 400 var(--text-xs)/var(--lh-xs) var(--font-mono); color: var(--muted); }
+.tbl .yticks > span { position: absolute; top: 0; transform: translateX(-50%); }
+.tbl .yticks > span:first-child { transform: none; }
+.ch .yr { stroke: var(--line-strong); stroke-width: 1; }
+.ch-band { --ch-ground: var(--bg); }   /* a band outside a figure: its plates take the page ground */
+@container (max-width: 959px) { .tbl.rows.wide td.bandc { width: auto; min-width: 0; } .tbl.rows.wide td.bandc::before { display: none; } }
+@container (max-width: 619px) { .tbl.rows.mid td.bandc { width: auto; min-width: 0; } .tbl.rows.mid td.bandc::before { display: none; } }
+.chart-key.cov-key { max-width: var(--measure); }
+/* a sentence under the title of a page keeps the measure, as in a block */
+main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(--s-3); }
+/* a stored value in words that may be long (a JSON value in a diff) breaks anywhere */
+.tbl td code.any { white-space: normal; overflow-wrap: anywhere; }
+/* in a list of relays the address keeps its host whole: a long host (an onion) breaks only where fmt.relay allows */
+.tbl.relays td.lead .url > .h { overflow-wrap: normal; }
+.tbl.relays td.lead .url > .h.any { overflow-wrap: anywhere; }   /* an onion host: its 56 letters break anywhere */
+.tbl.relays td.lead { min-width: 26ch; }   /* in columns: an onion host breaks on two lines, not four */
+/* the relay list has ten columns: it becomes a list under 1,080 px of block, the width its columns need */
+@container (max-width: 1079px) {
+  .tbl.rows.xl, .tbl.rows.xl tbody, .tbl.rows.xl tr, .tbl.rows.xl td { display: block; }
+  .tbl.rows.xl thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tbl.rows.xl tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-3); padding: var(--s-2) 0; border-bottom: var(--hair) solid var(--line); }
+  .tbl.rows.xl > tbody:last-child > tr:last-child { border-bottom: 0; }
+  .tbl.rows.xl td { order: 4; padding: 0; border: 0; text-align: left; white-space: normal; }
+  .tbl.rows.xl td:first-child, .tbl.rows.xl td.lead { order: 1; flex: 1 1 0; min-width: 50%; overflow-wrap: anywhere; }
+  .tbl.rows.xl td.r { order: 2; margin-left: auto; text-align: right; }
+  .tbl.rows.xl tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
+  .tbl.rows.xl td.br { flex-basis: 100%; }
+  .tbl.rows.xl td.w > .say { display: inline; }
+  .tbl.rows.xl td br { display: none; }   /* a cell read as a list item is one line: "0.0012 % of 9.1 M ids" */
+  .tbl.rows.xl td.idx, .tbl.rows.xl td.hide-n { display: none; }
+  .tbl.rows.xl td[data-k]::before { content: attr(data-k) "\00A0"; font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--muted); }
+  .tbl.rows.xl tbody th[scope="rowgroup"] { display: block; flex-basis: 100%; }
+  .tbl.rows.xl tr:has(> th[scope="rowgroup"]) { padding: 0; border-bottom: 0; }   /* one rule under a group head, not two */
+  .tbl.rows.xl tr.unrec > td.hatch { flex-basis: 100%; background: none; }
+  .tbl.rows.xl tr.unrec > td.hatch::before { content: ""; display: block; height: var(--sign); background: var(--hatch); margin-bottom: var(--s-2); }
+  .tbl.rows.xl tr.unrec > td.hatch > .on-hatch { display: block; margin: 0; padding: 0; }
+  .tbl.rows.xl td .meter { flex-basis: 100%; }
+  .tbl.rows.xl td.spark { display: flex; align-items: center; gap: var(--s-2); }   /* the label, then the line */
+  .tbl.rows.xl tr:target, .tbl.rows.xl tr.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); padding-left: calc(var(--s-2) + 2px); padding-right: var(--s-2); }
+  .tbl.rows.xl tr:target > td, .tbl.rows.xl tr.sel > td { background: none; box-shadow: none; padding-left: 0; }
+}
+
+/* the health and last check words of the relay list: wide enough that a refusal or a pause keeps whole words */
+.tbl.relays td.hc { min-width: 12ch; overflow-wrap: normal; }
+.tbl.relays td.lc { min-width: 12ch; overflow-wrap: normal; }
+/* the level of a check stays on one line: "shared by the host" */
+.tbl td.lvl { white-space: nowrap; }
+/* a cell with nothing in it prints no label when its table is read as a list */
+@container (max-width: 479px) { .tbl.rows td:empty { display: none; } }
+@container (max-width: 619px) { .tbl.rows.mid td:empty { display: none; } }
+@container (max-width: 959px) { .tbl.rows.wide td:empty { display: none; } }
+@container (max-width: 1079px) { .tbl.rows.xl td:empty { display: none; } }
+
+
+/* ---------- pages: status, config, about, login, go, errors ---------- */
+/* the verdict: the ten-second answer, a lens and its word at the size of a head; its reason in mono */
+.verdict-big { font-size: var(--text-h1); line-height: var(--lh-h1); font-weight: 700; }   /* above the figures: the answer first */
+.verdict-big .state { font-size: inherit; }
+.verdict-big .reason { font-size: inherit; background: none; padding: 0; margin-left: var(--s-2); font-weight: 400; }
+.verdict-why { margin-top: var(--s-1); max-width: var(--measure); color: var(--ink-2); }
+.block > .verdict-big + .figs, .block > .verdict-why + .figs, .block > .ways + .figs { margin-top: var(--s-4); }
+.block > .figs + dl.facts { margin-top: var(--s-4); border-top: var(--hair) solid var(--line); }
+.block > .figs + dl.facts > dt:first-of-type, .block > .figs + dl.facts > dd:first-of-type { border-top: 0; }
+/* the setup line and the alert targets: words, never a URL */
+dl.facts.setup { margin-top: 0; }
+dl.facts + dl.facts.setup > dt:first-of-type, dl.facts + dl.facts.setup > dd:first-of-type { border-top: var(--hair) solid var(--line); }
+.block > h4 + .tbl, .block > h4 + p.say { margin-top: var(--s-2); }
+.block > .tbl + dl.facts, .block > p.say + dl.facts.setup, .block > .tbl + h4 { margin-top: var(--s-4); }
+/* the find form of the bar sits on the middle line of the bar, as the brand and the places */
+.bar .find { align-self: center; }
+/* a short state phrase in a cell holds together: the sign and its words never part */
+#lag .tbl td .state, #memory .tbl td .state { white-space: nowrap; }
+/* a command in a list of marks breaks on a phone, at its spaces first */
+.marks > li > div > p > code { white-space: normal; overflow-wrap: anywhere; }
+.marks > li > div > p > code.nowrap { white-space: nowrap; }
+/* the login form: one field, the width of the measure */
+form.form[method="post"] { max-width: var(--measure); }
+.lede + form.form { margin-top: var(--s-4); }
+/* the answer of the universal box: the box again, then what it found */
+.ubox + .lede, .ubox + .notice { margin-top: var(--s-5); }
+.notice + .lede { margin-top: var(--s-4); }
+.block > .lede + .tbl, .block > .lede + .scroll-x { margin-top: var(--s-4); }   /* a table under its lede: apart from it */
+main > .cap { margin-top: var(--s-4); }
+
+
+/* ---------- pages: statistics ---------- */
+/* a table of two or three columns keeps its own width (SPEC, layout) */
+.tbl.own { width: auto; max-width: 100%; }
+/* the Show button starts the row under the fields on every form; a note about the form comes under it */
+.qform .form .f.go { grid-column: 1 / -1; }
+.qform > .hint { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
+/* the cite string keeps the measure, as every line of words */
+/* the form of a question: a hint under one field does not move the fields beside it */
+.qform .form { align-items: start; }
+.qform .form .f.go { margin-top: calc(var(--lh-sm) + var(--s-1)); }   /* the button stands on the line of the fields */
+/* figures on a phone: two in a row, so a large number keeps its size */
+@media (max-width: 560px) {
+  .figs, .figs.n3 { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--s-4); }
+  .figs > div:nth-child(2n + 1) { border-left: 0; padding-left: 0; }
+}
+
+
+/* ---------- pages of v0.9: search ---------- */
+
+
+/* ---------- pages of v0.8: the analytics pages and their relay blocks ---------- */
+
+
+/* ---------- pages of v0.10: reach, zaps, rank, the author's rank and follows ---------- */
+
+
+/* ---------- end of the pages of the routes ---------- */
+.figs-src > .src { margin-top: var(--s-3); }
+.tbl td.bandc .yticks.inrow { display: none; }
+@container (max-width: 959px) { .tbl.rows.wide > tbody > tr:first-child td.bandc .yticks.inrow { display: block; } }
+@container (max-width: 619px) { .tbl.rows.mid > tbody > tr:first-child td.bandc .yticks.inrow { display: block; } }
+@container (max-width: 479px) { .tbl.rows > tbody > tr:first-child td.bandc .yticks.inrow { display: block; } }
+/* "–" (no such value) says something in a column; in the list form a row leaves it out */
+@container (max-width: 479px) { .tbl.rows td:has(> .na:only-child), .tbl.rows td:has(> .say:only-child > .na:only-child) { display: none; } }
+@container (max-width: 619px) { .tbl.rows.mid td:has(> .na:only-child), .tbl.rows.mid td:has(> .say:only-child > .na:only-child) { display: none; } }
+@container (max-width: 959px) { .tbl.rows.wide td:has(> .na:only-child), .tbl.rows.wide td:has(> .say:only-child > .na:only-child) { display: none; } }
+.tbl.tags td.vals .id64 > span { white-space: normal; overflow-wrap: anywhere; }   /* 32/32, and below 340 px wherever it must */
+/* the alert tables of one block share their first columns, so Severity and Since line up */
+.tbl.alerts { table-layout: fixed; }
+.tbl.alerts th:nth-child(1) { width: 14%; }
+.tbl.alerts th:nth-child(2) { width: 10%; }
+.tbl.alerts th:nth-child(3) { width: 17%; }
+/* in the list form a right cell that holds words (a refusal) takes its own line, from the left */
+@container (max-width: 1079px) { .tbl.rows.xl td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
+@container (max-width: 959px) { .tbl.rows.wide td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
+@container (max-width: 619px) { .tbl.rows.mid td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
+@container (max-width: 479px) { .tbl.rows td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
+.block > .notice { max-width: calc(var(--measure) + var(--s-5) + 2 * var(--s-4)); }   /* a notice in a block keeps the measure, as on the page */
+.ways > code > .w { font-family: var(--font-text); font-size: var(--text-sm); color: var(--muted); }
+p.hint .id64 > span { display: block; }   /* an id under the box: two lines of 32 */
+.id64.lines { white-space: normal; }
+.id64.lines > span { display: inline-block; width: 100%; }   /* an naddr: lines of 32; a copy has no line break in it */
+
+/* two halves side by side compare: their source lines on one line. The part before the source line takes the
+   spare height, so the source line keeps its own space above it. Unequal pairs (7/5, 8/4) keep the source line
+   under their content: an empty column of 400 px costs more than two lines at different heights. */
+.grid > .block.c-6 { display: flex; flex-direction: column; }
+.grid > .block.c-6 > .src { margin-top: var(--s-3); }
+.grid > .block.c-6 > :nth-last-child(2):has(+ .src) { margin-bottom: auto; }
+.verdict-big .sign { width: 24px; height: 24px; margin-right: var(--s-2); }   /* the sign at the size of its word */
+@media (max-width: 560px) { dl.facts + dl.facts.setup > dd:first-of-type { border-top: 0; } }   /* one rule between label and value on a phone */
+/* on a phone the large figures and the verdict take the h2 size, never larger than the title (SPEC 10) */
+@media (max-width: 560px) {
+  .verdict-big, .disk-line .fig-num { font-size: var(--text-h2); line-height: var(--lh-h2); }
+}
+p.first, .notice p, p.say { text-wrap: pretty; }   /* no word alone on the last line of a sentence */
+.figs .fig-num .unit { line-height: 1; }   /* a unit in the text face never makes the figure line taller */
 
 /* BigBrotr product stylesheet, part 3: documents and the API reference.
    The documents site (install, configure, run, query) and the pages that serve renders
@@ -1336,7 +1687,7 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs .dbody pre, .docs .api pre { font-size: var(--text-sm); line-height: var(--lh-md); }
 .docs .api pre.term, .docs .dbody pre.term { width: auto; }   /* every block of a column has the width of the column */
 @media (max-width: 560px) {
-  .docs .dbody pre, .docs .api pre { font-size: var(--text-xs); line-height: var(--lh-xs); padding: var(--s-3); }
+  .docs .dbody pre, .docs .api pre { padding: var(--s-3); }
   .docs figure.code > figcaption { padding: var(--s-2) var(--s-3); }
 }
 
@@ -1351,7 +1702,7 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs .seealso > li { padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); margin: 0; }
 .docs .seealso > li + li { margin-top: 0; }
 .docs .seealso .k { display: block; color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
-@media (max-width: 560px) { .docs .seealso { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { .docs .dbody .seealso { grid-template-columns: minmax(0, 1fr); } }
 
 /* previous and next: two links on one rule, no boxes */
 .docs .pn { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-5); margin-top: var(--s-8); padding-top: var(--s-4); border-top: var(--rule) solid var(--rule-ink); }
@@ -1364,7 +1715,7 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 
 /* ---------- the API reference: index and entries ---------- */
 .docs .api {
-  display: grid; grid-template-columns: 252px minmax(0, 1fr); grid-template-areas: "idx head" "idx body"; grid-template-rows: auto 1fr;
+  display: grid; grid-template-columns: 264px minmax(0, 1fr); grid-template-areas: "idx head" "idx body"; grid-template-rows: auto 1fr;
   column-gap: var(--s-7); padding-top: var(--s-6); padding-bottom: var(--s-8);
 }
 .docs .api > .aidx { grid-area: idx; align-self: start; }
@@ -1394,14 +1745,14 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs .aidx li a .p { overflow-wrap: anywhere; }
 .docs .aidx li a.w { display: block; font-family: var(--font-text); }
 .docs .aidx li a:hover { color: var(--accent); }
+.docs .aidx li a[aria-current] { color: var(--ink); border-left-color: var(--accent); background: var(--accent-soft); }   /* the entry the URL names */
 .docs .aidx li a:hover .p { text-decoration: underline; }
 
 /* the path line: the method word, then the path; parameters in the path are underlined with dots */
 .docs .pathline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 0.6em; font: 400 var(--text-md)/var(--lh-md) var(--font-mono); min-width: 0; }
 .docs .pathline .path { overflow-wrap: anywhere; min-width: 0; color: var(--ink); }
 .docs .verb {
-  font: 600 var(--text-xs)/var(--lh-sm) var(--font-mono); color: var(--ink);
-  border: var(--hair) solid var(--line-strong); border-radius: var(--radius); padding: 0 0.4em; flex: none;
+  font: 600 var(--text-xs)/var(--lh-sm) var(--font-mono); color: var(--muted); flex: none;   /* rules, not boxes */
 }
 .docs .pathline var, .docs .path var { font-style: normal; color: var(--ink-2); text-decoration: underline dotted var(--line-strong); text-underline-offset: 0.2em; }
 
@@ -1442,9 +1793,9 @@ main > .notice, .state-page > .notice { max-width: calc((100% - var(--s-6)) / 2)
 .docs .ep-body { padding-left: calc(1.4em + var(--s-3)); }
 @media (max-width: 560px) { .docs .ep-body { padding-left: 0; } }
 .docs .ep-body > * + * { margin-top: var(--s-3); }
-.docs .ep-body > h3 { font: 650 var(--text-md)/var(--lh-md) var(--font-text); margin-top: var(--s-6); display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap; }
+.docs .ep-body > h3 { font: 650 var(--text-md)/var(--lh-md) var(--font-text); margin-top: var(--s-6); }   /* one line of words: a flex row would put gaps around each code word */
 .docs .ep-body > h3:first-child { margin-top: var(--s-2); }
-.docs .ep-body > h3 .aside { font-weight: 400; color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.docs .ep-body > h3 .aside { margin-left: var(--s-2); font-weight: 400; color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .docs .ep-body > h3 + * { margin-top: var(--s-2); }
 .docs .ep-body > p { max-width: var(--measure); color: var(--ink-2); }
 .docs .ep-body > p.cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }

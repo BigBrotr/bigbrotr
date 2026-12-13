@@ -1,34 +1,30 @@
 %% machine
 $ bigbrotr relay list --limit 3 | cat
-wss://relay.damus.io	active	neg	0.088	1881204
-wss://nos.lol	active	neg	0.104	1612330
-wss://relay.primal.net	active	neg	0.071	1540918
-$ bigbrotr relay list --network tor --limit 2 | cut -f1,4
-ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion	1.940
-ws://ujzdegxdncf32epf3dhodzdocis2jhtlgmxgedn73u55xtplpft7v4se.onion	4.800
+wss://relay.damus.io	active	up	nip77	88	52204118	0.031
+wss://nos.lol	active	up	nip77	104	48912005	0.019
+wss://relay.primal.net	active	up	paged	71	44880417	0.044
+$ bigbrotr relay list --network tor --limit 2 | cut -f1,5
+ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion	1940
+ws://ujzdegxdncf32epf3dhodzdocis2jhtlgmxgedn73u55xtplpft7v4se.onion	4800
 $ bigbrotr relay list --state blocked --limit 1
-wss://spam.example.net	blocked	null	null	null
-$ bigbrotr relay list --state flaky -q | head -1
+wss://spam.example.net	blocked	null	null	null	null	null
+$ bigbrotr relay list --health flaky -q | head -1
 wss://offchain.pub
-$ bigbrotr relay list --limit 1 --json
-{"type":"relay","url":"wss://relay.damus.io","network":"clearnet","state":"active","collected":true,"history_method":"neg","rtt_open_seconds":0.088,"sightings_24h":1881204,"first_ratio_24h":0.31,"discovered_at":"2027-05-12T14:21:07.000Z","discovered_from":"seed","first_collected_at":"2027-05-12T14:21:12.000Z"}
-{"type":"summary","format":"bigbrotr.relay.list/1","count":1,"next_cursor":"c1.MXwxODgxMjA0","as_of":"2027-06-03T09:14:03.104Z"}
+$ bigbrotr relay list --limit 1 --json | jq -c '{format, n: (.items | length), next}'
+{"format":"bigbrotr.relays/1","n":1,"next":"c1.MXwxODgxMjA0"}
 $ bigbrotr relay show relay.damus.io --json | jq .
 {
-  "format": "bigbrotr.relay.show/1",
-  "ok": false,
-  "error": {
-    "type": "engine_unreachable",
-    "title": "Cannot reach ClickHouse at http://clickhouse:8123.",
-    "status": 503,
-    "detail": "Connection refused, 3 tries in 6 s. PostgreSQL answers.",
-    "fix": [
-      "docker compose ps clickhouse",
-      "docker compose logs clickhouse --tail 50",
-      "bigbrotr status",
-      "bigbrotr doctor"
-    ]
-  }
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#store-unavailable",
+  "title": "ClickHouse does not answer",
+  "status": 503,
+  "detail": "http://clickhouse:8123 refused the connection, 3 tries in 6 s. PostgreSQL answers.",
+  "fix": [
+    "docker compose ps clickhouse",
+    "docker compose logs clickhouse --tail 50",
+    "bigbrotr status",
+    "bigbrotr doctor"
+  ]
 }
 $ echo $?
 1
