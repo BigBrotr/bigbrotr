@@ -45,7 +45,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect] keep` | `"off"` | the file never deletes unless the user writes it | — |
 | `[collect] provenance` | `"all"` | 52 B per event against 365 to 643 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole test corpus); totals estimate |
 | `[collect] default` | `"full"` | every byte an analysis can read stays, and an event can be served back as it was signed | — |
-| `[collect] max_event_size` | `"512KiB"` | 73 of 167.4 M test corpus events (0.00004%) are above 512 KiB; no kind with 1,000 events or more has 0.2% of its events above it; at 1 MiB one small kind is still above 1% of its events, so 1 MiB fixes nothing | start value; shares measured (study corpus rest, #522) |
+| `[collect] max_event_size` | `"512KiB"` | 73 of 167.4 M test corpus events (0.00004%) are above 512 KiB; no kind with 1,000 events or more has 0.2% of its events above it; at 1 MiB one small kind is still above 1% of its events, so 1 MiB fixes nothing | start value; shares measured (test corpus, #522) |
 | `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (test corpus; live NIP-66 feed) |
 | `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (buckets 00 and 01) |
 | ephemeral kinds (no rule) | `skip` | relays do not store them, so history can never cover them | — |
@@ -416,7 +416,7 @@ Release: v0.2 (`since`), v0.4 (`keep`)
 
 The WebSocket message limit is `max_event_size` + 1 KiB (start value): 513 KiB at the default, and 2 MiB inside a NIP-77 session ([flow.md#path](flow.md#path)). The envelope `["EVENT","<subscription id>",` … `]` takes at most 77 B (13 B plus a subscription id of at most 64 B); the rest of the 1 KiB is room for whitespace. A message above the message limit is a message-limit gap of that session: the request closes with a named gap. It is a fact about that relay, not about the event, which can still come from another relay.
 
-A socket reserves 128 KiB for one message; a message above that borrows from a shared pool of byte permits ([Shares](#shares)). In the whole test corpus (167,425,709 events, canonical compact JSON) 0.063% of events are above 64 KiB, 0.0075% above 128 KiB and 73 (0.00004%) above 512 KiB; the largest is 1,966,548 B (kind 20000) (measured, study corpus rest, #522). strfry's default frame limit is 131,072 B.
+A socket reserves 128 KiB for one message; a message above that borrows from a shared pool of byte permits ([Shares](#shares)). In the whole test corpus (167,425,709 events, canonical compact JSON) 0.063% of events are above 64 KiB, 0.0075% above 128 KiB and 73 (0.00004%) above 512 KiB; the largest is 1,966,548 B (kind 20000) (measured on the test corpus, #522). strfry's default frame limit is 131,072 B.
 
 Release: v0.1
 

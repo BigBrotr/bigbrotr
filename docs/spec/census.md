@@ -1072,7 +1072,7 @@ With the one schedule of [cadence](#cadence): 1,800 `active` relays on about 1,0
 | collect connection rows | 2 per new collect connection; at most 576 per relay per day | bound from the start values | 12 new connections per relay per hour × 24 × 2; a relay with a steady live socket writes a few; the 7-day run of v1.0 measures the real count |
 | collect `live` rows | at most 288 per collected relay per day; ≈ 518,400 per day at 1,800 collected relays | estimate | one row per relay and 5-min bucket with a delivery; the rows of one relay differ in `at`, `last_at` and `events` only |
 | census `checks` rows per day, total | ≈ 265,000 | estimate | sum of the census rows above |
-| bytes on disk per day | ≈ 16 MB | estimate | about 60 B per compressed row; measured by S28 |
+| bytes on disk per day | ≈ 16 MB | estimate | about 60 B per compressed row; measured by the study of #949 |
 | network traffic | ≈ 0.6 GB per day (≈ 7 KB/s) | estimate | (86,400 active + 17,000 dormant) connections × about 6 KB (TLS handshake, upgrade, one REQ) |
 | canary | 12 probes an hour, 4 per pool relay | start value | [canary](#canary) |
 | alias re-tests | ≈ 750 endpoint tests (1 connection and 2 REQs each) per 30 days, plus the own tests of `active` path relays on catch-all endpoints, plus 2 REQs per scheme pair (count not known) | estimate | 746 bot-hit hosts, [re-testing aliases](#alias-retest) |
@@ -1143,7 +1143,7 @@ Release: v0.2, v0.3, v0.4, v0.5, v1.0.
 - Open: the probe kind (30078 or a dedicated kind) and the AUTH behaviour of the probe wait for a live test.
 - Open: whether hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`) refuse the random path of step 1; measured in the alias run.
 - Open: how many hosts answer on both `ws` and `wss`, and how many of these are one relay (0 hosts with both schemes in the test corpus, which forced the scheme); measured by the live alias study.
-- Open: S28, one census round on all 19,286 relay URLs of the test corpus: bytes per row and round duration.
+- Open: the study of #949, one census round on all 19,286 relay URLs of the test corpus: bytes per row and round duration.
 - Open: the number of seed lines that pass the criteria ([seed list](#seeds)).
 
 Release: v0.5
