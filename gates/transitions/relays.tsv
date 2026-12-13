@@ -1,0 +1,35 @@
+# The relays of the study of issue #957: relay URL<TAB>software family (the families fixture of docs/EXIT.md).
+# The first 20 lines are the measurement; the last 4 are spares, measured too: the report takes one, in this
+# order, for each relay of the 20 that gives no set or no ok session.
+# Chosen on 2026-12-13 by rule from 539 candidates of the test corpus (every relay with a root URL whose newest
+# NIP-11 declares NIP-77, and the 6 largest relays of each other family with 3 relays or more), checked live with
+# `gates/transitions/run check`: NEG-OPEN completed on 158. Of those: an estimated 5,000 to 9,000,000 ids in 90
+# days (COUNT, else the ids of the last hour x 2,160), so that the walk of day 0 ends within a day; one relay per
+# registrable domain, its largest; the largest relay of each family other than strfry (8); and 16 strfry relays
+# evenly spaced by size rank among its 70. One change after a trial of two sessions on a window of two hours:
+# the relay of family `nostr` ended `inconsistent` (its NIP-77 set lacked 845 of 874 ids that it served), so
+# gitnostr.com, the second largest relay of family ngit-grasp, has its line.
+wss://primus.nostr1.com	strfry
+wss://gitnostr.com	ngit-grasp
+wss://relay.nostu.be	strfry
+wss://nostr.hifish.org	nostr-rs-relay
+wss://no.str.cr	strfry
+wss://dragon-orange.exe.xyz	fastr
+wss://relay.angor.io	strfry
+wss://eden.nostr.land	nfdb
+wss://relay-rpi.edufeed.org	strfry
+wss://relay.ngit.dev	ngit-grasp
+wss://relay.nostrmap.net	strfry
+wss://nostr-01.uid.ovh	nostr-relay
+wss://relay.veganostr.com	strfry
+wss://pyramid.fiatjaf.com	pyramid
+wss://eune1.relay.camelus.app	strfry
+wss://logen.btcforplebs.com	haven
+wss://relay.lanavault.space	strfry
+wss://nostr.self-determined.de	strfry
+wss://nostr.mehdibekhtaoui.com	strfry
+wss://relay.nostr.hu	strfry
+wss://directory.yabu.me	strfry
+wss://relay.nostx.io	strfry
+wss://relay.carlos-cdb.top	strfry
+wss://relay.azzamo.net	strfry
