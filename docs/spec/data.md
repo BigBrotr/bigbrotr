@@ -1293,7 +1293,7 @@ The locators other than `by_arrival` are not synced, but the epoch that wrote th
 2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
 3. after a host restart only (the binary cannot tell a clean one from a power loss), rebuilds `author_kind` and `current` ([statistics.md#rebuild](statistics.md#rebuild)). Cost: 17.8 s and 70.1 s on the test corpus (measured); about 18 min and 70 min at 10 G events (estimate, linear).
 
-The steps are idempotent; a clean restart of ClickHouse runs steps 1 and 2 and costs seconds. The engine keeps the source parts of a merge for `old_parts_lifetime` (480 s, the 26.8 default) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
+The steps are idempotent; a clean restart of ClickHouse runs steps 1 and 2 and costs seconds. The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
 
 **The crash drill** ([code.md#crash-drill](code.md#crash-drill)) checks after each cycle:
 
@@ -1426,7 +1426,7 @@ Order: the partition with the most harm first (a pruned partition counts as harm
 
 A trickle of late rows into old months (audit `neg` sightings, late bodies) adds a few small parts and repeats nothing, so it triggers no rule. From v0.5 the audit writes into old months every week, so a month seldom stays quiet for 30 days and the forced merge seldom runs; the harm rules cover what it leaves, and a few parts cost little. Why not a daily rewrite of each partition that got rows: from v0.5 the audit writes into every old month every week, so that rule would rewrite the whole record each week (5.3 to 13.2 TB at 10 G events, 270 to 690 TB written a year, estimate) for no gain in correctness. ClickHouse documents `OPTIMIZE ... FINAL` as an administration tool, not a daily operation.
 
-Measured cost (development disk): 79 partitions of bucket 00 sightings with 3 copies, 47.8 s in total (slowest 3.96 s for 22 M rows); 135 partitions of bucket 00 events with 2 copies, 68.8 s; the whole test corpus `events`, 333.8 s for 74.86 GB (224 MB/s); the whole test corpus address sightings, 81 s for 11.59 GB. `FINAL` on a fully merged partition costs nothing: `sum(relay)` 10 ms with and without `FINAL` on 22 M rows (measured). On the full-density month (measured, #523): `events`, 13 parts, 197.1 GB, 1,985 s (about 99 MB/s written) to 1 part; peak extra disk 211 GB (1.07 × the partition); the old parts went 651 s after the end (`old_parts_lifetime`). `sightings`, 1 part already, 52.5 GB: 1,228 s, peak extra disk 1.34 ×: `OPTIMIZE FINAL` rewrites a one-part partition too, so a rule that fires on a one-part partition (repeats, a prune) costs a full rewrite.
+Measured cost (development disk): 79 partitions of bucket 00 sightings with 3 copies, 47.8 s in total (slowest 3.96 s for 22 M rows); 135 partitions of bucket 00 events with 2 copies, 68.8 s; the whole test corpus `events`, 333.8 s for 74.86 GB (224 MB/s); the whole test corpus address sightings, 81 s for 11.59 GB. `FINAL` on a fully merged partition costs nothing: `sum(relay)` 10 ms with and without `FINAL` on 22 M rows (measured). On the full-density month (measured, #523): `events`, 13 parts, 197.1 GB, 1,985 s (about 99 MB/s written) to 1 part; peak extra disk 211 GB (1.07 × the partition); the merged-away parts went 651 s after the end (the engine's lifetime of merged-away parts). `sightings`, 1 part already, 52.5 GB: 1,228 s, peak extra disk 1.34 ×: `OPTIMIZE FINAL` rewrites a one-part partition too, so a rule that fires on a one-part partition (repeats, a prune) costs a full rewrite.
 
 Derived tables are compacted by the statistics job after a rebuild ([statistics.md#rebuild](statistics.md#rebuild)).
 
@@ -1713,8 +1713,8 @@ Decides: C-DATA-17, R-02
 
 | Rule | Text |
 |---|---|
-| Files | `migrations/clickhouse/NNNN_<name>.sql` and `migrations/postgres/NNNN_<name>.sql`, numbered, forward only. The first file of each engine is `0001_record`. |
-| Numbers | A new file takes the next free number of its engine when its pull request merges. No issue and no specification sentence fixes a number in advance: a file is named by what it holds (`NNNN_keep`, `NNNN_census`, `NNNN_reader`). A merged file is never edited; a change is a new file. The numbers in the example outputs of [cli.md](cli.md#migrate) show the form only. |
+| Files | `migrations/clickhouse/NNNN_<name>.sql` and `migrations/postgres/NNNN_<name>.sql`, numbered, forward only. The first file of each engine is `0001_record`. From the v0.10 close it is the only file of each engine ([#fold](#fold)); v1.0 and later releases add files after it. |
+| Numbers | A new file takes the next free number of its engine when its pull request merges. No issue and no specification sentence fixes a number in advance: a file is named by what it holds (`NNNN_keep`, `NNNN_census`, `NNNN_reader`). A merged file is never edited; a change is a new file, in every stage, so lanes work in parallel and the ledger stays simple. The one exception is the fold of the v0.10 close and a change between the fold and the v0.10 tag ([#fold](#fold)). The numbers in the example outputs of [cli.md](cli.md#migrate) show the form only. |
 | Ledger | Each engine has a table `schema_migrations`, one row per applied file: `version` the number of the file, `name` its name part (`record` for `0001_record.sql`), `sha256` the SHA-256 of the file bytes in lower-case hex (the fingerprint that a role compares), `applied` the time. DDL below. |
 | Who applies | `bigbrotr migrate`, once, before the roles start ([deploy.md#upgrade](deploy.md#upgrade)). A role refuses a schema newer than the one it knows and a ledger whose hashes differ from its own files. |
 | Record tables before v1.0 | A settled item ([#freeze](#freeze)) changes only by a plan pull request with a `DECISIONS.md` row; its migration may recreate the table, because the development and staging databases are rebuilt and no data is kept. An additive change (a new column with a default, a new value at the end of an `Enum8`, a new table) needs no plan pull request. An item not settled yet (`transitions`, `retention` and the census tables before the v0.5 close) changes with its lane. |
@@ -1743,7 +1743,28 @@ CREATE TABLE schema_migrations (            -- one row per applied file of migra
 
 Both were loaded on ClickHouse 26.8.59.11 and PostgreSQL 18. A held-out script compares the ledger with the files by its own SQL: one row per file, `version` and `name` from the file name, `sha256` of the file, and no other row ([../EXIT.md#upgrades](../EXIT.md#upgrades)).
 
-Release: v0.1
+Release: v0.1; the fold v0.10
+
+Decides: —
+
+<a id="fold"></a>
+### The fold of the migrations
+
+During the stages each schema change is a new file. The release must not build its schema through every correction made on the way ([README.md#no-trail](README.md#no-trail)), so the v0.10 close folds the files: one pull request in the lane `store-schema`, after the last migration file of v0.10 has merged.
+
+- One file per engine, `0001_record.sql`, holds the whole schema in dependency order: the `CREATE` statements of the tables, dictionaries, views, users, roles, profiles, resources and workloads, the grants, the `DO` blocks of the PostgreSQL roles ([code.md#isolation](code.md#isolation)) and the rows that the migrations write. It has no `ALTER`, no `DROP` and no step that exists only because of the order of the stages: an index, a column, a setting or a codec that a later stage added is inside its `CREATE`, and the columns keep the order that the chain gave them. The file is `online`.
+- Every other migration file is deleted in the same pull request, with its entry in the static list of `crates/store/src/migrations/`. The ledger of a fresh install has one row per engine.
+- The proof is in that pull request, and its tests stay in the gate:
+  - `schema::fold_equals_chain`: an engine pair of its own, started fresh from the images that `compose.yaml` pins (its own Compose project, removed at the end), with `0001_record.sql` applied alone, gives the catalog dump of the fixture `crates/store/tests/schema/chain-dump.txt`. A fresh pair is needed because users, roles, profiles, resources and workloads are global on the shared engines and the migrations create them only when missing ([code.md#isolation](code.md#isolation)): on a shared engine an earlier definition would hide a wrong one. The pull request takes the fixture once, on a fresh pair with the whole chain applied at its base commit, with that commit and the engine versions in its header; the gate never writes it. The dump is sorted. ClickHouse: the `create_table_query` of every table, view and dictionary of the databases `bigbrotr` and `bb`; the `SHOW CREATE` text of every user, role, settings profile, quota, row policy, resource and workload; every grant. PostgreSQL: every relation of the user schemas with its kind, persistence and options (`relkind`, `relpersistence`, `reloptions`); every column with its position among the columns not dropped, its type, default, null rule and identity kind (`attidentity`); every index, constraint, sequence, view, function and trigger by its definition (`pg_get_indexdef`, `pg_get_constraintdef`, `pg_get_viewdef`, `pg_get_functiondef`, `pg_get_triggerdef`); every role with its attributes and memberships; every grant. Both engines: the rows that the migrations write, in every table but the ledger.
+  - `migrations/clickhouse/SCHEMA.md` is byte-equal before and after: the pull request does not change it, and `schema_md_is_fresh` passes.
+  - `schema::tables_match_data_md` and `schema::frozen_ddl_hash` pass. They read the schema from the migrated engine, so the pinned values stay; if one moves while the dumps are equal, the pull request pins it again and names the item and the reason.
+  - `schema::no_trail` ([README.md#no-trail](README.md#no-trail)) starts in this pull request.
+  - U1 and U2 of v0.10 pass on the folded files ([../EXIT.md#v0.10](../EXIT.md#v0.10) rows 1 and 2): U1 gives one ledger row per engine; U2 refuses a database of the v0.9 tag by the fingerprint of `0001_record` ([deploy.md#upgrade](deploy.md#upgrade)).
+- A pull request that moves a pinned engine version takes the fixture again, with the new versions in its header, after the test passed on the versions before.
+- Between the fold and the v0.10 tag a schema change edits `0001_record.sql`, and the same pull request takes the fixture again and says why: the release keeps one file. From the v0.10 tag the folded file is never edited: v1.0 upgrades a database of that tag with its data ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 11), so a schema change in v1.0 is a new file. From v1.0 the forward-only, never-edited rule holds with no exception.
+- The fold changes `migrations/`, so a long proof of v1.0 that row 16 of [../EXIT.md#v1.0](../EXIT.md#v1.0) checks counts only when it ran on a build with the folded files.
+
+Release: v0.10 (close)
 
 Decides: —
 
