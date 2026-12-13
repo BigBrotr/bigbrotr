@@ -1,0 +1,276 @@
+//! The own encoding of replay: WebSocket frames (RFC 6455, server side) and the NIP-01 messages a relay reads and
+//! writes. It shares no code with `net`, so a framing or message bug in `net` cannot hide on both sides of a test
+//! socket (rule 6 of docs/spec/code.md#dependency-rules). Only the HTTP upgrade comes from tokio-tungstenite.
+
+use std::io;
+
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+/// The largest message replay reads from a client; a client sends only REQ, CLOSE and pings.
+const MAX_MESSAGE: usize = 1 << 20;
+
+const OP_CONTINUATION: u8 = 0x0;
+const OP_TEXT: u8 = 0x1;
+const OP_CLOSE: u8 = 0x8;
+const OP_PING: u8 = 0x9;
+const OP_PONG: u8 = 0xa;
+
+/// One complete message from the client.
+pub(crate) enum Incoming {
+    Text(Vec<u8>),
+    Ping(Vec<u8>),
+    Close,
+}
+
+/// Reads client frames: masked, text or control, a text message possibly split into continuation frames with
+/// control frames between them.
+pub(crate) struct FrameReader<R> {
+    inner: R,
+    partial: Option<Vec<u8>>,
+}
+
+impl<R: AsyncRead + Unpin> FrameReader<R> {
+    pub(crate) fn new(inner: R) -> Self {
+        Self {
+            inner,
+            partial: None,
+        }
+    }
+
+    pub(crate) async fn next(&mut self) -> io::Result<Incoming> {
+        loop {
+            let mut head = [0u8; 2];
+            self.inner.read_exact(&mut head).await?;
+            let fin = head[0] & 0x80 != 0;
+            let opcode = head[0] & 0x0f;
+            if head[0] & 0x70 != 0 || head[1] & 0x80 == 0 {
+                return Err(protocol("reserved bits set or frame not masked"));
+            }
+            let len = match head[1] & 0x7f {
+                126 => u64::from(self.inner.read_u16().await?),
+                127 => self.inner.read_u64().await?,
+                n => u64::from(n),
+            };
+            let len = usize::try_from(len).map_err(|_| protocol("frame too long"))?;
+            let held = self.partial.as_ref().map_or(0, Vec::len);
+            if len > MAX_MESSAGE.saturating_sub(held) {
+                return Err(protocol("message too long"));
+            }
+            let mut mask = [0u8; 4];
+            self.inner.read_exact(&mut mask).await?;
+            let mut payload = vec![0u8; len];
+            self.inner.read_exact(&mut payload).await?;
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+            if opcode >= OP_CLOSE && (!fin || len > 125) {
+                return Err(protocol("bad control frame"));
+            }
+            match (opcode, self.partial.take()) {
+                (OP_PING, partial) => {
+                    self.partial = partial;
+                    return Ok(Incoming::Ping(payload));
+                }
+                // The FIN of a control frame ends only that frame, never the text message around it
+                // (RFC 6455 section 5.4).
+                (OP_PONG, partial) => {
+                    self.partial = partial;
+                    continue;
+                }
+                (OP_CLOSE, _) => return Ok(Incoming::Close),
+                (OP_TEXT, None) => self.partial = Some(payload),
+                (OP_CONTINUATION, Some(mut message)) => {
+                    message.extend_from_slice(&payload);
+                    self.partial = Some(message);
+                }
+                _ => return Err(protocol("unexpected opcode")),
+            }
+            if fin && let Some(message) = self.partial.take() {
+                return Ok(Incoming::Text(message));
+            }
+        }
+    }
+}
+
+fn protocol(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+/// One unmasked frame with FIN set: a server never masks (RFC 6455 section 5.1).
+fn frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 10);
+    out.push(0x80 | opcode);
+    let n = payload.len();
+    if let Ok(small @ 0..=125) = u8::try_from(n) {
+        out.push(small);
+    } else if let Ok(mid) = u16::try_from(n) {
+        out.push(126);
+        out.extend_from_slice(&mid.to_be_bytes());
+    } else {
+        out.push(127);
+        out.extend_from_slice(&u64::try_from(n).unwrap_or(u64::MAX).to_be_bytes());
+    }
+    out.extend_from_slice(payload);
+    out
+}
+
+pub(crate) fn text_frame(text: &[u8]) -> Vec<u8> {
+    frame(OP_TEXT, text)
+}
+
+pub(crate) fn pong_frame(payload: &[u8]) -> Vec<u8> {
+    frame(OP_PONG, payload)
+}
+
+pub(crate) fn close_frame() -> Vec<u8> {
+    frame(OP_CLOSE, &[])
+}
+
+/// A NIP-01 filter of the fields replay serves. An absent field matches every event; a present list matches the
+/// events whose field is in it, so an empty list matches none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub ids: Option<Vec<EventId>>,
+    pub authors: Option<Vec<PubKey>>,
+    pub kinds: Option<Vec<Kind>>,
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+    /// Caps the stored events of the answer; live events are not capped (NIP-01).
+    pub limit: Option<usize>,
+}
+
+impl Filter {
+    pub fn matches(&self, e: &Event) -> bool {
+        self.ids.as_ref().is_none_or(|ids| ids.contains(&e.id))
+            && self.authors.as_ref().is_none_or(|a| a.contains(&e.pubkey))
+            && self.kinds.as_ref().is_none_or(|k| k.contains(&e.kind))
+            && self.since.is_none_or(|t| e.created_at >= t)
+            && self.until.is_none_or(|t| e.created_at <= t)
+    }
+}
+
+/// One message from a client that replay acts on.
+pub(crate) enum ClientMsg {
+    Req { sub: String, filters: Vec<Filter> },
+    Close { sub: String },
+}
+
+/// Why a message was not acted on: with a subscription id the answer is `CLOSED`, else `NOTICE`.
+pub(crate) struct Refused {
+    pub(crate) sub: Option<String>,
+    pub(crate) reason: String,
+}
+
+pub(crate) fn parse_client(text: &[u8]) -> Result<ClientMsg, Refused> {
+    let refused = |sub: Option<&str>, reason: &str| Refused {
+        sub: sub.map(str::to_owned),
+        reason: reason.to_owned(),
+    };
+    let Ok(Value::Array(parts)) = serde_json::from_slice::<Value>(text) else {
+        return Err(refused(None, "error: not a JSON array"));
+    };
+    let (Some(Value::String(verb)), Some(Value::String(sub))) = (parts.first(), parts.get(1))
+    else {
+        return Err(refused(None, "error: no verb and subscription id"));
+    };
+    match verb.as_str() {
+        "REQ" if parts.len() >= 3 => parts[2..]
+            .iter()
+            .map(parse_filter)
+            .collect::<Result<Vec<_>, _>>()
+            .map(|filters| ClientMsg::Req {
+                sub: sub.clone(),
+                filters,
+            })
+            .map_err(|reason| refused(Some(sub), &reason)),
+        "REQ" => Err(refused(Some(sub), "error: REQ without a filter")),
+        "CLOSE" => Ok(ClientMsg::Close { sub: sub.clone() }),
+        _ => Err(refused(None, "error: replay serves REQ and CLOSE only")),
+    }
+}
+
+fn parse_filter(value: &Value) -> Result<Filter, String> {
+    let Value::Object(fields) = value else {
+        return Err("error: a filter is not an object".to_owned());
+    };
+    let mut f = Filter::default();
+    for (key, v) in fields {
+        let bad = || format!("error: bad filter field {key}");
+        match key.as_str() {
+            "ids" => f.ids = Some(list(v, |s| hex32(s).map(EventId)).ok_or_else(bad)?),
+            "authors" => f.authors = Some(list(v, |s| hex32(s).map(PubKey)).ok_or_else(bad)?),
+            "kinds" => {
+                let kinds = v.as_array().ok_or_else(bad)?.iter().map(|k| {
+                    k.as_u64()
+                        .and_then(|k| u16::try_from(k).ok())
+                        .map(Kind)
+                        .ok_or_else(bad)
+                });
+                f.kinds = Some(kinds.collect::<Result<_, _>>()?);
+            }
+            "since" => f.since = Some(v.as_u64().ok_or_else(bad)?),
+            "until" => f.until = Some(v.as_u64().ok_or_else(bad)?),
+            "limit" => {
+                let limit = v.as_u64().and_then(|n| usize::try_from(n).ok());
+                f.limit = Some(limit.ok_or_else(bad)?);
+            }
+            // Tag filters and search are not served: a broader answer would pass a wrong client test.
+            _ => return Err(format!("unsupported: filter field {key}")),
+        }
+    }
+    Ok(f)
+}
+
+fn list<T>(v: &Value, item: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
+    v.as_array()?
+        .iter()
+        .map(|s| s.as_str().and_then(&item))
+        .collect()
+}
+
+/// 32 bytes from exactly 64 lower-case hex digits, the form NIP-01 gives ids and keys.
+fn hex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(s.as_bytes().as_chunks::<2>().0) {
+        *byte = digit(pair[0]) << 4 | digit(pair[1]);
+    }
+    Some(out)
+}
+
+fn quoted(s: &str) -> Vec<u8> {
+    serde_json::to_vec(s).unwrap_or_default()
+}
+
+pub(crate) fn event_msg(sub: &str, e: &Event) -> Vec<u8> {
+    let mut out = b"[\"EVENT\",".to_vec();
+    out.extend_from_slice(&quoted(sub));
+    out.push(b',');
+    out.extend_from_slice(&e.to_json());
+    out.push(b']');
+    out
+}
+
+pub(crate) fn eose_msg(sub: &str) -> Vec<u8> {
+    [&b"[\"EOSE\","[..], &quoted(sub), b"]"].concat()
+}
+
+pub(crate) fn closed_msg(sub: &str, text: &str) -> Vec<u8> {
+    [
+        &b"[\"CLOSED\","[..],
+        &quoted(sub),
+        b",",
+        &quoted(text),
+        b"]",
+    ]
+    .concat()
+}
+
+pub(crate) fn notice_msg(text: &str) -> Vec<u8> {
+    [&b"[\"NOTICE\","[..], &quoted(text), b"]"].concat()
+}

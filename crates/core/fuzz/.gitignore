@@ -1,0 +1,7 @@
+target/
+artifacts/
+coverage/
+Cargo.lock
+# What a run adds to a corpus; the seeds (seed-*) are kept.
+corpus/*/*
+!corpus/*/seed-*
