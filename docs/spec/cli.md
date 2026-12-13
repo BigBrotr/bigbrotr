@@ -604,6 +604,7 @@ $ ./bigbrotr relay show wss://relay.example.com
 wss://relay.example.com · clearnet · state active · health up · class nip77
 discovered  2024-03-11 08:02:51 UTC · source event
 aliases     wss://relay.example.com/inbox · wss://relay.example.com/nostr (their sightings count here)
+twin        same host also as ws://relay.example.com
 live        socket live · sockets live 1, history 1 · session 4,118,022 open since 2026-12-09 04:20:00 UTC
 copies      544,918 in the sessions of the last 24 h · 1,733,207 in all sessions · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered by ok sessions · last history session ok
@@ -626,6 +627,7 @@ alerts      none
 | header | `url`, `network`, `state`, `health`, `class` | v0.3 |
 | discovered | `discovered` | v0.3 |
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
+| twin | `twin`, only when it is not `null` | v0.3 |
 | live | `live` (`socket`, `sockets`, `session`, `since_ms`) | v0.3 |
 | copies | `copies` (`d1`, `total`, `rejected`) | v0.3 |
 | history | `collection.history` | v0.3 |
@@ -705,7 +707,7 @@ $ echo $?
 2
 ```
 
-`relay alias <url> --of <url>` makes the first address an alias of the second relay, on the same scheme, host and port; `relay alias <url> --none` makes it a relay of its own again. It is a user decision, written as a state transition with the reason `operator` like `relay block`, and it writes no row of the record: it writes a new version of the relay map, and the relay statistics tables are rebuilt with the changes of that day ([census.md#relay-identity](census.md#relay-identity), [data.md#canonical](data.md#canonical)). It asks for the address on a terminal and needs `--confirm=<url>` in a script, because it changes what the counts say. A target on another scheme, host or port, or a target that is itself an alias, exits 2; a URL that is not in the registry exits 4 ([census.md#life-cycle](census.md#life-cycle)).
+`relay alias <url> --of <url>` makes the first address an alias of the second relay, inside the scope of an alias ([census.md#scheme-pair](census.md#scheme-pair)): both on the same endpoint (scheme, host and port), or the address on `ws` port 80 and the target on `wss` port 443 of the same host; `relay alias <url> --none` makes it a relay of its own again. The aliases of the first address keep it as their target: the relay map counts them under the new target, and after `--none` under the first address again ([census.md#alias-test](census.md#alias-test)). It is a user decision, written as a state transition with the reason `operator` like `relay block`, and it writes no row of the record: it writes a new version of the relay map, and the relay statistics tables are rebuilt with the changes of that day ([census.md#relay-identity](census.md#relay-identity), [data.md#canonical](data.md#canonical)). It asks for the address on a terminal and needs `--confirm=<url>` in a script, because it changes what the counts say. A target outside that scope (another host, another port, or a `ws` target for a `wss` address), or a target that is itself an alias, exits 2; a URL that is not in the registry exits 4 ([census.md#life-cycle](census.md#life-cycle)).
 
 ```
 $ ./bigbrotr relay alias wss://nos.lol/inbox --of wss://nos.lol
@@ -713,6 +715,10 @@ Make wss://nos.lol/inbox (relay 9,402, active) an alias of wss://nos.lol (relay 
 Its 41,220 sightings stay in the record and count under wss://nos.lol from the next relay map.
 Type the address to confirm: wss://nos.lol/inbox
 ✓ alias of wss://nos.lol · relay map version 15 at the next day pass · undo: ./bigbrotr relay alias wss://nos.lol/inbox --none
+$ ./bigbrotr relay alias wss://nos.lol --of ws://nos.lol --confirm=wss://nos.lol
+error: in a scheme pair the target is the wss address: ./bigbrotr relay alias ws://nos.lol --of wss://nos.lol
+$ echo $?
+2
 ```
 
 `relay probe` and `relay sync` print what collect does for one relay; examples in [collect.md#class](collect.md#class) and [collect.md#nip77](collect.md#nip77). `relay probe` prints no `nip-11` line before v0.5. `relay check` runs every census check on one relay and prints it without storing it; `--store` writes it as a round. Example in [census.md#checks](census.md#checks). `relay add` (its validation), `relay probe`, `relay sync` and `relay check` open their connections through the same per-relay and per-host connection budget as the roles: they read the host pause and count their connections and requests in the same PostgreSQL columns, so the total holds across the roles and the CLI ([collect.md#limits](collect.md#limits)). They write no `checks` row.
@@ -1356,7 +1362,7 @@ $ echo $?
 2
 ```
 
-**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml` (a suffix such as `0.4.0-next` counts as that release), and then does what it does for a release: the next-release check, the `pre-<version>` backup, `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
+**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml` (a suffix such as `0.4.0-next` counts as that release), and then does what it does for a release: the next-release check, the `pre-<version>` backup with the version without its suffix (`pre-0.4.0` for `0.4.0-next`), `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
 
 Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=0.5.0` in a script). A checksum that does not match exits 3 and writes nothing. `--json` prints `bigbrotr.upgrade/1`.
 
