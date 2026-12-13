@@ -161,6 +161,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
         sink,
         stopped,
         gap_from_ms,
+        live_ended_ms: None,
         failures: 0,
         first_failure: None,
         violations: 0,
@@ -179,6 +180,9 @@ struct Actor<R> {
     stopped: watch::Receiver<bool>,
     /// The start of the live coverage gap that no recovery `REQ` got an `EOSE` for.
     gap_from_ms: Option<i64>,
+    /// The end of the last live session: a live session that ends after a recovery `REQ` went out is a new gap,
+    /// which that recovery does not ask.
+    live_ended_ms: Option<i64>,
     /// The failures of the current run, and the clock time of its first (docs/spec/collect.md#backoff).
     failures: u32,
     first_failure: Option<Duration>,
@@ -591,8 +595,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.success();
                 if let Some(mut s) = c.gap.take() {
                     s.frame(len);
+                    // The recovery asked up to its request time: a live session that ended at or after it left a
+                    // gap of its own, from its end.
+                    self.gap_from_ms = self.live_ended_ms.filter(|&end| end >= s.started_ms);
                     self.end(s, Status::Interrupted, at).await;
-                    self.gap_from_ms = None;
                     let _ = req_close(c, GAP).await;
                 }
             }
@@ -725,8 +731,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     ) {
         let mut s = match live {
             Some(s) => {
-                // The coverage that a recovery asks for later.
+                // The coverage that a recovery asks for later: from the older start while no recovery got it.
                 self.gap_from_ms = self.gap_from_ms.or(Some(at));
+                self.live_ended_ms = Some(at);
                 s
             }
             None => {
@@ -807,7 +814,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             filter,
             window: s.window,
             started_ms: s.started_ms,
-            ended_ms: at,
+            // A session that got no frame ends at its start when the socket ends at an earlier last frame: it ran
+            // for no time, never backwards.
+            ended_ms: at.max(s.started_ms),
             found: s.found,
             bytes: s.bytes,
             messages: s.messages,

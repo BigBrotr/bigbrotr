@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,6 +32,8 @@ pub(crate) const LIMITS: Limits = Limits {
 pub(crate) const BASE_MS: i64 = (1_700_000_000 + 60) * 1_000;
 /// A test that waits longer than this on the paused clock for a report has lost its actor.
 const LOST: Duration = Duration::from_secs(48 * 3_600);
+/// Turns of the runtime that `Run::held` gives the actor: a frame on loopback takes a few.
+const HELD_TURNS: usize = 1_000;
 
 /// The tokio clock, paused in the tests, as the monotonic clock and as Unix time from `BASE_MS`.
 pub(crate) struct Paused {
@@ -122,12 +124,14 @@ pub(crate) fn spawn(
     net: Option<(&bigbrotr_replay::Handle, usize)>,
     gap_from_ms: Option<i64>,
 ) -> Run {
+    spawn_at(net.map(|(net, relay)| net.addr(relay)), gap_from_ms)
+}
+
+/// The actor of the relay at `at`; `None` dials a name with no address.
+pub(crate) fn spawn_at(at: Option<SocketAddr>, gap_from_ms: Option<i64>) -> Run {
     let clock = Arc::new(Paused::new());
     let (tx, lookups) = mpsc::unbounded_channel();
-    let (port, ip) = net.map_or((7777, None), |(net, relay)| {
-        let at = net.addr(relay);
-        (at.port(), Some(at.ip()))
-    });
+    let (port, ip) = at.map_or((7777, None), |at| (at.port(), Some(at.ip())));
     let shared = Shared {
         guard: Guard::default(),
         resolver: Arc::new(Answer { ip, lookups: tx }),
@@ -153,6 +157,20 @@ impl Run {
             .await
             .expect("no report from the actor")
             .expect("the actor ended")
+    }
+
+    /// The next report, with the paused clock held. When the runtime parks, tokio moves a paused clock to the next
+    /// timer even while a spawned task has a frame to read, so a timer of the actor can fire before a frame that
+    /// came earlier. Here the test only yields: the runtime reads the sockets and runs the tasks, and the clock
+    /// does not move.
+    pub(crate) async fn held(&mut self) -> Report {
+        for _ in 0..HELD_TURNS {
+            if let Ok(r) = self.reports.try_recv() {
+                return r;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no report while the clock was held");
     }
 
     pub(crate) async fn open(&mut self) -> SessionOpen {

@@ -353,7 +353,7 @@ pub async fn run(cfg: &Derived, store: Store) -> Result<(), Error> {
     let (tx, rx) = mpsc::channel(cfg.collect.queue);            // bounded; the permits bound the bytes
     let actors = scheduler::start(&store, &cfg.collect, cfg.net.limits(), pool.clone(), tx);  // registry every 30 s, windows, credit
     tokio::spawn(store::governor::run(store.clone(), pool.credit()));                       // every 10 s
-    let epochs = admit::stage(rx, &cfg.collect.kinds, store.dedupe(), actors);  // filters, verification, dedupe, wanted
+    let epochs = admit::stage(rx, &cfg.collect.kinds, store.dedupe(), actors);  // filters, dedupe, wanted (each copy is Admitted)
     store::chain::run(epochs, store).await                      // epochs of 2 s (a constant), in order
 }
 ```

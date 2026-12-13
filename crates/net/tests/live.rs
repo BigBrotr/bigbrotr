@@ -1,7 +1,9 @@
 //! Property: keepalive and recovery of a live subscription (docs/spec/collect.md#live). A socket whose relay misses
 //! two pongs closes, and its session covers only the time a frame proved the relay there; a live subscription that
 //! comes back asks its gap with one `REQ` from the end of the previous live session − 120 s to the request time.
-//! Source of truth: the replay server's counts of pings, upgrades and requests, with the time of each.
+//! Source of truth: the replay server's counts of pings, upgrades and requests, with the time of each; for an order
+//! of messages that the replay server cannot send, the frames of a relay scripted in the test, in the NIP-01 form
+//! written here by hand.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -14,9 +16,28 @@ mod live {
     use bigbrotr_core::{Method, Window};
     use bigbrotr_net::actor::Report;
     use bigbrotr_replay::{Filter, Hostile, fixtures};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::time::Instant;
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::Message;
 
-    use crate::common::actor::{BASE_MS, config, replay, spawn, unix_s};
+    use crate::common::actor::{BASE_MS, config, replay, spawn, spawn_at, unix_s};
+
+    /// The next text frame that the scripted relay reads; a ping gets its pong from the WebSocket layer.
+    async fn read(relay: &mut WebSocketStream<TcpStream>) -> String {
+        loop {
+            match relay.next().await.unwrap().unwrap() {
+                Message::Text(t) => return t.as_str().to_owned(),
+                Message::Ping(_) => {}
+                other => panic!("want a text frame, got {other:?}"),
+            }
+        }
+    }
+
+    async fn write(relay: &mut WebSocketStream<TcpStream>, text: &str) {
+        relay.send(Message::text(text)).await.unwrap();
+    }
 
     /// Pings go out every 60 s; a relay that answers none loses the socket at the third ping time (two missed
     /// pongs), the session ends `interrupted` at its last frame, and the actor connects again. A relay that answers
@@ -127,5 +148,84 @@ mod live {
         assert_eq!(c.reqs[1].sub, "gap");
         assert_eq!(c.reqs[1].filters[0].since, Some(unix_s(w) - 120));
         assert_eq!(c.reqs[1].filters[0].until, Some(unix_s(BASE_MS)));
+    }
+
+    /// A live session that the relay refuses while the recovery `REQ` is still open leaves a gap of its own: after
+    /// the pause the actor asks it, from the end of that session − 120 s, though the older recovery got its `EOSE`
+    /// in between (docs/spec/collect.md#live, row `rate-limited:`). The replay server answers each `REQ` whole, under
+    /// one lock, so it cannot put a `CLOSED` between the two answers: a relay scripted here sends this order, and
+    /// the clock is held while the actor reads each frame. Then the relay goes silent: the socket ends at its last
+    /// frame, which can come before the new recovery started, and that session ends at its start, never before it.
+    #[tokio::test(start_paused = true)]
+    async fn refused_live_during_recovery() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let w = BASE_MS - 3_600_000;
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), Some(w));
+        let (tcp, _) = listener.accept().await.unwrap();
+        // Each frame leaves at once, with no wait for the ack of the one before (Nagle), as the replay server does.
+        tcp.set_nodelay(true).unwrap();
+        let mut relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
+
+        // The live `REQ`, and the recovery from W − 120 s to the request time.
+        assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+        let asked = read(&mut relay).await;
+        let Report::SessionOpen(first) = run.held().await else {
+            panic!("want the recovery session");
+        };
+        assert_eq!(first.method, Method::Req);
+        let until = unix_s(first.started_ms);
+        let since = unix_s(w) - 120;
+        assert_eq!(
+            asked,
+            format!(r#"["REQ","gap",{{"since":{since},"until":{until}}}]"#)
+        );
+
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let Report::SessionOpen(live) = run.held().await else {
+            panic!("want the live session");
+        };
+        assert_eq!(live.method, Method::Live);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        write(&mut relay, r#"["CLOSED","live","rate-limited: slow down"]"#).await;
+        let Report::SessionEnd(refused) = run.held().await else {
+            panic!("want the end of the live session");
+        };
+        assert_eq!(
+            (refused.session, refused.status),
+            (live.session, Status::Refused)
+        );
+        let t3 = unix_s(refused.ended_ms);
+        assert!(
+            t3 > until,
+            "the live session ended after the recovery request"
+        );
+        write(&mut relay, r#"["EOSE","gap"]"#).await;
+        let Report::SessionEnd(first_end) = run.held().await else {
+            panic!("want the end of the recovery session");
+        };
+        assert_eq!(first_end.session, first.session);
+        assert_eq!(read(&mut relay).await, r#"["CLOSE","gap"]"#);
+
+        // After the pause: the live `REQ` and the recovery of the refused session.
+        assert_eq!(read(&mut relay).await, r#"["REQ","live",{"limit":0}]"#);
+        let asked = tokio::time::timeout(Duration::from_secs(30), read(&mut relay))
+            .await
+            .expect("no recovery REQ for the refused live session");
+        let Report::SessionOpen(second) = run.held().await else {
+            panic!("want the second recovery session");
+        };
+        assert_eq!(second.method, Method::Req);
+        let until = unix_s(second.started_ms);
+        assert!(t3 <= until);
+        assert_eq!(
+            asked,
+            format!(r#"["REQ","gap",{{"since":{},"until":{until}}}]"#, t3 - 120)
+        );
+
+        // The relay reads nothing more, so it sends no pong: two missed pongs end the socket at its last frame.
+        let second_end = run.end().await;
+        assert_eq!(second_end.session, second.session);
+        assert_eq!(second_end.status, Status::Interrupted);
+        assert_eq!(second_end.ended_ms, second.started_ms);
     }
 }
