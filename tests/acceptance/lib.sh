@@ -13,7 +13,7 @@ ACC_WORK=${ACC_WORK:-/work/scratch/acceptance}
 ACC_DIRS=""
 # The paths whose change makes another build or another test: a load report or a run of an older commit counts only when
 # none of them changed since (the record path of docs/EXIT.md#runs is a part of them).
-ACC_BUILD_PATHS="crates migrations compose.yaml Cargo.toml Cargo.lock tests/load gates config"
+ACC_BUILD_PATHS="crates migrations compose.yaml Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile deploy .github/workflows tests/load gates config"
 ACC_RECORD_PATHS="crates/core crates/net crates/store crates/bigbrotr/src/collect migrations Cargo.toml Cargo.lock"
 ACC_SUBNETS=""
 
@@ -128,11 +128,12 @@ hold() {
   done
 }
 
-# up DIR [SERVICE...]: config check, config env, then docker compose up -d --wait (of the services named, else all).
+# up DIR [SERVICE...]: config env (the documented step after a change of .env, secrets or bigbrotr.toml,
+# docs/spec/deploy.md#compose), config check, then docker compose up -d --wait (of the services named, else all).
 up() {
   d=$1; shift
-  (cd "$d" && ./bigbrotr config check > /dev/null && ./bigbrotr config env > /dev/null && docker compose up -d --wait "$@" > /dev/null 2>&1) \
-    || acc_fail "the stack in $d did not start (config check, config env, docker compose up -d --wait $*)"
+  (cd "$d" && ./bigbrotr config env > /dev/null && ./bigbrotr config check > /dev/null && docker compose up -d --wait "$@" > /dev/null 2>&1) \
+    || acc_fail "the stack in $d did not start (config env, config check, docker compose up -d --wait $*)"
 }
 
 # down_all: stop every stack this script started; the folders stay in $ACC_WORK to read after a failure.
@@ -202,25 +203,21 @@ snapshot() {
   printf '%s\n' "$out" | tr ' ' '\t'
 }
 
-# quiesce DIR: the first call lets every unfinished mutation of that installation's ClickHouse end (a stopped merge
-# pool never runs one), then stops the background merges (SYSTEM STOP MERGES: an engine setting of a test stack, no
-# data) and waits until no merge runs; at most 600 s for each wait. A later call on the same DIR (after `migrate`) does
-# not start the merges again, so a mutation that `migrate` queued stays in system.mutations for the snapshot to count;
-# it stops the merges again (an engine restart starts them) and waits until none runs.
+# quiesce DIR: stop the background merges of that installation's ClickHouse (SYSTEM STOP MERGES: an engine setting of
+# a test stack, no data), then wait, at most 600 s each, until no merge or mutation part runs (system.merges) and no
+# other query runs (system.processes: a query whose HTTP client went away, such as one of an exited migrate, runs on).
+# A queued mutation does not run while merges are stopped, so it stays in system.mutations for the snapshot to count.
+# Call it before each snapshot; again after anything that may restart the engine (a restart starts the merges).
 quiesce() {
-  if [ ! -e "$1/.acc-merges-stopped" ]; then
-    ch "$1" "SYSTEM START MERGES" > /dev/null || acc_fail "SYSTEM START MERGES failed"
-    i=0
-    while [ "$(ch "$1" "SELECT count() FROM system.mutations WHERE NOT is_done")" != 0 ]; do
-      i=$((i + 1)); [ $i -le 120 ] || acc_fail "a mutation is still unfinished after 600 s"
-      sleep 5
-    done
-  fi
   ch "$1" "SYSTEM STOP MERGES" > /dev/null || acc_fail "SYSTEM STOP MERGES failed"
-  : > "$1/.acc-merges-stopped"
   i=0
   while [ "$(ch "$1" "SELECT count() FROM system.merges")" != 0 ]; do
     i=$((i + 1)); [ $i -le 120 ] || acc_fail "merges still run after 600 s"
+    sleep 5
+  done
+  i=0
+  while [ "$(ch "$1" "SELECT count() FROM system.processes WHERE query_id != queryID()")" != 0 ]; do
+    i=$((i + 1)); [ $i -le 120 ] || acc_fail "a ClickHouse query still runs after 600 s"
     sleep 5
   done
 }
@@ -351,7 +348,8 @@ no_oom() {
     c=$(cd "$d" && docker compose ps -q "$v" | head -n 1)
     [ "$c" = "$c0" ] || acc_fail "$v is another container than at RUN_START: oom_kill cannot be judged"
     [ "$(docker inspect -f '{{.RestartCount}}' "$c")" = "$n0" ] || acc_fail "$v restarted during the run"
-    k=$(docker exec "$c" cat /sys/fs/cgroup/memory.events 2> /dev/null | sed -n 's/^oom_kill \([0-9]*\)$/\1/p')
+    # From the host: the image may have no `cat` (systemd cgroup driver, cgroup v2).
+    k=$(sed -n 's/^oom_kill \([0-9]*\)$/\1/p' "/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$c").scope/memory.events" 2> /dev/null)
     [ "${k:-x}" = 0 ] || acc_fail "oom_kill of $v is ${k:-unknown}"
     e=$(docker events --since "$t0" --until "$t1" --filter "container=$c" --filter event=oom --format '{{.Action}}' | wc -l)
     [ "$e" = 0 ] || acc_fail "$v had $e oom events during the run"
@@ -367,6 +365,9 @@ no_insert_rejected() {
                AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
                AND event_time_microseconds >= fromUnixTimestamp64Milli(toInt64($t))") || acc_fail "system.query_log cannot be read"
   [ "$n" = 0 ] || acc_fail "$n inserts were rejected since RUN_START (system.query_log)"
+  ok=$(ch "$d" "SELECT count() FROM system.query_log WHERE query_kind = 'Insert' AND type = 'QueryFinish'
+                AND event_time_microseconds >= fromUnixTimestamp64Milli(toInt64($t))") || acc_fail "system.query_log cannot be read"
+  [ "${ok:-0}" -gt 0 ] || acc_fail "system.query_log holds no finished INSERT since RUN_START: query logging is off, so rejected inserts cannot be counted"
   a=$(pg "$d" "SELECT count(*) FROM alert_state WHERE alert = 'InsertRejected' AND (state = 'firing'
                OR since >= to_timestamp($t / 1000.0) OR resolved_at >= to_timestamp($t / 1000.0))") || acc_fail "alert_state cannot be read"
   [ "$a" = 0 ] || acc_fail "InsertRejected fired since RUN_START (alert_state)"
