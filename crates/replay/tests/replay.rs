@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_replay::{
-    Class, Config, Handle, Hostile, Nip77, Over, Pair, Rate, Redirect, ServedLog, Server, fixtures,
+    Class, Config, Handle, Hostile, Nip77, Over, Pair, Rate, Redirect, ServedLog, Server,
+    WriteGate, fixtures,
 };
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
 use proptest::prelude::*;
@@ -474,10 +475,15 @@ fn notice_and_closed_carry_the_text() {
         json!(["CLOSED", "gone", "rate-limited: a chosen reason"])
     );
 
-    send(&mut ws, &json!(["REQ", "tags", {"#e": ["00"]}]));
+    send(&mut ws, &json!(["REQ", "search", {"search": "x"}]));
     assert_eq!(
         recv(&mut ws),
-        json!(["CLOSED", "tags", "unsupported: filter field #e"])
+        json!(["CLOSED", "search", "unsupported: filter field search"])
+    );
+    send(&mut ws, &json!(["REQ", "tags", {"#ee": ["00"]}]));
+    assert_eq!(
+        recv(&mut ws),
+        json!(["CLOSED", "tags", "unsupported: filter field #ee"])
     );
     send(&mut ws, &json!(["PUBLISH", {}]));
     assert_eq!(
@@ -1283,6 +1289,124 @@ fn kind_allow_list() {
     let want =
         json!({"name": "kinds", "limitation": {"max_limit": 100, "restricted_writes": false}});
     assert_eq!(doc, want);
+}
+
+/// The three forms of `NoReadChallenge` that the read-back of the write probe meets.
+const NO_READ_CHALLENGE: [(WriteGate, bool); 3] = [
+    (WriteGate::Open, true),
+    (WriteGate::Open, false),
+    (WriteGate::AfterAuth, false),
+];
+
+fn no_read_challenge(rt: &tokio::runtime::Runtime) -> Handle {
+    let modes = NO_READ_CHALLENGE.map(|(write, serve)| Hostile::NoReadChallenge { write, serve });
+    spawn_hostile(rt, fixtures::synthetic(5), modes.to_vec())
+}
+
+/// The kind 30078 event of key `[secret; 32]` that the write probe writes, and the filter of its address.
+fn probe_event(secret: u8) -> (Event, Value) {
+    let e = sign(
+        secret,
+        fixtures::SYNTHETIC_BASE + 9_000,
+        30078,
+        &[&["d", "probe"]],
+        "probe",
+    );
+    let address = json!({"kinds": [30078], "authors": [hex(&e.pubkey.0)], "#d": ["probe"]});
+    (e, address)
+}
+
+/// Property: in each form of `NoReadChallenge` the NIP-11 document lists 42 in `supported_nips`, beside the NIPs
+/// of the document set by the test and once, and a connection that only reads gets no `AUTH` frame: two `REQ`s each
+/// get their answer and `EOSE` as the first frames of the socket (`req` fails on any other frame). Source of truth:
+/// the documents set here and the frame order of NIP-01.
+#[test]
+fn no_read_challenge_reader() {
+    let rt = runtime();
+    let handle = no_read_challenge(&rt);
+    handle.set_nip11(0, Some(json!({"supported_nips": [1, 42]})));
+    handle.set_nip11(1, Some(json!({"name": "nrc", "supported_nips": [1, 11]})));
+    let want = [
+        json!({"supported_nips": [1, 42]}),
+        json!({"name": "nrc", "supported_nips": [1, 11, 42]}),
+        json!({"supported_nips": [42]}),
+    ];
+    for (relay, want) in want.into_iter().enumerate() {
+        assert_eq!(nip11_get(handle.addr(relay), "/").document(), want);
+        let mut ws = connect_at(handle.addr(relay), "/");
+        let serve = NO_READ_CHALLENGE[relay].1;
+        let all = req(&mut ws, "all", &[json!({})]);
+        assert_eq!(all.len(), if serve { 5 } else { 0 }, "{relay}");
+        assert_eq!(
+            req(&mut ws, "one", &[json!({"limit": 1})]).len(),
+            all.len().min(1)
+        );
+    }
+}
+
+/// Property: an `Open` `NoReadChallenge` relay takes a kind 30078 `EVENT` with `OK true` as the first answer, no
+/// `AUTH` frame before it; with `serve` a second, anonymous connection gets the event by `ids` and by its address,
+/// without `serve` an `EOSE` with no event for both filters. Source of truth: the event signed here and its NIP-01
+/// address; a `#d` of another value matches nothing.
+#[test]
+fn no_read_challenge_open() {
+    let rt = runtime();
+    let handle = no_read_challenge(&rt);
+    let (e, address) = probe_event(6);
+    for (relay, serve) in [(0, true), (1, false)] {
+        let mut writer = connect_at(handle.addr(relay), "/");
+        assert_eq!(write(&mut writer, &e), (true, String::new()));
+        let mut reader = connect_at(handle.addr(relay), "/");
+        let want = if serve { vec![e.id] } else { Vec::new() };
+        assert_eq!(req(&mut reader, "id", &[ids_filter(&[&e])]), want);
+        assert_eq!(
+            req(&mut reader, "addr", std::slice::from_ref(&address)),
+            want
+        );
+        let mut other = address.clone();
+        other["#d"] = json!(["other"]);
+        assert!(req(&mut reader, "other", &[other]).is_empty());
+    }
+}
+
+/// Property: an `AfterAuth` `NoReadChallenge` relay sends one `AUTH` challenge with the first `EVENT` and then
+/// `OK false` `auth-required:`; an AUTH event for another challenge gets `OK false` and the `EVENT` stays refused
+/// with no second challenge; after a valid AUTH by its author the same `EVENT` gets `OK true`; a second connection
+/// gets an `EOSE` with no event by `ids` and by address and no `AUTH` frame. Source of truth: the events signed here
+/// and the NIP-42 answers of the Design of the mode.
+#[test]
+fn no_read_challenge_after_auth() {
+    let rt = runtime();
+    let handle = no_read_challenge(&rt);
+    let (e, address) = probe_event(7);
+    let mut ws = connect_at(handle.addr(2), "/");
+    send(&mut ws, &json!(["EVENT", event_json(&e)]));
+    let c = challenge(&mut ws);
+    let ok = recv(&mut ws);
+    assert_eq!((&ok[0], &ok[2]), (&json!("OK"), &json!(false)), "{ok}");
+    assert!(
+        ok[3].as_str().unwrap().starts_with("auth-required:"),
+        "{ok}"
+    );
+
+    let wrong = sign(
+        7,
+        fixtures::SYNTHETIC_BASE,
+        22242,
+        &[&["relay", "ws://replay"], &["challenge", "another"]],
+        "",
+    );
+    send(&mut ws, &json!(["AUTH", event_json(&wrong)]));
+    let ok = recv(&mut ws);
+    assert_eq!((&ok[0], &ok[2]), (&json!("OK"), &json!(false)), "{ok}");
+    let (accepted, text) = write(&mut ws, &e);
+    assert!(!accepted && text.starts_with("auth-required:"), "{text}");
+
+    authenticate(&mut ws, 7, &c);
+    assert_eq!(write(&mut ws, &e), (true, String::new()));
+    let mut reader = connect_at(handle.addr(2), "/");
+    assert!(req(&mut reader, "id", &[ids_filter(&[&e])]).is_empty());
+    assert!(req(&mut reader, "addr", &[address]).is_empty());
 }
 
 /// Property: a normal relay takes a valid write and serves it, by `ids` and live to an open subscription; the same

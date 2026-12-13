@@ -36,7 +36,7 @@ mod served;
 mod wire;
 
 use hostile::{Access, View};
-pub use hostile::{Header, Hostile, Over, Pair, Redirect, Refusal};
+pub use hostile::{Header, Hostile, Over, Pair, Redirect, Refusal, WriteGate};
 pub use http::HttpRequest;
 use served::Method;
 pub use served::ServedLog;
@@ -470,8 +470,9 @@ struct Conn {
     queued: Arc<AtomicUsize>,
     subs: HashMap<String, Vec<Filter>>,
     negs: HashMap<String, neg::Session>,
-    /// The NIP-42 challenge the connection got, if any, and the keys that answered it.
-    challenge: Option<String>,
+    /// The NIP-42 challenge of the connection, whether it was sent, and the keys that answered it.
+    challenge: String,
+    challenged: bool,
     authed: Vec<PubKey>,
     /// The listener: 1 for the second one of `Hostile::TwoPorts`.
     port: usize,
@@ -612,11 +613,12 @@ impl Relay {
     fn write(
         &mut self,
         mode: Option<&Hostile>,
+        authed: bool,
         tx: &mpsc::UnboundedSender<Out>,
         id: &str,
         raw: &[u8],
     ) {
-        let (fresh, text) = match hostile::admit_write(mode, raw) {
+        let (fresh, text) = match hostile::admit_write(mode, authed, raw) {
             Err(reason) => (None, Err(reason)),
             Ok(e) if e.kind.class() == Some(KindClass::Ephemeral) || self.store(&e) => {
                 (Some(e), Ok(""))
@@ -781,9 +783,10 @@ impl Relay {
                 }
             }
             Ok(wire::ClientMsg::Auth { id, event }) => {
-                let answer = match &c.challenge {
-                    Some(challenge) => hostile::authenticate(&event, challenge),
-                    None => Err("error: AUTH is not served"),
+                let answer = if c.challenged {
+                    hostile::authenticate(&event, &c.challenge)
+                } else {
+                    Err("error: AUTH is not served")
                 };
                 match answer {
                     Ok(key) => {
@@ -794,8 +797,13 @@ impl Relay {
                 }
             }
             Ok(wire::ClientMsg::Event { id, event }) => {
+                let authed = !c.authed.is_empty();
+                if hostile::wants_auth_to_write(mode.as_ref(), authed) && !c.challenged {
+                    c.challenged = true;
+                    c.send_text(&wire::auth_msg(&c.challenge));
+                }
                 let tx = c.tx.clone();
-                self.write(mode.as_ref(), &tx, &id, &event);
+                self.write(mode.as_ref(), authed, &tx, &id, &event);
             }
             Ok(wire::ClientMsg::NegMsg { sub, msg }) => {
                 let answer = match c.negs.get_mut(&sub) {
@@ -1000,11 +1008,11 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
         // Its frames wait in the channel until the writer runs.
         let id = r.next_conn;
         r.next_conn += 1;
-        let challenge = hostile::challenges(mode.as_ref(), port).then(|| {
-            let challenge = format!("replay-{relay}-{id}");
+        let challenge = format!("replay-{relay}-{id}");
+        let challenged = hostile::challenges(mode.as_ref(), port);
+        if challenged {
             let _ = tx.send(Out::Frame(wire::text_frame(&wire::auth_msg(&challenge))));
-            challenge
-        });
+        }
         let conn = Conn {
             mode: mode.clone(),
             tx: tx.clone(),
@@ -1012,6 +1020,7 @@ async fn serve(shared: Arc<Shared>, relay: usize, port: usize, mut tcp: TcpStrea
             subs: HashMap::new(),
             negs: HashMap::new(),
             challenge,
+            challenged,
             authed: Vec::new(),
             port,
         };
