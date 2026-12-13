@@ -1,0 +1,198 @@
+//! The harness of the actor tests: one actor against a replay relay on real loopback sockets, on a paused tokio
+//! clock. The clock moves only when the runtime has nothing else to do, so every wait is on an event and no test
+//! waits on the wall clock (docs/spec/code.md#tests). The wall clock of the actor is the same paused clock from a
+//! fixed Unix time, so the times of the replay counters convert to the times the actor writes.
+
+// Test code: clippy.toml allows these in #[test] functions only.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::future::Future;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use bigbrotr_core::SessionId;
+use bigbrotr_core::url::canonical;
+use bigbrotr_net::actor::{self, Handle, Ids, Report, SessionEnd, SessionOpen, Shared};
+use bigbrotr_net::addr::{Clock, Table};
+use bigbrotr_net::dial::{Dns, Guard, Limits, Resolve};
+use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_replay::{Config, Rate};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+/// The start value of `max_event_size` (docs/spec/config.md#event-size).
+pub(crate) const LIMITS: Limits = Limits {
+    max_event_size: 512 * 1024,
+};
+/// The Unix time of the paused clock at its start: one minute after the `created_at` of the generated events
+/// (`fixtures::SYNTHETIC_BASE`), so they fall in a recovery window.
+pub(crate) const BASE_MS: i64 = (1_700_000_000 + 60) * 1_000;
+/// A test that waits longer than this on the paused clock for a report has lost its actor.
+const LOST: Duration = Duration::from_secs(48 * 3_600);
+
+/// The tokio clock, paused in the tests, as the monotonic clock and as Unix time from `BASE_MS`.
+pub(crate) struct Paused {
+    start: Instant,
+}
+
+impl Paused {
+    pub(crate) fn new() -> Self {
+        Self {
+            start: Instant::now(),
+        }
+    }
+
+    /// The Unix milliseconds of a tokio instant, as the actor reads them.
+    pub(crate) fn unix_ms_at(&self, t: Instant) -> i64 {
+        BASE_MS + i64::try_from((t - self.start).as_millis()).unwrap()
+    }
+}
+
+impl Clock for Paused {
+    fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        self.unix_ms_at(Instant::now())
+    }
+
+    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(tokio::time::sleep(wait))
+    }
+}
+
+/// Session ids 1, 2, 3, … in the order the actor takes them.
+#[derive(Default)]
+pub(crate) struct Counter(AtomicU64);
+
+impl Ids for Counter {
+    fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>> {
+        let id = self.0.fetch_add(1, Ordering::Relaxed) + 1;
+        Box::pin(async move { SessionId(id) })
+    }
+}
+
+/// Answers each lookup with one address, and sends the time of each lookup: one per connection attempt.
+pub(crate) struct Answer {
+    ip: Option<IpAddr>,
+    lookups: mpsc::UnboundedSender<Instant>,
+}
+
+impl Resolve for Answer {
+    async fn lookup(&self, _host: &str) -> Result<Vec<IpAddr>, Dns> {
+        let _ = self.lookups.send(Instant::now());
+        self.ip.map(|ip| vec![ip]).ok_or(Dns::NoName)
+    }
+}
+
+pub(crate) struct Run {
+    pub(crate) actor: Handle,
+    pub(crate) reports: mpsc::Receiver<Report>,
+    pub(crate) lookups: mpsc::UnboundedReceiver<Instant>,
+    pub(crate) clock: Arc<Paused>,
+}
+
+/// A replay server of `config` on the paused clock.
+pub(crate) async fn replay(config: Config) -> bigbrotr_replay::Handle {
+    bigbrotr_replay::Server::spawn(config).await.unwrap()
+}
+
+/// `relays` normal relays with `corpus`, then the hostile ones.
+pub(crate) fn config(
+    corpus: Vec<bigbrotr_core::Event>,
+    relays: usize,
+    hostile: Vec<bigbrotr_replay::Hostile>,
+) -> Config {
+    Config {
+        corpus,
+        relays,
+        rate: Rate::off(),
+        hostile,
+        classes: Vec::new(),
+        served_log: None,
+    }
+}
+
+/// The actor of relay `relay` of `net`; `None` dials a name with no address.
+pub(crate) fn spawn(
+    net: Option<(&bigbrotr_replay::Handle, usize)>,
+    gap_from_ms: Option<i64>,
+) -> Run {
+    let clock = Arc::new(Paused::new());
+    let (tx, lookups) = mpsc::unbounded_channel();
+    let (port, ip) = net.map_or((7777, None), |(net, relay)| {
+        let at = net.addr(relay);
+        (at.port(), Some(at.ip()))
+    });
+    let shared = Shared {
+        guard: Guard::default(),
+        resolver: Arc::new(Answer { ip, lookups: tx }),
+        table: Table::new(clock.clone(), &NetMetrics::default()),
+        clock: clock.clone(),
+        ids: Arc::new(Counter::default()),
+        limits: LIMITS,
+    };
+    let url = canonical(&format!("ws://replay.test:{port}")).unwrap();
+    let (sink, reports) = mpsc::channel(64);
+    let actor = actor::spawn(bigbrotr_core::RelayId(7), url, gap_from_ms, shared, sink);
+    Run {
+        actor,
+        reports,
+        lookups,
+        clock,
+    }
+}
+
+impl Run {
+    pub(crate) async fn next(&mut self) -> Report {
+        tokio::time::timeout(LOST, self.reports.recv())
+            .await
+            .expect("no report from the actor")
+            .expect("the actor ended")
+    }
+
+    pub(crate) async fn open(&mut self) -> SessionOpen {
+        match self.next().await {
+            Report::SessionOpen(o) => o,
+            other => panic!("want a session open, got {other:?}"),
+        }
+    }
+
+    pub(crate) async fn end(&mut self) -> SessionEnd {
+        match self.next().await {
+            Report::SessionEnd(e) => e,
+            other => panic!("want a session end, got {other:?}"),
+        }
+    }
+
+    /// The reports until the next session end, without it.
+    pub(crate) async fn until_end(&mut self) -> (Vec<Report>, SessionEnd) {
+        let mut before = Vec::new();
+        loop {
+            match self.next().await {
+                Report::SessionEnd(e) => return (before, e),
+                other => before.push(other),
+            }
+        }
+    }
+
+    /// A clean stop; the reports it gives, up to the end of the actor.
+    pub(crate) async fn stop(mut self) -> Vec<Report> {
+        self.actor.stop();
+        self.actor.join().await;
+        let mut rest = Vec::new();
+        while let Ok(r) = self.reports.try_recv() {
+            rest.push(r);
+        }
+        rest
+    }
+}
+
+/// Unix seconds of Unix milliseconds, rounded down: the times of a NIP-01 filter.
+pub(crate) fn unix_s(ms: i64) -> u64 {
+    u64::try_from(ms.div_euclid(1000)).unwrap()
+}

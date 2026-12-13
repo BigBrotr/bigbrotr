@@ -277,19 +277,27 @@ pub mod doc { pub struct EventDoc { /* … */ } pub struct StatusDoc { /* … */
 
 ```rust
 // crates/net/src/actor.rs: net knows sockets and Nostr messages, never a database
-/// What an actor sends to collect: copies, the NIP-77 lists, refusals, and the end of each session.
+/// What an actor sends to collect: copies, the NIP-77 lists, refusals, and the open and end of each session.
 pub enum Report {
-    Copy(Received),
+    Copy(Admitted),               // the actor admits each copy (core::verify::admit): the 1% rule needs the verdict
+                                  // (collect.md#verification); a copy that fails leaves only its count in the session
     Need { session: SessionId, ids: Vec<EventId> },          // NIP-77: the relay has them, we did not see them there;
                                                              // NIP-77 sends ids only, so no created_at comes with them
     Have { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: we saw them there, the relay no longer has them
     Refused { relay: RelayId, refusal: refusal::Refusal, retry_after_s: Option<u32> },
     Checkpoint { session: SessionId, stretch: Window },   // REQ walk at a spot check step: it waits for Handle::check
+    SessionOpen(SessionOpen),     // the row at open: relay, method, filter, started (collect.md#sessions)
     SessionEnd(SessionEnd),       // relay, method, access, filter, written window, counts, status (collect.md#sessions)
 }
 pub type Sink = tokio::sync::mpsc::Sender<Report>;
+/// v0.2; at v0.1 `dial::Limits { max_event_size }` and the constants of the actor.
 pub struct Limits { pub live_per_s: u32, pub burst: u32, pub message_max: usize, pub neg_message_max: usize,
                     pub silent_s: u32, pub invalid_max: f32 }
+/// Where an actor takes each new session id: collect takes them from the sequence `session_id`, in blocks.
+pub trait Ids: Send + Sync { fn next(&self) -> Pin<Box<dyn Future<Output = SessionId> + Send + '_>>; }
+/// What the actors of a process share: what `dial` needs, the clock of the table, the session ids.
+pub struct Shared<R: dial::Resolve> { pub guard: dial::Guard, pub resolver: Arc<R>, pub table: addr::Table,
+                                      pub clock: Arc<dyn addr::Clock>, pub ids: Arc<dyn Ids>, pub limits: Limits }
 /// One actor per relay: live REQ, then history (NIP-77 or a paged REQ walk) when the scheduler gives it a window.
 /// Without a permit it stops reading its socket; a pause longer than the live pause limit ends the live session
 /// at the instant reading stopped, and recovery asks the gap again ([collect.md#live](collect.md#live)).
@@ -298,7 +306,9 @@ pub struct LocalSet(pub Vec<(u64, EventId)>);
 /// The result of the probe (collect.md#class), kept by the actor in RAM; `page` follows each walk's measured page.
 pub struct Probe { pub class: Class, pub auth_required: bool, pub page: u32, pub frame_limit: u32,
                    pub broad_filters_refused: bool }
-pub fn spawn(relay: RelayId, url: RelayUrl, limits: Limits, pool: permit::Pool, sink: Sink) -> Handle;
+/// `gap_from_ms`: W after a restart; the first live subscription asks the gap from it (collect.md#live).
+pub fn spawn(relay: RelayId, url: RelayUrl, gap_from_ms: Option<i64>, shared: Shared<R>, pool: permit::Pool,
+             sink: Sink) -> Handle;                                    // `pool` from v0.2
 impl Handle {
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>); // from the scheduler,
                                                                             // with credit; `local` only for class Nip77
@@ -307,6 +317,7 @@ impl Handle {
     pub fn probe(&self, ids: Vec<EventId>) -> tokio::sync::oneshot::Receiver<Probe>; // steps 1 to 5; `ids` for step 4
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId);            // body fetch by id, up to 500 per filter
     pub fn stop(&self);                                                     // registry change or clean stop
+    pub async fn join(self);                                                // the actor ended
 }
 ```
 

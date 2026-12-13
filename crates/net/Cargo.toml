@@ -28,6 +28,8 @@ webpki-roots.workspace = true
 [dev-dependencies]
 bigbrotr-replay.workspace = true
 proptest.workspace = true
+# test-util: the actor tests run on a paused tokio clock (docs/spec/code.md#tests: time is injected, no sleep).
+tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 # Lets Guard::default() allow loopback and the Compose test network; never in a release build (docs/spec/code.md#replay).

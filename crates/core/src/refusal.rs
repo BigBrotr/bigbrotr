@@ -2,6 +2,10 @@
 //! collect and the census. A refusal sets a pause per host and never changes health. No clock and no random here:
 //! the caller passes the time and the spread.
 
+use std::time::Duration;
+
+use crate::retry;
+
 /// "The relay refused us". Every other close is a failure or a violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Refusal {
@@ -94,10 +98,9 @@ impl Pause {
             Refusal::Notice => 0,
         };
         let wait_s = ladder.max(own);
-        let wait_ms = i64::from(wait_s) * 1000;
-        let jitter_ms = wait_ms * i64::from(spread.clamp(-SPREAD_PERMILLE, SPREAD_PERMILLE)) / 1000;
+        let wait = retry::spread(Duration::from_secs(u64::from(wait_s)), spread);
         Pause {
-            until_ms: now_ms.saturating_add(wait_ms + jitter_ms),
+            until_ms: now_ms.saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX)),
             wait_s,
         }
     }

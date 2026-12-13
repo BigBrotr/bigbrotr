@@ -34,16 +34,14 @@ pub fn failure(failures: u32, since_first: Duration, spread: i32) -> Duration {
     } else {
         LATE_S
     };
-    spread_out(base_s, spread)
+    self::spread(Duration::from_secs(base_s), spread)
 }
 
 /// The wait after violation number `violations` in a row (1 for the first; 0 counts as 1): 15 min, doubling up to
 /// 24 h. `spread` as in `failure`.
 pub fn violation(violations: u32, spread: i32) -> Duration {
-    spread_out(
-        doubled(VIOLATION_FIRST_S, violations, VIOLATION_MAX_S),
-        spread,
-    )
+    let base = Duration::from_secs(doubled(VIOLATION_FIRST_S, violations, VIOLATION_MAX_S));
+    self::spread(base, spread)
 }
 
 /// `first` doubled `n - 1` times, at most `max`.
@@ -55,14 +53,17 @@ fn doubled(first: u64, n: u32, max: u64) -> u64 {
         .map_or(max, |s| s.min(max))
 }
 
-fn spread_out(base_s: u64, spread: i32) -> Duration {
-    let base_ms = base_s.saturating_mul(1_000);
+/// `wait` moved by `spread` thousandths of itself: the one spread of every wait of collect and the census, the
+/// refusal pause too. `spread` is a random value in ±`SPREAD_PERMILLE`; a value outside is clamped. Exact to the
+/// millisecond for a wait of whole seconds.
+pub fn spread(wait: Duration, spread: i32) -> Duration {
+    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
     let permille = spread.clamp(-SPREAD_PERMILLE, SPREAD_PERMILLE);
     // |permille| ≤ 200, so the change is at most a fifth of the wait.
-    let change = base_ms / 1_000 * u64::from(permille.unsigned_abs());
+    let change = wait_ms / 1_000 * u64::from(permille.unsigned_abs());
     Duration::from_millis(if permille < 0 {
-        base_ms - change
+        wait_ms - change
     } else {
-        base_ms + change
+        wait_ms.saturating_add(change)
     })
 }

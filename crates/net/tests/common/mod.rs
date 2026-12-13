@@ -9,6 +9,8 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
+pub(crate) mod actor;
+
 use std::collections::HashSet;
 
 use bigbrotr_core::{EventId, Kind};

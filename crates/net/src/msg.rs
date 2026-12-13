@@ -77,6 +77,26 @@ pub struct Filter {
     pub limit: Option<u32>,
 }
 
+impl Filter {
+    /// The members of the JSON object, with no braces: `REQ` sends them, and a session row writes them with its
+    /// notes (docs/spec/collect.md#sessions).
+    pub fn members(&self) -> String {
+        let mut f = String::new();
+        for (key, value) in [
+            ("since", self.since),
+            ("until", self.until),
+            ("limit", self.limit.map(u64::from)),
+        ] {
+            if let Some(v) = value {
+                let sep = if f.is_empty() { "" } else { "," };
+                // Writing to a String does not fail.
+                let _ = write!(f, r#"{sep}"{key}":{v}"#);
+            }
+        }
+        f
+    }
+}
+
 /// A message to a relay. The subscription ids are the actor's own: digits, letters and `-` only, so `encode`
 /// writes them with no JSON escape.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,19 +110,7 @@ impl ClientMsg {
     pub fn encode(&self) -> String {
         match self {
             ClientMsg::Req { sub, filter } => {
-                let mut f = String::new();
-                for (key, value) in [
-                    ("since", filter.since),
-                    ("until", filter.until),
-                    ("limit", filter.limit.map(u64::from)),
-                ] {
-                    if let Some(v) = value {
-                        let sep = if f.is_empty() { "" } else { "," };
-                        // Writing to a String does not fail.
-                        let _ = write!(f, r#"{sep}"{key}":{v}"#);
-                    }
-                }
-                format!(r#"["REQ","{sub}",{{{f}}}]"#)
+                format!(r#"["REQ","{sub}",{{{}}}]"#, filter.members())
             }
             ClientMsg::Close { sub } => format!(r#"["CLOSE","{sub}"]"#),
         }
