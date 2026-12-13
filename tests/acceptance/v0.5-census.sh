@@ -32,7 +32,8 @@
 #   registry against the start mode, own SQL), and each candidate validated since RUN_START on an
 #   endpoint (scheme, host, port) that is catch-all at RUN_START or at the check, has an alias_tests row since
 #   RUN_START: the row of its URL (or its relay id), or the endpoint row of its scheme, host and port with
-#   catch_all = 1 (any row of that scheme, host and port, whatever its path: the row does not fix the path). A
+#   catch_all = 1 (a row whose URL is the step 1 random path <scheme>://<host>[:<port>]/bb-<16 hex>,
+#   census.md#alias-test; the row of another candidate of the endpoint does not count). A
 #   candidate needs no row when its endpoint had no reference when it was validated (no path test runs,
 #   census.md#alias-test): no other URL of the endpoint `active` (the root included), and the root not an `alias`
 #   whose alias_of chain (data.md#canonical: followed while the target is an alias, at most 8 steps; a cycle maps to
@@ -54,19 +55,21 @@
 #   step 1 and endpoint.catch_all at the check disagree are printed. The
 #   rows on the host classes of the row (catch-all, hosts with at least 10 URLs, haven hosts of
 #   tests/acceptance/data/families.tsv, hypertuna.com, lang.relays.land) are printed; a class with no test since RUN_START adds no check (step 1 is kept 30 days);
-# - a changed alias decision changes relay_day after `maintain rebuild relay_day` and no sightings row: a relay A that
-#   the live test turned from `active` into an alias of B since RUN_START (B not an alias itself), with sightings rows
-#   (ins up to done_ins of relay_day), so a relay_day built without the decision has rows of A. Months removed as a
-#   whole (prune_log `months`, `keep`, `provenance`) are left out, because a rebuild copies their rows unchanged.
-#   The run must hold such a change: a run with only `alias` to `active` changes (a "separate" re-test) fails here
-#   ("run again"), on the safe side.
+# - a changed alias decision changes relay_day after `maintain rebuild relay_day` and no sightings row: a relay A whose
+#   alias decision the live test changed since RUN_START, in either direction: from `active` into an alias of B (B not
+#   an alias itself), or from `alias` back to `active` by a re-test (relay_state_log reason `alias-retest` or
+#   `validated`; then B is A itself), with sightings rows (ins up to done_ins of relay_day), so a relay_day built
+#   without the decision counts A's rows under its old canonical relay O (A itself, or the old target). O is the
+#   canonical of A in relay_canon before the version that maps A to B (no row: A). Months removed as a whole
+#   (prune_log `months`, `keep`, `provenance`) are left out, because a rebuild copies their rows unchanged.
 #   After the rebuild: relay_day has a new uuid in system.tables (EXCHANGE TABLES swapped in a new table: the
 #   script's own sign) and a new epoch in `derived` (it was rebuilt), its relay map version (`derived.canon`) is not older
 #   than before and not older than the relay_canon row since RUN_START that maps A to B, and the map at that version
-#   maps A to B (so the check holds also when the daily reload applied the decision during the run, before the manual
-#   rebuild: the version is compared, not the pending changes); relay_day has no row of A; the sum of
-#   n of B per day equals the direct count of distinct (created_at, id) of the sightings whose address maps to B in
-#   the map at that version (the script's own argMax(canonical, version) over relay_canon rows with version up to it,
+#   maps A to B and earlier versions map it to O, not B (so the check holds also when the daily reload applied the
+#   decision during the run, before the manual rebuild: the version is compared, not the pending changes); for an
+#   alias A, relay_day has no row of A; for B and for O (so O no longer counts A's pairs), the sum of n per day
+#   equals the direct count of distinct (created_at, id) of the sightings whose address maps to it in the map at that
+#   version (the script's own argMax(canonical, version) over relay_canon rows with version up to it,
 #   an address with no such row is its own relay; not the product's dictionary), ins up to the new done_ins, pseudo
 #   relays left out; and no sightings row changed: per month (the partition value), the count and the checksum of
 #   every column of the sightings (FINAL) with ins before the UTC day of RUN_START, or local (src 0) live or req rows
@@ -177,7 +180,8 @@ echo "$ACC_NAME: validations since RUN_START: $passed passes (relays, relay_stat
 check $((passed + failed)) ">=" 5000 "candidates validated since RUN_START (passes + failures)"
 
 # The alias test writes a verdict for every URL it tests.
-ch "$d" "SELECT relay, url, toString(verdict), ifNull(catch_all, 2), protocol(url), $CHHOST, $CHPORT
+ch "$d" "SELECT relay, url, toString(verdict), ifNull(catch_all, 2), protocol(url), $CHHOST, $CHPORT,
+                match(url, '^wss?://[^/]*/bb-[0-9a-f]{16}\$')
          FROM bigbrotr.alias_tests WHERE at >= $since FORMAT TSV" > "$RUN/alias_tests.tsv" || acc_fail "cannot read bigbrotr.alias_tests"
 echo "$ACC_NAME: alias_tests rows since RUN_START: $(grep -c . "$RUN/alias_tests.tsv" || true)"
 cut -f6 "$RUN/alias_tests.tsv" | sort -u > "$RUN/hosts-tested.txt"
@@ -365,18 +369,22 @@ awk -v alone="$RUN/alone.txt" 'function h(x) { gsub(/[][]/, "", x); return x }
      (h($3) " " $4 " " $5) in c { if ($7 == "peer") print; else print > alone }' "$RUN/catch-all.any" "$RUN/validated.txt" \
   | cat "$RUN/alias-changes.txt" - > "$RUN/need-verdict.txt"
 missing=$(awk -F '\t' 'function h(x) { gsub(/[][]/, "", x); return x }
-                       FILENAME == ARGV[1] { if ($1 != 0) r[$1] = 1; u[$2] = 1; if ($4 == 1) e[$5 " " h($6) " " $7] = 1; next }
+                       FILENAME == ARGV[1] { if ($1 != 0) r[$1] = 1; u[$2] = 1; if ($4 == 1 && $8 == 1) e[$5 " " h($6) " " $7] = 1; next }
                        !(($1 in r) || ($2 in u) || (($4 " " h($3) " " $5) in e)) { print $2 " (" $6 ")" }' \
   "$RUN/alias_tests.tsv" FS=' ' "$RUN/need-verdict.txt")
 echo "$ACC_NAME: relays that need a verdict: $(grep -c . "$RUN/alias-changes.txt" || true) into or out of alias, $(( $(grep -c . "$RUN/need-verdict.txt" || true) - $(grep -c . "$RUN/alias-changes.txt" || true) )) validated on a catch-all endpoint; $(grep -c . "$RUN/alone.txt" || true) validated on a catch-all endpoint with no other active URL there (no test runs, no row needed)"
-[ -z "$missing" ] || acc_fail "relays with no alias_tests row of their URL or catch-all endpoint since RUN_START: $(echo "$missing" | head -n 5 | tr '\n' ' ')"
+[ -z "$missing" ] || acc_fail "relays with no alias_tests row of their URL, or step 1 row of their catch-all endpoint, since RUN_START: $(echo "$missing" | head -n 5 | tr '\n' ' ')"
 
-# A changed alias decision changes the relay statistics after the rebuild and no sightings row.
+# A changed alias decision changes the relay statistics after the rebuild and no sightings row. "<A> <B>": B the new
+# canonical relay of A (its alias_of when A became an alias; A itself when a re-test made it `active` again).
 changed=$(pg "$d" "SELECT r.id, r.alias_of FROM relay AS r WHERE r.state = 'alias' AND r.alias_method = 'live-v1' AND r.alias_at >= $pgsince
   AND EXISTS (SELECT 1 FROM relay_state_log AS l WHERE l.relay = r.id AND l.at >= $pgsince AND l.from_state = 'active' AND l.to_state = 'alias')
   AND EXISTS (SELECT 1 FROM relay AS t WHERE t.id = r.alias_of AND t.state <> 'alias')
-  ORDER BY r.id") || acc_fail "cannot read the registry"
-[ -n "$changed" ] || acc_fail "no relay turned from active into an alias by the live test since RUN_START: the statistics change cannot be judged; run again"
+  UNION SELECT r.id, r.id FROM relay AS r WHERE r.state = 'active'
+  AND EXISTS (SELECT 1 FROM relay_state_log AS l WHERE l.relay = r.id AND l.at >= $pgsince AND l.from_state = 'alias' AND l.to_state = 'active'
+                AND l.reason IN ('alias-retest', 'validated'))
+  ORDER BY 1") || acc_fail "cannot read the registry"
+[ -n "$changed" ] || acc_fail "no alias decision changed by the live test since RUN_START (active into alias, or alias back to active): the statistics change cannot be judged; run again"
 read -r canon0 done0 epoch0 <<EOF
 $(pg "$d" "SELECT canon, done_ins, epoch FROM derived WHERE tbl = 'relay_day'")
 EOF
@@ -390,12 +398,12 @@ ids=$(echo "$changed" | cut -d ' ' -f1 | paste -sd, -)
 a=$(ch "$d" "SELECT relay FROM bigbrotr.sightings WHERE relay IN ($ids) AND ins <= $done0 AND ins < $(cat "$RUN/sightings.day")
                AND toYYYYMM(toDate(toDateTime(least(created_at, 4294967295)))) NOT IN [${removed:-0}]
              GROUP BY relay ORDER BY relay LIMIT 1") || acc_fail "cannot read bigbrotr.sightings"
-[ -n "$a" ] || acc_fail "no relay that changed to an alias since RUN_START has sightings with ins up to $done0 and before the day of RUN_START: the statistics change cannot be judged; run again"
+[ -n "$a" ] || acc_fail "no relay whose alias decision changed since RUN_START has sightings with ins up to $done0 and before the day of RUN_START: the statistics change cannot be judged; run again"
 b=$(echo "$changed" | awk -v a="$a" '$1 == a { print $2 }')
 sum="SELECT count(), sum(cityHash64(created_at, id, relay, method, src, first_seen, ins, kind)) FROM bigbrotr.sightings FINAL
      WHERE ins <= $done0 SETTINGS do_not_merge_across_partitions_select_final = 1 FORMAT TSV"
 before=$(ch "$d" "$sum") || acc_fail "cannot read bigbrotr.sightings"
-echo "$ACC_NAME: relay $a became an alias of $b; relay_day rows of $a before the rebuild: $(ch "$d" "SELECT count() FROM bigbrotr.relay_day FINAL WHERE relay = $a AND $kept"); removed months: ${removed:-none}"
+echo "$ACC_NAME: relay $a $([ "$a" = "$b" ] && echo "left alias by a re-test" || echo "became an alias of $b"); relay_day rows of $a before the rebuild: $(ch "$d" "SELECT count() FROM bigbrotr.relay_day FINAL WHERE relay = $a AND $kept"); removed months: ${removed:-none}"
 UUID="SELECT uuid FROM system.tables WHERE database = 'bigbrotr' AND name = 'relay_day'"
 uuid0=$(ch "$d" "$UUID") || acc_fail "cannot read system.tables"
 bb "$d" maintain rebuild relay_day > "$RUN/rebuild.log" 2>&1 < /dev/null || { tail -n 20 "$RUN/rebuild.log" >&2; acc_fail "maintain rebuild relay_day failed"; }
@@ -406,27 +414,35 @@ uuid1=$(ch "$d" "$UUID") || acc_fail "cannot read system.tables"
 { [ -n "$uuid1" ] && [ "$uuid1" != "$uuid0" ]; } || acc_fail "bigbrotr.relay_day has the same uuid after the rebuild ($uuid0): no new table was swapped in"
 { [ -n "${epoch1:-}" ] && [ "$epoch1" -gt "$epoch0" ]; } || acc_fail "relay_day has no new epoch after the rebuild (epoch $epoch0, then ${epoch1:-none})"
 [ "$canon1" -ge "$canon0" ] || acc_fail "relay_day was rebuilt with an older relay map (canon $canon0, then $canon1)"
-read -r vab mapped <<EOF
-$(ch "$d" "SELECT minIf(version, canonical = $b AND at >= $since), argMaxIf(canonical, version, version <= $canon1)
+read -r vab mapped old <<EOF
+$(ch "$d" "WITH (SELECT minIf(version, canonical = $b AND at >= $since) FROM bigbrotr.relay_canon WHERE relay = $a) AS v
+           SELECT v, argMaxIf(canonical, version, version <= $canon1), argMaxIf(canonical, version, version < v)
            FROM bigbrotr.relay_canon WHERE relay = $a FORMAT TSV" | tr '\t' ' ')
 EOF
+[ "${old:-0}" != 0 ] || old=$a
 [ "${vab:-0}" -gt 0 ] || acc_fail "relay_canon has no row since RUN_START that maps $a to $b: the decision did not reach the relay map"
 [ "$canon1" -ge "$vab" ] || acc_fail "relay_day was rebuilt with map version $canon1, older than version $vab that maps $a to $b"
 [ "${mapped:-0}" = "$b" ] || acc_fail "the relay map at version $canon1 maps $a to '${mapped:-none}', not to $b"
-[ "$(ch "$d" "SELECT count() FROM bigbrotr.relay_day FINAL WHERE relay = $a AND $kept")" = 0 ] \
+[ "$old" != "$b" ] || acc_fail "the relay map maps $a to $b also before version $vab: the decision did not change the map"
+[ "$a" = "$b" ] || [ "$(ch "$d" "SELECT count() FROM bigbrotr.relay_day FINAL WHERE relay = $a AND $kept")" = 0 ] \
   || acc_fail "after the rebuild relay_day still counts relay $a apart from $b: the statistics did not change"
-ch "$d" "SELECT day, sum(n) FROM bigbrotr.relay_day FINAL WHERE relay = $b AND ins <= $done1 AND $kept GROUP BY day ORDER BY day FORMAT TSV" \
-  > "$RUN/relay_day-b.tsv" || acc_fail "cannot read bigbrotr.relay_day"
-ch "$d" "WITH m AS (SELECT relay, argMax(canonical, version) AS c FROM bigbrotr.relay_canon WHERE version <= $canon1 GROUP BY relay)
+# same_day X: relay_day of X per day equals the direct count of the pairs that the map at version canon1 maps to X.
+same_day() {
+  ch "$d" "SELECT day, sum(n) FROM bigbrotr.relay_day FINAL WHERE relay = $1 AND ins <= $done1 AND $kept GROUP BY day ORDER BY day FORMAT TSV" \
+    > "$RUN/relay_day-$1.tsv" || acc_fail "cannot read bigbrotr.relay_day"
+  ch "$d" "WITH m AS (SELECT relay, argMax(canonical, version) AS c FROM bigbrotr.relay_canon WHERE version <= $canon1 GROUP BY relay)
          SELECT day, count() FROM (
            SELECT created_at, id FROM bigbrotr.sightings
-           WHERE ins <= $done1 AND (relay IN (SELECT relay FROM m WHERE c = $b) OR (relay = $b AND relay NOT IN (SELECT relay FROM m)))
+           WHERE ins <= $done1 AND (relay IN (SELECT relay FROM m WHERE c = $1) OR (relay = $1 AND relay NOT IN (SELECT relay FROM m)))
              AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
            GROUP BY created_at, id)
          GROUP BY toDate(toDateTime(least(created_at, 4294967295))) AS day HAVING $kept ORDER BY day FORMAT TSV" \
-  > "$RUN/direct-b.tsv" || acc_fail "cannot count the pairs of relay $b in bigbrotr.sightings"
-cmp -s "$RUN/relay_day-b.tsv" "$RUN/direct-b.tsv" || { diff "$RUN/relay_day-b.tsv" "$RUN/direct-b.tsv" | head -n 6 >&2
-  acc_fail "after the rebuild relay_day of $b differs from the direct count of its pairs through the relay map at version $canon1"; }
+    > "$RUN/direct-$1.tsv" || acc_fail "cannot count the pairs of relay $1 in bigbrotr.sightings"
+  cmp -s "$RUN/relay_day-$1.tsv" "$RUN/direct-$1.tsv" || { diff "$RUN/relay_day-$1.tsv" "$RUN/direct-$1.tsv" | head -n 6 >&2
+    acc_fail "after the rebuild relay_day of $1 differs from the direct count of its pairs through the relay map at version $canon1"; }
+}
+same_day "$b"
+same_day "$old"
 [ "$(ch "$d" "$sum")" = "$before" ] || acc_fail "the sightings changed in the rebuild (count or checksum, ins <= $done0)"
 # No sightings row changed since RUN_START: the rows with ins before its UTC day, per month, against the start mode.
 test -s "$RUN/sightings.day" || acc_fail "no $RUN/sightings.day: run the start mode of this script when the census run starts"
@@ -441,7 +457,7 @@ diffm=$(awk -v rm=" $rm_run " 'index(rm, " " $1 " ") { next } FILENAME == ARGV[1
 m=$(ch "$d" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND table = 'sightings' AND create_time >= toDateTime(intDiv($start, 1000))") \
   || acc_fail "cannot read system.mutations"
 [ "$m" = 0 ] || acc_fail "$m mutations of bigbrotr.sightings were created since RUN_START (an alias decision or a prune during the run: run again without a prune)"
-echo "$ACC_NAME: after the rebuild: uuid $uuid1 (was $uuid0), epoch $epoch1 (was $epoch0), map version $canon1 (was $canon0; $a maps to $b from version $vab), no row of $a, relay_day of $b equals its direct count on $(grep -c . "$RUN/direct-b.tsv" || true) days; sightings unchanged in the rebuild and since RUN_START ($(grep -c . "$RUN/sightings.end" || true) months; removed since RUN_START: ${rm_run:-none}), no mutation since RUN_START"
+echo "$ACC_NAME: after the rebuild: uuid $uuid1 (was $uuid0), epoch $epoch1 (was $epoch0), map version $canon1 (was $canon0; $a maps to $b from version $vab), $([ "$a" = "$b" ] || echo "no row of $a, ")relay_day of $b and of the old canonical $old equal their direct counts on $(grep -c . "$RUN/direct-$b.tsv" || true) and $(grep -c . "$RUN/direct-$old.tsv" || true) days; sightings unchanged in the rebuild and since RUN_START ($(grep -c . "$RUN/sightings.end" || true) months; removed since RUN_START: ${rm_run:-none}), no mutation since RUN_START"
 
 # 5 Tor relays measured, by census or collect.
 tor=$(ch "$d" "SELECT uniqExact(relay) FROM bigbrotr.checks WHERE type = 'open' AND at >= $since AND status IN ('ok', 'fail')

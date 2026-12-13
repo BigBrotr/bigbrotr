@@ -9,7 +9,8 @@
 # - "with these tables": for each of the eight tables, with one column type changed in the migrations only,
 #   tables_match_data_md fails. So the test compares every one of these tables;
 # - "with their hash": for each of the eight tables, with the same column type changed in the migrations and in
-#   docs/spec/data.md (so tables_match_data_md has nothing to see), frozen_ddl_hash fails. So the pinned hash covers
+#   docs/spec/data.md, tables_match_data_md passes (so the changed migrations apply and the DDL agrees) and
+#   frozen_ddl_hash fails. So the pinned hash covers
 #   every one of these tables, pinned at the v0.5 close (a later change of a settled item updates the pin in its plan
 #   PR). The changed column is the first column of the table in data.md that only the census set holds (not a name of a
 #   logical item settled at v0.2: relay ids, time units, ins, src, the event key, method; data.md#freeze) and whose type
@@ -162,11 +163,13 @@ for t in $tables; do
   fails "$match" "bigbrotr.$t changed in the migrations only ($c)" "$t" "${c%% *}"
   restore
   c=$(change "$t" both) || acc_fail "cannot change a column of bigbrotr.$t in the migrations and data.md"
+  # The changed migrations still apply and agree with data.md, so the failure below is the hash's own comparison.
+  passes "$match" " with bigbrotr.$t changed in the migrations and data.md ($c): the changed migrations must apply"
   fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)" census
   # The census pin and no other: data.md#freeze, the failure names no other of the three set words.
   ! grep -Eiq "(^|[^[:alnum:]/])(logical|physical)([^[:alnum:]/]|\$)" "$w/failure.txt" \
     || acc_fail "with bigbrotr.$t changed ($c), $hash fails, but its failure text names logical or physical too (data.md#freeze)"
   restore
-  echo "$ACC_NAME: bigbrotr.$t ($c): $match fails on a change in the migrations only, $hash on a change in both"
+  echo "$ACC_NAME: bigbrotr.$t ($c): $match fails on a change in the migrations only; on a change in both, $match passes and $hash fails"
 done
 echo "$ACC_NAME: the migrations create the eight tables; $match and $hash pass and cover all eight"
