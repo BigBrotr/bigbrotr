@@ -25,9 +25,10 @@
 // id in each session: `need_served` of `need_asked` are served, `need_below` of those are older than `t_min`.
 //
 // State, under TRANSITIONS_OUT (default /work/scratch/transitions): run.json (the start time, the window, the
-// relays), NN/walk.json and NN/set.bin per relay (40 bytes per id, sorted by created_at and id), NN/log/DD.tsv
-// (the set indexes that changed state in the ok session of day DD: G gone, X a restricted kind left out,
-// B back) and days.tsv, one line per relay and day: the result. A restart goes on from these files.
+// relays, the commit of every start), NN/walk.json and NN/set.bin per relay (40 bytes per id, sorted by
+// created_at and id), NN/log/DD.tsv (the set indexes that changed state in the ok session of day DD: G gone,
+// X a restricted kind left out, B back) and days.tsv, one line per relay and day: the result. A restart goes on
+// from these files.
 //
 // What a relay gets: one socket, at most 18 requests a minute and 12 new connections an hour
 // (docs/spec/collect.md#limits), the User-Agent below, no AUTH answer and no write.
@@ -73,7 +74,7 @@ const say = (...a) => console.log(new Date().toISOString(), ...a);
 // A session or a walk that does not end ok: `status` is a value of sessions.status, `why` a fixed phrase of
 // this file. Nothing a relay sent is ever written to the state or the log.
 class Fail extends Error {
-  constructor(status, why) { super(why); this.status = status; }
+  constructor(status, why, dial = false) { super(why); this.status = status; this.dial = dial; }
 }
 
 // An unexpected error, as its name and the place in this file: its message can hold bytes that a relay sent.
@@ -109,7 +110,7 @@ async function guard(url) {
   let found;
   try {
     found = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
-  } catch { throw new Fail('interrupted', 'no address'); }
+  } catch { throw new Fail('interrupted', 'no address', true); }
   for (const { address } of found) {
     if (SPECIAL.check(address, net.isIPv6(address) ? 'ipv6' : 'ipv4')) throw new Fail('refused', 'special address');
   }
@@ -150,7 +151,7 @@ class Conn {
     const t = setTimeout(() => c.kick(), SILENCE_MS);
     await new Promise((r) => { c.wake = r; });
     clearTimeout(t);
-    if (!open) { c.close(); throw new Fail('interrupted', 'no connection'); }
+    if (!open) { c.close(); throw new Fail('interrupted', 'no connection', true); }
     return c;
   }
 
@@ -541,6 +542,10 @@ async function relayTask(neg, r, run, all, done) {
         row.status = e instanceof Fail ? e.status : 'interrupted';
         row.why = e instanceof Fail ? e.message : 'error in the probe';
         if (!(e instanceof Fail)) say('relay', r.i, 'session:', where(e));
+        // A dial that gave no socket asked nothing of the relay: it is no attempt. The next dial waits its
+        // five minutes, and the day still ends at the bound above. The uplink of the host refuses new
+        // connections at times.
+        if (e.dial) { row.attempts--; await sleep(1000); continue; }
         if (row.status !== 'interrupted' && row.status !== 'refused') break;
         if (row.attempts < 4) await sleep(DAY * 1000 / 24);
       }
@@ -562,11 +567,12 @@ async function collect() {
   let run = readJson(path.join(OUT, 'run.json'));
   if (!run) {
     const t0 = now();
-    run = { t0, since: t0 - MARGIN - SPAN + 1, until: t0 - MARGIN, commit: process.env.COMMIT || '',
-      relays: relayList() };
+    run = { t0, since: t0 - MARGIN - SPAN + 1, until: t0 - MARGIN, relays: relayList(), starts: [] };
     fs.writeFileSync(path.join(OUT, 'days.tsv'), COLUMNS.join('\t') + '\n');
-    writeAtomic(path.join(OUT, 'run.json'), JSON.stringify(run, null, 1));
   }
+  // Every start with its commit: a container of a later commit may go on from the same state.
+  run.starts = (run.starts || []).concat({ at: now(), commit: process.env.COMMIT || '' });
+  writeAtomic(path.join(OUT, 'run.json'), JSON.stringify(run, null, 1));
   say('start', run.t0, 'window', run.since, run.until, 'relays', run.relays.length);
   const done = readDays();
   const all = run.relays.map((x, i) => ({ ...x, i, dir: path.join(OUT, pad(i)), set: null }));
@@ -608,6 +614,7 @@ async function check() {
     }
   };
   await Promise.all(Array.from({ length: 16 }, worker));
+  process.exit(0);  // a socket that never opened would keep the process up
 }
 
 // ---- the report
@@ -708,7 +715,8 @@ async function report(withBytes) {
   const total = (c) => used.reduce((a, u) => a + u[c], 0);
   const rate = (rows, sightings) => (sightings && span ? (rows / sightings / span).toExponential(3) : '-');
   console.log(`relays ${used.length} days ${span}`);
-  console.log(`window ${run.since} ${run.until} start ${run.t0} commit ${run.commit || '-'}`
+  console.log(`window ${run.since} ${run.until} start ${run.t0}`
+    + ` commits ${[...new Set(run.starts.map((x) => x.commit.slice(0, 7) || '-'))].join(',')}`
     + ` families ${new Set(used.map((u) => u.family)).size} sightings ${total('sightings')}`);
   console.log(`form A rows_per_sighting_per_day ${rate(total('a'), total('sightings'))} rows ${total('a')}`
     + ` (retention ${total('retention')}, gone ${total('holes')}, back ${total('back')})`);
