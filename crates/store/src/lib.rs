@@ -1,16 +1,255 @@
 //! ClickHouse and PostgreSQL: migrations, the write chain, the dedupe map, the governor, the database commands. The only crate that writes the record.
+//!
+//! The sub-lanes have their own entry points, so they never edit this file: `migrations` and `pg::rows` (lane
+//! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
+
+pub mod migrations;
+pub mod ops;
+pub mod pg;
+#[cfg(feature = "testkit")]
+pub mod testkit;
+mod url;
+
+use std::fmt;
+
+use url::ClickHouseUrl;
 
 // The edges of the layer table (crates/bigbrotr/tests/layers.rs) until code uses them.
 use bigbrotr_core as _;
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use blake3 as _;
-use clap as _;
-use clickhouse as _;
-use hex as _;
 use prometheus_client as _;
+use schemars as _;
 use serde as _;
 use serde_json as _;
-use sha2 as _;
-use tokio_postgres as _;
-use tracing as _;
+
+/// The two engines. The name is the folder of its migrations and the word of every message about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    ClickHouse,
+    Postgres,
+}
+
+impl Engine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::ClickHouse => "clickhouse",
+            Engine::Postgres => "postgres",
+        }
+    }
+}
+
+impl fmt::Display for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The errors of the store. A message never holds an engine URL: it can hold a password.
+#[derive(Debug)]
+pub enum Error {
+    /// An engine URL that cannot be read.
+    Url {
+        engine: Engine,
+        reason: &'static str,
+    },
+    /// A ClickHouse request failed; `at` says which step.
+    ClickHouse {
+        at: String,
+        source: clickhouse::error::Error,
+    },
+    /// A PostgreSQL request failed; `at` says which step.
+    Postgres {
+        at: String,
+        source: tokio_postgres::Error,
+    },
+    /// The ledger holds a SHA-256 for `file` that differs from the file of this binary, or a version that this
+    /// binary has no file for: a merged migration is never edited (docs/spec/data.md#migrations).
+    Changed { engine: Engine, file: String },
+    /// The ledger holds a version above the last migration that this binary knows.
+    Newer {
+        engine: Engine,
+        ledger: u32,
+        known: u32,
+    },
+}
+
+impl Error {
+    /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration and schema, 1 for an engine.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Error::Url { .. } | Error::Changed { .. } | Error::Newer { .. } => 2,
+            Error::ClickHouse { .. } | Error::Postgres { .. } => 1,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Url { engine, reason } => write!(f, "the {engine} URL cannot be read: {reason}"),
+            Error::ClickHouse { at, source } => write!(f, "clickhouse: {at}: {source}"),
+            Error::Postgres { at, source } => match source.as_db_error() {
+                Some(db) => write!(f, "postgres: {at}: {}", db.message()),
+                None => write!(f, "postgres: {at}: {source}"),
+            },
+            Error::Changed { engine, file } => write!(
+                f,
+                "migrations/{engine}/{file}: the SHA-256 in the {engine} ledger differs from the file of this binary; \
+                 a merged migration is never edited"
+            ),
+            Error::Newer {
+                engine,
+                ledger,
+                known,
+            } => write!(
+                f,
+                "schema is newer than this binary: {engine} {ledger:04}; this binary knows up to {engine} {known:04}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::ClickHouse { source, .. } => Some(source),
+            Error::Postgres { source, .. } => Some(source),
+            Error::Url { .. } | Error::Changed { .. } | Error::Newer { .. } => None,
+        }
+    }
+}
+
+pub(crate) fn ch_error(at: impl Into<String>) -> impl FnOnce(clickhouse::error::Error) -> Error {
+    let at = at.into();
+    move |source| Error::ClickHouse { at, source }
+}
+
+pub(crate) fn pg_error(at: impl Into<String>) -> impl FnOnce(tokio_postgres::Error) -> Error {
+    let at = at.into();
+    move |source| Error::Postgres { at, source }
+}
+
+/// One installation: the ClickHouse database of the record and the PostgreSQL database of coordination.
+pub struct Store {
+    ch: clickhouse::Client,
+    /// One connection: `migrate` holds its advisory lock and its transactions on it.
+    pg: tokio_postgres::Client,
+    /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the
+    /// secret files (v0.3, docs/spec/code.md#isolation).
+    ch_password: String,
+}
+
+impl Store {
+    /// `clickhouse_url`: `http://user:password@host:port/database`; `postgres_url`: a libpq URL. Both connect as the
+    /// admin user of the engine.
+    pub async fn connect(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
+        let ch = ClickHouseUrl::parse(clickhouse_url).map_err(|reason| Error::Url {
+            engine: Engine::ClickHouse,
+            reason,
+        })?;
+        let pg = postgres_url
+            .parse::<tokio_postgres::Config>()
+            .map_err(|_| Error::Url {
+                engine: Engine::Postgres,
+                reason: "not a PostgreSQL URL",
+            })?;
+        Store::open(&ch, &pg).await
+    }
+
+    pub(crate) async fn open(
+        ch: &ClickHouseUrl,
+        pg: &tokio_postgres::Config,
+    ) -> Result<Store, Error> {
+        let client = clickhouse_client(ch);
+        // The client connects at the first request: this one fails at once on a wrong address, user or database.
+        client
+            .query("SELECT 1")
+            .execute()
+            .await
+            .map_err(ch_error("connect"))?;
+        let (pg_client, connection) = pg
+            .connect(tokio_postgres::NoTls)
+            .await
+            .map_err(pg_error("connect"))?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::warn!(error = %e, "postgres connection ended");
+            }
+        });
+        Ok(Store {
+            ch: client,
+            pg: pg_client,
+            ch_password: ch.password.clone(),
+        })
+    }
+
+    pub(crate) fn clickhouse(&self) -> &clickhouse::Client {
+        &self.ch
+    }
+
+    pub(crate) fn postgres(&self) -> &tokio_postgres::Client {
+        &self.pg
+    }
+}
+
+pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {
+    let client = clickhouse::Client::default()
+        .with_url(&url.origin)
+        .with_user(&url.user)
+        .with_password(&url.password);
+    match &url.database {
+        Some(db) => client.with_database(db),
+        None => client,
+    }
+}
+
+/// The database commands of the binary, flattened into its command tree (docs/spec/code.md#workspace).
+#[derive(clap::Subcommand, Debug)]
+pub enum StoreCmd {
+    /// Apply the pending migrations of both engines, then exit (docs/spec/cli.md#migrate)
+    Migrate,
+    #[command(flatten)]
+    Ops(ops::OpsCmd),
+}
+
+impl StoreCmd {
+    pub async fn run(self, store: &Store) -> Result<(), Error> {
+        match self {
+            StoreCmd::Migrate => {
+                for step in migrations::migrate(store, migrations::Mode::Apply).await? {
+                    tracing::info!(engine = %step.engine, version = step.version, name = step.name, "migration applied");
+                }
+                Ok(())
+            }
+            StoreCmd::Ops(cmd) => cmd.run(store).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{CommandFactory, Parser};
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        cmd: super::StoreCmd,
+    }
+
+    // Property: OpsCmd is flattened into StoreCmd and still empty, so the tree is exactly `migrate`.
+    // Source of truth: the command list of docs/spec/cli.md#command-tree at this issue.
+    #[test]
+    fn store_cmd_lists_migrate() {
+        let names: Vec<String> = Cli::command()
+            .get_subcommands()
+            .map(|c| c.get_name().to_owned())
+            .collect();
+        assert_eq!(names, ["migrate"]);
+        assert!(matches!(
+            Cli::try_parse_from(["bigbrotr", "migrate"]).unwrap().cmd,
+            super::StoreCmd::Migrate
+        ));
+    }
+}

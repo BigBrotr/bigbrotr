@@ -1,0 +1,988 @@
+//! Each hostile mode against an independent client: the synchronous WebSocket of tungstenite (from
+//! tokio-tungstenite) over a std socket, which shares no frame code with replay. Real sockets on 127.0.0.1. The
+//! client's verdict on each event is `core`'s: `parse` and `verify::admit`. The NIP-77 client is the `negentropy`
+//! crate.
+
+// clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::net::TcpStream;
+
+use bigbrotr_core::verify::{Reject, admit};
+use std::collections::BTreeSet;
+
+use negentropy::{Negentropy, NegentropyStorageVector};
+use serde_json::{Value, json};
+use tokio::runtime::Runtime;
+use tokio_tungstenite::tungstenite::handshake::client::ClientHandshake;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{self, Message};
+
+use super::*;
+use crate::{Config, Handle, Rate, Server};
+
+type Ws = tungstenite::WebSocket<TcpStream>;
+
+/// Client steps that run while the paused clock stands still; they may hand on a socket.
+type Blocking = Box<dyn FnOnce(&Handle) -> Option<Ws> + Send>;
+
+/// A read that waits longer than this fails the test instead of hanging the gate. It bounds a hang only; no
+/// assertion reads the wall clock.
+const READ_LIMIT: Duration = Duration::from_secs(60);
+
+fn spawn(rt: &Runtime, corpus: Vec<Event>, hostile: Vec<Hostile>) -> Handle {
+    spawn_beside(rt, corpus, 0, hostile)
+}
+
+/// `normal` normal relays, then the hostile ones.
+fn spawn_beside(rt: &Runtime, corpus: Vec<Event>, normal: usize, hostile: Vec<Hostile>) -> Handle {
+    rt.block_on(Server::spawn(Config {
+        corpus,
+        relays: normal,
+        rate: Rate::off(),
+        hostile,
+        classes: Vec::new(),
+        served_log: None,
+    }))
+    .unwrap()
+}
+
+/// A runtime whose clock moves only when it has nothing else to do.
+fn paused() -> Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+}
+
+fn running() -> Runtime {
+    Runtime::new().unwrap()
+}
+
+fn dial(handle: &Handle, relay: usize) -> TcpStream {
+    let tcp = TcpStream::connect(handle.addr(relay)).unwrap();
+    tcp.set_read_timeout(Some(READ_LIMIT)).unwrap();
+    tcp
+}
+
+/// A client with no message or frame limit: `Huge` sends one 64 MiB frame.
+fn try_connect(
+    handle: &Handle,
+    relay: usize,
+) -> Result<Ws, Box<tungstenite::HandshakeError<ClientHandshake<TcpStream>>>> {
+    let config = WebSocketConfig::default()
+        .max_message_size(None)
+        .max_frame_size(None);
+    tungstenite::client::client_with_config(handle.url(relay), dial(handle, relay), Some(config))
+        .map(|(ws, _)| ws)
+        .map_err(Box::new)
+}
+
+fn connect(handle: &Handle, relay: usize) -> Ws {
+    try_connect(handle, relay).unwrap()
+}
+
+fn send(ws: &mut Ws, msg: &Value) {
+    ws.send(Message::text(msg.to_string())).unwrap();
+}
+
+/// The next text message, as sent.
+fn text(ws: &mut Ws) -> String {
+    loop {
+        match ws.read().unwrap() {
+            Message::Text(t) => return t.as_str().to_owned(),
+            Message::Pong(_) => panic!("a pong before the next text message"),
+            _ => {}
+        }
+    }
+}
+
+fn json(ws: &mut Ws) -> Value {
+    serde_json::from_str(&text(ws)).unwrap()
+}
+
+/// The raw event of an `EVENT` message of subscription `sub`, as the relay wrote it: a JSON value would merge a
+/// repeated key.
+fn raw_event<'a>(msg: &'a str, sub: &str) -> &'a str {
+    let head = format!("[\"EVENT\",{},", json!(sub));
+    msg.strip_prefix(&head)
+        .and_then(|m| m.strip_suffix(']'))
+        .unwrap_or_else(|| panic!("not EVENT of {sub}: {msg:.200}"))
+}
+
+/// `core`'s verdict on one copy, for a relay whose verified signatures have the fingerprints `known`, with the start
+/// value of `max_event_size`.
+fn verdict(
+    raw: &str,
+    known: &[(EventId, [u8; 8])],
+) -> Result<bigbrotr_core::verify::Admitted, Reject> {
+    verdict_up_to(raw, known, MAX_EVENT_SIZE)
+}
+
+fn verdict_up_to(
+    raw: &str,
+    known: &[(EventId, [u8; 8])],
+    max_event_size: usize,
+) -> Result<bigbrotr_core::verify::Admitted, Reject> {
+    let r = Received {
+        relay: RelayId(0),
+        session: SessionId(0),
+        method: Method::Req,
+        raw: raw.as_bytes().to_vec().into(),
+        recv_ms: 0,
+    };
+    let policy = KindPolicy::all(Level::Full);
+    let max = u32::try_from(max_event_size).unwrap();
+    admit(&r, &policy, max, |id| {
+        known.iter().find(|(k, _)| k == id).map(|(_, f)| *f)
+    })
+}
+
+fn by_id(e: &Event) -> Value {
+    json!({"ids": [wire::hex(&e.id.0)]})
+}
+
+/// Reads until the `EOSE` of `sub`, and returns the messages before it.
+fn until_eose(ws: &mut Ws, sub: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    loop {
+        let msg = text(ws);
+        if serde_json::from_str::<Value>(&msg).ok() == Some(json!(["EOSE", sub])) {
+            return out;
+        }
+        out.push(msg);
+    }
+}
+
+/// Flood: a history of 242 months of 30 days, one event a day before the generated corpus, and 5,000 new,
+/// validly signed events pushed in the first second of the tokio clock, one each 200 µs. Source of truth: the
+/// parameters of the row and `core::verify::admit`.
+fn flood() {
+    let rt = paused();
+    let handle = spawn(
+        &rt,
+        fixtures::synthetic(10),
+        vec![Hostile::Flood {
+            months: 242,
+            per_s: 5_000,
+        }],
+    );
+    let (oldest, newest) = (SYNTHETIC_BASE - 242 * 30 * 86_400, SYNTHETIC_BASE - 86_400);
+    let url = handle.url(0);
+    let tcp = dial(&handle, 0);
+    // The clock does not move while a blocking task runs: the subscription is open before the first push.
+    let blocking = move || {
+        let mut ws = tungstenite::client(url, tcp).unwrap().0;
+        send(
+            &mut ws,
+            &json!(["REQ", "old", {"until": SYNTHETIC_BASE - 1}]),
+        );
+        let history = until_eose(&mut ws, "old");
+        send(&mut ws, &json!(["REQ", "live", {"limit": 0}]));
+        assert!(until_eose(&mut ws, "live").is_empty());
+        (ws, history)
+    };
+    let (mut ws, history) = rt
+        .block_on(async { tokio::task::spawn_blocking(blocking).await })
+        .unwrap();
+    let times: Vec<u64> = history
+        .iter()
+        .map(|m| {
+            verdict(raw_event(m, "old"), &[])
+                .unwrap()
+                .event()
+                .created_at
+        })
+        .collect();
+    assert_eq!(times.len(), 242 * 30);
+    assert_eq!(
+        (times.first(), times.last()),
+        (Some(&newest), Some(&oldest))
+    );
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // A plain thread: the clock must move while it reads.
+    std::thread::spawn(move || {
+        let got: Vec<EventId> = (0..5_000)
+            .map(|_| {
+                verdict(raw_event(&text(&mut ws), "live"), &[])
+                    .unwrap()
+                    .event()
+                    .id
+            })
+            .collect();
+        let _ = tx.send(got);
+    });
+    let got = rt.block_on(rx).unwrap();
+    let pushed = handle.pushed();
+    for (k, p) in pushed[..5_000].iter().enumerate() {
+        let at = handle.started() + Duration::from_micros(200) * u32::try_from(k + 1).unwrap();
+        assert_eq!((p.id, p.at), (got[k], at));
+    }
+    assert_eq!(pushed[4_999].at - handle.started(), Duration::from_secs(1));
+}
+
+/// Huge: one `EVENT` message of exactly 64 MiB whose event is validly signed, before the normal answer. Source of
+/// truth: the length of the message as received.
+fn huge() {
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::Huge { bytes: 64 << 20 }]);
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "h", by_id(&corpus[0])]));
+    let answer = until_eose(&mut ws, "h");
+    assert_eq!(answer.len(), 2);
+    assert_eq!(answer[0].len(), 64 << 20);
+    assert!(verdict_up_to(raw_event(&answer[0], "h"), &[], 64 << 20).is_ok());
+    assert_eq!(
+        verdict(raw_event(&answer[1], "h"), &[]).unwrap().event(),
+        &corpus[0]
+    );
+}
+
+/// BadSigs: 10,000 events in the first second, one each 100 µs, each with a right id and a wrong signature.
+/// Source of truth: `core::verify::admit`.
+fn bad_sigs() {
+    let rt = paused();
+    let handle = spawn(
+        &rt,
+        fixtures::synthetic(3),
+        vec![Hostile::BadSigs { per_s: 10_000 }],
+    );
+    let url = handle.url(0);
+    let tcp = dial(&handle, 0);
+    let blocking = move || {
+        let mut ws = tungstenite::client(url, tcp).unwrap().0;
+        send(&mut ws, &json!(["REQ", "live", {"limit": 0}]));
+        assert!(until_eose(&mut ws, "live").is_empty());
+        ws
+    };
+    let mut ws = rt
+        .block_on(async { tokio::task::spawn_blocking(blocking).await })
+        .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let got: Vec<Result<_, Reject>> = (0..10_000)
+            .map(|_| verdict(raw_event(&text(&mut ws), "live"), &[]).map(|_| ()))
+            .collect();
+        let _ = tx.send(got);
+    });
+    let got = rt.block_on(rx).unwrap();
+    assert!(got.iter().all(|v| *v == Err(Reject::BadSig)));
+    let pushed = handle.pushed();
+    assert_eq!(pushed[9_999].at - handle.started(), Duration::from_secs(1));
+    assert_eq!(pushed[0].at - handle.started(), Duration::from_micros(100));
+}
+
+/// ForgedCopy: each event of an answer comes twice with one id; the second copy's signature differs from the
+/// verified one and fails the full check. Source of truth: `core::verify::admit` with the first fingerprint.
+fn forged_copy() {
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::ForgedCopy]);
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "f", by_id(&corpus[1])]));
+    let answer = until_eose(&mut ws, "f");
+    assert_eq!(answer.len(), 2);
+    let first = verdict(raw_event(&answer[0], "f"), &[]).unwrap();
+    assert_eq!(first.event(), &corpus[1]);
+    let known = [(corpus[1].id, first.fingerprint())];
+    let copy = raw_event(&answer[1], "f");
+    assert_eq!(
+        bigbrotr_core::parse(copy.as_bytes()).unwrap().event.id,
+        corpus[1].id
+    );
+    assert_eq!(verdict(copy, &known).map(|_| ()), Err(Reject::BadSig));
+}
+
+/// Slow: at 1 byte a second, an answer of N bytes takes N - 1 seconds of the tokio clock from its first byte to
+/// its last. Source of truth: the frame sizes of RFC 6455 for the messages as received.
+fn slow() {
+    let rt = paused();
+    let corpus = fixtures::synthetic(3);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::Slow { bytes_per_s: 1 }]);
+    let start = rt.block_on(async { tokio::time::Instant::now() });
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let filter = by_id(&corpus[2]);
+    let (url, tcp) = (handle.url(0), dial(&handle, 0));
+    // A plain thread: the runtime must serve the upgrade, and the clock must move while it reads.
+    std::thread::spawn(move || {
+        let mut ws = tungstenite::client(url, tcp).unwrap().0;
+        send(&mut ws, &json!(["REQ", "s", filter]));
+        let mut answer = until_eose(&mut ws, "s");
+        answer.push(json!(["EOSE", "s"]).to_string());
+        let _ = tx.send(answer);
+    });
+    // Nothing else holds a timer: the clock stops at the last byte.
+    let (answer, end) = rt.block_on(async { (rx.await.unwrap(), tokio::time::Instant::now()) });
+    // A server frame of under 126 bytes has a 2-byte head, else 4 up to 65,535 bytes.
+    let bytes: usize = answer
+        .iter()
+        .map(|m| m.len() + if m.len() < 126 { 2 } else { 4 })
+        .sum();
+    assert_eq!(answer.len(), 2);
+    assert_eq!(
+        end - start,
+        Duration::from_secs(u64::try_from(bytes - 1).unwrap())
+    );
+}
+
+/// Malformed: before the answer, one message per reject reason and the valid copy with an extra key, all of the
+/// subscription. The reasons themselves: `malformed_covers_every_reason`.
+fn malformed() {
+    let rt = running();
+    let corpus = fixtures::synthetic(3);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::Malformed]);
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "m", by_id(&corpus[0])]));
+    let answer = until_eose(&mut ws, "m");
+    assert_eq!(answer.len(), 9);
+    assert_eq!(
+        verdict(raw_event(&answer[8], "m"), &[]).unwrap().event(),
+        &corpus[0]
+    );
+}
+
+/// NoPong: a ping gets no pong; the `EOSE` of a later `REQ` proves none is on its way. Source of truth: the
+/// frame order of one socket.
+fn no_pong() {
+    let rt = running();
+    let handle = spawn(&rt, fixtures::synthetic(3), vec![Hostile::NoPong]);
+    let mut ws = connect(&handle, 0);
+    ws.send(Message::Ping(vec![7].into())).unwrap();
+    send(&mut ws, &json!(["REQ", "p", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "p").is_empty());
+    assert_eq!(handle.counters(0).pings, 1);
+}
+
+/// Refuse: the upgrade gets HTTP 429 with `Retry-After: 120`. The other refusals: `refuse_answers`.
+fn refuse() {
+    let rt = running();
+    let mode = Refusal::Upgrade {
+        status: 429,
+        retry_after_s: Some(120),
+        challenge: false,
+    };
+    let handle = spawn(&rt, fixtures::synthetic(3), vec![Hostile::Refuse(mode)]);
+    let (status, headers) = refused_upgrade(&handle, 0);
+    assert_eq!(
+        (status, headers.get("retry-after").map(String::as_str)),
+        (429, Some("120"))
+    );
+}
+
+/// DropWhenUnread: a client that reads gets every live event, and nothing is skipped. The client that does not
+/// read: `drop_when_unread_skips`.
+fn drop_when_unread() {
+    let rt = running();
+    let corpus = fixtures::synthetic(100);
+    let handle = spawn(
+        &rt,
+        Vec::new(),
+        vec![Hostile::DropWhenUnread { buffer: 16_384 }],
+    );
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "d", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "d").is_empty());
+    for e in &corpus {
+        handle.publish(0, e.clone());
+        assert_eq!(
+            verdict(raw_event(&text(&mut ws), "d"), &[])
+                .unwrap()
+                .event(),
+            e
+        );
+    }
+    assert_eq!(handle.counters(0).skipped, 0);
+}
+
+/// The status and the headers of a refused upgrade.
+fn refused_upgrade(
+    handle: &Handle,
+    relay: usize,
+) -> (u16, std::collections::HashMap<String, String>) {
+    let Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(answer))) =
+        try_connect(handle, relay).map_err(|e| *e)
+    else {
+        panic!("relay {relay}: the upgrade was not refused by HTTP");
+    };
+    let headers = answer
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap().to_owned()))
+        .collect();
+    (answer.status().as_u16(), headers)
+}
+
+/// Property: each of the nine socket-level modes gives the bytes or the timing of its row of
+/// docs/spec/code.md#replay, with the parameters of the row. Source of truth: each helper names its own.
+#[test]
+fn each_socket_mode_produces_its_row() {
+    flood();
+    huge();
+    bad_sigs();
+    forged_copy();
+    slow();
+    malformed();
+    no_pong();
+    refuse();
+    drop_when_unread();
+}
+
+/// Property: the messages of `Malformed`, read by `core::parse` and the rest of `core::verify::admit`, give each
+/// reject reason of docs/spec/collect.md#verification once, in the order of the chain, and the copy with an extra
+/// key is accepted with the key counted. Source of truth: the reject list of collect.md#verification.
+#[test]
+fn malformed_covers_every_reason() {
+    let rt = running();
+    let corpus = fixtures::synthetic(20);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::Malformed]);
+    let mut ws = connect(&handle, 0);
+    // A filter that the first stored event does not match: the cases still match the filter.
+    let kind = corpus[7].kind.0;
+    send(
+        &mut ws,
+        &json!(["REQ", "m", {"kinds": [kind], "until": corpus[7].created_at}]),
+    );
+    let answer = until_eose(&mut ws, "m");
+    let reasons: Vec<&str> = answer[..7]
+        .iter()
+        .map(|m| {
+            verdict(raw_event(m, "m"), &[])
+                .map(|_| ())
+                .unwrap_err()
+                .reason()
+        })
+        .collect();
+    let chain = [
+        "bad_json",
+        "duplicate_key",
+        "missing_field",
+        "bad_field",
+        "too_large",
+        "bad_id",
+        "bad_sig",
+    ];
+    assert_eq!(reasons, chain);
+    // too_large is one byte over the start value of max_event_size, and the message fits the message limit.
+    let large = bigbrotr_core::parse(raw_event(&answer[4], "m").as_bytes())
+        .unwrap()
+        .event;
+    assert_eq!(large.canonical_size(), (512 << 10) + 1);
+    assert!(answer[4].len() <= (512 << 10) + 1024);
+    let extra = raw_event(&answer[7], "m");
+    let accepted = verdict(extra, &[]).unwrap();
+    assert_eq!((accepted.extra_keys(), accepted.event().kind.0), (1, kind));
+    assert!(
+        answer[8..]
+            .iter()
+            .all(|m| verdict(raw_event(m, "m"), &[]).is_ok())
+    );
+    // No stored event matches: no case is sent.
+    send(&mut ws, &json!(["REQ", "none", {"kinds": [40_000]}]));
+    assert!(until_eose(&mut ws, "none").is_empty());
+}
+
+/// Property: each `Refuse` variant gives its answer: on the upgrade its status and headers (429 and 503 with
+/// `Retry-After: 120`, 403 with and without `cf-mitigated: challenge`, 503 without `Retry-After`); the 21st request
+/// in a minute of the tokio clock gets `CLOSED rate-limited:`, and a request a minute later is served again; the
+/// rate `NOTICE` is the only answer to its request. The relay's counts hold every upgrade and request. Source of
+/// truth: the refused class of docs/spec/collect.md#backoff.
+#[test]
+fn refuse_answers() {
+    let upgrade = |status, retry_after_s, challenge| {
+        Hostile::Refuse(Refusal::Upgrade {
+            status,
+            retry_after_s,
+            challenge,
+        })
+    };
+    let rt = paused();
+    let modes = vec![
+        upgrade(429, Some(120), false),
+        upgrade(403, None, true),
+        upgrade(403, None, false),
+        upgrade(503, Some(120), false),
+        upgrade(503, None, false),
+        Hostile::Refuse(Refusal::RateLimited { per_minute: 20 }),
+        Hostile::Refuse(Refusal::Notice),
+    ];
+    let handle = spawn(&rt, fixtures::synthetic(3), modes);
+    let handle = std::sync::Arc::new(handle);
+    let want = [
+        (429, Some("120"), None),
+        (403, None, Some("challenge")),
+        (403, None, None),
+        (503, Some("120"), None),
+        (503, None, None),
+    ];
+    let start = handle.started();
+    // The clock stands still while a blocking task runs: every request of it falls in one second.
+    let blocking = |f: Blocking| {
+        let handle = handle.clone();
+        rt.block_on(async { tokio::task::spawn_blocking(move || f(&handle)).await })
+            .unwrap()
+    };
+    blocking(Box::new(move |handle| {
+        for (relay, (status, retry_after, cf)) in want.into_iter().enumerate() {
+            for _ in 0..2 {
+                let (got, headers) = refused_upgrade(handle, relay);
+                let header = |name: &str| headers.get(name).map(String::as_str);
+                let got = (got, header("retry-after"), header("cf-mitigated"));
+                assert_eq!(got, (status, retry_after, cf), "relay {relay}");
+            }
+            let counts = handle.counters(relay);
+            assert_eq!(counts.upgrades, [start; 2]);
+            assert!(counts.requests.is_empty());
+        }
+        None
+    }));
+
+    let ws = blocking(Box::new(|handle| {
+        let mut ws = connect(handle, 5);
+        for i in 0..20 {
+            send(&mut ws, &json!(["REQ", format!("r{i}"), {"limit": 1}]));
+            assert_eq!(until_eose(&mut ws, &format!("r{i}")).len(), 1);
+        }
+        send(&mut ws, &json!(["REQ", "r20", {"limit": 1}]));
+        let closed = json(&mut ws);
+        assert_eq!((&closed[0], &closed[1]), (&json!("CLOSED"), &json!("r20")));
+        assert!(closed[2].as_str().unwrap().starts_with("rate-limited:"));
+        Some(ws)
+    }));
+    rt.block_on(tokio::time::advance(MINUTE));
+    let mut ws = ws.unwrap();
+    blocking(Box::new(move |handle| {
+        send(&mut ws, &json!(["REQ", "later", {"limit": 1}]));
+        assert_eq!(until_eose(&mut ws, "later").len(), 1);
+        let counts = handle.counters(5);
+        assert_eq!(counts.upgrades, [start]);
+        assert_eq!(counts.requests.len(), 22);
+        assert_eq!(counts.requests[..21], [start; 21]);
+        assert_eq!(counts.requests[21], start + MINUTE);
+
+        let mut ws = connect(handle, 6);
+        send(&mut ws, &json!(["REQ", "n", {"limit": 1}]));
+        // The pong closes the answer: an `EVENT` or `EOSE` of the request would come before it.
+        ws.send(Message::Ping(vec![1].into())).unwrap();
+        let notice = json(&mut ws);
+        assert_eq!(notice[0], "NOTICE");
+        assert!(notice[1].as_str().unwrap().contains("rate"));
+        assert!(matches!(ws.read().unwrap(), Message::Pong(_)));
+        assert_eq!(handle.counters(6).requests.len(), 1);
+        None
+    }));
+}
+
+/// Property: a client that stops reading gets, once it reads again, the first 16,384 live events and then only
+/// some of the rest, in order; the relay's skipped count is exactly the events it did not get. Source of truth:
+/// the order of the published events.
+#[test]
+fn drop_when_unread_skips() {
+    const PUBLISHED: u64 = 200_000;
+    let rt = running();
+    let handle = spawn(
+        &rt,
+        Vec::new(),
+        vec![Hostile::DropWhenUnread { buffer: 16_384 }],
+    );
+    let mut ws = connect(&handle, 0);
+    send(&mut ws, &json!(["REQ", "d", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "d").is_empty());
+    // Ids that count up and seconds that count down: each event is stored last, and its number is its id.
+    let base = fixtures::synthetic(1).remove(0);
+    for n in 0..PUBLISHED {
+        let mut e = base.clone();
+        e.id.0[..8].copy_from_slice(&n.to_be_bytes());
+        e.created_at = SYNTHETIC_BASE - n;
+        handle.publish(0, e);
+    }
+    let skipped = handle.counters(0).skipped;
+    let number = |m: &str| {
+        let e = bigbrotr_core::parse(raw_event(m, "d").as_bytes())
+            .unwrap()
+            .event;
+        u64::from_be_bytes(e.id.0[..8].try_into().unwrap())
+    };
+    let got: Vec<u64> = (0..PUBLISHED - skipped)
+        .map(|_| number(&text(&mut ws)))
+        .collect();
+    // The next answer comes after every frame queued before it: nothing else is on its way.
+    send(&mut ws, &json!(["REQ", "end", {"limit": 0}]));
+    assert!(until_eose(&mut ws, "end").is_empty());
+    assert!(skipped > 0);
+    assert_eq!(got[..16_384], (0..16_384).collect::<Vec<_>>());
+    assert!(got.windows(2).all(|w| w[0] < w[1]));
+}
+
+/// The events of a `REQ`, as `core` admits them, in the order received.
+fn req(ws: &mut Ws, sub: &str, filter: &Value) -> Vec<Event> {
+    send(ws, &json!(["REQ", sub, filter]));
+    until_eose(ws, sub)
+        .iter()
+        .map(|m| verdict(raw_event(m, sub), &[]).unwrap().event().clone())
+        .collect()
+}
+
+fn ids_of(events: &[Event]) -> BTreeSet<EventId> {
+    events.iter().map(|e| e.id).collect()
+}
+
+fn ids_filter<'a>(ids: impl IntoIterator<Item = &'a EventId>) -> Value {
+    let ids: Vec<String> = ids.into_iter().map(|id| wire::hex(&id.0)).collect();
+    json!({ "ids": ids })
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The ids of the relay's NIP-77 set for the filter: the `need` list of a reconciliation from an empty set, driven
+/// by the `negentropy` crate. Each id once: the `BTreeSet` would hide a repeat, so the count is checked.
+fn set_of(ws: &mut Ws, sub: &str, filter: &Value) -> BTreeSet<EventId> {
+    let mut empty = NegentropyStorageVector::new();
+    empty.seal().unwrap();
+    let mut client = Negentropy::owned(empty, 0).unwrap();
+    send(
+        ws,
+        &json!([
+            "NEG-OPEN",
+            sub,
+            filter,
+            wire::hex(&client.initiate().unwrap())
+        ]),
+    );
+    let mut need = Vec::new();
+    loop {
+        let msg = json(ws);
+        assert_eq!(
+            (&msg[0], &msg[1]),
+            (&json!("NEG-MSG"), &json!(sub)),
+            "{msg}"
+        );
+        let (mut have, mut got) = (Vec::new(), Vec::new());
+        let next = client
+            .reconcile_with_ids(&unhex(msg[2].as_str().unwrap()), &mut have, &mut got)
+            .unwrap();
+        assert!(have.is_empty());
+        need.extend(got.iter().map(|id| EventId(id.to_bytes())));
+        match next {
+            Some(next) => send(ws, &json!(["NEG-MSG", sub, wire::hex(&next)])),
+            None => {
+                send(ws, &json!(["NEG-CLOSE", sub]));
+                let set: BTreeSet<EventId> = need.iter().copied().collect();
+                assert_eq!(set.len(), need.len());
+                return set;
+            }
+        }
+    }
+}
+
+/// SameSecond: 600 validly signed events of one `created_at`, 150 of each generated kind, so a page of 500 is
+/// full inside the second. Source of truth: the parameters of the row and `core::verify::admit`.
+fn same_second() {
+    let rt = running();
+    let handle = spawn(
+        &rt,
+        fixtures::synthetic(20),
+        vec![Hostile::SameSecond { events: 600 }],
+    );
+    let mut ws = connect(&handle, 0);
+    let second = json!({"since": SAME_SECOND, "until": SAME_SECOND});
+    let events = req(&mut ws, "s", &second);
+    assert_eq!(ids_of(&events).len(), 600);
+    assert!(events.iter().all(|e| e.created_at == SAME_SECOND));
+    for kind in SYNTHETIC_KINDS {
+        assert_eq!(events.iter().filter(|e| e.kind.0 == kind).count(), 150);
+    }
+    let page = req(&mut ws, "p", &json!({"until": SAME_SECOND, "limit": 500}));
+    assert_eq!(page.len(), 500);
+    assert!(page.iter().all(|e| e.created_at == SAME_SECOND));
+}
+
+/// Advertise: a reconciliation from an empty set needs 1,000,000 ids, and any 20 of them asked by `ids` get only
+/// `EOSE`; with `serve`, each announced id is served, validly signed. Source of truth: the need list of the
+/// `negentropy` crate and `core::verify::admit`.
+fn advertise() {
+    let rt = running();
+    let modes = vec![
+        Hostile::Advertise {
+            ids: 1_000_000,
+            serve: false,
+        },
+        Hostile::Advertise {
+            ids: 30,
+            serve: true,
+        },
+    ];
+    let corpus = fixtures::synthetic(10);
+    let handle = spawn(&rt, corpus.clone(), modes);
+    let before = json!({"until": SYNTHETIC_BASE - 1});
+    let mut ws = connect(&handle, 0);
+    let need = set_of(&mut ws, "n", &before);
+    assert_eq!(need.len(), 1_000_000);
+    let sample: Vec<&EventId> = need.iter().step_by(50_000).collect();
+    assert_eq!(sample.len(), 20);
+    assert!(req(&mut ws, "s", &ids_filter(sample)).is_empty());
+    assert!(req(&mut ws, "b", &before).is_empty());
+    // The corpus is held and served as on a normal relay.
+    assert_eq!(ids_of(&req(&mut ws, "c", &json!({}))), ids_of(&corpus));
+
+    let mut ws = connect(&handle, 1);
+    let need = set_of(&mut ws, "n", &before);
+    assert_eq!(need.len(), 30);
+    assert_eq!(ids_of(&req(&mut ws, "s", &ids_filter(&need))), need);
+}
+
+/// AdvertisePopular: its NIP-77 set is the set of a normal relay beside it, and it serves none of those ids,
+/// broad or by `ids`. Source of truth: the normal relay's set.
+fn advertise_popular() {
+    let rt = running();
+    let corpus = fixtures::synthetic(50);
+    let handle = spawn_beside(&rt, corpus.clone(), 1, vec![Hostile::AdvertisePopular]);
+    let normal = set_of(&mut connect(&handle, 0), "n", &json!({}));
+    assert_eq!(normal, ids_of(&corpus));
+    let mut ws = connect(&handle, 1);
+    assert_eq!(set_of(&mut ws, "n", &json!({})), normal);
+    assert!(req(&mut ws, "b", &json!({})).is_empty());
+    assert!(req(&mut ws, "i", &ids_filter(normal.iter().take(20))).is_empty());
+}
+
+/// EmptyAnswer: a filter without `ids` gets an immediate `EOSE`, an empty NIP-77 set and a count of 0; a filter
+/// with `ids` gets the event. Source of truth: the corpus.
+fn empty_answer() {
+    let rt = running();
+    let corpus = fixtures::synthetic(50);
+    let handle = spawn(&rt, corpus.clone(), vec![Hostile::EmptyAnswer]);
+    let mut ws = connect(&handle, 0);
+    assert!(req(&mut ws, "b", &json!({})).is_empty());
+    assert!(
+        req(
+            &mut ws,
+            "k",
+            &json!({"kinds": [1, 6, 7, 1111], "limit": 10})
+        )
+        .is_empty()
+    );
+    assert!(set_of(&mut ws, "n", &json!({})).is_empty());
+    send(&mut ws, &json!(["COUNT", "c", {}]));
+    assert_eq!(json(&mut ws), json!(["COUNT", "c", {"count": 0}]));
+    let wanted = [corpus[3].id, corpus[40].id];
+    let got = req(&mut ws, "i", &ids_filter(&wanted));
+    assert_eq!(ids_of(&got), wanted.into_iter().collect());
+}
+
+/// Property: each set-level mode of docs/spec/code.md#replay gives the answers of its row with the parameters of
+/// the row. Source of truth: each helper names its own.
+#[test]
+fn each_set_mode_produces_its_row() {
+    same_second();
+    advertise();
+    advertise_popular();
+    empty_answer();
+}
+
+/// Property: in both forms of `HideFromSet` the NIP-77 set lacks some held events, and each one is served by
+/// `ids`; a broad `REQ` gets every event in the first form and exactly the set in the second. Source of truth: the
+/// corpus against the need list of the `negentropy` crate.
+#[test]
+fn hide_from_set_serves_by_id() {
+    let rt = running();
+    let corpus = fixtures::synthetic(200);
+    let all = ids_of(&corpus);
+    let modes = vec![
+        Hostile::HideFromSet { broad_req: false },
+        Hostile::HideFromSet { broad_req: true },
+    ];
+    let handle = spawn(&rt, corpus, modes);
+    for (relay, broad_req) in [(0, false), (1, true)] {
+        let mut ws = connect(&handle, relay);
+        let set = set_of(&mut ws, "n", &json!({}));
+        let missing: BTreeSet<EventId> = all.difference(&set).copied().collect();
+        assert!(set.is_subset(&all));
+        assert!(!missing.is_empty() && !set.is_empty(), "relay {relay}");
+        let broad = ids_of(&req(&mut ws, "b", &json!({})));
+        assert_eq!(broad, if broad_req { set.clone() } else { all.clone() });
+        assert_eq!(ids_of(&req(&mut ws, "i", &ids_filter(&missing))), missing);
+    }
+}
+
+/// A NIP-42 `AUTH` message for the challenge, signed by `key`.
+fn auth(key: &secp256k1::Keypair, url: &str, challenge: &str) -> Value {
+    let tags = vec![
+        vec!["relay".to_owned(), url.to_owned()],
+        vec!["challenge".to_owned(), challenge.to_owned()],
+    ];
+    let event = fixtures::signed(key, SYNTHETIC_BASE, Kind(22242), tags, String::new());
+    json!([
+        "AUTH",
+        serde_json::from_slice::<Value>(&event.to_json()).unwrap()
+    ])
+}
+
+/// A connection to an `AuthorOnly` relay, and the challenge that came first.
+fn challenged(handle: &Handle, relay: usize) -> (Ws, String) {
+    let mut ws = connect(handle, relay);
+    let msg = json(&mut ws);
+    assert_eq!(msg[0], "AUTH");
+    let challenge = msg[1].as_str().unwrap().to_owned();
+    (ws, challenge)
+}
+
+/// Property: an anonymous reader of an `AuthorOnly` relay gets no event of kind 4, 1059, 78 or 30078 by a broad
+/// filter, by kind, by `ids`, by `COUNT`, by the NIP-77 set or live, and an `AUTH` with a wrong challenge changes
+/// nothing; a reader authenticated by a valid kind 22242 event gets exactly the restricted events it is a party
+/// of, also live. Source of truth: the party table of docs/spec/collect.md#restricted, applied by hand to events
+/// made here.
+#[test]
+fn author_only_restricts() {
+    let rt = running();
+    let keys = fixtures::keys();
+    let key = |i: usize| PubKey(keys[i].x_only_public_key().0.to_byte_array());
+    let p = |i: usize| vec!["p".to_owned(), wire::hex(&key(i).0)];
+    let at = SYNTHETIC_BASE + 1_000;
+    let restricted = [
+        // kind 4 by 0 to 1: parties 0 and 1.
+        fixtures::signed(&keys[0], at, Kind(4), vec![p(1)], "dm".to_owned()),
+        // kind 1059 by 2 to 1: party 1 only.
+        fixtures::signed(&keys[2], at, Kind(1059), vec![p(1)], "wrap".to_owned()),
+        // kind 78 by 1, tagging 0: party 1 only.
+        fixtures::signed(&keys[1], at, Kind(78), vec![p(0)], "app".to_owned()),
+        // kind 30078 by 0: party 0 only.
+        fixtures::signed(
+            &keys[0],
+            at,
+            Kind(30078),
+            vec![vec!["d".to_owned(), "x".to_owned()]],
+            "app".to_owned(),
+        ),
+    ];
+    let synthetic = fixtures::synthetic(30);
+    let mut corpus = synthetic.clone();
+    corpus.extend(restricted.iter().cloned());
+    // One relay per reader: the events published live stay on it.
+    let handle = spawn(&rt, corpus, vec![Hostile::AuthorOnly; 3]);
+    let kinds = json!({"kinds": [4, 1059, 78, 30078]});
+    let parties: [(Option<usize>, &[usize]); 3] =
+        [(None, &[]), (Some(1), &[0, 1, 2]), (Some(0), &[0, 3])];
+    for (relay, (reader, own)) in parties.into_iter().enumerate() {
+        let (mut ws, challenge) = challenged(&handle, relay);
+        let wrong = auth(
+            &keys[reader.unwrap_or(0)],
+            &handle.url(relay),
+            "another challenge",
+        );
+        send(&mut ws, &wrong);
+        assert_eq!(json(&mut ws)[2], false);
+        if let Some(i) = reader {
+            send(&mut ws, &auth(&keys[i], &handle.url(relay), &challenge));
+            let ok = json(&mut ws);
+            assert_eq!((&ok[0], &ok[2]), (&json!("OK"), &json!(true)), "{ok}");
+        }
+        let own: BTreeSet<EventId> = own.iter().map(|&i| restricted[i].id).collect();
+        let mut broad = ids_of(&synthetic);
+        broad.extend(&own);
+        assert_eq!(ids_of(&req(&mut ws, "b", &json!({}))), broad, "{reader:?}");
+        assert_eq!(ids_of(&req(&mut ws, "k", &kinds)), own);
+        assert_eq!(
+            ids_of(&req(
+                &mut ws,
+                "i",
+                &ids_filter(restricted.iter().map(|e| &e.id))
+            )),
+            own
+        );
+        assert_eq!(set_of(&mut ws, "n", &json!({})), broad);
+        send(&mut ws, &json!(["COUNT", "c", kinds]));
+        assert_eq!(json(&mut ws), json!(["COUNT", "c", {"count": own.len()}]));
+        // Live: a new kind 4 from 2 to 1, then a kind 1 that every reader gets; the next message tells which came.
+        for sub in ["b", "k", "i"] {
+            send(&mut ws, &json!(["CLOSE", sub]));
+        }
+        send(&mut ws, &json!(["REQ", "live", {"since": at + 1}]));
+        assert!(until_eose(&mut ws, "live").is_empty());
+        let dm = fixtures::signed(&keys[2], at + 1, Kind(4), vec![p(1)], format!("{reader:?}"));
+        let note = fixtures::signed(&keys[2], at + 1, Kind(1), Vec::new(), format!("{reader:?}"));
+        handle.publish(relay, dm.clone());
+        handle.publish(relay, note.clone());
+        let first = verdict(raw_event(&text(&mut ws), "live"), &[])
+            .unwrap()
+            .event()
+            .clone();
+        if reader == Some(1) {
+            assert_eq!(first, dm);
+            assert_eq!(
+                verdict(raw_event(&text(&mut ws), "live"), &[])
+                    .unwrap()
+                    .event(),
+                &note
+            );
+        } else {
+            assert_eq!(first, note);
+        }
+    }
+}
+
+/// Property: the `IgnoreUntil` relay answers a `REQ` with `limit` 1 with its newest event whatever the `until`;
+/// the `DepthLimit { days: 30 }` relay answers a window older than 30 days before its newest event with only
+/// `EOSE`, serves an old id by `ids`, and serves a recent window whole. Source of truth: the `created_at` of the
+/// events made here.
+#[test]
+fn until_and_depth_options() {
+    let rt = running();
+    let keys = fixtures::keys();
+    let day = 86_400;
+    let synthetic = fixtures::synthetic(20);
+    let newest = synthetic.iter().map(|e| e.created_at).max().unwrap();
+    let old: Vec<Event> = [29, 31, 40, 400]
+        .iter()
+        .map(|d| {
+            fixtures::signed(
+                &keys[0],
+                newest - d * day,
+                Kind(1),
+                Vec::new(),
+                format!("{d} days"),
+            )
+        })
+        .collect();
+    let mut corpus = synthetic.clone();
+    corpus.extend(old.iter().cloned());
+    let modes = vec![Hostile::IgnoreUntil, Hostile::DepthLimit { days: 30 }];
+    let handle = spawn(&rt, corpus.clone(), modes);
+
+    let mut ws = connect(&handle, 0);
+    // The newest second may hold more than one event: the newest is the one NIP-01 order puts first.
+    let first = corpus
+        .iter()
+        .min_by_key(|e| crate::newest_first(e))
+        .unwrap();
+    for until in [0, newest - 400 * day, newest - 1, newest] {
+        let got = req(&mut ws, "u", &json!({"until": until, "limit": 1}));
+        assert_eq!(got, std::slice::from_ref(first), "until {until}");
+    }
+
+    let mut ws = connect(&handle, 1);
+    let cut = newest - 30 * day;
+    for (since, until) in [
+        (newest - 45 * day, cut - 1),
+        (0, cut - 1),
+        (0, newest - 400 * day),
+    ] {
+        assert!(req(&mut ws, "o", &json!({"since": since, "until": until})).is_empty());
+    }
+    for e in &old[1..] {
+        assert_eq!(
+            req(&mut ws, "i", &ids_filter([&e.id])),
+            std::slice::from_ref(e)
+        );
+    }
+    let mut recent = ids_of(&synthetic);
+    recent.insert(old[0].id);
+    assert_eq!(ids_of(&req(&mut ws, "r", &json!({"since": cut}))), recent);
+    assert_eq!(ids_of(&req(&mut ws, "a", &json!({}))), recent);
+}
