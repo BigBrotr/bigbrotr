@@ -719,8 +719,8 @@ CREATE TABLE bigbrotr.alias_tests (
   reference   UInt32 CODEC(LZ4),                 -- the relay it is compared with
   at          DateTime64(3) CODEC(LZ4),
   method      LowCardinality(String) CODEC(LZ4), -- 'live-v1'
-  step        Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3, 'negentropy' = 4) CODEC(LZ4), -- 'none': a result with no connection (census.md#alias-retest)
-  catch_all   Nullable(UInt8) CODEC(LZ4),        -- step 1: the host answers on a path that cannot exist
+  step        Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3) CODEC(LZ4), -- 'none': a result with no connection (census.md#alias-retest)
+  catch_all   Nullable(UInt8) CODEC(LZ4),        -- step 1, made in this test or cached from an earlier one (30 days): the host answers on a path that cannot exist; NULL: no step 1 (a pair test), or no result at step 1 (step 'random-path', verdict 'inconclusive')
   doc_norm_relay Nullable(FixedString(32)) CODEC(LZ4), -- NIP-11 doc_norm of each side (step 2: recorded, never decisive)
   doc_norm_ref   Nullable(FixedString(32)) CODEC(LZ4),
   n_relay     UInt16 CODEC(LZ4),                 -- events returned by each side
@@ -745,7 +745,7 @@ Rules that the columns carry:
 - **The open clock.** `open.ms` starts at the TCP connect of the attempt that won and ends at the 101: `tcp_ms + tls_ms + upgrade_ms`. `dns_ms` is apart, so a cold or a cached resolution does not change a latency. `tcp_v4` and `tcp_v6` are written by the census only; collect writes `family` and leaves them `''`.
 - **Kept headers.** `retry_after`, `server`, `cf_mitigated` and `via` are kept only from an upgrade answer other than 101; they tell an nginx limit from an upstream that is gone, and a CDN bot challenge from an operator who refuses ([census.md#refusals](census.md#refusals)).
 - The key starts with `type`, the order of [census.md#check-result](census.md#check-result): the derived tables and publication read one check type over all relays of a round. The history of one relay reads one range per type.
-- An alias test row is written for each run; the registry keeps only the latest verdict (`alias_method`, `alias_at`) ([#postgresql](#postgresql)). Tests of candidates have `relay = 0` and the `url`. A pair test ([census.md#alias-test](census.md#alias-test)) has no step 1: `catch_all` is NULL, and `url` and the reference differ only in the scheme.
+- An alias test row is written for each run; the registry keeps only the latest verdict (`alias_method`, `alias_at`) ([#postgresql](#postgresql)). Tests of candidates have `relay = 0` and the `url`. A pair test ([census.md#alias-test](census.md#alias-test)) has no step 1: `catch_all` is NULL, and `url` and the reference differ only in the scheme. A path test that ends at step 1 has `step = 'random-path'`, counts and overlap 0, and empty access answers: `catch_all = 0` and the verdict `separate` when the endpoint routes by path, `catch_all` NULL and the verdict `inconclusive` when step 1 has no result ([census.md#alias-row](census.md#alias-row)). A test that uses the cached step 1 of its endpoint makes no step 1 connection and writes the same row, with the cached `catch_all`. When step 3 made a second comparison, the counts, the overlap and the access answers are those of the second; so a row can be `inconclusive` with 10 or more events on both sides and an overlap below 0.5, when the first comparison did not say separate.
 
 Size: per round, 5 rows per relay (open, read, write, nip11, http) plus 2 per host (dns, ssl); `net` and `geo` rows point to `ip_info`. With the probe on, 2 more rows per probed relay. collect adds one or two rows per new connection, and one `live` row per collected relay and 5-min bucket (at most 288 a day). Not measured in this DDL.
 
@@ -896,7 +896,7 @@ CREATE TABLE endpoint (                  -- one row per (host, scheme, port): th
   host         integer REFERENCES host(id),
   scheme       text NOT NULL CHECK (scheme IN ('ws', 'wss')),
   port         integer NOT NULL,
-  catch_all    boolean,                  -- alias test step 1; NULL = not tested
+  catch_all    boolean,                  -- alias test step 1; NULL = not tested, or no result yet
   catch_all_at timestamptz,              -- re-tested after 30 days
   PRIMARY KEY (host, scheme, port)
 );
