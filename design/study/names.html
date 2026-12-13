@@ -556,7 +556,7 @@ Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term -->
 <p class="rule">A command that reads a resource prints the document of that resource, equal to the HTTP body: <code>bigbrotr event ID --json</code> is the body of <code>/v1/events/{id}</code>.</p>
 <p class="rule">A command that is not a resource prints its own document <code>bigbrotr.&lt;command&gt;/1</code>, with <code>"format"</code> first and then <code>"ok"</code>; the name is the command words joined with dots.</p>
 <p class="rule">A list is a page with the keys <code>format</code>, <code>items</code>, <code>next</code>, <code>plan</code> and <code>as_of_ms</code>, in this order. <code>next</code> is <code>null</code> on the last page.</p>
-<p class="rule">A CLI text example in the documents fits 80 columns. A table that is wider than the terminal drops columns; <code>--wide</code> or <code>--json</code> gives them back. A wider terminal gets more columns, never wider ones.</p>
+<p class="rule">Every CLI session of this specimen fits 80 columns, except where its file names a reason. On this page one does: the <code>relay list</code> below keeps the columns of the specification, 100 columns wide. <code>--json</code> has every field.</p>
 <!-- term:output-forms:colour --><pre class="term cols-100" tabindex="0"><span class="p">$</span> bigbrotr relay list --limit 3
 URL                     STATE   HEALTH CLASS RTT P50  SEEN 30D     SEEN ONLY HERE 2027-05
 wss://relay.damus.io    active  up     nip77 88 ms    52,204,118   3.1 % (of 1,861 covering)

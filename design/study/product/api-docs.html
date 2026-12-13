@@ -48,31 +48,31 @@
     <div>
       <p class="grp">Installation</p>
       <ul>
-        <li><a href="#ep-get-v1-meta"><span class="m">GET</span><span class="p">/v1/meta</span></a></li><li><a href="#ep-get-v1-status"><span class="m">GET</span><span class="p">/v1/status</span></a></li><li><a href="#ep-get-v1-config"><span class="m">GET</span><span class="p">/v1/config</span></a></li>
+        <li><a href="#get-v1-meta"><span class="m">GET</span><span class="p">/v1/meta</span></a></li><li><a href="#get-v1-status"><span class="m">GET</span><span class="p">/v1/status</span></a></li><li><a href="#get-v1-config"><span class="m">GET</span><span class="p">/v1/config</span></a></li>
       </ul>
     </div>
     <div>
       <p class="grp">Events</p>
       <ul>
-        <li><a href="#ep-get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li><li><a href="#ep-get-v1-events-id-sightings"><span class="m">GET</span><span class="p">/v1/events/{id}/sightings</span></a></li><li><a href="#ep-get-v1-events"><span class="m">GET</span><span class="p">/v1/events?…</span></a></li><li><a href="#ep-post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li><li><a href="#ep-get-v1-count"><span class="m">GET</span><span class="p">/v1/count?…</span></a></li>
+        <li><a href="#get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li><li><a href="#get-v1-events-id-sightings"><span class="m">GET</span><span class="p">/v1/events/{id}/sightings</span></a></li><li><a href="#get-v1-events"><span class="m">GET</span><span class="p">/v1/events?…</span></a></li><li><a href="#post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li><li><a href="#get-v1-count"><span class="m">GET</span><span class="p">/v1/count?…</span></a></li>
       </ul>
     </div>
     <div>
       <p class="grp">Relays</p>
       <ul>
-        <li><a href="#ep-get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays?…</span></a></li><li><a href="#ep-get-v1-relays-counts-by"><span class="m">GET</span><span class="p">/v1/relays/counts?by=…</span></a></li><li><a href="#ep-get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/{relay}</span></a></li><li><a href="#ep-get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/sessions</span></a></li><li><a href="#ep-get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/checks</span></a></li><li><a href="#ep-get-v1-relays-relay-docs"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/docs</span></a></li>
+        <li><a href="#get-v1-relays"><span class="m">GET</span><span class="p">/v1/relays?…</span></a></li><li><a href="#get-v1-relays-counts-by"><span class="m">GET</span><span class="p">/v1/relays/counts?by=…</span></a></li><li><a href="#get-v1-relays-relay"><span class="m">GET</span><span class="p">/v1/relays/{relay}</span></a></li><li><a href="#get-v1-relays-relay-sessions"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/sessions</span></a></li><li><a href="#get-v1-relays-relay-checks"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/checks</span></a></li><li><a href="#get-v1-relays-relay-docs"><span class="m">GET</span><span class="p">/v1/relays/{relay}/<wbr>-/docs</span></a></li>
       </ul>
     </div>
     <div>
       <p class="grp">Coverage, authors, statistics</p>
       <ul>
-        <li><a href="#ep-get-v1-coverage"><span class="m">GET</span><span class="p">/v1/coverage?…</span></a></li><li><a href="#ep-get-v1-authors-pubkey"><span class="m">GET</span><span class="p">/v1/authors/{pubkey}</span></a></li><li><a href="#ep-get-v1-stats-events"><span class="m">GET</span><span class="p">/v1/stats/events</span></a></li>
+        <li><a href="#get-v1-coverage"><span class="m">GET</span><span class="p">/v1/coverage?…</span></a></li><li><a href="#get-v1-authors-pubkey"><span class="m">GET</span><span class="p">/v1/authors/{pubkey}</span></a></li><li><a href="#get-v1-stats-events"><span class="m">GET</span><span class="p">/v1/stats/events</span></a></li>
       </ul>
     </div>
     <div>
       <p class="grp">Documents</p>
       <ul>
-        <li><a href="#ep-get-openapi-json"><span class="m">GET</span><span class="p">/openapi.json</span></a></li><li><a href="#ep-get-docs-problems"><span class="m">GET</span><span class="p">/docs/problems</span></a></li>
+        <li><a href="#get-openapi-json"><span class="m">GET</span><span class="p">/openapi.json</span></a></li><li><a href="#get-docs-problems"><span class="m">GET</span><span class="p">/docs/problems</span></a></li>
       </ul>
     </div>
   </nav>
@@ -95,18 +95,18 @@
   </dl>
 </section>
 
-<p class="cap">Specimen: one entry, <a href="#ep-get-v1-events-id-sightings"><code>GET /v1/events/{id}/sightings</code></a>, is drawn in full. The other entries show their line only.</p>
+<p class="cap">Specimen: one entry, <a href="#get-v1-events-id-sightings"><code>GET /v1/events/{id}/sightings</code></a>, is drawn in full. The other entries show their line only.</p>
 
 <section class="agroup" aria-labelledby="g-inst">
   <h2 id="g-inst">Installation <span class="n">3</span></h2>
   <div class="eps">
-  <details class="ep" id="ep-get-v1-meta">
+  <details class="ep" id="get-v1-meta">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/meta</span></p><p class="say">What this installation has: version, schemas, access mode, provenance, levels, enabled surfaces, statistics state. <span class="muted">Data from v0.3.</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-status">
+  <details class="ep" id="get-v1-status">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/status</span></p><p class="say">State of the roles, the verdict, the setup gaps, lag, governor, memory, disk, backup, alerts (operator). <span class="muted">Data from v0.3.</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-config">
+  <details class="ep" id="get-v1-config">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/config</span></p><p class="say">Loaded configuration without secrets, derived values, hash per role (operator). <span class="muted">Data from v0.3.</span></p></summary>
   </details>
   </div>
@@ -115,10 +115,10 @@
 <section class="agroup" aria-labelledby="g-events">
   <h2 id="g-events">Events <span class="n">5</span></h2>
   <div class="eps">
-  <details class="ep" id="ep-get-v1-events-id">
+  <details class="ep" id="get-v1-events-id">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var></span></p><p class="say">Signed event, storage level, presence summary, the author's write relays, marks, references; <code>{id}</code> is an id or an address. <span class="muted">Data from v0.3 (marks v0.4).</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-events-id-sightings" open>
+  <details class="ep" id="get-v1-events-id-sightings" open>
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var>/sightings</span></p><p class="say">Every collected relay with its presence word and proof. By default the relays that served or announced it; <code>presence=absent</code> or <code>unknown</code> lists the others, each with its proof or its reason.</p></summary>
     <div class="ep-body">
 
@@ -245,18 +245,18 @@
       <dl class="facts alt">
         <dt>Command line</dt><dd>bigbrotr event $id --absence --json</dd>
         <dt>SQL</dt><dd>SELECT relay_url, presence, reason FROM bb.presence_of(id = '5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071', at = now64(3))</dd>
-        <dt>Web page</dt><dd><a href="event.html#sightings">/events/5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071#sightings</a></dd>
+        <dt>Web page</dt><dd><a href="event.html#seen">/events/5c8e04b7f1d09a3c6e2b77a0c41f58d2<wbr>9be07a4416c3d85f0a1b2c3d4e5f6071#seen</a></dd>
       </dl>
     </div>
 
   </details>
-  <details class="ep" id="ep-get-v1-events">
+  <details class="ep" id="get-v1-events">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events?…</span></p><p class="say">Page of events, newest first or by arrival. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
-  <details class="ep" id="ep-post-v1-events-query">
+  <details class="ep" id="post-v1-events-query">
     <summary><p class="pathline"><b class="verb">POST</b><span class="path">/v1/events/query</span></p><p class="say">The same, with a NIP-01 filter in the body. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-count">
+  <details class="ep" id="get-v1-count">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/count?…</span></p><p class="say">Exact count and its basis. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
   </div>
@@ -265,22 +265,22 @@
 <section class="agroup" aria-labelledby="g-relays">
   <h2 id="g-relays">Relays <span class="n">6</span></h2>
   <div class="eps">
-  <details class="ep" id="ep-get-v1-relays">
+  <details class="ep" id="get-v1-relays">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays?…</span></p><p class="say">Page of relays with filters, and the counts of the registry. <span class="muted">Data from v0.3 (state, health, collection, <code>counts</code>); v0.4 (<code>events_30d</code>, <code>seen_only_here</code>); v0.5 (checks, <code>removals</code>, <code>sort=unexplained_share</code>).</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-relays-counts-by">
+  <details class="ep" id="get-v1-relays-counts-by">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/counts?by=…</span></p><p class="say">Number of relays per state, health, network or country. <span class="muted">Data from v0.3 (<code>state</code>, <code>health</code>, <code>network</code>); v0.5 (<code>country</code>).</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-relays-relay">
+  <details class="ep" id="get-v1-relays-relay">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var></span></p><p class="say">One relay. <span class="muted">Data from v0.3; v0.4 statistics; v0.5 checks and removals.</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-relays-relay-sessions">
+  <details class="ep" id="get-v1-relays-relay-sessions">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/sessions</span></p><p class="say">Sessions of the relay. <span class="muted">Data from v0.3.</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-relays-relay-checks">
+  <details class="ep" id="get-v1-relays-relay-checks">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/checks</span></p><p class="say">Checks of the relay over time. <span class="muted">Data from v0.3 (<code>open</code>, <code>read</code>); v0.5 (every check).</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-relays-relay-docs">
+  <details class="ep" id="get-v1-relays-relay-docs">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/relays/<var>{relay}</var>/-/docs</span></p><p class="say">NIP-11 document versions, one version. Also: <code>GET /v1/relays/{relay}/-/docs</code>, <code>…/-/docs/{sha256}</code>. <span class="muted">Data from v0.5.</span></p></summary>
   </details>
   </div>
@@ -289,13 +289,13 @@
 <section class="agroup" aria-labelledby="g-read">
   <h2 id="g-read">Coverage, authors, statistics <span class="n">3</span></h2>
   <div class="eps">
-  <details class="ep" id="ep-get-v1-coverage">
+  <details class="ep" id="get-v1-coverage">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/coverage?…</span></p><p class="say">History coverage of the collected relays, per relay or per month. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-authors-pubkey">
+  <details class="ep" id="get-v1-authors-pubkey">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/authors/<var>{pubkey}</var></span></p><p class="say">Current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month. <span class="muted">Data from v0.4.</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-v1-stats-events">
+  <details class="ep" id="get-v1-stats-events">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/stats/events</span></p><p class="say">One statistics question. Also: <code>GET /v1/stats/events</code>, <code>/replication</code>, <code>/active-authors</code>, <code>/delay</code>, <code>/deletions</code>, <code>/overlap</code>, <code>/relays/{relay}</code>. <span class="muted">Data from v0.4; <code>delay</code>, <code>arrival_delay</code> and <code>removals</code> v0.5.</span></p></summary>
   </details>
   </div>
@@ -304,10 +304,10 @@
 <section class="agroup" aria-labelledby="g-docs">
   <h2 id="g-docs">Documents <span class="n">2</span></h2>
   <div class="eps">
-  <details class="ep" id="ep-get-openapi-json">
+  <details class="ep" id="get-openapi-json">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/openapi.json</span></p><p class="say">OpenAPI 3.1 schema, HTML reference. Also: <code>GET /openapi.json</code>, <code>GET /docs</code>. <span class="muted">Data from v0.6.</span></p></summary>
   </details>
-  <details class="ep" id="ep-get-docs-problems">
+  <details class="ep" id="get-docs-problems">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/docs/problems</span></p><p class="say">The error types. <span class="muted">Data from v0.6.</span></p></summary>
   </details>
   </div>
