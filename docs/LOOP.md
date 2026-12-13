@@ -72,7 +72,7 @@ A **quiet point**: no subagent in flight and no train running. At the first
 quiet point after any of these, run `tools/tick --restart` (C ≥ 2) or end
 the session (C = 1):
 
-- 6 hours, or 40 turns that started an agent or posted a comment, since the
+- 6 hours, or 100 turns that started an agent or posted a comment, since the
   session started;
 - a merge that changed `AGENTS.md`, `docs/LOOP.md` or `.claude/` (a running
   session does not see it);
