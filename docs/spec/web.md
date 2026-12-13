@@ -24,7 +24,7 @@ Release: v0.6; search v0.9; analytics pages v0.8; graph pages v0.10.
 | Accessibility | Target WCAG 2.2 AA: contrast, keyboard use, labels, words next to every colour. `axe-core` checks the demo snapshot at each release ([#demo](#demo)). |
 | Size | About 3,700 lines of Rust and templates in total (estimate, [What arrives when](#releases)). |
 
-Why server HTML: the interface can never be a different version than the API, it works through a slow SSH tunnel and in a terminal browser, and the static demo is a copy of files. The original Rust plan wrote 3,912 lines of Svelte and TypeScript before it connected to one relay (measured).
+Why server HTML: the interface can never be a different version than the API, it works through a slow SSH tunnel and in a terminal browser, and the static demo is a copy of files.
 
 Release: v0.6.
 
