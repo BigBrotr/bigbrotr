@@ -12,8 +12,10 @@
 #   one session and of 16 at once, and the `max` and `high` counts of memory.events (the times serve reached its
 #   limit). When `max` is above 0 the peak is the limit, not a measure of the need, and the script says so.
 # serve restarts before each of the two measures, so its cgroup is new and memory.peak and memory.events count from
-# that start. A session is "at the cap" when strfry counts N records with 0.95 x cap <= N <= cap: the window of past
-# created_at is chosen by COUNT (NIP-45), and the server accepts it (no NEG-ERR).
+# that start. The window of past created_at is chosen by COUNT (NIP-45), an aid only: its `until` is an hour ago, and
+# its `since` is the one with the largest count <= cap (a bisection to 1 s, so at most the records of one second are
+# below the cap). The session is judged by strfry's own count N: N <= cap and the server accepts it (no NEG-ERR); N
+# under 0.95 x cap fails (a second that holds more than 5% of the cap, or a COUNT that is not strfry's count).
 # Independent clients: strfry 1.1.3 in Docker (dockurr/strfry, pinned by digest; one container per session, started
 # before the measure) opens each session with `strfry sync <relay> --filter <window> --dir none` (it reconciles and
 # transfers no event) from an empty database and counts its records ("Set reconcile complete. Have 0 need N"); websocat
@@ -33,7 +35,8 @@
 # Before it changes anything: serve of bigbrotr-staging-2 runs the build of the commit under test (lib.sh same_build),
 # and no long run uses the stack (docs/EXIT.md, Runs: no run folder /work/staging-2/*/ with RUN_START has a file
 # written in the last 10 minutes; a run's start mode writes a sample every minute).
-# When collect runs on bigbrotr-staging-2 the script stops it and starts it again at the end.
+# The script always stops collect on bigbrotr-staging-2 (also one that restarts in a loop), and starts it again at the
+# end when it was running or restarting.
 # Nothing is written to the record; no event goes to any relay.
 # Tools: docker compose, websocat (a static binary: it is mounted into the containers), curl, jq, python3, git, gh.
 set -eu
@@ -90,9 +93,8 @@ until nip11 | jq -e '.supported_nips | index(77)' > /dev/null; do
   sleep 1
 done
 
-if dc ps --status running --services | grep -qx collect; then
-  restart=1; dc stop collect > /dev/null 2>&1 || acc_fail "cannot stop collect on bigbrotr-staging-2"
-fi
+if dc ps --status running --status restarting --services | grep -qx collect; then restart=1; fi
+dc stop collect > /dev/null 2>&1 || acc_fail "cannot stop collect on bigbrotr-staging-2"
 
 # The cap, from the NEG-ERR answer to a NEG-OPEN over the whole record (an empty negentropy v1 message: one range to the
 # end, an id list of 0 ids).
@@ -127,7 +129,7 @@ EOF
 read -r CAP whole < "$dir/cap"
 echo "$ACC_NAME: NEG-ERR: the whole record is $whole records, the cap $CAP"
 
-# A window of past created_at whose record count (COUNT) is in [0.95 x CAP, CAP].
+# A window of past created_at with the largest record count (COUNT) <= CAP, by a bisection of `since` to 1 s.
 python3 - "$relay" "$CAP" > "$dir/window" <<'EOF' || { cat "$dir/window" >&2; acc_fail "no window at the cap"; }
 import atexit, json, os, select, subprocess, sys, time
 relay, cap = sys.argv[1], int(sys.argv[2])
@@ -152,26 +154,32 @@ def count(f):
         if m[0] == "CLOSED" and m[1] == "c":
             raise RuntimeError("COUNT refused: " + str(m[2:]))
 until = int(time.time()) - 3600
-span, short = 3600, 0         # widen the window until it holds 0.95 x cap records; `short` holds fewer
-while count({"since": until - span, "until": until}) < 0.95 * cap:
-    if span >= until:
-        print("the archive relay serves fewer than %d records in all: no session at the cap" % int(0.95 * cap)); sys.exit(1)
-    span, short = min(2 * span, until), span
-lo, hi = until - span, until - short   # since = lo holds at least 0.95 x cap records, since = hi fewer
-for _ in range(64):
-    n = count({"since": lo, "until": until})
-    if n <= cap:
-        print(json.dumps({"since": lo, "until": until})); sys.exit(0)
-    mid = (lo + hi) // 2
-    if mid == lo:
+hi, n_hi = until, count({"since": until, "until": until})   # the count falls as `since` grows
+if n_hi > cap:
+    print("the second %d alone holds %d records, above the cap %d: no window at the cap" % (until, n_hi, cap)); sys.exit(1)
+span = 3600                   # widen the window until it holds more than cap records
+while True:
+    lo = max(0, until - span)
+    n_lo = count({"since": lo, "until": until})
+    if n_lo > cap:
         break
-    if count({"since": mid, "until": until}) >= 0.95 * cap:
+    hi, n_hi = lo, n_lo
+    if lo == 0:
+        print("the archive relay serves %d records up to %d, not above the cap %d: no session at the cap"
+              % (n_lo, until, cap)); sys.exit(1)
+    span *= 2
+while hi - lo > 1:            # since = lo holds more than cap records, since = hi at most cap
+    mid = (lo + hi) // 2
+    n = count({"since": mid, "until": until})
+    if n > cap:
         lo = mid
     else:
-        hi = mid
-print("no since gives a count in [0.95 x cap, cap] (one second holds too many records)"); sys.exit(1)
+        hi, n_hi = mid, n
+print(json.dumps({"since": hi, "until": until}))
+print(n_hi)
 EOF
-window=$(cat "$dir/window")
+window=$(head -n 1 "$dir/window")
+wcount=$(sed -n 2p "$dir/window")
 
 # 17 strfry containers with empty databases, each with its own address on that network and a websocat in front of
 # serve, started before the measure, so the 16 sessions start within a moment. The websocat logs each NEG-OPEN,
@@ -259,7 +267,7 @@ check "$overlap" ">=" 1 "seconds when all 16 sessions were open at once"
 
 mb() { awk -v b="$1" 'BEGIN { printf "%.0f MB", b / 1e6 }'; }
 limited() { case " $1 " in *" max 0 "*) ;; *) echo " (serve reached its limit: this peak is memory.max, not a measure of the need)" ;; esac; }
-echo "$ACC_NAME: window $window: $n records per session (cap $CAP)"
+echo "$ACC_NAME: window $window: $n records per session by strfry, $wcount by COUNT (cap $CAP)"
 echo "$ACC_NAME: serve memory.peak, one session: $(mb "$one") ($one B), memory.events $ev_one$(limited "$ev_one")"
 echo "$ACC_NAME: serve memory.peak, 16 sessions at once: $(mb "$sixteen") ($sixteen B), memory.events $ev_sixteen$(limited "$ev_sixteen")"
 echo "$ACC_NAME: serve share of 6GB: $SHARE B; serve memory.max: $MAX B; oom_kill of serve: $oom_one with one session, $oom_sixteen with 16"

@@ -9,25 +9,32 @@
 #   in order, the first `limit` servable items of POST /v1/events/query with the same filter: the items whose event
 #   document (GET /v1/events/{id}) has a `level` other than `full`, or marks.deleted, .vanished, .expired or .replaced
 #   true, are taken out, and the next pages are read by the cursor until `limit` items remain or the pages end;
-# - own events are the events whose id is a row of PostgreSQL own_events (the script's own SQL). They are taken out of
-#   the relay's answer only, when HTTP has no servable item with that id (an id in both is sent once, so a stored
-#   copy is compared as any event). The relay has one `limit` for the own and the stored events, so k own events taken
-#   out leave `limit` - k places; a stored servable copy of an older version at the address of an own event in the
-#   answer is not served (docs/spec/data.md#current-state), so it is taken out of HTTP's items. Any other event, also a
-#   stored copy signed by the installation's key, is compared as it is;
+# - own events are the events whose id is a row of PostgreSQL own_events, read by the script's own SQL after each REQ
+#   (census can sign a newer event during the run). An id of the relay's answer that is a row of own_events and has a
+#   servable item in HTTP is sent once (docs/spec/api.md#archive-relay, Own events), so it is compared as any event.
+#   Else the relay may add it only when the filter's `authors` names the row's `pubkey` and the row's `event` (its
+#   stored bytes, not the relay's copy) matches the filter by NIP-01 (ids, authors, kinds, since, until, #<letter>);
+#   then the relay's copy must equal the stored bytes field by field, and it is taken out of the answer. Any other own
+#   id in the answer fails. The relay has one `limit` for the own and the stored events, so k own events taken out
+#   leave `limit` - k places; a stored servable copy of an older version at the address of an own event in the answer
+#   is not served (docs/spec/data.md#current-state), so it is taken out of HTTP's items. Any other event, also a stored
+#   copy signed by the installation's key, is compared as it is;
 # - the relay's CLOSED answers a filter that HTTP refuses: 400 with the prefix `invalid:`, 422 with `blocked:`; a 503
 #   is asked again (Retry-After); any other status fails. No event comes before that CLOSED;
 # - a filter with `kinds`, each of them stored `lean` or `meta` by [collect.kinds] of the staging bigbrotr.toml (an
 #   input, resolved by the rules of docs/spec/config.md#kinds), gets CLOSED with the prefix `unsupported:` and no
-#   event, and no item of HTTP's answer (its first page) is at level `full`. When HTTP refuses such a filter, a CLOSED
-#   with the prefix of the refusal or `unsupported:` is accepted. Any other CLOSED fails;
+#   event, and no item of HTTP's answer, on any page, is at level `full`: the script's own SQL counts the `full` rows
+#   of bigbrotr.events FINAL with the filter's kinds (and its ids, authors, since and until), and only when that count
+#   is above 0 it reads every HTTP page by the cursor and fails on the first `full` item. When HTTP refuses such a
+#   filter, a CLOSED with the prefix of the refusal or `unsupported:` is accepted. Any other CLOSED fails;
 # - a floor, so an empty record or a filter set that matches nothing proves nothing: more than 0 events compared and
 #   more than 0 filters whose HTTP answer has servable items;
 # - strfry syncs from the archive relay with NIP-77: after `strfry sync <relay> --filter <window> --dir down` from an
 #   empty database (exit 0), strfry holds every id the relay returns by REQ for that filter; a CLOSED on a page of that
-#   REQ walk fails the walk, so the ids compared are all the ids of the window. The window is searched back from the
-#   newest created_at the relay serves (REQ limit 1; now when that REQ is CLOSED) and widened by COUNT until it holds
-#   1,000 events or the whole record; at least 1 id walked.
+#   REQ walk fails the walk, so the ids compared are all the ids of the window. The window ends at the newest
+#   created_at the relay serves (REQ limit 1; now when that REQ is CLOSED) and starts at the oldest created_at of a REQ
+#   walk back from there that stops at 1,000 ids or at the end of the record (no COUNT, which the row does not need);
+#   at least 1 id walked.
 # Before it changes anything: serve of bigbrotr-staging-2 runs the build of the commit under test (lib.sh same_build),
 # and no long run uses the stack (docs/EXIT.md, Runs: no run folder /work/staging-2/*/ with RUN_START has a file
 # written in the last 10 minutes; a run's start mode writes a sample every minute).
@@ -37,8 +44,9 @@
 # Independent clients: websocat (the WebSocket client; it adds the `Authorization: Bearer` header of the ops token,
 # docs/spec/api.md#access, which strfry cannot send), strfry 1.1.3 in Docker (dockurr/strfry, pinned by digest), python3
 # (standard library) and tests/acceptance/oracle/oracle.py for the NIP-01 id and BIP-340 signature of the relay's events.
-# The ops token comes from secrets/serve_tokens. When collect runs on bigbrotr-staging-2, the script stops it and starts
-# it again at the end. Nothing is written to the record; no event goes to any relay. The script prints counts and
+# The ops token comes from secrets/serve_tokens. The script always stops collect on bigbrotr-staging-2 (also one that
+# restarts in a loop), and starts it again at the end when it was running or restarting. Nothing is written to the
+# record; no event goes to any relay. The script prints counts and
 # filter line numbers only, never the bytes of an event.
 # Tools: docker compose, websocat (a static binary: it is mounted into the containers), curl, jq, python3, git, gh.
 set -eu
@@ -82,7 +90,8 @@ done
 test -s "$STACK/bigbrotr.toml" || acc_fail "no $STACK/bigbrotr.toml: the levels of [collect.kinds] cannot be read"
 TOKEN=$(awk '$1 == "ops" { print $2 }' "$STACK/secrets/serve_tokens" 2> /dev/null)
 [ -n "$TOKEN" ] || acc_fail "no ops token in $STACK/secrets/serve_tokens"
-pg "$STACK" "SELECT encode(id, 'hex') FROM own_events" > "$dir/own.ids" || acc_fail "own_events of bigbrotr-staging-2 cannot be read"
+pg "$STACK" "SELECT count(*) FROM own_events" > /dev/null || acc_fail "own_events of bigbrotr-staging-2 cannot be read"
+ch "$STACK" "SELECT count() FROM bigbrotr.events WHERE 0" > /dev/null || acc_fail "bigbrotr.events of bigbrotr-staging-2 cannot be read"
 
 # The default network of bigbrotr-staging-2, where serve listens on serve:7070, and a TCP relay to it on that network.
 net=$(docker network ls -q --filter label=com.docker.compose.project=bigbrotr-staging-2 \
@@ -105,19 +114,70 @@ until curl -fsS -H 'Accept: application/nostr+json' -H "Authorization: Bearer $T
   sleep 1
 done
 
-if dc ps --status running --services | grep -qx collect; then
-  restart=1; dc stop collect > /dev/null 2>&1 || acc_fail "cannot stop collect on bigbrotr-staging-2"
-fi
+if dc ps --status running --status restarting --services | grep -qx collect; then restart=1; fi
+dc stop collect > /dev/null 2>&1 || acc_fail "cannot stop collect on bigbrotr-staging-2"
 
 # Part 1: the relay against HTTP, filter by filter.
-python3 - "$dir/filters.jsonl" "$relay" "$STACK/bigbrotr.toml" "$dir/own.ids" > "$dir/part1.txt" <<'EOF' || { cat "$dir/part1.txt" >&2; acc_fail "the relay does not return the events HTTP returns"; }
-import hashlib, json, os, select, subprocess, sys, time, tomllib, urllib.error, urllib.request
+python3 - "$dir/filters.jsonl" "$relay" "$STACK/bigbrotr.toml" "$STACK" > "$dir/part1.txt" <<'EOF' || { cat "$dir/part1.txt" >&2; acc_fail "the relay does not return the events HTTP returns"; }
+import hashlib, json, os, re, select, subprocess, sys, time, tomllib, urllib.error, urllib.request
 sys.path.insert(0, "tests/acceptance/oracle")
 import oracle
-path, relay, toml_path, own_path = sys.argv[1:5]
+path, relay, toml_path, stack = sys.argv[1:5]
 serve, token = os.environ["SERVE"], os.environ["TOKEN"]
-own = set(open(own_path).read().split())
 FIELDS = ("id", "pubkey", "created_at", "kind", "tags", "content", "sig")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+
+def sql(engine, q):
+    """The rows of the script's own SQL on bigbrotr-staging-2, through lib.sh ch or pg; one list of words per row."""
+    r = subprocess.run(["sh", "-c", '. tests/acceptance/lib.sh && "$0" "$1" "$2"', engine, stack, q],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("%s query failed: %s" % (engine, r.stderr.strip()[:300]))
+    return [l.split(" ") for l in r.stdout.splitlines() if l]
+
+def own_rows(ids):
+    """{id: (pubkey, event)} for the ids that are rows of own_events now; event is the parsed stored JSON."""
+    ids = sorted({i for i in ids if isinstance(i, str) and HEX64.fullmatch(i)})
+    if not ids:
+        return {}
+    rows = sql("pg", "SELECT encode(id, 'hex'), encode(pubkey, 'hex'), encode(event, 'hex') FROM own_events"
+                     " WHERE id IN (%s)" % ", ".join("decode('%s', 'hex')" % i for i in ids))
+    return {r[0]: (r[1], json.loads(bytes.fromhex(r[2]))) for r in rows}
+
+def matches(f, e):
+    """NIP-01: the event matches the filter (ids, authors, kinds, since, until, #<letter>; limit is no condition)."""
+    if "ids" in f and e.get("id") not in f["ids"]:
+        return False
+    if "authors" in f and e.get("pubkey") not in f["authors"]:
+        return False
+    if "kinds" in f and e.get("kind") not in f["kinds"]:
+        return False
+    if "since" in f and e.get("created_at", -1) < f["since"]:
+        return False
+    if "until" in f and e.get("created_at", -1) > f["until"]:
+        return False
+    for key, vals in f.items():
+        if len(key) == 2 and key[0] == "#":
+            have = {t[1] for t in e.get("tags", []) if len(t) > 1 and t[0] == key[1]}
+            if not have & set(vals):
+                return False
+    return True
+
+def full_rows(f):
+    """The script's own count of `full` rows of bigbrotr.events FINAL with the filter's kinds, ids, authors, since and
+    until: a superset of the filter's `full` events (its tag conditions are left out)."""
+    where = ["level = 'full'", "kind IN (%s)" % ", ".join(str(int(k)) for k in f["kinds"])]
+    for key, col in (("ids", "id"), ("authors", "pubkey")):
+        if key in f:
+            vals = [v for v in f[key] if isinstance(v, str) and HEX64.fullmatch(v)]
+            if not vals:
+                return 0
+            where.append("%s IN (%s)" % (col, ", ".join("unhex('%s')" % v for v in vals)))
+    if isinstance(f.get("since"), int):
+        where.append("created_at >= %d" % f["since"])
+    if isinstance(f.get("until"), int):
+        where.append("created_at <= %d" % f["until"])
+    return int(sql("ch", "SELECT count() FROM bigbrotr.events FINAL WHERE " + " AND ".join(where))[0][0])
 
 # The stored level of a kind by [collect] default and [collect.kinds] (docs/spec/config.md#kinds): a number beats a
 # range, a narrower range a wider one, a range beats `encrypted`, `encrypted` a class, a class `default`; ephemeral
@@ -257,19 +317,38 @@ def judge(n, f, stats):
         if evs or closed is None or not closed.startswith("unsupported:"):
             return ("its kinds are all stored lean or meta, and the relay sent %d events and %s, not CLOSED unsupported:"
                     % (len(evs), "EOSE" if closed is None else "CLOSED '%s'" % closed.split(":")[0]))
-        full = [x.get("id") for x in page["items"] if x.get("level") == "full"]
-        if full:
-            return "its kinds are all stored lean or meta, and HTTP item %s is at level full" % full[0]
+        if full_rows(f) > 0:   # else no page can hold a `full` item
+            k = 1
+            while True:
+                full = [x.get("id") for x in page["items"] if x.get("level") == "full"]
+                if full:
+                    return "its kinds are all stored lean or meta, and HTTP item %s (page %d) is at level full" % (full[0], k)
+                if not page["items"] or not page.get("next"):
+                    break
+                status, page = http("POST", "/v1/events/query", {"filter": f, "cursor": page["next"]})
+                k += 1
+                if status != 200 or page is None:
+                    return "HTTP answers %d to page %d (by the cursor)" % (status, k)
+            stats["pages"] += k
         stats["unsupported"] += 1
         return None
     if closed is not None:
         return "CLOSED '%s' while HTTP answers 200" % closed.split(":")[0]
+    own = own_rows(e.get("id") for e in evs)   # read after the REQ, so a newer own event of census is in it
+    authors = f.get("authors") or []
     rel, own_only = [], []
     for e in evs:
-        if e.get("id") in own and unservable(e["id"]) is not False:
-            own_only.append(e)
-        else:
-            rel.append(e)
+        if e.get("id") not in own or unservable(e["id"]) is False:
+            rel.append(e)          # a stored event, or an own id with a servable stored copy: compared as it is
+            continue
+        pubkey, o = own[e["id"]]
+        if pubkey not in authors:
+            return "own event %s in the answer, and the filter's authors does not name its key" % e["id"]
+        if not matches(f, o):
+            return "own event %s in the answer, and its stored bytes do not match the filter" % e["id"]
+        if any(e.get(f2) != o.get(f2) for f2 in FIELDS):
+            return "own event %s: the relay's copy differs from the stored bytes of own_events" % e["id"]
+        own_only.append(e)
     stats["own"] += len(own_only)
     newer = {}
     for o in own_only:
@@ -360,14 +439,6 @@ def line(timeout=120):
     return json.loads(l)
 def send(m):
     ws.stdin.write((json.dumps(m) + "\n").encode())
-def count(f):
-    send(["COUNT", "c", f])
-    while True:
-        m = line()
-        if m[0] == "COUNT" and m[1] == "c":
-            return m[2]["count"]
-        if m[0] == "CLOSED" and m[1] == "c":
-            raise RuntimeError("COUNT refused: " + str(m[2:]))
 def page(f, sub):
     """The events of one REQ up to EOSE, or None after CLOSED."""
     send(["REQ", sub, f])
@@ -386,23 +457,28 @@ newest = page({"limit": 1}, "n")       # None (CLOSED): search back from now
 if newest == []:
     print("the relay serves no event (REQ limit 1)"); sys.exit(1)
 until = newest[0]["created_at"] if newest else int(time.time())
-span = 3600
-while count({"since": max(0, until - span), "until": until}) < 1000 and until - span > 0:
-    span *= 4
-f = {"since": max(0, until - span), "until": until}
-ids, u = set(), until
-while True:
-    evs = page(dict(f, until=u, limit=500), "w")
-    if evs is None:
-        print("the walk stopped at until %d after %d ids" % (u, len(ids))); sys.exit(1)
-    new = {e["id"] for e in evs} - ids
-    if not new:
-        break
-    ids |= new
-    low = min(e["created_at"] for e in evs)
-    if low == u and len(evs) == 500:
-        print("more than 500 events at created_at %d: the walk cannot go on" % u); sys.exit(1)
-    u = low
+
+def walk(f, stop):
+    """The ids of filter f, read back from its until by REQ pages of 500, until `stop` ids or the end; and the oldest
+    created_at read (None when no event)."""
+    ids, u, low = set(), f["until"], None
+    while len(ids) < stop:
+        evs = page(dict(f, until=u, limit=500), "w")
+        if evs is None:
+            print("the walk stopped at until %d after %d ids" % (u, len(ids))); sys.exit(1)
+        new = {e["id"] for e in evs} - ids
+        if not new:
+            break
+        ids |= new
+        low = min(e["created_at"] for e in evs)
+        if low == u and len(evs) == 500:
+            print("more than 500 events at created_at %d: the walk cannot go on" % u); sys.exit(1)
+        u = low
+    return ids, low
+
+_, low = walk({"until": until}, 1000)     # the window: back from the newest event to 1,000 ids or the end
+f = {"since": until if low is None else low, "until": until}
+ids, _ = walk(f, float("inf"))            # every id of the window, also all of its oldest second
 ws.stdin.close(); ws.terminate()
 print(json.dumps(f))
 for i in sorted(ids):
