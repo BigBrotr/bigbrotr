@@ -265,6 +265,75 @@ fn over_limit_closes() {
         );
         assert_eq!(client.on_msg(&answers[0]), Step::Error(NegError::Ended));
     }
+
+    // A relay that asks one range again with a new wrong fingerprint and 1,000 new ids below it each round: every
+    // payload is new, but the client's answer is the same frame, so the second round ends the session.
+    let mut client = hostile_client();
+    let mut steps = Vec::new();
+    for r in 0..2 {
+        steps.push(client.on_msg(&relay_frame("neg-0-1000", &hostile_payload(r, 1_000, 0))));
+    }
+    assert!(matches!(steps[0], Step::Send(_)), "{:?}", steps[0]);
+    assert_eq!(steps[1], Step::Error(NegError::NoProgress));
+}
+
+/// The client of the fuzz target `neg_msg`: 64 ids at seconds 0, 7, …, 441 of the window `[0, 1000)`.
+fn hostile_client() -> Client {
+    let local = (0u8..64)
+        .map(|i| (u64::from(i) * 7, EventId([i; 32])))
+        .collect();
+    Client::new(0..1_000, local, 4_096).unwrap()
+}
+
+/// A negentropy varint: base 128, most significant group first, the high bit set on every byte but the last.
+fn varint(mut n: u64) -> Vec<u8> {
+    let mut out = vec![u8::try_from(n & 0x7f).unwrap()];
+    n >>= 7;
+    while n > 0 {
+        out.push(u8::try_from(n & 0x7f).unwrap() | 0x80);
+        n >>= 7;
+    }
+    out.reverse();
+    out
+}
+
+/// Round `r` of a hostile relay: an id list up to second 0 with `ids` new ids, then a fingerprint range that never
+/// matches, up to second `top` (0: the open end).
+fn hostile_payload(r: u32, ids: u32, top: u64) -> Vec<u8> {
+    let mut out = vec![0x61, 1, 0, 2];
+    out.extend(varint(u64::from(ids)));
+    for i in 0..ids {
+        let mut id = [0xee; 32];
+        id[..4].copy_from_slice(&r.to_be_bytes());
+        id[4..8].copy_from_slice(&i.to_be_bytes());
+        out.extend(id);
+    }
+    // The bound after the first is a delta from it, plus 1; the first was second 0.
+    out.extend(varint(if top == 0 { 0 } else { top + 1 }));
+    out.extend([0, 1]);
+    out.extend([0xf0; 12]);
+    out.extend(r.to_be_bytes());
+    out
+}
+
+/// A relay that names a new bound each round makes a new client frame each round, so the repeat check never fires.
+/// With new ids each round the session ends when `need` passes `SET_MAX` (1,000,000), in round 1,001; without ids,
+/// when the rounds pass 64 + (64 local ids + 1,000,000) / 16 = 62,568, the bound of `Client`.
+#[test]
+fn endless_relay_is_cut() {
+    let run = |ids: u32| {
+        let mut client = hostile_client();
+        for r in 0..100_000u32 {
+            let payload = hostile_payload(r, ids, 2_000 + u64::from(r));
+            match client.on_msg(&relay_frame("neg-0-1000", &payload)) {
+                Step::Send(_) => {}
+                end => return (r + 1, end),
+            }
+        }
+        panic!("no end after 100,000 rounds");
+    };
+    assert_eq!(run(1_000), (1_001, Step::Error(NegError::SetTooLarge)));
+    assert_eq!(run(0), (62_569, Step::Error(NegError::TooManyRounds)));
 }
 
 #[test]

@@ -16,6 +16,9 @@ pub const MESSAGE_MAX: usize = 2 << 20;
 /// reference accepts, and the strfry frame. Our largest frame in hex is so about 1 MB, below `MESSAGE_MAX`.
 pub const FRAME_MIN: u64 = 4_096;
 pub const FRAME_MAX: u64 = 500_000;
+/// The largest relay set of one window: a window is cut to at most 1,000,000 events, strfry's `maxSyncEvents`
+/// (docs/spec/collect.md#nip77, "Windows"). It bounds `need`.
+pub const SET_MAX: usize = 1_000_000;
 
 /// Why a reconciliation ended without its lists. Caused by the relay: a session state, never a program error.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,8 +33,14 @@ pub enum NegError {
     BadHex,
     /// A frame for another subscription.
     UnknownSub,
-    /// The relay sent a payload it sent before: the client would answer as before, so the session would loop.
+    /// The client would send a frame it sent before. Its answer to a range depends on the range only, never on the
+    /// relay's fingerprint, so the relay would get the same question again: a loop. An honest exchange cuts each
+    /// range finer and never repeats a client frame.
     NoProgress,
+    /// The relay named more than `SET_MAX` ids that the client lacks: more than one window can hold.
+    SetTooLarge,
+    /// The relay sent more rounds than an honest exchange needs for the two sets (`Client::rounds_max`).
+    TooManyRounds,
     /// A frame after the reconciliation ended.
     Ended,
     /// `NEG-ERR` with a reason other than `blocked`.
@@ -161,8 +170,11 @@ pub struct Client {
     first: Vec<u8>,
     need: HashSet<Id>,
     have: HashSet<Id>,
-    seen: HashSet<u64>,
+    /// The hashes of the client frames sent, the first one included.
+    sent: HashSet<u64>,
     hasher: RandomState,
+    rounds: usize,
+    rounds_max: usize,
     ended: bool,
 }
 
@@ -191,18 +203,31 @@ impl Client {
         let mut neg =
             Negentropy::owned(Shared(Arc::clone(&local)), limit).map_err(NegError::Protocol)?;
         let first = neg.initiate().map_err(NegError::Protocol)?;
+        let hasher = RandomState::new();
+        let rounds_max = Self::rounds_max(local.size().map_err(NegError::Protocol)?);
         Ok(Self {
             sub: format!("neg-{}-{}", window.start, window.end),
             window,
             local,
             neg,
+            sent: HashSet::from([hasher.hash_one(&first)]),
             first,
             need: HashSet::new(),
             have: HashSet::new(),
-            seen: HashSet::new(),
-            hasher: RandomState::new(),
+            hasher,
+            rounds: 0,
+            rounds_max,
             ended: false,
         })
+    }
+
+    /// The most relay frames a session of `local` ids reads. A relay can name new bounds in every round, so neither
+    /// the repeat check nor `SET_MAX` alone ends it. Measured with the `negentropy` crate on both sides, frames of
+    /// 4,096 B, no id shared: 400,000 ids per side took 8,681 rounds (1 per 92 ids of the two sets), 400,000 ids on
+    /// the relay only took 5,371 (1 per 74); frames of 500,000 B took 14 rounds for 100,000 ids per side. The bound
+    /// allows 1 round per 16 ids of the local set and of the largest relay set, 4 times the worst measured rate.
+    fn rounds_max(local: usize) -> usize {
+        64 + (local + SET_MAX) / 16
     }
 
     /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01).
@@ -249,10 +274,9 @@ impl Client {
                 }
             }
             RelayMsg::Msg { payload, .. } => {
-                // The client keeps no state between rounds but its lists: the same payload gives the same answer,
-                // so a payload seen before is a loop, of any length.
-                if !self.seen.insert(self.hasher.hash_one(payload)) {
-                    return Step::Error(NegError::NoProgress);
+                self.rounds += 1;
+                if self.rounds > self.rounds_max {
+                    return Step::Error(NegError::TooManyRounds);
                 }
                 let (mut have, mut need) = (Vec::new(), Vec::new());
                 match self.neg.reconcile_with_ids(payload, &mut have, &mut need) {
@@ -260,7 +284,14 @@ impl Client {
                     Ok(next) => {
                         self.have.extend(have);
                         self.need.extend(need);
+                        if self.need.len() > SET_MAX {
+                            return Step::Error(NegError::SetTooLarge);
+                        }
                         match next {
+                            // A repeated frame also catches a repeated payload: the same payload gets the same answer.
+                            Some(payload) if !self.sent.insert(self.hasher.hash_one(&payload)) => {
+                                Step::Error(NegError::NoProgress)
+                            }
                             Some(payload) => Step::Send(ClientMsg::Msg {
                                 sub: self.sub.clone(),
                                 payload,
