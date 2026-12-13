@@ -5,12 +5,14 @@ use schemars as _;
 
 mod event;
 pub mod permit;
+pub mod policy;
 pub mod refusal;
 pub mod session;
 pub mod url;
 pub mod verify;
 
 pub use event::{Parsed, parse};
+pub use policy::KindPolicy;
 
 /// SHA-256 of the NIP-01 serialization of an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -49,24 +51,6 @@ pub enum Level {
     Lean,
     Meta,
     Skip,
-}
-
-/// The level of each kind. v0.1 has one level for every kind; the kinds, ranges, the `encrypted` group and the
-/// classes come with the levels at v0.2 (docs/spec/collect.md#levels).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KindPolicy {
-    every: Level,
-}
-
-impl KindPolicy {
-    /// One level for every kind (v0.1: `Level::Full`).
-    pub fn all(level: Level) -> Self {
-        Self { every: level }
-    }
-
-    pub fn level(&self, _kind: Kind) -> Level {
-        self.every
-    }
 }
 
 /// How a copy reached us.
