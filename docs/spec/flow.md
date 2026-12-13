@@ -251,10 +251,12 @@ The governor is one loop inside collect, every 10 s. It reads the engine, not th
 |---|---|---|
 | P | `SELECT max(c) FROM (SELECT count() c FROM system.parts WHERE active AND database = 'bigbrotr' GROUP BY table, partition)` | most active parts in one partition |
 | M | `system.metrics`: `BackgroundMergesAndMutationsPoolTask` / `BackgroundMergesAndMutationsPoolSize` | merge pool use, 0 to 1 |
-| L | the writer: median chain time of the epochs in the last tick / epoch length | how much of the epoch the chain uses |
+| L | the writer: median chain time of the epochs in the last tick / epoch length; in a tick in which no epoch ended, the time since the last chain time arrived (at least one tick) / epoch length | how much of the epoch the chain uses |
 | delayed, rejected | `system.events`: `DelayedInserts`, `RejectedInserts` (a missing row means 0); the governor keeps the last value and uses the difference | the engine's own defences fired |
 | disk | `system.disks`: lowest free space of the policy, against the thresholds of [#disk](#disk); with `"auto"` the thresholds are recomputed in the same tick from the partition sizes in `system.parts` | [#disk](#disk) |
 | wanted | PostgreSQL: `SELECT count(*) FROM wanted` | ids waiting for a body |
+
+The writer sends the chain time of every epoch it seals, also of an epoch with no rows, so an idle writer is calm. A tick in which no epoch ended is therefore a chain stuck for at least one tick: in a disk stall no part is written and no insert is delayed, so P and the delayed inserts stay calm and only L sees it. As the tick (10 s) is at least the longest epoch, that L is at least 1: hot. No signal is no proof of calm, so an engine that cannot be read halves the credit too, and before its first read the governor writes no row (an absent or old row is no go-ahead).
 
 These names were read on ClickHouse 26.8 in the engine probe. The cold quota is not a signal: it acts at once, outside the tick ([#cold-quota](#cold-quota)).
 

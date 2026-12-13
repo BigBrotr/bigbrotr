@@ -410,9 +410,16 @@ fn sole_source_closes_first() {
     assert!(reason.contains("collection guard"), "{reason}");
 }
 
-/// A governor on its own pools, with guards that a test disk never reaches.
-fn new_governor(pool: &Pool, m: metrics::StoreMetrics) -> (Governor, watch::Receiver<Duration>) {
-    let (_chain_tx, chain_rx) = mpsc::channel(16);
+/// The chain time of a calm epoch: 0.1 of the 2 s epoch.
+const CALM_CHAIN: Duration = Duration::from_millis(200);
+
+/// A governor on its own pools, with guards that a test disk never reaches; the sender is the writer's side of the
+/// chain times.
+fn new_governor(
+    pool: &Pool,
+    m: metrics::StoreMetrics,
+) -> (Governor, mpsc::Sender<Duration>, watch::Receiver<Duration>) {
+    let (chain_tx, chain_rx) = mpsc::channel(16);
     let (epoch_tx, epoch_rx) = watch::channel(Duration::ZERO);
     let guards = Guards {
         collection: 0,
@@ -420,11 +427,34 @@ fn new_governor(pool: &Pool, m: metrics::StoreMetrics) -> (Governor, watch::Rece
         resume: 0,
     };
     let g = Governor::new(pool.credit(), MAX, guards, chain_rx, epoch_tx, m);
-    (g, epoch_rx)
+    (g, chain_tx, epoch_rx)
 }
 
 fn time(s: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(s)
+}
+
+/// Calm ticks from `t` on, each after one calm chain time, until the credit is above 0; the next tick time. The merge
+/// pool is shared with every other test on the engine: a busy moment can make one tick a dead band, so the credit
+/// rises within a few ticks.
+async fn raise_credit(
+    g: &mut Governor,
+    chain: &mpsc::Sender<Duration>,
+    pool: &Pool,
+    db: &TempDb,
+    mut t: u64,
+) -> u64 {
+    let end = t + 20 * 10;
+    while pool.credit().get() == 0 && t < end {
+        chain.try_send(CALM_CHAIN).unwrap();
+        run(g, db, &[t]).await;
+        t += 10;
+    }
+    assert!(
+        pool.credit().get() > 0,
+        "no calm tick in 20: the engine is busy"
+    );
+    t
 }
 
 /// Runs the governor on an injected clock of the ticks `at`, then the clock ends.
@@ -456,18 +486,10 @@ async fn signals_from_engine() {
         .unwrap();
     let pool = Pool::new(MB, MAX, MB);
     let mut registry = Registry::default();
-    let (mut g, epoch_rx) = new_governor(&pool, metrics::register(&mut registry));
+    let (mut g, chain, epoch_rx) = new_governor(&pool, metrics::register(&mut registry));
     assert_eq!(*epoch_rx.borrow(), EPOCH_MIN);
-
-    // Calm ticks raise the credit from 0. The merge pool is shared with every other test on the engine: a busy
-    // moment can make one tick a dead band, so the credit rises within a few ticks.
-    let mut t = 1_000;
-    while pool.credit().get() == 0 && t < 1_020 {
-        run(&mut g, &db, &[t]).await;
-        t += 1;
-    }
+    let t = raise_credit(&mut g, &chain, &pool, &db, 1_000).await;
     let before = pool.credit().get();
-    assert!(before > 0, "no calm tick in 20: the engine is busy");
 
     // 320 one-row insert blocks in one statement: each block is a part, as 320 statements would give, in 0.1 s
     // instead of 20 s.
@@ -478,11 +500,26 @@ async fn signals_from_engine() {
     .execute()
     .await
     .unwrap();
+    chain.try_send(CALM_CHAIN).unwrap();
     run(&mut g, &db, &[t]).await;
 
     assert_eq!(pool.credit().get(), before / 2);
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!(r.at, time(t));
+    assert_eq!(r.l, Some(0.1));
+    // compose.yaml puts both policies `record` and `derived` on the disk `default`. Other tests write beside this
+    // one, so the free space read again is equal within 1 GB.
+    let free: u64 = ch
+        .query("SELECT free_space FROM system.disks WHERE name = 'default'")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(free > GB, "{free}");
+    assert!(
+        u64::try_from(r.disk_free).unwrap().abs_diff(free) < GB,
+        "{} against {free}",
+        r.disk_free
+    );
     assert_eq!(r.credit, i64::try_from(before / 2).unwrap());
     assert_eq!(
         (r.cap, r.epoch_ms, r.p),
@@ -537,24 +574,84 @@ async fn signals_from_engine() {
 async fn engine_unreadable_halves() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
-    let (mut g, _epoch) = new_governor(&pool, metrics::StoreMetrics::default());
-    let mut t = 2_000;
-    while pool.credit().get() == 0 && t < 2_020 {
-        run(&mut g, &db, &[t]).await;
-        t += 1;
-    }
+    let (mut g, chain, _epoch) = new_governor(&pool, metrics::StoreMetrics::default());
+    let t = raise_credit(&mut g, &chain, &pool, &db, 2_000).await;
     let before = pool.credit().get();
-    assert!(before > 0, "no calm tick in 20: the engine is busy");
+    let known = row::read(db.postgres()).await.unwrap().unwrap();
 
     db.clickhouse()
         .query(&format!("DROP DATABASE {} SYNC", db.name()))
         .execute()
         .await
         .unwrap();
+    chain.try_send(CALM_CHAIN).unwrap();
     run(&mut g, &db, &[t]).await;
 
     assert_eq!(pool.credit().get(), before / 2);
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!((r.at, r.p, r.m, r.l), (time(t), None, None, None));
+    assert_eq!(r.disk_free, known.disk_free, "the last read, not 0");
     assert!(r.reason.contains("engine read failed"), "{}", r.reason);
+}
+
+// Property: a governor whose first tick cannot read ClickHouse keeps the credit at 0 and writes no row, so no reader
+// takes an unread disk or `wanted` count of 0 as a fact.
+// Source of truth: docs/spec/flow.md#governor (no signal is no proof of calm; an absent row is no go-ahead); the
+// ClickHouse database is dropped for real before the first tick.
+#[tokio::test]
+async fn first_tick_unreadable_writes_no_row() {
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let (mut g, chain, _epoch) = new_governor(&pool, metrics::StoreMetrics::default());
+    db.clickhouse()
+        .query(&format!("DROP DATABASE {} SYNC", db.name()))
+        .execute()
+        .await
+        .unwrap();
+    chain.try_send(CALM_CHAIN).unwrap();
+    let state = g.tick(db.store(), time(3_000)).await.unwrap();
+    assert_eq!(state, State::START);
+    assert_eq!(pool.credit().get(), 0);
+    assert_eq!(row::read(db.postgres()).await.unwrap(), None);
+}
+
+// Property: a tick in which no epoch ended is never calm. With the writer's channel open and no chain time sent, L
+// is the time since the last chain time arrived / the epoch length: the credit halves and bulk does not start; it
+// grows while the chain stays stuck; a chain time that arrives again, also the 0 of an idle epoch, is calm.
+// Source of truth: docs/spec/flow.md#governor (L, the hot threshold 0.5, the credit law) and the disk stall of
+// docs/spec/flow.md#epoch, in which no part is written and no insert is delayed; the reviewer's failing sequence of
+// PR #1103 (1.5 s, then nothing: credit 50 MB and `may_start` before the fix).
+#[tokio::test]
+async fn stalled_chain_is_not_calm() {
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let (mut g, chain, _epoch) = new_governor(&pool, metrics::StoreMetrics::default());
+
+    // The failing sequence: 1.5 s of a 2 s epoch, then a chain that runs on past the next tick.
+    chain.try_send(Duration::from_millis(1_500)).unwrap();
+    let first = g.tick(db.store(), time(4_000)).await.unwrap();
+    assert_eq!((first.credit, first.bulk), (0, Bulk::Pause));
+    let second = g.tick(db.store(), time(4_010)).await.unwrap();
+    assert_eq!((second.credit, second.bulk), (0, Bulk::Pause));
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.l, Some(5.0), "10 s with no chain time / the 2 s epoch");
+
+    // From a credit above 0: a stuck tick halves it and names the chain; the next one reads a longer stall.
+    let t = raise_credit(&mut g, &chain, &pool, &db, 5_000).await;
+    let before = pool.credit().get();
+    run(&mut g, &db, &[t]).await;
+    assert_eq!(pool.credit().get(), before / 2);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.l, Some(5.0));
+    assert!(r.reason.contains("chain 5.00 > 0.5"), "{}", r.reason);
+    run(&mut g, &db, &[t + 10]).await;
+    assert_eq!(pool.credit().get(), before / 4);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.l, Some(10.0), "20 s since the last chain time");
+
+    // An idle writer sends 0 for an epoch with no rows: calm again.
+    chain.try_send(Duration::ZERO).unwrap();
+    run(&mut g, &db, &[t + 20]).await;
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.l, Some(0.0));
 }

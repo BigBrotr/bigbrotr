@@ -22,6 +22,9 @@ pub const TICK: Duration = Duration::from_secs(10);
 pub const EPOCH_MIN: Duration = Duration::from_secs(2);
 /// The longest epoch the doubling gives.
 pub const EPOCH_MAX: Duration = Duration::from_secs(10);
+// A tick in which no epoch ended reads L as at least one tick / the epoch length (`Governor::chain_ratio`): at least
+// 1, so hot, only while no epoch is longer than a tick.
+const _: () = assert!(TICK.as_millis() >= EPOCH_MAX.as_millis());
 /// Above it history and bulk work stop at once.
 const PARTS_STOP: u64 = 600;
 const PARTS_HOT: u64 = 300;
@@ -40,7 +43,8 @@ pub struct Signals {
     pub parts: u64,
     /// M: the use of the merge pool, 0 to 1.
     pub merge_pool: f64,
-    /// L: the median chain time of the epochs of the last tick, as a part of the epoch length.
+    /// L: the median chain time of the epochs of the last tick, as a part of the epoch length; with no epoch ended
+    /// in the tick, the time since the last chain time arrived, as a part of the epoch length.
     pub chain_ratio: f64,
     /// `DelayedInserts` since the last tick.
     pub delayed_inserts: u64,
@@ -404,17 +408,20 @@ pub struct Governor {
     /// The history cap, bytes.
     max: u64,
     guards: Guards,
-    /// The writer sends the chain time of each epoch (`try_send`: a full channel drops a time, never blocks the
-    /// chain).
+    /// The writer sends the chain time of each epoch it seals, also of an epoch with no rows (`try_send`: a full
+    /// channel drops a time, never blocks the chain).
     chain_times: mpsc::Receiver<Duration>,
+    /// The tick at which a chain time last arrived; `None` before the first.
+    chain_seen: Option<SystemTime>,
     /// The epoch length the writer uses.
     epoch_tx: watch::Sender<Duration>,
     metrics: StoreMetrics,
     state: State,
     pressed: bool,
     reason: String,
-    /// The last signals read; a tick that cannot read the engines writes these.
-    last: Signals,
+    /// The last signals read; a tick that cannot read the engines writes these. `None` before the first read: no row
+    /// is written then, as the row would give an unread disk and `wanted` as facts.
+    last: Option<Signals>,
     /// The engine counters `DelayedInserts` and `RejectedInserts` at the last read; `None` before the first.
     counters: Option<(u64, u64)>,
 }
@@ -435,28 +442,22 @@ impl Governor {
             max,
             guards,
             chain_times,
+            chain_seen: None,
             epoch_tx,
             metrics,
             state: State::START,
             pressed: false,
             reason: "start".to_owned(),
-            last: Signals {
-                parts: 0,
-                merge_pool: 0.0,
-                chain_ratio: 0.0,
-                delayed_inserts: 0,
-                rejected_inserts: 0,
-                disk_free: 0,
-                wanted: 0,
-            },
+            last: None,
             counters: None,
         }
     }
 
     /// One tick at `at`: read, decide, set the credit and the epoch, write the row and the metrics. An engine that
-    /// cannot be read halves the credit: no signal is no proof of calm. The error is the one of the row upsert.
+    /// cannot be read halves the credit: no signal is no proof of calm. Before the first read no row is written: an
+    /// old or absent row is no go-ahead. The error is the one of the row upsert.
     pub async fn tick(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
-        let chain = self.median_chain();
+        let chain = self.chain_ratio(at);
         let (next, pressed, reason, signals) = match read(store).await {
             Ok(r) => {
                 let s = self.signals(&r, chain);
@@ -489,14 +490,16 @@ impl Governor {
         }
         self.state = next;
         self.pressed = pressed;
-        if let Some(s) = signals {
-            self.last = s;
+        if signals.is_some() {
+            self.last = signals;
         }
         self.metrics
             .governor_credit_ratio
             .set(ratio(next.credit, self.max));
         self.metrics.epoch_seconds.set(next.epoch.as_secs_f64());
-        let s = &self.last;
+        let Some(s) = &self.last else {
+            return Ok(next);
+        };
         let (delayed, rejected) = self.counters.unwrap_or_default();
         let known = signals.is_some();
         let g = row::Governor {
@@ -522,10 +525,10 @@ impl Governor {
     }
 
     /// The signals of a reading; updates the counter memory and the engine metrics.
-    fn signals(&mut self, r: &Reading, chain: Duration) -> Signals {
-        // The first read is the base; a server restart starts the counters again from 0.
+    fn signals(&mut self, r: &Reading, chain_ratio: f64) -> Signals {
+        // The first read is the base.
         let (delayed, rejected) = match self.counters {
-            Some((d, j)) => (r.delayed.saturating_sub(d), r.rejected.saturating_sub(j)),
+            Some((d, j)) => (since(r.delayed, d), since(r.rejected, j)),
             None => (0, 0),
         };
         self.counters = Some((r.delayed, r.rejected));
@@ -536,7 +539,7 @@ impl Governor {
         let s = Signals {
             parts,
             merge_pool: ratio(merges, size),
-            chain_ratio: chain.as_secs_f64() / self.state.epoch.as_secs_f64(),
+            chain_ratio,
             delayed_inserts: delayed,
             rejected_inserts: rejected,
             disk_free: r.disk_free,
@@ -558,13 +561,47 @@ impl Governor {
         s
     }
 
-    /// The median chain time of the epochs since the last tick; 0 when no epoch ended.
-    fn median_chain(&mut self) -> Duration {
+    /// L at the tick `at`: the median chain time of the epochs since the last tick / the epoch length. When no epoch
+    /// ended, the time since the last chain time arrived (at least one tick, as the channel was read one tick ago) /
+    /// the epoch length: a chain stuck in a disk stall writes no part and delays no insert, so only L sees it, and no
+    /// signal is no proof of calm. As a tick is at least the longest epoch, that L is at least 1: hot.
+    fn chain_ratio(&mut self, at: SystemTime) -> f64 {
         let mut times = Vec::new();
         while let Ok(t) = self.chain_times.try_recv() {
             times.push(t);
         }
         times.sort_unstable();
-        times.get(times.len() / 2).copied().unwrap_or_default()
+        let chain = match times.get(times.len() / 2) {
+            Some(median) => {
+                self.chain_seen = Some(at);
+                *median
+            }
+            None => self
+                .chain_seen
+                .and_then(|seen| at.duration_since(seen).ok())
+                .unwrap_or_default()
+                .max(TICK),
+        };
+        chain.as_secs_f64() / self.state.epoch.as_secs_f64()
+    }
+}
+
+/// The count of an engine counter since its value `last` at the last read. A server restart starts the counters again
+/// from 0: a value below `last` is all counted since the restart.
+fn since(now: u64, last: u64) -> u64 {
+    now.checked_sub(last).unwrap_or(now)
+}
+
+#[cfg(test)]
+mod tests {
+    // Property: the difference of an engine counter is the growth since the last read, and after a server restart
+    // (a value below the last one) every count since the restart.
+    // Source of truth: docs/spec/flow.md#governor (the governor uses the difference of the last value); ClickHouse
+    // counts `system.events` from 0 at each server start.
+    #[test]
+    fn counter_since() {
+        for (now, last, want) in [(7, 7, 0), (12, 7, 5), (0, 7, 0), (3, 7, 3), (3, 0, 3)] {
+            assert_eq!(super::since(now, last), want, "{now} after {last}");
+        }
     }
 }
