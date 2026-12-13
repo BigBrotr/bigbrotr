@@ -244,6 +244,14 @@ mod addr {
             tokio::task::yield_now().await;
         }
         clock.advance(Duration::from_secs(30 * 60));
+        // At 60 min one place of the hour is free. Before any waiter runs, a new history dial finds it kept for the
+        // live waiter: this check does not depend on the order in which the runtime wakes the two waiters.
+        assert_eq!(
+            table
+                .try_admit(&relay(102, 0), &at(0), Kind::Other)
+                .unwrap_err(),
+            Some(Duration::from_secs(30 * 60))
+        );
         assert_eq!(waiting.join_next().await.unwrap().unwrap(), Kind::Live);
         assert!(
             waiting.try_join_next().is_none(),
