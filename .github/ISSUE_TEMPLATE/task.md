@@ -12,6 +12,7 @@ numbers) and a draft PR "Plan decision: <question>" with the DECISIONS.md row". 
 Lane: <lane of ROADMAP.md>
 Locks: <single-owner files this issue may change; delete the line if none>
 Depends on: #<N>
+Replaces: #<N: only in a Plan restructure, the open issue whose work this issue does; the PR closes both. Delete the line if none>
 
 **Goal.** <One sentence: what is true when this is done.>
 
