@@ -109,9 +109,11 @@ echo $$ > "$LOCK"
 compose down -v > /dev/null 2>&1 || true
 
 REPORTED=0
+OPT=
 finish() {
   local code=$?
   trap - EXIT
+  [ -z "$OPT" ] || kill "$OPT" 2> /dev/null || true   # an OPTIMIZE that runs (step_optimize)
   if [ "$REPORTED" = 0 ]; then
     [ "$code" = 0 ] || cut "stopped by an error (exit $code), see $OUT/run.log"
     report || log "no report: $?"
@@ -425,16 +427,20 @@ step_merge() {  # until no merge of the database runs for 60 s, or until LIMIT s
 }
 
 step_optimize() {  # TABLE: one OPTIMIZE FINAL of the month, free disk every second
-  local tb=$1 f0 t0 pid low
+  local tb=$1 f0 t0 low
   f0=$(free_bytes)
   : > "$OUT/.free"
-  ( while :; do echo "$(date +%s) $(free_bytes)" >> "$OUT/.free"; sleep 1; done ) &
-  pid=$!
-  t0=$(date +%s)
   log "OPTIMIZE FINAL $tb, $(q "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = '$DB' AND table = '$tb' AND active") bytes"
-  q "OPTIMIZE TABLE $DB.$tb PARTITION ID '$PART' FINAL" "alter_sync=2&optimize_throw_if_noop=0" > /dev/null
+  t0=$(date +%s)
+  # the OPTIMIZE in the background and the sampler in the foreground: an error or a signal leaves no sampler.
+  # exec: OPT is the curl itself, so finish can stop it (a curl left behind holds the pipes of tools/longrun)
+  (exec curl -sS --fail-with-body -u "$AUTH" "$URL?alter_sync=2&optimize_throw_if_noop=0" \
+    --data-binary "OPTIMIZE TABLE $DB.$tb PARTITION ID '$PART' FINAL" > /dev/null) &
+  OPT=$!
+  while kill -0 "$OPT" 2> /dev/null; do echo "$(date +%s) $(free_bytes)" >> "$OUT/.free"; sleep 1; done
+  wait "$OPT"   # its exit status: set -e stops the run when the OPTIMIZE failed
+  OPT=
   local dt=$(($(date +%s) - t0))
-  kill "$pid"; wait "$pid" 2> /dev/null || true
   echo "$(date +%s) $(free_bytes)" >> "$OUT/.free"
   low=$(awk -v f="$f0" 'BEGIN { m = f } $2 != "" && $2 < m { m = $2 } END { printf "%d", m }' "$OUT/.free")
   awk -v t="$t0" -v tb="$tb" '$2 != "" { printf "{\"table\":\"%s\",\"s\":%d,\"free_bytes\":%s}\n", tb, $1 - t, $2 }' "$OUT/.free" >> "$OUT/optimize.jsonl"
