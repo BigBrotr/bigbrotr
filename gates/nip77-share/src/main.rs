@@ -11,10 +11,11 @@
 //! alone on a second connection: the `COUNT`s must not decide the answer to `NEG-OPEN`.
 //!
 //! The network of the host must not decide the result either. The probe dials the IPv6 address of a relay first
-//! and its IPv4 address when that fails at TCP. New IPv4 connections start 1 s apart (`OPEN_GAP`: the IPv4 path of
-//! the development host refuses a faster stream with ICMP unreachable), and a canary connect every 15 s says
-//! whether IPv4 connections open at all: while it fails the IPv4 opens wait, take their turn only after it, and
-//! their gap doubles. An IPv4 open that ends in ICMP unreachable, or fails at TCP while the canary fails, is tried
+//! and its IPv4 address when that fails at TCP. Every new IPv4 connection of the probe (a relay open, a feed
+//! relay, a control connect, the canary) takes a slot of one pace, 1 s or more after the one before (`OPEN_GAP`:
+//! the IPv4 path of the development host refuses a faster stream with ICMP unreachable; `DECISIONS.md`, "A probe
+//! of live relays"). A canary connect every 15 s says whether IPv4 connections open at all: while it fails the
+//! IPv4 relay opens wait, take their turn only after it, and their gap doubles. An IPv4 open that ends in ICMP unreachable, or fails at TCP while the canary fails, is tried
 //! again, up to three times in all. Before a failure at TCP becomes the relay's outcome, one control connect to
 //! the canary address follows it at once; when that fails, or the canary failed at the last try, the relay counts
 //! as `path_failed`. HTTP 5xx or an I/O error gets one more try. A lookup with no answer (`dns_failed`,
@@ -72,7 +73,7 @@ const PER_ADDRESS: usize = 4;
 const OPEN_GAP: Duration = Duration::from_millis(1000);
 const OPEN_GAP_V6: Duration = Duration::from_millis(100);
 /// The address of the canary: a public resolver that answers on 443 from everywhere, over IPv4.
-const CANARY: (&str, u16) = ("1.1.1.1", 443);
+const CANARY: ([u8; 4], u16) = ([1, 1, 1, 1], 443);
 const CANARY_EVERY: Duration = Duration::from_secs(15);
 const SOCKETS: usize = 256;
 const RESOLVERS: usize = 64;
@@ -151,12 +152,56 @@ struct Shared {
     /// The sockets of the probe, over IPv6 and over IPv4: the slow IPv4 opens do not hold back the IPv6 ones.
     sockets: [Arc<Semaphore>; 2],
     per_address: Mutex<HashMap<IpAddr, Arc<Semaphore>>>,
-    /// The time between two IPv4 opens at the start, the time now (the canary moves it), and the instant of the
-    /// next free open over IPv6 and over IPv4.
+    /// The time between two IPv4 relay opens at the start, and the time now (the canary moves it).
     open_gap: Duration,
     open_gap_ms: AtomicU64,
-    next_open: [Mutex<Instant>; 2],
+    /// The instant of the next free open over IPv6.
+    next_v6: Mutex<Instant>,
+    ipv4: Arc<Pace4>,
+    canary_addr: SocketAddr,
     canary: Canary,
+}
+
+/// The one pace of all new IPv4 connections of the probe. The relay opens queue for it one at a time (`opens`), so
+/// a connect that is no relay open (a control, the canary) waits at most for the open that holds the next slot.
+#[derive(Default)]
+struct Pace4 {
+    opens: Mutex<()>,
+    slots: Mutex<Slots>,
+}
+
+/// The starts of the pace: the last one, how many, and the closest two (the summary prints them).
+#[derive(Default)]
+struct Slots {
+    last: Option<Instant>,
+    starts: u32,
+    closest: Option<Duration>,
+}
+
+impl Slots {
+    /// The instant of the next slot at `gap`: now, or `gap` after the last start.
+    fn due(&self, gap: Duration) -> Instant {
+        let now = Instant::now();
+        self.last.map_or(now, |l| (l + gap).max(now))
+    }
+
+    fn start(&mut self) {
+        let now = Instant::now();
+        if let Some(l) = self.last {
+            self.closest = Some(self.closest.map_or(now - l, |c| c.min(now - l)));
+        }
+        self.last = Some(now);
+        self.starts += 1;
+    }
+}
+
+impl Pace4 {
+    /// The next slot at `gap`, ahead of the relay opens that wait for theirs: for a connect that is no relay open.
+    async fn next(&self, gap: Duration) {
+        let mut slots = self.slots.lock().await;
+        tokio::time::sleep_until(slots.due(gap)).await;
+        slots.start();
+    }
 }
 
 fn now() -> u64 {
@@ -549,11 +594,25 @@ async fn paced_open(t: &Target, addr: SocketAddr, shared: &Shared) -> Result<Ws,
 }
 
 /// The wait for one open: it ends at a slot of its own, a gap after the slot before. An IPv4 open takes its slot
-/// only while the canary passes, and takes a new one when the canary failed by the time its slot came: a slot
-/// taken before an outage would come due together with all the others at its end, as one burst. No slot is
-/// taken at or after the deadline, so the opens do not start at once there either.
+/// of the IPv4 pace only while the canary passes, and waits for a new one when the canary failed by the time its
+/// slot came: a slot taken before an outage would come due together with all the others at its end, as one
+/// burst. No slot is taken at or after the deadline, so the opens do not start at once there either.
 async fn turn(shared: &Shared, v4: bool) -> Result<(), String> {
-    let failing = || v4 && shared.canary.failing.load(Ordering::Relaxed);
+    if !v4 {
+        let at = {
+            let mut next = shared.next_v6.lock().await;
+            let at = (*next).max(Instant::now());
+            *next = at + OPEN_GAP_V6;
+            at
+        };
+        if at >= shared.deadline {
+            return Err("not_reached".to_owned());
+        }
+        tokio::time::sleep_until(at).await;
+        return Ok(());
+    }
+    let failing = || shared.canary.failing.load(Ordering::Relaxed);
+    let _queue = shared.ipv4.opens.lock().await;
     loop {
         while failing() {
             if Instant::now() >= shared.deadline {
@@ -561,22 +620,16 @@ async fn turn(shared: &Shared, v4: bool) -> Result<(), String> {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        let at = {
-            let mut next = shared.next_open[usize::from(v4)].lock().await;
-            let at = (*next).max(Instant::now());
-            *next = at
-                + if v4 {
-                    Duration::from_millis(shared.open_gap_ms.load(Ordering::Relaxed))
-                } else {
-                    OPEN_GAP_V6
-                };
-            at
-        };
+        let mut slots = shared.ipv4.slots.lock().await;
+        let at = slots.due(Duration::from_millis(
+            shared.open_gap_ms.load(Ordering::Relaxed),
+        ));
         if at >= shared.deadline {
             return Err("not_reached".to_owned());
         }
         tokio::time::sleep_until(at).await;
         if !failing() {
+            slots.start();
             return Ok(());
         }
     }
@@ -595,31 +648,31 @@ struct Canary {
     controls_failed: AtomicU32,
 }
 
-/// One TCP connect to the canary address.
-async fn canary_connects() -> bool {
+/// One TCP connect to the canary address, in the next slot of the IPv4 pace at the start gap.
+async fn canary_connects(shared: &Shared) -> bool {
+    shared.ipv4.next(shared.open_gap).await;
     matches!(
-        timeout(OPEN_TIMEOUT, TcpStream::connect(CANARY)).await,
+        timeout(OPEN_TIMEOUT, TcpStream::connect(shared.canary_addr)).await,
         Ok(Ok(_))
     )
 }
 
-impl Canary {
-    /// A control connect right after a relay failed at TCP over IPv4: whether this host opens IPv4 connections at
-    /// that moment. The canary connects only every `CANARY_EVERY`, and between two of them other processes of the
-    /// host can take the IPv4 path; a refusal of the path reaches a connect a few milliseconds later too.
-    async fn control(&self) -> bool {
-        let ok = canary_connects().await;
-        self.controls.fetch_add(1, Ordering::Relaxed);
-        if !ok {
-            self.controls_failed.fetch_add(1, Ordering::Relaxed);
-            *self
-                .last_failed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
-        }
-        ok
+/// A control connect right after a relay failed at TCP over IPv4: whether this host opens IPv4 connections at
+/// that moment. The canary connects only every `CANARY_EVERY`, and between two of them other processes of the
+/// host can take the IPv4 path; a refusal of the path reaches a connect a few milliseconds later too. It takes the
+/// next slot of the IPv4 pace, before the relay opens that wait.
+async fn control(shared: &Shared) -> bool {
+    let ok = canary_connects(shared).await;
+    let c = &shared.canary;
+    c.controls.fetch_add(1, Ordering::Relaxed);
+    if !ok {
+        c.controls_failed.fetch_add(1, Ordering::Relaxed);
+        *c.last_failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
+    ok
+}
 
+impl Canary {
     /// Whether a connect of the canary failed at `since` or later.
     fn failed_since(&self, since: Instant) -> bool {
         self.last_failed
@@ -634,7 +687,7 @@ impl Canary {
 async fn canary(shared: Arc<Shared>) {
     let (c, base) = (&shared.canary, shared.open_gap.as_millis() as u64);
     loop {
-        let ok = canary_connects().await;
+        let ok = canary_connects(&shared).await;
         let gap = shared.open_gap_ms.load(Ordering::Relaxed);
         if ok {
             c.passed.fetch_add(1, Ordering::Relaxed);
@@ -904,7 +957,7 @@ async fn probe(c: Candidate, shared: Arc<Shared>) -> Row {
         // A failure that would be the relay's outcome gets a control connect first: so a refusal by this host that
         // the canary did not see is not counted as a relay that is down. A relay that is down gets one control.
         if path && !bad_path && next_try(e, v4, false, tries_now) == Next::Keep {
-            bad_path = !shared.canary.control().await;
+            bad_path = !control(&shared).await;
         }
         match next_try(e, v4, bad_path, tries_now) {
             Next::Keep => break,
@@ -1020,10 +1073,15 @@ impl Feed {
     }
 }
 
-/// All kind 30166 events of one feed relay, newest first, by pages of `until`: the events and the pages read.
-async fn read_feed(url: &str, feed: &StdMutex<Feed>) -> Result<(u64, u32), String> {
+/// All kind 30166 events of one feed relay, newest first, by pages of `until`: the events and the pages read. Its
+/// open over IPv4 takes a slot of the IPv4 pace.
+async fn read_feed(url: &str, feed: &StdMutex<Feed>, ipv4: &Pace4) -> Result<(u64, u32), String> {
     let target = normalize(url).map_err(str::to_owned)?;
-    let mut ws = open(&target, resolve(&target).await?[0]).await?;
+    let addr = resolve(&target).await?[0];
+    if addr.is_ipv4() {
+        ipv4.next(OPEN_GAP).await;
+    }
+    let mut ws = open(&target, addr).await?;
     let stop = Instant::now() + FEED_LIMIT;
     // The ids this relay served: a page with none of them new ends the walk, whatever another feed relay gave.
     let mut mine: HashSet<String> = HashSet::new();
@@ -1401,6 +1459,10 @@ fn args() -> Result<Args, String> {
                 a.open_gap = Duration::from_millis(
                     value.parse().map_err(|_| "--open-gap-ms: not a number")?,
                 );
+                // DECISIONS.md, "A probe of live relays": at most one new IPv4 connection a second.
+                if a.open_gap < OPEN_GAP {
+                    return Err("--open-gap-ms: 1000 or more".to_owned());
+                }
             }
             _ => return Err(format!("unknown flag {flag}")),
         }
@@ -1429,6 +1491,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&args.out)?;
     let mut feed = Feed::default();
     let mut head = String::new();
+    let ipv4 = Arc::new(Pace4::default());
     if let Some(file) = &args.urls {
         for line in std::fs::read_to_string(file)?
             .lines()
@@ -1452,9 +1515,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let merged = Arc::new(StdMutex::new(feed));
         let mut reads = tokio::task::JoinSet::new();
         for url in args.feeds.clone() {
-            let merged = merged.clone();
+            let (merged, ipv4) = (merged.clone(), ipv4.clone());
             reads.spawn(async move {
-                let read = read_feed(&url, &merged).await;
+                let read = read_feed(&url, &merged, &ipv4).await;
                 (url, read)
             });
         }
@@ -1517,7 +1580,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         per_address: Mutex::new(HashMap::new()),
         open_gap: args.open_gap,
         open_gap_ms: AtomicU64::new(args.open_gap.as_millis() as u64),
-        next_open: [(); 2].map(|()| Mutex::new(Instant::now())),
+        next_v6: Mutex::new(Instant::now()),
+        ipv4,
+        canary_addr: SocketAddr::from(CANARY),
         canary: Canary::default(),
     });
     let canary_task = tokio::spawn(canary(shared.clone()));
@@ -1553,15 +1618,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let failed = shared.canary.failed.load(Ordering::Relaxed);
     // The result stands when at most 5% of the relays are not measured.
     let valid = rows.iter().filter(|r| !measured(r)).count() * 20 <= rows.len();
+    let (starts, closest) = {
+        let slots = shared.ipv4.slots.lock().await;
+        (slots.starts, slots.closest)
+    };
     let text = format!(
-        "{head}{}canary {passed} of {} TCP connects to {}:{} passed, IPv4 open gap at the end {} ms; control connects {} failed {}\n{}seconds {}\nresults {}/results.jsonl\n",
+        "{head}{}canary {passed} of {} TCP connects to {} passed, IPv4 open gap at the end {} ms; control connects {} failed {}\nIPv4 connects {starts}, the closest two {} ms apart\n{}seconds {}\nresults {}/results.jsonl\n",
         summary(&rows),
         passed + failed,
-        CANARY.0,
-        CANARY.1,
+        shared.canary_addr,
         shared.open_gap_ms.load(Ordering::Relaxed),
         shared.canary.controls.load(Ordering::Relaxed),
         shared.canary.controls_failed.load(Ordering::Relaxed),
+        closest.map_or("-".to_owned(), |c| c.as_millis().to_string()),
         if valid {
             ""
         } else {
@@ -1683,7 +1752,9 @@ mod tests {
             per_address: Mutex::new(HashMap::new()),
             open_gap: OPEN_GAP,
             open_gap_ms: AtomicU64::new(OPEN_GAP.as_millis() as u64),
-            next_open: [(); 2].map(|()| Mutex::new(Instant::now())),
+            next_v6: Mutex::new(Instant::now()),
+            ipv4: Arc::new(Pace4::default()),
+            canary_addr: SocketAddr::from(CANARY),
             canary: Canary::default(),
         })
     }
@@ -1730,7 +1801,7 @@ mod tests {
     async fn a_slot_that_comes_in_an_outage_is_taken_again() {
         let s = shared(Duration::from_secs(600));
         let start = Instant::now();
-        *s.next_open[1].lock().await = start + Duration::from_secs(10);
+        s.ipv4.slots.lock().await.last = Some(start + Duration::from_secs(9));
         let waiter = {
             let s = s.clone();
             tokio::spawn(async move { turn(&s, true).await.map(|()| Instant::now() - start) })
@@ -1746,10 +1817,58 @@ mod tests {
             at >= Duration::from_secs(105) && at <= Duration::from_secs(106),
             "{at:?}"
         );
+        turn(&s, true).await.unwrap();
+        assert_eq!(Instant::now() - start, at + Duration::from_secs(4));
+    }
+
+    /// The row "A probe of live relays" of DECISIONS.md: every new IPv4 connection of the probe takes a slot of
+    /// one pace. 5 relay opens wait; 3 controls and the canary (a local listener stands for 1.1.1.1:443) connect
+    /// beside them. The pace counts every start and the closest two (the source of truth is tokio's paused clock),
+    /// and the first control, asked while the 5 opens wait, takes the slot between the first and the second open.
+    #[tokio::test(start_paused = true)]
+    async fn every_ipv4_connect_takes_a_slot_and_a_control_comes_before_the_opens_that_wait() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut s = shared(Duration::from_secs(600));
+        Arc::get_mut(&mut s).unwrap().canary_addr = listener.local_addr().unwrap();
+        let start = Instant::now();
+        // A connect started at 0 s: all 5 opens wait for a slot.
+        s.ipv4.slots.lock().await.start();
+        let mut opens = tokio::task::JoinSet::new();
+        for _ in 0..5 {
+            let s = s.clone();
+            opens.spawn(async move { turn(&s, true).await.map(|()| Instant::now() - start) });
+        }
+        // The 5 opens queue in the order they were spawned; the first holds the slot at 1 s.
+        tokio::task::yield_now().await;
+        let mut controls = tokio::task::JoinSet::new();
+        for _ in 0..3 {
+            let s = s.clone();
+            controls.spawn(async move { control(&s).await });
+            tokio::task::yield_now().await;
+        }
+        let canary_task = tokio::spawn(canary(s.clone()));
+        let mut opened = Vec::new();
+        while let Some(joined) = opens.join_next().await {
+            opened.push(joined.unwrap().unwrap());
+        }
+        while let Some(joined) = controls.join_next().await {
+            assert!(joined.unwrap(), "the local listener takes the control");
+        }
+        // The second canary connect comes CANARY_EVERY after the first.
+        while s.canary.passed.load(Ordering::Relaxed) < 2 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        canary_task.abort();
+        opened.sort();
+        let slots = s.ipv4.slots.lock().await;
         assert_eq!(
-            *s.next_open[1].lock().await - start,
-            at + Duration::from_secs(4)
+            slots.starts, 11,
+            "the first start, 5 opens, 3 controls, 2 canary connects"
         );
+        assert!(slots.closest.unwrap() >= OPEN_GAP, "{:?}", slots.closest);
+        assert_eq!(opened[0], OPEN_GAP);
+        assert!(opened[1] >= opened[0] + 2 * OPEN_GAP, "{opened:?}");
+        assert_eq!(s.canary.controls.load(Ordering::Relaxed), 3);
     }
 
     #[tokio::test]
