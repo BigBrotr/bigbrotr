@@ -79,7 +79,7 @@ One Cargo workspace, one binary, nine crates. Each crate is a compilation unit, 
 
 | Crate | Responsibility | Public interface (sketch) | Lane | From | Lines (estimate) |
 |---|---|---|---|---|---|
-| `core` | types that cross lanes; strict parse and verification of an event; per-kind policy; byte permits; canonical URLs; the refusal class; NIP-19 and coordinates; the relay life cycle rule; the documents that the CLI and HTTP share; signing and the NIP-85 key derivation; the graph, the ranking and the walks (`rank`, v0.10). No network, no disk, not async. | `Event`, `EventId`, `PubKey`, `Kind`, `RelayId(u32)`, `SessionId(u64)`, `RelayUrl`, `Window`, `Class`; `Received`; `parse`; `verify::{admit, Admitted, Reject}`; `Method`; `Level`, `KindPolicy`; `permit::{Pool, Permit, Credit}`; `url::canonical`; `refusal::{Refusal, Pause}`; `nip19::{decode, Input, Coordinate}`; `relay_state`; `doc::{StatusDoc, EventDoc, SightingsDoc, RelaysDoc, RelayDoc, …}`; `sign::{Signer, derive_service_key}`; `rank::{Graph::from_pairs, power, scale, walks}` | core | v0.1 | 2,550 |
+| `core` | types that cross lanes; strict parse and verification of an event; per-kind policy; byte permits; canonical URLs; the refusal class; NIP-19 and coordinates; the relay life cycle rule; the documents that the CLI and HTTP share; signing and the NIP-85 key derivation; the graph, the ranking and the walks (`rank`, v0.10). No network, no disk, not async. | `Event`, `EventId`, `PubKey`, `Kind`, `RelayId(u32)`, `SessionId(u64)`, `RelayUrl`, `Window`, `Class`; `Received`; `parse`; `verify::{admit, Admitted, Reject}`; `session::{Status, UnknownStatus}`; `Method`; `Level`, `KindPolicy`; `permit::{Pool, Permit, Credit}`; `url::canonical`; `refusal::{Refusal, Pause}`; `nip19::{decode, Input, Coordinate}`; `relay_state`; `doc::{StatusDoc, EventDoc, SightingsDoc, RelaysDoc, RelayDoc, …}`; `sign::{Signer, derive_service_key}`; `rank::{Graph::from_pairs, power, scale, walks}` | core | v0.1 | 2,550 |
 | `net` | everything that talks to a relay: dial guard, one actor per relay, the per-address table, message codec, live, REQ walk, NIP-77 client, validation steps 1 to 3, SOCKS5, AUTH, sending signed events, the `User-Agent` | `dial::Guard`; `addr::Table`; `actor::{spawn(relay, url, Limits, Pool, Sink) -> Handle, Handle, Report, SessionEnd, Sink}`; `msg::{RelayMsg, ClientMsg}`; `walk::Walk`; `neg::Client`; `neg::ServerSet`; `validate`; `publish(url, bytes) -> Ack` | net | v0.1 | 3,800 |
 | `store` | ClickHouse and PostgreSQL for the record and its safety: migrations, the writer and the chain, the dedupe map and its fallback read, the governor, `doctor`, `scrub`, `reconcile`; the registry rows; backup with its manifest, `backup verify`, restore; `prune`; compaction; the repair after an unclean stop; the reader users and the `bb.*` views (migrations); the key reads behind `event` and `relay` (the `bb.*` lookup views); `bigbrotr sql`; the census writer; the test kit | `Store::connect`; `StoreCmd`; `writer::{Writer, Epoch, Transition, SessionRow, CursorMove}`; `chain::run`; `dedupe::{Map, Seen, KnownId}`; `governor::{run, decide, Signals, State}`; `ops::{OpsCmd, backup, restore, compact, prune, doctor, scrub}` (lane store-ops); `migrations`, `schema`, `pg::rows` (lane store-schema); `lookup::{event, sightings, presence, relay, relays, sessions}`; `sql::run(statement, format)`; `pg::{collect_lock, relay_id, relays_to_collect, commit_epoch, cursor, wanted, marked_day, job, own_events, governor, relay_status, alerts}`; `canon` (the relay map, its dictionary and `relay alias`); feature `testkit` (`TempDb`) | store, store-schema, store-ops | v0.1 | 7,900 |
 | `query` | the query core for the CLI, the API, the web and the relay: read paths, budgets, cursors, presence and denominators, the statistics questions mapped to their tables, the cut and `as_of`, the arrival walk, the resolver of the web box; NIP-50 later | `Query::{meta, event, events, count, sightings, coverage, relay, relays, checks, sessions, author, stats, rank, status, config, resolve}`; `Filter`, `Budget`, `Page`, `Cursor` | serve | v0.4 | 2,600 |
@@ -364,11 +364,12 @@ pub struct Admitted { event: Event, raw_len: u32, relay: RelayId, session: Sessi
 pub enum Check { Full, Fingerprint }          // full Schnorr check, or the 8-byte fingerprint of a verified signature
 impl Admitted { pub fn event(&self) -> &Event; pub fn relay(&self) -> RelayId; pub fn method(&self) -> Method;
                 pub fn fingerprint(&self) -> [u8; 8]; pub fn level(&self) -> Level; /* getters only */ }
-/// Shape, then the canonical size against `max_event_size`, id recomputed (always, also for copies), then: a kind at `skip` is `Reject::Skipped` (counted as
-/// unverified); an id for which `fingerprint` returns the fingerprint of this signature is accepted; any other gets a
-/// full Schnorr check. The level of the kind is applied after the checks.
-pub fn admit(r: &Received, policy: &KindPolicy, fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>)
-    -> Result<Admitted, Reject>;
+/// Shape (steps 1 to 4), then a kind at `skip` is `Reject::Skipped` (counted before the other checks, so as
+/// unverified), then the canonical size against `max_event_size`, id recomputed (always, also for copies), then: an id
+/// for which `fingerprint` returns the fingerprint of this signature is accepted; any other gets a full Schnorr check.
+/// The level of the kind is applied after the checks.
+pub fn admit(r: &Received, policy: &KindPolicy, max_event_size: u32,
+             fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>) -> Result<Admitted, Reject>;
 ```
 
 The closure is the dedupe map lookup: `core` stays without I/O, and an id the map does not know, or knows without a fingerprint, gets the full check.
@@ -1022,7 +1023,7 @@ Release: v0.1; the committed schemas from the first settled document (`doctor/1`
 | No `unsafe` | `unsafe_code = "forbid"` | cryptography is in `secp256k1` and `sha2`; nothing else needs it |
 | No warnings | clippy `-D warnings` in T0 | a warning ignored today is a bug tomorrow |
 | One way for each result | review; the simplify sweep at each close | two ways drift apart |
-| No dead code, no useless option, no layer with one user | clippy; `cargo udeps` in the periodic sweep | each option is one more state to test |
+| No dead code, no useless option, no layer with one user | clippy; the cargo lint `unused_dependencies = "deny"` of the root `Cargo.toml`; the simplify sweep | each option is one more state to test |
 | A comment says why, never what | review | the code says what |
 | No Nostr bytes in logs, issues, commits | log helpers take ids; the log test | the bytes come from strangers |
 | Exact dependency versions, one list | `[workspace.dependencies]` with `=x.y.z`; `cargo audit` | see [Dependency policy](#dependencies) |
@@ -1031,52 +1032,8 @@ Release: v0.1; the committed schemas from the first settled document (`doctor/1`
 | No unreviewed commit | a commit after the last "Review:" comment of a PR gets a review of the diff since that comment before the merge train takes it; a plan PR with a commit after its last review gets the plan review again; the one escalation rule is written in `DECISIONS.md` and read by `tools/merge-train` | a fix for a red gate or a conflict is where logic changes under pressure |
 | A wrong specification has a path | an implementer PR may change the specification section that its issue cites, in the same PR, with a line `Spec change:` and the reason; the reviewer checks that line first. A wrong settled or frozen item ([ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or `DECISIONS.md` row: the implementer opens the PR as a draft with the line `Spec conflict: <anchor>: <reason>`, labels the issue `blocked` and ends; `tools/next` prints `replan #N` for it, so the planner drafts the decision at once | otherwise the review loop enforces a wrong text, or the implementer builds it |
 
-```toml
-# Cargo.toml
-[workspace]
-resolver = "3"
-# the list at v0.6; v0.1 has core, net, store, replay, bigbrotr; census joins at v0.3, query and jobs at v0.4, serve at v0.6
-members = ["crates/core", "crates/net", "crates/store", "crates/query", "crates/census",
-           "crates/serve", "crates/jobs", "crates/replay", "crates/bigbrotr"]
-exclude = ["crates/core/fuzz", "crates/net/fuzz"]
-
-[workspace.package]
-edition = "2024"
-rust-version = "1.100"      # equals rust-toolchain.toml; raised only by the owner (a core file)
-license = "MIT OR Apache-2.0"   # every crate: license.workspace = true; both licence files at the root
-publish = false
-
-[workspace.lints.rust]
-unsafe_code = "forbid"
-unused_must_use = "deny"
-unreachable_pub = "warn"    # the public surface is the table in docs/spec/code.md, nothing more
-
-[workspace.lints.clippy]
-unwrap_used = "deny"        # allowed in tests by clippy.toml
-expect_used = "deny"
-panic = "deny"              # a relay byte must never reach a panic; fatal errors return Err to main
-dbg_macro = "deny"
-todo = "deny"
-print_stdout = "deny"       # the CLI writes through one Output type (allowed in crates/bigbrotr/src/cli)
-as_conversions = "deny"     # u64 session ids, u32 relay ids, u64 times: TryFrom, never a silent cut
-await_holding_lock = "deny"
-large_futures = "warn"
-
-[profile.release]
-codegen-units = 1
-lto = "thin"
-panic = "abort"
-```
-
-```toml
-# clippy.toml
-allow-unwrap-in-tests = true
-allow-expect-in-tests = true
-allow-panic-in-tests = true
-```
-
 - MSRV is the pinned toolchain (1.100.1, edition 2024), also written in `rust-version`. It rises only by the owner, in its own commit: `rust-toolchain.toml` is a core file (`tools/profile`). One compiler to test. Those who build with a distribution's Rust install rustup.
-- Lints: the default set with `-D warnings` plus the restrictive lints above, each tied to a product risk. Not `clippy::pedantic`.
+- Lints: the default set with `-D warnings` plus the restrictive lints of the root `Cargo.toml`, each with its product risk beside it, and `clippy.toml` (`unwrap`, `expect` and `panic` allowed in tests). `print_stdout` is allowed only in `crates/bigbrotr/src/cli`, the one output type. Not `clippy::pedantic`.
 - Every `Cargo.toml` carries the SPDX licence field `MIT OR Apache-2.0` (through `license.workspace = true`).
 
 Release: v0.1.

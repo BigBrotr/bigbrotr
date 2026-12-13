@@ -1,0 +1,116 @@
+//! Property: rule 3 "fuzzed" (docs/spec/code.md#dependency-rules): each public parser of `core`, a `pub fn` that
+//! takes outside bytes (`&[u8]`, `&str`, `Bytes` or a `Received`), is called by a target under
+//! crates/core/fuzz/fuzz_targets/ (docs/spec/code.md#fuzz).
+//! Source of truth: the source files and the targets themselves, not a list kept beside them.
+
+// clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+/// The parameter types that carry bytes from outside.
+const OUTSIDE: &[&str] = &["&[u8]", "&str", "Bytes", "Received"];
+
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(rust_files(&path));
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// The names of the public functions under `src` whose parameters hold an outside type. The test module at the
+/// end of a file is not read.
+fn parsers(src: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for file in rust_files(src) {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.split("#[cfg(test)]").next().unwrap();
+        for (at, _) in text.match_indices("pub fn ") {
+            let rest = &text[at + 7..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let open = rest.find('(').unwrap();
+            let (mut depth, mut close) = (0, open);
+            for (i, c) in rest[open..].char_indices() {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                if depth == 0 {
+                    close = open + i;
+                    break;
+                }
+            }
+            if OUTSIDE.iter().any(|t| rest[open..close].contains(t)) {
+                found.push(name);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The parsers that no fuzz target calls: no `<name>(` in a target, after a character that ends a word.
+fn without_target(src: &Path, targets: &Path) -> Vec<String> {
+    let calls: Vec<String> = match std::fs::read_dir(targets) {
+        Ok(dir) => dir
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    parsers(src)
+        .into_iter()
+        .filter(|name| {
+            !calls.iter().any(|text| {
+                text.match_indices(&format!("{name}(")).any(|(at, _)| {
+                    !text[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                })
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn each_core_parser_has_a_target() {
+    let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let parsers = parsers(&core.join("src"));
+    assert!(
+        parsers.contains(&"parse".to_string()) && parsers.contains(&"admit".to_string()),
+        "{parsers:?}"
+    );
+    assert_eq!(
+        without_target(&core.join("src"), &core.join("fuzz/fuzz_targets")),
+        Vec::<String>::new()
+    );
+
+    // A planted parser with no target fails, by name; a function that only shares the end of its name is no call.
+    let tree =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fuzzed-{}", std::process::id()));
+    std::fs::create_dir_all(tree.join("src/nip")).unwrap();
+    std::fs::create_dir_all(tree.join("fuzz_targets")).unwrap();
+    std::fs::write(
+        tree.join("src/nip/decode.rs"),
+        "pub fn decode(\n    s: &str,\n) -> u8 { 0 }\npub fn kind(&self) -> u16 { 0 }\npub fn read(b: bytes::Bytes, f: impl Fn(&u8)) {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tree.join("fuzz_targets/one.rs"),
+        "fuzz_target!(|d: &[u8]| { predecode(d); read(d.into(), |_| ()); });\n",
+    )
+    .unwrap();
+    let found = without_target(&tree.join("src"), &tree.join("fuzz_targets"));
+    std::fs::remove_dir_all(&tree).unwrap();
+    assert_eq!(found, ["decode"]);
+}

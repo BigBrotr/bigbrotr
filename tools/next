@@ -10,6 +10,14 @@ tools/project.json and the login of gh; the title of an issue by another author 
 Lines of the issue body: "Depends on: #N, #M"; "Lane: <name>, <name>" (no line: no lane); "Locks: <name>, <name>".
 A lane holds up to lane_cap issues at once (tools/profile; default 1, BigBrotr: 2, store-schema 1); a lock holds one.
 An issue whose title starts with "Study:" holds no lane and takes no worker slot: the planner runs it.
+"Replaces: #N" (a whole line of the body, by a trusted author; in a plan file the first line of the body, before
+**Goal.**; a Plan restructure writes it): while the issue with this line is open, the open issue N is no row of the
+wave. It never starts, is never the bottleneck and holds no lane; the issues that wait for N keep waiting, and count
+as waiting for the replacing issue too. The PR of the replacing issue closes both. Closing N at the restructure would
+make every issue that waits for N ready before the work exists. A split: several issues replace N; what waits for N
+waits until the last of them is closed, also when an earlier PR closed N ("<- #N (by #M)"). The replacing issue never
+waits for N, also when its "Depends on" line names N. When every replacing issue is closed and N is still open, N is a
+row again, blocked "<- replaced by #M, closed", never READY, and a replan line names it.
 
 RED     = a reporter issue: its title ends in " failed" and hosted CI or a trusted login wrote it. First, with or
           without a milestone.
@@ -53,7 +61,8 @@ publish = issue files in plan/wave/ of this checkout (dev) that tools/publish-is
 study   = a READY issue whose title starts with "Study:": it is claimed, and the planner does it, not an implementer.
           Once claimed it is FLIGHT, so it shows no study line and starts no replan.
 replan  = (1) the issue that blocks the most others has the label blocked, or has been startable for over
-          STARTABLE_DAYS and nobody works on it. None while a PR "Plan restructure" is open. (2) Always: an open
+          STARTABLE_DAYS and nobody works on it; and an open issue whose replacing issues are all closed ("Replaces:"
+          above). None while a PR "Plan restructure" is open. (2) Always: an open
           trusted PR whose body has a "Spec conflict: <anchor>: <reason>" line (AGENTS.md) and no "Spec answer:"
           comment: the planner answers with an erratum or a DECISIONS.md row.
 close   = the first milestone, in stage order, whose only open issue is its "Close" issue and whose close pass is not
@@ -203,6 +212,10 @@ def deps(body):  # issue numbers on the "Depends on" lines of an issue body
     lines = [l for l in (body or "").splitlines() if re.match(r"\W*depends on\b", l, re.I)]
     return sorted({int(n) for l in lines for n in re.findall(r"#(\d+)", l)})
 
+def replaces(body):  # issue numbers on a line "Replaces: #N" of an issue body: the whole line, never a sentence
+    lines = [l for l in (body or "").splitlines() if re.fullmatch(r"Replaces: *#\d+(, *#\d+)*", l.strip())]
+    return sorted({int(n) for l in lines for n in re.findall(r"#(\d+)", l)})
+
 labels = lambda i: {l["name"] for l in i.get("labels") or []}
 login = lambda i: (i.get("author") or {}).get("login", "")
 study = lambda i: (i.get("title") or "").startswith("Study:")
@@ -212,10 +225,11 @@ keys = lambda i: ["lane " + l for l in lanes_of(i)] + ["lock " + k for k in fiel
 def is_red(i, trusted):
     return i["title"].strip().endswith(" failed") and (login(i) in REPORTERS or trusted is None or login(i) in trusted)
 
-def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=None, touched=None, cap=None):
+def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=None, touched=None, cap=None, retired=()):
     """One [kind, issue, tail, -blocks shown, blocks] row per open issue of the wave or of no milestone, in the order of
     the screen. trusted: the trusted logins (None: all); touched: "lane X"/"lock Y" -> "PR #N", or a list of them, from
-    open PR diffs; cap: lane_cap of tools/profile, lane -> issues at once ({"default": 1} when None; a lock holds one)."""
+    open PR diffs; cap: lane_cap of tools/profile, lane -> issues at once ({"default": 1} when None; a lock holds one);
+    retired: the closed issues with a "Replaces:" line (number, body, author)."""
     known = set(closed) | {i["number"] for i in issues}
     shut = {i["number"] for i in issues if (i.get("title") or "").startswith("Close ")}
     closes = {p["number"]: {c["number"] for c in p.get("closingIssuesReferences") or []} | {int(n) for n in re.findall(
@@ -225,11 +239,22 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     cap = cap or {"default": 1}
     limit = lambda k: cap.get(k[5:], cap.get("default", 1)) if k.startswith("lane ") else 1
     fixing = lambda i: red(i) or "correctness" in labels(i)
-    wave = [i for i in sorted(issues, key=lambda i: i["number"]) if "later" not in labels(i)]  # every milestone: pull-ahead
+    ours = lambda i: trusted is None or not login(i) or login(i) in trusted
+    own = lambda i: {n for n in replaces(i.get("body")) if n != i["number"]} if ours(i) else set()
+    needs = lambda i: [d for d in deps(i.get("body")) if d not in own(i)]  # a replacing issue never waits for what it replaces
+    swap = {}  # replaced number, open or closed -> the open issues that replace it (a split: several)
+    for i in issues:
+        for n in own(i):
+            swap.setdefault(n, set()).add(i["number"])
+    done = {n: r["number"] for r in sorted(retired, key=lambda r: r["number"]) if ours(r) for n in own(r) if n not in swap}
+    wave = [i for i in sorted(issues, key=lambda i: i["number"]) if "later" not in labels(i) and i["number"] not in swap]  # every milestone: pull-ahead
     waiters = {}  # issue number -> the open issues that name it on their "Depends on" line
     for i in issues:
-        for d in deps(i.get("body")):
+        for d in needs(i):
             waiters.setdefault(d, set()).add(i["number"])
+    for n, by in swap.items():  # what waits for a replaced issue waits for each replacement
+        for b in by:
+            waiters.setdefault(b, set()).add(n)
     def blocks(n, seen):  # every open issue that waits for n, directly or through a chain
         for w in waiters.get(n, ()):
             if w not in seen:
@@ -251,10 +276,14 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         n = i["number"]
         if trusted is not None and login(i) and login(i) not in trusted | REPORTERS:
             i["foreign"] = login(i)
-        ends = [(closed_at or {}).get(d) for d in deps(i.get("body"))]
+        ends = [(closed_at or {}).get(d) for d in needs(i)]
         i["startable"] = max([e for e in ends if e] + [i.get("createdAt") or ""]) or None
-        waiting = ["#%d%s" % (d, "" if d in known else "?") for d in deps(i.get("body"))
-                   if d not in closed and d != n] + ["label blocked"] * ("blocked" in labels(i))
+        # a closed dependency still waits while an open issue replaces it: the PR of one part of a split closes it
+        waiting = ["#%d%s%s" % (d, "" if d in known else "?", " (by %s)" % " ".join("#%d" % b for b in sorted(swap[d])) if d in closed else "")
+                   for d in needs(i) if (d not in closed or d in swap) and d != n] + ["label blocked"] * ("blocked" in labels(i))
+        if n in done:  # its replacement is closed and it is still open: the work is done or lost; it never starts again
+            i["replaced"] = done[n]
+            waiting.append("replaced by #%d, closed" % done[n])
         busy = ["%s: %s" % (k, " ".join(holders[k])) for k in keys(i) if full(k, holders)]
         kind = ("FLIGHT" if i in flight else "RED" if red(i) else "LOOSE" if not i.get("milestone") and not fixing(i) else
                 "blocked" if waiting else "OWNER" if "needs-owner" in labels(i) else "held" if busy else "READY")
@@ -444,7 +473,9 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
     out += ["  replan  PR #%d%s  <- Spec conflict: %s model=%s" % (n, "".join(" #%d" % i for i in issues), why, model["deep"])
             for n, issues, why in spec]
     if not restructure:
-        top = min((r for r in rows if r[0] not in ("LOOSE", "FLIGHT", "OWNER") and r[4] > 0), key=lambda r: (-r[4], r[1]["number"]), default=None)
+        out += ["  replan  #%d  <- replaced by #%d, which is closed: close it if its work is done, else plan it again model=%s" % (
+                r[1]["number"], r[1]["replaced"], model["deep"]) for r in rows if r[1].get("replaced")]
+        top =min((r for r in rows if r[0] not in ("LOOSE", "FLIGHT", "OWNER") and r[4] > 0), key=lambda r: (-r[4], r[1]["number"]), default=None)
         since = top and top[1].get("startable")
         if top and "blocked" in labels(top[1]):
             out.append("  replan  bottleneck #%d  <- it blocks %d and has the label blocked model=%s" % (top[1]["number"], top[4], model["deep"]))
@@ -546,7 +577,35 @@ def self_test():
     assert locks(rows) == ["lane core: #9", "lock format: #9", "lane io: #12"], locks(rows)
     held = plan([dict(next(i for i in FIXTURE if i["number"] == 10), number=40)], set(), "v0.1", [], now, touched={"lane core": "PR #32"})
     assert held[0][0] == "held" and held[0][2] == "  <- lane core: PR #32", "an open PR's diff holds its lanes"
-    loose = [i for i in FIXTURE if not i.get("milestone")]  # no open milestone: only the issues of no milestone are open
+    print("--- Replaces: the replaced issue is no row, and what waits for it waits for its replacement")
+    old = {"number": 7, "title": "parked", "body": "Lane: core", "labels": [{"name": "blocked"}], "milestone": M1, "assignees": [{"login": "a"}]}
+    new = {"number": 40, "title": "parked, with its lock", "body": "Lane: core\nReplaces: #7\n\nSee #7.", "labels": [], "milestone": M1, "author": ME}
+    after = {"number": 41, "title": "after", "body": "Depends on: #7", "labels": [], "milestone": M1}
+    swapped = plan([old, new, after], set(), "v0.1", [{"number": 50, "closingIssuesReferences": [{"number": 7}]}], now, trusted={"o"})
+    assert [(r[0], r[1]["number"], r[4]) for r in swapped] == [("READY", 40, 2), ("blocked", 41, 0)], swapped
+    assert swapped[1][2] == "  <- #7", "the issue that waits for the replaced one still waits"
+    back = plan([old, after], {40}, "v0.1", [], now, trusted={"o"})
+    assert sorted(r[1]["number"] for r in back) == [7, 41], "the replacement is closed: the replaced issue is a row again"
+    alien = plan([old, dict(new, author=STRANGER), after], set(), "v0.1", [], now, trusted={"o"})
+    assert sorted(r[1]["number"] for r in alien) == [7, 40, 41], "a Replaces line by another author counts for nothing"
+    assert replaces("Replaces #7 in spirit.\nSee Replaces: #8 there.") == [], "only the whole line counts"
+    see = lambda *a, **k: [(r[0], r[1]["number"], r[2].strip()) for r in plan(*a, now=now, trusted={"o"}, **k)]
+    unblocked = dict(old, labels=[], assignees=[])
+    loop = dict(new, number=42, body="Lane: core\nDepends on: #7\nReplaces: #7")
+    assert see([unblocked, loop, after], set(), "v0.1") == [("READY", 42, "[blocks 2]"), ("blocked", 41, "<- #7")], \
+        "a replacing issue that names the replaced one on its Depends on line does not wait for it"
+    part = dict(new, number=42, title="the other part")
+    split = see([unblocked, new, part, after], set(), "v0.1")
+    assert [r[:2] for r in split] == [("READY", 40), ("held", 42), ("blocked", 41)], split
+    assert see([part, after], {40, 7}, "v0.1") == [("READY", 42, "[blocks 2]"), ("blocked", 41, "<- #7 (by #42)")], \
+        "a split: the PR of the first part closed #7, and what waits for #7 waits for the second part"
+    gone = see([unblocked, after], {40}, "v0.1", retired=[new])
+    assert gone == [("blocked", 7, "<- replaced by #40, closed"), ("blocked", 41, "<- #7")], "the replacement is closed: #7 never starts again"
+    assert see([unblocked, after], {40, 42}, "v0.1", retired=[new, part])[0][0] == "blocked", "a split: every part is closed"
+    assert see([unblocked, after], {40}, "v0.1", retired=[dict(new, author=STRANGER)])[0][0] == "READY", "a line by another author: nothing"
+    shown = [l.strip() for l in actions(plan([unblocked, after], {40}, "v0.1", [], now, trusted={"o"}, retired=[new]), "v0.1", PROFILE, now)]
+    assert "replan  #7  <- replaced by #40, which is closed: close it if its work is done, else plan it again model=opus/xhigh" in shown, shown
+    loose =[i for i in FIXTURE if not i.get("milestone")]  # no open milestone: only the issues of no milestone are open
     none = render(plan(loose, {1}, "none", [], now), "none", lanes, train)
     assert none.splitlines()[0] == "none: 3 ready, 0 held, 0 in flight, 0 blocked, 1 loose" and "dry" in none.splitlines()[-1], none
     act = lambda rows, **more: [l.strip() for l in actions(rows, "v0.1", dict(PROFILE, **more.pop("prof", {})), now, **more)]
@@ -775,6 +834,8 @@ def main():
     issues = gh(1000, "issue", "list", *repo, "--state", "open", "--limit", "1000", "--json", "number,title,body,labels,milestone,assignees,updatedAt,createdAt,author")
     shut = gh(10000, "issue", "list", *repo, "--state", "closed", "--limit", "10000", "--json", "number,closedAt,createdAt,title,milestone")
     closed, closed_at = {i["number"] for i in shut}, {i["number"]: i.get("closedAt") for i in shut}
+    retired = gh(1000, "issue", "list", *repo, "--state", "closed", "--limit", "1000", "--search", '"Replaces" in:body',
+                 "--json", "number,body,author")  # the search is loose; replaces() reads only the whole line
     prs = gh(0, "pr", "list", *repo, "--state", "open", "--limit", "100", "--json", "number,title,body,comments,closingIssuesReferences,author,isCrossRepository")
     touched = {}  # "lane X"/"lock Y" -> the open PRs whose diff holds it
     if len(lanes) > 1:  # with one lane no two workers collide: no diff is read
@@ -788,7 +849,7 @@ def main():
             for k in diff_keys(p, files, table_keys, close_issues, studies):
                 touched.setdefault(k, []).append("PR #%d" % p["number"])
     now = datetime.datetime.now(datetime.timezone.utc)
-    rows = plan(issues, closed, titles[0], prs, now, closed_at, trusted, touched, prof.get("lane_cap"))
+    rows = plan(issues, closed, titles[0], prs, now, closed_at, trusted, touched, prof.get("lane_cap"), retired)
     if opt.locks:
         return print("\n".join(locks(rows) + ["%s: %s diff" % (k, " ".join(v)) for k, v in touched.items()]) or "no lane or lock is held")
     closes = {i["milestone"]["title"]: i for i in sorted(issues, key=lambda i: i["number"], reverse=True)
