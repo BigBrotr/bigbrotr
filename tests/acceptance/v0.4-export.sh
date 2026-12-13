@@ -149,9 +149,11 @@ for v in event sighting; do
   [ "$na" = "$nb" ] || acc_fail "bb.$v counts $na rows on A and $nb on B"
 done
 # An import writes only events, sightings, the imports row and the registry rows (data.md#import, "nothing else"). B
-# never ran collect or census, so every other record table that the folder carries is empty on B.
+# never ran collect or census, so every other record table that the folder carries is empty on B. Left out: the
+# registry copies that an import writes (`relays`, `hosts`, `relay_state_log` with reason import:<id>, `relay_canon`
+# for a new map version; data.md#import, #canonical) and the `imports` row.
 list=$( (jq -r '.tables | keys[]' "$e1/MANIFEST.json"; printf '%s\n' sessions checks docs transitions retention samples) | sort -u \
-  | grep -vx -e events -e sightings -e relays | sed "s/.*/'&'/" | paste -sd , -)
+  | grep -vx -e events -e sightings -e relays -e hosts -e relay_state_log -e relay_canon -e imports | sed "s/.*/'&'/" | paste -sd , -)
 held=$(ch "$b" "SELECT name FROM system.tables WHERE database = 'bigbrotr' AND name IN ($list)
                 AND engine LIKE '%MergeTree' AND storage_policy != 'derived' ORDER BY name") \
   || acc_fail "cannot list the record tables of B"
