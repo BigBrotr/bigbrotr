@@ -1,6 +1,8 @@
 #!/bin/sh
-# v1.0 exit, row 16 of docs/EXIT.md#v1.0: the freeze (docs/spec/data.md#freeze). Pass:
-# - the tests schema::tables_match_data_md and schema::frozen_ddl_hash of bigbrotr-store pass on the tag: HEAD is the
+# v1.0 exit, row 16 of docs/EXIT.md#v1.0: the freeze (docs/spec/data.md#freeze) and no trail
+# (docs/spec/README.md#no-trail). Pass:
+# - the tests schema::tables_match_data_md, schema::frozen_ddl_hash, schema::fold_equals_chain (docs/spec/data.md#fold)
+#   and schema::no_trail of bigbrotr-store pass on the tag: HEAD is the
 #   commit of TAG (default v1.0.0); while the tag does not exist, HEAD is judged as the commit to tag, and the script
 #   says so;
 # - the three pinned SHA-256 values (logical, physical, census) were pinned at the v0.2, v0.3 and v0.5 closes or by a
@@ -11,7 +13,7 @@
 #   plan PR before the commit added it; so an edit of the physical or census hash before its v0.3 or v0.5 pin needs no
 #   plan PR;
 # - rows 1 to 8 ran on that DDL: for the commit each run or report recorded, `git diff --stat <commit>..<tag> --
-#   migrations/` is empty. The commits:
+#   migrations/` is empty, so a run made before the fold of the v0.10 close runs again. The commits:
 #   row 1: RUN_COMMIT of the run folder /work/staging/run72h (v1.0-run72h.sh);
 #   rows 2, 3, 4: RUN_COMMIT of the run folder /work/staging/run7d (v1.0-run7d.sh; row 4 measures that run);
 #   rows 5, 6 and 7: `commit` of the report that v1.0-scale.sh, v1.0-density.sh and v1.0-multimonth.sh judge on the
@@ -32,7 +34,7 @@ TAG=v1.0.0
 name=$ACC_NAME
 fail() { acc_fail "$@"; }
 
-for t in tables_match_data_md frozen_ddl_hash; do
+for t in tables_match_data_md frozen_ddl_hash fold_equals_chain no_trail; do
   grep -rqs "fn $t" crates/store/ || fail "the test schema::$t does not exist yet (lane store): not built, so not passed"
 done
 [ -d migrations ] || fail "migrations/ does not exist yet (lane store-schema): no DDL to freeze, so not passed"
@@ -45,7 +47,7 @@ fi
 echo "$name: judged commit $(git rev-parse "$ref^{commit}")"
 
 # The tests, on this checkout.
-for t in tables_match_data_md frozen_ddl_hash; do
+for t in tables_match_data_md frozen_ddl_hash fold_equals_chain no_trail; do
   out=$(cargo test --locked -q -p bigbrotr-store "$t" 2>&1) || { echo "$out" | tail -n 20; fail "schema::$t fails"; }
   echo "$out" | grep -q 'test result: ok. [1-9]' || fail "schema::$t did not run"
 done
