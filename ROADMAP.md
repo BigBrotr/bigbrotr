@@ -21,7 +21,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | v0.7 stable | rely on settled `--json`, API and configuration formats (frozen at v1.0); verify release attestations and the SBOM | [table](docs/EXIT.md#v0.7): a v0.6 database is refused with the rebuild message; every remaining critical mechanism reviewed; every threat has its test |
 | v0.8 analytics | read arrival spread, answers to id checks, deletion compliance, events no audited holder has, author-selective absence | [table](docs/EXIT.md#v0.8): each table equals its reference query on a fixture |
 | v0.9 protocols | sync from an archive relay (NIP-77 server), search with NIP-50 | [table](docs/EXIT.md#v0.9): relay equals HTTP on 1,000 filters; strfry syncs from the archive relay |
-| v0.10 graph | follow history, counts per key, relay reach, zap amounts, ranking, NIP-85 | [table](docs/EXIT.md#v0.10): rank equals a reference at a past cut; NIP-85 served equals pushed |
+| v0.10 graph | follow history, counts per key, relay reach, zap amounts, ranking, NIP-85 | [table](docs/EXIT.md#v0.10): rank equals a reference at a past cut; NIP-85 served equals pushed; migrations folded |
 | v1.0 validate | install for real use and keep the data; upgrade from the release before | [table](docs/EXIT.md#v1.0): every long proof; both freezes |
 
 ## How the work is ordered

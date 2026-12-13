@@ -11,7 +11,7 @@ Commands named here are specified in [cli.md](cli.md); the `init` session itself
 - One file, `bigbrotr.toml`, read by every role in read-only mode. Default path `/etc/bigbrotr/bigbrotr.toml`; `-c <file>` or `BIGBROTR_CONFIG` names another.
 - Format: TOML 1.0. Sub-tables (`[collect.kinds]`) in place of long inline tables, so each rule can carry a comment. Numeric keys go in quotes (`"7"`), because a bare TOML key cannot be a number.
 - The file holds no secrets. Passwords, keys and tokens are files named by `BIGBROTR_*_FILE` variables ([deploy.md#secrets](deploy.md#secrets)).
-- An unknown key is an error. A renamed key is an error that names the new key. The file has no version key: the error already explains.
+- An unknown key is an error. From v1.0 a renamed key is an error that names the new key ([deploy.md#upgrade](deploy.md#upgrade), the promise); before v1.0 a renamed key is an unknown key, because the code keeps no old name ([README.md#no-trail](README.md#no-trail)). The file has no version key: the error already explains.
 - Only `memory` is required. Every other key has a default, `relays` included (`"discovered"`) ([Defaults](#defaults)), and `bigbrotr config check` prints each value used with its origin: a line of the file, the default, or a computation.
 - The program never writes the file. Only `bigbrotr init` creates it, and `init` never overwrites an existing file.
 - Run-time state is not configuration. Relays added or blocked by hand live in the registry and change through the CLI (`bigbrotr relay add | block | unblock`), at once, without a restart. No setting is stored in the database, and no panel writes settings.
@@ -313,7 +313,7 @@ Release: v0.3
 | 7374, 7375, 7376 | Cashu wallet tokens and history | NIP-60 |
 | 10013 | private event relay list | NIP-37 |
 | 17375 | Cashu wallet | NIP-60 |
-| 30024 | long-form draft, self-encrypted with NIP-04 (deprecated by NIP-23 in favour of NIP-37, still on relays: 430 events in test corpus buckets 00 and 01, measured) | NIP-23 |
+| 30024 | long-form draft, self-encrypted with NIP-04 (NIP-23 now sends drafts to NIP-37; still on relays: 430 events in test corpus buckets 00 and 01, measured) | NIP-23 |
 | 31234 | draft wrap | NIP-37 |
 
 A kind is in the group only when its NIP says that its content is ciphertext. A kind that is only heavy or carries application data (30078) is not in it, and neither is a kind whose content may hold some encrypted items (the NIP-51 lists). Ephemeral ciphertext kinds (21059, 24133, the NIP-47 requests) are not in it: they follow the ephemeral rule. In the test corpus the group is 9.8% of events and 43.5% of the raw content bytes; kinds 4 and 1059 alone are 58% of the compressed content (measured, audit study 1, M3 and buckets 00 and 01). With `encrypted = "lean"` the default event takes about 480 B in total instead of about 640 B with every kind `full` (estimate, from the coefficients of [deploy.md#sizing](deploy.md#sizing)).
@@ -968,7 +968,7 @@ $ bigbrotr config check
 error: bigbrotr.toml:4:1: unknown key `relay` in [collect]; did you mean `relays`?
 error: bigbrotr.toml:7:3: relays[3] = "wss://user:pw@relay.example.com": credentials in a relay URL are refused; remove "user:pw@"
 error: bigbrotr.toml:10:9: since = "2027-03-01" is in the future (today is 2026-12-10); write a past date, a duration such as "12 months", or "all"
-error: bigbrotr.toml:15:7: kinds."7" = "header": unknown level "header"; levels are "full", "lean", "meta", "skip" ("header" is now called "lean")
+error: bigbrotr.toml:15:7: kinds."7" = "header": unknown level "header"; levels are "full", "lean", "meta", "skip"
 error: bigbrotr.toml:16:1: kinds."1000-2000" overlaps kinds."1500-2500" (line 17) and neither contains the other; split them, for example "1000-1499" and "1500-2500"
 error: bigbrotr.toml:22:10: memory = "32G": unknown unit "G"; write "32GB" or "29GiB"
 error: bigbrotr.toml:25:13: bandwidth = 60: a bare number has no unit; write "60MB/s"

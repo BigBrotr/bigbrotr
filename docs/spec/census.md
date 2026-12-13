@@ -156,7 +156,7 @@ Decides: C-CEN-2.
 <a id="url-rules"></a>
 ## URL rules v1
 
-A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. Each registry row stores `norm_version = 1`, so a future v2 knows which rows to convert. The rules are settled with the logical model at the v0.2 close and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)). They live in `core::url`.
+A relay has one identity: a canonical URL and a numeric id in PostgreSQL that is never reused, not even after a restore. Each registry row stores `norm_version = 1`. From v1.0 a change of the rules is the next version, and the column says which rows to convert; before v1.0 a change edits the rules of version 1 ([README.md#no-trail](README.md#no-trail)). The rules are settled with the logical model at the v0.2 close and freeze with it at v1.0 ([data.md#freeze](data.md#freeze)). They live in `core::url`.
 
 | Rule | Statement |
 |---|---|
@@ -581,7 +581,7 @@ Rules:
 - **Dependencies.** If `open` fails, `read`, `write`, `stored`, `retained` and `http` are `skip` with reason `dependency`. `nip11` still runs (it is a separate HTTP request and tells why a relay is down). `stored` runs only after `write` is `ok`.
 - **Not applicable.** `dns`, `ssl`, `net`, `geo` on overlay networks, and `ssl` on `ws`, are `skip` with reason `not-applicable`.
 - **NIP-11 fields used elsewhere.** `software`, `version`, `supported_nips` (shown as `declared_nips`, below), `pubkey`, `self`, `limitation.*` (`max_message_length`, `max_subscriptions`, `max_limit`, `max_event_tags`, `max_content_length`, `auth_required`, `payment_required`, `restricted_writes`, `min_pow_difficulty`, `created_at_lower_limit`, `created_at_upper_limit`), `retention` (the list of `{kinds, time, count}` entries as the relay states them), `attributes`, `tags`, `language_tags`, `payments_url`, `fees`. The relay document shows `limitation` and `retention` as the relay states them, beside what this installation measured ([api.md#res-relay](api.md#res-relay)): a declared retention of 30 days is a policy, and the removal statistics show it beside the `retention` count ([api.md#res-relay](api.md#res-relay)). Conformance errors are counted with the NIP-11 conformance rules v1 ([below](#nip11-rules)) and stored with `rule_version`. The census is the only role that fetches NIP-11, from v0.5. Before v0.5 nothing fetches it: collect takes the page size and the frame limits from what its probe measures ([collect.md#class](collect.md#class)), and the run harnesses of v0.2 and v0.3 take the software family from the NIP-11 documents of the test corpus.
-- <a id="nip11-rules"></a>**NIP-11 conformance rules v1.** Each rule adds one code to `conformance_errors`, at most once per field; the list is sorted; `rule_version` = 1. A key outside the fields below is never an error: NIP-11 lets a relay add fields. A changed rule is version 2, and stored rows keep their version.
+- <a id="nip11-rules"></a>**NIP-11 conformance rules v1.** Each rule adds one code to `conformance_errors`, at most once per field; the list is sorted; `rule_version` = 1. A key outside the fields below is never an error: NIP-11 lets a relay add fields. From v1.0 a changed rule is the next version, and stored rows keep their version; before v1.0 a change edits version 1 ([README.md#no-trail](README.md#no-trail)).
 
   | Code | Error when |
   |---|---|
@@ -630,7 +630,7 @@ One row per check per subject per round in `checks` (ClickHouse), never updated,
 | `relay`, `host` | relay id (0 at host and address level), host id (always set) |
 | `at` | start of the check, ms |
 | `port` | `ssl`: the port of the handshake; 0 otherwise |
-| `round`, `monitor`, `method` | round id (0 in collect rows: the census assigns them to a round by `at`); vantage id of this installation; version of the check definition (raised when a probe changes): census definitions are numbered from 1 (`census-v1` = 1), collect definitions from 128 (`collect-v1` = 128) |
+| `round`, `monitor`, `method` | round id (0 in collect rows: the census assigns them to a round by `at`); vantage id of this installation; version of the check definition (from v1.0 raised when a probe changes; before v1.0 a change edits version 1): census definitions are numbered from 1 (`census-v1` = 1), collect definitions from 128 (`collect-v1` = 128) |
 | `status` | `ok`, `fail`, `skip`, `unknown` |
 | `reason` | closed list below; empty only with plain `ok` |
 | `reason_text` | the raw text of the relay or the error, with URLs and addresses replaced by placeholders, at most 200 characters |
