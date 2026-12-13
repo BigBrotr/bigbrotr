@@ -11,6 +11,7 @@ pub mod ops;
 pub mod pg;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod transfer;
 mod url;
 
 use std::fmt;

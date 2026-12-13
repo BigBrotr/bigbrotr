@@ -1,19 +1,22 @@
 //! The governor (docs/spec/flow.md#governor): every 10 s it reads the engine, applies the credit law, the epoch rule
 //! and the give-up order (docs/spec/flow.md#give-up-order), sets the history credit, sends the epoch length to the
-//! writer and upserts the `governor` row. So history uses only what live leaves idle.
+//! writer and upserts the `governor` row. So history uses only what live leaves idle. Bulk work (import, rebuilds,
+//! compaction) reads the row through `go_ahead` before each block.
 //!
-//! `decide` and `step` are pure; `Governor::tick` is the only part that reads the engines.
+//! `decide` and `step` are pure; `Governor::tick` and `go_ahead` are the only parts that read the engines.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::permit::Credit;
 use tokio::sync::{mpsc, watch};
 
-use crate::disk::{self, DiskFreeMin, Guards, Volume};
+use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use crate::metrics::{StoreMetrics, TableLabel};
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
 use crate::pg::rows::{governor as row, wanted};
+use crate::transfer::{Month, Received};
 use crate::{Error, Store, ch_error};
 
 /// The tick of the loop. The thresholds below are constants: start values until the v0.2 load test, changed only by
@@ -33,6 +36,8 @@ const CHAIN_HOT: f64 = 0.5;
 const CHAIN_CALM: f64 = 0.25;
 /// About 10 min of body fetch (docs/spec/flow.md, the limits table row 11).
 const WANTED_HOT: u64 = 5_000_000;
+/// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
+const ROW_FRESH: Duration = Duration::from_secs(30);
 
 /// The engine signals of one tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,7 +159,17 @@ fn rule(s: &Signals, now: &State, max: u64, g: &Guards) -> (State, Rule) {
     } else {
         Live::Reading
     };
-    let now = State { live, disk, ..*now };
+    // `stop` holds only while the collection guard holds; after it bulk work waits for a calm tick like a pause.
+    let bulk = match now.bulk {
+        Bulk::Stop => Bulk::Pause,
+        b => b,
+    };
+    let now = State {
+        live,
+        disk,
+        bulk,
+        ..*now
+    };
     if disk == Disk::History {
         return (
             now.with_credit(0).with_bulk(Bulk::Pause),
@@ -189,6 +204,8 @@ pub fn decide(s: &Signals, now: &State, max: u64, g: &Guards) -> State {
     rule(s, now, max, g).0
 }
 
+const DAY_SPENT: &str = "day quota of transfer_per_month used, credit 0 until 00:00 UTC";
+
 /// One tick with the memory of the caller.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
@@ -199,10 +216,22 @@ pub struct Step {
     pub reason: Option<String>,
 }
 
-/// `decide`, then the epoch rule of its caller: when the credit is 0 and P > 300 for two ticks in a row, the epoch
-/// doubles, up to 10 s. `pressed`: the last tick ended with credit 0 and P > 300.
-pub fn step(s: &Signals, now: &State, pressed: bool, max: u64, g: &Guards) -> Step {
+/// `decide`, then the two rules of its caller. The monthly transfer: `day_spent`, history used the day's quota, sets the
+/// credit to 0 (docs/spec/flow.md#transfer). The epoch: when the credit is 0 and P > 300 for two ticks in a row, the
+/// epoch doubles, up to 10 s. `pressed`: the last tick ended with credit 0 and P > 300.
+pub fn step(
+    s: &Signals,
+    now: &State,
+    pressed: bool,
+    max: u64,
+    g: &Guards,
+    day_spent: bool,
+) -> Step {
     let (mut next, rule) = rule(s, now, max, g);
+    let cut = day_spent && next.credit > 0;
+    if cut {
+        next.credit = 0;
+    }
     let pressed_now = next.credit == 0 && s.parts > PARTS_HOT;
     let doubled = pressed && pressed_now && next.epoch < EPOCH_MAX;
     if doubled {
@@ -234,6 +263,7 @@ pub fn step(s: &Signals, now: &State, pressed: bool, max: u64, g: &Guards) -> St
     };
     match rule {
         Rule::CollectionGuard | Rule::HistoryGuard | Rule::DeadBand => {}
+        Rule::Halve | Rule::CreditUp if cut => {}
         Rule::PartsStop => why.push(format!("parts {} > {PARTS_STOP}", s.parts)),
         Rule::Halve if next.credit == 0 => {
             why.push(format!("halve below 1% of max: {}", hot(s).join(", ")))
@@ -241,6 +271,9 @@ pub fn step(s: &Signals, now: &State, pressed: bool, max: u64, g: &Guards) -> St
         Rule::Halve => why.push(format!("halve: {}", hot(s).join(", "))),
         Rule::EpochBack => why.push(format!("calm: {}", signals())),
         Rule::CreditUp => why.push(format!("+5% (calm: {})", signals())),
+    }
+    if cut {
+        why.push(DAY_SPENT.to_owned());
     }
     if doubled {
         why.push(format!(
@@ -294,8 +327,8 @@ impl Clock for mpsc::Receiver<SystemTime> {
 
 /// What one tick reads from both engines.
 struct Reading {
-    /// The most active parts in one partition, per table.
-    parts: Vec<(String, u64)>,
+    /// The active partitions of the database: P per table, and the sizes of `"auto"`.
+    partitions: Vec<PartitionSize>,
     merge_tasks: i64,
     merge_size: i64,
     /// The server uptime, seconds, and the engine counters since the server start.
@@ -309,14 +342,7 @@ struct Reading {
 async fn read(store: &Store) -> Result<Reading, Error> {
     let ch = store.clickhouse();
     let at = "read the governor signals";
-    let parts: Vec<(String, u64)> = ch
-        .query(
-            "SELECT table, max(c) FROM (SELECT table, partition, count() AS c FROM system.parts \
-             WHERE active AND database = currentDatabase() GROUP BY table, partition) GROUP BY table ORDER BY table",
-        )
-        .fetch_all()
-        .await
-        .map_err(ch_error(at))?;
+    let partitions = disk::partitions(store).await?;
     // One row of aggregates: a metric or an event that has no row yet counts 0.
     let (merge_tasks, merge_size, uptime, delayed, rejected): (i64, i64, u64, u64, u64) = ch
         .query(
@@ -332,7 +358,7 @@ async fn read(store: &Store) -> Result<Reading, Error> {
     let volume = disk::volume(store).await?;
     let wanted = wanted::count(store.postgres()).await?;
     Ok(Reading {
-        parts,
+        partitions,
         merge_tasks,
         merge_size,
         uptime,
@@ -373,12 +399,47 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
     }
 }
 
+/// The go-ahead of bulk work now: `bulk` of the `governor` row. maintain and the import call it before each block
+/// (docs/spec/flow.md#give-up-order, step 3). An absent row, a row older than 30 s, or 30 s ahead of this clock, and a
+/// row that cannot be read are no go-ahead: `pause`, as collect may have stopped and nothing guards the disk.
+pub async fn go_ahead(store: &Store) -> Bulk {
+    match row::read(store.postgres()).await {
+        Ok(r) => {
+            let now = SystemTime::now();
+            let age = |at: SystemTime| {
+                now.duration_since(at)
+                    .unwrap_or_else(|ahead| ahead.duration())
+            };
+            match r {
+                Some(r) if age(r.at) <= ROW_FRESH => r.bulk,
+                _ => Bulk::Pause,
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "governor row not read: no go-ahead");
+            Bulk::Pause
+        }
+    }
+}
+
+/// What the configuration sets for the governor (docs/spec/config.md#resources).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The history cap, bytes.
+    pub max: u64,
+    pub disk_free_min: DiskFreeMin,
+    /// `transfer_per_month`, bytes; 0 is no limit.
+    pub transfer_per_month: u64,
+}
+
 /// The state of the governor between ticks: its handles and the memory of the rule.
 pub struct Governor {
     credit: Credit,
-    /// The history cap, bytes.
-    max: u64,
-    disk_free_min: DiskFreeMin,
+    limits: Limits,
+    /// The sockets count the bytes they receive; the governor takes them at each tick.
+    received: Received,
+    /// The count of the month; `None` until the first tick reads it from the row.
+    month: Option<Month>,
     /// The writer sends the chain time of each epoch at its acknowledgement (`try_send`: a full channel drops a time,
     /// never blocks the chain).
     chain_times: mpsc::Receiver<Duration>,
@@ -402,8 +463,8 @@ impl Governor {
     /// senders it dropped: no chain is in flight, so L is 0.
     pub fn new(
         credit: Credit,
-        max: u64,
-        disk_free_min: DiskFreeMin,
+        limits: Limits,
+        received: Received,
         chain_times: mpsc::Receiver<Duration>,
         chain_running: watch::Receiver<Option<SystemTime>>,
         epoch_tx: watch::Sender<Duration>,
@@ -413,8 +474,9 @@ impl Governor {
         epoch_tx.send_replace(State::START.epoch);
         Governor {
             credit,
-            max,
-            disk_free_min,
+            limits,
+            received,
+            month: None,
             chain_times,
             chain_running,
             epoch_tx,
@@ -429,8 +491,22 @@ impl Governor {
 
     /// One tick at `at`: read, decide, set the credit and the epoch, write the row and the metrics. An engine that
     /// cannot be read halves the credit: no signal is no proof of calm. Before the first read no row is written: an
-    /// old or absent row is no go-ahead. The error is the one of the row upsert.
+    /// old or absent row is no go-ahead. The count of the month comes from the row at the first tick, so a restart
+    /// keeps the bytes used; until that read succeeds no tick decides. The error is the one of a row read or upsert.
     pub async fn tick(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
+        let cap = self.limits.transfer_per_month;
+        let month = match self.month {
+            Some(m) => m,
+            None => row::read(store.postgres())
+                .await?
+                .and_then(|r| serde_json::from_value(r.stages.get("transfer")?.clone()).ok())
+                .unwrap_or_else(|| Month::start(at)),
+        };
+        let (live, history) = self.received.take();
+        let month = month.at(at).add(live, history);
+        self.month = Some(month);
+        let spent = month.spent(cap);
+        let max = self.limits.max;
         let mut ended = Vec::new();
         while let Ok(t) = self.chain_times.try_recv() {
             ended.push(t);
@@ -444,14 +520,18 @@ impl Governor {
                     &s,
                     &self.state,
                     self.pressed,
-                    self.max,
-                    &self.guards(r.volume),
+                    max,
+                    &self.guards(r.volume, &r.partitions),
+                    spent,
                 );
                 (step.state, step.pressed, step.reason, Some(s))
             }
             Err(e) => {
                 tracing::warn!(error = %e, "governor: the engines cannot be read");
-                let next = self.state.halved(self.max);
+                let mut next = self.state.halved(max);
+                if spent {
+                    next.credit = 0;
+                }
                 let reason =
                     (next != self.state).then(|| format!("halve: engine read failed: {e}"));
                 (next, self.pressed, reason, None)
@@ -480,7 +560,7 @@ impl Governor {
         }
         self.metrics
             .governor_credit_ratio
-            .set(ratio(next.credit, self.max));
+            .set(ratio(next.credit, max));
         self.metrics.epoch_seconds.set(next.epoch.as_secs_f64());
         let Some(s) = &self.last else {
             return Ok(next);
@@ -492,7 +572,7 @@ impl Governor {
         let g = row::Governor {
             at,
             credit: int(next.credit),
-            cap: int(self.max),
+            cap: int(max),
             epoch_ms: i32::try_from(next.epoch.as_millis()).unwrap_or(i32::MAX),
             live: next.live,
             bulk: next.bulk,
@@ -505,15 +585,16 @@ impl Governor {
             disk_free: int(s.disk_free),
             wanted: int(s.wanted),
             reason: self.reason.clone(),
-            stages: serde_json::Value::Object(serde_json::Map::new()),
+            stages: serde_json::json!({ "transfer": month }),
         };
         row::upsert(store.postgres(), &g).await?;
         Ok(next)
     }
 
-    /// The thresholds on the volume of this tick; sets the disk metrics.
-    fn guards(&self, volume: Volume) -> Guards {
-        let g = Guards::from(self.disk_free_min, volume);
+    /// The thresholds on the volume and the partitions of this tick, so `"auto"` follows a partition that grows; sets
+    /// the disk metrics.
+    fn guards(&self, volume: Volume, partitions: &[PartitionSize]) -> Guards {
+        let g = disk::thresholds(self.limits.disk_free_min.value(volume, partitions));
         self.metrics.disk_free_ratio.set(volume.free_ratio());
         self.metrics.disk_free_min_bytes.set(int(g.refuse));
         g
@@ -529,7 +610,12 @@ impl Governor {
         // The first read is the base.
         let (delayed, rejected) = self.counters.map_or((0, 0), |last| now.since(&last));
         self.counters = Some(now);
-        let parts = r.parts.iter().map(|(_, n)| *n).max().unwrap_or(0);
+        let mut per_table = BTreeMap::<&str, u64>::new();
+        for p in &r.partitions {
+            let n = per_table.entry(&p.table).or_default();
+            *n = (*n).max(p.parts);
+        }
+        let parts = per_table.values().copied().max().unwrap_or(0);
         let merges = u64::try_from(r.merge_tasks).unwrap_or(0);
         let size = u64::try_from(r.merge_size).unwrap_or(0);
         let wanted = u64::try_from(r.wanted).unwrap_or(0);
@@ -544,12 +630,12 @@ impl Governor {
         };
         let m = &self.metrics;
         m.parts_max.clear();
-        for (table, n) in &r.parts {
+        for (table, n) in per_table {
             m.parts_max
                 .get_or_create(&TableLabel {
-                    table: table.clone(),
+                    table: table.to_owned(),
                 })
-                .set(int(*n));
+                .set(int(n));
         }
         m.merge_pool_ratio.set(s.merge_pool);
         m.inserts_delayed_total.inc_by(delayed);
