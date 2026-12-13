@@ -291,7 +291,7 @@ Most aliases come from URL poisoning: bots publish random-word paths for real ho
 
 Different hosts are never merged. One backend can serve several host names (`nostr.land`, `eden.nostr.land` and others reach 0.999 containment, measured) and still apply different policies per name (paid and free). Different ports are never merged, with one exception below.
 
-<a id="scheme-pair"></a>**Scope of an alias.** An **endpoint** is one scheme, host and port. The **scheme pair** of a host is its two default endpoints: `ws` on port 80 and `wss` on port 443 (URLs with no port in their canonical form, R6). An alias and its target are on one endpoint, or the alias is on the `ws` endpoint of a scheme pair and its target on the `wss` endpoint of the same host. Why the pair: when one server answers on port 80 and on port 443, `ws://h/p` and `wss://h/p` are one relay; as two relays, its events count twice and the host gets two sets of connections. Why the `wss` side is the target: its transport is protected ([security.md#plain-ws](security.md#plain-ws)). How many hosts answer on both is not known (0 hosts with both schemes in the test corpus, table above); the live alias study measures it.
+<a id="scheme-pair"></a>**Scope of an alias.** An **endpoint** is one scheme, host and port. The **scheme pair** of a host is its two default endpoints: `ws` on port 80 and `wss` on port 443 (URLs with no port in their canonical form, R6). An alias and its target are on one endpoint, or the alias is on the `ws` endpoint of a scheme pair and its target on the `wss` endpoint of the same host. Why the pair: when one server answers on port 80 and on port 443, `ws://h/p` and `wss://h/p` are one relay; as two relays, its events count twice and the host gets two sets of connections. Why the `wss` side is the target: its transport is protected ([security.md#plain-ws](security.md#plain-ws)). The test corpus cannot say how many hosts answer on both (0 hosts with both schemes, table above). The live run can: a relay answers on `ws://h` for 55 of 655 hosts with a `wss://h` URL ([measured](#alias-measured)).
 
 **Alias decisions are a mapping, never written into the record.** A sighting always carries the relay id of the address that produced it, imported sightings included. Which relay an address counts as is a small versioned mapping, `relay → canonical`, built from the registry (`alias_of`) and `relay_state_log`. The day pass, the rebuilds and the `bb.*` views apply it ([data.md](data.md), [statistics.md#rebuild](statistics.md#rebuild)); a relay that is not an alias maps to itself, so until the first alias exists the mapping is the identity. Each change of alias state (a test says alias, a re-test says separate, or the user runs `relay alias`, [life cycle](#life-cycle)) writes one new mapping version and marks the relay statistics tables for a rebuild; the changes of one day are applied together, once a day. So a wrong alias decision is undone by the next version, and a late one (a bot path that collected as a relay at v0.3 and is found to be an alias at v0.5) is counted correctly after the rebuild. Measured cost of keeping URL-level rows: 11.59 GB of URL sightings against 8.72 GB merged, on the whole test corpus ([data.md#sizes](data.md#sizes)).
 
@@ -302,10 +302,10 @@ Release: v0.2 (relay identity, settled at the close; frozen at v1.0), v0.3 (the 
 <a id="alias-test"></a>
 ## The alias test
 
-Two tests compare a URL with a reference URL, inside the [scope of an alias](#scheme-pair). Both use steps 2 to 4 below.
+Two tests compare a URL with a reference URL, inside the [scope of an alias](#scheme-pair). Both use steps 2 and 3 below.
 
 - **Path test.** A URL and the reference of its endpoint, only when the endpoint is catch-all (step 1). The **reference of an endpoint** is its root URL if that is an `active` relay; else, if the root is an `alias` and the end of its `alias_of` chain in the registry (followed by the rule of the relay map, [data.md#canonical](data.md#canonical), not the loaded map) is `active`, that relay; else the oldest `active` URL of the endpoint. If there is none, no test runs: the candidate becomes the first relay of that endpoint.
-- **Pair test.** A `ws` URL with no port and its `wss` twin (R3) as the reference: `ws://h/p` and `wss://h/p`. It runs when the `wss` twin is an `active` relay and the `ws` URL is a candidate, an `active` relay, or a pair alias at its re-test ([re-testing aliases](#alias-retest)). It has no step 1: steps 3 and 4 decide, and step 2 is recorded. A `ws` URL whose `wss` twin is not an `active` relay gets no pair test: it is a normal relay of its endpoint.
+- **Pair test.** A `ws` URL with no port and its `wss` twin (R3) as the reference: `ws://h/p` and `wss://h/p`. It runs when the `wss` twin is an `active` relay and the `ws` URL is a candidate, an `active` relay, or a pair alias at its re-test ([re-testing aliases](#alias-retest)). It has no step 1: step 3 decides, and step 2 is recorded. A `ws` URL whose `wss` twin is not an `active` relay gets no pair test: it is a normal relay of its endpoint.
 
 A candidate gets the pair test first, when it applies. If it says alias, no path test runs. Otherwise the path test of its endpoint runs, as for any candidate.
 
@@ -313,24 +313,39 @@ A candidate gets the pair test first, when it applies. If it says alias, no path
 
 | Step | Test | Cost | Decision |
 |---|---|---|---|
-| 1. Host behaviour (path test only; once per endpoint; cached 30 days) | Open `<scheme>://<host>:<port>/bb-<16 random hex>`, a path that cannot exist. Send `["REQ", <sub>, {"limit":1}]`. | 1 connection | No upgrade (404 or other refusal), or no valid NIP-01 answer: the host **routes by path**. Its paths are separate relays; no further step. A valid NIP-01 answer: the host is **catch-all**; go to step 2. |
+| 1. Host behaviour (path test only; once per endpoint; cached 30 days) | Open `<scheme>://<host>:<port>/bb-<16 random hex>`, a path that cannot exist. Send `["REQ", <sub>, {"limit":1}]`. | 1 connection | No upgrade, with an HTTP status below 500 (404 or another refusal): the host **routes by path**. Its paths are separate relays; no further step. A valid NIP-01 answer: the host is **catch-all**; go to step 2. A status of 500 or more, or an upgrade with no valid NIP-01 answer: **no result**. Nothing is cached, no path test runs, and step 1 runs again at the next test of the endpoint. |
 | 2. Document | NIP-11 of candidate and reference, `doc_norm` (both already fetched by validation) | none | Recorded, never decisive: every case goes to step 3. Equal `doc_norm` is a hint; different or absent proves nothing, because a catch-all host can serve its document only at `/`, and some relays recompute volatile fields on each request. |
-| 3. Content, at the same moment | On both URLs in parallel: `["REQ", <sub>, {"until": <now − 300>, "limit": 50}]`. The `until` freezes the window, so a busy relay gives the same answer twice. Also compare the access answer: an `AUTH` challenge or a `CLOSED` prefix on one URL and not on the other. | 2 REQs | Access answers differ: **separate**. Both return 10 or more events and the id sets have Jaccard overlap of 0.9 or more: **alias**. Overlap below 0.5: **separate**. Otherwise, or fewer than 10 events on either side: **inconclusive**. |
-| 4. NIP-77 (only when step 3 is inconclusive and both URLs declare NIP-77) | Send the same `NEG-OPEN` for `{"since": <now − 3600>, "until": <now − 300>}` with the empty-set initial message to both | 2 short sessions | Byte-equal first replies: **alias**. Different: **separate**. |
+| 3. Content, at the same moment | On both URLs in parallel: `["REQ", <sub>, {"until": <now − 300>, "limit": 50}]`. The `until` keeps new events out of the window. Also compare the access answer: an `AUTH` challenge or a `CLOSED` prefix on one URL and not on the other. A comparison that does not say alias and had something to compare (different access answers, or 10 or more events on both sides) is made a second time in the same test: the same two `REQ`s once more. | 2 REQs; 4 in about 2% of the tests (measured) | One comparison: access answers differ: separate. Else fewer than 10 events on either side: inconclusive, whatever the overlap. Else a Jaccard overlap of the id sets of 0.9 or more: alias; below 0.5: separate; between them: inconclusive. The verdict: **alias** when a comparison says alias; **separate** when both comparisons say separate; else **inconclusive**. |
 
-All thresholds of steps 1-4 are start values. Why step 2 decides nothing: with the raw hash, relays that recompute `created_at_lower_limit` per request differ on every fetch (3,784 documents are 2,230 without the volatile fields, measured), and 136 of the 672 hosts with several URLs do not give one document on every path (measured); with a decisive step 2, each such copy would be a separate active relay.
+Why step 2 decides nothing: with the raw hash, relays that recompute `created_at_lower_limit` per request differ on every fetch (3,784 documents are 2,230 without the volatile fields, measured), and 136 of the 672 hosts with several URLs do not give one document on every path (measured); with a decisive step 2, each such copy would be a separate active relay.
 
-Open: the thresholds of steps 1-4 (10 events, overlap 0.9 and 0.5, `until = now − 300`) wait for the live alias test on real relays.
-
-- **Inconclusive is separate.** The URL becomes a normal relay and the test runs again within 30 days. Why: a missed alias costs some duplicate sightings; a false alias hides a real relay.
+- **Inconclusive is separate.** The URL becomes a normal relay and the test runs again within 30 days. Why: a missed alias costs some duplicate sightings; a false alias hides a real relay. The same access answer on both URLs is never a proof: the inbox and the outbox of a haven give one `CLOSED` prefix (37 pairs, measured).
+- **One comparison decides only an alias.** A relay does not always give one answer twice, so a first comparison that says separate, or that finds an overlap below 0.9, is checked by a second one. A verdict "separate" needs both.
 - **The bot word list is a hint, not a rule.** URLs that match it are tested first in a pass, but a URL is never rejected by its pattern. The word list is a constant in `census`.
 - **The target is the existing relay.** When a root URL turns out to be an alias of an older path relay, the path relay stays the target. Relay ids are never swapped. In the pair test the `wss` URL is always the target, also when the `ws` relay is older.
 
 | Error | Cases | What limits it |
 |---|---|---|
-| False positive (alias, but really a separate relay) | One store with a different write policy per path (`/paid` and `/free` on one database), or per port of a scheme pair. Two empty or almost empty relays. | The access answers are compared at step 3. At least 10 events. The write probe, when on, shows policy differences at the next re-test. |
-| False negative (separate, but really an alias) | Random or sampled answers; relays that answer only after AUTH; a cluster with replication lag; a rate limit on the second REQ. | `until = now − 300`; overlap threshold 0.9; inconclusive is re-tested; step 4. A `refused` answer ([check result](#check-result)) on either URL stops the test without a verdict; it runs again after the host pause. |
+| False positive (alias, but really a separate relay) | One store with a different write policy per path (`/paid` and `/free` on one database), or per port of a scheme pair. Two empty or almost empty relays. | The access answers are compared at step 3. At least 10 events. The write probe, when on, shows policy differences at the next re-test. Measured: 0 alias verdicts on 132 known separate pairs. |
+| False negative (separate, but really an alias) | An answer that changes between the two `REQ`s (events leave the window or come late into it, measured); random or sampled answers; relays that answer only after AUTH; a cluster with replication lag; a rate limit on the second REQ; a failed upgrade at step 1; a host that is catch-all only below a parent path. | `until = now − 300`; overlap threshold 0.9; the second comparison; no result at step 1 for a status of 500 or more or a silent upgrade; inconclusive is re-tested. A `refused` answer ([check result](#check-result)) on either URL stops the test without a verdict; it runs again after the host pause. |
 | Not a test error | Paths that carry secrets | R11 sets `secret_path`; such a URL is never published. |
+
+<a id="alias-measured"></a>**What the live run measured.** The numbers of steps 1 and 3 (10 events, overlap 0.9 and 0.5, `until = now − 300`) are decided, not start values. The probe `gates/alias/run` ran on 2026-12-13 on the 758 clearnet endpoints of the test corpus with 2 or more URLs: 2 runs 1 h apart, up to 5 pairs per endpoint, 5,395 pairs. 177 endpoints gave no HTTP answer in either run. Known answers: a bot path on a catch-all endpoint is an alias; the three real paths of haven and the paths of `lang.relays.land` are separate. Two numbers in a cell are run 1 and run 2.
+
+| Fact | Number |
+|---|---|
+| Step 1 | catch-all 384 and 390 endpoints, routes by path 193 and 187. It changed on 8 endpoints: 7 went from a 502, a 503 or an upgrade with no answer to catch-all. The 100 endpoints that refused with a status below 500 did so in both runs |
+| A bot path that answers where the random path is refused with a status below 500 | at the root: 0 endpoints. Below a parent path (`/v1/<words>`): 11 endpoints; step 3 says alias on 25 and 19 of their 50 pairs. Step 1 at the root does not see these ([open points](#open)) |
+| Known aliases with 10 or more events on both sides | overlap 1.0 on 1,197 of 1,220 pairs and on 1,199 of 1,229; 0.9 or more on 99.4% and 98.9%. All 21 pairs with 10 to 19 events: 1.0 |
+| One relay, asked the same `REQ` again some seconds later (the reference of an endpoint, once per pair) | another answer on 20 of 273 and 36 of 272 endpoints: events leave the window and come late into it, so the `until` does not freeze it |
+| One comparison with the start values, and a NIP-77 step after it | 11 of 3,356 verdicts on known aliases say separate (5 by overlap, 5 by NIP-77, 1 by access); 0 of 132 on known separate pairs say alias; 1.2% of the verdicts change between the runs |
+| 20 events, overlap 0.95 and 0.3 | 10 say separate; 6 and 7 more pairs are inconclusive |
+| The second comparison, replayed on the records for the 22 known aliases that the first one does not call alias | with the next pair of the endpoint, asked some seconds later, as the second: 15 alias, 3 inconclusive, 0 separate (4 have no next pair). With the same pair 1 h later: 19 alias, 2 inconclusive, 0 separate (1 has no such pair). The 24 known separate pairs that step 3 calls separate are separate in both runs |
+| A NIP-77 step (one `NEG-OPEN` with the empty set to both URLs when step 3 is inconclusive; equal first replies: alias, different: separate) | both URLs reply on 52 pairs. 6 replies differ, all on known aliases. 46 are equal, 20 of them the reply of an empty set. With the second comparison in place, a step that says only alias, and only on 10 or more ids, decides 1 pair more in the two runs: the test has no such step |
+| haven | catch-all on 59 of the 74 endpoints that answer: it sends every path but its three real ones to one relay. Its real paths in each run: 24 pairs separate (23 by the access answer), 37 inconclusive (`CLOSED` on both URLs), 0 alias |
+| `hypertuna.com`, `lang.relays.land` | both route by path at step 1 (404; 200 with no upgrade), in both runs |
+| No event to compare | 114 catch-all endpoints give `CLOSED` or fewer than 10 events on a side of every known alias pair, in each run. They hold 2,874 and 2,885 of the 16,346 clearnet bot URLs of the test corpus, and these stay relays ([open points](#open)) |
+| `ws://h` beside `wss://h` | a relay answers on port 80 for 55 of the 655 hosts asked in run 1 (462 answer with a redirect), and for 55 of 646 in run 2. Step 3 on the pair: alias 35 and 36, inconclusive 18 and 17, separate 0 |
 
 Release: v0.5.
 
@@ -361,11 +376,12 @@ The path test is re-tested per endpoint (scheme, host, port), not per URL. The p
 
 - **Endpoint test, every 30 days (start value) for each endpoint.** Step 1 on a new random path. If the endpoint routes by path, the test ends there. If it is catch-all, step 3 runs between the random path and the reference of the endpoint.
   - Still catch-all, and step 3 says the random path is an alias of the reference: every path alias of that endpoint stays an alias, without a test of its own. `alias_at` and `recheck_at` move forward on each row.
-  - No longer catch-all, or step 3 does not say alias: every path alias of that endpoint gets its own steps 2-3 in the next pass, against the reference of the endpoint. An alias verdict is a new decision: `alias_of` becomes that reference.
+  - No result at step 1: nothing changes, and the endpoint test runs again in the next pass.
+  - Routes by path, or step 3 does not say alias: every path alias of that endpoint gets its own steps 2-3 in the next pass, against the reference of the endpoint. An alias verdict is a new decision: `alias_of` becomes that reference.
   - A pair alias is never decided by the endpoint test of its endpoint.
 - **Own test, every 30 days (start value).** Only `active` path relays on a catch-all endpoint get steps 2-3 of their own, because only they can turn out to be a copy.
 - **Pair test, every 30 days (start value) for each pair.** Every `active` `ws` relay whose `wss` twin is an `active` relay gets the pair test again. A pair alias (an alias whose `alias_of` is its `wss` twin) gets its re-test by the state of that twin:
-  - twin `active`: steps 3 and 4 between the alias and its target, as above;
+  - twin `active`: step 3 between the alias and its target, as above;
   - twin `dormant`: the result is "separate" with no connection, because a `ws` URL whose `wss` twin is not `active` is a normal relay. Its `alias_tests` row has `step = 'none'`, verdict `separate`, counts and overlap 0;
   - twin `blocked`: no test and no connection; the alias stays, because a user's block is never dialled, also not through its alias;
   - twin `alias`: no test; the alias stays and counts under the canonical relay of its twin. It is tested again when its twin is `active` again.
@@ -374,7 +390,7 @@ The path test is re-tested per endpoint (scheme, host, port), not per URL. The p
 - **Result "alias" for an active relay.** The row becomes `alias` of the target. Its past sightings stay on its own id; the new mapping version counts them for the target, and the relay statistics are rebuilt. From that time `collect` stops connecting to it.
 - **The user's decision stays.** A row whose latest alias decision came from `relay alias` (`alias_method = operator`, or a `relay_state_log` row with reason `operator` from `relay alias --none`) gets no endpoint test, no own test and no pair test; only `relay alias` changes it again ([life cycle](#life-cycle)).
 - **First pass.** When the v0.5 census starts, every endpoint that was never tested (`catch_all` empty: relays validated without step 4 at v0.3 and v0.4) gets step 1 in the first 30 days; its path relays on a catch-all endpoint then get steps 2-3. Every `active` `ws` relay whose `wss` twin is `active` gets the pair test in the same 30 days. The alias rows that an import brought are covered by the endpoint test of their endpoint, or by the pair test when they are pair aliases.
-- **Cost.** Bounded by endpoints: the 746 bot-hit hosts of the test corpus need one random-path connection and two `REQ`s each per 30 days (estimate), plus the own tests of the `active` path relays on catch-all endpoints. Path aliases need no test of their own while their endpoint stays catch-all. Each pair adds two `REQ`s per 30 days; the number of pairs is not known (0 in the test corpus, measured).
+- **Cost.** Bounded by endpoints: the 746 bot-hit hosts of the test corpus need one random-path connection and two `REQ`s each per 30 days (estimate), plus the own tests of the `active` path relays on catch-all endpoints. Path aliases need no test of their own while their endpoint stays catch-all. Each pair adds two `REQ`s per 30 days; a relay answers on `ws://h` for 8.4% of the hosts with a `wss://h` URL (55 of 655, measured). A second comparison adds two `REQ`s to about 2% of the tests (32 of 1,808 and 40 of 1,802 pairs, measured).
 
 Release: v0.5.
 
@@ -534,7 +550,7 @@ The first round that is not refused ends the run, and with it the 403 rule: the 
 | `blocked` | no connection; past sightings stay | nothing | never |
 | candidate `expired` | nothing | nothing until a new mention after 30 days | nothing |
 
-Thresholds that need a live measurement (all start values; the 7-day run of v1.0 sets the life-cycle rows and the alias run of v1.0 the last row; the soak on staging reports them earlier):
+Thresholds that need a live measurement (all start values; the 7-day run of v1.0 sets them; the soak on staging reports them earlier):
 
 | Threshold | Why it is not settled | Measurement |
 |---|---|---|
@@ -543,7 +559,6 @@ Thresholds that need a live measurement (all start values; the 7-day run of v1.0
 | refuses this installation after 7 days; `dormant` after 30 days of refusals | No data on how long relays refuse one address | refused rounds per relay and answer over the same 7 days, then the first month |
 | a 503 without `Retry-After` is `limited` for at most 7 days after the last answered round | No data on per-address connection caps | `limited` rounds per relay and answer over the same 7 days |
 | 5 candidate attempts over 7 days | Junk URLs are now mostly aliases, not failures | candidates by outcome in the first month |
-| alias test: 10 events, 0.9 overlap, `until = now − 300` | Built from the test corpus, not from synchronous live REQs | steps 1-3 on the catch-all hosts that the census finds, on hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`), and steps 3-4 on hosts that answer on both `ws` and `wss` |
 
 Release: v0.3 (states, health, the full life cycle, one executor, collect's connection rows and `live` rows as evidence, `limited`, the per-family outcomes `tcp_v4` and `tcp_v6` of the `open` rows, the refusal rule with its words and `dormant` after 30 days of refusals), v0.4 (`relay alias`, the starting states of an import), v0.5 (alias transitions from the live test).
 
@@ -1076,7 +1091,7 @@ With the one schedule of [cadence](#cadence): 1,800 `active` relays on about 1,0
 | bytes on disk per day | ≈ 16 MB | estimate | about 60 B per compressed row; measured by the study of #949 |
 | network traffic | ≈ 0.6 GB per day (≈ 7 KB/s) | estimate | (86,400 active + 17,000 dormant) connections × about 6 KB (TLS handshake, upgrade, one REQ) |
 | canary | 12 probes an hour, 4 per pool relay | start value | [canary](#canary) |
-| alias re-tests | ≈ 750 endpoint tests (1 connection and 2 REQs each) per 30 days, plus the own tests of `active` path relays on catch-all endpoints, plus 2 REQs per scheme pair (count not known) | estimate | 746 bot-hit hosts, [re-testing aliases](#alias-retest) |
+| alias re-tests | ≈ 750 endpoint tests (1 connection and 2 REQs each) per 30 days, plus the own tests of `active` path relays on catch-all endpoints, plus 2 REQs per scheme pair (8.4% of the hosts with a `wss` URL, measured) | estimate | 746 bot-hit hosts, [re-testing aliases](#alias-retest) |
 | write probe, if on | 6,000 writes and ≈ 12,000 reads per day at 1,500 relays | estimate | [write probe](#write-probe) |
 | NIP-66 publication, if on | ≈ 10,800 30166 events per day | estimate | [nip66.md#cadence](nip66.md#cadence) |
 | parallel connections | 200 clearnet, 20 Tor | start value | [pace](#pace) |
@@ -1140,9 +1155,9 @@ Release: v0.2, v0.3, v0.4, v0.5, v1.0.
 <a id="open"></a>
 ## Open points
 
-- Open: the thresholds of the life cycle and the 30-min interval are set by the 7-day run of v1.0; the thresholds of the alias test and of the other checks by the v1.0 runs (start values above). No stage waits for them.
-- Open: whether hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`) refuse the random path of step 1; measured in the alias run.
-- Open: how many hosts answer on both `ws` and `wss`, and how many of these are one relay (0 hosts with both schemes in the test corpus, which forced the scheme); measured by the live alias study.
+- Open: the thresholds of the life cycle and the 30-min interval are set by the 7-day run of v1.0; the thresholds of the other checks by the v1.0 runs (start values above). No stage waits for them.
+- Open: what decides a path on a catch-all endpoint that gives no event to compare (`CLOSED` on every URL, or fewer than 10 events): 114 such endpoints hold 2,874 of the 16,346 clearnet bot URLs of the test corpus, and these stay relays (measured). A study decides it.
+- Open: whether step 1 runs on the parent path of the candidate: 11 endpoints refuse the random path at the root and answer on bot paths below a parent path (measured). The same study decides it.
 - Open: the study of #949, one census round on all 19,286 relay URLs of the test corpus: bytes per row and round duration.
 - Open: the number of seed lines that pass the criteria ([seed list](#seeds)).
 
