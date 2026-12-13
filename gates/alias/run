@@ -1,0 +1,756 @@
+#!/usr/bin/env python3
+"""The live probe of the alias study (#948): which thresholds of the alias test decide hosts with many names.
+
+usage: gates/alias/run [--out DIR] [--corpus DIR] [--hosts N] [--gap SECONDS]   measure twice, then print the report
+       gates/alias/run --report [--out DIR]                                     the report of the runs in DIR
+       gates/alias/run --self-test
+
+No product code. The test is docs/spec/census.md#alias-test; the hosts are the clearnet endpoints of the test corpus
+with two or more URLs (gates/corpus/endpoints.sh). Per endpoint and run:
+  step 1    one connection to /bb-<16 random hex>, REQ {"limit":1}: catch-all, or routes by path
+  step 3    up to 5 URLs against the reference of the endpoint (its root URL, else its oldest URL): the same
+            REQ {"until": now - 300, "limit": 50} on the URL, then on the reference when the URL answers. Up to 3 paths
+            that are not bot paths first, then bot paths, in the order of sha256(URL), so both runs take the same
+            pairs. A pair is measured whatever step 1 says: a bot path that answers on an endpoint that routes by
+            path is a miss of step 1. One `until` serves every pair of an endpoint in a run, so the answers of the
+            reference to one REQ, asked again for each pair, show whether the relay itself gives one answer twice.
+  step 4    for each pair that option A or B leaves inconclusive: NIP-11 of the reference, once; when it declares
+            NIP-77, NIP-11 of the URL; when both declare it, NEG-OPEN {"since": now - 3600, "until": now - 300} with
+            the empty-set message on both, first replies compared
+  ws twin   ws://host against wss://host, the same steps 3 and 4 (an endpoint wss://host with no port)
+Run 2 measures each endpoint at least --gap seconds (default 3600) after its run 1.
+Pace: one connection per resolved address at a time, the starts at least 1 s apart, so the two REQs of a pair run one
+after the other on the window that `until` freezes; at most 3 connection starts a second in all; the fixed
+User-Agent; a refused answer (HTTP 429, HTTP 503 with Retry-After, CLOSED rate-limited) ends the endpoint for that
+run. The dial goes to an address resolved once per endpoint and run, and only when every answer is a public address.
+No redirect is followed.
+A local fault is not a relay fault. "No route to host" and "network unreachable" came in bursts from the network of
+the development host itself while several probes ran (measured 2026-12-13, EHOSTUNREACH on three fixed hosts at once):
+such a connection holds every start for 10 s and is made again, twice. An endpoint with no DNS answer, no TCP
+connection or a third such error is measured once more after 2 minutes; the report counts these second chances.
+Known answers: a bot path on a catch-all endpoint is an alias of a root or bot reference; /inbox, /chat and /private
+of a haven endpoint (relayForPath of haven's main.go: any other path is the outbox relay) and every path of REAL that
+is not a bot path are separate relays.
+Files in DIR (default /work/scratch/studies/alias/run): run1.jsonl and run2.jsonl, one line per endpoint, written when
+the endpoint is done; a second start goes on where the first stopped. They hold counts, answer classes and the first
+16 hex characters of event ids: no event, no text that a relay sent, and a secret path (SECRET below) only as a hash.
+A signature is not verified: the probe compares id sets.
+"""
+import argparse, asyncio, base64, collections, datetime, errno, hashlib, ipaddress, json, os, re, secrets, socket, ssl, struct, subprocess, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+OPTIONS = {"A": (10, 0.9, 0.5), "B": (20, 0.95, 0.3)}  # events on each side, overlap for alias, overlap below which separate
+LIMIT, LAG, NEG_SINCE, PAIRS = 50, 300, 3600, 5        # census.md#alias-test; pairs per endpoint (the issue)
+EMPTY_SET = "6100000200"   # negentropy v1: version 0x61, one range up to infinity (00 00), mode IdList (02), 0 ids
+SPACING, CONNECT_S, ANSWER_S = 1.0, 10, 10             # census.md#pace; estimates
+PARALLEL, ALL_SPACING, AGAIN_S = 32, 0.3, 120          # endpoints at once; between any two starts; the second chance
+LOCAL, HOLD_S = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.EADDRNOTAVAIL), 10  # a fault of this host's network
+MAX_MESSAGE, MAX_BYTES, MAX_DOC = 1 << 20, 8 << 20, 1 << 18
+WORDS = ("alpha anchor beacon bravo charlie cipher delta dynamo echo ember flint foxtrot glyph golf haven hotel india "
+         "ivory jade juliet karma kilo lantern lima marble mike nexus november onyx oscar papa prism quartz quebec raven "
+         "romeo sable sierra tango titan umbra uniform vertex victor warden whiskey xenon xray yankee yonder zenith zulu")
+# The bot word list: the 52 words that are a path word on 373 or more endpoints of the test corpus (the next word,
+# inbox, is on 95; measured 2026-12-13). They give the 16,688 bot URLs on 746 hosts of census.md.
+BOT = re.compile(r"/(?:%s)(?:-(?:%s)){0,2}$" % ((WORDS.replace(" ", "|"),) * 2))
+# A path segment the probe treats as a secret: one that holds a run of URL rule R11 (32 or more hex characters, 40 or
+# more of base64url), or is 16 or more characters with a letter and a digit. R11 as written misses the 30-character
+# tokens of nwc.primal.net (122 URLs) and an npub joined to a name in one segment (measured 2026-12-13).
+SECRET = re.compile(r"[0-9a-fA-F]{32,}|[A-Za-z0-9_-]{40,}|^(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{16,}$")
+REAL = ("hypertuna.com", "lang.relays.land")
+HAVEN_REAL = ("/inbox", "/chat", "/private")
+PREFIXES = ("auth-required", "restricted", "rate-limited", "blocked", "error", "invalid", "pow", "duplicate", "unsupported",
+            "payment-required", "mute")
+VALID = lambda r: bool(r) and (r["eose"] or r["n"] > 0 or r["closed"] != "")
+ACCESS = lambda r: (r["auth"], r["closed"])
+DOWN = lambda fail: fail.split(" ")[0] in ("dns", "local", "connect", "connect-timeout", "tls")  # no HTTP answer at all
+
+
+def user_agent():
+    version = re.search(r'^version = "([^"]+)"', open(os.path.join(ROOT, "Cargo.toml")).read(), re.M).group(1)
+    return "bigbrotr/%s (+https://bigbrotr.com/operators)" % version
+
+
+# ---- the hosts
+
+def canonical(url):
+    """(endpoint, path) by the URL rules R2 and R5 to R8, or None for a URL the probe does not dial."""
+    m = re.match(r"^(wss?)://([^/?#@]+)(/[^?#]*)?$", url, re.I)
+    if not m or not re.match(r"^[a-z0-9.-]+(:\d{1,5})?$", m.group(2).lower()):
+        return None
+    scheme, host, path = m.group(1).lower(), m.group(2).lower(), re.sub(r"/+", "/", m.group(3) or "").rstrip("/")
+    host = re.sub(r":443$" if scheme == "wss" else r":80$", "", host)
+    if not re.match(r"^(/[A-Za-z0-9._~!$&'()*+,;=:@%-]+)*$", path) or re.search(r"/\.\.?(/|$)", path):
+        return None
+    return scheme + "://" + host, path
+
+
+def classify(host, haven, path):
+    if path == "":
+        return "root"
+    bot = bool(BOT.search(path))
+    if (host in REAL and not bot) or (haven and path in HAVEN_REAL):
+        return "real"
+    return "bot" if bot else "other"
+
+
+def select(lines, hosts=0):
+    """The endpoints to measure from the lines of gates/corpus/endpoints.sh: name -> reference, class of the reference,
+    pairs [(key, path, class)]. A secret path is dialled only as a real path, and its key is a hash."""
+    found, skipped = collections.defaultdict(dict), set()
+    for line in lines:
+        ep, url, at, network, haven = line.rstrip("\n").split("\t")
+        got = canonical(url)
+        if network != "clearnet" or not got:
+            skipped.add(ep)
+            continue
+        found[got[0]].setdefault(got[1], (int(at), haven == "1"))
+    out = {}
+    for ep, found_paths in sorted(found.items()):
+        host = ep.split("://")[1].split(":")[0]
+        haven = any(h for _, h in found_paths.values())
+        hidden = lambda p: any(SECRET.search(s) for s in p.split("/"))
+        paths = {p: v for p, v in found_paths.items() if classify(host, haven, p) == "real" or not hidden(p)}
+        if len(paths) < 2:
+            continue
+        ref = "" if "" in paths else min(paths, key=lambda p: (paths[p][0], p))
+        order = lambda p: hashlib.sha256((ep + p).encode()).hexdigest()
+        cands = [(p, classify(host, haven, p)) for p in sorted(paths, key=order) if p != ref]
+        plain = [x for x in cands if x[1] == "real"] + [x for x in cands if x[1] == "other"]
+        pairs = plain[:3] + [x for x in cands if x[1] == "bot"][:PAIRS - len(plain[:3])]
+        pairs += plain[3:][:PAIRS - len(pairs)]
+        out[ep] = {"ref": ref, "ref_class": classify(host, haven, ref), "haven": haven,
+                   "pairs": [("secret:" + order(p)[:12] if hidden(p) else p, p, c) for p, c in pairs]}
+    names = sorted(out, key=lambda e: hashlib.sha256(e.encode()).hexdigest())
+    named = [e for e in names if e.split("://")[1] in REAL] + [e for e in names if out[e]["haven"]]
+    keep = set(names) if not hosts else set((named[:hosts // 2] + [e for e in names if e not in named])[:hosts])
+    return {e: out[e] for e in names if e in keep}, len(skipped - set(out))
+
+
+# ---- the wire
+
+class Fail(Exception):
+    def __init__(self, reason, http=0, retry=False):
+        self.reason, self.http, self.retry = reason, http, retry
+
+
+class Local(Exception):
+    """A connection that the network of this host refused (LOCAL): not an answer of the relay."""
+
+
+async def resolve(host, port):
+    """One public address of the host: the dial guard of census.md, every answer checked."""
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        raise Fail("dns")
+    addrs = sorted({i[4][0] for i in infos}, key=lambda a: (":" in a, a))  # IPv4 first
+    if not addrs or not all(ipaddress.ip_address(a).is_global for a in addrs):
+        raise Fail("blocked-address")
+    return addrs[0]
+
+
+async def connect(scheme, host, port, addr):
+    tls = None
+    if scheme in ("wss", "https"):
+        tls = ssl.create_default_context()
+        tls.set_alpn_protocols(["http/1.1"])
+    try:
+        return await asyncio.open_connection(addr, port, ssl=tls, server_hostname=host if tls else None)
+    except ssl.SSLError:
+        raise Fail("tls")
+    except OSError as e:
+        if e.errno in LOCAL:
+            raise Local()
+        raise Fail("connect " + errno.errorcode.get(e.errno, "other"))
+
+
+async def upgrade(target, path, agent):
+    """The WebSocket of one URL: (reader, writer). No redirect is followed: any status but 101 is a refusal."""
+    scheme, host, port, addr = target
+    reader, writer = await connect(scheme, host, port, addr)
+    key = base64.b64encode(os.urandom(16)).decode()
+    name = host if port in (80, 443) else "%s:%d" % (host, port)
+    writer.write(("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+                  "Sec-WebSocket-Version: 13\r\nUser-Agent: %s\r\n\r\n" % (path or "/", name, key, agent)).encode())
+    try:
+        head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
+        status = int(head.split(None, 2)[1])
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError, ValueError, IndexError):
+        writer.close()
+        raise Fail("protocol")
+    accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    if status != 101 or not re.search(r"(?im)^sec-websocket-accept:\s*%s\s*$" % re.escape(accept), head):
+        writer.close()
+        raise Fail("http" if status != 101 else "protocol", status, bool(re.search(r"(?im)^retry-after:", head)))
+    return reader, writer
+
+
+def frame(data, opcode=1):
+    n, mask = len(data), os.urandom(4)
+    size = bytes([0x80 | n]) if n < 126 else b"\xfe" + struct.pack(">H", n) if n < 65536 else b"\xff" + struct.pack(">Q", n)
+    return bytes([0x80 | opcode]) + size + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+
+async def message(reader, writer, budget):
+    """The next text message, or None when the relay closes. budget: [bytes left on this connection]."""
+    parts = []
+    while True:
+        b0, b1 = await reader.readexactly(2)
+        n = b1 & 127
+        if n == 126:
+            n = struct.unpack(">H", await reader.readexactly(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", await reader.readexactly(8))[0]
+        if b0 & 0x70 or b1 & 0x80:
+            raise Fail("protocol")  # an extension that was not offered, or a masked frame from a server
+        budget[0] -= n
+        if n > MAX_MESSAGE or budget[0] < 0:
+            raise Fail("size")
+        data, op = await reader.readexactly(n), b0 & 15
+        if op == 8:
+            return None
+        if op == 9:
+            writer.write(frame(data, 10))
+        elif op in (0, 1, 2):
+            parts.append(data)
+            if sum(map(len, parts)) > MAX_MESSAGE:
+                raise Fail("size")
+            if b0 & 0x80:
+                return b"".join(parts).decode("utf-8", "replace")
+
+
+async def talk(target, path, agent, first, last, read):
+    """One connection: send `first`, give each JSON array to read(msg) until it returns True, send `last`.
+    Returns the failure reason ("" for none), the HTTP status of a refused upgrade, and whether it had Retry-After."""
+    writer = None
+    try:
+        try:
+            async with asyncio.timeout(CONNECT_S):
+                reader, writer = await upgrade(target, path, agent)
+        except TimeoutError:
+            return "connect-timeout", 0, False
+        writer.write(frame(json.dumps(first, separators=(",", ":")).encode()))
+        budget = [MAX_BYTES]
+        try:
+            async with asyncio.timeout(ANSWER_S):
+                while True:
+                    text = await message(reader, writer, budget)
+                    if text is None:
+                        return "dropped", 0, False
+                    try:
+                        msg = json.loads(text)
+                    except ValueError:
+                        continue
+                    if isinstance(msg, list) and msg and read(msg):
+                        break
+        except TimeoutError:
+            return "silent", 0, False
+        writer.write(frame(json.dumps(last).encode()) + frame(struct.pack(">H", 1000), 8))
+        return "", 0, False
+    except Fail as f:
+        return f.reason, f.http, f.retry
+    except (asyncio.IncompleteReadError, OSError):
+        return "dropped", 0, False
+    finally:
+        if writer:
+            writer.close()
+
+
+async def req(target, path, agent, flt):
+    """One REQ on a fresh connection: the answer classes, the counts and the id prefixes."""
+    sub, ids, until = "bb" + secrets.token_hex(4), {}, flt.get("until")
+    r = {"fail": "", "http": 0, "eose": False, "closed": "", "auth": False, "notice": 0, "n": 0, "late": 0}
+
+    def read(msg):
+        kind = msg[0]
+        if kind == "AUTH":
+            r["auth"] = True
+        elif kind == "NOTICE":
+            r["notice"] += 1
+        elif kind == "EVENT" and len(msg) >= 3 and msg[1] == sub and isinstance(msg[2], dict):
+            ev = msg[2]
+            if isinstance(ev.get("id"), str) and re.fullmatch(r"[0-9a-f]{64}", ev["id"]) and isinstance(ev.get("created_at"), int):
+                ids[ev["id"][:16]] = ev["created_at"]
+            return len(ids) >= 10 * LIMIT  # a relay that ignores the limit
+        elif kind == "EOSE" and len(msg) >= 2 and msg[1] == sub:
+            r["eose"] = True
+            return True
+        elif kind == "CLOSED" and len(msg) >= 2 and msg[1] == sub:
+            prefix = str(msg[2]).split(":")[0].strip() if len(msg) >= 3 else ""
+            r["closed"] = prefix if prefix in PREFIXES else "other"
+            return True
+        return False
+
+    r["fail"], r["http"], retry = await talk(target, path, agent, ["REQ", sub, flt], ["CLOSE", sub], read)
+    r["n"], r["ids"] = len(ids), sorted(ids)
+    if until and ids:
+        r["late"] = sum(t > until for t in ids.values())
+        r["newest"], r["oldest"] = until - max(ids.values()), until - min(ids.values())
+    r["refused"] = r["http"] == 429 or (r["http"] == 503 and retry) or r["closed"] == "rate-limited"
+    return r
+
+
+async def neg(target, path, agent, flt):
+    """Step 4 on one URL: the state of the first reply to NEG-OPEN with the empty set, and its hash."""
+    sub, r = "bb" + secrets.token_hex(4), {"state": "none", "hash": "", "len": 0}
+
+    def read(msg):
+        if len(msg) >= 3 and msg[1] == sub and msg[0] == "NEG-MSG" and isinstance(msg[2], str):
+            r.update(state="msg", hash=hashlib.sha256(msg[2].encode()).hexdigest()[:16], len=len(msg[2]) // 2)
+        elif len(msg) >= 2 and msg[1] == sub and msg[0] in ("NEG-ERR", "CLOSED"):
+            r["state"] = "err"
+        return r["state"] != "none"
+
+    fail = (await talk(target, path, agent, ["NEG-OPEN", sub, flt, EMPTY_SET], ["NEG-CLOSE", sub], read))[0]
+    if r["state"] == "none" and fail:
+        r["state"] = fail
+    return r
+
+
+async def declares_nip77(target, path, agent):
+    """NIP-11 of one URL, with no redirect: does supported_nips hold 77? None when there is no document."""
+    scheme, host, port, addr = target
+    writer = None
+    try:
+        async with asyncio.timeout(CONNECT_S):
+            reader, writer = await connect("https" if scheme == "wss" else "http", host, port, addr)
+            name = host if port in (80, 443) else "%s:%d" % (host, port)
+            writer.write(("GET %s HTTP/1.1\r\nHost: %s\r\nAccept: application/nostr+json\r\nUser-Agent: %s\r\n"
+                          "Connection: close\r\n\r\n" % (path or "/", name, agent)).encode())
+            head = await reader.readuntil(b"\r\n\r\n")
+            if head.split(None, 2)[1] != b"200":
+                return None
+            length = re.search(rb"(?im)^content-length:\s*(\d+)", head)
+            if length:
+                body = await reader.readexactly(min(int(length.group(1)), MAX_DOC))
+            else:  # chunked, or as long as the connection
+                body = b""
+                while len(body) < MAX_DOC and (more := await reader.read(MAX_DOC)):
+                    body += more
+        if re.search(rb"(?im)^transfer-encoding:\s*chunked", head):
+            chunks, rest = [], body
+            while rest:
+                size, _, rest = rest.partition(b"\r\n")
+                n = int(size.split(b";")[0], 16)
+                if n == 0:
+                    break
+                chunks.append(rest[:n])
+                rest = rest[n + 2:]
+            body = b"".join(chunks)
+        nips = json.loads(body).get("supported_nips")
+        return isinstance(nips, list) and 77 in nips
+    except (Fail, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError, ValueError, IndexError, AttributeError):
+        return None
+    finally:
+        if writer:
+            writer.close()
+
+
+# ---- the verdicts
+
+def overlap(p):
+    a, b = set(p["ref"]["ids"]), set(p["cand"]["ids"])
+    return len(a & b) / len(a | b) if a | b else 0.0
+
+
+def content(p, option):
+    """Steps 3 and 4 of census.md#alias-test on one measured pair: (verdict, the step that decided)."""
+    if not (VALID(p.get("ref")) and VALID(p.get("cand"))) or REFUSED(p):
+        return "none", ""  # a refused answer on either URL stops the test without a verdict
+    if ACCESS(p["ref"]) != ACCESS(p["cand"]):
+        return "separate", "access"
+    events, high, low = OPTIONS[option]
+    if min(p["ref"]["n"], p["cand"]["n"]) >= events:
+        if overlap(p) >= high:
+            return "alias", "overlap"
+        if overlap(p) < low:
+            return "separate", "overlap"
+    states = p.get("neg") or [{"state": ""}] * 2
+    if states[0]["state"] == states[1]["state"] == "msg":
+        return ("alias", "nip77") if states[0]["hash"] == states[1]["hash"] else ("separate", "nip77")
+    return "inconclusive", ""
+
+
+def repeats(rec):
+    """The lowest overlap between the first answer of the reference and its later answers to the same REQ in one
+    endpoint record; None with fewer than two answers that hold events."""
+    answers = [set(p["ref"]["ids"]) for p in rec["pairs"] if VALID(p["ref"]) and p["ref"]["n"] > 0]
+    return min((len(answers[0] & a) / len(answers[0] | a) for a in answers[1:]), default=None)
+
+
+def host_behaviour(rec):
+    """Step 1 of one endpoint record: catch-all, routes (by path), down, refused."""
+    s = rec.get("step1")  # none: the host name did not resolve to public addresses
+    if not s or DOWN(s["fail"]):
+        return "down"
+    return "refused" if s["refused"] else "catch-all" if VALID(s) else "routes"
+
+
+def path_test(rec, p, option):
+    """The path test: step 1, then the content steps. A pair with no answer on either URL has no verdict."""
+    verdict, step = content(p, option)
+    behaviour = host_behaviour(rec)
+    if verdict == "none" or behaviour in ("down", "refused"):
+        return "none", ""
+    return ("separate", "step1") if behaviour == "routes" else (verdict, step)
+
+
+def truth(rec, p):
+    if p["class"] == "real":
+        return "separate"
+    if p["class"] == "bot" and rec["ref_class"] in ("root", "bot") and host_behaviour(rec) == "catch-all":
+        return "alias"
+    return ""
+
+
+# ---- one endpoint, one run
+
+class Pace:
+    """Connection starts at least `spacing` seconds apart; `then`: a second pace that each start also waits for."""
+    def __init__(self, spacing, then=None):
+        self.lock, self.last, self.opens, self.spacing, self.then = asyncio.Lock(), 0.0, 0, spacing, then
+
+    async def __call__(self):
+        async with self.lock:
+            wait = self.last + self.spacing - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            if self.then:
+                await self.then()
+            self.last, self.opens = time.monotonic(), self.opens + 1
+
+    def hold(self, seconds):
+        self.last = max(self.last, time.monotonic() + seconds - self.spacing)
+
+
+async def ask(pace, call, *args):
+    """One connection through the pace. A local fault holds every start for HOLD_S and makes it again, twice."""
+    for last in (False, False, True):
+        await pace()
+        try:
+            return await call(*args)
+        except Local:
+            if last:
+                raise
+            pace.then.hold(HOLD_S)
+
+
+REFUSED = lambda p: any(r and r["refused"] for r in (p.get("ref"), p["cand"]))
+
+
+async def step3(pace, agent, ref, cand, flt):
+    """Step 3 between two (target, path): the same REQ on both; the reference is asked when the URL answers."""
+    p = {"ref": None, "cand": await ask(pace, req, *cand, agent, flt)}
+    if VALID(p["cand"]) and not REFUSED(p):
+        p["ref"] = await ask(pace, req, *ref, agent, flt)
+    return p
+
+
+async def step4(pace, agent, ref, cand, p, docs):
+    """Step 4 on a measured pair. docs: {} per reference, so that its NIP-11 document is fetched once."""
+    if "ref" not in docs:
+        docs["ref"] = await ask(pace, declares_nip77, *ref, agent)
+    p["nip77"] = [docs["ref"], None]
+    if docs["ref"]:
+        p["nip77"][1] = await ask(pace, declares_nip77, *cand, agent)
+    if p["nip77"] == [True, True]:
+        now = int(time.time())
+        window = {"since": now - NEG_SINCE, "until": now - LAG}
+        p["neg"] = [await ask(pace, neg, *side, agent, window) for side in (ref, cand)]
+
+
+async def endpoint(ep, plan, agent, locks, every_start):
+    scheme, _, rest = ep.partition("://")
+    host, _, port = rest.partition(":")
+    port = int(port or (443 if scheme == "wss" else 80))
+    base = {"ep": ep, "ref_class": plan["ref_class"], "haven": plan["haven"]}
+    rec = dict(base, pairs=[])
+    try:
+        addr = await resolve(host, port)
+    except Fail as f:
+        return dict(rec, t=int(time.time()), fail=f.reason, opens=0)
+    target, pace = (scheme, host, port, addr), Pace(SPACING, every_start)
+    open_question = lambda p: "inconclusive" in (content(p, "A")[0], content(p, "B")[0])
+    async with locks.setdefault(addr, asyncio.Lock()):
+        rec["t"] = int(time.time())
+        flt = {"until": rec["t"] - LAG, "limit": LIMIT}
+        try:
+            rec["step1"] = await ask(pace, req, target, "/bb-" + secrets.token_hex(8), agent, {"limit": 1})
+            stop = rec["step1"]["refused"]
+            ref = (target, plan["ref"])
+            for key, path, cls in plan["pairs"] if not stop and not DOWN(rec["step1"]["fail"]) else []:
+                p = await step3(pace, agent, ref, (target, path), flt)
+                rec["pairs"].append(dict(p, key=key, **{"class": cls}))
+                stop = REFUSED(p)
+                if stop or (VALID(p["cand"]) and not VALID(p["ref"])):
+                    break  # refused, or the reference is down: no further pair has a verdict
+            docs = {}
+            for p, (_, path, _) in zip(rec["pairs"], plan["pairs"]):
+                if open_question(p) and not stop:
+                    await step4(pace, agent, ref, (target, path), p, docs)
+            if scheme == "wss" and port == 443 and not stop:
+                twin = (("ws", host, 80, addr), "")
+                rec["ws"] = await step3(pace, agent, (target, ""), twin, flt)
+                if open_question(rec["ws"]) and not REFUSED(rec["ws"]):
+                    await step4(pace, agent, (target, ""), twin, rec["ws"], docs if plan["ref"] == "" else {})
+        except Local:  # what was measured so far is dropped with it: the second chance measures the endpoint again
+            return dict(base, pairs=[], t=rec["t"], fail="local", opens=pace.opens)
+        rec["opens"] = pace.opens
+    return rec
+
+
+def load(out, run):
+    """ep -> record of one run. A line cut by a kill is skipped: its endpoint is measured again."""
+    path, got = os.path.join(out, "run%d.jsonl" % run), {}
+    for line in open(path) if os.path.exists(path) else []:
+        try:
+            rec = json.loads(line)
+            got[rec["ep"]] = rec
+        except ValueError:
+            pass
+    return got
+
+
+async def measure(plans, out, run, agent, not_before):
+    done, gate, locks, every_start = load(out, run), asyncio.Semaphore(PARALLEL), {}, Pace(ALL_SPACING)
+    with open(os.path.join(out, "run%d.jsonl" % run), "a") as f:
+        async def once(ep):
+            async with gate:
+                try:
+                    return await endpoint(ep, plans[ep], agent, locks, every_start)
+                except Exception as e:  # a fault of the probe is a record in the report, not the end of a run of hours
+                    return {"ep": ep, "ref_class": plans[ep]["ref_class"], "haven": plans[ep]["haven"], "pairs": [],
+                            "t": int(time.time()), "fail": "probe " + type(e).__name__, "opens": 0}
+
+        async def one(ep):
+            await asyncio.sleep(max(0, not_before.get(ep, 0) - time.time()))
+            rec = await once(ep)
+            first = rec.get("fail") or rec["step1"]["fail"]
+            if first.split(" ")[0] in ("dns", "local", "connect", "connect-timeout"):
+                await asyncio.sleep(AGAIN_S)
+                rec = dict(await once(ep), first=first)
+            f.write("\n" + json.dumps(rec, separators=(",", ":")) + "\n")  # on a new line, also after a cut one
+            f.flush()
+        await asyncio.gather(*(one(ep) for ep in plans if ep not in done))
+
+
+# ---- the report
+
+def report(runs):
+    """The lines of the report from the records of run 1 and run 2 (ep -> record)."""
+    lines = ["hosts %d" % len(runs[0])]
+    count = lambda xs: ", ".join("%s %d" % kv for kv in sorted(collections.Counter(xs).items())) or "none"
+    stamp = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    for n, run in enumerate(runs, 1):
+        times = [r["t"] for r in run.values()]
+        lines.append("run %d: %s to %s, endpoints %d, connections %d; a second chance for %d endpoints, %d of them answered" % (
+            n, stamp(min(times)) if times else "-", stamp(max(times)) if times else "-", len(run), sum(r["opens"] for r in run.values()),
+            sum("first" in r for r in run.values()), sum("first" in r and host_behaviour(r) != "down" for r in run.values())))
+        lines.append("step 1 run %d: %s" % (n, count(host_behaviour(r) for r in run.values())))
+        lines.append("  down, by reason: %s" % count(r.get("fail") or r["step1"]["fail"] for r in run.values() if host_behaviour(r) == "down"))
+        routes = [r["step1"] for r in run.values() if host_behaviour(r) == "routes"]
+        lines.append("  routes by path, by answer: %s" % count(
+            "http %d" % s["http"] if s["fail"] == "http" else "upgrade, then %s" % (
+                "AUTH and no answer to the REQ" if s["auth"] else "NOTICE and no answer to the REQ" if s["notice"] else s["fail"]) for s in routes))
+    both = [e for e in runs[0] if e in runs[1]]
+    moved = [e for e in both if host_behaviour(runs[0][e]) != host_behaviour(runs[1][e])]
+    lines.append("step 1 changed between the runs: %d of %d endpoints (%s)" % (len(moved), len(both), count(
+        "%s to %s" % (host_behaviour(runs[0][e]), host_behaviour(runs[1][e])) for e in moved)))
+    pairs = lambda run: [(r, p) for r in run.values() for p in r["pairs"]]
+    lines.append("pairs run 1: %d (%s); known answer: %s" % (len(pairs(runs[0])), count(p["class"] for _, p in pairs(runs[0])),
+                                                             count(truth(r, p) or "none" for r, p in pairs(runs[0]))))
+    for option in OPTIONS:
+        for n, run in enumerate(runs, 1):
+            got = [(r, p) + path_test(r, p, option) for r, p in pairs(run)]
+            lines.append("option %s run %d: %s" % (option, n, count(v for *_, v, _ in got)))
+            lines.append("  decided by: %s" % count("%s %s" % (v, s) for *_, v, s in got if s))
+            lines.append("  inconclusive by cause: %s" % count(
+                "CLOSED on both, no event to compare" if p["ref"]["closed"] and p["cand"]["closed"] else
+                "fewer than %d events on a side" % OPTIONS[option][0] if min(p["ref"]["n"], p["cand"]["n"]) < OPTIONS[option][0] else
+                "overlap between %s and %s" % OPTIONS[option][:0:-1] for _, p, v, _ in got if v == "inconclusive"))
+            for known, wrong in (("alias", "separate"), ("separate", "alias")):
+                of = [(v, s) for r, p, v, s in got if truth(r, p) == known and v != "none"]
+                lines.append("  known %s: %d pairs, wrong %s %d (%s), inconclusive %d" % (
+                    known, len(of), wrong, sum(v == wrong for v, _ in of), count(s for v, s in of if v == wrong),
+                    sum(v == "inconclusive" for v, _ in of)))
+        v = [{(e, p["key"]): path_test(r, p, option)[0] for e, r in run.items() for p in r["pairs"]} for run in runs]
+        same = [k for k in v[0] if v[1].get(k, "none") != "none" and v[0][k] != "none"]
+        changed = [k for k in same if v[0][k] != v[1][k]]
+        lines.append("option %s changed verdicts: %d of %d pairs with a verdict in both runs (%.1f%%): %s" % (
+            option, len(changed), len(same), 100 * len(changed) / max(1, len(same)), count("%s to %s" % (v[0][k], v[1][k]) for k in changed)))
+    for n, run in enumerate(runs, 1):
+        missed = [(r, p) for r, p in pairs(run) if host_behaviour(r) == "routes" and p["class"] == "bot" and VALID(p["cand"]) and VALID(p["ref"])]
+        lines.append("bot paths that answer on an endpoint that routes by path, run %d: %d pairs on %d endpoints; steps 3 and 4: A %s; B %s" % (
+            n, len(missed), len({r["ep"] for r, _ in missed}), count(content(p, "A")[0] for _, p in missed), count(content(p, "B")[0] for _, p in missed)))
+        for known in ("alias", "separate"):
+            of = [p for r, p in pairs(run) if truth(r, p) == known and VALID(p["ref"]) and VALID(p["cand"])]
+            lines.append("known %s run %d: overlap %s; fewest events of a side %s; access answers differ %d; events after `until` %d" % (known, n, count(
+                "1.0" if overlap(p) == 1 else ">=0.95" if overlap(p) >= 0.95 else ">=0.9" if overlap(p) >= 0.9 else ">=0.5" if overlap(p) >= 0.5
+                else ">=0.3" if overlap(p) >= 0.3 else "<0.3" for p in of), count(
+                "<10" if min(p["ref"]["n"], p["cand"]["n"]) < 10 else "10-19" if min(p["ref"]["n"], p["cand"]["n"]) < 20 else ">=20" for p in of),
+                sum(ACCESS(p["ref"]) != ACCESS(p["cand"]) for p in of), sum(p["ref"]["late"] + p["cand"]["late"] > 0 for p in of)))
+        again = [repeats(r) for r in run.values() if repeats(r) is not None]
+        lines.append("the reference asked again with the same REQ, run %d: %d endpoints with two or more answers; lowest overlap %s" % (
+            n, len(again), count("1.0" if j == 1 else ">=0.9" if j >= 0.9 else ">=0.5" if j >= 0.5 else "<0.5" for j in again)))
+        lines.append("step 4 run %d: pairs that A or B leaves inconclusive %d, both declare NIP-77 %d, both replies %d, equal %d" % (
+            n, sum("nip77" in p for _, p in pairs(run)), sum(p.get("nip77") == [True, True] for _, p in pairs(run)),
+            sum("neg" in p and p["neg"][0]["state"] == p["neg"][1]["state"] == "msg" for _, p in pairs(run)),
+            sum("neg" in p and p["neg"][0]["state"] == "msg" and p["neg"][0] == p["neg"][1] for _, p in pairs(run))))
+    lines.append("real-path hosts, step 1 (run 1 / run 2):")
+    for e in sorted(runs[0]):
+        if e.split("://")[1] in REAL or runs[0][e]["haven"]:
+            lines.append("  %s  %s / %s" % (e, host_behaviour(runs[0][e]), host_behaviour(runs[1][e]) if e in runs[1] else "-"))
+    twins = [[e for e, r in run.items() if "ws" in r and VALID(r["ws"]["cand"])] for run in runs]
+    lines.append("ws://host answers as a relay: run 1 %d of %d endpoints, run 2 %d of %d; verdict of the pair (A run 1 / run 2, B run 1 / run 2):" % (
+        len(twins[0]), sum("ws" in r for r in runs[0].values()), len(twins[1]), sum("ws" in r for r in runs[1].values())))
+    for e in sorted(set(twins[0]) | set(twins[1])):
+        lines.append("  %s  %s" % (e.split("://")[1], ", ".join(" / ".join(
+            content(run[e]["ws"], option)[0] if e in run and "ws" in run[e] else "-" for run in runs) for option in OPTIONS)))
+    lines.append("pairs_measured %d" % sum(len(pairs(run)) for run in runs))
+    return lines
+
+
+# ---- the self-test
+
+def self_test():
+    global HOLD_S
+    side = lambda n, first=0, **kw: dict({"fail": "", "http": 0, "eose": True, "closed": "", "auth": False, "notice": 0, "n": n, "late": 0, "refused": False,
+                                          "ids": ["%016x" % i for i in range(first, first + n)]}, **kw)
+    p = lambda a, b, **kw: dict({"ref": a, "cand": b, "class": "bot", "key": "/x"}, **kw)
+    cases = [  # ref, cand, verdict under A, verdict under B: the table of census.md#alias-test, step 3
+        (side(50), side(50), "alias", "alias"),
+        (side(50), side(50, 2), "alias", "inconclusive"),          # 48 of 52 = 0.92
+        (side(50), side(50, 20), "separate", "inconclusive"),      # 30 of 70 = 0.43: under 0.5, not under 0.3
+        (side(50), side(50, 17), "separate", "inconclusive"),      # 33 of 67 = 0.49
+        (side(50), side(50, 30), "separate", "separate"),          # 20 of 80 = 0.25
+        (side(12), side(12), "alias", "inconclusive"),             # 12 events: enough for A only
+        (side(9), side(9), "inconclusive", "inconclusive"),
+        (side(50), side(0), "inconclusive", "inconclusive"),       # fewer than 10 on one side, whatever the overlap
+        (side(50), side(50, auth=True), "separate", "separate"),
+        (side(50), side(0, eose=False, closed="auth-required"), "separate", "separate"),
+        (side(50), side(0, eose=False, fail="silent"), "none", "none"),
+        (side(0, eose=False, closed="rate-limited", refused=True), side(50), "none", "none"),  # refused: no verdict
+        (side(50), side(0, eose=False, closed="rate-limited", refused=True), "none", "none"),
+    ]
+    for a, b, want_a, want_b in cases:
+        got = content(p(a, b), "A")[0], content(p(a, b), "B")[0]
+        assert got == (want_a, want_b), (a["n"], b["n"], overlap(p(a, b)), got)
+    msg = lambda h: {"state": "msg", "hash": h, "len": 9}
+    assert content(p(side(9), side(9), neg=[msg("a"), msg("a")]), "A") == ("alias", "nip77")
+    assert content(p(side(9), side(9), neg=[msg("a"), msg("b")]), "B") == ("separate", "nip77")
+    assert content(p(side(9), side(9), neg=[msg("a"), {"state": "err", "hash": "", "len": 0}]), "A")[0] == "inconclusive"
+    assert content(p(side(50), side(50), neg=[msg("a"), msg("b")]), "A") == ("alias", "overlap"), "step 4 only after step 3"
+    rec = lambda s, **kw: dict({"ep": "wss://h", "ref_class": "root", "step1": s}, **kw)
+    routes, catch = side(0, eose=False, fail="http", http=404), side(0)
+    assert host_behaviour(rec(routes)) == "routes" and host_behaviour(rec(catch)) == "catch-all"
+    assert host_behaviour(rec(side(0, eose=False, fail="silent"))) == "routes", "an upgrade with no answer routes by path"
+    assert host_behaviour(rec(side(0, eose=False, fail="connect ECONNREFUSED"))) == "down" and host_behaviour({"fail": "dns"}) == "down"
+    assert host_behaviour(rec(side(0, eose=False, fail="tls"))) == "down" and host_behaviour({"fail": "blocked-address"}) == "down"
+    assert host_behaviour(rec(side(0, eose=False, fail="http", http=429, refused=True))) == "refused"
+    assert host_behaviour(rec(side(0, eose=False, fail="http", http=503))) == "routes", "503 with no Retry-After: no upgrade"
+    assert content({"ref": None, "cand": side(50)}, "A") == ("none", ""), "the reference was not asked: no verdict"
+    assert path_test(rec(routes), p(side(50), side(50)), "A") == ("separate", "step1")
+    assert path_test(rec(catch), p(side(50), side(50)), "A") == ("alias", "overlap")
+    assert truth(rec(catch), p(side(50), side(50))) == "alias" and truth(rec(routes), p(side(50), side(50))) == ""
+    assert truth(rec(catch, ref_class="other"), p(side(50), side(50))) == "", "a bot path against a real path: not known"
+    assert truth(rec(routes), dict(p(side(50), side(50)), **{"class": "real"})) == "separate"
+    assert canonical("WSS://Relay.Example.COM:443//nostr/") == ("wss://relay.example.com", "/nostr")
+    assert canonical("ws://relay.example.com:80/") == ("ws://relay.example.com", "") and canonical("wss://h.example:7777/A") == ("wss://h.example:7777", "/A")
+    assert not any(map(canonical, ("wss://a:b@h.example", "wss://h.example/?t=1", "wss://h.example/a b", "https://h.example", "wss://h.example/a/../b")))
+    assert classify("h.example", False, "/yankee-ivory-whiskey") == "bot" and classify("h.example", False, "/v1/xenon") == "bot"
+    assert classify("h.example", False, "/inbox") == "other" and classify("h.example", True, "/inbox") == "real"
+    assert classify("h.example", True, "/outbox") == "other" and classify("h.example", True, "/haven") == "bot"
+    assert classify("lang.relays.land", False, "/nl") == "real" and classify("h.example", False, "") == "root"
+    hexes = "ab" * 32
+    rows = ["wss://h.example\twss://h.example/%s\t%d\tclearnet\t0\n" % (x, i) for i, x in enumerate(
+        ["", "inbox", "a", "b", "c", "alpha", "bravo", "delta", "echo", hexes])]
+    rows += ["wss://hypertuna.com\twss://hypertuna.com/%s\t%d\tclearnet\t0\n" % (x, i) for i, x in enumerate(("kilo", hexes))]
+    rows += ["wss://nwc.example\twss://nwc.example/%s\t5\tclearnet\t0\n" % x for x in (hexes, "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5", "npub1" + "q" * 58 + ":club", "kilo")]
+    rows += ["ws://x.onion\tws://x.onion/%s\t5\ttor\t0\n" % x for x in ("", "a")] + ["wss://one.example\twss://one.example\t1\tclearnet\t0\n"]
+    plans, skipped = select(rows)
+    assert sorted(plans) == ["wss://h.example", "wss://hypertuna.com"] and skipped == 1, (plans, skipped)
+    h = plans["wss://h.example"]
+    assert h["ref"] == "" and [c for _, _, c in h["pairs"]] == ["other"] * 3 + ["bot"] * 2 and "/" + hexes not in [x for _, x, _ in h["pairs"]], h
+    t = plans["wss://hypertuna.com"]
+    assert t["ref"] == "/kilo" and t["ref_class"] == "bot" and [(k[:7], c) for k, _, c in t["pairs"]] == [("secret:", "real")], t
+    assert select(rows) == select(list(reversed(rows))), "the selection does not depend on the input order"
+    full, other = side(50), side(50, 20)  # their overlap is 0.43: separate under A, inconclusive under B
+    one = lambda ep, s, t, *ps: {"ep": ep, "t": t, "ref_class": "root", "haven": ep == "wss://hv.example", "opens": 3, "step1": s, "pairs": list(ps)}
+    q = lambda key, a, b, cls="bot": dict(p(a, b), key=key, **{"class": cls})
+    runs = [{"wss://c.example": one("wss://c.example", catch, 100, q("/alpha", full, full), q("/bravo", full, full)),
+             "wss://r.example": dict(one("wss://r.example", routes, 100, q("/v1/kilo", full, full)), ws=p(full, full)),
+             "wss://hv.example": one("wss://hv.example", catch, 100, q("/inbox", full, other, "real"))},
+            {"wss://c.example": one("wss://c.example", catch, 3700, q("/alpha", full, full), q("/bravo", full, other)),
+             "wss://r.example": dict(one("wss://r.example", side(0, eose=False, fail="connect ETIMEDOUT"), 3700), first="connect ETIMEDOUT"),
+             "wss://hv.example": one("wss://hv.example", catch, 3700, q("/inbox", full, full, "real"))}]
+    assert repeats(runs[0]["wss://c.example"]) == 1 and repeats(runs[0]["wss://r.example"]) is None
+    assert repeats(one("wss://c.example", catch, 1, q("/alpha", full, full), q("/bravo", other, full))) == 30 / 70
+    text = "\n".join(report(runs))
+    for line in ("hosts 3", "step 1 run 1: catch-all 2, routes 1", "  routes by path, by answer: http 404 1",
+                 "run 2: 1970-01-01T01:01Z to 1970-01-01T01:01Z, endpoints 3, connections 9; a second chance for 1 endpoints, 0 of them answered",
+                 "  down, by reason: connect ETIMEDOUT 1", "step 1 changed between the runs: 1 of 3 endpoints (routes to down 1)",
+                 "pairs run 1: 4 (bot 3, real 1); known answer: alias 2, none 1, separate 1",
+                 "option A run 1: alias 2, separate 2", "  decided by: alias overlap 2, separate overlap 1, separate step1 1",
+                 "option A run 2: alias 2, separate 1", "  known alias: 2 pairs, wrong separate 1 (overlap 1), inconclusive 0",
+                 "  known separate: 1 pairs, wrong alias 1 (overlap 1), inconclusive 0",
+                 "option A changed verdicts: 2 of 3 pairs with a verdict in both runs (66.7%): alias to separate 1, separate to alias 1",
+                 "option B run 2: alias 2, inconclusive 1",
+                 "bot paths that answer on an endpoint that routes by path, run 1: 1 pairs on 1 endpoints; steps 3 and 4: A alias 1; B alias 1",
+                 "the reference asked again with the same REQ, run 1: 1 endpoints with two or more answers; lowest overlap 1.0 1",
+                 "  wss://hv.example  catch-all / catch-all", "  r.example  alias / -, alias / -", "pairs_measured 7"):
+        assert line in text.splitlines(), (line, text)
+    HOLD_S, calls = 0, []
+
+    async def flaky(fails):
+        calls.append(fails)
+        if len(calls) <= fails:
+            raise Local()
+        return "answer"
+
+    async def asks(fails):
+        calls.clear()
+        return await ask(Pace(0, Pace(0)), flaky, fails)
+    assert asyncio.run(asks(2)) == "answer" and len(calls) == 3, "a local fault is made again, twice"
+    try:
+        asyncio.run(asks(3))
+        raise AssertionError("a third local fault ends the endpoint")
+    except Local:
+        pass
+    assert host_behaviour({"ep": "wss://h", "pairs": [], "fail": "local"}) == "down"
+    data = b"x" * 70000
+    for body in (b"", b"hello", b"y" * 300, data):
+        f = frame(body)
+        n = f[1] & 127
+        at = 2 + (2 if n == 126 else 8 if n == 127 else 0)
+        mask = f[at:at + 4]
+        assert f[0] == 0x81 and f[1] & 0x80 and bytes(b ^ mask[i % 4] for i, b in enumerate(f[at + 4:])) == body
+    print("self-test ok: verdicts of A and B, step 1, known answers, URL rules, classes, selection, the report, local faults, frames")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", default="/work/scratch/studies/alias/run")
+    ap.add_argument("--corpus", default="/work/archive/bigbrotr-python-2026")
+    ap.add_argument("--hosts", type=int, default=0, help="measure only N endpoints (a trial): half of them real-path hosts")
+    ap.add_argument("--gap", type=int, default=3600, help="seconds between the two runs of one endpoint")
+    ap.add_argument("--report", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    opt = ap.parse_args()
+    if opt.self_test:
+        return self_test()
+    if not opt.report:
+        listed = subprocess.run([os.path.join(ROOT, "gates", "corpus", "endpoints.sh"), opt.corpus], capture_output=True, text=True, check=True)
+        plans, skipped = select(listed.stdout.splitlines(), opt.hosts)
+        os.makedirs(opt.out, exist_ok=True)
+        print("measuring %d endpoints, %d pairs; %d endpoints skipped (not clearnet, or no URL the probe dials)" % (
+            len(plans), sum(len(p["pairs"]) for p in plans.values()), skipped), flush=True)
+
+        async def both():
+            await measure(plans, opt.out, 1, user_agent(), {})
+            await measure(plans, opt.out, 2, user_agent(), {e: r["t"] + opt.gap for e, r in load(opt.out, 1).items()})
+        asyncio.run(both())
+    print("\n".join(report([load(opt.out, 1), load(opt.out, 2)])))
+
+
+if __name__ == "__main__":
+    main()
