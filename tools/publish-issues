@@ -15,7 +15,7 @@ One file per issue, <slug>.md. The header lines come first, then an empty line, 
                                     or "*": every other file of the same milestone (the close issue)
 Checked before any call: the header values, a body of at most 400 words with 3 to 6 boxes (1 to 6 for a
 needs-owner, "Hardening ...", "Close ..." or "Study: ..." issue; a later issue: no box, at most 60 words, no
-milestone but its own Milestone line, no dependency), no cycle, no closed issue with the same title,
+milestone but its own Milestone line, no dependency), no cycle,
 open issues plus new issues inside open_issues of tools/profile, and at stakes high the label critical on every
 issue of a lane whose "Critical" cell in ROADMAP.md says yes.
 Order: needs-owner issues first, "*" issues last, each issue after its dependencies. Each milestone that does
@@ -23,15 +23,18 @@ not exist is created first, in stage order (v0.2 < v0.10 < v1.0), with a title o
 The published body starts with the Lane, Locks and Depends on lines: tools/next reads them there.
 A slug becomes #N on the Depends on line, and where the body says "#<slug>". A body that names "#<slug>" (a lower-case
 word after #) with no file of that slug in the folder is refused: GitHub would show it as plain text.
-- An open issue with the same title is skipped and its number is used: a second run finishes a run that failed.
+- A title never stops a run. An issue with the title created after the file's last commit (open or closed) was
+  published from this file: skipped. Else an open issue with the title is skipped and its number used (a second run
+  finishes a run that failed); a title of a closed issue only is a new issue (a rewrite), and its line says so.
 - --project (default: "project" of tools/project.json; 0 = none) adds each issue to that Project and sets its
   field Lane. It needs the owner's login with the project scope: gh auth refresh -s project.
 - --dry-run changes nothing: it reads the issue list and prints what a run does. With no GitHub repository
   it still checks the files and says that it compared nothing.
-After a real run, delete the files in the same PR: GitHub is the only home of an issue.
+The coordinator runs it on plan/wave of dev after a plan PR merges (tools/next prints "publish"); the planner deletes
+the published files in its next plan PR: GitHub is then the only home of an issue.
 Tested: --self-test, with a fake gh. Not tested: the calls against GitHub.
 """
-import argparse, json, os, pathlib, re, subprocess, sys, tempfile
+import argparse, contextlib, datetime, io, json, os, pathlib, re, subprocess, sys, tempfile
 
 HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Locks", "Depends on")
 TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "correctness", "later")
@@ -58,7 +61,22 @@ def parse(path):
         head[key.strip()] = value.strip()
     if not head.get("Title"):
         sys.exit("tools/publish-issues: %s: no Title line" % path.name)
-    return {"slug": path.stem, "head": head, "deps": split(head.get("Depends on")), "body": "\n".join(lines).strip()}
+    return {"slug": path.stem, "head": head, "deps": split(head.get("Depends on")), "body": "\n".join(lines).strip(), "since": committed(path)}
+
+def committed(path):
+    """The commit time of the file on this checkout (ISO), or "" when it is not committed: an issue with its title
+    created after that time was published from this file."""
+    run = subprocess.run(["git", "log", "-1", "--format=%cI", "--", path.name], cwd=str(path.parent), capture_output=True, text=True)
+    return run.stdout.strip() if run.returncode == 0 else ""
+
+def when(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+def published(issue, listed):
+    """(number, state) of the issue published from this file: the newest with its title created after its commit."""
+    mine = [i for i in listed if i["title"] == issue["head"]["Title"] and issue.get("since") and i.get("createdAt")
+            and when(i["createdAt"]) > when(issue["since"])]
+    return max(((i["number"], i["state"].lower()) for i in mine), default=None)
 
 def check(issues, lanes, critical=()):
     """Exit with every header or size error of the files. critical: the critical lanes at stakes high."""
@@ -129,7 +147,7 @@ def publish(issues, opt, gh):
     repo = ["-R", opt.repo] if opt.repo else []
     owner = opt.owner or (opt.repo.split("/")[0] if opt.repo else "@me")
     try:
-        listed = json.loads(gh("issue", "list", *repo, "--state", "all", "--limit", "5000", "--json", "number,title,state"))
+        listed = json.loads(gh("issue", "list", *repo, "--state", "all", "--limit", "5000", "--json", "number,title,state,createdAt"))
         milestones = {m["title"] for m in json.loads(gh("api", api + "milestones?state=all&per_page=100"))}
     except SystemExit as error:
         if not opt.dry_run:
@@ -138,8 +156,8 @@ def publish(issues, opt, gh):
         listed, milestones = [], set()
     known = {i["title"]: i["number"] for i in listed if i["state"].upper() == "OPEN"}
     closed = {i["title"]: i["number"] for i in listed if i["state"].upper() != "OPEN" and i["title"] not in known}
-    used = ["%s: the title %r is used by the closed #%d" % (i["slug"], i["head"]["Title"], closed[i["head"]["Title"]]) for i in issues if i["head"]["Title"] in closed]
-    new = sum(i["head"]["Title"] not in known for i in issues)
+    done = {i["slug"]: published(i, listed) for i in issues}
+    used, new = [], sum(not done[i["slug"]] and i["head"]["Title"] not in known for i in issues)
     if opt.cap and len(known) + new > opt.cap:
         used.append("%d open issues + %d new = %d; open_issues of tools/profile is %d" % (len(known), new, len(known) + new, opt.cap))
     if used:
@@ -152,14 +170,16 @@ def publish(issues, opt, gh):
     for count, issue in enumerate(issues, 1):
         head, slug = issue["head"], issue["slug"]
         milestone, url = head.get("Milestone") or (None if issue.get("later") else opt.milestone), None
-        if head["Title"] in known:
-            number[slug] = known[head["Title"]]
-            print("skip  #%d  %s  (an open issue has this title)  <- %s" % (number[slug], head["Title"], slug))
+        if done[slug] or head["Title"] in known:
+            number[slug] = done[slug][0] if done[slug] else known[head["Title"]]
+            print("skip  #%d  %s  (%s)  <- %s" % (number[slug], head["Title"], "published from this file, %s" % done[slug][1] if done[slug]
+                                                  else "an open issue has this title", slug))
             url = "https://github.com/%s/issues/%d" % (opt.repo, number[slug]) if opt.repo else None
         elif opt.dry_run:
             number[slug] = 0
             facts = [milestone or "no milestone", "lane " + head.get("Lane", "-"), head.get("Type", "no type")] + split(head.get("Labels")) + ["lock " + l for l in split(head.get("Locks"))]
-            print("%2d. %s  [%s]  depends on: %s  <- %s" % (count, head["Title"], ", ".join(facts), ", ".join(issue["deps"]) or "nothing", slug))
+            print("%2d. %s  [%s]  depends on: %s  <- %s%s" % (count, head["Title"], ", ".join(facts), ", ".join(issue["deps"]) or "nothing", slug,
+                                                         "  (a new issue: the closed #%d had this title)" % closed[head["Title"]] if head["Title"] in closed else ""))
         else:
             with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as f:
                 f.write(body(issue, number)); f.flush()
@@ -170,7 +190,8 @@ def publish(issues, opt, gh):
                     cmd += ["--label", label]
                 url = gh(*cmd).strip().splitlines()[-1]
             number[slug] = int(url.rsplit("/", 1)[1])
-            print("new   #%d  %s  <- %s" % (number[slug], head["Title"], slug))
+            print("new   #%d  %s  <- %s%s" % (number[slug], head["Title"], slug,
+                                            "  (the closed #%d had this title)" % closed[head["Title"]] if head["Title"] in closed else ""))
         if opt.project and url and not opt.dry_run:  # also for a skipped issue: both calls are safe to repeat
             gh("project", "item-add", str(opt.project), "--owner", owner, "--url", url)
             if head.get("Lane"):
@@ -224,15 +245,13 @@ def self_test():
         assert create[8:] == ("--milestone", "v0.10", "--type", "Feature", "--label", "critical"), create
         edits = [c[6] for c in calls if c[:2] == ("project", "item-edit")]
         assert edits == ["https://github.com/o/r/issues/7", "https://github.com/o/r/issues/23", "https://github.com/o/r/issues/24"], edits  # the skipped issue too
-        for change, want in ((lambda: setattr(opt, "cap", 4), "1 open issues + 6 new = 7"), (lambda: files.update(close=files["close"].replace("v0.1", "v0.0")), "closed #5")):
-            change()
-            pathlib.Path(tmp, "close.md").write_text(files["close"], encoding="utf-8")
-            try:
-                publish(order([parse(p) for p in sorted(pathlib.Path(tmp).glob("*.md"))], "v0.1"), opt, fake_gh)
-                raise AssertionError("no refusal: " + want)
-            except SystemExit as error:
-                assert want in str(error), error
-            opt.cap = 7
+        opt.cap = 4
+        try:
+            publish(order([parse(p) for p in sorted(pathlib.Path(tmp).glob("*.md"))], "v0.1"), opt, fake_gh)
+            raise AssertionError("no refusal over the cap")
+        except SystemExit as error:
+            assert "1 open issues + 6 new = 7" in str(error), error
+        opt.cap = 7
         try:
             check([{"slug": "x", "head": {"Title": "X", "Type": "Epic", "Labels": "big", "Lane": "moon"}, "body": "no box"},
                    {"slug": "y", "head": {"Title": "Y"}, "body": box}, {"slug": "w", "head": {"Title": "W", "Labels": "later"}, "body": box}, {"slug": "z", "head": {"Title": "Hardening v0.1: io", "Lane": "io"}, "body": box}],
@@ -240,7 +259,28 @@ def self_test():
             raise AssertionError("no refusal")
         except SystemExit as error:
             assert all(w in str(error) for w in ("Epic", "big", "moon", "0 boxes; this issue has 3 to 6", "y: 1 boxes", "z: lane 'io' is critical", "w: a later issue has no box")), error
-    print("self-test ok (fake gh: 6 issues created, a later one with no milestone, 1 skipped, 3 milestones created in stage order with no due date, 3 refusals)")
+    print("--- a title match never stops a run: an open one is skipped, a closed one is a new issue with a line, one published")
+    print("    from this file (created after its commit) is skipped, open or closed")
+    listed[:] = [{"number": 7, "title": "Old one", "state": "OPEN", "createdAt": "2026-01-01T00:00:00Z"},
+                 {"number": 5, "title": "Close v0.0", "state": "CLOSED", "createdAt": "2026-01-01T00:00:00Z"},
+                 {"number": 9, "title": "Done one", "state": "CLOSED", "createdAt": "2026-03-02T00:00:00Z"}]
+    made.clear()
+    rows = [{"slug": "rewrite", "head": {"Title": "Close v0.0"}, "deps": [], "body": box, "since": "2026-03-01T00:00:00+00:00"},
+            {"slug": "kept", "head": {"Title": "Done one"}, "deps": [], "body": box, "since": "2026-03-01T00:00:00+00:00"},
+            {"slug": "fresh", "head": {"Title": "Fresh"}, "deps": ["kept"], "body": box, "since": ""}]
+    shown = io.StringIO()
+    with contextlib.redirect_stdout(shown):
+        number = publish(rows, argparse.Namespace(repo="o/r", owner=None, milestone="v0.1", project=0, dry_run=False, cap=7), fake_gh)
+    assert number["kept"] == 9 and len(made) == 2 and number["rewrite"] not in (5, 9), number
+    assert "(the closed #5 had this title)" in shown.getvalue() and "skip  #9  Done one  (published from this file, closed)" in shown.getvalue(), shown.getvalue()
+    assert made[1].startswith("Depends on: #9"), made[1]
+    with tempfile.TemporaryDirectory() as tmp:  # the commit time of a file: "" before its commit
+        f = pathlib.Path(tmp, "a.md"); f.write_text("Title: A\n\nx\n", encoding="utf-8")
+        git = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@e", *a], capture_output=True, check=True)
+        git("init", "-q"); assert committed(f) == ""
+        git("add", "a.md"); git("commit", "-qm", "a")
+        assert when(committed(f)) <= datetime.datetime.now(datetime.timezone.utc), committed(f)
+    print("self-test ok (fake gh: 6 issues created, a later one with no milestone, 1 skipped, 3 milestones created in stage order with no due date, 2 refusals; title matches)")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

@@ -1,0 +1,45 @@
+# Relay overlap, November 2026
+
+This month I counted, for each note of kind 1, how many of the collected relays served it. The question is simple: if one relay goes away, how much goes with it?
+
+## Method
+
+The counts come from bb.replication_month, among the relays that covered the whole month. A relay that refused history is not in the denominator, so a note it held alone is not counted as lost. A relay that was down for a week is also out of the denominator for that month. This makes the numbers smaller than the ones you see in posts that count every relay ever seen, but every number here has a relay that was asked and answered behind it.
+
+I only count notes of kind 1. Reactions and reposts follow the notes they point to, and long-form content is too rare to give stable shares. Each note counts once, whatever its size.
+
+## Results
+
+Half of the notes are on five relays or fewer. One note in eight is on one relay only. The three largest relays together hold about half of all notes, and the next ten add another quarter. The long tail is long: more than a thousand relays hold less than one percent each, but together they hold most of the notes that exist in one copy.
+
+The notes on one relay only are not spread evenly. Most of them come from authors who write to a single relay, often a paid one or a relay run by a community for its members. Some come from clients that send to the first relay of a list and stop there. A few come from bots that post to one relay by design.
+
+## What changed since October
+
+The share of notes on one relay only went down a little, from 13.1 % to 12.4 %. Two medium relays started to mirror a large one, and that alone explains most of the change. The share of notes on more than twenty relays went up, mostly because one popular client now sends to every relay in the list of the author, not only to the write relays.
+
+## Caveats
+
+A relay can serve a note it never stored, if it forwards requests to another relay. I cannot see that from outside, so such a relay looks like a full copy. A relay can also store a note and refuse to serve it to me, for example after it starts to ask for payment. That note looks absent here, and the page of the relay says so.
+
+The month is a window on created_at, not on the time of arrival. A note written in November and found in December by the history walk is counted in November, and the numbers for November can still grow a little.
+
+## What I want to try next
+
+I want to split the counts by kind of relay: paid, free, community, and the relays behind a CDN. I also want to repeat the count with the relays of the author's own relay list, to see how many notes are where their authors say they write. The outbox check of the author page already does this for one author at a time.
+
+If you run a relay and want to know what only your relay holds, the overlap page gives the pairs, and the replication page gives the share of your notes that exist nowhere else. Write to me if a number looks wrong: the query is on the page, and you can run it on your own installation.
+
+## Thanks
+
+Thanks to the relay operators who answered my questions this month, and to everyone who sent corrections to the October numbers. Three of them changed a result, and the method section above is better for it.
+
+## Appendix: the numbers by relay size
+
+I put the relays in four groups by the number of notes they served in the month: more than ten million, one to ten million, one hundred thousand to one million, and the rest. The first group has three relays, the second eleven, the third about ninety, and the last group has all the others.
+
+A note on a relay of the first group is on eleven relays on average. A note that is only on relays of the last group is on two relays on average, and one in three of them is on one relay only. This is the part of the network that would lose the most if a few small relays went away at the same time, and it is also the part that the large crawlers ask least often.
+
+## Appendix: how to repeat this
+
+Run the query of the replication page with your own month and your own list of relays. The denominator line under the chart tells you how many relays covered the month; if it is much smaller than the number of relays you collect, look at the coverage page first, because a month with low coverage gives shares that are too high for the relays that did answer.

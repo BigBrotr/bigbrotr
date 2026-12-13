@@ -36,7 +36,7 @@
 
 /* the list of pages: section labels, then links; the current page carries the violet rule.
    The words start at the edge of the column; the rule and the soft ground hang 14 px to the left of it. */
-.docs .dnav h2 { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); margin: 0 0 var(--s-1); }
+.docs .dnav .grp { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); color: var(--ink); margin: 0 0 var(--s-1); }
 .docs .dnav .cols > div + div { margin-top: var(--s-5); }
 .docs .dnav ul { list-style: none; padding: 0; margin: 0 0 0 calc(-1 * (var(--s-3) + 2px)); }
 .docs .dnav li a { display: block; padding: 6px var(--s-2) 6px var(--s-3); color: var(--ink-2); text-decoration: none; border-left: 2px solid transparent; font-size: var(--text-md); line-height: var(--lh-md); }
@@ -144,7 +144,7 @@
 .docs .dbody pre, .docs .api pre { font-size: var(--text-sm); line-height: var(--lh-md); }
 .docs .api pre.term, .docs .dbody pre.term { width: auto; }   /* every block of a column has the width of the column */
 @media (max-width: 560px) {
-  .docs .dbody pre, .docs .api pre { font-size: var(--text-xs); line-height: var(--lh-xs); padding: var(--s-3); }
+  .docs .dbody pre, .docs .api pre { padding: var(--s-3); }
   .docs figure.code > figcaption { padding: var(--s-2) var(--s-3); }
 }
 
@@ -159,7 +159,7 @@
 .docs .seealso > li { padding: var(--s-2) 0; border-top: var(--hair) solid var(--line); margin: 0; }
 .docs .seealso > li + li { margin-top: 0; }
 .docs .seealso .k { display: block; color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
-@media (max-width: 560px) { .docs .seealso { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { .docs .dbody .seealso { grid-template-columns: minmax(0, 1fr); } }
 
 /* previous and next: two links on one rule, no boxes */
 .docs .pn { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-5); margin-top: var(--s-8); padding-top: var(--s-4); border-top: var(--rule) solid var(--rule-ink); }
@@ -172,7 +172,7 @@
 
 /* ---------- the API reference: index and entries ---------- */
 .docs .api {
-  display: grid; grid-template-columns: 252px minmax(0, 1fr); grid-template-areas: "idx head" "idx body"; grid-template-rows: auto 1fr;
+  display: grid; grid-template-columns: 264px minmax(0, 1fr); grid-template-areas: "idx head" "idx body"; grid-template-rows: auto 1fr;
   column-gap: var(--s-7); padding-top: var(--s-6); padding-bottom: var(--s-8);
 }
 .docs .api > .aidx { grid-area: idx; align-self: start; }
@@ -194,7 +194,7 @@
 
 /* the index: groups of paths; the method word in mono, the path wraps after a slash where it must.
    Like the list of pages, the words start at the edge of the column. */
-.docs .aidx h2 { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); margin: 0 0 var(--s-1); }
+.docs .aidx .grp { font: 650 var(--text-sm)/var(--lh-sm) var(--font-text); margin: 0 0 var(--s-1); }
 .docs .aidx .cols > div + div { margin-top: var(--s-5); }
 .docs .aidx ul { list-style: none; padding: 0; margin: 0 0 0 calc(-1 * (var(--s-3) + 2px)); }
 .docs .aidx li a { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); padding: 3px var(--s-2) 3px var(--s-3); border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); }
@@ -202,14 +202,14 @@
 .docs .aidx li a .p { overflow-wrap: anywhere; }
 .docs .aidx li a.w { display: block; font-family: var(--font-text); }
 .docs .aidx li a:hover { color: var(--accent); }
+.docs .aidx li a[aria-current] { color: var(--ink); border-left-color: var(--accent); background: var(--accent-soft); }   /* the entry the URL names */
 .docs .aidx li a:hover .p { text-decoration: underline; }
 
 /* the path line: the method word, then the path; parameters in the path are underlined with dots */
 .docs .pathline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 0.6em; font: 400 var(--text-md)/var(--lh-md) var(--font-mono); min-width: 0; }
 .docs .pathline .path { overflow-wrap: anywhere; min-width: 0; color: var(--ink); }
 .docs .verb {
-  font: 600 var(--text-xs)/var(--lh-sm) var(--font-mono); color: var(--ink);
-  border: var(--hair) solid var(--line-strong); border-radius: var(--radius); padding: 0 0.4em; flex: none;
+  font: 600 var(--text-xs)/var(--lh-sm) var(--font-mono); color: var(--muted); flex: none;   /* rules, not boxes */
 }
 .docs .pathline var, .docs .path var { font-style: normal; color: var(--ink-2); text-decoration: underline dotted var(--line-strong); text-underline-offset: 0.2em; }
 
@@ -250,9 +250,9 @@
 .docs .ep-body { padding-left: calc(1.4em + var(--s-3)); }
 @media (max-width: 560px) { .docs .ep-body { padding-left: 0; } }
 .docs .ep-body > * + * { margin-top: var(--s-3); }
-.docs .ep-body > h3 { font: 650 var(--text-md)/var(--lh-md) var(--font-text); margin-top: var(--s-6); display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap; }
+.docs .ep-body > h3 { font: 650 var(--text-md)/var(--lh-md) var(--font-text); margin-top: var(--s-6); }   /* one line of words: a flex row would put gaps around each code word */
 .docs .ep-body > h3:first-child { margin-top: var(--s-2); }
-.docs .ep-body > h3 .aside { font-weight: 400; color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
+.docs .ep-body > h3 .aside { margin-left: var(--s-2); font-weight: 400; color: var(--muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .docs .ep-body > h3 + * { margin-top: var(--s-2); }
 .docs .ep-body > p { max-width: var(--measure); color: var(--ink-2); }
 .docs .ep-body > p.cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }

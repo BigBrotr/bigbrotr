@@ -53,22 +53,22 @@ def code(s):
 
 # The state classes of base.css and signs.css: ok full lens in green, part half lens in yellow, open half lens
 # with no colour, down ring in red, none ring with no colour, off ring faint, unknown dotted lens, faint.
-# A value in "nolens" is the word alone.
+# A value in "nolens" is the word alone. The lists and their words are those of docs/spec/README.md#vocabulary.
 LISTS = {
-    "relay_state": ("relay `state`", {"ok": ["active"], "part": ["flaky"], "down": ["down"],
-                                      "unknown": ["candidate"], "off": ["dormant"],
-                                      "nolens": ["blocked", "alias", "expired"]}),
-    "check_result": ("check `result`", {"ok": ["ok"], "down": ["fail"], "unknown": ["skip", "unknown"]}),
-    "coverage": ("`coverage`", {"ok": ["seen"], "none": ["not_seen"], "unknown": ["unknown"]}),
-    # stopped: red when the exit code is not 0; a stop that was asked for (exit code 0) is the faint ring
-    "role_state": ("role `state`", {"ok": ["running", "idle"], "part": ["starting", "paused"],
-                                    "off": ["stopped"], "unknown": ["unknown"]}),
-    "outcome": ("session `outcome`", {"ok": ["ok"], "part": ["interrupted", "saturated", "rate_limited"],
-                                      "open": ["open"],
-                                      "down": ["refused_auth", "refused_size", "refused_age", "violation"],
-                                      "off": ["stopped"]}),
-    "job_state": ("job `state`", {"ok": ["running", "idle"], "off": ["off"]}),
-    "engine_state": ("engine `state`", {"ok": ["ok"], "down": ["down"]}),
+    # what BigBrotr does with a relay: a word, no lens; the lens is on health
+    "relay_state": ("relay `state`", {"nolens": ["active", "dormant", "alias", "blocked"]}),
+    # what the last rounds say, from this installation; unknown is grey, never red
+    "relay_health": ("relay `health`", {"ok": ["up"], "part": ["flaky"], "down": ["down"], "unknown": ["unknown"]}),
+    # did relay R have event E at time T
+    "presence": ("`presence`", {"ok": ["served"], "open": ["announced"], "none": ["absent"], "unknown": ["unknown"]}),
+    "check_status": ("check `status`", {"ok": ["ok"], "down": ["fail"], "off": ["skip"], "unknown": ["unknown"]}),
+    "session_status": ("session `status`", {"ok": ["ok"], "open": ["open"],
+                                            "part": ["interrupted", "saturated", "refused", "budget"],
+                                            "down": ["refused_auth", "refused_size", "refused_age", "violation",
+                                                     "inconsistent"]}),
+    # a stale role: no sign of life for 3 ticks; the verdict is fail
+    "role_state": ("role `state`", {"ok": ["running", "idle"], "off": ["stopped"], "down": ["stale"]}),
+    "verdict": ("`verdict`", {"ok": ["ok"], "part": ["warn"], "down": ["fail"]}),
 }
 
 
@@ -86,8 +86,8 @@ def lens_value(cls, value):
     return f'<span class="state {cls} w">{signs.state_sign(cls)}<code>{esc(value)}</code></span>'
 
 
-HEADS = [("ok", "full, green"), ("part", "half, yellow"), ("down", "ring, red"), ("none", "ring, no colour"),
-         ("unknown", "dotted, faint")]
+HEADS = [("ok", "full, green"), ("part", "half, yellow"), ("open", "half, no colour"), ("down", "ring, red"),
+         ("none", "ring, no colour"), ("unknown", "dotted, faint")]
 
 
 def gen_lists():
@@ -95,29 +95,23 @@ def gen_lists():
                    for cls, words in HEADS)
     rows = []
     for key, (name, states) in LISTS.items():
-        if key in ("job_state", "engine_state"):
-            continue
         cells = []
         for cls, words in HEADS:
             values = states.get(cls, [])
-            if cls == "part" and states.get("open"):
-                values = values + ["open"]
             if not values:
                 cells.append(f'<td class="na" data-label="{esc(words)}">–</td>')
                 continue
-            body = ", ".join(f"<code>{esc(v)}</code>" + (" with no colour" if v == "open" and cls == "part" else "")
-                             for v in values)
+            body = ", ".join(f"<code>{esc(v)}</code>" for v in values)
             cells.append(f'<td data-label="{esc(words)}">{body}</td>')
         other = []
         if states.get("off"):
             other.append(", ".join(f"<code>{esc(v)}</code>" for v in states["off"]) + ": faint ring")
-        if key == "role_state":
-            other[-1] += "; red when its exit code is not 0"
         if states.get("nolens"):
             other.append(", ".join(f"<code>{esc(v)}</code>" for v in states["nolens"]) + ": the word alone")
         rows.append(f"<tr><td>{code(name)}</td>{''.join(cells)}<td data-label=\"Other\">{'. '.join(other)}</td></tr>")
     rows.append('<tr><td>a lookup</td><td class="na" data-label="full, green">–</td>'
-                '<td class="na" data-label="half, yellow">–</td><td class="na" data-label="ring, red">–</td>'
+                '<td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td>'
+                '<td class="na" data-label="ring, red">–</td>'
                 '<td data-label="ring, no colour">Not found (exit 4)</td>'
                 '<td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr>')
     return ('<div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th>' + head
@@ -162,21 +156,21 @@ def lens_cells(text, errors, fname):
 # ---------------------------------------------------------------- exit codes
 
 EXIT = [
-    ("0", "Done; warnings allowed.",
-     "`status` with alarms; `doctor`, `config check` or `relay add` with a warning; a role stopped by SIGTERM "
-     "after its last epoch."),
-    ("1", "An error of the environment, or a refusal: the command does not start now.",
-     "ClickHouse cannot be reached; not enough space for an export; `prune` while the file still collects the "
-     "kind; `restore` into engines that are not empty; Cannot say now (the id index is being rebuilt)."),
-    ("2", "Usage or configuration.",
-     "An unknown command or flag; an error in `bigbrotr.toml`; `--confirm` missing outside a terminal; a schema "
-     "newer than the binary (`schema_newer`); `init` without a terminal."),
-    ("3", "The command ran and found a problem.",
-     "`doctor` with an invariant above 0 (41 positions past the record); `scrub` with bad rows; `backup verify` "
-     "with other counts; `relay add` or `import` with rejected rows."),
+    ("0", "Done, possibly with warnings.",
+     "`doctor` with a warning; `status` with active warnings; a role stopped with SIGTERM after its last epoch."),
+    ("1", "An environment error during the run: a retry later can succeed.",
+     "ClickHouse or PostgreSQL unreachable; not enough disk for an import; the id index being rebuilt (Cannot say "
+     "now); `migrate` waited 300 s for the schema lock."),
+    ("2", "Usage or configuration: a retry without a change fails again.",
+     "An unknown option; an invalid `bigbrotr.toml`; `--confirm` missing outside a terminal; `init` without a "
+     "terminal and without `--yes`; `query` over budget (`query-too-broad`); `prune` while the file still collects "
+     "the data."),
+    ("3", "The check completed and found a problem.",
+     "`doctor` with an invariant above 0; `scrub` with wrong rows; `backup verify` with different counts; `relay "
+     "add` or `import` with rejected rows; `config check --strict` with a warning."),
     ("4", "Not found, and the answer is complete.",
-     "`event`, `author`, `relay show` or `restore` with an id that does not exist."),
-    ("130", "Interrupted (Ctrl-C).", "Ctrl-C during `import export`; the command says what it already wrote."),
+     "`event`, `author`, `relay show`, `relay alias` or `restore` with an id or URL that does not exist."),
+    ("130", "Interrupted (Ctrl-C).", "The command says what it already wrote."),
 ]
 
 
@@ -195,28 +189,31 @@ NUMBERS = [
     ("Size", "`3.4 TB`, `17.6 GB`: powers of ten (GB is 10^9 bytes); `GiB` (2^30) only where the file uses it",
      "integer bytes; the name ends `_bytes`"),
     ("Rate", "`510 sightings/s`, `+10.4 GB/day`, `41 requests/min`", "decimal; the name ends `_per_second`"),
-    ("Share", "`31.0 %`, `100.0 %`: a space before `%`, one decimal; two only when one would hide a real "
-              "difference (`99.95 %`). A gauge read against whole limits stays whole: disk free `39 %`, a "
-              "progress `42 %`.",
-     "0 to 1; the name ends `_ratio`"),
+    ("Share", "`31.0 %`, `100.0 %`: a space before `%`, one decimal; a share above 0 and under 0.1 % with two "
+              "significant digits (`0.00026 %`, `0.030 %`), so it never reads as zero; 0 is `0 %`. A gauge read "
+              "against whole limits stays whole: disk free `39 %`, a progress `42 %`.",
+     "0 to 1; the name ends `_ratio`, or is `share`"),
+    ("Score", "`3.10e-6`, `1.90e-2`: e-notation with three significant figures", "`Float64`; the name is `score`"),
     ("Duration", "`47 s`, `1 min 36 s`, `2 h 54 min`, `1.8 s`: as it is said, no zero padding. An rtt is always "
                  "in ms: `1,940 ms`.",
-     "decimal seconds; the name ends `_seconds`"),
-    ("Offset", "`+0.612 s`, `+11.080 s`, `+1 min 36 s`: always with a sign; three decimals under 60 s",
-     "decimal seconds: `delay_seconds`"),
+     "seconds (`_s`) or whole milliseconds (`_ms`)"),
+    ("Delay", "after `created_at`, for `live` sightings only: `< 2 s` under 2 s (`created_at` has whole seconds), "
+              "then `+3.9 s`, `+1 min 36 s`",
+     "whole milliseconds: `delay_ms`; `null` for `req`, `neg` and `import`"),
     ("Nostr time", "`2027-06-03 09:11:40 UTC`", "`created_at`, `since`, `until`: integer seconds, as signed"),
     ("BigBrotr instant", "`2027-06-03 09:14:03 UTC`; milliseconds only where BigBrotr measured them "
                          "(`first_seen`, an acknowledged epoch): `2027-06-03 09:11:40.418 UTC`. `09:11:20 UTC` "
                          "alone only in a block whose header has the date.",
-     "RFC 3339 UTC with milliseconds: `\"2027-06-03T09:11:40.418Z\"`; SQL `DateTime64(3, 'UTC')`; the name ends "
-     "`_at` or is a vocabulary term (`first_seen`, `as_of`)"),
+     "integer milliseconds, the name ends `_ms` (`first_seen_ms`, `as_of_ms`); SQL `DateTime64(3, 'UTC')`"),
     ("Day", "`2027-06-03`", "`\"2027-06-03\"`; SQL `Date` (`ins`)"),
-    ("Window", "`24 h`, `30 d`", "a suffix after the unit: `_24h`, `_7d`, `_30d`"),
+    ("Window", "`24 h`, `30 d`", "a suffix after the name: `events_30d`; or a field `window`: `\"7d\"`"),
     ("Event id", "64 hex characters: in full in a view, cut at the end in a list (`5c8e04b7…`)", "hex"),
     ("Author", "`npub1…`", "hex `pubkey`"),
-    ("Relay", "`relay.damus.io` for `wss`; `ws://` and onion addresses keep the scheme", "the full URL"),
-    ("Not measured", "`unknown`, or the reason (`no_session`, `timeout`); never `0`, never a dash",
-     "`null`; never `0`, never a missing key"),
+    ("Relay", "the canonical URL with its scheme: `wss://relay.damus.io`; cut at its end only in a narrow column",
+     "the full URL"),
+    ("Not measured", "the word of `missing` (`not recorded`, `not collected`, `not audited`, `not measured`), "
+                     "or `unknown` with its reason (`not_asked`); never `0`",
+     "`null`, with its cause in `missing`; never `0`, never a missing key"),
     ("Cannot exist", "`–` (the time of a check that did not run)", "`null`"),
 ]
 
@@ -250,7 +247,17 @@ def gen_forms():
             "<tbody>" + rows + "</tbody></table>")
 
 
-GENERATORS = {"exit": gen_exit, "numbers": gen_numbers, "lists": gen_lists, "forms": gen_forms}
+def gen_lensrows():
+    """Every value of every list in a row of its own, with its lens: the specimen of the lens in both themes."""
+    order = ["ok", "part", "open", "down", "none", "off", "unknown", "nolens"]
+    rows = []
+    for key, (name, states) in LISTS.items():
+        vals = "".join(lens_value(cls, v).replace(" w\"", "\"") for cls in order for v in states.get(cls, []))
+        rows.append(f"<dt>{esc(name.replace('`', ''))}</dt><dd><span class=\"comp-row\">{vals}</span></dd>")
+    return '<dl class="mx">' + "".join(rows) + "</dl>"
+
+
+GENERATORS = {"exit": gen_exit, "numbers": gen_numbers, "lists": gen_lists, "forms": gen_forms, "lensrows": gen_lensrows}
 GEN_RE = re.compile(r"(<!-- gen:(" + "|".join(GENERATORS) + r") -->)(.*?)(<!-- /gen -->)", re.S)
 
 

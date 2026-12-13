@@ -88,15 +88,16 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 
 | List | Full | Half | Ring | Dotted | No lens |
 |---|---|---|---|---|---|
-| relay `state` | active | flaky | down (red); dormant (muted) | candidate | blocked, alias, expired |
-| check `result` | ok | | fail | skip, unknown | |
-| `coverage`, and a lookup | seen | | not_seen, not found (no colour) | unknown | |
-| role `state` | running, idle | starting, paused | stopped (muted; red when its exit code is not 0) | unknown | |
-| job `state` | running, idle | | off (muted) | | |
-| engine `state` | ok | | down (red) | | |
-| session `outcome` | ok | interrupted, saturated, rate_limited; open (no colour) | refused_auth, refused_size, refused_age, violation; stopped (muted) | | |
+| relay `state` | | | | | active, dormant, alias, blocked |
+| relay `health` | up | flaky | down (red) | unknown | |
+| `presence`, and a lookup | served | announced (no colour) | absent, not found (no colour) | unknown | |
+| check `status` | ok | | fail (red); skip (muted) | unknown | |
+| session `status` | ok | interrupted, saturated, refused, budget; open (no colour) | refused_auth, refused_size, refused_age, violation, inconsistent (red) | | |
+| role `state` | running, idle | | stopped (muted); stale (red) | | |
+| `verdict` | ok | warn | fail (red) | | |
 
-- The word beside the lens is the value of the list, written exactly as it is stored: `not_seen`, `rate_limited`. A reader can type what they read into a filter. A sentence or a heading uses plain words ("not seen on 12 relays").
+- The lists and their lens come from one mapping, `LISTS` in `tools/names.py`, which follows the vocabulary of `docs/spec/README.md`. The names page, the foundations page and the web templates read it.
+- The word beside the lens is the value of the list, written exactly as it is stored: `absent`, `refused_size`. A reader can type what they read into a filter. A sentence or a heading uses plain words ("absent on 12 relays").
 - A `method` (`live`, `req`, `neg`, `import`) is not a state. It is a mono word, and a marker shape in a chart.
 - Three marks for messages, the same on the terminal and the web: `✓` done, `!` warning, `✗` error or refusal.
 - **Every sign is drawn once.** `tools/signs.py` holds the lens in its four forms, the three marks, the arrows and the star, on a box of 12 units, as filled shapes. A web page uses them as SVG (`system/signs.svg`, 1 unit is 1 px), a chart uses the same symbols, and the two faces take the same shapes for the characters `● ◐ ○ ◌ ✓ ✗ ← → ↑ ↓ ★` from two small font files. So a sign is never a character of a font of the reader's system, it prints with grounds off, and it takes the text colour in forced colours.
@@ -117,7 +118,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 - Paper: signs are shapes and print; a part that forces a theme prints on its own ground; a terminal picture prints as ink in a line. A heading and the head of a card stay on the sheet of what they name (each holds 240 px of the sheet under it), a caption on the sheet of its picture, a tone rule with its example. A notice, a chart, a terminal picture, a code block with a name line, a table row and a list item stay whole; a card breaks between its rows, a bare code block between its lines with six lines at least on each sheet, so a block of fewer than twelve lines stays whole; the page grid is one column. Not solved (seen in the A4 prints of Chromium): a tall chart, terminal picture or named code block leaves a blank band above it; a footer can stand alone on the last sheet; a heading with its lede can end a sheet when the block after it is tall; a code block of about ten lines and the note under a table can still break, with fewer than six lines on one side.
 - Forced colours: the selected row has a 2 px outline in the system colour, 2 px outside the row, clear of its first and last letter.
 - Motion: only a colour change of 120 ms under the pointer. Nothing slides, fades, spins or blinks. A page that refreshes says "as of".
-- The system has no card, pill, filled badge, icon set, avatar, modal, dropdown, toast, spinner, skeleton or toggle. If a later surface needs one, it is designed then, with its states.
+- The system has no card, pill, filled badge, icon set, remote avatar, modal, dropdown, toast, spinner, skeleton or toggle. The one avatar is the one web.md asks for: generated from the pubkey, never fetched. If a later surface needs one, it is designed then, with its states.
 
 ## 8. Words
 
@@ -149,23 +150,23 @@ The page `terminal.html` shows every rule on a real session. In short:
 The pages are real HTML documents in `product/`. The page `web.html` shows them at 1400 px and 390 px, light and dark, and `docs.html` shows the documents and the API reference in the same way. In short:
 
 - **Made by the server.** HTML from `serve`, one stylesheet (`system/bigbrotr.css`), charts as SVG drawn by the server, no script, no request to a third party. The pages only read: links, one search field, pages by cursor.
-- **Every page has a twin in `/v1`.** The footer gives the version, "as of", and the JSON address of the page. A block gives the JSON address of its own data and its SQL in a disclosure.
-- **One skeleton.** The night bar: the mark and the name, five places (Overview, Relays, Events, Coverage, Status), one search field for an event id, an npub or a relay URL. Then the title line, one line of short facts, up to four figures, the blocks, the footer.
+- **Every page has a twin in `/v1`.** The context line under the bar gives the version, the configuration hash and "data as of"; the footer gives the JSON address of the page. A block gives the JSON address of its own data and its SQL in a disclosure.
+- **One skeleton.** The night bar: the mark and the name, the places (Relays, Events, Coverage, Statistics, Rank from v0.10 for a token holder, Map; Status and Config for a token holder), one search field for an event id, an npub, an naddr or a relay URL. The templates of `tools/web.py` draw it on every page. Then the title line, one line of short facts, up to four figures, the blocks, the footer.
 - **The title line** is the kind of thing in words and its id in mono: "Event 5c8e04b7…". A 64-character id is one line when it fits, else two lines of 32 (at 16 px under 400 px, so that 32 characters fit). It is never cut on its own page.
 - **A block** is: one ink rule, a head (a name and a short aside), the content, the source line. A chart carries its own source line. The source line has one order: the view, "as of" in one form (`2027-06-03 09:14:03 UTC`), JSON, SQL. A block with no twin says "no JSON"; a block read from PostgreSQL says "no SQL"; a block of steps has no source line. The links of the source line are violet like every link. The large figure of a block is 30 px (21 px under 560 px).
 - **One width.** Content is at most 1160 px on 12 columns. Under 900 px a page has one column: each block takes the full width in source order. A table of things becomes a list when its block is narrower than the table needs (under 480, 620 or 960 px of block width, by the class of the table), not by the width of the window: each row is a block, its first cell is its name, and a later cell says which column it is. A value cell is one line; only words wrap. A table that compares numbers across columns keeps its columns and scrolls inside its own box, and the box says "scrolls sideways". The page never scrolls sideways.
 - **States.** A lens and the value; colour is an extra. A zero is `0`. Unknown is a word with its reason. A dash means "cannot exist". A period that was not recorded is a hatched row in the table, never an empty list.
 - **Cut by a link, never by a script.** "Show all 12 relays" is a URL with a twin in `/v1`. The row named by the URL is selected with CSS `:target`.
 - **Content from strangers** is escaped text in mono with its line breaks. Each line takes the direction of its first strong letter. A script that the two faces do not hold falls to a font of the reader's system: it is the one place where that may happen. URLs in it are text, not links. No image is loaded. Invisible and control characters show their code.
-- **Errors are pages.** Empty, error, not found and "provenance was off" are designed: what happened, what still works, as of when, the next step as commands, the HTTP status and the problem type of the JSON twin. "Not in this record" (404) is not "the index is incomplete" (503) and not "not an id" (400).
+- **Errors are pages.** Error, not found, the first start and "provenance was off" are designed: what happened, what still works, as of when, the next step as commands, the HTTP status and the problem type of the JSON twin. "Not in this record" (404) is not "the index is incomplete" (503) and not "not an id" (400). An error has two forms, chosen by what fails. When the whole route fails (not found, a bad id, a refused login, a store that does not answer), the page is the head of the route and the problem: the notice, the ways forward, the HTTP line. When one part of a route fails and the rest still answers (a field of a form, a block whose data is not there yet, a run over the memory bound), the page keeps its blocks and the notice stands in the place of the part that failed.
 - **The operator view** reads PostgreSQL, so it answers when ClickHouse is down, and it says which figures are unknown then.
-- **Documents and API.** A name is in mono, exactly as a person types it, and links to its entry. The API reference is made from `/openapi.json`. `/v1` always answers JSON; the page for people has its own address. JSON has one form: 2-space indent, `as_of` last, `null` for unknown.
+- **Documents and API.** A name is in mono, exactly as a person types it, and links to its entry. The API reference is made from `/openapi.json`. `/v1` always answers JSON; the page for people has its own address. JSON has one form: `format` first, 2-space indent, `as_of_ms` last, `null` for unknown.
 - **Sizes.** The product stylesheet is about 101 KB (about 24 KB compressed): tokens, base, signs, charts, web and documents in one file, and a product page links nothing else. Every rule for the document pages is under the class `docs`. The six font files are 111 KB.
 - **Frames.** `web.html` and `docs.html` show the pages in frames. A frame is at scale 1 from a 1420 px window; a smaller frame says its scale in its label. A frame is exactly as tall as its page. In a window narrower than 440 px the frame of a phone page is the window: full width, scale 1, as tall as the page at 320 px. On paper a frame is its label and its address. The README is drawn with the values of GitHub in both themes, beside its source.
 - **The API index** lists full paths, and the entry that the URL names is marked.
 - **One footer** on every page under the product bar, in three lines: the version and the server; "as of" and the JSON address of the page, or what the page is made from; the specimen sentence.
 - **A product page says once that it is a specimen**, in its footer: "every number on this page is a mockup". Its blocks carry no tag. A specimen page mixes measured and designed numbers, so each block there says which it is.
-- **Not designed yet**: the coverage page, the author page, search results, the full session list, print (rules exist, pages were not printed).
+- **Every route is drawn.** Each route of `docs/spec/web.md` has its files in `product/`, made by one module of `tools/routes/`. `web.html` lists them in a catalogue that `build.py` generates, with the state that each file shows. Print has rules; no page was printed.
 
 ## 11. Data graphics
 
@@ -176,7 +177,7 @@ The page `data.html` shows each chart form with its rules, at the wide and the n
 - **Nothing is smoothed.** A line joins the measured points. Counts start at zero. A log scale says "log scale".
 - **Arrival is measured from the first sighting**, a time BigBrotr measured, not from `created_at`, a time the author wrote. The x axis is `log10(1 + t / 0.1 s)`, so the first sighting has a place at 0. Offsets read as on the terminal: `first`, `+0.612 s`, `+11.080 s`, `+1 min 36 s`.
 - **The method is a shape**: `live` circle, `req` square, `neg` diamond, `import` triangle, all filled. Colour repeats the shape; it never works alone.
-- **Coverage**: `seen` when the relay had the event; `not_seen` only when a `req` or `neg` session ended `ok` over the event's `created_at`; else `unknown` with its reason. A live session proves arrival, not absence.
+- **Presence**: `served` when the relay gave the event; `announced` when it only listed the id in a `neg` set; `absent` only when a `req` or `neg` session ended `ok` over the event's `created_at`, or an audit found it gone; else `unknown` with its reason (`not_asked`, `refused`, `not_provable`, `restricted_kind`, `removed`). A live session proves arrival, not absence.
 - **Direct labels, no legend box.** The last value of a series has its exact figure. Text is ink or muted, never a data colour. Violet marks only the selected thing. Time is UTC and the axis says so. Grid lines cross the value axis only: horizontal for a value on y, vertical for time on x in a chart of rows. Never both. A grid line stops for words: words in a chart stand on clean ground (a halo or a plate), and `charts.py` fails when a line runs through words or cuts them.
 - **Every chart has "The numbers"**: a table with the same data in a disclosure, and a source line with the views, "as of", the JSON address and the SQL.
 - **One name, two forms.** A container query at 720 px switches the wide form to the narrow one, which holds from a box of 236 px and is not the wide one made small. The words of a chart (the question, the axis names, the caption) are HTML, so they wrap; `charts.py` fails when two texts of a chart overlap or a text leaves its figure.
@@ -189,16 +190,16 @@ The page `data.html` shows each chart form with its rules, at the wide and the n
 The page `names.html` is the contract. It has the vocabulary, the closed lists, the grammar of the command line, the messages, the HTTP API, the SQL views, the configuration file, the metrics and logs and the code. In short:
 
 - **One word for one concept on every surface.** The vocabulary lists each term and its meaning. A value of a closed list is spelled the same in the terminal, the API, SQL, the file and a metric label.
-- **Closed lists**: relay `state` (candidate, active, flaky, down, dormant, blocked, alias, expired); check `result` (ok, fail, skip, unknown) with a `reason`; `coverage` (seen, not_seen, unknown) with a `reason` for unknown; `method` (live, req, neg, import); `level` (full, lean, meta, skip); `provenance` (all, off); session `outcome`; role `state`; `severity` (warning, problem).
-- **Command line.** A role is a verb that runs until stopped (`collect`, `census`, `serve`, `maintain`). An action on the installation is a verb (`init`, `status`, `doctor`, `prune`). A thing with several actions is a noun with verbs (`relay list`, `config check`, `backup run`). A read of one thing is the noun and its id (`bigbrotr event ID`). At most two words before the arguments. One flag name per idea in every command; a flag name is the field name with `-` for `_`.
-- **HTTP API.** `/v1/<plural noun>/{id}`; the same field names as SQL; one thing answers the object with `as_of` last; a page answers `items`, `next_cursor`, `exact`, `as_of`; errors are `application/problem+json` with a `type` from a closed list; `null` is unknown, `0` is a measured zero, a key is never left out.
-- **SQL.** Database `bb`, views in the singular: `bb.event`, `bb.sighting`, `bb.session`, `bb.transition`, `bb.relay`, `bb.check`, `bb.check_latest`. A column has the name of the API field.
-- **Names carry their unit and form.** `_seconds`, `_bytes`, `_ratio` (0 to 1), `_at` for an instant, `_24h` or `_30d` for a window. `created_at`, `since`, `until` are integer seconds as signed; every other time is RFC 3339 UTC with ms.
-- **Configuration.** `bigbrotr.toml`: tables named after the roles and the things (`[collect]`, `[collect.kinds]`, `[census]`, `[serve]`); a key is a noun; a closed-list value is the word of the list. No command writes the file after `init`.
-- **Metrics, logs, alarms.** `bigbrotr_<area>_<what>_<unit>`; labels are vocabulary words; a log event is `<area>.<what>` (`chain.epoch_acknowledged`) with typed fields; an alarm is `<thing>_<condition>` and has the same name in `status`, `doctor`, the web page and the Prometheus rules.
+- **Closed lists**: relay `state` (active, dormant, alias, blocked) and relay `health` (up, flaky, down, unknown), two fields; a candidate (waiting, expired) is not a relay; check `type` and `status` (ok, fail, skip, unknown) with a `reason`; `presence` (served, announced, absent, unknown) with a reason for unknown; `method` (live, req, neg, import); `level` (full, lean, meta, skip); `provenance` (all, off); session `status`; role `state`; `verdict` (ok, warn, fail); alert `severity` (critical, warn).
+- **Command line.** The tree of `docs/spec/cli.md`. A role or a check is a verb (`collect`, `status`, `doctor`). An object takes noun, then verb (`relay add`, `backup run`). A read is a noun with the name of its HTTP resource (`bigbrotr event ID`, `bigbrotr stats replication`) and prints the body of that resource with `--json`. One flag name per idea in every command; a flag takes the words of the API (`--health`, `--absence`). `init` asks four questions; `--yes` takes the defaults; there are no presets.
+- **HTTP API.** `/v1/<plural noun>/{id}`; a sub-resource after `-` (`/v1/relays/wss/relay.damus.io/-/checks`); every document starts with `format` (`bigbrotr.<name>/1`) and ends with `as_of_ms`; a page is `{format, items, next, plan, as_of_ms}`; errors are `bigbrotr.problem/1` with a `type` path such as `/docs/problems#not-found`; `null` is unknown, `0` is a measured zero, a key is never left out, and a known cause is named in `missing`.
+- **SQL.** Database `bb`, the views of `docs/spec/data.md`: scan views (`bb.event`, `bb.sighting`, `bb.relay`, `bb.relay_check_latest`, `bb.session`, …) and lookup views named for what they return about a key (`bb.event_by_id(id)`, `bb.sightings_of(id)`, `bb.presence_of(id, at)`). A relay is `relay_url`, its canonical URL.
+- **Names carry their unit and form.** `_ms` for a time or a duration in milliseconds, `_s` for seconds, `_bytes`, `_ratio` or `share` (0 to 1), `_30d` for a window. `created_at` is integer seconds as signed; every time BigBrotr measured is integer milliseconds (`first_seen_ms`, `as_of_ms`). `delay_ms` is for `live` sightings only, and prints "< 2 s" under 2 s.
+- **Configuration.** `bigbrotr.toml`: tables named after the roles and the things (`[collect]`, `[collect.kinds]`, `[identity]`, `[census]`, `[rank]`, `[resources]`, `[serve]`); only `memory` is required; one set of defaults, safe on the smallest supported machine (6 GB for BigBrotr); no presets and no machine sizes. No command writes the file after `init`.
+- **Alerts, metrics, logs.** An alert is PascalCase (`DiskLow`), with severity `critical` or `warn`, and has the same name in `status`, the status page, the notification and the generated Prometheus rules; `maintain` evaluates the rules. A metric is `bb_<crate>_<what>_<unit>`, with no label per relay; a log event is `<area>.<what>` (`chain.epoch_acknowledged`) with typed fields and no Nostr bytes.
 - **Code.** Crates `bigbrotr-core`, `-net`, `-store`, `-query`, `-jobs`, `-census`, `-serve`, `-replay` and the binary `bigbrotr`. A type has the vocabulary word (`Sighting`, `Session`, `Level`). The public interfaces between crates are few and named on the page.
 - **Written once.** The tables that the terminal page and the names page share (exit codes, numbers and units, the closed lists with their lens, the forms of a message) come from `tools/names.py`, and the lens of each state value comes from one mapping.
-- An id or a sequence number (a session, an epoch, a round) has no separators: `9121877`. A relay address in a list is whole, with one break after the scheme and one after character 28 of the host; in a chart or a sentence it is the first 16 characters of the host and `…`.
+- An epoch or a round number has no separators: `9121877`. A session number is written as web.md writes it: `#81,204,331`. A relay address in a list is whole, with one break after the scheme and one after character 28 of the host (an onion host, 56 characters, breaks anywhere when its column is narrower); in a chart or a sentence a host of up to 24 characters is whole, and a longer one is its first 16 characters and `…`.
 - The review decisions stand: levels `full`, `lean`, `meta`, `skip`; provenance `all` or `off`; `bigbrotr prune`; only 0.x releases.
 
 ## 13. Decisions
@@ -212,7 +213,7 @@ Each row: the choice, the reason, what was rejected.
 | D-03 | Mono is the record: stored and measured values in the mono face, words about them in the text face | The reader sees at once what is data and what is comment; values line up and can be copied | Mono for everything (hard to read as prose); mono only for code |
 | D-04 | The lens of the mark is the only state sign, in four forms: full, half, ring, dotted | One sign on the terminal, the web and the charts; the forms differ by shape, so they need no colour; it comes from the mark, not from a generic icon set | Coloured dots that differ only by hue; an icon set; stamps |
 | D-05 | Unknown has its own form (dotted lens, hatch, a word with the reason) and is `null` in JSON | "BigBrotr did not look" must never read as zero or as absent | A dash; an empty cell; `0`; leaving the key out |
-| D-06 | A value of a closed list is written exactly as stored (`not_seen`, `rate_limited`) on every surface | What a person reads is what they type into a filter, a query or a script | Underscores turned into spaces for people |
+| D-06 | A value of a closed list is written exactly as stored (`absent`, `refused_size`) on every surface | What a person reads is what they type into a filter, a query or a script | Underscores turned into spaces for people |
 | D-07 | Every block ends with a source line: the view, "as of", the JSON address, the SQL | A figure that names its source can be checked; it is the plain form of the old wish to stamp facts | Viewfinder corners and stamps; a tooltip; no source |
 | D-08 | One violet: the brand and the only accent (link, focus, selected) | If violet meant anything else, a link could not be found at a glance; states keep green, amber, red | Violet and amber as two brand colours (amber was also "warning"); a second accent |
 | D-09 | Cool neutrals with a little violet; a light and a dark theme, each designed; the page follows the system | The record is read in documents by day and in terminals by night; a forced theme needs a script or a cookie | Warm paper neutrals; dark only; a theme switch |
@@ -226,16 +227,16 @@ Each row: the choice, the reason, what was rejected.
 | D-17 | The small cut keeps the ostrich: head and camera, with a simpler cut for 16 px | The subject of the mark is the ostrich with the camera; a favicon with only a camera is another brand | The old small cut (camera only) |
 | D-18 | The terminal is designed first, in three ways from one source, in 80 columns, with red, green, yellow on marks only | Colour is an extra that fails on stock themes (yellow on white xterm is 1.7:1); the generator proves that nothing is lost without it | Colour on words; the brand violet in a terminal; box drawing; a spinner |
 | D-19 | One exit code table: 0, 1, 2, 3, 4, 130; "not found" is 4 | A script must tell "not there" from "could not look" | Per-command codes; 1 for everything |
-| D-20 | Web pages are real HTML documents with one stylesheet; an id is shown in full on its own page | A design that is not a page hides its problems; an id cut in the middle cannot be compared or copied | Sample cards; ids cut in the middle |
-| D-21 | Arrival is measured from the first sighting, on a log axis that has a place for 0; the method is a shape | `created_at` is the author's claim; the first sighting is a measurement; the method is the proof and must survive without colour | Time from "signing"; colour by network; a linear axis |
+| D-20 | Web pages are real HTML documents with one stylesheet; an id is shown in full on its own page; in a list or a sentence it is the short hex of web.md#conventions (`9d2d…f06b`), and copy gives the full id | A design that is not a page hides its problems; on its own page an id must be comparable and copyable; in a list the start and the end are what a reader compares | Sample cards; a cut id on its own page |
+| D-21 | The timeline of the event page is time after `created_at`, on a log axis with ticks at 1 s, 1 min, 1 h and 1 d, live sightings only, and "< 2 s" under 2 s (web.md#event); the method is a shape | `created_at` has whole seconds and clocks differ, so the first two seconds are one value; only a live sighting is an arrival time; the method is the proof and must survive without colour | Colour by network; a linear axis; req and neg sightings drawn as arrivals |
 | D-22 | Charts never smooth and never bridge a gap; a not-recorded time is hatched and named | A smoothed line and a line across a gap both show data that does not exist | Smoothed lines; zero for missing; an empty space with no word |
-| D-23 | `not_seen` needs a history or audit session that ended `ok` over the event's `created_at`; a live session proves arrival only | Absence is a strong claim; the session is its proof. A fresh event is honestly "unknown" on most relays, and the count falls as history asks | Count an open live session as proof of absence |
+| D-23 | `absent` needs a history or audit session that ended `ok` over the event's `created_at`, or a recorded removal; a live session proves arrival only | Absence is a strong claim; the session is its proof. A fresh event is honestly "unknown" on most relays, and the count falls as history asks | Count an open live session as proof of absence |
 | D-24 | A data palette that is measured for three kinds of colour blindness, with shape as the second carrier | A palette chosen by eye fails; the page prints the floors and the pairs that are weakest | "Colour-blind safe" as a claim without numbers |
-| D-25 | One relay `state` with eight values, not `state` and `health` | "up" and "active" were the same fact; "active and down" needed an explanation on every page | Two fields (the earlier choice C-PRD-14); see the questions |
-| D-26 | `sighting` is the word for "relay R had event E"; a relay's activity is counted in sightings | One word in the command line, the API, SQL, metrics and code | copies, presence, observations, "events" of a relay |
-| D-27 | Names carry unit and form: `_seconds`, `_bytes`, `_ratio`, `_at`, `_24h` | No 1,000× mistake between seconds and milliseconds; a reader needs no second document | `_ms` next to seconds; `at`; bare numbers |
-| D-28 | One snake_case name for an alarm, a doctor finding and a Prometheus rule: `<thing>_<condition>` | The operator searches one word in every tool | `BigBrotrDown` in rules and other words in `status` |
-| D-29 | The API is `/v1/<plural noun>`, the SQL view is `bb.<singular noun>`, fields have the same names in both; errors are problem documents with a closed list of types | One vocabulary; a client and a query can be written from the same page | A mirror of the tables; one query endpoint; free error strings |
+| D-25 | Two relay fields, as the specification has them: `state` (active, dormant, alias, blocked) says what BigBrotr does with the relay, `health` (up, flaky, down, unknown) what the last rounds say; the lens is on health, state is a word | One field mixed a decision of the operator with a measurement; health from one installation must never read as the relay's fault, so it has its own word and its own lens | One `state` with eight values |
+| D-26 | `sighting` is the word for "relay R had event E"; a relay's activity is counted in sightings; "copies" only where the spec counts what a relay stopped serving or the arrival delay of copies (web.md#relay) | One word in the command line, the API, SQL, metrics and code | observations, "events" of a relay |
+| D-27 | Names carry unit and form: `_ms`, `_s`, `_bytes`, `_ratio`, `_30d` | No 1,000× mistake between seconds and milliseconds; a reader needs no second document | RFC 3339 strings next to integer times; bare numbers |
+| D-28 | One PascalCase name for an alert in `status`, the status page, the notification and the generated Prometheus rule: `DiskLow`, `RoleDown` | The operator searches one word in every tool; the documentation anchor is the name in kebab case (`#disk-low`) | Other words in `status` than in the rules |
+| D-29 | The API is `/v1/<plural noun>`, the SQL views are those of the specification (`bb.<singular noun>` for a scan, `bb.<what>_of(key)` for a lookup); errors are problem documents with a closed list of types | One vocabulary; a client and a query can be written from the same page | A mirror of the tables; one query endpoint; free error strings |
 | D-30 | "live lag" for the time from receive to queryable; "delay" only for a sighting after `created_at` | Two measures had one word on the preview pages | "write delay", "lag" and "delay" mixed |
 | D-31 | Every number on a specimen page is marked mockup, measured or estimate | A reader must never take a designed number for a result | Unmarked sample data |
 | D-32 | The specimen lives in `design/study/` with its own tokens; the provisional `design/style/` is untouched until the owner approves | The preview and plan pages keep working; stage 2 replaces the old system in one step | Replace `design/style/` now |
@@ -243,7 +244,7 @@ Each row: the choice, the reason, what was rejected.
 | D-34 | Under 640 px a table of text is a list of blocks; only a table that compares numbers scrolls sideways, and its box says so | A phone reader must not lose a column out of sight without a sign | Every wide table scrolls; smaller text |
 | D-35 | A share of rows, relays or time has one decimal; a gauge read against whole limits (disk, progress) is whole | `31.0 %` and `61 %` are both read right, and a table column stays aligned | One rule for every percent |
 | D-36 | Messages on the names page and in the documents are the session files of the terminal page, placed by the generator | One text for one message; the first audit found the same message written three ways | A hand-written copy on each page |
-| D-37 | An alarm's time is the time it was raised, after the wait in its condition | It is the time the operator was told; the cause has its own time on the same page | The time the condition began |
+| D-37 | An alert's time is the time it fired, after the wait in its condition | It is the time the operator was told; the cause has its own time on the same page | The time the condition began |
 
 ## 14. Critique of the earlier material
 
@@ -292,8 +293,8 @@ Where this specimen tries to go further: the state sign comes from the mark and 
 
 Where the design strains:
 
-- **A fresh event is mostly unknown.** The sample event is two minutes old: seen on 7 relays, not seen on 12, unknown on 2,085 of the 2,104 collected relays. This is the honest answer under rule D-23, and it is the first thing a new user sees on an event page. It may read as "the product knows little". The page says that the count falls as the history pass asks; a design for "how fast does unknown fall" does not exist yet.
-- **Exact values in pages for people.** `not_seen` and `rate_limited` with an underscore are correct and can be typed, but they are not prose.
+- **A fresh event is mostly unknown.** The sample event is two minutes old: served on 6 relays, announced on 1, absent on 12, unknown on 2,085 of the 2,104 collected relays. This is the honest answer under rule D-23, and it is the first thing a new user sees on an event page. It may read as "the product knows little". The page says that the count falls as the history pass asks; a design for "how fast does unknown fall" does not exist yet.
+- **Exact values in pages for people.** `not_asked` and `refused_size` with an underscore are correct and can be typed, but they are not prose.
 - **The narrow mono.** Iosevka Fixed is 0.5 em wide. It makes ids fit, but long mono paragraphs (event content, a log) are tighter than in a usual terminal font.
 - **The night bar on a light page** is a strong block. It is the only one, but on a short page it weighs a lot.
 - **Three state colours on a soft ground** in the light theme are near the floor: `--ok` on `--well` is 5.1:1.
@@ -304,34 +305,76 @@ Where the design strains:
 - **The names page is long**: about 46,000 px at 1400 px. It is a contract, so it is complete. A strip of its sections stays at the top of the window, and the eight groups of changes are folded.
 - **The sample data.** Every figure is invented for one installation at one moment. Three audits found and fixed contradictions; some can remain, because the product pages are written by hand.
 
+Open points of the product pages. Reviewers rated them "could": taste or polish, no wrong field and no defect at 390 or 1400 px. A web issue that builds the page decides each one:
+
+- `index`, `home-*`: the hint under the box wraps at about 390 px under a 784 px field; the hatched parts of the coverage meter restart their hatch at each part.
+- `home-demo`: a JSON address that wraps makes one source line two lines tall, so two source lines side by side stand at different heights.
+- `home-monitor-only`: Coverage stays a live place in the bar while its page says "not collected"; the closing note repeats the block.
+- `home-first-start`: the values of "What you asked for" start at another edge than the checklist above them.
+- `status`, `status-fail`: blocks side by side have their own label width, so their values start at different edges; the commands in the Fix column of the alerts run inline.
+- `status-fail`: the Maintain block leaves out the thresholds that `status` shows.
+- `not-found`: the problem body has `"fix": []` while the page offers "Did you mean …".
+- `go-relay-unknown` at 390 px: in the list form one rule cell keeps its last word on its own line.
+- `api-docs`, `api-problems`: a section starts in three ways (hairline under the head, ink rule above, hairline); the footer of `api-problems` says "this page as JSON" for `/openapi.json`.
+- `about`: the hairlines of the lists run the whole width under a text of 75 characters.
+- `docs-article`: some lines end with one short word.
+- `author`: the Activity count of 2026-12 (14) and the latest events barely fit; the outbox SQL is a pointer to the query of api.md, not the query.
+- `author-gift-wrap`: no Activity block.
+- `event-unknown`: no "in a terminal" line, where `event-absent` has one.
+- `event-imported`: the Source column repeats `export:staging` that the block head already names.
+- `events`: the Author column repeats the one author of the filter on every row.
+- `events-too-broad`: one count in two forms ("1.9 G rows", "1,900,000,000 rows").
+- `events-cursor-mismatch`: no link after the HTTP line, where other error pages have one.
+- `event-not-found`, `author-not-found`: the field under the notice cuts the long key.
+- Every page at 390 px: a long address in the footer can leave two characters on its last line.
+- Provenance timeline at 320 to 390 px: when one relay name and its figures do not fit side by side, every row puts its figures under the name (three lines a row).
+- `relays`: "Seen 30 d" mixes short forms ("31.4 M") and full counts ("410,204").
+- `relay`, `relay-stale`: the source lines of the unequal pairs (8/4, 7/5) stand at different heights; only halves (6/6) align them.
+- `relay` at 390 px: "sockets: live 1, history 0" can part a label from its value.
+- `relay-refused`: the tested NIPs line lacks "what this installation saw work".
+- `relay-docs`: the table shows the sha256 cut to 4 + 4 characters.
+- `map`: the CDN figure label "In this group" says little.
+- `stats`: the "Complete to" column repeats the lede on every row; at 390 px "gift-wrap" can break at its hyphen.
+- `stats-replication`, `stats-delay`: the order of the By kind rows is not explained, and the selected kind is not marked.
+- `stats-delay` at 390 px: "the rest" stays on the events line where the other rows wrap.
+- Forms of the statistics: legends write the parameter in brackets ("One row per (period)"), labels do not.
+- Forms of the statistics: a hint under one field sets the height of the whole row, so Show starts 40 to 60 px under the last field (`stats-relay-reach`, `stats-zaps`, `stats-arrival-spread`).
+- `stats-arrival-spread`: each row of a band chart joins two buckets of the table, so the chart is coarser than the table under it.
+- `stats-no-holder-left`: one count in two forms ("15.1 M" in the figure, the exact count in the table).
+- `stats-relay-reach`, `relay-reach`: the median columns do not repeat "30 d"; the window is in the title of the page and of the block.
+- `rank-from`: the block "From another key" holds only the form and has no source line.
+- Every page: a JSON link is named "JSON" alone, so a list of the links of a page shows several links with one name; the bar's places, the filters and the pager say where they go only by their words.
+- Every page: some facts are only in a `title` (the health rules, the judged hours of a share), which a touch screen and a keyboard do not show.
+- Every page: a notice title is bold text, not a heading, so it is not in the outline.
+
 What is not verified:
 
 - No product code exists. Every command, answer, page and query is designed, not run. The SQL in source lines was never executed.
 - Chromium is the engine of the design. The rendered checks also pass in Firefox, and Firefox and WebKit (the builds of the pinned package, on Linux) draw every page with no sideways scroll at five widths. Safari and the browsers of real devices are not tested; the charts place SVG parts with CSS `calc()`.
-- Print rules exist; no page was printed. No screen reader was used. Keyboard order was read from the HTML, not tested by a person.
+- Print rules exist; no page was printed. axe-core ran on every page in both schemes. A script walked the keyboard order and the visible focus, and read the pages at 200 % zoom, on one page of each template. No screen reader was used, and no person tested the keyboard order.
 - Terminal colours are measured on the published default values of six themes, typed in by hand; faint is modelled as an even mix. No real terminal with wide "ambiguous" characters (some CJK setups) was tried.
 - The small cuts of the mark are rasterised with cairo, not with a browser.
 - The contrast figures use the WCAG 2 formula on flat colours. Text on the hatch always sits on a solid ground, so the hatch itself is not measured as a ground.
 - The font files are subsets: Latin, digits, punctuation and the marks that the product prints. A character outside the set falls back to a system font.
-- The product pages in `product/` are static HTML. Their charts and the terminal pictures come from the generators; the rest is written by hand, so two pages can drift until stage 2 builds templates.
-- The names page settles names. It is not yet aligned with the specification in `docs/spec/` where the two differ (the view names, the presets of `init`); the specification wins.
+- The product pages in `product/` are made by the templates of `tools/web.py`, except the three document pages (`docs-article.html`, `api-docs.html`, `api-problems.html`), which are written by hand.
+- The names page follows the specification in `docs/spec/`. Where it shows a table that the specification owns (configuration keys, alerts, metrics, error types), the table is generated from the specification text.
 
 ## 16. Questions for the owner
 
-The direction is approved. The questions below stay open until they are answered. Each has a recommended answer (★), but questions 2 and 7.
+The direction is approved. The questions below stay open until they are answered. Each open question has a recommended answer (★).
 
 1. **The direction.** Answered: approved. The record, the lens as the state sign, the source line, one violet, rules instead of boxes.
 2. **The mark.** Answered: the lens and the hood follow the original drawing. The state sign is the same lens seen from the front. Open: approve the new front of the camera and the crop of the favicon on the foundations page.
 3. **The typefaces.** ★ Atkinson Hyperlegible Next and Iosevka Fixed. Or a wider mono (0.6 em): easier in long text, but a full event id no longer fits a table row or a phone.
-4. **Values as stored.** ★ `not_seen`, `rate_limited` exactly, on every surface. Or underscores as spaces on pages for people, and exact values only in JSON, SQL and the file.
-5. **Absence.** ★ `not_seen` only with a history or audit session that ended `ok`; a fresh event is mostly `unknown`. Or count an open live session as proof, which gives larger "not seen" numbers and a weaker claim.
-6. **Relay life cycle.** ★ One field `state` with eight values. Or the earlier choice of two fields, `state` and `health` (C-PRD-14).
-7. **Presets of `init`.** Open, with no recommended answer: the owner decides the family of presets. The specimen shows six goal names as a proposal (starter, home, relay-watch, archive, observatory, service). Other choices: by size (small, medium, large, C-PRD-4), or another family that the owner names. The flag is `--preset` in every case.
+4. **Values as stored.** Answered by the specification: `not_asked`, `refused_size` exactly, on every surface; a sentence for people may use plain words.
+5. **Absence.** Answered by the specification: `absent` only with a history or audit session that ended `ok`, or a recorded removal; a fresh event is mostly `unknown`, with its reason.
+6. **Relay life cycle.** Answered by the specification: two fields, `state` and `health`.
+7. **Presets of `init`.** Answered by the specification: no presets. `init` asks four questions; one set of defaults.
 8. **Exit codes.** ★ `4` for not found; a `doctor` warning exits `0`, and `--strict` makes it `3`.
 9. **Theme.** ★ Follow the system, no switch, the bar always night. Or a switch in the bar (needs a cookie or a script).
-10. **The full system.** In work: the pages that are missing (coverage, author, search, sessions) in this direction, and templates so that pages cannot drift.
+10. **The full system.** Every route of the web interface is drawn from the templates; `web.html` has the catalogue.
 
-The names page has 14 more open points that depend on a measurement or on a later decision; each has its recommendation there.
+The names page has 3 more open points that the specification leaves open; each has its recommendation there.
 
 ## 17. Files and checks
 
@@ -351,12 +394,12 @@ The names page has 14 more open points that depend on a measurement or on a late
 | `system/specimen.css` and the other `system/*.css` | Styles of the specimen pages only |
 | `system/fonts/`, `system/mark/` | The fonts with their licences; the mark in every form |
 | `screens/` | Screenshots of the pages, made by `tools/screens.py`, for `README.md` |
-| `tools/` | The generators: `build.py` (contrast tables, the product stylesheet, the head and the bar of every page, the checks), `render.py` (the checks in a browser), `signs.py` (the signs), `fmt.py` (one form for a quantity, a time, an id, a relay address), `names.py` (the tables that two pages share), `mark.py` (the mark), `term.py` (the terminal sessions in three ways), `charts.py` (the charts as SVG), `frames.py` and `screens.py` (the screenshots) |
+| `tools/` | The generators: `build.py` (contrast tables, the product stylesheet, the head and the bar of every page, the checks), `render.py` (the checks in a browser), `signs.py` (the signs), `fmt.py` (one form for a quantity, a time, an id, a relay address), `names.py` (the tables that two pages share), `mark.py` (the mark), `term.py` (the terminal sessions in three ways), `charts.py` (the charts as SVG), `web.py` and `routes/` (the templates and the product pages), `catalogue.py` (the route catalogue and the frames of `web.html`), `frames.py` and `screens.py` (the screenshots) |
 
 Checks, from `design/`: `python3 study/tools/build.py --check` runs the checks of the specimen. It needs no setup: it gets its browser (Chromium, one pinned version) and its libraries on the first run. Where the address space of a process is bounded (`tools/gate full` on the development host) Chromium cannot start, and the Firefox of the same pinned package draws the pages for the same checks; the run says which engine it used.
 
 The checks on the files fail when: a text pair is below 4.5:1 or a line or data mark below 3:1; a stylesheet or a page holds a colour literal outside `tokens.css`; a font size or a line height in a stylesheet is not a token; a terminal line is longer than 80 columns (JSON and tab-separated rows are never cut); a terminal picture has no session file; a page does not hold the current transcripts, charts or signs; a page has no title, no icon, no viewport or no language; a sign is not on its 12-unit grid or is not in the drawn set; a local link is broken; a generated file is stale; a page, a stylesheet or a session holds a word of the list of dropped words (`python`, `corpus`, `legacy`; the list of exceptions is empty).
 
-The checks in the browser draw every page, light and dark, and fail when: a page scrolls sideways at any width from 320 to 1440 px, or a box that scrolls does not say so; a text line in the text face is longer than 75 characters; a line starts with the dot that parts two things (at 320 px also); a page scrolls sideways with every disclosure open; a column cannot be seen whole beside a first column that stays; a font size is off the scale or under 12 px; a line height is not whole pixels or is smaller than its text; a character is not in the shipped fonts; a date, a time or a grouped number is in the text face, or a unit is in mono; a word is in a state colour; a sign is not a whole multiple of 12 px, does not match the state beside it, or is under 3:1 on the ground it stands on; a text is under 4.5:1 on the ground it stands on; a sign is gone on paper (grounds removed); a sign is gone in forced colours.
+The checks in the browser draw every page, light and dark, and fail when: a page scrolls sideways at any width from 320 to 1440 px, or a box that scrolls does not say so; a text line in the text face is longer than 75 characters, the words of a table cell included (`.tbl td.w > .say`); a line starts with the dot that parts two things (at 320 px also); a page scrolls sideways with every disclosure open; a column cannot be seen whole beside a first column that stays; a font size is off the scale or under 12 px; a line height is not whole pixels or is smaller than its text; a character is not in the shipped fonts; a date, a time or a grouped number is in the text face, or a unit is in mono; a word is in a state colour; a sign is not a whole multiple of 12 px, does not match the state beside it, or is under 3:1 on the ground it stands on; a text is under 4.5:1 on the ground it stands on; a sign is gone on paper (grounds removed); a sign is gone in forced colours.
 
 An element leaves one of these checks only with `data-check-skip` and the name of the check (a wrong example shown on purpose, the values of another product such as a stock terminal theme or GitHub; `boxes` for a code block drawn as GitHub draws it, with no "scrolls sideways" words; `dots` for a line that may start with a dot). `build.py` prints how many do.

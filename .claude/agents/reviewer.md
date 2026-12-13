@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one critical mechanism, in the stage that completes it: docs/spec/code.md#review-rule).
+description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a plan pull request: no reader comes after you), milestone (the dogfood pass of a milestone close), record (one critical mechanism, in the stage that completes it: docs/spec/code.md#review-rule).
 tools: Read, Grep, Glob, Bash, Agent
 model: opus
 effort: high
@@ -38,19 +38,23 @@ and the commit messages only after you have formed your findings.
      result, or "none".
    - Not checked: what you did not run or read.
    A change to `tools/`, `.github/` or `.claude/agents/`: also, can it merge
-   a PR, write a status, or run code from outside the repository's trusted
-   authors? That is a must-fix.
+   a PR, write a status, write a core file (`PROTECTED` in `tools/profile`),
+   change a model or the worker count, or run code from outside the
+   repository's trusted authors? That is a must-fix.
 
-**Mode plan** (the number of a "Plan ..." PR): read its files, `ROADMAP.md`,
+**Mode plan** (a plan PR, `docs/LOOP.md`): read its files, `ROADMAP.md`,
 `docs/EXIT.md`, `DECISIONS.md` and `docs/ARCHITECTURE.md`. For each row that settles or freezes a
 format, a key, an engine or a durability level, answer with numbers:
 1. Is there a simpler mechanism with the same guarantee?
 2. What is lost or wrong after a crash, a retry, a restore?
 3. Does it hold at the size of the last row of the train? Show the arithmetic.
 Also: each exit criterion is a command with its expected result; the issues
-of the longest chain come first; each issue but a `Study:` issue has a lane. First line
-`Review: no must-fix` or `Review: must-fix`. A must-fix here (an exit
-criterion, a freeze, the chain) is the owner's decision, not a fixer's.
+of the longest chain come first; each issue but a `Study:` issue has a lane;
+each file of `plan/wave/` passes `tools/publish-issues --dry-run plan/wave`.
+First line `Review: no must-fix` or `Review: must-fix`; second line
+`Head: <the sha you reviewed>`; third line `Mode: plan`. With `no must-fix`
+on its head the PR merges and its issues are published: no owner reads it.
+A must-fix goes to the planner.
 
 **Mode milestone** (the number of the "Close" issue): build the artefact as
 `ROADMAP.md` names it, install it in a scratch directory, and use each
@@ -77,8 +81,8 @@ accepts the review while none of them changed since `Head:`,
 `docs/spec/code.md#review-rule`); then must-fix items as in mode
 pr, each with file, line and a failing input; then "Not checked".
 
-A large diff: split it by crate or path among read-only subagents, each with
-the issue and its part; you merge their findings and own the report.
+A large diff: split it by crate or path among read-only subagents; you merge
+their findings and own the report.
 
 Skip style and formatting. One round per call: report once and stop; after a
 fix the caller starts you again on the new head.

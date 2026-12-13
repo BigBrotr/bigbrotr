@@ -125,6 +125,8 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 /* the SQL that gives the same rows opens in place, with no script. It opens like a link, so it is violet like the
    JSON link beside it. A long line of SQL goes on in the next line: the box never scrolls and never widens the page */
 .src details { display: inline; }
+.src .twins { display: inline-flex; flex-wrap: wrap; gap: 0 var(--s-3); min-width: 0; }
+.src .twins:has(details[open]) { flex-basis: 100%; }
 .src details[open] { flex-basis: 100%; min-width: 0; }
 .src summary { display: inline; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
 .src summary::before { text-decoration: none; display: inline-block; }
@@ -155,7 +157,7 @@ kbd { border: var(--hair) solid var(--line-strong); border-bottom-width: 2px; bo
 /* ---------- facts: a key and its value ---------- */
 /* The label column has one width on every list, so the values of lists that stand under each other share an edge.
    One hairline runs under the label and the value. */
-dl.facts { display: grid; grid-template-columns: var(--facts-label, 128px) minmax(0, 1fr); }
+dl.facts { display: grid; grid-template-columns: minmax(var(--facts-label, 128px), max-content) minmax(0, max(var(--measure), 448px)); }   /* 448 px: an id of 64 mono characters on one line */   /* a long key widens its column and never runs into its value; a value keeps the measure */
 dl.facts > dt { color: var(--muted); padding: var(--cell) var(--s-4) var(--cell) 0; border-top: var(--hair) solid var(--line); }
 dl.facts > dt code { background: none; padding: 0; font-size: 1em; }   /* a key that is a stored name is mono */
 dl.facts > dd { margin: 0; padding: var(--cell) 0; border-top: var(--hair) solid var(--line); font-family: var(--font-mono); overflow-wrap: anywhere; }
@@ -205,7 +207,7 @@ dl.facts > dd.w { font-family: var(--font-text); }
    selected row are whole, and the text keeps the edge of the column. */
 .scroll-x { padding-inline: 12px; margin-inline: -12px; }
 .scroll-x::before, pre.code::before, pre.term::before {
-  content: "scrolls sideways \2192"; display: block; position: sticky; left: 0; width: max-content; overflow: hidden;
+  content: "scrolls sideways \2192"; content: "scrolls sideways \2192" / ""; display: block; position: sticky; left: 0; width: max-content; overflow: hidden;
   height: calc(var(--scrolls, 0) * var(--lh-xs)); margin-bottom: calc(var(--scrolls, 0) * var(--s-1));
   font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); white-space: nowrap;
 }
@@ -309,20 +311,22 @@ pre.term.light .acc { color: var(--accent); }
    nothing moves when the selection changes. Used by tabs, filters and the places of the bar (there in bar ink). */
 /* A tab has 4 px of air at each side, so that its focus ring (inside, the box clips) does not touch its words;
    the line of the selected tab is as wide as the words. */
-.tabs { display: flex; gap: var(--s-2); border-bottom: var(--hair) solid var(--line); overflow-x: auto; }
+.tabs { display: flex; gap: var(--s-2); border-bottom: var(--hair) solid var(--line); overflow-x: auto; margin-top: var(--s-3); }
+.tabs > a:first-child { padding-left: 0; }   /* the first tab starts on the left edge, as the text above it */
 .tabs a { padding: var(--s-2) var(--s-1); color: var(--muted); text-decoration: none; white-space: nowrap; }
 .tabs a:hover, .tabs a.is-hover { color: var(--ink); }
 .tabs a:focus-visible, .tabs a.is-focus { outline-offset: -2px; }
 .tabs a .d { margin-left: var(--s-1); font-size: var(--text-sm); color: var(--muted); }
 .tabs a[aria-current] { color: var(--ink); background: linear-gradient(var(--accent), var(--accent)) center bottom / calc(100% - 2 * var(--s-1)) 2px no-repeat; }
+.tabs > a:first-child[aria-current] { background-position: left bottom; background-size: calc(100% - var(--s-1)) 2px; }
 
 /* ---------- disclosure: more of the record, folded; it opens with no script ---------- */
 details.fold { border-top: var(--hair) solid var(--line); }
 /* One disclosure sign everywhere: + when closed, the minus sign when open. The sign hangs in the text edge. */
 summary { list-style: none; cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
-summary::before { content: "+"; font-family: var(--font-mono); color: var(--muted); margin-right: 0.5ch; }
-details[open] > summary::before { content: "\2212"; color: var(--ink); }
+summary::before { content: "+"; content: "+" / ""; font-family: var(--font-mono); color: var(--muted); margin-right: 0.5ch; }
+details[open] > summary::before { content: "\2212"; content: "\2212" / ""; color: var(--ink); }
 details.fold > summary { display: flex; align-items: baseline; gap: var(--s-2); width: max-content; max-width: 100%; padding: var(--s-2) 0; cursor: pointer; list-style: none; color: var(--ink); }
 details.fold > summary::before { width: 1ch; margin-right: 0; }
 details.fold > summary:hover, details.fold > summary.is-hover { color: var(--accent); }
@@ -351,6 +355,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .meter > i.warn { background: var(--warn); }
 .meter > i.err { background: var(--err); }
 .meter > i.none { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
+.meter > i.open { background: linear-gradient(to top, var(--ink-2) 50%, transparent 50%); box-shadow: inset 0 0 0 1px var(--ink-2); }
 .meter > i.unknown { background: var(--hatch); min-width: 10px; }
 .meter > i.rest { background: var(--well); min-width: 0; flex: 1 1 0; }
 

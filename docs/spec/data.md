@@ -888,8 +888,12 @@ SETTINGS storage_policy = 'derived';
 CREATE TABLE bigbrotr.relay_health_day (
   relay        UInt32,
   day          Date,
-  rounds       UInt16,
+  rounds       UInt16,                                                          -- rounds of the day that judged the relay: the sum of the five outcomes
   answered     UInt16,                                                          -- answered rounds of both writers
+  limited      UInt16,                                                          -- new connections failed while a socket delivered
+  failed       UInt16,
+  refused      UInt16,
+  unknown      UInt16,                                                          -- rounds with status ok whose check of the relay is unknown
   open_ok      UInt16,
   read_ok      UInt16,
   write_ok     UInt16,
@@ -904,7 +908,7 @@ ORDER BY (relay, day)
 SETTINGS storage_policy = 'derived';
 ```
 
-The census writes `relay_latest` after each round, from its own rows (`method` below 128). A reader that needs the other values of a check (addresses, DNS answers, `verify`, `ip_edition`, probe columns), such as the NIP-66 builder, reads the `checks` row with the same `(type, host, relay, at)` (and `port`). `maintain` writes `relay_health_day` for each UTC day of `at` that has ended, from the census rows of `checks` (`method` below 128; collect's rows are evidence of the life cycle only, [#census-tables](#census-tables)); rounds with `status = unknown` are left out; `answered` is the one column from both writers: the answered rounds of the day as `core::relay_state` judges them from `checks` and `rounds`, the function the census runs. A relay is online on day D when `answered` is above 0 on D; the last day written is the `done_ins` of its `derived` row (a day number, as `ins`). Both are rebuilt from `checks`.
+The census writes `relay_latest` after each round, from its own rows (`method` below 128). A reader that needs the other values of a check (addresses, DNS answers, `verify`, `ip_edition`, probe columns), such as the NIP-66 builder, reads the `checks` row with the same `(type, host, relay, at)` (and `port`). `maintain` writes `relay_health_day` for each UTC day of `at` that has ended, from the census rows of `checks` (`method` below 128; collect's rows are evidence of the life cycle only, [#census-tables](#census-tables)); rounds with `status = unknown` are left out; `rounds` and its five outcomes (`answered`, `limited`, `failed`, `refused`, `unknown`) are the rounds of the day that judged the relay, each with the outcome `core::relay_state` gives it from `checks` and `rounds`, the function the census runs; they come from both writers (a round with only a collect row of the relay counts), and they add up to `rounds`. The other columns come from the census rows only. A relay is online on day D when `answered` is above 0 on D; the last day written is the `done_ins` of its `derived` row (a day number, as `ins`). Both are rebuilt from `checks`.
 
 Release: `relay_latest` v0.3; `relay_health_day` v0.5
 
@@ -1200,7 +1204,7 @@ Rules:
 - **`migration_announce`.** `migrate` writes the row only when a migration is pending (a plain `docker compose up -d` starts `migrate` again and must not pause collect), then waits for the schema lock in exclusive mode. Every role holds that lock in shared mode while it runs and reads the row at each governor tick; maintain cancels its running bulk statement (`KILL QUERY`) when it sees the row. `migrate` deletes the row when it has applied the migrations, and also when it gives up after its wait, so the old roles resume ([deploy.md#upgrade](deploy.md#upgrade)).
 - **`part_snapshot`.** Each day maintain replaces all rows in one transaction with the active parts of every record table (`system.parts`: partition, `min_block_number`, `max_block_number`, `rows`). `doctor` checks that each block range of the snapshot lies inside the range of an active part of the same partition, unless `prune` or `keep` dropped that partition since the snapshot (`prune_log`). A merge or a mutation keeps the block range of its source parts, so the check holds while merges run; a part lost in a move or a restore leaves a range uncovered ([deploy.md#move-clickhouse](deploy.md#move-clickhouse), [cli.md#doctor](cli.md#doctor)).
 - **Backup runs.** maintain and `backup run` write one `job` row `backup` per backup run: `state` `done` or `failed`, with `started` and `ended`. When maintain first sees a backup target and no such row exists, it writes one in state `queued` with `started` = that time. `BackupLate` and `status` read these rows ([flow.md#alerts](flow.md#alerts)).
-- **`backup_proof`.** The verify step of maintain and `bigbrotr backup verify` write one row per proven partition. A partition whose newest backed-up piece differs from `piece` counts as unproven. A failed proof sets `chain_bad`; the next backup of that partition starts a new base and clears it, and the fix text of the alert says that `./bigbrotr backup run` does this now. `status` reads the rows of the current `cycle` ("verified 41 of 112 partitions this cycle") ([deploy.md#backup-verify](deploy.md#backup-verify)).
+- **`backup_proof`.** The verify step of maintain and `bigbrotr backup verify` write one row per proven partition. A partition whose newest backed-up piece differs from `piece` counts as unproven. A failed proof sets `chain_bad`; the next backup of that partition starts a new base and clears it, and the fix text of the alert says that `bigbrotr backup run` does this now. `status` reads the rows of the current `cycle` ("verified 41 of 112 partitions this cycle") ([deploy.md#backup-verify](deploy.md#backup-verify)).
 
 The end-of-epoch transaction, as PostgreSQL logs it:
 
@@ -1458,7 +1462,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 
 | View | Type | Columns | Rules |
 |---|---|---|---|
-| `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `tags` is `[]` at `meta`; the three marks from [#current-state](#current-state) (v0.4) |
+| `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, sig, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `sig` in lower-case hex, NULL at `meta`; `tags` is `[]` at `meta`; the three marks from [#current-state](#current-state) (v0.4) |
 | `bb.sighting` | scan | `id, created_at, kind, relay_url, method, access, src, first_seen, ins` | one row per (id, canonical relay, method, access, `src`), `min(first_seen)` over the addresses mapped to the relay; `method` is the base method (`live`, `req`, `neg`, `import`) and `access` is `anon` or `auth` (from the `*_auth` values); `src = 0` is local, any other value names the import |
 | `bb.relay` | scan | `relay_id, url, canonical_url, network, state, state_reason, health, round_outcome, alias_of_url, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (state `''` when the relay has no log row, such as an import pseudo relay); `state_reason` is the reason of the latest row that changed the state (`down-7d` or `refused-30d` for a `dormant` relay); `canonical_url` from the loaded relay map |
 | `bb.coverage(relay_url, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a removed window is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there) |
@@ -1476,14 +1480,15 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.session` | scan | the columns of `sessions` with `relay_url` | one row per session (`FINAL`, per partition), the relay as the address that was asked (v0.3) |
 | `bb.sample` | scan | `id, created_at, kind, relay_url, session, claim, outcome, asked_at, ins` | one row per `samples` key (`FINAL`, per partition), the relay as canonical URL (v0.3) |
 | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deleted, content, tags` | winner per author ([#current-state](#current-state)), from `current` |
-| `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of`, and `relay_url` for a table with a relay column | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
+| `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of`, and `relay_url` for a table with a relay column; where the section of the table lists the columns of its view, that list holds: `bb.replication` (`month, kind, k, n` with the denominators), `bb.overlap` (`month, relay_url, r2_url, n, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`) | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
 | `bb.rank`, `bb.rank_runs` | scan | `pubkey, position, rank, score, followers` and the counts at the cut, with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
-| `bb.follow_span`, `bb.mutes`, `bb.author_counts` | scan, key | the edges with their spans; mute edges; the counts per key summed over `ins`, with `as_of` | v0.10 ([statistics.md#follow-span](statistics.md#follow-span)) |
+| `bb.follow_span`, `bb.mutes`, `bb.author_counts` | scan, key | the edges with their spans; mute edges; `bb.author_counts`: `pubkey, posts, replies, reactions_recd, reports_recd, reports_sent, first_ca, as_of`, the counts summed and `first_ca` the minimum over `ins ≤ as_of` | v0.10 ([statistics.md#follow-span](statistics.md#follow-span)) |
 | `bb.derived_state` | scan | `tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months |
 
 Rules:
 
 - **Canonical relays.** Every view that names a relay applies the loaded relay map ([#canonical](#canonical)), except `bb.session` and `bb.relay.url`, which name the address.
+- **Not in a view.** The rows of `checks` have no view: the latest result per check is `bb.relay_check_latest`, and the reader reads `bigbrotr.checks` itself for the rows of one relay and day. Whether collect reads a relay now is a fact of the running role, not of the record, so `bb.relay` has no column for it: with `[collect] relays = "discovered"` and collect running, the collected relays are the rows with `state = 'active'`. The country of an address (the `geo` check, `ip_info`) has no view either; its counts are `/v1/relays/counts?by=country`.
 - **Scan views merge per partition.** A scan view with `FINAL` sets `do_not_merge_across_partitions_select_final = 1` in its own query, so `SELECT kind, count() FROM bb.event GROUP BY kind` runs per month under the reader's 4 GB cap ([#exact-counts](#exact-counts)). Still, a scan view reads everything it covers: the SQL reference starts with one page "question → view" that lists the statistics views first and marks the scan views "slow: always with a kind and a time range" ([api.md#sql-views](api.md#sql-views)).
 
 Four of the definitions (`bb.sighting` and `bb.current_profile` checked on ClickHouse 26.8.59.11 with the DDL of this file, on a fixture with an alias address, an `_auth` method, an imported row, two versions of a profile and both kinds of deletion):
@@ -1491,7 +1496,7 @@ Four of the definitions (`bb.sighting` and `bb.current_profile` checked on Click
 ```sql
 CREATE VIEW bb.event AS
 SELECT lower(hex(id)) AS id, lower(hex(pubkey)) AS pubkey, kind, created_at, tags,
-       if(level = 'full', content, NULL) AS content, level, content_len, ins
+       if(level = 'full', content, NULL) AS content, if(level = 'meta', NULL, lower(hex(sig))) AS sig, level, content_len, ins
 FROM bigbrotr.events FINAL
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'One row per event id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.';

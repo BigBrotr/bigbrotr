@@ -117,7 +117,8 @@ Decides: —
 v0.3, the first stage that installs, has no query core, no HTTP server and no web code: its reads are the `bb.*` lookup views (`event`, `relay`) and SQL. That keeps the stage that settles the physical layout small: 5,700 lines added (estimate). Job SQL is not counted, so the statistics tables that moved to v0.4 (`follows`, `relay_list`, `author_relay`) move no Rust line.
 
 ```text
-Cargo.toml, Cargo.lock, rust-toolchain.toml      lock deps
+Cargo.toml, Cargo.lock                            lock deps
+rust-toolchain.toml, .cargo/                      the core (tools/profile): the owner's
 crates/{core,net,store,query,serve,census,jobs,replay,bigbrotr}/
 crates/{core,net}/fuzz/                           cargo-fuzz projects, outside the workspace
 crates/<crate>/schemas/                           committed JSON Schemas of the settled documents whose type the crate defines
@@ -1074,9 +1075,9 @@ Decides: C-CODE-13, C-CODE-14.
 | A comment says why, never what | review | the code says what |
 | No Nostr bytes in logs, issues, commits | log helpers take ids; the log test | the bytes come from strangers |
 | Exact dependency versions, one list | `[workspace.dependencies]` with `=x.y.z`; `cargo audit` | see [Dependency policy](#dependencies) |
-| Code size recorded | lines per crate at each close against the estimate | see [Code size](#code-size) |
+| Code size recorded | product and test lines per crate at each close against the estimate | see [Code size](#code-size) |
 | PR size | one complete mechanism in one lane per PR, no line limit; a fresh reviewer reads every PR ([DECISIONS.md](../../DECISIONS.md)) | a mechanism split over PRs is reviewed in pieces that each look right |
-| No unreviewed commit | a commit after the last "Review:" comment of a PR gets a review of the diff since that comment before the merge train takes it; a plan PR with a commit after its last review goes back to the owner step; the one escalation rule is written in `DECISIONS.md` and read by `tools/merge-train` | a fix for a red gate or a conflict is where logic changes under pressure |
+| No unreviewed commit | a commit after the last "Review:" comment of a PR gets a review of the diff since that comment before the merge train takes it; a plan PR with a commit after its last review gets the plan review again; the one escalation rule is written in `DECISIONS.md` and read by `tools/merge-train` | a fix for a red gate or a conflict is where logic changes under pressure |
 | A wrong specification has a path | an implementer PR may change the specification section that its issue cites, in the same PR, with a line `Spec change:` and the reason; the reviewer checks that line first. A wrong settled or frozen item ([ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or `DECISIONS.md` row: the implementer opens the PR as a draft with the line `Spec conflict: <anchor>: <reason>`, labels the issue `blocked` and ends; `tools/next` prints `replan #N` for it, so the planner drafts the decision at once | otherwise the review loop enforces a wrong text, or the implementer builds it |
 
 ```toml
@@ -1090,7 +1091,7 @@ exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.100"      # equals rust-toolchain.toml; raised only by the dependency sweep
+rust-version = "1.100"      # equals rust-toolchain.toml; raised only by the owner (a core file)
 license = "MIT OR Apache-2.0"   # every crate: license.workspace = true; both licence files at the root
 publish = false
 
@@ -1123,7 +1124,7 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 ```
 
-- MSRV is the pinned toolchain (1.100.1, edition 2024), also written in `rust-version`. It rises only in the periodic dependency sweep, in its own commit. One compiler to test. Those who build with a distribution's Rust install rustup.
+- MSRV is the pinned toolchain (1.100.1, edition 2024), also written in `rust-version`. It rises only by the owner, in its own commit: `rust-toolchain.toml` is a core file (`tools/profile`). One compiler to test. Those who build with a distribution's Rust install rustup.
 - Lints: the default set with `-D warnings` plus the restrictive lints above, each tied to a product risk. Not `clippy::pedantic`.
 - Every `Cargo.toml` carries the SPDX licence field `MIT OR Apache-2.0` (through `license.workspace = true`).
 
@@ -1168,7 +1169,7 @@ Decides: C-CODE-18, R-21 (no library verification cache), R-55 (SBOM).
 <a id="code-size"></a>
 ## Code size
 
-Code size is a record. At each release close the closing comment gives the product Rust lines per crate (tests and generated files excluded) against the estimate of [The workspace](#workspace) and [What each release adds in code](#per-release). A crate above 1.5 × its estimate becomes a simplification target with a written reason. The total estimate is the last column of [What each release adds in code](#per-release): about 30,350 lines of product Rust up to v0.10, `replay` and web templates excluded, × 1.5 uncertainty (estimate), equal to the sum of the crate rows of [The workspace](#workspace); about 17,100 at the v0.3 close (estimate). The first real measurement is the v0.1 close.
+Code size is a record. At each release close the closing comment gives the product Rust lines per crate (tests and generated files excluded) against the estimate of [The workspace](#workspace) and [What each release adds in code](#per-release). A crate above 1.5 × its estimate becomes a simplification target with a written reason. Beside them, the comment gives the test lines per crate (the crate's `tests/` directories and `#[cfg(test)]` modules); a crate whose test lines are above 3 × its product lines (start value) becomes a target of the `Tests:` sweep, with the reason written (tests that repeat one property, tests of trivial code). No test is removed for the number alone. The total estimate is the last column of [What each release adds in code](#per-release): about 30,350 lines of product Rust up to v0.10, `replay` and web templates excluded, × 1.5 uncertainty (estimate), equal to the sum of the crate rows of [The workspace](#workspace); about 17,100 at the v0.3 close (estimate). The first real measurement is the v0.1 close.
 
 Release: v0.1 onward.
 
@@ -1199,10 +1200,11 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most two
 
 | Lock | Paths | Why |
 |---|---|---|
-| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `AGENTS.md` | the plan changes with a decision row; one exception: the `Spec change:` line of [Code quality rules](#quality) |
-| deps | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | the lockfile is the classic collision point |
+| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `plan/` | the plan changes with a decision row; one exception: the `Spec change:` line of [Code quality rules](#quality) |
+| deps | `Cargo.toml`, `Cargo.lock` | the lockfile is the classic collision point; `rust-toolchain.toml` and `.cargo/` are core files, the owner's |
 | ci | `.github/workflows/` | decides what green means; the CI issue holds every `ci.yml` change of a wave |
-| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` | hand-written references and the user pages, outside the lanes; a lock path is a prefix, so `docs/` would also take `docs/spec/` |
+| process | `tools/next`, `tools/status`, `tools/longrun`, `tools/publish-issues`, `tools/signs`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`, `.github/ruleset-dev.json`, `.github/ruleset-main.json` | the process files outside the core: the run changes them, one PR at a time |
+| docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` | hand-written references and the user pages, outside the lanes; a lock path is a prefix, so `docs/` would also take `docs/spec/` |
 
 The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`, a file under `crates/store/src/ops/` is lane `store-ops` and a file under `crates/serve/src/web/` is lane `web`. A lane that carries more than about 80 agent hours in one phase is split by paths into sub-lanes. Each shared entry point of two sub-lanes is created by one contract issue before the sub-lane starts: `StoreCmd` with an empty `OpsCmd` (store, store-ops, store-schema), the clap tree with `config env` (app, deploy), `JobsCmd` with an empty `IoCmd` (data, data-io), the router with an empty web router (serve, web). A later issue that must change a shared file names both lanes on its `Lane:` line. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
 

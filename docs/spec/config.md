@@ -478,7 +478,7 @@ Decides: —
 <a id="census"></a>
 ## [census]
 
-Census reads `[collect] relays` and `networks` to know what to measure; there is no scope key. Every key below has a default, so a file without `[census]` is valid. The mechanisms are in [census.md](census.md) and [nip66.md](nip66.md). How often each check runs is a constant, not a key: a fresh `open` + `read` every 30 minutes for every `active` relay (start value), and for relays that collect reads, the collect socket gives the fast signal ([census.md](census.md)).
+Census reads `[collect] relays` and `networks` to know what to measure; there is no scope key, and no key turns the census off: the `census` service runs on every installation ([deploy.md#services](deploy.md#services)). `docker compose stop census` stops it; then `/v1/meta` says `census: "off"` and `docker compose up -d census` starts it again ([api.md#res-meta](api.md#res-meta)). Every key below has a default, so a file without `[census]` is valid. The mechanisms are in [census.md](census.md) and [nip66.md](nip66.md). How often each check runs is a constant, not a key: a fresh `open` + `read` every 30 minutes for every `active` relay (start value), and for relays that collect reads, the collect socket gives the fast signal ([census.md](census.md)).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
@@ -828,7 +828,9 @@ Decides: C-CFG-7, C-CFG-20, R-14
 <a id="reload"></a>
 ## How a change is applied
 
-A file change applies when the role that reads it restarts. There is one code path: quotas and reserves are computed at start. A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
+A file change applies when the role that reads it restarts. There is one code path: quotas and reserves are computed at start.
+
+**The steps after a change**, the same on every surface (the `apply` line of `config check`, the `fix` lists of `status`, the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`; when it says that the generated files are stale (the last column of the table below names `config env`), `bigbrotr config env` and then `docker compose up -d`, which recreates the services whose Compose definition changed; then `docker compose restart <role>` for each role of the Restart column that `up -d` did not recreate. `docker compose up -d` alone does not restart a role whose container is unchanged, so a change of `bigbrotr.toml` alone needs the restart. A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
 
 | Key | Effect | Restart |
 |---|---|---|

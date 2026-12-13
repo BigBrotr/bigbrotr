@@ -49,6 +49,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signs  # noqa: E402
+import charts  # noqa: E402
+import routes  # noqa: E402
+import catalogue  # noqa: E402
+import web  # noqa: E402
 
 STUDY = Path(__file__).resolve().parents[1]
 SYSTEM = STUDY / "system"
@@ -346,6 +350,178 @@ def sheet_rules(path, body):
     return [f"{shown(path)}: {p} is not from the tokens" for p in sorted(set(problems))]
 
 
+def source_texts(text):
+    """The words of each source line (div.src), with its nested parts."""
+    from html.parser import HTMLParser
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.out = 0, []
+
+        def handle_starttag(self, tag, attrs):
+            if self.depth:
+                self.depth += tag == "div"
+            elif tag == "div" and "src" in (dict(attrs).get("class") or "").split():
+                self.depth = 1
+                self.out.append("")
+
+        def handle_endtag(self, tag):
+            if self.depth and tag == "div":
+                self.depth -= 1
+
+        def handle_data(self, data):
+            if self.depth:
+                self.out[-1] += data
+
+    p = P()
+    p.feed(text)
+    return [re.sub(r"\s+", " ", s) for s in p.out]
+
+
+def product_rules(text):
+    """The classes of defects that reviews found on more than one page: each is a check, so it cannot return."""
+    problems = []
+    # one version per page: the context line, the footer and the cite name the release that brings the route
+    versions = set(re.findall(r'BigBrotr <span class="d">([0-9.]+)</span>', text)) \
+        | set(re.findall(r"bigbrotr ([0-9]+\.[0-9]+\.[0-9]+) ·", text))
+    if len(versions) != 1:
+        problems.append(f"the page names the versions {sorted(versions)}: one release per page")
+    # a cite keeps its program and its command on one line ("bigbrotr stats arrival-spread")
+    for cite in re.findall(r'<p class="cite-s">(.*?)</p>', text, re.S):
+        if "bigbrotr stats" in cite and not re.search(r'<span class="nowrap">bigbrotr stats [\w-]+', cite):
+            problems.append("a cite breaks inside its command: bigbrotr stats and the command stay in one nowrap span")
+    # a command that a page prints is written `bigbrotr <command>` (cli.md#grammar); ./bigbrotr is typed, not printed
+    if re.search(r"\./bigbrotr\b", text):
+        problems.append("the page prints ./bigbrotr: a command on a page is written bigbrotr <command> (cli.md#grammar)")
+    # every cursor is base64url, no padding, of {"k": [...], "f": "<16 hex>"} (api.md#pages)
+    for c in set(re.findall(r"(?:cursor=|--cursor |&quot;next&quot;: ?&quot;|\"next\": ?\")([A-Za-z0-9_.\-…]+)", text)):
+        import base64, json as _json
+        if c.endswith("…"):             # a cursor cut on purpose in running text
+            continue
+        try:
+            doc = _json.loads(base64.urlsafe_b64decode(c + "=" * (-len(c) % 4)))
+            ok = set(doc) == {"k", "f"} and isinstance(doc["k"], list) and re.fullmatch(r"[0-9a-f]{16}", doc["f"]) \
+                and "=" not in c
+        except Exception:
+            ok = False
+        if not ok:
+            problems.append(f"the cursor {c[:24]}… is not base64url of {{\"k\": [...], \"f\": \"<16 hex>\"}} (api.md#pages)")
+    # the binary serves /docs and /docs/problems; the rest of the documentation is on the site of the page's release
+    for h in re.findall(r'href="(/docs[^"]*)"', text):
+        if h != "/docs" and not h.startswith("/docs/problems"):
+            problems.append(f"a link to {h}, which the binary does not serve: use web.doc()")
+    release = ".".join(sorted(versions)[0].split(".")[:2]) if len(versions) == 1 else None
+    for v in set(re.findall(r'href="https://bigbrotr\.com/docs/([0-9.]+)/', text)):
+        if release and v != release:
+            problems.append(f"a link to the documentation of {v} on a page of {release}")
+    # a link in the head of a table that reads as a list has its twin in the line above it (the head hides there)
+    for m in re.finditer(r'<table class="tbl[^"]*\brows\b[^"]*">.*?</thead>', text, re.S):
+        for h in re.findall(r'<a href="([^"]+)"', m.group(0)):
+            before = text[max(0, m.start() - 600):m.start()]
+            if not any(f'href="{h}"' in q for q in re.findall(r'<p class="lonly[^"]*">.*?</p>', before, re.S)):
+                problems.append(f"a link in a table head with no twin for the list form: {h[:60]}")
+    # an SQL disclosure holds a statement, and its comments name no file of the specification
+    for q in re.findall(r"<summary>SQL</summary><pre>(.*?)</pre>", text, re.S):
+        lines = [x.strip() for x in q.splitlines() if x.strip()]
+        if not any(not x.startswith("--") for x in lines):
+            problems.append("an SQL disclosure with only comments: give the statement, or link its text (src sql_doc)")
+        if re.search(r"\b\w+\.md\b", q):
+            problems.append("an SQL comment names a file of the specification: a visitor cannot open it")
+    # a source line gives its SQL, or one reason why there is none
+    for s in source_texts(text):
+        if s.count("no SQL") > 1:
+            problems.append(f"a source line says \"no SQL\" twice: {s.strip()[:80]}")
+    return problems
+
+
+def top_level(text):
+    """The elements right under <body>: (tag, attributes)."""
+    from html.parser import HTMLParser
+    void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth, self.out, self.body = 0, [], False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "body":
+                self.body = True
+                return
+            if not self.body or tag in void:
+                if self.body and self.depth == 0 and tag in void:
+                    self.out.append((tag, dict(attrs)))
+                return
+            if self.depth == 0:
+                self.out.append((tag, dict(attrs)))
+            self.depth += 1
+
+        def handle_startendtag(self, tag, attrs):
+            if self.body and self.depth == 0:
+                self.out.append((tag, dict(attrs)))
+
+        def handle_endtag(self, tag):
+            if tag == "body":
+                self.body = False
+            elif self.body and tag not in void:
+                self.depth -= 1
+
+    p = P()
+    p.feed(text)
+    return p.out
+
+
+def access_rules(text):
+    """What a script can check of accessibility on a product page (axe-core found each of these on the pages)."""
+    problems = []
+    body = re.sub(r"<pre\b.*?</pre>|<svg\b.*?</svg>", "", text, flags=re.S)
+    if len(re.findall(r"<main\b", body)) != 1:
+        problems.append("not exactly one main landmark")
+    if not re.search(r'<a class="skip" href="#main">', body) or 'id="main"' not in body:
+        problems.append("no skip link to #main")
+    if 'href="#"' in text:
+        problems.append('a link to "#": a link names the page or the document it opens')
+    levels = [int(h) for h in re.findall(r"<h([1-6])\b", body)]
+    if levels and levels[0] != 1:
+        problems.append(f"the first heading is h{levels[0]}: the h1 comes first, so the outline starts at the page")
+    last = 0
+    for lvl in levels:
+        if last and lvl > last + 1:
+            problems.append(f"a heading h{lvl} after h{last}: a level is skipped")
+            break
+        last = lvl
+    if len(re.findall(r"<h1\b", body)) != 1:
+        problems.append("not exactly one h1")
+    for tag in re.findall(r"<(?:nav|form)\b[^>]*>", body):
+        if ("<nav" in tag or 'role="search"' in tag) and "aria-label" not in tag:
+            problems.append(f"a landmark with no name: {tag[:60]}")
+    names = re.findall(r'<(?:nav|form)\b[^>]*aria-label="([^"]+)"', body)
+    if len(names) != len(set(names)):
+        problems.append(f"two landmarks with one name: {sorted(n for n in set(names) if names.count(n) > 1)}")
+    for tag in re.findall(r'<(?:pre|div) class="(?:code|term|scroll-x)\b[^>]*>', text):
+        if "tabindex" not in tag:
+            problems.append(f"a box that scrolls sideways takes no keyboard focus: {tag[:60]}")
+    depth = 0
+    for m in re.finditer(r"<svg\b[^>]*>|</svg>", text):
+        tag = m.group(0)
+        if tag == "</svg>":
+            depth -= 1
+            continue
+        if depth == 0 and not re.search(r'aria-hidden="true"|aria-label|role="presentation"', tag):
+            problems.append(f"a picture with no text alternative: {tag[:60]}")
+        depth += 1
+    for tag, attrs in top_level(text):
+        ok = (tag in ("header", "main", "footer", "nav", "script") or (tag == "a" and attrs.get("class") == "skip")
+              or (tag == "section" and "aria-label" in attrs) or attrs.get("aria-hidden") == "true")
+        if not ok:
+            problems.append(f"content outside the landmarks: a <{tag} class={attrs.get('class')!r}> in the body")
+    for tag in re.findall(r"<img\b[^>]*>", text):
+        if "alt=" not in tag:
+            problems.append(f"an image with no alt: {tag[:60]}")
+    return problems
+
+
 def page_rules(page, text):
     """What every page has."""
     problems = []
@@ -371,6 +547,9 @@ def page_rules(page, text):
             problems.append(f"a product page links the one product stylesheet, not {sheets}")
         if "Specimen: every number on this page is a mockup." not in text:
             problems.append("the footer does not say that the page is a specimen")
+        if page.name not in routes.DOCS:
+            problems += product_rules(text)
+        problems += access_rules(text)
     return problems + term_pictures(page, text) + signs.lint(text)
 
 
@@ -453,7 +632,27 @@ def main(check_only):
         files[page] = re.sub(r'<header class="bar">.*?</header>', lambda m: bar(href), text, count=1, flags=re.S)
         files[page] = re.sub(r'<footer class="foot">.*?</footer>', lambda m: foot(href), files[page], count=1, flags=re.S)
         files[page] = label_cells(files[page], every=href == "names.html")
-    for page in all_pages():
+    # the product pages: made from the templates of tools/web.py by the modules of tools/routes/
+    made = set()
+    product_pages = routes.all_pages()
+    web_page = STUDY / "web.html"
+    files[web_page] = catalogue.fill(files.get(web_page) or web_page.read_text(), product_pages)
+    failures += web.PROBLEMS
+    for p in product_pages:
+        path = STUDY / "product" / p.file
+        text, unknown = charts.render_page(web.render(p), product=True)
+        text = web.keyboard_scroll(text)
+        # an answer that is not 200 says its status and its problem type where the visitor reads it
+        if p.status >= 400 and not re.search(rf"HTTP\s*(?:<[^>]+>\s*)*{p.status}\b", text):
+            failures.append(f"product/{p.file}: status {p.status}, but the page has no line \"HTTP {p.status}\"")
+        if unknown:
+            failures.append(f"product/{p.file}: unknown charts {unknown}")
+        files[path] = text
+        made.add(p.file)
+    for page in sorted((STUDY / "product").glob("*.html")):
+        if page.name not in made and page.name not in routes.DOCS:
+            failures.append(f"{shown(page)}: a product page that no template makes (tools/routes/): delete it or make it")
+    for page in all_pages() + [STUDY / "product" / f for f in sorted(made) if not (STUDY / "product" / f).exists()]:
         files[page] = with_head(files.get(page) or page.read_text(), page)
 
     for path, text in files.items():
@@ -477,6 +676,10 @@ def main(check_only):
         hits = sorted(set(literal.findall(body)))
         if hits:
             failures.append(f"{shown(path)}: colour literals {hits[:8]}")
+        raw = path.read_text()
+        if path.suffix == ".css" and (raw.count("/*") != raw.count("*/")
+                                      or re.search(r"/\*(?:(?!\*/).)*?/\*", raw, re.S)):
+            failures.append(f"{shown(path)}: a comment opens before the last one closed: the rules between are lost")
         if path.suffix == ".css" and path.name != "base.css" and fonts.search(body):
             failures.append(f"{shown(path)}: a font name outside tokens.css and base.css")
         if path.suffix == ".css":

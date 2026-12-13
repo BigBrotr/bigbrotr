@@ -114,7 +114,6 @@ def rows(since):
     prof = json.loads(p.stdout) if p.returncode == 0 else None
     out.append(("Worker signals, last 10 merged PRs (conflicts, first-run green, gate time, fixes)",
                 ", ".join(prof["signals"]) or "none" if prof else "n/a"))
-    out.append(("Usage limit in the last 7 days", (prof.get("limit") or "none") if prof else "n/a"))
     files = gh("pr", "list", "--state", "merged", "--limit", "50", "--json", "files",
                jq='[.[].files[].path] | group_by(.) | map({f: .[0], n: length}) | sort_by(-.n) | .[0:5] | map("\\(.n) \\(.f)") | join(", ")')
     out.append(("The 5 files that most of the last 50 merged PRs touch (sign: a document or a list)", files))
