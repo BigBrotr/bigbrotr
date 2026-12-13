@@ -364,11 +364,12 @@ pub struct Admitted { event: Event, raw_len: u32, relay: RelayId, session: Sessi
 pub enum Check { Full, Fingerprint }          // full Schnorr check, or the 8-byte fingerprint of a verified signature
 impl Admitted { pub fn event(&self) -> &Event; pub fn relay(&self) -> RelayId; pub fn method(&self) -> Method;
                 pub fn fingerprint(&self) -> [u8; 8]; pub fn level(&self) -> Level; /* getters only */ }
-/// Shape, then the canonical size against `max_event_size`, id recomputed (always, also for copies), then: a kind at `skip` is `Reject::Skipped` (counted as
-/// unverified); an id for which `fingerprint` returns the fingerprint of this signature is accepted; any other gets a
-/// full Schnorr check. The level of the kind is applied after the checks.
-pub fn admit(r: &Received, policy: &KindPolicy, fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>)
-    -> Result<Admitted, Reject>;
+/// Shape (steps 1 to 4), then a kind at `skip` is `Reject::Skipped` (counted before the other checks, so as
+/// unverified), then the canonical size against `max_event_size`, id recomputed (always, also for copies), then: an id
+/// for which `fingerprint` returns the fingerprint of this signature is accepted; any other gets a full Schnorr check.
+/// The level of the kind is applied after the checks.
+pub fn admit(r: &Received, policy: &KindPolicy, max_event_size: u32,
+             fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>) -> Result<Admitted, Reject>;
 ```
 
 The closure is the dedupe map lookup: `core` stays without I/O, and an id the map does not know, or knows without a fingerprint, gets the full check.

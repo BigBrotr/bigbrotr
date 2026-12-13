@@ -1,0 +1,24 @@
+# The cargo-fuzz project of core: outside the workspace, built with the nightly toolchain only
+# (docs/spec/code.md#fuzz). One target per public parser of core; crates/core/tests/fuzzed.rs checks the list.
+[package]
+name = "bigbrotr-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the build flags of cargo-fuzz never reach the product workspace.
+[workspace]
+
+[dependencies]
+bigbrotr-core = { path = ".." }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "event_parse"
+path = "fuzz_targets/event_parse.rs"
+test = false
+doc = false
+bench = false
