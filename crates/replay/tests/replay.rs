@@ -4,6 +4,7 @@
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
 use std::process::Command;
@@ -12,6 +13,9 @@ use std::time::Duration;
 use bigbrotr_core::{Event, EventId};
 use bigbrotr_replay::{Class, Config, Handle, Nip77, Rate, ServedLog, Server, fixtures};
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
+use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
+use proptest::{collection, option, sample};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
 
@@ -94,36 +98,15 @@ fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Runtime::new().unwrap()
 }
 
-/// A fixed-seed generator (splitmix64): the gate sees the same 1,000 filters on every run.
-struct Draw(u64);
-
-impl Draw {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        usize::try_from((z ^ (z >> 31)) % u64::try_from(n).unwrap()).unwrap()
-    }
-
-    fn maybe<T>(&mut self, value: impl FnOnce(&mut Self) -> T) -> Option<T> {
-        (self.below(2) == 0).then(|| value(self))
-    }
-
-    /// Up to `max - 1` values, each one of `pool` or, one time in `pool.len() + 1`, a value no event has.
-    fn list(&mut self, pool: &[[u8; 32]], max: usize) -> Vec<[u8; 32]> {
-        let len = self.below(max);
-        (0..len)
-            .map(|_| {
-                pool.get(self.below(pool.len() + 1))
-                    .copied()
-                    .unwrap_or([0xee; 32])
-            })
-            .collect()
-    }
+/// Up to `max - 1` values, each one of `pool` or, one time in `pool.len() + 1`, a value no event has.
+fn list(pool: &[[u8; 32]], max: usize) -> impl Strategy<Value = Vec<[u8; 32]>> + use<> {
+    let mut values = pool.to_vec();
+    values.push([0xee; 32]);
+    collection::vec(sample::select(values), 0..max)
 }
 
 /// The same filter with its values, for the reference and for the wire.
+#[derive(Clone, Debug)]
 struct RefFilter {
     ids: Option<Vec<[u8; 32]>>,
     authors: Option<Vec<[u8; 32]>>,
@@ -135,24 +118,30 @@ struct RefFilter {
 
 impl RefFilter {
     /// Every field present half of the time; the lists may be empty; the times reach past both ends of the
-    /// corpus.
-    fn draw(d: &mut Draw, ids: &[[u8; 32]], authors: &[[u8; 32]], seconds: usize) -> Self {
+    /// corpus. A field shrinks to absent, a list to fewer values.
+    fn strategy(
+        ids: &[[u8; 32]],
+        authors: &[[u8; 32]],
+        seconds: u64,
+    ) -> impl Strategy<Value = Self> + use<> {
         const KINDS: [u16; 5] = [0, 1, 6, 7, 1111];
-        let second = |d: &mut Draw| {
-            fixtures::SYNTHETIC_BASE - 5 + u64::try_from(d.below(seconds + 10)).unwrap()
-        };
-        RefFilter {
-            ids: d.maybe(|d| d.list(ids, 6)),
-            authors: d.maybe(|d| d.list(authors, 4)),
-            kinds: d.maybe(|d| {
-                (0..d.below(3))
-                    .map(|_| KINDS[d.below(KINDS.len())])
-                    .collect()
-            }),
-            since: d.maybe(second),
-            until: d.maybe(second),
-            limit: d.maybe(|d| d.below(40)),
-        }
+        let second = fixtures::SYNTHETIC_BASE - 5..fixtures::SYNTHETIC_BASE + seconds + 5;
+        (
+            option::of(list(ids, 6)),
+            option::of(list(authors, 4)),
+            option::of(collection::vec(sample::select(KINDS.to_vec()), 0..3)),
+            option::of(second.clone()),
+            option::of(second),
+            option::of(0..40usize),
+        )
+            .prop_map(|(ids, authors, kinds, since, until, limit)| RefFilter {
+                ids,
+                authors,
+                kinds,
+                since,
+                until,
+                limit,
+            })
     }
 
     /// A filter refuses an event when one of its present fields rejects it.
@@ -231,31 +220,53 @@ fn req_returns_each_matching_event_once() {
     let handle = rt
         .block_on(Server::spawn(config(corpus.clone(), 1, Rate::off())))
         .unwrap();
-    let mut ws = connect(&handle, 0);
-    let mut d = Draw(0x0502);
-    let mut sizes = HashSet::new();
-    for case in 0..1000 {
-        let filters: Vec<RefFilter> = (0..=d.below(3))
-            .map(|_| RefFilter::draw(&mut d, &ids, &authors, N))
-            .collect();
+    // One server and one socket for every case, so the closure of the runner borrows them through cells.
+    let ws = RefCell::new(connect(&handle, 0));
+    let sizes = RefCell::new(HashSet::new());
+    let cases = Cell::new(0usize);
+    let filters = collection::vec(
+        RefFilter::strategy(&ids, &authors, u64::try_from(N).unwrap()),
+        1..=3,
+    );
+    // A runner, not the proptest! macro: the body of the macro runs once per case, and one server and one
+    // socket serve every case. source_file keeps the saved failures of code.md#unit.
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: 1000,
+        source_file: Some(file!()),
+        ..ProptestConfig::default()
+    });
+    let result = runner.run(&filters, |filters| {
+        let case = cases.get();
+        cases.set(case + 1);
         let json: Vec<Value> = filters.iter().map(RefFilter::to_json).collect();
         let sub = format!("s{case}");
+        let mut ws = ws.borrow_mut();
         let got = req(&mut ws, &sub, &json);
         send(&mut ws, &json!(["CLOSE", sub]));
-        assert_eq!(got, reference(&corpus, &filters), "REQ {json:?}");
-        sizes.insert(got.len());
+        prop_assert_eq!(&got, &reference(&corpus, &filters), "REQ {:?}", json);
+        sizes.borrow_mut().insert(got.len());
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("{e}");
     }
     // The cases reach empty, small and large answers, so the order and the limits are tested.
+    let sizes = sizes.into_inner();
     assert!(
         sizes.contains(&0) && sizes.iter().any(|&n| n > 50),
         "{sizes:?}"
     );
-    // One socket keeps the order: once this answer is in, the server has read the last CLOSE.
+    // One socket keeps the order: once this answer is in, the server has read the last CLOSE. The runner
+    // also replays saved failures, so the count of cases is read, not assumed.
+    let mut ws = ws.into_inner();
     assert!(req(&mut ws, "last", &[json!({"limit": 0})]).is_empty());
     let counters = handle.counters(0);
+    let cases = cases.get();
+    assert!(cases >= 1000, "{cases}");
+    let closes = u64::try_from(cases).unwrap();
     assert_eq!(
         (counters.reqs.len(), counters.eoses, counters.closes),
-        (1001, 1001, 1000)
+        (cases + 1, closes + 1, closes)
     );
 }
 
