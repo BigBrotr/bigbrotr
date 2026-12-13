@@ -7,9 +7,10 @@
 #   docs/spec/cli.md#backup);
 # - BACKUP.json is complete: it names every active partition (`partition` is the partition_id, `all` with no
 #   PARTITION BY) of every bigbrotr table of staging, listed before the backup, less the tables a backup does not copy
-#   (the locators `id_index`, `tags`, `by_time`, `by_author`, `by_arrival`, and `relay_latest`, `relay_health_day`,
-#   `derived_state`: neither record nor statistics tables, docs/spec/deploy.md#backup), and every PostgreSQL table of
-#   the user schemas;
+#   (the locators `id_index`, `tags`, `by_time`, `by_author`, `by_arrival`; `relay_latest`, `relay_health_day`,
+#   `derived_state`: neither record nor statistics tables; the working tables `prune_keys`, `day_pairs`, `day_events`,
+#   `day_new`, `absence_pairs`, `follows_next` and the ledger `schema_migrations`: not copied as pieces,
+#   docs/spec/deploy.md#backup), and every PostgreSQL table of the user schemas but its ledger `schema_migrations`;
 # - `restore --json` exits 0 and prints bigbrotr.restore/1 with `orphans_removed` (docs/spec/cli.md#backup);
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
 #   restored rows (count() of that partition, before any role starts); the ClickHouse identity copies `relays` and
@@ -113,16 +114,19 @@ masked() {  # the active parts of staging with a lightweight delete: their hidde
 }
 masked "before the backup"
 # What the backup must hold (docs/spec/deploy.md#backup): every active partition of every bigbrotr table on staging,
-# less the tables a backup does not copy (the locators, and the derived tables that are neither record nor
-# statistics), and every PostgreSQL table of the user schemas. Listed before the backup: a 7-day run prunes nothing.
-NOT_COPIED="'id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_latest', 'relay_health_day', 'derived_state'"
+# less the tables a backup does not copy as pieces (the locators; the derived tables that are neither record nor
+# statistics; the working tables and the migration ledger schema_migrations, whose highest version is in `schema` of
+# BACKUP.json), and every PostgreSQL table of the user schemas but its ledger schema_migrations. Listed before the
+# backup: a 7-day run prunes nothing.
+NOT_COPIED="'id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_latest', 'relay_health_day', 'derived_state',
+            'prune_keys', 'day_pairs', 'day_events', 'day_new', 'absence_pairs', 'follows_next', 'schema_migrations'"
 mkdir -p "$ACC_WORK"
 need_parts="$ACC_WORK/restore-v1.0.need-parts"; need_pg="$ACC_WORK/restore-v1.0.need-pg"
 ch "$STAGING" "SELECT DISTINCT table, partition_id FROM system.parts WHERE database = 'bigbrotr' AND active
                AND table NOT IN ($NOT_COPIED) ORDER BY 1, 2 FORMAT TSV" > "$need_parts" \
   || fail "the active partitions of staging cannot be listed"
 grep -q . "$need_parts" || fail "staging has no active partition"
-pg "$STAGING" "SELECT relname FROM pg_stat_user_tables ORDER BY 1" > "$need_pg" || fail "the PostgreSQL tables of staging cannot be listed"
+pg "$STAGING" "SELECT relname FROM pg_stat_user_tables WHERE relname != 'schema_migrations' ORDER BY 1" > "$need_pg" || fail "the PostgreSQL tables of staging cannot be listed"
 tag="drill-$(date -u +%Y%m%dT%H%M)"
 run_out=$(sbb backup run --tag "$tag" --json) || fail "backup run on staging failed"
 masked "after the backup"

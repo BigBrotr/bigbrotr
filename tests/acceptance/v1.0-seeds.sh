@@ -47,6 +47,7 @@ RANGES=$tmp/cdn-ranges.txt
 [ "$(git cat-file -t "$c:gates/seeds" 2> /dev/null)" = tree ] || fail "no gates/seeds/ in $c: the refresh tool does not exist yet"
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: the 7-day run of row 2 (v1.0-run7d.sh) has not run"
 run_start=$(($(cat "$RUN_LOG/RUN_START") / 1000))
+run_commit "$RUN_LOG"   # the 7-day run counts for the commit under test (docs/EXIT.md#runs)
 echo "files of $c"
 
 # Dates and the window.

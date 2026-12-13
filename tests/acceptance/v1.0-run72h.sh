@@ -24,8 +24,9 @@
 #   slash); they hold at least 5 software families of tests/acceptance/data/families.tsv; at least 5 of them had an
 #   `ok` `neg` session since RUN_START (NIP-77 relays, from the run's own record), strfry and at least one other family
 #   among them;
-# - span >= 259200 s (72 h) and relays with sightings >= 180, since RUN_START; every invariant of doctor/1 is 0, from
-#   `doctor --full --json` (it sweeps every partition again; plain doctor reads the stored day results, cli.md#doctor);
+# - span >= 259200 s (72 h) since RUN_START, and relays with sightings >= 180 in [RUN_START, RUN_START + 72 h); every
+#   invariant of doctor/1 is 0, from `doctor --full --json` (it sweeps every partition again; plain doctor reads the
+#   stored day results, cli.md#doctor);
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample, one each minute from
 #   RUN_START to the end of the run;
 # - oom_kill 0 for collect and clickhouse (no_oom: cgroup memory.events, docker `oom` events, the same container and
@@ -35,8 +36,8 @@
 #   oom_kill count, the same container and the same RestartCount still catch every OOM kill;
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (hours 1 and 2 are the warm-up);
 # - the live oracle of the sampled hour as v0.1 row 2: its log started at or after RUN_START; each relay it listened to
-#   (the first 4 of config/tracer-relays.txt) is in the [collect] relays list; 0 missing, 0 found only by another
-#   method, covered >= 90%;
+#   (the first 4 of config/tracer-relays.txt; done.relays holds 4) is in the [collect] relays list; 0 missing, 0 found
+#   only by another method, covered >= 90%;
 # - no InsertRejected (no_insert_rejected: system.query_log and alert_state);
 # - each HistoryCreditZero is printed with the `status --why credit` text taken when it started; when alert_state shows
 #   that it fired since RUN_START, that text must exist. Limit: alert_state keeps one row per alert, so a script cannot
@@ -169,14 +170,16 @@ check "$n_neg" ">=" 5 "relays of the run with an ok neg session (NIP-77)"
 check "$n_strfry" ">=" 1 "strfry relays among the NIP-77 relays"
 check "$n_other" ">=" 1 "NIP-77 relays of a family other than strfry"
 
-ch "$DIR" "SELECT relay, toUnixTimestamp64Milli(min(fs)), toUnixTimestamp64Milli(max(fs))
+# Per relay: first and last sighting since RUN_START, and the sightings inside the run (before RUN_START + RUN_S):
+# the relays are counted inside the run; the span may reach past its end (a later sighting still shows collect ran).
+ch "$DIR" "SELECT relay, toUnixTimestamp64Milli(min(fs)), toUnixTimestamp64Milli(max(fs)), countIf(fs < $S + INTERVAL $RUN_S SECOND)
   FROM (SELECT relay, min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0
         GROUP BY created_at, id, relay, method HAVING fs >= $S) GROUP BY relay FORMAT TSV" > "$RUN_LOG/sightings-relays.tsv" \
   || fail "the sightings since RUN_START cannot be read"
-relays=$(grep -c . "$RUN_LOG/sightings-relays.tsv" || true)
+relays=$(awk -F '\t' '$4 > 0' "$RUN_LOG/sightings-relays.tsv" | grep -c . || true)
 span=$(awk 'NR == 1 { a = $2; b = $3 } { if ($2 < a) a = $2; if ($3 > b) b = $3 } END { printf "%d", NR ? (b - a) / 1000 : 0 }' "$RUN_LOG/sightings-relays.tsv")
-echo "since RUN_START: relays with sightings $relays, span $span s"
-check "$relays" ">=" 180 "relays with sightings since RUN_START"
+echo "since RUN_START: relays with sightings in the run $relays, span $span s"
+check "$relays" ">=" 180 "relays with sightings since RUN_START, inside the run"
 check "$span" ">=" "$RUN_S" "span of the sightings since RUN_START, s"
 bb "$DIR" doctor --full --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 
@@ -206,6 +209,7 @@ check "${os:-none}" ">=" "$start" "start of the live oracle log (Unix ms), again
 out=$(jq -r '.relays[]' "$RUN_LOG/oracle/done" | tr '[:upper:]' '[:lower:]' | sed 's:/*$::' | grep -vxF -f "$RUN_LOG/run-relays.txt" | head -n 1) || true
 [ -z "$out" ] || fail "the live oracle listened to $out, which is not in the [collect] relays of $TOML: put the first 4 lines of config/tracer-relays.txt in the list"
 
+check "$(jq '.relays | length' "$RUN_LOG/oracle/done" 2> /dev/null || echo none)" == 4 "relays the live oracle listened to"
 oracle_ch check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540 || fail "the live oracle of the sampled hour"
 
 no_insert_rejected "$RUN_LOG" "$DIR"

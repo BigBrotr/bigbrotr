@@ -8,6 +8,8 @@
 #                                               writes RUN_START (Unix ms) into that folder
 #   sh tests/acceptance/v1.0-upgrade.sh         the check, at least 24 h (86,400 s) after RUN_START
 # The check:
+# 0. 24 h of collect: the sightings of this installation (src 0) first seen since RUN_START span at least 86,400 s less
+#    300 s of slack, by the script's own SQL;
 # 1. collect and census stop and stay stopped (a compose.override.yaml puts them in a profile that is never turned on);
 #    a backup (`backup run`); the cut is `epoch.ins` of its BACKUP.json;
 # 2. the documented upgrade to the candidate build (CI artefact `candidate` of the commit under test,
@@ -64,6 +66,12 @@ echo "$IMAGE" | grep -q '@sha256:[0-9a-f]\{64\}$' || acc_fail "the candidate ima
 echo "$ACC_NAME: $PREV_TAG ($old) -> candidate $new, $IMAGE (commit $(sha))"
 ACC_DIRS=$a
 trap down_all EXIT
+
+# 0. 24 h of collect, from the record: the time since RUN_START alone does not show that collect ran.
+span=$(ch "$a" "SELECT intDiv(toUnixTimestamp64Milli(max(first_seen)) - toUnixTimestamp64Milli(min(first_seen)), 1000)
+                FROM bigbrotr.sightings WHERE src = 0 AND first_seen >= fromUnixTimestamp64Milli(toInt64($(cat "$a/RUN_START")))") \
+  || acc_fail "the sightings since RUN_START cannot be read"
+check "$span" ">=" $((COLLECT_S - 300)) "span of the sightings (src 0) since RUN_START, s: 24 h of collect less 300 s"
 
 # 1. collect and census held; a backup; the cut.
 (cd "$a" && docker compose stop collect census > /dev/null 2>&1) || acc_fail "cannot stop collect and census"

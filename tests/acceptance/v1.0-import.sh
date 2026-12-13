@@ -6,12 +6,16 @@
 # Compose project); the export folder lies inside it, at /work/staging/import/size-export, because the `cli` container
 # sees only the install folder (docs/spec/cli.md#import). Two modes:
 #   sh tests/acceptance/v1.0-import.sh start   runs the import, under tmux or systemd-run: checks that the installation
-#                                              holds no event and runs no collect, writes the start and end time and
-#                                              the exit code of `./bigbrotr import export size-export` into the run
-#                                              folder /work/staging/run-import, and every 60 s "<unix s> <bytes>" of
-#                                              its data folder to disk.tsv
+#                                              holds no event and runs no collect, writes RUN_COMMIT (the label
+#                                              org.opencontainers.image.revision of the BigBrotr image that
+#                                              $INSTALL/compose.yaml pins: the build that imports), the start and end
+#                                              time and the exit code of `./bigbrotr import export size-export` into
+#                                              the run folder /work/staging/run-import, and every 60 s
+#                                              "<unix s> <bytes>" of its data folder to disk.tsv
 #   sh tests/acceptance/v1.0-import.sh         the check, after the import
 # Pass values:
+# - the import ran on the code of the commit under test (docs/EXIT.md#v1.0, #early-proofs): RUN_COMMIT is that commit,
+#   or an ancestor of it with no change in the build paths (ACC_BUILD_PATHS of lib.sh) since;
 # - the data set holds at least 1,000,000,000 events (start value): `tables.events.rows` of MANIFEST.json
 #   (docs/spec/data.md#export);
 # - the reference analyses A01 to A08 give in ClickHouse the numbers that DuckDB gives on the export folder with its
@@ -27,8 +31,7 @@
 # - reported: the events of each part of the data set (part 2: events with a sighting on a pseudo relay import:...,
 #   from DuckDB on the folder; part 1: the rest), the size of S, the import time and the peak disk (the largest growth
 #   of the data folder over its size before the import).
-# Long proofs may count early (docs/EXIT.md#early-proofs): the script prints the image of the build that imported and
-# the commit that wrote the export.
+# The script prints the image and the commit of the build that imported and the commit that wrote the export.
 # Tools: docker compose, duckdb, jq.
 set -eu
 ACC_NAME=v1.0-import
@@ -44,12 +47,19 @@ fail() { acc_fail "$@"; }
 [ -s "$EXPORT/MANIFEST.json" ] || fail "no $EXPORT/MANIFEST.json: the export folder of the size data set does not exist yet"
 EXPORT=$(cd "$EXPORT" && pwd)
 RUN_LOG=$(mkdir -p "$RUN_LOG" && cd "$RUN_LOG" && pwd)
+repo=$(pwd)
+under=$(sha) || exit 1
 cd "$INSTALL"
 data=$(sed -n 's/^BIGBROTR_DATA=//p' .env | tail -n 1)
 
 if [ "${1:-}" = start ]; then
   [ "$(ch "$INSTALL" "SELECT count() FROM bigbrotr.events")" = 0 ] || fail "the installation at $INSTALL holds events: the row needs an empty installation"
   ! docker compose ps --services --status running | grep -qx collect || fail "collect runs at $INSTALL: stop it, so the counts compare with the manifest"
+  img=$(sed -n 's/^ *image: *\([^ #]*bigbrotr[^ #]*\).*/\1/p' compose.yaml | grep -v -e clickhouse -e postgres -e replay | head -n 1)
+  [ -n "$img" ] || fail "$INSTALL/compose.yaml names no BigBrotr image"
+  rc=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$img" 2> /dev/null) || rc=""
+  echo "$rc" | grep -qxE '[0-9a-f]{40}' || fail "the image $img is not on this host or has no commit in its label org.opencontainers.image.revision"
+  echo "$rc" > "$RUN_LOG/RUN_COMMIT"; echo "$img" > "$RUN_LOG/RUN_IMAGE"
   date +%s > "$RUN_LOG/import.start"
   ./bigbrotr import export size-export > "$RUN_LOG/import.out" 2>&1 &
   pid=$!
@@ -61,7 +71,18 @@ if [ "${1:-}" = start ]; then
 fi
 
 test -s "$RUN_LOG/import.end" || fail "no $RUN_LOG/import.end: run the start mode, which imports the folder"
-echo "$name: build $(./bigbrotr --version 2> /dev/null | head -n 1);" \
+# The build that imported: the rule of v1.0-restore.sh, an ancestor of the commit under test with no change in the
+# build paths since.
+rc=$(cat "$RUN_LOG/RUN_COMMIT" 2> /dev/null) || rc=""
+echo "$rc" | grep -qxE '[0-9a-f]{40}' || fail "no RUN_COMMIT in $RUN_LOG: the start mode did not record the build that imports"
+if [ "$rc" != "$under" ]; then
+  git -C "$repo" merge-base --is-ancestor "$rc" "$under" 2> /dev/null \
+    || fail "the import ran on the build of $rc, not the commit under test $under or an ancestor of it"
+  # shellcheck disable=SC2086 # the paths are words
+  changed=$(git -C "$repo" diff --name-only "$rc" "$under" -- $ACC_BUILD_PATHS | head -n 3 | tr '\n' ' ')
+  [ -z "$changed" ] || fail "the import ran on the build of $rc; the build paths changed since, up to $under ($changed): import again"
+fi
+echo "$name: import build $(cat "$RUN_LOG/RUN_IMAGE" 2> /dev/null || echo unknown), commit $rc (commit under test $under);" \
   "export written by $(jq -r '.software | "\(.version) (\(.commit))"' "$EXPORT/MANIFEST.json"); import exit $(cat "$RUN_LOG/import.exit")"
 
 check "$(cat "$RUN_LOG/import.exit")" == 0 "exit code of ./bigbrotr import export size-export"

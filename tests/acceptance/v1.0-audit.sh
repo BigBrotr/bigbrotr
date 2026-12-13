@@ -11,9 +11,10 @@
 #   that started at or after RUN_START and ended within 604,800 s of it; an audit session is a `neg` session with
 #   `compared` > 0, as docs/spec/statistics.md#relay-removal-month counts it; collect.md#audit does not say that a
 #   session with an empty local set (`compared` = 0) is a finished audit, so such a relay is not counted as audited;
-# - less than 1% of the ids of the reference list are missing from `events` (start value). The list is cut to the
-#   window of the row, the 7 days of the run: ids whose created_at is in [RUN_START, RUN_START + 604,800 s); the same
-#   bound reads `events`; the script prints how many ids of the dumps the cut leaves out (a monthly dump holds other
+# - less than 1% of the ids of the reference list are missing from the record (start value): an id is there when this
+#   installation saw it, a sighting with src 0 (an imported row is not a fetch). The list is cut to the window of the
+#   row, the 7 days of the run: ids whose created_at is in [RUN_START, RUN_START + 604,800 s); the same bound reads
+#   `sightings`; the script prints how many ids of the dumps the cut leaves out (a monthly dump holds other
 #   days). Events that no installation stores are left out, as oracle.py check-live does
 #   (docs/spec/collect.md#verification): an ephemeral kind (20000-29999) and an id that is not 64 lower-case hex digits
 #   (by jq); and, among the missing ids, a wrong id or signature or an event over max_event_size on its canonical
@@ -41,6 +42,7 @@ fail() { acc_fail "$@"; }
 
 test -s "$RUN_LOG/RUN_START" || fail "no $RUN_LOG/RUN_START: the 7-day run of row 2 (v1.0-run7d.sh) has not run"
 start=$(cat "$RUN_LOG/RUN_START")
+run_commit "$RUN_LOG"   # the 7-day run counts for the commit under test (docs/EXIT.md#runs)
 S="fromUnixTimestamp64Milli(toInt64($start))"
 sch --query "SELECT count() FROM system.tables WHERE database = 'bigbrotr' AND name = 'transitions'" < /dev/null 2> /dev/null | grep -qx 1 \
   || fail "no table bigbrotr.transitions on the staging stack: the audit (v0.5) does not run there"
@@ -72,7 +74,8 @@ dumps() {  # every event line of the dumps
   done
 }
 IN_W="created_at >= $w0 AND created_at < $w1"
-NOT_STORED="toFixedString(unhex(id), 32) NOT IN (SELECT id FROM bigbrotr.events WHERE $IN_W)"
+# Missing: no sighting of this installation (src 0), so an imported row does not count as fetched.
+NOT_STORED="(created_at, toFixedString(unhex(id), 32)) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE src = 0 AND $IN_W)"
 # One row "agg <ids in the window> <ids outside> <whole days covered> <missing>", then one row "miss <id>" per missing id.
 dumps | jq -r 'select(.id | type == "string" and test("^[0-9a-f]{64}$")) | select(.kind < 20000 or .kind > 29999)
                | [.id, .created_at] | @tsv' \

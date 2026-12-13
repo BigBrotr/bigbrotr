@@ -33,8 +33,8 @@
 #   harness (tests/load, gates) or a workflow is not the build;
 # - the setup: every relay of the registry, so `[collect] relays` of the staging bigbrotr.toml is "discovered" (or
 #   absent: the default, docs/spec/config.md);
-# - span >= 604800 s (the 7 days of the run); the relays with sightings since RUN_START that are `active` now are at
-#   least 90% of the `active` relays of the registry; every invariant of doctor/1 is 0, from `doctor --full --json` (it
+# - span >= 604800 s (the 7 days of the run); the relays with sightings in the run ([RUN_START, RUN_START + 7 days))
+#   that are `active` now are at least 90% of the `active` relays of the registry; every invariant of doctor/1 is 0, from `doctor --full --json` (it
 #   sweeps every partition again; plain doctor reads the stored day results, docs/spec/cli.md#doctor);
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample, one each minute from
 #   RUN_START to the end of the run;
@@ -43,8 +43,8 @@
 #   256), so over a long run the docker `oom` events clause of no_oom covers only about the last hour; the cgroup
 #   oom_kill count, the same container and the same RestartCount still catch every OOM kill;
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3, and mean of day 7 <= 1.1 x mean of day 2;
-# - the live oracle on 5 relays for the last 24 h as v0.1 row 2: its log started at or after RUN_START + 6 days, ran
-#   >= 86340 s, 0 missing, 0 found only by another method, covered >= 90%;
+# - the live oracle on 5 relays (done.relays holds 5) for the last 24 h as v0.1 row 2: its log started at or after
+#   RUN_START + 6 days, ran >= 86340 s, 0 missing, 0 found only by another method, covered >= 90%;
 # - each HistoryCreditZero printed with the `status --why credit` text (the text must exist when alert_state shows that
 #   it fired since RUN_START); each fired alert printed with its `fix` from the minute samples, and each alert that
 #   alert_state shows as fired since RUN_START but no sample caught, with its documentation anchor (its cause goes into
@@ -257,14 +257,16 @@ S="fromUnixTimestamp64Milli(toInt64($start))"
 ST="to_timestamp($start / 1000.0)"
 
 # --- Row 2 -----------------------------------------------------------------------------------------------------------
-ch "$DIR" "SELECT relay, toUnixTimestamp64Milli(min(fs)), toUnixTimestamp64Milli(max(fs))
+# Per relay: first and last sighting since RUN_START, and the sightings inside the run (before RUN_START + RUN_S):
+# the relays are counted inside the run; the span may reach past its end (a later sighting still shows collect ran).
+ch "$DIR" "SELECT relay, toUnixTimestamp64Milli(min(fs)), toUnixTimestamp64Milli(max(fs)), countIf(fs < $S + INTERVAL $RUN_S SECOND)
   FROM (SELECT relay, min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0
         GROUP BY created_at, id, relay, method HAVING fs >= $S) GROUP BY relay FORMAT TSV" > "$RUN_LOG/sightings-relays.tsv" \
   || fail "the sightings since RUN_START cannot be read"
 span=$(awk 'NR == 1 { a = $2; b = $3 } { if ($2 < a) a = $2; if ($3 > b) b = $3 } END { printf "%d", NR ? (b - a) / 1000 : 0 }' "$RUN_LOG/sightings-relays.tsv")
 pg "$DIR" "SELECT id FROM relay WHERE state = 'active'" | sort > "$RUN_LOG/active.txt" || fail "the registry cannot be read"
 active=$(grep -c . "$RUN_LOG/active.txt" || true)
-relays=$(cut -f1 "$RUN_LOG/sightings-relays.tsv" | sort | comm -12 - "$RUN_LOG/active.txt" | grep -c . || true)
+relays=$(awk -F '\t' '$4 > 0 { print $1 }' "$RUN_LOG/sightings-relays.tsv" | sort | comm -12 - "$RUN_LOG/active.txt" | grep -c . || true)
 echo "since RUN_START: $relays of the $active active relays have sightings; span $span s"
 check "$active" ">" 0 "active relays of the registry"
 check "$((relays * 1000 / active))" ">=" 900 "active relays with sightings since RUN_START, per mille of the active relays"
@@ -298,6 +300,7 @@ awk -v day=$DAY '$2 ~ /^[0-9]+$/ { n++; t[n] = $1; m[n] = $2; if (n == 1) t0 = $
 
 os=$(jq -r '.start_ms // empty' "$RUN_LOG/oracle/done" 2> /dev/null || true)
 check "${os:-none}" ">=" $((start + 6 * DAY * 1000 - 1000)) "start of the live oracle log (Unix ms), against RUN_START + 6 days: the last 24 h of the run"
+check "$(jq '.relays | length' "$RUN_LOG/oracle/done" 2> /dev/null || echo none)" == 5 "relays the live oracle listened to"
 oracle_ch check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds $((DAY - 60)) || fail "the live oracle of the last 24 h"
 
 no_insert_rejected "$RUN_LOG" "$DIR"
