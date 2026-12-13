@@ -107,12 +107,15 @@ Every request through the core has a budget: rows to read, time, memory. The cor
 
 | Caller | ClickHouse user | max_rows_to_read | max_time | max_memory | Queries at once | Queue in `serve` |
 |---|---|---|---|---|---|---|
-| operator: CLI reads, SQL, requests with a token | `reader` | 200 M rows (start value) | 10 s (start value) | 2 GB (start value) | 16 (start value) | 64 (start value) |
+| operator: CLI reads of a resource, requests with a token | `reader` | 200 M rows (start value) | 10 s (start value) | 2 GB (start value) | 16 (start value) | 64 (start value) |
+| operator: SQL (`bigbrotr sql`, any ClickHouse client) | `reader` | no limit | 600 s; a session may set up to 3,600 s | 4 GB | the same 16 | — |
 | anonymous request in `public` mode | `reader_public` | 20 M rows (start value) | 5 s (start value) | 1 GB (start value) | 8 (start value) | 64 (start value) |
 
 The two users have separate query limits in ClickHouse and separate queues in `serve` ([The reader users](#sql-limits)). So anonymous traffic can fill only its own slots: an operator request, `bigbrotr event` and `bigbrotr sql` never wait behind it. A request that finds its queue full, or that ClickHouse refuses for too many queries of its user, gets `503 busy` with `Retry-After`.
 
 On top of the per-address quota of [Access](#access), `serve` counts the rows read by all anonymous requests together and refuses new anonymous requests with `429 rate-limited` above 2 G rows per minute (start value). So many client addresses (for example the 65,536 /64 networks of one IPv6 /48) cannot together take more than this share.
+
+SQL has no budget per request: the core sends no setting for `bigbrotr sql`, and the limits are the ones of the profile `bb_reader` ([The reader users](#sql-limits)). SQL is the path of a research scan, which is over the budget of a resource read by design. At full density (one month of 433 M events and 10 G sightings, measured): `bb.event` for one month, all kinds, 21.3 s; `bb.sighting` for one month, 254 s; one day of sightings with `FINAL`, 85 ms on one part and 2.5 s on 10 parts or more. A resource read that would scan that much gets `422 query-too-broad`; SQL and the export are the paths for it.
 
 The budgets are tuned with the read-load and public-load tests ([code.md](code.md#load-test)).
 
