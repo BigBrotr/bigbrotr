@@ -12,6 +12,8 @@ use std::ops::Range;
 use bigbrotr_core::EventId;
 use bigbrotr_net::neg::{Client, ClientMsg, MESSAGE_MAX, NegError, RelayMsg, Step};
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
+use proptest::collection;
+use proptest::prelude::*;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -101,46 +103,48 @@ fn reconcile(
 /// inside one second; some local ids lie outside the window or at 2^64 − 1, and the relay holds only ids inside it.
 type Case = (Range<u64>, Vec<(u64, [u8; 32])>, Vec<(u64, [u8; 32])>);
 
-fn case(seed: u64) -> Case {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let start = rng.random_range(0..1_000u64);
-    let end = if rng.random_bool(0.2) {
-        u64::MAX
-    } else {
-        start + rng.random_range(1..400)
-    };
-    let n = if rng.random_bool(0.3) {
-        rng.random_range(0..4_000)
-    } else {
-        rng.random_range(0..200)
-    };
-    let (mut local, mut remote) = (Vec::new(), Vec::new());
-    for _ in 0..n {
-        let at = if rng.random_bool(0.05) {
-            u64::MAX
-        } else {
-            start.saturating_sub(5) + rng.random_range(0..(end - start).min(400) + 10)
-        };
-        let item = (at, rng.random::<[u8; 32]>());
-        let side = rng.random_range(0..3);
-        if side != 1 {
-            local.push(item);
-        }
-        if side != 0 && (start..end).contains(&at) {
-            remote.push(item);
-        }
-    }
-    (start..end, local, remote)
+/// Each id is local only, both, or remote only (side 0, 1, 2); a remote id outside the window is dropped. The sets
+/// shrink to fewer ids and the window to a shorter one.
+fn case() -> impl Strategy<Value = Case> {
+    let len = prop_oneof![1 => Just(None), 4 => (1..400u64).prop_map(Some)];
+    (0..1_000u64, len)
+        .prop_flat_map(|(start, len)| {
+            let end = len.map_or(u64::MAX, |len| start + len);
+            let first = start.saturating_sub(5);
+            let at = prop_oneof![
+                1 => Just(u64::MAX),
+                19 => (0..(end - start).min(400) + 10).prop_map(move |o| first + o),
+            ];
+            let item = (at, any::<[u8; 32]>(), 0..3u8);
+            let items = prop_oneof![
+                7 => collection::vec(item.clone(), 0..200),
+                3 => collection::vec(item, 0..4_000),
+            ];
+            (Just(start..end), items)
+        })
+        .prop_map(|(window, items)| {
+            let (mut local, mut remote) = (Vec::new(), Vec::new());
+            for (at, id, side) in items {
+                if side != 2 {
+                    local.push((at, id));
+                }
+                if side != 0 && window.contains(&at) {
+                    remote.push((at, id));
+                }
+            }
+            (window, local, remote)
+        })
 }
 
-/// `lists_equal_set_difference` of #580, over 256 seeded cases. Leftover #1027 puts it under proptest (lock `deps`).
-#[test]
-fn lists_equal_set_difference() {
-    for seed in 0..256 {
-        let (window, local, remote) = case(seed);
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// `lists_equal_set_difference` of #580.
+    #[test]
+    fn lists_equal_set_difference((window, local, remote) in case()) {
         let inside: BTreeSet<(u64, [u8; 32])> = local
             .iter()
-            .filter(|(at, _)| *at >= window.start && *at < window.end)
+            .filter(|(at, _)| window.contains(at))
             .copied()
             .collect();
         let relay: BTreeSet<(u64, [u8; 32])> = remote.iter().copied().collect();
@@ -157,11 +161,7 @@ fn lists_equal_set_difference() {
         let remote_ids = u64::try_from(relay.len()).unwrap();
         for frame in [4_096, 500_000] {
             let got = reconcile(window.clone(), &local, &remote, frame);
-            assert_eq!(
-                got,
-                (need.clone(), have.clone(), remote_ids),
-                "seed {seed}, frame {frame}"
-            );
+            prop_assert_eq!(got, (need.clone(), have.clone(), remote_ids), "frame {}", frame);
         }
     }
 }
