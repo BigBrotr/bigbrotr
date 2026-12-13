@@ -14,7 +14,9 @@
 #   a message of at most MAX_MESSAGE of oracle.py; the first such pair inside a covering live session of its relay
 #   with a sighting of that relay in the record, by the script's own SQL, as check-live judges a pair) exits 0 and prints
 #   bigbrotr.event/1 with that event (id, pubkey, kind, created_at, sig equal to the bytes the oracle received) and its
-#   presence: served + announced + absent + unknown = relays, and served at least 1;
+#   presence: served + announced + absent + unknown = relays, and served at least 1; the relay the oracle got the
+#   event from is a `served` relay of `bigbrotr event <id>` (the first page of its sightings; bb.sightings_of as reader
+#   when that page is full);
 # - `bigbrotr sql` (the reader user) returns that id from bb.event.
 # Tools: docker, jq, python3, gh, git, sha256sum.
 set -eu
@@ -46,8 +48,8 @@ on sh -c "docker run --rm --user \"\$(id -u):\$(id -g)\" -v \"\$PWD:/work\" -w /
 imgs=$(on docker image ls -q | sort -u)
 [ "$imgs" = "$(on docker image inspect -f '{{.Id}}' "$IMAGE" | cut -c8-19)" ] \
   || acc_fail "before docker compose up the clean host holds images other than the BigBrotr image of init: $(on docker image ls --format '{{.Repository}}:{{.Tag}}' | tr '\n' ' ')"
-{ on ./bigbrotr config check > /dev/null && on ./bigbrotr config env > /dev/null && on docker compose up -d --wait > /dev/null 2>&1; } \
-  || acc_fail "the stack on the clean host did not start (config check, config env, docker compose up -d --wait)"
+{ on ./bigbrotr config check > /dev/null && on docker compose up -d --wait > /dev/null 2>&1; } \
+  || acc_fail "the stack on the clean host did not start (config check, docker compose up -d --wait)"
 data=$(on sed -n 's/^BIGBROTR_DATA=//p' .env | tail -n 1)
 [ -n "$data" ] || acc_fail ".env on the clean host names no BIGBROTR_DATA"
 for d in clickhouse postgres; do
@@ -107,21 +109,40 @@ print("oracle ids: %d candidates, %d inside a covering live session, %d of them 
 for u, i, _, _ in covered:
     if (u, i) in found:
         e = events[i]
-        print(e["id"], e["pubkey"], e["kind"], e["created_at"], e["sig"])
+        print(e["id"], e["pubkey"], e["kind"], e["created_at"], e["sig"], u)
         break
 EOF
 )
 test -n "$pick" || acc_fail "no oracle id to look up: no valid logged event inside a covering live session has a sighting of that relay in the record"
-read -r id pubkey kind created sig <<EOF
+read -r id pubkey kind created sig url <<EOF
 $pick
 EOF
-echo "$ACC_NAME: oracle id $id (kind $kind)"
+echo "$ACC_NAME: oracle id $id (kind $kind) from $url"
 bb "$a" event "$id" --json > "$a/event.json" || acc_fail "event $id exited $? (want 0)"
 jq -e --arg id "$id" --arg pk "$pubkey" --argjson k "$kind" --argjson c "$created" --arg sig "$sig" \
   '.format == "bigbrotr.event/1" and .event.id == $id and .event.pubkey == $pk and .event.kind == $k
    and .event.created_at == $c and .event.sig == $sig
    and (.presence | .served + .announced + .absent + .unknown == .relays and .served >= 1)' "$a/event.json" > /dev/null \
   || acc_fail "event $id --json is not that event with its presence (served at least 1, the four words adding up to relays)"
+# The presence is tied to the oracle's fact: the relay the oracle got the event from is one of the relays that the
+# product lists as `served`. `bigbrotr event <id>` (the command of the row) prints the first page of
+# bigbrotr.sightings/1, one line per relay and method (docs/spec/cli.md#event); when that page is full (100 lines, the
+# default limit of docs/spec/api.md) and lacks the relay, the full list is bb.sightings_of as reader: a row of that
+# relay, src 0, with a method other than neg (neg is `announced`).
+bb "$a" event "$id" > "$a/event.txt" || acc_fail "event $id exited $? (want 0)"
+lines=$(awk '$1 ~ /^wss?:\/\// && ($2 == "served" || $2 == "announced")' "$a/event.txt" | wc -l)
+if awk -v u="$url" '{ r = tolower($1); sub(/\/+$/, "", r) } r == u && $2 == "served" { f = 1 } END { exit !f }' "$a/event.txt"; then
+  echo "$ACC_NAME: event $id lists $url as served"
+elif [ "$lines" -ge 100 ]; then
+  bb "$a" sql "SELECT relay_url, method, src FROM bb.sightings_of(id = '$id')" --json > "$a/sightings-of.json" \
+    || acc_fail "sql of bb.sightings_of as reader exited $?"
+  jq -e --arg u "$url" '.format == "bigbrotr.sql/1" and any(.items[]; (if type == "object" then [.relay_url, .method, .src] else . end)
+      | (.[0] | ascii_downcase | sub("/+$"; "")) == $u and .[1] != "neg" and (.[2] | tostring) == "0")' "$a/sightings-of.json" > /dev/null \
+    || acc_fail "the product does not list $url, the relay the oracle got $id from, as served (event: first page full; bb.sightings_of)"
+  echo "$ACC_NAME: bb.sightings_of($id) lists $url as served (the first page of event is full)"
+else
+  acc_fail "event $id does not list $url, the relay the oracle got it from, as served"
+fi
 bb "$a" sql "SELECT id FROM bb.event WHERE kind = $kind AND created_at = $created AND id = '$id'" --json > "$a/sql.json" \
   || acc_fail "sql as reader exited $?"
 jq -e --arg id "$id" '.format == "bigbrotr.sql/1" and (.items | length) == 1

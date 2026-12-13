@@ -1,8 +1,10 @@
 #!/bin/sh
 # v0.3 exit, row 12 of docs/EXIT.md#v0.3: load test rows 6 and 7 (docs/spec/flow.md#load-test), on the replay server.
 # Pass values, docs/EXIT.md#load-test, from the measures of docs/spec/code.md#load-report:
-# - row 6, `id_index` rebuild at 10 x live: live p95 <= 5 s (`live_p95_s`);
-# - row 7, ClickHouse data on an 8 GiB volume: credit 0 within 2 ticks (`credit_zero_ticks` <= 2); the guard closes
+# - row 6, `id_index` rebuild at 10 x live: the setup, the writer rate over live at least 10 (`live_x` >= 10); live
+#   p95 <= 5 s (`live_p95_s`);
+# - row 7, ClickHouse data on an 8 GiB volume: the setup, the size of the ClickHouse data volume is 8 GiB
+#   (`volume_bytes` == 8,589,934,592; the spec names no other size, so exact); credit 0 within 2 ticks (`credit_zero_ticks` <= 2); the guard closes
 #   each live subscription (`live_held_at_guard` 0); 0 rejected inserts (`inserts_rejected`); `prune --before` frees
 #   space (`prune_freed_bytes` > 0); resume under 60 s (`resume_s` < 60); gaps return as `req` (`gaps_not_req` 0).
 # - load test row 0 (completeness) passes during each of rows 6 and 7: `missing` 0 and `extra` 0
@@ -22,6 +24,8 @@ for r in 6 7; do
   check "$(m 0 missing during "$r")" == 0 "row 0 during row $r: missing"
   check "$(m 0 extra during "$r")" == 0 "row 0 during row $r: extra"
 done
+check "$(m 6 live_x)" ">=" 10 "row 6: the setup, writer rate over live (10 x live)"
+check "$(m 7 volume_bytes)" == 8589934592 "row 7: the setup, bytes of the ClickHouse data volume (8 GiB)"
 check "$(m 6 live_p95_s)" "<=" 5 "row 6: live p95 s during the id_index rebuild at 10 x live"
 check "$(m 7 credit_zero_ticks)" "<=" 2 "row 7: ticks to credit 0"
 check "$(m 7 live_held_at_guard)" == 0 "row 7: live subscriptions the guard did not close"

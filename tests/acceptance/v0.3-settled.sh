@@ -1,34 +1,167 @@
 #!/bin/sh
 # v0.3 exit, row 8 of docs/EXIT.md#v0.3: the physical layout is settled (docs/spec/data.md#freeze); it freezes at v1.0.
-# Pass, on the source of the commit under test (COMMIT, not the working tree): `schema::tables_match_data_md` and
-# `schema::frozen_ddl_hash` pass, with the physical hash pinned at this close: the test source holds a 64-hex value on
-# a line that names the physical items ("phys", any case) or on the two lines after it, and that value is not in the
-# same file at the v0.2 close (tag v0.2.0), where only the logical hash was pinned. The tests run in a temporary git
-# worktree of COMMIT under $ACC_WORK (removed after), with their own target folder there.
-# Tools: cargo, git, grep, awk.
+# The script judges the commit under test in a scratch worktree of it ($ACC_WORK/settled-v0.3, removed at the end;
+# cargo builds into $ACC_WORK/settled-v0.3-target, kept for the next run). Pass:
+# - tables_match_data_md and frozen_ddl_hash of the test target schema of bigbrotr-store pass on the commit;
+# - "the physical hash, pinned at this close": for each physical item below, changed in the migrations and in the DDL
+#   of docs/spec/data.md alike (so tables_match_data_md has nothing to see), frozen_ddl_hash fails, and its failure
+#   text names the pinned set that differs by the word `physical` (data.md#freeze). The items are those that
+#   data.md#freeze settles at the v0.3 close (partition granularity, fsync policy, codecs, index granularity):
+#   - a codec of each of events, sightings, sessions and samples: the first column of the table in data.md with a
+#     ZSTD(n) codec gets ZSTD(n+1);
+#   - the index granularity of events: index_granularity = N becomes 2N;
+#   - the fsync policy of events: fsync_part_directory = 1 becomes 0;
+#   - the partition granularity of events: toYYYYMM( becomes toYYYYMMDD(.
+#   A codec, a granularity or a setting is not a logical item, so only the physical hash can see the change;
+# - "the right test fails for the right reason" (data.md#freeze): with one column type of events and one of samples
+#   changed in the migrations only, tables_match_data_md fails, and its failure text names the table and the column.
+#   The changed column is the first column of the table in data.md whose type has a change: UInt8 to UInt64 one size
+#   wider (UInt64 one size smaller), FixedString(N) to FixedString(N+1), DateTime64(3) to DateTime64(6).
+# - Each test is the one test of the test target `schema` of bigbrotr-store (crates/store/tests/schema/,
+#   docs/spec/code.md) whose path is <name> or <module>::<name>, from `cargo test -p bigbrotr-store --test schema --
+#   --list` (libtest prints the paths relative to the target, with no "schema::"), and runs with --exact; a failure
+#   counts only as the test's own failure (libtest "---- <path> stdout ----"). A name counts as a word: case is
+#   ignored, and the characters around it are not letters, digits or `/` (so `physical_hash` and `PHYSICAL` name
+#   physical; a file path such as `schema/physical.rs` does not).
+# Tools: cargo, git, python3.
 set -eu
 ACC_NAME=v0.3-settled
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need cargo git grep awk
+need cargo git python3
 s=$(sha)
+git ls-tree --name-only "$s" migrations/clickhouse/ | grep -q '\.sql$' \
+  || acc_fail "the commit $s has no file in migrations/clickhouse/: not built, so not passed"
 for t in tables_match_data_md frozen_ddl_hash; do
-  git grep -q "fn $t" "$s" -- crates/store/ || acc_fail "the test schema::$t does not exist yet in $s (lane store-schema): not built, so not passed"
+  git grep -q "fn $t" "$s" -- crates/store/tests/ || acc_fail "the test $t of crates/store/tests/ does not exist yet (lane store): not built, so not passed"
 done
-src=$(git grep -l "fn frozen_ddl_hash" "$s" -- crates/store/ | head -n 1); src=${src#"$s":}
-# pins REV: the 64-hex values of the test source at REV on a line that names "phys" or on the two lines after it.
-pins() { git show "$1:$src" 2> /dev/null | awk 'tolower($0) ~ /phys/ { p = 3 } p > 0 { print; p-- }' | grep -oE '[0-9a-f]{64}' | sort -u; }
-git rev-parse --verify --quiet "v0.2.0^{commit}" > /dev/null || acc_fail "no tag v0.2.0: the v0.2 close is the base of the physical pin"
-new=$(pins "$s" | grep -vxF -e "$(git show "v0.2.0:$src" 2> /dev/null | grep -oE '[0-9a-f]{64}' | sort -u)" -e '' || true)
-[ -n "$new" ] || acc_fail "$src at $s pins no physical hash that is new since v0.2.0: the physical hash is not pinned yet"
-w="$ACC_WORK/settled-src"
-git worktree remove --force "$w" > /dev/null 2>&1 || rm -rf "$w"
+
+w="$ACC_WORK/settled-v0.3"
+export CARGO_TARGET_DIR="$ACC_WORK/settled-v0.3-target"
+cleanup() { git worktree remove --force "$w" > /dev/null 2>&1 || rm -rf "$w"; git worktree prune > /dev/null 2>&1 || true; }
+cleanup
 mkdir -p "$ACC_WORK"
-git worktree add --detach "$w" "$s" > /dev/null 2>&1 || acc_fail "git worktree add of $s failed"
-trap 'git worktree remove --force "$w" > /dev/null 2>&1 || true' EXIT
-for t in tables_match_data_md frozen_ddl_hash; do
-  out=$(cd "$w" && CARGO_TARGET_DIR="$ACC_WORK/settled-target" cargo test --locked -q -p bigbrotr-store "$t" 2>&1) \
-    || { echo "$out" | tail -n 20 >&2; acc_fail "schema::$t failed"; }
-  echo "$out" | grep -q 'test result: ok. [1-9]' || acc_fail "schema::$t did not run"
+git worktree add -q --detach "$w" "$s" > /dev/null 2>&1 || acc_fail "git worktree add $w $s failed"
+trap cleanup EXIT
+
+# test_path NAME: the path of the one test NAME (or <module>::NAME) of the test target schema of bigbrotr-store.
+test_path() {
+  if ! (cd "$w" && cargo test --locked -q -p bigbrotr-store --test schema -- --list > "$w/list.out" 2> "$w/list.err"); then
+    tail -n 20 "$w/list.err" >&2
+    grep -q 'no test target named' "$w/list.err" && acc_fail "bigbrotr-store has no test target schema on $s: not built, so not passed"
+    acc_fail "cargo test -p bigbrotr-store --test schema -- --list failed on $s"
+  fi
+  p=$(sed -n "s/^\(\([A-Za-z0-9_]*::\)*$1\): test\$/\1/p" "$w/list.out")
+  [ -n "$p" ] || acc_fail "the test target schema of bigbrotr-store has no test $1 on $s: not built, so not passed"
+  [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] || acc_fail "the test target schema of bigbrotr-store has more than one test $1: $(echo "$p" | tr '\n' ' ')"
+  echo "$p"
+}
+# cargo_test PATH: run exactly the test PATH of the target schema of bigbrotr-store in the worktree; output in $w/test.out.
+cargo_test() { (cd "$w" && cargo test --locked -q -p bigbrotr-store --test schema -- --exact "$1" > "$w/test.out" 2>&1); }
+passes() {
+  cargo_test "$1" || { tail -n 20 "$w/test.out" >&2; acc_fail "$1 fails$2"; }
+  grep -q 'test result: ok. [1-9]' "$w/test.out" || acc_fail "$1 did not run$2"
+}
+# fails PATH WHAT NAME...: the test PATH must fail by its own assertion on the changed worktree, and its failure text
+# (libtest "---- <path> stdout ----" up to "failures:") must name every NAME as a word (`_` counts as a boundary), so
+# a failure for another reason (a later migration that no longer applies) does not count.
+fails() {
+  p=$1; what=$2; shift 2
+  if cargo_test "$p"; then acc_fail "$p passes with $what: the row is not met"; fi
+  grep -qF -- "---- $p stdout ----" "$w/test.out" || { tail -n 20 "$w/test.out" >&2; acc_fail "with $what, $p did not run to its own failure (build error?)"; }
+  awk -v h="---- $p stdout ----" '$0 == h { on = 1; next } on && /^failures:$/ { exit } on' "$w/test.out" > "$w/failure.txt"
+  for n in "$@"; do
+    grep -Eiq "(^|[^[:alnum:]/])$n([^[:alnum:]/]|\$)" "$w/failure.txt" \
+      || { tail -n 20 "$w/test.out" >&2; acc_fail "with $what, $p fails, but its failure text does not name $n (data.md#freeze)"; }
+  done
+}
+# change ITEM TABLE WHERE: one item of bigbrotr.TABLE changed in every migration that creates the table, and with
+# WHERE = both also in the DDL of docs/spec/data.md. ITEM: type (a column type), codec (ZSTD(n) to ZSTD(n+1) on the
+# first column with a ZSTD codec in data.md), granularity (index_granularity doubled), fsync (fsync_part_directory 1
+# to 0) or partition (toYYYYMM( to toYYYYMMDD(). Prints what changed; the column name is the first word for type.
+change() {
+  (cd "$w" && python3 -I - "$1" "$2" "$3" migrations/clickhouse/*.sql <<'EOF'
+import re, sys
+item, table, where, migs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+wider = {"UInt8": "UInt16", "UInt16": "UInt32", "UInt32": "UInt64", "UInt64": "UInt32", "DateTime64(3)": "DateTime64(6)"}
+def other(t):  # the changed type, or None
+    f = re.fullmatch(r"FixedString\((\d+)\)", t)
+    return "FixedString(%d)" % (int(f.group(1)) + 1) if f else wider.get(t)
+head = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?bigbrotr`?\.`?%s`?\s*\(" % table, re.I)
+def blocks(text):  # (start, end) of the column list and end of the statement (the next ';') of each CREATE TABLE
+    for m in head.finditer(text):
+        depth, i = 1, m.end()
+        while depth and i < len(text):
+            depth += {"(": 1, ")": -1}.get(text[i], 0); i += 1
+        semi = text.find(";", i)
+        yield m.end(), i - 1, (semi if semi >= 0 else len(text))
+doc = open("docs/spec/data.md").read()
+b = next(blocks(doc), None)
+if b is None:
+    sys.exit("docs/spec/data.md has no DDL of bigbrotr.%s" % table)
+cols = doc[b[0]:b[1]]
+if item == "type":
+    pick = [(c, t) for c, t in re.findall(r"^[ \t]*`?(\w+)`?[ \t]+(\w+(?:\([^()]*\))?)", cols, re.M) if other(t)]
+    if not pick:
+        sys.exit("bigbrotr.%s in docs/spec/data.md has no column with a type to change" % table)
+    col, old = pick[0]
+    pat, new, part, what = re.compile(r"^([ \t]*`?%s`?[ \t]+)%s(?![\w(])" % (col, re.escape(old)), re.M), other(old), 0, \
+        "%s %s -> %s" % (col, old, other(old))
+    rep = lambda m: m.group(1) + new
+elif item == "codec":
+    m = re.search(r"^[ \t]*`?(\w+)`?[ \t]+[^\n]*?CODEC\([^\n]*?ZSTD\((\d+)\)", cols, re.M)
+    if not m:
+        sys.exit("bigbrotr.%s in docs/spec/data.md has no column with a ZSTD codec" % table)
+    col, n = m.group(1), int(m.group(2))
+    pat, part, what = re.compile(r"^([ \t]*`?%s`?[ \t]+[^\n]*?CODEC\([^\n]*?ZSTD\()%d\)" % (col, n), re.M), 0, \
+        "codec of %s ZSTD(%d) -> ZSTD(%d)" % (col, n, n + 1)
+    rep = lambda m: "%s%d)" % (m.group(1), n + 1)
+elif item == "granularity":
+    pat, part, what = re.compile(r"(\bindex_granularity\s*=\s*)(\d+)"), 1, "index_granularity doubled"
+    rep = lambda m: "%s%d" % (m.group(1), 2 * int(m.group(2)))
+elif item == "fsync":
+    pat, part, what = re.compile(r"(\bfsync_part_directory\s*=\s*)1\b"), 1, "fsync_part_directory 1 -> 0"
+    rep = lambda m: m.group(1) + "0"
+elif item == "partition":
+    pat, part, what = re.compile(r"\btoYYYYMM\("), 1, "partition toYYYYMM -> toYYYYMMDD"
+    rep = lambda m: "toYYYYMMDD("
+else:
+    sys.exit("unknown item %s" % item)
+def edit(path):
+    text, n, out, last = open(path).read(), 0, [], 0
+    for s, e, end in blocks(text):
+        a, z = (s, e) if part == 0 else (e, end)
+        new_part, k = pat.subn(rep, text[a:z], count=1)
+        out += [text[last:a], new_part]; last = z; n += k
+    out.append(text[last:])
+    if n:
+        open(path, "w").write("".join(out))
+    return n
+if sum(edit(p) for p in migs) == 0:
+    sys.exit("no migration of bigbrotr.%s has the item to change (%s)" % (table, what))
+if where == "both" and edit("docs/spec/data.md") != 1:
+    sys.exit("cannot change bigbrotr.%s in docs/spec/data.md (%s)" % (table, what))
+print(what)
+EOF
+  )
+}
+restore() { (cd "$w" && git checkout -q -- . && git clean -qfd -- migrations docs) || acc_fail "cannot restore the worktree $w"; }
+
+match=$(test_path tables_match_data_md)
+hash=$(test_path frozen_ddl_hash)
+passes "$match" " on the commit"
+passes "$hash" " on the commit"
+for it in "codec events" "codec sightings" "codec sessions" "codec samples" "granularity events" "fsync events" "partition events"; do
+  # shellcheck disable=SC2086 # ITEM TABLE are two words
+  c=$(change $it both) || acc_fail "cannot change the $it in the migrations and data.md"
+  fails "$hash" "bigbrotr.${it#* } changed in the migrations and data.md ($c)" physical
+  restore
+  echo "$ACC_NAME: bigbrotr.${it#* } ($c): $hash fails and names physical"
 done
-echo "$ACC_NAME: schema::tables_match_data_md and schema::frozen_ddl_hash pass at $s, physical pin $(echo "$new" | head -n 1)"
+for t in events samples; do
+  c=$(change type "$t" migrations) || acc_fail "cannot change a column type of bigbrotr.$t in the migrations"
+  fails "$match" "bigbrotr.$t changed in the migrations only ($c)" "$t" "${c%% *}"
+  restore
+  echo "$ACC_NAME: bigbrotr.$t ($c): $match fails and names the table and the column"
+done
+echo "$ACC_NAME: $match and $hash pass at $s; the physical hash is pinned over codecs, index granularity, fsync and partition"

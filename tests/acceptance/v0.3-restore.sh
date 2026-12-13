@@ -22,9 +22,14 @@
 #   tables; so the rows that a merge on B collapsed between the restore start and the second stop (system.part_log,
 #   MergeParts: read_rows less rows) are added back as restored rows of their table and partition, so a merge of
 #   restored parts is not a loss (docs/EXIT.md#v0.3 row 5; from the restore start: the parts restore attaches can
-#   merge before it ends); for every table but `events`: there a merge also drops the rows that the lightweight
-#   delete of the orphans hid, so read_rows less rows would count the orphans again; `events` keeps its rule
-#   (each partition at most its rows, the total equal to the rows less `orphans_removed`);
+#   merge before it ends). For `events` the add-back is split at the orphan DELETE of restore (the earliest start of a
+#   DELETE of bigbrotr.events in system.query_log of B since the restore start): a merge that ended before it read no
+#   row that the delete hid, so its rows are added back exactly; a merge that ended at or after it may also drop the
+#   hidden rows (read_rows less rows would count orphans again). So for `events`: each partition holds at most its
+#   rows less its exact add-back, and over the table the rows plus the exact add-back equal the rows less
+#   `orphans_removed`; when a merge of `events` ended at or after the DELETE start, the table is judged by the bound
+#   want - removed - late <= got + exact <= want - removed (late: read_rows less rows of those merges), and the script
+#   prints that it used the bound. With `orphans_removed` above 0, query_log of B must hold that DELETE;
 # - `doctor` exits 0 on B;
 # - collect fetches the gap: 10 minutes after B starts, B holds sightings of this installation (src 0) of events with
 #   created_at between the end of the backup and the start of the restore, of a history method (`req` or `neg`, or
@@ -74,11 +79,33 @@ echo "$removed" | grep -qxE '[0-9]+' || acc_fail "restore --json printed no bigb
 echo "$ACC_NAME: restore of $id removed $removed events without a restored sighting"
 quiesce "$b"
 ch "$b" "SYSTEM FLUSH LOGS" > /dev/null || acc_fail "SYSTEM FLUSH LOGS on the new host failed"
-ch "$b" "SELECT table, partition_id, toInt64(sum(read_rows)) - toInt64(sum(rows)) FROM system.part_log
+# The orphan DELETE of restore: the earliest start (Unix microseconds) of a DELETE of bigbrotr.events since the restore
+# start (a lightweight DELETE has query_kind Delete, an ALTER TABLE ... DELETE has Alter).
+del=$(ch "$b" "SELECT count(), toString(toUnixTimestamp64Micro(min(query_start_time_microseconds))) FROM system.query_log
+               WHERE event_time >= toDateTime($restore_start) AND query_kind IN ('Delete', 'Alter')
+                 AND has(tables, 'bigbrotr.events') AND positionCaseInsensitive(query, 'DELETE') > 0") \
+  || acc_fail "system.query_log of the new host cannot be read"
+del_n=$(echo "$del" | cut -f1); del_t=$(echo "$del" | cut -f2)
+if [ "$del_n" = 0 ]; then
+  [ "$removed" = 0 ] || acc_fail "restore removed $removed orphan events, but system.query_log of B holds no DELETE of bigbrotr.events since the restore start"
+  del_t=9000000000000000000
+else
+  echo "$ACC_NAME: the orphan DELETE of restore started at $del_t (Unix us, system.query_log of B)"
+fi
+# merged.txt: table, partition, then the rows that merges on B collapsed since the restore start, of the merges that
+# ended before the DELETE start, then of those that ended at or after it.
+ch "$b" "SELECT table, partition_id,
+                sumIf(toInt64(read_rows) - toInt64(rows), toUnixTimestamp64Micro(event_time_microseconds) < $del_t),
+                sumIf(toInt64(read_rows) - toInt64(rows), toUnixTimestamp64Micro(event_time_microseconds) >= $del_t)
+          FROM system.part_log
           WHERE database = 'bigbrotr' AND event_type = 'MergeParts' AND event_time >= toDateTime($restore_start)
           GROUP BY table, partition_id" > "$b/merged.txt" || acc_fail "system.part_log of the new host cannot be read"
-# merged T P: the rows that merges on B collapsed in table T, partition P (every partition when P is empty).
-merged() { awk -v t="$1" -v p="$2" '$1 == t && (p == "" || $2 == p) { n += $3 } END { print n + 0 }' "$b/merged.txt"; }
+# merged T P [WHICH]: the rows that merges on B collapsed in table T, partition P (every partition when P is empty);
+# WHICH: all (default), exact (merges that ended before the DELETE start) or late (at or after it).
+merged() {
+  awk -v t="$1" -v p="$2" -v w="${3:-all}" '$1 == t && (p == "" || $2 == p) { n += (w == "late" ? 0 : $3) + (w == "exact" ? 0 : $4) }
+    END { print n + 0 }' "$b/merged.txt"
+}
 
 jq -e '(.tables | length) > 0 and ([.tables[].table] | index("events")) != null and (.postgres | length) > 0' "$manifest" > /dev/null \
   || acc_fail "BACKUP.json names no partition of events, or no PostgreSQL table"
@@ -88,8 +115,11 @@ while read -r t p want; do
   if [ -n "$p" ]; then where="WHERE _partition_id = '$p'"; else where=""; fi
   got=$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\` $where") || acc_fail "count of $t partition $p on B failed"
   if [ "$t" = events ]; then
+    m=$(merged events "$p" exact)
+    [ "$m" = 0 ] || echo "$ACC_NAME: merges on B that ended before the orphan DELETE collapsed $m rows of events partition '$p'"
+    got=$((got + m))
     ev_want=$((ev_want + want)); ev_got=$((ev_got + got))
-    [ "$got" -le "$want" ] || acc_fail "restored events partition $p has $got rows, more than the $want of BACKUP.json"
+    [ "$got" -le "$want" ] || acc_fail "restored events partition $p has $got rows with the add-back, more than the $want of BACKUP.json"
     continue
   fi
   m=$(merged "$t" "$p")
@@ -100,7 +130,14 @@ while read -r t p want; do
     *) [ "$got" = "$want" ] || acc_fail "restored $t partition '$p' has $got rows, BACKUP.json $want" ;;
   esac
 done < "$b/manifest-rows.txt"
-[ "$ev_got" = $((ev_want - removed)) ] || acc_fail "restored events: $ev_got rows, BACKUP.json $ev_want less orphans_removed $removed"
+late=$(merged events "" late)
+if [ "$late" = 0 ]; then
+  [ "$ev_got" = $((ev_want - removed)) ] || acc_fail "restored events: $ev_got rows with the add-back, BACKUP.json $ev_want less orphans_removed $removed"
+else
+  echo "$ACC_NAME: merges of events ended at or after the orphan DELETE start (read_rows less rows: $late), so events are judged by the bound"
+  { [ "$ev_got" -le $((ev_want - removed)) ] && [ "$ev_got" -ge $((ev_want - removed - late)) ]; } \
+    || acc_fail "restored events: $ev_got rows with the add-back, want $((ev_want - removed - late)) to $((ev_want - removed)) (BACKUP.json $ev_want less orphans_removed $removed, less $late for the merges after the DELETE start)"
+fi
 jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > "$b/manifest-pg.txt"
 while read -r t want; do
   got=$(pg "$b" "SELECT count(*) FROM \"$t\"") || acc_fail "count of PostgreSQL $t on B failed"

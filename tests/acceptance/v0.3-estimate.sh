@@ -8,16 +8,19 @@
 # compared, so a share that init reports wrongly cannot hide a group.
 # Reported, no pass value: the bytes per event of the row 1 run (RUN_START in $RUN_LOG, default
 # /work/staging/run-v0.3) by the definition of docs/spec/data.md#kind-group-ids, measured by the script's own SQL on
-# the staging ClickHouse (STAGING: see v0.3-run.sh): for each group the events first stored on the UTC days of the run
-# (`ins`) are copied into a scratch database that the script drops after, only when the ClickHouse disk has 4 times
-# their bytes free above the history guard of status/1; the total is that of the whole staging record. A trap drops
-# the scratch database when the script stops early.
-# Tools: docker, jq, awk, git.
+# the staging ClickHouse (STAGING: see v0.3-run.sh). The script only reads staging (SELECT): it writes nothing there.
+# For each group the events first stored on the UTC days of the run (`ins`) are read from staging (FORMAT Native) into
+# a scratch ClickHouse of the same image, a container of its own with its data in $ACC_WORK/estimate/ch (removed
+# after, also by a trap when the script stops early), in a table with the DDL of bigbrotr.events of staging (SHOW
+# CREATE TABLE, without its storage_policy), merged with OPTIMIZE FINAL there, and measured there; only when the file
+# system of $ACC_WORK has 4 times their bytes free. The total is that of the whole staging record (SELECT of
+# system.parts and bigbrotr.events).
+# Tools: docker, jq, awk, df, git.
 set -eu
 ACC_NAME=v0.3-estimate
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker jq awk git
+need docker jq awk df git
 if [ -z "${STAGING:-}" ]; then
   STAGING=/work/staging; [ -e /work/staging/current/compose.yaml ] && STAGING=/work/staging/current
 fi
@@ -55,26 +58,36 @@ if [ -z "$start" ] || [ ! -s "$STAGING/secrets/ch_admin" ]; then
   echo "$ACC_NAME: no row 1 run ($RUN_LOG/RUN_START) or no staging stack in $STAGING: nothing reported"; exit 0
 fi
 d0=$((start / 86400000)); d1=$(((start + 3900000) / 86400000))
-guard=$( (cd "$STAGING" && docker compose exec -T collect bigbrotr status --json) 2> /dev/null | jq -r '.disk.history_stop_bytes // empty') || guard=""
+ch "$STAGING" "SELECT 'total of the record', round((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
+                                   / (SELECT uniqExact(id) FROM bigbrotr.events))" || echo "$ACC_NAME: the total of the staging record cannot be read"
 need_b=$(ch "$STAGING" "SELECT toUInt64(4 * (SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND table = 'events' AND active)
   * (SELECT count() FROM bigbrotr.events WHERE ins BETWEEN $d0 AND $d1) / greatest((SELECT count() FROM bigbrotr.events), 1))") || need_b=""
-free_b=$(ch "$STAGING" "SELECT min(free_space) FROM system.disks") || free_b=""
-if [ -z "$guard" ] || [ -z "$need_b" ] || [ -z "$free_b" ] || [ "$free_b" -le $((guard + need_b)) ]; then
-  echo "$ACC_NAME: the staging disk has not 4 times the bytes of the run's events free above the history guard: not measured"; exit 0
+free_b=$(df -B1 --output=avail "$ACC_WORK" | tail -n 1 | tr -d ' ')
+if [ -z "$need_b" ] || [ -z "$free_b" ] || [ "$free_b" -le "$need_b" ]; then
+  echo "$ACC_NAME: $ACC_WORK has not 4 times the bytes of the run's events free: groups not measured"; exit 0
 fi
-s="t_estimate_$(date +%s)"
-trap 'ch "$STAGING" "DROP DATABASE IF EXISTS $s" > /dev/null 2>&1 || true' EXIT
+img=$(docker inspect -f '{{.Config.Image}}' "$(cd "$STAGING" && docker compose ps -q clickhouse | head -n 1)" 2> /dev/null) || img=""
+ddl=$(ch "$STAGING" "SHOW CREATE TABLE bigbrotr.events FORMAT TSVRaw") || ddl=""
+if [ -z "$img" ] || [ -z "$ddl" ]; then echo "$ACC_NAME: the ClickHouse image or the events DDL of staging cannot be read: groups not measured"; exit 0; fi
+# The DDL on the scratch server: table est.events, no storage_policy (the scratch server has only its default disk).
+ddl=$(printf '%s\n' "$ddl" | sed "s/^CREATE TABLE [^ (]*events\b/CREATE TABLE est.events/; s/storage_policy = '[^']*', //; s/, storage_policy = '[^']*'//; s/SETTINGS storage_policy = '[^']*'//")
+x=acc-estimate-ch
+mkdir -p "$dir/ch"
+trap 'docker rm -f "$x" > /dev/null 2>&1 || true; rm -rf "$dir/ch" || true' EXIT
+docker rm -f "$x" > /dev/null 2>&1 || true
+docker run -d --name "$x" --user "$(id -u):$(id -g)" --network none -v "$dir/ch:/var/lib/clickhouse" "$img" > /dev/null || { echo "$ACC_NAME: the scratch ClickHouse did not start: groups not measured"; exit 0; }
+est() { docker exec -i "$x" clickhouse-client --query "$1"; }
+for _ in $(seq 60); do est "SELECT 1" > /dev/null 2>&1 && break; sleep 1; done
 grp="multiIf(kind IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234), 'encrypted',
              kind IN (30078, 1000, 334), 'app', kind IN (0, 1, 3, 5, 6, 7, 9735, 10002), 'social', 'other')"
 {
-  ch "$STAGING" "CREATE DATABASE $s"
+  est "CREATE DATABASE est" && est "$ddl"
   for g in encrypted app social other; do
-    ch "$STAGING" "CREATE TABLE $s.$g AS bigbrotr.events"
-    ch "$STAGING" "INSERT INTO $s.$g SELECT * FROM bigbrotr.events WHERE ins BETWEEN $d0 AND $d1 AND $grp = '$g'"
-    ch "$STAGING" "OPTIMIZE TABLE $s.$g FINAL"
-    ch "$STAGING" "SELECT '$g', (SELECT count() FROM $s.$g) AS n,
-                        round((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = '$s' AND table = '$g' AND active) / n)"
+    est "TRUNCATE TABLE est.events"
+    ch "$STAGING" "SELECT * FROM bigbrotr.events WHERE ins BETWEEN $d0 AND $d1 AND $grp = '$g' FORMAT Native" \
+      | est "INSERT INTO est.events FORMAT Native"
+    est "OPTIMIZE TABLE est.events FINAL"
+    est "SELECT '$g', (SELECT count() FROM est.events) AS n,
+                round((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'est' AND table = 'events' AND active) / n)"
   done
-  ch "$STAGING" "SELECT 'total of the record', round((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
-                                     / (SELECT uniqExact(id) FROM bigbrotr.events))"
-} || echo "$ACC_NAME: the staging record cannot be read"
+} || echo "$ACC_NAME: the groups of the run cannot be measured"

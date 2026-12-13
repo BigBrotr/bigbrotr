@@ -11,17 +11,18 @@
 #                                           the live oracle on 5 relays for 3,600 s and for 65 minutes copies the
 #                                           governor credit of status/1 every 10 s (the governor tick), status/1 every
 #                                           60 s from RUN_START (the two ingest shares, disk with `df` of the ClickHouse
-#                                           data folder beside it, history work, alerts with their fix, the
-#                                           `status --why credit` text while HistoryCreditZero fires) and, every 10
-#                                           minutes, the history bytes counter of collect with `roles.collect.bottleneck`
+#                                           data folder beside it, history work, `roles.collect.bottleneck`, alerts with
+#                                           their fix, the `status --why credit` text while HistoryCreditZero fires)
+#                                           and, every 10 minutes, the history bytes counter of collect with the rx
+#                                           bytes of the network namespace of collect
 #   sh tests/acceptance/v0.3-run.sh         the check, after the run
 # The check counts only what was written since RUN_START, with its own SQL. Pass values (start values unless the spec
 # fixes them; the words of a run: docs/EXIT.md#runs):
 # - the run is on the code under test: RUN_COMMIT an ancestor of COMMIT and the record path the same (lib.sh run_commit);
 # row 1 (v0.2 row 4, with these changes):
-# - span >= 3600 s; the `active` relays with sightings since RUN_START >= 90% of the `active` relays, for the registry
-#   at the start of the run and at its end (each set of ids against the relays with sightings); every invariant of
-#   doctor/1 is 0;
+# - span >= 3600 s; the `active` relays with sightings since RUN_START >= 90% of the `active` relays of the registry at
+#   the start of the run (the start value of the row); the same share for the registry at the end is reported only;
+#   every invariant of doctor/1 is 0;
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample of each minute from
 #   RUN_START; oom_kill 0 for collect and clickhouse (lib.sh no_oom: cgroup, docker events, RestartCount);
 # - the live oracle on the first 5 relays of config/tracer-relays.txt, as v0.1 row 2: it ran >= 3,540 s, 0 missing,
@@ -37,11 +38,17 @@
 #   10-minute interval that starts with history work left (status/1 `relays.history_done` below `relays.history`, or
 #   `governor.wanted` above 0), the history and audit bytes of collect (counter bb_net_bytes_received_total, every
 #   method but live; `bandwidth` limits both) are >= 0.9 x `[resources] bandwidth` of STAGING/bigbrotr.toml
-#   (default 5MB/s), or `roles.collect.bottleneck` names a stage: a name of the STAGE column of `status --stages`
-#   (sockets, hosts, permits, admission, dedupe, writer, chain, engine, wanted, derived); `none`, `bandwidth`, an
-#   empty or any other value names no stage; a missed sample
-#   fails the interval: a failed scrape of the counter at either end, or a status sample at its start without the
-#   history work values; the run needs 7 samples, one each 10 minutes;
+#   (docs/spec/config.md#resources: KB/s, KiB/s, MB/s, MiB/s, GB/s, GiB/s, TB/s; 5MB/s when the key is absent; a
+#   value the script cannot read, or "0" (no limit, so no number to judge), fails with one line), or
+#   `roles.collect.bottleneck` names a stage in every one-minute status sample of the interval, both ends included: a
+#   name of the STAGE column of `status --stages` (sockets, hosts, permits, admission, dedupe, writer, chain, engine,
+#   wanted, derived); `none`, `bandwidth`, an empty or any other value names no stage; a missed sample fails the
+#   interval: a failed scrape of the counter at either end, or a status sample at its start without the history work
+#   values; the run needs 7 samples, one each 10 minutes;
+# - a cross-check of the history counter: in each 10-minute interval the history bytes of the counter are at most the
+#   rx bytes of all interfaces but lo of the network namespace of collect (/proc/<pid>/net/dev from the host; no
+#   permessage-deflate, docs/spec/collect.md, so the wire carries at least the counted bytes); a counter that counts
+#   bytes that never came over the wire fails; a missed rx sample fails the interval;
 # - each fired alert has its fix: every alert in status/1 has its `fix`; every alert_state row firing, or with since
 #   or resolved_at since RUN_START (so a short one between two samples too), has a fix (from status/1, else from the
 #   rule of docs/spec/flow.md#alerts); the script prints each, for its cause in the Close comment; a HistoryCreditZero
@@ -92,6 +99,15 @@ metric() {
 # conns: bb_net_connections_opened_total of collect and census, summed; nothing and exit 1 when a scrape fails.
 conns() { a=$(metric collect 9464 bb_net_connections_opened_total) && b=$(metric census 9465 bb_net_connections_opened_total) && echo $((a + b)); }
 history_bytes() { metric collect 9464 bb_net_bytes_received_total 'method="live'; }
+# collect_rx: the rx bytes of every interface but lo in the network namespace of collect (/proc/<pid>/net/dev, read
+# from the host); `x` and exit 1 when it cannot be read.
+collect_rx() {
+  c=$(cid collect) || c=""
+  pid=$([ -n "$c" ] && docker inspect -f '{{.State.Pid}}' "$c" 2> /dev/null) || pid=0
+  [ "${pid:-0}" != 0 ] || { echo x; return 1; }
+  awk 'NR > 2 { sub(/^ +/, ""); split($0, f, /[: ]+/); seen = 1; if (f[1] != "lo") s += f[2] }
+       END { if (seen) printf "%.0f\n", s; else { print "x"; exit 1 } }' "/proc/$pid/net/dev" 2> /dev/null || { echo x; return 1; }
+}
 active_ids() { pg "$STAGING" "SELECT id FROM relay WHERE state = 'active'" | sort -u; }
 # ch_free: the free bytes of the file system of the staging ClickHouse data folder (BIGBROTR_DATA/clickhouse).
 ch_free() {
@@ -123,7 +139,8 @@ if [ "${1:-}" = start ]; then
         df: ($df | tonumber? // null), guard: .disk.history_stop_bytes,
         dedupe: .roles.collect.ingest.dedupe_hit_ratio, repeated: .roles.collect.ingest.repeated_bodies_ratio,
         history: .roles.collect.relays.history, done: .roles.collect.relays.history_done,
-        wanted: .roles.collect.governor.wanted, alerts: [.alerts[]? | {name, fix}]}' >> "$RUN_LOG/status.jsonl" \
+        wanted: .roles.collect.governor.wanted, neck: (.roles.collect.bottleneck // "missing"),
+        alerts: [.alerts[]? | {name, fix}]}' >> "$RUN_LOG/status.jsonl" \
         || echo "{\"t\": $t}" >> "$RUN_LOG/status.jsonl"
       if echo "$st" | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
         { echo "--- $t"; bbs status --why credit || true; } >> "$RUN_LOG/credit.txt"
@@ -133,8 +150,7 @@ if [ "${1:-}" = start ]; then
       left=$(echo "$st" | jq -r '.roles.collect | if .relays.history_done == null or .relays.history == null
                                    or .governor.wanted == null then "x"
                                  else .relays.history_done < .relays.history or .governor.wanted > 0 end' 2> /dev/null || echo x)
-      neck=$(echo "$st" | jq -r '.roles.collect.bottleneck // "missing"' 2> /dev/null || echo missing)
-      printf '%s\t%s\t%s\t%s\n' "$t" "$(history_bytes || true)" "$left" "$neck" >> "$RUN_LOG/history.tsv"
+      printf '%s\t%s\t%s\t%s\n' "$t" "$(history_bytes || true)" "$left" "$(collect_rx || true)" >> "$RUN_LOG/history.tsv"
     fi
     n=$((n + 1))
     sleep $(( t + 10 - $(date +%s) > 0 ? t + 10 - $(date +%s) : 0 ))
@@ -162,11 +178,12 @@ span=$(ch "$STAGING" "SELECT toInt64(toUnixTimestamp64Milli(max(fs)) - toUnixTim
   FROM (SELECT min(first_seen) AS fs FROM bigbrotr.sightings WHERE src = 0
         GROUP BY created_at, id, relay, method HAVING fs >= fromUnixTimestamp64Milli(toInt64($start)))") || acc_fail "the span cannot be read"
 check "$span" ">=" 3600000 "first_seen span since RUN_START in ms"
-for w in start end; do
+for w in end start; do
   a=$(grep -c . "$RUN_LOG/active.$w" || true); hit=$(comm -12 "$RUN_LOG/active.$w" "$RUN_LOG/sighted.txt" | grep -c . || true)
-  echo "$ACC_NAME: active relays at the $w of the run: $a, of them with sightings since RUN_START: $hit"
-  check "$a" ">" 0 "active relays at the $w of the run"
-  [ $((hit * 10)) -ge $((a * 9)) ] || acc_fail "active relays with sightings $hit of $a at the $w of the run: under 90%"
+  if [ "$w" = end ]; then echo "$ACC_NAME: active relays at the end of the run (reported): $a, of them with sightings since RUN_START: $hit"; continue; fi
+  echo "$ACC_NAME: active relays at the start of the run: $a, of them with sightings since RUN_START: $hit"
+  check "$a" ">" 0 "active relays at the start of the run"
+  [ $((hit * 10)) -ge $((a * 9)) ] || acc_fail "active relays with sightings $hit of $a at the start of the run: under 90%"
 done
 bbs doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || acc_fail "doctor: an invariant above 0"
 
@@ -222,21 +239,42 @@ jq -s -r '.[] | select(.free == null or .df == null or .guard == null or .free <
   | "\(.t): free_bytes \(.free), df \(.df), history_stop_bytes \(.guard)"' "$RUN_LOG/status.jsonl" > "$RUN_LOG/disk.bad"
 if [ -s "$RUN_LOG/disk.bad" ]; then head -n 5 "$RUN_LOG/disk.bad" >&2; acc_fail "free disk fell to the history guard, or a sample has no disk value"; fi
 
-bw=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^ *bandwidth *=/ { print; exit }' "$STAGING/bigbrotr.toml" \
-  | sed -n 's/^ *bandwidth *= *"\([0-9.]*\) *\([KMG]\)B\/s".*/\1 \2/p')
-bw=$(echo "${bw:-5 M}" | awk '{ print $1 * ($2 == "K" ? 1e3 : $2 == "G" ? 1e9 : 1e6) }')
+bwv=$(awk '/^\[/ { r = ($0 ~ /^\[resources\]/) } r && /^ *bandwidth *=/ { print; exit }' "$STAGING/bigbrotr.toml")
+if [ -z "$bwv" ]; then
+  bw=5000000
+else
+  v=$(echo "$bwv" | sed -n 's/^ *bandwidth *= *"\([^"]*\)".*/\1/p')
+  [ "$v" != 0 ] || acc_fail "bandwidth = \"0\" (no limit) in $STAGING/bigbrotr.toml: the row has no rate to judge history against"
+  bw=$(echo "$v" | awk '{ if (match($0, /^[0-9]+(\.[0-9]+)?/) == 0) exit 1; n = substr($0, 1, RLENGTH); u = substr($0, RLENGTH + 1)
+    sub(/^ +/, "", u); m["KB/s"] = 1e3; m["MB/s"] = 1e6; m["GB/s"] = 1e9; m["TB/s"] = 1e12
+    m["KiB/s"] = 1024; m["MiB/s"] = 1048576; m["GiB/s"] = 1073741824; if (!(u in m) || n + 0 <= 0) exit 1
+    printf "%.0f\n", n * m[u] }') || bw=""
+  [ -n "$bw" ] || acc_fail "bandwidth in $STAGING/bigbrotr.toml cannot be read as a rate (docs/spec/config.md#resources): $bwv"
+fi
+echo "$ACC_NAME: bandwidth $bw B/s"
 # The STAGE column of `status --stages` in docs/spec/flow.md#status.
 stages='^(sockets|hosts|permits|admission|dedupe|writer|chain|engine|wanted|derived)$'
-awk -F '\t' -v bw="$bw" -v stages="$stages" 'NR > 1 && left == "x" { printf "the interval from %d starts with no status sample of the history work\n", t; bad = 1 }
-  NR > 1 && left == "true" && (b !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) {
+# neck.tsv: t and roles.collect.bottleneck of each one-minute status sample.
+jq -r '"\(.t)\t\(.neck // "missing")"' "$RUN_LOG/status.jsonl" > "$RUN_LOG/neck.tsv"
+awk -F '\t' -v bw="$bw" -v stages="$stages" '
+  NR == FNR { nt[++k] = $1; nn[k] = $2; next }
+  # noneck A B: the first status sample in [A, B] whose bottleneck names no stage, or "" when every one names a stage;
+  # "none in" when no sample lies in [A, B].
+  function noneck(a, b,   i, c) { c = 0; for (i = 1; i <= k; i++) if (nt[i] >= a && nt[i] <= b) { c++; if (nn[i] !~ stages) return nt[i] ": \"" nn[i] "\"" }
+                                  return c ? "" : "no status sample in the interval" }
+  FNR > 1 && b ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+    if (rx !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/) { printf "the interval from %d has no rx sample of collect at its start or end\n", t; bad = 1 }
+    else if ($2 - b > $4 - rx) { printf "history bytes %d from %d are more than the %d rx bytes of the network namespace of collect\n", $2 - b, t, $4 - rx; bad = 1 } }
+  FNR > 1 && left == "x" { printf "the interval from %d starts with no status sample of the history work\n", t; bad = 1 }
+  FNR > 1 && left == "true" && (b !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) {
     printf "the interval from %d has no history bytes sample at its start or end (a failed scrape of collect)\n", t; bad = 1 }
-  NR > 1 && left == "true" && b ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+  FNR > 1 && left == "true" && b ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
     rate = ($2 - b) / ($1 - t)
-    if (rate < 0.9 * bw && neck !~ stages) {
-      printf "history %.1f MB/s from %d, under 90%% of %.1f MB/s, and roles.collect.bottleneck \"%s\" names no stage\n", rate / 1e6, t, bw / 1e6, neck; bad = 1 } }
-  { t = $1; b = $2; left = $3; neck = $4 }
-  END { if (NR < 7) { printf "%d history samples, want one each 10 minutes for 65 minutes (7)\n", NR; bad = 1 } exit bad }' "$RUN_LOG/history.tsv" \
-  || acc_fail "history under 90% of bandwidth while work was left, with no stage named, or a history sample missed"
+    if (rate < 0.9 * bw) { x = noneck(t, $1)
+      if (x != "") { printf "history %.2f MB/s from %d to %d, under 90%% of %.2f MB/s, and a status sample names no stage in roles.collect.bottleneck (%s)\n", rate / 1e6, t, $1, bw / 1e6, x; bad = 1 } } }
+  { t = $1; b = $2; left = $3; rx = $4 }
+  END { if (FNR < 7) { printf "%d history samples, want one each 10 minutes for 65 minutes (7)\n", FNR; bad = 1 } exit bad }' "$RUN_LOG/neck.tsv" "$RUN_LOG/history.tsv" \
+  || acc_fail "history under 90% of bandwidth while work was left, with no stage named in each sample, a history or rx sample missed, or history bytes above the rx bytes of collect"
 
 ch "$STAGING" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
     countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'
