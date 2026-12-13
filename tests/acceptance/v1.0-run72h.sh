@@ -7,7 +7,10 @@
 #                                              label org.opencontainers.image.revision of the image that collect runs,
 #                                              docs/spec/code.md#acceptance), RUN_START (Unix ms) and the RestartCount of
 #                                              collect and clickhouse (run_marks) into $RUN_LOG. Then for 72 h, each
-#                                              minute from RUN_START: the collect cgroup memory (memory.tsv), the two
+#                                              minute from RUN_START: the collect cgroup memory (memory.tsv: memory.current
+#                                              read from the host, /sys/fs/cgroup/system.slice/docker-<id>.scope/, as
+#                                              no_oom does; the image has no shell and no cat; the container id is looked
+#                                              up at each sample), the two
 #                                              shares of status/1 `roles.collect.ingest` (shares.tsv), the open alerts
 #                                              with their fix (alerts.tsv) and, when HistoryCreditZero starts to fire,
 #                                              the text of `status --why credit` (credit.txt). In one random hour between
@@ -21,17 +24,21 @@
 #   slash); they hold at least 5 software families of tests/acceptance/data/families.tsv; at least 5 of them had an
 #   `ok` `neg` session since RUN_START (NIP-77 relays, from the run's own record), strfry and at least one other family
 #   among them;
-# - span >= 259200 s (72 h) and relays with sightings >= 180, since RUN_START; every invariant of doctor/1 is 0;
+# - span >= 259200 s (72 h) and relays with sightings >= 180, since RUN_START; every invariant of doctor/1 is 0, from
+#   `doctor --full --json` (it sweeps every partition again; plain doctor reads the stored day results, cli.md#doctor);
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample, one each minute from
 #   RUN_START to the end of the run;
 # - oom_kill 0 for collect and clickhouse (no_oom: cgroup memory.events, docker `oom` events, the same container and
 #   RestartCount as at RUN_START);
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (hours 1 and 2 are the warm-up);
-# - the live oracle of the sampled hour as v0.1 row 2: its log started at or after RUN_START; 0 missing, 0 found only
-#   by another method, covered >= 90%;
+# - the live oracle of the sampled hour as v0.1 row 2: its log started at or after RUN_START; each relay it listened to
+#   (the first 4 of config/tracer-relays.txt) is in the [collect] relays list; 0 missing, 0 found only by another
+#   method, covered >= 90%;
 # - no InsertRejected (no_insert_rejected: system.query_log and alert_state);
 # - each HistoryCreditZero is printed with the `status --why credit` text taken when it started; when alert_state shows
-#   that it fired since RUN_START, that text must exist;
+#   that it fired since RUN_START, that text must exist. Limit: alert_state keeps one row per alert, so a script cannot
+#   count firings; once credit.txt holds one text, a second firing that starts and ends between two minute samples has
+#   no text of its own;
 # - refusal: relays with refusals in more than 10% of their connection attempts on a day are at most 5% of the relays
 #   of the run, judged over all relays and reported per software family (oracle.py refusal), from the `checks` rows
 #   since RUN_START (collect and census): attempts = `open` rows; refusals = the refused class of census.md#refused;
@@ -61,6 +68,12 @@ stack_dir() {
   echo "$d"
 }
 cid() { (cd "$DIR" && docker compose ps -q "$1" | head -n 1); }
+# mem_now: memory.current of the collect container, read from the host (the image has no shell and no cat; the path of
+# no_oom in lib.sh); the container is looked up at each sample; x when it cannot be read.
+mem_now() {
+  c=$(cid collect) && i=$(docker inspect -f '{{.Id}}' "$c" 2> /dev/null) \
+    && cat "/sys/fs/cgroup/system.slice/docker-$i.scope/memory.current" 2> /dev/null || echo x
+}
 # status_json: bigbrotr.status/1 of the stack, at most 3 tries; empty when none gave it.
 status_json() {
   for _ in 1 2 3; do
@@ -84,12 +97,11 @@ if [ "${1:-}" = start ]; then
   echo "$c" > "$RUN_LOG/RUN_COMMIT"
   python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN_LOG/RUN_START"
   run_marks "$RUN_LOG" "$DIR" collect clickhouse
-  cc=$(cid collect)
   t0=$(($(cat "$RUN_LOG/RUN_START") / 1000)); end=$((t0 + RUN_S))
   listen=$((t0 + (12 + $(od -An -N1 -tu1 /dev/urandom) % 58) * 3600)); credit_was=0
   while [ "$(date +%s)" -lt "$end" ]; do
     t=$(date +%s)
-    echo "$t $(docker exec "$cc" cat /sys/fs/cgroup/memory.current 2> /dev/null || echo x)" >> "$RUN_LOG/memory.tsv"
+    echo "$t $(mem_now)" >> "$RUN_LOG/memory.tsv"
     st=$(status_json)
     echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.ingest.dedupe_hit_ratio // "null") \(.roles.collect.ingest.repeated_bodies_ratio // "null")"' \
       2> /dev/null | grep . >> "$RUN_LOG/shares.tsv" || echo "$t null null" >> "$RUN_LOG/shares.tsv"
@@ -159,7 +171,7 @@ span=$(awk 'NR == 1 { a = $2; b = $3 } { if ($2 < a) a = $2; if ($3 > b) b = $3 
 echo "since RUN_START: relays with sightings $relays, span $span s"
 check "$relays" ">=" 180 "relays with sightings since RUN_START"
 check "$span" ">=" "$RUN_S" "span of the sightings since RUN_START, s"
-bb "$DIR" doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
+bb "$DIR" doctor --full --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 
 # The shares of status, one sample each minute from RUN_START.
 awk -v t0=$((start / 1000)) -v run=$RUN_S 'function num(x) { return x ~ /^[0-9.eE+-]+$/ }
@@ -184,6 +196,9 @@ awk '$2 ~ /^[0-9]+$/ { n++; t[n] = $1; m[n] = $2; if (n == 1) t0 = $1 } END {
 
 os=$(jq -r '.start_ms // empty' "$RUN_LOG/oracle/done" 2> /dev/null || true)
 check "${os:-none}" ">=" "$start" "start of the live oracle log (Unix ms), against RUN_START"
+out=$(jq -r '.relays[]' "$RUN_LOG/oracle/done" | tr '[:upper:]' '[:lower:]' | sed 's:/*$::' | grep -vxF -f "$RUN_LOG/run-relays.txt" | head -n 1) || true
+[ -z "$out" ] || fail "the live oracle listened to $out, which is not in the [collect] relays of $TOML: put the first 4 lines of config/tracer-relays.txt in the list"
+
 oracle_ch check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540 || fail "the live oracle of the sampled hour"
 
 no_insert_rejected "$RUN_LOG" "$DIR"

@@ -9,10 +9,13 @@
 #                   field `commit` that the probe adds
 #   cold.tsv        event by id cold (tests/acceptance/v1.0-disks-cold.sh probe): a first line "#commit <sha>", then
 #                   "<id> <ms> <http status>" per id
-#   optimize.txt    the time of one OPTIMIZE FINAL of a full partition
-#   restore.txt     the time of the restore of the backup of the row 9 record
+#   optimize.txt    the time of one OPTIMIZE FINAL of a full partition: a first line "#commit <sha>" (the build that
+#                   ran it), then free text
+#   restore.txt     the time of the restore of the backup of the row 9 record: a first line "#commit <sha>", a second
+#                   line "#backup <id>", then free text; <id> is the backup of the row 9 drill, which v1.0-restore.sh
+#                   writes to /work/staging/run7d/restore-backup.id
 # Every result counts only for the code under test (docs/EXIT.md#early-proofs), by the rule of `report` in lib.sh: its
-# commit (`commit` of each report and of stall.json, the "#commit" line of cold.tsv) is an ancestor of the commit under
+# commit (`commit` of each report and of stall.json, the "#commit" line of cold.tsv, optimize.txt and restore.txt) is an ancestor of the commit under
 # test and no build path (ACC_BUILD_PATHS) changed between them. Of several reports of one kind, the newest that counts
 # is judged.
 # Pass values (row 8; rows 1 to 4 of the load test table docs/EXIT.md#load-test):
@@ -27,8 +30,10 @@
 # - event by id p95 cold at most 200 ms over at least 1,000 ids: the script computes the p95 (nearest rank) of cold.tsv
 #   itself, and every id was answered 200;
 # - the crash drill passes: 20 cycles, each with lost unsynced bytes above 0, every acknowledged epoch present, 0
-#   locator gaps, 0 by_arrival gaps, 0 statistics differences, 0 invariant violations (docs/spec/code.md#crash-drill);
-#   each cycle acknowledged at least one epoch, so "every acknowledged epoch present" is not empty;
+#   locator gaps, 0 by_arrival gaps, 0 statistics differences, 0 invariant violations (a number, or as in doctor/1 an
+#   object of counts whose sum is 0) (docs/spec/code.md#crash-drill); each cycle acknowledged at least one epoch, so
+#   "every acknowledged epoch present" is not empty; `statistics_tables` names `author_kind` and `current` (the v0.4
+#   clause of code.md#crash-drill: they equal their rebuild after the repair);
 # - reported, into the release notes (docs/spec/deploy.md#exit-tests): the stall (the longest 4 KiB fsync while the
 #   buffered write ran), the merge time and the restore time.
 # The script prints the commit of each report (docs/EXIT.md#early-proofs; v1.0-freeze.sh reads it).
@@ -104,11 +109,15 @@ check "$p95" "<=" 200 "event by id p95 cold, ms"
 
 [ "$(jq '.cycles | length' "$cd")" = 20 ] || acc_fail "the crash drill report holds $(jq '.cycles | length' "$cd") cycles, not 20"
 for k in 'lost_unsynced_bytes <= 0' 'present_epochs != .acked_epochs' 'locator_gaps != 0' 'by_arrival_gaps != 0' \
-         'statistics_differences != 0' 'invariants != 0'; do
+         'statistics_differences != 0' 'invariants | if type == "object" then ([.[]] | add // 0) else . end != 0'; do
   check "$(jq "[.cycles[] | select(.$k)] | length" "$cd")" == 0 "crash drill cycles with $k"
 done
 check "$(jq '[.cycles[] | select((.acked_epochs | if type == "array" then length else . end) as $n
   | ($n | type) != "number" or $n <= 0)] | length' "$cd")" == 0 "crash drill cycles that acknowledged no epoch"
+for t in author_kind current; do
+  jq -e --arg t "$t" '.statistics_tables | type == "array" and index($t) != null' "$cd" > /dev/null \
+    || acc_fail "the crash drill report's statistics_tables does not name $t (docs/spec/code.md#crash-drill, v0.4)"
+done
 
 echo "$ACC_NAME: reported, into the release notes:"
 test -s "$dir/stall.json" || acc_fail "no $dir/stall.json: run tests/acceptance/v1.0-disks-stall.sh probe on the target-disk host"
@@ -119,6 +128,12 @@ jq -e -r '[.jobs[] | select(.jobname == "fsync4k") | .sync.lat_ns.max] | if leng
   || acc_fail "$dir/stall.json is not the fio JSON of the job fsync4k"
 for f in optimize restore; do
   test -s "$dir/$f.txt" || acc_fail "no $dir/$f.txt: the $f time is not measured"
-  sed "s/^/  $f: /" "$dir/$f.txt"
+  c=$(sed -n '1s/^#commit \([0-9a-f]*\)$/\1/p' "$dir/$f.txt")
+  same_code "$c" || acc_fail "$dir/$f.txt is of commit '${c:-none}', which has not the code of $s: measure the $f time again"
 done
+b=$(sed -n '2s/^#backup \([^[:space:]]*\)$/\1/p' "$dir/restore.txt")
+want=$(cat /work/staging/run7d/restore-backup.id 2> /dev/null || true)
+[ -n "$want" ] || acc_fail "no /work/staging/run7d/restore-backup.id: the restore drill of row 9 (v1.0-restore.sh) has not run"
+[ "$b" = "$want" ] || acc_fail "$dir/restore.txt restores the backup '${b:-none}', not $want of the row 9 drill"
+for f in optimize restore; do grep -v '^#' "$dir/$f.txt" | sed "s/^/  $f: /"; done
 echo "$ACC_NAME: rows 1 to 4, event by id cold and the crash drill pass on the target disks"

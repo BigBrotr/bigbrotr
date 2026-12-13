@@ -18,6 +18,8 @@
 # - each scan returns its rows within the reader's 4 GB: for view bb.event and view bb.sighting, `scan_rows` is
 #   present (it is absent when the scan failed) and at least 1, and `scan_peak_bytes` is at most 4,000,000,000
 #   (max_memory_usage of the profile of `reader`, docs/spec/api.md#sql-limits);
+# - the day pass with a simulated audit day ran: `day_pass_s` is a number (the report has no other field for it, so the
+#   script cannot tell that the day was an audit day; code.md#load-report defines `day_pass_s` as that pass);
 # - reported: `day_pass_s` and `rebuild_s`.
 # The script prints the commit of the report (docs/EXIT.md#early-proofs; v1.0-freeze.sh reads it).
 # Tools: jq, git.
@@ -80,5 +82,6 @@ for v in bb.event bb.sighting; do
   check "$(m scan_rows view "$v")" ">=" 1 "rows returned by the scan of $v as reader (no scan_rows: the scan failed)"
   check "$(m scan_peak_bytes view "$v")" "<=" 4000000000 "scan of $v as reader, peak bytes"
 done
+check "$(m day_pass_s)" ">=" 0 "the day pass with a simulated audit day, s (no day_pass_s: it did not run)"
 echo "$ACC_NAME: reported (start values): day pass $(m day_pass_s) s, rebuild of the month $(m rebuild_s) s"
 echo "$ACC_NAME: the density rows pass"

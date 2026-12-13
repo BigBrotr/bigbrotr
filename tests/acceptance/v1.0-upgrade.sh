@@ -23,7 +23,9 @@
 #    equal bb.* counts.
 # Equal bb.* counts: for each scan view of the database bb, the count of the rows inserted at or before the cut (`ins`
 # at or before `epoch.ins`; a view with no `ins` column counts every row), by the script's own SQL, equals its count
-# at the backup (as v0.3 row 3).
+# at the backup (as v0.3 row 3). Limit: maintain still runs, and its day job (after 00:15 UTC) can add rows to a view
+# with no `ins` column after the backup; then the counts differ while the row holds. Start the check so that it ends
+# before 00:15 UTC, or run it again.
 # Tools: docker, docker compose, gh, git, jq, sha256sum, python3.
 set -eu
 ACC_NAME=v1.0-upgrade

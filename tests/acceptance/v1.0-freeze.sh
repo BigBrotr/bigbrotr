@@ -18,7 +18,10 @@
 #          tag, by their rule: the newest loadtest report under the git common directory (docs/spec/code.md#load-report)
 #          of flags "--scale", or with measures of row `density`, or of row `multimonth`, whose commit is an ancestor of
 #          the tag with no change in a build path (ACC_BUILD_PATHS of lib.sh) since;
-#   row 8: `commit` of the load test and crash drill reports in /work/staging/disks (v1.0-disks.sh).
+#   row 8: the results that v1.0-disks.sh judges, by its rule: of the reports in /work/staging/disks of each kind
+#          (loadtest/1 "--rows 1-4", crash-drill/1 "--cycles 20"), the newest whose commit is an ancestor of the tag
+#          with no change in a build path since, its `commit`; and the "#commit" line of cold.tsv (event by id cold is
+#          a pass value of row 8).
 # Tools: cargo, git, jq.
 set -eu
 ACC_NAME=v1.0-freeze
@@ -102,14 +105,26 @@ c=$(newest 'any(.measures[]; .row == "density")') || fail "row 6: no loadtest re
 commits="$commits 6=$c"
 c=$(newest 'any(.measures[]; .row == "multimonth")') || fail "row 7: no loadtest report of row multimonth with the code of $ref (the report v1.0-multimonth.sh judges)"
 commits="$commits 7=$c"
-n8=0
-for r in /work/staging/disks/*/report.json; do
-  [ -f "$r" ] || continue
-  case "$(jq -r '"\(.format) \(.flags)"' "$r" 2> /dev/null)" in
-    "loadtest/1 --rows 1-4"|"crash-drill/1 --cycles 20") commits="$commits 8=$(jq -r '.commit // ""' "$r")"; n8=$((n8 + 1)) ;;
-  esac
+same_code() {  # same_code COMMIT: an ancestor of the judged commit with no build path changed since (v1.0-disks.sh)
+  echo "$1" | grep -qxE '[0-9a-f]{40}' || return 1
+  git merge-base --is-ancestor "$1" "$ref" 2> /dev/null || return 1
+  # shellcheck disable=SC2086 # the paths are words
+  [ -z "$(git diff --name-only "$1" "$ref" -- $ACC_BUILD_PATHS)" ]
+}
+for kind in "loadtest/1 --rows 1-4" "crash-drill/1 --cycles 20"; do
+  c8=""
+  for r in $(printf '%s\n' /work/staging/disks/*/report.json | sort -r); do
+    [ -f "$r" ] || continue
+    [ "$(jq -r '"\(.format) \(.flags)"' "$r" 2> /dev/null)" = "$kind" ] || continue
+    c=$(jq -r '.commit // ""' "$r")
+    if same_code "$c"; then c8=$c; break; fi
+  done
+  [ -n "$c8" ] || fail "row 8: no $kind report in /work/staging/disks with the code of $ref (the report v1.0-disks.sh judges)"
+  commits="$commits 8=$c8"
 done
-[ "$n8" -ge 2 ] || fail "row 8: no load test report and crash drill report in /work/staging/disks"
+c=$(sed -n '1s/^#commit \([0-9a-f]*\)$/\1/p' /work/staging/disks/cold.tsv 2> /dev/null || true)
+same_code "$c" || fail "row 8: /work/staging/disks/cold.tsv has no #commit with the code of $ref (v1.0-disks.sh judges it)"
+commits="$commits 8=$c"
 for rc in $commits; do
   row=${rc%%=*}; c=${rc#*=}
   git cat-file -e "$c^{commit}" 2> /dev/null || fail "row $row: '$c' is not a commit of this repository"

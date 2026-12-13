@@ -7,8 +7,9 @@
 # - `restore --json` exits 0 and prints bigbrotr.restore/1 with `orphans_removed` (docs/spec/cli.md#backup);
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
 #   restored rows (count() of that partition, before any role starts), those of `events` less `orphans_removed` in
-#   total (each `events` partition at most its manifest rows); each PostgreSQL table of `postgres[]` equals its `rows`
-#   (docs/spec/deploy.md#backup);
+#   total (each `events` partition at most its manifest rows); each PostgreSQL table of `postgres[]` other than `cursor`
+#   and `relay` equals its `rows`, `relay` holds at least its `rows`, and `cursor` is not compared (restore's reconcile
+#   rebuilds `cursor` from the sessions and copies missing relays, docs/spec/deploy.md#restore; v0.3 row 5);
 # - `doctor` exit 0 on the restored install;
 # - the record is the 7-day record: staging's oldest sighting (src 0) is from RUN_START of the 7-day run or before;
 # - collect fetches the gap: within 3,600 s of the start of the restored install, its record holds events whose
@@ -22,7 +23,8 @@
 # It reads the backup from staging's target and writes nothing there; before its roles start, its backup target is
 # turned off, so its maintain never writes at staging's target. It copies no key of staging: a drill must not act
 # under the staging identity. Staging's record is never written; only its backup target gets the new backup. The drill
-# reads BACKUP.json from a file:// target.
+# reads BACKUP.json from a file:// target. The id of the drill's backup goes to $RUN_LOG/restore-backup.id: row 8
+# restores that backup on the target disks (v1.0-disks.sh reads it).
 # Tools: docker compose, jq, cmp.
 set -eu
 ACC_NAME=v1.0-restore
@@ -73,6 +75,7 @@ id=$(sbb backup list --json | jq -r --arg t "$tag" '[.items[] | select(.tag == $
 [ -n "$id" ] || fail "backup list names no backup with the tag $tag"
 code=0; sbb backup verify "$id" --all || code=$?
 [ "$code" = 0 ] || fail "backup verify $id --all exited $code, not 0"
+echo "$id" > "$RUN_LOG/restore-backup.id"
 manifest="$root/backups/$id/BACKUP.json"
 jq -e '.format == "bigbrotr.backup/1"' "$manifest" > /dev/null 2>&1 || fail "no bigbrotr.backup/1 manifest at $manifest"
 jq -e '(.tables | length) > 0 and ([.tables[].table] | index("events")) != null and (.postgres | length) > 0' "$manifest" > /dev/null \
@@ -120,8 +123,13 @@ done < manifest-rows.txt
 [ "$ev_got" = $((ev_want - removed)) ] || fail "restored events: $ev_got rows, BACKUP.json $ev_want less orphans_removed $removed"
 jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
 while read -r t want; do
+  [ "$t" != cursor ] || continue   # rebuilt by reconcile from the sessions (deploy.md#restore)
   got=$(pg "$dir" "SELECT count(*) FROM \"$t\"") || fail "count of PostgreSQL $t failed"
-  [ "$got" = "$want" ] || fail "restored PostgreSQL $t has $got rows, BACKUP.json $want"
+  if [ "$t" = relay ]; then        # reconcile copies the relays missing in PostgreSQL
+    check "$got" ">=" "$want" "restored PostgreSQL relay rows, against BACKUP.json"
+  else
+    [ "$got" = "$want" ] || fail "restored PostgreSQL $t has $got rows, BACKUP.json $want"
+  fi
 done < manifest-pg.txt
 echo "$name: every table and partition of BACKUP.json restored ($(grep -c . manifest-rows.txt) partitions), events $ev_want less $removed"
 

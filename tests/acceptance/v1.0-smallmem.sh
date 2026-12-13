@@ -8,7 +8,10 @@
 #                                                RUN_START (Unix ms) and the RestartCount of every running service of the
 #                                                stack (run_marks) into the run folder /work/staging-2/run-smallmem, then
 #                                                for 72 h, each minute from RUN_START, "<unix s> <bytes>" of the collect
-#                                                cgroup memory to memory.tsv
+#                                                cgroup memory to memory.tsv (memory.current read from the host,
+#                                                /sys/fs/cgroup/system.slice/docker-<id>.scope/, as no_oom does: the
+#                                                image has no shell and no cat; the container id is looked up at each
+#                                                sample)
 #   sh tests/acceptance/v1.0-smallmem.sh         the check, after the run
 # lib.sh reads the engines through the install folder of the stack (ch, pg: its secrets/ch_admin). The check prints the
 # commit of the run (docs/EXIT.md#early-proofs). Pass values (the words of docs/EXIT.md "Runs"):
@@ -20,7 +23,8 @@
 #   container and RestartCount as at RUN_START);
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (start value; hours 1 and 2 are the warm-up),
 #   over samples that cover the 72 h;
-# - every invariant of doctor/1 is 0;
+# - every invariant of doctor/1 is 0, from `doctor --full --json` (it sweeps every partition again; plain doctor reads
+#   the stored day results, docs/spec/cli.md#doctor);
 # - no InsertRejected (no_insert_rejected: system.query_log and alert_state).
 # Tools: docker compose, jq, python3, git.
 set -eu
@@ -42,6 +46,12 @@ stack_dir() {
   echo "$d"
 }
 cid() { (cd "$DIR" && docker compose ps -q "$1" | head -n 1); }
+# mem_now: memory.current of the collect container, read from the host (the image has no shell and no cat; the path of
+# no_oom in lib.sh); the container is looked up at each sample; x when it cannot be read.
+mem_now() {
+  c=$(cid collect) && i=$(docker inspect -f '{{.Id}}' "$c" 2> /dev/null) \
+    && cat "/sys/fs/cgroup/system.slice/docker-$i.scope/memory.current" 2> /dev/null || echo x
+}
 
 if [ "${1:-}" = start ]; then
   DIR=$(stack_dir) || exit 1
@@ -53,11 +63,10 @@ if [ "${1:-}" = start ]; then
   python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN_LOG/RUN_START"
   # shellcheck disable=SC2046 # the service names are words
   run_marks "$RUN_LOG" "$DIR" $(cd "$DIR" && docker compose ps --services --status running)
-  cc=$(cid collect)
   t0=$(($(cat "$RUN_LOG/RUN_START") / 1000)); end=$((t0 + 72 * 3600))
   while [ "$(date +%s)" -lt "$end" ]; do
     t=$(date +%s)
-    echo "$t $(docker exec "$cc" cat /sys/fs/cgroup/memory.current 2> /dev/null || echo x)" >> "$RUN_LOG/memory.tsv"
+    echo "$t $(mem_now)" >> "$RUN_LOG/memory.tsv"
     now=$(date +%s); sleep $((60 - (now - t0) % 60))
   done
   exit 0
@@ -98,6 +107,6 @@ awk '$2 ~ /^[0-9]+$/ { n++; t[n] = $1; m[n] = $2; if (n == 1) t0 = $1 } END {
   printf "collector memory: hour 3 %.0f MB, last hour %.0f MB, ratio %.2f\n", a / na / 1e6, b / nb / 1e6, (b / nb) / (a / na)
   exit (b / nb > 1.1 * a / na) }' "$RUN_LOG/memory.tsv" || fail "collector memory grew over 1.1 x, or the samples do not cover the run"
 
-bb "$DIR" doctor --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
+bb "$DIR" doctor --full --json | jq -e '.format == "bigbrotr.doctor/1" and ([.invariants[]] | add) == 0' > /dev/null || fail "doctor: an invariant above 0"
 no_insert_rejected "$RUN_LOG" "$DIR"
 echo "v1.0-smallmem: 72 h at 6 GB: oom_kill 0, memory flat, invariants 0, no InsertRejected"
