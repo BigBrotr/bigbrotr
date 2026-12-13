@@ -1022,7 +1022,7 @@ Release: v0.1; the committed schemas from the first settled document (`doctor/1`
 | No `unsafe` | `unsafe_code = "forbid"` | cryptography is in `secp256k1` and `sha2`; nothing else needs it |
 | No warnings | clippy `-D warnings` in T0 | a warning ignored today is a bug tomorrow |
 | One way for each result | review; the simplify sweep at each close | two ways drift apart |
-| No dead code, no useless option, no layer with one user | clippy; `cargo udeps` in the periodic sweep | each option is one more state to test |
+| No dead code, no useless option, no layer with one user | clippy; the cargo lint `unused_dependencies = "deny"` of the root `Cargo.toml`; the simplify sweep | each option is one more state to test |
 | A comment says why, never what | review | the code says what |
 | No Nostr bytes in logs, issues, commits | log helpers take ids; the log test | the bytes come from strangers |
 | Exact dependency versions, one list | `[workspace.dependencies]` with `=x.y.z`; `cargo audit` | see [Dependency policy](#dependencies) |
@@ -1031,52 +1031,8 @@ Release: v0.1; the committed schemas from the first settled document (`doctor/1`
 | No unreviewed commit | a commit after the last "Review:" comment of a PR gets a review of the diff since that comment before the merge train takes it; a plan PR with a commit after its last review gets the plan review again; the one escalation rule is written in `DECISIONS.md` and read by `tools/merge-train` | a fix for a red gate or a conflict is where logic changes under pressure |
 | A wrong specification has a path | an implementer PR may change the specification section that its issue cites, in the same PR, with a line `Spec change:` and the reason; the reviewer checks that line first. A wrong settled or frozen item ([ARCHITECTURE.md#what-freezes](../ARCHITECTURE.md#what-freezes)) or `DECISIONS.md` row: the implementer opens the PR as a draft with the line `Spec conflict: <anchor>: <reason>`, labels the issue `blocked` and ends; `tools/next` prints `replan #N` for it, so the planner drafts the decision at once | otherwise the review loop enforces a wrong text, or the implementer builds it |
 
-```toml
-# Cargo.toml
-[workspace]
-resolver = "3"
-# the list at v0.6; v0.1 has core, net, store, replay, bigbrotr; census joins at v0.3, query and jobs at v0.4, serve at v0.6
-members = ["crates/core", "crates/net", "crates/store", "crates/query", "crates/census",
-           "crates/serve", "crates/jobs", "crates/replay", "crates/bigbrotr"]
-exclude = ["crates/core/fuzz", "crates/net/fuzz"]
-
-[workspace.package]
-edition = "2024"
-rust-version = "1.100"      # equals rust-toolchain.toml; raised only by the owner (a core file)
-license = "MIT OR Apache-2.0"   # every crate: license.workspace = true; both licence files at the root
-publish = false
-
-[workspace.lints.rust]
-unsafe_code = "forbid"
-unused_must_use = "deny"
-unreachable_pub = "warn"    # the public surface is the table in docs/spec/code.md, nothing more
-
-[workspace.lints.clippy]
-unwrap_used = "deny"        # allowed in tests by clippy.toml
-expect_used = "deny"
-panic = "deny"              # a relay byte must never reach a panic; fatal errors return Err to main
-dbg_macro = "deny"
-todo = "deny"
-print_stdout = "deny"       # the CLI writes through one Output type (allowed in crates/bigbrotr/src/cli)
-as_conversions = "deny"     # u64 session ids, u32 relay ids, u64 times: TryFrom, never a silent cut
-await_holding_lock = "deny"
-large_futures = "warn"
-
-[profile.release]
-codegen-units = 1
-lto = "thin"
-panic = "abort"
-```
-
-```toml
-# clippy.toml
-allow-unwrap-in-tests = true
-allow-expect-in-tests = true
-allow-panic-in-tests = true
-```
-
 - MSRV is the pinned toolchain (1.100.1, edition 2024), also written in `rust-version`. It rises only by the owner, in its own commit: `rust-toolchain.toml` is a core file (`tools/profile`). One compiler to test. Those who build with a distribution's Rust install rustup.
-- Lints: the default set with `-D warnings` plus the restrictive lints above, each tied to a product risk. Not `clippy::pedantic`.
+- Lints: the default set with `-D warnings` plus the restrictive lints of the root `Cargo.toml`, each with its product risk beside it, and `clippy.toml` (`unwrap`, `expect` and `panic` allowed in tests). `print_stdout` is allowed only in `crates/bigbrotr/src/cli`, the one output type. Not `clippy::pedantic`.
 - Every `Cargo.toml` carries the SPDX licence field `MIT OR Apache-2.0` (through `license.workspace = true`).
 
 Release: v0.1.
