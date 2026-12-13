@@ -1,4 +1,5 @@
 %% width: 100
+%% reason: the table of relay list keeps the columns of docs/spec/cli.md, which are wider than 80
 $ bigbrotr relay list --limit 3
 URL                     STATE   HEALTH CLASS RTT P50  SEEN 30D     SEEN ONLY HERE 2027-05
 wss://relay.damus.io    active  up     nip77 88 ms    52,204,118   3.1 % (of 1,861 covering)

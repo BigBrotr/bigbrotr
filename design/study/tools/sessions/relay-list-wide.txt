@@ -1,4 +1,5 @@
 %% width: 120
+%% reason: the terminal page shows a terminal of 120 columns
 $ bigbrotr relay list --limit 10
 URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D    SEEN ONLY HERE 2027-05
 wss://relay.damus.io        active  {ok}●{/} up        nip77    88 ms  52,204,118  3.1 % (of 1,861 covering)

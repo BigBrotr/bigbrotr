@@ -10,6 +10,7 @@ event-index-incomplete.html (503 index-incomplete), event-not-found.html (404 no
 import pathlib
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 import sample as S
@@ -366,7 +367,8 @@ def sightings_table(rows, later=LATER, created=CREATED):
     out = []
     for h, pres, method, first, sess in rows:
         url = url_of(h)
-        out.append({"id": "s-" + h.split(".")[0][:24].replace(":", "-"),
+        # the row id is the whole host, so that each row has its own and a link can name it: event.html#s-nos.lol
+        out.append({"id": "s-" + re.sub(r"[^a-z0-9.-]", "-", h.split("://")[-1].lower()),
                     "cells": [W.relay(url), W.lens("presence", pres), d(method), stamp(first), delay_words(method, first, created),
                               later.get(h, "–"), session(sess)]})
     return W.table(cols, out, size="wide")

@@ -30,6 +30,7 @@ typed at the prompt: the "$" is drawn as the prompt. A tab is a tab (tab stops o
 
 Directives, at the top of a session file only:
   %% width: N            the column limit of this session (default 80)
+  %% reason: TEXT        why a session is wider than 80 columns; required above 80
   %% machine             machine output (JSON): lines are as long as the data
   %% ruler: 1=A-B 2=C-D  numbered spans under the picture; columns count from 1
 
@@ -188,6 +189,7 @@ class Session:
     def __init__(self, path):
         self.name = path.stem
         self.width = 80
+        self.reason = ""
         self.machine = False
         self.ruler = []
         raw = path.read_text(encoding="utf-8").rstrip("\n").split("\n")
@@ -196,6 +198,8 @@ class Session:
             key, value = key.strip(), value.strip()
             if key == "width":
                 self.width = int(value)
+            elif key == "reason":
+                self.reason = value
             elif key == "machine":
                 self.machine = True
             elif key == "ruler":
@@ -256,6 +260,8 @@ class Session:
                     words = [ch for ch in text if ch not in MARKS and ch not in " $"]
                     if words:
                         out.append(f"{self.name}:{n}: colour on words {text!r}: colour goes on marks only")
+        if self.width > 80 and not self.reason:
+            out.append(f"{self.name}: {self.width} columns with no '%% reason:': a session fits 80 columns")
         if not self.machine:
             for way, lines in (("colour", self.plain_lines()), ("ascii", self.ascii_lines())):
                 for n, line in enumerate(lines, 1):
