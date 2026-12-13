@@ -16,12 +16,12 @@
 # CREATE TABLE, without its storage_policy), merged with OPTIMIZE FINAL there, and measured there; only when the file
 # system of $ACC_WORK has 4 times their bytes free. The total is that of the whole staging record (SELECT of
 # system.parts and bigbrotr.events).
-# Tools: docker, jq, awk, df, git.
+# Tools: docker, jq, awk, df, gh, git, sha256sum.
 set -eu
 ACC_NAME=v0.3-estimate
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker jq awk df git
+need docker jq awk df gh git sha256sum
 if [ -z "${STAGING:-}" ]; then
   STAGING=/work/staging; [ -e /work/staging/current/compose.yaml ] && STAGING=/work/staging/current
 fi

@@ -11,10 +11,14 @@
 #     ZSTD(n) codec gets ZSTD(n+1);
 #   - the index granularity of events, sightings and sessions: index_granularity = N becomes 2N (a table with no
 #     index_granularity has the engine default 8192 and gets index_granularity = 16384);
-#   - the fsync policy of each synced table (data.md#freeze: record, statistics, derived_state, by_arrival; read as
-#     every table of data.md with fsync_part_directory = 1 that a migration of the commit creates):
-#     fsync_part_directory = 1 becomes 0;
-#   - the partition granularity of events and sightings: toYYYYMM( becomes toYYYYMMDD(.
+#   - the fsync policy of each synced table settled at v0.3 (data.md#freeze: record, statistics, derived_state,
+#     by_arrival; read as every table of data.md with fsync_part_directory = 1 that a migration of the commit creates,
+#     less the tables with their own settle time: the census tables of data.md#census-tables, `transitions` and
+#     `retention`, settled at the v0.5 close and pinned in the `census` hash, and the ledger `schema_migrations`, in
+#     no group of the fsync policy): fsync_part_directory = 1 becomes 0;
+#   - the partition granularity of events, sightings and samples: toYYYYMM( becomes toYYYYMMDD(;
+#   - the columns and key of samples (data.md#freeze: "samples: columns, key, partition, codecs", settled at the v0.3
+#     close, so in the physical pin, the only pin of that close): a column type of samples changed as below.
 #   A codec, a granularity or a setting is not a logical item, so only the physical hash can see the change;
 # - "the right test fails for the right reason" (data.md#freeze): with one column type of events and one of samples
 #   changed in the migrations only, tables_match_data_md fails, and its failure text names the table and the column.
@@ -189,9 +193,16 @@ import re, sys
 nc = lambda text: re.sub(r"--[^\n]*", "", text)   # without SQL comments: a comment may hold a ';'
 doc = nc(open("docs/spec/data.md").read())
 migs = nc("".join(open(p).read() for p in sys.argv[1:]))
+# The tables with their own settle time (data.md#freeze): the census tables (the DDL of data.md#census-tables, up to
+# the next anchor), transitions and retention; and the ledger, in no group of the fsync policy.
+a = doc.index('<a id="census-tables"></a>')
+z = doc.find("<a id=", a + 1)
+own = set(re.findall(r"CREATE TABLE bigbrotr\.(\w+)", doc[a:z if z > 0 else len(doc)])) | {"transitions", "retention", "schema_migrations"}
+if not {"rounds", "checks"} <= own:
+    sys.exit("docs/spec/data.md#census-tables has no DDL of rounds and checks")
 for m in re.finditer(r"CREATE TABLE bigbrotr\.(\w+) \((.*?);", doc, re.S):
     t = m.group(1)
-    if re.search(r"\bfsync_part_directory\s*=\s*1\b", m.group(2)) and \
+    if t not in own and re.search(r"\bfsync_part_directory\s*=\s*1\b", m.group(2)) and \
             re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?bigbrotr`?\.`?%s`?\s*\(" % t, migs, re.I):
         print(t)
 PY
@@ -207,6 +218,7 @@ granularity sessions
 partition events
 partition sightings
 partition samples
+type samples
 $(echo "$synced" | sed 's/^/fsync /')"
 echo "$items" | while read -r it; do
   # shellcheck disable=SC2086 # ITEM TABLE are two words

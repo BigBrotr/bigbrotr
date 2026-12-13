@@ -23,6 +23,7 @@ check "$(jq '[.cycles[] | select((.lost_unsynced_bytes // 0) <= 0)] | length' "$
 check "$(jq '[.cycles[] | select((.acked_epochs | type) != "number" or (.present_epochs | type) != "number")] | length' "$f")" == 0 \
   "cycles with no number in acked_epochs or present_epochs"
 check "$(jq '[.cycles[].acked_epochs] | add' "$f")" ">" 0 "acknowledged epochs checked over the 20 cycles"
+# Not a clause of row 13: a validity check of the drill (an acknowledged epoch lost means the drill broke the record).
 check "$(jq '[.cycles[] | select(.present_epochs != .acked_epochs)] | length' "$f")" == 0 "cycles with an acknowledged epoch lost"
 check "$(jq '[.cycles[] | select((.marked_days | type) != "number" or .marked_days <= 0)] | length' "$f")" == 0 \
   "cycles with no number above 0 in marked_days (an unclean stop marks insert days)"

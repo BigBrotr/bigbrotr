@@ -8,6 +8,7 @@
 #   (`volume_bytes` == 8,589,934,592; the spec names no other size, so exact); credit 0 within 2 ticks (`credit_zero_ticks` <= 2); the guard closes
 #   each live subscription (`live_held_at_guard` 0); 0 rejected inserts (`inserts_rejected`); `prune --before` frees
 #   space (`prune_freed_bytes` > 0); resume under 60 s (`resume_s` < 60); gaps return as `req` (`gaps_not_req` 0).
+# - memory passes on the cgroup (docs/EXIT.md#load-test): `oom_kill` 0 for collect and ClickHouse;
 # - load test row 0 (completeness) passes during each of rows 6 and 7: `missing` 0 and `extra` 0
 #   (docs/spec/code.md#load-report).
 # The script reads the newest report.json of `tests/load/run --rows 6,7` with the code under test (tools/longrun job
@@ -25,6 +26,8 @@ for r in 6 7; do
   check "$(m 0 missing during "$r")" == 0 "row 0 during row $r: missing"
   check "$(m 0 extra during "$r")" == 0 "row 0 during row $r: extra"
 done
+check "$(jq -r .oom_kill.collect "$f")" == 0 "oom_kill of collect"
+check "$(jq -r .oom_kill.clickhouse "$f")" == 0 "oom_kill of ClickHouse"
 check "$(m 6 live_x)" ">=" 10 "row 6: the setup, writer rate over live (10 x live)"
 check "$(m 7 volume_bytes)" == 8589934592 "row 7: the setup, bytes of the ClickHouse data volume (8 GiB)"
 check "$(m 6 live_p95_s)" "<=" 5 "row 6: live p95 s during the id_index rebuild at 10 x live"

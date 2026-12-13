@@ -24,14 +24,14 @@
 #    resolves.
 #    The product has no switch for it. Each body is awaited for 10 min at most (maintain evaluates the rules at
 #    each 10 s tick).
-# Tools: docker, docker compose, jq, curl, tcpdump, nsenter, sudo, awk.
+# Tools: docker, docker compose, jq, curl, tcpdump, nsenter, sudo, awk, gh, git, sha256sum.
 # ACC_BACKUP: the backup folder, on another file system than ACC_WORK (docs/spec/deploy.md#backup).
 set -eu
 ACC_NAME=v0.3-alerts
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 ACC_BACKUP=${ACC_BACKUP:-/var/tmp/bigbrotr-acceptance/alerts}
-need docker "docker compose" jq curl tcpdump nsenter sudo awk
+need docker "docker compose" jq curl tcpdump nsenter sudo awk gh git sha256sum
 candidate ""
 sink=acc-alerts-sink
 cleanup() { docker rm -f "$sink" > /dev/null 2>&1 || true; down_all; }

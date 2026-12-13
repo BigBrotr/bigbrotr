@@ -35,7 +35,8 @@
 # - credit settles within 5 min inside 25% (docs/spec/flow.md#credit-settles): in each window of 3,600 s from
 #   RUN_START, each 10 s sample of credit_ratio after the first 300 s of the window lies within +-25% of the median of
 #   those samples; "each" sample: a sample with no credit_ratio, or more than 15 s with no sample (so a 10 s tick with
-#   no sample) in that part of a window before RUN_END, is a missed sample and fails; the script prints each;
+#   no sample) in that part of a window before the end of the credit loop (CREDIT_END, which the start mode writes; at
+#   or before RUN_END), is a missed sample and fails; the script prints each;
 # - free disk above the history guard: in every sample both status/1 `disk.free_bytes` and the free bytes that `df`
 #   gives for the ClickHouse data folder (BIGBROTR_DATA/clickhouse) are above the larger of status/1
 #   `disk.history_stop_bytes` and the guard that the script computes by the rule of docs/spec/flow.md#disk: 5/3 x
@@ -170,6 +171,7 @@ if [ "${1:-}" = start ]; then
   conns > "$RUN_LOG/conns.start" || true
   nohup python3 "$ORACLE" listen --count 5 --seconds 3600 --out "$RUN_LOG/oracle" > "$RUN_LOG/oracle.out" 2>&1 &
   end=$(($(date +%s) + 65 * 60))
+  echo "$end" > "$RUN_LOG/CREDIT_END"   # the credit loop takes no sample at or after it (Unix s)
   # The one-minute samples, in a loop of their own: status/1, then the history bytes counter (hb, with its time ht in
   # Unix ms) and the rx bytes of collect (rx); null for a failed scrape.
   (
@@ -288,9 +290,11 @@ if [ -s "$RUN_LOG/credit.txt" ]; then
 fi
 
 # Credit settles (docs/spec/flow.md#credit-settles): judged part of window w = [s0 + 3600 w + 300, s0 + 3600 (w + 1)),
-# cut at RUN_END. A missed sample: a line with no credit_ratio, or more than 15 s with no line (a 10 s tick with no
+# cut at CREDIT_END. A missed sample: a line with no credit_ratio, or more than 15 s with no line (a 10 s tick with no
 # sample) from the start of the judged part, between two lines, or up to its end.
-e0=$((end / 1000))
+# The judged parts end at the end of the credit loop (CREDIT_END), never later: RUN_END comes after the one-minute loop.
+test -s "$RUN_LOG/CREDIT_END" || acc_fail "no $RUN_LOG/CREDIT_END: the start mode did not write the end of the credit loop"
+e0=$(cat "$RUN_LOG/CREDIT_END"); [ "$e0" -le $((end / 1000)) ] || e0=$((end / 1000))
 awk -F '\t' -v s="$s0" -v e="$e0" '
   function median(a, k,   i, j, x) { for (i = 2; i <= k; i++) { x = a[i]; for (j = i - 1; j >= 1 && a[j] > x; j--) a[j + 1] = a[j]; a[j + 1] = x }
                                      return k % 2 ? a[(k + 1) / 2] : (a[k / 2] + a[k / 2 + 1]) / 2 }
