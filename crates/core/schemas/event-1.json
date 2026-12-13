@@ -1,0 +1,573 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EventDoc",
+  "description": "One event, its storage level, its presence summary and the author's write relays at its `created_at`.",
+  "type": "object",
+  "properties": {
+    "event": {
+      "$ref": "#/$defs/EventBody"
+    },
+    "format": {
+      "$ref": "#/$defs/EventFormat"
+    },
+    "ins": {
+      "description": "The insert day of the first copy, `YYYY-MM-DD`.",
+      "type": "string"
+    },
+    "level": {
+      "$ref": "#/$defs/Stored"
+    },
+    "links": {
+      "$ref": "#/$defs/EventLinks"
+    },
+    "marks": {
+      "$ref": "#/$defs/Marks"
+    },
+    "missing": {
+      "$ref": "#/$defs/Missing"
+    },
+    "presence": {
+      "description": "Null with provenance `off`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EventPresence"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "references": {
+      "description": "Null when a count does not fit in the request budget, and before v0.4.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/References"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sightings": {
+      "description": "Null with provenance `off`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SightingCounts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "verified": {
+      "$ref": "#/$defs/Verified"
+    },
+    "write_relays": {
+      "description": "Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at\n`meta`, and with provenance `off`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WriteRelays"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "format",
+    "event",
+    "level",
+    "verified",
+    "ins",
+    "provenance",
+    "marks",
+    "missing",
+    "links"
+  ],
+  "$defs": {
+    "ByMethod": {
+      "type": "object",
+      "properties": {
+        "import": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "live": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "neg": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "req": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "live",
+        "req",
+        "neg",
+        "import"
+      ]
+    },
+    "EventBody": {
+      "description": "The seven fields of NIP-01, hex in lower case; `lean` has `content` null, `meta` also `tags` and `sig`.",
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "pubkey": {
+          "type": "string"
+        },
+        "sig": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "pubkey",
+        "created_at",
+        "kind"
+      ]
+    },
+    "EventFormat": {
+      "description": "The value of `format`: no other string reads as this document.",
+      "type": "string",
+      "enum": [
+        "bigbrotr.event/1"
+      ]
+    },
+    "EventLinks": {
+      "type": "object",
+      "properties": {
+        "sightings": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sightings"
+      ]
+    },
+    "EventPresence": {
+      "description": "The presence summary at `at_ms` (`bb.presence_of`).",
+      "type": "object",
+      "properties": {
+        "absent": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "announced": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "relays": {
+          "description": "The collected relays at `at`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "served": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stopped": {
+          "description": "The relays among `absent` whose proof is a removal after they served the event; null before the audit\n(v0.5).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stopped_by_cause": {
+          "description": "`stopped` by removal cause; null with `stopped`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoppedByCause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unknown": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unknown_by_reason": {
+          "$ref": "#/$defs/UnknownByReason"
+        }
+      },
+      "required": [
+        "at_ms",
+        "relays",
+        "served",
+        "announced",
+        "absent",
+        "unknown",
+        "unknown_by_reason"
+      ]
+    },
+    "Marks": {
+      "description": "`replaced` comes from the direct current-state path from v0.3; the other marks need the `current` and\n`deletion` tables and are null before v0.4.",
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "description": "A kind 5 by the same author targets it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "expired": {
+          "description": "A NIP-40 `expiration` in the past.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "replaced": {
+          "description": "A newer version of a replaceable or addressable event exists.",
+          "type": "boolean"
+        },
+        "vanished": {
+          "description": "A kind 62 of the author covers it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "replaced"
+      ]
+    },
+    "Missing": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/MissingWord"
+      }
+    },
+    "MissingWord": {
+      "description": "The words of docs/spec/api.md#conventions (\"Missing words\") for a `null` that is missing for a known cause.",
+      "oneOf": [
+        {
+          "description": "Provenance off.",
+          "type": "string",
+          "const": "not recorded"
+        },
+        {
+          "description": "The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.",
+          "type": "string",
+          "const": "not collected"
+        },
+        {
+          "description": "No `ok` audit covers it.",
+          "type": "string",
+          "const": "not audited"
+        },
+        {
+          "description": "The census or the job that measures it is off, or an input kind is stored at `meta`.",
+          "type": "string",
+          "const": "not measured"
+        }
+      ]
+    },
+    "Provenance": {
+      "description": "`provenance` of the event's insert period (docs/spec/config.md#provenance).",
+      "type": "string",
+      "enum": [
+        "all",
+        "off"
+      ]
+    },
+    "References": {
+      "description": "Exact counts of stored events that cite this event with an `e` tag.",
+      "type": "object",
+      "properties": {
+        "cited_by_notes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reactions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reposts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "zaps": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "cited_by_notes",
+        "reactions",
+        "reposts",
+        "zaps"
+      ]
+    },
+    "SightingCounts": {
+      "description": "The sighting rows of the event by method (`bb.sightings_of`).",
+      "type": "object",
+      "properties": {
+        "by_method": {
+          "$ref": "#/$defs/ByMethod"
+        },
+        "first_live_ms": {
+          "description": "The first `live` sighting of this installation (`src = 0`); null when no relay sent it live.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "first_seen_ms": {
+          "description": "The first sighting of any method and source.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "rows": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "rows",
+        "first_seen_ms",
+        "by_method"
+      ]
+    },
+    "StoppedByCause": {
+      "description": "The removal causes of docs/spec/statistics.md#removal-causes.",
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "expired": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_classifiable": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "retention": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "superseded": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unexplained": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "retention",
+        "superseded",
+        "deleted",
+        "expired",
+        "not_classifiable",
+        "unexplained"
+      ]
+    },
+    "Stored": {
+      "description": "The storage level of the stored body (docs/spec/api.md#conventions); only a `full` event is a valid Nostr event.",
+      "type": "string",
+      "enum": [
+        "full",
+        "lean",
+        "meta"
+      ]
+    },
+    "UnknownByReason": {
+      "description": "The five reasons of an `unknown` presence (docs/spec/api.md#presence).",
+      "type": "object",
+      "properties": {
+        "not_asked": {
+          "description": "No closed history session covers that time.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_provable": {
+          "description": "A session exists but cannot prove absence.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "refused": {
+          "description": "The sessions over that time ended `refused_auth`, `refused_size` or `refused_age`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "removed": {
+          "description": "The window was removed by `prune` or `keep`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "restricted_kind": {
+          "description": "A kind that relays serve only to a party of the event.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "not_asked",
+        "refused",
+        "not_provable",
+        "restricted_kind",
+        "removed"
+      ]
+    },
+    "Verified": {
+      "description": "The id and the signature were verified at admission on the full event, at every level.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/VerifiedAt"
+        },
+        "id": {
+          "type": "boolean"
+        },
+        "sig": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "sig",
+        "at"
+      ]
+    },
+    "VerifiedAt": {
+      "type": "string",
+      "enum": [
+        "admission"
+      ]
+    },
+    "WriteRelays": {
+      "description": "The presence words of the event on the author's write relays, which add up to `declared`.",
+      "type": "object",
+      "properties": {
+        "absent": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "announced": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "declared": {
+          "description": "The relays with no marker or the `write` marker.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "list_created_at": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "relay_list": {
+          "description": "The id of the kind 10002 version that held at `created_at`.",
+          "type": "string"
+        },
+        "served": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unknown": {
+          "description": "A declared relay that is not collected counts here.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "relay_list",
+        "list_created_at",
+        "declared",
+        "served",
+        "announced",
+        "absent",
+        "unknown"
+      ]
+    }
+  }
+}

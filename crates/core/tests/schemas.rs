@@ -41,10 +41,12 @@ fn generated(doc: &Document) -> Value {
 #[test]
 fn frozen_documents_are_additive() {
     let files = committed();
-    assert!(
-        files.iter().any(|(f, _)| f == "status-1.json"),
-        "status-1.json is settled from v0.2"
-    );
+    for settled in ["status-1.json", "event-1.json"] {
+        assert!(
+            files.iter().any(|(f, _)| f == settled),
+            "{settled} is committed: status from v0.2, event from v0.3 (docs/EXIT.md#v0.3 row 4)"
+        );
+    }
     for (file, schema) in &files {
         let broken = removed_or_retyped(schema, &generated(&document(file)));
         assert!(broken.is_empty(), "{file}: {broken:#?}");
@@ -106,12 +108,22 @@ fn property_maps(node: &Value, at: &str, out: &mut Vec<String>) {
 /// retyped, fails the check and names that key; a copy with one key added passes.
 #[test]
 fn a_removed_or_retyped_key_fails() {
-    let (file, schema) = committed()
-        .into_iter()
-        .find(|(f, _)| f == "status-1.json")
-        .unwrap();
+    // Every property entry of each file, counted in the file: at the top, and in the definitions of its objects.
+    let entries = [("event-1.json", 13 + 54), ("status-1.json", 18 + 107)];
+    for (file, schema) in committed() {
+        let want = entries
+            .iter()
+            .find(|(f, _)| *f == file)
+            .unwrap_or_else(|| panic!("{file}: no count of its property entries"))
+            .1;
+        assert_eq!(plant_each(&file, &schema), want, "{file}: the planted keys");
+    }
+}
+
+/// Plants each removal, retyping and addition in `schema` and returns the number of property entries planted.
+fn plant_each(file: &str, schema: &Value) -> usize {
     let mut maps = Vec::new();
-    property_maps(&schema, "", &mut maps);
+    property_maps(schema, "", &mut maps);
     let mut planted = 0;
     for map in &maps {
         let names: Vec<String> = schema
@@ -130,7 +142,7 @@ fn a_removed_or_retyped_key_fails() {
                 .as_object_mut()
                 .unwrap()
                 .remove(&name);
-            let broken = removed_or_retyped(&schema, &removed);
+            let broken = removed_or_retyped(schema, &removed);
             assert!(
                 !broken.is_empty() && broken.iter().all(|b| b.contains(&name)),
                 "{file}: {map}/{name} removed: {broken:?}"
@@ -143,7 +155,7 @@ fn a_removed_or_retyped_key_fails() {
                 "boolean"
             };
             retyped.pointer_mut(map).unwrap()[&name] = json!({ "type": other });
-            let broken = removed_or_retyped(&schema, &retyped);
+            let broken = removed_or_retyped(schema, &retyped);
             assert!(
                 broken
                     .iter()
@@ -155,13 +167,12 @@ fn a_removed_or_retyped_key_fails() {
         let mut added = schema.clone();
         added.pointer_mut(map).unwrap()["planted_new_key"] = json!({ "type": "string" });
         assert_eq!(
-            removed_or_retyped(&schema, &added),
+            removed_or_retyped(schema, &added),
             Vec::<String>::new(),
             "{file}: {map}: added key"
         );
     }
-    // Every property entry of the file: 11 at the top, 44 in the definitions of its objects.
-    assert_eq!(planted, 55, "{file}: the planted keys");
+    planted
 }
 
 /// A schema that refers to itself, through a key or through a variant, ends the walk: no document type has one, but

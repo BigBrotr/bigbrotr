@@ -2,8 +2,13 @@
 
 use std::fmt;
 
-/// The eleven statuses with the numbers of the `status` `Enum8` of `sessions` (docs/spec/data.md#sessions).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The eleven statuses with the numbers of the `status` `Enum8` of `sessions` (docs/spec/data.md#sessions); the
+/// documents write the name of the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum Status {
     Open = 0,

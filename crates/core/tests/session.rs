@@ -48,6 +48,20 @@ fn status_matches_data_md() {
     assert_eq!(ours, stored);
 }
 
+/// The documents write a status by the name of its `Enum8` value (docs/spec/api.md#res-relay, `-/sessions`).
+#[test]
+fn status_names_in_documents() {
+    for (name, number) in data_md_enum() {
+        let s = Status::try_from(number).unwrap();
+        assert_eq!(serde_json::to_value(s).unwrap(), name.as_str());
+        assert_eq!(
+            serde_json::from_value::<Status>(name.as_str().into()).unwrap(),
+            s
+        );
+    }
+    assert!(serde_json::from_value::<Status>("refusedauth".into()).is_err());
+}
+
 #[test]
 fn status_round_trip() {
     for s in Status::ALL {
