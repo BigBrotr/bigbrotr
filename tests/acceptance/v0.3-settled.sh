@@ -23,12 +23,12 @@
 #   counts only as the test's own failure (libtest "---- <path> stdout ----"). A name counts as a word: case is
 #   ignored, and the characters around it are not letters, digits or `/` (so `physical_hash` and `PHYSICAL` name
 #   physical; a file path such as `schema/physical.rs` does not).
-# Tools: cargo, git, python3.
+# Tools: cargo, git, python3, docker, docker compose, curl.
 set -eu
 ACC_NAME=v0.3-settled
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need cargo git python3
+need cargo git python3 docker "docker compose" curl
 s=$(sha)
 git ls-tree --name-only "$s" migrations/clickhouse/ | grep -q '\.sql$' \
   || acc_fail "the commit $s has no file in migrations/clickhouse/: not built, so not passed"
@@ -38,11 +38,32 @@ done
 
 w="$ACC_WORK/settled-v0.3"
 export CARGO_TARGET_DIR="$ACC_WORK/settled-v0.3-target"
-cleanup() { git worktree remove --force "$w" > /dev/null 2>&1 || rm -rf "$w"; git worktree prune > /dev/null 2>&1 || true; }
-cleanup
+# The engines of the tests (docs/spec/code.md#integration): clickhouse and postgres of the commit's compose.yaml, in a
+# scratch Compose project of their own, with ports that Docker picks on 127.0.0.1; removed with their volumes at the end.
+proj=acc-settled-v0-3
+ov="$ACC_WORK/settled-v0.3.override.yaml"
+dc() { docker compose -p "$proj" --project-directory "$w" -f "$w/compose.yaml" -f "$ov" "$@"; }
+cleanup() {
+  [ -f "$w/compose.yaml" ] && [ -f "$ov" ] && { dc down -v --remove-orphans > /dev/null 2>&1 || true; }
+  git worktree remove --force "$w" > /dev/null 2>&1 || rm -rf "$w"; git worktree prune > /dev/null 2>&1 || true
+}
 mkdir -p "$ACC_WORK"
+printf '%s\n' 'services:' '  clickhouse: {ports: !override ["127.0.0.1::8123"]}' '  postgres: {ports: !override ["127.0.0.1::5432"]}' > "$ov"
+cleanup
 git worktree add -q --detach "$w" "$s" > /dev/null 2>&1 || acc_fail "git worktree add $w $s failed"
 trap cleanup EXIT
+# The test variables as the commit's own tools/gate sets them (its defaults), with the host and port of the scratch engines.
+def() { git show "$s:tools/gate" 2> /dev/null | sed -n "s/^export $1=\${$1:-\(.*\)}\$/\1/p" | head -n 1; }
+chu=$(def BB_TEST_CLICKHOUSE); pgu=$(def BB_TEST_POSTGRES)
+{ [ -n "$chu" ] && [ -n "$pgu" ]; } || acc_fail "tools/gate of $s sets no default BB_TEST_CLICKHOUSE and BB_TEST_POSTGRES"
+dc up -d --wait clickhouse postgres > "$ACC_WORK/settled-v0.3.engines.log" 2>&1 \
+  || { tail -n 20 "$ACC_WORK/settled-v0.3.engines.log" >&2; acc_fail "engines not running: clickhouse and postgres of $s did not start"; }
+chp=$(dc port clickhouse 8123 | sed -n 's/.*:\([0-9]*\)$/\1/p'); pgp=$(dc port postgres 5432 | sed -n 's/.*:\([0-9]*\)$/\1/p')
+{ [ -n "$chp" ] && [ -n "$pgp" ]; } || acc_fail "engines not running: no port of clickhouse or postgres"
+BB_TEST_CLICKHOUSE=$(echo "$chu" | sed "s/@[^/]*/@127.0.0.1:$chp/"); BB_TEST_POSTGRES=$(echo "$pgu" | sed "s/@[^/]*/@127.0.0.1:$pgp/")
+export BB_TEST_CLICKHOUSE BB_TEST_POSTGRES RUST_TEST_THREADS=8
+curl -sf "$BB_TEST_CLICKHOUSE/?query=SELECT%201" > /dev/null || acc_fail "engines not running: ClickHouse does not answer at 127.0.0.1:$chp"
+dc exec -T postgres pg_isready -q > /dev/null 2>&1 || acc_fail "engines not running: PostgreSQL does not answer"
 
 # test_path NAME: the path of the one test NAME (or <module>::NAME) of the test target schema of bigbrotr-store.
 test_path() {
