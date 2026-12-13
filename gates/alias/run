@@ -355,8 +355,8 @@ def overlap(p):
 
 def content(p, option):
     """Steps 3 and 4 of census.md#alias-test on one measured pair: (verdict, the step that decided)."""
-    if not (VALID(p.get("ref")) and VALID(p.get("cand"))):
-        return "none", ""
+    if not (VALID(p.get("ref")) and VALID(p.get("cand"))) or REFUSED(p):
+        return "none", ""  # a refused answer on either URL stops the test without a verdict
     if ACCESS(p["ref"]) != ACCESS(p["cand"]):
         return "separate", "access"
     events, high, low = OPTIONS[option]
@@ -629,6 +629,8 @@ def self_test():
         (side(50), side(50, auth=True), "separate", "separate"),
         (side(50), side(0, eose=False, closed="auth-required"), "separate", "separate"),
         (side(50), side(0, eose=False, fail="silent"), "none", "none"),
+        (side(0, eose=False, closed="rate-limited", refused=True), side(50), "none", "none"),  # refused: no verdict
+        (side(50), side(0, eose=False, closed="rate-limited", refused=True), "none", "none"),
     ]
     for a, b, want_a, want_b in cases:
         got = content(p(a, b), "A")[0], content(p(a, b), "B")[0]
