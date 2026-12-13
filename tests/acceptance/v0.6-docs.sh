@@ -14,9 +14,12 @@
 #    a body, the JSON body must validate against its schema (JSON Schema 2020-12, python jsonschema); an empty body
 #    fails. Ids in the examples need not exist: a documented 4xx error with its schema passes. An elided example ("…")
 #    fails: it does not run as written.
-# 2. The demo snapshot made by `bigbrotr serve snapshot --out <dir>` on staging has 0 errors in the Nu HTML Checker
-#    (vnu-jar $VNU_VERSION, offline, `--errors-only`) and 0 violations of the WCAG 2.2 A and AA rules in axe-core
-#    (@axe-core/cli $AXE_VERSION in headless Chromium, tags wcag2a, wcag2aa, wcag21a, wcag21aa, wcag22aa) on every page.
+# 2. The demo snapshot made by `bigbrotr serve snapshot --out <dir> --event <id>` on staging (the example event: a full
+#    kind 1 note of staging, picked by the script's own SQL) holds each page kind of web.md#demo (home, relay list, a
+#    relay page, coverage, statistics with a question page, the page of the example event) and has 0 errors in the Nu
+#    HTML Checker (vnu-jar $VNU_VERSION, SHA-256 checked, offline, `--errors-only`) and 0 violations of the WCAG 2.2 A
+#    and AA rules in axe-core (engine axe-core $AXE_CORE_VERSION, SHA-256 checked, run by @axe-core/cli $AXE_VERSION in
+#    headless Chromium, tags wcag2a, wcag2aa, wcag21a, wcag21aa, wcag22aa) on every page.
 # 3. Each image of the release compose.yaml (the CI artefact `candidate` of the commit under test,
 #    docs/spec/code.md#artefacts) starts for linux/arm64 under QEMU (binfmt) on this amd64 host: the pulled image has
 #    a linux/arm64 variant (`docker image inspect --platform linux/arm64`); the BigBrotr image prints
@@ -28,8 +31,13 @@ ACC_NAME=v0.6-docs
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 VNU_VERSION=26.12.9
+VNU_SHA256=d035e0e95b96ff100859bd7604e5bb1f05700d7bc60ea86d92b2cf46c6956e21
 AXE_VERSION=4.14.1
+AXE_CORE_VERSION=4.14.1
+AXE_CORE_SHA256=e6b0ce02b84d892e2e33e403485e7f3d6c29e2be6df65daf44d89ba564139745
 STAGING=/work/staging/current
+# Every docker compose command of this script, and of the lib.sh helpers it calls, is on the staging project.
+export COMPOSE_PROJECT_NAME=bigbrotr-staging
 work=$(mktemp -d "${TMPDIR:-/tmp}/acc-v06-docs.XXXXXX")
 # shellcheck disable=SC2086 # c is a list of container names
 cleanup() { [ -z "${c:-}" ] || docker rm -f -v $c > /dev/null 2>&1 || true; rm -rf "$work"; }
@@ -39,7 +47,7 @@ trap cleanup EXIT
 need docker "docker compose" git jq gh sha256sum curl
 s=$(sha)
 [ -f "$STAGING/compose.yaml" ] || acc_fail "no staging install in $STAGING"
-(export COMPOSE_PROJECT_NAME=bigbrotr-staging; same_build "$STAGING" serve) || exit 1
+same_build "$STAGING" serve || exit 1
 cli_img=$(cd "$STAGING" && docker compose -p bigbrotr-staging --profile '*' config --format json 2> /dev/null | jq -r '.services.cli.image // empty')
 [ -n "$cli_img" ] || acc_fail "the staging compose.yaml has no cli service with an image"
 r=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$cli_img" 2> /dev/null || true)
@@ -177,7 +185,11 @@ for lineno, cmd in examples:
     if "$ref" in responses[key]:
         resp_ref = "urn:openapi#" + responses[key]["$ref"][1:]
     schema = {"$ref": resp_ref + "/" + ptr("content", mt, "schema")}
-    errors = list(Draft202012Validator(schema, registry=registry).iter_errors(json.loads(body)))
+    try:
+        doc_body = json.loads(body)
+    except ValueError as e:
+        print(f"FAIL {where}: {code} body is not JSON: {str(e)[:200]}"); bad += 1; continue
+    errors = list(Draft202012Validator(schema, registry=registry).iter_errors(doc_body))
     if errors:
         print(f"FAIL {where}: {code} body does not validate: {errors[0].message[:200]}"); bad += 1
     else:
@@ -186,27 +198,54 @@ print(f"examples: {len(examples)} in api.md, {ran} run, {bad} failed (elided: {e
 sys.exit(1 if bad or ran == 0 else 0)
 PY
 
-# 2. The demo snapshot of staging: Nu HTML Checker and axe-core.
+# 2. The demo snapshot of staging, with its example event (web.md#demo): Nu HTML Checker and axe-core.
 need java npx chromium chromedriver curl tar
+# The example event: no spec names the event of the project test key, so the script picks one full kind 1 note of
+# staging with its own SQL. Its page shows the author's write relays and the presence line.
+ev=$(ch "$STAGING" "SELECT lower(hex(id)) FROM bigbrotr.events WHERE kind = 1 AND level = 'full' LIMIT 1" 2> /dev/null || true)
+echo "$ev" | grep -Eqx '[0-9a-f]{64}' || acc_fail "no full kind 1 event in bigbrotr.events of staging to use as the example event of the snapshot"
 rel=acc-v06-snapshot-$$
-(cd "$STAGING" && docker compose -p bigbrotr-staging run --rm cli serve snapshot --out "$rel" > "$work/snapshot.log" 2>&1) \
-  || { tail -n 20 "$work/snapshot.log" >&2; rm -rf "${STAGING:?}/$rel"; acc_fail "bigbrotr serve snapshot failed on staging"; }
+(cd "$STAGING" && docker compose -p bigbrotr-staging run --rm cli serve snapshot --out "$rel" --event "$ev" > "$work/snapshot.log" 2>&1) \
+  || { tail -n 20 "$work/snapshot.log" >&2; rm -rf "${STAGING:?}/$rel"; acc_fail "bigbrotr serve snapshot --event $ev failed on staging"; }
 mv "$STAGING/$rel" "$work/snapshot"
-pages=$(find "$work/snapshot" -name '*.html' | sort)
-[ -n "$pages" ] || acc_fail "the snapshot holds no HTML page"
-echo "$ACC_NAME: the snapshot holds $(echo "$pages" | grep -c .) pages"
-curl -fsSL "https://registry.npmjs.org/vnu-jar/-/vnu-jar-$VNU_VERSION.tgz" | tar -xz -C "$work" \
-  || acc_fail "cannot fetch vnu-jar $VNU_VERSION"
-java -jar "$work/package/build/dist/vnu.jar" --errors-only --skip-non-html "$work/snapshot" > "$work/vnu.log" 2>&1 \
+snap=$work/snapshot
+# Each page kind of web.md#demo is in the snapshot: a route R is the file R.html or R/index.html.
+has_page() { [ -f "$snap/$1.html" ] || [ -f "$snap/$1/index.html" ]; }
+missing=""
+[ -f "$snap/index.html" ] || missing="$missing home (index.html),"
+has_page relays || missing="$missing relay list (relays),"
+[ -n "$(find "$snap/relays" -mindepth 2 -name '*.html' 2> /dev/null | head -n 1)" ] || missing="$missing a relay page (relays/<scheme>/<host>),"
+has_page coverage || missing="$missing coverage,"
+has_page stats || missing="$missing statistics (stats),"
+[ -n "$(find "$snap/stats" -mindepth 1 -name '*.html' ! -path "$snap/stats/index.html" 2> /dev/null | head -n 1)" ] \
+  || missing="$missing a statistics question page (stats/<question>),"
+has_page "events/$ev" || missing="$missing the page of the example event (events/$ev),"
+[ -z "$missing" ] || acc_fail "the snapshot lacks page kinds of web.md#demo:${missing%,}"
+pages=$(find "$snap" -name '*.html' | sort)
+echo "$ACC_NAME: the snapshot holds $(echo "$pages" | grep -c .) pages, every page kind and the example event $ev"
+# The checkers, pinned: each npm tarball is checked against its SHA-256 before use.
+fetch() { # fetch NAME URL SHA256: download into $work/NAME, check the SHA-256, unpack.
+  curl -fsSL --max-time 300 -o "$work/$1.tgz" "$2" || acc_fail "cannot fetch $1 from $2"
+  echo "$3  $work/$1.tgz" | sha256sum -c --status 2> /dev/null \
+    || acc_fail "the SHA-256 of $2 is $(sha256sum "$work/$1.tgz" | cut -d' ' -f1), want $3"
+  { mkdir -p "$work/$1" && tar -xzf "$work/$1.tgz" -C "$work/$1"; } || acc_fail "cannot unpack $2"
+}
+fetch vnu "https://registry.npmjs.org/vnu-jar/-/vnu-jar-$VNU_VERSION.tgz" "$VNU_SHA256"
+fetch axe "https://registry.npmjs.org/axe-core/-/axe-core-$AXE_CORE_VERSION.tgz" "$AXE_CORE_SHA256"
+java -jar "$work/vnu/package/build/dist/vnu.jar" --errors-only --skip-non-html "$snap" > "$work/vnu.log" 2>&1 \
   || { head -n 20 "$work/vnu.log" >&2; acc_fail "the Nu HTML Checker reports errors in the snapshot"; }
-echo "$ACC_NAME: Nu HTML Checker: 0 errors"
+echo "$ACC_NAME: Nu HTML Checker $VNU_VERSION: 0 errors"
+# @axe-core/cli runs the pinned engine file (--axe-source), and its first line names the engine version it runs.
 echo "$pages" | while read -r p; do
-  npx --yes "@axe-core/cli@$AXE_VERSION" "file://$p" --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa \
+  npx --yes "@axe-core/cli@$AXE_VERSION" "file://$p" --axe-source "$work/axe/package/axe.js" \
+    --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa \
     --chromedriver-path "$(command -v chromedriver)" --chrome-path "$(command -v chromium)" --exit > "$work/axe.log" 2>&1 \
-    || { tail -n 20 "$work/axe.log" >&2; echo "$p" > "$work/axe.failed"; break; }
+    || { tail -n 20 "$work/axe.log" >&2; echo "violations or a browser error on $p" > "$work/axe.failed"; break; }
+  grep -qF "Running axe-core $AXE_CORE_VERSION " "$work/axe.log" \
+    || { head -n 5 "$work/axe.log" >&2; echo "an engine other than axe-core $AXE_CORE_VERSION ran on $p" > "$work/axe.failed"; break; }
 done
-[ ! -s "$work/axe.failed" ] || acc_fail "axe-core reports WCAG 2.2 A or AA violations on $(cat "$work/axe.failed")"
-echo "$ACC_NAME: axe-core: 0 WCAG 2.2 A and AA violations"
+[ ! -s "$work/axe.failed" ] || acc_fail "axe-core: $(cat "$work/axe.failed")"
+echo "$ACC_NAME: axe-core $AXE_CORE_VERSION: 0 WCAG 2.2 A and AA violations"
 
 # 3. Each image of the release compose.yaml (the candidate of the precheck) starts for linux/arm64.
 [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] \
