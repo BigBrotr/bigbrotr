@@ -132,9 +132,7 @@ struct Short {
 /// One page as it arrives, until its `EOSE`.
 #[derive(Default)]
 struct Acc {
-    /// The events inside the asked filter. Only these fill a page: an out-of-filter event must not change the outcome
-    /// (rule 9).
-    inside: usize,
+    received: usize,
     out: usize,
     new: usize,
     newest: u64,
@@ -215,11 +213,11 @@ impl Walk {
                     .is_none_or(|k| k.binary_search(&kind).is_ok());
             keep.push(inside);
             let a = &mut self.acc;
+            a.received += 1;
             if !inside {
                 a.out += 1;
                 continue;
             }
-            a.inside += 1;
             if boundary != Some(created_at) || !self.seen.contains(&id) {
                 a.new += 1;
             }
@@ -282,7 +280,7 @@ impl Walk {
         let acc = mem::take(&mut self.acc);
         self.pages_since_check = self.pages_since_check.saturating_add(1);
         self.out_of_filter += acc.out;
-        if acc.out > (acc.inside + acc.out) / 100 {
+        if acc.out > acc.received / 100 {
             self.mode = Mode::End(Status::Violation);
             return;
         }
@@ -309,7 +307,7 @@ impl Walk {
             // An empty page: the end of the walk, once its spot check passes (rule 3).
             return self.advance(None);
         };
-        if acc.inside >= self.page && oldest == acc.newest {
+        if acc.received >= self.page && oldest == acc.newest {
             self.seen.clear();
             return self.saturated(oldest, &acc.kinds_at_oldest);
         }
@@ -318,14 +316,14 @@ impl Walk {
             // page shows a cut.
             self.seen.clear();
             self.short = Some(Short {
-                count: acc.inside,
+                count: acc.received,
                 complete: Some((until, acc.kinds_at_oldest)),
             });
             return self.advance(until.checked_sub(1));
         }
-        if acc.inside < self.page {
+        if acc.received < self.page {
             self.short = Some(Short {
-                count: acc.inside,
+                count: acc.received,
                 complete: None,
             });
         }
@@ -351,7 +349,7 @@ impl Walk {
     }
 
     fn split_page(&mut self, mut split: Split, acc: &Acc) {
-        if acc.inside >= self.page {
+        if acc.received >= self.page {
             let ask = mem::take(&mut split.ask);
             split.full(Some(&ask), &acc.kinds_at_oldest);
         }

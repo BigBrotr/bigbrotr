@@ -376,36 +376,50 @@ fn out_of_filter_counted() {
         );
     }
 
-    // An out-of-filter event does not fill a page (rule 9): 499 events of kind 1 and 1 of kind 2, all at second 1000,
-    // with a page of 500, are fewer than a page. The second is asked again as a boundary (rule 2), not as a saturated
-    // second, and the walk ends `ok` with no gap.
+    // A relay's limit counts every event it sends, a stray one too, so a page fills with the events sent. A relay holds
+    // 600 events of kind 1 at second 1000 and answers each request that covers that second with `limit - 1` of them
+    // and 1 event of kind 2 (under 1%). The walk cannot tell this relay from one that holds 499: only the gap is safe
+    // for both, and the walk must not end `ok` with 101 events taken as absent.
     let w = Window { from: 0, to: 2_000 };
     let mut walk = Walk::new(w, Some(vec![Kind(1)]), 500);
-    let mut events: Vec<Ev> = (0..499).map(|n| ev(n, 1_000, 1)).collect();
-    events.push(ev(499, 1_000, 2));
-    for until in [1_999, 1_000] {
-        assert_eq!(request(&walk).until, until);
-        walk.on_page(&page_of(&events), true);
-    }
-    assert_eq!(request(&walk).until, 999);
-    walk.on_page(&[], true);
-    walk.on_check(CheckResult::Passed);
-    let Step::Done(out) = walk.next() else {
-        panic!()
+    let mut pages = 0;
+    let out = loop {
+        match walk.next() {
+            Step::Request(f) => {
+                pages += 1;
+                assert!(pages < 20, "the walk loops");
+                let mut events = Vec::new();
+                if f.since <= 1_000 && 1_000 <= f.until {
+                    let sent = u64::try_from(f.limit).unwrap() - 1;
+                    events.extend((0..sent).map(|n| ev(n, 1_000, 1)));
+                    events.push(ev(600, 1_000, 2));
+                }
+                walk.on_page(&page_of(&events), true);
+            }
+            Step::Check { .. } => walk.on_check(CheckResult::Passed),
+            Step::Done(out) => break out,
+        }
     };
     assert_eq!(
-        (out.status, out.saturated, out.window, out.out_of_filter),
-        (Status::Ok, vec![], w, 2)
+        (out.status, out.saturated, out.window),
+        (
+            Status::Saturated,
+            vec![Gap {
+                second: 1_000,
+                kinds: vec![Kind(1)]
+            }],
+            w
+        )
     );
 
-    // Nor does it raise the measured page: a relay that cuts at 300 sends 299 events inside the filter and 1 outside;
-    // the page that shows the cut measures 299.
+    // The measured page counts the events sent too: a relay that cuts at 300 sends 299 events inside the filter and
+    // 1 outside, and the page that shows the cut measures 300.
     let mut walk = Walk::new(w, Some(vec![Kind(1)]), 500);
     let mut events: Vec<Ev> = (0..299).map(|n| ev(n, 1_999 - n, 1)).collect();
     events.push(ev(299, 1_999, 2));
     walk.on_page(&page_of(&events), true);
     walk.on_page(&page_of(&[ev(300, 1_700, 1)]), true);
-    assert_eq!(request(&walk).limit, 299);
+    assert_eq!(request(&walk).limit, 300);
 }
 
 #[test]
