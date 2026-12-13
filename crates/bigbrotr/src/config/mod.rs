@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::render::thousands;
 pub(crate) use size::gb;
 use size::{GB, GIB, KIB, MIB, SizeError};
 
@@ -30,6 +31,14 @@ pub(crate) const SOCKET: u64 = 576 * KIB;
 pub(crate) const MESSAGE_POOL: u64 = 64 * MIB;
 pub(crate) const WORKING_MEMORY: u64 = GB / 2;
 pub(crate) const POOL_FLOOR: u64 = GB / 5;
+/// The dedupe map: 64 B per event id over a window of 2 days.
+const MAP_ENTRY: u64 = 64;
+const MAP_DAYS: u64 = 2;
+/// The events a day of the map before the seed list ships (v0.3) has a header to read: each listed URL at the rate
+/// of the first line (17.8% of the network rate), all of them at most the network rate of 3 M a day, the values of
+/// the worked cases (docs/spec/config.md#shares, "Before the seed list").
+const FIRST_LINE_RATE: u64 = 534_000;
+const NETWORK_RATE: u64 = 3_000_000;
 const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
 const MAX_EVENT_SIZE: u64 = 512 * KIB;
@@ -63,7 +72,11 @@ pub(crate) struct Derived {
     pub(crate) serve: u64,
     pub(crate) postgres: u64,
     pub(crate) message_limit: u64,
-    /// The sockets that the collect share holds after the message pool, working memory and the pool floor.
+    /// The events a day that the dedupe map is sized for (an upper bound, see `FIRST_LINE_RATE`).
+    pub(crate) events_per_day: u64,
+    pub(crate) dedupe_map: u64,
+    /// The sockets that the collect share holds after the message pool, the dedupe map, working memory and the pool
+    /// floor.
     pub(crate) socket_room: u64,
     pub(crate) sockets: u64,
 }
@@ -73,11 +86,13 @@ impl Derived {
         let fixed = CENSUS + MAINTAIN;
         let rest = config.memory.saturating_sub(fixed);
         let [clickhouse, collect, serve, postgres] = SHARES.map(|p| share(rest, p));
-        let socket_room =
-            collect.saturating_sub(MESSAGE_POOL + WORKING_MEMORY + POOL_FLOOR) / SOCKET;
+        let relays = len(&config.relays);
+        let events_per_day = events_per_day(relays);
+        let dedupe_map = dedupe_map(events_per_day);
+        let socket_room = socket_room(collect, relays);
         let wanted = match config.connections {
-            Connections::Auto => len(&config.relays),
-            Connections::Fixed(n) => n.min(len(&config.relays)),
+            Connections::Auto => relays,
+            Connections::Fixed(n) => n.min(relays),
         };
         Derived {
             fixed,
@@ -86,10 +101,43 @@ impl Derived {
             serve,
             postgres,
             message_limit: config.max_event_size + MESSAGE_MARGIN,
+            events_per_day,
+            dedupe_map,
             socket_room,
             sockets: wanted.min(socket_room),
         }
     }
+}
+
+fn events_per_day(relays: u64) -> u64 {
+    relays.saturating_mul(FIRST_LINE_RATE).min(NETWORK_RATE)
+}
+
+fn dedupe_map(events_per_day: u64) -> u64 {
+    MAP_DAYS * events_per_day * MAP_ENTRY
+}
+
+/// What the collect share holds besides the sockets.
+fn fixed_parts(relays: u64) -> u64 {
+    MESSAGE_POOL + dedupe_map(events_per_day(relays)) + WORKING_MEMORY + POOL_FLOOR
+}
+
+/// docs/spec/config.md#shares: (collect share − message pool − dedupe map − working memory − pool floor) ÷ R.
+fn socket_room(collect: u64, relays: u64) -> u64 {
+    collect.saturating_sub(fixed_parts(relays)) / SOCKET
+}
+
+/// The memory whose collect share holds `sockets` and the fixed parts of `relays`, rounded up to a whole GB: the
+/// share is 28% of what the helper roles leave.
+fn memory_for(sockets: u64, relays: u64, fixed: u64) -> u64 {
+    let needs = sockets
+        .saturating_mul(SOCKET)
+        .saturating_add(fixed_parts(relays));
+    needs
+        .saturating_mul(100)
+        .div_ceil(SHARES[1])
+        .saturating_add(fixed)
+        .div_ceil(GB)
 }
 
 fn share(rest: u64, percent: u64) -> u64 {
@@ -664,26 +712,54 @@ impl File {
 
     fn phase_two(&mut self, config: &Config, derived: &Derived) {
         let at = |key| self.origins.get(key).copied();
+        let relays = len(&config.relays);
+        let parts = format!(
+            "{} GB of message pool, {} GB of dedupe map ({} events a day × {MAP_DAYS} days × {MAP_ENTRY} B, an upper \
+             bound before the seed list: {} a day per relay, at most {} in all), {} GB of working memory and the {} \
+             GB pool floor",
+            gb(MESSAGE_POOL),
+            gb(derived.dedupe_map),
+            thousands(derived.events_per_day),
+            thousands(FIRST_LINE_RATE),
+            thousands(NETWORK_RATE),
+            gb(WORKING_MEMORY),
+            gb(POOL_FLOOR),
+        );
+        if derived.socket_room == 0 {
+            // The largest list whose relays each get a socket: the map grows with the relays, so count down.
+            let fits = (1..=relays)
+                .rev()
+                .find(|&k| socket_room(derived.collect, k) >= k)
+                .unwrap_or(0);
+            let message = format!(
+                "{relays} listed relays need {parts}: {} GB, and the collect share of memory {} GB is {} GB, so no \
+                 socket is left. List at most {fits} relays, or write memory >= \"{}GB\"",
+                gb(fixed_parts(relays)),
+                gb(config.memory),
+                gb(derived.collect),
+                memory_for(relays, relays, derived.fixed),
+            );
+            let f = self.finding(
+                "resources.memory",
+                at("resources.memory"),
+                "collect-share",
+                message,
+            );
+            self.errors.push(f);
+            return;
+        }
         if let Connections::Fixed(n) = config.connections
             && n > derived.socket_room
         {
-            let parts = MESSAGE_POOL + WORKING_MEMORY + POOL_FLOOR;
-            let needs = n.saturating_mul(SOCKET).saturating_add(parts);
-            // The memory whose collect share holds `needs`: the share is 28% of what the helpers leave.
-            let memory = needs.div_ceil(100).saturating_mul(100) / 28 + derived.fixed;
             let message = format!(
-                "connections = {n} needs {} GB of socket reserve ({n} × 576 KiB), plus {} GB of message pool, {} GB of \
-                 working memory and the {} GB pool floor: {} GB; the collect share of memory {} GB is {} GB. Write \
-                 connections <= {}, \"auto\", or memory >= \"{}GB\"",
+                "connections = {n} needs {} GB of socket reserve ({n} × 576 KiB), plus {parts}: {} GB; the collect \
+                 share of memory {} GB is {} GB. Write connections <= {}, \"auto\", or memory >= \"{}GB\"",
                 gb(n.saturating_mul(SOCKET)),
-                gb(MESSAGE_POOL),
-                gb(WORKING_MEMORY),
-                gb(POOL_FLOOR),
-                gb(needs),
+                gb(n.saturating_mul(SOCKET).saturating_add(fixed_parts(relays))),
                 gb(config.memory),
                 gb(derived.collect),
                 derived.socket_room,
-                memory.div_ceil(GB),
+                memory_for(n, relays, derived.fixed),
             );
             let f = self.finding(
                 "resources.connections",
@@ -694,7 +770,6 @@ impl File {
             self.errors.push(f);
             return;
         }
-        let relays = len(&config.relays);
         if derived.sockets < relays {
             let why = match config.connections {
                 Connections::Fixed(n) if n < derived.socket_room => format!("connections = {n}"),

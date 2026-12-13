@@ -8,7 +8,7 @@ use bigbrotr_store::StoreCmd;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::doc::{ProblemDoc, ProblemFormat};
+use crate::doc::ProblemDoc;
 use crate::render;
 
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
@@ -181,13 +181,12 @@ impl Out {
 
     /// A failed command: the text for people on stderr, with `--json` the problem document on stdout too. Returns
     /// `exit`, the code of docs/spec/cli.md#exit-codes.
-    pub(crate) fn problem(&self, problem: &Problem, exit: u8) -> u8 {
+    pub(crate) fn problem(&self, problem: &ProblemDoc, exit: u8) -> u8 {
         self.stderr(&render::problem(problem, &self.stderr_style));
-        if self.json {
-            let doc = problem.doc();
-            if let Ok(json) = serde_json::to_string(&doc) {
-                self.stdout(&format!("{json}\n"));
-            }
+        if self.json
+            && let Ok(json) = serde_json::to_string(problem)
+        {
+            self.stdout(&format!("{json}\n"));
         }
         exit
     }
@@ -212,33 +211,9 @@ fn stdout(text: &str) -> u8 {
 }
 
 /// A usage error under `--json`: clap wrote the text on stderr, so only the document goes out, before `Out` exists.
-pub(crate) fn usage_doc(problem: &Problem) {
-    if let Ok(json) = serde_json::to_string(&problem.doc()) {
+pub(crate) fn usage_doc(problem: &ProblemDoc) {
+    if let Ok(json) = serde_json::to_string(problem) {
         stdout(&format!("{json}\n"));
-    }
-}
-
-/// A failed command, before it is a document.
-#[derive(Debug)]
-pub(crate) struct Problem {
-    /// The stable name of the type: `/docs/problems#<name>`.
-    pub(crate) name: &'static str,
-    pub(crate) title: String,
-    pub(crate) status: u16,
-    pub(crate) detail: String,
-    pub(crate) fix: Vec<String>,
-}
-
-impl Problem {
-    fn doc(&self) -> ProblemDoc {
-        ProblemDoc {
-            format: ProblemFormat::V1,
-            kind: format!("/docs/problems#{}", self.name),
-            title: self.title.clone(),
-            status: self.status,
-            detail: self.detail.clone(),
-            fix: self.fix.clone(),
-        }
     }
 }
 

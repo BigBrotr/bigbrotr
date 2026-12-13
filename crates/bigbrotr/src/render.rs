@@ -5,9 +5,9 @@ use std::fmt::Write;
 use bigbrotr_store::MigrateDoc;
 use serde_json::Value;
 
-use crate::cli::{Problem, Style};
+use crate::cli::Style;
 use crate::config::{Finding, gb};
-use crate::doc::ConfigCheckDoc;
+use crate::doc::{ConfigCheckDoc, ProblemDoc};
 
 /// `config check`: the values with their origins, the memory split, what the collect share holds, then the
 /// findings and their count (docs/spec/config.md#config-check).
@@ -63,11 +63,13 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                 );
                 let _ = writeln!(
                     s,
-                    "collect   {} sockets × 576 KiB = {} GB · message pool {} · work {} · pool floor {} · room for {} \
-                     sockets\n          message limit {} B (max_event_size + 1 KiB)",
+                    "collect   {} sockets × 576 KiB = {} GB · message pool {} · dedupe map {} ({} events a day, \
+                     estimate) · work {} · pool floor {} · room for {} sockets\n          message limit {} B (max_event_size + 1 KiB)",
                     thousands(c.sockets),
                     gb(c.sockets.saturating_mul(c.socket_bytes)),
                     gb(c.message_pool_bytes),
+                    gb(c.dedupe_map_bytes),
+                    thousands(c.events_per_day),
                     gb(c.working_memory_bytes),
                     gb(c.pool_floor_bytes),
                     thousands(c.socket_room),
@@ -80,6 +82,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                     ("memory.collect_bytes", m.collect_bytes),
                     ("memory.serve_bytes", m.serve_bytes),
                     ("memory.postgres_bytes", m.postgres_bytes),
+                    ("collect.dedupe_map_bytes", c.dedupe_map_bytes),
                     ("collect.socket_room", c.socket_room),
                     ("collect.message_limit_bytes", c.message_limit_bytes),
                 ] {
@@ -184,7 +187,7 @@ pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
 }
 
 /// A failed command, for stderr: what, why, the ways forward.
-pub(crate) fn problem(p: &Problem, style: &Style) -> String {
+pub(crate) fn problem(p: &ProblemDoc, style: &Style) -> String {
     let mut s = format!("{} {}\n{}\n", style.error(), p.title, p.detail);
     for fix in &p.fix {
         let _ = writeln!(s, "  {fix}");
@@ -201,7 +204,7 @@ fn plural(n: usize, word: &str) -> String {
 }
 
 /// 2212 as `2,212`.
-fn thousands(n: u64) -> String {
+pub(crate) fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

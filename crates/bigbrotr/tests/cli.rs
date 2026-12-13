@@ -215,3 +215,45 @@ fn exit_codes() {
             .contains("BIGBROTR_POSTGRES_URL")
     );
 }
+
+/// Property: an engine that refuses the login is named as such, with the URL variable to fix, never "does not
+/// answer", and the wrong password is never printed. Source of truth: the engines of compose.yaml, asked with a
+/// password that they refuse; docs/spec/cli.md#rules (what, why, ways forward).
+#[test]
+fn refused_login_names_the_url() {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
+    let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
+    let wrong = |url: &str| {
+        let (head, host) = url.split_once('@').unwrap();
+        let (user, _) = head.rsplit_once(':').unwrap();
+        format!("{user}:refused-pw@{host}")
+    };
+    for (engine, ch, pg, var) in [
+        (
+            "ClickHouse",
+            wrong(&ch),
+            pg.clone(),
+            "BIGBROTR_CLICKHOUSE_URL",
+        ),
+        (
+            "PostgreSQL",
+            ch.clone(),
+            wrong(&pg),
+            "BIGBROTR_POSTGRES_URL",
+        ),
+    ] {
+        let out = bigbrotr(
+            &["migrate", "--json"],
+            &[
+                ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+                ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+            ],
+        );
+        assert_ne!(out.status.code(), Some(0), "{engine}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["title"], format!("{engine} refused the login"), "{doc}");
+        assert!(doc["fix"][0].as_str().unwrap().contains(var), "{doc}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!stderr.contains("refused-pw") && !doc.to_string().contains("refused-pw"));
+    }
+}

@@ -300,3 +300,94 @@ fn file_from_option_and_environment() {
     assert_eq!(doc["errors"][0]["rule"], "toml");
     assert_eq!(doc["errors"][0]["line"], 1);
 }
+
+/// A file of `n` distinct public relays with `memory`, and `connections` when given.
+fn relays_file(name: &str, n: usize, memory: &str, connections: Option<usize>) -> PathBuf {
+    let urls: Vec<String> = (0..n)
+        .map(|i| format!("\"wss://r{i}.example.com\""))
+        .collect();
+    let mut text = format!(
+        "[collect]\nrelays = [{}]\n[resources]\nmemory = \"{memory}\"\n",
+        urls.join(", ")
+    );
+    if let Some(c) = connections {
+        text.push_str(&format!("connections = {c}\n"));
+    }
+    file(name, &text)
+}
+
+/// Property: the socket room subtracts the dedupe map, sized before the seed list for each listed relay at the rate
+/// of the first line and for all of them at most at the network rate; so a file that the formula refuses exits 2.
+/// Source of truth: the worked cases of docs/spec/config.md#shares, read from the spec text (case, memory, relays,
+/// socket room), whose rates are the bound of "Before the seed list"; the failing input of the review of #1076.
+#[test]
+fn socket_room_holds_the_dedupe_map() {
+    let text = spec("config.md");
+    let shares = text.split("<a id=\"shares\"></a>").nth(1).unwrap();
+    let case = |name: &str| -> (String, usize, Option<u64>) {
+        let row: Vec<&str> = shares
+            .lines()
+            .find(|l| l.starts_with(&format!("| {name} |")))
+            .unwrap_or_else(|| panic!("no case \"{name}\" in config.md#shares"))
+            .split('|')
+            .map(str::trim)
+            .collect();
+        let memory = row[2].trim_matches(['`', '"']).to_owned();
+        let relays = row[3]
+            .split(' ')
+            .next()
+            .unwrap()
+            .replace(',', "")
+            .parse()
+            .unwrap();
+        let room = row[4].replace(',', "").parse().ok();
+        (memory, relays, room)
+    };
+    for name in [
+        "one relay outside the seed list",
+        "the default",
+        "a shared machine, discovered",
+        "the smallest memory, discovered",
+    ] {
+        let (memory, relays, room) = case(name);
+        let (out, doc) = check(&relays_file("room", relays, &memory, None), &[]);
+        match room {
+            Some(room) => {
+                assert_eq!(out.status.code(), Some(0), "{name}: {doc}");
+                assert_eq!(doc["collect"]["socket_room"], room, "{name}");
+            }
+            None => {
+                assert_eq!(out.status.code(), Some(2), "{name}: {doc}");
+                assert_eq!(doc["errors"][0]["rule"], "collect-share", "{name}");
+            }
+        }
+    }
+
+    // The review input: 528 relays and 528 sockets at "6GB" left no room for the map, and exited 0.
+    let (out, doc) = check(&relays_file("review", 528, "6GB", Some(528)), &[]);
+    assert_eq!(out.status.code(), Some(2), "{doc}");
+    assert_eq!(doc["errors"][0]["rule"], "collect-share");
+    assert!(doc["collect"].is_null());
+    // The error names a fix that passes: the largest list, and the memory of the listed relays.
+    let message = doc["errors"][0]["message"].as_str().unwrap();
+    let fits: usize = message
+        .split("List at most ")
+        .nth(1)
+        .and_then(|m| m.split(' ').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let memory = message
+        .rsplit("memory >= \"")
+        .next()
+        .unwrap()
+        .trim_end_matches('"');
+    let (out, doc) = check(&relays_file("fits", fits, "6GB", None), &[]);
+    assert_eq!(out.status.code(), Some(0), "{fits} relays: {doc}");
+    assert_eq!(doc["collect"]["sockets"], fits);
+    let (out, _) = check(&relays_file("fits-1", fits + 1, "6GB", None), &[]);
+    assert_eq!(out.status.code(), Some(2), "{} relays", fits + 1);
+    let (out, doc) = check(&relays_file("raised", 528, memory, Some(528)), &[]);
+    assert_eq!(out.status.code(), Some(0), "{memory}: {doc}");
+    assert_eq!(doc["collect"]["sockets"], 528);
+}

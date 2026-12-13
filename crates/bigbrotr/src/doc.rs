@@ -73,10 +73,13 @@ pub(crate) struct MemorySplit {
 pub(crate) struct CollectPlan {
     pub(crate) relays: u64,
     pub(crate) sockets: u64,
-    /// The sockets the share holds after the message pool, working memory and the pool floor.
+    /// The sockets the share holds after the message pool, the dedupe map, working memory and the pool floor.
     pub(crate) socket_room: u64,
     pub(crate) socket_bytes: u64,
     pub(crate) message_pool_bytes: u64,
+    /// The events a day the dedupe map is sized for: an upper bound until the seed list ships (estimate).
+    pub(crate) events_per_day: u64,
+    pub(crate) dedupe_map_bytes: u64,
     pub(crate) working_memory_bytes: u64,
     pub(crate) pool_floor_bytes: u64,
     pub(crate) max_event_size_bytes: u64,
@@ -105,6 +108,8 @@ impl ConfigCheckDoc {
                         socket_room: d.socket_room,
                         socket_bytes: config::SOCKET,
                         message_pool_bytes: config::MESSAGE_POOL,
+                        events_per_day: d.events_per_day,
+                        dedupe_map_bytes: d.dedupe_map,
                         working_memory_bytes: config::WORKING_MEMORY,
                         pool_floor_bytes: config::POOL_FLOOR,
                         max_event_size_bytes: c.max_event_size,
@@ -150,6 +155,26 @@ pub(crate) struct ProblemDoc {
     pub(crate) detail: String,
     /// Commands to go on, the most likely first.
     pub(crate) fix: Vec<String>,
+}
+
+impl ProblemDoc {
+    /// `name` is the stable name of the type: `/docs/problems#<name>`.
+    pub(crate) fn new(
+        name: &str,
+        title: String,
+        status: u16,
+        detail: String,
+        fix: Vec<String>,
+    ) -> ProblemDoc {
+        ProblemDoc {
+            format: ProblemFormat::V1,
+            kind: format!("/docs/problems#{name}"),
+            title,
+            status,
+            detail,
+            fix,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

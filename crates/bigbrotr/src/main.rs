@@ -11,8 +11,8 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 use clap::error::ErrorKind;
 
-use cli::{Cli, Command, ConfigCmd, Global, Out, Problem, SchemaCmd};
-use doc::ConfigCheckDoc;
+use cli::{Cli, Command, ConfigCmd, Global, Out, SchemaCmd};
+use doc::{ConfigCheckDoc, ProblemDoc};
 
 // The edges of the layer table (tests/layers.rs) until code uses them.
 use bigbrotr_net as _;
@@ -42,18 +42,18 @@ fn usage(e: &clap::Error) -> u8 {
     let _ = e.print();
     if std::env::args().any(|a| a == "--json") {
         let detail = e.to_string();
-        cli::usage_doc(&Problem {
-            name: "usage",
-            title: "wrong usage".into(),
-            status: 400,
-            detail: detail
+        cli::usage_doc(&ProblemDoc::new(
+            "usage",
+            "wrong usage".into(),
+            400,
+            detail
                 .lines()
                 .next()
                 .unwrap_or_default()
                 .trim_start_matches("error: ")
                 .to_owned(),
-            fix: vec!["bigbrotr --help".into()],
-        });
+            vec!["bigbrotr --help".into()],
+        ));
     }
     2
 }
@@ -81,26 +81,26 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
         Some(d) => match serde_json::to_string_pretty(&(d.schema)()) {
             Ok(text) => out.raw(&format!("{text}\n")),
             Err(e) => out.problem(
-                &Problem {
-                    name: "internal",
-                    title: format!("the schema of {name} cannot be written"),
-                    status: 500,
-                    detail: e.to_string(),
-                    fix: Vec::new(),
-                },
+                &ProblemDoc::new(
+                    "internal",
+                    format!("the schema of {name} cannot be written"),
+                    500,
+                    e.to_string(),
+                    Vec::new(),
+                ),
                 1,
             ),
         },
         None => {
             let known: Vec<String> = documents.iter().map(|d| d.name.replace('.', " ")).collect();
             out.problem(
-                &Problem {
-                    name: "usage",
-                    title: format!("no command \"{}\" prints a JSON document", words.join(" ")),
-                    status: 400,
-                    detail: format!("the commands with a document: {}", known.join(", ")),
-                    fix: vec!["bigbrotr schema json <command>".into()],
-                },
+                &ProblemDoc::new(
+                    "usage",
+                    format!("no command \"{}\" prints a JSON document", words.join(" ")),
+                    400,
+                    format!("the commands with a document: {}", known.join(", ")),
+                    vec!["bigbrotr schema json <command>".into()],
+                ),
                 2,
             )
         }
@@ -121,13 +121,16 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
                 .map(|(n, _)| *n)
                 .collect();
             return out.problem(
-                &Problem {
-                    name: "engine-url",
-                    title: format!("{} not set", missing.join(" and ")),
-                    status: 400,
-                    detail: "the engine addresses come from the environment, never from bigbrotr.toml".into(),
-                    fix: vec!["set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
-                },
+                &ProblemDoc::new(
+                    "engine-url",
+                    format!("{} not set", missing.join(" and ")),
+                    400,
+                    "the engine addresses come from the environment, never from bigbrotr.toml".into(),
+                    vec![
+                        "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
+                            .into(),
+                    ],
+                ),
                 2,
             );
         }
@@ -139,13 +142,13 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
         Ok(rt) => rt,
         Err(e) => {
             return out.problem(
-                &Problem {
-                    name: "internal",
-                    title: "the async runtime does not start".into(),
-                    status: 500,
-                    detail: e.to_string(),
-                    fix: Vec::new(),
-                },
+                &ProblemDoc::new(
+                    "internal",
+                    "the async runtime does not start".into(),
+                    500,
+                    e.to_string(),
+                    Vec::new(),
+                ),
                 1,
             );
         }
@@ -161,7 +164,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
     }
 }
 
-fn store_problem(e: &Error) -> Problem {
+fn store_problem(e: &Error) -> ProblemDoc {
     let (name, title, status, fix) = match e {
         Error::Url { .. } => (
             "engine-url",
@@ -169,6 +172,26 @@ fn store_problem(e: &Error) -> Problem {
             400,
             "check BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
         ),
+        // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
+        Error::ClickHouse { source, .. } if clickhouse_refused(&source.to_string()) => (
+            "store-unavailable",
+            "ClickHouse refused the login",
+            503,
+            "check the user and password in BIGBROTR_CLICKHOUSE_URL",
+        ),
+        // SQLSTATE class 28: invalid authorization specification (28000, 28P01).
+        Error::Postgres { source, .. }
+            if source
+                .as_db_error()
+                .is_some_and(|d| d.code().code().starts_with("28")) =>
+        {
+            (
+                "store-unavailable",
+                "PostgreSQL refused the login",
+                503,
+                "check the user and password in BIGBROTR_POSTGRES_URL",
+            )
+        }
         Error::ClickHouse { .. } => (
             "store-unavailable",
             "ClickHouse does not answer",
@@ -188,11 +211,10 @@ fn store_problem(e: &Error) -> Problem {
             "bigbrotr doctor",
         ),
     };
-    Problem {
-        name,
-        title: title.into(),
-        status,
-        detail: e.to_string(),
-        fix: vec![fix.into()],
-    }
+    ProblemDoc::new(name, title.into(), status, e.to_string(), vec![fix.into()])
+}
+
+/// The ClickHouse error names of a refused login: `AUTHENTICATION_FAILED` (516), `REQUIRED_PASSWORD` (194).
+fn clickhouse_refused(text: &str) -> bool {
+    text.contains("(AUTHENTICATION_FAILED)") || text.contains("(REQUIRED_PASSWORD)")
 }
