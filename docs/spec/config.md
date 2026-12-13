@@ -11,7 +11,7 @@ Commands named here are specified in [cli.md](cli.md); the `init` session itself
 - One file, `bigbrotr.toml`, read by every role in read-only mode. Default path `/etc/bigbrotr/bigbrotr.toml`; `-c <file>` or `BIGBROTR_CONFIG` names another.
 - Format: TOML 1.0. Sub-tables (`[collect.kinds]`) in place of long inline tables, so each rule can carry a comment. Numeric keys go in quotes (`"7"`), because a bare TOML key cannot be a number.
 - The file holds no secrets. Passwords, keys and tokens are files named by `BIGBROTR_*_FILE` variables ([deploy.md#secrets](deploy.md#secrets)).
-- An unknown key is an error. A renamed key is an error that names the new key. The file has no version key: the error already explains.
+- An unknown key is an error. From v1.0 a renamed key is an error that names the new key ([deploy.md#upgrade](deploy.md#upgrade), the promise); before v1.0 a renamed key is an unknown key, because the code keeps no old name ([README.md#no-trail](README.md#no-trail)). The file has no version key: the error already explains.
 - Only `memory` is required. Every other key has a default, `relays` included (`"discovered"`) ([Defaults](#defaults)), and `bigbrotr config check` prints each value used with its origin: a line of the file, the default, or a computation.
 - The program never writes the file. Only `bigbrotr init` creates it, and `init` never overwrites an existing file.
 - Run-time state is not configuration. Relays added or blocked by hand live in the registry and change through the CLI (`bigbrotr relay add | block | unblock`), at once, without a restart. No setting is stored in the database, and no panel writes settings.
@@ -194,6 +194,7 @@ Decides: C-CLI-3, C-CLI-4, C-DEP-4, C-DEP-5, C-PRD-4
 | `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
 | `[serve]` | who may read the instance | serve | v0.6 |
+| `[search]` | whether the text index of NIP-50 search is built | maintain | v0.9 |
 
 What is not in the file, and where it lives:
 
@@ -312,7 +313,7 @@ Release: v0.3
 | 7374, 7375, 7376 | Cashu wallet tokens and history | NIP-60 |
 | 10013 | private event relay list | NIP-37 |
 | 17375 | Cashu wallet | NIP-60 |
-| 30024 | long-form draft, self-encrypted with NIP-04 (deprecated by NIP-23 in favour of NIP-37, still on relays: 430 events in test corpus buckets 00 and 01, measured) | NIP-23 |
+| 30024 | long-form draft, self-encrypted with NIP-04 (NIP-23 now sends drafts to NIP-37; still on relays: 430 events in test corpus buckets 00 and 01, measured) | NIP-23 |
 | 31234 | draft wrap | NIP-37 |
 
 A kind is in the group only when its NIP says that its content is ciphertext. A kind that is only heavy or carries application data (30078) is not in it, and neither is a kind whose content may hold some encrypted items (the NIP-51 lists). Ephemeral ciphertext kinds (21059, 24133, the NIP-47 requests) are not in it: they follow the ephemeral rule. In the test corpus the group is 9.8% of events and 43.5% of the raw content bytes; kinds 4 and 1059 alone are 58% of the compressed content (measured, audit study 1, M3 and buckets 00 and 01). With `encrypted = "lean"` the default event takes about 480 B in total instead of about 640 B with every kind `full` (estimate, from the coefficients of [deploy.md#sizing](deploy.md#sizing)).
@@ -656,6 +657,36 @@ Release: v0.6
 
 Decides: C-OUT-2, C-OUT-4, C-PRD-7, R-41, R-53, R-54
 
+<a id="search"></a>
+## [search]
+
+| Key | Type | Meaning | From |
+|---|---|---|---|
+| `enabled` | boolean, default `true` | build and keep the text index `content_text` of NIP-50 search ([api.md#search](api.md#search)) | v0.9 |
+
+The text index costs disk and insert speed (measured at 120.4 M events with content: 145 B per event with content, 1.04 × the compressed `content` column; bulk insert −58%, [api.md#search](api.md#search)). An operator who does not need search turns it off. The index stays in the schema in both states, so the schema has one form ([data.md#events](data.md#events)); only its data changes. Three per-index settings carry the key; the global settings `materialize_skip_indexes_on_insert` and `materialize_skip_indexes_on_merge` are not used, because they would also stop `ins_mm`:
+
+| Setting | Where | Set by | Effect while it names `content_text` |
+|---|---|---|---|
+| `exclude_materialize_skip_indexes_on_merge` | table setting of `events` | maintain (`MODIFY SETTING` / `RESET SETTING`) | a merge neither builds nor keeps the index |
+| `exclude_materialize_skip_indexes_on_insert` | user setting of `collect` | maintain (`ALTER USER collect MODIFY SETTINGS` / `DROP SETTINGS`) | an insert of collect does not build the index |
+| `exclude_materialize_skip_indexes_on_insert` | profile of `admin` in `deploy/clickhouse/users.d` | `config env` (ClickHouse refuses `ALTER USER` on a user that a file defines; it reads a new `users.d` by itself) | an insert of an import, a restore or a rebuild does not build the index |
+
+maintain applies the whole target state of the key at each start, with statements that can run again after a crash or a failed step:
+
+- Off: a pending `MATERIALIZE INDEX content_text` mutation is killed (`KILL MUTATION`); then the table setting, the user setting of `collect`, then `ALTER TABLE events CLEAR INDEX content_text` while `system.data_skipping_indices` shows data for it. The v0.9 migration adds the index with the table setting already set, so a new installation with the key off builds nothing.
+- On: the change is done when neither the table setting nor the user setting of `collect` names `content_text`; maintain does nothing then. Else, in this order: the user setting of `collect` (it marks a change that is not done); `RESET SETTING` of the table setting; if no `MATERIALIZE INDEX content_text` mutation is pending, `ALTER TABLE events MATERIALIZE INDEX content_text` (a heavy mutation in the background, under the governor, [deploy.md#upgrade](deploy.md#upgrade)); when the mutation is done, `DROP SETTINGS` of the user setting of `collect`. A crash at any step leaves the mark, so the next start runs the rest again. A crash after the mutation ended and before the last step builds the index a second time: on parts that have the index, `MATERIALIZE INDEX` builds it again (measured). Parts that collect writes during the build have no index until their first merge, which builds it; search gives the right rows on them, it only reads them in full.
+
+Measured on ClickHouse 26.8 (text-index study, part 2): with both exclusions, no part has index data (`system.data_skipping_indices` 0 B) after inserts and merges; a change of the user setting applies to the next insert of the user, with no restart of collect; a merge while the table excludes the index drops the index data of its parts; `MATERIALIZE INDEX` builds the index while the table still excludes it. A search on parts without the index still gives the right rows (12 of 12 terms); it reads every part in full (265 s for one term at 120.4 M events). Turning the key on costs one full build: 333 s on 12 cores at 120.4 M events with content, about 5.5 h at 10 G events (estimate, linear: 333 s × 10 G / 166.8 M events); its memory bound is the `Open:` line of [api.md#search](api.md#search). Turning it off costs one `CLEAR INDEX` (3.8 s at 1 M events, measured).
+
+The state comes from the engine, never from the file: maintain reads it at each tick and writes it into its status row, and `/v1/meta` reads that row. `disabled` while the table setting names `content_text`; `building` while a `MATERIALIZE INDEX content_text` mutation is pending (`system.mutations`, with `parts_to_do` for the progress) or the user setting of `collect` still names it; else `ready`.
+
+Restart: maintain; for the `admin` profile, `config env`.
+
+Release: v0.9
+
+Decides: —
+
 <a id="constants"></a>
 ## Constants
 
@@ -687,7 +718,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | Dedupe window | 48 h | bounds the map |
 | NIP-77 server | 1,000,000 records per session, 2 sessions per connection, 16 per instance ([api.md#archive-relay](api.md#archive-relay)) | 16 sessions at the cap fit the serve share of the smallest memory ([../EXIT.md#v0.9](../EXIT.md#v0.9) row 5) |
 | Reader limits | 16 concurrent reader queries, at most half of the CPU slots, 4 GB and 4 threads per query; written by `migrate` into the profile `bb_reader` ([flow.md#reader-limits](flow.md#reader-limits)) | reads never slow the writer (R-27) |
-| Compaction | maintain merges a partition when its part count or its known repeated rows pass a threshold, or when a `prune` deleted rows in it since its last compaction; quiet partitions get the engine's own forced merge; exact reads never depend on compaction ([data.md#compaction](data.md#compaction)) | one rule for everyone |
+| Compaction | maintain merges a partition when its part count or its known repeated rows pass a threshold, or when a `prune` deleted rows in it since its last compaction; quiet partitions below the engine's merge limit get its own forced merge; exact reads never depend on compaction ([data.md#compaction](data.md#compaction)) | one rule for everyone |
 | Backups | daily backup, coordination dump hourly, every piece that a backup of the last 35 days needs is kept; `backup verify` restores one partition a day ([deploy.md#backup](deploy.md#backup)) | one rule for everyone |
 | Alert heartbeat | one request every 5 minutes to `heartbeat_url` while the status verdict is not `fail` | a dead-man service outside the host learns of a dead host |
 | Seed list and CDN range age | a release fails when `config/seeds.txt` or `config/cdn-ranges.txt` is older than 60 days | every default installation starts from them |
@@ -816,6 +847,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `[census]` | probe, publishing, databases | census |
 | `[rank]`, `[rank.publish]` | seeds, NIP-85 publication | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
+| `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared | maintain; `config env` for the `admin` profile |
 
 Every role logs the hash of the file at start. `status` compares it with the file on disk and flags a file that changed and was not applied:
 
@@ -917,7 +949,7 @@ An error stops: `config check` exits 2 and a role does not start. A warning flag
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
 | an empty `relays` list; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; short duration form; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size at which the free space falls below the history guard |
-| unknown level (`"header"` names `"lean"`); `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
+| unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
 | every kind `skip` before v0.5 | `memory` above the available RAM; `memory` below the computed need (names the relays out of live) |
 | `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing or `auth = "on"` without the identity key file (or `key_file`); a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
@@ -936,7 +968,7 @@ $ bigbrotr config check
 error: bigbrotr.toml:4:1: unknown key `relay` in [collect]; did you mean `relays`?
 error: bigbrotr.toml:7:3: relays[3] = "wss://user:pw@relay.example.com": credentials in a relay URL are refused; remove "user:pw@"
 error: bigbrotr.toml:10:9: since = "2027-03-01" is in the future (today is 2026-12-10); write a past date, a duration such as "12 months", or "all"
-error: bigbrotr.toml:15:7: kinds."7" = "header": unknown level "header"; levels are "full", "lean", "meta", "skip" ("header" is now called "lean")
+error: bigbrotr.toml:15:7: kinds."7" = "header": unknown level "header"; levels are "full", "lean", "meta", "skip"
 error: bigbrotr.toml:16:1: kinds."1000-2000" overlaps kinds."1500-2500" (line 17) and neither contains the other; split them, for example "1000-1499" and "1500-2500"
 error: bigbrotr.toml:22:10: memory = "32G": unknown unit "G"; write "32GB" or "29GiB"
 error: bigbrotr.toml:25:13: bandwidth = 60: a bare number has no unit; write "60MB/s"
