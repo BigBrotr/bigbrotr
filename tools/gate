@@ -119,15 +119,16 @@ engines() {
 }
 
 # Test databases older than 24 h are dropped. A failure here fails nothing. Hosted CI starts empty engines.
+# Only whole names t_<unix>_<hex> match, as TempDb and the gates make them: no space to split, no stamp to overflow.
 prune() {
   [ -z "${CI:-}" ] || return 0
   old=$(( $(date +%s) - 86400 ))
   for d in $(curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary \
-      "SELECT name FROM system.databases WHERE match(name, '^t_[0-9]+_') AND toUInt64(extract(name, '^t_([0-9]+)_')) < $old"); do
+      "SELECT name FROM system.databases WHERE match(name, '^t_[0-9]{1,10}_[0-9a-f]+\$') AND toUInt64OrZero(extract(name, '^t_([0-9]+)_')) < $old"); do
     curl -sf "$BB_TEST_CLICKHOUSE/" --data-binary "DROP DATABASE IF EXISTS \`$d\`" > /dev/null
   done
   for d in $(docker compose exec -T postgres psql -U bigbrotr -d postgres -Atc \
-      "SELECT datname FROM pg_database WHERE datname ~ '^t_[0-9]+_' AND split_part(datname, '_', 2)::bigint < $old"); do
+      "SELECT datname FROM pg_database WHERE datname ~ '^t_[0-9]{1,10}_[0-9a-f]+\$' AND split_part(datname, '_', 2)::bigint < $old"); do
     docker compose exec -T postgres psql -U bigbrotr -d postgres -qc "DROP DATABASE IF EXISTS \"$d\""
   done
 }
