@@ -29,11 +29,18 @@ impl Migration {
 }
 
 /// The files of `migrations/clickhouse/`, in order. The test `list_equals_directory` checks it against the folder.
-pub const CLICKHOUSE: &[Migration] = &[Migration {
-    version: 1,
-    name: "record",
-    sql: include_str!("../../../../migrations/clickhouse/0001_record.sql"),
-}];
+pub const CLICKHOUSE: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "record",
+        sql: include_str!("../../../../migrations/clickhouse/0001_record.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "keep",
+        sql: include_str!("../../../../migrations/clickhouse/0002_keep.sql"),
+    },
+];
 
 /// The files of `migrations/postgres/`, in order.
 pub const POSTGRES: &[Migration] = &[
@@ -185,12 +192,18 @@ fn check_fingerprints(engine: Engine, rows: &[Row]) -> Result<(), Error> {
 
 async fn apply(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Error> {
     let todo = pending(store).await?;
+    let mut database = String::new();
     if todo.iter().any(|(e, _)| *e == Engine::ClickHouse) {
         let ch = store.clickhouse();
         ch.query_raw(LEDGER_CLICKHOUSE)
             .execute()
             .await
             .map_err(ch_error("create the ledger"))?;
+        database = ch
+            .query("SELECT currentDatabase()")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the database name"))?;
     }
     if todo.iter().any(|(e, _)| *e == Engine::Postgres) {
         store
@@ -201,21 +214,29 @@ async fn apply(store: &Store) -> Result<Vec<(Engine, &'static Migration)>, Error
     }
     for (engine, m) in &todo {
         match engine {
-            Engine::ClickHouse => apply_clickhouse(store, m).await?,
+            Engine::ClickHouse => apply_clickhouse(store, m, &database).await?,
             Engine::Postgres => apply_postgres(store, m).await?,
         }
     }
     Ok(todo)
 }
 
+/// `statement` with each `bigbrotr.` replaced by `<database>.`. A file names no database for its own objects, but
+/// a name inside a string, such as the source query of a dictionary, is read in another session that has no current
+/// database: there the file writes `bigbrotr.`, and a test database puts its own name in its place.
+pub fn in_database(statement: &str, database: &str) -> String {
+    statement.replace("bigbrotr.", &format!("{database}."))
+}
+
 /// ClickHouse has no transaction: the statements run one by one, and the ledger row is written after the last, so
 /// a file that stopped half way is not recorded as applied. Each statement of a file is safe to run again
-/// (`CREATE TABLE IF NOT EXISTS`, `CREATE USER IF NOT EXISTS`, `GRANT`), so the next `migrate` runs the file again
+/// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `ADD COLUMN IF NOT EXISTS`, `CREATE USER IF NOT
+/// EXISTS`, `GRANT`), so the next `migrate` runs the file again
 /// whole and writes its row (docs/spec/data.md#migrations; the test `migrate::stopped_file_finishes`).
-async fn apply_clickhouse(store: &Store, m: &Migration) -> Result<(), Error> {
+async fn apply_clickhouse(store: &Store, m: &Migration, database: &str) -> Result<(), Error> {
     let ch = store.clickhouse();
     for (i, statement) in statements(m.sql).into_iter().enumerate() {
-        ch.query_raw(statement)
+        ch.query_raw(&in_database(statement, database))
             // A user that the file creates takes the password of the engine URL (docs/spec/code.md#isolation).
             .param("password", &store.ch_password)
             .execute()

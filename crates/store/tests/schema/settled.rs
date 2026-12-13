@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bigbrotr_store::Engine;
-use bigbrotr_store::migrations::{list, statements};
+use bigbrotr_store::migrations::{in_database, list, statements};
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
@@ -31,23 +31,36 @@ const SETTLED_ENUMS: [(&str, usize); 8] = [
 /// decides a change of a settled item pins it again (docs/spec/data.md#freeze).
 const LOGICAL_SHA256: &str = "4e57d4179c335e88831debd920c251c97a2420bdd955904c224d1ea17169a841";
 
-/// One table as `system.tables` and `system.columns` give it.
+/// One table as `system.tables`, `system.columns` and `system.data_skipping_indices` give it.
 struct Table {
     /// The engine with its arguments: `ReplacingMergeTree(ver)`.
     engine: String,
     sorting_key: String,
     primary_key: String,
     partition_key: String,
-    /// Column name to (type, default kind, default expression).
-    columns: BTreeMap<String, (String, String, String)>,
+    /// The `SETTINGS` of the table, name to value: index granularity, fsync, storage policy, merges.
+    settings: BTreeMap<String, String>,
+    /// Data skipping index name to `type expression granularity`.
+    indexes: BTreeMap<String, String>,
+    columns: BTreeMap<String, Column>,
 }
 
-/// Every table of `database`, read from the engine.
+struct Column {
+    /// The type with the enum values.
+    ty: String,
+    /// The default kind and expression; for `ver` of `events` the version rule.
+    kind: String,
+    expression: String,
+    /// `CODEC(...)`, or empty for the default.
+    codec: String,
+}
+
+/// Every table of `database`, read from the engine. A dictionary is no table: [`dictionaries`] reads it.
 async fn tables(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, Table> {
     let rows: Vec<(String, String, String, String, String, String)> = ch
         .query(
             "SELECT name, engine, engine_full, sorting_key, primary_key, partition_key FROM system.tables \
-             WHERE database = ?",
+             WHERE database = ? AND engine != 'Dictionary'",
         )
         .bind(database)
         .fetch_all()
@@ -57,31 +70,79 @@ async fn tables(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, Tab
         .into_iter()
         .map(
             |(name, engine, full, sorting_key, primary_key, partition_key)| {
+                let settings = full
+                    .rsplit_once(" SETTINGS ")
+                    .map(|(_, s)| {
+                        s.split(", ")
+                            .filter_map(|kv| kv.split_once(" = "))
+                            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let table = Table {
                     engine: engine_with_arguments(&engine, &full),
                     sorting_key,
                     primary_key,
                     partition_key,
+                    settings,
+                    indexes: BTreeMap::new(),
                     columns: BTreeMap::new(),
                 };
                 (name, table)
             },
         )
         .collect();
-    let columns: Vec<(String, String, String, String, String)> = ch
+    let columns: Vec<(String, String, String, String, String, String)> = ch
         .query(
-            "SELECT table, name, type, default_kind, default_expression FROM system.columns WHERE database = ?",
+            "SELECT table, name, type, default_kind, default_expression, compression_codec FROM system.columns \
+             WHERE database = ?",
         )
         .bind(database)
         .fetch_all()
         .await
         .unwrap();
-    for (table, name, ty, kind, expression) in columns {
+    for (table, name, ty, kind, expression, codec) in columns {
         if let Some(t) = out.get_mut(&table) {
-            t.columns.insert(name, (ty, kind, expression));
+            let column = Column {
+                ty,
+                kind,
+                expression,
+                codec,
+            };
+            t.columns.insert(name, column);
+        }
+    }
+    let indexes: Vec<(String, String, String)> = ch
+        .query(
+            "SELECT table, name, concat(type_full, ' ', expr, ' ', toString(granularity)) \
+             FROM system.data_skipping_indices WHERE database = ?",
+        )
+        .bind(database)
+        .fetch_all()
+        .await
+        .unwrap();
+    for (table, name, index) in indexes {
+        if let Some(t) = out.get_mut(&table) {
+            t.indexes.insert(name, index);
         }
     }
     out
+}
+
+/// Every dictionary of `database`: name to its `CREATE DICTIONARY` as the engine writes it, with the database name
+/// taken out, so two databases compare.
+async fn dictionaries(ch: &clickhouse::Client, database: &str) -> BTreeMap<String, String> {
+    let rows: Vec<(String, String)> = ch
+        .query(
+            "SELECT name, create_table_query FROM system.tables WHERE database = ? AND engine = 'Dictionary'",
+        )
+        .bind(database)
+        .fetch_all()
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|(name, sql)| (name, sql.replace(&format!("{database}."), "")))
+        .collect()
 }
 
 /// `ReplacingMergeTree(ver)` from `engine` and `engine_full`, which goes on with the keys and the settings.
@@ -104,50 +165,84 @@ fn engine_with_arguments(engine: &str, full: &str) -> String {
     full.to_owned()
 }
 
-/// Table name to its `CREATE TABLE bigbrotr.<name>` statement in the `sql` blocks of `md`, without the database name.
-fn data_md_tables(md: &str) -> BTreeMap<String, String> {
-    const HEAD: &str = "CREATE TABLE bigbrotr.";
+/// Object name to its `CREATE TABLE bigbrotr.<name>` or `CREATE DICTIONARY bigbrotr.<name>` statement in the `sql`
+/// blocks of `md`, with `bigbrotr.` left for [`in_database`] to replace, as `migrate` does.
+fn data_md_objects(md: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for block in md.split("```sql").skip(1) {
         let block = block.split("```").next().unwrap_or("");
         for statement in statements(block) {
-            let Some(at) = statement.find(HEAD) else {
-                continue;
-            };
-            let ddl = &statement[at..];
-            let name: String = ddl[HEAD.len()..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            out.insert(name, ddl.replacen("bigbrotr.", "", 1));
+            for head in ["CREATE TABLE bigbrotr.", "CREATE DICTIONARY bigbrotr."] {
+                let Some(at) = statement.find(head) else {
+                    continue;
+                };
+                let ddl = &statement[at..];
+                let name: String = ddl[head.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                out.insert(name, ddl.to_owned());
+            }
         }
     }
     out
 }
 
-/// Every difference between the tables of the migrated `db` and their DDL in `md`, one line each, naming the table
-/// and the column. The DDL of `md` is built in a database of its own, so the engine reads both texts the same way.
-/// Compared: the engine with its arguments, the sorting key, the primary key, the partition expression, and per
-/// column the type (with the enum values) and the default. Codecs and settings are physical (v0.3). A column of `md`
-/// with a `DEFAULT` that the migrated table lacks is an additive column of a later file.
+/// Each key whose value differs between `migrated` and `spec`, as `<name>: <what> <a> in the migrated table, <b> in data.md`;
+/// a value on one side only is shown as `none`.
+fn compare_maps(
+    out: &mut Vec<String>,
+    name: &str,
+    what: &str,
+    migrated: &BTreeMap<String, String>,
+    spec: &BTreeMap<String, String>,
+) {
+    for key in migrated.keys().chain(spec.keys()).collect::<BTreeSet<_>>() {
+        let (m, s) = (migrated.get(key), spec.get(key));
+        if m != s {
+            let (m, s) = (
+                m.map_or("none", String::as_str),
+                s.map_or("none", String::as_str),
+            );
+            out.push(format!(
+                "{name}: {what} {key}: {m} in the migrated table, {s} in data.md"
+            ));
+        }
+    }
+}
+
+/// Every difference between the tables and dictionaries of the migrated `db` and their DDL in `md`, one line each,
+/// naming the table and the column. The DDL of `md` is built in a database of its own, so the engine reads both texts
+/// the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition expression,
+/// the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per column the type
+/// (with the enum values), the default and the codec; a dictionary by its whole definition. A column of `md` with a
+/// `DEFAULT` that the migrated table lacks is an additive column of a later file.
 async fn differences(db: &TempDb, md: &str) -> Vec<String> {
     let migrated = tables(db.clickhouse(), db.name()).await;
-    let ddl = data_md_tables(md);
+    let migrated_dictionaries = dictionaries(db.clickhouse(), db.name()).await;
+    let ddl = data_md_objects(md);
     let spec_db = TempDb::unmigrated().await;
     let mut out = Vec::new();
-    for name in migrated.keys() {
+    for name in migrated.keys().chain(migrated_dictionaries.keys()) {
         match ddl.get(name) {
-            None => out.push(format!(
-                "{name}: no CREATE TABLE bigbrotr.{name} in data.md"
-            )),
+            None => out.push(format!("{name}: no CREATE bigbrotr.{name} in data.md")),
             Some(sql) => {
-                if let Err(e) = spec_db.clickhouse().query_raw(sql).execute().await {
+                let sql = in_database(sql, spec_db.name());
+                if let Err(e) = spec_db.clickhouse().query_raw(&sql).execute().await {
                     out.push(format!("{name}: the DDL of data.md does not run: {e}"));
                 }
             }
         }
     }
     let spec = tables(spec_db.clickhouse(), spec_db.name()).await;
+    let spec_dictionaries = dictionaries(spec_db.clickhouse(), spec_db.name()).await;
+    for (name, m) in &migrated_dictionaries {
+        if let Some(s) = spec_dictionaries.get(name).filter(|s| *s != m) {
+            out.push(format!(
+                "{name}: the dictionary {m} in the migrated engine, {s} in data.md"
+            ));
+        }
+    }
     for (name, m) in &migrated {
         let Some(s) = spec.get(name) else {
             continue;
@@ -164,25 +259,35 @@ async fn differences(db: &TempDb, md: &str) -> Vec<String> {
                 ));
             }
         }
-        for (column, (mt, mk, me)) in &m.columns {
+        compare_maps(&mut out, name, "setting", &m.settings, &s.settings);
+        compare_maps(&mut out, name, "index", &m.indexes, &s.indexes);
+        for (column, mc) in &m.columns {
             match s.columns.get(column) {
                 None => out.push(format!("{name}.{column}: a column that data.md lacks")),
-                Some((st, sk, se)) => {
-                    if mt != st {
+                Some(sc) => {
+                    if mc.ty != sc.ty {
                         out.push(format!(
-                            "{name}.{column}: type {mt} in the migrated table, {st} in data.md"
+                            "{name}.{column}: type {} in the migrated table, {} in data.md",
+                            mc.ty, sc.ty
                         ));
                     }
-                    if (mk, me) != (sk, se) {
+                    if (&mc.kind, &mc.expression) != (&sc.kind, &sc.expression) {
                         out.push(format!(
-                            "{name}.{column}: default '{mk} {me}' in the migrated table, '{sk} {se}' in data.md"
+                            "{name}.{column}: default '{} {}' in the migrated table, '{} {}' in data.md",
+                            mc.kind, mc.expression, sc.kind, sc.expression
+                        ));
+                    }
+                    if mc.codec != sc.codec {
+                        out.push(format!(
+                            "{name}.{column}: codec '{}' in the migrated table, '{}' in data.md",
+                            mc.codec, sc.codec
                         ));
                     }
                 }
             }
         }
-        for (column, (_, kind, _)) in &s.columns {
-            if !m.columns.contains_key(column) && kind != "DEFAULT" {
+        for (column, sc) in &s.columns {
+            if !m.columns.contains_key(column) && sc.kind != "DEFAULT" {
                 out.push(format!(
                     "{name}.{column}: a column of data.md that the migrated table lacks"
                 ));
@@ -192,28 +297,118 @@ async fn differences(db: &TempDb, md: &str) -> Vec<String> {
     out
 }
 
-fn data_md() -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/data.md"))
-        .unwrap()
+/// The DDL of the spec: docs/spec/data.md, then docs/spec/statistics.md, which holds `derived_state`
+/// (statistics.md#checkpoint).
+fn spec_md() -> String {
+    ["data.md", "statistics.md"]
+        .map(|f| {
+            std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../docs/spec")
+                    .join(f),
+            )
+            .unwrap()
+        })
+        .concat()
 }
 
-// Property: the tables that the migrations build equal their DDL in docs/spec/data.md: engine, keys, partition
-// expression, every column with its type, enum values and default. Source of truth: the `CREATE TABLE bigbrotr.*`
-// blocks of docs/spec/data.md, built by the engine in a database of their own. A copy of data.md with one type of
-// `sightings` changed is found by that column.
+/// The tables, the dictionary and the column that the v0.3 migrations outside the census add. Source of truth: the
+/// release lines of docs/spec/data.md (#locators, #canonical, #samples, #small-record, #sessions) and of
+/// docs/spec/statistics.md#checkpoint.
+const V03: [&str; 9] = [
+    "by_author",
+    "by_time",
+    "canon",
+    "derived_state",
+    "prune_keys",
+    "prune_log",
+    "relay_canon",
+    "samples",
+    "sessions.missing_known",
+];
+
+// Property: the tables and dictionaries that the migrations build equal their DDL in the spec: engine, keys, partition
+// expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
+// dictionary whole; and every v0.3 object outside the census is there. Source of truth: the `CREATE TABLE bigbrotr.*`
+// and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, built by the engine in a database
+// of their own. A copy of the spec with one type, codec, partition, setting, key or dictionary source changed is
+// found by that item.
 #[tokio::test]
 async fn tables_match_data_md() {
     let db = TempDb::new().await;
-    let md = data_md();
+    let md = spec_md();
     assert_eq!(differences(&db, &md).await, Vec::<String>::new());
 
-    let line = "  src        UInt16          CODEC(ZSTD(1)),        -- 0: this installation; N: imports.id";
-    assert_eq!(md.matches(line).count(), 1, "the src line of sightings");
-    let changed = md.replacen(line, &line.replacen("UInt16", "UInt32", 1), 1);
-    assert_eq!(
-        differences(&db, &changed).await,
-        ["sightings.src: type UInt16 in the migrated table, UInt32 in data.md"]
-    );
+    let objects: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT name FROM system.tables WHERE database = currentDatabase() \
+             UNION ALL SELECT concat(table, '.', name) FROM system.columns WHERE database = currentDatabase()",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    for name in V03 {
+        assert!(objects.iter().any(|o| o == name), "{name} is not migrated");
+    }
+
+    for (from, to, found) in [
+        (
+            "  src        UInt16          CODEC(ZSTD(1)),",
+            "  src        UInt32          CODEC(ZSTD(1)),",
+            &["sightings.src: type UInt16 in the migrated table, UInt32 in data.md"][..],
+        ),
+        (
+            "  session    UInt64          CODEC(ZSTD(3)),",
+            "  session    UInt64          CODEC(ZSTD(1)),",
+            &[
+                "samples.session: codec 'CODEC(ZSTD(3))' in the migrated table, 'CODEC(ZSTD(1))' in data.md",
+            ],
+        ),
+        (
+            "PARTITION BY toYYYYMM(asked_at)",
+            "PARTITION BY toYYYYMMDD(asked_at)",
+            &[
+                "samples: partition expression toYYYYMM(asked_at) in the migrated table, toYYYYMMDD(asked_at) in \
+                 data.md",
+            ],
+        ),
+        (
+            "ORDER BY (kind, created_at, id8, pk4)\nSETTINGS index_granularity = 1024",
+            "ORDER BY (kind, created_at, id8, pk4)\nSETTINGS index_granularity = 2048",
+            &["by_time: setting index_granularity: 1024 in the migrated table, 2048 in data.md"],
+        ),
+        (
+            "ORDER BY (relay, version)   -- every version stays",
+            "ORDER BY relay   -- every version stays",
+            &[
+                "relay_canon: sorting key relay, version in the migrated table, relay in data.md",
+                "relay_canon: primary key relay, version in the migrated table, relay in data.md",
+            ],
+        ),
+        (
+            "  missing_known UInt64 DEFAULT 0 CODEC(LZ4)",
+            "  missing_known UInt64 DEFAULT 0 CODEC(ZSTD(1))",
+            &[
+                "sessions.missing_known: codec 'CODEC(LZ4)' in the migrated table, 'CODEC(ZSTD(1))' in data.md",
+            ],
+        ),
+        (
+            "SOURCE(CLICKHOUSE(USER 'canon_loader'",
+            "SOURCE(CLICKHOUSE(USER 'reader'",
+            &[
+                "canon: the dictionary CREATE DICTIONARY canon (`relay` UInt64, `canonical` UInt32) PRIMARY KEY \
+                 relay SOURCE(CLICKHOUSE(USER 'canon_loader' QUERY 'SELECT toUInt64(relay), argMax(canonical, \
+                 version) FROM relay_canon GROUP BY relay')) LIFETIME(MIN 0 MAX 0) LAYOUT(HASHED()) in the migrated \
+                 engine, CREATE DICTIONARY canon (`relay` UInt64, `canonical` UInt32) PRIMARY KEY relay \
+                 SOURCE(CLICKHOUSE(USER 'reader' QUERY 'SELECT toUInt64(relay), argMax(canonical, version) FROM \
+                 relay_canon GROUP BY relay')) LIFETIME(MIN 0 MAX 0) LAYOUT(HASHED()) in data.md",
+            ],
+        ),
+    ] {
+        assert_eq!(md.matches(from).count(), 1, "{from}");
+        assert_eq!(differences(&db, &md.replacen(from, to, 1)).await, found);
+    }
 }
 
 /// `Enum8('a' = 1, 'b' = 2, 'c' = 3)` cut to its `n` first values. The engine lists the values by number.
@@ -239,17 +434,17 @@ fn logical_text(tables: &BTreeMap<String, Table>) -> String {
         lines.push(format!("{name} engine {}", t.engine));
         lines.push(format!("{name} sorting_key {}", t.sorting_key));
         lines.push(format!("{name} primary_key {}", t.primary_key));
-        for (column, (ty, kind, expression)) in &t.columns {
-            if kind == "DEFAULT" {
+        for (column, c) in &t.columns {
+            if c.kind == "DEFAULT" {
                 continue;
             }
             let item = format!("{name}.{column}");
             let ty = match SETTLED_ENUMS.iter().find(|(c, _)| *c == item) {
-                Some((_, n)) => first_values(ty, *n),
-                None => ty.clone(),
+                Some((_, n)) => first_values(&c.ty, *n),
+                None => c.ty.clone(),
             };
             lines.push(
-                format!("{item} {ty} {kind} {expression}")
+                format!("{item} {ty} {} {}", c.kind, c.expression)
                     .trim_end()
                     .to_owned(),
             );
@@ -376,7 +571,7 @@ const MAP: [(u32, u32, u32); 4] = [(11, 1, 1), (12, 2, 1), (13, 3, 1), (13, 1, 2
 // Property: the pair count from the address rows through dictGetOrDefault over the relay map equals the count from
 // the merged rows, one row per canonical relay (docs/spec/data.md#canonical, the store-level gate of v0.2).
 // Source of truth: the merged pairs computed here from the fixture and the map. The map table and the dictionary are
-// built in the test database, because relay_canon is v0.3.
+// the migrated ones.
 #[tokio::test]
 async fn canon_map_equals_merged() {
     let db = TempDb::new().await;
@@ -424,15 +619,8 @@ async fn canon_map_equals_merged() {
         .unwrap();
     }
 
-    // The DDL of docs/spec/data.md#canonical, in the test database; the source logs in as the test user.
-    ch.query_raw(
-        "CREATE TABLE relay_canon (relay UInt32 CODEC(LZ4), canonical UInt32 CODEC(LZ4), version UInt32 CODEC(LZ4), \
-           at DateTime64(3) CODEC(LZ4), reason LowCardinality(String) CODEC(LZ4)) \
-         ENGINE = MergeTree ORDER BY (relay, version)",
-    )
-    .execute()
-    .await
-    .unwrap();
+    // The migrated map table and dictionary, loaded as canon_loader.
+    crate::canon_loader(&db).await;
     let map: Vec<String> = MAP
         .iter()
         .map(|(a, c, v)| format!("({a}, {c}, {v}, now64(3), 'alias-test')"))
@@ -444,18 +632,11 @@ async fn canon_map_equals_merged() {
     .execute()
     .await
     .unwrap();
-    let user: String = ch.query("SELECT currentUser()").fetch_one().await.unwrap();
     let name = db.name();
-    ch.query_raw(&format!(
-        "CREATE DICTIONARY canon (relay UInt64, canonical UInt32) PRIMARY KEY relay \
-         SOURCE(CLICKHOUSE(USER '{user}' PASSWORD '{}' \
-           QUERY 'SELECT toUInt64(relay), argMax(canonical, version) FROM {name}.relay_canon GROUP BY relay')) \
-         LAYOUT(HASHED()) LIFETIME(0)",
-        db.clickhouse_password()
-    ))
-    .execute()
-    .await
-    .unwrap();
+    ch.query_raw(&format!("SYSTEM RELOAD DICTIONARY {name}.canon"))
+        .execute()
+        .await
+        .unwrap();
 
     let through_map: u64 = ch
         .query(&format!(

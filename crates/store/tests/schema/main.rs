@@ -1,14 +1,28 @@
 //! The tests of the migrations themselves (docs/spec/code.md#migrations). Lane store-schema.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod layout;
 mod rows;
 mod settled;
 
 use std::path::{Path, PathBuf};
 
 use bigbrotr_store::Engine;
-use bigbrotr_store::migrations::{Migration, list};
+use bigbrotr_store::migrations::{Migration, in_database, list, statements};
 use bigbrotr_store::testkit::TempDb;
+
+/// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: no password,
+/// only from inside the ClickHouse container, `SELECT` on the map table only. An installation defines it in the
+/// generated `deploy/clickhouse/users.d`; the shared test engine has no such file, so a test makes it by SQL, with the
+/// same host limit and the one grant, on the map table of its own database.
+async fn canon_loader(db: &TempDb) {
+    for sql in [
+        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+}
 
 fn migrations_dir(engine: Engine) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -91,6 +105,77 @@ fn list_equals_directory() {
     std::fs::remove_dir_all(&copy).unwrap();
 }
 
+/// The files of `list` that rewrite data and do not declare `-- heavy` on their first line. The files run in order in
+/// the empty database of `db`, statement by statement as `migrate` runs them; a file rewrites data when the engine
+/// counts a new mutation for it in `system.mutations`. An `ADD COLUMN` with a default or a new codec writes no
+/// mutation; a type change, `UPDATE`, `DELETE`, `DROP COLUMN` or `MATERIALIZE` does, even on an empty table.
+async fn undeclared_rewrites(db: &TempDb, list: &[Migration]) -> Vec<String> {
+    let ch = db.clickhouse();
+    let mutations = || async {
+        ch.query("SELECT count() FROM system.mutations WHERE database = currentDatabase()")
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+    };
+    let mut out = Vec::new();
+    for m in list {
+        let before = mutations().await;
+        for s in statements(m.sql) {
+            ch.query_raw(&in_database(s, db.name()))
+                .param("password", db.clickhouse_password())
+                .execute()
+                .await
+                .unwrap_or_else(|e| panic!("{}: {e}", m.file()));
+        }
+        if mutations().await > before && m.sql.lines().next() != Some("-- heavy") {
+            out.push(m.file());
+        }
+    }
+    out
+}
+
+// Property: every ClickHouse file whose statements rewrite data declares itself heavy (docs/spec/code.md#migrations,
+// docs/spec/deploy.md#upgrade). Source of truth: the mutations that the engine itself counts for each file. Three
+// planted files after the chain: an online ADD COLUMN with a default passes, an online type change is found, the same
+// change declared heavy passes.
+#[tokio::test]
+async fn rewriting_alter_is_declared_heavy() {
+    assert_eq!(
+        undeclared_rewrites(&TempDb::unmigrated().await, list(Engine::ClickHouse)).await,
+        Vec::<String>::new()
+    );
+
+    let mut planted: Vec<Migration> = list(Engine::ClickHouse)
+        .iter()
+        .map(|m| Migration {
+            version: m.version,
+            name: m.name,
+            sql: m.sql,
+        })
+        .collect();
+    planted.extend([
+        Migration {
+            version: 9997,
+            name: "added",
+            sql: "-- online\nALTER TABLE sessions ADD COLUMN IF NOT EXISTS later UInt8 DEFAULT 0 CODEC(LZ4);\n",
+        },
+        Migration {
+            version: 9998,
+            name: "retyped",
+            sql: "-- online\nALTER TABLE sessions MODIFY COLUMN filter LowCardinality(String) CODEC(ZSTD(3));\n",
+        },
+        Migration {
+            version: 9999,
+            name: "declared",
+            sql: "-- heavy\nALTER TABLE sessions MODIFY COLUMN filter String CODEC(ZSTD(3));\n",
+        },
+    ]);
+    assert_eq!(
+        undeclared_rewrites(&TempDb::unmigrated().await, &planted).await,
+        ["9998_retyped.sql"]
+    );
+}
+
 /// `table.column` of every column of a record table without an explicit codec. A record table is one on the storage
 /// policy `record` (docs/spec/data.md#engines); a derived table may leave the default (docs/spec/data.md#codec-rule).
 async fn columns_without_codec(db: &TempDb) -> Vec<String> {
@@ -107,7 +192,8 @@ async fn columns_without_codec(db: &TempDb) -> Vec<String> {
 }
 
 // Property: every column of a record table names its codec, and the check sees every record table.
-// Source of truth: the record tables of v0.1 in docs/spec/data.md#tables, and system.columns of the migrated database.
+// Source of truth: the record tables of v0.1 and of v0.3 outside the census in docs/spec/data.md#tables, and
+// system.columns of the migrated database.
 // A planted record table with one column without a codec is found by that column.
 #[tokio::test]
 async fn every_column_names_a_codec() {
@@ -120,7 +206,16 @@ async fn every_column_names_a_codec() {
         .unwrap();
     assert_eq!(
         record,
-        ["config_log", "events", "relays", "sessions", "sightings"]
+        [
+            "config_log",
+            "events",
+            "prune_log",
+            "relay_canon",
+            "relays",
+            "samples",
+            "sessions",
+            "sightings"
+        ]
     );
     assert_eq!(columns_without_codec(&db).await, Vec::<String>::new());
 
