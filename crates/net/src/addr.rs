@@ -91,6 +91,16 @@ pub enum Kind {
     Other,
 }
 
+impl Kind {
+    /// The socket cap of an address for this kind.
+    fn cap(self) -> usize {
+        match self {
+            Kind::Live => LIVE_SOCKETS,
+            Kind::Other => OTHER_SOCKETS,
+        }
+    }
+}
+
 /// One socket place on an address; the place returns when the slot drops, so the socket holds it.
 pub struct SocketSlot {
     table: Arc<Inner>,
@@ -269,6 +279,10 @@ impl Table {
     /// A socket place on `ip`, or `None` when the address holds its cap of that kind. A shared CDN address has no
     /// cap.
     pub fn socket(&self, ip: IpAddr, kind: Kind) -> Option<SocketSlot> {
+        self.place(&mut self.inner.state(), ip, kind)
+    }
+
+    fn place(&self, state: &mut State, ip: IpAddr, kind: Kind) -> Option<SocketSlot> {
         let ip = reached(ip);
         if is_cdn(ip) {
             return Some(SocketSlot {
@@ -276,13 +290,8 @@ impl Table {
                 counted: None,
             });
         }
-        let cap = match kind {
-            Kind::Live => LIVE_SOCKETS,
-            Kind::Other => OTHER_SOCKETS,
-        };
-        let mut state = self.inner.state();
         let held = state.sockets.entry((ip, kind)).or_default();
-        if *held >= cap {
+        if *held >= kind.cap() {
             return None;
         }
         *held += 1;
@@ -292,58 +301,96 @@ impl Table {
         })
     }
 
-    /// A place on each address of `addrs` that has room. With none: no wait for `Kind::Live` (the relay goes to
-    /// `revisit`), a wait for a returned place for `Kind::Other`.
-    pub(crate) async fn sockets(
+    /// The places and the new connection of one dial of `relay` to `addrs`, in one step, or the wait. Nothing is
+    /// held or counted while it waits, so a relay or host at its limit makes no other relay or host wait. In order:
+    /// no place on any address for `Kind::Live` gives no places (the relay goes to `revisit`); then the refusal pause
+    /// of the host, the hourly count of the relay, the hourly count of the host; then a place on each address that
+    /// has one (none for `Kind::Other`: the wait for a returned place). A connection that is not live leaves the
+    /// places of the live connections that wait on the host count.
+    pub fn try_admit(
         &self,
+        relay: &RelayUrl,
+        addrs: &[SocketAddr],
+        kind: Kind,
+    ) -> Result<Vec<(SocketAddr, SocketSlot)>, Option<Duration>> {
+        self.step(relay, addrs, kind, &mut Waiter::Not)
+    }
+
+    /// Waits until `try_admit` gives its answer. A live connection that waits on the host count alone keeps a place
+    /// of that count from the other connections of its host: it goes before them.
+    pub async fn admit(
+        &self,
+        relay: &RelayUrl,
         addrs: &[SocketAddr],
         kind: Kind,
     ) -> Vec<(SocketAddr, SocketSlot)> {
-        self.wait(|| {
-            let got: Vec<_> = addrs
-                .iter()
-                .filter_map(|a| self.socket(a.ip(), kind).map(|slot| (*a, slot)))
-                .collect();
-            match kind {
-                Kind::Other if got.is_empty() => Err(None),
-                _ => Ok(got),
-            }
-        })
-        .await
+        let mut waiter = LiveWaiting {
+            table: self,
+            host: relay.host(),
+            keeps: false,
+        };
+        let mut role = match kind {
+            Kind::Live => Waiter::Live(&mut waiter.keeps),
+            Kind::Other => Waiter::Not,
+        };
+        self.wait(|| self.step(relay, addrs, kind, &mut role)).await
     }
 
-    /// One new connection of `relay` now, or the wait: the refusal pause of its host, then the hourly counts of
-    /// the relay and of the host. A connection that is not live leaves the places of waiting live connections.
-    pub fn try_connection(&self, relay: &RelayUrl, kind: Kind) -> Result<(), Option<Duration>> {
+    fn step(
+        &self,
+        relay: &RelayUrl,
+        addrs: &[SocketAddr],
+        kind: Kind,
+        waiter: &mut Waiter<'_>,
+    ) -> Result<Vec<(SocketAddr, SocketSlot)>, Option<Duration>> {
         let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let mut guard = self.inner.state();
         let state = &mut *guard;
+        let room = |ip: IpAddr| {
+            let ip = reached(ip);
+            is_cdn(ip) || state.sockets.get(&(ip, kind)).copied().unwrap_or(0) < kind.cap()
+        };
+        let no_place = !addrs.iter().any(|a| room(a.ip()));
         let host = state.hosts.entry(relay.host().to_owned()).or_default();
+        if kind == Kind::Live && no_place {
+            waiter.keep(host, false, &self.inner.room);
+            return Ok(Vec::new());
+        }
         if let Some(wait) = host.paused_for(unix_ms) {
+            waiter.keep(host, false, &self.inner.room);
             return Err(Some(wait));
         }
         let ours = state.relays.entry(relay.as_str().to_owned()).or_default();
-        ours.room(now, HOUR, CONNECTIONS_PER_RELAY).map_err(Some)?;
+        if let Err(wait) = ours.room(now, HOUR, CONNECTIONS_PER_RELAY) {
+            waiter.keep(host, false, &self.inner.room);
+            return Err(Some(wait));
+        }
         let kept = match kind {
             Kind::Live => 0,
             Kind::Other => host.live_waiting,
         };
-        match CONNECTIONS_PER_HOST.checked_sub(kept) {
-            Some(cap) if cap > 0 => host.connections.room(now, HOUR, cap).map_err(Some)?,
-            _ => return Err(None),
+        let counted = match CONNECTIONS_PER_HOST.checked_sub(kept) {
+            Some(cap) if cap > 0 => host.connections.room(now, HOUR, cap).map_err(Some),
+            _ => Err(None),
+        };
+        if let Err(wait) = counted {
+            // Only here does a live connection wait on the host count alone: here it keeps its place.
+            waiter.keep(host, true, &self.inner.room);
+            return Err(wait);
         }
+        if no_place {
+            return Err(None);
+        }
+        waiter.keep(host, false, &self.inner.room);
         ours.take(now);
         host.connections.take(now);
         self.inner.metrics.connections_opened.inc();
-        Ok(())
-    }
-
-    /// Waits until `relay` may open a new connection, and counts it. A live connection goes before the others of
-    /// its host while it waits.
-    pub async fn connection(&self, relay: &RelayUrl, kind: Kind) {
-        let _first = (kind == Kind::Live).then(|| LiveWaiting::new(self, relay.host()));
-        self.wait(|| self.try_connection(relay, kind)).await;
+        // Every check is done: no slot made below drops while the lock is held.
+        Ok(addrs
+            .iter()
+            .filter_map(|a| self.place(state, a.ip(), kind).map(|slot| (*a, slot)))
+            .collect())
     }
 
     /// One request to `host` now, or the wait: the refusal pause, then the ceiling.
@@ -407,18 +454,6 @@ impl Table {
         host.paused_for(unix_ms).and(host.pause)
     }
 
-    /// Waits until the refusal pause of `host` ends, with nothing counted and no place held.
-    pub(crate) async fn unpaused(&self, host: &str) {
-        self.wait(|| {
-            let unix_ms = self.inner.clock.unix_ms();
-            match self.inner.state().hosts.get(host) {
-                Some(h) => h.paused_for(unix_ms).map_or(Ok(()), |wait| Err(Some(wait))),
-                None => Ok(()),
-            }
-        })
-        .await;
-    }
-
     /// Runs `attempt` until it gives a value; between tries it sleeps for the wait it names, or until a place
     /// returns. The notification is armed before each try, so a place that returns during the try is not missed.
     async fn wait<T>(&self, mut attempt: impl FnMut() -> Result<T, Option<Duration>>) -> T {
@@ -439,27 +474,42 @@ impl Table {
     }
 }
 
-/// A live connection that waits on its host: other connections of the host leave it a place until it drops.
+/// Whether a try of `step` is the wait of a live connection, which keeps a place of its host while it waits on the
+/// host count alone.
+enum Waiter<'a> {
+    Not,
+    Live(&'a mut bool),
+}
+
+impl Waiter<'_> {
+    /// Sets whether this live connection keeps a place of `host`. A place it gives back wakes the waiting others.
+    fn keep(&mut self, host: &mut Host, keeps: bool, room: &Notify) {
+        let Waiter::Live(kept) = self else { return };
+        if **kept == keeps {
+            return;
+        }
+        **kept = keeps;
+        if keeps {
+            host.live_waiting += 1;
+        } else {
+            host.live_waiting = host.live_waiting.saturating_sub(1);
+            room.notify_waiters();
+        }
+    }
+}
+
+/// The wait of one live connection in `admit`: a place it keeps on its host returns when the wait ends or drops.
 struct LiveWaiting<'a> {
     table: &'a Table,
     host: &'a str,
-}
-
-impl<'a> LiveWaiting<'a> {
-    fn new(table: &'a Table, host: &'a str) -> Self {
-        table
-            .inner
-            .state()
-            .hosts
-            .entry(host.to_owned())
-            .or_default()
-            .live_waiting += 1;
-        Self { table, host }
-    }
+    keeps: bool,
 }
 
 impl Drop for LiveWaiting<'_> {
     fn drop(&mut self) {
+        if !self.keeps {
+            return;
+        }
         if let Some(host) = self.table.inner.state().hosts.get_mut(self.host) {
             host.live_waiting = host.live_waiting.saturating_sub(1);
         }

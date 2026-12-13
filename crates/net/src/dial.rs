@@ -269,9 +269,10 @@ pub struct Socket {
 /// Opens the WebSocket of `url`: the only way to a relay socket. The binary passes `Guard::default()` with the
 /// engine endpoints, a `HostResolver` and the one `Table` of the process.
 ///
-/// Step 4 sits between the lookup and the connection: the end of the host's refusal pause, a socket place on the
-/// addresses of the race (none for a live socket: `DialError::Revisit`), then the hourly counts of the relay and
-/// the host, then one open on each address. The waits for room are not part of the open timeout.
+/// Step 4 sits between the lookup and the connection: `Table::admit` waits for the host's refusal pause and the
+/// hourly counts of the relay and the host with nothing held, then takes a socket place on the addresses of the race
+/// and counts the connection in one step (no live place: `DialError::Revisit`); then one open on each address. The
+/// waits for room are not part of the open timeout.
 pub async fn dial(
     url: &RelayUrl,
     guard: &Guard,
@@ -285,13 +286,10 @@ pub async fn dial(
         .await
         .unwrap_or(Err(DialError::Timeout))?;
     let lookup = start.elapsed();
-    // A paused host holds no socket place while it waits; `connection` checks the pause again.
-    table.unpaused(url.host()).await;
-    let mut places = table.sockets(&attempts(&addrs), kind).await;
+    let mut places = table.admit(url, &attempts(&addrs), kind).await;
     if places.is_empty() {
         return Err(DialError::Revisit);
     }
-    table.connection(url, kind).await;
     // Both families open before the race, so no attempt waits inside the open timeout. A second family that the
     // race does not reach still counted one open: the safe side of the limit.
     for (addr, _) in &places {
