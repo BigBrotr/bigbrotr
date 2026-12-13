@@ -413,40 +413,50 @@ fn sole_source_closes_first() {
 /// The chain time of a calm epoch: 0.1 of the 2 s epoch.
 const CALM_CHAIN: Duration = Duration::from_millis(200);
 
-/// A governor on its own pools, with guards that a test disk never reaches; the sender is the writer's side of the
-/// chain times.
-fn new_governor(
-    pool: &Pool,
-    m: metrics::StoreMetrics,
-) -> (Governor, mpsc::Sender<Duration>, watch::Receiver<Duration>) {
-    let (chain_tx, chain_rx) = mpsc::channel(16);
-    let (epoch_tx, epoch_rx) = watch::channel(Duration::ZERO);
+/// The writer's side of a governor: the chain times, the chain in flight, the epoch length it reads.
+struct Writer {
+    ended: mpsc::Sender<Duration>,
+    running: watch::Sender<Option<SystemTime>>,
+    epoch: watch::Receiver<Duration>,
+}
+
+/// A governor on its own pools, with guards that a test disk never reaches, and its writer.
+fn new_governor(pool: &Pool, m: metrics::StoreMetrics) -> (Governor, Writer) {
+    let (ended, ended_rx) = mpsc::channel(16);
+    let (running, running_rx) = watch::channel(None);
+    let (epoch_tx, epoch) = watch::channel(Duration::ZERO);
     let guards = Guards {
         collection: 0,
         history: 0,
         resume: 0,
     };
-    let g = Governor::new(pool.credit(), MAX, guards, chain_rx, epoch_tx, m);
-    (g, chain_tx, epoch_rx)
+    let g = Governor::new(
+        pool.credit(),
+        MAX,
+        guards,
+        ended_rx,
+        running_rx,
+        epoch_tx,
+        m,
+    );
+    let w = Writer {
+        ended,
+        running,
+        epoch,
+    };
+    (g, w)
 }
 
 fn time(s: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(s)
 }
 
-/// Calm ticks from `t` on, each after one calm chain time, until the credit is above 0; the next tick time. The merge
-/// pool is shared with every other test on the engine: a busy moment can make one tick a dead band, so the credit
-/// rises within a few ticks.
-async fn raise_credit(
-    g: &mut Governor,
-    chain: &mpsc::Sender<Duration>,
-    pool: &Pool,
-    db: &TempDb,
-    mut t: u64,
-) -> u64 {
+/// Ticks from `t` on until the credit is above 0; the next tick time. No chain is in flight, so L is 0 unless the
+/// caller sent chain times. The merge pool is shared with every other test on the engine: a busy moment can make one
+/// tick a dead band, so the credit rises within a few ticks.
+async fn raise_credit(g: &mut Governor, pool: &Pool, db: &TempDb, mut t: u64) -> u64 {
     let end = t + 20 * 10;
     while pool.credit().get() == 0 && t < end {
-        chain.try_send(CALM_CHAIN).unwrap();
         run(g, db, &[t]).await;
         t += 10;
     }
@@ -486,9 +496,9 @@ async fn signals_from_engine() {
         .unwrap();
     let pool = Pool::new(MB, MAX, MB);
     let mut registry = Registry::default();
-    let (mut g, chain, epoch_rx) = new_governor(&pool, metrics::register(&mut registry));
-    assert_eq!(*epoch_rx.borrow(), EPOCH_MIN);
-    let t = raise_credit(&mut g, &chain, &pool, &db, 1_000).await;
+    let (mut g, w) = new_governor(&pool, metrics::register(&mut registry));
+    assert_eq!(*w.epoch.borrow(), EPOCH_MIN);
+    let t = raise_credit(&mut g, &pool, &db, 1_000).await;
     let before = pool.credit().get();
 
     // 320 one-row insert blocks in one statement: each block is a part, as 320 statements would give, in 0.1 s
@@ -500,7 +510,7 @@ async fn signals_from_engine() {
     .execute()
     .await
     .unwrap();
-    chain.try_send(CALM_CHAIN).unwrap();
+    w.ended.try_send(CALM_CHAIN).unwrap();
     run(&mut g, &db, &[t]).await;
 
     assert_eq!(pool.credit().get(), before / 2);
@@ -534,7 +544,7 @@ async fn signals_from_engine() {
         "{}",
         r.reason
     );
-    assert_eq!(*epoch_rx.borrow(), EPOCH_MIN);
+    assert_eq!(*w.epoch.borrow(), EPOCH_MIN);
 
     let mut text = String::new();
     prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
@@ -574,8 +584,8 @@ async fn signals_from_engine() {
 async fn engine_unreadable_halves() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
-    let (mut g, chain, _epoch) = new_governor(&pool, metrics::StoreMetrics::default());
-    let t = raise_credit(&mut g, &chain, &pool, &db, 2_000).await;
+    let (mut g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
+    let t = raise_credit(&mut g, &pool, &db, 2_000).await;
     let before = pool.credit().get();
     let known = row::read(db.postgres()).await.unwrap().unwrap();
 
@@ -584,7 +594,6 @@ async fn engine_unreadable_halves() {
         .execute()
         .await
         .unwrap();
-    chain.try_send(CALM_CHAIN).unwrap();
     run(&mut g, &db, &[t]).await;
 
     assert_eq!(pool.credit().get(), before / 2);
@@ -602,56 +611,81 @@ async fn engine_unreadable_halves() {
 async fn first_tick_unreadable_writes_no_row() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
-    let (mut g, chain, _epoch) = new_governor(&pool, metrics::StoreMetrics::default());
+    let (mut g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
     db.clickhouse()
         .query(&format!("DROP DATABASE {} SYNC", db.name()))
         .execute()
         .await
         .unwrap();
-    chain.try_send(CALM_CHAIN).unwrap();
     let state = g.tick(db.store(), time(3_000)).await.unwrap();
     assert_eq!(state, State::START);
     assert_eq!(pool.credit().get(), 0);
     assert_eq!(row::read(db.postgres()).await.unwrap(), None);
 }
 
-// Property: a tick in which no epoch ended is never calm. With the writer's channel open and no chain time sent, L
-// is the time since the last chain time arrived / the epoch length: the credit halves and bulk does not start; it
-// grows while the chain stays stuck; a chain time that arrives again, also the 0 of an idle epoch, is calm.
+// Property: a chain that runs on past a tick is not calm. L is the age of the chain in flight / the epoch length: the
+// credit halves, bulk does not start, and L grows while the chain stays stuck; once it is acknowledged, L is its chain
+// time again and the tick is calm.
 // Source of truth: docs/spec/flow.md#governor (L, the hot threshold 0.5, the credit law) and the disk stall of
-// docs/spec/flow.md#epoch, in which no part is written and no insert is delayed; the reviewer's failing sequence of
-// PR #1103 (1.5 s, then nothing: credit 50 MB and `may_start` before the fix).
+// docs/spec/flow.md#epoch, in which no part is written and no insert is delayed; the failing sequence of PR #1103's
+// first review (1.5 s, then a chain still running at the next tick: credit 50 MB and `may_start` before the fix).
 #[tokio::test]
 async fn stalled_chain_is_not_calm() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
-    let (mut g, chain, _epoch) = new_governor(&pool, metrics::StoreMetrics::default());
+    let (mut g, w) = new_governor(&pool, metrics::StoreMetrics::default());
 
-    // The failing sequence: 1.5 s of a 2 s epoch, then a chain that runs on past the next tick.
-    chain.try_send(Duration::from_millis(1_500)).unwrap();
+    // 1.5 s of a 2 s epoch, then a chain taken 1 s after the tick that still runs at the next one.
+    w.ended.try_send(Duration::from_millis(1_500)).unwrap();
     let first = g.tick(db.store(), time(4_000)).await.unwrap();
     assert_eq!((first.credit, first.bulk), (0, Bulk::Pause));
+    w.running.send_replace(Some(time(4_001)));
     let second = g.tick(db.store(), time(4_010)).await.unwrap();
     assert_eq!((second.credit, second.bulk), (0, Bulk::Pause));
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(5.0), "10 s with no chain time / the 2 s epoch");
+    assert_eq!(r.l, Some(4.5), "9 s in flight / the 2 s epoch");
 
     // From a credit above 0: a stuck tick halves it and names the chain; the next one reads a longer stall.
-    let t = raise_credit(&mut g, &chain, &pool, &db, 5_000).await;
+    w.running.send_replace(None);
+    let t = raise_credit(&mut g, &pool, &db, 5_000).await;
     let before = pool.credit().get();
+    w.running.send_replace(Some(time(t - 3)));
     run(&mut g, &db, &[t]).await;
     assert_eq!(pool.credit().get(), before / 2);
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(5.0));
-    assert!(r.reason.contains("chain 5.00 > 0.5"), "{}", r.reason);
+    assert_eq!(r.l, Some(1.5));
+    assert!(r.reason.contains("chain 1.50 > 0.5"), "{}", r.reason);
     run(&mut g, &db, &[t + 10]).await;
     assert_eq!(pool.credit().get(), before / 4);
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(10.0), "20 s since the last chain time");
+    assert_eq!(r.l, Some(6.5), "13 s in flight");
 
-    // An idle writer sends 0 for an epoch with no rows: calm again.
-    chain.try_send(Duration::ZERO).unwrap();
+    // The chain is acknowledged after 13.5 s; the next one is quick.
+    w.ended.try_send(Duration::from_millis(13_500)).unwrap();
+    w.running.send_replace(None);
     run(&mut g, &db, &[t + 20]).await;
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(0.0));
+    assert_eq!(r.l, Some(6.75));
+    w.ended.try_send(CALM_CHAIN).unwrap();
+    run(&mut g, &db, &[t + 30]).await;
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.l, Some(0.1));
+}
+
+// Property: a governor that no writer feeds (both chain senders dropped, as for the tick of a job while collect is
+// stopped) reads L = 0, so its calm ticks raise the credit and give bulk work `may_start`.
+// Source of truth: the collect-stopped exception of docs/spec/flow.md#governor (the job goes ahead by the result of
+// its own tick; EXIT v0.4 row 3) and the failing sequence of PR #1103's second review (6 ticks of `pause`, L = 5.0).
+#[tokio::test]
+async fn unfed_governor_lets_bulk_start() {
+    let db = TempDb::new().await;
+    let pool = Pool::new(MB, MAX, MB);
+    let (mut g, w) = new_governor(&pool, metrics::StoreMetrics::default());
+    drop(w);
+    let t = raise_credit(&mut g, &pool, &db, 6_000).await;
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(
+        (r.at, r.l, r.bulk),
+        (time(t - 10), Some(0.0), Bulk::MayStart)
+    );
 }
