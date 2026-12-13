@@ -75,6 +75,26 @@ pub enum Class {
     Live,
 }
 
+/// A range of `created_at`, `[t_from, t_to)`: the history window that the scheduler gives an actor, and the stretch
+/// of a walk (docs/spec/code.md#interfaces).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Window {
+    pub t_from: u64,
+    pub t_to: u64,
+}
+
+impl Window {
+    /// `t_from` is in the window, `t_to` is not.
+    pub fn contains(&self, created_at: u64) -> bool {
+        self.t_from <= created_at && created_at < self.t_to
+    }
+
+    /// No `created_at` is in the window: `t_to` is at or before `t_from`.
+    pub fn is_empty(&self) -> bool {
+        self.t_to <= self.t_from
+    }
+}
+
 /// One message as a relay sent it: the event object, its bytes untouched. The byte permit joins it at v0.2
 /// (docs/spec/flow.md#permits).
 #[derive(Clone, Debug)]

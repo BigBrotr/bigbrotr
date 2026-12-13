@@ -8,8 +8,9 @@ use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// The largest message replay reads from a client; a client sends only REQ, CLOSE and pings.
-const MAX_MESSAGE: usize = 1 << 20;
+/// The largest message replay reads from a client: the 2 MiB of a message inside a NIP-77 session, the largest a
+/// client takes (docs/spec/collect.md#connections), so a client frame of 500,000 B in hex fits.
+const MAX_MESSAGE: usize = 2 << 20;
 
 const OP_CONTINUATION: u8 = 0x0;
 const OP_TEXT: u8 = 0x1;
@@ -153,19 +154,44 @@ impl Filter {
 
 /// One message from a client that replay acts on.
 pub(crate) enum ClientMsg {
-    Req { sub: String, filters: Vec<Filter> },
-    Close { sub: String },
+    Req {
+        sub: String,
+        filters: Vec<Filter>,
+    },
+    Close {
+        sub: String,
+    },
+    Count {
+        sub: String,
+        filters: Vec<Filter>,
+    },
+    /// The negentropy message is decoded from hex.
+    NegOpen {
+        sub: String,
+        filter: Filter,
+        msg: Vec<u8>,
+    },
+    NegMsg {
+        sub: String,
+        msg: Vec<u8>,
+    },
+    NegClose {
+        sub: String,
+    },
 }
 
-/// Why a message was not acted on: with a subscription id the answer is `CLOSED`, else `NOTICE`.
+/// Why a message was not acted on: the answer is `NEG-ERR` for a `NEG-*` message, else `CLOSED` with a
+/// subscription id, else `NOTICE`.
 pub(crate) struct Refused {
     pub(crate) sub: Option<String>,
+    pub(crate) neg: bool,
     pub(crate) reason: String,
 }
 
 pub(crate) fn parse_client(text: &[u8]) -> Result<ClientMsg, Refused> {
     let refused = |sub: Option<&str>, reason: &str| Refused {
         sub: sub.map(str::to_owned),
+        neg: false,
         reason: reason.to_owned(),
     };
     let Ok(Value::Array(parts)) = serde_json::from_slice::<Value>(text) else {
@@ -175,19 +201,57 @@ pub(crate) fn parse_client(text: &[u8]) -> Result<ClientMsg, Refused> {
     else {
         return Err(refused(None, "error: no verb and subscription id"));
     };
-    match verb.as_str() {
-        "REQ" if parts.len() >= 3 => parts[2..]
+    let filters = || {
+        parts[2..]
             .iter()
             .map(parse_filter)
             .collect::<Result<Vec<_>, _>>()
-            .map(|filters| ClientMsg::Req {
-                sub: sub.clone(),
-                filters,
+            .map_err(|reason| refused(Some(sub), &reason))
+    };
+    let neg = |reason: &str| Refused {
+        neg: true,
+        ..refused(Some(sub), reason)
+    };
+    let hex_at = |i: usize| {
+        parts
+            .get(i)
+            .and_then(Value::as_str)
+            .and_then(unhex)
+            .ok_or_else(|| neg("error: no negentropy message in hex"))
+    };
+    let sub = sub.clone();
+    match verb.as_str() {
+        "REQ" | "COUNT" if parts.len() < 3 => Err(refused(
+            Some(&sub),
+            &format!("error: {verb} without a filter"),
+        )),
+        "REQ" => Ok(ClientMsg::Req {
+            filters: filters()?,
+            sub,
+        }),
+        "COUNT" => Ok(ClientMsg::Count {
+            filters: filters()?,
+            sub,
+        }),
+        "CLOSE" => Ok(ClientMsg::Close { sub }),
+        "NEG-OPEN" => {
+            let filter = parts.get(2).ok_or_else(|| neg("error: no filter"));
+            let filter = parse_filter(filter?).map_err(|reason| neg(&reason))?;
+            Ok(ClientMsg::NegOpen {
+                msg: hex_at(3)?,
+                filter,
+                sub,
             })
-            .map_err(|reason| refused(Some(sub), &reason)),
-        "REQ" => Err(refused(Some(sub), "error: REQ without a filter")),
-        "CLOSE" => Ok(ClientMsg::Close { sub: sub.clone() }),
-        _ => Err(refused(None, "error: replay serves REQ and CLOSE only")),
+        }
+        "NEG-MSG" => Ok(ClientMsg::NegMsg {
+            msg: hex_at(2)?,
+            sub,
+        }),
+        "NEG-CLOSE" => Ok(ClientMsg::NegClose { sub }),
+        _ => Err(refused(
+            None,
+            "error: replay serves REQ, CLOSE, COUNT and NEG-* only",
+        )),
     }
 }
 
@@ -232,15 +296,35 @@ fn list<T>(v: &Value, item: impl Fn(&str) -> Option<T>) -> Option<Vec<T>> {
 
 /// 32 bytes from exactly 64 lower-case hex digits, the form NIP-01 gives ids and keys.
 fn hex32(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    unhex(s)?.try_into().ok()
+}
+
+/// The bytes of an even count of lower-case hex digits.
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let (pairs, odd) = s.as_bytes().as_chunks::<2>();
+    if !odd.is_empty() {
         return None;
     }
-    let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
-    let mut out = [0u8; 32];
-    for (byte, pair) in out.iter_mut().zip(s.as_bytes().as_chunks::<2>().0) {
-        *byte = digit(pair[0]) << 4 | digit(pair[1]);
+    pairs
+        .iter()
+        .map(|p| Some(digit(p[0])? << 4 | digit(p[1])?))
+        .collect()
+}
+
+/// Lower-case hex, the form NIP-01 gives ids and NIP-77 negentropy messages.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 0x0f)]));
     }
-    Some(out)
+    out
 }
 
 fn quoted(s: &str) -> Vec<u8> {
@@ -261,16 +345,40 @@ pub(crate) fn eose_msg(sub: &str) -> Vec<u8> {
 }
 
 pub(crate) fn closed_msg(sub: &str, text: &str) -> Vec<u8> {
+    verb_sub_text("CLOSED", sub, text)
+}
+
+pub(crate) fn notice_msg(text: &str) -> Vec<u8> {
+    [&b"[\"NOTICE\","[..], &quoted(text), b"]"].concat()
+}
+
+pub(crate) fn count_msg(sub: &str, count: usize) -> Vec<u8> {
     [
-        &b"[\"CLOSED\","[..],
+        &b"[\"COUNT\","[..],
+        &quoted(sub),
+        format!(",{{\"count\":{count}}}]").as_bytes(),
+    ]
+    .concat()
+}
+
+pub(crate) fn neg_msg(sub: &str, msg: &[u8]) -> Vec<u8> {
+    verb_sub_text("NEG-MSG", sub, &hex(msg))
+}
+
+pub(crate) fn neg_err_msg(sub: &str, reason: &str) -> Vec<u8> {
+    verb_sub_text("NEG-ERR", sub, reason)
+}
+
+/// `[verb, sub, text]`, the shape of `CLOSED`, `NEG-MSG` and `NEG-ERR`.
+fn verb_sub_text(verb: &str, sub: &str, text: &str) -> Vec<u8> {
+    [
+        b"[",
+        &quoted(verb)[..],
+        b",",
         &quoted(sub),
         b",",
         &quoted(text),
         b"]",
     ]
     .concat()
-}
-
-pub(crate) fn notice_msg(text: &str) -> Vec<u8> {
-    [&b"[\"NOTICE\","[..], &quoted(text), b"]"].concat()
 }

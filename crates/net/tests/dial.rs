@@ -685,6 +685,8 @@ mod dial {
             relays: 1,
             rate: bigbrotr_replay::Rate::off(),
             hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
         })
         .await
         .unwrap();

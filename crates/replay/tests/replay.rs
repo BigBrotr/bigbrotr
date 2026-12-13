@@ -4,13 +4,18 @@
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
 use std::process::Command;
 use std::time::Duration;
 
 use bigbrotr_core::{Event, EventId};
-use bigbrotr_replay::{Config, Handle, Rate, Server, fixtures};
+use bigbrotr_replay::{Class, Config, Handle, Nip77, Rate, ServedLog, Server, fixtures};
+use negentropy::{Id, Negentropy, NegentropyStorageVector};
+use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
+use proptest::{collection, option, sample};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
 
@@ -33,6 +38,8 @@ fn config(corpus: Vec<Event>, relays: usize, rate: Rate) -> Config {
         relays,
         rate,
         hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
     }
 }
 
@@ -91,36 +98,15 @@ fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Runtime::new().unwrap()
 }
 
-/// A fixed-seed generator (splitmix64): the gate sees the same 1,000 filters on every run.
-struct Draw(u64);
-
-impl Draw {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        usize::try_from((z ^ (z >> 31)) % u64::try_from(n).unwrap()).unwrap()
-    }
-
-    fn maybe<T>(&mut self, value: impl FnOnce(&mut Self) -> T) -> Option<T> {
-        (self.below(2) == 0).then(|| value(self))
-    }
-
-    /// Up to `max - 1` values, each one of `pool` or, one time in `pool.len() + 1`, a value no event has.
-    fn list(&mut self, pool: &[[u8; 32]], max: usize) -> Vec<[u8; 32]> {
-        let len = self.below(max);
-        (0..len)
-            .map(|_| {
-                pool.get(self.below(pool.len() + 1))
-                    .copied()
-                    .unwrap_or([0xee; 32])
-            })
-            .collect()
-    }
+/// Up to `max - 1` values, each one of `pool` or, one time in `pool.len() + 1`, a value no event has.
+fn list(pool: &[[u8; 32]], max: usize) -> impl Strategy<Value = Vec<[u8; 32]>> + use<> {
+    let mut values = pool.to_vec();
+    values.push([0xee; 32]);
+    collection::vec(sample::select(values), 0..max)
 }
 
 /// The same filter with its values, for the reference and for the wire.
+#[derive(Clone, Debug)]
 struct RefFilter {
     ids: Option<Vec<[u8; 32]>>,
     authors: Option<Vec<[u8; 32]>>,
@@ -132,24 +118,30 @@ struct RefFilter {
 
 impl RefFilter {
     /// Every field present half of the time; the lists may be empty; the times reach past both ends of the
-    /// corpus.
-    fn draw(d: &mut Draw, ids: &[[u8; 32]], authors: &[[u8; 32]], seconds: usize) -> Self {
+    /// corpus. A field shrinks to absent, a list to fewer values.
+    fn strategy(
+        ids: &[[u8; 32]],
+        authors: &[[u8; 32]],
+        seconds: u64,
+    ) -> impl Strategy<Value = Self> + use<> {
         const KINDS: [u16; 5] = [0, 1, 6, 7, 1111];
-        let second = |d: &mut Draw| {
-            fixtures::SYNTHETIC_BASE - 5 + u64::try_from(d.below(seconds + 10)).unwrap()
-        };
-        RefFilter {
-            ids: d.maybe(|d| d.list(ids, 6)),
-            authors: d.maybe(|d| d.list(authors, 4)),
-            kinds: d.maybe(|d| {
-                (0..d.below(3))
-                    .map(|_| KINDS[d.below(KINDS.len())])
-                    .collect()
-            }),
-            since: d.maybe(second),
-            until: d.maybe(second),
-            limit: d.maybe(|d| d.below(40)),
-        }
+        let second = fixtures::SYNTHETIC_BASE - 5..fixtures::SYNTHETIC_BASE + seconds + 5;
+        (
+            option::of(list(ids, 6)),
+            option::of(list(authors, 4)),
+            option::of(collection::vec(sample::select(KINDS.to_vec()), 0..3)),
+            option::of(second.clone()),
+            option::of(second),
+            option::of(0..40usize),
+        )
+            .prop_map(|(ids, authors, kinds, since, until, limit)| RefFilter {
+                ids,
+                authors,
+                kinds,
+                since,
+                until,
+                limit,
+            })
     }
 
     /// A filter refuses an event when one of its present fields rejects it.
@@ -228,31 +220,53 @@ fn req_returns_each_matching_event_once() {
     let handle = rt
         .block_on(Server::spawn(config(corpus.clone(), 1, Rate::off())))
         .unwrap();
-    let mut ws = connect(&handle, 0);
-    let mut d = Draw(0x0502);
-    let mut sizes = HashSet::new();
-    for case in 0..1000 {
-        let filters: Vec<RefFilter> = (0..=d.below(3))
-            .map(|_| RefFilter::draw(&mut d, &ids, &authors, N))
-            .collect();
+    // One server and one socket for every case, so the closure of the runner borrows them through cells.
+    let ws = RefCell::new(connect(&handle, 0));
+    let sizes = RefCell::new(HashSet::new());
+    let cases = Cell::new(0usize);
+    let filters = collection::vec(
+        RefFilter::strategy(&ids, &authors, u64::try_from(N).unwrap()),
+        1..=3,
+    );
+    // A runner, not the proptest! macro: the body of the macro runs once per case, and one server and one
+    // socket serve every case. source_file keeps the saved failures of code.md#unit.
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: 1000,
+        source_file: Some(file!()),
+        ..ProptestConfig::default()
+    });
+    let result = runner.run(&filters, |filters| {
+        let case = cases.get();
+        cases.set(case + 1);
         let json: Vec<Value> = filters.iter().map(RefFilter::to_json).collect();
         let sub = format!("s{case}");
+        let mut ws = ws.borrow_mut();
         let got = req(&mut ws, &sub, &json);
         send(&mut ws, &json!(["CLOSE", sub]));
-        assert_eq!(got, reference(&corpus, &filters), "REQ {json:?}");
-        sizes.insert(got.len());
+        prop_assert_eq!(&got, &reference(&corpus, &filters), "REQ {:?}", json);
+        sizes.borrow_mut().insert(got.len());
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("{e}");
     }
     // The cases reach empty, small and large answers, so the order and the limits are tested.
+    let sizes = sizes.into_inner();
     assert!(
         sizes.contains(&0) && sizes.iter().any(|&n| n > 50),
         "{sizes:?}"
     );
-    // One socket keeps the order: once this answer is in, the server has read the last CLOSE.
+    // One socket keeps the order: once this answer is in, the server has read the last CLOSE. The runner
+    // also replays saved failures, so the count of cases is read, not assumed.
+    let mut ws = ws.into_inner();
     assert!(req(&mut ws, "last", &[json!({"limit": 0})]).is_empty());
     let counters = handle.counters(0);
+    let cases = cases.get();
+    assert!(cases >= 1000, "{cases}");
+    let closes = u64::try_from(cases).unwrap();
     assert_eq!(
         (counters.reqs.len(), counters.eoses, counters.closes),
-        (1001, 1001, 1000)
+        (cases + 1, closes + 1, closes)
     );
 }
 
@@ -587,4 +601,339 @@ fn control_frame_between_fragments_keeps_the_message() {
     let (sub, event) = event_of(&msg).unwrap_or_else(|| panic!("not EVENT: {msg}"));
     assert_eq!((sub.as_str(), event.id), ("s", newest));
     assert_eq!(recv(&mut ws), json!(["EOSE", "s"]));
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// What one reconciliation gave the client.
+#[derive(Debug, Default)]
+struct Synced {
+    have: Vec<EventId>,
+    need: Vec<EventId>,
+    /// The length of each negentropy message of the relay, before hex.
+    frames: Vec<usize>,
+}
+
+/// Drives one NIP-77 reconciliation with the negentropy crate as the client, over the local set `local`
+/// (`created_at`, id), with no client frame limit. Returns the `NEG-ERR` message when the relay refuses.
+fn reconcile(
+    ws: &mut Ws,
+    sub: &str,
+    filter: &Value,
+    local: &[(u64, EventId)],
+) -> Result<Synced, Value> {
+    let mut set = NegentropyStorageVector::new();
+    for (at, id) in local {
+        set.insert(*at, Id::from_byte_array(id.0)).unwrap();
+    }
+    set.seal().unwrap();
+    let mut client = Negentropy::owned(set, 0).unwrap();
+    let init = client.initiate().unwrap();
+    send(ws, &json!(["NEG-OPEN", sub, filter, hex(&init)]));
+    let mut synced = Synced::default();
+    loop {
+        let msg = recv(ws);
+        match msg[0].as_str().unwrap() {
+            "NEG-ERR" => return Err(msg),
+            "NEG-MSG" => assert_eq!(msg[1], sub),
+            _ => panic!("not NEG-MSG or NEG-ERR: {msg}"),
+        }
+        let frame = unhex(msg[2].as_str().unwrap());
+        synced.frames.push(frame.len());
+        let (mut have, mut need) = (Vec::new(), Vec::new());
+        let next = client
+            .reconcile_with_ids(&frame, &mut have, &mut need)
+            .unwrap();
+        synced
+            .have
+            .extend(have.iter().map(|id| EventId(id.to_bytes())));
+        synced
+            .need
+            .extend(need.iter().map(|id| EventId(id.to_bytes())));
+        match next {
+            Some(next) => send(ws, &json!(["NEG-MSG", sub, hex(&next)])),
+            None => {
+                send(ws, &json!(["NEG-CLOSE", sub]));
+                return Ok(synced);
+            }
+        }
+    }
+}
+
+/// One line of the served log: relay URL, id, method.
+type Line = (String, EventId, String);
+
+/// Reads the served log written by replay; each line has four fields and a time in ms after 2020.
+fn served_lines(path: &std::path::Path) -> Vec<Line> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let f: Vec<&str> = line.split('\t').collect();
+            assert_eq!(f.len(), 4, "{line}");
+            assert!(f[3].parse::<u64>().unwrap() > 1_577_836_800_000, "{line}");
+            let id = EventId(unhex(f[1]).try_into().unwrap());
+            (f[0].to_owned(), id, f[2].to_owned())
+        })
+        .collect()
+}
+
+fn log_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
+}
+
+fn sorted(mut ids: Vec<EventId>) -> Vec<EventId> {
+    ids.sort_unstable();
+    ids
+}
+
+/// Property: a reconciliation driven by the negentropy crate as the client, with a local set that differs from
+/// the relay's set in the window by 1,000 ids each way, gives exactly those ids as need and have; the relay's
+/// events outside the window take no part; every need id is logged `neg`, and every logged id is in the relay's
+/// set. Source of truth: the two id sets, built here from the corpus.
+#[test]
+fn neg_matches_reference() {
+    let all = fixtures::synthetic(6000);
+    let (since, until) = (
+        fixtures::SYNTHETIC_BASE + 1000,
+        fixtures::SYNTHETIC_BASE + 5000,
+    );
+    let in_window: Vec<&Event> = all
+        .iter()
+        .filter(|e| (since..=until).contains(&e.created_at))
+        .collect();
+    // Only the local set has `only_local`; only the relay has `only_relay`.
+    let only_local: Vec<EventId> = in_window[..1000].iter().map(|e| e.id).collect();
+    let only_relay: Vec<EventId> = in_window[1000..2000].iter().map(|e| e.id).collect();
+    let corpus: Vec<Event> = all
+        .iter()
+        .filter(|e| !only_local.contains(&e.id))
+        .cloned()
+        .collect();
+    let local: Vec<(u64, EventId)> = in_window
+        .iter()
+        .filter(|e| !only_relay.contains(&e.id))
+        .map(|e| (e.created_at, e.id))
+        .collect();
+    assert!(local.len() > 2000 && all.len() > in_window.len());
+
+    let path = log_path("replay-neg-reference.log");
+    let mut cfg = config(corpus, 1, Rate::off());
+    cfg.served_log = Some(ServedLog::create(&path).unwrap());
+    let rt = runtime();
+    let handle = rt.block_on(Server::spawn(cfg)).unwrap();
+    let mut ws = connect(&handle, 0);
+    let window = json!({"since": since, "until": until});
+    let synced = reconcile(&mut ws, "n", &window, &local).unwrap();
+    assert_eq!(sorted(synced.need.clone()), sorted(only_relay.clone()));
+    assert_eq!(sorted(synced.have), sorted(only_local.clone()));
+    assert!(synced.frames.len() > 1, "{:?}", synced.frames);
+
+    // Once this answer is in, the lines of every earlier frame are written.
+    assert!(req(&mut ws, "sync", &[json!({"limit": 0})]).is_empty());
+    let logged: HashSet<EventId> = served_lines(&path)
+        .into_iter()
+        .map(|(url, id, method)| {
+            assert_eq!(
+                (url.as_str(), method.as_str()),
+                (handle.url(0).as_str(), "neg")
+            );
+            id
+        })
+        .collect();
+    let relay_set: HashSet<EventId> = in_window
+        .iter()
+        .map(|e| e.id)
+        .filter(|id| !only_local.contains(id))
+        .collect();
+    assert!(synced.need.iter().all(|id| logged.contains(id)));
+    assert!(logged.is_subset(&relay_set));
+}
+
+/// Property: a `NEG-OPEN` whose set is above `max_sync` gets `NEG-ERR blocked`, one at `max_sync` is served; no
+/// negentropy message of the relay is above `frame_max`, and a set larger than one frame still reconciles;
+/// `COUNT` gives the count of the events that match any filter, `limit` not counted; a relay of class `paged`
+/// answers `NEG-OPEN` with `NEG-ERR` and `COUNT` with `CLOSED`; a `frame_max` below 4,096 is refused. Source of
+/// truth: the limits set here (strfry's `maxSyncEvents` and frame, docs/spec/collect.md#nip77) and counts of the
+/// corpus.
+#[test]
+fn neg_limits() {
+    let corpus = fixtures::synthetic(1000);
+    let limits = Nip77 {
+        max_sync: 300,
+        frame_max: 4096,
+    };
+    let mut cfg = config(corpus.clone(), 2, Rate::off());
+    cfg.classes = vec![Class::Nip77(limits), Class::Paged];
+    let rt = runtime();
+    let handle = rt.block_on(Server::spawn(cfg)).unwrap();
+    let mut ws = connect(&handle, 0);
+
+    let ids =
+        |n: usize| json!({"ids": corpus[..n].iter().map(|e| hex(&e.id.0)).collect::<Vec<_>>()});
+    let blocked = reconcile(&mut ws, "big", &ids(301), &[]).unwrap_err();
+    assert_eq!(
+        blocked,
+        json!(["NEG-ERR", "big", "blocked: too many query results"])
+    );
+    let at_limit = reconcile(&mut ws, "max", &ids(300), &[]).unwrap();
+    assert_eq!(
+        sorted(at_limit.need),
+        sorted(corpus[..300].iter().map(|e| e.id).collect())
+    );
+    // 300 ids are 9,600 bytes: more than one frame of 4,096.
+    assert!(at_limit.frames.len() > 2, "{:?}", at_limit.frames);
+    assert!(
+        at_limit.frames.iter().all(|&n| n <= 4096),
+        "{:?}",
+        at_limit.frames
+    );
+    let window =
+        json!({"since": fixtures::SYNTHETIC_BASE, "until": fixtures::SYNTHETIC_BASE + 500});
+    let in_window = corpus
+        .iter()
+        .filter(|e| e.created_at <= fixtures::SYNTHETIC_BASE + 500)
+        .count();
+    assert!(in_window > 300);
+    assert_eq!(
+        reconcile(&mut ws, "window", &window, &[]).unwrap_err()[2],
+        "blocked: too many query results"
+    );
+
+    let kind1 = corpus.iter().filter(|e| e.kind.0 == 1).count();
+    let early = corpus
+        .iter()
+        .filter(|e| e.kind.0 == 1 || e.created_at <= fixtures::SYNTHETIC_BASE + 500)
+        .count();
+    send(&mut ws, &json!(["COUNT", "c1", {"kinds": [1], "limit": 5}]));
+    assert_eq!(recv(&mut ws), json!(["COUNT", "c1", {"count": kind1}]));
+    send(&mut ws, &json!(["COUNT", "c2", {"kinds": [1]}, window]));
+    assert_eq!(recv(&mut ws), json!(["COUNT", "c2", {"count": early}]));
+    assert!(kind1 > 5 && early > kind1 && early < corpus.len());
+
+    let mut paged = connect(&handle, 1);
+    let refused = reconcile(&mut paged, "n", &json!({}), &[]).unwrap_err();
+    assert_eq!(
+        refused,
+        json!(["NEG-ERR", "n", "error: NIP-77 is not served"])
+    );
+    send(&mut paged, &json!(["COUNT", "c", {}]));
+    assert_eq!(
+        recv(&mut paged),
+        json!(["CLOSED", "c", "unsupported: COUNT"])
+    );
+    // A NEG-MSG with no open reconciliation, and one that is not hex.
+    send(&mut ws, &json!(["NEG-MSG", "none", "61"]));
+    assert_eq!(
+        recv(&mut ws),
+        json!(["NEG-ERR", "none", "closed: no open reconciliation"])
+    );
+    send(&mut ws, &json!(["NEG-MSG", "none", "6Z"]));
+    assert_eq!(
+        recv(&mut ws),
+        json!(["NEG-ERR", "none", "error: no negentropy message in hex"])
+    );
+
+    let mut small = config(corpus, 1, Rate::off());
+    small.classes = vec![Class::Nip77(Nip77 {
+        max_sync: 10,
+        frame_max: 4095,
+    })];
+    let err = rt.block_on(Server::spawn(small)).err().unwrap();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// Reads one connection's messages until the `EOSE` of `last`, and returns the copies it got as served-log lines:
+/// an `EVENT` before the `EOSE` of its subscription is `req`, after it `live`.
+fn copies_until(ws: &mut Ws, url: &str, open: &mut HashMap<String, bool>, last: &str) -> Vec<Line> {
+    let mut got = Vec::new();
+    loop {
+        let msg = recv(ws);
+        if msg[0] == "EOSE" {
+            let sub = msg[1].as_str().unwrap();
+            open.insert(sub.to_owned(), true);
+            if sub == last {
+                return got;
+            }
+            continue;
+        }
+        let (sub, event) = event_of(&msg).unwrap_or_else(|| panic!("not EVENT or EOSE: {msg}"));
+        let method = if open.get(&sub).copied().unwrap_or(false) {
+            "live"
+        } else {
+            "req"
+        };
+        got.push((url.to_owned(), event.id, method.to_owned()));
+    }
+}
+
+/// Property: for live, paged `REQ` and NIP-77 sessions on two relays, the served log holds one line per copy the
+/// client received and per id the client was announced, with the relay, the id and the method, and no other line.
+/// The NIP-77 client has an empty local set, so every announced id is a need id. Source of truth: the messages the
+/// client read, classified here by their place before or after `EOSE`, and the need list of the negentropy crate.
+#[test]
+fn served_log_is_exact() {
+    let all = fixtures::synthetic(400);
+    let (corpus, extra) = all.split_at(300);
+    let path = log_path("replay-served-exact.log");
+    let mut cfg = config(corpus.to_vec(), 2, Rate::off());
+    cfg.served_log = Some(ServedLog::create(&path).unwrap());
+    let rt = runtime();
+    let handle = rt.block_on(Server::spawn(cfg)).unwrap();
+    let (url0, url1) = (handle.url(0), handle.url(1));
+    let mut want = Vec::new();
+
+    // Relay 0: a page, then a live subscription that also matches the page's filter, then live pushes.
+    let mut a = connect(&handle, 0);
+    let mut open = HashMap::new();
+    send(&mut a, &json!(["REQ", "page", {"limit": 50}]));
+    want.extend(copies_until(&mut a, &url0, &mut open, "page"));
+    send(&mut a, &json!(["REQ", "kind1", {"kinds": [1], "limit": 0}]));
+    want.extend(copies_until(&mut a, &url0, &mut open, "kind1"));
+    for e in &extra[..20] {
+        handle.publish(0, e.clone());
+    }
+    // A REQ on the same socket: its EOSE comes after every live copy, and after the log lines of each of them.
+    send(&mut a, &json!(["REQ", "sync", {"limit": 0}]));
+    want.extend(copies_until(&mut a, &url0, &mut open, "sync"));
+    assert!(want.iter().any(|l| l.2 == "live") && want.iter().any(|l| l.2 == "req"));
+
+    // Relay 1: a NIP-77 session over a window, then a page by kind.
+    let mut b = connect(&handle, 1);
+    let window =
+        json!({"since": fixtures::SYNTHETIC_BASE + 100, "until": fixtures::SYNTHETIC_BASE + 250});
+    let synced = reconcile(&mut b, "neg", &window, &[]).unwrap();
+    assert!(synced.need.len() > 100);
+    want.extend(
+        synced
+            .need
+            .iter()
+            .map(|id| (url1.clone(), *id, "neg".to_owned())),
+    );
+    let mut open = HashMap::new();
+    send(&mut b, &json!(["REQ", "k7", {"kinds": [7], "limit": 30}]));
+    want.extend(copies_until(&mut b, &url1, &mut open, "k7"));
+    send(&mut b, &json!(["REQ", "sync", {"limit": 0}]));
+    want.extend(copies_until(&mut b, &url1, &mut open, "sync"));
+
+    let mut got = served_lines(&path);
+    got.sort();
+    want.sort();
+    assert_eq!(got.len(), want.len());
+    assert_eq!(got, want);
+    assert_eq!(handle.counters(0).served_log_failures, 0);
+
+    // A log that cannot be written (/dev/full: every write fails with ENOSPC) counts each frame whose lines are
+    // lost, and the copies still go out.
+    let mut full = config(corpus.to_vec(), 1, Rate::off());
+    full.served_log = Some(ServedLog::create(std::path::Path::new("/dev/full")).unwrap());
+    let handle = rt.block_on(Server::spawn(full)).unwrap();
+    let mut c = connect(&handle, 0);
+    assert_eq!(req(&mut c, "five", &[json!({"limit": 5})]).len(), 5);
+    assert_eq!(handle.counters(0).served_log_failures, 5);
 }
