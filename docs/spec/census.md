@@ -367,7 +367,7 @@ Why: such a URL gives an anonymous reader nothing that a path that cannot exist 
 |---|---|
 | Step 1 at the root | catch-all 114, routes by path 12, refused 1, in both runs |
 | Pairs with no event to compare, on catch-all endpoints | 509 and 499 on 111 and 109 endpoints: known alias 460 and 450, known separate 35 and 35, no known answer 14 and 14 |
-| The document rule on known aliases | alias 433 of 460 and 423 of 450. The other 27 have no document on the URL or on the random path. 415 pairs are alias in both runs, 27 in neither, 0 in one only |
+| The document rule on known aliases | alias 433 of 460 and 423 of 450. The other 27 have no document on the URL and on the random path. 415 pairs are alias in both runs, 27 in neither, 0 in one only |
 | The document rule on known separate pairs (the real paths of haven) | alias 0 of 35 and 0 of 35 with no event to compare; 0 of 56 and 0 of 56 over every such pair with a step 3 result. Each has another `doc_norm` than the root |
 | Pairs with no known answer | alias 14 of 14: 11 are `/outbox` or `/output` on haven endpoints, which haven sends to the root relay; 3 are paths of two wallet relay services |
 | By endpoint | the rule decides every measured pair on 105 and 103 of the 116 endpoints; these hold 2,685 and 2,655 of the 2,923 bot URLs of the 116 |
