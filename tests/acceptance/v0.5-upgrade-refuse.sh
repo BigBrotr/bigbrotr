@@ -3,8 +3,11 @@
 # The release v0.4.0 (release_build: its compose.yaml and SHA256SUMS) installed in a new folder, 10 minutes of collect
 # (start value). Then every service other than the two engines stops (any state), the compose.yaml of the CI artefact
 # `candidate` of the commit under test (docs/spec/code.md#artefacts) and the bigbrotr.toml that `init --yes` of this
-# build writes (in a temp folder) are copied in, `config env`, and `migrate` of this build runs as the Compose service
-# (lib.sh run_migrate) on that database. Pass:
+# build writes (in a temp folder) are copied in, `config env`, the two engines run the new definition
+# (`docker compose up -d --wait clickhouse postgres`: the new compose.yaml pins the engine images and .env their
+# memory), and `migrate` of this build runs as the Compose service (lib.sh run_migrate, --no-deps) on that database.
+# The container id of each engine is recorded before the first quiesce and must be the same after migrate (an engine
+# recreated would start the merges again). Pass:
 # - collect wrote sightings in the 10 minutes (else there is nothing to refuse);
 # - `migrate` exits 2;
 # - nothing written: lib.sh snapshot before and after is equal (docs/EXIT.md#upgrades: every ClickHouse table and view
@@ -45,10 +48,17 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$t:/work" -w /work "$IMAGE" init 
 cp "$t/bigbrotr.toml" "$a/bigbrotr.toml" || acc_fail "init --yes of this build wrote no bigbrotr.toml"
 rm -rf "$t"
 bb "$a" config env > /dev/null || acc_fail "config env of this build on its own bigbrotr.toml failed"
+(cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1) \
+  || acc_fail "the engines of the new compose.yaml did not start (docker compose up -d --wait clickhouse postgres)"
+engines() { for e in clickhouse postgres; do echo "$e $(cd "$a" && docker compose ps -q "$e" | head -n 1)"; done; }
+ids0=$(engines)
+! printf '%s\n' "$ids0" | grep -q ' $' || acc_fail "an engine does not run after docker compose up -d --wait clickhouse postgres"
 quiesce "$a"
 snapshot "$a" > "$a/before.txt"
 rc=0; run_migrate "$a" > "$a/migrate.out" || rc=$?
 [ "$rc" -eq 2 ] || { tail -n 20 "$a/migrate.out" >&2; acc_fail "migrate of this build on a v0.4.0 database exited $rc (want 2; 124: timeout)"; }
+ids1=$(engines)
+[ "$ids1" = "$ids0" ] || acc_fail "an engine container changed during migrate (before: $(echo "$ids0" | tr '\n' ' '); after: $(echo "$ids1" | tr '\n' ' '))"
 i=0
 while [ "$(pg "$a" "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid != pg_backend_pid()")" != 0 ]; do
   i=$((i + 1)); [ $i -le 60 ] || acc_fail "a session of migrate is still in pg_stat_activity 60 s after it exited"

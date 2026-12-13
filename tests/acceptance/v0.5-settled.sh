@@ -6,13 +6,18 @@
 # - the migrations of the commit create the eight tables: a CREATE TABLE bigbrotr.<t> in migrations/clickhouse/ for
 #   rounds, checks, docs, certs, ip_info, alias_tests, transitions and retention (own grep, not the product);
 # - schema::tables_match_data_md and schema::frozen_ddl_hash of bigbrotr-store pass on the commit;
-# - "with these tables": with one column type of bigbrotr.transitions changed in the migrations only,
-#   tables_match_data_md fails; the same for bigbrotr.alias_tests. So the test compares these tables;
-# - "with their hash": with the same column type changed in the migrations and in docs/spec/data.md (so
-#   tables_match_data_md has nothing to see), frozen_ddl_hash fails; the same for bigbrotr.alias_tests. So the pinned
-#   hash covers these tables, pinned at the v0.5 close (a later change of a settled item updates the pin in its plan PR).
-#   The changed column is the first column of the table in data.md with a type UInt8 to UInt64 (made one size wider,
-#   UInt64 one size smaller); a failure counts only as the test's own failure (libtest "---- <test> stdout ----").
+# - "with these tables": for each of the eight tables, with one column type changed in the migrations only,
+#   tables_match_data_md fails. So the test compares every one of these tables;
+# - "with their hash": for each of the eight tables, with the same column type changed in the migrations and in
+#   docs/spec/data.md (so tables_match_data_md has nothing to see), frozen_ddl_hash fails. So the pinned hash covers
+#   every one of these tables, pinned at the v0.5 close (a later change of a settled item updates the pin in its plan
+#   PR). The changed column is the first column of the table in data.md that only the census set holds (not a name of a
+#   logical item settled at v0.2: relay ids, time units, ins, src, the event key, method; data.md#freeze) and whose type
+#   has a change: UInt8 to UInt64 one size wider (UInt64 one size smaller), FixedString(N) to FixedString(N+1),
+#   DateTime64(3) to DateTime64(6). So a failure of frozen_ddl_hash comes from the census hash.
+# - Each test is the one test of bigbrotr-store whose path is schema::<name> (or schema::tests::<name>), from
+#   `cargo test -- --list`, and runs with --exact; a failure counts only as the test's own failure (libtest
+#   "---- <path> stdout ----").
 # No study gates this row: the studies run beside the build (ROADMAP.md, Studies).
 # Tools: cargo, git, python3.
 set -eu
@@ -40,15 +45,24 @@ mkdir -p "$ACC_WORK"
 git worktree add -q --detach "$w" "$s" > /dev/null 2>&1 || acc_fail "git worktree add $w $s failed"
 trap cleanup EXIT
 
-# cargo_test NAME: run the test NAME of bigbrotr-store in the worktree; its output in $w/test.out.
-cargo_test() { (cd "$w" && cargo test --locked -q -p bigbrotr-store "$1" > "$w/test.out" 2>&1); }
-passes() {
-  cargo_test "$1" || { tail -n 20 "$w/test.out" >&2; acc_fail "schema::$1 fails$2"; }
-  grep -q 'test result: ok. [1-9]' "$w/test.out" || acc_fail "schema::$1 did not run$2"
+# test_path NAME: the path of the one test of bigbrotr-store named schema::NAME (or schema::tests::NAME).
+test_path() {
+  (cd "$w" && cargo test --locked -q -p bigbrotr-store -- --list > "$w/list.out" 2> "$w/list.err") \
+    || { tail -n 20 "$w/list.err" >&2; acc_fail "cargo test -p bigbrotr-store -- --list failed on $s"; }
+  p=$(sed -n "s/^\(schema::\(tests::\)\{0,1\}$1\): test\$/\1/p" "$w/list.out")
+  [ -n "$p" ] || acc_fail "bigbrotr-store has no test schema::$1 on $s: not built, so not passed"
+  [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] || acc_fail "bigbrotr-store has more than one test schema::$1: $(echo "$p" | tr '\n' ' ')"
+  echo "$p"
 }
-fails() {  # fails TEST WHAT: TEST must fail by its own assertion on the changed worktree
-  if cargo_test "$1"; then acc_fail "schema::$1 passes with $2: the row is not met"; fi
-  grep -q -- "---- .*$1 stdout ----" "$w/test.out" || { tail -n 20 "$w/test.out" >&2; acc_fail "with $2, schema::$1 did not run to its own failure (build error?)"; }
+# cargo_test PATH: run exactly the test PATH of bigbrotr-store in the worktree; its output in $w/test.out.
+cargo_test() { (cd "$w" && cargo test --locked -q -p bigbrotr-store -- --exact "$1" > "$w/test.out" 2>&1); }
+passes() {
+  cargo_test "$1" || { tail -n 20 "$w/test.out" >&2; acc_fail "$1 fails$2"; }
+  grep -q 'test result: ok. [1-9]' "$w/test.out" || acc_fail "$1 did not run$2"
+}
+fails() {  # fails PATH WHAT: the test PATH must fail by its own assertion on the changed worktree
+  if cargo_test "$1"; then acc_fail "$1 passes with $2: the row is not met"; fi
+  grep -qF -- "---- $1 stdout ----" "$w/test.out" || { tail -n 20 "$w/test.out" >&2; acc_fail "with $2, $1 did not run to its own failure (build error?)"; }
 }
 # change TABLE WHERE: one column type of bigbrotr.TABLE changed in every migration that creates it, and with WHERE
 # = both also in docs/spec/data.md; prints "<column> <old type> -> <new type>".
@@ -56,7 +70,12 @@ change() {
   (cd "$w" && python3 -I - "$1" "$2" migrations/clickhouse/*.sql <<'EOF'
 import re, sys
 table, where, migs = sys.argv[1], sys.argv[2], sys.argv[3:]
-wider = {"UInt8": "UInt16", "UInt16": "UInt32", "UInt32": "UInt64", "UInt64": "UInt32"}
+wider = {"UInt8": "UInt16", "UInt16": "UInt32", "UInt32": "UInt64", "UInt64": "UInt32", "DateTime64(3)": "DateTime64(6)"}
+# The names of logical items settled at v0.2 (data.md#freeze): never changed here, so only the census hash can fail.
+logical = {"relay", "reference", "host", "created_at", "first_seen", "at", "ins", "src", "id", "kind", "pubkey", "method"}
+def other(t):  # the changed type, or None
+    f = re.fullmatch(r"FixedString\((\d+)\)", t)
+    return "FixedString(%d)" % (int(f.group(1)) + 1) if f else wider.get(t)
 head = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?bigbrotr`?\.`?%s`?\s*\(" % table, re.I)
 def blocks(text):  # the column lists of the CREATE TABLE statements of the table: (start, end) of each
     for m in head.finditer(text):
@@ -68,16 +87,18 @@ doc = open("docs/spec/data.md").read()
 b = next(blocks(doc), None)
 if b is None:
     sys.exit("docs/spec/data.md has no DDL of bigbrotr.%s" % table)
-m = re.search(r"^\s*`?(\w+)`?\s+(UInt8|UInt16|UInt32|UInt64)\b(?!\()", doc[b[0]:b[1]], re.M)
-if not m:
-    sys.exit("bigbrotr.%s in docs/spec/data.md has no column of type UInt8 to UInt64" % table)
-col, old = m.group(1), m.group(2)
-pat = re.compile(r"^(\s*`?%s`?\s+)%s\b" % (col, old), re.M)
+cols = re.findall(r"^[ \t]*`?(\w+)`?[ \t]+(\w+(?:\([^()]*\))?)", doc[b[0]:b[1]], re.M)
+pick = [(c, t) for c, t in cols if c not in logical and other(t)]
+if not pick:
+    sys.exit("bigbrotr.%s in docs/spec/data.md has no census column with a type to change" % table)
+col, old = pick[0]
+new = other(old)
+pat = re.compile(r"^([ \t]*`?%s`?[ \t]+)%s(?![\w(])" % (col, re.escape(old)), re.M)
 def edit(path):
     text, n, out, last = open(path).read(), 0, [], 0
     for s, e in blocks(text):
-        new, k = pat.subn(r"\g<1>" + wider[old], text[s:e], count=1)
-        out += [text[last:s], new]; last = e; n += k
+        part, k = pat.subn(lambda m: m.group(1) + new, text[s:e], count=1)
+        out += [text[last:s], part]; last = e; n += k
     out.append(text[last:])
     if n:
         open(path, "w").write("".join(out))
@@ -86,21 +107,23 @@ if sum(edit(p) for p in migs) == 0:
     sys.exit("no migration has the column %s %s of bigbrotr.%s" % (col, old, table))
 if where == "both" and edit("docs/spec/data.md") != 1:
     sys.exit("cannot change %s of bigbrotr.%s in docs/spec/data.md" % (col, table))
-print("%s %s -> %s" % (col, old, wider[old]))
+print("%s %s -> %s" % (col, old, new))
 EOF
   )
 }
 restore() { (cd "$w" && git checkout -q -- . && git clean -qfd -- migrations docs) || acc_fail "cannot restore the worktree $w"; }
 
-passes tables_match_data_md " on the commit"
-passes frozen_ddl_hash " on the commit"
-for t in transitions alias_tests; do
+match=$(test_path tables_match_data_md)
+hash=$(test_path frozen_ddl_hash)
+passes "$match" " on the commit"
+passes "$hash" " on the commit"
+for t in $tables; do
   c=$(change "$t" migrations) || acc_fail "cannot change a column of bigbrotr.$t in the migrations"
-  fails tables_match_data_md "bigbrotr.$t changed in the migrations only ($c)"
+  fails "$match" "bigbrotr.$t changed in the migrations only ($c)"
   restore
   c=$(change "$t" both) || acc_fail "cannot change a column of bigbrotr.$t in the migrations and data.md"
-  fails frozen_ddl_hash "bigbrotr.$t changed in the migrations and data.md ($c)"
+  fails "$hash" "bigbrotr.$t changed in the migrations and data.md ($c)"
   restore
-  echo "$ACC_NAME: bigbrotr.$t ($c): tables_match_data_md fails on a change in the migrations only, frozen_ddl_hash on a change in both"
+  echo "$ACC_NAME: bigbrotr.$t ($c): $match fails on a change in the migrations only, $hash on a change in both"
 done
-echo "$ACC_NAME: the migrations create the eight tables; schema::tables_match_data_md and schema::frozen_ddl_hash pass and cover transitions and alias_tests"
+echo "$ACC_NAME: the migrations create the eight tables; $match and $hash pass and cover all eight"
