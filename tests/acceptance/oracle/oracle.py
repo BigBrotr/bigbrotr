@@ -41,8 +41,10 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           a dormant relay included (see judge_relay for each reading of the rules). A row with no round (round 0: a
           transition of the user, a validation, an alias test; the closed list of docs/spec/data.md#relays) is taken
           as given, its state and health, and the rounds between and after such rows are computed again (judge_log);
-          a row with no round and any other reason (or a round outcome) is a difference. It prints the relays and
-          rounds judged.
+          a row with no round and any other reason (or a round outcome) is a difference. A relay with `checks` rows
+          in [RUN_START, RUN_END) and no relay_state_log row at all (not `alias` or `blocked` in the registry: those
+          are never judged by a round) is judged as a new relay (active, health unknown, no outcome) that wrote no
+          row, so each row the rules make it write is a difference. It prints the relays and rounds judged.
   software                                                  for each relay URL on stdin: its software family
   self-test                                                 the id, signature, serializer and judging vectors, offline
 """
@@ -387,8 +389,9 @@ def check_live(opt):
         (left_out if e is None or size > MAX_MESSAGE or (canonical_size(e) or 0) > MAX_EVENT or 20000 <= kind < 30000 or not valid(e)
          else real).append((u, i))
     per_relay = dict(sql("SELECT r.nurl, toString(count()) FROM %s.sightings AS s INNER JOIN %s AS r ON r.id = s.relay "
-                         "WHERE r.nurl IN (%s) AND s.src = 0 AND s.first_seen >= fromUnixTimestamp64Milli(toInt64(%d)) GROUP BY r.nurl"
-                         % (DB, RELAYS, urls, meta["start_ms"])))
+                         "WHERE r.nurl IN (%s) AND s.src = 0 AND s.first_seen >= fromUnixTimestamp64Milli(toInt64(%d)) "
+                         "AND s.first_seen < fromUnixTimestamp64Milli(toInt64(%d)) GROUP BY r.nurl"
+                         % (DB, RELAYS, urls, meta["start_ms"], meta["end_ms"])))
     silent = [u for u in reached if int(per_relay.get(u, 0)) == 0]
     share = len(covered) / len(pairs)
     print("oracle live: listened %d s; %d relays reached of %d; %d pairs; %d inside a covering session (%.1f%%); %d missing; "
@@ -399,7 +402,7 @@ def check_live(opt):
     for u, i in later[:20]:
         print("later    %s  %s: no live sighting inside a covering live session" % (u, i))
     for u in silent:
-        print("silent   %s: the oracle logged events, the record has no sighting since the start" % u)
+        print("silent   %s: the oracle logged events, the record has no sighting while the oracle listened" % u)
     ran < opt.min_seconds and print("short    the listener ran %d s, under %d s" % (ran, opt.min_seconds))
     share < opt.min_covered and print("covered  %.1f%% of the logged pairs, below %.0f%%" % (100 * share, 100 * opt.min_covered))
     sys.exit(0 if not real and not later and not silent and share >= opt.min_covered and ran >= opt.min_seconds else 1)
@@ -948,9 +951,21 @@ def check_states(opt):
             prev = e[2]
         if r["want"] is not None:
             bad.append((relay, r["want"], r["got"]))
+    # The relays with checks rows in the run and no relay_state_log row at all: a new relay that wrote no row.
+    states = {int(i): st for i, st in pgsql("SELECT id, state FROM relay")}
+    for relay in sorted(set(rows) - set(log)):
+        if states.get(relay) in ("alias", "blocked") or not any(start <= f["at"] < end for f in rows[relay]):
+            continue
+        s0 = start_state("active", "unknown", "", since=start)
+        judged += 1
+        nrounds += len(rounds)
+        fresh += 1
+        if not judge_relay(rounds, rows[relay], s0, []):
+            got = judge_relay(rounds, rows[relay], s0)
+            bad.append((relay, [], got[0] if got else []))
     print("oracle states: %d census rounds in [RUN_START, RUN_END) (%d unknown); %d relays judged over %d relay rounds; "
-          "state changes: %s; %d rows with no round taken as given; %d relays with no row before RUN_START started as "
-          "a new relay; %d differ"
+          "state changes: %s; %d rows with no round taken as given; %d relays with no row before RUN_START (or none at "
+          "all) started as a new relay; %d differ"
           % (len(rounds), sum(r[3] == "unknown" for r in rounds), judged, nrounds,
              ", ".join("%s %d" % kv for kv in sorted(changes.items())) or "none", given, fresh, len(bad)))
     for relay, want, got in bad[:20]:

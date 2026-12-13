@@ -9,11 +9,12 @@
 #                                           for census; docs/spec/code.md#acceptance), the RestartCount of collect and
 #                                           clickhouse (lib.sh run_marks) and the ids of the `active` relays; it starts
 #                                           the live oracle on 5 relays for 3,600 s and for 65 minutes copies the
-#                                           governor credit of status/1 every 10 s (the governor tick), status/1 every
-#                                           60 s from RUN_START (the two ingest shares, disk with `df` of the ClickHouse
+#                                           governor credit of status/1 every 10 s (the governor tick); in a loop of its
+#                                           own, so a slow scrape never delays a credit sample, every 60 s from
+#                                           RUN_START: status/1 (the two ingest shares, disk with `df` of the ClickHouse
 #                                           data folder beside it, history work, `roles.collect.bottleneck`, alerts with
-#                                           their fix, the `status --why credit` text while HistoryCreditZero fires)
-#                                           and, every 10 minutes, the history bytes counter of collect with the rx
+#                                           their fix, the `status --why credit` text while HistoryCreditZero fires),
+#                                           then the history bytes counter of collect (with its time in ms) and the rx
 #                                           bytes of the network namespace of collect; when the 65 minutes end it writes
 #                                           RUN_END (Unix ms)
 #   sh tests/acceptance/v0.3-run.sh         the check, after the run
@@ -37,21 +38,23 @@
 #   no sample) in that part of a window before RUN_END, is a missed sample and fails; the script prints each;
 # - free disk above the history guard: in every sample both status/1 `disk.free_bytes` and the free bytes that `df`
 #   gives for the ClickHouse data folder (BIGBROTR_DATA/clickhouse) are above `disk.history_stop_bytes`;
-# - history at least 90% of `bandwidth` while work is left, else a stage named (docs/spec/flow.md#status): for each
-#   10-minute interval that starts with history work left (status/1 `relays.history_done` below `relays.history`, or
-#   `governor.wanted` above 0), the history and audit bytes of collect (counter bb_net_bytes_received_total, every
-#   method but live; `bandwidth` limits both) are >= 0.9 x `[resources] bandwidth` of STAGING/bigbrotr.toml
+# - history at least 90% of `bandwidth` while work is left, else a stage named (docs/spec/flow.md#status), judged per
+#   one-minute window between two one-minute samples (both ends are its samples). A sample says work is left when
+#   status/1 `relays.history_done` is below `relays.history` or `governor.wanted` is above 0 (the words of
+#   flow.md#status); a sample without these values is a missed sample and fails. A window where both samples say work
+#   is left: the history and audit bytes of collect in it (counter bb_net_bytes_received_total, every method but
+#   live; `bandwidth` limits both) are >= 0.9 x `[resources] bandwidth` of STAGING/bigbrotr.toml
 #   (docs/spec/config.md#resources: KB/s, KiB/s, MB/s, MiB/s, GB/s, GiB/s, TB/s; 5MB/s when the key is absent; a
 #   value the script cannot read, or "0" (no limit, so no number to judge), fails with one line), or
-#   `roles.collect.bottleneck` names a stage in every one-minute status sample of the interval, both ends included: a
-#   name of the STAGE column of `status --stages` (sockets, hosts, permits, admission, dedupe, writer, chain, engine,
-#   wanted, derived); `none`, `bandwidth`, an empty or any other value names no stage; a missed sample fails the
-#   interval: a failed scrape of the counter at either end, or a status sample at its start without the history work
-#   values; the run needs 7 samples, one each 10 minutes;
-# - a cross-check of the history counter: in each 10-minute interval the history bytes of the counter are at most the
+#   `roles.collect.bottleneck` names a stage in both samples: a name of the STAGE column of `status --stages` (sockets,
+#   hosts, permits, admission, dedupe, writer, chain, engine, wanted, derived); `none`, `bandwidth`, an empty or any
+#   other value names no stage. A window where one sample says work is left (the work ended or came back inside it):
+#   the 90% over the window, or a stage named in that sample. A window with no work left is not judged. A failed
+#   scrape of the counter at either end of a judged window fails it;
+# - a cross-check of the history counter: in each one-minute window the history bytes of the counter are at most the
 #   rx bytes of all interfaces but lo of the network namespace of collect (/proc/<pid>/net/dev from the host; no
 #   permessage-deflate, docs/spec/collect.md, so the wire carries at least the counted bytes); a counter that counts
-#   bytes that never came over the wire fails; a missed rx sample fails the interval;
+#   bytes that never came over the wire fails; a missed rx sample fails the window;
 # - each fired alert has its fix: every alert in status/1 has its `fix`; every alert_state row firing, or with since
 #   or resolved_at since RUN_START (so a short one between two samples too), has a fix (from status/1, else from the
 #   rule of docs/spec/flow.md#alerts); the script prints each, for its cause in the Close comment; a HistoryCreditZero
@@ -133,32 +136,37 @@ if [ "${1:-}" = start ]; then
   active_ids > "$RUN_LOG/active.start"
   conns > "$RUN_LOG/conns.start" || true
   nohup python3 "$ORACLE" listen --count 5 --seconds 3600 --out "$RUN_LOG/oracle" > "$RUN_LOG/oracle.out" 2>&1 &
-  end=$(($(date +%s) + 65 * 60)); n=0
-  while [ "$(date +%s)" -lt "$end" ]; do
-    t=$(date +%s)
-    st=$(bbs status --json 2> /dev/null || echo '{}')
-    echo "$st" | jq -r --argjson t "$t" '"\($t)\t\(.roles.collect.governor.credit_ratio // "null")"' >> "$RUN_LOG/credit.tsv" || true
-    if [ $((n % 6)) -eq 0 ]; then
-      echo "$st" | jq -c --argjson t "$t" --arg df "$(ch_free || echo null)" '{t: $t, free: .disk.free_bytes,
-        df: ($df | tonumber? // null), guard: .disk.history_stop_bytes,
+  end=$(($(date +%s) + 65 * 60))
+  # The one-minute samples, in a loop of their own: status/1, then the history bytes counter (hb, with its time ht in
+  # Unix ms) and the rx bytes of collect (rx); null for a failed scrape.
+  (
+    while [ "$(date +%s)" -lt "$end" ]; do
+      t=$(date +%s)
+      st=$(bbs status --json 2> /dev/null || echo '{}')
+      hb=$(history_bytes || true); ht=$(date +%s%3N); rx=$(collect_rx || true)
+      echo "$st" | jq -c --argjson t "$t" --arg df "$(ch_free || echo null)" --arg hb "$hb" --arg ht "$ht" --arg rx "$rx" '{t: $t,
+        free: .disk.free_bytes, df: ($df | tonumber? // null), guard: .disk.history_stop_bytes,
         dedupe: .roles.collect.ingest.dedupe_hit_ratio, repeated: .roles.collect.ingest.repeated_bodies_ratio,
         history: .roles.collect.relays.history, done: .roles.collect.relays.history_done,
         wanted: .roles.collect.governor.wanted, neck: (.roles.collect.bottleneck // "missing"),
-        alerts: [.alerts[]? | {name, fix}]}' >> "$RUN_LOG/status.jsonl" \
+        hb: ($hb | tonumber? // null), ht: ($ht | tonumber? // null), rx: ($rx | tonumber? // null),
+        alerts: [.alerts[]? | {name, fix}]}' >> "$RUN_LOG/status.jsonl" 2> /dev/null \
         || echo "{\"t\": $t}" >> "$RUN_LOG/status.jsonl"
       if echo "$st" | jq -e '.alerts[]? | select(.name == "HistoryCreditZero")' > /dev/null 2>&1; then
         { echo "--- $t"; bbs status --why credit || true; } >> "$RUN_LOG/credit.txt"
       fi
-    fi
-    if [ $((n % 60)) -eq 0 ]; then
-      left=$(echo "$st" | jq -r '.roles.collect | if .relays.history_done == null or .relays.history == null
-                                   or .governor.wanted == null then "x"
-                                 else .relays.history_done < .relays.history or .governor.wanted > 0 end' 2> /dev/null || echo x)
-      printf '%s\t%s\t%s\t%s\n' "$t" "$(history_bytes || true)" "$left" "$(collect_rx || true)" >> "$RUN_LOG/history.tsv"
-    fi
-    n=$((n + 1))
+      sleep $(( t + 60 - $(date +%s) > 0 ? t + 60 - $(date +%s) : 0 ))
+    done
+  ) &
+  minutes=$!
+  while [ "$(date +%s)" -lt "$end" ]; do
+    t=$(date +%s)
+    st=$(bbs status --json 2> /dev/null || echo '{}')
+    echo "$st" | jq -r --argjson t "$t" '"\($t)\t\(.roles.collect.governor.credit_ratio // "null")"' >> "$RUN_LOG/credit.tsv" 2> /dev/null \
+      || printf '%s\tnull\n' "$t" >> "$RUN_LOG/credit.tsv"
     sleep $(( t + 10 - $(date +%s) > 0 ? t + 10 - $(date +%s) : 0 ))
   done
+  wait "$minutes" || true
   python3 -c 'import time; print(int(time.time() * 1000))' > "$RUN_LOG/RUN_END"
   active_ids > "$RUN_LOG/active.end"
   conns > "$RUN_LOG/conns.end" || true
@@ -172,7 +180,7 @@ end=$(cat "$RUN_LOG/RUN_END")
 # t0, t1: RUN_START and RUN_END in the ClickHouse SQL of the check.
 t0="fromUnixTimestamp64Milli(toInt64($start))"; t1="fromUnixTimestamp64Milli(toInt64($end))"
 test -s "$RUN_LOG/active.end" || acc_fail "no $RUN_LOG/active.end: the start mode has not finished its 65 minutes"
-{ test -s "$RUN_LOG/status.jsonl" && test -s "$RUN_LOG/history.tsv" && test -s "$RUN_LOG/credit.tsv"; } \
+{ test -s "$RUN_LOG/status.jsonl" && test -s "$RUN_LOG/credit.tsv"; } \
   || acc_fail "no status samples in $RUN_LOG: the start mode did not run"
 run_commit "$RUN_LOG"
 echo "$ACC_NAME: run commit $(cat "$RUN_LOG/RUN_COMMIT"), the record path as in $(sha)"
@@ -273,27 +281,31 @@ fi
 echo "$ACC_NAME: bandwidth $bw B/s"
 # The STAGE column of `status --stages` in docs/spec/flow.md#status.
 stages='^(sockets|hosts|permits|admission|dedupe|writer|chain|engine|wanted|derived)$'
-# neck.tsv: t and roles.collect.bottleneck of each one-minute status sample.
-jq -r '"\(.t)\t\(.neck // "missing")"' "$RUN_LOG/status.jsonl" > "$RUN_LOG/neck.tsv"
+# history.tsv, one line per one-minute sample: t, ht (ms), hb, rx, work left (true, false or x when the sample has
+# not the values of flow.md#status), roles.collect.bottleneck.
+jq -r '[.t, (.ht // "x"), (.hb // "x"), (.rx // "x"),
+        (if .history == null or .done == null or .wanted == null then "x" else (.done < .history or .wanted > 0) end),
+        (.neck // "missing")] | map(tostring) | @tsv' "$RUN_LOG/status.jsonl" > "$RUN_LOG/history.tsv" \
+  || acc_fail "status.jsonl cannot be read"
 awk -F '\t' -v bw="$bw" -v stages="$stages" '
-  NR == FNR { nt[++k] = $1; nn[k] = $2; next }
-  # noneck A B: the first status sample in [A, B] whose bottleneck names no stage, or "" when every one names a stage;
-  # "none in" when no sample lies in [A, B].
-  function noneck(a, b,   i, c) { c = 0; for (i = 1; i <= k; i++) if (nt[i] >= a && nt[i] <= b) { c++; if (nn[i] !~ stages) return nt[i] ": \"" nn[i] "\"" }
-                                  return c ? "" : "no status sample in the interval" }
-  FNR > 1 && b ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
-    if (rx !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/) { printf "the interval from %d has no rx sample of collect at its start or end\n", t; bad = 1 }
-    else if ($2 - b > $4 - rx) { printf "history bytes %d from %d are more than the %d rx bytes of the network namespace of collect\n", $2 - b, t, $4 - rx; bad = 1 } }
-  FNR > 1 && left == "x" { printf "the interval from %d starts with no status sample of the history work\n", t; bad = 1 }
-  FNR > 1 && left == "true" && (b !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) {
-    printf "the interval from %d has no history bytes sample at its start or end (a failed scrape of collect)\n", t; bad = 1 }
-  FNR > 1 && left == "true" && b ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
-    rate = ($2 - b) / ($1 - t)
-    if (rate < 0.9 * bw) { x = noneck(t, $1)
-      if (x != "") { printf "history %.2f MB/s from %d to %d, under 90%% of %.2f MB/s, and a status sample names no stage in roles.collect.bottleneck (%s)\n", rate / 1e6, t, $1, bw / 1e6, x; bad = 1 } } }
-  { t = $1; b = $2; left = $3; rx = $4 }
-  END { if (FNR < 7) { printf "%d history samples, want one each 10 minutes for 65 minutes (7)\n", FNR; bad = 1 } exit bad }' "$RUN_LOG/neck.tsv" "$RUN_LOG/history.tsv" \
-  || acc_fail "history under 90% of bandwidth while work was left, with no stage named in each sample, a history or rx sample missed, or history bytes above the rx bytes of collect"
+  function num(x) { return x ~ /^[0-9]+$/ }
+  NR > 1 && num(hb) && num($3) {
+    if (!num(rx) || !num($4)) { printf "the window from %d has no rx sample of collect at its start or end\n", t; bad = 1 }
+    else if ($3 - hb > $4 - rx) { printf "history bytes %d from %d are more than the %d rx bytes of the network namespace of collect\n", $3 - hb, t, $4 - rx; bad = 1 } }
+  NR > 1 && (left == "x" || $5 == "x") { printf "the window from %d to %d has a status sample without the history work values\n", t, $1; bad = 1 }
+  NR > 1 && left != "x" && $5 != "x" && (left == "true" || $5 == "true") {
+    if (!num(hb) || !num($3) || !num(ht) || !num($2) || $2 <= ht) {
+      printf "the window from %d to %d has work left and no history bytes sample at its start or end (a failed scrape of collect)\n", t, $1; bad = 1 }
+    else { rate = ($3 - hb) * 1000 / ($2 - ht)
+      if (rate < 0.9 * bw) {
+        why = ""
+        if (left == "true" && neck !~ stages) why = t ": \"" neck "\""
+        else if ($5 == "true" && $6 !~ stages) why = $1 ": \"" $6 "\""
+        if (why != "") { printf "history %.2f MB/s from %d to %d, under 90%% of %.2f MB/s, work left in %s, and a sample with work left names no stage in roles.collect.bottleneck (%s)\n",
+                                rate / 1e6, t, $1, bw / 1e6, (left == "true" && $5 == "true") ? "both samples" : "one sample", why; bad = 1 } } } }
+  { t = $1; ht = $2; hb = $3; rx = $4; left = $5; neck = $6 }
+  END { exit bad }' "$RUN_LOG/history.tsv" \
+  || acc_fail "history under 90% of bandwidth while work was left, with no stage named in each sample with work left, a history, rx or status sample missed, or history bytes above the rx bytes of collect"
 
 ch "$STAGING" "SELECT 0, r.url, toString(toDate(c.at)), countIf(c.type = 'open'),
     countIf((c.type = 'open' AND c.status = 'fail' AND c.reason = 'http'

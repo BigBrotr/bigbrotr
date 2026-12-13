@@ -97,6 +97,7 @@ mv "$a/compose.yaml.$old" "$a/compose.yaml"
 sed -i 's|^BIGBROTR_DATA=.*|BIGBROTR_DATA=./data-rollback|' "$a/.env"
 bb "$a" config env > /dev/null || acc_fail "config env for the rollback failed"
 { (cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1); } || acc_fail "the engines of the rollback did not start"
+# Outside a terminal the confirmation is the id of the backup, also when restore names it by its tag (docs/spec/cli.md#backup).
 bb "$a" restore "$pre" --confirm="$id" > "$a/restore.out" || acc_fail "restore $pre exited $?"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the rollback failed"
 bb "$a" doctor > "$a/doctor-rollback.out" || acc_fail "doctor after the rollback exited $? (want 0)"

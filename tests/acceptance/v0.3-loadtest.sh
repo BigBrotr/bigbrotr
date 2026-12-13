@@ -2,7 +2,8 @@
 # v0.3 exit, row 12 of docs/EXIT.md#v0.3: load test rows 6 and 7 (docs/spec/flow.md#load-test), on the replay server.
 # Pass values, docs/EXIT.md#load-test, from the measures of docs/spec/code.md#load-report:
 # - row 6, `id_index` rebuild at 10 x live: the setup, the writer rate over live at least 10 (`live_x` >= 10); live
-#   p95 <= 5 s (`live_p95_s`);
+#   p95 <= 5 s (`live_p95_s`), measured while the rebuild ran: the `id_index` rebuild ran through the whole window of
+#   `live_p95_s` (`rebuild_covered` == 1);
 # - row 7, ClickHouse data on an 8 GiB volume: the setup, the size of the ClickHouse data volume is 8 GiB
 #   (`volume_bytes` == 8,589,934,592; the spec names no other size, so exact); credit 0 within 2 ticks (`credit_zero_ticks` <= 2); the guard closes
 #   each live subscription (`live_held_at_guard` 0); 0 rejected inserts (`inserts_rejected`); `prune --before` frees
@@ -27,6 +28,7 @@ done
 check "$(m 6 live_x)" ">=" 10 "row 6: the setup, writer rate over live (10 x live)"
 check "$(m 7 volume_bytes)" == 8589934592 "row 7: the setup, bytes of the ClickHouse data volume (8 GiB)"
 check "$(m 6 live_p95_s)" "<=" 5 "row 6: live p95 s during the id_index rebuild at 10 x live"
+check "$(m 6 rebuild_covered)" == 1 "row 6: the id_index rebuild ran through the whole window of live_p95_s (1)"
 check "$(m 7 credit_zero_ticks)" "<=" 2 "row 7: ticks to credit 0"
 check "$(m 7 live_held_at_guard)" == 0 "row 7: live subscriptions the guard did not close"
 check "$(m 7 inserts_rejected)" == 0 "row 7: rejected inserts"
