@@ -41,8 +41,8 @@ A `model=` on a line is the model and effort to pass to that agent
 
 | Line | Action |
 |---|---|
-| PR, step `review` | Start the `reviewer`: mode `plan` for a plan PR (a "Plan" title, only files of lock `plan`), else mode `pr`. Post its report as one PR comment (`gh pr comment N --body-file`) |
-| PR, step `fix` | Start the `implementer` (the `planner` for a plan PR) with the PR number and the reason: the last comment of the merge train, the "Review:" comment, or the open box |
+| PR, step `review` | Start the `reviewer` in the `mode=` of the line (`plan` only for a plan PR). Post its report as one PR comment (`gh pr comment N --body-file`) |
+| PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, or the open box |
 | PR, step `train`, `wait`, `owner` or `blocked` | Nothing (`blocked` by "spec conflict": the `replan PR` line acts) |
 | `start` | For each issue: `gh issue edit N --add-assignee @me`, then an `implementer` with the number |
 | `study #N` | Claim it, start the `planner`. A queued measurement: `gh issue edit N --add-label blocked --remove-assignee @me`; its result removes the label. One that `tools/longrun` cannot queue: the study says so, and a PR changes `tools/longrun` (lock `process`) |

@@ -93,7 +93,7 @@ A file is in the lane of the longest path that holds it ([code.md](docs/spec/cod
 | Lock | Paths |
 |---|---|
 | plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `plan/` |
-| deps | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` |
+| deps | `Cargo.toml`, `Cargo.lock` |
 | ci | `.github/workflows/` |
 | process | `tools/next`, `tools/status`, `tools/longrun`, `tools/publish-issues`, `tools/signs`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`, `.github/ruleset-dev.json`, `.github/ruleset-main.json` |
 | docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` |

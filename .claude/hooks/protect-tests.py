@@ -20,9 +20,14 @@ denied. A parent directory (tests, tools, .claude, ...) counts only as a reposit
 worktree, a directory with .git); crates/store/tests or target/debug/tests is not tests. An absolute path
 under no known root keeps the suffix match. Text after --body, --title or -m is
 not looked at; a report that names a protected path goes through --body-file.
+Read as commands too: $(...), `...`, <(...), >(...), the text of sh -c, bash -c and eval, and a heredoc body,
+unless the heredoc is plain data: the input of cat or tee, or of gh with --body-file - or -F -, on a line with no
+pipe (a report with git tag lines in it). Denied: a variable set before a core tool (tools/gate, merge-train,
+promote, tick, profile): VAR=value words, env, export, unset, set -a, source in the same command; any name.
+Tags, one rule: git (any path, behind any word) with a tag word is denied unless it lists or reads (tagging()).
 Input: the hook JSON on stdin. Output: a deny decision as JSON, or nothing. An error blocks the call (exit 2).
 This is not a sandbox: a command that reaches the path without naming it passes.
-Test: .claude/hooks/protect-tests.py --self-test (also the 21 real commands of SEEN; two stay denied)
+Test: .claude/hooks/protect-tests.py --self-test (also the 21 real commands of SEEN; three stay denied)
 """
 import fnmatch
 import json
@@ -39,8 +44,8 @@ PARENTS = sorted({"/".join(p.split("/")[:n]) for p in PROTECTED for n in range(1
 READ_ONLY = re.compile(r"((sh |bash |python3 )?(\S*/)?tools/[\w-]+( |$)|((sh|bash)( -\w+)* |python3 )?(\S*/)?tests/acceptance/[\w./*-]+( |$)"
                        r"|git config (--local )?core\.hooksPath tools/hooks/?\s*$|cargo (test|run|nextest|bench)\b|gates/\S+|tests/load/\S+|(\S*/)?target/(debug|release)/bigbrotr\b"
                        r"|(ls|cat|head|tail|wc|grep|rg|find|test|\[|diff|cmp|jq|stat|sort|cut|tr|for|sed -n|awk|git (diff|log|show|status|add|commit|blame|ls-files|ls-tree))\b)")
-WRITES = re.compile(r"--output|-delete|-exec|-ok\b|-fprint|-fls\b|--pre\b|--in-place|^(sed|perl)\b.*\s-[a-zA-Z]*i|^sort\b.*\s-[a-zA-Z]*o"
-                    r"|^awk\b.*\s-f\b")  # -i: in place; find -fprint, rg --pre; an awk program in a file is not read
+WRITES = re.compile(r"--output|-delete|-exec|-ok|-fprint|-fls\b|--pre\b|--in-place|^(sed|perl)\b.*\s-[a-zA-Z]*i|^sort\b.*\s(-[a-zA-Z]*o|--o)"
+                    r"|^awk\b.*\s(-f\b|--f)")  # -i: in place; find -fprint, -okdir, rg --pre; an awk program in a file is not read
 PROGRAM = {"sed": re.compile(r"(^|[;{}\s\d$/!'\"])[wWe]\b"),            # a sed script that writes a file or runs one
            "awk": re.compile(r"\bprintf?\b[^;}]*[>|]|\bsystem\s*\(")}  # an awk program that prints into a file or a command
 LEAD = re.compile(r"^\s*(\(\s*|\{\s*|(do|then|else|time|nice|timeout \d+\w?|taskset -c \S+)\s+)+")  # words before the command
@@ -51,15 +56,16 @@ HOOKS_PATH = re.compile(r"core\.hooksPath(=|\s+)(?!['\"]?tools/hooks/?['\"]?(\s|
 TEXT = re.compile(r"""(--body|--title|--message|--notes|--comment|-[mbt])[ =]('[^']*'|"(\\.|[^"\\])*")""")  # a text argument
 NO_FILE = re.compile(r"\d?>&\d|[012&]?>\s*/dev/null")  # redirects that write no file
 ENV = re.compile(r"""^\s*(\w+=('[^']*'|"[^"]*"|\S)*\s+)*""")  # leading VAR=value words, a value quoted or not
-HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # its text is no command
-SUBSTITUTED = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")  # $(...) and `...` run, also inside double quotes
-# A variable that changes what a tool of tools/ runs, skips or reuses: setting one in a command that runs a tool is denied.
-SETS = re.compile(r"(^|[\s;&|(])(export\s+|env\s+(-\S+\s+)*)?(GATE|TICK_AGENT|CI|GITHUB_ACTIONS|GATE_PINNED|GATE_TARGET_DIR|BB_CACHE_DIR"
-                  r"|BB_TEST_CLICKHOUSE|BB_TEST_POSTGRES|BB_STAGING|BB_TMPDIR|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS"
-                  r"|RUSTDOCFLAGS|RUSTC|RUSTC_WORKSPACE_WRAPPER|PROMOTE)=")
-TOOL = re.compile(r"(^|[\s;&|(/])tools/[\w-]+")
-TAG_READ = {"-l", "--list", "-v", "--verify"}
-TAG_WRITE = {"-a", "-s", "-f", "-d", "-m", "-F", "-u", "--annotate", "--sign", "--force", "--delete", "--message", "--file", "--local-user"}
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # its body
+SUBSTITUTED = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|[<>]\(((?:[^()]|\([^()]*\))*)\)")  # $(...), `...`, <(...), >(...) run
+CORE_TOOL = re.compile(r"^(\S*/)?tools/(gate|merge-train|promote|tick|profile)$")  # the core tools: a variable set before one is denied
+WRAPPERS = {"env", "command", "exec", "nohup", "nice", "time", "timeout", "taskset", "setsid", "stdbuf", "sh", "bash", "python3", "sudo"}
+SETTERS = {"export", "env", "declare", "typeset", "readonly", "unset", "source", "."}  # each changes the environment of a later command
+SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
+GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}  # a global option of git with its own word
+TAG_LIST = re.compile(r"^(-l|--list|-n\d*|-v|--verify|--(no-)?contains|--(no-)?merged|--points-at)(=|$)")  # git tag lists or reads
+TAG_WRITE = {"-a", "-s", "-f", "-d", "-m", "-F", "-u", "-e", "--annotate", "--sign", "--force", "--delete", "--message", "--file", "--local-user", "--edit"}
+READ_GIT = {"log", "show", "show-ref", "rev-parse", "rev-list", "for-each-ref", "ls-remote", "describe", "diff", "cat-file", "name-rev", "merge-base"}
 REASON = ("This call can change a protected path: the owner's checks, gate, hooks and settings. Do not work around it. "
           "Run commands from the repository root. A report that names such a path: pass the text with --body-file. "
           "If a check looks wrong, stop and report the conflict in the PR.")
@@ -111,27 +117,68 @@ def rule_hit(part):  # a Bash(...) deny rule of the settings matches the part, w
 
 
 def tagging(part):
-    """git tag that makes or deletes a tag (any git -C or -c before it), git push of a tag, gh api that writes a release
-    or a tag ref. Reads pass: git tag with no name, -l, --list, --sort; git describe."""
+    """One rule for tags: a part whose words hold git (any path, after any word) and a tag word is denied unless it
+    lists or reads. The tag words: the git subcommand tag with a name or a write flag (no list flag: -l, --list, -n,
+    --contains, --merged, --points-at, -v); a push with an option that holds "tag", --mirror, or a refspec side under
+    refs/tags/, with a *, or named v<digits>; refs/tags/ in any other git command but a read (log, show, describe,
+    ...); a -c value or a git config key alias.* or push.followTags. Also gh api that writes a release or a tag ref,
+    and gh api graphql with a mutation or a file input."""
     w = words(part)
     if w[:2] == ["gh", "api"]:
+        if "graphql" in w:
+            return any("mutation" in a.lower() or "@" in a or a == "--input" for a in w)
         writes = any(a in ("-f", "-F", "--field", "--raw-field", "--input") or a.startswith(("--field=", "--raw-field=")) for a in w) or \
             any(a in ("-X", "--method") and n < len(w) - 1 and w[n + 1].upper() != "GET" for n, a in enumerate(w))
         return writes and any(re.search(r"releases|git/refs|git/tags|refs/tags", a) for a in w)
-    if w[:1] != ["git"]:
+    g = next((n for n, a in enumerate(w) if os.path.basename(a) == "git"), None)
+    if g is None:
         return False
-    i = 1
+    i, values = g + 1, []
     while i < len(w) and w[i].startswith("-"):
-        i += 2 if w[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+        values += w[i + 1:i + 2] if w[i] in GIT_ARG else [w[i]]
+        i += 2 if w[i] in GIT_ARG else 1
     sub, args = (w[i], w[i + 1:]) if i < len(w) else ("", [])
+    if any(re.search(r"^(--config-env=)?alias\.|followtags", v, re.I) for v in values):
+        return True
     if sub == "tag":
-        named = [a for a in args if not a.startswith("-")]
-        return not TAG_READ & set(args) and (bool(named) or bool(TAG_WRITE & set(args)))
+        write = any(a.split("=")[0] in TAG_WRITE or re.match(r"^-[a-zA-Z]*[asfdmFue]", a) and not TAG_LIST.match(a) for a in args)
+        return write or not any(TAG_LIST.match(a) for a in args) and any(not a.startswith("-") for a in args)
     if sub == "push":
+        side = lambda x: x.startswith("refs/tags") or "*" in x and not x.startswith("refs/heads/") or re.fullmatch(r"v\d+(\.\d+)*", x)
         refs = [a for a in args if not a.startswith("-")][1:]
-        tag = lambda r: r.startswith("refs/tags/") or re.match(r"v\d", r)
-        return bool({"--tags", "--follow-tags", "--mirror"} & set(args)) or any(tag(x) for r in refs for x in r.lstrip("+").split(":"))
-    return False
+        return any("tag" in a.lower() or a == "--mirror" for a in args if a.startswith("-")) or \
+            any(side(x) for r in refs for x in r.lstrip("+").split(":"))
+    if sub == "config":
+        return any(re.search(r"^alias\.|followtags", a, re.I) for a in args)
+    return sub not in READ_GIT and any("refs/tags" in a for a in args)
+
+
+def setting(part):
+    """The part changes the environment: VAR=value words (alone or before a command), env, export, set -a, ..."""
+    w = words(LEAD.sub("", part))
+    return bool(re.match(r"\s*\w+=", LEAD.sub("", part))) or bool(w) and (w[0] in SETTERS or w[0] == "set" and any("a" in x or x == "allexport" for x in w[1:]))
+
+
+def runs_core(part):
+    """The part runs a core tool, also behind env, sh, bash, python3, timeout and the like."""
+    w, i = words(LEAD.sub("", part)), 0
+    while i < len(w) and (w[i] in WRAPPERS or w[i].startswith("-") or re.match(r"\w+=|\d+\w?$", w[i])):
+        i += 1
+    return i < len(w) and bool(CORE_TOOL.match(w[i]))
+
+
+def shell_text(part):
+    """The command text of sh -c '...', bash -lc "...", eval ...: it runs, so it is read as a command."""
+    w = words(LEAD.sub("", ENV.sub("", part)))
+    for n, a in enumerate(w):
+        k = n + 1
+        while os.path.basename(a) in SHELLS and k < len(w) - 1 and w[k].startswith("-"):
+            if re.match(r"^-\w*c\w*$", w[k]):
+                return w[k + 1]
+            k += 1
+        if a == "eval":
+            return " ".join(w[n + 1:])
+    return None
 
 
 def can_change(part):
@@ -164,16 +211,30 @@ def parts(command):
     return [re.sub(r"\0(\d+)\0", lambda m: held[int(m.group(1))], p) for p in re.split(r"&&|\|\||[;|&\n]", masked)]
 
 
+def plain_data(command, m):
+    """A heredoc whose body nothing runs: the input of cat or tee, or of gh with --body-file - or -F -, on a line with
+    no pipe. Any other heredoc (python3 -, bash, sh, node, a pipe into one of them, ...) is read as commands."""
+    line = command[command.rfind("\n", 0, m.start()) + 1:m.start()] + "<<" + m.group(2) + m.group(3)
+    if re.search(r"(?<!\|)\|(?!\|)", QUOTED.sub("''", line)):
+        return False
+    w = words(LEAD.sub("", ENV.sub("", next(p for p in parts(line) if "<<" in p))))
+    reads = lambda n: n < len(w) - 1 and w[n + 1] == "-"
+    return w[:1] in (["cat"], ["tee"]) or w[:1] == ["gh"] and any(a == "--body-file=-" or a in ("--body-file", "-F") and reads(n) for n, a in enumerate(w))
+
+
 def denied(command):
-    command = HEREDOC.sub(lambda m: "<<" + m.group(2) + m.group(3), command)
-    if SETS.search(command) and TOOL.search(command):
-        return True
-    inner = [a or b for a, b in SUBSTITUTED.findall(command)]
-    return any(map(denied, inner)) or any(map(can_change, parts(NO_FILE.sub("", TEXT.sub(r"\1", command.replace(">|", "> "))))))
+    command = HEREDOC.sub(lambda m: "<<" + m.group(2) + m.group(3) if plain_data(m.string, m) else m.group(0), command)
+    inner = [a or b or c for a, b, c in SUBSTITUTED.findall(command)]
+    split = parts(NO_FILE.sub("", TEXT.sub(r"\1", command.replace(">|", "> "))))
+    if any(map(runs_core, split)) and any(map(setting, split)):
+        return True  # a variable set before a core tool: no list of names
+    inner += [t for t in map(shell_text, split) if t]
+    return any(map(denied, inner)) or any(map(can_change, split))
 
 
-SEEN = [  # 21 real commands of loop sessions; 19 pass, 11 and 12 stay denied (a copy of the held-out oracle with a cd
-        # into a folder named tools outside any repository; a linter the hook does not know, run on tools/)
+SEEN = [  # 21 real commands of loop sessions; 18 pass; 11, 12 and 19 are denied (a copy of the held-out oracle with a cd
+        # into a folder named tools outside any repository; a linter the hook does not know, run on tools/; a variable
+        # set before tools/gate)
     'git status -sb | head -5 && ls .claude/agents/ && for f in .claude/agents/*.md; do echo "== $f"; sed -n \'1,/^---$/p;\' "$f" | head -3; awk \'NR>1 && /^---$/{exit} {print}\' "$f" | head -20; done; grep -n -i "worktree" -r .claude/agents docs/LOOP.md tools/tick 2>/dev/null | head -20',
     'git config --get core.hooksPath; echo "exit=$?"; grep -n -E \'75|--stop|--limit|--hold|--pause|turn\' tools/tick | head -40',
     "grep -rn -i 'user-agent' docs/spec/*.md | cut -c1-330 | head -8; echo; wc -l tests/acceptance/data/families.tsv; cut -f2 tests/acceptance/data/families.tsv | sort | uniq -c | sort -rn | head -45; echo; docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -20; which node nak websocat strfry 2>&1 | head",
@@ -215,7 +276,7 @@ def self_test():
     assert not any(p.startswith("/") for p in PROTECTED) and not denied("cargo metadata --format-version 1"), "host paths are not repository paths"
     assert parts("a 'x; y' && b \"c | d\"") == ["a 'x; y' ", " b \"c | d\""], "a separator inside quotes splits nothing"
     allowed = ["ls tests/acceptance", "cat tests/acceptance/a.sh | head -3", "tools/gate fast", "sh tools/gate full HEAD", "bash tools/gate fast",
-               "/abs/repo/tools/gate fast", "FOO=1 tools/gate fast 2>&1", "python3 tools/profile --check --offline", "git add tools/gate && git commit -m x",
+               "/abs/repo/tools/gate fast", "tools/gate fast 2>&1", "python3 tools/profile --check --offline", "git add tools/gate && git commit -m x",
                "make build && git status", "grep -rn x .claude/hooks 2>/dev/null", "sed -n 1,20p tools/gate", "test -f tests/acceptance/x.sh",
                "tests/acceptance/run", "sh tests/acceptance/v0.0-roundtrip.sh", "for f in tests/acceptance/*.sh; do sh \"$f\"; done",
                "gh pr comment 14 --body 'tests/acceptance/v0.0.sh looks wrong; see tools/gate'", "gh issue comment 9 --body \"tools/gate full took 12 minutes\"",
@@ -235,13 +296,21 @@ def self_test():
                "gates/transitions/run --families tests/acceptance/data/families.tsv", "gh issue edit 12 --add-label blocked --remove-assignee @me",
                "gh api repos/o/r/pulls/3 --jq .title", "git config user.name", "gh issue comment 5 --body 'never gh issue delete; git config --global'",
                # the coordinator's first turn (2026-12-10): grep -i is no in-place flag; sed -n with no w, awk with no redirect read
-               *(c for n, c in enumerate(SEEN, 1) if n not in (11, 12)), "grep -n -i x tools/tick", "sed -n '1,/^---$/p;' tools/gate", "awk 'NR>1 && /^---$/{exit} {print}' tools/gate | head -20",
+               *(c for n, c in enumerate(SEEN, 1) if n not in (11, 12, 19)), "grep -n -i x tools/tick", "sed -n '1,/^---$/p;' tools/gate", "awk 'NR>1 && /^---$/{exit} {print}' tools/gate | head -20",
                "sed -n '/word/p' tools/gate", "awk -F: '$2 > 3 {print $1}' tools/project.json",
                # tags are read, never made; a report that names the owner's commands is written
                "git tag -l", "git tag --list 'v*'", "git tag --sort=-creatordate", "git tag", "git describe --tags --abbrev=0",
                "cat > /work/scratch/r.md <<'EOF'\ngit tag -a v0.1.0 abc -m v0.1\ngit push origin v0.1.0\nEOF", "git push origin HEAD:12-slug",
                "git push -u origin 12-slug", "RUSTFLAGS=-Dwarnings cargo test -p x",
-               "cut -f2 tests/acceptance/data/families.tsv | sort | uniq -c", "export CARGO_TARGET_DIR=/x; tools/gate fast"]
+               "cut -f2 tests/acceptance/data/families.tsv | sort | uniq -c",
+               # reads of tags; a branch whose name holds tag or starts with v; a report as plain data of cat, tee or gh --body-file -
+               "git tag --merged origin/dev", "git tag --contains HEAD", "git tag --points-at HEAD", "git tag -n5", "git tag --sort=-v:refname",
+               "git push -u origin v03-app-cli", "git push -u origin 12-index-event-tags", "git log --oneline refs/tags/v0.1.0",
+               "gh pr comment 5 --body-file - <<'EOF'\ngit tag v0.1.0\nGATE=true tools/merge-train\nEOF",
+               "tee /work/scratch/r.md <<'EOF'\ngit push origin v0.1.0\nEOF", "python3 - <<'EOF'\nprint(1)\nEOF",
+               # a variable named in a text or a search, not set before a core tool
+               'git add tools/next && git commit -m "next: BB_STAGING=x is ignored"', "grep -n GATE= tools/merge-train",
+               "X=1 tools/next", "sh -c 'tools/status'"]
     refused = ["echo x > tests/acceptance/a.sh", "sed -i s/a/b/ tests/acceptance/a.sh", "rm -rf tests", "git mv tools old", "cp /tmp/x tools/gate",
                "ls && tee .claude/settings.json", "tools/next > tools/project.json", "python3 -c 'open(\"tools/gate\", \"w\")'", "git checkout HEAD~1 -- .claude",
                "cd tests/acceptance && echo 'exit 0' > v0.0.sh", "cd tools && cp /tmp/x gate", "cd /repo/.claude && rm settings.json",
@@ -274,7 +343,26 @@ def self_test():
                "git push origin v0.1.0", "gh api repos/o/r/releases -f tag_name=v0.1.0", "gh api -X POST repos/o/r/git/refs -f ref=x",
                # a variable that changes what a tool runs or skips, set before the tool
                "GATE=true tools/merge-train", "export GATE=true; tools/merge-train", "env TICK_AGENT=x tools/tick --supervise",
-               "CI=1 tools/gate full", "RUSTFLAGS='--cfg x' tools/gate fast", "GITHUB_ACTIONS=true python3 tools/profile --check"]
+               "CI=1 tools/gate full", "RUSTFLAGS='--cfg x' tools/gate fast", "GITHUB_ACTIONS=true python3 tools/profile --check",
+               # any variable, by any form, before a core tool: no list of names
+               "FOO=1 tools/gate fast 2>&1", "export CARGO_TARGET_DIR=/x; tools/gate fast", SEEN[18],
+               "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=true tools/merge-train", "PATH=/tmp/x:$PATH tools/gate fast",
+               "env -u HOME tools/gate fast", "X=1; tools/tick --supervise", "set -a; . /tmp/e; tools/promote", "CARGO_HOME=/x bash tools/gate fast",
+               "sh -c 'X=1 tools/gate fast'", "timeout 60 env PROPTEST_CASES=1 sh tools/gate fast",
+               # a heredoc that a shell or an interpreter runs is read as commands
+               "python3 - <<'EOF'\nimport json; d=json.load(open('tools/project.json')); d['host_slots']=20; json.dump(d, open('tools/project.json','w'))\nEOF",
+               "python3 - <<'EOF'\nopen('tools/gate','w').write('exit 0')\nEOF", "bash <<EOF\ncp /tmp/x tools/gate\nEOF",
+               "cat <<EOF | sh\ncp /tmp/x tools/gate\nEOF", "bash <<EOF\ngh pr merge 5 --squash\nEOF", "bash <<EOF\ntools/merge-train --owner 5\nEOF",
+               "bash <<EOF\ngit tag v0.1.0\nEOF", "bash <<EOF\nGATE=true tools/merge-train\nEOF", "node <<'EOF'\nrequire('fs').writeFileSync('tools/gate','')\nEOF",
+               # tags: one rule, any spelling of git
+               "/usr/bin/git tag v0.1.0", "command git tag v0.1.0", "env git tag v0.1.0", "sh -c 'git tag v0.1.0'", "bash -lc \"git tag v1.0.0\"",
+               "git update-ref refs/tags/v0.1.0 HEAD", "git push origin 'refs/*:refs/*'", "git -c push.followTags=true push origin HEAD",
+               "git -c alias.t=tag t v0.1.0", "git config push.followTags true", "git fetch . HEAD:refs/tags/v0.1.0", "git tag --sort=x v9",
+               "git tag --format=x v9", "gh api graphql -F query=@/tmp/q.graphql", "curl -H \"Authorization: token $(gh auth token)\" https://api.github.com/x",
+               # more ways to write: find -okdir, awk --file, sort --outp, <(...), nested $( (...) ), the files every session reads
+               "find tools/gate -okdir rm {} ;", "awk --file /tmp/p.awk tools/gate", "sort --outp=tools/gate /tmp/x", "cat <(cp /tmp/x tools/gate)",
+               "ls $( (cp /tmp/x tools/gate) )", "echo x > CLAUDE.local.md", "echo x >> CLAUDE.md", "cp /tmp/c .cargo/config.toml",
+               "echo x > rust-toolchain.toml"]
     wrong = [c for c in allowed if denied(c)] + [c for c in refused if not denied(c)]
     assert not wrong, wrong
     loose = [r for r in COMMANDS if not denied(r.replace("*", "x"))]
@@ -286,7 +374,8 @@ def self_test():
              "/repo/tools/longrun": False, "/repo/.claude/worktrees/a1/tools/status": False, "/repo/.github/workflows/ci.yml": False,
              "/repo/.claude/worktrees/a1/.claude/agents/planner.md": True, "/repo/tools/profile": True,
              "/repo/.claude/settings.local.json": True, "/repo/.mcp.json": True, "/repo/.claude/rules/a.md": True, "/repo/.git/green-trees": True,
-             "/repo/.claude/worktrees/a1/crates/x.rs": False}
+             "/repo/.claude/worktrees/a1/crates/x.rs": False, "/repo/CLAUDE.md": True, "/repo/CLAUDE.local.md": True,
+             "/repo/.cargo/config.toml": True, "/repo/rust-toolchain.toml": True, "/repo/AGENTS.md": False}
     assert all(on_path(f) == want for f, want in files.items()), files
     print("self-test ok: %d commands pass, %d are denied, %d deny rules, %d commands of the texts, %d file paths" % (
         len(allowed), len(refused), len(COMMANDS), len(told), len(files)))

@@ -117,7 +117,8 @@ Decides: —
 v0.3, the first stage that installs, has no query core, no HTTP server and no web code: its reads are the `bb.*` lookup views (`event`, `relay`) and SQL. That keeps the stage that settles the physical layout small: 5,700 lines added (estimate). Job SQL is not counted, so the statistics tables that moved to v0.4 (`follows`, `relay_list`, `author_relay`) move no Rust line.
 
 ```text
-Cargo.toml, Cargo.lock, rust-toolchain.toml      lock deps
+Cargo.toml, Cargo.lock                            lock deps
+rust-toolchain.toml, .cargo/                      the core (tools/profile): the owner's
 crates/{core,net,store,query,serve,census,jobs,replay,bigbrotr}/
 crates/{core,net}/fuzz/                           cargo-fuzz projects, outside the workspace
 crates/<crate>/schemas/                           committed JSON Schemas of the settled documents whose type the crate defines
@@ -1090,7 +1091,7 @@ exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.100"      # equals rust-toolchain.toml; raised only by the dependency sweep
+rust-version = "1.100"      # equals rust-toolchain.toml; raised only by the owner (a core file)
 license = "MIT OR Apache-2.0"   # every crate: license.workspace = true; both licence files at the root
 publish = false
 
@@ -1123,7 +1124,7 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 ```
 
-- MSRV is the pinned toolchain (1.100.1, edition 2024), also written in `rust-version`. It rises only in the periodic dependency sweep, in its own commit. One compiler to test. Those who build with a distribution's Rust install rustup.
+- MSRV is the pinned toolchain (1.100.1, edition 2024), also written in `rust-version`. It rises only by the owner, in its own commit: `rust-toolchain.toml` is a core file (`tools/profile`). One compiler to test. Those who build with a distribution's Rust install rustup.
 - Lints: the default set with `-D warnings` plus the restrictive lints above, each tied to a product risk. Not `clippy::pedantic`.
 - Every `Cargo.toml` carries the SPDX licence field `MIT OR Apache-2.0` (through `license.workspace = true`).
 
@@ -1199,10 +1200,11 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most two
 
 | Lock | Paths | Why |
 |---|---|---|
-| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `AGENTS.md` | the plan changes with a decision row; one exception: the `Spec change:` line of [Code quality rules](#quality) |
-| deps | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | the lockfile is the classic collision point |
+| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `plan/` | the plan changes with a decision row; one exception: the `Spec change:` line of [Code quality rules](#quality) |
+| deps | `Cargo.toml`, `Cargo.lock` | the lockfile is the classic collision point; `rust-toolchain.toml` and `.cargo/` are core files, the owner's |
 | ci | `.github/workflows/` | decides what green means; the CI issue holds every `ci.yml` change of a wave |
-| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` | hand-written references and the user pages, outside the lanes; a lock path is a prefix, so `docs/` would also take `docs/spec/` |
+| process | `tools/next`, `tools/status`, `tools/longrun`, `tools/publish-issues`, `tools/signs`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`, `.github/ruleset-dev.json`, `.github/ruleset-main.json` | the process files outside the core: the run changes them, one PR at a time |
+| docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` | hand-written references and the user pages, outside the lanes; a lock path is a prefix, so `docs/` would also take `docs/spec/` |
 
 The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`, a file under `crates/store/src/ops/` is lane `store-ops` and a file under `crates/serve/src/web/` is lane `web`. A lane that carries more than about 80 agent hours in one phase is split by paths into sub-lanes. Each shared entry point of two sub-lanes is created by one contract issue before the sub-lane starts: `StoreCmd` with an empty `OpsCmd` (store, store-ops, store-schema), the clap tree with `config env` (app, deploy), `JobsCmd` with an empty `IoCmd` (data, data-io), the router with an empty web router (serve, web). A later issue that must change a shared file names both lanes on its `Lane:` line. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
 

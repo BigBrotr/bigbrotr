@@ -103,7 +103,7 @@ MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
         "Reviewer PR mode": ("opus/high", "opus/xhigh"),
         "A PR waits for the owner when it changes": ("tests/acceptance, the files Claude Code reads, tools/project.json; "
                                                      "the other owner's paths get the reviewer", "the core: tests/acceptance, the files Claude Code reads (.claude, .mcp.json), "
-                                                     "tools/project.json, tools/profile, gate, merge-train, promote, tick, tools/hooks"),
+                                                     "tools/project.json, tools/profile, gate, merge-train, promote, tick, tools/hooks, .cargo, rust-toolchain.toml"),
         "Done adds, critical lanes": ("-", "oracle or differential check; nightly fuzz per parser; fault injection for durable writes"),
         "Close pass adds": ("-", "mutants on critical paths changed since the previous tag; a full audit before a release that freezes a format")}}
 FIXED = {"coordinator": "opus/high", "coordinator_fallback": "opus/high"}
@@ -112,11 +112,12 @@ IN_FORCE = {"Deep roles: planner, reviewer plan and milestone modes, escalation"
             "Light issue: no lane, only the locks docs or plan": "light", "Reviewer PR mode": "review"}  # matrix row -> its role
 CLOSE = {"small": ["simplify"], "medium": ["dogfood", "simplify", "tests"], "large": ["dogfood", "simplify", "tests", "ci"]}
 PREFIXES = CLOSE["large"]
-CLAUDE_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".claude/agents", ".claude/CLAUDE.md",
-                ".claude/rules", ".claude/commands", ".claude/skills", ".mcp.json"]  # what Claude Code reads in a repository
+CLAUDE_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".claude/agents", "CLAUDE.md", "CLAUDE.local.md",
+                ".claude/rules", ".claude/commands", ".claude/skills", ".mcp.json"]  # what Claude Code reads in a repository (CLAUDE.md: any)
 PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"],
              "high": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json", "tools/profile", "tools/gate", "tools/merge-train",
-                      "tools/promote", "tools/tick", "tools/hooks", ".git/green-trees", ".git/loop.log"]}  # the core; the other process
+                      "tools/promote", "tools/tick", "tools/hooks", ".cargo", "rust-toolchain.toml", ".git/green-trees", ".git/loop.log"]}  # the core;
+# .cargo and rust-toolchain.toml set what every check runs (runner, flags, the toolchain). The other process
 # files (tools/next, status, longrun, publish-issues, signs, .github/ISSUE_TEMPLATE) are under the lock process of ROADMAP.md, and
 # .github/workflows under the lock ci: the run changes them by a reviewed PR. The Edit deny rules of .claude/settings.json are the same
 # list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write.
@@ -707,7 +708,7 @@ def self_test():
         assert ".claude/settings.local.json" in PROTECTED["normal"] and ".git/green-trees" in PROTECTED["high"], "settings and skips"
         real = lock_paths(ROOT, "plan")
         if real:  # the plan files: a "Plan ..." PR changes only these; never a core file
-            assert "plan" in real and "docs/spec" in real and "AGENTS.md" not in real, real
+            assert real == ["ROADMAP.md", "DECISIONS.md", "docs/ARCHITECTURE.md", "docs/EXIT.md", "docs/spec", "plan"], "the row is pinned: %s" % real
             assert not [p for p in real for c in PROTECTED["high"] if p == c or p.startswith(c + "/") or c.startswith(p + "/")], real
         assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
                                "critical": "opus/high", "sweeper": "opus/high", "escalation": "opus/xhigh"}, "no models key: the matrix"

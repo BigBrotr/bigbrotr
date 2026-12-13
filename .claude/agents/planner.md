@@ -63,7 +63,7 @@ measured number, cost, risk), the `DECISIONS.md` row, what is left open. Then
 a draft PR "Plan decision: <question>" that adds the row, with `Closes #N`.
 Nothing to decide: close the issue. A measurement of hours or days: queue it
 with `tools/longrun` (or on staging), comment what it will answer, and end; a
-later run writes the result once the job's result line exists. One that
+later run writes the result once its result line exists. One that
 `tools/longrun` cannot queue: say so, and first a PR that lets it (lock
 `process`). A probe is thrown away or kept in lane `gates`.
 
@@ -73,15 +73,15 @@ as files; the body has `Closes #N` for each issue it replaces, as many as it
 opens unless the owner raises `open_issues`. No new train row.
 
 **A spec conflict** (a `replan PR #P <- Spec conflict: <anchor>: <reason>`
-line). Check the reason against the code, the measured facts and the later
-rows of the train. It holds: a draft PR "Plan decision: <anchor>" with the
+line). Check the reason against the code, the measured facts, the later
+train rows. It holds: a draft PR "Plan decision: <anchor>" with the
 erratum of the settled or frozen item or the `DECISIONS.md` row, with the
 number behind it; it does not: no PR. Either way one comment on PR P, first line
 `Spec answer: <anchor>: erratum in plan PR #Q` or
 `Spec answer: <anchor>: no change: <reason>`.
 
-Every plan PR changes only files of the lock `plan` (a probe or tool
+Every plan PR changes only lock `plan` files (a probe or tool
 change: its own PR, no "Plan" title), first deletes each file
-that `tools/publish-issues --dry-run plan/wave` skips, and fixes what it
-refuses. On a `fix` line: each must-fix of the last `Review:`. Report: the longest chain, the bottleneck, empty lanes. An owner decision:
+that `tools/publish-issues --dry-run plan/wave` skips as "published from
+this file", and fixes what it refuses. On a `fix` line: each must-fix of the last `Review:`. Report: the longest chain, the bottleneck, empty lanes. An owner decision:
 a `needs-owner` file.
