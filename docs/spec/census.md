@@ -784,7 +784,7 @@ The event:
 }
 ```
 
-- **Kind 30078** (NIP-78, addressable, registered): each write replaces the previous one for (key, kind, `d`). A registered kind is refused less often by kind allow-lists than an invented one.
+- **Kind 30078** (NIP-78, addressable, registered): each write replaces the previous one for (key, kind, `d`). No dedicated kind: what a relay answers to an unknown key depends little on the kind. On 300 active relays of the NIP-66 feed, one per host, a new key was accepted, with or without AUTH, on 84 relays with kind 30078, on 80 with an unregistered addressable kind and on 80 with kind 1; 164, 170 and 173 relays answered `blocked:` or `restricted:` (measured 2026-12-13, the study of #953).
 - **Slots.** `nip66-probe:h` every 6 h (start value). `nip66-probe:d` once a day, in place of one `h` write. So 4 writes per relay per day, and at most 2 stored events per relay per probe key, ever. The `h` slot measures retention at about 1 h, the `d` slot at about 24 h. The content names no other key of the installation.
 - **Expiration.** `h`: `created_at` + 3 h; `d`: `created_at` + 3 days. The retention read comes before expiry, so a missing event is a real deletion. The tag is added only when the relay's NIP-11 declares NIP-40 (NIP-40: clients SHOULD NOT send expiration events to relays that do not support it). 13,779 of 16,046 relays declare NIP-40 (measured). Relays without NIP-40 keep one event per slot until it is replaced.
 - **No NIP-09 deletion.** A kind 5 event is itself stored for ever and doubles the footprint.
@@ -793,8 +793,8 @@ The event:
 
 **AUTH, payment, PoW.**
 
-- `auth-required` on `EVENT`: stored. The census then authenticates with the probe key (NIP-42), never with the identity key, and retries once. The second answer is the result, with `after-auth` in `reason` when it is `ok`. Storage keeps both answers. NIP-78 says relays SHOULD require AUTH for kind 30078, so an `auth-required` from the probe alone never sets the NIP-66 requirement `auth` ([nip66.md#layer-1](nip66.md#layer-1)).
-- **Read-backs.** Kind 30078 is in the `restricted` set of [collect.md#restricted](collect.md#restricted): NIP-78 says relays SHOULD serve it only to its authenticated author, so an anonymous empty answer proves nothing. When the write needed AUTH (`after-auth`), or the relay's NIP-11 lists NIP-42 in `supported_nips`, both read-backs (`stored` and `retained`) run on connections authenticated with the probe key, which is the author. An authenticated read-back that finds the event is `ok`. An empty read-back after an `after-auth` write is `skip` with reason `not-applicable`, never `missing`: the relay may serve the kind only on terms the probe cannot see. An empty read-back after a write that needed no AUTH is `missing`. The probe never answers AUTH with the identity key.
+- `auth-required` on `EVENT`: stored. The census then authenticates with the probe key (NIP-42), never with the identity key, and retries once. The second answer is the result, with `after-auth` in `reason` when it is `ok`. Storage keeps both answers. NIP-78 says relays SHOULD require AUTH for kind 30078, so an `auth-required` from the probe alone never sets the NIP-66 requirement `auth` ([nip66.md#layer-1](nip66.md#layer-1)). Few relays follow that rule: of the 48 relays that answered `auth-required` to kind 30078, 45 answered the same to kind 1 and 3 only to kind 30078; after AUTH the write was accepted on 6 (measured, the same run).
+- **Read-backs.** Kind 30078 is in the `restricted` set of [collect.md#restricted](collect.md#restricted): NIP-78 says relays SHOULD serve it only to its authenticated author, so an anonymous empty answer proves nothing. When the write needed AUTH (`after-auth`), or the relay's NIP-11 lists NIP-42 in `supported_nips`, both read-backs (`stored` and `retained`) run on connections authenticated with the probe key, which is the author. An authenticated read-back that finds the event is `ok`. An empty read-back after an `after-auth` write is `skip` with reason `not-applicable`, never `missing`: the relay may serve the kind only on terms the probe cannot see. An empty read-back after a write that needed no AUTH is `missing`. A relay that sends no `AUTH` challenge on the read-back connection cannot be authenticated to: that read-back is anonymous, and the same two rules judge its empty answer. The probe never answers AUTH with the identity key. Measured on the same run: after an `after-auth` write (6 relays) the anonymous read-back found the event on 1 relay and the authenticated one on 4 more, and 1 relay did not answer the `AUTH` of the read-back connection (`skip`); of the 33 relays that list NIP-42 and took the write without AUTH, 22 sent no challenge on the read-back connection before its answer, or within 2 s of an answer without the event, and AUTH changed no answer on the other 11. After a write without AUTH (78 relays) the anonymous read-back found the event on 71, got no `EOSE` or a `CLOSED` on 4 (`skip` `dependency`) and an empty `EOSE` on 3 (`missing`; 2 of 76 for kind 1); none of these 7 sent a challenge.
 - `payment-required`: never paid; stored as the result.
 - `pow`: never mined; stored with the difficulty from the message or from NIP-11 `min_pow_difficulty` in `reason_text`. PoW write probes are a later row (trigger: a user asks for writability on PoW relays).
 
@@ -812,8 +812,6 @@ The event:
 - The real storage. "Present" may come from a cache or from one replica of a cluster. "Missing" may be another replica behind a load balancer, a reset, a purge, a retention policy, or a relay that keeps only the newest version of an addressable event (which is correct).
 - Retention between reads. Only bounds: "kept at least 1 h" (slot `h`), "kept at least 24 h" (slot `d`).
 - Retention beyond 24 h: the slots are replaced.
-
-Open: the probe kind (30078, or a dedicated addressable kind proposed upstream if many relays apply the NIP-78 AUTH rule) and the AUTH behaviour wait for the live test.
 
 Release: v0.5.
 
@@ -1118,7 +1116,7 @@ Release: v0.3 (`open` + `read`), v0.5 (the rest).
 | v0.5 | `nip66::r_writes_kind_refusal` | replay mode `KindAllowList`: the probe kind 30078 gets `blocked:`, kind 1 is accepted, NIP-11 `restricted_writes: false`: the 30166 has `["R","!writes"]` from NIP-11, never `["R","writes"]` from the probe |
 | v0.5 | `nip66::cdn_no_location` | a relay on an address of a test CDN ranges file, with a geo and an ASN database: the 30166 has no `g` and no country label, `net-cdn` names the provider with `extended = true`; the API gives `country: null`, `cdn` and the ASN label "edge network"; the map counts it in the CDN group |
 | v0.5 | `nip66::rtt_median_vantage` | 48 census checks of one relay in 24 h with known phase times: `rtt-open` is the median of `tcp_ms + tls_ms + upgrade_ms`, without `dns_ms`; `rtt-read` the median of the `read` times; the 10166 carries the `g` of `[census.publish] vantage`, and none with `vantage = ""` |
-| v0.5 | `probe::read_back_authenticated` | a replay relay serves kind 30078 only to its authenticated author: `stored` and `retained` are `ok`, never `missing`; an empty read-back after an `after-auth` write is `skip` `not-applicable` |
+| v0.5 | `probe::read_back_authenticated` | a replay relay serves kind 30078 only to its authenticated author: `stored` and `retained` are `ok`, never `missing`; an empty read-back after an `after-auth` write is `skip` `not-applicable`. A second replay relay (mode `NoReadChallenge`) lists 42 in the `supported_nips` of its NIP-11 document and sends no `AUTH` challenge on a connection that only reads: where it serves the event, `stored` and `retained` are `ok`; where it took the write without AUTH and answers the read-back with an empty `EOSE`, both are `fail` `missing`, never `skip`; where it took the write only after AUTH (`after-auth`) and answers the read-back with an empty `EOSE`, both are `skip` `not-applicable`. On the fake clock each result of the second relay is written at most 2 s after the relay's first answer (the 2 s of the `stored` repeat, and the wait of the probe of the study of #953): no read-back waits for a challenge until the read timeout |
 
 **Long runs and loads** (pass values in `docs/EXIT.md`):
 
@@ -1143,7 +1141,6 @@ Release: v0.2, v0.3, v0.4, v0.5, v1.0.
 ## Open points
 
 - Open: the thresholds of the life cycle and the 30-min interval are set by the 7-day run of v1.0; the thresholds of the alias test and of the other checks by the v1.0 runs (start values above). No stage waits for them.
-- Open: the probe kind (30078 or a dedicated kind) and the AUTH behaviour of the probe wait for a live test.
 - Open: whether hosts with real paths (haven, `hypertuna.com`, `lang.relays.land`) refuse the random path of step 1; measured in the alias run.
 - Open: how many hosts answer on both `ws` and `wss`, and how many of these are one relay (0 hosts with both schemes in the test corpus, which forced the scheme); measured by the live alias study.
 - Open: the study of #949, one census round on all 19,286 relay URLs of the test corpus: bytes per row and round duration.

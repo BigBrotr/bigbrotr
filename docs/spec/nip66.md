@@ -534,7 +534,6 @@ Release: v0.5.
 <a id="open"></a>
 ## Open points
 
-- Open: the probe kind and the probe's AUTH behaviour wait for a live test ([census.md#write-probe](census.md#write-probe)).
 - Open: whether `relaypag.es` and `relay.nostr.watch` serve the 30166 of a key that has published its 10166, and what the deliverer does with a publish relay that answers `OK true` and does not serve the event ([size bounds](#size); the study "do the NIP-66 feed relays serve the 30166 of a monitor that has published its 10166").
 
 Release: v0.5
