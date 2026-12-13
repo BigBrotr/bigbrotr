@@ -6,7 +6,7 @@ use bigbrotr_store::MigrateDoc;
 use serde_json::Value;
 
 use crate::cli::Style;
-use crate::config::{Finding, gb};
+use crate::config::{Finding, gb, kinds};
 use crate::doc::{ConfigCheckDoc, ProblemDoc, Threshold};
 
 /// `config check`: the values with their origins, the memory split, what the collect share holds, then the
@@ -20,13 +20,18 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
             style.error()
         };
         line(&mut s, style, &[&mark, &doc.file]);
+    }
+    if !style.quiet && !doc.kinds.is_empty() {
+        kind_table(&mut s, doc, style);
+    } else if !style.quiet {
+        let relays = doc.collect.as_ref().map_or(0, |c| c.relays);
         let rows: Vec<(&str, String, &str)> = doc
             .values
             .iter()
             .map(|v| {
                 // The sockets are one sentence in both forms: their total and its parts.
                 let value = if style.tty || v.value.is_object() {
-                    value_text(&v.key, &v.value)
+                    value_text(&v.key, &v.value, relays)
                 } else {
                     bare(&v.value)
                 };
@@ -77,15 +82,17 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                     gb(c.pool_floor_bytes),
                     thousands(c.socket_room),
                 );
+                let what = if c.discovered { "active" } else { "listed" };
                 let out_of_live = c.relays - c.live;
                 let live = if out_of_live == 0 {
-                    "every listed relay has a live socket".to_owned()
+                    format!("every {what} relay has a live socket")
                 } else {
                     format!(
-                        "{} listed relays have no live socket",
+                        "{} {what} relays have no live socket (daily req revisit)",
                         thousands(out_of_live)
                     )
                 };
+
                 let _ = writeln!(
                     s,
                     "          {live}; history pool {} (floor {}) · live pool {} MB · history cap {} MB · cold \
@@ -97,6 +104,14 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                     mb(c.cold_total_bytes),
                     mb(c.cold_per_relay_bytes),
                     thousands(c.message_limit_bytes),
+                );
+                let _ = writeln!(
+                    s,
+                    "need      {} GB for every relay live and the full history pool → memory = \"{}GB\" (estimate; \
+                     seed list {})",
+                    gb1(c.need_bytes),
+                    c.need_bytes.div_ceil(1_000_000_000),
+                    c.seeds_date,
                 );
                 let _ = writeln!(
                     s,
@@ -130,6 +145,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                     ("collect.history_cap_bytes", c.history_cap_bytes),
                     ("collect.cold_total_bytes", c.cold_total_bytes),
                     ("collect.message_limit_bytes", c.message_limit_bytes),
+                    ("collect.need_bytes", c.need_bytes),
                     ("traffic.live_month_bytes", t.live_month_bytes),
                 ] {
                     let _ = writeln!(s, "{k}\t{v}\tcomputed");
@@ -143,6 +159,28 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
                     let _ = writeln!(s, "{k}\t{}\tcomputed", free(v));
                 }
             }
+        }
+    }
+    if !style.quiet && doc.kinds.is_empty() {
+        if let Some(f) = &doc.filters {
+            labelled(
+                &mut s,
+                style,
+                "filters",
+                &format!("live {} · history {}", f.live, f.history),
+            );
+        }
+        labelled(&mut s, style, "relays see", &doc.relays_see);
+        for n in &doc.notes {
+            labelled(&mut s, style, "note", n);
+        }
+        if !doc.setup.is_empty() {
+            labelled(
+                &mut s,
+                style,
+                "setup",
+                &format!("{} ({})", doc.setup.join(" · "), setup_hints(&doc.setup)),
+            );
         }
     }
     for f in &doc.errors {
@@ -170,6 +208,67 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
     s
 }
 
+/// `--kind`: the level of each kind asked, its rule, origin and class, then the two filters.
+fn kind_table(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    let rows = doc.kinds.iter().map(|k| {
+        [
+            k.kind.to_string(),
+            k.level.clone(),
+            k.rule.clone(),
+            k.origin.clone(),
+            k.class.clone(),
+        ]
+    });
+    if style.tty {
+        let _ = writeln!(
+            s,
+            "{:<6} {:<6} {:<37} {:<16} NIP-01 class",
+            "kind", "level", "rule", "origin"
+        );
+        for [kind, level, rule, origin, class] in rows {
+            let _ = writeln!(s, "{kind:<6} {level:<6} {rule:<37} {origin:<16} {class}");
+        }
+    } else {
+        for row in rows {
+            let _ = writeln!(s, "{}", row.join("\t"));
+        }
+    }
+    if let Some(f) = &doc.filters {
+        labelled(s, style, "live filter", &f.live);
+        labelled(s, style, "history filter", &f.history);
+    }
+}
+
+/// Where each open gap is closed: the backup URL, then the secret files of the alert targets that are off.
+fn setup_hints(gaps: &[String]) -> String {
+    let mut hints = Vec::new();
+    if gaps.iter().any(|g| g.starts_with("backup")) {
+        hints.push("BIGBROTR_BACKUP_URL: deploy.md#backup".to_owned());
+    }
+    let secrets: Vec<&str> = [("notify", "notify_url"), ("heartbeat", "heartbeat_url")]
+        .iter()
+        .filter(|(gap, _)| gaps.iter().any(|g| g.starts_with(gap)))
+        .map(|(_, file)| *file)
+        .collect();
+    if !secrets.is_empty() {
+        let files = if secrets.len() == 1 { "file" } else { "files" };
+        hints.push(format!(
+            "secret {files} {}: deploy.md#monitoring",
+            secrets.join(", ")
+        ));
+    }
+    hints.join("; ")
+}
+
+/// A line of the summary: its label, then the text.
+fn labelled(s: &mut String, style: &Style, label: &str, text: &str) {
+    let _ = if style.tty {
+        writeln!(s, "{label:<15} {text}")
+    } else {
+        writeln!(s, "{label}\t{text}")
+    };
+}
+
 fn finding(s: &mut String, mark: &str, file: &str, f: &Finding) {
     let _ = match (f.line, f.column) {
         (Some(l), Some(c)) => writeln!(s, "{mark} {file}:{l}:{c}: {}", f.message),
@@ -182,8 +281,19 @@ fn line(s: &mut String, style: &Style, cells: &[&str]) {
     let _ = writeln!(s, "{}", cells.join(if style.tty { " " } else { "\t" }));
 }
 
-fn value_text(key: &str, value: &Value) -> String {
+/// The value column for people; `relays`: the relays that `"discovered"` gives now.
+fn value_text(key: &str, value: &Value, relays: u64) -> String {
     match (key, value) {
+        ("collect.relays", Value::String(d)) => {
+            format!("{d} → {} relays of the seed list", thousands(relays))
+        }
+        ("collect.kinds.encrypted", Value::String(level)) => {
+            format!("{level} → {}", kinds::runs(kinds::ENCRYPTED))
+        }
+        ("ephemeral kinds", Value::String(level)) => format!("{level} → 20000-29999 unless named"),
+        ("census.canary", Value::Array(list)) if list.is_empty() => {
+            "[]: a pool of 9 active relays, 3 per probe".to_owned()
+        }
         ("collect.relays", Value::Array(list)) => {
             let urls: Vec<String> = list.iter().map(bare).collect();
             format!("{}: {}", plural(urls.len(), "relay"), urls.join(", "))
@@ -222,6 +332,12 @@ fn free(t: &Threshold) -> String {
         Threshold::Bytes(b) => format!("{} GB", gb(*b)),
         Threshold::Percent(p) => format!("{p:.2}% of the volume"),
     }
+}
+
+/// GB with one decimal.
+fn gb1(bytes: u64) -> String {
+    let tenths = (bytes + 50_000_000) / 100_000_000;
+    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// Bytes as whole MB (10^6 B), rounded.

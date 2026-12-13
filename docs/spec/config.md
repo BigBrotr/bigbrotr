@@ -803,7 +803,7 @@ collect.auth                   off                                              
 census.publish.enabled         false                                              default
 rank.seeds                     none: no ranking                                   default
 rank.publish.enabled           false                                              default
-resources.memory               11GB                                               bigbrotr.toml:43
+resources.memory               11GB                                               bigbrotr.toml:44
 resources.connections          2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
 resources.disk_free_min        10 GB                                              computed: auto, the 10 GB floor (no partition yet)
 resources.bandwidth            5MB/s                                              default

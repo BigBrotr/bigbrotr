@@ -6,7 +6,7 @@ use bigbrotr_store::StoreCmd;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::config::{self, Checked, Finding, Free, Setting};
+use crate::config::{self, Checked, Finding, Free, Relays, Setting, kinds};
 
 /// Every document type of the binary, by the name that `schema json` takes.
 pub(crate) fn documents() -> Vec<Document> {
@@ -50,8 +50,45 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) disk: Option<DiskPlan>,
     /// `null` when the file has an error.
     pub(crate) traffic: Option<TrafficPlan>,
+    /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
+    pub(crate) filters: Option<FilterPlan>,
+    /// The level of each kind of `--kind`, and the rule that decides it; empty without `--kind`.
+    pub(crate) kinds: Vec<KindLine>,
+    /// The `User-Agent` that relays see, and whether it names an operator contact.
+    pub(crate) relays_see: String,
+    /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
+    pub(crate) setup: Vec<String>,
     pub(crate) errors: Vec<Finding>,
     pub(crate) warnings: Vec<Finding>,
+    /// Facts that never change the exit code.
+    pub(crate) notes: Vec<String>,
+}
+
+/// One kind of `--kind` (docs/spec/config.md#filters).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct KindLine {
+    pub(crate) kind: u16,
+    /// `full`, `lean`, `meta` or `skip`.
+    pub(crate) level: String,
+    /// The rule that decides it, as the file writes it: `"7" = "meta"`, `ephemeral: skip unless named`.
+    pub(crate) rule: String,
+    /// `<file>:<line>` or `default`.
+    pub(crate) origin: String,
+    /// The NIP-01 class: `regular`, `replaceable`, `ephemeral`, `addressable` or `(none)`.
+    pub(crate) class: String,
+}
+
+/// The filters of docs/spec/config.md#filters.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct FilterPlan {
+    /// The kinds that live asks for; `null`: all kinds, the skipped ones dropped at admission.
+    pub(crate) live_kinds: Option<Vec<u16>>,
+    /// The kinds that history asks for; `null`: all kinds.
+    pub(crate) history_kinds: Option<Vec<u16>>,
+    /// Ephemeral kinds stored from live only: history never asks for them.
+    pub(crate) live_only: Vec<u16>,
+    pub(crate) live: String,
+    pub(crate) history: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -75,7 +112,13 @@ pub(crate) struct MemorySplit {
 /// What the collect share holds (docs/spec/flow.md#permits).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct CollectPlan {
+    /// `relays = "discovered"`: the relays of the seed list (and from v0.5 of discovery).
+    pub(crate) discovered: bool,
     pub(crate) relays: u64,
+    /// The memory that gives every relay a live socket and the full history pool (docs/spec/config.md#shares).
+    pub(crate) need_bytes: u64,
+    /// The `# date:` of the seed list whose rates the estimates read.
+    pub(crate) seeds_date: String,
     /// `live` + `history_pool`.
     pub(crate) sockets: u64,
     pub(crate) live: u64,
@@ -85,7 +128,7 @@ pub(crate) struct CollectPlan {
     pub(crate) history_floor: u64,
     pub(crate) socket_bytes: u64,
     pub(crate) message_pool_bytes: u64,
-    /// The events a day the dedupe map is sized for: an upper bound until the seed list ships (estimate).
+    /// The events a day the dedupe map is sized for, from the seed list (estimate).
     pub(crate) events_per_day: u64,
     pub(crate) dedupe_map_bytes: u64,
     pub(crate) working_memory_bytes: u64,
@@ -145,7 +188,45 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    pub(crate) fn new(file: String, checked: Checked, strict: bool) -> ConfigCheckDoc {
+    /// `asked`: the kinds of `--kind`; `setup`: the open gaps (`config::setup_gaps`).
+    pub(crate) fn new(
+        file: String,
+        checked: Checked,
+        strict: bool,
+        asked: &[u16],
+        setup: Vec<String>,
+    ) -> ConfigCheckDoc {
+        let name = std::path::Path::new(&file)
+            .file_name()
+            .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
+        let kinds: Vec<KindLine> = checked
+            .valid
+            .as_ref()
+            .map(|(c, _)| {
+                asked
+                    .iter()
+                    .map(|&k| {
+                        let d = c.kinds.decide(k);
+                        KindLine {
+                            kind: k,
+                            level: kinds::level_name(d.level).into(),
+                            rule: d.rule,
+                            origin: d
+                                .line
+                                .map_or_else(|| "default".into(), |l| format!("{name}:{l}")),
+                            class: kinds::class_name(bigbrotr_core::Kind(k).class()).into(),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let filters = checked.valid.as_ref().map(|(_, d)| FilterPlan {
+            live_kinds: d.filters.live.clone(),
+            history_kinds: d.filters.history.clone(),
+            live_only: d.filters.live_only.clone(),
+            live: d.filters.live_text(),
+            history: d.filters.history_text(),
+        });
         let plans = checked.valid.as_ref().map(|(c, d)| {
             let k = &d.collect;
             (
@@ -158,7 +239,10 @@ impl ConfigCheckDoc {
                     postgres_bytes: d.split.postgres,
                 },
                 CollectPlan {
-                    relays: u64::try_from(c.relays.len()).unwrap_or(u64::MAX),
+                    discovered: matches!(c.relays, Relays::Discovered),
+                    relays: d.load.relays,
+                    need_bytes: d.need,
+                    seeds_date: d.seeds_date.clone(),
                     sockets: k.sockets(),
                     live: k.live,
                     history_pool: k.history_pool,
@@ -186,7 +270,7 @@ impl ConfigCheckDoc {
                 TrafficPlan {
                     bandwidth_bytes_per_s: d.bandwidth,
                     transfer_per_month_bytes: d.transfer_per_month,
-                    live_month_bytes: d.live_month,
+                    live_month_bytes: d.load.live_month(),
                 },
             )
         });
@@ -203,8 +287,13 @@ impl ConfigCheckDoc {
             collect,
             disk,
             traffic,
+            filters,
+            kinds,
+            relays_see: config::relays_see(),
+            setup,
             errors: checked.errors,
             warnings: checked.warnings,
+            notes: checked.notes,
         }
     }
 

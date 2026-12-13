@@ -8,6 +8,8 @@ use std::process::{Command, Output};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
+mod common;
+
 /// Environment variables of one run.
 type Env<'a> = &'a [(&'a str, &'a str)];
 
@@ -19,7 +21,8 @@ fn bigbrotr(args: &[&str], env: &[(&str, &str)]) -> Output {
     cmd.args(args)
         .env_remove("BIGBROTR_CLICKHOUSE_URL")
         .env_remove("BIGBROTR_POSTGRES_URL")
-        .env_remove("BIGBROTR_CONFIG");
+        .env_remove("BIGBROTR_CONFIG")
+        .env("BIGBROTR_SEEDS", common::seeds(3_000_000));
     for (k, v) in env {
         cmd.env(k, v);
     }
