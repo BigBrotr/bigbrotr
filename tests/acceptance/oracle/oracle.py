@@ -41,7 +41,8 @@ prints counts and event ids only, never the bytes of an event; the raw events it
           a dormant relay included (see judge_relay for each reading of the rules). A row with no round (round 0: a
           transition of the user, a validation, an alias test; the closed list of docs/spec/data.md#relays) is taken
           as given, its state and health, and the rounds between and after such rows are computed again (judge_log);
-          a row with no round and any other reason (or a round outcome) is a difference. A relay with `checks` rows
+          a row with no round and any other reason (or a round outcome) is a difference, and so is a row of the run
+          whose round id is in no finished round. A relay with `checks` rows
           in [RUN_START, RUN_END) and no relay_state_log row at all (not `alias` or `blocked` in the registry: those
           are never judged by a round) is judged as a new relay (active, health unknown, no outcome) that wrote no
           row, so each row the rules make it write is a difference. It prints the relays and rounds judged.
@@ -929,7 +930,13 @@ def check_states(opt):
             "status": f[5], "reason": f[6], "http": int(f[7]), "retry": f[8] != "", "sockets": int(f[9]),
             "auth": f[10] == "1", "last_at": int(f[11])})
     judged, nrounds, given, fresh, changes, bad = 0, 0, 0, 0, {}, []
+    known = {r[0] for r in rounds_all}
     for relay, entries in sorted(log.items()):
+        # A row of the run whose round id is in no finished round: rounds are written when they finish, so it is a
+        # bogus round id; judge_log would drop it, so it counts as a difference here.
+        lost = [e for e in entries if e[6] != 0 and e[6] not in known and start <= e[0] <= horizon]
+        if lost:
+            bad.append((relay, [(e[6], e[2], e[3], e[4], e[5]) for e in lost], ["a row whose round is in no finished round"]))
         r = judge_log(rounds, earlier, entries, rows.get(relay, []), start, horizon, evidence.get(relay, (None, None)))
         if r is None:
             continue

@@ -25,6 +25,7 @@ f=$(report loadtest "--memory 6GB --relays seeds:20 --rows 1,3,4,7")
 m() { measure "$f" "$@"; }
 bw=$(jq -r '.setup.bandwidth_bytes_s // empty' "$f" | awk '/^[0-9.]+$/ { print $1 / 1e6 }')
 [ -n "$bw" ] || acc_fail "$f: setup.bandwidth_bytes_s is missing or not a number: row 3's history range is a share of the bandwidth of the 6GB bigbrotr.toml"
+check "$bw" ">" 0 "$f: setup.bandwidth_bytes_s in MB/s (0 is no limit: no range to judge row 3's history against)"
 # Row 0 after each step of row 1 and during rows 3, 4 and 7
 for s in 1 10; do
   check "$(m 0 missing step "$s")" == 0 "row 0 at step $s: missing"
@@ -53,6 +54,8 @@ check "$(m 4 sessions_not_ended_at_stop)" == 0 "row 4: live sessions not ended w
 check "$(m 4 resume_s)" "<" 30 "row 4: resume s"
 check "$(m 4 epochs_lost)" == 0 "row 4: confirmed epochs lost"
 check "$(m 7 volume_bytes)" == 8589934592 "row 7: the setup, bytes of the ClickHouse data volume (8 GiB)"
+check "$(m 7 history_guard_reached)" == 1 "row 7: free disk fell under the history guard (1)"
+check "$(m 7 collection_guard_reached)" == 1 "row 7: free disk fell under the collection guard (1)"
 check "$(m 7 credit_zero_ticks)" "<=" 2 "row 7: ticks to credit 0"
 check "$(m 7 live_held_at_guard)" == 0 "row 7: live subscriptions the guard did not close"
 check "$(m 7 inserts_rejected)" == 0 "row 7: rejected inserts"

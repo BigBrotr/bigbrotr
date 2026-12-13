@@ -224,6 +224,9 @@ echo "$items" | while read -r it; do
   # shellcheck disable=SC2086 # ITEM TABLE are two words
   c=$(change $it both) || acc_fail "cannot change the $it in the migrations and data.md"
   fails "$hash" "bigbrotr.${it#* } changed in the migrations and data.md ($c)" physical
+  # The physical pin and no other: a text that names logical or census too does not show which hash failed.
+  ! grep -Eiq "(^|[^[:alnum:]/])(logical|census)([^[:alnum:]/]|\$)" "$w/failure.txt" \
+    || acc_fail "with bigbrotr.${it#* } changed ($c), $hash fails, but its failure text names logical or census too (data.md#freeze)"
   restore
   echo "$ACC_NAME: bigbrotr.${it#* } ($c): $hash fails and names physical"
 done || exit 1

@@ -6,14 +6,16 @@
 # 1. with neither secrets/notify_url nor secrets/heartbeat_url, nothing leaves: for 10 minutes, collect stopped for
 #    the second half (status/1 must show RoleDown inside that half, so an alert really fired), tcpdump in the network
 #    namespace of maintain sees no TCP SYN (IPv4 or IPv6) and no UDP datagram to an address outside the project
-#    network, loopback, link-local and multicast addresses, and bb_jobs_heartbeat_sent_total of maintain stays 0;
+#    network, loopback, link-local and multicast addresses, and the receiver gets no request (both independent of
+#    the product's own counters);
 # 2. both files set (config env, docker compose up -d maintain): while the verdict is not `fail`, heartbeat_url gets
-#    one GET each 5 min: over 20 minutes, each interval between two GETs, and from the start of the 20 minutes to the
-#    first GET and from the last GET to their end, at most 300 s plus a margin of 30 s (3 ticks: maintain evaluates
-#    its rules at each 10 s tick, docs/spec/flow.md#alerts), each interval between two GETs at least 300 s less that
-#    margin, so 3 or 4 GETs; the verdict, sampled each minute of the 20 minutes, never says `fail` (a critical alert
+#    one request each 5 min (every method on the /heartbeat path counts; each must be a GET, deploy.md#monitoring):
+#    over 20 minutes, each interval between two requests, and from the start of the 20 minutes to the first request
+#    and from the last request to their end, at most 300 s plus a margin of 30 s (3 ticks: maintain evaluates its rules
+#    at each 10 s tick, docs/spec/flow.md#alerts), each interval between two requests at least 300 s less that
+#    margin, so 3 or 4 requests; the verdict, sampled each minute of the 20 minutes, never says `fail` (a critical alert
 #    in the window stops the heartbeat by design, so the window cannot be judged and the script says so);
-# 3. none in `fail`: collect stopped until status/1 says `fail` (RoleDown), then 10 minutes in `fail`: 0 GETs;
+# 3. none in `fail`: collect stopped until status/1 says `fail` (RoleDown), then 10 minutes in `fail`: 0 requests of any method on /heartbeat;
 # 4. none after `docker compose stop`: 10 minutes after it, 0 requests of any kind;
 # 5. notify_url gets `firing` and `resolved` for BackupLate, by a drill on this installation: after a backup the
 #    script sets `ended` of every `done` job row `backup` of the last 27 h 27 h back with its own SQL (maintain makes
@@ -55,7 +57,7 @@ class H(http.server.BaseHTTPRequestHandler):
         with open("/log/requests.tsv", "a") as f:
             f.write("%d\t%s\t%s\t%s\n" % (time.time(), self.command, self.path, body.replace("\n", " ")))
         self.send_response(200); self.end_headers()
-    do_GET = do_POST = do_HEAD = log
+    do_GET = do_POST = do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = log
     def log_message(self, *a): pass
 http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
 EOF
@@ -74,15 +76,6 @@ wait_verdict() {  # wait_verdict WANT|!WANT SECONDS
   done
   return 1
 }
-# maintain_metric NAME: the sum of the samples of NAME on the metrics port of maintain; `x` and exit 1 when the scrape
-# fails or the page has no sample of NAME, so a missed scrape never reads as 0.
-maintain_metric() {
-  ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(cd "$a" && docker compose ps -q maintain)" | awk '{ print $1 }')
-  page=$(curl -fsS --max-time 10 "http://$ip:9467/metrics" 2> /dev/null) || { echo x; return 1; }
-  printf '%s\n' "$page" | awk -v n="$1" '$1 == n || index($1, n "{") == 1 { seen = 1; s += $NF }
-    END { if (seen) printf "%.0f\n", s; else { print "x"; exit 1 } }'
-}
-
 # 1. Neither file set: nothing leaves.
 pid=$(docker inspect -f '{{.State.Pid}}' "$(cd "$a" && docker compose ps -q maintain)")
 # A new TCP connection (SYN without ACK; for IPv6 the TCP header right after the fixed header) or any UDP datagram.
@@ -102,12 +95,10 @@ wait "$dump" || true
 grep -q 'listening on' "$a/tcpdump.err" || { cat "$a/tcpdump.err" >&2; acc_fail "tcpdump did not listen in the network namespace of maintain"; }
 [ $rd = 1 ] || acc_fail "RoleDown did not fire in the 5 minutes with collect stopped: the capture tested no alert"
 if [ -s "$a/egress.txt" ]; then head -n 5 "$a/egress.txt" >&2; acc_fail "with neither alert target set, maintain opened a connection out of the host"; fi
-hb=$(maintain_metric bb_jobs_heartbeat_sent_total) || acc_fail "bb_jobs_heartbeat_sent_total of maintain cannot be read (scrape failed or no sample)"
-check "$hb" == 0 "with heartbeat_url not set, bb_jobs_heartbeat_sent_total of maintain"
 [ "$(count 0 9999999999 . .)" -eq 0 ] || acc_fail "the receiver got a request with neither target set"
 echo "$ACC_NAME: neither target set: no connection out of the host in 10 minutes, RoleDown included"
 
-# 2. Both set: one GET each 5 min while the verdict is not fail.
+# 2. Both set: one request (a GET) each 5 min while the verdict is not fail.
 (umask 077 && echo "http://sink:8080/notify" > "$a/secrets/notify_url" && echo "http://sink:8080/heartbeat" > "$a/secrets/heartbeat_url")
 bb "$a" config env > /dev/null || acc_fail "config env with the alert targets failed"
 { (cd "$a" && docker compose up -d --wait maintain > /dev/null 2>&1); } || acc_fail "docker compose up -d maintain failed"
@@ -119,13 +110,17 @@ while [ "$(date +%s)" -lt $((t0 + 1200)) ]; do
   sleep $(( t + 60 - $(date +%s) > 0 ? t + 60 - $(date +%s) : 0 ))
 done
 t1=$(date +%s)
-awk -F '\t' -v a="$t0" -v b="$t1" '$1 >= a && $1 < b && $2 == "GET" && $3 ~ /^\/heartbeat/ { print $1 }' "$a/requests.tsv" > "$a/heartbeats.txt"
+# Every request on the heartbeat path counts, whatever its method; each must also be a GET (docs/spec/deploy.md#monitoring).
+awk -F '\t' -v a="$t0" -v b="$t1" '$1 >= a && $1 < b && $3 ~ /^\/heartbeat/ { print $1 "\t" $2 }' "$a/requests.tsv" > "$a/heartbeats.tsv"
+cut -f1 "$a/heartbeats.tsv" > "$a/heartbeats.txt"
 n=$(wc -l < "$a/heartbeats.txt")
-echo "$ACC_NAME: heartbeat GETs in 20 minutes not in fail: $n"
+echo "$ACC_NAME: heartbeat requests in 20 minutes not in fail: $n"
+other=$(awk -F '\t' '$2 != "GET"' "$a/heartbeats.tsv" | wc -l)
+[ "$other" -eq 0 ] || acc_fail "heartbeat_url got $other requests that are not GET in the 20 minutes"
 [ "$n" -ge 3 ] || acc_fail "heartbeat_url got $n requests in 20 minutes (want one each 5 min)"
-awk -v a="$t0" -v b="$t1" 'NR == 1 && $1 - a > 330 { printf "first GET %d s after the start\n", $1 - a; bad = 1 }
+awk -v a="$t0" -v b="$t1" 'NR == 1 && $1 - a > 330 { printf "first request %d s after the start\n", $1 - a; bad = 1 }
   NR > 1 { d = $1 - p; if (d < 270 || d > 330) { printf "interval %d s\n", d; bad = 1 } } { p = $1 }
-  END { if (b - p > 330) { printf "last GET %d s before the end\n", b - p; bad = 1 }; exit bad }' "$a/heartbeats.txt" >&2 \
+  END { if (b - p > 330) { printf "last request %d s before the end\n", b - p; bad = 1 }; exit bad }' "$a/heartbeats.txt" >&2 \
   || acc_fail "the heartbeat interval is not 5 min"
 
 # 3. None in fail.
@@ -133,9 +128,9 @@ awk -v a="$t0" -v b="$t1" 'NR == 1 && $1 - a > 330 { printf "first GET %d s afte
 wait_verdict fail 180 || acc_fail "the verdict did not turn fail with collect stopped (RoleDown)"
 f0=$(date +%s); sleep 600; f1=$(date +%s)
 [ "$(verdict)" = fail ] || acc_fail "the verdict left fail during the 10 minutes with collect stopped"
-n=$(count "$f0" "$f1" GET '^/heartbeat')
-[ "$n" -eq 0 ] || acc_fail "heartbeat_url got $n requests while the verdict was fail"
-echo "$ACC_NAME: 0 heartbeat GETs in 10 minutes in fail"
+n=$(count "$f0" "$f1" . '^/heartbeat')
+[ "$n" -eq 0 ] || acc_fail "heartbeat_url got $n requests (any method) while the verdict was fail"
+echo "$ACC_NAME: 0 heartbeat requests in 10 minutes in fail"
 (cd "$a" && docker compose start collect > /dev/null 2>&1)
 wait_verdict '!fail' 300 || acc_fail "the verdict stays fail after collect started again"
 
@@ -173,10 +168,11 @@ while :; do
   k=$((k + 1)); [ "$k" -lt 3 ] || acc_fail "after 3 passes the newest done backup job row still ended less than 26 h ago"
 done
 echo "$ACC_NAME: $(grep -c . "$a/drill.rows") done backup job rows set 27 h back; the newest ended more than 26 h ago"
-notified() {  # notified TYPE SECONDS: the first bigbrotr.notify/1 body of BackupLate with that type, within SECONDS
+notified() {  # notified TYPE SECONDS [SINCE]: the first bigbrotr.notify/1 body of BackupLate with that type, received at
+  # or after SINCE (Unix s, default 0), within SECONDS
   end=$(($(date +%s) + $2))
   while [ "$(date +%s)" -lt "$end" ]; do
-    b=$(awk -F '\t' '$2 == "POST" && $3 ~ /^\/notify/ { print $4 }' "$a/requests.tsv" \
+    b=$(awk -F '\t' -v s="${3:-0}" '$1 >= s && $2 == "POST" && $3 ~ /^\/notify/ { print $4 }' "$a/requests.tsv" \
       | jq -c --arg t "$1" 'select(.format == "bigbrotr.notify/1" and .alert == "BackupLate" and .type == $t)' 2> /dev/null | head -n 1)
     [ -n "$b" ] && { echo "$b"; return 0; }
     sleep 15
@@ -187,7 +183,8 @@ fired=$(notified firing 600) || acc_fail "notify_url got no firing BackupLate wi
 echo "$fired" | jq -e '(.verdict | IN("warn", "fail")) and (.instance | length) > 0 and (.bigbrotr | length) > 0
   and (.since | length) > 0 and (.value | length) > 0 and (.fix | length) > 0 and (.doc | length) > 0' > /dev/null \
   || acc_fail "the firing BackupLate body is not a full bigbrotr.notify/1 document"
+back=$(date +%s)
 restore_rows || acc_fail "the drill could not put the backup job rows back"
 trap cleanup EXIT
-notified resolved 600 > /dev/null || acc_fail "notify_url got no resolved BackupLate within 10 min of the backup rows put back"
+notified resolved 600 "$back" > /dev/null || acc_fail "notify_url got no resolved BackupLate within 10 min of the backup rows put back"
 echo "$ACC_NAME: notify_url got firing and resolved for BackupLate"

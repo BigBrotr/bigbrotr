@@ -41,8 +41,8 @@
 #   gives for the ClickHouse data folder (BIGBROTR_DATA/clickhouse) are above the larger of status/1
 #   `disk.history_stop_bytes` and the guard that the script computes by the rule of docs/spec/flow.md#disk: 5/3 x
 #   `disk_free_min` of `[resources]` in STAGING/bigbrotr.toml; "auto" (also when the key is absent) = max(10 GB,
-#   1.2 x the largest partition of a record table: its own SQL on system.parts in each sample, the bytes on disk of
-#   the active parts of each partition of each table of `bigbrotr` with storage policy `record`); a size
+#   1.2 x the largest partition of a record table: its own SQL on system.parts in each sample, the query of
+#   docs/spec/data.md#partitions, the bytes on disk of the active parts of each partition of events and sightings); a size
 #   (docs/spec/config.md#resources units, GB = 10^9) as written; a percent of the size of the volume (`df`); "0" (no
 #   limit) gives 0. A sample with no value it needs fails;
 # - history at least 90% of `bandwidth` while work is left, else a stage named (docs/spec/flow.md#status), judged per
@@ -77,7 +77,8 @@
 #   docs/spec/census.md#life-cycle (oracle.py check-states): health, round outcome, and the state changes down-7d,
 #   refused-30d and the return of a dormant relay to active;
 # - new connections per relay and UTC clock hour from the `open` rows of `checks` (census and collect) at most 12,
-#   per host at most 60 (docs/spec/collect.md: the budget hours are UTC clock hours). The first and the last clock
+#   per host at most 60, every `open` row of the host (relay 0 too: host-level rows; docs/spec/collect.md: the budget
+#   hours are UTC clock hours). The first and the last clock
 #   hour of the run are cut by RUN_START and RUN_END. The first counts whole (its opens before RUN_START too) when the
 #   collect and census containers of RUN_START started before it began; the last counts whole (its opens after RUN_END
 #   too) when the hour has ended and collect and census are still the containers of RUN_START, not restarted. Else
@@ -141,11 +142,11 @@ ch_size() {
   case $d in /*) ;; *) d="$STAGING/${d#./}" ;; esac
   df -B1 --output=size "$d/clickhouse" | tail -n 1 | tr -d ' '
 }
-# largest_part: the bytes on disk of the largest partition of a record table (docs/spec/flow.md#disk).
+# largest_part: the bytes on disk of the largest record partition, by the query of docs/spec/data.md#partitions that
+# docs/spec/flow.md#disk names (the tables events and sightings).
 largest_part() {
   ch "$STAGING" "SELECT max(b) FROM (SELECT table, partition_id, sum(bytes_on_disk) AS b FROM system.parts
-    WHERE database = 'bigbrotr' AND active
-      AND table IN (SELECT name FROM system.tables WHERE database = 'bigbrotr' AND storage_policy = 'record')
+    WHERE database = 'bigbrotr' AND active AND table IN ('events', 'sightings')
     GROUP BY table, partition_id)"
 }
 # mark SERVICE: "<service> <container> <StartedAt, Unix s> <RestartCount>" of a staging service, or nothing.
@@ -444,7 +445,7 @@ ch "$STAGING" "SELECT 'relay', toString(relay), toString(toStartOfHour(at, 'UTC'
     WHERE type = 'open' AND relay != 0 AND at >= $lo AND at < $hi GROUP BY relay, toStartOfHour(at, 'UTC') HAVING count() > 12
   UNION ALL
   SELECT 'host', toString(host), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND relay != 0 AND at >= $lo AND at < $hi GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
+    WHERE type = 'open' AND at >= $lo AND at < $hi GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
   > "$RUN_LOG/connections-over.tsv" || acc_fail "the open rows of checks cannot be read"
 if [ -s "$RUN_LOG/connections-over.tsv" ]; then
   head -n 20 "$RUN_LOG/connections-over.tsv"; acc_fail "new connections in an hour over 12 for a relay or over 60 for a host"
