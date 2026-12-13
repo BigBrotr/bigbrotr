@@ -7,7 +7,8 @@
 #   sh tests/acceptance/v1.0-upgrade-busy.sh         the check, at least 24 h (86,400 s) after RUN_START
 # The check:
 # 1. `upgrade --from` the candidate build (CI artefact `candidate` of the commit under test, its image pinned by
-#    digest) takes the pre-upgrade backup and writes compose.yaml; then `config env`;
+#    digest) takes the pre-upgrade backup and writes compose.yaml; then `config env`; then `docker compose pull` of the
+#    new compose.yaml, so the later `docker compose up -d` does not spend the base copy on a pull;
 # 2. the script sets `chain_bad` in `backup_proof` for each partition of `events` (the active partitions of
 #    system.parts) with its own SQL, so the next backup copies bases (docs/spec/deploy.md#backup);
 # 3. `backup run` starts in the running maintain container of v0.10 (its image entrypoint, the binary, by the absolute
@@ -17,14 +18,16 @@
 # 4. one `docker compose up -d`, while that base copy runs:
 #    - `docker compose up -d` exits 0;
 #    - the migrations apply in this one `docker compose up -d`: the migrate container that it started (not one of
-#      before it: another container id, started after the command began) exits 0 (an exit 1, migrate gave up after its
+#      before it: another container id, started after the command began) exits 0, and the base copy still ran when it
+#      started: the end of that BACKUP query in system.query_log (QueryFinish or an exception,
+#      event_time_microseconds) is at or after the StartedAt of that migrate container (an exit 1, migrate gave up after its
 #      wait, fails the row), and the ledger of each engine equals the migration files of the commit under test
 #      (`ledger_equal`, docs/spec/data.md#migrations);
 #    - collect resumes within 300 s (start value) of the `docker compose up -d`: the collect container is a new one,
 #      and a sighting is first seen after its StartedAt (the old collect flushes its last epoch when it stops, so a
 #      sighting after the command alone is no proof);
-#    - the next backup (`backup run`) and `backup verify` exit 0: the script takes the id of that backup from
-#      `backup list --json` (the newest id after the upgrade) and proves every partition of it
+#    - the next backup (`backup run --json`) and `backup verify` exit 0: the script takes the id of that backup from
+#      bigbrotr.backup.run/1 (docs/spec/api.md) and proves every partition of it
 #      (`backup verify <id> --all`, docs/spec/cli.md#backup), so the chain after the upgrade is proven.
 # Tools: docker, docker compose, gh, git, jq, sha256sum, python3.
 set -eu
@@ -68,15 +71,21 @@ started_ms() {  # started_ms CONTAINER: its State.StartedAt in Unix ms
 print(int(d.datetime.strptime(b, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=d.timezone.utc).timestamp() * 1000) + int(f) // 1000)' \
     "$(docker inspect -f '{{.State.StartedAt}}' "$1")"
 }
-migrated() {  # the exit code of the migrate container that the `docker compose up -d` at $up started (at most 600 s)
+new_migrate() {  # the migrate container that the `docker compose up -d` at $up started: not one of before, started after
+  for c in $(docker compose ps -a -q migrate); do
+    case " $old_migrate " in *" $c "*) continue ;; esac
+    [ "$(started_ms "$c")" -ge "$up" ] || continue
+    echo "$c"; return 0
+  done
+}
+migrated() {  # the exit code of that migrate container (at most 600 s)
   i=0
   while [ $i -lt 120 ]; do
-    for c in $(docker compose ps -a -q migrate); do
-      case " $old_migrate " in *" $c "*) continue ;; esac
-      [ "$(started_ms "$c")" -ge "$up" ] || continue
+    c=$(new_migrate)
+    if [ -n "$c" ]; then
       s=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$c" 2> /dev/null || true)
       case "$s" in exited*) echo "${s#exited }"; return 0 ;; esac
-    done
+    fi
     i=$((i + 1)); sleep 5
   done
   echo "not started or still running after 600 s"
@@ -88,6 +97,7 @@ maintain=$(docker compose ps -q maintain)
 rm -rf next && mkdir next && cp "$CANDIDATE/compose.yaml" "$CANDIDATE/SHA256SUMS" next/
 ./bigbrotr upgrade --from next > upgrade.out 2>&1 || { tail -n 20 upgrade.out >&2; acc_fail "upgrade --from exited non-zero"; }
 ./bigbrotr config env > config-env.out 2>&1 || { tail -n 20 config-env.out >&2; acc_fail "config env after the upgrade failed"; }
+docker compose pull --quiet > pull.out 2>&1 || { tail -n 20 pull.out >&2; acc_fail "docker compose pull of the new compose.yaml failed"; }
 
 # 2. chain_bad for each partition of events, so the next backup copies bases.
 parts=$(ch "$a" "SELECT DISTINCT partition_id FROM system.parts WHERE database = 'bigbrotr' AND table = 'events' AND active ORDER BY 1")
@@ -109,14 +119,14 @@ ep=$(docker inspect -f '{{if .Config.Entrypoint}}{{index .Config.Entrypoint 0}}{
 [ -n "$ep" ] || acc_fail "the maintain container of $PREV_TAG has no entrypoint: cannot run backup run in it"
 docker exec "$maintain" "$ep" backup run > busy-backup.out 2>&1 &
 busy=$!
-base=0; i=0
+qid=""; i=0
 while [ $i -lt 600 ] && kill -0 "$busy" 2> /dev/null; do
-  base=$(ch "$a" "SELECT count() FROM system.processes WHERE query ILIKE 'BACKUP TABLE%' AND query NOT ILIKE '%base_backup%'")
-  [ "$base" -gt 0 ] && break
+  qid=$(ch "$a" "SELECT query_id FROM system.processes WHERE query ILIKE 'BACKUP TABLE%' AND query NOT ILIKE '%base_backup%' LIMIT 1")
+  [ -n "$qid" ] && break
   i=$((i + 1)); sleep 1
 done
-[ "$base" -gt 0 ] || acc_fail "backup run copied no base while it ran: the row needs an upgrade while a base is copied"
-echo "$ACC_NAME: backup run copies a base; docker compose up -d now"
+[ -n "$qid" ] || acc_fail "backup run copied no base while it ran: the row needs an upgrade while a base is copied"
+echo "$ACC_NAME: backup run copies a base (query $qid); docker compose up -d now"
 
 # 4. One docker compose up -d.
 old_migrate=$(docker compose ps -a -q migrate | tr '\n' ' ')
@@ -126,6 +136,7 @@ code=0; docker compose up -d > up.out 2>&1 || code=$?
 m=$(migrated)
 [ "$m" = 0 ] || { tail -n 20 up.out >&2; acc_fail "migrate exited $m in the one docker compose up -d: it gave up, so the row fails"; }
 [ "$code" = 0 ] || { tail -n 20 up.out >&2; acc_fail "docker compose up -d exited $code"; }
+mig=$(new_migrate); mig_ms=$(started_ms "$mig")
 ledger_equal "$a"
 echo "$ACC_NAME: the migrations applied in one docker compose up -d"
 collect=$(docker compose ps -q collect)
@@ -140,9 +151,17 @@ done
 [ "$resumed" -gt 0 ] || acc_fail "the new collect wrote no sighting within $RESUME_S s of the docker compose up -d"
 echo "$ACC_NAME: collect resumed after $((resumed / 1000)) s (at most $RESUME_S s)"
 wait "$busy" 2> /dev/null || true
-before=$(./bigbrotr backup list --json | jq -r '[.items[].id] | sort | last // ""') || acc_fail "backup list --json failed"
-./bigbrotr backup run > backup-next.out 2>&1 || { tail -n 20 backup-next.out >&2; acc_fail "the next backup run exited non-zero"; }
-next=$(./bigbrotr backup list --json | jq -r '[.items[].id] | sort | last // ""') || acc_fail "backup list --json failed"
-{ [ -n "$next" ] && [ "$next" != "$before" ]; } || acc_fail "backup list names no new backup after the next backup run (newest '$next')"
+# The base copy ran when the new migrate started: its BACKUP query ended at or after that start.
+ch "$a" "SYSTEM FLUSH LOGS" > /dev/null || acc_fail "SYSTEM FLUSH LOGS failed"
+qend=$(ch "$a" "SELECT count(), toUnixTimestamp64Milli(max(event_time_microseconds)) FROM system.query_log
+                WHERE query_id = '$qid' AND type IN ('QueryFinish', 'ExceptionWhileProcessing')") \
+  || acc_fail "system.query_log cannot be read"
+qn=$(printf '%s\n' "$qend" | cut -f 1); qe=$(printf '%s\n' "$qend" | cut -f 2)
+[ "${qn:-0}" -gt 0 ] || acc_fail "system.query_log has no end of the base BACKUP query $qid"
+[ "$qe" -ge "$mig_ms" ] || acc_fail "the base copy ended before migrate started: not an upgrade during a backup (BACKUP end $qe ms, migrate start $mig_ms ms)"
+echo "$ACC_NAME: the base copy ended $((qe - mig_ms)) ms after the new migrate started"
+./bigbrotr backup run --json > backup-next.json 2> backup-next.err || { tail -n 20 backup-next.err >&2; acc_fail "the next backup run exited non-zero"; }
+next=$(jq -r 'select(.format == "bigbrotr.backup.run/1") | .id // empty' backup-next.json 2> /dev/null) || next=""
+[ -n "$next" ] || acc_fail "the next backup run --json printed no bigbrotr.backup.run/1 with an id"
 ./bigbrotr backup verify "$next" --all > verify.out 2>&1 || { tail -n 20 verify.out >&2; acc_fail "backup verify $next --all exited non-zero"; }
 echo "$ACC_NAME: migrations in one docker compose up -d, collect resumed, the next backup and backup verify exit 0"

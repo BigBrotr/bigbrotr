@@ -39,6 +39,9 @@
 # - copies resolved in RAM >= 99% and repeated bodies <= 1% (status/1 `ingest`) in every sample, one each minute from
 #   RUN_START to the end of the run;
 # - oom_kill 0 for collect and clickhouse (no_oom); no InsertRejected (no_insert_rejected);
+#   Note: `docker events --since RUN_START` replays only the recent events that the daemon keeps in memory (moby keeps
+#   256), so over a long run the docker `oom` events clause of no_oom covers only about the last hour; the cgroup
+#   oom_kill count, the same container and the same RestartCount still catch every OOM kill;
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3, and mean of day 7 <= 1.1 x mean of day 2;
 # - the live oracle on 5 relays for the last 24 h as v0.1 row 2: its log started at or after RUN_START + 6 days, ran
 #   >= 86340 s, 0 missing, 0 found only by another method, covered >= 90%;
@@ -780,6 +783,8 @@ def judge(rid, raw_checks, raw_log):
         differ = v["state"] != lg["state"] or v["health"] != lg["health"] or (lg["out"] != "-" and v["out"] != lg["out"])
         if v["synced"] and f >= start and lg["state"] in ("active", "dormant") and st == "ok":
             judged += 1
+            if differ and border:
+                BORDER[0] += 1   # within NEAR of the 7-day or 30-day limit: not counted, but printed
             if differ and not border:
                 bad += 1
                 if bad <= 3:
@@ -793,6 +798,7 @@ def judge(rid, raw_checks, raw_log):
     return bad, judged
 logs = dict(grouped(sys.argv[5]))
 total_bad = total = 0
+BORDER = [0]
 seen = set()
 for rid, ck in grouped(sys.argv[4]):
     seen.add(rid)
@@ -803,6 +809,7 @@ for rid, lg_rows in logs.items():
         b, n = judge(rid, [], lg_rows)
         total_bad += b; total += n
 print("relay_state_log against the state computed again from checks and rounds: %d of %d relay rounds differ" % (total_bad, total))
+print("  border rounds: %d relay rounds differ within %d s of the 7-day or 30-day limit and are not counted" % (BORDER[0], NEAR // 1000))
 sys.exit(1 if total_bad or not total else 0)
 EOF
 

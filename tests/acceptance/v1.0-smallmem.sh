@@ -21,6 +21,9 @@
 #   wrote the list; docs/spec/config.md#which-relays), in their order, compared lower case with no trailing slash;
 # - oom_kill 0 for every service that ran at RUN_START (no_oom: cgroup memory.events, docker `oom` events, the same
 #   container and RestartCount as at RUN_START);
+#   Note: `docker events --since RUN_START` replays only the recent events that the daemon keeps in memory (moby keeps
+#   256), so over a long run the docker `oom` events clause of no_oom covers only about the last hour; the cgroup
+#   oom_kill count, the same container and the same RestartCount still catch every OOM kill;
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (start value; hours 1 and 2 are the warm-up),
 #   over samples that cover the 72 h;
 # - every invariant of doctor/1 is 0, from `doctor --full --json` (it sweeps every partition again; plain doctor reads

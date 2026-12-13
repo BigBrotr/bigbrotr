@@ -30,6 +30,9 @@
 #   RUN_START to the end of the run;
 # - oom_kill 0 for collect and clickhouse (no_oom: cgroup memory.events, docker `oom` events, the same container and
 #   RestartCount as at RUN_START);
+#   Note: `docker events --since RUN_START` replays only the recent events that the daemon keeps in memory (moby keeps
+#   256), so over a long run the docker `oom` events clause of no_oom covers only about the last hour; the cgroup
+#   oom_kill count, the same container and the same RestartCount still catch every OOM kill;
 # - collector memory: mean of the last hour <= 1.1 x mean of hour 3 (hours 1 and 2 are the warm-up);
 # - the live oracle of the sampled hour as v0.1 row 2: its log started at or after RUN_START; each relay it listened to
 #   (the first 4 of config/tracer-relays.txt) is in the [collect] relays list; 0 missing, 0 found only by another

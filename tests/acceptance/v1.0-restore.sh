@@ -2,8 +2,14 @@
 # v1.0 exit, row 9 of docs/EXIT.md#v1.0: the restore drill at size. Backup, verify and restore of the 7-day record of
 # staging (after the 7-day run of row 2, run folder /work/staging/run7d) on an empty host with new engine passwords, by
 # the steps of docs/spec/deploy.md#restore ("On a new host"). Pass values, as v0.3 row 5:
-# - `backup verify` exit 0: the script takes a backup of staging (`backup run --tag drill-<time>`) and proves every
-#   partition of it (`backup verify <id> --all`, docs/spec/cli.md#backup);
+# - `backup verify` exit 0: the script takes a backup of staging (`backup run --tag drill-<time> --json`, its id from
+#   bigbrotr.backup.run/1, docs/spec/api.md) and proves every partition of it (`backup verify <id> --all`,
+#   docs/spec/cli.md#backup);
+# - BACKUP.json is complete: it names every active partition (`partition` is the partition_id, `all` with no
+#   PARTITION BY) of every bigbrotr table of staging, listed before the backup, less the tables a backup does not copy
+#   (the locators `id_index`, `tags`, `by_time`, `by_author`, `by_arrival`, and `relay_latest`, `relay_health_day`,
+#   `derived_state`: neither record nor statistics tables, docs/spec/deploy.md#backup), and every PostgreSQL table of
+#   the user schemas;
 # - `restore --json` exits 0 and prints bigbrotr.restore/1 with `orphans_removed` (docs/spec/cli.md#backup);
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
 #   restored rows (count() of that partition, before any role starts); the ClickHouse identity copies `relays` and
@@ -11,23 +17,23 @@
 #   those of `events` less `orphans_removed`; each PostgreSQL table of `postgres[]` other than `cursor` and `relay`
 #   equals its `rows`, `relay` holds at least its `rows`, and `cursor` is not compared (restore's reconcile rebuilds
 #   `cursor` from the sessions and copies missing relays; v0.3 row 5);
-# - the rows that the merges of the new install collapsed since the start of the restore are added back, from its
-#   system.part_log (MergeParts: read_rows less rows, per table and partition), so a merge of restored parts is not a
-#   loss (v0.3 row 5). The script stops the merges (SYSTEM STOP MERGES) before the restore and again after it
-#   (quiesce of lib.sh), before the counts; the first stop holds only for tables that exist then (measured on
-#   26.8.59.11, see v0.3-restore.sh), and restore creates them, so merges run while it restores. `events`: restore
-#   hides the orphans with a lightweight DELETE (docs/spec/data.md, "After a restore"). A hidden row stays on disk
-#   until a merge drops it, and read_rows of that merge counts it. So per `events` partition the restored rows on
-#   disk (count() SETTINGS apply_deleted_mask = 0) plus read_rows less rows of every merge since the start of the
-#   restore, before and after the DELETE, equal `tables[].rows`: the hidden rows on disk and the hidden rows that
-#   merges dropped together are `orphans_removed`. Measured on 26.8.59.11 (ReplacingMergeTree, 3 partitions, 6
-#   parts, a merge before and one after a lightweight DELETE of 240 rows): the equation holds in every partition, and
-#   fails in the one partition whose rows are lost, while the merges of the other partitions collapsed more rows
-#   than it held. Then over the table, as checks of `orphans_removed` (visible: count(), physical: with
-#   apply_deleted_mask = 0, merged: the rows of the merges): removed >= physical - visible, and
-#   visible + merged >= want - removed. The equation needs a backup with no hidden row (count() at backup time counts
-#   only visible rows, the backup copies hidden ones too), so staging must have no active part with a lightweight
-#   delete before and after the backup (a 7-day run prunes nothing);
+# - no merge changes the counts: before the restore the script stops the merges on every volume of the new install
+#   (`SYSTEM STOP MERGES ON VOLUME <policy>.<volume>` for each row of system.storage_policies). Measured on
+#   26.8.59.11: this stop holds also for the tables that restore creates after it, and a lightweight DELETE still runs
+#   under it (the plain table form `SYSTEM STOP MERGES <table>` blocks that DELETE). After the counts the script starts
+#   the merges on the same volumes. As a guard, the rows that merges collapsed since the start of the restore
+#   (system.part_log, MergeParts: read_rows less rows) are added back for the tables other than `events`; they should
+#   be 0;
+# - `events`, exact: restore hides the orphans with a lightweight DELETE (docs/spec/data.md, "After a restore"), and a
+#   hidden row stays on disk while no merge runs. So per `events` partition the rows on disk (count() SETTINGS
+#   apply_deleted_mask = 0) equal `tables[].rows`, and no merge of that partition is in system.part_log since the start
+#   of the restore; over the table, the hidden rows (on disk less visible) equal `orphans_removed`. The independent
+#   check of the same rule of data.md: 0 visible events with `ins` at or after the cut (the UTC day of the backup id)
+#   and no restored sighting with `ins` at or after the cut, and every hidden row matches that rule (read with
+#   apply_deleted_mask = 0). data.md applies the rule only to days with provenance `all`, so the script needs
+#   provenance `all` from the cut on (restored config_log). The equation needs a backup with no hidden row (count() at
+#   backup time counts only visible rows, the backup copies hidden ones too), so staging must have no active part with
+#   a lightweight delete before and after the backup (a 7-day run prunes nothing);
 # - `doctor` exit 0 on the restored install;
 # - the record is the 7-day record: staging's oldest sighting (src 0) is from RUN_START of the 7-day run or before;
 # - collect fetches the gap: the restored install's record holds sightings (src 0) of events whose created_at lies
@@ -95,11 +101,22 @@ masked() {  # the active parts of staging with a lightweight delete: their hidde
   [ "$n" = 0 ] || fail "staging has $n active parts with a lightweight delete $1 ($(ch "$STAGING" "SELECT arrayStringConcat(groupUniqArray(10)(concat(table, ' ', partition_id)), ', ') FROM system.parts WHERE database = 'bigbrotr' AND active AND has_lightweight_delete")): count() of BACKUP.json leaves their hidden rows out and the backup copies them, so the restored rows cannot be compared; let maintain compact them, then run again"
 }
 masked "before the backup"
+# What the backup must hold (docs/spec/deploy.md#backup): every active partition of every bigbrotr table on staging,
+# less the tables a backup does not copy (the locators, and the derived tables that are neither record nor
+# statistics), and every PostgreSQL table of the user schemas. Listed before the backup: a 7-day run prunes nothing.
+NOT_COPIED="'id_index', 'tags', 'by_time', 'by_author', 'by_arrival', 'relay_latest', 'relay_health_day', 'derived_state'"
+mkdir -p "$ACC_WORK"
+need_parts="$ACC_WORK/restore-v1.0.need-parts"; need_pg="$ACC_WORK/restore-v1.0.need-pg"
+ch "$STAGING" "SELECT DISTINCT table, partition_id FROM system.parts WHERE database = 'bigbrotr' AND active
+               AND table NOT IN ($NOT_COPIED) ORDER BY 1, 2 FORMAT TSV" > "$need_parts" \
+  || fail "the active partitions of staging cannot be listed"
+grep -q . "$need_parts" || fail "staging has no active partition"
+pg "$STAGING" "SELECT relname FROM pg_stat_user_tables ORDER BY 1" > "$need_pg" || fail "the PostgreSQL tables of staging cannot be listed"
 tag="drill-$(date -u +%Y%m%dT%H%M)"
-sbb backup run --tag "$tag" || fail "backup run on staging failed"
+run_out=$(sbb backup run --tag "$tag" --json) || fail "backup run on staging failed"
 masked "after the backup"
-id=$(sbb backup list --json | jq -r --arg t "$tag" '[.items[] | select(.tag == $t)] | last | .id // empty')
-[ -n "$id" ] || fail "backup list names no backup with the tag $tag"
+id=$(printf '%s\n' "$run_out" | jq -r 'select(.format == "bigbrotr.backup.run/1") | .id // empty' 2> /dev/null) || id=""
+[ -n "$id" ] || fail "backup run --json printed no bigbrotr.backup.run/1 with an id"
 code=0; sbb backup verify "$id" --all || code=$?
 [ "$code" = 0 ] || fail "backup verify $id --all exited $code, not 0"
 echo "$id" > "$RUN_LOG/restore-backup.id"
@@ -107,6 +124,11 @@ manifest="$root/backups/$id/BACKUP.json"
 jq -e '.format == "bigbrotr.backup/1"' "$manifest" > /dev/null 2>&1 || fail "no bigbrotr.backup/1 manifest at $manifest"
 jq -e '(.tables | length) > 0 and ([.tables[].table] | index("events")) != null and (.postgres | length) > 0' "$manifest" > /dev/null \
   || fail "BACKUP.json names no partition of events, or no PostgreSQL table"
+# Each partition (its partition_id, `all` with no PARTITION BY) and each PostgreSQL table must be in BACKUP.json.
+miss=$(jq -r '.tables[] | "\(.table)\t\(.partition)"' "$manifest" | awk -F '\t' 'NR == FNR { m[$0] = 1; next } !($0 in m)' - "$need_parts" | head -n 5 | tr '\t\n' ' ;')
+[ -z "$miss" ] || fail "BACKUP.json leaves out active partitions of staging (table partition): $miss"
+miss=$(jq -r '.postgres[].table' "$manifest" | awk 'NR == FNR { m[$0] = 1; next } !($0 in m)' - "$need_pg" | head -n 5 | tr '\n' ' ')
+[ -z "$miss" ] || fail "BACKUP.json leaves out PostgreSQL tables of staging: $miss"
 cut=$(echo "$id" | sed 's/^\(....-..-..\)T\(..\)\(..\)Z$/\1 \2:\3Z/')
 cut_s=$(date -u -d "$cut" +%s) || fail "the backup id $id is not a UTC time to the minute"
 
@@ -128,7 +150,13 @@ sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=$target|" .env
 ./bigbrotr config env > config-env.log 2>&1 || { tail -n 20 config-env.log >&2; fail "config env failed"; }
 docker compose up -d --wait clickhouse postgres > /dev/null 2>&1 || fail "the engines of the new install do not start"
 ./bigbrotr restore --list | grep -q -F "$id" || fail "restore --list does not name the backup $id"
-ch "$dir" "SYSTEM STOP MERGES" > /dev/null || fail "SYSTEM STOP MERGES on the new install failed"
+# The merges stop on every volume, so they stay stopped for the tables that restore creates.
+vols=$(ch "$dir" "SELECT DISTINCT concat(policy_name, '.', volume_name) FROM system.storage_policies ORDER BY 1") \
+  || fail "system.storage_policies of the new install cannot be read"
+[ -n "$vols" ] || fail "the new install has no storage volume"
+for v in $vols; do
+  ch "$dir" "SYSTEM STOP MERGES ON VOLUME $v" > /dev/null || fail "SYSTEM STOP MERGES ON VOLUME $v on the new install failed"
+done
 rs_ms=$(python3 -c 'import time; print(int(time.time() * 1000))')
 code=0; ./bigbrotr restore "$id" --confirm="$id" --json > restore.json 2> restore.err || code=$?
 [ "$code" = 0 ] || { tail -n 20 restore.err >&2; fail "restore $id --json exited $code, not 0"; }
@@ -136,37 +164,40 @@ removed=$(jq -r 'select(.format == "bigbrotr.restore/1") | .orphans_removed // e
 echo "$removed" | grep -qxE '[0-9]+' || fail "restore --json printed no bigbrotr.restore/1 with orphans_removed"
 echo "$name: restore of $id removed $removed events without a restored sighting"
 
-# The merges since the start of the restore, then the counts against the manifest, per table and partition, before
-# any role starts.
-quiesce "$dir"
+# The counts against the manifest, per table and partition, before any role starts. The DELETE of restore ends first.
 i=0
 while [ "$(ch "$dir" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND NOT is_done")" != 0 ]; do
   i=$((i + 1)); [ $i -le 120 ] || fail "a mutation of the new install still runs after 600 s"
   sleep 5
 done
+quiesce "$dir"
 ch "$dir" "SYSTEM FLUSH LOGS" > /dev/null || fail "SYSTEM FLUSH LOGS on the new install failed"
 RS="fromUnixTimestamp64Milli(toInt64($rs_ms))"
 # One line per table and partition: "<table> <partition id> <rows that merges collapsed since the restore started>".
-ch "$dir" "SELECT table, partition_id, toInt64(sum(read_rows)) - toInt64(sum(rows)) FROM system.part_log
+ch "$dir" "SELECT table, partition_id, toInt64(sum(read_rows)) - toInt64(sum(rows)), count() FROM system.part_log
            WHERE database = 'bigbrotr' AND event_type = 'MergeParts' AND event_time_microseconds >= $RS
            GROUP BY table, partition_id FORMAT TSV" > merged.txt || fail "system.part_log of the new install cannot be read"
 # merged T P: the rows that merges collapsed in table T, partition P (every partition when P is empty).
 merged() { awk -F '\t' -v t="$1" -v p="$2" '$1 == t && (p == "" || $2 == p) { n += $3 } END { print n + 0 }' merged.txt; }
+# merges T P: the count of merges in table T, partition P.
+merges() { awk -F '\t' -v t="$1" -v p="$2" '$1 == t && (p == "" || $2 == p) { n += $4 } END { print n + 0 }' merged.txt; }
 jq -r '.tables[] | "\(.table) \(.partition) \(.rows)"' "$manifest" > manifest-rows.txt
-ev_want=0; ev_vis=0; ev_phys=0; ev_merged=0
+ev_want=0; ev_vis=0; ev_phys=0
 while read -r t p want; do
   if [ -n "$p" ]; then where="WHERE _partition_id = '$p'"; else where=""; fi
   got=$(ch "$dir" "SELECT count() FROM bigbrotr.\`$t\` $where") || fail "count of $t partition $p failed"
-  m=$(merged "$t" "$p")
   if [ "$t" = events ]; then
+    n=$(merges events "$p")
+    [ "$n" = 0 ] || fail "$n merges of events partition '$p' ran after the merges were stopped on every volume: the hidden rows cannot be counted"
     phys=$(ch "$dir" "SELECT count() FROM bigbrotr.events $where SETTINGS apply_deleted_mask = 0") \
       || fail "count of events partition $p with the hidden rows failed"
-    [ "$m" = 0 ] && [ "$phys" = "$got" ] || echo "$name: events partition '$p': $got visible, $phys on disk, merges collapsed $m"
-    [ $((phys + m)) = "$want" ] \
-      || fail "restored events partition '$p': $phys rows on disk (hidden rows included) + $m collapsed by merges = $((phys + m)), BACKUP.json $want"
-    ev_want=$((ev_want + want)); ev_vis=$((ev_vis + got)); ev_phys=$((ev_phys + phys)); ev_merged=$((ev_merged + m))
+    [ "$phys" = "$got" ] || echo "$name: events partition '$p': $got visible, $phys on disk"
+    [ "$phys" = "$want" ] \
+      || fail "restored events partition '$p': $phys rows on disk (hidden rows included), BACKUP.json $want"
+    ev_want=$((ev_want + want)); ev_vis=$((ev_vis + got)); ev_phys=$((ev_phys + phys))
     continue
   fi
+  m=$(merged "$t" "$p")
   [ "$m" = 0 ] || echo "$name: merges collapsed $m rows of $t partition '$p' before the counts"
   got=$((got + m))
   case $t in
@@ -174,11 +205,23 @@ while read -r t p want; do
     *) [ "$got" = "$want" ] || fail "restored $t partition '$p' has $got rows (merges added back), BACKUP.json $want" ;;
   esac
 done < manifest-rows.txt
-echo "$name: events: $ev_vis visible, $ev_phys on disk, $ev_merged collapsed by merges, BACKUP.json $ev_want, orphans_removed $removed"
-[ "$removed" -ge $((ev_phys - ev_vis)) ] \
-  || fail "restored events: $((ev_phys - ev_vis)) hidden rows on disk, more than orphans_removed $removed"
-[ $((ev_vis + ev_merged)) -ge $((ev_want - removed)) ] \
-  || fail "restored events: $ev_vis visible + $ev_merged collapsed by merges = $((ev_vis + ev_merged)), fewer than BACKUP.json $ev_want less orphans_removed $removed"
+hidden=$((ev_phys - ev_vis))
+echo "$name: events: $ev_vis visible, $ev_phys on disk, $hidden hidden, BACKUP.json $ev_want, orphans_removed $removed"
+[ "$hidden" = "$removed" ] \
+  || fail "restored events: $hidden hidden rows ($ev_phys on disk less $ev_vis visible), orphans_removed $removed: not equal"
+# The independent check of the rule of data.md "After a restore", with the cut day of the backup id.
+cut_day=$((cut_s / 86400))
+off=$(ch "$dir" "SELECT count() FROM bigbrotr.config_log WHERE provenance != 'all'
+                 AND at >= (SELECT max(at) FROM bigbrotr.config_log WHERE at <= toDateTime64($((cut_day * 86400)), 3, 'UTC'))") \
+  || fail "the restored config_log cannot be read"
+[ "$off" = 0 ] || fail "provenance was not 'all' on every day from the cut (day $cut_day) on ($off config_log rows): the rule of data.md does not apply to all of them, so the check needs provenance 'all'"
+ORPH="SELECT count() FROM bigbrotr.events WHERE ins >= $cut_day
+        AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins >= $cut_day)"
+left=$(ch "$dir" "$ORPH") || fail "the visible events without a restored sighting cannot be counted"
+[ "$left" = 0 ] || fail "$left visible events have ins >= $cut_day (the cut) and no restored sighting: restore left orphans"
+orph=$(ch "$dir" "$ORPH SETTINGS apply_deleted_mask = 0") || fail "the hidden events without a restored sighting cannot be counted"
+[ "$orph" = "$hidden" ] \
+  || fail "of the $hidden hidden events, $orph match the rule of data.md (ins >= $cut_day, no restored sighting): restore hid other rows"
 jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
 while read -r t want; do
   [ "$t" != cursor ] || continue   # rebuilt by reconcile from the sessions (deploy.md#restore)
@@ -190,11 +233,14 @@ while read -r t want; do
   fi
 done < manifest-pg.txt
 echo "$name: every table and partition of BACKUP.json restored ($(grep -c . manifest-rows.txt) partitions), events $ev_want less $removed"
+ch "$dir" "SYSTEM START MERGES" > /dev/null || fail "SYSTEM START MERGES on the new install failed"
+for v in $vols; do
+  ch "$dir" "SYSTEM START MERGES ON VOLUME $v" > /dev/null || fail "SYSTEM START MERGES ON VOLUME $v on the new install failed"
+done
 
 # The restored install starts with no backup target, then doctor and the gap.
 mv bigbrotr.toml.restored bigbrotr.toml
 sed -i 's|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=|' .env
-ch "$dir" "SYSTEM START MERGES" > /dev/null || fail "SYSTEM START MERGES on the new install failed"
 ./bigbrotr config env > config-env.log 2>&1 || { tail -n 20 config-env.log >&2; fail "config env failed"; }
 ./bigbrotr config check > /dev/null || fail "config check of the restored bigbrotr.toml failed"
 up=$(date +%s)
