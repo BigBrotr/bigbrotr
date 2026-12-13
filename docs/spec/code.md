@@ -280,7 +280,8 @@ pub mod doc { pub struct EventDoc { /* … */ } pub struct StatusDoc { /* … */
 /// What an actor sends to collect: copies, the NIP-77 lists, refusals, and the end of each session.
 pub enum Report {
     Copy(Received),
-    Need { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: the relay has them, we did not see them there
+    Need { session: SessionId, ids: Vec<EventId> },          // NIP-77: the relay has them, we did not see them there;
+                                                             // NIP-77 sends ids only, so no created_at comes with them
     Have { session: SessionId, ids: Vec<(EventId, u64)> },   // NIP-77: we saw them there, the relay no longer has them
     Refused { relay: RelayId, refusal: refusal::Refusal, retry_after_s: Option<u32> },
     Checkpoint { session: SessionId, stretch: Window },   // REQ walk at a spot check step: it waits for Handle::check
