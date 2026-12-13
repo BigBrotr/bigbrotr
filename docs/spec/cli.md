@@ -37,7 +37,7 @@ Time arguments (`--since`, `--until`, `--month`, `--window`, `--before`) take a 
 
 Event references (`event`, the `#e` and `#a` values of `query`) take hex, `note1…`, `nevent1…`, `naddr1…` and the coordinate form `kind:pubkey:d`. Author references take hex, `npub1…` and `nprofile1…`.
 
-One command form. Every command that a surface prints (a hint of the CLI, a `fix` of a document, the command of a `cite`, a page) and every command that this specification names in a sentence is written `bigbrotr <command>`: the name of the static binary and of the wrapper alike. In the install folder a person types `./bigbrotr`, the wrapper that `init` writes ([deploy.md#static-binary](deploy.md#static-binary)). A shell example of this specification types the command as a person would at its prompt: `./bigbrotr` in the install folder (`/srv/bigbrotr $ ./bigbrotr status`), `bigbrotr` where the static binary is on the path; the output that follows the prompt prints `bigbrotr`.
+One command form. Every command that a surface prints (a hint of the CLI, a `fix` of a document, the command of a `cite`, a page) and every command that this specification names in a sentence is written `bigbrotr <command>`: the name of the static binary and of the wrapper alike. In the install folder a person types `./bigbrotr`, the wrapper that `init` writes ([deploy.md#static-binary](deploy.md#static-binary)). A shell example of this specification often types `$ bigbrotr …` for short: in the install folder that stands for `./bigbrotr …`, which an example with a path in its prompt types in full (`/srv/bigbrotr $ ./bigbrotr import …`). The static binary runs only the commands of [deploy.md#static-binary](deploy.md#static-binary).
 
 Release: v0.1; `naddr` and coordinates v0.3
 

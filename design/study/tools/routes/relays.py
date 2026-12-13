@@ -249,7 +249,7 @@ KNOWN_ROWS = [
     ("ws://nostrnetl6yd5whkldj3vqsxyyaq3tkuspy23a3qgx7cdepb4564qgqd.onion", "active", "flaky", 3012, "khatru 0.12", [11, 42, 77], [11, 42], "2 min", 61_904),
     ("ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion", "active", "up", 1977, "strfry 1.0.4", [11, 77], [11], "9 min", 21_402),
 ]
-KNOWN_MATCH = 214                 # the tor relays of the registry: the 89 collected and the dormant, blocked and aliases
+KNOWN_MATCH = 693                 # the tor relays of the registry (api.md#res-relays counts): the 89 collected and the dormant, blocked and aliases
 COLLECTED_HEAD = C(th("Seen 30 d", "seen by this installation; not collected: collect does not read the relay"), "num",
                    k="seen 30 d")
 STATE_HEAD = C("State", "val", k="state")
@@ -286,7 +286,7 @@ def known():
                       match_line(KNOWN_MATCH, f"/v1/relays?{query}&format=csv")
                       + W.say("Known relays are every relay of the registry, the collected ones included. Collect reads "
                               "every <code>active</code> relay here; a dormant or blocked relay is not collected, so it says "
-                              "<b>not collected</b> in place of what this installation saw there, and it has no health word.")
+                              "<b>not collected</b> in place of what this installation saw there, and its health is <code>unknown</code>: health is judged only for an active relay.")
                       + W.table(known_cols(), rows, form="list", size="wide", dense=True, extra_cls="relays")
                       + W.cap("RTT on Tor is through a circuit: it compares only with other Tor relays.")
                       + W.pager(f"1–{len(KNOWN_ROWS)} of {n(KNOWN_MATCH)}{SEP}sorted by URL",

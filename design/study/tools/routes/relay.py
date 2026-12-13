@@ -739,7 +739,7 @@ def dormant_removals():
 
 def dormant():
     facts = [f'state {W.lens("relay_state", "dormant")} (down since {W.day("2026-11-05")})',
-             '<span class="muted">no health word: health is judged only for an active relay</span>',
+             f'health {W.unknown("unknown")} <span class="muted">(health is judged only for an active relay)</span>',
              d("clearnet"), "not collected while dormant: collect contacts only active relays",
              f'known since {W.day("2023-04-02")}, discovered in a relay list']
     # the daily re-check: open, nip11, dns and ssl together (census.md); dns fails, so the others fail with its reason
