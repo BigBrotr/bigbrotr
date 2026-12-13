@@ -26,7 +26,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## How the work is ordered
 
-- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed, whatever its stage; the earlier stage and the label `critical` go first (`tools/next`).
+- Dependencies only; no date anywhere. An issue is ready when its `Depends on:` issues are closed, whatever its stage; earlier stages and `critical` go first.
 - The planner writes the issues of each decided stage; the coordinator publishes them.
 - A stage closes when its issues are closed and its exit rows pass (each at most about two hours); the run reports, the owner tags. The close pass runs beside the next stage.
 - The soak: staging runs the newest green `dev` build; the sweeper opens one `correctness` issue per defect. It gates nothing.
@@ -53,7 +53,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 
 ## Studies
 
-Each study is a `Study:` issue of v1.0, with no lane or worker slot; the planner runs it once its dependencies are closed (a long measurement: `tools/longrun` or staging). Study issues gate only the v1.0 close; a result that changes a decision is a plan PR with a `DECISIONS.md` row.
+Each study is a `Study:` issue of v1.0, with no lane or worker slot, run by the planner once its dependencies close (a long measurement: `tools/longrun` or staging). It gates only the v1.0 close; a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|
@@ -92,11 +92,11 @@ A file is in the lane of the longest path that holds it ([code.md](docs/spec/cod
 
 | Lock | Paths |
 |---|---|
-| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `AGENTS.md` |
+| plan | `ROADMAP.md`, `DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/EXIT.md`, `docs/spec/`, `plan/` |
 | deps | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` |
 | ci | `.github/workflows/` |
 | process | `tools/next`, `tools/status`, `tools/longrun`, `tools/publish-issues`, `tools/signs`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md`, `.github/ruleset-dev.json`, `.github/ruleset-main.json` |
-| docs | `README.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` |
+| docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` |
 
 ## Reserved mechanisms
 

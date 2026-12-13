@@ -1,6 +1,6 @@
 ---
 name: sweeper
-description: One bounded maintenance pass at a close, a sweep or a soak, over the targets the caller names (code, drift, rules, tests, ci, soak, report) - one comment, at most one small pull request; for soak, one issue per new defect.
+description: One bounded maintenance pass (code, drift, rules, tests, ci, soak, report) at a close, a sweep or a soak - one comment, at most one small pull request.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: high
@@ -48,7 +48,7 @@ Then: a test whose expected value copies the code's output (check it against
 an independent source, or delete it when another test holds the property);
 one property at several levels (keep the cheapest that fails for the same
 defect); many examples of one rule (one table or property); a test over its
-time budget (smaller input, or the nightly run, with the delay stated); a
+time budget (smaller input, or the nightly run); a
 sleep or wall-clock assertion. A deletion needs proof in the PR: the test
 that still fails for the same defect, shown by one seeded bug or mutant.
 Also the crates over the test-line ratio of `docs/spec/code.md#code-size`.
@@ -81,11 +81,11 @@ build sha, the numbers and the command that shows them. Only
 closed ones: a new issue that names the newest (a regression). The
 comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
-**report** (no PR): run `tests/acceptance/run <milestone>`; `C` =
-`origin/main`, which holds the last merge of the milestone (else end);
-install its green hosted run's artefact in scratch. The comment holds what
-the Close issue asks, then the owner's exact commands, one
-per line, that you never run: diff stat, tag vX.Y.0 on C, push, closes.
+**report** (no PR): first `C` = `origin/main`; it holds the last merge of
+the milestone, else end. Then `tests/acceptance/run <milestone>`; install
+its green hosted run's artefact in scratch. Write the comment with the Write
+tool: what the Close issue asks, then the owner's exact commands, one per
+line, that you never run (diff stat, tag vX.Y.0 on C, push, closes).
 
 Run `tools/gate fast` and the tests of what you changed. Push once. End.
 Report in at most 8 lines: what changed (lines, tests, measured seconds,

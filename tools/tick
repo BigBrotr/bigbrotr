@@ -9,7 +9,7 @@ usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.
        tools/tick --self-test
 
 The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
-turn. It runs under "taskset -c CPUS" (cores 0-15: its agents' builds inherit the mask; the measurements own 16-27)
+turn (TICK_AGENT replaces it only in the self-test, with --test-timing; a real run ignores it with a line). It runs under "taskset -c CPUS" (cores 0-15: its agents' builds inherit the mask; the measurements own 16-27)
 when taskset exists, with TMPDIR=TMP (on /work: /tmp is RAM on this host). It needs a terminal that outlives the
 owner's: run --supervise under tmux, screen or a systemd user unit.
 The supervisor polls every POLL seconds. .git/loop.stop: it ends the session and exits. .git/loop.restart: it ends the
@@ -61,10 +61,14 @@ def fallback_model():
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return FALLBACK
 
+TESTING = False  # TICK_AGENT (a stub in place of AGENT) counts only in the self-test and with --test-timing
+
 def command(model=None):
-    """The argv of the session: AGENT (or TICK_AGENT) under taskset; model "name/effort" adds --model and --effort
-    after the word claude."""
-    argv = shlex.split(os.environ.get("TICK_AGENT", AGENT))
+    """The argv of the session: AGENT (TICK_AGENT in a test only; else it is ignored with a line) under taskset; model
+    "name/effort" adds --model and --effort after the word claude."""
+    if os.environ.get("TICK_AGENT") and not TESTING:
+        print("tick: TICK_AGENT is ignored outside the self-test")
+    argv = shlex.split(os.environ["TICK_AGENT"] if os.environ.get("TICK_AGENT") and TESTING else AGENT)
     if model:
         at_claude = argv.index("claude") + 1 if "claude" in argv else len(argv)
         argv[at_claude:at_claude] = ["--model", model.split("/")[0], "--effort", model.split("/")[1]]
@@ -185,7 +189,10 @@ def self_test():
         assert text and "session end: stop" in text and open(g("loop.stop")).read().strip() == "the run is complete", "4. a stop ends both"
         assert not os.path.exists(g("loop.pid")), "4. the pid file goes"
         assert tick("--limit", "x").returncode == 2, "5. no --limit: a usage limit needs no machinery"
+        global TESTING
         os.environ["TICK_AGENT"] = 'claude --permission-mode auto "/loop x"'
+        assert command()[-1] == PROMPT, "6. a real run ignores TICK_AGENT"
+        TESTING = True
         argv = command("opus/high")
         assert argv[argv.index("claude") + 1:argv.index("claude") + 5] == ["--model", "opus", "--effort", "high"] and argv[-1] == "/loop x", argv
         assert (argv[:3] == ["taskset", "-c", "0-15"]) == bool(shutil.which("taskset")), "6. the session runs on cores 0-15"
@@ -218,6 +225,8 @@ def main():
     if opt.start:
         return start(opt.start)
     if opt.supervise:
+        global TESTING
+        TESTING = opt.test_timing
         return supervise(*((0.1, 0, 2, 1) if opt.test_timing else ()))
     if opt.restart:
         return write("loop.restart", "the coordinator asked")

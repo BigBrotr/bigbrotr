@@ -55,5 +55,5 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 - Development VM, 28 cores, 70 GB. Scratch and large data: `/work/scratch`, never `/tmp` (RAM); `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
 - The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. Never use `/data` (production). No production credential here.
-- Staging (the soak and the runs) in `/work/staging`. Cores 0-15: gates and agents' builds; 16-23: `tools/longrun`; 24-27: staging. In v1.0, while no gate runs: three staging stacks on cores 0-7, 8-15, 16-27.
+- Staging (the soak and the runs) in `/work/staging`. Cores 0-15: gates and agents' builds; 16-23: `tools/longrun`; 24-27: staging.
 - Simple Technical English. No AI attribution anywhere.

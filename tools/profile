@@ -101,8 +101,8 @@ MATRIX = {  # parameter -> row -> one cell per value, in the order of VALUES
         "`critical`": ("frozen format, durable state the product cannot rebuild, keys, auth",
                        "+ every issue of a lane marked critical"),
         "Reviewer PR mode": ("opus/high", "opus/xhigh"),
-        "A PR waits for the owner when it changes": ("tests/acceptance, .claude/settings.json, .claude/hooks, tools/project.json; "
-                                                     "the other owner's paths get the reviewer", "the core: tests/acceptance, .claude (settings, hooks, agents), "
+        "A PR waits for the owner when it changes": ("tests/acceptance, the files Claude Code reads, tools/project.json; "
+                                                     "the other owner's paths get the reviewer", "the core: tests/acceptance, the files Claude Code reads (.claude, .mcp.json), "
                                                      "tools/project.json, tools/profile, gate, merge-train, promote, tick, tools/hooks"),
         "Done adds, critical lanes": ("-", "oracle or differential check; nightly fuzz per parser; fault injection for durable writes"),
         "Close pass adds": ("-", "mutants on critical paths changed since the previous tag; a full audit before a release that freezes a format")}}
@@ -112,11 +112,14 @@ IN_FORCE = {"Deep roles: planner, reviewer plan and milestone modes, escalation"
             "Light issue: no lane, only the locks docs or plan": "light", "Reviewer PR mode": "review"}  # matrix row -> its role
 CLOSE = {"small": ["simplify"], "medium": ["dogfood", "simplify", "tests"], "large": ["dogfood", "simplify", "tests", "ci"]}
 PREFIXES = CLOSE["large"]
-PROTECTED = {"normal": ["tests/acceptance", ".claude/settings.json", ".claude/hooks", "tools/project.json"],
-             "high": ["tests/acceptance", ".claude/settings.json", ".claude/hooks", ".claude/agents", "tools/project.json", "tools/profile",
-                      "tools/gate", "tools/merge-train", "tools/promote", "tools/tick", "tools/hooks"]}  # the core; the other process
+CLAUDE_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".claude/agents", ".claude/CLAUDE.md",
+                ".claude/rules", ".claude/commands", ".claude/skills", ".mcp.json"]  # what Claude Code reads in a repository
+PROTECTED = {"normal": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json"],
+             "high": ["tests/acceptance", *CLAUDE_FILES, "tools/project.json", "tools/profile", "tools/gate", "tools/merge-train",
+                      "tools/promote", "tools/tick", "tools/hooks", ".git/green-trees", ".git/loop.log"]}  # the core; the other process
 # files (tools/next, status, longrun, publish-issues, signs, .github/ISSUE_TEMPLATE) are under the lock process of ROADMAP.md, and
-# .github/workflows under the lock ci: the run changes them by a reviewed PR. The Edit deny rules of .claude/settings.json are the same list.
+# .github/workflows under the lock ci: the run changes them by a reviewed PR. The Edit deny rules of .claude/settings.json are the same
+# list. .git/green-trees (a tree listed there skips the full gate) and .git/loop.log (its lines set the workers) only tools write.
 OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is not PROTECTED gets the reviewer
 # Every file an agent reads at each start has a cap: it protects the attention and cost of every session start.
 # docs/EXIT.md has none: a reference file, of which an agent reads only the rows of its milestone (DECISIONS.md, word caps).
@@ -174,6 +177,15 @@ def lanes(root, heading="Lanes"):  # the first cell of each row of the table und
     part = re.search(r"^## %s\b[^\n]*\n(.*?)(?=^## |\Z)" % heading, text, re.M | re.S)
     cells = [l.split("|")[1].strip() for l in (part.group(1) if part else "").splitlines() if l.startswith("|")]
     return [c for c in cells[2:] if c and not c.startswith("<")]
+
+
+def lock_paths(root, name):  # the paths of a row of the table "Locks" of ROADMAP.md (lock plan: the plan files)
+    path = os.path.join(root, "ROADMAP.md")
+    text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+    part = re.search(r"^## Locks\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    rows = [[c.strip() for c in l.split("|")[1:-1]] for l in (part.group(1) if part else "").splitlines() if l.startswith("|")][2:]
+    cell = next((r[1] for r in rows if len(r) > 1 and r[0] == name), "")
+    return [p.strip().strip("`").rstrip("/") for p in cell.split(",") if p.strip().strip("`")]
 
 
 def events(text):
@@ -263,7 +275,7 @@ def profile(root, log=None, now=None):
     lane_cap = dict({"default": 1}, **cap) if isinstance(cap, dict) else {"default": cap}
     return dict(own, **w, lanes=len(lane_list), ceiling=ceiling, fit=fit, builds=budget, gate_slots=slots, C=c, S=min(c, own.get("worker_start", 3)),
                 held_slots=taken, review=own.get("review", "risk"), lane_cap=lane_cap,
-                protected=PROTECTED[own["stakes"]], owner_paths=OWNER_PATHS,
+                protected=PROTECTED[own["stakes"]], owner_paths=OWNER_PATHS, plan_paths=lock_paths(root, "plan"),
                 open_issues=own["open_issues"] or int(model("scale", "Open issues, the whole train (open_issues 0)")),
                 open_milestones=len(lanes(root, "Release train")) or OPEN_MILESTONES, close=own.get("close") or CLOSE[own["scale"]],
                 models=models)
@@ -427,7 +439,7 @@ def fit_workers(root, ram=None, staging=None):
     """The worker builds that fit beside the engines, staging and one full gate, at least 0; None when a bound is not
     set or on hosted CI."""
     b, cap = bounds(root), ram_kb(ram)
-    if not b or cap is None or (ram is None and os.environ.get("CI")):
+    if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return None
     gate, _, _, engines = b
     staging = staging_kb(root) if staging is None else staging
@@ -437,7 +449,7 @@ def gate_slots(root, slots, ram=None, staging=None, workers=0):
     """The full gates that fit beside the engines, staging and the worker builds: min(host_slots, floor(room / gate)), at
     least 0; host_slots when a bound is not set or on hosted CI."""
     b, cap = bounds(root), ram_kb(ram)
-    if not b or cap is None or (ram is None and os.environ.get("CI")):
+    if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return slots
     gate, _, _, engines = b
     staging = staging_kb(root) if staging is None else staging
@@ -446,7 +458,7 @@ def gate_slots(root, slots, ram=None, staging=None, workers=0):
 def waits(root, ram=None, staging=None):
     """(need, cap, staging) when the largest long run does not fit beside one gate, the engines and the live staging."""
     b, cap = bounds(root), ram_kb(ram)
-    if not b or cap is None or (ram is None and os.environ.get("CI")):
+    if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return None
     gate, largest, _, engines = b
     staging = staging_kb(root) if staging is None else staging
@@ -466,7 +478,7 @@ def memory(root, slots, ram=None, staging=None, workers=0):
     Row 1: the worker builds of C (workers) and gate_slots, at least 1: it fails only when one gate does not fit beside
     the worker builds, the engines and staging."""
     b, cap = bounds(root), ram_kb(ram)
-    if not b or cap is None or (ram is None and os.environ.get("CI")):
+    if not b or cap is None or (ram is None and os.environ.get("GITHUB_ACTIONS") == "true"):
         return None
     gate, largest, static, engines = b
     live = staging_kb(root) if staging is None else staging
@@ -650,9 +662,12 @@ def self_test():
         assert gate_memory(root) == (10, "measured") and bounds(root)[0] == 10, gate_memory(root)
         assert gate_slots(root, 3, ram=200, staging=120) == 3 and memory(root, 3, ram=200, staging=120)[0][1] == 30 + 10 + 120, "room 50 / 10"
         os.remove(os.path.join(root, "tools", "project.json"))
-        ci, os.environ["CI"] = os.environ.get("CI"), "true"
+        saved = {k: os.environ.pop(k) for k in ("CI", "GITHUB_ACTIONS") if k in os.environ}
+        os.environ["CI"] = "true"
+        assert memory(root, 2) is not None, "CI alone is no hosted run (an agent can set it): the memory check holds"
+        os.environ["GITHUB_ACTIONS"] = "true"
         assert memory(root, 2) is None, "hosted CI is not the host: no memory check"
-        os.environ.pop("CI") if ci is None else os.environ.update(CI=ci)
+        os.environ.pop("CI"); os.environ.pop("GITHUB_ACTIONS"); os.environ.update(saved)
     if os.path.isdir("/proc/self"):
         print("--- the peak memory of a process tree: a grandchild that holds 64 MB")
         child = subprocess.Popen([sys.executable, "-c", "import subprocess, sys; subprocess.run([sys.executable, '-c', "
@@ -689,6 +704,11 @@ def self_test():
             edit = sorted(re.sub(r"^\**/|/\*\*$", "", r[5:-1]) for r in rules if r.startswith("Edit(") and not r.startswith("Edit(//"))
             assert edit == sorted(PROTECTED["high"]), "the Edit deny rules are the core: %s" % edit
         assert "tools/next" not in PROTECTED["high"] and ".github" not in PROTECTED["high"], "the run fixes the other process files"
+        assert ".claude/settings.local.json" in PROTECTED["normal"] and ".git/green-trees" in PROTECTED["high"], "settings and skips"
+        real = lock_paths(ROOT, "plan")
+        if real:  # the plan files: a "Plan ..." PR changes only these; never a core file
+            assert "plan" in real and "docs/spec" in real and "AGENTS.md" not in real, real
+            assert not [p for p in real for c in PROTECTED["high"] if p == c or p.startswith(c + "/") or c.startswith(p + "/")], real
         assert p["models"] == {"coordinator": "opus/high", "coordinator_fallback": "opus/high", "deep": "opus/xhigh", "workers": "opus/high", "light": "opus/medium", "review": "opus/xhigh",
                                "critical": "opus/high", "sweeper": "opus/high", "escalation": "opus/xhigh"}, "no models key: the matrix"
         p = dict(p, models=dict(p["models"], workers="sonnet/high", sweeper="sonnet/high"))

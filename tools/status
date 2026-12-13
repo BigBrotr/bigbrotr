@@ -92,7 +92,7 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
     for p in prs:
         closes = ", ".join("#%d" % n for n in p["closes"]) or "no issue"
         why = " (%s%s)" % (p.get("reason"), ", round %d" % p["round"] if p["step"] == "fix" and p.get("round") else "") if p.get("reason") else ""
-        plan = p["title"].startswith("Plan ")
+        plan = p.get("plan", False)  # tools/merge-train: a "Plan " title and only files of lock plan
         role = (p.get("escalate") if p["step"] == "fix" and p.get("escalate") else "deep" if p["step"] in ("review", "fix") and plan else
                 "critical" if p["step"] in ("fix", "review") and p.get("critical") and not plan else "")
         up = models.get(role) if role else None
@@ -157,7 +157,7 @@ def self_test():
             "PR     #9    fix    gate failure  closes #5: decode (gate failure, round 3) model=opus/xhigh",
             "plan   v0.2: io, net"] + wave.splitlines()
     assert got == want, "\n".join(got)
-    plan = {"number": 10, "step": "review", "gate": "none", "closes": [], "title": "Plan the wave v0.2"}
+    plan = {"number": 10, "step": "review", "gate": "none", "closes": [], "title": "Plan the wave v0.2", "plan": True}
     other = screen("bbbbbbbb", runs, None, prs + [plan], "idle", "tools/hooks", ["v0.0"], wave, prof)
     assert other[1].startswith("main   none") and other[4] == "run    v0.0  complete: the current milestone is v0.1", "\n".join(other)
     assert other[7].endswith("Plan the wave v0.2 model=opus/xhigh") and not any(l.startswith("plan") for l in other), "\n".join(other)
@@ -187,7 +187,8 @@ def self_test():
             {"number": 22, "step": "fix", "gate": "failure", "closes": [7], "title": "late", "reason": "must-fix", "round": 3, "critical": True, "escalate": "escalation"},
             {"number": 23, "step": "train", "gate": "none", "closes": [7], "title": "ready", "critical": True},
             {"number": 24, "step": "owner", "gate": "none", "closes": [], "title": "gate slots", "reason": "protected path", "since": "2026-12-09T07:00:00Z"},
-            {"number": 26, "step": "fix", "gate": "none", "closes": [], "title": "Plan decision: x", "reason": "must-fix", "round": 1},
+            {"number": 26, "step": "fix", "gate": "none", "closes": [], "title": "Plan decision: x", "reason": "must-fix", "round": 1, "plan": True},
+            {"number": 27, "step": "review", "gate": "none", "closes": [], "title": "Plan the store rewrite", "plan": False},
             {"number": 25, "step": "owner", "gate": "none", "closes": [8], "title": "ci job", "reason": "protected path", "since": "2026-12-09T09:00:00Z"}]
     log = ("merged: #1; dev = a\ndropped #2: conflict in the train; lanes app, core\n" + "merged: #%d; dev = a\n" * 9 % tuple(range(3, 12))
            + "dropped #12: conflict in the train; lanes app\ndropped #13: gate red in the train; lanes web\ndropped #14: conflict in the train; lanes app\n")
@@ -197,6 +198,7 @@ def self_test():
                   "PR     #22   fix    gate failure  closes #7: late (must-fix, round 3) model=fable/high", "PR     #23   train  gate none     closes #7: ready",
                   "PR     #24   owner  gate none     closes no issue: gate slots (protected path)",
                   "PR     #26   fix    gate none     closes no issue: Plan decision: x (must-fix, round 1) model=fable/high",
+                  "PR     #27   review gate none     closes no issue: Plan the store rewrite",  # a "Plan" title with code: mode pr
                   "PR     #25   owner  gate none     closes #8: ci job (protected path)",
                   "OWNER  PR #24 waits 5 h at step owner (protected path): gate slots", "lanes  conflict drops in the last 10 merges: app 3 (over 2: lane_cap 1), core 1"], "\n".join(pr)
     assert conflicts("") == {} and conflicts("dropped #2: conflict in the train\n") == {}, "no lanes on the line: nothing"

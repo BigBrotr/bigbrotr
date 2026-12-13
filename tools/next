@@ -46,9 +46,10 @@ start   = RED and READY issues a worker starts now: up to the workers of tools/p
           docs or plan), and on an issue with the label critical when the critical model of tools/profile is not the
           workers' model. "branch=N-slug": the branch is on origin (git ls-remote): an earlier implementer ended with
           no PR, and the next one continues that branch.
-publish = issue files in plan/wave/ of this checkout (dev) whose Title is no issue, open or closed: a merged plan
-          PR added them; the coordinator runs tools/publish-issues plan/wave (inside open_issues). Not while fixes
-          come first.
+publish = issue files in plan/wave/ of this checkout (dev) that tools/publish-issues would publish: no open issue has
+          the title, and no issue with it was created after the file's last commit (a closed title alone: a
+          rewrite). The coordinator runs tools/publish-issues plan/wave (inside open_issues). Not while fixes come
+          first.
 study   = a READY issue whose title starts with "Study:": it is claimed, and the planner does it, not an implementer.
           Once claimed it is FLIGHT, so it shows no study line and starts no replan.
 replan  = (1) the issue that blocks the most others has the label blocked, or has been startable for over
@@ -481,12 +482,18 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
         out += ["  record  %s #%d  <- %s model=%s" % (m, number, ", ".join(names), model["deep"])] * bool(names)
     return out
 
-def unpublished(folder, titles):
-    """The files of folder (plan/wave) whose "Title:" line is not in titles (every issue, open or closed), sorted."""
+def unpublished(folder, opened, listed):
+    """The files of folder (plan/wave) to publish, sorted: no open issue has the title (opened: the open titles), and
+    no issue of listed (every issue: title, createdAt) with the title was created after the file's last commit
+    (published from this file, as tools/publish-issues decides). A title of a closed issue alone: a rewrite."""
     out = []
     for path in sorted(glob.glob(os.path.join(folder, "*.md"))):
         head = re.search(r"^Title: *(.+?)\s*$", open(path, encoding="utf-8").read().split("\n\n")[0], re.M)
-        if head and head.group(1) not in titles:
+        since = subprocess.run(["git", "log", "-1", "--format=%cI", "--", os.path.basename(path)], cwd=folder,
+                               capture_output=True, text=True).stdout.strip()
+        mine = since and any(i.get("title") == (head and head.group(1)) and i.get("createdAt") and stamp(i["createdAt"]) > stamp(since)
+                             for i in listed)
+        if head and head.group(1) not in opened and not mine:
             out.append(os.path.basename(path))
     return out
 
@@ -706,7 +713,11 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         for name, title in (("a.md", "Old one"), ("b.md", "New one"), ("c.md", "Closed one")):
             open(os.path.join(tmp, name), "w").write("Title: %s\nLane: core\n\n**Goal.** x\nTitle: not a header\n" % title)
-        assert unpublished(tmp, {"Old one", "Closed one"}) == ["b.md"] and unpublished(os.path.join(tmp, "none"), set()) == []
+        git = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@e", *a], capture_output=True, check=True)
+        git("init", "-q"); git("add", "."); git("commit", "-qm", "wave")
+        listed = [{"title": "Closed one", "createdAt": "2020-01-01T00:00:00Z"}, {"title": "New one", "createdAt": "2999-01-01T00:00:00Z"}]
+        assert unpublished(tmp, {"Old one"}, listed) == ["c.md"], "b published after its commit; c only matches an older closed issue"
+        assert unpublished(tmp, {"Old one"}, listed[:1]) == ["b.md", "c.md"] and unpublished(os.path.join(tmp, "none"), set(), []) == []
     alone = plan([wave[0]], set(), "v0.1", [], now)
     assert act(alone, restructure=True, publish=["b.md"])[1] == "publish plan/wave  <- 1 issue files on dev: b.md"
     assert not [l for l in act(alone, first=True, publish=["b.md"]) if l.startswith("publish")], "not while fixes come first"
@@ -762,7 +773,7 @@ def main():
     titles = [opt.milestone] if opt.milestone else order(train, [m["title"] for m in milestones])
     titles = titles or ["none"]  # no open milestone: the screen still shows RED, LOOSE and correctness issues
     issues = gh(1000, "issue", "list", *repo, "--state", "open", "--limit", "1000", "--json", "number,title,body,labels,milestone,assignees,updatedAt,createdAt,author")
-    shut = gh(10000, "issue", "list", *repo, "--state", "closed", "--limit", "10000", "--json", "number,closedAt,title,milestone")
+    shut = gh(10000, "issue", "list", *repo, "--state", "closed", "--limit", "10000", "--json", "number,closedAt,createdAt,title,milestone")
     closed, closed_at = {i["number"] for i in shut}, {i["number"]: i.get("closedAt") for i in shut}
     prs = gh(0, "pr", "list", *repo, "--state", "open", "--limit", "100", "--json", "number,title,body,comments,closingIssuesReferences,author,isCrossRepository")
     touched = {}  # "lane X"/"lock Y" -> the open PRs whose diff holds it
@@ -837,7 +848,7 @@ def main():
     print("\n".join([shown] + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
                                                             conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close else [],
                                                             os.path.exists(STAGING), early, branches,
-                                                            unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues + shut}),
+                                                            unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues}, issues + shut),
                                                             bool(close) and alone(target) and passed(target) and not said(target, REPORT))))
 
 if __name__ == "__main__":

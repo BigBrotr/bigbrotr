@@ -38,6 +38,18 @@ set -eu
 
 LIMIT='ulimit -v 16000000'
 GATE_CPUS=0-15
+
+# Variables that change what a gate runs, skips or reuses count only on hosted CI (GITHUB_ACTIONS=true) and in the
+# self-test: in a real "fast" or "full" each is ignored with a line (the hook also denies setting one before a tool).
+HOSTED_ONLY="CI GATE_PINNED GATE_TARGET_DIR BB_CACHE_DIR BB_TEST_CLICKHOUSE BB_TEST_POSTGRES RUSTFLAGS CARGO_BUILD_RUSTFLAGS
+  CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS RUSTC RUSTC_WORKSPACE_WRAPPER"
+outside_ci() {
+  [ "${GITHUB_ACTIONS:-}" = true ] && return 0
+  for v in $HOSTED_ONLY; do
+    if eval "[ -n \"\${$v+x}\" ]"; then echo "tools/gate: $v is ignored outside hosted CI" >&2; unset "$v"; fi
+  done
+}
+case "${1:-}" in fast|full) outside_ci ;; esac
 CACHE=${BB_CACHE_DIR:-/work/cache}
 
 # The engines of the tests. Each test makes its own database t_UNIXSECONDS_RANDOM (AGENTS.md).
@@ -164,7 +176,10 @@ self_test() {
   stale "$repo"
   [ ! -e "$d" ] && [ ! -e "$d.pid" ] && [ "$(git -C "$repo" worktree list | wc -l)" -eq 1 ] || fail "4. the next gate did not remove a dead checkout"
   rm -rf "$CACHE"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed"
+  ( unset GITHUB_ACTIONS; CI=1; RUSTFLAGS=x; export CI RUSTFLAGS; outside_ci 2> /dev/null
+    [ -z "${CI+x}" ] && [ -z "${RUSTFLAGS+x}" ] ) || fail "5. CI and RUSTFLAGS count outside hosted CI"
+  ( GITHUB_ACTIONS=true; CI=1; outside_ci; [ "$CI" = 1 ] ) || fail "5. hosted CI keeps CI"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables"
 }
 
 mode=${1:-}

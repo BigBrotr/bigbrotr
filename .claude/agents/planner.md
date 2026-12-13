@@ -1,6 +1,6 @@
 ---
 name: planner
-description: Plans in a "Plan ..." pull request - the issue files of every decided stage, a study, a restructure, a spec answer - and fixes one after its review. For a plan, study or replan line, such a fix, and the handoff.
+description: Plans in a "Plan ..." pull request (issue files, a study, a restructure, a spec answer) and fixes one after review. For a plan, study or replan line, such a fix, and the handoff.
 tools: Read, Grep, Glob, Edit, Write, Bash, WebSearch, WebFetch, Agent
 model: fable
 effort: high
@@ -14,13 +14,12 @@ close pass, the stakes set what is critical.
 
 **A plan** (a milestone and lanes, or "all": every decided
 stage, not one wave). Read `ROADMAP.md`,
-`docs/ARCHITECTURE.md`, `DECISIONS.md`, `tools/next`, the open `later` issues
-(`gh issue list --label later`), the comments of the open "Close" and
+`docs/ARCHITECTURE.md`, `DECISIONS.md`, `tools/next`, the open `later` issues, the comments of the open "Close" and
 "Hardening" issues, then the code at the seams you touch. Write one draft PR
 "Plan <milestones>":
-1. `plan/wave/<slug>.md`, one file per issue (first delete those already
-   published): the header of `tools/publish-issues`, an empty line, the body
-   of `.github/ISSUE_TEMPLATE/task.md` from `**Goal.**` on.
+1. `plan/wave/<slug>.md`, one file per issue: the header of
+   `tools/publish-issues`, an empty line, the body of
+   `.github/ISSUE_TEMPLATE/task.md` from `**Goal.**` on.
 2. `docs/EXIT.md`: the exit table of each milestone you plan: keep its
    rows, add the missing ones at the end; fast rows only (at most about
    two hours each); a longer proof is a v1.0 row.
@@ -33,18 +32,16 @@ stage, not one wave). Read `ROADMAP.md`,
    code block in a `needs-owner` issue file; the owner commits it to
    `tests/acceptance/`.
 6. With "all" at scale medium or large: the PR body starts with the
-   retrospective: what slipped and why; which rule cost more than it caught;
-   hours the owner's issues waited; the must-fix rate of each role; issues
-   closed with an open box; `tools/signs` and `tools/signs --tokens` against
-   the last one. A lesson becomes a tool check; at most one new rule, as a
-   replacement.
+   retrospective (what slipped and why, the rule that cost more than it
+   caught, the owner's waits, the must-fix rate per role, issues closed with
+   an open box, `tools/signs` and `tools/signs --tokens` against the last
+   one); a lesson becomes a tool check, at most one new rule, a replacement.
 
 Rules: inside `open_issues`; a stage with an open question gets its `Study:`
 issue, not guessed tasks; an issue whose question is open carries the label
 `blocked` and an "Open before claim" section until a plan PR answers it. A
 `Study:` issue has no `Lane:`; its `Depends on:` names the issue or Close that
-gives it what it measures. One complete mechanism per issue inside one lane,
-no line limit; every other issue has `Lane:`. `needs-owner` steps first, also those
+gives it what it measures. One complete mechanism per issue, in one lane; every other issue has `Lane:`. `needs-owner` steps first, also those
 of later rows with a lead time. Then the longest chain and the issue most
 others need. An issue never depends on one of a later milestone. A capability
 gets one box through the user's entry point. A change of results starts with
@@ -56,11 +53,11 @@ Per lane with a feature issue in the milestone: one "Hardening <milestone>:
 plan." One "Close <milestone>" issue per planned milestone, from
 `.github/ISSUE_TEMPLATE/close.md`. At stakes high: an issue of a critical lane
 or area (`ROADMAP.md`) gets the label `critical` and the boxes of the stakes
-row (none for a throwaway tracer bullet).
+row.
 
 **A study** (a `Study:` issue, claimed for you). Measure on real data and
 audit the code first; then compare the simplest option with the best-known
-production one; read literature only for a question the issue names. Output:
+production one; read literature only for a question it names. Output:
 one comment of at most one page: the question, an options table (option,
 measured number, cost, risk), the `DECISIONS.md` row, what is left open. Then
 a draft PR "Plan decision: <question>" that adds the row, with `Closes #N`.
@@ -83,6 +80,8 @@ number behind it; it does not: no PR. Either way one comment on PR P, first line
 `Spec answer: <anchor>: erratum in plan PR #Q` or
 `Spec answer: <anchor>: no change: <reason>`.
 
-Fix what `tools/publish-issues --dry-run plan/wave` refuses (each file has
-its `Milestone:` line); on a `fix` line, each must-fix of the last `Review:`. Report: the longest chain, the bottleneck, empty lanes. An owner decision:
+Every plan PR changes only files of the lock `plan` (a probe or tool
+change: its own PR, no "Plan" title), first deletes each file
+that `tools/publish-issues --dry-run plan/wave` skips, and fixes what it
+refuses. On a `fix` line: each must-fix of the last `Review:`. Report: the longest chain, the bottleneck, empty lanes. An owner decision:
 a `needs-owner` file.
