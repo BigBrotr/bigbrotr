@@ -9,7 +9,7 @@
 # DIR/results.jsonl and the printed lines to DIR/summary.txt (default DIR: $BB_SCRATCH/gates/nip77-share/<start
 # time>, BB_SCRATCH default /work/scratch). --minutes N is the time for the whole run (default 120). --urls FILE
 # probes the URLs of a file and reads no feed; --limit N probes the first N URLs: both are for a short check of
-# the probe itself. --open-gap-ms N is the time between two new IPv4 connections (default 1000). The run exits 1
+# the probe itself. --open-gap-ms N is the time between two new IPv4 connections (1000 or more, default 1000). The run exits 1
 # with "NOT VALID" when over 5% of the relays were not measured: the time ended, or the host could not open IPv4
 # connections.
 set -eu
