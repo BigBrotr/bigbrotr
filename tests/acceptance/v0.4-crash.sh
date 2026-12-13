@@ -11,9 +11,10 @@
 #   bigbrotr.<t> in migrations/clickhouse/ of the commit with storage_policy 'derived', less the tables that
 #   docs/spec/data.md#tables and docs/spec/statistics.md name as no statistics table: the locators (id_index, tags,
 #   by_time, by_author, by_arrival), relay_latest, relay_health_day, derived_state, the working tables (day_pairs,
-#   day_events, day_new, absence_pairs) and the rebuild targets <t>_next; author_kind and current must be among them;
+#   day_events, day_new, absence_pairs, and prune_keys of data.md#small-record, which has no rebuild) and the rebuild
+#   targets <t>_next; author_kind and current must be among them;
 # - by_arrival has a row for each acknowledged event: by_arrival_gaps 0 in each cycle;
-# - invariants 0 in each cycle.
+# - invariants 0 in each cycle: the field is a number or, as in doctor/1, an object of counts whose sum is 0.
 # Tools: jq, git, python3.
 set -eu
 ACC_NAME=v0.4-crash
@@ -30,7 +31,7 @@ for c in 'select((.lost_unsynced_bytes // 0) <= 0)|lost no unsynced bytes' \
          'select(.locator_gaps != 0)|have a locator gap' \
          'select(.statistics_differences != 0)|have a statistics table that differs from its rebuild' \
          'select(.by_arrival_gaps != 0)|have an acknowledged event without its by_arrival row' \
-         'select(.invariants != 0)|have an invariant violation'; do
+         'select((.invariants | if type == "object" then ([.[]] | add // 0) else . end) != 0)|have an invariant violation'; do
   check "$(jq "[.cycles[] | ${c%%|*}] | length" "$f")" == 0 "cycles that ${c#*|}"
 done
 s=$(sha)
@@ -39,7 +40,7 @@ want=$(git ls-tree --name-only "$s" migrations/clickhouse/ | grep '\.sql$' | whi
   | python3 -c '
 import re, sys
 skip = {"id_index", "tags", "by_time", "by_author", "by_arrival", "relay_latest", "relay_health_day", "derived_state",
-        "day_pairs", "day_events", "day_new", "absence_pairs"}
+        "day_pairs", "day_events", "day_new", "absence_pairs", "prune_keys"}
 sql = re.sub(r"--[^\n]*", "", sys.stdin.read())
 for st in sql.split(";"):
     m = re.search(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?bigbrotr`?\.`?(\w+)", st, re.I)

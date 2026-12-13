@@ -3,8 +3,9 @@
 # The release v0.3.0 (release_build: its compose.yaml and SHA256SUMS) installed in a new folder, 10 minutes of collect
 # (start value). Then every service other than the two engines stops (any state), the compose.yaml of the CI artefact
 # `candidate` of the commit under test (docs/spec/code.md#artefacts) and the bigbrotr.toml that `init --yes` of this
-# build writes (in a temp folder) are copied in, `config env`, and `migrate` of this build runs as the Compose service
-# (lib.sh run_migrate) on that database. Pass:
+# build writes (in a temp folder) are copied in, `config env`, then `docker compose up -d --wait clickhouse postgres`,
+# so the engines run the definition of the new compose.yaml before the first snapshot, and `migrate` of this build runs
+# as the Compose service (lib.sh run_migrate: --no-deps, it never recreates an engine) on that database. Pass:
 # - collect wrote sightings in the 10 minutes (else there is nothing to refuse);
 # - `migrate` exits 2;
 # - nothing written: lib.sh snapshot before and after is equal (docs/EXIT.md#upgrades: every ClickHouse table and view
@@ -12,6 +13,8 @@
 #   mutations; every PostgreSQL relation with kind and columns, every table with exact rows and
 #   n_tup_ins + n_tup_upd + n_tup_del). Both snapshots are taken after lib.sh quiesce (merges stopped, none running);
 #   the second one when no session of migrate is left in pg_stat_activity, and 2 s later, so its statistics are in;
+#   the container of each engine is the same before and after migrate (a restarted ClickHouse starts its merges again,
+#   so the snapshots would not compare the same state);
 # - one line of the message of migrate names the rebuild with both words BIGBROTR_DATA and delete
 #   (docs/spec/deploy.md#upgrade).
 # Install ports and subnets: lib.sh install gives the stack its own (no fixed values).
@@ -45,10 +48,16 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$t:/work" -w /work "$IMAGE" init 
 cp "$t/bigbrotr.toml" "$a/bigbrotr.toml" || acc_fail "init --yes of this build wrote no bigbrotr.toml"
 rm -rf "$t"
 bb "$a" config env > /dev/null || acc_fail "config env of this build on its own bigbrotr.toml failed"
+(cd "$a" && docker compose up -d --wait clickhouse postgres > /dev/null 2>&1) \
+  || acc_fail "the engines did not start on the compose.yaml of this build"
+engines() { for e in clickhouse postgres; do (cd "$a" && docker compose ps -q "$e" | head -n 1); done | paste -sd ' ' -; }
+ids=$(engines)
+[ "$(echo "$ids" | wc -w)" -eq 2 ] || acc_fail "an engine does not run before migrate (containers '$ids')"
 quiesce "$a"
 snapshot "$a" > "$a/before.txt"
 rc=0; run_migrate "$a" > "$a/migrate.out" || rc=$?
 [ "$rc" -eq 2 ] || { tail -n 20 "$a/migrate.out" >&2; acc_fail "migrate of this build on a v0.3.0 database exited $rc (want 2; 124: timeout)"; }
+[ "$(engines)" = "$ids" ] || acc_fail "an engine container changed during migrate ('$ids' before, '$(engines)' after): the snapshots do not compare one state"
 i=0
 while [ "$(pg "$a" "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid != pg_backend_pid()")" != 0 ]; do
   i=$((i + 1)); [ $i -le 60 ] || acc_fail "a session of migrate is still in pg_stat_activity 60 s after it exited"

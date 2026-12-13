@@ -6,24 +6,28 @@
 # Pass:
 # - DuckDB reads the schema and the counts of the manifest: `sha256sum -c SHA256SUMS` passes; for each table of
 #   MANIFEST.json the folder holds as many Parquet files as the manifest says; a table with 0 files has 0 rows (DuckDB
-#   cannot read an empty glob); else DuckDB counts its rows as the manifest says and describes its columns: they are
-#   the columns of its bb view on A (events: bb.event; sightings: bb.sighting; relays: bb.relay; another table
-#   <t>s: bb.<t>, when A has that view; system.columns, own SQL) plus the exceptions of docs/spec/data.md#export
-#   (events: sig; sightings: relay_url, method, access, src; relays: state, alias_of_url, canonical_url), less the
-#   hive column month; a column that is a string or an enum in the view, and each exception, is VARCHAR in the file
-#   (ids in hex, level, method and access as text); DuckDB counts each file's rows as its `files` entry says;
-#   views.sql loads in DuckDB and bb.event counts the manifest's events;
+#   cannot read an empty glob); else DuckDB counts its rows as the manifest says and describes its columns, less the
+#   hive column month: for events, sightings and relays they are the columns of bb.event, bb.sighting and bb.relay
+#   in the table of docs/spec/data.md#views plus the exceptions of docs/spec/data.md#export (events: sig; the
+#   sightings and relays exceptions are columns of those views already); for another table <t>s, the columns of the
+#   view bb.<t> on A (system.columns, own SQL), when A has that view. Text: ids in hex (id, pubkey, sig of events and
+#   sightings), level, method and access are VARCHAR in the file, and so is every column that is a String in the
+#   view on A; an Enum column of a view other than level, method and access may be a number in the file
+#   (docs/spec/data.md#export names text only for those three); DuckDB counts each file's rows as its `files` entry
+#   says; views.sql loads in DuckDB and bb.event counts the manifest's events;
 # - the same rows after the import: the events of A and B (FINAL) have the same count and the same fingerprint over
-#   id, pubkey, created_at, kind, tags, content, sig and level; the sightings of A (src 0) and the imported sightings
-#   of B (src above 0) have the same count and fingerprint over id, relay address, method and first_seen;
+#   id, pubkey, created_at, kind, tags, content, content_len, sig and level (not ins: an import has its own insert
+#   day); the sightings of A (src 0) and the imported sightings of B (src above 0) have the same count and
+#   fingerprint over id, relay address, method and first_seen, and every sightings row of both names a relay that
+#   bigbrotr.relays holds (no row left out of the join);
 # - the same bb.* counts: bb.event and bb.sighting count the same rows on A and B. An import writes only events,
 #   sightings and registry rows (docs/spec/data.md#import), so the views over the other tables (sessions, checks) of
 #   B are empty by design; the script prints every scan view of both for the record;
 # - sig equal on every event row: the fingerprint over (id, sig) is equal, and B has no event row whose sig differs
 #   from the sig of the same id in the Parquet files (DuckDB), and that join finds every event of B;
 # - two exports of the same cut have equal file lists and checksums: the same relative paths, the same SHA256SUMS, and
-#   the same path, rows, bytes, blake3 and sha256 in each `files` entry of the two manifests (the cut is not compared:
-#   its as_of_ms may be the clock of each export).
+#   the same path, rows, bytes, blake3 and sha256 in each `files` entry of the two manifests, and the same cut.ins_max
+#   and cut.canon (cut.as_of_ms is not compared: it may be the clock of each export).
 # Tools: docker compose, gh, git, jq, duckdb, sha256sum.
 set -eu
 ACC_NAME=v0.4-export
@@ -36,7 +40,7 @@ trap down_all EXIT
 install export-a; a=$DIR
 up "$a"
 sleep 600
-(cd "$a" && docker compose stop collect census > /dev/null 2>&1)
+(cd "$a" && docker compose stop collect census > /dev/null 2>&1) || acc_fail "docker compose stop collect census failed on A"
 n=$(ch "$a" "SELECT count() FROM bigbrotr.events")
 [ "$n" -gt 0 ] || acc_fail "10 minutes of collect wrote no event"
 bb "$a" export --out exports/one > "$a/export-one.out" || acc_fail "export --out exports/one exited $?"
@@ -60,27 +64,33 @@ for t in $(jq -r '.tables | keys[]' "$e1/MANIFEST.json"); do
   dq -c "SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_parquet('$e1/$t/**/*.parquet', hive_partitioning = true))" \
     > "$a/cols-file-$t.raw" || acc_fail "DuckDB cannot read the schema of $t"
   grep -v '^month,' "$a/cols-file-$t.raw" | sort > "$a/cols-file-$t.csv" || true
+  # The expected columns: the lists of docs/spec/data.md#views and #export for the three record tables, else the view.
   case $t in
-    events) v=event; extra="sig" ;;
-    sightings) v=sighting; extra="relay_url method access src" ;;
-    relays) v=relay; extra="state alias_of_url canonical_url" ;;
-    *) v=${t%s}; extra="" ;;
+    events) v=event; spec="id pubkey kind created_at tags content level content_len ins deleted expired vanished sig" ;;
+    sightings) v=sighting; spec="id created_at kind relay_url method access src first_seen ins" ;;
+    relays) v=relay; spec="relay_id url canonical_url network state state_reason health round_outcome alias_of_url discovered_at discovered_source" ;;
+    *) v=${t%s}; spec="" ;;
   esac
-  ch "$a" "SELECT name, if(match(type, '^(LowCardinality\\\\()?(Nullable\\\\()?(String|Enum8|Enum16)'), 'VARCHAR', '-')
+  ch "$a" "SELECT name, if(match(type, '^(LowCardinality\\\\()?(Nullable\\\\()?String'), 'VARCHAR', '-')
            FROM system.columns WHERE database = 'bb' AND table = '$v' FORMAT TSV" | tr '\t' , > "$a/cols-view-$t.csv" \
     || acc_fail "cannot read the columns of bb.$v on A"
-  if [ ! -s "$a/cols-view-$t.csv" ]; then
+  if [ -n "$spec" ]; then
+    want=$(echo "$spec" | tr ' ' '\n' | sort -u | paste -sd ' ' -); from="data.md#views and #export"
+  elif [ -s "$a/cols-view-$t.csv" ]; then
+    want=$(cut -d, -f1 "$a/cols-view-$t.csv" | sort -u | paste -sd ' ' -); from="bb.$v on A"
+  else
     echo "$ACC_NAME: $t: $rows rows in $files files, as the manifest says; A has no view bb.$v, so its columns are not compared"
     continue
   fi
-  for x in $extra; do echo "$x,VARCHAR"; done >> "$a/cols-view-$t.csv"
-  want=$(cut -d, -f1 "$a/cols-view-$t.csv" | sort -u | paste -sd ' ' -)
   have=$(cut -d, -f1 "$a/cols-file-$t.csv" | sort -u | paste -sd ' ' -)
-  [ "$want" = "$have" ] || acc_fail "$t: the files have the columns '$have', want those of bb.$v and data.md#export: '$want'"
+  [ "$want" = "$have" ] || acc_fail "$t: the files have the columns '$have', want those of $from: '$want'"
+  text="level method access"
+  case $t in events|sightings) text="$text id pubkey sig" ;; esac
+  for x in $text; do echo "$x,VARCHAR"; done >> "$a/cols-view-$t.csv"
   bad=$(awk -F, 'NR == FNR { if ($2 == "VARCHAR") w[$1] = 1; next } ($1 in w) && $2 != "VARCHAR" { print $1 ":" $2 }' \
           "$a/cols-view-$t.csv" "$a/cols-file-$t.csv" | paste -sd ' ' -)
-  [ -z "$bad" ] || acc_fail "$t: columns that bb.$v has as text are not VARCHAR in the files: $bad"
-  echo "$ACC_NAME: $t: $rows rows in $files files, as the manifest says; the columns of bb.$v and data.md#export"
+  [ -z "$bad" ] || acc_fail "$t: columns that must be text (ids in hex, level, method, access, a String of bb.$v) are not VARCHAR in the files: $bad"
+  echo "$ACC_NAME: $t: $rows rows in $files files, as the manifest says; the columns of $from"
 done
 jq -r '.files[] | "\(.path) \(.rows)"' "$e1/MANIFEST.json" | while read -r p r; do
   got=$(dq -c "SELECT count(*) FROM read_parquet('$e1/$p')")
@@ -95,6 +105,8 @@ diff "$a/files-one.txt" "$a/files-two.txt" > /dev/null || acc_fail "the two expo
 cmp -s "$e1/SHA256SUMS" "$e2/SHA256SUMS" || acc_fail "the two exports of the same cut have different SHA256SUMS"
 for e in "$e1" "$e2"; do jq -c '.files | map([.path, .rows, .bytes, .blake3, .sha256]) | sort' "$e/MANIFEST.json"; done > "$a/manifests.txt"
 [ "$(sort -u "$a/manifests.txt" | wc -l)" -eq 1 ] || acc_fail "the two manifests differ in their files entries"
+c1=$(jq -c '[.cut.ins_max, .cut.canon]' "$e1/MANIFEST.json"); c2=$(jq -c '[.cut.ins_max, .cut.canon]' "$e2/MANIFEST.json")
+{ [ "$c1" = "$c2" ] && [ "$c1" != "[null,null]" ]; } || acc_fail "the two manifests name other cuts: [ins_max, canon] $c1 and $c2"
 echo "$ACC_NAME: two exports of the same cut: equal file lists and checksums"
 
 # Import into an empty installation.
@@ -106,16 +118,20 @@ up "$b"
 cp -r "$e1" "$b/export-a"
 bb "$b" import export export-a > "$b/import.out" 2>&1 || { tail -n 20 "$b/import.out" >&2; acc_fail "import export failed"; }
 
-ev="SELECT count(), sum(cityHash64(id, pubkey, created_at, kind, tags, content, sig, level)) FROM bigbrotr.events FINAL"
-sg() {  # sg WHERE: count and fingerprint of the sightings, by relay address
-  echo "SELECT count(), sum(cityHash64(hex(s.id), r.url, toString(s.method), s.fs)) FROM (
+ev="SELECT count(), sum(cityHash64(id, pubkey, created_at, kind, tags, content, content_len, sig, level)) FROM bigbrotr.events FINAL"
+sg() {  # sg WHERE: count and fingerprint of the sightings, by relay address; then the rows with no relay in bigbrotr.relays
+  echo "SELECT count(), sum(cityHash64(hex(s.id), r.url, toString(s.method), s.fs)), countIf(r.url = '') FROM (
           SELECT id, relay, method, min(first_seen) AS fs FROM bigbrotr.sightings WHERE $1 GROUP BY created_at, id, relay, method) AS s
-        INNER JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay"
+        LEFT JOIN (SELECT id, any(url) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
+        SETTINGS join_use_nulls = 0"
 }
 sig="SELECT count(), sum(cityHash64(id, sig)) FROM bigbrotr.events FINAL"
 [ "$(ch "$a" "$ev")" = "$(ch "$b" "$ev")" ] || acc_fail "the events of B differ from the events of A (count or fingerprint)"
 [ "$(ch "$a" "$sig")" = "$(ch "$b" "$sig")" ] || acc_fail "sig differs on an event row of B"
-[ "$(ch "$a" "$(sg 'src = 0')")" = "$(ch "$b" "$(sg 'src != 0')")" ] || acc_fail "the imported sightings of B differ from the sightings of A"
+sa=$(ch "$a" "$(sg 'src = 0')") || acc_fail "cannot read the sightings of A"; sb=$(ch "$b" "$(sg 'src != 0')") || acc_fail "cannot read the sightings of B"
+[ "$(echo "$sa" | cut -f3)" = 0 ] || acc_fail "$(echo "$sa" | cut -f3) sightings rows of A name a relay that bigbrotr.relays of A does not hold"
+[ "$(echo "$sb" | cut -f3)" = 0 ] || acc_fail "$(echo "$sb" | cut -f3) imported sightings rows of B name a relay that bigbrotr.relays of B does not hold"
+[ "$sa" = "$sb" ] || acc_fail "the imported sightings of B differ from the sightings of A"
 ch "$b" "SELECT lower(hex(id)), lower(hex(sig)) FROM bigbrotr.events FINAL" > "$b/sig-b.tsv"
 nb=$(grep -c . "$b/sig-b.tsv") || true
 r=$(dq -c "SELECT count(*), count(*) FILTER (WHERE lower(p.sig) != b.sig)
