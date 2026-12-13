@@ -167,7 +167,7 @@ def th(words, tip):
 COLS = [C("Relay", "key"),
         C(th("Health", "from this installation: up when the last round answered; flaky after 1 failed round; "
                        "down after 3 failed rounds in a row (unreachable from this installation); unknown: no round yet, "
-                       "or the last round is older than 3 round intervals; grey, never red"), "words", k="health", r=True, cls="hc"),
+                       "or its last census check is older than 3 × its check interval; grey, never red"), "words", k="health", r=True, cls="hc"),
         C("RTT p50<br>24 h", "num", k="RTT p50 24 h"),
         C(th("Seen 30 d", "seen by this installation"), "num", k="seen 30 d"), C("Seen only here<br>(of covering)", "val", k="seen only here"),
         C(a(SORT_UNEXPLAINED, th(f"Unexplained<br>{S.MONTH}", "copies the relay stopped serving with no removal cause, "
@@ -193,7 +193,7 @@ def collected_table(census=True, stopped=False):
     rows = []
     for r in sorted(S.RELAY_ROWS, key=lambda r: (-r["events_30d"], r["url"])):     # sort=events_30d, then URL
         # the census is behind: health is unknown since its last round; a refusal run in force keeps its words
-        health = ('<span class="long">' + W.lens("relay_health", "unknown") + f'{SEP}last round at {d(LAST_ROUND[11:])}'
+        health = ('<span class="long">' + W.lens("relay_health", "unknown") + f'{SEP}last check at {d(LAST_ROUND[11:])}'
                   + (SEP + health_cell(r) if r.get("refuses_since") else "") + "</span>" if stopped else health_cell(r))
         # a reason is the one of the last round: a time in it is at or before that round
         check = check_cell(dict(r, check=BEHIND_AGE.get(r["url"], behind_age(r["url"])),
@@ -362,9 +362,9 @@ def census_stopped():
                     "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
                     "WHERE r.state = 'active' AND r.network IN ('clearnet', 'tor') AND r.url = r.canonical_url\nORDER BY r.url;")
     note = W.notice("warn", "The census is behind: health unknown",
-                    f"The last census round ended at {W.at(LAST_ROUND)}, {q(1, 'h')} {q(51, 'min')} ago: more than 3 round "
-                    f"intervals ({q(1, 'h')} {q(30, 'min')}). A health word that old is not shown as current: it reads "
-                    "<code>unknown</code> with a grey lens until a new round ends. Collection goes on: seen 30 d and history are current.",
+                    f"The last census checks ran at {W.at(LAST_ROUND)}, {q(1, 'h')} {q(51, 'min')} ago: more than 3 × the check "
+                    f"interval ({q(1, 'h')} {q(30, 'min')}). A health word that old is not shown as current: it reads "
+                    "<code>unknown</code> with a grey lens until a new check runs. Collection goes on: seen 30 d and history are current.",
                     ways=["bigbrotr census status", "docker compose ps census"])
     body = (head("collected") + note
             + filter_rows("collected", current={"state": ["active"], "network": ["clearnet", "tor"], "sort": ["events_30d"]})

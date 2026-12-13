@@ -243,27 +243,27 @@ DRAWN.update({
 # relay reach of the last 30 closed days (bb.relay_reach(30)), clearnet: url, reachable, unreachable, unknown, refused
 # hours, checks, open p50 ms, read p50 ms, latency values. The four hours add up to the 720 h of the window.
 # The census did not run on 2026-11-21 (the health chart of the relay page): no relay has a check that day, so at most
-# 29 × 48 rounds, and each relay measured before it has 22.5 h unknown from it (from 3 round intervals after its last
-# round). relay.damus.io: 3 failed rounds in a row on 11-27 make it down until the next round answered, 0.5 h; 2 unknown
+# 29 × 48 checks, and the whole day is unknown for every relay: a time outside every census round slice is judged by
+# nothing (statistics.md#relay-reach). relay.damus.io: 3 failed rounds in a row on 11-27 make it down until the next round answered, 0.5 h; 2 unknown
 # rounds on 12-06 (the canary). relay.nostr.bg refuses this installation since ROW["refuses_since"]: 7 days refused,
 # 12 tries on the first day and 4 a day after it (the 6 h pause).
 REACH_DAYS = ("2026-11-09", "2026-12-08")
-REACH_GAP_H = 22.5
+REACH_GAP_H = 24.0
 REACH_MAX_CHECKS = 29 * 48
 REACH = [
-    ("wss://relay.snort.social", 697.0, 0.0, 23.0, 0.0, 1391, 96, 140, 1389),
-    ("wss://nos.lol", 695.5, 1.5, 23.0, 0.0, 1390, 104, 150, 1387),
+    ("wss://relay.snort.social", 696.0, 0.0, 24.0, 0.0, 1391, 96, 140, 1389),
+    ("wss://nos.lol", 694.5, 1.5, 24.0, 0.0, 1390, 104, 150, 1387),
     ("wss://offchain.pub", 692.0, 2.0, 26.0, 0.0, 1388, 31, 44, 1383),
-    ("wss://relay.nostr.bg", 527.0, 2.0, 23.0, 168.0, 1092, 118, 171, 1048),
+    ("wss://relay.nostr.bg", 526.0, 2.0, 24.0, 168.0, 1092, 118, 171, 1048),
     ("wss://nostr.mom", 670.0, 6.0, 24.0, 20.0, 1362, 120, 166, 1350),
-    ("wss://relay.primal.net", 689.5, 7.0, 23.5, 0.0, 1390, 74, 96, 1386),
+    ("wss://relay.primal.net", 689.0, 7.0, 24.0, 0.0, 1390, 74, 96, 1386),
     ("wss://nostr.wine", 675.8, 20.2, 24.0, 0.0, 1389, 142, 201, 1360),
-    ("wss://relay.damus.io", 696.0, 0.5, 23.5, 0.0, REACH_MAX_CHECKS, 92, 128, 1387),
-    ("wss://relay.nostr.band", 540.2, 156.8, 23.0, 0.0, 1380, 598, 1210, 1102),
-    ("wss://nostr.oxtr.dev", 402.0, 295.5, 22.5, 0.0, 1385, 133, 188, 801),
+    ("wss://relay.damus.io", 695.5, 0.5, 24.0, 0.0, REACH_MAX_CHECKS, 92, 128, 1387),
+    ("wss://relay.nostr.band", 539.2, 156.8, 24.0, 0.0, 1380, 598, 1210, 1102),
+    ("wss://nostr.oxtr.dev", 400.5, 295.5, 24.0, 0.0, 1385, 133, 188, 801),
     ("wss://relay.example.net", 1.5, 0.0, 718.5, 0.0, 3, 210, 260, 3),        # first round 2026-12-08 22:30Z
 ]
-REACH_TOR = [(ONION, 687.5, 10.0, 22.5, 0.0, 1388, 1904, 2402, 1360)]
+REACH_TOR = [(ONION, 686.0, 10.0, 24.0, 0.0, 1388, 1904, 2402, 1360)]
 for _r in REACH + REACH_TOR:
     assert abs(sum(_r[1:5]) - 720) < 1e-6 and _r[3] >= REACH_GAP_H and _r[5] <= REACH_MAX_CHECKS, _r
     if ROW.get(_r[0], {}).get("refuses_since"):          # the refused hours run from that day to the end of the window

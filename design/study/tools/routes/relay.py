@@ -771,13 +771,13 @@ def dormant():
 
 def stale():
     facts = [f'state {W.lens("relay_state", "active")} <span class="muted">(validated)</span>',
-             f'health {W.unknown("unknown")}{SEP}last round at {W.at("2026-12-09 08:51:40Z")}',
+             f'health {W.unknown("unknown")}{SEP}last check at {W.at("2026-12-09 08:51:40Z")}',
              d("clearnet"), f'collected: <code>live</code> and <code>history</code>, method <code>neg</code>',
              f'known since {W.day("2024-03-11")}, discovered in an event',
              f'aliases {a("/relays/wss/relay.damus.io/nostr", d("/nostr"))} and {d("/inbox")}']
     note = W.notice("warn", "The census is behind: health unknown",
-                    f"The last census round ended {q(1, 'h')} {q(51, 'min')} ago, more than 3 round intervals ({q(1, 'h')} {q(30, 'min')}). "
-                    "A health word that old is not shown as current: it reads <code>unknown</code> until a new round ends. "
+                    f"The last census check of this relay ran {q(1, 'h')} {q(51, 'min')} ago, more than 3 × its check interval ({q(1, 'h')} {q(30, 'min')}). "
+                    "A health word that old is not shown as current: it reads <code>unknown</code> until a new check runs. "
                     "The live socket of collect still delivers.",
                     ways=["bigbrotr census status", "docker compose ps census"])
     nums = W.figs([
