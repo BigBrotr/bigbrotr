@@ -286,6 +286,8 @@ Release: v0.5.
 
 Measured on example 1 below: 38 tags, about 1.6 KB signed with a 0.5 KB NIP-11 document (estimate from the example). Example 2 adds 15 extended tags: 53 tags, about 2 KB.
 
+Relays do not refuse this size. One 30166 of 38 tags and 1,988 bytes, with layer 2 and an `expiration`, signed by a key with no other event, went to 22 relays: the two of [enable](#enable) and the 20 that served the most 30166 events in 24 h. 20 accepted it and 18 served it back by id (measured 2026-12-13, `gates/nip66-readers/run`). No relay named the size: `relay.cloistr.xyz` asked for AUTH, `relay.nostr.watch` sent no `OK`, `relaypag.es` answered `OK true` and did not serve the event, and `relay.damus.io` answered `OK true` and then HTTP 503 to the read-back connections. `relaypag.es` and `relay.nostr.watch` serve larger events of other keys: 143 and 148 of their newest 500 have at least 38 tags and 1,988 bytes (measured). What they do with a monitor that has published its 10166 is an [open point](#open).
+
 | Part | Tags (clearnet relay, all checks) |
 |---|---|
 | layer 1 | `d n` + 3 `rtt` + `N` (p50 10, p90 15 per relay, measured) + 4 `R` + `t` + up to 4 `g` + one `L`/`l` pair ≈ 26 |
@@ -375,6 +377,11 @@ Release: v0.5.
 ## How readers behave
 
 - **Old reader** (knows only today's NIP-66): unchanged. It reads `d`, `n`, `rtt-*` (medians over 24 h, measured from the place of the 10166 `g`), `N`, `R`, `g` (the first `g` is the location; absent for a relay behind a CDN), `t`, `l`, and the NIP-11 content. It ignores `c`, `expiration` and any extended tag. NIP-40 relays drop expired events, which only removes stale data. The root slash in `d` is the form most monitors already write.
+- **The three main readers** (code read on 2026-12-13: nostr.watch at commit `66bb28e`, applesauce-common 7.1.2 with applesauce-extra 7.5.0, Amethyst 1.22.2 with quartz 2.35.1; measured):
+  - `rtt-read`: all three read a number of ms. nostr.watch and Amethyst, as monitors, stop the read clock at `EOSE`; BigBrotr stops it at the first `EVENT` or `EOSE`. With `limit:1` the two differ by at most 1 ms on 23 relays (measured), so the values compare.
+  - `timeout`: nostr.watch and Amethyst read the check first, as BigBrotr writes it. The `rstate` service of nostr.watch (`apps/rstate/src/services/normalization.ts`) and Amethyst (`TimeoutTag.kt`) read only this order: they drop a tag with the ms first. The nostr.watch kit (`packages/napplets/kit/nip66.ts`) reads both orders: the element of digits is the ms. applesauce reads only the ms first: BigBrotr's tag gives it no number, and nothing in applesauce uses the value.
+  - Liveness: applesauce takes a fresh 30166 with an `rtt-read` as "the relay answers reads"; Amethyst takes one with an `rtt-open` as "reachable" and one without as "dead". Rule G1 and the layer 1 table give both tags this meaning.
+  - Freshness: applesauce keeps a report for 3 × `frequency`, and for at most 1 h unless the application sets more. The nostr.watch page shows a relay as online while its newest report is younger than the median `frequency` of the monitors the user enabled, times 1 to 2. With `frequency = 14400` a relay that only BigBrotr reports is fresh there for a part of each cycle. Of 46 monitor announcements, 17 state 14,400 s or more and 28 state 3,600 s or less (measured); the cadence of [cadence](#cadence) stays.
 - **New reader, monitor liveness:** a monitor is alive when its newest 30166, for any relay, is younger than 2 × the `frequency` of its 10166. Why the margin: a monitor that publishes its relays in one batch, or whose delivery retries (1, 5 and 30 min, [own events](#own-events)) delay a batch, would otherwise read as dead for minutes in each cycle. The data that proves it already exists; nothing new is published for it.
 - **New reader, relay liveness:** for a monitor that is alive, a 30166 that has not expired means the relay was up at `created_at`; an expired 30166 means this monitor has not reached the relay since then; a missing one is no claim. For a monitor that is not alive, no claim about any relay: a dead monitor never turns every relay into "down".
 - **New reader, detail:** read the `c` tags first, then the value tags of the checks with `ok`.
@@ -504,7 +511,7 @@ One small pull request to `nostr-protocol/nips`, opened by the owner after v0.5 
 
 The PR proposes three things, each with BigBrotr as an implementation:
 
-1. **`timeout` order.** The text follows its own example and the majority: `["timeout", <check>, <ms>]` (44 of 60 live monitors write the check first, measured); readers accept both orders.
+1. **`timeout` order.** The text follows its own example and the majority: `["timeout", <check>, <ms>]` (44 of 60 live monitors write the check first, measured); readers accept both orders. One reader already does: the nostr.watch kit (`packages/napplets/kit/nip66.ts`) takes the element of digits as the ms. The `rstate` service of nostr.watch and Amethyst read only the check first, and applesauce only the ms first ([readers](#readers)).
 2. **`expiration` RECOMMENDED** on 30166 (NIP-40), for example at `created_at + 3 × frequency`.
 3. **The `c` outcome tag** in 30166: the form of [layer 2](#layer-2), the check names of the 10166 `c` values, and reasons from the NIP-01 prefixes and the connection reasons.
 
@@ -528,6 +535,6 @@ Release: v0.5.
 ## Open points
 
 - Open: the probe kind and the probe's AUTH behaviour wait for a live test ([census.md#write-probe](census.md#write-probe)).
-- Open: which `rtt-read` definition and which `timeout` order the main readers (nostr.watch, applesauce, Amethyst) use, and how many publish relays accept a 38-tag, 1.6 KB 30166 from a new key (the study of #951).
+- Open: whether `relaypag.es` and `relay.nostr.watch` serve the 30166 of a key that has published its 10166, and what the deliverer does with a publish relay that answers `OK true` and does not serve the event ([size bounds](#size); the study "do the NIP-66 feed relays serve the 30166 of a monitor that has published its 10166").
 
 Release: v0.5
