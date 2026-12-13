@@ -1,0 +1,21 @@
+# The engine of gates/density/run, joined to the root compose.yaml, so the image, the users and the storage policies
+# are the ones of the development engine:
+#   docker compose -p bigbrotr-density -f compose.yaml -f gates/density/compose.yaml up -d --wait clickhouse
+# Its own project, so its data is the volume bigbrotr-density_clickhouse, never the one that the gates share. The
+# cores and the memory are the ones of the tools/longrun job density (CPUS and STACK_KB of tools/longrun): the
+# containers of a job are children of dockerd, so taskset does not reach them. The test corpus is mounted read only
+# and is the folder of file(); CLICKHOUSE_DO_NOT_CHOWN keeps the start of the image from changing its owner.
+services:
+  clickhouse:
+    ports: !override ["127.0.0.1:18223:8123"]
+    cpuset: "16-23"
+    mem_limit: 24g
+    environment: {CLICKHOUSE_DO_NOT_CHOWN: "1"}
+    volumes:
+      - ${DENSITY_CORPUS:-/work/archive/bigbrotr-python-2026}/events:/corpus:ro
+    configs: [{source: density-files, target: /etc/clickhouse-server/config.d/density-files.xml}]
+
+configs:
+  density-files:
+    content: |
+      <clickhouse><user_files_path>/corpus/</user_files_path></clickhouse>
