@@ -11,6 +11,12 @@ publish.workspace = true
 bigbrotr-core.workspace = true
 bigbrotr-net.workspace = true
 bigbrotr-store.workspace = true
+clap.workspace = true
+schemars.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

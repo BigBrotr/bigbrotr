@@ -18,7 +18,39 @@ publish = false
 bigbrotr-core = { path = "crates/core" }
 bigbrotr-net = { path = "crates/net" }
 bigbrotr-store = { path = "crates/store" }
+# The v0.1 and v0.2 set (docs/spec/code.md#dependencies). Fewest features: a feature that pulls a new crate in is
+# named here or in the member that needs it. tokio and tokio-tungstenite take their features in each member.
+blake3 = "=1.8.9"
+bytes = "=1.12.2"
+clap = { version = "=4.6.10", features = ["derive", "env"] }  # env: BIGBROTR_CONFIG (docs/spec/cli.md)
+# Plain HTTP on the internal network of the host: no TLS, no compression.
+clickhouse = { version = "=0.15.3", default-features = false }
+hex = "=0.4.3"
+hickory-resolver = "=0.26.4"  # the defaults are the need: system-config (/etc/resolv.conf, /etc/hosts) and tokio
+idna = "=1.1.0"
+negentropy = "=0.5.3"
+nostr = { version = "=0.45.10", default-features = false, features = ["std"] }  # std: Event::verify
+prometheus-client = "=0.26.0"
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+rand = "=0.10.5"
+# ring, never aws-lc-rs: a C library built from vendored source with no cmake (docs/spec/code.md#admission).
+# tls12: a relay that offers only TLS 1.2 still gets a session.
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+schemars = "=1.2.3"
+secp256k1 = "=0.33.1"
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+sha2 = { version = "=0.11.3", default-features = false }
+socket2 = "=0.6.5"
+tokio = "=1.54.1"
+tokio-postgres = "=0.7.19"
+tokio-tungstenite = { version = "=0.30.0", default-features = false }
+toml = "=1.2.3"
+tracing = "=0.1.44"
+# JSON lines off a terminal, compact text with colour on one (docs/spec/code.md#logs); the level filter is
+# filter::Targets, so no env-filter and its regex engine.
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["ansi", "fmt", "json", "std"] }
+webpki-roots = "=1.0.12"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

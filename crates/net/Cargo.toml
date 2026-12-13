@@ -9,6 +9,21 @@ publish.workspace = true
 
 [dependencies]
 bigbrotr-core.workspace = true
+bytes.workspace = true
+hickory-resolver.workspace = true
+negentropy.workspace = true
+rand.workspace = true
+rustls.workspace = true
+socket2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+# __rustls-tls: the TLS connector over the socket that the dial guard opened; never `connect`, which resolves
+# and dials by itself and so would bypass the guard (docs/spec/collect.md#dial-guard).
+tokio-tungstenite = { workspace = true, features = ["__rustls-tls"] }
+webpki-roots.workspace = true
+
+[features]
+# Lets Guard::default() allow loopback and the Compose test network; never in a release build (docs/spec/code.md#replay).
+test-dial = []
 
 [lints]
 workspace = true

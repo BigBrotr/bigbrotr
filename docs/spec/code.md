@@ -832,14 +832,14 @@ Harness: `cargo run --release -p bigbrotr-replay -- loadtest --compose <file> --
 ```json
 { "format": "loadtest/1", "commit": "4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809", "build": "dev-4e1a9c2",
   "flags": "--rows 1-5", "started_ms": 1801796400000, "ended_ms": 1801801200000,
-  "setup": { "memory": "24GB", "relays": 2000, "live_sockets": 2000, "connections": 3600 },
+  "setup": { "memory": "24GB", "relays": 2000, "live_sockets": 2000, "connections": 3600, "bandwidth_bytes_s": 20000000 },
   "measures": [ { "row": "0", "step": 10, "name": "missing", "value": 0 },
                 { "row": "1", "step": 10, "name": "live_p95_s", "value": 2.6 },
                 { "row": "density", "name": "read_ms", "path": "tags", "parts": 30, "value": 21.4 } ],
   "oom_kill": { "collect": 0, "clickhouse": 0 } }
 ```
 
-`commit` is the full commit of the build under test, so the report records which code a proof ran on ([docs/EXIT.md#early-proofs](../EXIT.md#early-proofs)). A measure has `row`, `name` and `value`, and `step` (the × live step) or `during` (the row it ran in) where the table says so; a time is p95 or p99 as its name says; `value` is a number, or text for a stage name. The measures, by `row`:
+`commit` is the full commit of the build under test, so the report records which code a proof ran on ([docs/EXIT.md#early-proofs](../EXIT.md#early-proofs)). `setup` holds the shape of the stack: `memory` and `relays` as in its `bigbrotr.toml`, `live_sockets`, `connections`, and `bandwidth_bytes_s` (the `bandwidth` of that file in bytes per second, which row 3's history range is read against). A measure has `row`, `name` and `value`, and `step` (the × live step) or `during` (the row it ran in) where the table says so; a time is p95 or p99 as its name says; `value` is a number, or text for a stage name. The measures, by `row`:
 
 | `row` | Measures |
 |---|---|
@@ -855,7 +855,7 @@ Harness: `cargo run --release -p bigbrotr-replay -- loadtest --compose <file> --
 | `scale` | `relays`, `live_sockets`, `minutes`, `collector_cores`, `clickhouse_cores`, `collector_memory_last_first` |
 | `read` | `point_clients`, `scan_clients`, `fed_sightings_per_s`, `fed_events_per_s`, `chain_p50_s`, `point_p99_ms`, `relays_of_event_p99_ms`, `writer_sightings_per_s` and `writer_events_per_s` (written while the scans run) |
 | `public` | `anon_addresses`, `addresses_at_limit` (of the `anon_addresses`, those that got at least one 429), `addresses_one_48`, `writer_live_x`, `token_requests_per_s`, `operator_event_requests`, `operator_sql_requests`, `over_budget_requests`, `over_budget_other_status` (over-budget requests answered with any status other than 422, 429 or 503, 200 included), `over_budget_slower` (answered after their budget), `live_p95_s`, `read_pauses`, `operator_point_p99_ms`, `operator_503_busy` |
-| `density` | `sightings_month`, `chain_epoch_max`, `compaction_need_bytes`, `free_bytes`, `read_ms` (p99, per `path` of the `plan` names and `parts` 1, 10, 30, 100), `optimize_final_s` (the one `OPTIMIZE FINAL` of a full-density `events` partition; present when it ran), `import_orders` (a list of the orders run: `oldest-first`, `newest-first`), `import_unequal` (orders whose rows differ from the month written), `scan_peak_bytes` (per `view`: `bb.event`, `bb.sighting`), `day_pass_s`, `rebuild_s` |
+| `density` | `sightings_month`, `chain_epoch_max`, `compaction_need_bytes`, `free_bytes`, `read_ms` (p99, per `path` of the `plan` names and `parts` 1, 10, 30, 100), `optimize_final_s` (the one `OPTIMIZE FINAL` of a full-density `events` partition; present when it ran), `import_orders` (a list of the orders run: `oldest-first`, `newest-first`), `import_unequal` (orders whose rows differ from the month written), `scan_peak_bytes` (per `view`: `bb.event`, `bb.sighting`), `scan_rows` (per `view`: the rows the scan returned; absent when it failed), `day_pass_s`, `rebuild_s` |
 | `multimonth` | `months`, `backlog_cleared_s`, `peak_disk_need_bytes`, `largest_partition_bytes`, `read_ms` (p99, per `path`), `chain_epoch_max` |
 
 The crash drill writes `crash-drill/1`: `format` (`crash-drill/1`), `commit`, `build`, `flags` (as in the load test report), `cycles` (one object per cycle: `cycle`, `acked_epochs`, `present_epochs`, `lost_unsynced_bytes`, `locator_gaps`, `locator_gaps_outside_marked`, `by_arrival_gaps`, `statistics_differences`, `invariants`) and `statistics_tables` (the tables compared with their rebuild, `author_kind` and `current` among them). A field that a later stage adds is `null` before it.
