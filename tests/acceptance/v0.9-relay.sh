@@ -1,34 +1,46 @@
 #!/bin/sh
 # v0.9 exit, row 3 of docs/EXIT.md#v0.9: the archive relay (docs/spec/api.md#archive-relay), on the stack
-# bigbrotr-staging-2 (/work/staging-2) with collect stopped, so both reads see the same record (docs/EXIT.md, Runs: a
-# row that stops collect runs on its own stack, never on /work/staging). Pass values, as the row gives them:
-# - the relay returns the events HTTP returns on the 1,000 filters of crates/serve/tests/data/filters-1000.jsonl, by the
-#   rule of docs/spec/api.md#relay-equals-http: for each filter (one NIP-01 filter object per line, `limit` at most
-#   500), the events the relay sends up to EOSE equal, field by field and in order, the items of
-#   POST /v1/events/query with the same filter, after the items whose event document (GET /v1/events/{id}) has a
-#   `level` other than `full`, or marks.deleted, .vanished, .expired or .replaced true, are taken out; events signed by
-#   a key of the installation (the pubkeys of its PostgreSQL own_events, the script's own SQL) are taken out of the
-#   relay's answer, and of the HTTP items too, because the relay sends such an id once, from own_events; the relay's
-#   CLOSED answers a filter that HTTP refuses (an error status), and also, with the prefix `unsupported:`, a filter
-#   whose kinds are all stored lean or meta (the conformance rule of docs/spec/api.md#archive-relay): HTTP answers 200
-#   and every one of its items has a level other than full, so no servable item is left; any other CLOSED fails;
+# bigbrotr-staging-2 (install folder /work/staging-2/current, docs/spec/deploy.md#staging) with collect stopped, so both
+# reads see the same record (docs/EXIT.md, Runs: a row that stops collect runs on its own stack, never on /work/staging).
+# Pass values, as the row gives them:
+# - the relay returns the events HTTP returns on the 1,000 filters of crates/serve/tests/data/filters-1000.jsonl (read
+#   from the commit under test), by the rule of docs/spec/api.md#relay-equals-http: for each filter (one NIP-01 filter
+#   object per line, `limit` at most 500, default 100), the events the relay sends up to EOSE equal, field by field and
+#   in order, the first `limit` servable items of POST /v1/events/query with the same filter: the items whose event
+#   document (GET /v1/events/{id}) has a `level` other than `full`, or marks.deleted, .vanished, .expired or .replaced
+#   true, are taken out, and the next pages are read by the cursor until `limit` items remain or the pages end;
+# - own events are the events whose id is a row of PostgreSQL own_events (the script's own SQL). They are taken out of
+#   the relay's answer only, when HTTP has no servable item with that id (an id in both is sent once, so a stored
+#   copy is compared as any event). The relay has one `limit` for the own and the stored events, so k own events taken
+#   out leave `limit` - k places; a stored servable copy of an older version at the address of an own event in the
+#   answer is not served (docs/spec/data.md#current-state), so it is taken out of HTTP's items. Any other event, also a
+#   stored copy signed by the installation's key, is compared as it is;
+# - the relay's CLOSED answers a filter that HTTP refuses: 400 with the prefix `invalid:`, 422 with `blocked:`; a 503
+#   is asked again (Retry-After); any other status fails. No event comes before that CLOSED;
+# - a filter with `kinds`, each of them stored `lean` or `meta` by [collect.kinds] of the staging bigbrotr.toml (an
+#   input, resolved by the rules of docs/spec/config.md#kinds), gets CLOSED with the prefix `unsupported:` and no
+#   event, and no item of HTTP's answer (its first page) is at level `full`. When HTTP refuses such a filter, a CLOSED
+#   with the prefix of the refusal or `unsupported:` is accepted. Any other CLOSED fails;
 # - a floor, so an empty record or a filter set that matches nothing proves nothing: more than 0 events compared and
 #   more than 0 filters whose HTTP answer has servable items;
 # - strfry syncs from the archive relay with NIP-77: after `strfry sync <relay> --filter <window> --dir down` from an
 #   empty database (exit 0), strfry holds every id the relay returns by REQ for that filter; a CLOSED on a page of that
-#   REQ walk fails the walk, so the ids compared are all the ids of the window.
+#   REQ walk fails the walk, so the ids compared are all the ids of the window. The window is searched back from the
+#   newest created_at the relay serves (REQ limit 1; now when that REQ is CLOSED) and widened by COUNT until it holds
+#   1,000 events or the whole record; at least 1 id walked.
 # Before it changes anything: serve of bigbrotr-staging-2 runs the build of the commit under test (lib.sh same_build),
-# and no long run uses the stack (docs/EXIT.md, Runs: no run folder of /work/staging-2 with RUN_START has a file
+# and no long run uses the stack (docs/EXIT.md, Runs: no run folder /work/staging-2/*/ with RUN_START has a file
 # written in the last 10 minutes; a run's start mode writes a sample every minute).
+# Serve is reached from a container on the default network of bigbrotr-staging-2, never through a port serve
+# publishes (up to three staging stacks run at once): a TCP relay to serve:7070 for the clients on this host (websocat
+# in that container, published on a free port of 127.0.0.1), and strfry in its own container on the same network.
 # Independent clients: websocat (the WebSocket client; it adds the `Authorization: Bearer` header of the ops token,
 # docs/spec/api.md#access, which strfry cannot send), strfry 1.1.3 in Docker (dockurr/strfry, pinned by digest), python3
 # (standard library) and tests/acceptance/oracle/oracle.py for the NIP-01 id and BIP-340 signature of the relay's events.
-# The stack's serve address comes from `docker compose port serve 7070`, its ops token from secrets/serve_tokens. When
-# collect runs on bigbrotr-staging-2, the script stops it and starts it again at the end. Nothing is written to the
-# record; no event goes to any relay. The script prints counts and filter line numbers only, never the bytes of an event.
-# Part 2 takes a window of past created_at with at least 1,000 events (widened from 1 h by COUNT), read from the relay by
-# a REQ walk paged on `until`.
-# Tools: docker compose, websocat, curl, jq, python3, git, gh.
+# The ops token comes from secrets/serve_tokens. When collect runs on bigbrotr-staging-2, the script stops it and starts
+# it again at the end. Nothing is written to the record; no event goes to any relay. The script prints counts and
+# filter line numbers only, never the bytes of an event.
+# Tools: docker compose, websocat (a static binary: it is mounted into the containers), curl, jq, python3, git, gh.
 set -eu
 ACC_NAME=v0.9-relay
 # shellcheck source=tests/acceptance/lib.sh
@@ -36,57 +48,126 @@ ACC_NAME=v0.9-relay
 need "docker compose" websocat curl jq python3 git gh
 FILTERS=crates/serve/tests/data/filters-1000.jsonl
 STRFRY=dockurr/strfry@sha256:599ab3500dbfbe6cb78c668e1892cd9802c192d066df4660e8e3175034a8344d
-STACK=/work/staging-2
+ROOT=/work/staging-2
+STACK=$ROOT/current
+WEBSOCAT=$(command -v websocat)
 COMPOSE_PROJECT_NAME=bigbrotr-staging-2
 export COMPOSE_PROJECT_NAME
-dc() { docker compose -p bigbrotr-staging-2 --project-directory "$STACK" "$@"; }
-
-test -s "$FILTERS" || acc_fail "$FILTERS does not exist yet (lane serve): no filter set, so not passed"
-[ "$(grep -c . "$FILTERS")" = 1000 ] || acc_fail "$FILTERS does not hold 1,000 lines"
-jq -e -s 'all(.[]; type == "object" and ((.limit // 100) | type == "number" and . <= 500))' "$FILTERS" > /dev/null \
-  || acc_fail "$FILTERS: a line is not one NIP-01 filter object with a limit of at most 500"
-test -s "$STACK/compose.yaml" || acc_fail "no stack in $STACK (project bigbrotr-staging-2, docs/EXIT.md#runs)"
-same_build "$STACK" serve
-for r in "$STACK"/*/RUN_START; do
-  [ -f "$r" ] || continue
-  [ -z "$(find "$(dirname "$r")" -type f -mmin -10 | head -n 1)" ] \
-    || acc_fail "a long run uses bigbrotr-staging-2 ($(dirname "$r") was written in the last 10 minutes): this row never runs on the stack of a long run"
-done
-TOKEN=$(awk '$1 == "ops" { print $2 }' "$STACK/secrets/serve_tokens" 2> /dev/null)
-[ -n "$TOKEN" ] || acc_fail "no ops token in $STACK/secrets/serve_tokens"
-addr=$(dc port serve 7070 2> /dev/null | head -n 1)
-[ -n "$addr" ] || acc_fail "serve of bigbrotr-staging-2 publishes no port 7070: not running"
-SERVE=http://$addr
-OWN_KEYS=$(pg "$STACK" "SELECT DISTINCT encode(pubkey, 'hex') FROM own_events" | tr '\n' ' ') \
-  || acc_fail "own_events of bigbrotr-staging-2 cannot be read"
-export TOKEN SERVE OWN_KEYS
-relay=ws://$addr/relay
-curl -fsS -H 'Accept: application/nostr+json' -H "Authorization: Bearer $TOKEN" "$SERVE/relay" 2> /dev/null \
-  | jq -e '.supported_nips | index(77)' > /dev/null \
-  || acc_fail "no archive relay with NIP-77 at $relay (its NIP-11 supported_nips): not built or not running"
+dc() { (cd "$STACK" && docker compose "$@"); }
 
 dir=$(mktemp -d "${TMPDIR:-/tmp}/bb-$ACC_NAME.XXXXXX")
-proxy=
+px=bbacc-relay-$$-px
 restart=
 cleanup() {
-  [ -z "$proxy" ] || kill "$proxy" 2> /dev/null || true
+  docker rm -f "$px" > /dev/null 2>&1 || true
   if [ -n "$restart" ]; then dc start collect > /dev/null 2>&1 || echo "$ACC_NAME: start collect of bigbrotr-staging-2 again by hand" >&2; fi
   rm -rf "$dir"
 }
 trap cleanup EXIT
+
+s=$(sha) || exit 1
+git show "$s:$FILTERS" > "$dir/filters.jsonl" 2> /dev/null || : > "$dir/filters.jsonl"
+test -s "$dir/filters.jsonl" \
+  || acc_fail "$FILTERS does not exist in commit $s yet (lane serve): no filter set, so not passed"
+[ "$(grep -c . "$dir/filters.jsonl")" = 1000 ] || acc_fail "$FILTERS does not hold 1,000 lines"
+jq -e -s 'all(.[]; type == "object" and ((.limit // 100) | type == "number" and . <= 500))' "$dir/filters.jsonl" > /dev/null \
+  || acc_fail "$FILTERS: a line is not one NIP-01 filter object with a limit of at most 500"
+test -s "$STACK/compose.yaml" || acc_fail "no stack in $STACK (project bigbrotr-staging-2, docs/spec/deploy.md#staging)"
+same_build "$STACK" serve
+for r in "$ROOT"/*/RUN_START; do
+  [ -f "$r" ] || continue
+  [ -z "$(find "$(dirname "$r")" -type f -mmin -10 | head -n 1)" ] \
+    || acc_fail "a long run uses bigbrotr-staging-2 ($(dirname "$r") was written in the last 10 minutes): this row never runs on the stack of a long run"
+done
+test -s "$STACK/bigbrotr.toml" || acc_fail "no $STACK/bigbrotr.toml: the levels of [collect.kinds] cannot be read"
+TOKEN=$(awk '$1 == "ops" { print $2 }' "$STACK/secrets/serve_tokens" 2> /dev/null)
+[ -n "$TOKEN" ] || acc_fail "no ops token in $STACK/secrets/serve_tokens"
+pg "$STACK" "SELECT encode(id, 'hex') FROM own_events" > "$dir/own.ids" || acc_fail "own_events of bigbrotr-staging-2 cannot be read"
+
+# The default network of bigbrotr-staging-2, where serve listens on serve:7070, and a TCP relay to it on that network.
+net=$(docker network ls -q --filter label=com.docker.compose.project=bigbrotr-staging-2 \
+        --filter label=com.docker.compose.network=default | head -n 1)
+[ -n "$net" ] || acc_fail "bigbrotr-staging-2 has no default network"
+net=$(docker network inspect -f '{{.Name}}' "$net")
+docker run -d --rm --network "$net" --name "$px" -p 127.0.0.1::7070 -v "$WEBSOCAT:/usr/local/bin/websocat:ro" \
+  --entrypoint websocat "$STRFRY" -b tcp-l:0.0.0.0:7070 tcp:serve:7070 > /dev/null \
+  || acc_fail "cannot start the TCP relay to serve on the network $net"
+addr=$(docker port "$px" 7070 | head -n 1)
+[ -n "$addr" ] || acc_fail "the TCP relay to serve has no port on 127.0.0.1"
+SERVE=http://$addr
+relay=ws://$addr/relay
+export TOKEN SERVE
+i=0
+until curl -fsS -H 'Accept: application/nostr+json' -H "Authorization: Bearer $TOKEN" "$SERVE/relay" 2> /dev/null \
+        | jq -e '.supported_nips | index(77)' > /dev/null; do
+  i=$((i + 1))
+  [ "$i" -le 10 ] || acc_fail "no archive relay with NIP-77 at ws://serve:7070/relay of bigbrotr-staging-2 (its NIP-11 supported_nips): not built or not running"
+  sleep 1
+done
+
 if dc ps --status running --services | grep -qx collect; then
   restart=1; dc stop collect > /dev/null 2>&1 || acc_fail "cannot stop collect on bigbrotr-staging-2"
 fi
 
 # Part 1: the relay against HTTP, filter by filter.
-python3 - "$FILTERS" "$relay" > "$dir/part1.txt" <<'EOF' || { cat "$dir/part1.txt" >&2; acc_fail "the relay does not return the events HTTP returns"; }
-import hashlib, json, os, select, subprocess, sys, urllib.error, urllib.request
+python3 - "$dir/filters.jsonl" "$relay" "$STACK/bigbrotr.toml" "$dir/own.ids" > "$dir/part1.txt" <<'EOF' || { cat "$dir/part1.txt" >&2; acc_fail "the relay does not return the events HTTP returns"; }
+import hashlib, json, os, select, subprocess, sys, time, tomllib, urllib.error, urllib.request
 sys.path.insert(0, "tests/acceptance/oracle")
 import oracle
-path, relay = sys.argv[1], sys.argv[2]
+path, relay, toml_path, own_path = sys.argv[1:5]
 serve, token = os.environ["SERVE"], os.environ["TOKEN"]
-own = set(os.environ["OWN_KEYS"].split())
+own = set(open(own_path).read().split())
 FIELDS = ("id", "pubkey", "created_at", "kind", "tags", "content", "sig")
+
+# The stored level of a kind by [collect] default and [collect.kinds] (docs/spec/config.md#kinds): a number beats a
+# range, a narrower range a wider one, a range beats `encrypted`, `encrypted` a class, a class `default`; ephemeral
+# kinds are `skip` unless a number or a range names them.
+with open(toml_path, "rb") as fh:
+    collect = tomllib.load(fh).get("collect", {})
+rules = collect.get("kinds", {})
+ENCRYPTED = {4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234}
+
+def level(k):
+    if str(k) in rules:
+        return rules[str(k)]
+    ranges = []
+    for key, v in rules.items():
+        a, sep, b = key.partition("-")
+        if sep and a.isdigit() and b.isdigit() and int(a) <= k <= int(b):
+            ranges.append((int(b) - int(a), v))
+    if ranges:
+        return min(ranges)[1]
+    if 20000 <= k < 30000:
+        return "skip"
+    if k in ENCRYPTED:
+        return rules.get("encrypted", "lean")
+    if k in (1, 2) or 4 <= k < 45 or 1000 <= k < 10000:
+        cls = "regular"
+    elif k in (0, 3) or 10000 <= k < 20000:
+        cls = "replaceable"
+    elif 30000 <= k < 40000:
+        cls = "addressable"
+    else:
+        cls = None
+    if cls in rules:
+        return rules[cls]
+    return collect.get("default", "full")
+
+def lean_only(f):
+    ks = f.get("kinds")
+    return (isinstance(ks, list) and len(ks) > 0
+            and all(isinstance(k, int) and level(k) in ("lean", "meta") for k in ks))
+
+def address(e):
+    """The coordinate of a replaceable or addressable event (docs/spec/data.md#current-state), else None."""
+    k = e.get("kind")
+    if k in (0, 3) or 10000 <= k < 20000:
+        return (k, e.get("pubkey"))
+    if 30000 <= k < 40000:
+        d = next((t[1] if len(t) > 1 else "" for t in e.get("tags", []) if t and t[0] == "d"), "")
+        return (k, e.get("pubkey"), d)
+    return None
+
 ws = subprocess.Popen(["websocat", "-t", "-B", "2097152", relay, "-H", "Authorization: Bearer " + token],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 buf = b""
@@ -105,7 +186,7 @@ def line(timeout=60):
     return json.loads(l)
 
 def req(sub, f):
-    """The events before EOSE, or ('closed', reason)."""
+    """The events before EOSE or CLOSED, and the CLOSED reason (None after EOSE)."""
     ws.stdin.write((json.dumps(["REQ", sub, f]) + "\n").encode())
     evs = []
     while True:
@@ -119,13 +200,22 @@ def req(sub, f):
             return evs, m[2] if len(m) > 2 else ""
 
 def http(method, url, body=None):
-    rq = urllib.request.Request(serve + url, method=method, data=None if body is None else json.dumps(body).encode(),
-                                headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(rq, timeout=120) as r:
-            return r.status, json.load(r)
-    except urllib.error.HTTPError as e:
-        return e.code, None
+    """(status, document); a 503 is asked again after its Retry-After, 10 times at most."""
+    for _ in range(10):
+        rq = urllib.request.Request(serve + url, method=method, data=None if body is None else json.dumps(body).encode(),
+                                    headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(rq, timeout=120) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code != 503:
+                return e.code, None
+            try:
+                wait = int(e.headers.get("Retry-After") or 1)
+            except ValueError:
+                wait = 1
+            time.sleep(min(max(wait, 1), 30))
+    return 503, None
 
 def doc(i, cache={}):
     if i not in cache:
@@ -134,6 +224,7 @@ def doc(i, cache={}):
     return cache[i]
 
 def unservable(i):
+    """None: no event document; False: servable; else the reason it is taken out."""
     d = doc(i)
     if d is None:
         return None
@@ -149,58 +240,97 @@ def judge(n, f, stats):
     """None when the relay equals HTTP on filter f (docs/spec/api.md#relay-equals-http), else the reason."""
     evs, closed = req("f%d" % n, f)
     status, page = http("POST", "/v1/events/query", {"filter": f})
-    if status >= 400:
-        if closed is not None and not evs:
+    lean = lean_only(f)
+    if status in (400, 422):
+        prefix = "invalid:" if status == 400 else "blocked:"
+        if evs:
+            return "HTTP refuses (%d) and the relay sent %d events" % (status, len(evs))
+        if closed is None:
+            return "HTTP refuses (%d) and the relay sent EOSE, not CLOSED" % status
+        if closed.startswith(prefix) or (lean and closed.startswith("unsupported:")):
             stats["closed"] += 1
             return None
-        return "HTTP refuses (%d) and the relay sent %d events%s" % (status, len(evs), "" if closed is None else " before CLOSED")
-    evs = [e for e in evs if e.get("pubkey") not in own]
-    items = [x for x in page["items"] if x.get("pubkey") not in own]
-    stats["own"] += len(page["items"]) - len(items)
+        return "HTTP refuses (%d) and the relay's CLOSED has the prefix '%s', not '%s'" % (status, closed.split(":")[0], prefix)
+    if status != 200 or page is None:
+        return "HTTP answers %d, not 200 and not a refusal (400, 422)" % status
+    if lean:
+        if evs or closed is None or not closed.startswith("unsupported:"):
+            return ("its kinds are all stored lean or meta, and the relay sent %d events and %s, not CLOSED unsupported:"
+                    % (len(evs), "EOSE" if closed is None else "CLOSED '%s'" % closed.split(":")[0]))
+        full = [x.get("id") for x in page["items"] if x.get("level") == "full"]
+        if full:
+            return "its kinds are all stored lean or meta, and HTTP item %s is at level full" % full[0]
+        stats["unsupported"] += 1
+        return None
     if closed is not None:
-        if closed.startswith("unsupported:") and not evs:
-            why = [unservable(x["id"]) for x in items]
-            if all(isinstance(w, str) and w.startswith("level ") for w in why):
-                stats["unsupported"] += 1
-                return None
-        return "CLOSED (%s) while HTTP answers %d with servable items" % (closed.split(":")[0], status)
-    want = []
-    for x in items:
-        why = unservable(x["id"])
-        if why is None:
-            return "HTTP item %s has no event document" % x["id"]
-        if why is False:
-            want.append(x)
+        return "CLOSED '%s' while HTTP answers 200" % closed.split(":")[0]
+    rel, own_only = [], []
+    for e in evs:
+        if e.get("id") in own and unservable(e["id"]) is not False:
+            own_only.append(e)
         else:
-            stats["taken_out"][why] = stats["taken_out"].get(why, 0) + 1
-    if len(evs) != len(want):
-        return "the relay sent %d events, HTTP has %d servable items" % (len(evs), len(want))
-    for k, (e, x) in enumerate(zip(evs, want)):
+            rel.append(e)
+    stats["own"] += len(own_only)
+    newer = {}
+    for o in own_only:
+        a = address(o)
+        if a is not None:
+            newer[a] = o
+    need = f.get("limit", 100) - len(own_only)
+    want, k = [], 1
+    while True:
+        for x in page["items"]:
+            if len(want) >= need:
+                break
+            why = unservable(x["id"])
+            if why is None:
+                return "HTTP item %s has no event document" % x["id"]
+            o = newer.get(address(x)) if why is False else None
+            if o is not None and (o["created_at"], -int(o["id"], 16)) > (x["created_at"], -int(x["id"], 16)):
+                why = "older than an own event"
+            if why is False:
+                want.append(x)
+            else:
+                stats["taken_out"][why] = stats["taken_out"].get(why, 0) + 1
+        if len(want) >= need or not page["items"] or not page.get("next"):
+            break
+        status, page = http("POST", "/v1/events/query", {"filter": f, "cursor": page["next"]})
+        k += 1
+        if status != 200 or page is None:
+            return "HTTP answers %d to page %d (by the cursor)" % (status, k)
+    stats["pages"] += k
+    if len(rel) != len(want):
+        return "the relay sent %d events (own taken out: %d), HTTP has %d servable items" % (len(rel), len(own_only), len(want))
+    for j, (e, x) in enumerate(zip(rel, want)):
         if any(e.get(f2) != x.get(f2) for f2 in FIELDS):
-            return "event %d of the relay (%s) differs from servable HTTP item %d (%s)" % (k, e.get("id"), k, x.get("id"))
+            return "event %d of the relay (%s) differs from servable HTTP item %d (%s)" % (j, e.get("id"), j, x.get("id"))
         ser = oracle.serial(e)
         if ser is None or hashlib.sha256(ser.encode()).hexdigest() != e["id"]:
             return "event %s: the id is not the sha256 of its serialization" % e["id"]
-        if k == 0 and not oracle.valid(e):
+        if j == 0 and not oracle.valid(e):
             return "event %s: the signature does not verify" % e["id"]
-    stats["events"] += len(evs)
+    stats["events"] += len(rel)
     stats["servable"] += 1 if want else 0
     return None
 
-stats = {"events": 0, "servable": 0, "closed": 0, "unsupported": 0, "own": 0, "taken_out": {}}
+stats = {"events": 0, "servable": 0, "closed": 0, "unsupported": 0, "own": 0, "pages": 0, "taken_out": {}}
 bad = []
-for n, l in enumerate(open(path), 1):
-    f = json.loads(l)
-    why = judge(n, f, stats)
-    if why is not None:
-        bad.append((n, why))
+n = 0
+with open(path) as fh:
+    for n, l in enumerate(fh, 1):
+        why = judge(n, json.loads(l), stats)
+        if why is not None:
+            bad.append((n, why))
 ws.stdin.close(); ws.terminate()
-print("%d filters: %d events equal on both surfaces in %d filters with servable items, %d filters CLOSED where HTTP"
-      " refuses, %d CLOSED unsupported where no HTTP item is full, HTTP items taken out: %s, own events: %d"
-      % (n, stats["events"], stats["servable"], stats["closed"], stats["unsupported"],
+print("%d filters: %d events equal on both surfaces in %d filters with servable items (%d HTTP pages read), %d filters"
+      " CLOSED where HTTP refuses, %d CLOSED unsupported (kinds stored lean or meta), HTTP items taken out: %s,"
+      " own events taken out of the relay: %d"
+      % (n, stats["events"], stats["servable"], stats["pages"], stats["closed"], stats["unsupported"],
          json.dumps(stats["taken_out"], sort_keys=True), stats["own"]))
 for n, why in bad[:20]:
     print("line %d: %s" % (n, why))
+if len(bad) > 20:
+    print("and %d lines more" % (len(bad) - 20))
 print("floor %d %d" % (stats["events"], stats["servable"]))
 sys.exit(1 if bad else 0)
 EOF
@@ -210,9 +340,6 @@ check "${floor% *}" ">" 0 "events compared between the relay and HTTP on the 1,0
 check "${floor#* }" ">" 0 "filters whose HTTP answer has servable items"
 
 # Part 2: strfry syncs a window from the archive relay with NIP-77.
-proxy_port=$((20000 + $$ % 20000))
-websocat -E -t -B 2097152 "ws-l:127.0.0.1:$proxy_port" "$relay" -H "Authorization: Bearer $TOKEN" > /dev/null 2>&1 &
-proxy=$!
 python3 - "$relay" > "$dir/walk.txt" <<'EOF' || { cat "$dir/walk.txt" >&2; acc_fail "the REQ walk of the window failed"; }
 import json, os, select, subprocess, sys, time
 relay, token = sys.argv[1], os.environ["TOKEN"]
@@ -240,32 +367,40 @@ def count(f):
         if m[0] == "COUNT" and m[1] == "c":
             return m[2]["count"]
         if m[0] == "CLOSED" and m[1] == "c":
-            raise RuntimeError("COUNT refused")
-until = int(time.time()) - 7200
-span = 3600
-while count({"since": until - span, "until": until}) < 1000 and span < 30 * 86400:
-    span *= 4
-f = {"since": until - span, "until": until}
-ids, u = set(), until
-while True:
-    send(["REQ", "w", dict(f, until=u, limit=500)])
-    page = []
+            raise RuntimeError("COUNT refused: " + str(m[2:]))
+def page(f, sub):
+    """The events of one REQ up to EOSE, or None after CLOSED."""
+    send(["REQ", sub, f])
+    evs = []
     while True:
         m = line()
-        if m[0] == "EVENT" and m[1] == "w":
-            page.append(m[2])
-        elif m[0] == "EOSE" and m[1] == "w":
-            break
-        elif m[0] == "CLOSED" and m[1] == "w":
-            print("the relay closed the walk at until %d after %d ids: %s" % (u, len(ids), m[2] if len(m) > 2 else ""))
-            sys.exit(1)
-    send(["CLOSE", "w"])
-    new = {e["id"] for e in page} - ids
+        if m[0] == "EVENT" and m[1] == sub:
+            evs.append(m[2])
+        elif m[0] == "EOSE" and m[1] == sub:
+            send(["CLOSE", sub])
+            return evs
+        elif m[0] == "CLOSED" and m[1] == sub:
+            print("the relay closed REQ %s at %s: %s" % (sub, json.dumps(f), m[2] if len(m) > 2 else ""))
+            return None
+newest = page({"limit": 1}, "n")       # None (CLOSED): search back from now
+if newest == []:
+    print("the relay serves no event (REQ limit 1)"); sys.exit(1)
+until = newest[0]["created_at"] if newest else int(time.time())
+span = 3600
+while count({"since": max(0, until - span), "until": until}) < 1000 and until - span > 0:
+    span *= 4
+f = {"since": max(0, until - span), "until": until}
+ids, u = set(), until
+while True:
+    evs = page(dict(f, until=u, limit=500), "w")
+    if evs is None:
+        print("the walk stopped at until %d after %d ids" % (u, len(ids))); sys.exit(1)
+    new = {e["id"] for e in evs} - ids
     if not new:
         break
     ids |= new
-    low = min(e["created_at"] for e in page)
-    if low == u and len(page) == 500:
+    low = min(e["created_at"] for e in evs)
+    if low == u and len(evs) == 500:
         print("more than 500 events at created_at %d: the walk cannot go on" % u); sys.exit(1)
     u = low
 ws.stdin.close(); ws.terminate()
@@ -276,17 +411,22 @@ EOF
 window=$(head -n 1 "$dir/walk.txt")
 tail -n +2 "$dir/walk.txt" > "$dir/walk.ids"
 walked=$(grep -c . "$dir/walk.ids" || true)
-[ "$walked" -ge 1000 ] || acc_fail "the window $window holds $walked events on the relay, under 1,000"
+check "$walked" ">" 0 "ids the relay returns for the window $window"
 code=0
-docker run --rm --network host -e WINDOW="$window" -e RELAY="ws://127.0.0.1:$proxy_port" --entrypoint sh "$STRFRY" -c '
+docker run --rm --network "$net" -v "$WEBSOCAT:/usr/local/bin/websocat:ro" -e TOKEN -e WINDOW="$window" \
+  --entrypoint sh "$STRFRY" -c '
+  websocat -E -t -B 2097152 ws-l:127.0.0.1:7777 ws://serve:7070/relay -H "Authorization: Bearer $TOKEN" > /dev/null 2>&1 &
+  i=0
+  until netstat -ltn | grep -q "127.0.0.1:7777 "; do i=$((i + 1)); [ $i -le 30 ] || exit 97; sleep 1; done
   cp /etc/strfry.conf.default /etc/strfry.conf && mkdir -p strfry-db
   set -- --set events.maxEventSize=1048576 --set events.maxTagValSize=1048576 --set events.maxNumTags=100000 \
          --set events.rejectEventsOlderThanSeconds=4000000000 --set events.rejectEventsNewerThanSeconds=4000000000
-  code=0; ./strfry "$@" sync "$RELAY" --filter "$WINDOW" --dir down > /tmp/sync.log 2>&1 || code=$?
+  code=0; ./strfry "$@" sync ws://127.0.0.1:7777 --filter "$WINDOW" --dir down > /tmp/sync.log 2>&1 || code=$?
   grep -o "Set reconcile complete. Have [0-9]* need [0-9]*" /tmp/sync.log | tail -n 1
   grep "Rejected event" /tmp/sync.log | sed -n -e "/reason: /!{s/.*/rejected (reason not logged)/p;d;}" -e "s/.*reason: /rejected /p"
   ./strfry "$@" scan "$WINDOW" 2> /dev/null | sed -n "s/.*\"id\":\"\([0-9a-f]\{64\}\)\".*/stored \1/p"
   exit $code' > "$dir/strfry.txt" || code=$?
+[ "$code" != 97 ] || acc_fail "websocat does not listen in the strfry container"
 [ "$code" = 0 ] || acc_fail "strfry sync from the archive relay exited $code"
 need=$(sed -n 's/^Set reconcile complete. Have [0-9]* need \([0-9]*\)$/\1/p' "$dir/strfry.txt")
 rejected=$(grep -c '^rejected ' "$dir/strfry.txt" || true)

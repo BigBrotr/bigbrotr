@@ -1,16 +1,18 @@
 #!/bin/sh
 # v0.9 exit, row 5 of docs/EXIT.md#v0.9: the NIP-77 server memory of the archive relay (docs/spec/api.md#archive-relay),
-# on the stack bigbrotr-staging-2 (/work/staging-2) at memory = "6GB", collect stopped, with a record of more than the
-# cap (docs/EXIT.md, Runs: a row that stops collect or changes the memory runs on its own stack). Pass values, as the
-# row gives them:
+# on the stack bigbrotr-staging-2 (install folder /work/staging-2/current, docs/spec/deploy.md#staging) at
+# memory = "6GB", collect stopped, with a record of more than the cap (docs/EXIT.md, Runs: a row that stops collect or
+# changes the memory runs on its own stack). Pass values, as the row gives them:
 # - the cap is read from the server: a NEG-OPEN over the whole record gets NEG-ERR with the text
 #   `blocked: <n> records, limit <cap>; narrow the filter` (docs/spec/api.md#archive-relay), and n is above the cap;
-# - the peak serve memory (`memory.peak` of the serve container's cgroup) of one session at the cap and of 16 at once
-#   is measured and printed, for the close;
-# - with 16 at once that peak is at most the serve share of 6GB, 269,676,144 B (docs/spec/config.md#shares), and the
-#   oom_kill count of serve (memory.events) is 0.
-# serve restarts before each of the two measures, so its cgroup is new and memory.peak and oom_kill count from that
-# start. A session is "at the cap" when strfry counts N records with 0.95 x cap <= N <= cap: the window of past
+# - serve's mem_limit is its share (docs/spec/config.md#shares item 3), so the pass is: memory.max of the serve cgroup
+#   is a number of bytes at most the serve share of 6GB, 269,676,144 B; one session at the cap and 16 at once complete
+#   (each at the cap); and the oom_kill count of serve (memory.events) is 0 for both;
+# - reported for the close, no pass value: the peak serve memory (`memory.peak` of the serve container's cgroup) of
+#   one session and of 16 at once, and the `max` and `high` counts of memory.events (the times serve reached its
+#   limit). When `max` is above 0 the peak is the limit, not a measure of the need, and the script says so.
+# serve restarts before each of the two measures, so its cgroup is new and memory.peak and memory.events count from
+# that start. A session is "at the cap" when strfry counts N records with 0.95 x cap <= N <= cap: the window of past
 # created_at is chosen by COUNT (NIP-45), and the server accepts it (no NEG-ERR).
 # Independent clients: strfry 1.1.3 in Docker (dockurr/strfry, pinned by digest; one container per session, started
 # before the measure) opens each session with `strfry sync <relay> --filter <window> --dir none` (it reconciles and
@@ -19,17 +21,20 @@
 # token (docs/spec/api.md#access), which strfry cannot send; python3 sends NEG-OPEN and COUNT.
 # The 8 connections per client address of docs/spec/security.md#limits: each strfry container is on the default network
 # of bigbrotr-staging-2 with its own address and opens one connection, straight to serve (the client address is the TCP
-# peer, docs/spec/security.md#public-mode), so 16 sessions come from 16 addresses. Each session logs the host uptime
-# (/proc/uptime, the same clock in every container) before and after its sync, and all 16 start at one moment; the
-# script requires one span of more than 1 s when all 16 were open (the latest start before the earliest end; a local
-# connection opens in far less than 1 s).
-# The memory limit holds: memory.max of the serve cgroup is a number of bytes at most the serve share.
+# peer, docs/spec/security.md#public-mode), so 16 sessions come from 16 addresses. All 16 start at one moment.
+# "All 16 open together for at least 1 s" is judged from session activity, not from process times: the websocat of
+# each container logs every NEG-MSG it passes (websocat's log: overlay) with the host uptime (/proc/uptime, the same
+# clock in every container); a session is open from the first NEG-MSG answer of serve (its set is built) to the last
+# NEG-MSG of either side, and the latest such start is at least 1 s before the earliest such end.
+# Serve is reached from containers on the default network of bigbrotr-staging-2, never through a port serve publishes
+# (up to three staging stacks run at once): the NIP-11, NEG-OPEN and COUNT of this host go through a TCP relay to
+# serve:7070 (websocat in a container on that network, published on a free port of 127.0.0.1).
 # Before it changes anything: serve of bigbrotr-staging-2 runs the build of the commit under test (lib.sh same_build),
-# and no long run uses the stack (docs/EXIT.md, Runs: no run folder of /work/staging-2 with RUN_START has a file
+# and no long run uses the stack (docs/EXIT.md, Runs: no run folder /work/staging-2/*/ with RUN_START has a file
 # written in the last 10 minutes; a run's start mode writes a sample every minute).
 # When collect runs on bigbrotr-staging-2 the script stops it and starts it again at the end.
 # Nothing is written to the record; no event goes to any relay.
-# Tools: docker compose, websocat, curl, jq, python3, git, gh.
+# Tools: docker compose, websocat (a static binary: it is mounted into the containers), curl, jq, python3, git, gh.
 set -eu
 ACC_NAME=v0.9-neg-memory
 # shellcheck source=tests/acceptance/lib.sh
@@ -37,15 +42,16 @@ ACC_NAME=v0.9-neg-memory
 need "docker compose" websocat curl jq python3 git gh
 SHARE=269676144
 STRFRY=dockurr/strfry@sha256:599ab3500dbfbe6cb78c668e1892cd9802c192d066df4660e8e3175034a8344d
-STACK=/work/staging-2
+ROOT=/work/staging-2
+STACK=$ROOT/current
 WEBSOCAT=$(command -v websocat)
 COMPOSE_PROJECT_NAME=bigbrotr-staging-2
 export COMPOSE_PROJECT_NAME
-dc() { docker compose -p bigbrotr-staging-2 --project-directory "$STACK" "$@"; }
+dc() { (cd "$STACK" && docker compose "$@"); }
 
-test -s "$STACK/compose.yaml" || acc_fail "no stack in $STACK (project bigbrotr-staging-2, docs/EXIT.md#runs)"
+test -s "$STACK/compose.yaml" || acc_fail "no stack in $STACK (project bigbrotr-staging-2, docs/spec/deploy.md#staging)"
 same_build "$STACK" serve
-for r in "$STACK"/*/RUN_START; do
+for r in "$ROOT"/*/RUN_START; do
   [ -f "$r" ] || continue
   [ -z "$(find "$(dirname "$r")" -type f -mmin -10 | head -n 1)" ] \
     || acc_fail "a long run uses bigbrotr-staging-2 ($(dirname "$r") was written in the last 10 minutes): this row never runs on the stack of a long run"
@@ -55,21 +61,34 @@ sed -n '/^\[resources\]/,/^\[/p' "$STACK/bigbrotr.toml" | grep -Eq '^memory *= *
 TOKEN=$(awk '$1 == "ops" { print $2 }' "$STACK/secrets/serve_tokens" 2> /dev/null)
 [ -n "$TOKEN" ] || acc_fail "no ops token in $STACK/secrets/serve_tokens"
 export TOKEN
-addr=$(dc port serve 7070 2> /dev/null | head -n 1)
-[ -n "$addr" ] || acc_fail "serve of bigbrotr-staging-2 publishes no port 7070: not running"
-relay=ws://$addr/relay
-nip11() { curl -fsS -H 'Accept: application/nostr+json' -H "Authorization: Bearer $TOKEN" "http://$addr/relay" 2> /dev/null; }
-nip11 | jq -e '.supported_nips | index(77)' > /dev/null \
-  || acc_fail "no archive relay with NIP-77 at $relay (its NIP-11 supported_nips): not built or not running"
 
 dir=$(mktemp -d "${TMPDIR:-/tmp}/bb-$ACC_NAME.XXXXXX")
 restart=''
 cleanup() {
-  docker ps -q --filter "name=bbacc-neg-$$-" | xargs -r docker rm -f > /dev/null 2>&1 || true
+  docker ps -aq --filter "name=bbacc-neg-$$-" | xargs -r docker rm -f > /dev/null 2>&1 || true
   if [ -n "$restart" ]; then dc start collect > /dev/null 2>&1 || echo "$ACC_NAME: start collect of bigbrotr-staging-2 again by hand" >&2; fi
   rm -rf "$dir"
 }
 trap cleanup EXIT
+# The default network of bigbrotr-staging-2, where serve listens on serve:7070, and a TCP relay to it on that network.
+net=$(docker network ls -q --filter label=com.docker.compose.project=bigbrotr-staging-2 \
+        --filter label=com.docker.compose.network=default | head -n 1)
+[ -n "$net" ] || acc_fail "bigbrotr-staging-2 has no default network"
+net=$(docker network inspect -f '{{.Name}}' "$net")
+docker run -d --rm --network "$net" --name "bbacc-neg-$$-px" -p 127.0.0.1::7070 -v "$WEBSOCAT:/usr/local/bin/websocat:ro" \
+  --entrypoint websocat "$STRFRY" -b tcp-l:0.0.0.0:7070 tcp:serve:7070 > /dev/null \
+  || acc_fail "cannot start the TCP relay to serve on the network $net"
+addr=$(docker port "bbacc-neg-$$-px" 7070 | head -n 1)
+[ -n "$addr" ] || acc_fail "the TCP relay to serve has no port on 127.0.0.1"
+relay=ws://$addr/relay
+nip11() { curl -fsS -H 'Accept: application/nostr+json' -H "Authorization: Bearer $TOKEN" "http://$addr/relay" 2> /dev/null; }
+i=0
+until nip11 | jq -e '.supported_nips | index(77)' > /dev/null; do
+  i=$((i + 1))
+  [ "$i" -le 10 ] || acc_fail "no archive relay with NIP-77 at ws://serve:7070/relay of bigbrotr-staging-2 (its NIP-11 supported_nips): not built or not running"
+  sleep 1
+done
+
 if dc ps --status running --services | grep -qx collect; then
   restart=1; dc stop collect > /dev/null 2>&1 || acc_fail "cannot stop collect on bigbrotr-staging-2"
 fi
@@ -132,12 +151,12 @@ def count(f):
         if m[0] == "CLOSED" and m[1] == "c":
             raise RuntimeError("COUNT refused: " + str(m[2:]))
 until = int(time.time()) - 3600
-span = 3600                  # widen the window until it holds 0.95 x cap records
+span, short = 3600, 0         # widen the window until it holds 0.95 x cap records; `short` holds fewer
 while count({"since": until - span, "until": until}) < 0.95 * cap:
     if span >= until:
         print("the archive relay serves fewer than %d records in all: no session at the cap" % int(0.95 * cap)); sys.exit(1)
-    span = min(2 * span, until)
-lo, hi = until - span, until - span // 2   # since = lo holds at least 0.95 x cap records, since = hi fewer
+    span, short = min(2 * span, until), span
+lo, hi = until - span, until - short   # since = lo holds at least 0.95 x cap records, since = hi fewer
 for _ in range(64):
     n = count({"since": lo, "until": until})
     if n <= cap:
@@ -153,21 +172,21 @@ print("no since gives a count in [0.95 x cap, cap] (one second holds too many re
 EOF
 window=$(cat "$dir/window")
 
-# The default network of bigbrotr-staging-2, where serve listens on serve:7070.
-net=$(docker network ls -q --filter label=com.docker.compose.project=bigbrotr-staging-2 \
-        --filter label=com.docker.compose.network=default | head -n 1)
-[ -n "$net" ] || acc_fail "bigbrotr-staging-2 has no default network"
-net=$(docker network inspect -f '{{.Name}}' "$net")
-
 # 17 strfry containers with empty databases, each with its own address on that network and a websocat in front of
-# serve, started before the measure, so the 16 sessions start within a moment.
+# serve, started before the measure, so the 16 sessions start within a moment. The websocat logs each NEG-MSG it
+# passes, READ (from serve) or WRIT (to serve), after the host uptime, to /tmp/neg.log of its container. With the
+# log: overlay websocat needs --no-line, else it waits for a newline that a WebSocket message never has.
+# shellcheck disable=SC2016 # an awk program, run in the container
+NEGLOG='substr($0, 1, 40) ~ /^(READ|WRITE) [0-9]+ .*NEG-MSG/ { getline t < "/proc/uptime"; close("/proc/uptime")
+  split(t, u, " "); print u[1], substr($0, 1, 4); fflush() }'
 for i in $(seq 0 16); do
   c="bbacc-neg-$$-$i"
   docker run -d --network "$net" --name "$c" -v "$WEBSOCAT:/usr/local/bin/websocat:ro" --entrypoint sh "$STRFRY" \
     -c 'cp /etc/strfry.conf.default /etc/strfry.conf && mkdir -p strfry-db && exec sleep infinity' > /dev/null \
     || acc_fail "cannot start the strfry container $i ($STRFRY)"
-  docker exec -d -e TOKEN "$c" sh -c \
-    'exec websocat -E -t -B 2097152 ws-l:127.0.0.1:7777 ws://serve:7070/relay -H "Authorization: Bearer $TOKEN"' \
+  docker exec -d -e TOKEN -e NEGLOG="$NEGLOG" "$c" sh -c \
+    'websocat -E -t --no-line -B 4194304 ws-l:127.0.0.1:7777 log:ws://serve:7070/relay -H "Authorization: Bearer $TOKEN" 2>&1 > /dev/null \
+       | awk "$NEGLOG" > /tmp/neg.log' \
     || acc_fail "cannot start websocat in the strfry container $i"
 done
 for i in $(seq 0 16); do
@@ -179,15 +198,16 @@ done
 addrs=$(for i in $(seq 1 16); do docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "bbacc-neg-$$-$i"; done | sort -u | grep -c .)
 check "$addrs" == 16 "client addresses of the 16 sessions"
 # session N [T0]: one NIP-77 session from the empty strfry N, started when the host uptime reaches T0; prints
-# "<records> <uptime at start> <uptime at end>".
+# "<records> <uptime of the first NEG-MSG from serve> <uptime of the last NEG-MSG>" ("none" for a missing value).
 session() {
   docker exec -e WINDOW="$window" -e T0="${2:-0}" "bbacc-neg-$$-$1" sh -c '
     while awk -v t="$T0" "{ exit !(\$1 < t) }" /proc/uptime; do sleep 0.05; done
-    a=$(cut -d" " -f1 /proc/uptime)
     n=$(./strfry sync ws://127.0.0.1:7777 --filter "$WINDOW" --dir none 2>&1 \
           | grep -o "Set reconcile complete. Have [0-9]* need [0-9]*" | sed "s/.* need //")
-    b=$(cut -d" " -f1 /proc/uptime)
-    echo "${n:-none} $a $b"'
+    sleep 1
+    a=$(awk "\$2 == \"READ\" { print \$1; exit }" /tmp/neg.log)
+    b=$(awk "END { print \$1 }" /tmp/neg.log)
+    echo "${n:-none} ${a:-none} ${b:-none}"'
 }
 at_cap() { [ -n "$1" ] && [ "$1" != none ] && [ "$1" -le "$CAP" ] && [ $((100 * $1)) -ge $((95 * CAP)) ]; }
 fresh_serve() {  # restart serve and wait for its relay; sets CG to the cgroup of the new container, STARTED to its start
@@ -201,6 +221,8 @@ fresh_serve() {  # restart serve and wait for its relay; sets CG to the cgroup o
   MAX=$(cat "$CG/memory.max")
   check "$MAX" "<=" "$SHARE" "memory.max of the serve cgroup (the limit of serve at 6GB), B"
 }
+# events: the max and high counts of serve's memory.events since fresh_serve, as "max <n> high <n>".
+events() { awk '$1 == "max" || $1 == "high" { printf "%s%s %s", (n++ ? " " : ""), $1, $2 }' "$CG/memory.events"; }
 # oom: the oom_kill count of serve since fresh_serve. A restart of serve (after an OOM kill of its process) makes a new
 # cgroup with a new memory.events, so serve must be the same container with the same start time.
 oom() {
@@ -212,7 +234,7 @@ oom() {
 fresh_serve
 s0=$(session 0) || s0=""
 n=${s0%% *}
-one=$(cat "$CG/memory.peak"); oom_one=$(oom) || exit 1
+one=$(cat "$CG/memory.peak"); oom_one=$(oom) || exit 1; ev_one=$(events)
 at_cap "$n" || acc_fail "the single session gave ${n:-no} records, not in [0.95 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
 
 fresh_serve
@@ -221,20 +243,23 @@ t0=$(awk '{ printf "%.2f", $1 + 5 }' /proc/uptime)
 for i in $(seq 1 16); do session "$i" "$t0" > "$dir/n.$i" 2> /dev/null & pids="$pids $!"; done
 # shellcheck disable=SC2086 # one PID per word
 wait $pids || true
-sixteen=$(cat "$CG/memory.peak"); oom_sixteen=$(oom) || exit 1
+sixteen=$(cat "$CG/memory.peak"); oom_sixteen=$(oom) || exit 1; ev_sixteen=$(events)
 for i in $(seq 1 16); do
-  read -r ni _ _ < "$dir/n.$i" || ni=""
+  read -r ni ai bi < "$dir/n.$i" || ni=""
   at_cap "$ni" || acc_fail "session $i of 16 gave ${ni:-no} records, not in [0.95 x $CAP, $CAP] (a NEG-ERR or a failed sync)"
+  check "${ai:-none}" ">" 0 "uptime of the first NEG-MSG from serve in session $i of 16, s"
+  check "${bi:-none}" ">=" "$ai" "uptime of the last NEG-MSG in session $i of 16, s"
 done
 overlap=$(cat "$dir"/n.* | awk 'NR == 1 || $2 > s { s = $2 } NR == 1 || $3 < e { e = $3 } END { printf "%.2f", e - s }')
-echo "$ACC_NAME: all 16 sessions were open at once for $overlap s (latest start to earliest end)"
-check "$overlap" ">" 1 "seconds when all 16 sessions were open at once"
+echo "$ACC_NAME: all 16 sessions were open at once for $overlap s (latest first NEG-MSG from serve to earliest last NEG-MSG)"
+check "$overlap" ">=" 1 "seconds when all 16 sessions were open at once"
 
 mb() { awk -v b="$1" 'BEGIN { printf "%.0f MB", b / 1e6 }'; }
+limited() { case " $1 " in *" max 0 "*) ;; *) echo " (serve reached its limit: this peak is memory.max, not a measure of the need)" ;; esac; }
 echo "$ACC_NAME: window $window: $n records per session (cap $CAP)"
-echo "$ACC_NAME: serve memory.peak: one session $(mb "$one") ($one B); 16 sessions at once $(mb "$sixteen") ($sixteen B)"
+echo "$ACC_NAME: serve memory.peak, one session: $(mb "$one") ($one B), memory.events $ev_one$(limited "$ev_one")"
+echo "$ACC_NAME: serve memory.peak, 16 sessions at once: $(mb "$sixteen") ($sixteen B), memory.events $ev_sixteen$(limited "$ev_sixteen")"
 echo "$ACC_NAME: serve share of 6GB: $SHARE B; serve memory.max: $MAX B; oom_kill of serve: $oom_one with one session, $oom_sixteen with 16"
 check "$oom_one" == 0 "oom_kill of serve with one session"
 check "$oom_sixteen" == 0 "oom_kill of serve with 16 sessions"
-check "$sixteen" "<=" "$SHARE" "peak serve memory with 16 sessions at the cap $CAP, B"
-echo "$ACC_NAME: 16 NIP-77 sessions at the cap $CAP fit the serve share of the smallest memory"
+echo "$ACC_NAME: 16 NIP-77 sessions at the cap $CAP complete within the serve share of the smallest memory"
