@@ -645,7 +645,8 @@ def judge_relay(rounds, rows, start, want=None):
       for a dormant relay only when the census checked it in that slice (else either);
     - three failed collect connections in a row are one failed round (each further three one more); an answered or
       limited round, and an unknown slice, end that run;
-    - a failed or refused connection while a live row overlaps the slice is limited, unless the dial guard refused it;
+    - a failed or refused connection while a live row overlaps the slice is limited, unless the dial guard refused it
+      (a failed collect connection: limited at once, or counted toward its run of three first: either);
       a 503 without Retry-After with a host socket open is limited when the last answered round is at most 7 days old;
     - "In a row": a failed round adds to the run toward down; an answered or limited round ends it, and so does an
       unknown slice (one relay's unknown outcome in a slice stored ok: either); a refused round neither adds to it nor ends it;
@@ -748,13 +749,15 @@ def judge_relay(rounds, rows, start, want=None):
                 for c in cur:
                     ends += dormant(c, rid, b_end, False)
             else:
-                pre = cur
+                # Each branch with its flag: the relay had a round in this slice that is not unknown (the state
+                # rules must then fire at the end of the slice; else they may).
+                cur = [(b, False)]
                 for (op, rd), by_collect in conns:
                     o = connection_outcome(op, rd)
                     if o is None:
                         continue
-                    step = []
-                    for c in cur:
+                    step = {}
+                    for c, m in cur:
                         os_ = [o]
                         if o == "503":
                             v = age_rule(op["at"], c[5], WEEK_MS + 1) if c[5] is not None else "yes"
@@ -762,35 +765,39 @@ def judge_relay(rounds, rows, start, want=None):
                         for o2 in os_:
                             cc = c
                             if o2 == "failed" and by_collect:
+                                if live:
+                                    # "A live row makes every failed or refused fresh connection of its round a
+                                    # limited round" (collect.md), or the run of three first: both.
+                                    n = outcome(cc, rid, op["at"], "limited")
+                                    if n is not None:
+                                        step[(n, True)] = None
                                 rn = cc[4] + 1
                                 cc = cc[:4] + (rn,) + cc[5:]
                                 if rn % 3:
-                                    step.append(cc)
+                                    step[(cc, m)] = None
                                     continue
                             if o2 in ("failed", "refused") and live:
                                 o2 = "limited"
                             o2 = "failed" if o2 == "guard" else o2
                             n = outcome(cc, rid, op["at"], o2)
                             if n is not None:
-                                step.append(n)
+                                step[(n, m or o2 != "unknown")] = None
                                 if o2 == "unknown" and n[3:5] != cc[3:5]:
                                     # One relay's unknown outcome in a round stored ok: "a round stored as unknown"
                                     # ends the run; whether this one does too, the text does not say: both.
-                                    step.append(n[:3] + cc[3:5] + n[5:])
-                    cur = step
-                    own = True
+                                    step[(n[:3] + cc[3:5] + n[5:], m)] = None
+                    cur = list(step)
                 fresh = [cn for cn, _ in conns if cn[0]["status"] != "skip"]   # a skip row: the check did not run
                 if live and all(connection_outcome(*cn) in (None, "unknown") for cn in fresh):
-                    ans = [c for c in (outcome(c, rid, a, "answered") for c in pre) if c is not None]
+                    ans = [(c, True) for c in (outcome(b, rid, a, "answered"),) if c is not None]
                     # An open that succeeded with no read row (a history or audit connection) proves no outcome,
                     # and an unknown one is a fault on the census side, "never counted as relay evidence": read as
                     # a fresh connection it gives the slice its outcome (none, or unknown), read as no connection
                     # the live row answers. With no such row the slice is answered.
                     cur = cur + ans if fresh else ans
-                    own = own or not fresh
                 ends = []
-                for c in cur:
-                    ends += dormant(c, rid, b_end, own)
+                for c, m in cur:
+                    ends += dormant(c, rid, b_end, m)
             for e in ends:
                 nxt[e] = e
         branches = nxt
@@ -1071,6 +1078,11 @@ def self_test():
     assert judge_relay(rds[3:4], unk_live, st0) == [[(4, "active", "flaky", "unknown", "")],
                                                    [(4, "active", "up", "answered", "")]], \
         "an unknown census check beside a live row: the unknown round, or the live row answers"
+    one_fail = [row("open", 910000, status="fail", reason="timeout")] + live
+    assert judge_relay(rds[3:4], one_fail, st0) == [[], [(4, "active", "flaky", "limited", "")]], \
+        "one failed collect connection beside a live row: limited at once, or the first of a run of three"
+    assert judge_relay(rds[3:4], [row("open", 910000 + i, status="fail", reason="timeout") for i in range(3)] + live,
+                       st0) == [[(4, "active", "flaky", "limited", "")]], "three failed beside a live row: limited"
     one_unk = [row("open", 10000, 1, 1, status="fail", reason="timeout"), row("open", 310000, 2, 1, status="unknown"),
                row("open", 910000, 4, 1, status="fail", reason="timeout"),
                row("open", 1210000, 5, 1, status="fail", reason="timeout")]
@@ -1114,6 +1126,9 @@ def self_test():
     assert judge_relay(rd[:1], fail_c, st(last=(T - DAY_MS,) * 2), want=d7) == [], "a down-7d after one day is wrong"
     assert judge_relay(rd[:1], [], st(last=(T - 8 * DAY_MS,) * 2)) == [[], d7], "no round of its own in the slice: either"
     assert judge_relay(rd[:1], fail_c, st(last=None, valid=(T - 9 * DAY_MS,) * 2)) == [d7], "never answered: from validation"
+    unk_c = [row("open", T + 10000, 7, 1, status="unknown")]
+    assert [(7, "active", "down", "unknown", "")] in judge_relay(rd[:1], unk_c, st(last=None, valid=(T - 9 * DAY_MS,) * 2)), \
+        "only an unknown round of its own in the slice: the change may wait"
     assert judge_relay(rd[:1], fail_c, st(last=(T - 7 * DAY_MS + 60000,) * 2)) == [[], d7], "inside the margin: either"
     two = judge_relay(rd[:1], fail_c, st(health="flaky", nfail=(2,), last=(T - 8 * DAY_MS,) * 2))
     assert two == [[(7, "active", "down", "failed", ""), d7[0]], d7], "one row for both changes, or two rows"
