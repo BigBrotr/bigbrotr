@@ -142,7 +142,7 @@ The operator screen, at `/status`. At the top the verdict and the numbers that m
 | Memory | budget and the share of each service; the reading is cgroup `memory.current`, not RSS; `oom_kill` since start | status rows |
 | Disk | used and free on the data volume; the engine refusal and the collection and history guards in bytes ([flow.md#disk](flow.md#disk)); growth over 7 days; days until the history guard (estimate) | status row, ClickHouse system tables |
 | Census | round, relays checked, health counts, candidates waiting, local outage guard (canary relays), NIP-66 publishing state | status row of `census` |
-| Maintain | backup (last, increment size, next), last `backup verify`, scrub cycle, derived rebuilds (insert days marked), statistics complete to, clock offset | status row of `maintain` |
+| Maintain | backup (last, increment size, next), last `backup verify`, scrub cycle, derived rebuilds (insert days marked), statistics complete to, clock offset; from v0.9 the text index: state and progress, and after a stop for memory the reason, the text of the largest part, the ClickHouse share and the fix ([config.md#search-guard](config.md#search-guard)) | status row of `maintain` |
 | Alerts | each alert with its rule, the current value, its severity and its state; resolved in the last 24 h; `notify: on|off, heartbeat: on|off` with the last delivery of each, never the URLs | `alert_state` ([flow.md#alerts](flow.md#alerts)) |
 
 A block whose source row is stale (its role has no heartbeat for 3 ticks) shows the last values of that row with their time and the words "no sign of life since T" ([#states](#states)); so with collect stale the disk block shows the last measured disk values with their time.
