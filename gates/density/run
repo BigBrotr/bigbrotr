@@ -1,0 +1,552 @@
+#!/usr/bin/env bash
+# The full-density month (docs/spec/code.md#load-test, row "Full-density month"; the study #523). No product code.
+#
+# usage: gates/density/run [--rows N] [--max-hours H] [--db NAME]
+#   --rows N        sightings of the month (default 10000000000, 10 G); events = N / 9.69
+#   --max-hours H   the whole run ends within H hours (default 11): a step that does not fit is skipped, and the
+#                   report says "partial": true with the reasons
+#   --db NAME       the scratch database (default density)
+#
+# Steps, on an engine of its own (gates/density/compose.yaml: cores 16-23, 24 GB, its own volume, removed at the end):
+#   migrate   the database NAME from the files of migrations/clickhouse/, in order
+#   profile   bucket 00 of the test corpus: the relay rank by sightings, and per event (in the order of a hash of
+#             its id) its kind, created_at, body and relay set. The sets are thinned to 9.69 relays per event (the mean after the alias merge, which
+#             the corpus does not record): each relay stays when a hash of (id, relay) is under p, an event keeps at
+#             least its relay of the lowest hash, and p solves the mean on the bucket's histogram of set sizes
+#   fill      copies k = 0, 1, ... of the profile rows into one month (2026-11), until N sightings: ids and pubkeys
+#             SHA256 of the corpus value and k (seeded), created_at moved into the month, bodies and relay sets
+#             kept; blocks of 1 M events, fsync off for the bulk as the import rule of docs/spec/data.md#import,
+#             no new block while a partition holds over 300 parts (the governor). At most 55% of the time.
+#   chain     epochs of 2 s at 1 x live (231 events) and at 10 x live (2,314 events) on the full month, fsync on:
+#             the events INSERT, then the sightings INSERT (the chain of docs/spec/flow.md#epoch, record tables),
+#             each an INSERT ... SELECT from the profile, timed by the client
+#   merge     from the end of the fill to the end of the last merge (system.part_log), once no merge has run for
+#             60 s; parts per partition every 10 s
+#   optimize  one OPTIMIZE FINAL of the events partition, free disk every second (its low point); then sightings
+#   reads     the reads of docs/spec/api.md#read-paths that exist at v0.2, events_key and relay_sightings, cold and
+#             warm, at 1, 10, 30 and 100 parts of both tables (merges stopped; epochs of 10 x live add the parts)
+#
+# It prints "rows N" once, after the fill (N: the sightings of the month, counted by the engine; the count of the
+# tools/longrun job). The report: /work/scratch/density/<UTC time>/report.json and report.md
+# (docs/spec/code.md#load-report). The harness writes measured values and no pass mark.
+set -euo pipefail
+
+ROWS=10000000000
+MAX_HOURS=11
+DB=density
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rows) ROWS=$2; shift 2;;
+    --max-hours) MAX_HOURS=$2; shift 2;;
+    --db) DB=$2; shift 2;;
+    *) sed -n '2,8p' "$0" >&2; exit 2;;
+  esac
+done
+case "$ROWS" in ''|*[!0-9]*) echo "density: --rows takes a whole number" >&2; exit 2;; esac
+case "$DB" in [a-z_]*) ;; *) echo "density: --db takes a name of lower-case letters, digits and _" >&2; exit 2;; esac
+case "$DB" in *[!a-z0-9_]*) echo "density: --db takes a name of lower-case letters, digits and _" >&2; exit 2;; esac
+BUDGET=$(awk -v h="$MAX_HOURS" 'BEGIN { if (h + 0 <= 0) exit 1; printf "%d", h * 3600 }') \
+  || { echo "density: --max-hours takes a number above 0" >&2; exit 2; }
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+PROJECT=bigbrotr-density
+URL=http://127.0.0.1:18223/            # the port of gates/density/compose.yaml
+AUTH=bigbrotr:bigbrotr                 # the development value of compose.yaml
+PROF=${DB}_profile
+BUCKET=00                              # files bucket-00-*.parquet of the test corpus
+RATIO=9.69                             # sightings per event after the alias merge (docs/spec/data.md#engines)
+M0=1793491200                          # 2026-11-01 00:00 UTC: the month under test
+MONTH_S=$((30 * 86400))
+PART=202611
+SEED=bigbrotr-density
+BLOCK=1000000                          # profile rows (events) per fill block
+LIVE_EVENTS_S=115.7                    # 1 x live = 10 M events per day (docs/spec/flow.md#load-test); epochs of 2 s
+EPOCHS=90                              # epochs per chain step (3 min)
+N_WARM=100                             # reads per path and part count, warm
+N_COLD=20                              # and cold: every engine cache dropped, the page cache of the table dropped
+FILL_SHARE=55                          # percent of the time the fill may use
+
+T0=$(date +%s)
+STARTED_MS=$(($(date +%s%N) / 1000000))
+OUT=/work/scratch/density/$(date -u +%Y-%m-%dT%H%M%SZ)
+LOCK=/work/scratch/density/run.pid
+mkdir -p "$OUT"
+: > "$OUT/measures.jsonl"; : > "$OUT/partial.txt"
+for s in fill epochs merge optimize reads; do : > "$OUT/$s.jsonl"; done
+log() { echo "density: $*" >&2; echo "$(date -u +%FT%TZ) $*" >> "$OUT/run.log"; }
+left() { echo $((T0 + BUDGET - $(date +%s))); }
+cut() { log "partial: $*"; echo "$*" >> "$OUT/partial.txt"; }
+compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.yaml" -f "$ROOT/gates/density/compose.yaml" "$@"; }
+now_ns() { date +%s%N; }
+ms() { awk -v d="$1" 'BEGIN { printf "%.3f", d / 1000000 }'; }     # nanoseconds to milliseconds
+secs() { awk -v d="$1" 'BEGIN { printf "%.3f", d / 1000000000 }'; }  # nanoseconds to seconds
+
+# q SQL [SETTINGS]: one statement over HTTP; SETTINGS is a URL query string (k=v&k=v).
+q() { curl -sS --fail-with-body -u "$AUTH" "$URL?${2:-}" --data-binary "$1"; }
+# qt SQL [SETTINGS]: a long statement bound by the time left; it fails when none is left (0 would be no bound).
+qt() { local l; l=$(left); [ "$l" -gt 0 ] && q "$1" "${2:+$2&}max_execution_time=$l"; }
+# qw SQL ID [SETTINGS]: an INSERT that answers its written rows (the summary header, sent at the end of the query).
+qw() {
+  local h
+  h=$(curl -sS --fail-with-body -o /dev/null -D - -u "$AUTH" "$URL?query_id=$2&wait_end_of_query=1&${3:-}" --data-binary "$1") || return 1
+  printf '%s' "$h" | tr -d '\r' | sed -n 's/^X-ClickHouse-Summary: .*"written_rows":"\([0-9]*\)".*/\1/p'
+}
+# measure NAME VALUE [KEY=VALUE ...]: one measure of the row "density" (docs/spec/code.md#load-report).
+measure() {
+  local n=$1 v=$2; shift 2
+  local a=() kv
+  for kv in "$@"; do a+=(--arg "${kv%%=*}" "${kv#*=}"); done
+  jq -nc --arg n "$n" --argjson v "$v" "${a[@]}" \
+    '{row: "density", name: $n} + ($ARGS.named | del(.n, .v) | map_values(tonumber? // .)) + {value: $v}' >> "$OUT/measures.jsonl"
+}
+series() { jq -nc "$2" "${@:3}" >> "$OUT/$1.jsonl"; }
+
+# One run at a time; a run killed with no trap left its engine: remove it.
+if [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK")" 2> /dev/null; then
+  echo "density: run $(cat "$LOCK") is running" >&2; exit 2
+fi
+echo $$ > "$LOCK"
+compose down -v > /dev/null 2>&1 || true
+
+REPORTED=0
+OPT=
+finish() {
+  local code=$?
+  trap - EXIT
+  [ -z "$OPT" ] || kill "$OPT" 2> /dev/null || true   # an OPTIMIZE that runs (step_optimize)
+  if [ "$REPORTED" = 0 ]; then
+    [ "$code" = 0 ] || cut "stopped by an error (exit $code), see $OUT/run.log"
+    report || log "no report: $?"
+  fi
+  compose down -v > /dev/null 2>&1 || true
+  rm -f "$LOCK"
+  exit "$code"
+}
+trap finish EXIT
+trap 'exit 143' TERM INT HUP
+
+# ---------------------------------------------------------------------------------------------------- the report
+report() {
+  REPORTED=1
+  local oom commit
+  oom=$(docker inspect -f '{{if .State.OOMKilled}}1{{else}}0{{end}}' "$PROJECT-clickhouse-1" 2> /dev/null || echo 0)
+  commit=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null || echo unknown)
+  jq -n --arg commit "$commit" --arg flags "--rows $ROWS --max-hours $MAX_HOURS --db $DB" \
+    --argjson started "$STARTED_MS" --argjson ended "$(($(date +%s%N) / 1000000))" --argjson oom "$oom" \
+    --argjson rows "$ROWS" --arg db "$DB" --arg part "$PART" \
+    --rawfile partial "$OUT/partial.txt" \
+    --slurpfile measures "$OUT/measures.jsonl" --slurpfile fill "$OUT/fill.jsonl" \
+    --slurpfile epochs "$OUT/epochs.jsonl" --slurpfile merge "$OUT/merge.jsonl" \
+    --slurpfile optimize "$OUT/optimize.jsonl" --slurpfile reads "$OUT/reads.jsonl" '
+    { format: "loadtest/1", commit: $commit, build: ("dev-" + $commit[0:7]), flags: $flags,
+      started_ms: $started, ended_ms: $ended,
+      partial: ($partial | length > 0), partial_reasons: ($partial | split("\n") | map(select(length > 0))),
+      setup: { rows: $rows, database: $db, partition: $part, bucket: "00", sightings_per_event: 9.69,
+               cpus: "16-23", memory: "24g", epoch_s: 2, live_events_per_epoch: 231, live_x10_events_per_epoch: 2314 },
+      measures: $measures,
+      series: { fill: $fill, epochs: $epochs, merge: $merge, optimize: $optimize, reads: $reads },
+      oom_kill: { clickhouse: $oom } }' > "$OUT/report.json"
+  jq -r '
+    def m($n): [.measures[] | select(.name == $n)];
+    def v($n): (m($n) | if length > 0 then (.[0].value | tostring) else "not measured" end);
+    "# Full-density month, \(.started_ms / 1000 | todate)",
+    "",
+    "Commit \(.commit), flags `\(.flags)`. Partial: \(.partial)." ,
+    (.partial_reasons[] | "- \(.)"),
+    "",
+    "| Measure | Value |", "|---|---|",
+    "| sightings of the month | \(v("sightings_month")) |",
+    "| events of the month | \(v("events_month")) |",
+    "| sightings per event | \(v("sightings_per_event")) |",
+    "| fill, s | \(v("fill_s")) |",
+    "| merge to quiet, s | \(v("merge_quiet_s")) |",
+    "| free disk, low point during OPTIMIZE FINAL of events, bytes | \(v("free_bytes")) |",
+    "| compaction need (free before minus low point), bytes | \(v("compaction_need_bytes")) |",
+    (m("optimize_final_s")[] | "| OPTIMIZE FINAL \(.table), s | \(.value) |"),
+    (m("chain_epoch_max")[] | "| chain at \(.step) x live, largest time over the epoch | \(.value) |"),
+    (m("chain_p99_ms")[] | "| chain at \(.step) x live, p99 ms | \(.value) |"),
+    "",
+    "Relay skew: the share of the sightings on the relays of rank 1 to `top` of the bucket (rank by bucket sightings).",
+    "",
+    "| top | bucket | profile (thinned) | month |", "|---|---|---|---|",
+    ([m("relay_share")[]] | group_by(.top)[] |
+      "| \(.[0].top) | \(map(select(.source == "bucket"))[0].value // "-") | \(map(select(.source == "profile"))[0].value // "-") | \(map(select(.source == "month"))[0].value // "-") |"),
+    "",
+    "Reads, ms (p50 / p99), by parts of both tables:",
+    "",
+    "| path | mode | 1 | 10 | 30 | 100 |", "|---|---|---|---|---|---|",
+    (. as $r | [m("read_ms")[] | {path, mode}] | unique[] | . as $k |
+      "| \($k.path) | \($k.mode) | " + ([1, 10, 30, 100] | map(. as $p |
+        [$r.measures[] | select(.path == $k.path and .mode == $k.mode and .parts == $p)] as $v |
+        if ($v | length) == 0 then "-"
+        else "\($v | map(select(.name == "read_p50_ms"))[0].value) / \($v | map(select(.name == "read_ms"))[0].value)" end)
+        | join(" | ")) + " |"),
+    "",
+    "The check of the month (sightings per event and relay skew):",
+    "",
+    "    SELECT (SELECT count() FROM sightings) / (SELECT count() FROM events)",
+    "    SELECT countIf(relay <= 1) / count(), countIf(relay <= 10) / count(), countIf(relay <= 100) / count(),",
+    "           countIf(relay <= 1000) / count() FROM sightings"
+  ' "$OUT/report.json" > "$OUT/report.md"
+  log "report: $OUT/report.json"
+}
+
+# ---------------------------------------------------------------------------------------------------- the steps
+parts() {  # "<events parts> <sightings parts>" of the month
+  q "SELECT countIf(table = 'events'), countIf(table = 'sightings') FROM system.parts
+     WHERE database = '$DB' AND active AND partition_id = '$PART' FORMAT TSV" | tr '\t' ' '
+}
+epoch_events() { awk -v x="$1" -v r="$LIVE_EVENTS_S" 'BEGIN { printf "%d", r * 2 * x + 0.5 }'; }  # 231, 2314
+free_bytes() { q "SELECT free_space FROM system.disks WHERE name = 'default'"; }
+
+# The INSERT ... SELECT of copy K for the profile rows [LO, HI). LAST: the row whose relay set is cut to TRIM.
+insert_events() {  # K LO HI
+  echo "INSERT INTO $DB.events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins)
+    SELECT kind, SHA256(concat(pubkey, '$1')), toUInt64($M0 + (created_at + $1 * 1000003) % $MONTH_S),
+           SHA256(concat(id, '$SEED', '$1')), sig, tags, content, toUInt32(length(content)), 'full', toUInt16(today())
+    FROM $PROF.raw WHERE n >= $2 AND n < $3"
+}
+insert_sightings() {  # K LO HI [LAST TRIM]
+  echo "INSERT INTO $DB.sightings (created_at, id, relay, method, src, first_seen, ins, kind)
+    SELECT ca, nid, rid, multiIf(cityHash64(nid, rid) % 10 < 7, 'live', cityHash64(nid, rid) % 10 < 9, 'req', 'neg'),
+           0, fromUnixTimestamp64Milli(toInt64(ca * 1000 + cityHash64(nid, rid) % 60000)), toUInt16(today()), kind
+    FROM (SELECT toUInt64($M0 + (created_at + $1 * 1000003) % $MONTH_S) AS ca, SHA256(concat(id, '$SEED', '$1')) AS nid,
+                 kind, arrayJoin(arraySlice(relays, 1, if(n = ${4:--1}, ${5:-0}, length(relays)))) AS rid
+          FROM $PROF.sets WHERE n >= $2 AND n < $3)"
+}
+
+step_migrate() {
+  log "engine and migrate"
+  compose up -d --wait clickhouse > /dev/null 2>> "$OUT/run.log"
+  q "CREATE DATABASE $DB" > /dev/null
+  local f
+  for f in "$ROOT"/migrations/clickhouse/[0-9]*.sql; do
+    # the password of the user collect is a parameter of the migration; this engine is removed at the end
+    compose exec -T clickhouse clickhouse-client --user bigbrotr --password bigbrotr --database "$DB" \
+      --param_password=density < "$f" >> "$OUT/run.log"
+    log "migrated $(basename "$f")"
+  done
+}
+
+step_profile() {
+  log "profile of bucket $BUCKET"
+  local t=max_threads=8 i off tb
+  q "CREATE DATABASE $PROF" > /dev/null
+  q "CREATE TABLE $PROF.rank (url String, rid UInt32, c UInt64) ENGINE = MergeTree ORDER BY rid" > /dev/null
+  # rank 1 is the relay with the most sightings, so rid <= k are the k busiest relays of the bucket
+  qt "INSERT INTO $PROF.rank SELECT url, toUInt32(row_number() OVER (ORDER BY c DESC, url)), c
+     FROM (SELECT s.relay AS url, count() AS c
+           FROM file('bucket-$BUCKET-*.parquet', Parquet, 'seen_on Array(Tuple(relay String, seen_at Int64))')
+           ARRAY JOIN seen_on AS s GROUP BY url)" "$t" > /dev/null || { cut "profile: the time ran out"; return 0; }
+  q "CREATE TABLE $PROF.load (n UInt32, kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32),
+       sig FixedString(64), tags Array(Array(String)), content String, urls Array(String))
+     ENGINE = MergeTree ORDER BY n SETTINGS index_granularity = 1024" > /dev/null
+  q "CREATE TABLE $PROF.raw AS $PROF.load" > /dev/null
+  for tb in load raw; do q "SYSTEM STOP MERGES $PROF.$tb" > /dev/null; done  # read only: no merge takes the disk
+  for i in 0 1 2 3; do
+    off=$(q "SELECT count() FROM $PROF.load")
+    # n unique from 0: rowNumberInAllBlocks counts the rows of one INSERT after the WHERE
+    qt "INSERT INTO $PROF.load SELECT $off + rowNumberInAllBlocks(), toUInt16(kind), toFixedString(pubkey, 32),
+         toUInt64(greatest(created_at, 0)), toFixedString(id, 32), toFixedString(sig, 64),
+         JSONExtract(ifNull(tags, '[]'), 'Array(Array(String))'), ifNull(content, ''),
+         arrayDistinct(arrayMap(s -> s.relay, seen_on))
+       FROM file('bucket-$BUCKET-$i.parquet') WHERE notEmpty(seen_on)" "$t" > /dev/null \
+      || { cut "profile: the time ran out"; return 0; }
+    log "profile file $i: $(q "SELECT count() FROM $PROF.load") events"
+  done
+  # n of raw: the rank of cityHash64(id). The file order clusters the events of one crawl (an epoch of 231 rows in
+  # file order had 1.3 to 28 relays per event), so a range of n must be a random sample of the bucket; and two runs
+  # give each event the same n, so the same month.
+  qt "INSERT INTO $PROF.raw SELECT p.rk, l.* EXCEPT (n) FROM $PROF.load AS l
+      INNER JOIN (SELECT n AS n0, toUInt32(row_number() OVER (ORDER BY cityHash64(id), id) - 1) AS rk FROM $PROF.load) AS p
+      ON p.n0 = l.n" "$t" > /dev/null || { cut "profile: the time ran out"; return 0; }
+  q "DROP TABLE $PROF.load" > /dev/null
+  # p: E[kept] = c p + (1 - p)^c for a set of c relays; bisection on the histogram of c
+  local p
+  p=$(q "SELECT length(urls) AS c, count() FROM $PROF.raw GROUP BY c FORMAT TSV" | awk -v r="$RATIO" '
+    { c[NR] = $1; w[NR] = $2; n += $2 }
+    END { lo = 0; hi = 1
+          for (i = 0; i < 50; i++) { m = (lo + hi) / 2; s = 0
+            for (j = 1; j <= NR; j++) s += w[j] * (c[j] * m + (1 - m) ^ c[j])
+            if (s / n < r) lo = m; else hi = m }
+          printf "%d", (lo + hi) / 2 * 1000000 }')
+  log "relay keep share p = $p / 1000000"
+  q "CREATE TABLE $PROF.sets (n UInt32, id FixedString(32), kind UInt16, created_at UInt64, relays Array(UInt32))
+     ENGINE = MergeTree ORDER BY n" > /dev/null
+  q "SYSTEM STOP MERGES $PROF.sets" > /dev/null
+  qt "INSERT INTO $PROF.sets
+     SELECT n, any(id), any(kind), any(created_at),
+            if(countIf(keep) > 0, arraySort(groupArrayIf(rid, keep)), [argMin(rid, h)])
+     FROM (SELECT n, id, kind, created_at, r.rid AS rid, cityHash64(id, r.rid) AS h, h % 1000000 < $p AS keep
+           FROM (SELECT n, id, kind, created_at, arrayJoin(urls) AS url FROM $PROF.raw) AS x
+           INNER JOIN $PROF.rank AS r ON r.url = x.url)
+     GROUP BY n" "$t" > /dev/null || { cut "profile: the time ran out"; return 0; }
+  local k
+  for k in 1 10 100 1000; do
+    measure relay_share "$(q "SELECT round(sumIf(c, rid <= $k) / sum(c), 5) FROM $PROF.rank")" top=$k source=bucket
+    measure relay_share "$(q "SELECT round(countIf(r <= $k) / count(), 5) FROM $PROF.sets ARRAY JOIN relays AS r")" \
+      top=$k source=profile
+  done
+  log "profile: $(q "SELECT count(), round(sum(length(relays)) / count(), 4) FROM $PROF.sets FORMAT TSV")"
+  PROFILE=ok
+}
+
+step_fill() {
+  local events per_copy copies rem nstar=-1 trim=0 lastk k lo hi block=0 written=0 stop
+  events=$(q "SELECT count() FROM $PROF.sets")
+  per_copy=$(q "SELECT sum(length(relays)) FROM $PROF.sets")
+  copies=$(( (ROWS + per_copy - 1) / per_copy ))
+  lastk=$((copies - 1))
+  rem=$((ROWS - lastk * per_copy))                # sightings of the last copy, 1 to per_copy
+  if [ "$rem" -lt "$per_copy" ]; then             # the last copy ends at the row where the sum reaches rem
+    read -r nstar trim < <(q "SELECT n, $rem - (cs - length(relays)) FROM (SELECT n, relays,
+        sum(length(relays)) OVER (ORDER BY n ROWS UNBOUNDED PRECEDING) AS cs FROM $PROF.sets)
+      WHERE cs >= $rem ORDER BY n LIMIT 1 FORMAT TSV")
+  fi
+  stop=$((T0 + BUDGET * FILL_SHARE / 100))
+  log "fill: $ROWS sightings, $copies copies of $events events ($per_copy sightings each)"
+  local tb
+  for tb in events sightings; do  # the bulk follows the import rule (docs/spec/data.md#import): fsync off, one sync at the end
+    q "ALTER TABLE $DB.$tb MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0" > /dev/null
+  done
+  local st="max_threads=4&max_insert_threads=2&max_memory_usage=8000000000&min_insert_block_size_rows=4194304"
+  local t_fill
+  t_fill=$(date +%s)
+  for k in $(seq 0 "$lastk"); do
+    local end=$events
+    [ "$k" = "$lastk" ] && [ "$nstar" -ge 0 ] && end=$((nstar + 1))
+    for lo in $(seq 0 "$BLOCK" $((end - 1))); do
+      hi=$((lo + BLOCK)); [ "$hi" -gt "$end" ] && hi=$end
+      if [ "$(date +%s)" -ge "$stop" ]; then cut "fill: stopped at $FILL_SHARE% of the time, $written of $ROWS sightings"; break 2; fi
+      while :; do  # the governor in small: no new block while a partition holds over 300 parts
+        local pe ps; read -r pe ps < <(parts)
+        [ "$pe" -le 300 ] && [ "$ps" -le 300 ] && break
+        [ "$(date +%s)" -lt "$stop" ] || break
+        sleep 10
+      done
+      local lim="&max_execution_time=$((stop - $(date +%s) + 60))"
+      local t0 t1 ev si eid sid
+      t0=$(now_ns)
+      eid=dens-fill-$block-ev; sid=dens-fill-$block-si
+      qw "$(insert_events "$k" "$lo" "$hi")" "$eid" "$st&min_insert_block_size_bytes=268435456$lim" > "$OUT/.ev" &
+      local pid=$!
+      if [ "$k" = "$lastk" ]; then si=$(qw "$(insert_sightings "$k" "$lo" "$hi" "$nstar" "$trim")" "$sid" "$st$lim") || si=x
+      else si=$(qw "$(insert_sightings "$k" "$lo" "$hi")" "$sid" "$st$lim") || si=x; fi
+      wait "$pid" && ev=$(cat "$OUT/.ev") || ev=x
+      t1=$(now_ns)
+      if [ "$ev" = x ] || [ "$si" = x ]; then cut "fill: block $block failed, $written of $ROWS sightings"; break 2; fi
+      written=$((written + si))
+      read -r pe ps < <(parts)
+      series fill '{block: $b, copy: $k, events: $e, sightings: $s, ms: $ms, parts_events: $pe, parts_sightings: $ps}' \
+        --argjson b "$block" --argjson k "$k" --argjson e "$ev" --argjson s "$si" --argjson ms "$(ms $((t1 - t0)))" \
+        --argjson pe "$pe" --argjson ps "$ps"
+      log "fill block $block (copy $k, rows $lo-$hi): $written sightings, parts $pe $ps"
+      block=$((block + 1))
+    done
+  done
+  for tb in events sightings; do
+    q "ALTER TABLE $DB.$tb MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1" > /dev/null
+  done
+  compose exec -T clickhouse sync
+  local s n
+  s=$(q "SELECT count() FROM $DB.sightings")
+  n=$(q "SELECT count() FROM $DB.events")
+  FILL_END=$(date +%s)
+  measure fill_s $((FILL_END - t_fill))
+  measure fill_sightings "$s"
+  measure fill_events "$n"
+  echo "rows $s"
+}
+
+step_chain() {  # EPOCHS epochs of 2 s at MULT x live
+  local mult=$1 nev k=$((1000 + $1)) events lo=0 i tick now t0 t1 t2 ev si pe ps mg
+  nev=$(epoch_events "$mult")
+  events=$(q "SELECT count() FROM $PROF.sets")
+  log "chain at $mult x live: $EPOCHS epochs of $nev events"
+  tick=$(now_ns)
+  for i in $(seq 1 "$EPOCHS"); do
+    [ $((lo + nev)) -le "$events" ] || lo=0
+    t0=$(now_ns)
+    ev=$(qw "$(insert_events "$k" "$lo" $((lo + nev)))" "dens-chain$mult-$i-ev")
+    t1=$(now_ns)
+    si=$(qw "$(insert_sightings "$k" "$lo" $((lo + nev)))" "dens-chain$mult-$i-si")
+    t2=$(now_ns)
+    read -r pe ps < <(parts)
+    mg=$(q "SELECT count() FROM system.merges WHERE database = '$DB'")
+    series epochs '{step: $m, epoch: $i, events: $e, sightings: $s, events_ms: $a, sightings_ms: $b, chain_ms: $c,
+                    parts_events: $pe, parts_sightings: $ps, merges: $mg}' \
+      --argjson m "$mult" --argjson i "$i" --argjson e "$ev" --argjson s "$si" --argjson a "$(ms $((t1 - t0)))" \
+      --argjson b "$(ms $((t2 - t1)))" --argjson c "$(ms $((t2 - t0)))" --argjson pe "$pe" --argjson ps "$ps" --argjson mg "$mg"
+    lo=$((lo + nev))
+    tick=$((tick + 2000000000))
+    now=$(now_ns)
+    if [ "$now" -lt "$tick" ]; then sleep "$(secs $((tick - now)))"
+    else tick=$now; fi            # the chain was late: the next epoch starts at once
+  done
+  jq -s --argjson m "$mult" '[.[] | select(.step == $m) | .chain_ms] | sort |
+      {max: .[-1], p50: .[(length * 0.5 | floor)], p99: .[((length - 1) * 0.99 | ceil)]}' "$OUT/epochs.jsonl" > "$OUT/.chain"
+  measure chain_epoch_max "$(jq '.max / 2000 | . * 1000 | round / 1000' "$OUT/.chain")" step="$mult"
+  measure chain_p50_ms "$(jq .p50 "$OUT/.chain")" step="$mult"
+  measure chain_p99_ms "$(jq .p99 "$OUT/.chain")" step="$mult"
+  measure parts_max "$(jq -s --argjson m "$mult" '[.[] | select(.step == $m) | .parts_events, .parts_sightings] | max' "$OUT/epochs.jsonl")" step="$mult"
+}
+
+step_check() {  # the month against the bucket: sightings per event and the relay skew
+  local s e k
+  s=$(q "SELECT count() FROM $DB.sightings"); e=$(q "SELECT count() FROM $DB.events")
+  measure sightings_month "$s"; measure events_month "$e"
+  measure sightings_per_event "$(q "SELECT round($s / $e, 4)")"
+  for k in 1 10 100 1000; do
+    measure relay_share "$(q "SELECT round(countIf(relay <= $k) / count(), 5) FROM $DB.sightings")" top=$k source=month
+  done
+  log "month: $s sightings, $e events"
+}
+
+step_merge() {  # until no merge of the database runs for 60 s, or until LIMIT s
+  # merge_quiet_s: from the end of the fill (the chain epochs run in that time) to the end of the last merge
+  local limit=$1 t0 quiet=0 mg pe ps
+  t0=$(date +%s)
+  log "merge: waiting for quiet, at most $limit s"
+  while [ $(($(date +%s) - t0)) -lt "$limit" ]; do
+    mg=$(q "SELECT count() FROM system.merges WHERE database = '$DB'")
+    read -r pe ps < <(parts)
+    series merge '{s: $s, merges: $m, parts_events: $pe, parts_sightings: $ps, free_bytes: $f}' \
+      --argjson s $(($(date +%s) - t0)) --argjson m "$mg" --argjson pe "$pe" --argjson ps "$ps" --argjson f "$(free_bytes)"
+    if [ "$mg" = 0 ]; then quiet=$((quiet + 1)); else quiet=0; fi
+    if [ "$quiet" -ge 7 ]; then   # 0 merges at 7 samples 10 s apart: quiet since the first of them
+      local last
+      last=$(q "SELECT toUnixTimestamp(max(event_time)) FROM system.part_log
+                WHERE database = '$DB' AND event_type = 'MergeParts' AND table IN ('events', 'sightings')")
+      measure merge_quiet_s $((last > FILL_END ? last - FILL_END : 0))
+      measure parts_after_merge "$pe" table=events; measure parts_after_merge "$ps" table=sightings
+      return 0
+    fi
+    sleep 10
+  done
+  cut "merge: still merging after $limit s"
+}
+
+step_optimize() {  # TABLE: one OPTIMIZE FINAL of the month, free disk every second
+  local tb=$1 f0 t0 low
+  f0=$(free_bytes)
+  : > "$OUT/.free"
+  log "OPTIMIZE FINAL $tb, $(q "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = '$DB' AND table = '$tb' AND active") bytes"
+  t0=$(date +%s)
+  # the OPTIMIZE in the background and the sampler in the foreground: an error or a signal leaves no sampler.
+  # exec: OPT is the curl itself, so finish can stop it (a curl left behind holds the pipes of tools/longrun)
+  (exec curl -sS --fail-with-body -u "$AUTH" "$URL?alter_sync=2&optimize_throw_if_noop=0" \
+    --data-binary "OPTIMIZE TABLE $DB.$tb PARTITION ID '$PART' FINAL" > /dev/null) &
+  OPT=$!
+  while kill -0 "$OPT" 2> /dev/null; do echo "$(date +%s) $(free_bytes)" >> "$OUT/.free"; sleep 1; done
+  # the curl has ended here; clear OPT before wait reaps it, so finish never kills a reused pid
+  local opt=$OPT
+  OPT=
+  wait "$opt"   # its exit status: set -e stops the run when the OPTIMIZE failed
+  local dt=$(($(date +%s) - t0))
+  echo "$(date +%s) $(free_bytes)" >> "$OUT/.free"
+  low=$(awk -v f="$f0" 'BEGIN { m = f } $2 != "" && $2 < m { m = $2 } END { printf "%d", m }' "$OUT/.free")
+  awk -v t="$t0" -v tb="$tb" '$2 != "" { printf "{\"table\":\"%s\",\"s\":%d,\"free_bytes\":%s}\n", tb, $1 - t, $2 }' "$OUT/.free" >> "$OUT/optimize.jsonl"
+  measure optimize_final_s "$dt" table="$tb"
+  if [ "$tb" = events ]; then
+    measure free_bytes "$low"; measure compaction_need_bytes $((f0 - low))
+  else
+    measure free_bytes "$low" table="$tb"; measure compaction_need_bytes $((f0 - low)) table="$tb"
+  fi
+}
+
+CACHES="MARK CACHE,UNCOMPRESSED CACHE,PRIMARY INDEX CACHE,QUERY CONDITION CACHE,MMAP CACHE,PAGE CACHE,INDEX MARK CACHE,INDEX UNCOMPRESSED CACHE,QUERY CACHE"
+cold() {  # TABLE: every engine cache, then the page cache of the active parts of TABLE (posix_fadvise DONTNEED by dd)
+  local c
+  local IFS=,
+  for c in $CACHES; do q "SYSTEM DROP $c" > /dev/null; done
+  # only the active parts: the engine removes outdated parts while find walks them (their files then are gone)
+  q "SELECT path FROM system.parts WHERE database = '$DB' AND table = '$1' AND active FORMAT TSV" |
+    compose exec -T clickhouse sh -c 'xargs -I @ find @ -type f \( -name "*.bin" -o -name "*mrk*" -o -name "*.cidx" \
+      -o -name "*.idx" \) -exec dd if={} iflag=nocache count=0 status=none \;'
+}
+
+read_sql() {  # PATH KEY...
+  case "$1" in
+    events_key) echo "SELECT * FROM $DB.events WHERE kind = $2 AND pubkey = unhex('$3') AND created_at = $4
+                      AND id = unhex('$5') LIMIT 1 FORMAT Null";;
+    relay_sightings) echo "SELECT created_at, id, method, min(first_seen) FROM $DB.sightings
+                           WHERE created_at > $3 - 3600 AND created_at <= $3 AND relay = $2
+                           GROUP BY created_at, id, method ORDER BY created_at DESC LIMIT 100 FORMAT Null";;
+  esac
+}
+
+step_reads() {  # at the part count of now: N_WARM warm and N_COLD cold reads of each path; times from query_log
+  local pe ps path tb i key
+  read -r pe ps < <(parts)
+  log "reads at $pe events parts, $ps sightings parts"
+  for path in events_key relay_sightings; do
+    [ "$path" = events_key ] && tb=events || tb=sightings
+    mapfile -t keys < "$OUT/keys-$path.tsv"
+    for key in "${keys[@]:0:$N_WARM}"; do q "$(read_sql $path $key)" "query_id=dens-warmup-$RANDOM$RANDOM" > /dev/null; done
+    i=0; for key in "${keys[@]:0:$N_WARM}"; do i=$((i + 1)); q "$(read_sql $path $key)" "query_id=dens-read-$pe-$path-warm-$i" > /dev/null; done
+    i=0; for key in "${keys[@]:0:$N_COLD}"; do i=$((i + 1)); cold "$tb"; q "$(read_sql $path $key)" "query_id=dens-read-$pe-$path-cold-$i" > /dev/null; done
+  done
+  q "SYSTEM FLUSH LOGS" > /dev/null
+  q "SELECT toUInt32(splitByChar('-', query_id)[3]) AS parts, splitByChar('-', query_id)[4] AS path,
+            splitByChar('-', query_id)[5] AS mode,
+            (toUnixTimestamp64Micro(event_time_microseconds) - toUnixTimestamp64Micro(query_start_time_microseconds)) / 1000 AS ms
+     FROM system.query_log WHERE type = 'QueryFinish' AND query_id LIKE 'dens-read-$pe-%' ORDER BY event_time_microseconds
+     FORMAT JSONEachRow" >> "$OUT/reads.jsonl"
+  q "SELECT splitByChar('-', query_id)[4] AS path, splitByChar('-', query_id)[5] AS mode,
+            round(quantileExact(0.5)(d), 3), round(quantileExact(0.99)(d), 3)
+     FROM (SELECT query_id, (toUnixTimestamp64Micro(event_time_microseconds) - toUnixTimestamp64Micro(query_start_time_microseconds)) / 1000 AS d
+           FROM system.query_log WHERE type = 'QueryFinish' AND query_id LIKE 'dens-read-$pe-%')
+     GROUP BY path, mode FORMAT TSV" | while read -r path mode p50 p99; do
+    measure read_ms "$p99" path="$path" parts="$pe" mode="$mode"
+    measure read_p50_ms "$p50" path="$path" parts="$pe" mode="$mode"
+  done
+}
+
+step_parts() {  # the reads at 1, 10, 30 and 100 parts: merges stopped, epochs of 10 x live add one part per table
+  local target pe ps lo=0 nev events need
+  nev=$(epoch_events 10)
+  local tb; for tb in events sightings; do q "SYSTEM STOP MERGES $DB.$tb" > /dev/null; done
+  events=$(q "SELECT count() FROM $PROF.sets")
+  local m
+  m=$(q "SELECT greatest(1, intDiv(count(), $((N_WARM * 4)))) FROM $DB.events")
+  q "SELECT kind, hex(pubkey), created_at, hex(id) FROM $DB.events WHERE cityHash64(id) % $m = 0 LIMIT $N_WARM FORMAT TSV" \
+    > "$OUT/keys-events_key.tsv"
+  m=$(q "SELECT greatest(1, intDiv(count(), $((N_WARM * 4)))) FROM $DB.sightings")
+  q "SELECT relay, created_at FROM $DB.sightings WHERE cityHash64(id, relay) % $m = 0 LIMIT $N_WARM FORMAT TSV" \
+    > "$OUT/keys-relay_sightings.tsv"
+  for target in 1 10 30 100; do
+    read -r pe ps < <(parts)
+    need=$(( (target - pe) * 2 + 600 ))  # an epoch of parts takes well under 2 s; the reads at 100 parts about 10 min
+    if [ "$(left)" -lt "$need" ]; then cut "reads: no time for $target parts"; return 0; fi
+    while [ "$pe" -lt "$target" ] || [ "$ps" -lt "$target" ]; do
+      [ $((lo + nev)) -le "$events" ] || lo=0
+      [ "$pe" -lt "$target" ] && qw "$(insert_events 3000 "$lo" $((lo + nev)))" "dens-parts-$target-$lo-ev" > /dev/null
+      [ "$ps" -lt "$target" ] && qw "$(insert_sightings 3000 "$lo" $((lo + nev)))" "dens-parts-$target-$lo-si" > /dev/null
+      lo=$((lo + nev))
+      read -r pe ps < <(parts)
+    done
+    step_reads
+  done
+}
+
+# ---------------------------------------------------------------------------------------------------- the run
+log "run: $ROWS sightings, at most $MAX_HOURS h, database $DB, report in $OUT"
+step_migrate
+PROFILE=
+step_profile
+[ "$PROFILE" = ok ] || { echo "rows 0"; exit 0; }
+step_fill
+if [ "$(left)" -gt $((EPOCHS * 4 + 120)) ]; then step_chain 1; step_chain 10; else cut "chain: no time"; fi
+step_check
+# what follows the merge: OPTIMIZE of both tables at 50 MB/s (estimate, 99 MB/s measured, #523) and 15 min of reads
+month_bytes=$(q "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = '$DB' AND active AND partition_id = '$PART'")
+after=$((month_bytes / 50000000 + 900))
+if [ $(($(left) - after)) -gt 60 ]; then step_merge $(($(left) - after)); else cut "merge: no time"; fi
+if [ "$(left)" -gt "$after" ]; then
+  step_optimize events
+  step_optimize sightings
+  step_parts
+else
+  cut "optimize and reads: no time for $after s"
+fi
+report
