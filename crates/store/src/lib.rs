@@ -3,6 +3,8 @@
 //! The sub-lanes have their own entry points, so they never edit this file: `migrations` and `pg::rows` (lane
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
+pub mod governor;
+pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
@@ -19,8 +21,6 @@ use url::ClickHouseUrl;
 
 // The dependency set of v0.1 and v0.2: cargo warns on a dependency that no code uses. Each line goes when code uses its crate.
 use blake3 as _;
-use prometheus_client as _;
-use serde_json as _;
 
 /// The two engines. The name is the folder of its migrations and the word of every message about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
