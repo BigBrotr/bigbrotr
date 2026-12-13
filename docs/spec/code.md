@@ -832,14 +832,14 @@ Harness: `cargo run --release -p bigbrotr-replay -- loadtest --compose <file> --
 ```json
 { "format": "loadtest/1", "commit": "4e1a9c2d0b7f61e5a3c8d92b40f6e1a7c3b5d809", "build": "dev-4e1a9c2",
   "flags": "--rows 1-5", "started_ms": 1801796400000, "ended_ms": 1801801200000,
-  "setup": { "memory": "24GB", "relays": 2000, "live_sockets": 2000, "connections": 3600 },
+  "setup": { "memory": "24GB", "relays": 2000, "live_sockets": 2000, "connections": 3600, "bandwidth_bytes_s": 20000000 },
   "measures": [ { "row": "0", "step": 10, "name": "missing", "value": 0 },
                 { "row": "1", "step": 10, "name": "live_p95_s", "value": 2.6 },
                 { "row": "density", "name": "read_ms", "path": "tags", "parts": 30, "value": 21.4 } ],
   "oom_kill": { "collect": 0, "clickhouse": 0 } }
 ```
 
-`commit` is the full commit of the build under test, so the report records which code a proof ran on ([docs/EXIT.md#early-proofs](../EXIT.md#early-proofs)). A measure has `row`, `name` and `value`, and `step` (the × live step) or `during` (the row it ran in) where the table says so; a time is p95 or p99 as its name says; `value` is a number, or text for a stage name. The measures, by `row`:
+`commit` is the full commit of the build under test, so the report records which code a proof ran on ([docs/EXIT.md#early-proofs](../EXIT.md#early-proofs)). `setup` holds the shape of the stack: `memory` and `relays` as in its `bigbrotr.toml`, `live_sockets`, `connections`, and `bandwidth_bytes_s` (the `bandwidth` of that file in bytes per second, which row 3's history range is read against). A measure has `row`, `name` and `value`, and `step` (the × live step) or `during` (the row it ran in) where the table says so; a time is p95 or p99 as its name says; `value` is a number, or text for a stage name. The measures, by `row`:
 
 | `row` | Measures |
 |---|---|
