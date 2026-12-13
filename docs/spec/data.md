@@ -125,6 +125,8 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
          storage_policy = 'record';
 ```
 
+From v0.9 the table also has `INDEX content_text content TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = replaceRegexpAll(replaceRegexpAll(concat(' ', replaceAll(lowerUTF8(normalizeUTF8NFKC(toValidUTF8(content))), 'ς', 'σ')), '([\\p{Han}\\p{Hiragana}\\p{Katakana}EMOJI])', ' \\1 '), '[^\\p{L}\\p{M}\\p{N}EMOJI]+\\p{M}*', ' '))`, where `EMOJI` stands for the 78 code point ranges of `Extended_Pictographic` in the Unicode 16.0 file `emoji-data.txt`, written as RE2 ranges (`\\x{A9}\\x{AE}\\x{203C}…\\x{1FC00}-\\x{1FFFD}`; one constant, `analyzer::v1::SQL`, holds the whole expression). The backslashes are doubled because the expression is a ClickHouse string literal: `'\x{A9}'` would be read as a hex escape. This is analyzer v1 of [api.md#search](api.md#search). The v0.9 migration adds the index together with the table setting `exclude_materialize_skip_indexes_on_merge = 'content_text'`, so it adds no data; maintain builds it when `[search] enabled` is on ([config.md#search](config.md#search)). It adds 145 B per event with content, 104 B per event of the test corpus (measured). The index and the table setting are additive and the setting changes at run time, so neither is an item of the physical hash of [#freeze](#freeze).
+
 | Column | Why this way |
 |---|---|
 | `kind` | First in the key: a scan by kind and month is contiguous (the main research read). |
