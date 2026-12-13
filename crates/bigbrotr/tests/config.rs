@@ -368,26 +368,63 @@ fn socket_room_holds_the_dedupe_map() {
     assert_eq!(out.status.code(), Some(2), "{doc}");
     assert_eq!(doc["errors"][0]["rule"], "collect-share");
     assert!(doc["collect"].is_null());
-    // The error names a fix that passes: the largest list, and the memory of the listed relays.
-    let message = doc["errors"][0]["message"].as_str().unwrap();
-    let fits: usize = message
-        .split("List at most ")
-        .nth(1)
-        .and_then(|m| m.split(' ').next())
-        .unwrap()
-        .parse()
-        .unwrap();
-    let memory = message
-        .rsplit("memory >= \"")
-        .next()
-        .unwrap()
-        .trim_end_matches('"');
-    let (out, doc) = check(&relays_file("fits", fits, "6GB", None), &[]);
-    assert_eq!(out.status.code(), Some(0), "{fits} relays: {doc}");
-    assert_eq!(doc["collect"]["sockets"], fits);
-    let (out, _) = check(&relays_file("fits-1", fits + 1, "6GB", None), &[]);
-    assert_eq!(out.status.code(), Some(2), "{} relays", fits + 1);
-    let (out, doc) = check(&relays_file("raised", 528, memory, Some(528)), &[]);
-    assert_eq!(out.status.code(), Some(0), "{memory}: {doc}");
-    assert_eq!(doc["collect"]["sockets"], 528);
+
+    // Every fix that a collect-share error names passes once applied, with `connections` below, at and above the
+    // relay count (round 2 of the review of #1076: 528 relays, "6GB", connections = 900 named "8GB", which failed).
+    let pass = |name: &str, relays: usize, memory: &str, connections: Option<usize>| {
+        let (out, doc) = check(&relays_file(name, relays, memory, connections), &[]);
+        let case = format!("{relays} relays, {memory}, connections {connections:?}: {doc}");
+        assert_eq!(out.status.code(), Some(0), "{case}");
+        doc
+    };
+    let mut refused = 0;
+    for memory in ["6GB", "8GB", "11GB", "16GB"] {
+        for relays in [1, 5, 6, 528, 4000] {
+            for connections in [None, Some(1), Some(64), Some(900), Some(12000)] {
+                let (out, doc) = check(&relays_file("sweep", relays, memory, connections), &[]);
+                if out.status.code() != Some(2) {
+                    continue;
+                }
+                refused += 1;
+                assert_eq!(doc["errors"][0]["rule"], "collect-share", "{doc}");
+                let message = doc["errors"][0]["message"].as_str().unwrap();
+                // The number after `prefix` in the message, if the message names that fix.
+                let named = |prefix: &str| -> Option<usize> {
+                    let rest = message.split(prefix).nth(1)?;
+                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                    Some(
+                        digits
+                            .parse()
+                            .unwrap_or_else(|_| panic!("{prefix}: {message}")),
+                    )
+                };
+                if let Some(x) = named("connections <= ") {
+                    assert!(
+                        message.contains(&format!("connections <= {x}, \"auto\", or memory")),
+                        "{message}"
+                    );
+                    pass("conn", relays, memory, Some(x));
+                    pass("auto", relays, memory, None);
+                    let (out, _) = check(&relays_file("conn+1", relays, memory, Some(x + 1)), &[]);
+                    assert_eq!(out.status.code(), Some(2), "{x} + 1: {message}");
+                }
+                if let Some(k) = named("List at most ") {
+                    assert!(k < relays, "{message}");
+                    let doc = pass("list", k, memory, connections);
+                    if connections.is_none() {
+                        // "auto": every listed relay gets a socket.
+                        assert_eq!(doc["collect"]["sockets"], k, "{message}");
+                    } else {
+                        let (out, _) =
+                            check(&relays_file("list+1", k + 1, memory, connections), &[]);
+                        assert_eq!(out.status.code(), Some(2), "{k} + 1: {message}");
+                    }
+                }
+                let gb =
+                    named("memory >= \"").unwrap_or_else(|| panic!("no memory fix: {message}"));
+                pass("memory", relays, &format!("{gb}GB"), connections);
+            }
+        }
+    }
+    assert!(refused >= 20, "the sweep refused only {refused} files");
 }

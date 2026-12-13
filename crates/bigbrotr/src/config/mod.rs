@@ -725,48 +725,56 @@ impl File {
             gb(WORKING_MEMORY),
             gb(POOL_FLOOR),
         );
-        if derived.socket_room == 0 {
-            // The largest list whose relays each get a socket: the map grows with the relays, so count down.
-            let fits = (1..=relays)
-                .rev()
-                .find(|&k| socket_room(derived.collect, k) >= k)
-                .unwrap_or(0);
+        // One rule for both values of `connections`: the sockets asked for are the listed relays ("auto", which
+        // fails only when no socket is left) or `n`; every fix that the error names passes once applied.
+        let (asked, refused) = match config.connections {
+            Connections::Auto => (relays, derived.socket_room == 0),
+            Connections::Fixed(n) => (n, n > derived.socket_room),
+        };
+        if refused {
+            // What to write in the file; "List at most" comes first when a shorter list holds the sockets asked for.
+            let mut writes = Vec::new();
+            if let Connections::Fixed(_) = config.connections
+                && derived.socket_room > 0
+            {
+                writes.push(format!("connections <= {}, \"auto\"", derived.socket_room));
+            }
+            writes.push(format!(
+                "memory >= \"{}GB\"",
+                memory_for(asked, relays, derived.fixed)
+            ));
+            let writes = writes.join(", or ");
+            // The largest list that holds the sockets asked for: the map grows with the relays, so count down.
+            let fits = (1..=relays).rev().find(|&k| {
+                let room = socket_room(derived.collect, k);
+                match config.connections {
+                    Connections::Auto => room >= k,
+                    Connections::Fixed(n) => room >= n,
+                }
+            });
+            let fixes = match fits {
+                Some(k) => format!("List at most {k} relays, or write {writes}"),
+                None => format!("Write {writes}"),
+            };
+            let what = match config.connections {
+                Connections::Auto => format!("{relays} listed relays need"),
+                Connections::Fixed(n) => format!("connections = {n} needs"),
+            };
             let message = format!(
-                "{relays} listed relays need {parts}: {} GB, and the collect share of memory {} GB is {} GB, so no \
-                 socket is left. List at most {fits} relays, or write memory >= \"{}GB\"",
-                gb(fixed_parts(relays)),
+                "{what} {} GB of socket reserve ({asked} × 576 KiB), plus {parts}: {} GB; the collect share of memory \
+                 {} GB is {} GB. {fixes}",
+                gb(asked.saturating_mul(SOCKET)),
+                gb(asked
+                    .saturating_mul(SOCKET)
+                    .saturating_add(fixed_parts(relays))),
                 gb(config.memory),
                 gb(derived.collect),
-                memory_for(relays, relays, derived.fixed),
             );
-            let f = self.finding(
-                "resources.memory",
-                at("resources.memory"),
-                "collect-share",
-                message,
-            );
-            self.errors.push(f);
-            return;
-        }
-        if let Connections::Fixed(n) = config.connections
-            && n > derived.socket_room
-        {
-            let message = format!(
-                "connections = {n} needs {} GB of socket reserve ({n} × 576 KiB), plus {parts}: {} GB; the collect \
-                 share of memory {} GB is {} GB. Write connections <= {}, \"auto\", or memory >= \"{}GB\"",
-                gb(n.saturating_mul(SOCKET)),
-                gb(n.saturating_mul(SOCKET).saturating_add(fixed_parts(relays))),
-                gb(config.memory),
-                gb(derived.collect),
-                derived.socket_room,
-                memory_for(n, relays, derived.fixed),
-            );
-            let f = self.finding(
-                "resources.connections",
-                at("resources.connections"),
-                "collect-share",
-                message,
-            );
+            let key = match config.connections {
+                Connections::Fixed(_) if derived.socket_room > 0 => "resources.connections",
+                _ => "resources.memory",
+            };
+            let f = self.finding(key, at(key), "collect-share", message);
             self.errors.push(f);
             return;
         }
