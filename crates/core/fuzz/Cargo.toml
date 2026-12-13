@@ -24,6 +24,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "refusal_text"
+path = "fuzz_targets/refusal_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "url_canonical"
 path = "fuzz_targets/url_canonical.rs"
 test = false
