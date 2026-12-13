@@ -18,8 +18,11 @@
 #                                           bytes of the network namespace of collect; when the 65 minutes end it writes
 #                                           RUN_END (Unix ms)
 #   sh tests/acceptance/v0.3-run.sh         the check, after the run
-# The check counts only what was written in [RUN_START, RUN_END), with its own SQL: staging collects on after the run
-# (docs/EXIT.md#runs), so a row written later never counts. No RUN_END: the run did not finish, and the check fails.
+# The check counts the rows of its own SQL only in [RUN_START, RUN_END): staging collects on after the run
+# (docs/EXIT.md#runs), so such a row written later never counts. Two checks read up to the time of the check, as the
+# words of docs/EXIT.md#runs say ("since RUN_START", "not firing"): `doctor` (invariants 0) and no InsertRejected
+# (lib.sh no_insert_rejected). Run the check right after RUN_END. No RUN_END: the run did not finish, and the check
+# fails.
 # Pass values (start values unless the spec fixes them; the words of a run: docs/EXIT.md#runs):
 # - the run is on the code under test: RUN_COMMIT an ancestor of COMMIT and the record path the same (lib.sh run_commit);
 # row 1 (v0.2 row 4, with these changes):
@@ -78,7 +81,9 @@
 #   refused-30d and the return of a dormant relay to active;
 # - new connections per relay and UTC clock hour from the `open` rows of `checks` (census and collect) at most 12,
 #   per host at most 60, every `open` row of the host (relay 0 too: host-level rows; docs/spec/collect.md: the budget
-#   hours are UTC clock hours). The first and the last clock
+#   hours are UTC clock hours). A row with status `skip` (the check did not run, docs/spec/census.md: `monitor` while
+#   the host is paused) or reason `blocked-address` (the dial guard made no connection) is not a connection and does
+#   not count. The first and the last clock
 #   hour of the run are cut by RUN_START and RUN_END. The first counts whole (its opens before RUN_START too) when the
 #   collect and census containers of RUN_START started before it began; the last counts whole (its opens after RUN_END
 #   too) when the hour has ended and collect and census are still the containers of RUN_START, not restarted. Else
@@ -445,17 +450,18 @@ elif [ "$now" -ge $((h1 + 3600)) ] && cmp -s "$RUN_LOG/marks.start" "$RUN_LOG/ma
 else
   echo "$ACC_NAME: the clock hour from $h1 is cut by RUN_END and not judged whole: it has not ended, or collect or census changed container or restarted"
 fi
+DIALLED="status != 'skip' AND reason != 'blocked-address'"   # an open row that made no connection does not count
 ch "$STAGING" "SELECT 'relay', toString(relay), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND relay != 0 AND at >= $lo AND at < $hi GROUP BY relay, toStartOfHour(at, 'UTC') HAVING count() > 12
+    WHERE type = 'open' AND relay != 0 AND $DIALLED AND at >= $lo AND at < $hi GROUP BY relay, toStartOfHour(at, 'UTC') HAVING count() > 12
   UNION ALL
   SELECT 'host', toString(host), toString(toStartOfHour(at, 'UTC')), count() FROM bigbrotr.checks
-    WHERE type = 'open' AND at >= $lo AND at < $hi GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
+    WHERE type = 'open' AND $DIALLED AND at >= $lo AND at < $hi GROUP BY host, toStartOfHour(at, 'UTC') HAVING count() > 60" \
   > "$RUN_LOG/connections-over.tsv" || acc_fail "the open rows of checks cannot be read"
 if [ -s "$RUN_LOG/connections-over.tsv" ]; then
   head -n 20 "$RUN_LOG/connections-over.tsv"; acc_fail "new connections in an hour over 12 for a relay or over 60 for a host"
 fi
 { test -s "$RUN_LOG/conns.start" && test -s "$RUN_LOG/conns.end"; } || acc_fail "no bb_net_connections_opened_total copies in $RUN_LOG: the connections without a checks row cannot be counted"
-opens=$(ch "$STAGING" "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND relay != 0 AND at >= $t0
+opens=$(ch "$STAGING" "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND $DIALLED AND at >= $t0
                                   AND at < $t1") || acc_fail "the open rows of checks cannot be counted"
 # A restart resets the counter: at RUN_END collect and census must be the containers of RUN_START, not restarted.
 if cmp -s "$RUN_LOG/marks.start" "$RUN_LOG/marks.end"; then
