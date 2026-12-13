@@ -163,7 +163,9 @@ impl Server {
     }
 
     /// `spawn`, with the relays of each entry of `ports` on one listener, each at its path, and the others on their
-    /// own. Such a relay can play every mode but `BrokenAaaa` and `TwoPorts`, which bind listeners of their own.
+    /// own. Such a relay can play every mode but those `needs_own_listener` names: `BrokenAaaa` and `TwoPorts` bind
+    /// listeners of their own, and `CatchAll` and `Rebind(Redirect::Chain)` answer on paths that the shared listener
+    /// routes to no relay.
     pub async fn spawn_with_paths(config: Config, ports: Vec<Paths>) -> io::Result<Handle> {
         let Config {
             corpus,
@@ -439,11 +441,15 @@ impl Handle {
     /// The mode a new connection of the relay plays from its upgrade on; `None` makes it normal. A connection
     /// opened before keeps the mode it opened with. The held events, the NIP-77 set and the streamed events of
     /// `Flood` and `BadSigs` stay those of the mode at spawn. `BrokenAaaa` is only a mode at spawn, and
-    /// `TwoPorts` only on a relay that had it at spawn: the listeners are bound there.
+    /// `TwoPorts` only on a relay that had it at spawn: the listeners are bound there. A relay with a path refuses
+    /// each mode that `needs_own_listener` names.
     pub fn set_hostile(&self, relay: usize, mode: Option<Hostile>) -> io::Result<()> {
         let mut r = lock(&self.shared.relays[relay]);
         let what = match &mode {
             Some(Hostile::BrokenAaaa) => Some("BrokenAaaa is only a mode at spawn".to_owned()),
+            Some(m) if r.path.is_some() && needs_own_listener(m).is_some() => {
+                needs_own_listener(m).map(|why| format!("relay {relay} has a path: {why}"))
+            }
             Some(Hostile::TwoPorts(_)) if r.second.is_none() => {
                 Some("TwoPorts needs the second listener of a TwoPorts relay at spawn".to_owned())
             }
@@ -483,8 +489,8 @@ fn placed(
                 Some(format!("path {path:?} is not a path without a query"))
             } else if paths.iter().filter(|(other, _)| other == path).count() > 1 {
                 Some(format!("path {path} is twice on shared listener {p}"))
-            } else if let Some(Hostile::BrokenAaaa | Hostile::TwoPorts(_)) = mode {
-                Some(format!("relay {relay} binds listeners of its own"))
+            } else if let Some(why) = mode.and_then(needs_own_listener) {
+                Some(format!("relay {relay}: {why}"))
             } else {
                 match on_port.get(*relay) {
                     None => Some(format!("relay {relay} does not exist")),
@@ -499,6 +505,19 @@ fn placed(
         }
     }
     Ok(on_port)
+}
+
+/// Why a relay in `mode` cannot have a path on a shared listener; `None`: it can.
+fn needs_own_listener(mode: &Hostile) -> Option<&'static str> {
+    match mode {
+        Hostile::BrokenAaaa | Hostile::TwoPorts(_) => Some("its mode binds listeners of its own"),
+        // The shared listener gives a relay only the requests of its own path.
+        Hostile::CatchAll { .. } => Some("CatchAll answers on every path of its listener"),
+        Hostile::Rebind(Redirect::Chain(_)) => {
+            Some("Rebind(Chain) redirects to /hop/<k> of its listener")
+        }
+        _ => None,
+    }
 }
 
 /// A listener on `127.0.0.1` and a socket bound, not listening, on the same port of `::1`: a connection to it is

@@ -1431,28 +1431,52 @@ fn paths_on_one_port() {
     serves_corpus();
 }
 
-/// Property: `spawn_with_paths` refuses each entry it cannot serve, by name. Source of truth: the doc of
-/// `Server::spawn_with_paths`.
+/// The modes that answer on paths a shared listener routes to no relay: `CatchAll` on every path of its host,
+/// `Rebind(Chain)` on `/hop/<k>`.
+fn path_bound_modes() -> [Hostile; 3] {
+    [
+        Hostile::CatchAll {
+            nip11_root_only: true,
+            volatile_limit: false,
+        },
+        Hostile::CatchAll {
+            nip11_root_only: false,
+            volatile_limit: true,
+        },
+        Hostile::Rebind(Redirect::Chain(2)),
+    ]
+}
+
+/// Property: `spawn_with_paths` refuses each entry it cannot serve, by name: a bad path, a path twice, a relay on
+/// two paths or none, and a relay whose mode binds its own listeners or answers on other paths of its host.
+/// Source of truth: the doc of `Server::spawn_with_paths`; a probe at beca8b7 showed `CatchAll` at `/a` answer
+/// 404 to `/a` and `/a/x`, and `Rebind(Chain(2))` at `/a` redirect to `/hop/1`, which got 404.
 #[test]
 fn paths_refused() {
     let rt = running();
+    let hostile = [
+        vec![Hostile::TwoPorts(Pair::Same), Hostile::BrokenAaaa],
+        path_bound_modes().to_vec(),
+    ]
+    .concat();
     let config = || Config {
         corpus: Vec::new(),
         relays: 2,
         rate: Rate::off(),
-        hostile: vec![Hostile::TwoPorts(Pair::Same), Hostile::BrokenAaaa],
+        hostile: hostile.clone(),
         classes: Vec::new(),
         served_log: None,
     };
-    let cases = [
+    let mut cases = vec![
         vec![vec![("a".to_owned(), 0)]],
         vec![vec![("/a?x".to_owned(), 0)]],
         vec![vec![("/a".to_owned(), 0), ("/a".to_owned(), 1)]],
         vec![vec![("/a".to_owned(), 0)], vec![("/b".to_owned(), 0)]],
-        vec![vec![("/a".to_owned(), 4)]],
-        vec![vec![("/a".to_owned(), 2)]],
-        vec![vec![("/a".to_owned(), 3)]],
+        vec![vec![("/a".to_owned(), 9)]],
     ];
+    for relay in 2..2 + hostile.len() {
+        cases.push(vec![vec![("/a".to_owned(), relay)]]);
+    }
     for paths in cases {
         let what = format!("{paths:?}");
         let Err(e) = rt.block_on(Server::spawn_with_paths(config(), paths)) else {
@@ -1460,4 +1484,35 @@ fn paths_refused() {
         };
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{what}");
     }
+}
+
+/// Property: `set_hostile` refuses, on a relay with a path, each mode that answers on other paths of its host, and
+/// keeps the mode it had: the relay still refuses the upgrade with 429. A relay on its own listener takes the same
+/// modes. Source of truth: the doc of `Handle::set_hostile` and the 429 given at spawn.
+#[test]
+fn set_hostile_refuses_path_bound_modes() {
+    let rt = running();
+    let refuse = Refusal::Upgrade {
+        status: 429,
+        retry_after_s: None,
+        headers: Vec::new(),
+    };
+    let config = Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::Refuse(refuse)],
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let paths = vec![vec![("/a".to_owned(), 1)]];
+    let handle = rt
+        .block_on(Server::spawn_with_paths(config, paths))
+        .unwrap();
+    for mode in path_bound_modes() {
+        let e = handle.set_hostile(1, Some(mode.clone())).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{mode:?}");
+        handle.set_hostile(0, Some(mode.clone())).unwrap();
+    }
+    assert_eq!(refused_upgrade(&handle, 1).0, 429);
 }
