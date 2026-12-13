@@ -290,6 +290,7 @@ Rules:
 | `bigbrotr.census.status/1` | `bigbrotr census status` | — | [cli.md#census](cli.md#census) |
 | `bigbrotr.sql/1` | `bigbrotr sql` | — | [cli.md#sql](cli.md#sql) |
 | `bigbrotr.backup.list/1` | `bigbrotr backup list` | — | [cli.md#backup](cli.md#backup) |
+| `bigbrotr.backup.run/1` | `bigbrotr backup run` | `id` (the backup id, as `backup list` and `restore` name it) | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
 | `bigbrotr.init/1` | `bigbrotr init` | `estimate.bytes_per_event`, `estimate.event_share` | [cli.md#init](cli.md#init) |
 | `bigbrotr.import/1` | `bigbrotr import` (also `imports/<N>.json`) | `import`, `events`, `sightings`, `relays`, `conflicts`, `manifest` | [cli.md#import](cli.md#import) |
