@@ -23,7 +23,8 @@
 #    equal bb.* counts.
 # Equal bb.* counts: for each scan view of the database bb, the count of the rows inserted at or before the cut (`ins`
 # at or before `epoch.ins`; a view with no `ins` column counts every row), by the script's own SQL, equals its count
-# at the backup (as v0.3 row 3). Limit: maintain still runs, and its day job (after 00:15 UTC) can add rows to a view
+# at the backup (as v0.3 row 3), except bb.relay_check_latest, bb.relay_health_day and bb.derived_state: they read
+# derived tables that no backup holds and that census and maintain write again (v0.3 row 3). Limit: maintain still runs, and its day job (after 00:15 UTC) can add rows to a view
 # with no `ins` column after the backup; then the counts differ while the row holds. Start the check so that it ends
 # before 00:15 UTC, or run it again.
 # Tools: docker, docker compose, gh, git, jq, sha256sum, python3.
@@ -73,7 +74,8 @@ cut=$(jq -r 'select(.format == "bigbrotr.backup/1") | .epoch.ins // empty' "$BAC
 echo "$cut" | grep -qxE '[0-9]+' || acc_fail "no epoch.ins in BACKUP.json of the backup $bid"
 counts() {  # counts DIR: "<view> <rows>" of each scan view of bb, rows with ins <= cut where the view has ins
   for v in $(ch "$1" "SELECT name FROM system.tables WHERE database = 'bb' AND engine = 'View'
-                       AND position(create_table_query, '{') = 0 ORDER BY name"); do
+                       AND position(create_table_query, '{') = 0
+                       AND name NOT IN ('relay_check_latest', 'relay_health_day', 'derived_state') ORDER BY name"); do
     if [ "$(ch "$1" "SELECT count() FROM system.columns WHERE database = 'bb' AND table = '$v' AND name = 'ins'")" = 1 ]; then
       echo "$v $(ch "$1" "SELECT count() FROM bb.\`$v\` WHERE ins <= $cut")"
     else

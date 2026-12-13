@@ -14,10 +14,10 @@
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
 #   restored rows (count() of that partition, before any role starts); the ClickHouse identity copies `relays` and
 #   `hosts` hold at least their rows (reconcile copies missing rows both ways, docs/spec/deploy.md#restore step 6);
-#   those of `events` less `orphans_removed`; each PostgreSQL table of `postgres[]` other than `cursor`, `relay` and
-#   `marked_day` equals its `rows`, `relay` and `marked_day` hold at least their `rows`, and `cursor` is not compared
-#   (restore's reconcile rebuilds `cursor` from the sessions and copies missing relays, and restore marks the insert
-#   days at and after the cut; v0.3 row 5);
+#   those of `events` less `orphans_removed`; each PostgreSQL table of `postgres[]` other than `cursor`, `relay`,
+#   `host` and `marked_day` equals its `rows`, `relay`, `host` and `marked_day` hold at least their `rows`, and `cursor`
+#   is not compared (restore's reconcile rebuilds `cursor` from the sessions and copies missing relays and hosts,
+#   and restore marks the insert days at and after the cut; v0.3 row 5);
 # - no merge changes the counts: before the restore the script stops the merges on every volume of the new install
 #   (`SYSTEM STOP MERGES ON VOLUME <policy>.<volume>` for each row of system.storage_policies). Measured on
 #   26.8.59.11: this stop holds also for the tables that restore creates after it, and a lightweight DELETE still runs
@@ -237,7 +237,7 @@ jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
 while read -r t want; do
   [ "$t" != cursor ] || continue   # rebuilt by reconcile from the sessions (deploy.md#restore)
   got=$(pg "$dir" "SELECT count(*) FROM \"$t\"") || fail "count of PostgreSQL $t failed"
-  if [ "$t" = relay ] || [ "$t" = marked_day ]; then   # reconcile copies missing relays; restore marks the days at and after the cut
+  if [ "$t" = relay ] || [ "$t" = host ] || [ "$t" = marked_day ]; then   # reconcile copies missing relays and hosts; restore marks the days at and after the cut
     check "$got" ">=" "$want" "restored PostgreSQL $t rows, against BACKUP.json"
   else
     [ "$got" = "$want" ] || fail "restored PostgreSQL $t has $got rows, BACKUP.json $want"
