@@ -257,3 +257,87 @@ fn refused_login_names_the_url() {
         assert!(!stderr.contains("refused-pw") && !doc.to_string().contains("refused-pw"));
     }
 }
+
+/// Property: `status`, `relay probe` and `relay sync` print the flags of their row of the command tree, and each
+/// accepted `--window` form parses while a malformed or reversed one is a usage error (exit 2). Source of truth: the
+/// rows of docs/spec/cli.md#command-tree (v0.2: `--why credit|disk`; `relays` and `backup` are v0.3) and the time
+/// arguments of docs/spec/cli.md#grammar.
+#[test]
+fn v02_commands_print_their_flags() {
+    for (args, words) in [
+        (
+            &["status", "--help"][..],
+            &["--watch", "--stages", "--why", "credit", "disk", "relay"][..],
+        ),
+        (&["status", "relay", "--help"][..], &["<URL>"][..]),
+        (&["relay", "probe", "--help"][..], &["<URL>"][..]),
+        (
+            &["relay", "sync", "--help"][..],
+            &["<URL>", "--window", "YYYY-MM", "from..to", "--dry-run"][..],
+        ),
+        (&["relay", "--help"][..], &["probe", "sync"][..]),
+    ] {
+        let out = bigbrotr(args, &[]);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        for w in words {
+            assert!(text.contains(w), "{args:?} lacks {w}: {text}");
+        }
+    }
+    let sync = |window: &str| {
+        bigbrotr(
+            &[
+                "relay",
+                "sync",
+                "wss://relay.example.com",
+                "--window",
+                window,
+                "--json",
+            ],
+            &[],
+        )
+    };
+    for window in [
+        "2026-11",
+        "2026-11-03",
+        "2026-01..2026-03",
+        "2026-01-05..2026-02",
+        "2026-02-01..2026-02-01",
+    ] {
+        let out = sync(window);
+        // The arguments are read; the work comes with the scheduler, so the command says so and exits 1.
+        assert_eq!(out.status.code(), Some(1), "{window}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["type"], "/docs/problems#unbuilt", "{window}");
+    }
+    for window in [
+        "2026-13",
+        "11-2026",
+        "2026-03..2026-01",
+        "2026-1",
+        "all",
+        "2026-01..",
+    ] {
+        assert_eq!(sync(window).status.code(), Some(2), "{window}");
+    }
+    assert_eq!(
+        bigbrotr(&["status", "--why", "relays"], &[]).status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        bigbrotr(&["status", "--why", "disk"], &[]).status.code(),
+        Some(1)
+    );
+    assert_eq!(
+        bigbrotr(&["status", "relay", "wss://relay.example.com"], &[])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        bigbrotr(&["relay", "probe", "wss://relay.example.com"], &[])
+            .status
+            .code(),
+        Some(1)
+    );
+}

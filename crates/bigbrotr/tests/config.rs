@@ -92,7 +92,7 @@ fn shares_match_spec() {
     }
 }
 
-/// Property: the shipped first file passes `config check` and `--strict`, and every v0.1 value has its origin: the
+/// Property: the shipped first file passes `config check` and `--strict`, and every v0.2 value has its origin: the
 /// line of the file for a written key, `default` for the others, a computation for `connections = "auto"`.
 /// Source of truth: config/example.toml, whose lines the test finds by their text.
 #[test]
@@ -128,11 +128,15 @@ fn example_file_passes_with_origins() {
     let want = [
         ("collect.relays", line_of("relays =")),
         ("collect.networks", "default".to_owned()),
+        ("collect.since", "default".to_owned()),
         ("collect.max_event_size", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
+        ("resources.disk_free_min", "default".to_owned()),
+        ("resources.bandwidth", "default".to_owned()),
+        ("resources.transfer_per_month", "default".to_owned()),
         (
             "resources.connections",
-            "computed: listed relays, memory".to_owned(),
+            "computed: listed relays, memory, bandwidth".to_owned(),
         ),
     ];
     let want: Vec<(String, String)> = want
@@ -142,7 +146,10 @@ fn example_file_passes_with_origins() {
     assert_eq!(origins, want);
     assert_eq!(doc["collect"]["max_event_size_bytes"], 512 * 1024);
     assert_eq!(doc["collect"]["message_limit_bytes"], 513 * 1024);
-    assert_eq!(doc["collect"]["sockets"], 2);
+    // Two relays: one live socket each, and a history pool of one per relay.
+    assert_eq!(doc["collect"]["live"], 2);
+    assert_eq!(doc["collect"]["history_pool"], 2);
+    assert_eq!(doc["collect"]["sockets"], 4);
 }
 
 /// Property: each refusal of docs/spec/config.md#errors exits 2 and names its line and rule; a duplicate relay after
@@ -190,7 +197,7 @@ fn refusals_exit_2() {
         ),
         (
             "later-key",
-            format!("{head}since = \"all\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{head}provenance = \"all\"\n[resources]\nmemory = \"6GB\"\n"),
             "later-release",
             3,
         ),
@@ -412,8 +419,8 @@ fn socket_room_holds_the_dedupe_map() {
                     assert!(k < relays, "{message}");
                     let doc = pass("list", k, memory, connections);
                     if connections.is_none() {
-                        // "auto": every listed relay gets a socket.
-                        assert_eq!(doc["collect"]["sockets"], k, "{message}");
+                        // "auto": every listed relay gets a live socket.
+                        assert_eq!(doc["collect"]["live"], k, "{message}");
                     } else {
                         let (out, _) =
                             check(&relays_file("list+1", k + 1, memory, connections), &[]);
@@ -427,4 +434,199 @@ fn socket_room_holds_the_dedupe_map() {
         }
     }
     assert!(refused >= 20, "the sweep refused only {refused} files");
+}
+
+/// A file of the one relay of `head` with `lines` added to `[collect]` and `[resources]`.
+fn with(name: &str, collect: &str, resources: &str) -> PathBuf {
+    file(
+        name,
+        &format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n{collect}[resources]\nmemory = \"6GB\"\n{resources}"
+        ),
+    )
+}
+
+fn value<'a>(doc: &'a Value, key: &str) -> &'a Value {
+    &doc["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["key"] == key)
+        .unwrap_or_else(|| panic!("no value {key}: {doc}"))["value"]
+}
+
+/// Property: `since` takes "all", "none", a past date and a duration in its long form, resolved to a date; a short
+/// form exits 2 and proposes the long form; a future date exits 2. Source of truth: the grammar of
+/// docs/spec/config.md#time-window and its table ("since in the future: error"); dates far from today, so the day the
+/// test runs does not change the verdict.
+#[test]
+fn time_window_grammar() {
+    for (written, want) in [
+        ("all", Some("all")),
+        ("none", Some("none")),
+        ("2025-01-01", Some("2025-01-01")),
+        ("180 days", None),
+        ("1 month", None),
+        ("2 years", None),
+    ] {
+        let (out, doc) = check(&with("since", &format!("since = \"{written}\"\n"), ""), &[]);
+        assert_eq!(out.status.code(), Some(0), "{written}: {doc}");
+        let got = value(&doc, "collect.since").as_str().unwrap();
+        match want {
+            Some(w) => assert_eq!(got, w),
+            // A duration resolves to a day before today.
+            None => assert!(
+                got.len() == 10 && got < "9999" && got > "2000",
+                "{written}: {got}"
+            ),
+        }
+    }
+    for (written, rule, proposal) in [
+        ("7d", "short-duration", "\"7 days\""),
+        ("12m", "short-duration", "\"12 months\""),
+        ("2 day", "time-window", "\"2 days\""),
+        ("2025-01", "time-window", "\"2025-01-01\""),
+        ("2999-01-01", "since-future", "today is"),
+        ("yesterday", "time-window", "\"180 days\""),
+    ] {
+        let (out, doc) = check(
+            &with("since-bad", &format!("since = \"{written}\"\n"), ""),
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(2), "{written}: {doc}");
+        assert_eq!(doc["errors"][0]["rule"], rule, "{written}");
+        assert_eq!(doc["errors"][0]["line"], 3, "{written}");
+        let message = doc["errors"][0]["message"].as_str().unwrap();
+        assert!(message.contains(proposal), "{written}: {message}");
+    }
+}
+
+/// Property: `disk_free_min` as a size or a percent gives the four thresholds × 1, × 4/3, × 5/3, × 2; `"auto"` (v0.3),
+/// a bare number and a percent outside 10 to 50 exit 2 with a message. Source of truth: docs/spec/flow.md#disk (the
+/// factors, the "15%" column) and docs/spec/config.md#resources (the forms of v0.2); 200 GB computed by hand.
+#[test]
+fn disk_free_min_forms() {
+    let (out, doc) = check(&with("disk-size", "", "disk_free_min = \"200GB\"\n"), &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let d = &doc["disk"];
+    assert_eq!(d["refuse"]["bytes"], 200_000_000_000_u64);
+    assert_eq!(d["collection_stop"]["bytes"], 266_666_666_666_u64);
+    assert_eq!(d["history_stop"]["bytes"], 333_333_333_333_u64);
+    assert_eq!(d["alert"]["bytes"], 400_000_000_000_u64);
+    assert_eq!(value(&doc, "resources.disk_free_min"), 200_000_000_000_u64);
+
+    let (out, doc) = check(&with("disk-percent", "", "disk_free_min = \"15%\"\n"), &[]);
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    let d = &doc["disk"];
+    for (key, percent) in [
+        ("refuse", 15.0),
+        ("collection_stop", 20.0),
+        ("history_stop", 25.0),
+        ("alert", 30.0),
+    ] {
+        assert_eq!(d[key]["percent"], percent, "{key}");
+    }
+
+    // Without the key: the 10 GB floor of "auto", which v0.3 reads.
+    let (_, doc) = check(&with("disk-default", "", ""), &[]);
+    assert_eq!(doc["disk"]["refuse"]["bytes"], 10_000_000_000_u64);
+
+    for (written, rule) in [
+        ("\"auto\"", "later-release"),
+        ("200", "unit"),
+        ("\"200\"", "unit"),
+        ("\"5%\"", "disk-free-min"),
+        ("\"51%\"", "disk-free-min"),
+        ("\"15.5%\"", "disk-free-min"),
+    ] {
+        let (out, doc) = check(
+            &with("disk-bad", "", &format!("disk_free_min = {written}\n")),
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(2), "{written}: {doc}");
+        assert_eq!(doc["errors"][0]["rule"], rule, "{written}");
+        assert_eq!(doc["errors"][0]["line"], 5, "{written}");
+        let message = doc["errors"][0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("\"15%\"") || message.contains("%\""),
+            "{written}: {message}"
+        );
+    }
+}
+
+/// Property: `bandwidth` and `transfer_per_month` take their unit or "0" for no limit; the history pool follows
+/// `bandwidth` at 80 sockets per MB/s; expected live traffic above `transfer_per_month` is a warning. Source of truth:
+/// docs/spec/config.md#resources and #constants ("History pool"), the 2.2 TB a month of live at 3 M a day.
+#[test]
+fn network_limits() {
+    let (out, doc) = check(
+        &relays_file_with(
+            "limits",
+            500,
+            "16GB",
+            "bandwidth = \"1MB/s\"\ntransfer_per_month = \"0\"\n",
+        ),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["collect"]["history_pool"], 80);
+    assert!(doc["traffic"]["transfer_per_month_bytes"].is_null());
+    let (out, doc) = check(
+        &relays_file_with("no-bandwidth", 500, "16GB", "bandwidth = \"0\"\n"),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["collect"]["history_pool"], 500);
+    assert!(doc["traffic"]["bandwidth_bytes_per_s"].is_null());
+
+    let (out, doc) = check(
+        &relays_file_with("transfer", 500, "16GB", "transfer_per_month = \"1TB\"\n"),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["warnings"][0]["rule"], "transfer");
+    let live = doc["traffic"]["live_month_bytes"].as_u64().unwrap();
+    assert!(
+        (2_150_000_000_000..2_250_000_000_000).contains(&live),
+        "{live}"
+    );
+
+    for (key, written, rule) in [
+        ("bandwidth", "5", "unit"),
+        ("bandwidth", "\"5MB\"", "unit"),
+        ("bandwidth", "\"5\"", "unit"),
+        ("transfer_per_month", "500", "unit"),
+        ("transfer_per_month", "true", "type"),
+    ] {
+        let (out, doc) = check(&with("limit-bad", "", &format!("{key} = {written}\n")), &[]);
+        assert_eq!(out.status.code(), Some(2), "{key} = {written}: {doc}");
+        assert_eq!(doc["errors"][0]["rule"], rule, "{key} = {written}");
+    }
+}
+
+/// Property: on the load test file `config check` prints 3,600 sockets as 2,000 live and a history pool of 1,600, and
+/// exits 0. Source of truth: docs/EXIT.md#v0.2 row 1 and the setup of docs/spec/flow.md#load-test (`memory = "24GB"`,
+/// 2,000 relays, `bandwidth = "20MB/s"`, `connections = "auto"`).
+#[test]
+fn load_test_file_gives_3600_sockets() {
+    let path = relays_file_with("loadtest", 2000, "24GB", "bandwidth = \"20MB/s\"\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["config", "check"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("3,600 → 2,000 live + 1,600 history"),
+        "{text}"
+    );
+}
+
+fn relays_file_with(name: &str, n: usize, memory: &str, resources: &str) -> PathBuf {
+    let path = relays_file(name, n, memory, None);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(resources);
+    std::fs::write(&path, text).unwrap();
+    path
 }
