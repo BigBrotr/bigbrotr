@@ -454,6 +454,7 @@ impl std::error::Error for Error { fn source(&self) -> Option<&(dyn std::error::
 
 - One enum per library crate, explicit variants, no macros, no `thiserror`, no `anyhow`, no `Other(String)`. A caller must tell "retry" from "stop".
 - `main` maps errors to exit codes: 0 ok, 1 runtime or engine error, 2 usage, configuration, schema or a request that can never succeed (a too-broad filter), 3 a check found a problem, 4 not found ([cli.md#exit-codes](cli.md#exit-codes)).
+- The exit code of an error is a method beside its enum (`store::Error::exit_code`). The problem document of a store error is made by `store_problem` in `crates/bigbrotr/src/main.rs` (lane `app`), a `match` with no wildcard arm: the PR that adds a variant to `store::Error` adds its arm there ([the compile rule](#compile-rule)).
 
 Release: v0.1.
 
@@ -1117,6 +1118,14 @@ A lane is a set of paths. Lanes do not share files, and a lane takes at most two
 | docs | `README.md`, `AGENTS.md`, `docs/LOOP.md`, `docs/CODEMAP.md`, `docs/guide/` | hand-written references and the user pages, outside the lanes; a lock path is a prefix, so `docs/` would also take `docs/spec/` |
 
 The `collect` lane exists from v0.1, because the v0.1 tracer builds the `collect` role in its paths; the longest path wins, so a file under `crates/bigbrotr/src/collect/` is never lane `app`, a file under `crates/store/src/ops/` is lane `store-ops` and a file under `crates/serve/src/web/` is lane `web`. A lane that carries more than about 80 agent hours in one phase is split by paths into sub-lanes. Each shared entry point of two sub-lanes is created by one contract issue before the sub-lane starts: `StoreCmd` with an empty `OpsCmd` (store, store-ops, store-schema), the clap tree with `config env` (app, deploy), `JobsCmd` with an empty `IoCmd` (data, data-io), the router with an empty web router (serve, web). A later issue that must change a shared file names both lanes on its `Lane:` line. `docs/CODEMAP.md` is under the `docs` lock in this table and in the locks of `ROADMAP.md` ([ROADMAP.md](../../ROADMAP.md#locks)), which `tools/next` reads.
+
+<a id="compile-rule"></a>
+**The compile rule.** A new variant of a public enum, or a changed public signature, can stop a file of another lane from compiling: a `match` with no wildcard arm (E0004), a call (E0061, E0308). Then no order of two PRs keeps `dev` green: the arm cannot be written before the variant exists, and the variant cannot merge without the arm. An issue that the plan writes with such a change in view names both lanes. For every other issue, the PR that makes the change also repairs the file of the other lane, inside these bounds:
+
+- It changes only the lines that the compiler error names: the arms of the new variants, the changed call. An arm takes the behaviour of the nearest existing arm of the same class, or the values that a `Spec answer:` comment names.
+- It adds no function, type, test or behaviour to the other lane. A repair that needs one is a spec conflict (`AGENTS.md`), and the planner answers it.
+- The PR body has one line per file, `Other lane: <path>: <error code>: <what>`. The Hardening issue of that lane, or the Close issue when the lane has none, gets one finding line: the test and the final wording of the arm belong to that lane.
+- The PR does not hold the other lane. The PR that merges second resolves a text conflict in the file.
 
 No Hardening issue is opened for a lane that has no feature issue in the milestone; its findings go to the close.
 
