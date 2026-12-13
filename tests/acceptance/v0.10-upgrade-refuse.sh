@@ -9,7 +9,10 @@
 #    that `init --yes` of this build writes (in a temporary folder; the row checks no older `bigbrotr.toml`), the secret
 #    files it needs (`init --secrets`) and the generated files (`config env`), as the upgrade steps do; the engines
 #    move to the images of this build (`docker compose up -d --wait clickhouse postgres`, upgrade step 4);
-# 4. nothing written (lib.sh quiesce and snapshot, the definition of the paragraph Upgrades): merges stop and none
+# 4. the setup that the row names: the commit has `0001_record` (migrations/<engine>/0001_record.sql) in at least
+#    one engine, and for each such engine the v0.9 ledger has its row (version 1, name record) with another sha256
+#    than the file of the commit (the fingerprint after the fold, docs/spec/deploy.md#upgrade); the script's own SQL;
+# 5. nothing written (lib.sh quiesce and snapshot, the definition of the paragraph Upgrades): merges stop and none
 #    runs, the snapshot before; `migrate`, the Compose service `migrate` (lib.sh run_migrate, at most 1,800 s):
 #    - exit 2;
 #    - nothing written: when no session of `migrate` is left in pg_stat_activity (and 2 s more for the statistics),
@@ -78,7 +81,26 @@ bb "$d" config env > "$d/config-env.out" 2>&1 || { tail -n 20 "$d/config-env.out
 running=$(not_stopped "$d")
 [ "$running" = "clickhouse postgres " ] || acc_fail "only the engines must run before migrate; not stopped: $running"
 
-# 4. migrate of this build on that database: exit 2, nothing written, the message.
+# 4. The ledger of v0.9 differs from this build in the fingerprint of 0001_record.
+s=$(sha) || exit 1
+found=0
+for e in clickhouse postgres; do
+  f="migrations/$e/0001_record.sql"
+  git cat-file -e "$s:$f" 2> /dev/null || continue
+  found=1
+  want=$(git show "$s:$f" | sha256sum | cut -c1-64)
+  if [ "$e" = clickhouse ]; then
+    got=$(ch "$d" "SELECT sha256 FROM bigbrotr.schema_migrations WHERE version = 1 AND name = 'record'") || acc_fail "the ClickHouse ledger of $PREV_TAG cannot be read"
+  else
+    got=$(pg "$d" "SELECT sha256 FROM schema_migrations WHERE version = 1 AND name = 'record'") || acc_fail "the PostgreSQL ledger of $PREV_TAG cannot be read"
+  fi
+  [ -n "$got" ] || acc_fail "the $e ledger of $PREV_TAG has no row 0001_record"
+  [ "$got" != "$want" ] || acc_fail "the $e ledger of $PREV_TAG has the fingerprint of $f of this build: the row needs the fold to change it"
+  echo "$ACC_NAME: $e 0001_record: $PREV_TAG ledger ${got%"${got#????????????}"}..., this build ${want%"${want#????????????}"}...: differs"
+done
+[ "$found" = 1 ] || acc_fail "the commit $s has no migrations/<engine>/0001_record.sql: not the fold that the row names"
+
+# 5. migrate of this build on that database: exit 2, nothing written, the message.
 quiesce "$d"
 snapshot "$d" > "$d/before.tsv"
 code=0; run_migrate "$d" > "$d/migrate.out" || code=$?

@@ -8,6 +8,8 @@
 #   applies every migration to that empty database: exit 0;
 # - the ledger of each engine equals the migration files of the commit (docs/spec/data.md#migrations): one row per
 #   file, version and name from the file name, sha256 of the file bytes, no other row (lib.sh ledger_equal);
+# - after the fold (docs/spec/data.md#fold): the commit has one migration file per engine, and the ledger of each
+#   engine has one row (the script's own count of the files and of the ledger rows);
 # - then, with only the engines running, `doctor --json` exits 0 (docs/spec/cli.md#doctor: a role that is not running
 #   is a warning, never a problem) and prints a bigbrotr.doctor/N document.
 # The install folder stays in $ACC_WORK/v0.10-upgrade to read after a failure; its stack is stopped at the end.
@@ -42,6 +44,15 @@ check "$n" == 0 "PostgreSQL relations in the user schemas before migrate"
 code=0; run_migrate "$d" > "$d/migrate.out" || code=$?
 [ "$code" = 0 ] || { tail -n 20 "$d/migrate.out" >&2; acc_fail "migrate on an empty database exited $code, want 0 (124: no end in 1,800 s)"; }
 ledger_equal "$d"
+s=$(sha) || exit 1
+for e in clickhouse postgres; do
+  n=$(git ls-tree --name-only "$s" "migrations/$e/" | grep -cE '/[0-9]{4}_[^/]*\.sql$' || true)
+  check "$n" == 1 "migration files in migrations/$e/ of $s (one file per engine after the fold)"
+done
+n=$(ch "$d" "SELECT count() FROM bigbrotr.schema_migrations") || acc_fail "the ClickHouse ledger cannot be read"
+check "$n" == 1 "rows of the ClickHouse ledger after migrate"
+n=$(pg "$d" "SELECT count(*) FROM schema_migrations") || acc_fail "the PostgreSQL ledger cannot be read"
+check "$n" == 1 "rows of the PostgreSQL ledger after migrate"
 
 running=$(not_stopped "$d")
 [ "$running" = "clickhouse postgres " ] || acc_fail "doctor must run with only the engines running; not stopped: $running"
@@ -50,4 +61,4 @@ code=0; bb "$d" doctor --json > "$d/doctor.json" 2> "$d/doctor.err" || code=$?
                      acc_fail "doctor exited $code with only the engines running, want 0"; }
 jq -e '.format | test("^bigbrotr\\.doctor/[0-9]+$")' "$d/doctor.json" > /dev/null \
   || acc_fail "doctor --json does not print a bigbrotr.doctor/N document"
-echo "$ACC_NAME: empty database, migrate exit 0, both ledgers equal the migration files, doctor exit 0 with only the engines running"
+echo "$ACC_NAME: empty database, migrate exit 0, both ledgers equal the migration files (one file and one row per engine), doctor exit 0 with only the engines running"
