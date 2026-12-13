@@ -13,7 +13,8 @@
 #    system.parts) with its own SQL, so the next backup copies bases (docs/spec/deploy.md#backup);
 # 3. `backup run` starts in the running maintain container of v0.10 (its image entrypoint, the binary, by the absolute
 #    name that the container gives), and the script waits until ClickHouse runs a
-#    BACKUP statement of it that copies a base (a `BACKUP TABLE` with no `base_backup` setting, system.processes); a
+#    BACKUP statement of it that copies a base of `events` (a `BACKUP TABLE bigbrotr.events` with no `base_backup`
+#    setting, system.processes; the partitions of events are the ones that step 2 marks chain_bad); a
 #    backup that ends before it copies a base fails the check, because the row needs a base in progress;
 # 4. one `docker compose up -d`, while that base copy runs:
 #    - `docker compose up -d` exits 0;
@@ -121,7 +122,7 @@ docker exec "$maintain" "$ep" backup run > busy-backup.out 2>&1 &
 busy=$!
 qid=""; i=0
 while [ $i -lt 600 ] && kill -0 "$busy" 2> /dev/null; do
-  qid=$(ch "$a" "SELECT query_id FROM system.processes WHERE query ILIKE 'BACKUP TABLE%' AND query NOT ILIKE '%base_backup%' LIMIT 1")
+  qid=$(ch "$a" "SELECT query_id FROM system.processes WHERE query ILIKE 'BACKUP TABLE bigbrotr.events %' AND query NOT ILIKE '%base_backup%' LIMIT 1")
   [ -n "$qid" ] && break
   i=$((i + 1)); sleep 1
 done

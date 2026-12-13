@@ -11,19 +11,25 @@
 #   that started at or after RUN_START and ended within 604,800 s of it; an audit session is a `neg` session with
 #   `compared` > 0, as docs/spec/statistics.md#relay-removal-month counts it; collect.md#audit does not say that a
 #   session with an empty local set (`compared` = 0) is a finished audit, so such a relay is not counted as audited;
-# - less than 1% of the ids of the reference list are missing from `events` (start value); events of an ephemeral kind
-#   (20000-29999) are left out, since no installation stores them (docs/spec/collect.md#verification); the dumps cover
-#   the days of the run: each whole UTC day inside the 7 days from RUN_START holds events of the dumps (by created_at);
+# - less than 1% of the ids of the reference list are missing from `events` (start value). The list is cut to the
+#   window of the row, the 7 days of the run: ids whose created_at is in [RUN_START, RUN_START + 604,800 s); the same
+#   bound reads `events`; the script prints how many ids of the dumps the cut leaves out (a monthly dump holds other
+#   days). Events that no installation stores are left out, as oracle.py check-live does
+#   (docs/spec/collect.md#verification): an ephemeral kind (20000-29999) and an id that is not 64 lower-case hex digits
+#   (by jq); and, among the missing ids, a wrong id or signature or an event over max_event_size on its canonical
+#   serialization (oracle.py valid and canonical_size, docs/spec/config.md#event-size). The signature check runs only
+#   when the missing ids are 1% or more, since leaving events out can only lower the share; the dumps cover the days
+#   of the run: each whole UTC day inside the 7 days from RUN_START holds events of the dumps (by created_at);
 # - measured and written: the `gone` rows of `transitions` and the ids below the horizons of `retention` (sum of n)
 #   written since RUN_START, each per sighting written since RUN_START;
 # - reported: the size of relay_removal_month (rows, bytes on disk) and the time of its day step (the INSERT queries
 #   into it since RUN_START in system.query_log).
-# Tools: docker compose, jq, zstd, gzip.
+# Tools: docker compose, jq, zstd, gzip, python3.
 set -eu
 ACC_NAME=v1.0-audit
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" jq zstd gzip
+need "docker compose" jq zstd gzip python3
 P=bigbrotr-staging
 # sch ARGS: clickhouse-client as admin of the staging ClickHouse (secrets/ch_admin of the install folder of $P, the label
 # com.docker.compose.project.working_dir of its collect container).
@@ -59,19 +65,56 @@ echo "audit round: $nrelays relays active with NIP-77 at the start, $open withou
 
 # 2. Completeness against the outside reference list.
 d0=$((start / 86400000 + 1)); d1=$(((start + 7 * 86400000) / 86400000))  # the whole UTC days of the run: d0 <= day < d1
-for f in "$V0L"/*; do
-  case "$f" in *.zst) zstd -dc "$f" ;; *.gz) gzip -dc "$f" ;; *) cat "$f" ;; esac
-done | jq -r 'select(.id | type == "string") | select(.kind < 20000 or .kind > 29999) | [.id, .created_at] | @tsv' \
+w0=$(((start + 999) / 1000)); w1=$((w0 + 604800))                          # the window: w0 <= created_at < w1
+dumps() {  # every event line of the dumps
+  for f in "$V0L"/*; do
+    case "$f" in *.zst) zstd -dc "$f" ;; *.gz) gzip -dc "$f" ;; *) cat "$f" ;; esac
+  done
+}
+IN_W="created_at >= $w0 AND created_at < $w1"
+NOT_STORED="toFixedString(unhex(id), 32) NOT IN (SELECT id FROM bigbrotr.events WHERE $IN_W)"
+# One row "agg <ids in the window> <ids outside> <whole days covered> <missing>", then one row "miss <id>" per missing id.
+dumps | jq -r 'select(.id | type == "string" and test("^[0-9a-f]{64}$")) | select(.kind < 20000 or .kind > 29999)
+               | [.id, .created_at] | @tsv' \
   | sch --external --file - --name ref --structure 'id String, created_at UInt64' --query "
-      SELECT uniqExact(id), uniqExactIf(id, toFixedString(unhex(id), 32) NOT IN (
-          SELECT id FROM bigbrotr.events WHERE created_at >= (SELECT min(created_at) FROM ref) AND created_at <= (SELECT max(created_at) FROM ref))),
-        uniqExactIf(intDiv(created_at, 86400), created_at >= $d0 * 86400 AND created_at < $d1 * 86400)
-      FROM ref FORMAT TSV" > "$RUN_LOG/audit-v0l.tsv"
-read -r ref missing days < "$RUN_LOG/audit-v0l.tsv"
-echo "outside reference: $ref ids of the v0l dumps, $missing missing from the record; $days of the $((d1 - d0)) whole UTC days of the run covered"
-[ "$ref" -gt 0 ] || fail "the v0l dumps in $V0L hold no event"
+      SELECT 'agg', toString(uniqExactIf(id, $IN_W)), toString(uniqExactIf(id, NOT ($IN_W))),
+             toString(uniqExactIf(intDiv(created_at, 86400), created_at >= $d0 * 86400 AND created_at < $d1 * 86400)),
+             toString(uniqExactIf(id, $IN_W AND $NOT_STORED))
+      FROM ref
+      UNION ALL
+      SELECT DISTINCT 'miss', id, '', '', '' FROM ref WHERE $IN_W AND $NOT_STORED
+      FORMAT TSV" > "$RUN_LOG/audit-v0l.tsv" || fail "the v0l dumps cannot be compared with events"
+agg=$(grep '^agg' "$RUN_LOG/audit-v0l.tsv") || fail "the comparison with the v0l dumps returned no counts"
+ref=$(printf '%s\n' "$agg" | cut -f 2); outside=$(printf '%s\n' "$agg" | cut -f 3)
+days=$(printf '%s\n' "$agg" | cut -f 4); missing=$(printf '%s\n' "$agg" | cut -f 5)
+awk -F '\t' '$1 == "miss" { print $2 }' "$RUN_LOG/audit-v0l.tsv" > "$RUN_LOG/audit-v0l-missing.txt"
+echo "outside reference: $ref ids of the v0l dumps inside the window [$w0, $w1); $outside ids outside it left out; $missing missing from the record; $days of the $((d1 - d0)) whole UTC days of the run covered"
+[ "$ref" -gt 0 ] || fail "the v0l dumps in $V0L hold no event inside the 7 days of the run"
 check "$days" == $((d1 - d0)) "whole UTC days of the run with events in the v0l dumps"
-[ $((missing * 100)) -lt "$ref" ] || fail "$missing of $ref ids of the v0l dumps are missing: not less than 1%"
+left=0
+if [ $((missing * 100)) -ge "$ref" ]; then   # leave out the missing events that no installation stores
+  left=$(dumps | python3 -I -c '
+import json, sys
+sys.path.insert(0, sys.argv[2])
+import oracle
+want = {l.strip() for l in open(sys.argv[1]) if l.strip()}
+seen, out = set(), 0
+for line in sys.stdin:
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    i = e.get("id") if isinstance(e, dict) else None
+    if i not in want or i in seen:
+        continue
+    seen.add(i)
+    if (oracle.canonical_size(e) or 0) > oracle.MAX_EVENT or not oracle.valid(e):
+        out += 1
+print(out)' "$RUN_LOG/audit-v0l-missing.txt" "$(pwd)/tests/acceptance/oracle") || fail "the missing ids cannot be checked with oracle.py"
+fi
+echo "of the $missing missing ids, $left are events that no installation stores (wrong id or signature, over max_event_size): left out"
+[ $(((missing - left) * 100)) -lt $((ref - left)) ] \
+  || fail "$((missing - left)) of $((ref - left)) ids of the v0l dumps in the 7 days of the run are missing: not less than 1%"
 
 # 3. Measured and written, 4. reported.
 sch --query "SELECT (SELECT count() FROM bigbrotr.transitions FINAL WHERE state = 'gone' AND at >= $S),

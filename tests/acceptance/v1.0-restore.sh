@@ -42,8 +42,9 @@
 #   gives no time; the script waits at most 86,400 s (24 h: a history window of the gap may wait behind the backlog of
 #   the 7-day record) and prints the time it took.
 # Staging (project bigbrotr-staging, its install folder from the label com.docker.compose.project.working_dir of its
-# collect container) must run the build of the commit under test (same_build), so the backup and the restore are of
-# that build. The empty host is the install folder $ACC_WORK/restore-v1.0, made by `install` of lib.sh from staging's
+# collect container) must run the build of the commit under test, so the backup and the restore are of that build:
+# the label org.opencontainers.image.revision of its collect image is that commit, or an ancestor of it with no change
+# in ACC_BUILD_PATHS since (the rule of `report` in lib.sh, "Early proofs" of docs/EXIT.md). The empty host is the install folder $ACC_WORK/restore-v1.0, made by `install` of lib.sh from staging's
 # compose.yaml and image: its own Compose project, no published port, its own `edge` subnet, so it runs beside staging;
 # `init --yes` gives new engine passwords (no engine secret of the new install equals the file of staging).
 # It reads the backup from staging's target and writes nothing there; before its roles start, its backup target is
@@ -70,7 +71,16 @@ cid=$(docker compose -p "$P" ps -q collect 2> /dev/null | head -n 1)
 [ -n "$cid" ] || fail "no collect service on the staging stack (project $P): nothing to back up, so not passed"
 STAGING=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid")
 { [ -x "$STAGING/bigbrotr" ] && [ -f "$STAGING/compose.yaml" ]; } || fail "no staging install folder at '$STAGING' (bigbrotr, compose.yaml)"
-same_build "$STAGING" collect
+s=$(sha) || exit 1
+rev=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$cid" 2> /dev/null)
+if [ "$rev" != "$s" ]; then
+  git merge-base --is-ancestor "$rev" "$s" 2> /dev/null \
+    || fail "staging collect runs the build of '${rev:-no revision label}', not the commit under test $s or an ancestor of it"
+  # shellcheck disable=SC2086 # the paths are words
+  changed=$(git diff --name-only "$rev" "$s" -- $ACC_BUILD_PATHS | head -n 3 | tr '\n' ' ')
+  [ -z "$changed" ] || fail "staging collect runs the build of $rev; the build paths changed since, up to $s ($changed): not the build under test"
+  echo "$name: staging runs the build of $rev, an ancestor of $s with no change in the build paths"
+fi
 # The 7-day record is still on staging: its oldest sighting is from before RUN_START (a schema rebuild would drop it).
 first=$(ch "$STAGING" "SELECT toUnixTimestamp64Milli(min(first_seen)) FROM bigbrotr.sightings WHERE src = 0") \
   || fail "the staging sightings cannot be read"
