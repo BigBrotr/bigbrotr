@@ -2,9 +2,9 @@
 
 Working name of the design: **Plain Sight**. The name is internal. It never appears in the product.
 
-This file holds the rules behind the specimen pages, the decisions with their reasons, and the critique of the earlier material. The pages show the rules; they must not contradict this file. Values are in `system/tokens.css`. Names and interfaces are on the page `names.html`, which is the contract for them.
+This file holds the rules behind the specimen pages and the decisions with their reasons. The pages show the rules; they must not contradict this file. Values are in `system/tokens.css`. Names and interfaces are on the page `names.html`, which is the contract for them.
 
-Status: the owner approved the direction. Stage 2 builds the full system in it. Every number on the pages is a mockup unless it is marked measured.
+Status: stage 2 builds the full system in this direction. Every number on the pages is a mockup unless it is marked measured.
 
 - [1. The direction](#1-the-direction)
 - [2. The seven rules](#2-the-seven-rules)
@@ -19,10 +19,8 @@ Status: the owner approved the direction. Stage 2 builds the full system in it. 
 - [11. Data graphics](#11-data-graphics)
 - [12. Names and interfaces](#12-names-and-interfaces)
 - [13. Decisions](#13-decisions)
-- [14. Critique of the earlier material](#14-critique-of-the-earlier-material)
-- [15. Where the design strains, and what is not verified](#15-where-the-design-strains-and-what-is-not-verified)
-- [16. Questions for the owner](#16-questions-for-the-owner)
-- [17. Files and checks](#17-files-and-checks)
+- [14. Where the design strains, and what is not verified](#14-where-the-design-strains-and-what-is-not-verified)
+- [15. Files and checks](#15-files-and-checks)
 
 ## 1. The direction
 
@@ -134,13 +132,13 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 The page `terminal.html` shows every rule on a real session. In short:
 
 - **One source, three ways.** Each session is one file in `tools/sessions/`. `tools/term.py` renders it with colour and Unicode, with no colour, and in ASCII. The second and the third must be complete on their own.
-- **80 columns always fit.** The generator counts the longest line of each way and fails on 81. A line that is redrawn stops at column 78. A wider terminal gets more columns, never wider ones. JSON and tab-separated rows are never cut.
+- **80 columns always fit.** The generator counts the longest line of each way and fails on 81. A line that is redrawn stops at column 78. A wider terminal gets more columns, never wider ones. A table wider than the terminal drops columns; `--wide` or `--json` gives them back. JSON and tab-separated rows are never cut.
 - **Colour is an extra.** The command sends six attributes: reset, bold, faint, and red, green, yellow. Colour sits on a mark, never on a word; the generator refuses a session that colours a word. No background, no exact colour, no blue, cyan, magenta or bright colour. The brand violet is not in the terminal: it does not exist in 16 colours.
 - **Thirteen marks, one meaning each**, each with an ASCII fallback of the same width: the four lens forms `● ◐ ○ ◌`, the three message marks `✓ ! ✗`, and `… · → – █ ▁`. The empty cell of a progress bar is a low line, never a shade: a shade would read as the hatch. `…` alone on a line means that lines were left out. No box drawing, no emoji, no spinner, no banner.
 - **Which way you get.** Colour: `--color always`, or `--color auto` on a terminal with `NO_COLOR` unset and `TERM` not `dumb`. ASCII: a locale that is not UTF-8 (`LC_ALL=C`). No new flag.
 - **An answer has one shape.** The first line names the object and says "as of" the time. Blocks follow, each with a bold heading at column 0 and its rows at column 2. A table header is the column name in plain words. An id is shown in full on its own line in the view of one object; in a list a long value is cut at the end with `…`.
 - **A message has one form.** `✓` done, `!` warning, `✗` error or refusal. Then: what happened; why, with the numbers; "Ways forward" as commands that exist, each on its own line; and the state that was left ("Nothing was deleted."). A suggested command is not coloured; its place (column 4) finds it.
-- **Exit codes are one table**: `0` done (warnings allowed), `1` an error of the environment or a refusal, `2` usage or configuration, `3` `doctor` found a problem, `4` not found, `130` stopped by Ctrl-C. "Not found" (`○`, exit 4) is not "cannot say" (`◌`, exit 1).
+- **Exit codes are one table**: `0` done (warnings allowed; `doctor --strict` makes a warning `3`), `1` an error of the environment or a refusal, `2` usage or configuration, `3` `doctor` found a problem, `4` not found, `130` stopped by Ctrl-C. "Not found" (`○`, exit 4) is not "cannot say" (`◌`, exit 1).
 - **For scripts.** Outside a terminal: no colour, no bar, no redraw; a list is tab-separated rows with no header line; unknown is `null`. `--json` prints one document with a named form (`bigbrotr.status/1`); a list with `--json` is one object per line. Progress outside a terminal is one dated line every 10 minutes.
 - **Logs.** A role on a terminal prints one line per event: the time, the level, the name of the event, then `key=value` fields. In a pipe the same line is JSON with the field names of the names page.
 - **Measured on other terminals.** The page measures text, faint and the three colours on six stock themes. Faint fails 4.5:1 on all of them (1.9 to 4.0), so faint is never used on a word. The worst mark is yellow on the white default of xterm, 1.7:1; the state still reads, because the form and the word carry it.
@@ -208,25 +206,25 @@ Each row: the choice, the reason, what was rejected.
 
 | No. | Choice | Reason | Rejected |
 |---|---|---|---|
-| D-01 | One direction, "Plain Sight": the design of a record that a person can check | Provenance, "not seen" against "unknown", and public views are what only this product has; each rule shows one of them | Viewfinder (control-room theatre); Signal (instrument theatre, dark only); Ledger (the record dressed as an old book) |
-| D-02 | One direction at real depth, not three skins | Three skins of one layout cannot be compared as designs; depth shows whether a direction holds on every surface | A second round of A, B, C |
+| D-01 | One direction, "Plain Sight": the design of a record that a person can check | Provenance, "not seen" against "unknown", and public views are what only this product has; each rule shows one of them | A control room (viewfinder corners, a recording light); an instrument panel (a measuring grid, dark only); an old ledger (a serif, catalogue numbers, inked stamps) |
+| D-02 | One direction at real depth, not three skins | Three skins of one layout cannot be compared as designs; depth shows whether a direction holds on every surface | Three skins of one layout side by side |
 | D-03 | Mono is the record: stored and measured values in the mono face, words about them in the text face | The reader sees at once what is data and what is comment; values line up and can be copied | Mono for everything (hard to read as prose); mono only for code |
 | D-04 | The lens of the mark is the only state sign, in four forms: full, half, ring, dotted | One sign on the terminal, the web and the charts; the forms differ by shape, so they need no colour; it comes from the mark, not from a generic icon set | Coloured dots that differ only by hue; an icon set; stamps |
 | D-05 | Unknown has its own form (dotted lens, hatch, a word with the reason) and is `null` in JSON | "BigBrotr did not look" must never read as zero or as absent | A dash; an empty cell; `0`; leaving the key out |
 | D-06 | A value of a closed list is written exactly as stored (`absent`, `refused_size`) on every surface | What a person reads is what they type into a filter, a query or a script | Underscores turned into spaces for people |
-| D-07 | Every block ends with a source line: the view, "as of", the JSON address, the SQL | A figure that names its source can be checked; it is the plain form of the old wish to stamp facts | Viewfinder corners and stamps; a tooltip; no source |
+| D-07 | Every block ends with a source line: the view, "as of", the JSON address, the SQL | A figure that names its source can be checked | Corners and stamps around a figure; a tooltip; no source |
 | D-08 | One violet: the brand and the only accent (link, focus, selected) | If violet meant anything else, a link could not be found at a glance; states keep green, amber, red | Violet and amber as two brand colours (amber was also "warning"); a second accent |
-| D-09 | Cool neutrals with a little violet; a light and a dark theme, each designed; the page follows the system | The record is read in documents by day and in terminals by night; a forced theme needs a script or a cookie | Warm paper neutrals; dark only; a theme switch |
+| D-09 | Cool neutrals with a little violet; a light and a dark theme, each designed; the page follows the system setting, and there is no theme switch | The record is read in documents by day and in terminals by night; a forced theme needs a script or a cookie | Warm paper neutrals; dark only; a theme switch |
 | D-10 | The bar and the terminal picture are night in both themes | The bar is the one filled area and carries the brand; a terminal is dark for most operators, and one ground makes one set of measured colours | A light bar in the light theme; terminal pictures that follow the theme |
 | D-11 | Rules, not boxes: one ink rule starts a block, hairlines inside, radius 2 px on controls only | Dense tables read better without frames; nothing competes with the data | Cards with borders and shadows; fake browser frames; pills |
 | D-12 | Text face Atkinson Hyperlegible Next; mono face Iosevka Fixed; self-hosted, SIL OFL 1.1 | Both are drawn so that `0 O`, `1 l I` are not mistaken; Iosevka is 0.5 em wide, so a 64-character id is 448 px at 14 px, and it has every mark the product prints | Three families (display, text, wide mono); Inter with JetBrains Mono (0.6 em: an id is 538 px); Atkinson Hyperlegible Mono (no lens glyphs, 0.63 em); system fonts (columns differ per machine) |
-| D-13 | Sentence case; no all-caps or letter-spaced labels; nothing under 12 px | All-caps mono labels were the hardest text on the old pages | Uppercase mono stamps |
+| D-13 | Sentence case; no all-caps or letter-spaced labels; nothing under 12 px | All-caps and letter-spaced labels are the hardest text to read | Uppercase mono stamps |
 | D-14 | Three message marks, `✓ ! ✗`, and one message form: what, why with the numbers, ways forward as commands, the state left | The operator needs the facts most when something is wrong; a fixed form can be tested | Free-form errors; emoji; colour words |
 | D-15 | No motion and no script in the web interface; charts are SVG from the server | The binary serves the pages with no Node build; every state of a page is a URL | A single-page app; client charts; live refresh without "as of" |
 | D-16 | The mark is redrawn as geometry (70 nodes); the front of the camera follows the owner's drawing: a pointed hood and a lens of leaning ovals | The trace was 1,540 nodes of stair steps; the view from the side and from below is what makes it a camera that looks at something | Keep the trace; a lens of concentric circles seen from the front (the first redraw, rejected by the owner); draw a new subject |
-| D-17 | The small cut keeps the ostrich: head and camera, with a simpler cut for 16 px | The subject of the mark is the ostrich with the camera; a favicon with only a camera is another brand | The old small cut (camera only) |
+| D-17 | The small cut keeps the ostrich: head and camera, with a simpler cut for 16 px. The favicon is the 16 px cut, cropped to the whole camera and the whole head with the same space at the left, at the right and above the camera; the neck runs out of the bottom edge | The subject of the mark is the ostrich with the camera; a favicon with only a camera is another brand; the crop keeps the eye and the lens whole at 16 px | A small cut of the camera only; a tighter crop (it cuts the head behind the eye); the small cut as the favicon (it turns grey at 16 px) |
 | D-18 | The terminal is designed first, in three ways from one source, in 80 columns, with red, green, yellow on marks only | Colour is an extra that fails on stock themes (yellow on white xterm is 1.7:1); the generator proves that nothing is lost without it | Colour on words; the brand violet in a terminal; box drawing; a spinner |
-| D-19 | One exit code table: 0, 1, 2, 3, 4, 130; "not found" is 4 | A script must tell "not there" from "could not look" | Per-command codes; 1 for everything |
+| D-19 | One exit code table: 0, 1, 2, 3, 4, 130; "not found" is 4; a `doctor` warning exits 0, and `--strict` makes it 3 | A script must tell "not there" from "could not look"; a warning must not fail a script that did not ask for it | Per-command codes; 1 for everything; a warning that always exits 3 |
 | D-20 | Web pages are real HTML documents with one stylesheet; an id is shown in full on its own page; in a list or a sentence it is the short hex of web.md#conventions (`9d2d…f06b`), and copy gives the full id | A design that is not a page hides its problems; on its own page an id must be comparable and copyable; in a list the start and the end are what a reader compares | Sample cards; a cut id on its own page |
 | D-21 | The timeline of the event page is time after `created_at`, on a log axis with ticks at 1 s, 1 min, 1 h and 1 d, live sightings only, and "< 2 s" under 2 s (web.md#event); the method is a shape | `created_at` has whole seconds and clocks differ, so the first two seconds are one value; only a live sighting is an arrival time; the method is the proof and must survive without colour | Colour by network; a linear axis; req and neg sightings drawn as arrivals |
 | D-22 | Charts never smooth and never bridge a gap; a not-recorded time is hatched and named | A smoothed line and a line across a gap both show data that does not exist | Smoothed lines; zero for missing; an empty space with no word |
@@ -237,59 +235,18 @@ Each row: the choice, the reason, what was rejected.
 | D-27 | Names carry unit and form: `_ms`, `_s`, `_bytes`, `_ratio`, `_30d` | No 1,000× mistake between seconds and milliseconds; a reader needs no second document | RFC 3339 strings next to integer times; bare numbers |
 | D-28 | One PascalCase name for an alert in `status`, the status page, the notification and the generated Prometheus rule: `DiskLow`, `RoleDown` | The operator searches one word in every tool; the documentation anchor is the name in kebab case (`#disk-low`) | Other words in `status` than in the rules |
 | D-29 | The API is `/v1/<plural noun>`, the SQL views are those of the specification (`bb.<singular noun>` for a scan, `bb.<what>_of(key)` for a lookup); errors are problem documents with a closed list of types | One vocabulary; a client and a query can be written from the same page | A mirror of the tables; one query endpoint; free error strings |
-| D-30 | "live lag" for the time from receive to queryable; "delay" only for a sighting after `created_at` | Two measures had one word on the preview pages | "write delay", "lag" and "delay" mixed |
+| D-30 | "live lag" for the time from receive to queryable; "delay" only for a sighting after `created_at` | Two measures with one word are read as one | "write delay", "lag" and "delay" mixed |
 | D-31 | Every number on a specimen page is marked mockup, measured or estimate | A reader must never take a designed number for a result | Unmarked sample data |
-| D-32 | The specimen lives in `design/study/` with its own tokens; the provisional `design/style/` is untouched until the owner approves | The preview and plan pages keep working; stage 2 replaces the old system in one step | Replace `design/style/` now |
+| D-32 | The design has one system, in `design/study/system/`: the root page of the site uses it, and `design/brand/` holds copies made from it | One source for every value; `brand/tools/build.py --check` fails when a copy is stale | A second style for the site that shows the plan |
 | D-33 | Code has two tones, ink and muted, and no syntax colours | Colour means a state and violet means a link; a green string or a violet key would break both rules | The usual coloured syntax |
 | D-34 | Under 640 px a table of text is a list of blocks; only a table that compares numbers scrolls sideways, and its box says so | A phone reader must not lose a column out of sight without a sign | Every wide table scrolls; smaller text |
 | D-35 | A share of rows, relays or time has one decimal; a gauge read against whole limits (disk, progress) is whole | `31.0 %` and `61 %` are both read right, and a table column stays aligned | One rule for every percent |
 | D-36 | Messages on the names page and in the documents are the session files of the terminal page, placed by the generator | One text for one message; written by hand, the same message had three forms | A hand-written copy on each page |
 | D-37 | An alert's time is the time it fired, after the wait in its condition | It is the time the operator was told; the cause has its own time on the same page | The time the condition began |
+| D-38 | Every CLI text example fits 80 columns; a table wider than the terminal drops columns, and `--wide` or `--json` gives them back | A terminal of 80 columns is the default of most emulators; a script gets every column from `--json` | Examples that run past 80 columns; a table that wraps or is cut in the middle |
+| D-39 | A value that copies a protocol word or a URL anchor keeps its hyphen (`rate-limited`, `not-found`); every other value is snake_case (`not_asked`, `refused_auth`) | The rule is one sentence, and no value changes; a copied word stays the word a reader finds in the protocol or the address | Hyphens everywhere (a protocol word would change in SQL); underscores everywhere (a copied word would differ from its source) |
 
-## 14. Critique of the earlier material
-
-### The provisional system "Viewfinder" (`design/style/`)
-
-What is wrong:
-
-- **It is a theme, not a design of the product.** Its idea ("a surveillance monitor that keeps a careful log") is carried by ornaments: viewfinder corners around a number, a blinking amber "recording light", stamps in uppercase mono. Remove them and nothing of the idea is left. None of them says anything about the data.
-- **It decorates with meaning-bearing colour.** Amber is a brand colour, the "live" light and the warning colour at once. The disk at 61 % and a healthy live role use the same dot shape; only the hue differs.
-- **It is a sample sheet.** Each surface is one small card: one event card with six rows and "+ 3 relays", one status card, five short terminal blocks. No page is designed whole. No surface is shown at 390 px. No empty, error or unknown state exists.
-- **It hides the product's own truth.** The event id and the author are cut in the middle (`5c8e04b7f1…e2a91f03`). The provenance list stops at six of nine relays. "Not seen" and "unknown" do not appear anywhere, although the plan says that unknown is not zero.
-- **Its charts change the data.** The daily line is smoothed. The provenance chart measures from "signing", which is a time the author wrote, not a time BigBrotr measured; points are coloured by network, so the method (live, req, neg), which is the proof, is not shown. The heat map has no cell for "not measured".
-- **Cards everywhere.** Every example sits in a rounded card with a border on a warm ground, inside a fake browser frame. The frame is larger than the content.
-- **Three typefaces without a reason from the product.** The display face is used only for headings; the mono is wide (a 64-character id does not fit a row); labels are all-caps mono with letter spacing, which is the hardest text to read on the page.
-- **The terminal examples are not real sessions.** `writer` is shown as a role (there are four roles and it is not one). The status shows five lines of the real output. The error is good; it is the only message that follows a form. Nothing is checked against 80 columns, no ASCII form, no measured colours.
-- **Nothing is designed below the surface.** No vocabulary, no command grammar, no API shape, no column names. The preview pages hold names, but nobody checked them against each other (the names page lists what that check found).
-- **The mark was a trace.** The SVG was the outline of a 790 px bitmap: about 30 KB of small steps. Below 32 px the system dropped the ostrich and kept only the camera, so the favicon no longer showed the subject. The files in `design/brand/` are now built from the redraw.
-
-What can stay: the subject of the mark and its violet; the practice of measuring text contrast in the build; self-hosted fonts with open licences; the rule that a state has a symbol and a word; the tags measured, estimate and mockup; the wish to stamp facts with source and time (kept here as the source line, without the theatre).
-
-### Directions A, B and C (`design/study/` before this specimen)
-
-- **All three are one layout with three skins.** The same cover, the same two cards, the same terminal block, the same choice box. Only the palette, the typefaces and the ornaments change. So they cannot be compared as designs: none of them makes a decision about the product.
-- **A (Viewfinder, evolved)** keeps every defect above and adds more stamps.
-- **B (Signal)** is the cleanest: a dark ground, few colours, mono numbers. But its idea is again theatre: a measuring grid behind everything, "CH1", scales with ticks under a number that has no scale, a second accent (cyan) with no meaning. Dark only: nothing for a document, a README or print. What is kept from it: the night ground of the bar and the terminal, the restraint in colour, numbers in mono.
-- **C (Ledger)** has the right instinct that the product is a record, and it uses rules instead of boxes. But it dresses the record as an old book: a serif, catalogue numbers "No. 0001" on rows that have no number in the product, a state drawn as an inked stamp. What is kept from it: rules instead of boxes, and the idea of the record.
-- **None shows a second page, a narrow screen, a state, a message, or a name.**
-
-### What the quality reference does well
-
-The reference is another project's design work that the owner named as the pass mark. In concrete terms it does these things, and this specimen follows the method, not the look:
-
-- **One sentence of character decides everything.** Each rule can be traced back to it, and the spec says what the style refuses.
-- **It measures.** Contrast is computed from the tokens on the page. The first data palette, chosen by eye, failed the measurement and was replaced; the page says so. Terminal lines are counted against 80 columns.
-- **Colour has jobs.** The accent means one thing. A state colour never works alone. Data colours stay in data.
-- **Every surface is a real thing with real content.** Whole transcripts with true-looking numbers, a whole landing page at desktop and phone width in both themes, each component with all its states, the same transcript in colour, without colour and in ASCII, generated from one source.
-- **States are designed.** Empty, loading, error and "cut short" exist for everything that can have them. A truncated result says so in place.
-- **Words are designed.** An error has a fixed form: what, why with the arithmetic, the ways forward as commands, and the state left. One word names one thing, and the decision is written down.
-- **The mark is constructed.** Numbers on a grid, sizes with a marked minimum, a heavier cut for small sizes shown pixel by pixel, a row of wrong uses.
-- **It is honest about itself.** It lists where the style strains, what the mockup fakes, and which questions are open, each with a recommended answer.
-- **Decisions are recorded with reasons**, so that a later reader can tell a choice from an accident.
-
-Where this specimen tries to go further: the state sign comes from the mark and is the same on the terminal, the web and the charts; unknown is a first-class state on every surface; each block names its source view and time; the names of CLI, API, SQL, configuration, metrics and code are one contract on one page, with every change listed.
-
-## 15. Where the design strains, and what is not verified
+## 14. Where the design strains, and what is not verified
 
 Where the design strains:
 
@@ -359,24 +316,7 @@ What is not verified:
 - The product pages in `product/` are made by the templates of `tools/web.py`, except the three document pages (`docs-article.html`, `api-docs.html`, `api-problems.html`), which are written by hand.
 - The names page follows the specification in `docs/spec/`. Where it shows a table that the specification owns (configuration keys, alerts, metrics, error types), the table is generated from the specification text.
 
-## 16. Questions for the owner
-
-The direction is approved. The questions below stay open until they are answered. Each open question has a recommended answer (★).
-
-1. **The direction.** Answered: approved. The record, the lens as the state sign, the source line, one violet, rules instead of boxes.
-2. **The mark.** Answered: the lens and the hood follow the original drawing. The state sign is the same lens seen from the front. Open: approve the new front of the camera and the crop of the favicon on the foundations page.
-3. **The typefaces.** ★ Atkinson Hyperlegible Next and Iosevka Fixed. Or a wider mono (0.6 em): easier in long text, but a full event id no longer fits a table row or a phone.
-4. **Values as stored.** Answered by the specification: `not_asked`, `refused_size` exactly, on every surface; a sentence for people may use plain words.
-5. **Absence.** Answered by the specification: `absent` only with a history or audit session that ended `ok`, or a recorded removal; a fresh event is mostly `unknown`, with its reason.
-6. **Relay life cycle.** Answered by the specification: two fields, `state` and `health`.
-7. **Presets of `init`.** Answered by the specification: no presets. `init` asks four questions; one set of defaults.
-8. **Exit codes.** ★ `4` for not found; a `doctor` warning exits `0`, and `--strict` makes it `3`.
-9. **Theme.** ★ Follow the system, no switch, the bar always night. Or a switch in the bar (needs a cookie or a script).
-10. **The full system.** Every route of the web interface is drawn from the templates; `web.html` has the catalogue.
-
-The names page has 3 more open points that the specification leaves open; each has its recommendation there.
-
-## 17. Files and checks
+## 15. Files and checks
 
 | Path | Content |
 |---|---|
