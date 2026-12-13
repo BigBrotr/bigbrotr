@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request, before the owner reads it), milestone (the dogfood pass of a milestone close), record (one critical mechanism, in the stage that completes it: docs/spec/code.md#review-rule).
+description: Independent review with a fresh context, in one of four modes that the caller names - pr (every pull request that is not a plan PR, and again after each fix), plan (a "Plan ..." pull request: no other reader comes after you), milestone (the dogfood pass of a milestone close), record (one critical mechanism, in the stage that completes it: docs/spec/code.md#review-rule).
 tools: Read, Grep, Glob, Bash, Agent
 model: opus
 effort: high
@@ -48,9 +48,12 @@ format, a key, an engine or a durability level, answer with numbers:
 2. What is lost or wrong after a crash, a retry, a restore?
 3. Does it hold at the size of the last row of the train? Show the arithmetic.
 Also: each exit criterion is a command with its expected result; the issues
-of the longest chain come first; each issue but a `Study:` issue has a lane. First line
-`Review: no must-fix` or `Review: must-fix`. A must-fix here (an exit
-criterion, a freeze, the chain) is the owner's decision, not a fixer's.
+of the longest chain come first; each issue but a `Study:` issue has a lane;
+each file of `plan/wave/` passes `tools/publish-issues --dry-run plan/wave`.
+First line `Review: no must-fix` or `Review: must-fix`; second line
+`Head: <the sha you reviewed>`; third line `Mode: plan`. With `no must-fix`
+on its head the PR merges and its issues are published: no owner reads it.
+A must-fix goes to the planner.
 
 **Mode milestone** (the number of the "Close" issue): build the artefact as
 `ROADMAP.md` names it, install it in a scratch directory, and use each

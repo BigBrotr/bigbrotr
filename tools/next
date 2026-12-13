@@ -13,7 +13,7 @@ An issue whose title starts with "Study:" holds no lane and takes no worker slot
 
 RED     = a reporter issue: its title ends in " failed" and hosted CI or a trusted login wrote it. First, with or
           without a milestone.
-OWNER   = ready, with the label needs-owner: the owner (or the lead as acting owner) does it, and it goes first.
+OWNER   = ready, with the label needs-owner: only the owner does it, and it goes first.
           "[waiting N h]": the hours since it became ready (its last dependency closed, else its creation).
 READY   = dependencies closed, lanes free, locks free, in any milestone. A worker can start every READY line at the
           same time. Order: the label correctness first, then the earlier milestone, then the label critical, then
@@ -38,12 +38,17 @@ fixes   = the defects: RED and correctness issues that nobody works on and that 
           "late <job>" of tools/longrun, main behind dev. One such issue over DEFECT_HOURS old, or main behind dev by
           over LAG_HOURS: "fixes first", and no line below start but RED and correctness issues starts. A late job
           is listed but never sets "fixes first" (it waits for memory; no agent can fix that).
+Lock "process" (ROADMAP.md): the process files that the run changes (tools/next, status, longrun, publish-issues,
+signs, .github/ISSUE_TEMPLATE); read like every lock from the table "Locks".
 Then the action lines, in the order of work of docs/LOOP.md:
 start   = RED and READY issues a worker starts now: up to the workers of tools/profile minus the FLIGHT issues
           (more while READY issues wait). RED always starts. "model=" on a light issue (no lane, only the locks
           docs or plan), and on an issue with the label critical when the critical model of tools/profile is not the
           workers' model. "branch=N-slug": the branch is on origin (git ls-remote): an earlier implementer ended with
           no PR, and the next one continues that branch.
+publish = issue files in plan/wave/ of this checkout (dev) whose Title is no issue, open or closed: a merged plan
+          PR added them; the coordinator runs tools/publish-issues plan/wave (inside open_issues). Not while fixes
+          come first.
 study   = a READY issue whose title starts with "Study:": it is claimed, and the planner does it, not an implementer.
           Once claimed it is FLIGHT, so it shows no study line and starts no replan.
 replan  = (1) the issue that blocks the most others has the label blocked, or has been startable for over
@@ -53,7 +58,10 @@ replan  = (1) the issue that blocks the most others has the label blocked, or ha
 close   = the first milestone, in stage order, whose only open issue is its "Close" issue and whose close pass is not
           done: the close-pass comments it lacks (Dogfood:, Simplify:, Tests:, CI:; which ones: tools/profile), each
           with its arguments: the sweeper targets, "mutants" at stakes high. Later work goes on beside it. With no
-          such milestone, the Close issue of the current one holds the sweep and soak comments.
+          such milestone, the Close issue of the current one holds the sweep and soak comments. Once the close pass is
+          done and every record review is accepted: "close M #N <- report" until a "Close report:" comment exists: the
+          sweeper writes the report (the held-out scripts, the commit to tag, the owner's exact commands); the owner
+          tags and closes (the Close issue is OWNER).
           model= names a model above the agent's own (docs/LOOP.md).
 record  = with the close: the mechanisms of the exit row that starts with "Independent review of" of the milestone in
           docs/EXIT.md (the backticked names after "for") with no accepted review: one reviewer run in mode record for
@@ -78,7 +86,7 @@ A failed gh call runs again, up to TRIES times, PAUSE seconds apart (about one c
 --locks prints the lanes and locks that FLIGHT issues hold: a maintenance agent leaves those paths alone.
 --all lists the blocked issues of later milestones too.
 """
-import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
+import argparse, datetime, glob, json, os, re, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the repository: git reads it
 
@@ -91,6 +99,7 @@ DEFECT_HOURS, LAG_HOURS = 24, 6   # choices
 TRIES, PAUSE = 3, 10  # a failed gh call: tries and seconds between them (choices)
 TARGETS = ("code", "drift", "rules", "tests", "ci")
 PREFIX = {"dogfood": "Dogfood:", "simplify": "Simplify:", "tests": "Tests:", "ci": "CI:"}
+REPORT = "Close report:"  # the comment of the run that ends a close: the owner tags from it
 REPORTERS = {"app/github-actions", "github-actions[bot]", "github-actions"}
 LIGHT = {"docs", "plan"}
 GROUP = {"RED": 0, "OWNER": 0, "READY": 0, "held": 1, "FLIGHT": 2, "blocked": 3, "LOOSE": 4}
@@ -407,12 +416,13 @@ def reviews(names, comments, diff=changed):
     return out
 
 def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restructure=False, days=0, first=False,
-            spec=(), record=(), soak=False, early=(), branches=None):
+            spec=(), record=(), soak=False, early=(), branches=None, publish=(), report=False):
     """The action lines. milestone: the milestone of close; close: its open "Close" issue; comments: its comments,
     oldest first; merged, days: PRs merged and days since the last sweep or close-pass comment, or since close was
     opened; first: "fixes first" is on; spec: conflicts(); record: the "due" names of reviews(); soak: the staging
     instance exists; early: (milestone, its open Close issue number, the "due" names) of hardened(); branches: issue
-    number -> a pushed branch "N-slug" (an earlier implementer ended with no PR: the next one continues it)."""
+    number -> a pushed branch "N-slug" (an earlier implementer ended with no PR: the next one continues it);
+    publish: the unpublished files of plan/wave (unpublished()); report: the close pass of close is done, no report yet."""
     out, model = [], prof["models"]
     flight = sum(r[0] == "FLIGHT" and not study(r[1]) for r in rows)  # a study takes no worker slot: the planner runs it
     studies = [r for r in rows if r[0] == "READY" and study(r[1])]
@@ -428,6 +438,7 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
     out.append("  start   %s  <- %s" % (", ".join("#%d (%s)%s%s" % (r[1]["number"], lane(r[1]), up(r[1]), branch(r[1])) for r in go) or "nothing", why))
     if first:
         return out
+    out += ["  publish plan/wave  <- %d issue files on dev: %s" % (len(publish), ", ".join(publish))] * bool(publish)
     out += ["  study   #%d  <- the planner" % r[1]["number"] for r in studies]
     out += ["  replan  PR #%d%s  <- Spec conflict: %s model=%s" % (n, "".join(" #%d" % i for i in issues), why, model["deep"])
             for n, issues, why in spec]
@@ -450,6 +461,8 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
             out.append("  close   %s #%d  <- %s" % (milestone, close["number"], ", ".join(k + args[k] for k in lacking)))
         if record and not rest:
             out.append("  record  %s #%d  <- %s model=%s" % (milestone, close["number"], ", ".join(record), model["deep"]))
+        if report and not rest and not lacking and not record:
+            out.append("  close   %s #%d  <- report" % (milestone, close["number"]))
         if prof["ci_signal"] and not said("CI:") and "ci" not in lacking:
             out.append("  ci      #%d  <- %s" % (close["number"], ", ".join(prof["signals"]) or "a flaky train"))
         idle = prof.get("C", 2) > 1 or not [r for r in rows if r[0] == "READY"]
@@ -466,6 +479,15 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
     for m, number, names in early:  # the stage that completes a mechanism reviews it, once its Hardening issue is closed
         names = [n for n in names if (m, n) not in shown]
         out += ["  record  %s #%d  <- %s model=%s" % (m, number, ", ".join(names), model["deep"])] * bool(names)
+    return out
+
+def unpublished(folder, titles):
+    """The files of folder (plan/wave) whose "Title:" line is not in titles (every issue, open or closed), sorted."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(folder, "*.md"))):
+        head = re.search(r"^Title: *(.+?)\s*$", open(path, encoding="utf-8").read().split("\n\n")[0], re.M)
+        if head and head.group(1) not in titles:
+            out.append(os.path.basename(path))
     return out
 
 def closing(titles, alone, done):
@@ -680,6 +702,23 @@ def self_test():
     real = os.path.join(ROOT, "docs", "spec", "code.md")
     if os.path.exists(real):
         assert all(re.fullmatch(r"v\d+\.\d+", st) for _, st, _ in mechanism_table(open(real, encoding="utf-8").read())), "the table of code.md parses"
+    print("--- publish: issue files of plan/wave with no issue; the close report; the lock process of ROADMAP.md")
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, title in (("a.md", "Old one"), ("b.md", "New one"), ("c.md", "Closed one")):
+            open(os.path.join(tmp, name), "w").write("Title: %s\nLane: core\n\n**Goal.** x\nTitle: not a header\n" % title)
+        assert unpublished(tmp, {"Old one", "Closed one"}) == ["b.md"] and unpublished(os.path.join(tmp, "none"), set()) == []
+    alone = plan([wave[0]], set(), "v0.1", [], now)
+    assert act(alone, restructure=True, publish=["b.md"])[1] == "publish plan/wave  <- 1 issue files on dev: b.md"
+    assert not [l for l in act(alone, first=True, publish=["b.md"]) if l.startswith("publish")], "not while fixes come first"
+    closed = act([], close={"number": 30}, comments=done, restructure=True, report=True)
+    assert "close   v0.1 #30  <- report" in closed, closed
+    assert not [l for l in act([], close={"number": 30}, comments=done, restructure=True, report=True, record=["walk"]) if l.endswith("<- report")], \
+        "the report waits for the record reviews"
+    real = os.path.join(ROOT, "ROADMAP.md")
+    if os.path.exists(real):
+        keys = paths(open(real, encoding="utf-8").read())
+        assert touches(["tools/next", ".github/ISSUE_TEMPLATE/close.md"], keys) == ["lock process"], keys.get("lock process")
+        assert touches([".github/workflows/ci.yml"], keys) == ["lock ci"] and touches(["tools/gate"], keys) == [], "the core is in no lock"
     print("--- a PR that says Refs #N (not a Close issue) makes N FLIGHT; a failed gh call runs again")
     hard = [{"number": 50, "title": "Hardening v0.1: net", "body": "Lane: net", "labels": [], "milestone": M1, "assignees": [{"login": "a"}],
              "updatedAt": "2026-01-01T00:00:00Z"}, {"number": 51, "title": "Close v0.1", "body": "", "labels": [], "milestone": M1}]
@@ -761,7 +800,8 @@ def main():
     def state(m):  # reviews() of the mechanisms of m, from the Close issues of m and earlier milestones
         names = mechanisms(exit_text, m)
         return reviews(names, [c for x in sorted(finals, key=stage) if stage(x) <= stage(m) for c in view(x)]) if names else {}
-    done = lambda m: all(said(m, PREFIX[k]) for k in prof["close"]) and all(s == "accepted" for s in state(m).values())
+    passed = lambda m: all(said(m, PREFIX[k]) for k in prof["close"]) and all(s == "accepted" for s in state(m).values())
+    done = lambda m: passed(m) and said(m, REPORT)  # the close is done once the run wrote its report
     # the close pass of the first milestone whose only open issue is its Close issue; later work goes on beside it
     target = closing(titles, alone, done)
     close, comments, merged, days = closes.get(target), view(target), 0, 0
@@ -796,7 +836,9 @@ def main():
                    after, opt.all)
     print("\n".join([shown] + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
                                                             conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close else [],
-                                                            os.path.exists(STAGING), early, branches)))
+                                                            os.path.exists(STAGING), early, branches,
+                                                            unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues + shut}),
+                                                            bool(close) and alone(target) and passed(target) and not said(target, REPORT))))
 
 if __name__ == "__main__":
     main()

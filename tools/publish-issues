@@ -28,7 +28,8 @@ word after #) with no file of that slug in the folder is refused: GitHub would s
   field Lane. It needs the owner's login with the project scope: gh auth refresh -s project.
 - --dry-run changes nothing: it reads the issue list and prints what a run does. With no GitHub repository
   it still checks the files and says that it compared nothing.
-After a real run, delete the files in the same PR: GitHub is the only home of an issue.
+The coordinator runs it on plan/wave of dev after a plan PR merges (tools/next prints "publish"); the planner deletes
+the published files in its next plan PR: GitHub is then the only home of an issue.
 Tested: --self-test, with a fake gh. Not tested: the calls against GitHub.
 """
 import argparse, json, os, pathlib, re, subprocess, sys, tempfile

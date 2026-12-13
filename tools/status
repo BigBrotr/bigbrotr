@@ -8,16 +8,17 @@ main   its commit, how many commits dev is ahead, and the state of the newest ho
 loop   the stop file (.git/loop.stop; empty: "by hand"), or the supervisor of tools/tick and its coordinator session, or
        "no supervisor"; a warning when the pre-push hook is off.
 run    the milestones of the handoff (.git/loop.run). "complete": the current milestone is not one of them.
-profile the values of tools/project.json, the workers now and a usage limit of the last 7 days (tools/profile).
+profile the values of tools/project.json and the workers now (tools/profile).
 pace   no date: issues closed of all and closed per day, for the current milestone (since it opened) and for every
        milestone, open or closed (since the first opened).
 PR     one line per open PR: its step (tools/merge-train defines them), the reason of a fix or an owner step, the
-       round of a fix; model= when the step needs a model above the agent's own: a plan review (the deep model), a
+       round of a fix; model= when the step needs a model above the agent's own: the review or fix of a "Plan ..." PR
+       (the deep model: the reviewer in plan mode, the planner), a
        fix whose row names a role in "escalate" (tools/merge-train reads the one escalation rule of DECISIONS.md), or
        a fix or review of a PR that closes or refers to a critical issue (the critical model).
-OWNER  a PR at step owner for over OWNER_HOURS (since its last review comment or commit): the lead acts as owner.
+OWNER  a PR at step owner for over OWNER_HOURS (since its last review comment or commit): it waits for the owner.
 lanes  the conflict drops per lane over the last 10 merges (.git/loop.log, "dropped ... conflict ...; lanes ..."):
-       a lane with more than 2 goes back to lane_cap 1 (DECISIONS.md, the lead sets it).
+       a lane with more than 2 goes back to lane_cap 1 (DECISIONS.md; the owner sets it in tools/project.json).
 plan   lanes with no open issue, or "all" after the close pass, and the milestone to plan for them. Not shown
        while a "Plan ..." PR is open, while the close pass runs, while fixes come first, or when the run does not name
        that milestone.
@@ -29,7 +30,7 @@ tools/merge-train --steps, runs again up to TRIES times, PAUSE seconds apart; th
 """
 import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
 
-OWNER_HOURS = 4   # a PR waits for the owner this long before the screen names it (DECISIONS.md, acting owner)
+OWNER_HOURS = 4   # a PR waits for the owner this long before the screen names it: a choice
 TRIES, PAUSE = 3, 10  # a failed gh call: tries and seconds between them (choices; about one call in 60 times out)
 
 def sh(*cmd, fail=None, tries=None, pause=PAUSE):
@@ -80,9 +81,8 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
              "loop   " + loop]
     lines += [] if hooks == "tools/hooks" else ["loop   WARNING: the pre-push hook is off: git config core.hooksPath tools/hooks"]
     if prof:
-        lines.append("profile %s/%s/%s  workers %d (%d while READY issues wait); signals: %s%s" % (
-            prof["scale"], prof["budget"], prof["stakes"], prof["workers"], prof["workers_raised"], ", ".join(prof["signals"]) or "none",
-            "; usage limit at %s: ceiling %d for 7 days" % (prof["limit"], prof["ceiling"]) if prof.get("limit") else ""))
+        lines.append("profile %s/%s/%s  workers %d (%d while READY issues wait); signals: %s" % (
+            prof["scale"], prof["budget"], prof["stakes"], prof["workers"], prof["workers_raised"], ", ".join(prof["signals"]) or "none"))
     current = wave.split(":")[0]
     if milestones and today:
         lines.append(pace(current, milestones, today))
@@ -93,7 +93,7 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
         closes = ", ".join("#%d" % n for n in p["closes"]) or "no issue"
         why = " (%s%s)" % (p.get("reason"), ", round %d" % p["round"] if p["step"] == "fix" and p.get("round") else "") if p.get("reason") else ""
         plan = p["title"].startswith("Plan ")
-        role = (p.get("escalate") if p["step"] == "fix" and p.get("escalate") else "deep" if p["step"] == "review" and plan else
+        role = (p.get("escalate") if p["step"] == "fix" and p.get("escalate") else "deep" if p["step"] in ("review", "fix") and plan else
                 "critical" if p["step"] in ("fix", "review") and p.get("critical") and not plan else "")
         up = models.get(role) if role else None
         lines.append("PR     #%-4d %-6s gate %-8s closes %s: %s%s%s" % (p["number"], p["step"], p["gate"], closes, p["title"], why,
@@ -102,7 +102,7 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
         since = p.get("since") and datetime.datetime.fromisoformat(p["since"].replace("Z", "+00:00"))
         hours = (now - since).total_seconds() / 3600 if since and now else 0
         if p["step"] == "owner" and hours > OWNER_HOURS:
-            lines.append("OWNER  PR #%d waits %d h at step owner (%s): %s" % (p["number"], hours, p.get("reason") or "plan", p["title"]))
+            lines.append("OWNER  PR #%d waits %d h at step owner (%s): %s" % (p["number"], hours, p.get("reason") or "owner", p["title"]))
     drops = conflicts(log)
     if drops:
         lines.append("lanes  conflict drops in the last 10 merges: " + ", ".join(
@@ -186,7 +186,8 @@ def self_test():
             {"number": 21, "step": "fix", "gate": "failure", "closes": [7], "title": "chain fix", "reason": "must-fix", "round": 1, "critical": True},
             {"number": 22, "step": "fix", "gate": "failure", "closes": [7], "title": "late", "reason": "must-fix", "round": 3, "critical": True, "escalate": "escalation"},
             {"number": 23, "step": "train", "gate": "none", "closes": [7], "title": "ready", "critical": True},
-            {"number": 24, "step": "owner", "gate": "none", "closes": [], "title": "Plan the wave v0.3", "since": "2026-12-09T07:00:00Z"},
+            {"number": 24, "step": "owner", "gate": "none", "closes": [], "title": "gate slots", "reason": "protected path", "since": "2026-12-09T07:00:00Z"},
+            {"number": 26, "step": "fix", "gate": "none", "closes": [], "title": "Plan decision: x", "reason": "must-fix", "round": 1},
             {"number": 25, "step": "owner", "gate": "none", "closes": [8], "title": "ci job", "reason": "protected path", "since": "2026-12-09T09:00:00Z"}]
     log = ("merged: #1; dev = a\ndropped #2: conflict in the train; lanes app, core\n" + "merged: #%d; dev = a\n" * 9 % tuple(range(3, 12))
            + "dropped #12: conflict in the train; lanes app\ndropped #13: gate red in the train; lanes web\ndropped #14: conflict in the train; lanes app\n")
@@ -194,8 +195,10 @@ def self_test():
     pr = [l for l in got if l.startswith(("PR", "OWNER", "lanes"))]
     assert pr == ["PR     #20   review gate none     closes #7: chain model=opus/high", "PR     #21   fix    gate failure  closes #7: chain fix (must-fix, round 1) model=opus/high",
                   "PR     #22   fix    gate failure  closes #7: late (must-fix, round 3) model=fable/high", "PR     #23   train  gate none     closes #7: ready",
-                  "PR     #24   owner  gate none     closes no issue: Plan the wave v0.3", "PR     #25   owner  gate none     closes #8: ci job (protected path)",
-                  "OWNER  PR #24 waits 5 h at step owner (plan): Plan the wave v0.3", "lanes  conflict drops in the last 10 merges: app 3 (over 2: lane_cap 1), core 1"], "\n".join(pr)
+                  "PR     #24   owner  gate none     closes no issue: gate slots (protected path)",
+                  "PR     #26   fix    gate none     closes no issue: Plan decision: x (must-fix, round 1) model=fable/high",
+                  "PR     #25   owner  gate none     closes #8: ci job (protected path)",
+                  "OWNER  PR #24 waits 5 h at step owner (protected path): gate slots", "lanes  conflict drops in the last 10 merges: app 3 (over 2: lane_cap 1), core 1"], "\n".join(pr)
     assert conflicts("") == {} and conflicts("dropped #2: conflict in the train\n") == {}, "no lanes on the line: nothing"
     print("--- a failed gh call runs again; each run touches the beat")
     with tempfile.TemporaryDirectory() as tmp:
