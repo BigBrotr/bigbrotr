@@ -640,14 +640,14 @@ def judge_relay(rounds, rows, start, want=None):
     - a census connection belongs to the round its `round` column names; a collect row to the slice that holds `at`;
       a live row counts for every slice that overlaps [at, last_at];
     - every fresh connection is one round outcome, in the order of `at`; a slice with a live row and no fresh
-      connection is one answered round; a slice stored as unknown is one unknown round for every active relay, and
+      connection is one answered round (a `skip` row is no connection; an open that succeeded with no read row: either); a slice stored as unknown is one unknown round for every active relay, and
       for a dormant relay only when the census checked it in that slice (else either);
     - three failed collect connections in a row are one failed round (each further three one more); an answered or
       limited round, and an unknown slice, end that run;
     - a failed or refused connection while a live row overlaps the slice is limited, unless the dial guard refused it;
       a 503 without Retry-After with a host socket open is limited when the last answered round is at most 7 days old;
     - "In a row": a failed round adds to the run toward down; an answered or limited round ends it, and so does an
-      unknown round; a refused round neither adds to it nor ends it;
+      unknown slice (one relay's unknown outcome in a slice stored ok: either); a refused round neither adds to it nor ends it;
     - the run of refusals starts at the first refused round; an answered, limited or failed round ends it, an unknown
       round does not;
     - at the end of a slice, an active relay goes dormant: `down-7d` when its health is down and its last answered
@@ -771,11 +771,20 @@ def judge_relay(rounds, rows, start, want=None):
                             n = outcome(cc, rid, op["at"], o2)
                             if n is not None:
                                 step.append(n)
+                                if o2 == "unknown" and n[3:5] != cc[3:5]:
+                                    # One relay's unknown outcome in a round stored ok: "a round stored as unknown"
+                                    # ends the run; whether this one does too, the text does not say: both.
+                                    step.append(n[:3] + cc[3:5] + n[5:])
                     cur = step
                     own = True
-                if not conns and live:
-                    cur = [c for c in (outcome(c, rid, a, "answered") for c in cur) if c is not None]
-                    own = True
+                fresh = [cn for cn, _ in conns if cn[0]["status"] != "skip"]   # a skip row: the check did not run
+                if live and not any(connection_outcome(*cn) is not None for cn in fresh):
+                    ans = [c for c in (outcome(c, rid, a, "answered") for c in cur) if c is not None]
+                    # An open that succeeded with no read row (a history or audit connection) proves no outcome:
+                    # read as a fresh connection it leaves the slice without a round, read as the socket it is
+                    # the live row answers. With no such open the slice is answered.
+                    cur = cur + ans if fresh else ans
+                    own = own or not fresh
                 ends = []
                 for c in cur:
                     ends += dormant(c, rid, b_end, own)
@@ -1048,6 +1057,19 @@ def self_test():
     live = [row("live", 1000000, last=1100000)]
     assert jr(rds[3:4], refused + live, "up", "answered", 0, None) == [(4, "up", "limited")], "a live row makes it limited"
     assert jr(rds[3:4], live, "flaky", "failed", 1, None) == [(4, "up", "answered")], "a live slice is answered"
+    lim_skip = [row("open", 910000, status="fail", reason="http", http=429), row("live", 910000, last=1300000),
+                row("open", 1210000, 5, 1, status="skip", reason="monitor")]
+    assert jr(rds[3:5], lim_skip, "up", "answered", 0, None) == [(4, "up", "limited"), (5, "up", "answered")], \
+        "a skip row is no fresh connection: the live slice is answered"
+    st0 = start_state("active", "flaky", "failed", (1,), (0,), None, (0, 0))
+    assert judge_relay(rds[3:4], [row("open", 910000)] + live, st0) == [[], [(4, "active", "up", "answered", "")]], \
+        "an open with no read row beside a live row: no round, or the live row answers"
+    one_unk = [row("open", 10000, 1, 1, status="fail", reason="timeout"), row("open", 310000, 2, 1, status="unknown"),
+               row("open", 910000, 4, 1, status="fail", reason="timeout"),
+               row("open", 1210000, 5, 1, status="fail", reason="timeout")]
+    a = [(1, "active", "flaky", "failed", ""), (2, "active", "flaky", "unknown", ""), (4, "active", "flaky", "failed", "")]
+    assert judge_relay(rds[:2] + rds[3:5], one_unk, start_state("active", "up", "answered", (0,), (0,), None, (0, 0))) \
+        == [a, a + [(5, "active", "down", "failed", "")]], "one relay's unknown in a round stored ok: the run ends or not"
     downs = [row("open", 1210000 + 1000 * i, status="fail", reason="port-closed") for i in range(6)]
     assert jr(rds[4:5], downs, "flaky", "failed", 1, None) == [(5, "down", "failed")], "flaky to down at 3 rounds"
     b503 = [row("open", 1210000, 5, 1, status="fail", reason="http", http=503, sockets=2)]
