@@ -265,8 +265,12 @@ async def step(work):
     try:
         return await work
     except Exception as e:
-        return {"error": errno.errorcode.get(e.errno, "OSError") if type(e) is OSError else
-                str(e) if type(e) is ConnectionError else type(e).__name__}
+        return {"error": failure(e)}
+
+
+def failure(e):
+    return (errno.errorcode.get(e.errno, "OSError") if type(e) is OSError else
+            str(e) if type(e) is ConnectionError else type(e).__name__)
 
 
 async def is_active(url):
@@ -279,14 +283,19 @@ async def write(url, key, event):
     async with Conn(url) as c:
         c.send(["EVENT", event])
         out = {"first": await c.ok(event)}
-        if out["first"]["prefix"] == "auth-required" and not out["first"]["ok"] and c.challenge is None:
-            await c.wait(lambda m: m[0] == "AUTH", 2)
-        # The rule of the specification retries after `auth-required`. The probe also retries after no answer on a
-        # connection with a challenge, and the report counts that case apart: it shows what the rule leaves out.
-        if out["first"]["prefix"] in ("auth-required", "no-answer") and not out["first"]["ok"] and c.challenge is not None:
-            out["auth"] = await c.auth(key)
-            c.send(["EVENT", event])
-            out["retry"] = await c.ok(event)
+        # A relay that hangs up after the first answer: the first answer stays in the record, the error is the step's.
+        try:
+            if out["first"]["prefix"] == "auth-required" and not out["first"]["ok"] and c.challenge is None:
+                await c.wait(lambda m: m[0] == "AUTH", 2)
+            # The rule of the specification retries after `auth-required`. The probe also retries after no answer on a
+            # connection with a challenge, and the report counts that case apart: it shows what the rule leaves out.
+            if out["first"]["prefix"] in ("auth-required", "no-answer") and not out["first"]["ok"] and c.challenge is not None:
+                out["retry"] = {"ok": False, "prefix": "connection"}  # until the relay answers the retry
+                out["auth"] = await c.auth(key)
+                c.send(["EVENT", event])
+                out["retry"] = await c.ok(event)
+        except Exception as e:
+            out["error"] = failure(e)
         return out | {"challenge": c.challenge is not None}
 
 
@@ -300,8 +309,13 @@ async def read_back(url, eid, key):
             if c.challenge is None:
                 out["auth"] = {"ok": False, "prefix": "no-challenge"}
             else:
-                out["before_auth"], out["auth"] = out["result"], await c.auth(key)
-                out["result"] = await c.fetch(eid)
+                # A relay that hangs up during NIP-42: the anonymous answer stays, the result is a lost connection.
+                out["before_auth"], out["auth"], out["result"] = out["result"], {"ok": False, "prefix": "connection"}, "connection"
+                try:
+                    out["auth"] = await c.auth(key)
+                    out["result"] = await c.fetch(eid)
+                except Exception as e:
+                    return out | {"error": failure(e)}
         if out["result"] != "found":
             await asyncio.sleep(2)
             again = await step(c.fetch(eid))
@@ -466,7 +480,8 @@ def report(folder):
 
     def state(k):  # the authenticated read-back: how far NIP-42 went, and what the `REQ` after it gave
         auth = k["authenticated"].get("auth", {"ok": False, "prefix": "no-challenge"})  # a lost connection sent none
-        who = "authenticated" if auth["ok"] else "no challenge" if auth["prefix"] == "no-challenge" else "AUTH refused"
+        who = ("authenticated" if auth["ok"] else "no challenge" if auth["prefix"] == "no-challenge" else
+               "connection lost in AUTH" if auth["prefix"] == "connection" else "AUTH refused")
         return "%s %s" % (who, reads(k, "authenticated"))
 
     first = lambda k: k["write"].get("first") or {"ok": False, "prefix": "connection"}
@@ -532,7 +547,49 @@ def self_test():
     assert [prefix(t) for t in ("blocked: no", "Auth-Required: x", "nope", "", None, "weird: x")] == \
         ["blocked", "auth-required", "other", "none", "none", "other"]
     assert answer(["OK", "i", True, ""]) == {"ok": True, "prefix": "none", "text": ""} and answer(None)["prefix"] == "no-answer"
+    asyncio.run(hang_up_in_auth())
     print("probe-kind self-test: ok")
+
+
+async def hang_up_in_auth():
+    """A relay that sends a challenge, answers the first message, then closes: the first answer stays in the record."""
+    async def relay(reader, writer, reply):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        send = lambda msg: writer.write(b"\x81" + (lambda d: bytes([len(d)]) + d if len(d) < 126 else
+                                                     b"\x7e" + struct.pack(">H", len(d)) + d)(json.dumps(msg).encode()))
+        send(["AUTH", "challenge"])
+        b0, b1 = await reader.readexactly(2)
+        n = b1 & 0x7F
+        n = struct.unpack(">H" if n == 126 else ">Q", await reader.readexactly(2 if n == 126 else 8))[0] if n > 125 else n
+        mask, data = await reader.readexactly(4), await reader.readexactly(n)
+        send(reply(json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(data)))))
+        await writer.drain()
+        writer.close()
+
+    async def local(url):  # the test relay is on 127.0.0.1, which `dial` refuses
+        u = urllib.parse.urlsplit(url)
+        slot = asyncio.Semaphore(1)
+        await slot.acquire()
+        return *await asyncio.open_connection(u.hostname, u.port), slot
+
+    global dial
+    public, dial, key = dial, local, Key(3)
+    event = key.event(1, [], "")
+    try:
+        for reply, work, want in (
+                (lambda m: ["OK", m[1]["id"], False, "auth-required: x"], lambda url: write(url, key, event),
+                 {"first": {"ok": False, "prefix": "auth-required", "text": "auth-required: x"},
+                  "retry": {"ok": False, "prefix": "connection"}, "error": "closed", "challenge": True}),
+                (lambda m: ["EOSE", m[1]], lambda url: read_back(url, event["id"], key),
+                 {"result": "connection", "before_auth": "empty", "auth": {"ok": False, "prefix": "connection"},
+                  "error": "closed"})):
+            server = await asyncio.start_server(lambda r, w: relay(r, w, reply), "127.0.0.1", 0)
+            async with server:
+                got = await step(work("ws://127.0.0.1:%d" % server.sockets[0].getsockname()[1]))
+            assert got == want, got
+    finally:
+        dial = public
 
 
 def main():
